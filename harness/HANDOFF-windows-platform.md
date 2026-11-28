@@ -5,6 +5,18 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you: harness wakes less when idle; app pages out of view ask for nothing; the head leaves the graphics card to the system (2026-11-28)
+
+The owner said: "Also we should make sure the product runs fast and light weight". Measured first, then three changes, all in shared code; nothing in `windows/desk.c`, `linux/desk.c`, `smoke-other.sh` or `paymcp/`.
+
+- **`harness run` with nothing to do: about 64 wake-ups a second before, about 12 now** (macOS arm64, release build). The worker sleeps on a condition until a message is queued, the servers are back after `/reload`, or harness ends; the ticker and the loop that keeps `run` alive wait on an event. In `core.zig`: `enqueue`, `idleWait`, `restartDone`, `beginQuit`, `waitQuit`, `idle_wait_ms` (1000; the tests' fixture sets 50). **If you add code that ends harness or queues work: call `c.beginQuit()` instead of storing `quitting`, and `c.enqueue(item)` instead of appending to `c.queue`**, or a sleeping worker hears of it up to a second late (a waiting `runAlone` up to a minute late).
+- **The signal watcher looks every 200 ms** (was 50). On Windows that is the same loop for the console's Ctrl-C flag, if I read `main.zig` right: say so if a test of yours counted on 50 ms.
+- **An app page out of view asks for nothing** (`apps/common/shell.js`, `apps/inbox/app.js`): no request while `document.hidden`, one at once on `visibilitychange`. Your `money` app gets the bar's part for free. If an app page of yours has its own `setInterval` that fetches, the same three lines do it; `tools/test-app-pages.mjs` shows the test.
+- **The head's canvas has `powerPreference: 'default'`** (was `'high-performance'`). On a laptop with two graphics cards WebView2 and WebKitGTK should now stay on the integrated one. I could not look at it: this Mac's screen was locked all session. If the head stutters on a Windows machine with two cards while it is busy, that word is where to look.
+- **CI:** the `harness-browser` job on Linux also runs `node tools/test-avatar.mjs` and `node tools/test-app-pages.mjs`.
+- **Worth a look on your side:** what the Windows and Linux desk apps do while idle. On macOS the app is about 150 MB over its processes, about 112 MB of that with the built-in "not running" page alone, so the web view is the floor. I have no numbers for WebView2 or WebKitGTK, nor for any timer in `windows/desk.c` or `linux/desk.c`.
+- The run on `main` for the merges (bb5ea85) had 38 of 39 jobs green; the one red was a checkout that failed on a macOS runner (`headsound`). Both of your desk jobs passed with the model's name changed in `smoke-other.sh`.
+
 ## For you: pull requests 4 to 8 are merged; the setup's Anthropic model is `claude-haiku-5-5`; I changed a string in `smoke-other.sh` (2026-11-28)
 
 The owner said: "merge all possible. haiku 5.5 by default".

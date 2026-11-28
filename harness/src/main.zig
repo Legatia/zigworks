@@ -1270,8 +1270,7 @@ fn takeUpdate(c: *Core, tc: *TgChan, u: telegram.Update) void {
 fn ticker(c: *Core) void {
     while (!c.quitting.load(.acquire)) {
         c.tick();
-        var i: u32 = 0;
-        while (i < 50 and !c.quitting.load(.acquire)) : (i += 1) c.io.sleep(.fromMilliseconds(100), .awake) catch {};
+        _ = c.waitQuit(5000);
     }
 }
 
@@ -1304,7 +1303,7 @@ fn runCmd(app: *App) !Exit {
     c.poller_on = true;
     const tick_thread = try std.Thread.spawn(.{}, ticker, .{c});
     defer tick_thread.join();
-    defer c.quitting.store(true, .release);
+    defer c.beginQuit();
     const persona_note = c.personaNote();
     try errPrint(app.io, "harness {s}: running on {s}{s}{s}{s}\n", .{ build_options.version, app.home, if (c.owner == null) "; not paired yet: run harness pair" else "", if (persona_note.len > 0) "; " else "", persona_note });
 
@@ -1370,11 +1369,11 @@ fn runAlone(app: *App, c: *Core) !Exit {
     c.poller_on = true;
     const tick_thread = try std.Thread.spawn(.{}, ticker, .{c});
     defer tick_thread.join();
-    defer c.quitting.store(true, .release);
+    defer c.beginQuit();
     const persona_note = c.personaNote();
     try errPrint(app.io, "harness {s}: running on {s}{s}{s}\n", .{ build_options.version, app.home, if (persona_note.len > 0) "; " else "", persona_note });
     // a signal or harness stop ends the process (watchSignals)
-    while (!c.quitting.load(.acquire)) app.io.sleep(.fromMilliseconds(200), .awake) catch {};
+    while (!c.waitQuit(60_000)) {}
     return .ok;
 }
 
@@ -1488,7 +1487,7 @@ fn chatCmd(app: *App) !Exit {
     c.poller_on = true;
     const tick_thread = try std.Thread.spawn(.{}, ticker, .{c});
     defer tick_thread.join();
-    defer c.quitting.store(true, .release);
+    defer c.beginQuit();
     // a Windows console ends input with Ctrl-Z and Enter; Ctrl-D is a character there
     try errAll(app.io, if (builtin.os.tag == .windows)
         "harness chat. /help for commands, /stop to stop, Ctrl-Z and Enter to leave.\n"
@@ -2529,7 +2528,8 @@ fn watchSignals(c: *Core) void {
             watching.store(false, .release);
             return;
         }
-        c.io.sleep(.fromMilliseconds(50), .awake) catch {};
+        // a signal is acted on within this; the core's end is heard at once
+        _ = c.waitQuit(200);
     }
 }
 

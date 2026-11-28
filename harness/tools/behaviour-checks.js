@@ -90,6 +90,12 @@ const sample = (ms, f) => new Promise((ok) => { const out = [], t0 = performance
   check('drawn_lids_shut_without_a_step_in_the_lash_line', Object.values(seen).every((d) => d.every((l) => l.steps === 0)) && broken.every((l) => l.steps >= 1), { ...seen, brokenOnPurpose: broken });
 }
 const a = await createAvatar(document.getElementById('a'), pack, {});
+// the canvas leaves the choice of graphics card to the system (a laptop with two stays on the frugal one)
+{
+  const cv = document.getElementById('a').querySelector('canvas'), g = cv.getContext('webgl2') || cv.getContext('webgl');
+  const power = g.getContextAttributes().powerPreference;
+  check('the_head_does_not_ask_for_the_fast_graphics_card', power === 'default', { power });
+}
 a.setState('needs');
 await sleep(500);
 

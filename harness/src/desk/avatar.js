@@ -389,7 +389,7 @@ function texture(canvas) {
 /** The scene for a fitted pack: the projected head, the eyeballs, the
  *  teeth and the backplate (the prototype's method). */
 function buildHead(pack, canvas, hideMouth = false, alphaView = false, lidBreak = 0) {
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, stencil: true, powerPreference: 'high-performance' });
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, stencil: true, powerPreference: 'default' });
   try {
     return buildScene(pack, renderer, hideMouth, alphaView, lidBreak);
   } catch (e) {

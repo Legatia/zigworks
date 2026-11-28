@@ -1024,6 +1024,16 @@ pub const Core = struct {
     ctx_clock: u64 = 0,
     queue_mutex: Io.Mutex = .init,
     queue: std.ArrayList(Queued) = .empty,
+    /// What the worker sleeps on while nothing is queued (with queue_mutex):
+    /// signalled when a message is queued, when the MCP servers are back
+    /// after a reload, and when harness ends.
+    queue_wake: Io.Condition = .init,
+    /// The longest the worker sleeps before it looks for a quiet
+    /// conversation again (ms).
+    idle_wait_ms: u32 = 1000,
+    /// Set when harness is ending: what the loops that only wait sleep on
+    /// (waitQuit).
+    quit_event: Io.Event = .unset,
     busy: std.atomic.Value(bool) = .init(false),
     /// What waits for the owner (state/inbox).
     inbox: inbox_mod.Box,
@@ -1324,6 +1334,9 @@ pub const Core = struct {
         c.ctx_clock = 0;
         c.queue_mutex = .init;
         c.queue = .empty;
+        c.queue_wake = .init;
+        c.idle_wait_ms = 1000;
+        c.quit_event = .unset;
         c.busy = .init(false);
         var nonce_raw: [8]u8 = undefined;
         io.random(&nonce_raw);
@@ -1444,7 +1457,7 @@ pub const Core = struct {
     }
 
     pub fn close(c: *Core) void {
-        c.quitting.store(true, .release);
+        c.beginQuit();
         c.stop.store(true, .release);
         // first: once it is gone no signal handling can touch the core
         if (c.watcher) |w| w.join();
@@ -1764,7 +1777,7 @@ pub const Core = struct {
 
     /// The second half of reload, outside its locks.
     fn restartMcp(c: *Core) ![]const u8 {
-        defer c.restarting.store(false, .release);
+        defer c.restartDone();
         c.stopMcp();
         c.startMcp();
         // other agents' proxy, before their requests are let in again
@@ -2660,12 +2673,7 @@ pub const Core = struct {
         const name_owned = try c.gpa.dupe(u8, name);
         errdefer c.gpa.free(name_owned);
         const private = c.convPrivate(conv);
-        const behind = blk: {
-            c.queue_mutex.lockUncancelable(c.io);
-            defer c.queue_mutex.unlock(c.io);
-            try c.queue.append(c.gpa, .{ .conv = conv_owned, .agent = agent_owned, .text = text_owned, .member = name_owned, .private = private });
-            break :blk c.busy.load(.acquire) or c.queue.items.len > 1;
-        };
+        const behind = try c.enqueue(.{ .conv = conv_owned, .agent = agent_owned, .text = text_owned, .member = name_owned, .private = private });
         c.touch(conv);
         if (behind) c.memberSay(conv, "One moment: I'm finishing another request first.");
     }
@@ -3848,12 +3856,7 @@ pub const Core = struct {
         const voice_owned = if (voice) |v| try v.clone(c.gpa) else null;
         errdefer if (voice_owned) |v| v.deinit(c.gpa);
         const item: Queued = .{ .conv = conv_owned, .agent = agent_owned, .text = text_owned, .note = note_owned, .voice = voice_owned, .forwarded = forwarded, .private = c.convPrivate(conv) };
-        const queued_behind = blk: {
-            c.queue_mutex.lockUncancelable(c.io);
-            defer c.queue_mutex.unlock(c.io);
-            try c.queue.append(c.gpa, item);
-            break :blk c.busy.load(.acquire) or c.queue.items.len > 1;
-        };
+        const queued_behind = try c.enqueue(item);
         if (queued_behind) c.sayIn(conv, "Queued; /stop cancels the current turn.");
     }
 
@@ -5849,8 +5852,58 @@ pub const Core = struct {
                 x.turns_since_memory = 0;
                 c.busy.store(false, .release);
             };
-            c.io.sleep(.fromMilliseconds(50), .awake) catch {};
+            c.idleWait();
         }
+    }
+
+    /// Puts `item` on the worker's queue and wakes the worker. True when it
+    /// waits behind other work.
+    fn enqueue(c: *Core, item: Queued) !bool {
+        c.queue_mutex.lockUncancelable(c.io);
+        defer c.queue_mutex.unlock(c.io);
+        try c.queue.append(c.gpa, item);
+        c.queue_wake.signal(c.io);
+        return c.busy.load(.acquire) or c.queue.items.len > 1;
+    }
+
+    /// The worker's sleep: until a message is queued, the servers are back
+    /// or harness ends; after idle_wait_ms at the latest, for a look at the
+    /// quiet conversations. What it waits for is looked at under the lock
+    /// the wakers hold, so no wake-up falls between the look and the sleep.
+    fn idleWait(c: *Core) void {
+        c.queue_mutex.lockUncancelable(c.io);
+        defer c.queue_mutex.unlock(c.io);
+        if (c.quitting.load(.acquire)) return;
+        if (c.queue.items.len > 0 and !c.restarting.load(.acquire)) return;
+        c.queue_wake.waitTimeout(c.io, &c.queue_mutex, .{ .duration = .{ .raw = .fromMilliseconds(c.idle_wait_ms), .clock = .awake } }) catch {};
+    }
+
+    /// Wakes the worker whatever it waits for.
+    fn wakeWorker(c: *Core) void {
+        c.queue_mutex.lockUncancelable(c.io);
+        defer c.queue_mutex.unlock(c.io);
+        c.queue_wake.broadcast(c.io);
+    }
+
+    /// The MCP servers are back (a reload's second half is over): what
+    /// waited for them goes on.
+    fn restartDone(c: *Core) void {
+        c.restarting.store(false, .release);
+        c.wakeWorker();
+    }
+
+    /// Harness is ending: the worker and every waitQuit hear of it at once.
+    pub fn beginQuit(c: *Core) void {
+        c.quitting.store(true, .release);
+        c.quit_event.set(c.io);
+        c.wakeWorker();
+    }
+
+    /// Sleeps up to `ms`, less when harness ends meanwhile. True when it is
+    /// ending.
+    pub fn waitQuit(c: *Core, ms: u64) bool {
+        c.quit_event.waitTimeout(c.io, .{ .duration = .{ .raw = .fromMilliseconds(@intCast(ms)), .clock = .awake } }) catch {};
+        return c.quitting.load(.acquire);
     }
 
     /// A run of definition `agent_name` is going (its name must outlive it).
@@ -7231,6 +7284,8 @@ pub const Core = struct {
     /// the lock. Nothing is freed: the caller ends the process right after.
     pub fn endBySignal(c: *Core, what: []const u8) void {
         c.quitting.store(true, .release);
+        // no lock taken here (wakeWorker's): the process ends right after
+        c.quit_event.set(c.io);
         c.stop.store(true, .release);
         c.log.write(.config, false, .{ .event = "signal", .signal = what }) catch {};
         _ = c.stopAll();
@@ -10831,11 +10886,7 @@ pub const Core = struct {
         const mail_owned = try c.gpa.dupe(u8, got.text);
         errdefer c.gpa.free(mail_owned);
         const private = c.convPrivate(mail_mod.conversation);
-        {
-            c.queue_mutex.lockUncancelable(c.io);
-            defer c.queue_mutex.unlock(c.io);
-            try c.queue.append(c.gpa, .{ .conv = conv_owned, .agent = agent_owned, .text = text_owned, .mail = mail_owned, .private = private });
-        }
+        _ = try c.enqueue(.{ .conv = conv_owned, .agent = agent_owned, .text = text_owned, .mail = mail_owned, .private = private });
         c.log.write(.chat, private, .{ .event = "mail in", .conversation = mail_mod.conversation, .thread = thread, .uid = it.uid, .bytes = text.len }) catch {};
     }
 
@@ -18419,6 +18470,9 @@ const Fix = struct {
         if (try sandbox.unavailable(t.io, a) != null) try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.environments, .data = "[default]\nunattended = host\n" });
         f.rec = .{};
         f.core = try Core.open(t.allocator, t.io, f.home, .{ .omnigate = "og-key-for-tests", .search = "search-key-123" });
+        // the worker looks at the quiet conversations as often as the tests
+        // of that wait for it (300 ms)
+        f.core.idle_wait_ms = 50;
         if (builtin.os.tag == .windows) {
             // what a Windows sandbox needs to start cmd
             const sys = try @import("proc.zig").systemDir(a);
@@ -18521,6 +18575,69 @@ test "a_reply_goes_to_the_conversation_the_message_came_from" {
     // a command's reply goes where the command came from
     try f.core.handleIncoming(inTopic(5012, null, "/memory"));
     try f.rec.waitIn("house-search", "No memories");
+}
+
+test "a_queued_message_wakes_the_worker_from_a_long_sleep" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try f.e.script(1, model.textReply("Awake."));
+    // far longer than the test waits: only being woken starts the turn
+    f.core.idle_wait_ms = 60_000;
+    try f.core.startWorker();
+    t.io.sleep(.fromMilliseconds(150), .awake) catch {};
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "are you there?" });
+    try f.rec.waitFor("Awake.");
+}
+
+test "a_message_that_waited_for_the_servers_runs_when_they_are_back" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try f.e.script(1, model.textReply("Back."));
+    f.core.idle_wait_ms = 60_000;
+    try f.core.startWorker();
+    // the servers are being started again (a /reload's second half)
+    f.core.restarting.store(true, .release);
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "hello" });
+    t.io.sleep(.fromMilliseconds(200), .awake) catch {};
+    try t.expectEqual(0, f.e.server.modelRequests());
+    f.core.restartDone();
+    try f.rec.waitFor("Back.");
+}
+
+test "closing_ends_a_worker_in_a_long_sleep_at_once" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    f.core.idle_wait_ms = 60_000;
+    try f.core.startWorker();
+    t.io.sleep(.fromMilliseconds(150), .awake) catch {};
+    const before = util.nowMs(t.io);
+    f.deinit();
+    try t.expect(util.nowMs(t.io) - before < 3000);
+}
+
+test "a_wait_for_the_end_is_over_when_harness_ends" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    // not ending: the wait runs its time and says so
+    try t.expect(!f.core.waitQuit(30));
+    const Waiter = struct {
+        fn run(c: *Core, ended: *bool) void {
+            ended.* = c.waitQuit(60_000);
+        }
+    };
+    var ended = false;
+    const before = util.nowMs(t.io);
+    const th = try std.Thread.spawn(.{}, Waiter.run, .{ f.core, &ended });
+    t.io.sleep(.fromMilliseconds(100), .awake) catch {};
+    f.core.beginQuit();
+    th.join();
+    try t.expect(ended);
+    try t.expect(util.nowMs(t.io) - before < 3000);
+    // and one that starts after the end does not wait at all
+    try t.expect(f.core.waitQuit(60_000));
 }
 
 test "a_new_topic_is_a_conversation_named_after_it_before_its_turn_starts" {

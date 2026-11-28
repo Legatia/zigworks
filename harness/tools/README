@@ -75,6 +75,11 @@ Dev tools for the desk's avatar. Not shipped; harness doesn't use them.
       parts; --write-fixture
       rewrites src/testdata/avatar/tiny-head.bin (the Zig tests' head).
 
+  test-app-pages.mjs
+      node checks for the app pages' scripts that keep asking for the
+      inbox (apps/common/shell.js, apps/inbox/app.js): a page out of view
+      asks for nothing, and asks at once when it is back.
+
 Run them from harness/:
 
   sh tools/fetch-desk-assets.sh DATA/desk-assets

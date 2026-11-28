@@ -135,6 +135,13 @@ jobs:
             echo "::error::harness (browser): ${line:0:500}"
           done
       - run: zig build browser-test -Doptimize=ReleaseSafe
+      # the pages' scripts that need no browser (the runner's node): the
+      # head's arithmetic, and that an app page out of view asks for nothing
+      - if: runner.os == 'Linux'
+        run: |
+          node --version
+          node tools/test-avatar.mjs
+          node tools/test-app-pages.mjs
 
   # harness-desk, the desk's macOS app: the one piece built with the
   # system's own libraries (Cocoa, WebKit), so it has a job of its own. Its

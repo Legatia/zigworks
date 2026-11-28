@@ -98,6 +98,12 @@
       });
   }
 
-  load();
-  setInterval(load, 3000);
+  // a page out of view asks for nothing; back in view it asks at once
+  function poll() {
+    if (!document.hidden) load();
+  }
+
+  poll();
+  setInterval(poll, 3000);
+  document.addEventListener("visibilitychange", poll);
 })();
