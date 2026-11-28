@@ -165,7 +165,7 @@ test "a_key_field_in_a_message_is_ignored" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const m = parse(a, "{\"setup\": {\"provider\": \"anthropic\", \"model\": \"claude-opus-4-8\", \"key\": \"sk-test-not-a-key\"}, \"key\": \"sk-test-not-a-key\"}").?;
+    const m = parse(a, "{\"setup\": {\"provider\": \"anthropic\", \"model\": \"claude-haiku-5-5\", \"key\": \"sk-test-not-a-key\"}, \"key\": \"sk-test-not-a-key\"}").?;
     const f = m.setup.?;
     inline for (@typeInfo(setup.Form).@"struct".field_names) |name| {
         const v = @field(f, name);

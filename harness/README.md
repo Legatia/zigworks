@@ -129,7 +129,7 @@ routes, which no provider has), then store the key. For Anthropic, with
 the names the desk app's setup writes:
 
 ```
-harness config set model.provider anthropic model.model claude-opus-4-8 model.memory_model claude-haiku-4-5 model.worker_model claude-haiku-4-5
+harness config set model.provider anthropic model.model claude-haiku-5-5 model.memory_model claude-haiku-4-5 model.worker_model claude-haiku-4-5
 harness secret add anthropic
 ```
 

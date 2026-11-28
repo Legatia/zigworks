@@ -2301,7 +2301,9 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8, from_owner: bool
         if ((try withoutThinking(a, reply.blocks)).len == 0) {
             // thinking counts toward max_tokens: the owner can raise it
             const cut_thinking = reply.blocks.len > 0 and std.mem.eql(u8, reply.stop_reason, "max_tokens");
-            result.ended_by = try r.gpa.dupe(u8, if (cut_thinking) "The model reached its output limit (max_tokens) while thinking, before it answered." else "The model gave an empty answer.");
+            // a provider's own check can decline a request with an answer that has nothing in it
+            const declined = std.mem.eql(u8, reply.stop_reason, "refusal");
+            result.ended_by = try r.gpa.dupe(u8, if (cut_thinking) "The model reached its output limit (max_tokens) while thinking, before it answered." else if (declined) "The provider declined this request (stop_reason: refusal)." else "The model gave an empty answer.");
             break;
         }
         try keep(tn, .{ .role = .assistant, .blocks = reply.blocks });
@@ -5387,6 +5389,22 @@ test "a_reply_cut_off_while_the_model_was_thinking_says_so" {
     const r1 = try f.say("hello");
     defer freeResult(&f.run, r1);
     try t.expectEqualStrings("The model reached its output limit (max_tokens) while thinking, before it answered.", r1.text);
+}
+
+test "a_request_the_provider_declined_says_so" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    // a decline arrives as an answer (HTTP 200) with nothing in it
+    try f.e.script(1, "{\"content\":[],\"stop_reason\":\"refusal\",\"stop_details\":{\"category\":null},\"usage\":{\"input_tokens\":10,\"output_tokens\":0}}");
+    try f.e.script(2, model.textReply("Hello."));
+    const r1 = try f.say("hello");
+    defer freeResult(&f.run, r1);
+    try t.expectEqualStrings("The provider declined this request (stop_reason: refusal).", r1.text);
+    // the next message is answered as usual
+    const r2 = try f.say("hello?");
+    defer freeResult(&f.run, r2);
+    try t.expectEqualStrings("Hello.", r2.text);
 }
 
 test "a_turn_the_model_api_refuses_is_dropped" {

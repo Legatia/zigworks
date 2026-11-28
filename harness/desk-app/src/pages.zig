@@ -346,7 +346,7 @@ test "setup_page_has_the_fields_and_labels" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const page = try html(a, .setup, "", "/Users/me/.local/share/harness", .{ .form = .{ .provider = .anthropic, .model = "claude-opus-4-8" } });
+    const page = try html(a, .setup, "", "/Users/me/.local/share/harness", .{ .form = .{ .provider = .anthropic, .model = "claude-haiku-5-5" } });
     try t.expect(has(page, "<h1>Set up</h1>"));
     for ([_][]const u8{ "Anthropic", "OpenAI", "OpenRouter", "opencode", "omnigate", "Other" }) |label| {
         try t.expect(has(page, try std.fmt.allocPrint(a, ">{s}</option>", .{label})));
@@ -354,7 +354,7 @@ test "setup_page_has_the_fields_and_labels" {
     try t.expect(has(page, "<option value=\"anthropic\" selected>Anthropic</option>"));
     try t.expect(has(page, ">Provider<"));
     try t.expect(has(page, ">Model<"));
-    try t.expect(has(page, "id=\"model\" value=\"claude-opus-4-8\""));
+    try t.expect(has(page, "id=\"model\" value=\"claude-haiku-5-5\""));
     try t.expect(has(page, ">Address<"));
     try t.expect(has(page, ">Format<"));
     try t.expect(has(page, ">Continue</button>"));

@@ -28,9 +28,12 @@ pub const Entry = struct {
 /// own code and README use with each provider (none is named for opencode,
 /// nor for an address of one's own: the owner types it).
 pub const entries = [_]Entry{
-    // claude-opus-4-8: the newest Claude that answers without thinking when a
-    // request doesn't ask for it; harness's requests carry no thinking blocks
-    .{ .id = .anthropic, .label = "Anthropic", .name = "anthropic", .model = "claude-opus-4-8", .helper = "claude-haiku-4-5", .address = false },
+    // claude-haiku-5-5: the owner's choice. It thinks before it answers
+    // unless a request turns that off, and thinking counts toward
+    // max_tokens. The helpers' calls are capped at 100 to 1024 tokens
+    // (trigger checks, gift ideas, summaries, memory), so they stay with
+    // claude-haiku-4-5, which thinks only when a request asks for it
+    .{ .id = .anthropic, .label = "Anthropic", .name = "anthropic", .model = "claude-haiku-5-5", .helper = "claude-haiku-4-5", .address = false },
     .{ .id = .openai, .label = "OpenAI", .name = "openai", .model = "gpt-5", .helper = null, .address = false },
     .{ .id = .openrouter, .label = "OpenRouter", .name = "openrouter", .model = "anthropic/claude-sonnet-4", .helper = null, .address = false },
     .{ .id = .opencode, .label = "opencode", .name = "opencode", .model = "", .helper = null, .address = false },
@@ -386,7 +389,7 @@ test "provider_table_matches_harness" {
     // the usual models, as harness's own code and README use them
     try t.expectEqualStrings("claude-sonnet", entry(.omnigate).model);
     try t.expectEqualStrings("claude-haiku", entry(.omnigate).helper.?);
-    try t.expectEqualStrings("claude-opus-4-8", entry(.anthropic).model);
+    try t.expectEqualStrings("claude-haiku-5-5", entry(.anthropic).model);
     try t.expectEqualStrings("claude-haiku-4-5", entry(.anthropic).helper.?);
     try t.expectEqualStrings("gpt-5", entry(.openai).model);
     try t.expectEqualStrings("anthropic/claude-sonnet-4", entry(.openrouter).model);
@@ -403,9 +406,9 @@ test "config_argv_per_provider" {
     const a = arena.allocator();
     try expectArgv(&.{
         "/b/harness",       "config",          "set",                "model.provider",   "anthropic",
-        "model.model",      "claude-opus-4-8", "model.memory_model", "claude-haiku-4-5", "model.worker_model",
+        "model.model",      "claude-haiku-5-5", "model.memory_model", "claude-haiku-4-5", "model.worker_model",
         "claude-haiku-4-5", "--home",          "/h",
-    }, try configArgv(a, "/b/harness", "/h", .{ .provider = .anthropic, .model = "claude-opus-4-8" }, null, .keep));
+    }, try configArgv(a, "/b/harness", "/h", .{ .provider = .anthropic, .model = "claude-haiku-5-5" }, null, .keep));
     try expectArgv(&.{
         "/b/harness",  "config", "set",                "model.provider", "openai",
         "model.model", "gpt-5",  "model.memory_model", "gpt-5",          "model.worker_model",
@@ -436,7 +439,7 @@ test "helpers_follow_only_on_first_setup_or_a_new_provider" {
     // the same provider, another model: the helpers the owner may have tuned stay
     try expectArgv(&.{ "/b/harness", "config", "set", "model.provider", "openai", "model.model", "gpt-5-mini", "--home", "/h" }, try configArgv(a, "/b/harness", "/h", .{ .provider = .openai, .model = "gpt-5-mini" }, before, .keep));
     // another provider: they follow, since the old ones were the old provider's
-    const moved = try configArgv(a, "/b/harness", "/h", .{ .provider = .anthropic, .model = "claude-opus-4-8" }, before, .keep);
+    const moved = try configArgv(a, "/b/harness", "/h", .{ .provider = .anthropic, .model = "claude-haiku-5-5" }, before, .keep);
     try t.expectEqualStrings("model.memory_model", moved[7]);
     try t.expectEqualStrings("claude-haiku-4-5", moved[8]);
     // a section of one's own named as before: the same provider
@@ -468,7 +471,7 @@ test "problems_name_the_field" {
     try t.expectEqualStrings("Address must start with http:// or https://.", problem(.{ .provider = .other, .model = "m", .url = "127.0.0.1:8080" }).?);
     try t.expect(problem(.{ .provider = .other, .model = "m", .url = " https://gw.example.com/v1 " }) == null);
     // an address is ignored where none is taken
-    try t.expect(problem(.{ .provider = .anthropic, .model = "claude-opus-4-8", .url = "junk" }) == null);
+    try t.expect(problem(.{ .provider = .anthropic, .model = "claude-haiku-5-5", .url = "junk" }) == null);
 }
 
 test "a_hand_made_section_reads_as_other_and_saves_to_it" {
@@ -526,7 +529,7 @@ test "the_private_model_is_read_with_the_values_in_use" {
     const keys = try readKeys(arena.allocator(), "anthropic");
     try t.expectEqual(@as(usize, read_count), keys.len);
     try expectArgv(&.{ "model.private_model", "provider local.api", "provider local.url", "provider local.auth" }, keys[7..]);
-    const u = inUse("anthropic", .{ "claude-opus-4-8", "", "", "", "", "", "", "local:llama3.1:8b", "anthropic", "http://127.0.0.1:11434/v1", "none" });
+    const u = inUse("anthropic", .{ "claude-haiku-5-5", "", "", "", "", "", "", "local:llama3.1:8b", "anthropic", "http://127.0.0.1:11434/v1", "none" });
     try t.expectEqualStrings("local:llama3.1:8b", u.private_model);
     try t.expectEqualStrings("anthropic", u.private_api);
     try t.expectEqualStrings("http://127.0.0.1:11434/v1", u.private_url);
@@ -561,12 +564,12 @@ test "the_private_model_is_written_with_its_section_in_the_same_call" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const before: InUse = .{ .provider = "anthropic", .model = "claude-opus-4-8" };
-    const f: Form = .{ .provider = .anthropic, .model = "claude-opus-4-8", .private_model = " llama3.1:8b ", .private_url = " http://127.0.0.1:11434/v1 ", .private_api = .openai };
+    const before: InUse = .{ .provider = "anthropic", .model = "claude-haiku-5-5" };
+    const f: Form = .{ .provider = .anthropic, .model = "claude-haiku-5-5", .private_model = " llama3.1:8b ", .private_url = " http://127.0.0.1:11434/v1 ", .private_api = .openai };
     try expectArgv(&.{
         "/b/harness",         "config",                "set",
         "model.provider",     "anthropic",             "model.model",
-        "claude-opus-4-8",    "provider local.api",    "openai",
+        "claude-haiku-5-5",    "provider local.api",    "openai",
         "provider local.url", "http://127.0.0.1:11434/v1", "provider local.auth",
         "none",               "model.private_model",   "local:llama3.1:8b",
         "--home",             "/h",
@@ -577,10 +580,10 @@ test "the_private_model_is_written_with_its_section_in_the_same_call" {
     had.private_api = "openai";
     had.private_url = "http://127.0.0.1:11434/v1";
     had.private_auth = "none";
-    const cleared = try configArgv(a, "/b/harness", "/h", .{ .provider = .anthropic, .model = "claude-opus-4-8" }, had, .keep);
-    try expectArgv(&.{ "/b/harness", "config", "set", "model.provider", "anthropic", "model.model", "claude-opus-4-8", "model.private_model", "", "--home", "/h" }, cleared);
+    const cleared = try configArgv(a, "/b/harness", "/h", .{ .provider = .anthropic, .model = "claude-haiku-5-5" }, had, .keep);
+    try expectArgv(&.{ "/b/harness", "config", "set", "model.provider", "anthropic", "model.model", "claude-haiku-5-5", "model.private_model", "", "--home", "/h" }, cleared);
     // none before and none now: nothing about it
-    const plain = try configArgv(a, "/b/harness", "/h", .{ .provider = .anthropic, .model = "claude-opus-4-8" }, before, .keep);
+    const plain = try configArgv(a, "/b/harness", "/h", .{ .provider = .anthropic, .model = "claude-haiku-5-5" }, before, .keep);
     for (plain) |w| try t.expect(std.mem.indexOf(u8, w, "private") == null and std.mem.indexOf(u8, w, "local") == null);
     // config.ini's own (another provider's model): never written, whatever the form says
     var theirs = before;

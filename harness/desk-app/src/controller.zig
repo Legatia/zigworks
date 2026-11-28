@@ -1263,7 +1263,7 @@ fn expectWords(want: []const []const u8, got: []const []const u8) !void {
 }
 
 const own_bin = "/Applications/harness-desk.app/Contents/MacOS/harness";
-const anthropic_form: setup.Form = .{ .provider = .anthropic, .model = "claude-opus-4-8" };
+const anthropic_form: setup.Form = .{ .provider = .anthropic, .model = "claude-haiku-5-5" };
 
 fn builtin(r: *Rig, msg: bridge.Message) ![]const Effect {
     return r.ev(.{ .message = .{ .msg = msg, .source = .builtin } });
@@ -1283,7 +1283,7 @@ test "no_config_shows_the_form" {
     const v = viewOf(fx).?;
     try t.expectEqual(pages.Mode.first, v.mode);
     try t.expectEqual(setup.Provider.anthropic, v.form.provider);
-    try t.expectEqualStrings("claude-opus-4-8", v.form.model);
+    try t.expectEqualStrings("claude-haiku-5-5", v.form.model);
     try t.expect(!v.busy);
     try t.expectEqual(State.setup, r.c.state);
     try t.expect(r.c.showingBuiltin());
@@ -1322,7 +1322,7 @@ test "continue_asks_the_key_then_runs_init_config_and_stores_it" {
     // from here a setup left half done is set up again at the next start
     try t.expectEqual(@as(?bool, true), markOf(c3));
     const s2 = stepOf(c3).?;
-    try expectWords(&.{ own_bin, "config", "set", "model.provider", "anthropic", "model.model", "claude-opus-4-8", "model.memory_model", "claude-haiku-4-5", "model.worker_model", "claude-haiku-4-5", "--home", "/data/harness" }, s2.argv);
+    try expectWords(&.{ own_bin, "config", "set", "model.provider", "anthropic", "model.model", "claude-haiku-5-5", "model.memory_model", "claude-haiku-4-5", "model.worker_model", "claude-haiku-4-5", "--home", "/data/harness" }, s2.argv);
     try t.expect(r.c.holdsKey());
     const c4 = try r.ev(.{ .stepped = .{ .gen = s2.gen, .ok = true } });
     const st = storeOf(c4).?;
@@ -1567,7 +1567,7 @@ test "the_key_is_asked_again_only_when_chosen_or_new" {
     for ([_]struct { setup.Form, bool }{
         .{ .{ .provider = .openai, .model = "gpt-5" }, false },
         .{ .{ .provider = .openai, .model = "gpt-5", .replace = true }, true },
-        .{ .{ .provider = .anthropic, .model = "claude-opus-4-8" }, true },
+        .{ .{ .provider = .anthropic, .model = "claude-haiku-5-5" }, true },
     }) |case| {
         var r: Rig = .initOwn(own_bin);
         defer r.deinit();
@@ -1617,7 +1617,7 @@ test "cancelling_the_key_of_a_new_provider_leaves_config_ini_alone" {
     var r: Rig = .initOwn(own_bin);
     defer r.deinit();
     _ = try toChange(&r, .{ .provider = "openai", .model = "gpt-5" });
-    _ = askOf(try builtin(&r, .{ .setup = .{ .provider = .anthropic, .model = "claude-opus-4-8" } })).?;
+    _ = askOf(try builtin(&r, .{ .setup = .{ .provider = .anthropic, .model = "claude-haiku-5-5" } })).?;
     const fx = try r.ev(.{ .key = .cancelled });
     try t.expect(stepOf(fx) == null and storeOf(fx) == null);
     try t.expectEqualStrings("Cancelled. Nothing was changed.", noteOf(fx).?);

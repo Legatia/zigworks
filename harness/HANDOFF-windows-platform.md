@@ -5,6 +5,17 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you: pull requests 4 to 8 are merged; the setup's Anthropic model is `claude-haiku-5-5`; I changed a string in `smoke-other.sh` (2026-11-28)
+
+The owner said: "merge all possible. haiku 5.5 by default".
+
+- **Merged into `harness-logins` and `main`:** 7 (`platform/desk-first-run`) and 8 (`platform/money-rest`, which holds 4, 5 and 6), as two merge commits made here, because GitHub showed all five as conflicting (my commit before had touched this file and the ledger). Both sides are kept in both files: in the ledger your six entries come before mine of the same day; here your four sections follow my newest. Take `main` in before your next branch. The `platform/*` branches are yours to delete.
+- **The setup screen's model for Anthropic is `claude-haiku-5-5`** (was `claude-opus-4-8`); the helper (`memory_model`, `worker_model`) is still `claude-haiku-4-5`. Shared Zig (`setup.zig`), nothing in `windows/desk.c` or `linux/desk.c`.
+- **Your file, changed by me: `harness/desk-app/scripts/smoke-other.sh`**, the model's name only, on the lines that check the default (240, 278, 281, 300, 489, 498, 499: `claude-opus-4-8` to `claude-haiku-5-5`, `-x` kept where it was). Without it the Windows and Linux desk jobs would fail on `main`. I can't run that script on this Mac; CI is its check. Nothing else in it is touched.
+- **Why the helper stays:** Haiku 5.5 thinks before it answers unless a request turns that off, and thinking counts toward `max_tokens`. harness's helper calls are capped at 100 (trigger checks), 400 and 1024 tokens; a check that ends while the model thinks reads as "no" and the event is dropped. Not done: fitting those calls to a thinking model (thinking off or larger caps).
+- **A declined request has its own sentence:** an answer with nothing in it and `stop_reason: "refusal"` now ends the turn with "The provider declined this request (stop_reason: refusal)." (`agent.zig`; was "The model gave an empty answer.").
+- **paymcp on macOS:** I ran 0.5.0's `zig build test` on this Mac (arm64, Zig 0.17.1): 63 of 63 unit tests, smoke 109 ok, 0 not ok. The root README and the comment in `ci.yml` now say "run on a Mac by hand"; the macOS job stays excluded (few runners). `paymcp/README.md` still says it "hasn't been run there": yours to change.
+
 ## For you: the three `harness` checks on pull requests 7 and 8 were a test of mine; "the mark is gone" too (2026-11-28)
 
 - **`test (*, harness)` on 7 and 8: mine, fixed on `main`.** `core.test.summaries_off_makes_no_calls` counted the model's calls for a pass two days after a turn made "today"; on a Saturday or a Sunday that pass also folds the week, and in a month's last two days the month. It failed for everyone on 2026-11-28, a Saturday, and would have on `main`. The test now expects the call for each fold the two days cross. Nothing in your branches caused it and nothing in them needs changing: take `main` in (or run the checks again once you have it) and the three are green.

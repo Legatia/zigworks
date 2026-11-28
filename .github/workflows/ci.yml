@@ -32,7 +32,7 @@ jobs:
         # wait ~15 min for one are cancelled: homemcp, carcloud, mailmcp and
         # calmcp (checked on a Mac by hand; their macOS code is the libc link)
         # run on Linux and Windows only, leaving the macOS runners to the rest.
-        # paymcp too (not yet run on a Mac; the same libc link)
+        # paymcp too (its tests were run on a Mac by hand, once, on 0.5.0; the same libc link)
         exclude:
           - { os: macos-15, project: homemcp }
           - { os: macos-15, project: carcloud }

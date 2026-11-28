@@ -237,7 +237,7 @@ wait_page 1
 probe options "Array.prototype.map.call(document.querySelectorAll('#provider option'), function (o) { return o.textContent; }).join(',')"
 expect_probe "Anthropic,OpenAI,OpenRouter,opencode,omnigate,Other" "Provider offers Anthropic, OpenAI, OpenRouter, opencode, omnigate and Other"
 probe model "document.getElementById('model').value"
-expect_probe '"claude-opus-4-8"' "Model starts with Anthropic's usual one"
+expect_probe '"claude-haiku-5-5"' "Model starts with Anthropic's usual one"
 probe fields "[document.querySelectorAll('input[type=password]').length, document.getElementById('address-row').hidden, document.getElementById('api-row').hidden].join(',')"
 expect_probe '"0,true,true"' "no key field on the page; no Address or Format for Anthropic"
 cmd "js $(js_provider omnigate)"
@@ -275,10 +275,10 @@ if [ -e "$HP/state/setup-unfinished" ]; then ok "an unfinished first setup is ma
 
 # harness refusing the key: its own line; the next start shows Set up again
 : > "$HP/fake-refuse-secret"
-cmd "js $(js_set model claude-opus-4-8) $js_continue"
+cmd "js $(js_set model claude-haiku-5-5) $js_continue"
 expect_again "ask key Anthropic key" 3 "the key is asked for again"
 cmd "key fill"
-expect_log "step $OWN config set model.provider anthropic model.model claude-opus-4-8" "Continue again runs config set"
+expect_log "step $OWN config set model.provider anthropic model.model claude-haiku-5-5" "Continue again runs config set"
 if [ "$(count "$TP/log" "init --home")" = 1 ]; then ok "harness init isn't run again"; else not_ok "harness init isn't run again"; fi
 expect_log "store $OWN secret add anthropic --stdin --home $H" "the key goes to harness secret add anthropic --stdin"
 wait_page 8
@@ -297,7 +297,7 @@ expect_log "key-sheet fill secure=1" "the test build types its fake key into the
 expect_log "store $OWN secret add anthropic --stdin --home $H" "it goes to harness secret add anthropic --stdin"
 expect_fake "secret add anthropic (17 bytes)" "harness gets it on its input"
 if [ "$(tr -d '\r\n' < "$HP/fake-store/anthropic" 2> /dev/null)" = "$FAKE_KEY" ]; then ok "the stored key is the one typed"; else not_ok "the stored key is the one typed"; fi
-if grep -qF '"model.provider": "anthropic"' "$HP/fake-settings.json" && grep -qF '"model.model": "claude-opus-4-8"' "$HP/fake-settings.json"; then ok "config.ini has the provider and model"; else not_ok "config.ini has the provider and model"; fi
+if grep -qF '"model.provider": "anthropic"' "$HP/fake-settings.json" && grep -qF '"model.model": "claude-haiku-5-5"' "$HP/fake-settings.json"; then ok "config.ini has the provider and model"; else not_ok "config.ini has the provider and model"; fi
 expect_log "mark off" "the setup is finished"
 if [ -e "$HP/state/setup-unfinished" ]; then not_ok "the mark is gone"; else ok "the mark is gone"; fi
 
@@ -486,7 +486,7 @@ cmd "menu provider"
 expect_log "read ok=1" "Provider and key… reads the values in use"
 wait_page $((setups + 1))
 probe inuse "[document.querySelector('h1').textContent, document.getElementById('provider').value, document.getElementById('model').value, !!document.getElementById('replace'), document.getElementById('replace').checked].join('|')"
-expect_probe "Provider and key|anthropic|claude-opus-4-8|true|false" "it opens with the values in use, the key not asked for unless chosen"
+expect_probe "Provider and key|anthropic|claude-haiku-5-5|true|false" "it opens with the values in use, the key not asked for unless chosen"
 cmd "js $(js_provider openai)"
 probe switch "document.getElementById('model').value"
 expect_probe '"gpt-5"' "another provider brings its own model"
@@ -495,8 +495,8 @@ if wait_count "$HP/fake.log" "enter ok" $((enters + 1)) 15; then ok "Cancel goes
 asks=$(count "$TP/log" "ask key")
 cmd "menu provider"
 wait_page $((setups + 2))
-cmd "js $(js_set model claude-opus-4-8-x) $js_continue"
-expect_log "step $OWN config set model.provider anthropic model.model claude-opus-4-8-x --home $H" "a new model alone: config set, the helpers left as they are"
+cmd "js $(js_set model claude-haiku-5-5-x) $js_continue"
+expect_log "step $OWN config set model.provider anthropic model.model claude-haiku-5-5-x --home $H" "a new model alone: config set, the helpers left as they are"
 expect_log "alert Saved | harness is running: send /reload to use it." "config set's own line says what the change waits for"
 if wait_count "$HP/fake.log" "enter ok" $((enters + 2)) 15; then ok "then the desk again"; else not_ok "then the desk again"; fi
 if [ "$(count "$TP/log" "ask key")" = "$asks" ]; then ok "the key isn't asked for again unless chosen"; else not_ok "the key isn't asked for again unless chosen"; fi
