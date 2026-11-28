@@ -367,6 +367,7 @@ pub const Client = struct {
             conn.reader.bodyReader(buf, .none, 0)
         else
             conn.reader.bodyReader(buf, head.transfer_encoding, head.content_length);
+        if (head.transfer_encoding == .none) resp.content_length = head.content_length;
         return resp;
     }
 };
@@ -393,6 +394,8 @@ pub const Response = struct {
     content_type_len: usize = 0,
     /// The answer's retry-after, in seconds, when it gave one.
     retry_after_s: ?u32 = null,
+    /// The body's length, when the answer announced one.
+    content_length: ?u64 = null,
     /// Where a redirect points (its Location header, as sent), when the
     /// answer has one.
     location: ?[]u8 = null,

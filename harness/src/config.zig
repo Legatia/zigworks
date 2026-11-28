@@ -14,7 +14,7 @@ pub const Error = error{ BadConfig, OutOfMemory };
 
 /// What `parse` refuses besides a bad line: the `[provider NAME]`
 /// sections' problems, which `reason` says.
-pub const ParseError = Error || error{ BadProvider, BadHeader, ProviderNeedsApiAndUrl, UnknownProvider, BadVoice, BadVoiceAgent, BadDesk, SpeechOnlyModel, BadPrivateModel, BadProxy, BadClient };
+pub const ParseError = Error || error{ BadProvider, BadHeader, ProviderNeedsApiAndUrl, UnknownProvider, BadVoice, BadVoiceAgent, BadDesk, SpeechOnlyModel, BadPrivateModel, BadProxy, BadClient, BadMedia };
 
 pub const Config = struct {
     model: Model = .{},
@@ -24,6 +24,7 @@ pub const Config = struct {
     memory: Memory = .{},
     agents: Agents = .{},
     browser: Browser = .{},
+    media: Media = .{},
     money: Money = .{},
     apps: Apps = .{},
     inbox: Inbox = .{},
@@ -111,6 +112,30 @@ pub const Config = struct {
         /// Chrome or Chromium; empty: look in the usual places.
         path: []const u8 = "",
         seconds: u32 = 30,
+    };
+    /// What the `download` tool works with (README: Media).
+    pub const Media = struct {
+        /// yt-dlp; empty: next to harness, then on PATH.
+        ytdlp: []const u8 = "",
+        /// ffmpeg; empty: on PATH.
+        ffmpeg: []const u8 = "",
+        /// Where files land: a folder in the workspace.
+        dir: []const u8 = "media",
+        /// Most one file may be, in MiB.
+        max_mb: u32 = 200,
+        /// Tallest picture asked for.
+        max_height: u32 = 1080,
+        /// Longest one call may take.
+        seconds: u32 = 900,
+        /// A cookies.txt handed to yt-dlp; empty: none.
+        cookies: []const u8 = "",
+        /// A browser whose cookie store yt-dlp reads; empty: none.
+        cookies_from_browser: []const u8 = "",
+        /// gallery-dl, for photo posts and galleries; empty: next to
+        /// harness, then on PATH.
+        gallerydl: []const u8 = "",
+        /// Most files one call may save.
+        max_items: u32 = 10,
     };
     /// For MCP tools listed under `money =` in mcp.ini. Caps are in the
     /// units of the tool's amount field; 0 means no cap.
@@ -438,6 +463,13 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
             for (l) |ch| if (!std.ascii.isLower(ch)) return error.BadVoice;
         }
     }
+    const md = cfg.media;
+    if (md.max_mb < 1 or md.max_mb > 4096 or md.max_height < 144 or md.max_height > 4320 or md.seconds < 10 or md.seconds > 7200) return error.BadMedia;
+    if (md.max_items < 1 or md.max_items > 100) return error.BadMedia;
+    if (!mediaDir(md.dir) or !mediaBrowser(md.cookies_from_browser)) return error.BadMedia;
+    // handed to yt-dlp and gallery-dl as arguments, or started: none of
+    // them may read as an option
+    for ([_][]const u8{ md.ytdlp, md.gallerydl, md.ffmpeg, md.cookies }) |p| if (p.len > 0 and p[0] == '-') return error.BadMedia;
     const dk = cfg.desk;
     if (!avatarName(dk.avatar)) return error.BadDesk;
     if (!std.mem.eql(u8, dk.speak, "off") and !std.mem.eql(u8, dk.speak, "browser")) {
@@ -450,6 +482,27 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
         }
     }
     return cfg;
+}
+
+/// `[media] dir`: one or more plain names (a-z, A-Z, 0-9, `.`, `-`, `_`)
+/// with `/` between them; no `.` or `..` part, not absolute.
+pub fn mediaDir(dir: []const u8) bool {
+    if (dir.len == 0 or dir.len > 200) return false;
+    var parts = std.mem.splitScalar(u8, dir, '/');
+    while (parts.next()) |part| {
+        if (part.len == 0 or std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, "..")) return false;
+        for (part) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '.' or ch == '-' or ch == '_')) return false;
+    }
+    return true;
+}
+
+/// The browsers yt-dlp reads cookies from (`--cookies-from-browser`).
+pub const media_browsers = [_][]const u8{ "brave", "chrome", "chromium", "edge", "firefox", "opera", "safari", "vivaldi", "whale" };
+
+fn mediaBrowser(name: []const u8) bool {
+    if (name.len == 0) return true;
+    for (media_browsers) |b| if (std.mem.eql(u8, name, b)) return true;
+    return false;
 }
 
 /// An avatar's folder name in `avatars/`: a-z, 0-9 and -, 1 to 32.
@@ -562,6 +615,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.BadClient => "[client NAME]: NAME is a-z, 0-9, - and _ (at most 32, at most 16 clients); its keys are servers (names from mcp.ini, separated by commas), token (a stored secret's name) and money (on or off)",
         error.SpeechOnlyModel => "api = gemini is for speech only for now ([desk] speak); a model needs a provider with api = anthropic or openai",
         error.BadPrivateModel => "[model] private_model = PROVIDER:MODEL, where PROVIDER is a preset or a [provider NAME] section with api = anthropic or openai (the provider's name is required here, so that a mistyped one is never read as a model of the default provider)",
+        error.BadMedia => "[media] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 4096; max_height = 144 to 4320; seconds = 10 to 7200; max_items = 1 to 100; cookies_from_browser = brave, chrome, chromium, edge, firefox, opera, safari, vivaldi or whale; ytdlp, gallerydl, ffmpeg and cookies are paths (not starting with -)",
         error.BadDesk => "[desk] avatar = a folder name in avatars/ (a-z, 0-9, -); speak = off, browser, openai, gemini, or a [provider NAME] with api = openai or gemini; speak_model and speak_voice are that provider's (unset: its default)",
         else => null,
     };
@@ -1034,6 +1088,18 @@ pub const defaults_ini =
     \\; path = /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
     \\seconds = 30
     \\
+    \\[media]                             ; the download tool (README: Media)
+    \\; ytdlp = /opt/homebrew/bin/yt-dlp   ; for pages with a video on them; default: next to harness, then on PATH
+    \\; gallerydl = /opt/homebrew/bin/gallery-dl ; for photo posts and galleries; default: next to harness, then on PATH
+    \\; ffmpeg = /opt/homebrew/bin/ffmpeg  ; joins picture and sound, records a live stream; default: on PATH
+    \\dir = media                         ; a folder in the workspace
+    \\max_mb = 200                        ; per file, 1 to 4096
+    \\max_height = 1080                   ; lines of picture at most, 144 to 4320
+    \\seconds = 900                       ; per call, 10 to 7200
+    \\max_items = 10                      ; files per call at most, 1 to 100
+    \\; cookies = /path/to/cookies.txt    ; hands yt-dlp and gallery-dl these sign-ins
+    \\; cookies_from_browser = firefox    ; they read that browser's cookie store: brave, chrome, chromium, edge, firefox, opera, safari, vivaldi, whale
+    \\
     \\[money]                             ; MCP tools listed under money = in mcp.ini
     \\max_per_call = 0                    ; in the tool's amount units; 0 = no cap
     \\max_per_day = 0                     ; everything spent in a day, yours and routines'
@@ -1117,7 +1183,7 @@ pub const rules_example =
     \\# Gate rules: allow | ask | deny, a tool, a pattern (* matches anything).
     \\# A matching deny always wins; otherwise the first matching line decides;
     \\# otherwise the tool's default: shell, fetch, browse, web, login,
-    \\# skill_save, mcp (MCP tools, matched as "mcp SERVER/TOOL INPUT") and
+    \\# download, skill_save, mcp (MCP tools, matched as "mcp SERVER/TOOL INPUT") and
     \\# write_file to a path with a part starting with "." (.git/config,
     \\# .npmrc: programs read those as settings) ask; money tools are asked
     \\# every time, whatever the rules; the others are allowed.
@@ -1441,6 +1507,79 @@ test "agents_browser_and_money_sections" {
     try t.expectEqual(500, c.money.max_per_day);
     try t.expect(c.money.scheduled);
     _ = try parse(arena.allocator(), defaults_ini);
+}
+
+test "media_section_reads_its_limits_and_refuses_what_is_out_of_range" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const d = try parse(a, "");
+    try t.expectEqualStrings("", d.media.ytdlp);
+    try t.expectEqualStrings("", d.media.ffmpeg);
+    try t.expectEqualStrings("media", d.media.dir);
+    try t.expectEqual(200, d.media.max_mb);
+    try t.expectEqual(1080, d.media.max_height);
+    try t.expectEqual(900, d.media.seconds);
+    try t.expectEqualStrings("", d.media.cookies);
+    try t.expectEqualStrings("", d.media.cookies_from_browser);
+    try t.expectEqualStrings("", d.media.gallerydl);
+    try t.expectEqual(10, d.media.max_items);
+    try t.expect(std.mem.indexOf(u8, defaults_ini, "\nmax_items = 10 ") != null);
+    try t.expect(std.mem.indexOf(u8, defaults_ini, "\n; gallerydl = ") != null);
+    // the file harness writes says the same, and shows the section
+    try t.expectEqualDeep(d.media, (try parse(a, defaults_ini)).media);
+    try t.expect(std.mem.indexOf(u8, defaults_ini, "\n[media]") != null);
+
+    const c = try parse(a, "[media]\nytdlp = /opt/bin/yt-dlp\nffmpeg = /opt/bin/ffmpeg\ndir = in/media.d\nmax_mb = 4096\nmax_height = 144\nseconds = 7200\ncookies = /home/me/My Cookies/cookies.txt\ncookies_from_browser = firefox\n");
+    try t.expectEqualStrings("/opt/bin/yt-dlp", c.media.ytdlp);
+    try t.expectEqualStrings("/opt/bin/ffmpeg", c.media.ffmpeg);
+    try t.expectEqualStrings("in/media.d", c.media.dir);
+    try t.expectEqual(4096, c.media.max_mb);
+    try t.expectEqual(144, c.media.max_height);
+    try t.expectEqual(7200, c.media.seconds);
+    try t.expectEqualStrings("/home/me/My Cookies/cookies.txt", c.media.cookies);
+    try t.expectEqualStrings("firefox", c.media.cookies_from_browser);
+    _ = try parse(a, "[media]\nmax_mb = 1\nmax_height = 4320\nseconds = 10\ncookies_from_browser = safari\n");
+    const g = try parse(a, "[media]\ngallerydl = /opt/bin/gallery-dl\nmax_items = 100\n");
+    try t.expectEqualStrings("/opt/bin/gallery-dl", g.media.gallerydl);
+    try t.expectEqual(100, g.media.max_items);
+    try t.expectEqual(1, (try parse(a, "[media]\nmax_items = 1\n")).media.max_items);
+
+    for ([_][]const u8{
+        "[media]\nmax_mb = 0\n",
+        "[media]\nmax_mb = 4097\n",
+        "[media]\nmax_height = 143\n",
+        "[media]\nmax_height = 4321\n",
+        "[media]\nseconds = 9\n",
+        "[media]\nseconds = 7201\n",
+        // a folder in the workspace, by plain names
+        "[media]\ndir = /srv/media\n",
+        "[media]\ndir = ../media\n",
+        "[media]\ndir = a/../b\n",
+        "[media]\ndir = a//b\n",
+        "[media]\ndir = media/\n",
+        "[media]\ndir = my media\n",
+        "[media]\ndir = C:\\media\n",
+        "[media]\ndir = .\n",
+        // a browser yt-dlp reads cookies from, by its name alone
+        "[media]\ncookies_from_browser = netscape\n",
+        "[media]\ncookies_from_browser = Firefox\n",
+        "[media]\ncookies_from_browser = firefox:Profile 1\n",
+        // a program is a path or a name, never an option
+        "[media]\nytdlp = --exec\n",
+        "[media]\nffmpeg = -i\n",
+        "[media]\ncookies = --cookies\n",
+        "[media]\ngallerydl = --exec\n",
+        "[media]\nmax_items = 0\n",
+        "[media]\nmax_items = 101\n",
+    }) |text| {
+        t.expectError(error.BadMedia, parse(a, text)) catch |e| {
+            std.debug.print("not refused: {s}\n", .{text});
+            return e;
+        };
+    }
+    try t.expect(reason(error.BadMedia) != null);
+    try t.expectError(error.BadConfig, parse(a, "[media]\nheight = 720\n"));
 }
 
 test "budgets_are_read_from_money" {

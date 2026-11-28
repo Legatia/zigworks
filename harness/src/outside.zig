@@ -160,10 +160,11 @@ pub fn startLabel(owner: bool, start: []const []const u8) []const u8 {
 }
 
 /// Whether a logged call's output is outside text (by the tool's name as
-/// the log has it): pages, search, the browser, history, helpers' answers
-/// and MCP servers' results but the home's and the car's.
+/// the log has it): pages, search, the browser, a download's answer (a
+/// title, a file's name), history, helpers' answers and MCP servers'
+/// results but the home's and the car's.
 pub fn outsideTool(tool: []const u8) bool {
-    for ([_][]const u8{ "fetch", "browse", "search", "web", "history", "delegate" }) |x| if (std.mem.eql(u8, tool, x)) return true;
+    for ([_][]const u8{ "fetch", "browse", "search", "download", "web", "history", "delegate" }) |x| if (std.mem.eql(u8, tool, x)) return true;
     const sep = std.mem.indexOf(u8, tool, "__") orelse return false;
     return roleOf(tool[0..sep], &.{}) != .home;
 }
@@ -197,6 +198,12 @@ test "the_line_names_three_and_counts_the_rest" {
     try t.expectEqual(3, s.shown.len);
     try t.expectEqual(2, s.more);
     try t.expectEqual(0, split(&.{"a"}).more);
+}
+
+test "a_download_s_answer_is_outside_text_in_the_log" {
+    // its title and file name are a stranger's words: never summarised
+    for ([_][]const u8{ "fetch", "browse", "search", "download", "web", "delegate" }) |x| try std.testing.expect(outsideTool(x));
+    for ([_][]const u8{ "shell", "read_file", "recall", "send" }) |x| try std.testing.expect(!outsideTool(x));
 }
 
 test "outside_names_are_short_single_lines" {

@@ -2227,6 +2227,7 @@ fn doctorEnv(app: *App) doctor.Env {
         .path_var = app.env.get("PATH") orelse "/usr/local/bin:/usr/bin:/bin",
         .home_var = app.env.get(if (builtin.os.tag == .windows) "USERPROFILE" else "HOME") orelse "",
         .system_vars = util.pickVars(app.arena, app.env, util.system_var_names) catch &.{},
+        .exe_dir = std.process.executableDirPathAlloc(app.io, app.arena) catch "",
         .now_s = util.nowSeconds(app.io),
     };
 }

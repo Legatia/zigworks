@@ -49,6 +49,31 @@ pub const Env = struct {
     /// Unix seconds by which fetch, search and browse must be over (the
     /// turn's end); 0: only their own limits.
     deadline_s: i64 = 0,
+    /// What `download` works with ([media] in config.ini).
+    media: Media = .{},
+};
+
+pub const Media = struct {
+    /// yt-dlp, for a page with a video on it; empty: none found.
+    ytdlp: []const u8 = "",
+    /// ffmpeg, with which yt-dlp joins picture and sound; empty: none.
+    ffmpeg: []const u8 = "",
+    /// Where files land: a folder in the workspace.
+    dir: []const u8 = "media",
+    /// Most one file may be.
+    max_bytes: u64 = 200 << 20,
+    /// Tallest picture asked of yt-dlp.
+    max_height: u32 = 1080,
+    /// Longest one call may take.
+    seconds: u32 = 900,
+    /// A cookies.txt and a browser's name for yt-dlp and gallery-dl;
+    /// empty: none.
+    cookies: []const u8 = "",
+    cookies_from_browser: []const u8 = "",
+    /// gallery-dl, for a photo post or a gallery; empty: none found.
+    gallerydl: []const u8 = "",
+    /// Most files one call may save.
+    max_items: u32 = 10,
 };
 
 pub const Output = struct { text: []const u8, is_error: bool = false };
@@ -69,6 +94,7 @@ pub fn defs() []const model.ToolDef {
         .{ .name = "fetch", .description = "Fetch a web page or API over http(s) with GET. Pages come back as readable text (headings, lists, tables, links), in parts: a long page says where the next part starts.", .schema_json = "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"start\":{\"type\":\"integer\",\"description\":\"where to continue a long page\"}},\"required\":[\"url\"]}" },
         .{ .name = "browse", .description = "Like fetch, but the page is first rendered by a headless browser, for pages built by JavaScript. Slower; use fetch first.", .schema_json = "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"start\":{\"type\":\"integer\"}},\"required\":[\"url\"]}" },
         .{ .name = "search", .description = "Search the web. Returns titles, links and snippets.", .schema_json = "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}" },
+        .{ .name = "download", .description = "Save a media file to the workspace: an image, audio or video file's own address, or a page with a video on it (YouTube, X, TikTok, Instagram, Bilibili, Vimeo, Reddit and many others; needs yt-dlp installed). Returns the path in the workspace of each file saved. audio: the sound alone; height: at most this many lines of picture; count: up to this many files of a playlist, a channel or a gallery (default 1); images: true for a photo post or a gallery (needs gallery-dl installed); live: record this many seconds of a stream that is live now (needs ffmpeg).", .schema_json = "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"audio\":{\"type\":\"boolean\"},\"height\":{\"type\":\"integer\"},\"count\":{\"type\":\"integer\"},\"images\":{\"type\":\"boolean\"},\"live\":{\"type\":\"integer\"}},\"required\":[\"url\"]}" },
         .{ .name = "recall", .description = "Search your memory of the owner for these words.", .schema_json = "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}" },
         .{ .name = "remember", .description = "Save a short fact about the owner or their wishes for later conversations.", .schema_json = "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}" },
     };
@@ -80,7 +106,7 @@ pub fn mainArg(arena: std.mem.Allocator, tool: gate.Tool, input_json: []const u8
     const key = switch (tool) {
         .shell => "command",
         .read_file, .write_file => "path",
-        .fetch, .browse => "url",
+        .fetch, .browse, .download => "url",
         .search, .recall => "query",
         // the words, or the run (history.gateArg); people.gateArg
         .history, .people => return error.NotHere,
@@ -133,6 +159,7 @@ fn runRaw(env: Env, arena: std.mem.Allocator, tool: gate.Tool, input_json: []con
         .fetch => fetch(env, arena, arg, startOf(arena, input_json)),
         .browse => browse(env, arena, arg, startOf(arena, input_json)),
         .search => search(env, arena, arg),
+        .download => download(env, arena, arg, input_json),
         // the agent reads the log itself
         .history => error.NotHere,
         .recall, .remember, .delegate, .skill, .skill_save, .mcp, .money, .web, .login => error.NotHere,
@@ -426,6 +453,12 @@ pub fn get(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, raw_url: []
 
 /// `get`, every hop over by `until`'s deadline, and ended by its stop.
 pub fn getUntil(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, raw_url: []const u8, headers: []const std.http.Header, max: usize, redirect: ?Redirect, until: Until) !Got {
+    return getHops(gpa, io, arena, raw_url, headers, max, redirect, until, null);
+}
+
+/// `getUntil`; with a `sink`, an answer that is a media file goes to it
+/// (see `Sink`) and no body is read into memory.
+fn getHops(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, raw_url: []const u8, headers: []const std.http.Header, max: usize, redirect: ?Redirect, until: Until, sink: ?*Sink) !Got {
     // the address as the gate read it (see url.zig): the host it decided
     // on is the one reached
     var cur = url_mod.parse(arena, raw_url) catch |e| return if (e == error.OutOfMemory) e else error.BadUrl;
@@ -435,7 +468,7 @@ pub fn getUntil(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, raw_ur
     var hops: u8 = 0;
     while (true) {
         if (until.stopped()) return error.Stopped;
-        var g = try getOne(gpa, io, arena, cur, hdrs, max, until);
+        var g = try getOne(gpa, io, arena, cur, hdrs, max, until, sink);
         g.got.redirects = hops;
         const loc = g.location orelse return g.got;
         const to = resolveUrl(arena, cur.href, loc) catch {
@@ -503,9 +536,9 @@ fn resolveUrl(arena: std.mem.Allocator, base: []const u8, loc: []const u8) ![]co
 /// location.
 const One = struct { got: Got, location: ?[]const u8 };
 
-fn getOne(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, u: url_mod.Url, headers: []const std.http.Header, max: usize, until: Until) !One {
-    // a hop gets what is left of the turn, no more
-    var total_ms: u32 = 120_000;
+fn getOne(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, u: url_mod.Url, headers: []const std.http.Header, max: usize, until: Until, sink: ?*Sink) !One {
+    // a hop gets what is left of the turn, no more; a file its own time
+    var total_ms: u32 = if (sink) |s| s.seconds *| 1000 else 120_000;
     if (until.leftMs(io)) |left| {
         if (left <= 0) return error.TimeUp;
         total_ms = @intCast(@min(left, total_ms));
@@ -521,6 +554,11 @@ fn getOne(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, u: url_mod.U
         // a redirect's own body is not wanted
         return .{ .got = .{ .status = resp.status, .content_type = ct, .body = "", .truncated = false, .url = u.href, .retry_after_s = resp.retry_after_s }, .location = try arena.dupe(u8, l) };
     };
+    if (sink) |s| {
+        // a file goes to the folder; anything else is not read at all
+        if (resp.status >= 200 and resp.status < 300 and isMedia(ct, u.target)) try s.take(arena, &resp, u.target, ct, until);
+        return .{ .got = .{ .status = resp.status, .content_type = ct, .body = "", .truncated = false, .url = u.href, .retry_after_s = resp.retry_after_s }, .location = null };
+    }
     var body: std.ArrayList(u8) = .empty;
     var truncated = false;
     while (resp.next() catch |e| return cutShort(e, io, until)) |part| {
@@ -678,6 +716,682 @@ fn search(env: Env, arena: std.mem.Allocator, query: []const u8) !Output {
     }
     if (out.items.len == 0) return .{ .text = "no results" };
     return .{ .text = capText(arena, try mask(arena, env.secrets, out.items, true), env.tool_output_bytes) };
+}
+
+// ---- download ----
+
+/// Extensions a file's address is taken for media by, when its content
+/// type says nothing (`application/octet-stream`).
+const media_exts = [_][]const u8{ "mp4", "m4v", "mov", "webm", "mkv", "avi", "flv", "mp3", "m4a", "aac", "ogg", "oga", "opus", "wav", "flac", "jpg", "jpeg", "png", "gif", "webp", "avif", "heic", "bmp", "svg" };
+
+fn hasMediaExt(name: []const u8) bool {
+    const dot = std.mem.lastIndexOfScalar(u8, name, '.') orelse return false;
+    for (media_exts) |m| if (std.ascii.eqlIgnoreCase(name[dot + 1 ..], m)) return true;
+    return false;
+}
+
+/// The last part of an address's path, as it is written (`%20` and all).
+fn lastPart(target: []const u8) []const u8 {
+    var path = target;
+    if (std.mem.indexOfAny(u8, path, "?#")) |i| path = path[0..i];
+    return if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| path[i + 1 ..] else path;
+}
+
+/// A content type without its parameters.
+fn bareType(ct: []const u8) []const u8 {
+    const end = std.mem.indexOfScalar(u8, ct, ';') orelse ct.len;
+    return std.mem.trim(u8, ct[0..end], " \t");
+}
+
+/// Whether an answer of this content type, from this address, is a media
+/// file to save. A playlist of parts is not: it names files, it isn't one.
+fn isMedia(ct: []const u8, target: []const u8) bool {
+    if (std.ascii.findIgnoreCase(ct, "mpegurl") != null or std.ascii.findIgnoreCase(ct, "dash+xml") != null) return false;
+    for ([_][]const u8{ "image/", "audio/", "video/" }) |p| if (std.ascii.startsWithIgnoreCase(ct, p)) return true;
+    const bare = bareType(ct);
+    if (std.ascii.eqlIgnoreCase(bare, "application/octet-stream") or std.ascii.eqlIgnoreCase(bare, "binary/octet-stream")) return hasMediaExt(lastPart(target));
+    return false;
+}
+
+/// The extension a content type stands for.
+fn typeExt(ct: []const u8) []const u8 {
+    const known = [_][2][]const u8{
+        .{ "image/jpeg", ".jpg" },      .{ "image/png", ".png" },        .{ "image/gif", ".gif" },
+        .{ "image/webp", ".webp" },     .{ "image/avif", ".avif" },      .{ "image/svg+xml", ".svg" },
+        .{ "video/mp4", ".mp4" },       .{ "video/webm", ".webm" },      .{ "video/quicktime", ".mov" },
+        .{ "video/x-matroska", ".mkv" }, .{ "audio/mpeg", ".mp3" },       .{ "audio/mp4", ".m4a" },
+        .{ "audio/aac", ".aac" },       .{ "audio/ogg", ".ogg" },        .{ "audio/opus", ".opus" },
+        .{ "audio/wav", ".wav" },       .{ "audio/x-wav", ".wav" },      .{ "audio/flac", ".flac" },
+        .{ "audio/webm", ".webm" },
+    };
+    const bare = bareType(ct);
+    for (known) |k| if (std.ascii.eqlIgnoreCase(bare, k[0])) return k[1];
+    return ".bin";
+}
+
+/// Names Windows keeps for devices, whatever follows the first dot.
+fn isReserved(name: []const u8) bool {
+    const stem = name[0 .. std.mem.indexOfScalar(u8, name, '.') orelse name.len];
+    for ([_][]const u8{ "con", "prn", "aux", "nul" }) |r| if (std.ascii.eqlIgnoreCase(stem, r)) return true;
+    if (stem.len == 4 and stem[3] >= '1' and stem[3] <= '9') {
+        return std.ascii.eqlIgnoreCase(stem[0..3], "com") or std.ascii.eqlIgnoreCase(stem[0..3], "lpt");
+    }
+    return false;
+}
+
+/// The name a file from this address is saved under: the address's last
+/// part in letters, digits, `.`, `-` and `_` (anything else becomes `_`),
+/// with the content type's extension when it has none of a media file's;
+/// 100 bytes at most. Never empty, never hidden, never a path.
+pub fn fileName(arena: std.mem.Allocator, target: []const u8, ct: []const u8) ![]const u8 {
+    const last = lastPart(target);
+    var name: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < last.len) {
+        var ch = last[i];
+        i += 1;
+        if (ch == '%' and i + 2 <= last.len) {
+            const hi = std.fmt.charToDigit(last[i], 16) catch 255;
+            const lo = std.fmt.charToDigit(last[i + 1], 16) catch 255;
+            if (hi < 16 and lo < 16) {
+                ch = hi * 16 + lo;
+                i += 2;
+            }
+        }
+        try name.append(arena, if (std.ascii.isAlphanumeric(ch) or ch == '.' or ch == '-' or ch == '_') ch else '_');
+    }
+    var out: []const u8 = std.mem.trimStart(u8, name.items, ".");
+    if (out.len == 0) out = "file";
+    if (!hasMediaExt(out)) out = try std.mem.concat(arena, u8, &.{ out, typeExt(ct) });
+    return boundName(arena, out);
+}
+
+/// A file's name as another program chose it, in the same plain letters:
+/// what gallery-dl saved a picture under.
+fn plainName(arena: std.mem.Allocator, raw: []const u8) ![]const u8 {
+    const name = try arena.dupe(u8, raw);
+    for (name) |*ch| {
+        if (!(std.ascii.isAlphanumeric(ch.*) or ch.* == '.' or ch.* == '-' or ch.* == '_')) ch.* = '_';
+    }
+    const out = std.mem.trimStart(u8, name, ".");
+    return boundName(arena, if (out.len == 0) "file" else out);
+}
+
+/// The end of naming a file: never a name the system keeps for itself,
+/// 100 bytes at most with its extension kept.
+fn boundName(arena: std.mem.Allocator, name: []const u8) ![]const u8 {
+    var out = name;
+    if (isReserved(out)) out = try std.mem.concat(arena, u8, &.{ "_", out });
+    if (out.len > 100) {
+        const dot = std.mem.lastIndexOfScalar(u8, out, '.') orelse out.len;
+        const ext = if (out.len - dot <= 10) out[dot..] else "";
+        out = try std.mem.concat(arena, u8, &.{ out[0 .. 100 - ext.len], ext });
+    }
+    return out;
+}
+
+/// A length in seconds as `m:ss`, or `h:mm:ss` from an hour on.
+pub fn lengthText(buf: []u8, seconds: f64) []const u8 {
+    const s: u64 = if (seconds > 0 and seconds < 1e9) @intFromFloat(seconds) else 0;
+    const h = s / 3600;
+    const m = s % 3600 / 60;
+    const sec = s % 60;
+    return (if (h > 0)
+        std.fmt.bufPrint(buf, "{d}:{d:0>2}:{d:0>2}", .{ h, m, sec })
+    else
+        std.fmt.bufPrint(buf, "{d}:{d:0>2}", .{ m, sec })) catch "";
+}
+
+/// A file's size for the answer: "11 bytes", "1.6 KB", "12.4 MB".
+fn sizeText(arena: std.mem.Allocator, n: u64) ![]const u8 {
+    if (n < 1024) return std.fmt.allocPrint(arena, "{d} bytes", .{n});
+    const f: f64 = @floatFromInt(n);
+    if (n < 1 << 20) return std.fmt.allocPrint(arena, "{d:.1} KB", .{f / 1024});
+    if (n < 1 << 30) return std.fmt.allocPrint(arena, "{d:.1} MB", .{f / (1 << 20)});
+    return std.fmt.allocPrint(arena, "{d:.1} GB", .{f / (1 << 30)});
+}
+
+/// Gives the finished `part` its name in `dir`: `name`, or `stem-2.ext`
+/// and so on when that is taken. Never over what is there.
+fn place(arena: std.mem.Allocator, io: Io, dir: Io.Dir, part: []const u8, name: []const u8) ![]const u8 {
+    const dot = std.mem.lastIndexOfScalar(u8, name, '.') orelse name.len;
+    var n: u32 = 1;
+    while (n < 1000) : (n += 1) {
+        const cand = if (n == 1) name else try std.fmt.allocPrint(arena, "{s}-{d}{s}", .{ name[0..dot], n, name[dot..] });
+        dir.renamePreserve(part, dir, cand, io) catch |e| switch (e) {
+            error.PathAlreadyExists => continue,
+            error.OperationUnsupported => {
+                // no rename here that keeps what is there: look first
+                if (dir.statFile(io, cand, .{ .follow_symlinks = false })) |_| continue else |_| {}
+                try dir.rename(part, dir, cand, io);
+                return cand;
+            },
+            else => return e,
+        };
+        return cand;
+    }
+    return error.PathAlreadyExists;
+}
+
+/// Where the body of a media file goes: straight to a file in the media
+/// folder, never through memory. While it arrives its name ends in
+/// `.part`; one that is too big or breaks off is deleted.
+const Sink = struct {
+    io: Io,
+    /// The media folder: absolute, and there.
+    dir: []const u8,
+    max_bytes: u64,
+    /// Longest the request may take.
+    seconds: u32,
+    result: Result = .none,
+
+    const Result = union(enum) {
+        /// The answer was not a media file.
+        none,
+        saved: struct { name: []const u8, bytes: u64 },
+        /// Over `max_bytes`: by the length it announced, or (null) by
+        /// what came.
+        too_big: ?u64,
+        failed: anyerror,
+    };
+
+    fn take(s: *Sink, arena: std.mem.Allocator, resp: *http.Response, target: []const u8, ct: []const u8, until: Until) !void {
+        if (resp.content_length) |n| if (n > s.max_bytes) {
+            s.result = .{ .too_big = n };
+            return;
+        };
+        const name = try fileName(arena, target, ct);
+        s.result = s.write(arena, resp, name, until) catch |e| switch (e) {
+            error.Stopped, error.TimeUp, error.OutOfMemory => |x| return x,
+            else => .{ .failed = e },
+        };
+    }
+
+    fn write(s: *Sink, arena: std.mem.Allocator, resp: *http.Response, name: []const u8, until: Until) !Result {
+        var dir = try Io.Dir.cwd().openDir(s.io, s.dir, .{});
+        defer dir.close(s.io);
+        var rnd: [3]u8 = undefined;
+        s.io.random(&rnd);
+        const hex = std.fmt.bytesToHex(rnd, .lower);
+        const part = try std.fmt.allocPrint(arena, "{s}.{s}.part", .{ name, &hex });
+        var f = try dir.createFile(s.io, part, .{ .exclusive = true });
+        // closed before it is deleted or renamed (Windows needs that)
+        var kept = false;
+        defer if (!kept) dir.deleteFile(s.io, part) catch {};
+        var open = true;
+        defer if (open) f.close(s.io);
+        var bytes: u64 = 0;
+        while (resp.next() catch |e| return cutShort(e, s.io, until)) |chunk| {
+            bytes += chunk.len;
+            if (bytes > s.max_bytes) return .{ .too_big = null };
+            try f.writeStreamingAll(s.io, chunk);
+        }
+        f.close(s.io);
+        open = false;
+        const final = try place(arena, s.io, dir, part, name);
+        kept = true;
+        return .{ .saved = .{ .name = final, .bytes = bytes } };
+    }
+};
+
+/// Saves what is at `url` to the media folder: a media file by harness
+/// itself, anything else by yt-dlp when there is one.
+fn download(env: Env, arena: std.mem.Allocator, url: []const u8, input_json: []const u8) !Output {
+    const m = env.media;
+    const v = jv.parse(arena, input_json);
+    const images = jv.boolean(jv.get(v, "images")) orelse false;
+    var ask: Ask = .{ .audio = jv.boolean(jv.get(v, "audio")) orelse false, .height = jv.int(jv.get(v, "height")) };
+    if (jv.int(jv.get(v, "count"))) |n| if (n > 1) {
+        ask.cut = n > m.max_items;
+        ask.count = if (ask.cut) m.max_items else @intCast(n);
+    };
+    // live is yt-dlp's: so many seconds of a stream, one file
+    if (!images) if (jv.int(jv.get(v, "live"))) |secs| {
+        if (m.ffmpeg.len == 0) return .{ .text = "live needs ffmpeg, which was not found: install it, or set [media] ffmpeg in config.ini", .is_error = true };
+        // the call ends after [media] seconds: the file has to be whole by then
+        if (m.seconds <= live_spare) return .{ .text = try std.fmt.allocPrint(arena, "live needs [media] seconds over {d}; it is {d}", .{ live_spare, m.seconds }), .is_error = true };
+        const most = m.seconds - live_spare;
+        if (secs < 1 or secs > most) return .{ .text = try std.fmt.allocPrint(arena, "live is a number of seconds from 1 to {d} ([media] seconds less {d})", .{ most, live_spare }), .is_error = true };
+        ask.live = @intCast(secs);
+        ask.count = 1;
+        ask.cut = false;
+    };
+
+    // the folder, made if it is not there, and looked at again once it is:
+    // a link in its place must not lead a file out of the workspace
+    const outside: Output = .{ .text = try std.fmt.allocPrint(arena, "the media folder ({s}) leads out of the workspace; nothing was saved", .{m.dir}), .is_error = true };
+    const first = gate.confined(arena, env.io, env.workspace, m.dir) catch |e| return if (e == error.OutsideWorkspace) outside else e;
+    Io.Dir.cwd().createDirPath(env.io, first.path) catch |e|
+        return .{ .text = try std.fmt.allocPrint(arena, "the media folder ({s}) could not be made: {s}", .{ m.dir, @errorName(e) }), .is_error = true };
+    const cf = gate.confined(arena, env.io, env.workspace, m.dir) catch |e| return if (e == error.OutsideWorkspace) outside else e;
+    const limit = try sizeText(arena, m.max_bytes);
+
+    var sink: Sink = .{ .io = env.io, .dir = cf.path, .max_bytes = m.max_bytes, .seconds = m.seconds };
+    var why_not: []const u8 = "";
+    if (getHops(env.gpa, env.io, arena, url, &.{}, 0, env.redirect, limitsOf(env), &sink)) |g| {
+        var head: std.ArrayList(u8) = .empty;
+        try head.print(arena, "status {d}", .{g.status});
+        if (g.redirects > 0) try head.print(arena, " from {s} (after {d} redirect{s})", .{ g.url, g.redirects, if (g.redirects == 1) "" else "s" });
+        // a refused redirect ends it: yt-dlp would follow it unasked
+        if (g.stopped) |st| return .{ .text = try std.fmt.allocPrint(arena, "{s}: the redirect to {s} was not followed: {s}", .{ head.items, st.to, st.why }), .is_error = true };
+        switch (sink.result) {
+            .saved => |s| {
+                var out: std.ArrayList(u8) = .empty;
+                try out.print(arena, "saved {s}/{s} ({s})", .{ cf.rel, s.name, try sizeText(arena, s.bytes) });
+                if (g.redirects > 0) try out.print(arena, "\nfrom: {s}", .{g.url});
+                return .{ .text = out.items };
+            },
+            .too_big => |known| return .{ .text = if (known) |n|
+                try std.fmt.allocPrint(arena, "not saved: the file is {s}, over the limit of {s} ([media] max_mb)", .{ try sizeText(arena, n), limit })
+            else
+                try std.fmt.allocPrint(arena, "not saved: the file is over the limit of {s} ([media] max_mb)", .{limit}), .is_error = true },
+            .failed => |e| return .{ .text = try std.fmt.allocPrint(arena, "the download broke off ({s}); nothing was kept", .{@errorName(e)}), .is_error = true },
+            .none => why_not = try std.fmt.allocPrint(arena, "not a media file ({s}, {s})", .{ head.items, if (g.content_type.len > 0) g.content_type else "no content type" }),
+        }
+    } else |e| switch (e) {
+        error.Stopped, error.TimeUp, error.OutOfMemory, error.BadUrl => return e,
+        // yt-dlp may still know the address (a site that answers only it)
+        else => why_not = try std.fmt.allocPrint(arena, "the address did not answer ({s})", .{@errorName(e)}),
+    }
+    if (images) {
+        if (m.gallerydl.len == 0) return .{ .text = try std.fmt.allocPrint(arena, "{s}. A photo post or a gallery needs gallery-dl, which was not found: install it, or set [media] gallerydl in config.ini", .{why_not}), .is_error = true };
+        return gallery(env, arena, url, cf, ask.count, ask.cut);
+    }
+    if (m.ytdlp.len == 0) return .{ .text = try std.fmt.allocPrint(arena, "{s}. A page with a video on it needs yt-dlp, which was not found: install it, or set [media] ytdlp in config.ini", .{why_not}), .is_error = true };
+    return ytdlp(env, arena, url, cf, ask);
+}
+
+/// What a call asks of yt-dlp.
+const Ask = struct {
+    audio: bool = false,
+    height: ?i64 = null,
+    /// Files at most; over 1, a list's first so many.
+    count: u32 = 1,
+    /// More was asked than `[media] max_items`.
+    cut: bool = false,
+    /// Seconds of a running stream to record; null: a running stream is
+    /// left out.
+    live: ?u32 = null,
+};
+
+/// The seconds of a call a live recording may not use: what is left is
+/// for finding the stream and closing the file.
+const live_spare = 60;
+
+/// How yt-dlp says what it saved: one line a file, tabs between its
+/// parts, each part JSON (the file's path, its length in seconds, its
+/// title).
+const ytdlp_mark = "harness-media";
+const ytdlp_print = "after_move:" ++ ytdlp_mark ++ "\t%(filepath)j\t%(duration)j\t%(title)j";
+/// And whether what it found is a stream that is live now: said before
+/// its filter leaves such a stream out.
+const live_mark = "harness-live";
+const live_print = "pre_process:" ++ live_mark ++ "\t%(is_live)j";
+
+/// How a media program's run ended.
+const Ran = struct {
+    /// In `runChild`'s words: "exit code 0", "[time limit reached]", …
+    ended: []const u8,
+    /// All it printed.
+    printed: []const u8,
+    /// The time it had.
+    seconds: u32,
+    /// That time was what the turn had left, not `[media] seconds`.
+    by_turn: bool,
+
+    fn ok(r: Ran) bool {
+        return std.mem.eql(u8, r.ended, "exit code 0");
+    }
+    fn stopped(r: Ran) bool {
+        return std.mem.eql(u8, r.ended, "[stopped by the owner]");
+    }
+    fn timeUp(r: Ran) bool {
+        return std.mem.eql(u8, r.ended, "[time limit reached]");
+    }
+};
+
+const Run = union(enum) { not_started: anyerror, ran: Ran };
+
+/// Runs yt-dlp or gallery-dl in the media folder `cwd` to its end, to a
+/// stop, or to the call's time limit. No shell; the reduced environment
+/// shell commands get, without the folders' variables.
+fn runMedia(env: Env, arena: std.mem.Allocator, argv: []const []const u8, cwd: []const u8) !Run {
+    // its own time, and never past the turn's end
+    var seconds = env.media.seconds;
+    var by_turn = false;
+    if (limitsOf(env).leftMs(env.io)) |left| {
+        if (left <= 0) return error.TimeUp;
+        const left_s = @divFloor(left + 999, 1000);
+        if (left_s < seconds) {
+            seconds = @intCast(left_s);
+            by_turn = true;
+        }
+    }
+    var run_env = env;
+    run_env.shell_seconds = seconds;
+    // enough for all it prints without a progress bar
+    run_env.tool_output_bytes = 256 << 10;
+
+    var vars = std.process.Environ.Map.init(arena);
+    for (env.system_vars) |x| try vars.put(x.name, x.value);
+    try vars.put("PATH", env.path_var);
+    if (env.home.len > 0) try vars.put("HOME", env.home);
+    try vars.put("LANG", "C.UTF-8");
+    try vars.put("TERM", "dumb");
+    var job = proc.Job.create();
+    defer job.close();
+    var child = std.process.spawn(env.io, .{
+        .argv = argv,
+        .cwd = .{ .path = cwd },
+        .environ_map = &vars,
+        .stdin = .ignore,
+        .stdout = .pipe,
+        .stderr = .pipe,
+        .pgid = if (is_windows) null else 0,
+        .start_suspended = is_windows,
+        .create_no_window = true,
+    }) catch |e| return .{ .not_started = e };
+    job.adopt(&child);
+    const out = try runChild(run_env, arena, &child, &job);
+    // runChild's first line says how it ended
+    const nl = std.mem.indexOfScalar(u8, out.text, '\n') orelse out.text.len;
+    return .{ .ran = .{ .ended = out.text[0..nl], .printed = out.text[@min(nl + 1, out.text.len)..], .seconds = seconds, .by_turn = by_turn } };
+}
+
+/// `[media] max_mb` as yt-dlp and gallery-dl take it.
+fn sizeArg(arena: std.mem.Allocator, max_bytes: u64) ![]const u8 {
+    if (max_bytes % (1 << 20) == 0) return std.fmt.allocPrint(arena, "{d}M", .{max_bytes >> 20});
+    return std.fmt.allocPrint(arena, "{d}", .{max_bytes});
+}
+
+/// A title a stranger wrote, for the answer: 200 bytes of it at most, no
+/// control characters.
+fn titleText(arena: std.mem.Allocator, title: []const u8) ![]const u8 {
+    const shown = try arena.dupe(u8, util.cut(title, 200));
+    for (shown) |*ch| {
+        if (ch.* < 0x20 or ch.* == 0x7f) ch.* = ' ';
+    }
+    return shown;
+}
+
+/// yt-dlp for `url`, saving into the media folder `cf`: one file, or a
+/// list's first `ask.count`. A fixed list of arguments, the address after
+/// `--`; its own configuration is not read.
+fn ytdlp(env: Env, arena: std.mem.Allocator, url: []const u8, cf: gate.Confined, ask: Ask) !Output {
+    const m = env.media;
+    const href = (url_mod.parse(arena, url) catch |e| return if (e == error.OutOfMemory) e else error.BadUrl).href;
+    const with_ffmpeg = m.ffmpeg.len > 0;
+    var h = m.max_height;
+    if (ask.height) |x| if (x > 0 and x < h) {
+        h = @intCast(x);
+    };
+
+    var argv: std.ArrayList([]const u8) = .empty;
+    try argv.appendSlice(arena, &.{ m.ytdlp, "--ignore-config" });
+    if (ask.count > 1) {
+        try argv.appendSlice(arena, &.{ "--yes-playlist", "--playlist-items", try std.fmt.allocPrint(arena, "1:{d}", .{ask.count}) });
+    } else try argv.appendSlice(arena, &.{ "--no-playlist", "--playlist-items", "1" });
+    if (ask.live) |secs| {
+        // ffmpeg takes the stream and ends by itself: after so long, and
+        // before the file is over the limit
+        try argv.appendSlice(arena, &.{ "--downloader", "ffmpeg", "--downloader-args", try std.fmt.allocPrint(arena, "ffmpeg_o:-t {d} -fs {d}", .{ secs, m.max_bytes - m.max_bytes / 16 }) });
+    } else {
+        // a stream that is live now has no end to wait for
+        try argv.appendSlice(arena, &.{ "--match-filters", "!is_live" });
+    }
+    try argv.appendSlice(arena, &.{
+        "--no-progress",    "--no-cache-dir",                  "--no-mtime", "--restrict-filenames",
+        "--trim-filenames", "120",
+        "--max-filesize",   try sizeArg(arena, m.max_bytes),
+        "-P",               cf.path,
+        "-o",               "%(extractor)s-%(id)s.%(ext)s",
+    });
+    if (ask.audio) {
+        // the sound alone; with ffmpeg, taken out of a file that has both
+        try argv.appendSlice(arena, &.{ "-f", "ba/b", "-S", "aext:m4a" });
+        if (with_ffmpeg) try argv.append(arena, "-x");
+    } else if (with_ffmpeg) {
+        try argv.appendSlice(arena, &.{ "-S", try std.fmt.allocPrint(arena, "res:{d},vext:mp4,aext:m4a", .{h}) });
+    } else {
+        // nothing to join picture and sound with: one file that has both
+        try argv.appendSlice(arena, &.{ "-f", "b", "-S", try std.fmt.allocPrint(arena, "res:{d},vext:mp4", .{h}) });
+    }
+    if (with_ffmpeg) try argv.appendSlice(arena, &.{ "--ffmpeg-location", m.ffmpeg });
+    if (m.cookies.len > 0) try argv.appendSlice(arena, &.{ "--cookies", m.cookies });
+    if (m.cookies_from_browser.len > 0) try argv.appendSlice(arena, &.{ "--cookies-from-browser", m.cookies_from_browser });
+    if (ask.live == null) try argv.appendSlice(arena, &.{ "--print", live_print });
+    try argv.appendSlice(arena, &.{ "--print", ytdlp_print, "--no-simulate", "--", href });
+
+    const ran = switch (try runMedia(env, arena, argv.items, cf.path)) {
+        .not_started => |e| return .{ .text = try std.fmt.allocPrint(arena, "yt-dlp could not be started ({s}): {s}", .{ @errorName(e), m.ytdlp }), .is_error = true },
+        .ran => |r| r,
+    };
+    if (ran.stopped()) return .{ .text = "stopped by the owner", .is_error = true };
+    if (ran.timeUp() and ran.by_turn) return error.TimeUp;
+
+    // its lines for us, and beside them what it said
+    const Item = struct { path: []const u8, length: ?f64, title: []const u8 };
+    var items: std.ArrayList(Item) = .empty;
+    var is_live = false;
+    var said: std.ArrayList(u8) = .empty;
+    var lines = std.mem.splitScalar(u8, ran.printed, '\n');
+    next: while (lines.next()) |raw| {
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        if (std.mem.startsWith(u8, line, live_mark ++ "\t")) {
+            if (jv.boolean(jv.parse(arena, line[live_mark.len + 1 ..])) orelse false) is_live = true;
+            continue;
+        }
+        if (!std.mem.startsWith(u8, line, ytdlp_mark ++ "\t")) {
+            try said.appendSlice(arena, raw);
+            try said.append(arena, '\n');
+            continue;
+        }
+        var parts = std.mem.splitScalar(u8, line[ytdlp_mark.len + 1 ..], '\t');
+        const path = jv.str(jv.parse(arena, parts.next() orelse "")) orelse continue;
+        for (items.items) |it| if (std.mem.eql(u8, it.path, path)) continue :next;
+        // "NA" when the platform doesn't say
+        const length = jv.num(jv.parse(arena, parts.next() orelse ""));
+        try items.append(arena, .{ .path = path, .length = length, .title = jv.str(jv.parse(arena, parts.rest())) orelse "" });
+    }
+    const tail = lastLines(said.items, 2000);
+    const limit = try sizeText(arena, m.max_bytes);
+
+    var out: std.ArrayList(u8) = .empty;
+    if (items.items.len == 0) {
+        if (ran.timeUp()) return .{ .text = try std.fmt.allocPrint(arena, "not finished after {d} s ([media] seconds)", .{ran.seconds}), .is_error = true };
+        if (!ran.ok()) {
+            try out.print(arena, "yt-dlp failed ({s}):\n{s}", .{ ran.ended, tail });
+        } else try out.print(arena, "nothing was saved{s}{s}", .{ if (tail.len > 0) ":\n" else "", tail });
+        if (is_live) {
+            if (m.seconds > live_spare) {
+                try out.print(arena, "\nThis is a stream that is live now: call again with live (seconds, 1 to {d}) to record that much of it.", .{m.seconds - live_spare});
+            } else try out.appendSlice(arena, "\nThis is a stream that is live now.");
+        } else if (m.gallerydl.len > 0) try out.appendSlice(arena, "\nFor a photo post or a gallery, call again with images: true.");
+        return .{ .text = out.items, .is_error = true };
+    }
+
+    // only a file in the media folder is ours, and only one within the limit
+    var dir = try Io.Dir.cwd().openDir(env.io, cf.path, .{});
+    defer dir.close(env.io);
+    const one = items.items.len == 1;
+    const Kept = struct { base: []const u8, size: u64, length: ?f64, title: []const u8 };
+    var kept: std.ArrayList(Kept) = .empty;
+    var notes: std.ArrayList(u8) = .empty;
+    for (items.items) |it| {
+        const base = std.fs.path.basename(it.path);
+        const folder = std.fs.path.dirname(it.path) orelse "";
+        const inside = std.mem.eql(u8, folder, cf.path) or blk: {
+            const a = Io.Dir.cwd().realPathFileAlloc(env.io, folder, arena) catch break :blk false;
+            const b = Io.Dir.cwd().realPathFileAlloc(env.io, cf.path, arena) catch break :blk false;
+            break :blk std.mem.eql(u8, a, b);
+        };
+        if (!inside) {
+            if (one) return .{ .text = try std.fmt.allocPrint(arena, "yt-dlp saved a file outside the media folder; it was left where it is: {s}", .{it.path}), .is_error = true };
+            try notes.print(arena, "\nnot kept: yt-dlp saved a file outside the media folder; it was left where it is: {s}", .{it.path});
+            continue;
+        }
+        const st = dir.statFile(env.io, base, .{ .follow_symlinks = false }) catch null;
+        if (st == null or st.?.kind != .file) {
+            if (one) return .{ .text = try std.fmt.allocPrint(arena, "nothing was saved: yt-dlp named {s}, which is not a file in the media folder", .{base}), .is_error = true };
+            try notes.print(arena, "\nnot kept: yt-dlp named {s}, which is not a file in the media folder", .{base});
+            continue;
+        }
+        if (st.?.size > m.max_bytes) {
+            dir.deleteFile(env.io, base) catch {};
+            const size = try sizeText(arena, st.?.size);
+            if (one) return .{ .text = try std.fmt.allocPrint(arena, "not saved: the file is {s}, over the limit of {s} ([media] max_mb); it was deleted", .{ size, limit }), .is_error = true };
+            try notes.print(arena, "\nnot kept: {s} is {s}, over the limit of {s} ([media] max_mb); it was deleted", .{ base, size, limit });
+            continue;
+        }
+        try kept.append(arena, .{ .base = base, .size = st.?.size, .length = it.length, .title = it.title });
+    }
+
+    var buf: [24]u8 = undefined;
+    if (kept.items.len == 0) {
+        try out.appendSlice(arena, "nothing was saved");
+    } else if (kept.items.len == 1) {
+        const k = kept.items[0];
+        try out.print(arena, "saved {s}/{s} ({s})", .{ cf.rel, k.base, try sizeText(arena, k.size) });
+        if (k.title.len > 0) try out.print(arena, "\ntitle: {s}", .{try titleText(arena, k.title)});
+        if (k.length) |secs| try out.print(arena, "\nlength: {s}", .{lengthText(&buf, secs)});
+    } else {
+        try out.print(arena, "saved {d} files", .{kept.items.len});
+        for (kept.items) |k| {
+            try out.print(arena, "\n{s}/{s} ({s})", .{ cf.rel, k.base, try sizeText(arena, k.size) });
+            if (k.length) |secs| try out.print(arena, ", {s}", .{lengthText(&buf, secs)});
+            if (k.title.len > 0) try out.print(arena, ", {s}", .{try titleText(arena, k.title)});
+        }
+    }
+    try out.appendSlice(arena, notes.items);
+    if (ran.timeUp()) {
+        try out.print(arena, "\nnot finished after {d} s ([media] seconds); the rest was not reached", .{ran.seconds});
+    } else if (!ran.ok()) try out.print(arena, "\nyt-dlp ended with {s}:\n{s}", .{ ran.ended, tail });
+    if (ask.cut) try out.print(arena, "\ncount is at most {d} ([media] max_items)", .{m.max_items});
+    return .{ .text = out.items, .is_error = kept.items.len == 0 };
+}
+
+/// gallery-dl for `url`: the pictures of a post or a gallery, `count` of
+/// them at most. It saves into a folder of its own inside the media
+/// folder; what it finished is moved in beside the other files under a
+/// plain name, never over one, and the folder is deleted. A fixed list of
+/// arguments, the address after `--`; its own configuration and cache are
+/// not read.
+fn gallery(env: Env, arena: std.mem.Allocator, url: []const u8, cf: gate.Confined, count: u32, cut: bool) !Output {
+    const m = env.media;
+    const href = (url_mod.parse(arena, url) catch |e| return if (e == error.OutOfMemory) e else error.BadUrl).href;
+    var dir = try Io.Dir.cwd().openDir(env.io, cf.path, .{});
+    defer dir.close(env.io);
+    var rnd: [3]u8 = undefined;
+    env.io.random(&rnd);
+    const stage = try std.fmt.allocPrint(arena, ".gallery-{s}", .{std.fmt.bytesToHex(rnd, .lower)});
+    dir.createDir(env.io, stage, .default_dir) catch |e|
+        return .{ .text = try std.fmt.allocPrint(arena, "the media folder ({s}) could not be written to: {s}", .{ m.dir, @errorName(e) }), .is_error = true };
+    defer dir.deleteTree(env.io, stage) catch {};
+
+    var argv: std.ArrayList([]const u8) = .empty;
+    try argv.appendSlice(arena, &.{
+        m.gallerydl,      "--config-ignore",                                  "--no-mtime",
+        "-o",             "cache.file=null",
+        "-D",             try std.fs.path.join(arena, &.{ cf.path, stage }),
+        "--range",        try std.fmt.allocPrint(arena, "1-{d}", .{count}),
+        "--filesize-max", try sizeArg(arena, m.max_bytes),
+    });
+    if (m.cookies.len > 0) try argv.appendSlice(arena, &.{ "--cookies", m.cookies });
+    if (m.cookies_from_browser.len > 0) try argv.appendSlice(arena, &.{ "--cookies-from-browser", m.cookies_from_browser });
+    try argv.appendSlice(arena, &.{ "--", href });
+
+    const ran = switch (try runMedia(env, arena, argv.items, cf.path)) {
+        .not_started => |e| return .{ .text = try std.fmt.allocPrint(arena, "gallery-dl could not be started ({s}): {s}", .{ @errorName(e), m.gallerydl }), .is_error = true },
+        .ran => |r| r,
+    };
+    if (ran.stopped()) return .{ .text = "stopped by the owner", .is_error = true };
+    if (ran.timeUp() and ran.by_turn) return error.TimeUp;
+
+    // what it finished: a file still on its way ends in .part
+    var names: std.ArrayList([]const u8) = .empty;
+    if (dir.openDir(env.io, stage, .{ .iterate = true })) |opened| {
+        var sd = opened;
+        defer sd.close(env.io);
+        var it = sd.iterate();
+        while (it.next(env.io) catch null) |e| {
+            if (e.kind == .file and !std.mem.endsWith(u8, e.name, ".part")) try names.append(arena, try arena.dupe(u8, e.name));
+        }
+    } else |_| {}
+    std.mem.sort([]const u8, names.items, {}, struct {
+        fn lt(_: void, x: []const u8, y: []const u8) bool {
+            return std.mem.order(u8, x, y) == .lt;
+        }
+    }.lt);
+
+    const limit = try sizeText(arena, m.max_bytes);
+    const Kept = struct { name: []const u8, size: u64 };
+    var kept: std.ArrayList(Kept) = .empty;
+    var notes: std.ArrayList(u8) = .empty;
+    var extra: u32 = 0;
+    for (names.items) |raw| {
+        if (kept.items.len == count) {
+            extra += 1;
+            continue;
+        }
+        const from = try std.fs.path.join(arena, &.{ stage, raw });
+        const st = dir.statFile(env.io, from, .{ .follow_symlinks = false }) catch continue;
+        if (st.kind != .file) continue;
+        const plain = try plainName(arena, raw);
+        if (st.size > m.max_bytes) {
+            try notes.print(arena, "\nnot kept: {s} is {s}, over the limit of {s} ([media] max_mb)", .{ plain, try sizeText(arena, st.size), limit });
+            continue;
+        }
+        const name = place(arena, env.io, dir, from, plain) catch |e| {
+            if (e == error.OutOfMemory) return e;
+            try notes.print(arena, "\nnot kept: {s} could not be moved into the media folder ({s})", .{ plain, @errorName(e) });
+            continue;
+        };
+        try kept.append(arena, .{ .name = name, .size = st.size });
+    }
+
+    // what it said, without its lines for the files in its own folder
+    var said: std.ArrayList(u8) = .empty;
+    var lines = std.mem.splitScalar(u8, ran.printed, '\n');
+    while (lines.next()) |raw| {
+        if (std.mem.indexOf(u8, raw, stage) != null) continue;
+        try said.appendSlice(arena, raw);
+        try said.append(arena, '\n');
+    }
+    const tail = lastLines(said.items, 2000);
+
+    var out: std.ArrayList(u8) = .empty;
+    if (kept.items.len == 0) {
+        if (ran.timeUp()) return .{ .text = try std.fmt.allocPrint(arena, "not finished after {d} s ([media] seconds)", .{ran.seconds}), .is_error = true };
+        if (!ran.ok()) {
+            try out.print(arena, "gallery-dl failed ({s}):\n{s}", .{ ran.ended, tail });
+        } else try out.print(arena, "nothing was saved{s}{s}", .{ if (tail.len > 0) ":\n" else "", tail });
+        try out.appendSlice(arena, notes.items);
+        return .{ .text = out.items, .is_error = true };
+    }
+    if (kept.items.len == 1) {
+        try out.print(arena, "saved {s}/{s} ({s})", .{ cf.rel, kept.items[0].name, try sizeText(arena, kept.items[0].size) });
+    } else {
+        try out.print(arena, "saved {d} files", .{kept.items.len});
+        for (kept.items) |k| try out.print(arena, "\n{s}/{s} ({s})", .{ cf.rel, k.name, try sizeText(arena, k.size) });
+    }
+    try out.appendSlice(arena, notes.items);
+    if (extra == 1) {
+        try out.print(arena, "\n1 more file was not kept: count is {d}", .{count});
+    } else if (extra > 1) try out.print(arena, "\n{d} more files were not kept: count is {d}", .{ extra, count });
+    if (ran.timeUp()) {
+        try out.print(arena, "\nnot finished after {d} s ([media] seconds); the rest was not reached", .{ran.seconds});
+    } else if (!ran.ok()) try out.print(arena, "\ngallery-dl ended with {s}:\n{s}", .{ ran.ended, tail });
+    if (cut) try out.print(arena, "\ncount is at most {d} ([media] max_items)", .{m.max_items});
+    return .{ .text = out.items };
+}
+
+/// The end of `text`, `max` bytes at most, from the start of a line.
+fn lastLines(text: []const u8, max: usize) []const u8 {
+    const s = std.mem.trim(u8, text, " \r\n");
+    if (s.len <= max) return s;
+    const from = s.len - max;
+    const nl = std.mem.indexOfScalarPos(u8, s, from, '\n') orelse return s[from..];
+    return s[nl + 1 ..];
 }
 
 // ---- tests ----
@@ -1240,4 +1954,613 @@ test "browse_renders_through_the_browser" {
     const o = try f.call(.browse, "{\"url\":\"https://example.com/\"}");
     try t.expect(!o.is_error);
     try t.expect(std.mem.indexOf(u8, o.text, "Rendered by script") != null);
+}
+
+// ---- download ----
+
+/// What is in the workspace's media folder, sorted, one name per line.
+fn mediaNames(f: *Fix) ![]const u8 {
+    const a = f.e.arena.allocator();
+    var dir = f.e.tmp.dir.openDir(t.io, "ws/media", .{ .iterate = true }) catch return "";
+    defer dir.close(t.io);
+    var names: std.ArrayList([]const u8) = .empty;
+    var it = dir.iterate();
+    while (try it.next(t.io)) |e| try names.append(a, try a.dupe(u8, e.name));
+    std.mem.sort([]const u8, names.items, {}, struct {
+        fn lt(_: void, x: []const u8, y: []const u8) bool {
+            return std.mem.lessThan(u8, x, y);
+        }
+    }.lt);
+    return std.mem.join(a, "\n", names.items);
+}
+
+fn dl(f: *Fix, url: []const u8, more: []const u8) !Output {
+    return f.call(.download, try std.fmt.allocPrint(f.e.arena.allocator(), "{{\"url\":\"{s}\"{s}}}", .{ url, more }));
+}
+
+/// The stand-in yt-dlp (`harness-fake`, see fake_main.zig).
+fn standIn(f: *Fix) !void {
+    f.env.media.ytdlp = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, f.e.arena.allocator());
+}
+
+/// The arguments the stand-in got for the file it saved as `name`.
+fn argsOf(f: *Fix, name: []const u8) ![]const u8 {
+    const a = f.e.arena.allocator();
+    const text = try f.e.tmp.dir.readFileAlloc(t.io, try std.fmt.allocPrint(a, "ws/media/{s}", .{name}), a, .limited(1 << 20));
+    return std.mem.concat(a, u8, &.{ "\n", text });
+}
+
+/// Whether `args` (from argsOf) has these arguments one after the other.
+fn hasArgs(args: []const u8, want: []const []const u8) bool {
+    var buf: [1024]u8 = undefined;
+    var w: Io.Writer = .fixed(&buf);
+    w.writeByte('\n') catch return false;
+    for (want) |x| w.print("{s}\n", .{x}) catch return false;
+    return std.mem.indexOf(u8, args, w.buffered()) != null;
+}
+
+test "download_saves_a_media_file_under_its_name_and_never_over_another" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const base = try f.e.url();
+    const data: []const u8 = &@as([1600]u8, @splat('J'));
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/cat.jpg", .data = data });
+    const o = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/cat.jpg?size=large", .{base}), "");
+    try t.expectEqualStrings("saved media/cat.jpg (1.6 KB)", o.text);
+    try t.expect(!o.is_error);
+    try t.expectEqualStrings(data, try f.e.tmp.dir.readFileAlloc(t.io, "ws/media/cat.jpg", a, .limited(1 << 20)));
+    // the same address again: beside the first, not over it
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/cat.jpg", .data = "another cat" });
+    const again = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/cat.jpg", .{base}), "");
+    try t.expectEqualStrings("saved media/cat-2.jpg (11 bytes)", again.text);
+    try t.expectEqualStrings(data, try f.e.tmp.dir.readFileAlloc(t.io, "ws/media/cat.jpg", a, .limited(1 << 20)));
+    // and nothing else is left in the folder
+    try t.expectEqualStrings("cat-2.jpg\ncat.jpg", try mediaNames(&f));
+}
+
+test "download_names_by_the_content_type_and_takes_octet_stream_by_the_address" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const base = try f.e.url();
+    f.env.media.dir = "in/media";
+    // no ending in the address: the content type says
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/photo", .data = "PNG" });
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/photo.type", .data = "image/png" });
+    const o = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/photo", .{base}), "");
+    try t.expectEqualStrings("saved in/media/photo.png (3 bytes)", o.text);
+    try t.expectEqualStrings("PNG", try f.e.tmp.dir.readFileAlloc(t.io, "ws/in/media/photo.png", a, .limited(100)));
+    // "some bytes" with a video's ending is a video
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/movie.mp4", .data = "MP4" });
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/movie.mp4.type", .data = "application/octet-stream" });
+    const m = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/movie.mp4", .{base}), "");
+    try t.expectEqualStrings("saved in/media/movie.mp4 (3 bytes)", m.text);
+    // with any other ending it is not, and neither is a list of a stream's parts
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/data.bin", .data = "BIN" });
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/live.m3u8", .data = "#EXTM3U" });
+    for ([_][]const u8{ "data.bin", "live.m3u8" }) |name| {
+        const no = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/{s}", .{ base, name }), "");
+        try t.expect(no.is_error);
+        try t.expect(std.mem.indexOf(u8, no.text, "not a media file") != null);
+    }
+}
+
+test "a_saved_file_gets_a_plain_ascii_name" {
+    var arena_state = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    try t.expectEqualStrings("My_Cat__1_.JPG", try fileName(a, "/a/b/My%20Cat%20(1).JPG?x=1/2", "image/jpeg"));
+    try t.expectEqualStrings("file.png", try fileName(a, "/", "image/png"));
+    try t.expectEqualStrings("file.webm", try fileName(a, "", "video/webm; codecs=vp9"));
+    // an ending that is not a media file's gets the type's after it
+    try t.expectEqualStrings("photo.php.jpg", try fileName(a, "/img/photo.php", "image/jpeg"));
+    try t.expectEqualStrings("blob.bin", try fileName(a, "/blob", "image/x-unheard-of"));
+    // not hidden, no way up, no device name
+    try t.expectEqualStrings("hidden.png", try fileName(a, "/x/.hidden.png", "image/png"));
+    try t.expectEqualStrings("_.._etc_passwd.gif", try fileName(a, "/x/..%2F..%2Fetc%2Fpasswd", "image/gif"));
+    try t.expectEqualStrings("_con.png", try fileName(a, "/x/con.png", "image/png"));
+    // a long name is cut, its ending kept
+    const long = try fileName(a, "/" ++ @as([300]u8, @splat('n')) ++ ".mp4", "video/mp4");
+    try t.expectEqual(100, long.len);
+    try t.expect(std.mem.endsWith(u8, long, "nnn.mp4"));
+}
+
+test "a_length_is_minutes_and_seconds" {
+    var buf: [32]u8 = undefined;
+    try t.expectEqualStrings("3:33", lengthText(&buf, 213));
+    try t.expectEqualStrings("0:07", lengthText(&buf, 7.4));
+    try t.expectEqualStrings("1:02:05", lengthText(&buf, 3725));
+}
+
+test "download_does_not_keep_a_file_over_the_limit" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const base = try f.e.url();
+    f.env.media.max_bytes = 1000;
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/big.mp4", .data = &@as([5000]u8, @splat('x')) });
+    // its length is announced: not started
+    const known = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/big.mp4", .{base}), "");
+    try t.expect(known.is_error);
+    try t.expectEqualStrings("not saved: the file is 4.9 KB, over the limit of 1000 bytes ([media] max_mb)", known.text);
+    try t.expectEqualStrings("", try mediaNames(&f));
+    // not announced: it runs over, and what had arrived is gone
+    const ran = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/big.mp4?chunked=1", .{base}), "");
+    try t.expect(ran.is_error);
+    try t.expectEqualStrings("not saved: the file is over the limit of 1000 bytes ([media] max_mb)", ran.text);
+    try t.expectEqualStrings("", try mediaNames(&f));
+    // one under the limit, its length not announced, is saved whole
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/small.mp4", .data = &@as([900]u8, @splat('y')) });
+    const ok = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/small.mp4?chunked=1", .{base}), "");
+    try t.expectEqualStrings("saved media/small.mp4 (900 bytes)", ok.text);
+}
+
+test "download_of_a_page_without_yt_dlp_says_what_is_missing" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const base = try f.e.url();
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/watch.html", .data = "<html><body><video src=v.mp4></video></body></html>" });
+    const o = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/watch.html", .{base}), "");
+    try t.expect(o.is_error);
+    try t.expectEqualStrings("not a media file (status 200, text/html; charset=utf-8). A page with a video on it needs yt-dlp, which was not found: install it, or set [media] ytdlp in config.ini", o.text);
+    try t.expectEqualStrings("", try mediaNames(&f));
+}
+
+test "download_of_a_page_goes_to_yt_dlp_with_a_fixed_list_of_arguments" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const base = try f.e.url();
+    try standIn(&f);
+    f.env.media.ffmpeg = "/opt/ff/ffmpeg";
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/clip", .data = "<html><body>a video</body></html>" });
+    const url = try std.fmt.allocPrint(a, "{s}/page/clip", .{base});
+    const o = try dl(&f, url, "");
+    try t.expect(std.mem.startsWith(u8, o.text, "saved media/fake-clip.mp4 ("));
+    try t.expect(std.mem.endsWith(u8, o.text, ")\ntitle: A stand-in video\nlength: 3:33"));
+    try t.expect(!o.is_error);
+    const media_dir = try std.fs.path.join(a, &.{ f.env.workspace, "media" });
+    const want = try std.mem.join(a, "\n", &.{
+        "",                                 "--ignore-config",     "--no-playlist",
+        "--playlist-items",                 "1",                   "--match-filters",
+        "!is_live",                         "--no-progress",       "--no-cache-dir",
+        "--no-mtime",                       "--restrict-filenames", "--trim-filenames",
+        "120",                              "--max-filesize",      "200M",
+        "-P",                               media_dir,             "-o",
+        "%(extractor)s-%(id)s.%(ext)s",     "-S",                  "res:1080,vext:mp4,aext:m4a",
+        "--ffmpeg-location",                "/opt/ff/ffmpeg",      "--print",
+        "pre_process:harness-live\t%(is_live)j", "--print",       "after_move:harness-media\t%(filepath)j\t%(duration)j\t%(title)j",
+        "--no-simulate",                    "--",                  url,
+        "",
+    });
+    try t.expectEqualStrings(want, try argsOf(&f, "fake-clip.mp4"));
+}
+
+test "download_passes_sound_height_cookies_and_a_missing_ffmpeg_on_to_yt_dlp" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const base = try f.e.url();
+    try standIn(&f);
+    // no ffmpeg: one file that has picture and sound; nothing to join with
+    const plain = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/plain", .{base}), "");
+    try t.expect(!plain.is_error);
+    var args = try argsOf(&f, "fake-plain.mp4");
+    try t.expect(hasArgs(args, &.{ "-f", "b", "-S", "res:1080,vext:mp4" }));
+    try t.expect(std.mem.indexOf(u8, args, "--ffmpeg-location") == null);
+    try t.expect(std.mem.indexOf(u8, args, "--cookies") == null);
+    // the sound alone, from a file with both when there is no other
+    const song = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/song", .{base}), ",\"audio\":true");
+    try t.expect(std.mem.startsWith(u8, song.text, "saved media/fake-song.m4a ("));
+    args = try argsOf(&f, "fake-song.m4a");
+    try t.expect(hasArgs(args, &.{ "-f", "ba/b", "-S", "aext:m4a", "--print" }));
+    // with ffmpeg the sound is taken out of such a file
+    f.env.media.ffmpeg = "/opt/ff/ffmpeg";
+    _ = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/tune", .{base}), ",\"audio\":true");
+    args = try argsOf(&f, "fake-tune.m4a");
+    try t.expect(hasArgs(args, &.{ "-f", "ba/b", "-S", "aext:m4a", "-x", "--ffmpeg-location", "/opt/ff/ffmpeg" }));
+    // a lower height is taken, a higher one is not
+    _ = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/low", .{base}), ",\"height\":480");
+    try t.expect(hasArgs(try argsOf(&f, "fake-low.mp4"), &.{ "-S", "res:480,vext:mp4,aext:m4a" }));
+    _ = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/high", .{base}), ",\"height\":2160");
+    try t.expect(hasArgs(try argsOf(&f, "fake-high.mp4"), &.{ "-S", "res:1080,vext:mp4,aext:m4a" }));
+    f.env.media.max_height = 720;
+    f.env.media.max_bytes = 1 << 30;
+    f.env.media.cookies = "/c/cookies.txt";
+    f.env.media.cookies_from_browser = "firefox";
+    _ = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/set", .{base}), "");
+    args = try argsOf(&f, "fake-set.mp4");
+    try t.expect(hasArgs(args, &.{ "--max-filesize", "1024M" }));
+    try t.expect(hasArgs(args, &.{ "-S", "res:720,vext:mp4,aext:m4a" }));
+    try t.expect(hasArgs(args, &.{ "--cookies", "/c/cookies.txt", "--cookies-from-browser", "firefox", "--print" }));
+}
+
+test "download_says_when_yt_dlp_fails_saves_nothing_or_too_much" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const base = try f.e.url();
+    try standIn(&f);
+    const failed = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/fail", .{base}), "");
+    try t.expect(failed.is_error);
+    try t.expect(std.mem.startsWith(u8, failed.text, "yt-dlp failed (exit code 1):\n"));
+    try t.expect(std.mem.indexOf(u8, failed.text, "ERROR: Unsupported URL: ") != null);
+    const nothing = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/nothing", .{base}), "");
+    try t.expect(nothing.is_error);
+    try t.expect(std.mem.startsWith(u8, nothing.text, "nothing was saved"));
+    try t.expectEqualStrings("", try mediaNames(&f));
+    // no length known: the line for it is left out
+    const nolen = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/nolength", .{base}), "");
+    try t.expect(!nolen.is_error);
+    try t.expect(std.mem.endsWith(u8, nolen.text, ")\ntitle: A stand-in video"));
+    // a file it names outside the media folder is not taken for one
+    const out = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/outside", .{base}), "");
+    try t.expect(out.is_error);
+    try t.expect(std.mem.indexOf(u8, out.text, "outside the media folder") != null);
+    // more than the limit: deleted, and said
+    f.env.media.max_bytes = 1000;
+    const big = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/big", .{base}), "");
+    try t.expect(big.is_error);
+    try t.expect(std.mem.startsWith(u8, big.text, "not saved: the file is "));
+    try t.expect(std.mem.endsWith(u8, big.text, ", over the limit of 1000 bytes ([media] max_mb); it was deleted"));
+    try t.expectEqualStrings("fake-nolength.mp4", try mediaNames(&f));
+    try t.expect(hasArgs(try argsOf(&f, "fake-nolength.mp4"), &.{ "--max-filesize", "209715200" }) == false);
+}
+
+/// The stand-in gallery-dl (`harness-fake` again: it tells the two apart
+/// by their first argument).
+fn galleryStandIn(f: *Fix) !void {
+    f.env.media.gallerydl = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, f.e.arena.allocator());
+}
+
+fn has(text: []const u8, part: []const u8) bool {
+    return std.mem.indexOf(u8, text, part) != null;
+}
+
+test "download_count_saves_several_files_of_a_list" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const base = try f.e.url();
+    try standIn(&f);
+    const o = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/list", .{base}), ",\"count\":3");
+    try t.expect(!o.is_error);
+    try t.expect(std.mem.startsWith(u8, o.text, "saved 3 files\nmedia/fake-list-1.mp4 ("));
+    try t.expect(has(o.text, "), 3:33, A stand-in video\nmedia/fake-list-2.mp4 ("));
+    try t.expect(has(o.text, "), 3:33, A stand-in video\nmedia/fake-list-3.mp4 ("));
+    try t.expect(std.mem.endsWith(u8, o.text, "), 3:33, A stand-in video"));
+    try t.expectEqualStrings("fake-list-1.mp4\nfake-list-2.mp4\nfake-list-3.mp4", try mediaNames(&f));
+    var args = try argsOf(&f, "fake-list-1.mp4");
+    try t.expect(hasArgs(args, &.{ "--ignore-config", "--yes-playlist", "--playlist-items", "1:3", "--match-filters", "!is_live", "--no-progress" }));
+    try t.expect(!has(args, "--no-playlist"));
+    // a list shorter than asked: what there is
+    const short = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/short", .{base}), ",\"count\":5");
+    try t.expect(std.mem.startsWith(u8, short.text, "saved 2 files\nmedia/fake-short-1.mp4 ("));
+    // no count, or one that is no number of files: one file, as before
+    for ([_][]const u8{ "", ",\"count\":0", ",\"count\":-4", ",\"count\":1" }, 0..) |more, i| {
+        const one = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/one{d}", .{ base, i }), more);
+        const name = try std.fmt.allocPrint(a, "fake-one{d}.mp4", .{i});
+        try t.expect(std.mem.startsWith(u8, one.text, try std.fmt.allocPrint(a, "saved media/{s} (", .{name})));
+        try t.expect(std.mem.endsWith(u8, one.text, ")\ntitle: A stand-in video\nlength: 3:33"));
+        try t.expect(hasArgs(try argsOf(&f, name), &.{ "--no-playlist", "--playlist-items", "1", "--match-filters" }));
+    }
+    // more than [media] max_items: cut to it, and said
+    f.env.media.max_items = 2;
+    const cut = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/lots", .{base}), ",\"count\":9");
+    try t.expect(!cut.is_error);
+    try t.expect(std.mem.startsWith(u8, cut.text, "saved 2 files\n"));
+    try t.expect(std.mem.endsWith(u8, cut.text, "\ncount is at most 2 ([media] max_items)"));
+    args = try argsOf(&f, "fake-lots-1.mp4");
+    try t.expect(hasArgs(args, &.{ "--yes-playlist", "--playlist-items", "1:2" }));
+}
+
+test "download_count_keeps_what_was_saved_when_a_list_breaks_off" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const base = try f.e.url();
+    try standIn(&f);
+    // yt-dlp ends with an error after its first file
+    const part = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/partfail", .{base}), ",\"count\":3");
+    try t.expect(!part.is_error);
+    try t.expect(std.mem.startsWith(u8, part.text, "saved media/fake-partfail-1.mp4 ("));
+    try t.expect(has(part.text, "\nyt-dlp ended with exit code 1:\n"));
+    try t.expect(has(part.text, "Private video"));
+    // its report of what it saved is not shown as what it said
+    try t.expect(!has(part.text, "harness-media"));
+    // one file of the list is over the limit: deleted, the others kept
+    f.env.media.max_bytes = 4096;
+    const mix = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/mixbig", .{base}), ",\"count\":3");
+    try t.expect(!mix.is_error);
+    try t.expect(std.mem.startsWith(u8, mix.text, "saved 2 files\nmedia/fake-mixbig-1.mp4 ("));
+    try t.expect(has(mix.text, "\nmedia/fake-mixbig-3.mp4 ("));
+    try t.expect(has(mix.text, "\nnot kept: fake-mixbig-2.mp4 is "));
+    try t.expect(std.mem.endsWith(u8, mix.text, ", over the limit of 4.0 KB ([media] max_mb); it was deleted"));
+    try t.expectEqualStrings("fake-mixbig-1.mp4\nfake-mixbig-3.mp4\nfake-partfail-1.mp4", try mediaNames(&f));
+    // the call's time is up after the first file: that one is kept
+    f.env.media.seconds = 1;
+    const start = Io.Clock.awake.now(t.io).nanoseconds;
+    const hang = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/hanglist", .{base}), ",\"count\":3");
+    const took_ms = @divFloor(Io.Clock.awake.now(t.io).nanoseconds - start, std.time.ns_per_ms);
+    try t.expect(took_ms < 5000);
+    try t.expect(!hang.is_error);
+    try t.expect(std.mem.startsWith(u8, hang.text, "saved media/fake-hanglist-1.mp4 ("));
+    try t.expect(std.mem.endsWith(u8, hang.text, "\nnot finished after 1 s ([media] seconds); the rest was not reached"));
+}
+
+test "download_images_goes_to_gallery_dl_and_moves_its_files_in" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const base = try f.e.url();
+    try standIn(&f);
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/album.html", .data = "<html><body>photos</body></html>" });
+    // no gallery-dl: said, and yt-dlp is not tried in its place
+    const none = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/album.html", .{base}), ",\"images\":true");
+    try t.expect(none.is_error);
+    try t.expectEqualStrings("not a media file (status 200, text/html; charset=utf-8). A photo post or a gallery needs gallery-dl, which was not found: install it, or set [media] gallerydl in config.ini", none.text);
+    try t.expectEqualStrings("", try mediaNames(&f));
+
+    try galleryStandIn(&f);
+    const url = try std.fmt.allocPrint(a, "{s}/page/album", .{base});
+    const o = try dl(&f, url, ",\"images\":true,\"count\":3");
+    try t.expect(!o.is_error);
+    try t.expect(std.mem.startsWith(u8, o.text, "saved 3 files\nmedia/gallery-album-1.jpg ("));
+    try t.expect(has(o.text, ")\nmedia/gallery-album-2.jpg ("));
+    try t.expect(has(o.text, ")\nmedia/gallery-album-3.jpg ("));
+    try t.expect(std.mem.endsWith(u8, o.text, ")"));
+    // in the media folder, and the folder they came through is gone
+    try t.expectEqualStrings("gallery-album-1.jpg\ngallery-album-2.jpg\ngallery-album-3.jpg", try mediaNames(&f));
+    const args = try argsOf(&f, "gallery-album-1.jpg");
+    const stage = try std.fs.path.join(a, &.{ f.env.workspace, "media", ".gallery-" });
+    try t.expect(std.mem.startsWith(u8, args, try std.fmt.allocPrint(a, "\n--config-ignore\n--no-mtime\n-o\ncache.file=null\n-D\n{s}", .{stage})));
+    try t.expect(std.mem.endsWith(u8, args, try std.fmt.allocPrint(a, "\n--range\n1-3\n--filesize-max\n200M\n--\n{s}\n", .{url})));
+    // the same post again: beside the first files, not over them
+    const again = try dl(&f, url, ",\"images\":true,\"count\":2");
+    try t.expect(std.mem.startsWith(u8, again.text, "saved 2 files\nmedia/gallery-album-1-2.jpg ("));
+    try t.expect(has(again.text, ")\nmedia/gallery-album-2-2.jpg ("));
+    // no count: one file; cookies go along
+    f.env.media.cookies = "/c/cookies.txt";
+    f.env.media.cookies_from_browser = "firefox";
+    f.env.media.max_bytes = 1000000;
+    const one = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/single", .{base}), ",\"images\":true,\"audio\":true,\"live\":0");
+    try t.expect(std.mem.startsWith(u8, one.text, "saved media/gallery-single-1.jpg ("));
+    try t.expect(!has(one.text, "\n"));
+    try t.expect(hasArgs(try argsOf(&f, "gallery-single-1.jpg"), &.{ "--range", "1-1", "--filesize-max", "1000000", "--cookies", "/c/cookies.txt", "--cookies-from-browser", "firefox", "--" }));
+    // an image's own address is saved by harness itself, images or not
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/cat.jpg", .data = "a cat" });
+    const own = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/cat.jpg", .{base}), ",\"images\":true");
+    try t.expectEqualStrings("saved media/cat.jpg (5 bytes)", own.text);
+}
+
+test "download_images_keeps_count_files_under_plain_names_and_within_the_limit" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const base = try f.e.url();
+    try galleryStandIn(&f);
+    // gallery-dl gives more than asked: count of them, the rest said
+    const many = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/many", .{base}), ",\"images\":true,\"count\":2");
+    try t.expect(!many.is_error);
+    try t.expect(std.mem.startsWith(u8, many.text, "saved 2 files\nmedia/gallery-many-1.jpg ("));
+    try t.expect(std.mem.endsWith(u8, many.text, "\n2 more files were not kept: count is 2"));
+    try t.expectEqualStrings("gallery-many-1.jpg\ngallery-many-2.jpg", try mediaNames(&f));
+    // a name with spaces and brackets becomes a plain one
+    const odd = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/odd", .{base}), ",\"images\":true,\"count\":2");
+    try t.expect(has(odd.text, "media/My_Photo__1_.jpg ("));
+    try t.expect(has(odd.text, "media/gallery-odd-2.jpg ("));
+    // more than [media] max_items
+    f.env.media.max_items = 2;
+    const cut = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/lots", .{base}), ",\"images\":true,\"count\":50");
+    try t.expect(std.mem.startsWith(u8, cut.text, "saved 2 files\n"));
+    try t.expect(std.mem.endsWith(u8, cut.text, "\ncount is at most 2 ([media] max_items)"));
+    try t.expect(hasArgs(try argsOf(&f, "gallery-lots-1.jpg"), &.{ "--range", "1-2" }));
+    // a file over the limit is not kept
+    f.env.media.max_items = 10;
+    f.env.media.max_bytes = 4096;
+    const mix = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/mixbig", .{base}), ",\"images\":true,\"count\":3");
+    try t.expect(!mix.is_error);
+    try t.expect(std.mem.startsWith(u8, mix.text, "saved 2 files\nmedia/gallery-mixbig-1.jpg ("));
+    try t.expect(has(mix.text, "\nnot kept: gallery-mixbig-2.jpg is "));
+    try t.expect(std.mem.endsWith(u8, mix.text, ", over the limit of 4.0 KB ([media] max_mb)"));
+    const names = try mediaNames(&f);
+    try t.expect(!has(names, "gallery-mixbig-2.jpg"));
+    try t.expect(!has(names, ".gallery-"));
+}
+
+test "download_images_says_when_gallery_dl_fails_saves_nothing_or_runs_out_of_time" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const base = try f.e.url();
+    try galleryStandIn(&f);
+    const failed = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/fail", .{base}), ",\"images\":true");
+    try t.expect(failed.is_error);
+    try t.expect(std.mem.startsWith(u8, failed.text, "gallery-dl failed (exit code 64):\n"));
+    try t.expect(has(failed.text, "Unsupported URL"));
+    const nothing = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/nothing", .{base}), ",\"images\":true");
+    try t.expect(nothing.is_error);
+    try t.expectEqualStrings("nothing was saved", nothing.text);
+    try t.expectEqualStrings("", try mediaNames(&f));
+    // the call's time is up: the finished file is kept, the half one is not
+    f.env.media.seconds = 1;
+    const start = Io.Clock.awake.now(t.io).nanoseconds;
+    const hang = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/hang", .{base}), ",\"images\":true,\"count\":3");
+    const took_ms = @divFloor(Io.Clock.awake.now(t.io).nanoseconds - start, std.time.ns_per_ms);
+    try t.expect(took_ms < 5000);
+    try t.expect(!hang.is_error);
+    try t.expect(std.mem.startsWith(u8, hang.text, "saved media/gallery-hang-1.jpg ("));
+    try t.expect(std.mem.endsWith(u8, hang.text, ")\nnot finished after 1 s ([media] seconds); the rest was not reached"));
+    try t.expectEqualStrings("gallery-hang-1.jpg", try mediaNames(&f));
+}
+
+test "download_live_records_so_many_seconds_of_a_running_stream" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const base = try f.e.url();
+    try standIn(&f);
+    const url = try std.fmt.allocPrint(a, "{s}/page/livenow", .{base});
+    // it needs ffmpeg
+    const no_ff = try dl(&f, url, ",\"live\":120");
+    try t.expect(no_ff.is_error);
+    try t.expectEqualStrings("live needs ffmpeg, which was not found: install it, or set [media] ffmpeg in config.ini", no_ff.text);
+    f.env.media.ffmpeg = "/opt/ff/ffmpeg";
+    // and a number of seconds that leaves the call time to end
+    for ([_][]const u8{ ",\"live\":0", ",\"live\":-5", ",\"live\":841" }) |more| {
+        const bad = try dl(&f, url, more);
+        try t.expect(bad.is_error);
+        try t.expectEqualStrings("live is a number of seconds from 1 to 840 ([media] seconds less 60)", bad.text);
+    }
+    try t.expectEqualStrings("", try mediaNames(&f));
+    // without live a running stream is left out, and the answer says how
+    const left = try dl(&f, url, "");
+    try t.expect(left.is_error);
+    try t.expect(std.mem.startsWith(u8, left.text, "nothing was saved"));
+    try t.expect(std.mem.endsWith(u8, left.text, "\nThis is a stream that is live now: call again with live (seconds, 1 to 840) to record that much of it."));
+    try t.expectEqualStrings("", try mediaNames(&f));
+    // with it: ffmpeg does the download, for so long and no bigger than the limit
+    const o = try dl(&f, url, ",\"live\":120,\"count\":4");
+    try t.expect(!o.is_error);
+    try t.expect(std.mem.startsWith(u8, o.text, "saved media/fake-livenow.mp4 ("));
+    const args = try argsOf(&f, "fake-livenow.mp4");
+    try t.expect(hasArgs(args, &.{ "--no-playlist", "--playlist-items", "1", "--downloader", "ffmpeg", "--downloader-args", "ffmpeg_o:-t 120 -fs 196608000", "--no-progress" }));
+    try t.expect(!has(args, "--match-filters"));
+    try t.expect(!has(args, "harness-live"));
+    // a call too short to record in says so
+    f.env.media.seconds = 60;
+    const short = try dl(&f, url, ",\"live\":10");
+    try t.expect(short.is_error);
+    try t.expectEqualStrings("live needs [media] seconds over 60; it is 60", short.text);
+    const short_left = try dl(&f, url, "");
+    try t.expect(short_left.is_error);
+    try t.expect(std.mem.endsWith(u8, short_left.text, "\nThis is a stream that is live now."));
+}
+
+test "download_points_to_images_when_yt_dlp_fails_and_gallery_dl_is_there" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const base = try f.e.url();
+    try standIn(&f);
+    const hint = "\nFor a photo post or a gallery, call again with images: true.";
+    const without = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/fail", .{base}), "");
+    try t.expect(!has(without.text, hint));
+    try galleryStandIn(&f);
+    const failed = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/fail", .{base}), "");
+    try t.expect(failed.is_error);
+    try t.expect(std.mem.startsWith(u8, failed.text, "yt-dlp failed (exit code 1):\n"));
+    try t.expect(std.mem.endsWith(u8, failed.text, hint));
+    const nothing = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/nothing", .{base}), "");
+    try t.expect(std.mem.endsWith(u8, nothing.text, hint));
+}
+
+test "download_ends_on_stop" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const base = try f.e.url();
+    // a file on its way
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/film.mp4", .data = "MP4" });
+    {
+        const th = try std.Thread.spawn(.{}, stopLater, .{&f.stop});
+        defer th.join();
+        const start = Io.Clock.awake.now(t.io).nanoseconds;
+        const o = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/film.mp4?delay_ms=20000", .{base}), "");
+        const took_ms = @divFloor(Io.Clock.awake.now(t.io).nanoseconds - start, std.time.ns_per_ms);
+        try t.expect(took_ms < 2300);
+        try t.expect(o.is_error);
+        try t.expectEqualStrings("stopped by the owner", o.text);
+    }
+    // yt-dlp at work
+    f.stop.store(false, .release);
+    try standIn(&f);
+    {
+        const th = try std.Thread.spawn(.{}, stopLater, .{&f.stop});
+        defer th.join();
+        const start = Io.Clock.awake.now(t.io).nanoseconds;
+        const o = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/slow", .{base}), "");
+        const took_ms = @divFloor(Io.Clock.awake.now(t.io).nanoseconds - start, std.time.ns_per_ms);
+        try t.expect(took_ms < 4000);
+        try t.expect(o.is_error);
+        try t.expectEqualStrings("stopped by the owner", o.text);
+    }
+    try t.expectEqualStrings("", try mediaNames(&f));
+}
+
+test "download_ends_at_its_time_limit" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const base = try f.e.url();
+    try standIn(&f);
+    f.env.media.seconds = 1;
+    const start = Io.Clock.awake.now(t.io).nanoseconds;
+    const o = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/slow", .{base}), "");
+    const took_ms = @divFloor(Io.Clock.awake.now(t.io).nanoseconds - start, std.time.ns_per_ms);
+    try t.expect(took_ms < 5000);
+    try t.expect(o.is_error);
+    try t.expectEqualStrings("not finished after 1 s ([media] seconds)", o.text);
+}
+
+test "download_redirects_pass_the_gate_and_a_refused_one_saves_nothing" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const base = try f.e.url();
+    const other = try std.fmt.allocPrint(a, "http://localhost:{d}", .{f.e.server.port});
+    try standIn(&f);
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/cat.jpg", .data = "JPEG" });
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/mv.redirect", .data = try std.fmt.allocPrint(a, "302 {s}/page/cat.jpg", .{other}) });
+    var hops: HopLog = .{};
+    f.env.redirect = hops.redirect();
+    const o = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/mv", .{base}), "");
+    try t.expectEqualStrings(try std.fmt.allocPrint(a, "saved media/cat.jpg (4 bytes)\nfrom: {s}/page/cat.jpg", .{other}), o.text);
+    try t.expectEqual(1, hops.n);
+    try t.expect(!hops.last_known);
+    try t.expectEqualStrings(try std.fmt.allocPrint(a, "{s}/page/cat.jpg", .{other}), hops.last);
+    // refused: nothing is saved, and yt-dlp is not sent after it either
+    hops.refuse = "denied by the owner";
+    const no = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/mv", .{base}), "");
+    try t.expect(no.is_error);
+    try t.expectEqualStrings(try std.fmt.allocPrint(a, "status 302: the redirect to {s}/page/cat.jpg was not followed: denied by the owner", .{other}), no.text);
+    try t.expectEqualStrings("cat.jpg", try mediaNames(&f));
+}
+
+test "download_refuses_a_media_folder_that_leads_out_of_the_workspace" {
+    if (is_windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const base = try f.e.url();
+    try f.e.tmp.dir.createDirPath(t.io, "elsewhere");
+    try f.e.tmp.dir.symLink(t.io, "../elsewhere", "ws/media", .{});
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/cat.jpg", .data = "JPEG" });
+    const o = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/cat.jpg", .{base}), "");
+    try t.expect(o.is_error);
+    try t.expectEqualStrings("the media folder (media) leads out of the workspace; nothing was saved", o.text);
+    var dir = try f.e.tmp.dir.openDir(t.io, "elsewhere", .{ .iterate = true });
+    defer dir.close(t.io);
+    var it = dir.iterate();
+    try t.expect(try it.next(t.io) == null);
 }

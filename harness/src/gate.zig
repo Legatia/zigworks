@@ -67,6 +67,9 @@ pub const Tool = enum {
     env_save,
     /// A snapshot of a workspace folder (gap 3); the argument is the folder.
     snapshot,
+    /// A media file saved into the workspace; the argument is the address
+    /// asked for (a file's own, or a page yt-dlp reads).
+    download,
     /// The people the owner deals with (`state/people/`): `find WORDS`,
     /// `show NAME`, `note NAME FIELD`. Offered only in runs the owner
     /// started in a conversation only they read; never a member's or a
@@ -78,7 +81,7 @@ pub const Tool = enum {
     /// (see `defaultFor`).
     pub fn default(tool: Tool) rules.Action {
         return switch (tool) {
-            .shell, .fetch, .browse, .skill_save, .mcp, .money, .web, .login => .ask,
+            .shell, .fetch, .browse, .download, .skill_save, .mcp, .money, .web, .login => .ask,
             .send, .mail, .trigger, .workflow, .agent_save, .app_save, .env_save => .ask,
             else => .allow,
         };
@@ -184,12 +187,12 @@ pub const Ctx = struct {
     own_helper: bool = false,
 };
 
-/// What a grant covers: the exact argument, or for `fetch` and `browse`
-/// the address's host (with its port when not the scheme's own). `arg`:
+/// What a grant covers: the exact argument, or for `fetch`, `browse` and
+/// `download` the address's host (with its port when not the scheme's own). `arg`:
 /// the decision's subject, for an address the form `url.parse` gives it.
 pub fn grantKey(tool: Tool, arg: []const u8) []const u8 {
     return switch (tool) {
-        .fetch, .browse => blk: {
+        .fetch, .browse, .download => blk: {
             const at = std.mem.indexOf(u8, arg, "://") orelse break :blk arg;
             const rest = arg[at + 3 ..];
             break :blk rest[0 .. std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len];
@@ -204,7 +207,7 @@ pub fn grantKey(tool: Tool, arg: []const u8) []const u8 {
 /// the same in any case, and so is a file's path where volumes ignore case.
 fn sameKey(tool: Tool, a: []const u8, b: []const u8) bool {
     return switch (tool) {
-        .fetch, .browse, .web => std.ascii.eqlIgnoreCase(a, b),
+        .fetch, .browse, .download, .web => std.ascii.eqlIgnoreCase(a, b),
         // "NAME HOST"
         .login => {
             const sa = std.mem.indexOfScalar(u8, a, ' ') orelse return std.mem.eql(u8, a, b);
@@ -458,7 +461,7 @@ pub const Gate = struct {
         switch (tool) {
             // the address as fetch and the browser will use it, so the
             // rules and grants see the host that is reached
-            .fetch, .browse => {
+            .fetch, .browse, .download => {
                 const u = url.parse(arena, arg) catch |e| return .{ .action = .deny, .why = if (e == error.NotWeb) "only http and https addresses can be fetched" else url.why(e) };
                 subject = u.href;
                 given = arg;
@@ -637,7 +640,7 @@ pub const Gate = struct {
     fn matches(g: *const Gate, arena: std.mem.Allocator, tool: Tool, pattern: []const u8, s: []const u8) bool {
         switch (tool) {
             .read_file, .write_file => {},
-            .fetch, .browse => return rules.matchUrl(arena, pattern, s),
+            .fetch, .browse, .download => return rules.matchUrl(arena, pattern, s),
             .web => return rules.matchHost(arena, pattern, s),
             else => return rules.glob(pattern, s),
         }
@@ -1880,4 +1883,34 @@ test "room_and_member_sections_stay_apart" {
     try f.grants.addFor(.mcp, "", "cloud/car_command", "agent:main", 5000);
     try f.grants.addFor(.mcp, "", "cloud/car_command", "room:kitchen", 5000);
     try t.expectEqual(.ask, f.act(.mcp, "cloud/car_command {}", .{ .who = kitchen }));
+}
+
+test "download_is_asked_by_host_like_a_page" {
+    var f: Fixture = undefined;
+    try f.init("allow download https://*.video.example/*\ndeny download https://bad.video.example/*\n");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try t.expectEqual(rules.Action.ask, Tool.default(.download));
+    try t.expectEqual(.ask, f.act(.download, "https://tube.example/watch?v=1", .{}));
+    // a grant covers the host in any spelling, and no other host
+    try f.grants.add(.download, "tube.example", 5000);
+    try t.expectEqual(.allow, f.act(.download, "HTTPS://Tube.Example./other?v=2", .{}));
+    try t.expectEqual(.ask, f.act(.download, "https://cdn.tube.example/x.mp4", .{}));
+    // a grant to read a host's pages saves nothing from it
+    try f.grants.add(.fetch, "pages.example", 5000);
+    try t.expectEqual(.ask, f.act(.download, "https://pages.example/a.mp4", .{}));
+    // only http and https, whatever the rules say
+    for ([_][]const u8{ "file:///etc/passwd", "ftp://a.video.example/a.mp4", "rtmp://a.video.example/live", "a.video.example/x" }) |u| {
+        const d = f.gate.decide(a, .download, u, 1000, .{});
+        try t.expectEqual(.deny, d.action);
+    }
+    try t.expectEqual(.deny, f.act(.download, "https://tube.example@evil.com/", .{}));
+    // rules by the address's parts
+    try t.expectEqual(.allow, f.act(.download, "https://a.video.example/v/1", .{}));
+    try t.expectEqual(.ask, f.act(.download, "https://evil.com/.video.example/", .{}));
+    try t.expectEqual(.deny, f.act(.download, "https://bad.video.example/v/1", .{}));
+    // the decision names the address as it is used
+    try t.expectEqualStrings("https://tube.example/b", f.gate.decide(a, .download, "HTTPS://Tube.Example./a/../b", 1000, .{}).subject);
+    // not for household members or speech
+    try t.expect(!memberTool(.download));
 }

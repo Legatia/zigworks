@@ -170,6 +170,25 @@ pub const system_var_names: []const []const u8 = if (@import("builtin").os.tag =
 } else &.{};
 
 /// The named variables that are set in `map`, in the order named.
+/// A program harness starts: `set` when a setting names it (null when no
+/// file is there), else `name` beside harness (`exe_dir`), else on
+/// `path_var`; null: not found. On Windows `name` gets `.exe`.
+pub fn findProgram(io: Io, a: std.mem.Allocator, name: []const u8, set: []const u8, exe_dir: []const u8, path_var: []const u8) ?[]const u8 {
+    const windows = @import("builtin").os.tag == .windows;
+    if (set.len > 0) return if (Io.Dir.cwd().statFile(io, set, .{})) |_| set else |_| null;
+    const exe = if (windows) std.fmt.allocPrint(a, "{s}.exe", .{name}) catch return null else name;
+    if (exe_dir.len > 0) {
+        const p = std.fs.path.join(a, &.{ exe_dir, exe }) catch return null;
+        if (Io.Dir.cwd().statFile(io, p, .{})) |_| return p else |_| {}
+    }
+    var it = std.mem.tokenizeScalar(u8, path_var, if (windows) ';' else ':');
+    while (it.next()) |dir| {
+        const p = std.fs.path.join(a, &.{ dir, exe }) catch continue;
+        if (Io.Dir.cwd().statFile(io, p, .{})) |_| return p else |_| {}
+    }
+    return null;
+}
+
 pub fn pickVars(arena: std.mem.Allocator, map: *const std.process.Environ.Map, names: []const []const u8) ![]const Var {
     var out: std.ArrayList(Var) = .empty;
     for (names) |n| {

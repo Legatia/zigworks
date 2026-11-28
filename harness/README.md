@@ -442,8 +442,8 @@ Every tool call is decided in one place, in this order:
    definition, then in one for what started its run, then in the shared
    part. An `ask` in a section for a definition that delegated the call,
    or for what started its run, makes an `allow` from elsewhere ask.
-6. The tool's default: `shell`, `fetch`, `browse`, `web`, `login`,
-   `skill_save` and MCP tools ask; so does `write_file` for a path with a
+6. The tool's default: `shell`, `fetch`, `browse`, `download`, `web`,
+   `login`, `skill_save` and MCP tools ask; so does `write_file` for a path with a
    part starting with "." (`.git/config`, `.npmrc`); files, search,
    memory, `skill`, `snapshot` and `delegate` are allowed (each helper's
    own calls pass the gate like any other). `agent_save`, `trigger` `add`
@@ -519,7 +519,7 @@ and on macOS and Windows so does `Notes/A`. A grant covers the exact
 command, path or MCP tool, or a host in any letter case. A `deny` rule
 applies to briefs.ini sources too.
 
-Rules for `fetch` and `browse` match an address by its parts: the scheme,
+Rules for `fetch`, `browse` and `download` match an address by its parts: the scheme,
 the host (`*.example.com` is every name below example.com, `*` any host),
 the port (none: the scheme's own; `:*` any) and the path with its query
 (none: any). `allow fetch https://*.example.com/*` covers
@@ -602,7 +602,8 @@ What holds:
 - Secrets never reach the model, and tool output is masked, including a
   value's unbroken base64, hex and URL-encoded forms.
 - Outside text marks the conversation that read it: pages (`fetch`,
-  `browse`, the `web` browser's hosts), search results, what a trigger or
+  `browse`, the `web` browser's hosts), a `download`'s answer (a title
+  and a file name are a stranger's words), search results, what a trigger or
   brief collected, others' mail and the quoted or forwarded parts of
   yours, the calendar's and other MCP servers' results, a Telegram
   message you forwarded, `history` results with earlier tool results,
@@ -2761,6 +2762,138 @@ address with a name before `@`; each passes the gate as a fetch of its own
 answer says where it ended. `fetch`, `search`, `browse` and each `web`
 action end when the turn's time is up, redirects and all; `/stop` ends
 one under way.
+
+## Media
+
+`download` saves image, sound and video files into `media/` in the
+workspace, where `send`, `read_file` and shell commands reach them.
+
+```
+download {"url": "https://www.youtube.com/watch?v=…", "audio": false, "height": 720}
+download {"url": "https://www.youtube.com/playlist?list=…", "count": 5}
+download {"url": "https://www.instagram.com/p/…", "images": true, "count": 10}
+download {"url": "https://www.twitch.tv/…", "live": 120}
+```
+
+- **A file's own address** (an answer whose type is image, audio or
+  video) is saved by harness itself, straight to the file.
+- **Anything else** (a page with a video on it, a short link, a stream)
+  goes to [yt-dlp](https://github.com/yt-dlp/yt-dlp) when it is
+  installed. yt-dlp is what knows the platforms (YouTube, X, TikTok,
+  Instagram, Bilibili, Douyin, Vimeo, Reddit and many more). harness does
+  not ship it and does not update it. It is looked for when harness
+  starts and on `/reload`: `[media] ytdlp`, then next to the `harness`
+  program, then on PATH. Without it the answer says what is missing.
+- **`images: true`** sends it to
+  [gallery-dl](https://github.com/mikf/gallery-dl) instead: the pictures
+  of a photo post or a gallery (Instagram, X, Reddit, Pixiv, Tumblr,
+  Flickr and many more). Looked for like yt-dlp: `[media] gallerydl`,
+  next to `harness`, PATH. Not shipped, not updated.
+- **ffmpeg** (`[media] ffmpeg`, then PATH) joins a video's picture and
+  sound where a platform keeps them apart. Without it the video is the
+  best single file that has both, often a smaller one. `live` needs it.
+- For YouTube yt-dlp also needs a JavaScript runtime (its README names
+  deno) on the PATH harness was started with.
+
+The answer is the path, the size and, from yt-dlp, the title and length:
+
+```
+saved media/youtube-dQw4w9WgXcQ.mp4 (12.4 MB)
+title: …
+length: 3:33
+```
+
+Names are ASCII: the address's last part for a file, `SITE-ID.EXT` from
+yt-dlp, gallery-dl's name in plain letters. A file is never overwritten
+(`name-2.jpg`). `audio: true` saves the sound alone; `height` asks for a
+smaller picture than `max_height`, never a larger one.
+
+**Several files.** One file per call unless `count` says more: the
+first `count` of a playlist, a channel, a post with several videos or
+(with `images`) a gallery, `max_items` at most. There is no "all". The
+answer then has a line per file, and says what was left out and why:
+
+```
+saved 2 files
+media/youtube-aaa.mp4 (12.4 MB), 3:33, …
+media/youtube-ccc.mp4 (8.1 MB), 2:10, …
+not kept: youtube-bbb.mp4 is 311.0 MB, over the limit of 200.0 MB ([media] max_mb); it was deleted
+```
+
+`max_mb` is per file, `seconds` per call: when the time is up, the files
+that were finished are kept and the answer says the rest was not
+reached. gallery-dl saves into a folder of its own inside `media/`
+(`.gallery-…`); harness moves the finished files in and deletes it.
+
+**A stream that is live now** is left out unless `live` says how many
+seconds of it to record, from now: 1 to `seconds` less 60. One file; it
+can be MPEG-TS inside whatever its name says. Without `live` the answer
+says the stream is live and how to ask.
+
+```ini
+[media]
+; ytdlp = /opt/homebrew/bin/yt-dlp
+; gallerydl = /opt/homebrew/bin/gallery-dl
+; ffmpeg = /opt/homebrew/bin/ffmpeg
+dir = media          ; a folder in the workspace
+max_mb = 200         ; per file, 1 to 4096
+max_height = 1080    ; 144 to 4320
+seconds = 900        ; per call, 10 to 7200
+max_items = 10       ; files per call at most, 1 to 100
+; cookies = /path/to/cookies.txt
+; cookies_from_browser = firefox
+```
+
+A file over `max_mb` is not kept. A call ends after `seconds`, at the
+turn's end or on `/stop`, with everything yt-dlp started; what yt-dlp had
+saved by then stays in `media/` under a name ending in `.part`, and
+yt-dlp goes on from it when the same address is asked for again.
+
+**The gate.** `download` asks by default; "Allow 24 h" covers the
+address's host. Rules name addresses as `fetch`'s do, and `fetch`'s rules
+say nothing about a download:
+
+```
+allow download https://*.youtube.com/*
+allow download https://youtu.be/*
+deny  download https://*.example.com/*
+```
+
+Household members' runs don't have the tool. A helper has it when its
+definition or its task names it.
+
+**What the gate does not see.** The gate decides on the address the
+agent gives, and on each redirect of harness's own request. What yt-dlp
+or gallery-dl then asks for (the platform's servers for the files, every
+entry of a list) is not asked about. Both run as you, on this machine,
+not in the sandbox, with the variables a shell command gets and no
+stored secret. Neither reads its own configuration files.
+
+**Cookies.** Both settings are off unless you set them. `cookies` hands
+yt-dlp and gallery-dl that cookies.txt. With `cookies_from_browser` they
+read that browser's cookie store themselves, every site's cookies in it,
+to send the platform's own; on macOS the system may ask for the
+keychain. Names: brave, chrome, chromium, edge, firefox, opera, safari,
+vivaldi, whale (gallery-dl does not know all of them; its error comes
+back).
+
+`harness doctor` has two lines: `Media`, where yt-dlp and ffmpeg were
+found, and `Photo posts`, where gallery-dl was; or what is missing and
+what that leaves out.
+
+**Copy-protected services are not covered and will not be.** Netflix,
+Disney+, Prime Video, Spotify, Apple Music and the like send their files
+encrypted (DRM). Saving them means breaking that protection; yt-dlp and
+gallery-dl do not, and harness does not. What these services offer
+themselves is their own offline mode.
+
+Not in it either: a whole playlist or channel in one call (`max_items`
+at most, call again for more), subtitles, converting, installing or
+updating yt-dlp and gallery-dl, a cap on the folder's size.
+
+Not yet run against the real programs: the tests use stand-ins for
+yt-dlp and gallery-dl. The arguments are from their documentation; the
+`live` ones are the least certain.
 
 ## Logins
 

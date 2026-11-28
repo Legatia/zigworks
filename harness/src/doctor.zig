@@ -33,6 +33,9 @@ pub const Env = struct {
     path_var: []const u8 = "/usr/local/bin:/usr/bin:/bin",
     home_var: []const u8 = "",
     system_vars: []const util.Var = &.{},
+    /// Where harness's own program is: what comes with it is looked for
+    /// there first.
+    exe_dir: []const u8 = "",
     now_s: i64,
 };
 
@@ -91,7 +94,34 @@ pub fn check(a: Allocator, env: Env) ![]const Line {
     try out.appendSlice(a, try triggerLines(a, env, p));
     try out.append(a, try voiceLine(a, env, cfg));
     try out.append(a, try quietLine(a, env, cfg, p));
+    try out.append(a, try mediaLine(a, env, cfg));
+    try out.append(a, try photoLine(a, env, cfg));
     return out.items;
+}
+
+/// What the `download` tool has to work with: yt-dlp (for pages with a
+/// video on them) and ffmpeg (to join picture and sound). Neither is
+/// needed for the rest of harness, so their absence is said and is fine;
+/// a path set in config.ini with nothing there is a mistake.
+/// gallery-dl, which saves the pictures of a post or a gallery.
+fn photoLine(a: Allocator, env: Env, cfg: config.Config) !Line {
+    const name = "Photo posts";
+    const set = cfg.media.gallerydl;
+    if (util.findProgram(env.io, a, "gallery-dl", set, env.exe_dir, env.path_var)) |g| return .{ .name = name, .text = try std.fmt.allocPrint(a, "gallery-dl at {s}", .{g}), .ok = true };
+    if (set.len > 0) return .{ .name = name, .text = try std.fmt.allocPrint(a, "[media] gallerydl = {s} in config.ini is not there. Set where gallery-dl is, or take the line out", .{set}), .ok = false };
+    return .{ .name = name, .text = "no gallery-dl: a photo post or a gallery is not saved. Install gallery-dl, or set [media] gallerydl in config.ini", .ok = true };
+}
+
+fn mediaLine(a: Allocator, env: Env, cfg: config.Config) !Line {
+    const name = "Media";
+    const m = cfg.media;
+    const ytdlp = util.findProgram(env.io, a, "yt-dlp", m.ytdlp, env.exe_dir, env.path_var);
+    const ffmpeg = util.findProgram(env.io, a, "ffmpeg", m.ffmpeg, "", env.path_var);
+    if (m.ytdlp.len > 0 and ytdlp == null) return .{ .name = name, .text = try std.fmt.allocPrint(a, "[media] ytdlp = {s} in config.ini is not there. Set where yt-dlp is, or take the line out", .{m.ytdlp}), .ok = false };
+    if (m.ffmpeg.len > 0 and ffmpeg == null) return .{ .name = name, .text = try std.fmt.allocPrint(a, "[media] ffmpeg = {s} in config.ini is not there. Set where ffmpeg is, or take the line out", .{m.ffmpeg}), .ok = false };
+    const y = ytdlp orelse return .{ .name = name, .text = "no yt-dlp: a media file's own address is saved, a page with a video on it is not. Install yt-dlp, or set [media] ytdlp in config.ini", .ok = true };
+    if (ffmpeg) |f| return .{ .name = name, .text = try std.fmt.allocPrint(a, "yt-dlp at {s}, ffmpeg at {s}", .{ y, f }), .ok = true };
+    return .{ .name = name, .text = try std.fmt.allocPrint(a, "yt-dlp at {s}; no ffmpeg: a video is the best single file with picture and sound, often a smaller one. Install ffmpeg, or set [media] ffmpeg in config.ini", .{y}), .ok = true };
 }
 
 /// Where the commands of runs nobody watches run (`[default] unattended`,
@@ -503,6 +533,67 @@ test "doctor_says_all_is_well_when_it_is" {
     try expectLine(lines, "Quiet hours", true, "22:00–07:00; only urgent things come through then");
     // the one short request carried the key, as harness's own would
     try t.expect(std.mem.indexOf(u8, try f.e.request(1), "og-doctor-key-1") != null);
+}
+
+test "doctor_says_what_the_download_tool_has_to_work_with" {
+    var f: Fold = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const exe = if (builtin.os.tag == .windows) ".exe" else "";
+    const bin = try std.fs.path.join(a, &.{ f.e.dir, "bin" });
+    const beside = try std.fs.path.join(a, &.{ f.e.dir, "beside" });
+    try Io.Dir.cwd().createDirPath(t.io, bin);
+    try Io.Dir.cwd().createDirPath(t.io, beside);
+    f.env.path_var = bin;
+    f.env.exe_dir = beside;
+    // neither program: the tool still saves a file's own address
+    try expectLine(try check(a, f.env), "Media", true, "no yt-dlp: a media file's own address is saved, a page with a video on it is not. Install yt-dlp, or set [media] ytdlp in config.ini");
+    // ffmpeg alone changes nothing about that
+    const ffmpeg = try std.fmt.allocPrint(a, "{s}{c}ffmpeg{s}", .{ bin, std.fs.path.sep, exe });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = ffmpeg, .data = "" });
+    try expectLine(try check(a, f.env), "Media", true, "no yt-dlp: ");
+    // yt-dlp beside harness, ffmpeg on PATH
+    const ytdlp = try std.fmt.allocPrint(a, "{s}{c}yt-dlp{s}", .{ beside, std.fs.path.sep, exe });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = ytdlp, .data = "" });
+    try expectLine(try check(a, f.env), "Media", true, try std.fmt.allocPrint(a, "yt-dlp at {s}, ffmpeg at {s}", .{ ytdlp, ffmpeg }));
+    // yt-dlp without ffmpeg
+    try Io.Dir.cwd().deleteFile(t.io, ffmpeg);
+    try expectLine(try check(a, f.env), "Media", true, try std.fmt.allocPrint(a, "yt-dlp at {s}; no ffmpeg: a video is the best single file with picture and sound, often a smaller one. Install ffmpeg, or set [media] ffmpeg in config.ini", .{ytdlp}));
+    // a program set in config.ini that is not there is a mistake to fix
+    const cfg_text = try Io.Dir.cwd().readFileAlloc(t.io, f.p.config, a, .limited(1 << 20));
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.p.config, .data = try std.fmt.allocPrint(a, "{s}[media]\nytdlp = {s}/gone/yt-dlp\n", .{ cfg_text, f.e.dir }) });
+    try expectLine(try check(a, f.env), "Media", false, try std.fmt.allocPrint(a, "[media] ytdlp = {s}/gone/yt-dlp in config.ini is not there", .{f.e.dir}));
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.p.config, .data = try std.fmt.allocPrint(a, "{s}[media]\nffmpeg = {s}/gone/ffmpeg\n", .{ cfg_text, f.e.dir }) });
+    try expectLine(try check(a, f.env), "Media", false, try std.fmt.allocPrint(a, "[media] ffmpeg = {s}/gone/ffmpeg in config.ini is not there", .{f.e.dir}));
+}
+
+test "photo_posts_line_says_whether_gallery_dl_is_there" {
+    var f: Fold = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const exe = if (builtin.os.tag == .windows) ".exe" else "";
+    const bin = try std.fs.path.join(a, &.{ f.e.dir, "bin" });
+    const beside = try std.fs.path.join(a, &.{ f.e.dir, "beside" });
+    try Io.Dir.cwd().createDirPath(t.io, bin);
+    try Io.Dir.cwd().createDirPath(t.io, beside);
+    f.env.path_var = bin;
+    f.env.exe_dir = beside;
+    // not there: said, and nothing to fix
+    try expectLine(try check(a, f.env), "Photo posts", true, "no gallery-dl: a photo post or a gallery is not saved. Install gallery-dl, or set [media] gallerydl in config.ini");
+    // on PATH
+    const on_path = try std.fmt.allocPrint(a, "{s}{c}gallery-dl{s}", .{ bin, std.fs.path.sep, exe });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = on_path, .data = "" });
+    try expectLine(try check(a, f.env), "Photo posts", true, try std.fmt.allocPrint(a, "gallery-dl at {s}", .{on_path}));
+    // beside harness comes first
+    const near = try std.fmt.allocPrint(a, "{s}{c}gallery-dl{s}", .{ beside, std.fs.path.sep, exe });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = near, .data = "" });
+    try expectLine(try check(a, f.env), "Photo posts", true, try std.fmt.allocPrint(a, "gallery-dl at {s}", .{near}));
+    // set in config.ini with nothing there: a mistake to fix
+    const cfg_text = try Io.Dir.cwd().readFileAlloc(t.io, f.p.config, a, .limited(1 << 20));
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.p.config, .data = try std.fmt.allocPrint(a, "{s}[media]\ngallerydl = {s}/gone/gallery-dl\n", .{ cfg_text, f.e.dir }) });
+    try expectLine(try check(a, f.env), "Photo posts", false, try std.fmt.allocPrint(a, "[media] gallerydl = {s}/gone/gallery-dl in config.ini is not there. Set where gallery-dl is, or take the line out", .{f.e.dir}));
 }
 
 test "report_holds_no_secret" {

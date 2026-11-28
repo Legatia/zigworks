@@ -5,6 +5,37 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you: a tool that saves media, `download`, with yt-dlp for the platforms (2026-11-28)
+
+The owner said: "One more thing. Media download tool, if we don't have everything covered. Especially videos from different platforms". Spec: `docs/superpowers/specs/2026-11-28-harness-media-download-design.md`. All in shared Zig (`tools.zig`, `gate.zig`, `rules.zig`, `agent.zig`, `config.zig`, `core.zig`, `doctor.zig`, `util.zig`, `http.zig`, `outside.zig`) and the stand-in (`fake.zig`, `fake_main.zig`); nothing in `windows/desk.c`, `linux/desk.c`, `smoke-other.sh` or `paymcp/`.
+
+- **What it does:** `download {"url", "audio"?, "height"?}` saves one image, sound or video file into `media/` in the workspace. A media file's own address is streamed to a file by harness; anything else goes to yt-dlp when it is installed (not shipped, not updated by us). README: "Media".
+- **A gate kind `download`:** asks by default, "Allow 24 h" covers the host, rules are address patterns (`allow download https://*.youtube.com/*`), members' runs don't get the tool. If the desk's settings page or the `money` app lists gate kinds or tools by name anywhere on your side, `download` is a new one.
+- **Things I could not run on Windows or Linux, in the order I would look:**
+  1. **Finding the programs** (`util.findProgram`): a set path is taken as it is; otherwise `yt-dlp.exe` and `ffmpeg.exe` next to `harness.exe`, then in each `;`-separated PATH folder. No `PATHEXT`, so a `yt-dlp.cmd` shim (pip's, scoop's) is not found: `[media] ytdlp` has to name the `.exe`. Say if that is too strict.
+  2. **Starting yt-dlp** (`tools.zig`, `ytdlp`): `std.process.spawn` with an argument list, `start_suspended` and `job.adopt` on Windows as `shell` does, `create_no_window`. The address goes after `--`; I rely on Zig's quoting of arguments for `CreateProcess`, with an address holding `&`, `%` and `"`. No test of mine has such an address on Windows.
+  3. **The file's name** (`fileName`): ASCII letters, digits, `.`, `-`, `_`; `con`, `prn`, `aux`, `nul`, `com1` to `com9` and `lpt1` to `lpt9` get a `_` in front. The part file is closed before it is renamed or deleted.
+  4. **Not overwriting** (`place`): `renamePreserve`, and where the system has no such rename, a look first and then a plain rename.
+  5. **"Is the saved file inside the media folder"**: the folder of the path yt-dlp printed is compared with ours as text first, then by real path. yt-dlp on Windows prints `\`; I compare after `std.fs.path.dirname`, which should take both.
+  6. **`[media] dir`** takes `/` between plain names only: `\` and a drive letter are refused when the file is read.
+- **The tests** use the stand-in as yt-dlp (`harness-fake --ignore-config … -P DIR … -- URL`), so they run on your systems in CI too; the smoke has one step (a page's address, allowed by a rule, saved by the stand-in into `media/`) and one doctor check. If one of them is red on Windows or Linux only, it is most likely 1, 2 or 5 above.
+- **Never run against a real yt-dlp**: it is not on this Mac and I do not install programs without the owner's yes. The arguments were checked against yt-dlp's README only.
+- The run on `main` for the commit before this one (e70e239, the idle and page changes): 39 of 39 jobs green.
+
+### Second part, same commit: several files, photo posts, a live stream (2026-11-29)
+
+The owner, told what the first version left out: "Try figure out those not covered". Spec: the same file, "Second part". Again shared Zig only (`tools.zig`, `config.zig`, `core.zig`, `doctor.zig`, `fake_main.zig`) and `scripts/smoke.sh`.
+
+- **What is new:** `download {"url", "audio"?, "height"?, "count"?, "images"?, "live"?}`. `count`: the first so many of a playlist or gallery, `[media] max_items` (10) at most. `images: true`: gallery-dl in place of yt-dlp (`[media] gallerydl`, found like yt-dlp: `gallery-dl.exe` next to `harness.exe`, then PATH). `live: N`: N seconds of a running stream, by yt-dlp with ffmpeg as the downloader. Copy-protected services are not built and will not be (README says so).
+- **`harness doctor` has one more line, `Photo posts`**, after `Media`. If anything of yours lists doctor's lines by name or count, it is new.
+- **For Windows, in the order I would look:**
+  1. **gallery-dl's folder of its own** (`tools.zig`, `gallery`): `.gallery-XXXXXX` is made inside the media folder, gallery-dl is told `-D` that folder, then harness opens it with `.iterate`, reads the names, closes it, and moves each finished file up with `place` (`renamePreserve` from `STAGE\NAME` to `NAME`, both relative to the media folder's handle), then `deleteTree`. The folder's handle is closed before the moves and before the delete. If gallery-dl (or a virus scanner) still holds a file when it is killed at the time limit, the move or the delete can fail on Windows: a failed move is said in the answer (`not kept: … could not be moved`), a failed delete is silent and leaves the `.gallery-…` folder.
+  2. **A name starting with `.`** is not hidden on Windows; nothing depends on it being hidden.
+  3. **The live arguments** hold spaces and a colon: `--downloader-args "ffmpeg_o:-t 120 -fs 196608000"` is one argument in the list; again Zig's quoting for `CreateProcess`.
+- **The stand-in** (`fake_main.zig`): started with `--config-ignore` as its first argument it is gallery-dl (files into `-D`); with `--ignore-config`, yt-dlp as before. The smoke has one more step (a photo post, allowed by a rule, two files into `media/`) and the doctor check looks for both lines.
+- **A trap in `smoke.sh` I fell into:** `"$(call_reply id tool "{\"a\":1,\"b\":2}")"` loses its braces under macOS's `sh` (bash 3.2 takes `{…,…}` for a list inside `$(…)`); put the JSON in a variable first, as the photo step does.
+- **Never run against the real programs**: neither yt-dlp nor gallery-dl is on this Mac. Least certain: the live recording's arguments, and that yt-dlp knows `is_live` at the `pre_process` print harness uses to tell a live stream.
+
 ## For you: harness wakes less when idle; app pages out of view ask for nothing; the head leaves the graphics card to the system (2026-11-28)
 
 The owner said: "Also we should make sure the product runs fast and light weight". Measured first, then three changes, all in shared code; nothing in `windows/desk.c`, `linux/desk.c`, `smoke-other.sh` or `paymcp/`.

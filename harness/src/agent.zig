@@ -2568,6 +2568,8 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     // a tool gets what is left of the turn, no more; fetch and search
     // send each redirect through the gate
     var env = redirectEnv(r);
+    // a download's hops are downloads: its own rules and grants decide
+    if (tool == .download) env.redirect = .{ .ctx = r, .allow = redirectAllowDownload };
     if (cmd_vars.vars.len > 0) {
         env.vars = cmd_vars.vars;
         // masked in this command's output like any stored secret
@@ -2708,7 +2710,8 @@ fn refuseUnknown(r: *Run, name: []const u8, raw_input: []const u8, why: []const 
 /// answers; the browser's hosts as the gate lets it use them.)
 fn markCall(r: *Run, a: std.mem.Allocator, tool: gate.Tool, mt: ?*const McpTool, arg: []const u8, out: tools.Output) !void {
     switch (tool) {
-        .fetch, .browse => if (url_mod.parse(a, arg)) |u| r.mark(try outside_mod.named(a, "page", u.host_port)) else |_| {},
+        // a saved file's name, a video's title: a stranger's words too
+        .fetch, .browse, .download => if (url_mod.parse(a, arg)) |u| r.mark(try outside_mod.named(a, "page", u.host_port)) else |_| {},
         .search => r.mark("search"),
         .mcp, .money => {
             const m = mt orelse return;
@@ -3658,10 +3661,19 @@ fn redirectEnv(r: *Run) tools.Env {
 /// call was allowed for that host); another host is decided, and asked,
 /// like any fetch.
 fn redirectAllow(ctx: *anyopaque, a: std.mem.Allocator, url: []const u8, known_host: bool) ?[]const u8 {
-    const r: *Run = @ptrCast(@alignCast(ctx));
+    return redirectAllowAs(@ptrCast(@alignCast(ctx)), a, .fetch, url, known_host);
+}
+
+/// The same for a redirect of `download`, decided as a download.
+fn redirectAllowDownload(ctx: *anyopaque, a: std.mem.Allocator, url: []const u8, known_host: bool) ?[]const u8 {
+    return redirectAllowAs(@ptrCast(@alignCast(ctx)), a, .download, url, known_host);
+}
+
+fn redirectAllowAs(r: *Run, a: std.mem.Allocator, tool: gate.Tool, url: []const u8, known_host: bool) ?[]const u8 {
+    const name = @tagName(tool);
     if (r.env.stop.load(.acquire)) return "stopped by the owner";
     if (!known_host) {
-        const refused = decideAndAsk(r, a, .fetch, "fetch", url, "", r.now()) catch return "the gate could not decide";
+        const refused = decideAndAsk(r, a, tool, name, url, "", r.now()) catch return "the gate could not decide";
         // a hop to another host: what it answers is that host's
         if (refused == null) if (url_mod.parse(a, url)) |u| r.mark(outside_mod.named(a, "page", u.host_port) catch return null) else |_| {};
         return refused;
@@ -3669,10 +3681,10 @@ fn redirectAllow(ctx: *anyopaque, a: std.mem.Allocator, url: []const u8, known_h
     const d = blk: {
         r.lock.lockUncancelable(r.io);
         defer r.lock.unlock(r.io);
-        break :blk r.gate.decide(a, .fetch, url, r.now(), .{ .who = r.who });
+        break :blk r.gate.decide(a, tool, url, r.now(), .{ .who = r.who });
     };
     const refused = d.action == .deny;
-    r.logRun(.gate, r.isPrivate(), .{ .tool = "fetch", .decision = if (refused) "deny" else "allow", .why = if (refused) d.why else "a redirect on a host this call reached", .arg = url }) catch {};
+    r.logRun(.gate, r.isPrivate(), .{ .tool = name, .decision = if (refused) "deny" else "allow", .why = if (refused) d.why else "a redirect on a host this call reached", .arg = url }) catch {};
     return if (refused) d.why else null;
 }
 
@@ -5514,6 +5526,78 @@ test "a_redirect_to_another_host_is_asked_like_a_fetch" {
     try t.expect(std.mem.indexOf(u8, req2, "Far away") == null);
 }
 
+test "a_download_marks_the_conversation_and_its_redirect_is_decided_as_a_download" {
+    var f: Fix = undefined;
+    // downloads are allowed on both hosts; a fetch of either would be asked
+    try f.init("allow download http://127.0.0.1:*\nallow download http://localhost:*\n");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/far.png", .data = "PNG far away" });
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/a.redirect", .data = try std.fmt.allocPrint(a, "302 http://localhost:{d}/page/far.png", .{f.e.server.port}) });
+    try f.e.script(1, try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"download\",\"input\":{{\"url\":\"http://127.0.0.1:{d}/page/a\"}}}}],\"stop_reason\":\"tool_use\"}}", .{f.e.server.port}));
+    try f.e.script(2, model.textReply("Saved."));
+    f.answer = .deny;
+    const r = try f.say("save it");
+    defer freeResult(&f.run, r);
+    // nobody was asked: the rules for download cover both hosts
+    try t.expectEqual(0, f.asked);
+    const req2 = try f.e.request(2);
+    try expectIn(req2, "saved media/far.png (12 bytes)");
+    try t.expectEqualStrings("PNG far away", try f.e.tmp.dir.readFileAlloc(t.io, "ws/media/far.png", a, .limited(1 << 10)));
+    // what came back is outside text, from both hosts
+    const marks = try f.run.outside(a);
+    try t.expectEqual(2, marks.len);
+    const both = try std.mem.join(a, "\n", marks);
+    try expectIn(both, "page 127.0.0.1:");
+    try expectIn(both, "page localhost:");
+    // and the log has the hop as a download
+    const log = try f.logText();
+    try expectIn(log, try std.fmt.allocPrint(a, "\"tool\":\"download\",\"decision\":\"allow\",\"why\":\"rule on line 2\",\"arg\":\"http://localhost:{d}/page/far.png\"", .{f.e.server.port}));
+    try expectNotIn(log, "\"tool\":\"fetch\"");
+}
+
+test "download_is_offered_to_the_owner_and_to_a_helper_that_names_it" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try expectIn(try toolNames(&f.run, a), ",download,");
+    // a helper's six don't have it; a definition that names it does
+    f.run.narrow = &agents.default_tools;
+    try expectNotIn(try toolNames(&f.run, a), "download");
+    f.run.narrow = null;
+    f.run.useDefinition(try defOf(&f, "saver", "---\nname: saver\ndescription: S.\ntools: download, recall\n---\n"));
+    f.run.helper = true;
+    try t.expectEqualStrings("download,recall,", try toolNames(&f.run, a));
+    // a household member's run never
+    f.run.helper = false;
+    f.run.useDefinition(agents.builtin_main);
+    f.run.who = .{ .by = "member:anna" };
+    try expectNotIn(try toolNames(&f.run, a), "download");
+}
+
+test "a_download_redirect_on_the_same_host_is_stopped_only_by_a_deny_rule_for_downloads" {
+    var f: Fix = undefined;
+    try f.init("allow download http://127.0.0.1:*\ndeny fetch http://127.0.0.1:*/page/kept.png\ndeny download http://127.0.0.1:*/page/secret.png\n");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const port = f.e.server.port;
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/kept.png", .data = "PNG" });
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/secret.png", .data = "PNG" });
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/a.redirect", .data = try std.fmt.allocPrint(a, "302 http://127.0.0.1:{d}/page/kept.png", .{port}) });
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/b.redirect", .data = try std.fmt.allocPrint(a, "302 http://127.0.0.1:{d}/page/secret.png", .{port}) });
+    try f.e.script(1, try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"download\",\"input\":{{\"url\":\"http://127.0.0.1:{d}/page/a\"}}}},{{\"type\":\"tool_use\",\"id\":\"tu_2\",\"name\":\"download\",\"input\":{{\"url\":\"http://127.0.0.1:{d}/page/b\"}}}}],\"stop_reason\":\"tool_use\"}}", .{ port, port }));
+    try f.e.script(2, model.textReply("One of two."));
+    const r = try f.say("save both");
+    defer freeResult(&f.run, r);
+    try t.expectEqual(0, f.asked);
+    const req2 = try f.e.request(2);
+    // a deny rule for fetch says nothing about a download
+    try expectIn(req2, "saved media/kept.png (3 bytes)");
+    try expectIn(req2, "was not followed: rule on line 3");
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/media/secret.png", .{}));
+}
+
 test "remember_repeating_an_item_is_not_a_mention" {
     var f: Fix = undefined;
     try f.init("");
@@ -7113,7 +7197,7 @@ test "history_is_offered_like_recall" {
     try t.expect(std.mem.indexOf(u8, try toolNames(&f.run, a), "history") == null);
     var src: history_mod.Source = .{ .log_path = try std.fs.path.join(a, &.{ f.e.dir, "actions.jsonl" }) };
     f.run.history = &src;
-    try t.expectEqualStrings("shell,read_file,write_file,fetch,search,recall,remember,history,ask_owner,delegate,", try toolNames(&f.run, a));
+    try t.expectEqualStrings("shell,read_file,write_file,fetch,search,download,recall,remember,history,ask_owner,delegate,", try toolNames(&f.run, a));
     // runs nobody watches have it too
     f.run.scheduled = true;
     try t.expect(std.mem.indexOf(u8, try toolNames(&f.run, a), "history,") != null);
@@ -7512,7 +7596,7 @@ test "no_agents_folder_means_0_3" {
     const a = f.e.arena.allocator();
     // main offers 0.3's tools, and the inbox's ask_owner where the owner
     // can answer (gap 5)
-    try t.expectEqualStrings("shell,read_file,write_file,fetch,search,recall,remember,ask_owner,delegate,", try toolNames(&f.run, a));
+    try t.expectEqualStrings("shell,read_file,write_file,fetch,search,download,recall,remember,ask_owner,delegate,", try toolNames(&f.run, a));
     // a bare task gets the helper's six, a named one what it names
     try f.e.script(1, model.toolReply("tu_1", "delegate", "{\"tasks\":[{\"task\":\"bare\"},{\"task\":\"with shell\",\"tools\":[\"shell\"]}]}"));
     try f.e.script(2, "{\"delay_ms\":200,\"content\":[{\"type\":\"text\",\"text\":\"one\"}],\"stop_reason\":\"end_turn\"}");

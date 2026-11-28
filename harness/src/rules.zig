@@ -31,7 +31,7 @@ pub const Rule = struct {
 
 pub const Error = error{
     BadRule,
-    /// An allow rule for fetch or browse that is not an address pattern.
+    /// An allow rule for fetch, browse or download that is not an address pattern.
     BadUrlRule,
     /// An allow rule for web that is not a host pattern.
     BadHostRule,
@@ -49,7 +49,7 @@ pub const Error = error{
 /// does not read.
 pub fn reason(e: anyerror) ?[]const u8 {
     return switch (e) {
-        error.BadUrlRule => "an allow rule for fetch or browse takes an address: scheme://host/path, the host a name, *.name or *, like https://*.example.com/*; a port, when given, is a number or *",
+        error.BadUrlRule => "an allow rule for fetch, browse or download takes an address: scheme://host/path, the host a name, *.name or *, like https://*.example.com/*; a port, when given, is a number or *",
         error.BadHostRule => "an allow rule for web takes a host: a name, *.name or *, like *.example.com; a port, when given, is a number or *",
         error.BadSection => "a section is [all] or a who: owner, schedule:NAME, trigger:NAME, workflow:NAME/STEP, app:NAME, agent:NAME, member:NAME, room:NAME, client:NAME (an outside agent on the proxy) or harness:NAME (harness's own jobs); a kind alone covers all its names, and * works as in rules",
         error.BadEnv => "only shell takes an environment: shell@NAME, the name in a-z, 0-9, - and _",
@@ -92,7 +92,7 @@ pub const HostPattern = struct {
     }
 };
 
-/// A fetch or browse pattern: the scheme (a glob), the host, the port, and
+/// A fetch, browse or download pattern: the scheme (a glob), the host, the port, and
 /// a glob over the path with its query, where none written is any.
 pub const UrlPattern = struct {
     scheme: []const u8,
@@ -166,7 +166,7 @@ pub fn urlPattern(arena: Allocator, text: []const u8) ?UrlPattern {
     return .{ .scheme = scheme, .host = host, .target = url.escapes(arena, t0) catch return null };
 }
 
-/// Whether a fetch or browse rule's pattern matches `address` (as url.zig
+/// Whether a fetch, browse or download rule's pattern matches `address` (as url.zig
 /// writes it): by parts for an address pattern, else as a glob.
 pub fn matchUrl(arena: Allocator, pattern: []const u8, address: []const u8) bool {
     const p = urlPattern(arena, pattern) orelse return glob(pattern, address);
@@ -222,7 +222,7 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) Error![]Rule {
         if (rest.len == 0) return error.BadRule;
         // as one glob over an address, an allow could let another host through
         if (action == .allow) {
-            if ((std.mem.eql(u8, tool, "fetch") or std.mem.eql(u8, tool, "browse")) and urlPattern(arena, rest) == null) return error.BadUrlRule;
+            if ((std.mem.eql(u8, tool, "fetch") or std.mem.eql(u8, tool, "browse") or std.mem.eql(u8, tool, "download")) and urlPattern(arena, rest) == null) return error.BadUrlRule;
             if (std.mem.eql(u8, tool, "web") and !std.mem.eql(u8, rest, "*") and hostPattern(arena, rest) == null) return error.BadHostRule;
         }
         try out.append(arena, .{ .action = action, .tool = tool, .pattern = rest, .line = n, .env = env, .section = section });
@@ -303,6 +303,9 @@ test "an_allow_rule_for_an_address_tool_must_be_one_that_matches_by_parts" {
         "allow fetch https://bücher.de/*",
         "allow fetch https://good.com:http/*",
     }) |line| try t.expectError(error.BadUrlRule, parse(a, line));
+    // a download's allow is an address too
+    try t.expectError(error.BadUrlRule, parse(a, "allow download *.example.com"));
+    _ = try parse(a, "allow download https://*.example.com/*\ndeny download *tracker*\n");
     for ([_][]const u8{ "allow web *good.com", "allow web good.com*", "allow web https://good.com/*", "allow web good.com/x", "allow web *.1.2.3.4" }) |line|
         try t.expectError(error.BadHostRule, parse(a, line));
     // these match by parts; deny and ask may be any pattern

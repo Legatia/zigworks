@@ -318,9 +318,25 @@ pub const Server = struct {
             const same_time = modified != null and if_modified_since != null and std.mem.eql(u8, modified.?, if_modified_since.?);
             if (same_tag or same_time) return req.respond("", .{ .status = .not_modified, .extra_headers = extra[0..n] });
             const text = s.readScript(a, &.{ "pages", name }) orelse return json(req, .not_found, "{}");
-            const ct = if (std.mem.endsWith(u8, name, ".bin")) "application/octet-stream" else if (std.mem.endsWith(u8, name, ".xml")) "application/rss+xml" else if (std.mem.endsWith(u8, name, ".json")) "application/json" else if (std.mem.endsWith(u8, name, ".txt")) "text/plain; charset=utf-8" else "text/html; charset=utf-8";
+            // `pages/NAME.type` holds the content type; else the name's ending says
+            const ct = if (s.readScript(a, &.{ "pages", try std.fmt.allocPrint(a, "{s}.type", .{name}) })) |x| std.mem.trim(u8, x, " \r\n\t") else pageType(name);
             extra[n] = .{ .name = "content-type", .value = ct };
             n += 1;
+            // `?chunked=1`: the body in pieces, its length not announced
+            if (std.mem.indexOf(u8, target, "chunked=1") != null) {
+                var buf: [4096]u8 = undefined;
+                var bw = try req.respondStreaming(&buf, .{ .respond_options = .{ .extra_headers = extra[0..n] } });
+                var rest: []const u8 = text;
+                while (rest.len > 0) {
+                    const k = @min(rest.len, 64 * 1024);
+                    bw.writer.writeAll(rest[0..k]) catch return;
+                    bw.writer.flush() catch return;
+                    bw.flush() catch return;
+                    rest = rest[k..];
+                }
+                bw.end() catch {};
+                return;
+            }
             return req.respond(text, .{ .extra_headers = extra[0..n] });
         }
         if (method == .GET and std.mem.startsWith(u8, route, "/codeload/")) return s.codeload(a, req, route);
@@ -903,6 +919,24 @@ fn errorBody(a: std.mem.Allocator, format: Server.Format, status: i64, msg: []co
         .anthropic => std.fmt.allocPrint(a, "{{\"type\":\"error\",\"error\":{{\"type\":\"scripted\",\"message\":{f}}}}}", .{std.json.fmt(msg, .{})}),
         .openai => std.fmt.allocPrint(a, "{{\"error\":{{\"message\":{f},\"type\":\"scripted\",\"code\":{d}}}}}", .{ std.json.fmt(msg, .{}), status }),
     };
+}
+
+/// A page's content type by its name's ending.
+fn pageType(name: []const u8) []const u8 {
+    const types = [_][2][]const u8{
+        .{ ".bin", "application/octet-stream" },
+        .{ ".xml", "application/rss+xml" },
+        .{ ".json", "application/json" },
+        .{ ".txt", "text/plain; charset=utf-8" },
+        .{ ".mp4", "video/mp4" },
+        .{ ".webm", "video/webm" },
+        .{ ".jpg", "image/jpeg" },
+        .{ ".png", "image/png" },
+        .{ ".mp3", "audio/mpeg" },
+        .{ ".m3u8", "application/vnd.apple.mpegurl" },
+    };
+    for (types) |ty| if (std.mem.endsWith(u8, name, ty[0])) return ty[1];
+    return "text/html; charset=utf-8";
 }
 
 fn json(req: *std.http.Server.Request, status: std.http.Status, body: []const u8) !void {

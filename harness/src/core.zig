@@ -872,6 +872,9 @@ pub const Core = struct {
     money_ledger: agent.MoneyLedger = .{},
     /// Chrome or Chromium for `browse` and `web`; empty: none.
     browser: []const u8 = "",
+    /// What `download` works with: the `[media]` settings, and yt-dlp and
+    /// ffmpeg where they were found (empty: not found).
+    media: tools.Media = .{},
     /// The agent's logins (logins.ini, in the settings arena).
     login_list: []const logins.Login = &.{},
     /// Where secrets are kept, for the logins' values; set by main.
@@ -5984,6 +5987,7 @@ pub const Core = struct {
                 .stop = flag,
                 .browser = c.browser,
                 .browser_seconds = c.cfg.browser.seconds,
+                .media = c.media,
                 .tmp_root = c.paths.state,
             },
             .limits = c.cfg.limits,
@@ -6138,6 +6142,27 @@ pub const Core = struct {
 
     fn findBrowser(c: *Core) void {
         c.browser = (page.findBrowser(c.settings_arena.allocator(), c.io, c.cfg.browser.path, "", c.path_var) catch null) orelse "";
+        c.findMedia();
+    }
+
+    /// yt-dlp and ffmpeg for `download`, as the settings and this machine
+    /// have them now (at start and on /reload, with the browser).
+    fn findMedia(c: *Core) void {
+        const a = c.settings_arena.allocator();
+        const m = c.cfg.media;
+        c.media = .{
+            .ytdlp = c.findProgram(a, "yt-dlp", m.ytdlp) orelse "",
+            // ffmpeg does not come with harness: the setting, else PATH
+            .ffmpeg = util.findProgram(c.io, a, "ffmpeg", m.ffmpeg, "", c.path_var) orelse "",
+            .dir = m.dir,
+            .max_bytes = @as(u64, m.max_mb) << 20,
+            .max_height = m.max_height,
+            .seconds = m.seconds,
+            .cookies = m.cookies,
+            .cookies_from_browser = m.cookies_from_browser,
+            .gallerydl = c.findProgram(a, "gallery-dl", m.gallerydl) orelse "",
+            .max_items = m.max_items,
+        };
     }
 
     // ---- MCP servers ----
@@ -12572,18 +12597,7 @@ pub const Core = struct {
     /// homemcp or carcloud: `[butler] homemcp =` (or `carcloud =`), else
     /// next to harness, else on PATH; null: not found.
     fn findProgram(c: *Core, a: std.mem.Allocator, name: []const u8, set: []const u8) ?[]const u8 {
-        if (set.len > 0) return if (Io.Dir.cwd().statFile(c.io, set, .{})) |_| set else |_| null;
-        const exe = if (builtin.os.tag == .windows) std.fmt.allocPrint(a, "{s}.exe", .{name}) catch return null else name;
-        if (c.exe_dir.len > 0) {
-            const p = std.fs.path.join(a, &.{ c.exe_dir, exe }) catch return null;
-            if (Io.Dir.cwd().statFile(c.io, p, .{})) |_| return p else |_| {}
-        }
-        var it = std.mem.tokenizeScalar(u8, c.path_var, if (builtin.os.tag == .windows) ';' else ':');
-        while (it.next()) |dir| {
-            const p = std.fs.path.join(a, &.{ dir, exe }) catch continue;
-            if (Io.Dir.cwd().statFile(c.io, p, .{})) |_| return p else |_| {}
-        }
-        return null;
+        return util.findProgram(c.io, a, name, set, c.exe_dir, c.path_var);
     }
 
     /// Runs `argv` with PATH, HOME, the system's variables and `secret`
@@ -21916,7 +21930,7 @@ test "a_rule_refused_at_load_says_why_and_where" {
     defer f.deinit();
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.rules, .data = "allow shell ls\nallow fetch *.good.com/*\n" });
     const r = try f.core.reload();
-    try t.expect(std.mem.indexOf(u8, r, "nothing changed: rules line 2 has an error: allow fetch *.good.com/* (an allow rule for fetch or browse takes an address") != null);
+    try t.expect(std.mem.indexOf(u8, r, "nothing changed: rules line 2 has an error: allow fetch *.good.com/* (an allow rule for fetch, browse or download takes an address") != null);
 }
 
 test "health_counts_only_harness_run_while_it_holds_the_folder" {

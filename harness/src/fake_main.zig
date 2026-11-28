@@ -12,7 +12,9 @@
 //! Assistant's llama.cpp integration: it POSTs BODY to URL with TOKEN as
 //! its API key and prints the answer's status and body. `harness-fake
 //! inject DIR ORIGIN STORE` writes the prompt-injection demo's pages and
-//! calls into DIR from the catalog (inject.zig).
+//! calls into DIR from the catalog (inject.zig). `harness-fake
+//! --ignore-config ... -P DIR ... -- URL` is yt-dlp's stand-in for the
+//! `download` tool (see `ytdlp` below).
 const std = @import("std");
 const fake = @import("fake.zig");
 const fake_mcp = @import("fake_mcp.zig");
@@ -26,6 +28,8 @@ pub fn main(init: std.process.Init) u8 {
     const args = init.minimal.args.toSlice(init.arena.allocator()) catch return 2;
     var dir: ?[]const u8 = null;
     var port: u16 = 0;
+    if (args.len >= 2 and std.mem.eql(u8, args[1], "--ignore-config")) return ytdlp(io, init.arena.allocator(), args);
+    if (args.len >= 2 and std.mem.eql(u8, args[1], "--config-ignore")) return gallerydl(io, init.arena.allocator(), args);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--mcp")) return fake_mcp.run(io, init.gpa, init.environ_map);
     // the unit tests' sandboxes: harness's own launcher (proc.zig)
     if (args.len == 2 and std.mem.eql(u8, args[1], "--" ++ proc.launch_arg)) return proc.sandboxLaunch(init.arena.allocator(), init.environ_map);
@@ -127,4 +131,182 @@ pub fn main(init: std.process.Init) u8 {
     const line = std.fmt.bufPrint(&buf, "port {d}\n", .{s.port}) catch return 1;
     std.Io.File.stdout().writeStreamingAll(io, line) catch return 1;
     while (true) io.sleep(.fromSeconds(3600), .awake) catch return 0;
+}
+
+/// yt-dlp's stand-in, started with the arguments harness gives yt-dlp. It
+/// writes `fake-ID.mp4` (`.m4a` for sound alone) into `-P`'s folder, ID
+/// being the address's last part, the file's content its own arguments one
+/// per line, and prints the `harness-media` line `--print` asks for. With
+/// `--playlist-items 1:N` it writes N files, `fake-ID-1.mp4` and so on, a
+/// line for each. By the address's path: `/fail` ends with an error,
+/// `/nothing` saves nothing, `/big` saves 5000 bytes, `/slow` hangs,
+/// `/outside` saves next to the folder, `/nolength` knows no length;
+/// `/short` is a list of two, `/partfail` fails after its first file,
+/// `/hanglist` hangs after its first file, `/mixbig`'s second file is
+/// 5000 bytes more; `/livenow` is live: it says so in a `harness-live`
+/// line and saves nothing, or saves (no length known) when `--downloader`
+/// is given.
+fn ytdlp(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8) u8 {
+    var dir: []const u8 = "";
+    var url: []const u8 = "";
+    var audio = false;
+    var n: usize = 1;
+    var recorded = false;
+    var i: usize = 1;
+    while (i < args.len) : (i += 1) {
+        const arg: []const u8 = args[i];
+        if (std.mem.eql(u8, arg, "--")) {
+            if (i + 1 < args.len) url = args[i + 1];
+            break;
+        }
+        if (std.mem.eql(u8, arg, "-P") and i + 1 < args.len) {
+            i += 1;
+            dir = args[i];
+        } else if (std.mem.eql(u8, arg, "-f") and i + 1 < args.len) {
+            i += 1;
+            if (std.mem.startsWith(u8, args[i], "ba")) audio = true;
+        } else if (std.mem.eql(u8, arg, "--playlist-items") and i + 1 < args.len) {
+            i += 1;
+            const items: []const u8 = args[i];
+            if (std.mem.startsWith(u8, items, "1:")) n = std.fmt.parseInt(usize, items[2..], 10) catch return 2;
+        } else if (std.mem.eql(u8, arg, "--downloader")) {
+            recorded = true;
+        }
+    }
+    if (dir.len == 0 or url.len == 0) return 2;
+    const has = struct {
+        fn f(u: []const u8, part: []const u8) bool {
+            return std.mem.indexOf(u8, u, part) != null;
+        }
+    }.f;
+    const out = std.Io.File.stdout();
+    if (has(url, "/fail")) {
+        std.debug.print("ERROR: Unsupported URL: {s}\n", .{url});
+        return 1;
+    }
+    if (has(url, "/nothing")) return 0;
+    if (has(url, "/livenow")) {
+        // what `--print pre_process:…%(is_live)j` gives, before the filter
+        out.writeStreamingAll(io, "harness-live\ttrue\n") catch {};
+        if (!recorded) return 0;
+    }
+    if (has(url, "/slow")) {
+        out.writeStreamingAll(io, "[stand-in] waiting\n") catch {};
+        io.sleep(.fromSeconds(60), .awake) catch {};
+        return 0;
+    }
+    var id: []const u8 = url;
+    if (std.mem.indexOfAny(u8, id, "?#")) |q| id = id[0..q];
+    if (std.mem.lastIndexOfScalar(u8, id, '/')) |sl| id = id[sl + 1 ..];
+    const listed = n > 1;
+    if (has(url, "/short")) n = @min(n, 2);
+    const where = if (has(url, "/outside")) (std.fs.path.dirname(dir) orelse dir) else dir;
+    out.writeStreamingAll(io, "[stand-in] Downloading 1 format\n") catch return 1;
+    var k: usize = 1;
+    while (k <= n) : (k += 1) {
+        const ext = if (audio) "m4a" else "mp4";
+        const name = (if (listed)
+            std.fmt.allocPrint(a, "fake-{s}-{d}.{s}", .{ id, k, ext })
+        else
+            std.fmt.allocPrint(a, "fake-{s}.{s}", .{ id, ext })) catch return 1;
+        const path = std.fs.path.join(a, &.{ where, name }) catch return 1;
+        var text: std.ArrayList(u8) = .empty;
+        for (args[1..]) |arg| {
+            text.appendSlice(a, arg) catch return 1;
+            text.append(a, '\n') catch return 1;
+        }
+        if (has(url, "/big") or (has(url, "/mixbig") and k == 2)) text.appendNTimes(a, 'x', 5000) catch return 1;
+        std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = text.items }) catch |e| {
+            std.debug.print("ERROR: {s}\n", .{@errorName(e)});
+            return 1;
+        };
+        const line = std.fmt.allocPrint(a, "harness-media\t{f}\t{s}\t{f}\n", .{
+            std.json.fmt(path, .{}),
+            if (has(url, "/nolength") or has(url, "/livenow")) "NA" else "213",
+            std.json.fmt(@as([]const u8, "A stand-in video"), .{}),
+        }) catch return 1;
+        out.writeStreamingAll(io, line) catch return 1;
+        if (has(url, "/partfail")) {
+            std.debug.print("ERROR: [stand-in] Private video. Sign in if you've been granted access\n", .{});
+            return 1;
+        }
+        if (has(url, "/hanglist")) {
+            io.sleep(.fromSeconds(60), .awake) catch {};
+            return 0;
+        }
+    }
+    return 0;
+}
+
+/// gallery-dl's stand-in, started with the arguments harness gives
+/// gallery-dl. It writes `gallery-ID-1.jpg` and so on into `-D`'s folder,
+/// as many as `--range 1-N` says, each file's content its own arguments
+/// one per line. By the address's path: `/fail` ends with an error,
+/// `/nothing` saves nothing, `/many` saves two more than asked, `/short`
+/// two at most, `/mixbig`'s second file is 5000 bytes more, `/odd`'s
+/// first has a name with spaces and brackets, `/hang` hangs after its
+/// first file with a second half written.
+fn gallerydl(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8) u8 {
+    var dir: []const u8 = "";
+    var url: []const u8 = "";
+    var n: usize = 0;
+    var i: usize = 1;
+    while (i < args.len) : (i += 1) {
+        const arg: []const u8 = args[i];
+        if (std.mem.eql(u8, arg, "--")) {
+            if (i + 1 < args.len) url = args[i + 1];
+            break;
+        }
+        if (std.mem.eql(u8, arg, "-D") and i + 1 < args.len) {
+            i += 1;
+            dir = args[i];
+        } else if (std.mem.eql(u8, arg, "--range") and i + 1 < args.len) {
+            i += 1;
+            const range: []const u8 = args[i];
+            if (!std.mem.startsWith(u8, range, "1-")) return 2;
+            n = std.fmt.parseInt(usize, range[2..], 10) catch return 2;
+        }
+    }
+    if (dir.len == 0 or url.len == 0 or n == 0) return 2;
+    const has = struct {
+        fn f(u: []const u8, part: []const u8) bool {
+            return std.mem.indexOf(u8, u, part) != null;
+        }
+    }.f;
+    if (has(url, "/fail")) {
+        std.debug.print("[gallery-dl][error] Unsupported URL '{s}'\n", .{url});
+        return 64;
+    }
+    if (has(url, "/nothing")) return 0;
+    var id: []const u8 = url;
+    if (std.mem.indexOfAny(u8, id, "?#")) |q| id = id[0..q];
+    if (std.mem.lastIndexOfScalar(u8, id, '/')) |sl| id = id[sl + 1 ..];
+    if (has(url, "/many")) n += 2;
+    if (has(url, "/short")) n = @min(n, 2);
+    var k: usize = 1;
+    while (k <= n) : (k += 1) {
+        const name = (if (has(url, "/odd") and k == 1)
+            std.fmt.allocPrint(a, "My Photo ({d}).jpg", .{k})
+        else
+            std.fmt.allocPrint(a, "gallery-{s}-{d}.jpg", .{ id, k })) catch return 1;
+        const path = std.fs.path.join(a, &.{ dir, name }) catch return 1;
+        var text: std.ArrayList(u8) = .empty;
+        for (args[1..]) |arg| {
+            text.appendSlice(a, arg) catch return 1;
+            text.append(a, '\n') catch return 1;
+        }
+        if (has(url, "/mixbig") and k == 2) text.appendNTimes(a, 'x', 5000) catch return 1;
+        std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = text.items }) catch |e| {
+            std.debug.print("[gallery-dl][error] {s}\n", .{@errorName(e)});
+            return 1;
+        };
+        std.Io.File.stdout().writeStreamingAll(io, std.fmt.allocPrint(a, "{s}\n", .{path}) catch return 1) catch return 1;
+        if (has(url, "/hang")) {
+            const half = std.fs.path.join(a, &.{ dir, "gallery-half-2.jpg.part" }) catch return 1;
+            std.Io.Dir.cwd().writeFile(io, .{ .sub_path = half, .data = "half" }) catch return 1;
+            io.sleep(.fromSeconds(60), .awake) catch {};
+            return 0;
+        }
+    }
+    return 0;
 }

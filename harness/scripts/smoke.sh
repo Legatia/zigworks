@@ -149,8 +149,11 @@ model = large-v3-turbo
 language = pl
 [voice_agent]
 listen = 127.0.0.1:0
+[media]
+ytdlp = $F
+gallerydl = $F
 EOF
-printf 'allow shell sleep *\nallow mcp fake/echo *\n' >"$HARNESS_HOME/rules"
+printf 'allow shell sleep *\nallow mcp fake/echo *\nallow download http://127.0.0.1:*/page/clip\nallow download http://127.0.0.1:*/page/album\n' >"$HARNESS_HOME/rules"
 # shop: the same server, its echo a money tool capped at 10 a call
 printf '[fake]\ncommand = "%s" --mcp\n[shop]\ncommand = "%s" --mcp\nmoney = echo\namount = amount\nmax_per_call = 10\n' "$F" "$F" >"$HARNESS_HOME/mcp.ini"
 chmod 600 "$HARNESS_HOME/config.ini" "$HARNESS_HOME/rules"
@@ -365,6 +368,22 @@ say "sleep on"
 wait_asked 4
 press day
 check "an Allow 24 h grant covers the next call" 'wait_for "$OUT" "slept on the grant" && [ "$(asked)" = 4 ] && result $mn tu_s4 slept'
+# a download the rules allow: a page with a video on it goes to yt-dlp
+# ([media] ytdlp in config.ini: the stand-in) and lands in media/
+printf '<html><body>a video</body></html>' >"$S/pages/clip"
+reply "$(call_reply tu_dl download "{\"url\":\"$URL/page/clip\"}")"
+reply "$(text_reply 'clip saved')"
+say "save that clip"
+check "a page with a video on it is saved by yt-dlp into media" 'wait_for "$OUT" "clip saved" && [ "$(asked)" = 4 ] && result $mn tu_dl "saved media/fake-clip.mp4 (" && [ -f "$HARNESS_HOME/workspace/media/fake-clip.mp4" ]'
+# and a photo post goes to gallery-dl ([media] gallerydl: the stand-in):
+# its pictures are moved into media/ out of a folder of its own
+printf '<html><body>two photos</body></html>' >"$S/pages/album"
+# (in a variable: with a comma in it, sh would take the braces for a list)
+PH="{\"url\":\"$URL/page/album\",\"images\":true,\"count\":2}"
+reply "$(call_reply tu_ph download "$PH")"
+reply "$(text_reply 'photos saved')"
+say "save those photos"
+check "a photo post is saved by gallery-dl into media" 'wait_for "$OUT" "photos saved" && [ "$(asked)" = 4 ] && result $mn tu_ph "saved 2 files" && [ -f "$HARNESS_HOME/workspace/media/gallery-album-1.jpg" ] && [ -f "$HARNESS_HOME/workspace/media/gallery-album-2.jpg" ] && [ -z "$(ls -A "$HARNESS_HOME/workspace/media" | grep -F .gallery-)" ]'
 
 # a money tool: asked every time, never for 24 h, capped, not made in a dry run
 reply "$(call_reply tu_o1 shop__echo '{"text":"order one","amount":5}')"
@@ -618,6 +637,7 @@ reply "$(text_reply 'ok')"
 check "doctor says each piece in a line, and what to do where one doesn't work" '"$H" doctor >"$T/doctor.out" 2>&1; grep -qF "Bot: @harness_test_bot answers; you are paired" "$T/doctor.out" && grep -qF "Model: claude-sonnet at omnigate answers" "$T/doctor.out" && grep -qF "harness run: not running. Start it: harness run" "$T/doctor.out" && grep -qF "Home: not connected. In the chat: /setup home" "$T/doctor.out"'
 reply "$(text_reply 'ok')"
 check "doctor says where routines run their commands" 'grep -q "Routines. commands: " "$T/doctor.out"'
+check "doctor says what the download tool has" 'grep -qF "Media: yt-dlp at $F" "$T/doctor.out" && grep -qF "Photo posts: gallery-dl at $F" "$T/doctor.out"'
 check "report writes one file, every stored secret masked" '(cd "$T" && "$H" report >"$T/report.out" 2>&1) && R=$(sed -n "s/^Wrote \(.*[.]txt\) (.*/\1/p" "$T/report.out") && [ -f "$R" ] && grep -qF "== harness doctor ==" "$R" && grep -qF "== the log" "$R" && ! grep -qE "og-smoke-key-123|telegram-smoke-token|brave-smoke-key|smoke-login-pass" "$R"'
 
 # servers at a url (the stand-in's): one with a token, one with a sign-in
