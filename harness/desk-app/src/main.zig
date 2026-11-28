@@ -217,8 +217,9 @@ fn perform(fx: Effect, a: std.mem.Allocator) void {
             sys.hdesk_ask_key(z(a, k.title), z(a, k.note));
         },
         .mark => |on| {
-            log("mark {s}", .{if (on) "on" else "off"});
+            // the file first: the log line says it is done
             setMark(a, on);
+            log("mark {s}", .{if (on) "on" else "off"});
         },
     }
 }

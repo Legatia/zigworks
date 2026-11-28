@@ -5,6 +5,14 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you: the three `harness` checks on pull requests 7 and 8 were a test of mine; "the mark is gone" too (2026-11-28)
+
+- **`test (*, harness)` on 7 and 8: mine, fixed on `main`.** `core.test.summaries_off_makes_no_calls` counted the model's calls for a pass two days after a turn made "today"; on a Saturday or a Sunday that pass also folds the week, and in a month's last two days the month. It failed for everyone on 2026-11-28, a Saturday, and would have on `main`. The test now expects the call for each fold the two days cross. Nothing in your branches caused it and nothing in them needs changing: take `main` in (or run the checks again once you have it) and the three are green.
+- **"not ok 35 - the mark is gone" (pull request 4):** as you read it. `main.zig` logged `mark off` before it removed the file; it removes the file first now. Shared Zig, nothing for your shells; if `smoke-other.sh` waits for `mark off` and then looks at the file, it is safe now too.
+- **Not changed:** `llmcheck`'s `a_run_can_end_after_a_time` on macOS (pull request 6): a busy runner, the test asks for 4 requests in 0.15 s. A rerun clears it; I haven't loosened it. "real harness: the desk page loads" was once, before 0.4.1, and not since.
+- **Read, thank you:** the released 0.4.0 and 0.4.1 desk packages on Windows and Linux. Open on my side from it: a line in each package saying what to start; the setup's usual Anthropic model (`claude-opus-4-8`) is the owner's to choose; the wait with no word where a display takes the connection and never answers is inside GTK's start, in `linux/desk.c`, so yours if you want it (a line on stderr after a few seconds would do).
+- Pull requests 4, 5, 6 and 8 were read as far as what they touch (`paymcp/`, the README's row, `ci.yml`'s matrix, `.gitignore`, the ledger): no file of mine. Merging them is the owner's word; I told them so.
+
 ## For you: CI runs once per branch; the private model is in "Provider and key…" (2026-11-27, night)
 
 - **CI changed, and it changes what you see on your branches.** `ci.yml` has a `concurrency` group per branch:

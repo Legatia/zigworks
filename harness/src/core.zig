@@ -19328,18 +19328,30 @@ test "summaries_off_makes_no_calls" {
     try f.e.script(1, model.textReply("Seefeld has two flats."));
     f.core.chatTurnIn("main", "flats in Seefeld?");
     // the day after tomorrow, 03:30 the owner's time, where harness runs
-    f.core.fixed_now = (@divFloor(util.nowSeconds(t.io), 86400) + 2) * 86400 + 3 * 3600 + 1800;
+    const turn_s = util.nowSeconds(t.io);
+    f.core.fixed_now = (@divFloor(turn_s, 86400) + 2) * 86400 + 3 * 3600 + 1800;
     f.core.poller_on = true;
     f.core.tick();
     waitSummaries(f.core);
     try t.expectEqual(1, f.e.server.modelRequests());
     try t.expectError(error.FileNotFound, Io.Dir.cwd().access(t.io, f.core.history_src.summaries_dir, .{}));
-    // on: one call for the day, with the memory model, and its file
+    // on: one call for the day, with the memory model, and its file. On a
+    // Saturday or a Sunday the turn's week has ended by then, in a month's
+    // last two days its month: the same pass folds each, one call more
+    const off: i64 = @as(i64, f.core.cfg.chat.utc_offset) * 60;
+    const turn_day = @divFloor(turn_s + off, 86400);
+    const pass_day = @divFloor(f.core.fixed_now.? + off, 86400);
+    const turn_week = summaries_mod.isoWeek(turn_day);
+    const pass_week = summaries_mod.isoWeek(pass_day);
+    var n: u32 = 2;
+    if (turn_week.year != pass_week.year or turn_week.week != pass_week.week) n += 1;
+    if (util.civil(turn_day).m != util.civil(pass_day).m) n += 1;
     f.core.cfg.memory.summaries = true;
     try f.e.script(2, model.textReply("The owner looked for flats in Seefeld."));
+    for (3..n + 1) |i| try f.e.script(@intCast(i), model.textReply("Flats in Seefeld."));
     f.core.tick();
     waitSummaries(f.core);
-    try t.expectEqual(2, f.e.server.modelRequests());
+    try t.expectEqual(n, f.e.server.modelRequests());
     const req = try f.e.request(2);
     try t.expect(std.mem.indexOf(u8, req, "\"model\":\"claude-haiku\"") != null);
     try t.expect(std.mem.indexOf(u8, req, "] Owner: flats in Seefeld?\\nAgent: Seefeld has two flats.") != null);
@@ -19350,18 +19362,18 @@ test "summaries_off_makes_no_calls" {
     try t.expectEqualStrings("The owner looked for flats in Seefeld.\n", try d.readFileAlloc(t.io, e.name, a, .unlimited));
     try t.expect(std.mem.indexOf(u8, try logText(&f), "\"kind\":\"memory\",\"event\":\"summary\",\"conversation\":\"main\",\"period\":\"") != null);
     // the prompt carries it; with summaries off, not (the file stays)
-    try f.e.script(3, model.textReply("Yes."));
+    try f.e.script(n + 1, model.textReply("Yes."));
     f.core.chatTurnIn("main", "and the flats?");
-    try t.expect(std.mem.indexOf(u8, try f.e.request(3), "Earlier in this conversation:") != null);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(n + 1), "Earlier in this conversation:") != null);
     f.core.cfg.memory.summaries = false;
-    try f.e.script(4, model.textReply("Yes."));
+    try f.e.script(n + 2, model.textReply("Yes."));
     f.core.chatTurnIn("main", "and now?");
-    try t.expect(std.mem.indexOf(u8, try f.e.request(4), "Earlier in this conversation:") == null);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(n + 2), "Earlier in this conversation:") == null);
     f.core.cfg.memory.summaries = true;
     // not again that day; and /reload waits while a pass goes
     f.core.tick();
     waitSummaries(f.core);
-    try t.expectEqual(4, f.e.server.modelRequests());
+    try t.expectEqual(n + 2, f.e.server.modelRequests());
     f.core.summary_job.running.store(true, .release);
     try t.expectEqualStrings("Busy; send /reload again when nothing is running.", try f.core.reload());
     f.core.summary_job.running.store(false, .release);
