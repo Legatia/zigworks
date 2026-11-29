@@ -368,3 +368,38 @@ out. Again the details are the builder's, marked **Call**.
     (it needs over 60)`).
 20. **Back to the video path.** When gallery-dl saves nothing and yt-dlp
     is there, the answer adds `For a video, call again without images.`
+
+## With the real programs (2026-11-29)
+
+The owner said yes to installing yt-dlp, gallery-dl and deno. Run
+through `download` itself (an opt-in test, `download_with_the_real_programs`):
+
+- a YouTube video: saved, title and length right; yt-dlp chose a file
+  with picture and sound (format 18) with ffmpeg missing or not running;
+- `from: 2, count: 2, audio: true` on a channel's Shorts: the 2nd and
+  3rd, as m4a;
+- `images: true` on a Wikimedia Commons file page: through gallery-dl's
+  own folder into `media/`;
+- a running YouTube stream without `live`: `is_live` is known at
+  `pre_process`, the filter leaves it out, and the answer says how to
+  ask. The 15's detection holds.
+
+Found and built:
+
+21. **An ffmpeg that does not run.** The machine's ffmpeg was there but
+    could not load a library updated away under it. `live` now starts
+    `ffmpeg -version` first and says `live needs ffmpeg, and PATH does
+    not run (WHY). Reinstall it, or set [media] ffmpeg in config.ini`;
+    `harness doctor`'s `Media` line is not ok for it. A failed `live`
+    no longer points to `images`.
+
+Found, not built (the owner's to decide): a YouTube list's address is
+redirected by harness's own first request to `consent.youtube.com` in
+the EU. The gate asks that hop as a download, so the owner is asked
+about a host they did not name, and a "no" ends a call yt-dlp would
+have done. **Proposed:** for `download`, a redirect of harness's own
+first request to another host is not followed and not asked; the
+address goes to yt-dlp (or gallery-dl), which follows it as it follows
+everything else. Without either program it is asked as now.
+
+Not yet run: recording a live stream.

@@ -30,6 +30,11 @@ pub fn main(init: std.process.Init) u8 {
     var port: u16 = 0;
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--ignore-config")) return ytdlp(io, init.arena.allocator(), args);
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--config-ignore")) return gallerydl(io, init.arena.allocator(), args);
+    // ffmpeg's stand-in: harness asks only whether it runs
+    if (args.len == 2 and std.mem.eql(u8, args[1], "-version")) {
+        std.Io.File.stdout().writeStreamingAll(io, "ffmpeg version stand-in\n") catch return 1;
+        return 0;
+    }
     if (args.len == 2 and std.mem.eql(u8, args[1], "--mcp")) return fake_mcp.run(io, init.gpa, init.environ_map);
     // the unit tests' sandboxes: harness's own launcher (proc.zig)
     if (args.len == 2 and std.mem.eql(u8, args[1], "--" ++ proc.launch_arg)) return proc.sandboxLaunch(init.arena.allocator(), init.environ_map);

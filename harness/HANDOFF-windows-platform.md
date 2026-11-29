@@ -40,6 +40,10 @@ The owner, told what the first version left out: "Try figure out those not cover
 
 The owner: "Build". `from` (start further into a list; `--playlist-items FROM:LAST`, `--range FROM-LAST`), gallery-dl's files found in folders it makes below its own (`Io.Dir.walk`; on Windows the moves are `STAGE\a\b\NAME` to `NAME`), `live` cut to the turn's time left, and a hint back to yt-dlp when gallery-dl saves nothing. The stand-ins take `A:B` and `A-B` ranges and have a `/nested` post (folders `someone\post 7` below `-D`, a space in the name). `tools.zig` was run through `zig fmt` (whitespace only). If the nested test is red on Windows only, look at the walk and at `place` with a path of several parts.
 
+### Real programs, and an ffmpeg that does not run (2026-11-29, the commit after)
+
+yt-dlp and gallery-dl were installed on the Mac and run through `download` for real (README "Media"): video, list, photo, live detection all as the stand-ins have it. New: `util.programFails` starts `PATH -version` (10 s, `std.process.run`); `live` and doctor's `Media` line use it. On Windows the stand-in in the doctor test is a copy of `harness-fake.exe` named `ffmpeg.exe` (it answers `-version`); the broken one is an empty `ffmpeg.exe`, which `CreateProcess` refuses. The opt-in test `download_with_the_real_programs` is skipped on Windows.
+
 ## For you: harness wakes less when idle; app pages out of view ask for nothing; the head leaves the graphics card to the system (2026-11-28)
 
 The owner said: "Also we should make sure the product runs fast and light weight". Measured first, then three changes, all in shared code; nothing in `windows/desk.c`, `linux/desk.c`, `smoke-other.sh` or `paymcp/`.

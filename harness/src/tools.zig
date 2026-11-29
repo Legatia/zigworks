@@ -953,6 +953,8 @@ fn download(env: Env, arena: std.mem.Allocator, url: []const u8, input_json: []c
     // live is yt-dlp's: so many seconds of a stream, one file
     if (!images) if (jv.int(jv.get(v, "live"))) |secs| {
         if (m.ffmpeg.len == 0) return .{ .text = "live needs ffmpeg, which was not found: install it, or set [media] ffmpeg in config.ini", .is_error = true };
+        // there is not enough: yt-dlp would start and fail at the stream
+        if (try util.programFails(env.io, arena, m.ffmpeg)) |why| return .{ .text = try std.fmt.allocPrint(arena, "live needs ffmpeg, and {s} does not run ({s}). Reinstall it, or set [media] ffmpeg in config.ini", .{ m.ffmpeg, why }), .is_error = true };
         // the call ends after [media] seconds: the file has to be whole by then
         if (m.seconds <= live_spare) return .{ .text = try std.fmt.allocPrint(arena, "live needs [media] seconds over {d}; it is {d}", .{ live_spare, m.seconds }), .is_error = true };
         const most = m.seconds - live_spare;
@@ -1232,7 +1234,7 @@ fn ytdlp(env: Env, arena: std.mem.Allocator, url: []const u8, cf: gate.Confined,
             if (m.seconds > live_spare) {
                 try out.print(arena, "\nThis is a stream that is live now: call again with live (seconds, 1 to {d}) to record that much of it.", .{m.seconds - live_spare});
             } else try out.appendSlice(arena, "\nThis is a stream that is live now.");
-        } else if (m.gallerydl.len > 0) try out.appendSlice(arena, "\nFor a photo post or a gallery, call again with images: true.");
+        } else if (m.gallerydl.len > 0 and ask.live == null) try out.appendSlice(arena, "\nFor a photo post or a gallery, call again with images: true.");
         return .{ .text = out.items, .is_error = true };
     }
 
@@ -2247,6 +2249,11 @@ test "download_says_when_yt_dlp_fails_saves_nothing_or_too_much" {
 
 /// The stand-in gallery-dl (`harness-fake` again: it tells the two apart
 /// by their first argument).
+/// The stand-in as ffmpeg: it answers `-version`.
+fn ffmpegStandIn(f: *Fix) !void {
+    f.env.media.ffmpeg = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, f.e.arena.allocator());
+}
+
 fn galleryStandIn(f: *Fix) !void {
     f.env.media.gallerydl = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, f.e.arena.allocator());
 }
@@ -2449,7 +2456,7 @@ test "download_live_records_so_many_seconds_of_a_running_stream" {
     const no_ff = try dl(&f, url, ",\"live\":120");
     try t.expect(no_ff.is_error);
     try t.expectEqualStrings("live needs ffmpeg, which was not found: install it, or set [media] ffmpeg in config.ini", no_ff.text);
-    f.env.media.ffmpeg = "/opt/ff/ffmpeg";
+    try ffmpegStandIn(&f);
     // and a number of seconds that leaves the call time to end
     for ([_][]const u8{ ",\"live\":0", ",\"live\":-5", ",\"live\":841" }) |more| {
         const bad = try dl(&f, url, more);
@@ -2540,7 +2547,7 @@ test "download_live_is_cut_to_the_time_the_turn_has_left" {
     const a = f.e.arena.allocator();
     const base = try f.e.url();
     try standIn(&f);
-    f.env.media.ffmpeg = "/opt/ff/ffmpeg";
+    try ffmpegStandIn(&f);
     const url = try std.fmt.allocPrint(a, "{s}/page/livenow", .{base});
     // 100 s left: 40 of them can be recorded
     f.env.deadline_s = util.nowSeconds(t.io) + 100;
@@ -2559,6 +2566,30 @@ test "download_live_is_cut_to_the_time_the_turn_has_left" {
     try t.expect(short.is_error);
     try t.expect(std.mem.startsWith(u8, short.text, "the turn has "));
     try t.expect(std.mem.endsWith(u8, short.text, " s left: too little to record a live stream in (it needs over 60)"));
+}
+
+test "download_live_says_when_ffmpeg_does_not_run" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const base = try f.e.url();
+    try standIn(&f);
+    try galleryStandIn(&f);
+    // there, but it does not run (a library it needs was updated away)
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ffmpeg", .data = "" });
+    f.env.media.ffmpeg = try f.e.tmp.dir.realPathFileAlloc(t.io, "ffmpeg", a);
+    const url = try std.fmt.allocPrint(a, "{s}/page/livenow", .{base});
+    const o = try dl(&f, url, ",\"live\":10");
+    try t.expect(o.is_error);
+    try t.expect(std.mem.startsWith(u8, o.text, try std.fmt.allocPrint(a, "live needs ffmpeg, and {s} does not run (", .{f.env.media.ffmpeg})));
+    try t.expect(std.mem.endsWith(u8, o.text, "). Reinstall it, or set [media] ffmpeg in config.ini"));
+    try t.expectEqualStrings("", try mediaNames(&f));
+    // a recording that fails is not a photo post
+    try ffmpegStandIn(&f);
+    const failed = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/fail", .{base}), ",\"live\":10");
+    try t.expect(std.mem.startsWith(u8, failed.text, "yt-dlp failed (exit code 1):\n"));
+    try t.expect(!has(failed.text, "images"));
 }
 
 test "download_points_back_to_videos_when_gallery_dl_finds_nothing" {
@@ -2597,6 +2628,59 @@ test "download_points_to_images_when_yt_dlp_fails_and_gallery_dl_is_there" {
     try t.expect(std.mem.endsWith(u8, failed.text, hint));
     const nothing = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/nothing", .{base}), "");
     try t.expect(std.mem.endsWith(u8, nothing.text, hint));
+}
+
+/// One address through `download` with the real programs; the answer is
+/// printed for a person to read.
+fn realDownload(f: *Fix, what: []const u8, url: []const u8, more: []const u8) !void {
+    const o = try dl(f, url, more);
+    std.debug.print("\n--- {s}: {s}{s}\n{s}\n", .{ what, url, more, o.text });
+    try t.expect(!o.is_error);
+}
+
+// Not run unless asked: it goes to the real platforms with the real
+// yt-dlp and gallery-dl found on PATH. HARNESS_NET_TESTS=1 and any of
+// HARNESS_REAL_VIDEO, HARNESS_REAL_LIST, HARNESS_REAL_PHOTOS,
+// HARNESS_REAL_LIVE (addresses); HARNESS_REAL_FFMPEG: a path, or "none".
+test "download_with_the_real_programs" {
+    if (is_windows) return error.SkipZigTest; // reads the environment the POSIX way
+    if (!t.environ.containsUnemptyConstant("HARNESS_NET_TESTS")) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const path = t.environ.getAlloc(a, "PATH") catch return error.SkipZigTest;
+    f.env.path_var = path;
+    try f.e.tmp.dir.createDirPath(t.io, "home");
+    f.env.home = try f.e.tmp.dir.realPathFileAlloc(t.io, "home", a);
+    f.env.media.ytdlp = util.findProgram(t.io, a, "yt-dlp", "", "", path) orelse "";
+    f.env.media.gallerydl = util.findProgram(t.io, a, "gallery-dl", "", "", path) orelse "";
+    const ff = t.environ.getAlloc(a, "HARNESS_REAL_FFMPEG") catch "";
+    f.env.media.ffmpeg = if (std.mem.eql(u8, ff, "none")) "" else if (ff.len > 0) ff else util.findProgram(t.io, a, "ffmpeg", "", "", path) orelse "";
+    f.env.media.max_height = 360;
+    f.env.media.seconds = 300;
+    // the gate is not what this checks: every redirect may be followed
+    // (YouTube sends a list's address to consent.youtube.com in the EU)
+    const AllowAll = struct {
+        fn allow(_: *anyopaque, _: std.mem.Allocator, _: []const u8, _: bool) ?[]const u8 {
+            return null;
+        }
+    };
+    var any: u8 = 0;
+    f.env.redirect = .{ .ctx = &any, .allow = AllowAll.allow };
+    std.debug.print("\nyt-dlp: {s}\ngallery-dl: {s}\nffmpeg: {s}\n", .{ f.env.media.ytdlp, f.env.media.gallerydl, f.env.media.ffmpeg });
+    if (t.environ.getAlloc(a, "HARNESS_REAL_VIDEO")) |u| try realDownload(&f, "video", u, "") else |_| {}
+    if (t.environ.getAlloc(a, "HARNESS_REAL_LIST")) |u| try realDownload(&f, "list", u, ",\"from\":2,\"count\":2,\"audio\":true") else |_| {}
+    if (t.environ.getAlloc(a, "HARNESS_REAL_PHOTOS")) |u| try realDownload(&f, "photos", u, ",\"images\":true,\"count\":2") else |_| {}
+    if (t.environ.getAlloc(a, "HARNESS_REAL_LIVE")) |u| {
+        // left out without live, and the answer says how to ask
+        const o = try dl(&f, u, "");
+        std.debug.print("\n--- live, not asked: {s}\n{s}\n", .{ u, o.text });
+        try t.expect(o.is_error);
+        try t.expect(has(o.text, "This is a stream that is live now"));
+        if (f.env.media.ffmpeg.len > 0) try realDownload(&f, "live 10 s", u, ",\"live\":10");
+    } else |_| {}
+    std.debug.print("\nmedia/:\n{s}\n", .{try mediaNames(&f)});
 }
 
 test "download_ends_on_stop" {

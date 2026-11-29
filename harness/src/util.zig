@@ -189,6 +189,29 @@ pub fn findProgram(io: Io, a: std.mem.Allocator, name: []const u8, set: []const 
     return null;
 }
 
+/// Whether the program at `path` runs: null when `path -version` ends
+/// well within 10 s, else why not, in a few words (its first line of
+/// error, or how it ended). For ffmpeg, which can be there and not run
+/// when a library it was built against has been updated away.
+pub fn programFails(io: Io, a: std.mem.Allocator, path: []const u8) !?[]const u8 {
+    const r = std.process.run(a, io, .{
+        .argv = &.{ path, "-version" },
+        .stdout_limit = .limited(1 << 16),
+        .stderr_limit = .limited(1 << 16),
+        .timeout = .{ .duration = .{ .raw = .fromSeconds(10), .clock = .awake } },
+    }) catch |e| return if (e == error.OutOfMemory) e else @errorName(e);
+    switch (r.term) {
+        .exited => |c| if (c == 0) return null,
+        else => {},
+    }
+    const err = std.mem.trim(u8, r.stderr, " \t\r\n");
+    if (err.len > 0) return cut(err[0 .. std.mem.indexOfScalar(u8, err, '\n') orelse err.len], 200);
+    return switch (r.term) {
+        .exited => |c| try std.fmt.allocPrint(a, "exit code {d}", .{c}),
+        else => "it was ended",
+    };
+}
+
 pub fn pickVars(arena: std.mem.Allocator, map: *const std.process.Environ.Map, names: []const []const u8) ![]const Var {
     var out: std.ArrayList(Var) = .empty;
     for (names) |n| {

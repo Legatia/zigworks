@@ -2885,7 +2885,10 @@ back).
 
 `harness doctor` has two lines: `Media`, where yt-dlp and ffmpeg were
 found, and `Photo posts`, where gallery-dl was; or what is missing and
-what that leaves out.
+what that leaves out. ffmpeg is also started once (`ffmpeg -version`):
+one that is there but does not run (a library it was built against was
+updated away, as Homebrew can leave it) makes the line not ok, and
+`live` says so before it starts.
 
 **Copy-protected services are not covered and will not be.** Netflix,
 Disney+, Prime Video, Spotify, Apple Music and the like send their files
@@ -2897,9 +2900,20 @@ Not in it either: a whole playlist or channel in one call (`max_items`
 at most, then `from`), subtitles, converting, installing or
 updating yt-dlp and gallery-dl, a cap on the folder's size.
 
-Not yet run against the real programs: the tests use stand-ins for
-yt-dlp and gallery-dl. The arguments are from their documentation; the
-`live` ones are the least certain.
+The tests use stand-ins for yt-dlp and gallery-dl. One test goes to the
+real platforms with the real programs, and only when asked:
+
+```sh
+HARNESS_NET_TESTS=1 HARNESS_REAL_VIDEO=URL HARNESS_REAL_LIST=URL \
+HARNESS_REAL_PHOTOS=URL HARNESS_REAL_LIVE=URL \
+  zig build unit -Dtest-filter=download_with_the_real_programs
+```
+
+Run that way on 2026-11-29 (macOS, yt-dlp 2026.11.23, gallery-dl
+1.32.21): a YouTube video, the 2nd and 3rd of a YouTube list as sound,
+a Wikimedia Commons photo, and a running YouTube stream told apart and
+left out. Not yet run: recording a live stream (the machine's ffmpeg did
+not run).
 
 ## Logins
 

@@ -120,7 +120,10 @@ fn mediaLine(a: Allocator, env: Env, cfg: config.Config) !Line {
     if (m.ytdlp.len > 0 and ytdlp == null) return .{ .name = name, .text = try std.fmt.allocPrint(a, "[media] ytdlp = {s} in config.ini is not there. Set where yt-dlp is, or take the line out", .{m.ytdlp}), .ok = false };
     if (m.ffmpeg.len > 0 and ffmpeg == null) return .{ .name = name, .text = try std.fmt.allocPrint(a, "[media] ffmpeg = {s} in config.ini is not there. Set where ffmpeg is, or take the line out", .{m.ffmpeg}), .ok = false };
     const y = ytdlp orelse return .{ .name = name, .text = "no yt-dlp: a media file's own address is saved, a page with a video on it is not. Install yt-dlp, or set [media] ytdlp in config.ini", .ok = true };
-    if (ffmpeg) |f| return .{ .name = name, .text = try std.fmt.allocPrint(a, "yt-dlp at {s}, ffmpeg at {s}", .{ y, f }), .ok = true };
+    if (ffmpeg) |f| {
+        if (try util.programFails(env.io, a, f)) |why| return .{ .name = name, .text = try std.fmt.allocPrint(a, "yt-dlp at {s}; ffmpeg at {s} does not run ({s}): a video is the best single file with picture and sound, and live does not work. Reinstall ffmpeg, or set [media] ffmpeg in config.ini", .{ y, f, why }), .ok = false };
+        return .{ .name = name, .text = try std.fmt.allocPrint(a, "yt-dlp at {s}, ffmpeg at {s}", .{ y, f }), .ok = true };
+    }
     return .{ .name = name, .text = try std.fmt.allocPrint(a, "yt-dlp at {s}; no ffmpeg: a video is the best single file with picture and sound, often a smaller one. Install ffmpeg, or set [media] ffmpeg in config.ini", .{y}), .ok = true };
 }
 
@@ -549,14 +552,20 @@ test "doctor_says_what_the_download_tool_has_to_work_with" {
     f.env.exe_dir = beside;
     // neither program: the tool still saves a file's own address
     try expectLine(try check(a, f.env), "Media", true, "no yt-dlp: a media file's own address is saved, a page with a video on it is not. Install yt-dlp, or set [media] ytdlp in config.ini");
-    // ffmpeg alone changes nothing about that
+    // ffmpeg alone changes nothing about that (the stand-in answers -version)
     const ffmpeg = try std.fmt.allocPrint(a, "{s}{c}ffmpeg{s}", .{ bin, std.fs.path.sep, exe });
-    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = ffmpeg, .data = "" });
+    try Io.Dir.cwd().copyFile(@import("build_options").fake_path, Io.Dir.cwd(), ffmpeg, t.io, .{});
     try expectLine(try check(a, f.env), "Media", true, "no yt-dlp: ");
     // yt-dlp beside harness, ffmpeg on PATH
     const ytdlp = try std.fmt.allocPrint(a, "{s}{c}yt-dlp{s}", .{ beside, std.fs.path.sep, exe });
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = ytdlp, .data = "" });
     try expectLine(try check(a, f.env), "Media", true, try std.fmt.allocPrint(a, "yt-dlp at {s}, ffmpeg at {s}", .{ ytdlp, ffmpeg }));
+    // an ffmpeg that is there but does not run is a fault to fix
+    try Io.Dir.cwd().deleteFile(t.io, ffmpeg);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = ffmpeg, .data = "" });
+    try expectLine(try check(a, f.env), "Media", false, try std.fmt.allocPrint(a, "yt-dlp at {s}; ffmpeg at {s} does not run (", .{ ytdlp, ffmpeg }));
+    const broken = try check(a, f.env);
+    for (broken) |l| if (std.mem.eql(u8, l.name, "Media")) try t.expect(std.mem.endsWith(u8, l.text, "): a video is the best single file with picture and sound, and live does not work. Reinstall ffmpeg, or set [media] ffmpeg in config.ini"));
     // yt-dlp without ffmpeg
     try Io.Dir.cwd().deleteFile(t.io, ffmpeg);
     try expectLine(try check(a, f.env), "Media", true, try std.fmt.allocPrint(a, "yt-dlp at {s}; no ffmpeg: a video is the best single file with picture and sound, often a smaller one. Install ffmpeg, or set [media] ffmpeg in config.ini", .{ytdlp}));
