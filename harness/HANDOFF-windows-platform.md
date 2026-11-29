@@ -36,6 +36,10 @@ The owner, told what the first version left out: "Try figure out those not cover
 - **A trap in `smoke.sh` I fell into:** `"$(call_reply id tool "{\"a\":1,\"b\":2}")"` loses its braces under macOS's `sh` (bash 3.2 takes `{…,…}` for a list inside `$(…)`); put the JSON in a variable first, as the photo step does.
 - **Never run against the real programs**: neither yt-dlp nor gallery-dl is on this Mac. Least certain: the live recording's arguments, and that yt-dlp knows `is_live` at the `pre_process` print harness uses to tell a live stream.
 
+### Third part (2026-11-29, the commit after)
+
+The owner: "Build". `from` (start further into a list; `--playlist-items FROM:LAST`, `--range FROM-LAST`), gallery-dl's files found in folders it makes below its own (`Io.Dir.walk`; on Windows the moves are `STAGE\a\b\NAME` to `NAME`), `live` cut to the turn's time left, and a hint back to yt-dlp when gallery-dl saves nothing. The stand-ins take `A:B` and `A-B` ranges and have a `/nested` post (folders `someone\post 7` below `-D`, a space in the name). `tools.zig` was run through `zig fmt` (whitespace only). If the nested test is red on Windows only, look at the walk and at `place` with a path of several parts.
+
 ## For you: harness wakes less when idle; app pages out of view ask for nothing; the head leaves the graphics card to the system (2026-11-28)
 
 The owner said: "Also we should make sure the product runs fast and light weight". Measured first, then three changes, all in shared code; nothing in `windows/desk.c`, `linux/desk.c`, `smoke-other.sh` or `paymcp/`.

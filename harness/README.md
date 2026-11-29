@@ -2771,6 +2771,7 @@ workspace, where `send`, `read_file` and shell commands reach them.
 ```
 download {"url": "https://www.youtube.com/watch?v=…", "audio": false, "height": 720}
 download {"url": "https://www.youtube.com/playlist?list=…", "count": 5}
+download {"url": "https://www.youtube.com/playlist?list=…", "from": 6, "count": 5}
 download {"url": "https://www.instagram.com/p/…", "images": true, "count": 10}
 download {"url": "https://www.twitch.tv/…", "live": 120}
 ```
@@ -2808,10 +2809,13 @@ yt-dlp, gallery-dl's name in plain letters. A file is never overwritten
 (`name-2.jpg`). `audio: true` saves the sound alone; `height` asks for a
 smaller picture than `max_height`, never a larger one.
 
-**Several files.** One file per call unless `count` says more: the
-first `count` of a playlist, a channel, a post with several videos or
-(with `images`) a gallery, `max_items` at most. There is no "all". The
-answer then has a line per file, and says what was left out and why:
+**Several files.** One file per call unless `count` says more: `count`
+files of a playlist, a channel, a post with several videos or (with
+`images`) a gallery, `max_items` at most, from the first or from the
+file `from` names. There is no "all": a longer list takes several calls,
+and when `count` was cut the answer says which `from` the next one
+starts at. The answer has a line per file, and says what was left out
+and why:
 
 ```
 saved 2 files
@@ -2823,12 +2827,14 @@ not kept: youtube-bbb.mp4 is 311.0 MB, over the limit of 200.0 MB ([media] max_m
 `max_mb` is per file, `seconds` per call: when the time is up, the files
 that were finished are kept and the answer says the rest was not
 reached. gallery-dl saves into a folder of its own inside `media/`
-(`.gallery-…`); harness moves the finished files in and deletes it.
+(`.gallery-…`); harness moves the finished files in, from the folders
+gallery-dl made below it too, and deletes it.
 
 **A stream that is live now** is left out unless `live` says how many
-seconds of it to record, from now: 1 to `seconds` less 60. One file; it
-can be MPEG-TS inside whatever its name says. Without `live` the answer
-says the stream is live and how to ask.
+seconds of it to record, from now: 1 to `seconds` less 60, and less
+than the turn has left (a longer one is cut, and the answer says so).
+One file; it can be MPEG-TS inside whatever its name says. Without
+`live` the answer says the stream is live and how to ask.
 
 ```ini
 [media]
@@ -2888,7 +2894,7 @@ gallery-dl do not, and harness does not. What these services offer
 themselves is their own offline mode.
 
 Not in it either: a whole playlist or channel in one call (`max_items`
-at most, call again for more), subtitles, converting, installing or
+at most, then `from`), subtitles, converting, installing or
 updating yt-dlp and gallery-dl, a cap on the folder's size.
 
 Not yet run against the real programs: the tests use stand-ins for

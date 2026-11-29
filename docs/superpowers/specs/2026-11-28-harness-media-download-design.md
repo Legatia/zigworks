@@ -344,3 +344,27 @@ more than asked, one too big, an odd name, a failure, nothing, a hang).
     refused; a live stream without `live` gets the hint.
 16. `[media] gallerydl` and `max_items` parse and are refused out of
     range; `doctor`'s line.
+
+## Third part: what the second left (2026-11-29)
+
+The owner: "Build", after the second part's report listed what it left
+out. Again the details are the builder's, marked **Call**.
+
+17. **`from`.** The list's file to start at, 1 to 100000 (default 1):
+    yt-dlp gets `--yes-playlist --playlist-items FROM:LAST`, gallery-dl
+    `--range FROM-LAST`, LAST being FROM + count − 1. Without `count` it
+    is that one file. When `count` was cut to `max_items`, the answer
+    names the `from` of the next call:
+    `count is at most 10 ([media] max_items); call again with from 11
+    for the next ones`. **Call:** a `from` in place of an "all": the
+    agent goes through a long list in calls of `max_items`.
+18. **gallery-dl's folders.** What gallery-dl saves in folders it makes
+    below its own is found and moved in as well (a walk of the folder,
+    links not followed), under the file's own name made plain.
+19. **`live` and the turn.** A recording is cut to what the turn has
+    left less 60 s, and the answer says so (`live was cut to 40 s: the
+    turn had 100 s left`); with 60 s or less left it is refused
+    (`the turn has 50 s left: too little to record a live stream in
+    (it needs over 60)`).
+20. **Back to the video path.** When gallery-dl saves nothing and yt-dlp
+    is there, the answer adds `For a video, call again without images.`

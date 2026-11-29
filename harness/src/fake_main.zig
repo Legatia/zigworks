@@ -137,8 +137,8 @@ pub fn main(init: std.process.Init) u8 {
 /// writes `fake-ID.mp4` (`.m4a` for sound alone) into `-P`'s folder, ID
 /// being the address's last part, the file's content its own arguments one
 /// per line, and prints the `harness-media` line `--print` asks for. With
-/// `--playlist-items 1:N` it writes N files, `fake-ID-1.mp4` and so on, a
-/// line for each. By the address's path: `/fail` ends with an error,
+/// `--playlist-items A:B` it writes the list's files A to B, `fake-ID-A.mp4`
+/// and so on, a line for each. By the address's path: `/fail` ends with an error,
 /// `/nothing` saves nothing, `/big` saves 5000 bytes, `/slow` hangs,
 /// `/outside` saves next to the folder, `/nolength` knows no length;
 /// `/short` is a list of two, `/partfail` fails after its first file,
@@ -151,6 +151,7 @@ fn ytdlp(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8) u8 {
     var url: []const u8 = "";
     var audio = false;
     var n: usize = 1;
+    var from: usize = 1;
     var recorded = false;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
@@ -168,7 +169,12 @@ fn ytdlp(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8) u8 {
         } else if (std.mem.eql(u8, arg, "--playlist-items") and i + 1 < args.len) {
             i += 1;
             const items: []const u8 = args[i];
-            if (std.mem.startsWith(u8, items, "1:")) n = std.fmt.parseInt(usize, items[2..], 10) catch return 2;
+            if (std.mem.indexOfScalar(u8, items, ':')) |c| {
+                from = std.fmt.parseInt(usize, items[0..c], 10) catch return 2;
+                const last = std.fmt.parseInt(usize, items[c + 1 ..], 10) catch return 2;
+                if (last < from) return 2;
+                n = last - from + 1;
+            }
         } else if (std.mem.eql(u8, arg, "--downloader")) {
             recorded = true;
         }
@@ -198,7 +204,7 @@ fn ytdlp(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8) u8 {
     var id: []const u8 = url;
     if (std.mem.indexOfAny(u8, id, "?#")) |q| id = id[0..q];
     if (std.mem.lastIndexOfScalar(u8, id, '/')) |sl| id = id[sl + 1 ..];
-    const listed = n > 1;
+    const listed = n > 1 or from > 1;
     if (has(url, "/short")) n = @min(n, 2);
     const where = if (has(url, "/outside")) (std.fs.path.dirname(dir) orelse dir) else dir;
     out.writeStreamingAll(io, "[stand-in] Downloading 1 format\n") catch return 1;
@@ -206,7 +212,7 @@ fn ytdlp(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8) u8 {
     while (k <= n) : (k += 1) {
         const ext = if (audio) "m4a" else "mp4";
         const name = (if (listed)
-            std.fmt.allocPrint(a, "fake-{s}-{d}.{s}", .{ id, k, ext })
+            std.fmt.allocPrint(a, "fake-{s}-{d}.{s}", .{ id, from + k - 1, ext })
         else
             std.fmt.allocPrint(a, "fake-{s}.{s}", .{ id, ext })) catch return 1;
         const path = std.fs.path.join(a, &.{ where, name }) catch return 1;
@@ -240,16 +246,18 @@ fn ytdlp(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8) u8 {
 
 /// gallery-dl's stand-in, started with the arguments harness gives
 /// gallery-dl. It writes `gallery-ID-1.jpg` and so on into `-D`'s folder,
-/// as many as `--range 1-N` says, each file's content its own arguments
+/// files A to B of `--range A-B`, each file's content its own arguments
 /// one per line. By the address's path: `/fail` ends with an error,
 /// `/nothing` saves nothing, `/many` saves two more than asked, `/short`
 /// two at most, `/mixbig`'s second file is 5000 bytes more, `/odd`'s
 /// first has a name with spaces and brackets, `/hang` hangs after its
-/// first file with a second half written.
+/// first file with a second half written, `/nested` saves into folders
+/// of its own below `-D`.
 fn gallerydl(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8) u8 {
     var dir: []const u8 = "";
     var url: []const u8 = "";
     var n: usize = 0;
+    var from: usize = 1;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const arg: []const u8 = args[i];
@@ -263,8 +271,11 @@ fn gallerydl(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8) u8 {
         } else if (std.mem.eql(u8, arg, "--range") and i + 1 < args.len) {
             i += 1;
             const range: []const u8 = args[i];
-            if (!std.mem.startsWith(u8, range, "1-")) return 2;
-            n = std.fmt.parseInt(usize, range[2..], 10) catch return 2;
+            const c = std.mem.indexOfScalar(u8, range, '-') orelse return 2;
+            from = std.fmt.parseInt(usize, range[0..c], 10) catch return 2;
+            const last = std.fmt.parseInt(usize, range[c + 1 ..], 10) catch return 2;
+            if (from < 1 or last < from) return 2;
+            n = last - from + 1;
         }
     }
     if (dir.len == 0 or url.len == 0 or n == 0) return 2;
@@ -288,8 +299,11 @@ fn gallerydl(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8) u8 {
         const name = (if (has(url, "/odd") and k == 1)
             std.fmt.allocPrint(a, "My Photo ({d}).jpg", .{k})
         else
-            std.fmt.allocPrint(a, "gallery-{s}-{d}.jpg", .{ id, k })) catch return 1;
-        const path = std.fs.path.join(a, &.{ dir, name }) catch return 1;
+            std.fmt.allocPrint(a, "gallery-{s}-{d}.jpg", .{ id, from + k - 1 })) catch return 1;
+        // `/nested` saves a folder or two down, as some extractors do
+        const into = if (has(url, "/nested")) (std.fs.path.join(a, &.{ dir, "someone", "post 7" }) catch return 1) else dir;
+        if (has(url, "/nested")) std.Io.Dir.cwd().createDirPath(io, into) catch return 1;
+        const path = std.fs.path.join(a, &.{ into, name }) catch return 1;
         var text: std.ArrayList(u8) = .empty;
         for (args[1..]) |arg| {
             text.appendSlice(a, arg) catch return 1;

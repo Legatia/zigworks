@@ -94,7 +94,7 @@ pub fn defs() []const model.ToolDef {
         .{ .name = "fetch", .description = "Fetch a web page or API over http(s) with GET. Pages come back as readable text (headings, lists, tables, links), in parts: a long page says where the next part starts.", .schema_json = "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"start\":{\"type\":\"integer\",\"description\":\"where to continue a long page\"}},\"required\":[\"url\"]}" },
         .{ .name = "browse", .description = "Like fetch, but the page is first rendered by a headless browser, for pages built by JavaScript. Slower; use fetch first.", .schema_json = "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"start\":{\"type\":\"integer\"}},\"required\":[\"url\"]}" },
         .{ .name = "search", .description = "Search the web. Returns titles, links and snippets.", .schema_json = "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}" },
-        .{ .name = "download", .description = "Save a media file to the workspace: an image, audio or video file's own address, or a page with a video on it (YouTube, X, TikTok, Instagram, Bilibili, Vimeo, Reddit and many others; needs yt-dlp installed). Returns the path in the workspace of each file saved. audio: the sound alone; height: at most this many lines of picture; count: up to this many files of a playlist, a channel or a gallery (default 1); images: true for a photo post or a gallery (needs gallery-dl installed); live: record this many seconds of a stream that is live now (needs ffmpeg).", .schema_json = "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"audio\":{\"type\":\"boolean\"},\"height\":{\"type\":\"integer\"},\"count\":{\"type\":\"integer\"},\"images\":{\"type\":\"boolean\"},\"live\":{\"type\":\"integer\"}},\"required\":[\"url\"]}" },
+        .{ .name = "download", .description = "Save a media file to the workspace: an image, audio or video file's own address, or a page with a video on it (YouTube, X, TikTok, Instagram, Bilibili, Vimeo, Reddit and many others; needs yt-dlp installed). Returns the path in the workspace of each file saved. audio: the sound alone; height: at most this many lines of picture; count: up to this many files of a playlist, a channel or a gallery (default 1); from: start at this file of the list (default 1); images: true for a photo post or a gallery (needs gallery-dl installed); live: record this many seconds of a stream that is live now (needs ffmpeg).", .schema_json = "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"audio\":{\"type\":\"boolean\"},\"height\":{\"type\":\"integer\"},\"count\":{\"type\":\"integer\"},\"from\":{\"type\":\"integer\"},\"images\":{\"type\":\"boolean\"},\"live\":{\"type\":\"integer\"}},\"required\":[\"url\"]}" },
         .{ .name = "recall", .description = "Search your memory of the owner for these words.", .schema_json = "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}" },
         .{ .name = "remember", .description = "Save a short fact about the owner or their wishes for later conversations.", .schema_json = "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}" },
     };
@@ -756,12 +756,12 @@ fn isMedia(ct: []const u8, target: []const u8) bool {
 /// The extension a content type stands for.
 fn typeExt(ct: []const u8) []const u8 {
     const known = [_][2][]const u8{
-        .{ "image/jpeg", ".jpg" },      .{ "image/png", ".png" },        .{ "image/gif", ".gif" },
-        .{ "image/webp", ".webp" },     .{ "image/avif", ".avif" },      .{ "image/svg+xml", ".svg" },
-        .{ "video/mp4", ".mp4" },       .{ "video/webm", ".webm" },      .{ "video/quicktime", ".mov" },
-        .{ "video/x-matroska", ".mkv" }, .{ "audio/mpeg", ".mp3" },       .{ "audio/mp4", ".m4a" },
-        .{ "audio/aac", ".aac" },       .{ "audio/ogg", ".ogg" },        .{ "audio/opus", ".opus" },
-        .{ "audio/wav", ".wav" },       .{ "audio/x-wav", ".wav" },      .{ "audio/flac", ".flac" },
+        .{ "image/jpeg", ".jpg" },       .{ "image/png", ".png" },   .{ "image/gif", ".gif" },
+        .{ "image/webp", ".webp" },      .{ "image/avif", ".avif" }, .{ "image/svg+xml", ".svg" },
+        .{ "video/mp4", ".mp4" },        .{ "video/webm", ".webm" }, .{ "video/quicktime", ".mov" },
+        .{ "video/x-matroska", ".mkv" }, .{ "audio/mpeg", ".mp3" },  .{ "audio/mp4", ".m4a" },
+        .{ "audio/aac", ".aac" },        .{ "audio/ogg", ".ogg" },   .{ "audio/opus", ".opus" },
+        .{ "audio/wav", ".wav" },        .{ "audio/x-wav", ".wav" }, .{ "audio/flac", ".flac" },
         .{ "audio/webm", ".webm" },
     };
     const bare = bareType(ct);
@@ -945,6 +945,11 @@ fn download(env: Env, arena: std.mem.Allocator, url: []const u8, input_json: []c
         ask.cut = n > m.max_items;
         ask.count = if (ask.cut) m.max_items else @intCast(n);
     };
+    if (jv.int(jv.get(v, "from"))) |n| {
+        if (n < 1 or n > max_from) return .{ .text = std.fmt.comptimePrint("from is a number from 1 to {d}", .{max_from}), .is_error = true };
+        ask.from = @intCast(n);
+    }
+    var live_note: []const u8 = "";
     // live is yt-dlp's: so many seconds of a stream, one file
     if (!images) if (jv.int(jv.get(v, "live"))) |secs| {
         if (m.ffmpeg.len == 0) return .{ .text = "live needs ffmpeg, which was not found: install it, or set [media] ffmpeg in config.ini", .is_error = true };
@@ -953,7 +958,17 @@ fn download(env: Env, arena: std.mem.Allocator, url: []const u8, input_json: []c
         const most = m.seconds - live_spare;
         if (secs < 1 or secs > most) return .{ .text = try std.fmt.allocPrint(arena, "live is a number of seconds from 1 to {d} ([media] seconds less {d})", .{ most, live_spare }), .is_error = true };
         ask.live = @intCast(secs);
+        // and never past the turn's end
+        if (limitsOf(env).leftMs(env.io)) |left| {
+            const left_s = @divFloor(@max(left, 0) + 999, 1000);
+            if (left_s <= live_spare) return .{ .text = try std.fmt.allocPrint(arena, "the turn has {d} s left: too little to record a live stream in (it needs over {d})", .{ left_s, live_spare }), .is_error = true };
+            if (secs > left_s - live_spare) {
+                ask.live = @intCast(left_s - live_spare);
+                live_note = try std.fmt.allocPrint(arena, "\nlive was cut to {d} s: the turn had {d} s left", .{ ask.live.?, left_s });
+            }
+        }
         ask.count = 1;
+        ask.from = 1;
         ask.cut = false;
     };
 
@@ -995,18 +1010,22 @@ fn download(env: Env, arena: std.mem.Allocator, url: []const u8, input_json: []c
     }
     if (images) {
         if (m.gallerydl.len == 0) return .{ .text = try std.fmt.allocPrint(arena, "{s}. A photo post or a gallery needs gallery-dl, which was not found: install it, or set [media] gallerydl in config.ini", .{why_not}), .is_error = true };
-        return gallery(env, arena, url, cf, ask.count, ask.cut);
+        return gallery(env, arena, url, cf, ask);
     }
     if (m.ytdlp.len == 0) return .{ .text = try std.fmt.allocPrint(arena, "{s}. A page with a video on it needs yt-dlp, which was not found: install it, or set [media] ytdlp in config.ini", .{why_not}), .is_error = true };
-    return ytdlp(env, arena, url, cf, ask);
+    var o = try ytdlp(env, arena, url, cf, ask);
+    if (live_note.len > 0 and !o.is_error) o.text = try std.mem.concat(arena, u8, &.{ o.text, live_note });
+    return o;
 }
 
 /// What a call asks of yt-dlp.
 const Ask = struct {
     audio: bool = false,
     height: ?i64 = null,
-    /// Files at most; over 1, a list's first so many.
+    /// Files at most; over 1, so many of a list.
     count: u32 = 1,
+    /// The list's file to start at, from 1.
+    from: u32 = 1,
     /// More was asked than `[media] max_items`.
     cut: bool = false,
     /// Seconds of a running stream to record; null: a running stream is
@@ -1017,6 +1036,15 @@ const Ask = struct {
 /// The seconds of a call a live recording may not use: what is left is
 /// for finding the stream and closing the file.
 const live_spare = 60;
+
+/// The furthest into a list `from` goes.
+const max_from = 100000;
+
+/// What a cut `count` says: and where the next call starts.
+fn cutNote(arena: std.mem.Allocator, max_items: u32, ask: Ask) ![]const u8 {
+    if (!ask.cut) return "";
+    return std.fmt.allocPrint(arena, "\ncount is at most {d} ([media] max_items); call again with from {d} for the next ones", .{ max_items, ask.from + ask.count });
+}
 
 /// How yt-dlp says what it saved: one line a file, tabs between its
 /// parts, each part JSON (the file's path, its length in seconds, its
@@ -1128,8 +1156,8 @@ fn ytdlp(env: Env, arena: std.mem.Allocator, url: []const u8, cf: gate.Confined,
 
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(arena, &.{ m.ytdlp, "--ignore-config" });
-    if (ask.count > 1) {
-        try argv.appendSlice(arena, &.{ "--yes-playlist", "--playlist-items", try std.fmt.allocPrint(arena, "1:{d}", .{ask.count}) });
+    if (ask.count > 1 or ask.from > 1) {
+        try argv.appendSlice(arena, &.{ "--yes-playlist", "--playlist-items", try std.fmt.allocPrint(arena, "{d}:{d}", .{ ask.from, ask.from + ask.count - 1 }) });
     } else try argv.appendSlice(arena, &.{ "--no-playlist", "--playlist-items", "1" });
     if (ask.live) |secs| {
         // ffmpeg takes the stream and ends by itself: after so long, and
@@ -1140,11 +1168,9 @@ fn ytdlp(env: Env, arena: std.mem.Allocator, url: []const u8, cf: gate.Confined,
         try argv.appendSlice(arena, &.{ "--match-filters", "!is_live" });
     }
     try argv.appendSlice(arena, &.{
-        "--no-progress",    "--no-cache-dir",                  "--no-mtime", "--restrict-filenames",
-        "--trim-filenames", "120",
-        "--max-filesize",   try sizeArg(arena, m.max_bytes),
-        "-P",               cf.path,
-        "-o",               "%(extractor)s-%(id)s.%(ext)s",
+        "--no-progress",    "--no-cache-dir", "--no-mtime",     "--restrict-filenames",
+        "--trim-filenames", "120",            "--max-filesize", try sizeArg(arena, m.max_bytes),
+        "-P",               cf.path,          "-o",             "%(extractor)s-%(id)s.%(ext)s",
     });
     if (ask.audio) {
         // the sound alone; with ffmpeg, taken out of a file that has both
@@ -1266,18 +1292,19 @@ fn ytdlp(env: Env, arena: std.mem.Allocator, url: []const u8, cf: gate.Confined,
     if (ran.timeUp()) {
         try out.print(arena, "\nnot finished after {d} s ([media] seconds); the rest was not reached", .{ran.seconds});
     } else if (!ran.ok()) try out.print(arena, "\nyt-dlp ended with {s}:\n{s}", .{ ran.ended, tail });
-    if (ask.cut) try out.print(arena, "\ncount is at most {d} ([media] max_items)", .{m.max_items});
+    try out.appendSlice(arena, try cutNote(arena, m.max_items, ask));
     return .{ .text = out.items, .is_error = kept.items.len == 0 };
 }
 
-/// gallery-dl for `url`: the pictures of a post or a gallery, `count` of
-/// them at most. It saves into a folder of its own inside the media
+/// gallery-dl for `url`: the pictures of a post or a gallery, `ask.count`
+/// of them at most, from `ask.from` on. It saves into a folder of its own inside the media
 /// folder; what it finished is moved in beside the other files under a
 /// plain name, never over one, and the folder is deleted. A fixed list of
 /// arguments, the address after `--`; its own configuration and cache are
 /// not read.
-fn gallery(env: Env, arena: std.mem.Allocator, url: []const u8, cf: gate.Confined, count: u32, cut: bool) !Output {
+fn gallery(env: Env, arena: std.mem.Allocator, url: []const u8, cf: gate.Confined, ask: Ask) !Output {
     const m = env.media;
+    const count = ask.count;
     const href = (url_mod.parse(arena, url) catch |e| return if (e == error.OutOfMemory) e else error.BadUrl).href;
     var dir = try Io.Dir.cwd().openDir(env.io, cf.path, .{});
     defer dir.close(env.io);
@@ -1290,11 +1317,10 @@ fn gallery(env: Env, arena: std.mem.Allocator, url: []const u8, cf: gate.Confine
 
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(arena, &.{
-        m.gallerydl,      "--config-ignore",                                  "--no-mtime",
-        "-o",             "cache.file=null",
-        "-D",             try std.fs.path.join(arena, &.{ cf.path, stage }),
-        "--range",        try std.fmt.allocPrint(arena, "1-{d}", .{count}),
-        "--filesize-max", try sizeArg(arena, m.max_bytes),
+        m.gallerydl,                                       "--config-ignore",               "--no-mtime",
+        "-o",                                              "cache.file=null",               "-D",
+        try std.fs.path.join(arena, &.{ cf.path, stage }), "--range",                       try std.fmt.allocPrint(arena, "{d}-{d}", .{ ask.from, ask.from + count - 1 }),
+        "--filesize-max",                                  try sizeArg(arena, m.max_bytes),
     });
     if (m.cookies.len > 0) try argv.appendSlice(arena, &.{ "--cookies", m.cookies });
     if (m.cookies_from_browser.len > 0) try argv.appendSlice(arena, &.{ "--cookies-from-browser", m.cookies_from_browser });
@@ -1307,14 +1333,16 @@ fn gallery(env: Env, arena: std.mem.Allocator, url: []const u8, cf: gate.Confine
     if (ran.stopped()) return .{ .text = "stopped by the owner", .is_error = true };
     if (ran.timeUp() and ran.by_turn) return error.TimeUp;
 
-    // what it finished: a file still on its way ends in .part
+    // what it finished, in its folder or in folders it made below it: a
+    // file still on its way ends in .part; a link is not followed
     var names: std.ArrayList([]const u8) = .empty;
     if (dir.openDir(env.io, stage, .{ .iterate = true })) |opened| {
         var sd = opened;
         defer sd.close(env.io);
-        var it = sd.iterate();
-        while (it.next(env.io) catch null) |e| {
-            if (e.kind == .file and !std.mem.endsWith(u8, e.name, ".part")) try names.append(arena, try arena.dupe(u8, e.name));
+        var walker = try sd.walk(arena);
+        defer walker.deinit();
+        while (walker.next(env.io) catch null) |e| {
+            if (e.kind == .file and !std.mem.endsWith(u8, e.basename, ".part")) try names.append(arena, try arena.dupe(u8, e.path));
         }
     } else |_| {}
     std.mem.sort([]const u8, names.items, {}, struct {
@@ -1336,7 +1364,7 @@ fn gallery(env: Env, arena: std.mem.Allocator, url: []const u8, cf: gate.Confine
         const from = try std.fs.path.join(arena, &.{ stage, raw });
         const st = dir.statFile(env.io, from, .{ .follow_symlinks = false }) catch continue;
         if (st.kind != .file) continue;
-        const plain = try plainName(arena, raw);
+        const plain = try plainName(arena, std.fs.path.basename(raw));
         if (st.size > m.max_bytes) {
             try notes.print(arena, "\nnot kept: {s} is {s}, over the limit of {s} ([media] max_mb)", .{ plain, try sizeText(arena, st.size), limit });
             continue;
@@ -1366,6 +1394,7 @@ fn gallery(env: Env, arena: std.mem.Allocator, url: []const u8, cf: gate.Confine
             try out.print(arena, "gallery-dl failed ({s}):\n{s}", .{ ran.ended, tail });
         } else try out.print(arena, "nothing was saved{s}{s}", .{ if (tail.len > 0) ":\n" else "", tail });
         try out.appendSlice(arena, notes.items);
+        if (m.ytdlp.len > 0) try out.appendSlice(arena, "\nFor a video, call again without images.");
         return .{ .text = out.items, .is_error = true };
     }
     if (kept.items.len == 1) {
@@ -1381,7 +1410,7 @@ fn gallery(env: Env, arena: std.mem.Allocator, url: []const u8, cf: gate.Confine
     if (ran.timeUp()) {
         try out.print(arena, "\nnot finished after {d} s ([media] seconds); the rest was not reached", .{ran.seconds});
     } else if (!ran.ok()) try out.print(arena, "\ngallery-dl ended with {s}:\n{s}", .{ ran.ended, tail });
-    if (cut) try out.print(arena, "\ncount is at most {d} ([media] max_items)", .{m.max_items});
+    try out.appendSlice(arena, try cutNote(arena, m.max_items, ask));
     return .{ .text = out.items };
 }
 
@@ -2128,16 +2157,16 @@ test "download_of_a_page_goes_to_yt_dlp_with_a_fixed_list_of_arguments" {
     try t.expect(!o.is_error);
     const media_dir = try std.fs.path.join(a, &.{ f.env.workspace, "media" });
     const want = try std.mem.join(a, "\n", &.{
-        "",                                 "--ignore-config",     "--no-playlist",
-        "--playlist-items",                 "1",                   "--match-filters",
-        "!is_live",                         "--no-progress",       "--no-cache-dir",
-        "--no-mtime",                       "--restrict-filenames", "--trim-filenames",
-        "120",                              "--max-filesize",      "200M",
-        "-P",                               media_dir,             "-o",
-        "%(extractor)s-%(id)s.%(ext)s",     "-S",                  "res:1080,vext:mp4,aext:m4a",
-        "--ffmpeg-location",                "/opt/ff/ffmpeg",      "--print",
-        "pre_process:harness-live\t%(is_live)j", "--print",       "after_move:harness-media\t%(filepath)j\t%(duration)j\t%(title)j",
-        "--no-simulate",                    "--",                  url,
+        "",                                      "--ignore-config",      "--no-playlist",
+        "--playlist-items",                      "1",                    "--match-filters",
+        "!is_live",                              "--no-progress",        "--no-cache-dir",
+        "--no-mtime",                            "--restrict-filenames", "--trim-filenames",
+        "120",                                   "--max-filesize",       "200M",
+        "-P",                                    media_dir,              "-o",
+        "%(extractor)s-%(id)s.%(ext)s",          "-S",                   "res:1080,vext:mp4,aext:m4a",
+        "--ffmpeg-location",                     "/opt/ff/ffmpeg",       "--print",
+        "pre_process:harness-live\t%(is_live)j", "--print",              "after_move:harness-media\t%(filepath)j\t%(duration)j\t%(title)j",
+        "--no-simulate",                         "--",                   url,
         "",
     });
     try t.expectEqualStrings(want, try argsOf(&f, "fake-clip.mp4"));
@@ -2259,7 +2288,7 @@ test "download_count_saves_several_files_of_a_list" {
     const cut = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/lots", .{base}), ",\"count\":9");
     try t.expect(!cut.is_error);
     try t.expect(std.mem.startsWith(u8, cut.text, "saved 2 files\n"));
-    try t.expect(std.mem.endsWith(u8, cut.text, "\ncount is at most 2 ([media] max_items)"));
+    try t.expect(std.mem.endsWith(u8, cut.text, "\ncount is at most 2 ([media] max_items); call again with from 3 for the next ones"));
     args = try argsOf(&f, "fake-lots-1.mp4");
     try t.expect(hasArgs(args, &.{ "--yes-playlist", "--playlist-items", "1:2" }));
 }
@@ -2366,7 +2395,7 @@ test "download_images_keeps_count_files_under_plain_names_and_within_the_limit" 
     f.env.media.max_items = 2;
     const cut = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/lots", .{base}), ",\"images\":true,\"count\":50");
     try t.expect(std.mem.startsWith(u8, cut.text, "saved 2 files\n"));
-    try t.expect(std.mem.endsWith(u8, cut.text, "\ncount is at most 2 ([media] max_items)"));
+    try t.expect(std.mem.endsWith(u8, cut.text, "\ncount is at most 2 ([media] max_items); call again with from 3 for the next ones"));
     try t.expect(hasArgs(try argsOf(&f, "gallery-lots-1.jpg"), &.{ "--range", "1-2" }));
     // a file over the limit is not kept
     f.env.media.max_items = 10;
@@ -2450,6 +2479,105 @@ test "download_live_records_so_many_seconds_of_a_running_stream" {
     const short_left = try dl(&f, url, "");
     try t.expect(short_left.is_error);
     try t.expect(std.mem.endsWith(u8, short_left.text, "\nThis is a stream that is live now."));
+}
+
+test "download_from_starts_further_into_a_list" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const base = try f.e.url();
+    try standIn(&f);
+    try galleryStandIn(&f);
+    const list = try std.fmt.allocPrint(a, "{s}/page/list", .{base});
+    // the fourth to the sixth of a list
+    const o = try dl(&f, list, ",\"from\":4,\"count\":3");
+    try t.expect(!o.is_error);
+    try t.expect(std.mem.startsWith(u8, o.text, "saved 3 files\nmedia/fake-list-4.mp4 ("));
+    try t.expect(has(o.text, "\nmedia/fake-list-6.mp4 ("));
+    try t.expect(hasArgs(try argsOf(&f, "fake-list-4.mp4"), &.{ "--yes-playlist", "--playlist-items", "4:6", "--match-filters" }));
+    // one file from further in is still a list's
+    const third = try dl(&f, list, ",\"from\":3");
+    try t.expect(std.mem.startsWith(u8, third.text, "saved media/fake-list-3.mp4 ("));
+    try t.expect(hasArgs(try argsOf(&f, "fake-list-3.mp4"), &.{ "--yes-playlist", "--playlist-items", "3:3" }));
+    // from 1 is what it was
+    const first = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/one", .{base}), ",\"from\":1");
+    try t.expect(hasArgs(try argsOf(&f, "fake-one.mp4"), &.{ "--no-playlist", "--playlist-items", "1" }));
+    try t.expect(!first.is_error);
+    // a gallery the same way
+    const g = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/album", .{base}), ",\"images\":true,\"from\":5,\"count\":2");
+    try t.expect(std.mem.startsWith(u8, g.text, "saved 2 files\nmedia/gallery-album-5.jpg ("));
+    try t.expect(has(g.text, "\nmedia/gallery-album-6.jpg ("));
+    try t.expect(hasArgs(try argsOf(&f, "gallery-album-5.jpg"), &.{ "--range", "5-6" }));
+    // out of range: said, nothing started
+    const before = try mediaNames(&f);
+    for ([_][]const u8{ ",\"from\":0", ",\"from\":-2", ",\"from\":100001" }) |more| {
+        const bad = try dl(&f, list, more);
+        try t.expect(bad.is_error);
+        try t.expectEqualStrings("from is a number from 1 to 100000", bad.text);
+    }
+    try t.expectEqualStrings(before, try mediaNames(&f));
+}
+
+test "download_images_finds_files_gallery_dl_put_in_folders_of_its_own" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const base = try f.e.url();
+    try galleryStandIn(&f);
+    const o = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/nested", .{base}), ",\"images\":true,\"count\":2");
+    try t.expect(!o.is_error);
+    try t.expect(std.mem.startsWith(u8, o.text, "saved 2 files\nmedia/gallery-nested-1.jpg ("));
+    try t.expect(has(o.text, "\nmedia/gallery-nested-2.jpg ("));
+    try t.expectEqualStrings("gallery-nested-1.jpg\ngallery-nested-2.jpg", try mediaNames(&f));
+}
+
+test "download_live_is_cut_to_the_time_the_turn_has_left" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const base = try f.e.url();
+    try standIn(&f);
+    f.env.media.ffmpeg = "/opt/ff/ffmpeg";
+    const url = try std.fmt.allocPrint(a, "{s}/page/livenow", .{base});
+    // 100 s left: 40 of them can be recorded
+    f.env.deadline_s = util.nowSeconds(t.io) + 100;
+    const o = try dl(&f, url, ",\"live\":120");
+    try t.expect(!o.is_error);
+    try t.expect(std.mem.startsWith(u8, o.text, "saved media/fake-livenow.mp4 ("));
+    try t.expect(has(o.text, "\nlive was cut to 40 s: the turn had 100 s left") or has(o.text, "\nlive was cut to 39 s: the turn had 99 s left"));
+    const args = try argsOf(&f, "fake-livenow.mp4");
+    try t.expect(has(args, "\nffmpeg_o:-t 40 -fs ") or has(args, "\nffmpeg_o:-t 39 -fs "));
+    // what fits is not cut
+    const fits = try dl(&f, url, ",\"live\":20");
+    try t.expect(!has(fits.text, "live was cut"));
+    // too little left to record in: said, nothing started
+    f.env.deadline_s = util.nowSeconds(t.io) + 50;
+    const short = try dl(&f, url, ",\"live\":20");
+    try t.expect(short.is_error);
+    try t.expect(std.mem.startsWith(u8, short.text, "the turn has "));
+    try t.expect(std.mem.endsWith(u8, short.text, " s left: too little to record a live stream in (it needs over 60)"));
+}
+
+test "download_points_back_to_videos_when_gallery_dl_finds_nothing" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const base = try f.e.url();
+    try galleryStandIn(&f);
+    const hint = "\nFor a video, call again without images.";
+    const without = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/nothing", .{base}), ",\"images\":true");
+    try t.expect(!has(without.text, hint));
+    try standIn(&f);
+    const nothing = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/nothing", .{base}), ",\"images\":true");
+    try t.expect(nothing.is_error);
+    try t.expectEqualStrings("nothing was saved" ++ hint, nothing.text);
+    const failed = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/fail", .{base}), ",\"images\":true");
+    try t.expect(std.mem.startsWith(u8, failed.text, "gallery-dl failed (exit code 64):\n"));
+    try t.expect(std.mem.endsWith(u8, failed.text, hint));
 }
 
 test "download_points_to_images_when_yt_dlp_fails_and_gallery_dl_is_there" {
