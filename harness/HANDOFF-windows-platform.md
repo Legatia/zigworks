@@ -44,6 +44,10 @@ The owner: "Build". `from` (start further into a list; `--playlist-items FROM:LA
 
 yt-dlp and gallery-dl were installed on the Mac and run through `download` for real (README "Media"): video, list, photo, live detection all as the stand-ins have it. New: `util.programFails` starts `PATH -version` (10 s, `std.process.run`); `live` and doctor's `Media` line use it. On Windows the stand-in in the doctor test is a copy of `harness-fake.exe` named `ffmpeg.exe` (it answers `-version`); the broken one is an empty `ffmpeg.exe`, which `CreateProcess` refuses. The opt-in test `download_with_the_real_programs` is skipped on Windows.
 
+### A redirect to another host goes to the program (2026-11-29, the commit after)
+
+The owner said yes to it. `download`'s first request is judged by `HandOn` (tools.zig): a redirect to another host is not followed and not asked when yt-dlp (or gallery-dl with `images`) is there; the address goes to the program. Same-host redirects and the no-program case are as before. Nothing platform-specific in it. ffmpeg on the Mac was reinstalled (9.1) and a live recording was run for real (10.0 s).
+
 ## For you: harness wakes less when idle; app pages out of view ask for nothing; the head leaves the graphics card to the system (2026-11-28)
 
 The owner said: "Also we should make sure the product runs fast and light weight". Measured first, then three changes, all in shared code; nothing in `windows/desk.c`, `linux/desk.c`, `smoke-other.sh` or `paymcp/`.

@@ -2869,8 +2869,13 @@ Household members' runs don't have the tool. A helper has it when its
 definition or its task names it.
 
 **What the gate does not see.** The gate decides on the address the
-agent gives, and on each redirect of harness's own request. What yt-dlp
-or gallery-dl then asks for (the platform's servers for the files, every
+agent gives, and on each redirect of harness's own first request on the
+same host. A redirect of that request to another host (YouTube sends a
+list's address to `consent.youtube.com` in the EU; a short link goes to
+its target) is not followed and not asked when yt-dlp (or, with
+`images`, gallery-dl) is there: the address goes to the program, which
+follows it itself. Without the program it is asked, as a download. What
+yt-dlp or gallery-dl then asks for (the platform's servers for the files, every
 entry of a list) is not asked about. Both run as you, on this machine,
 not in the sandbox, with the variables a shell command gets and no
 stored secret. Neither reads its own configuration files.
@@ -2912,8 +2917,9 @@ HARNESS_REAL_PHOTOS=URL HARNESS_REAL_LIVE=URL \
 Run that way on 2026-11-29 (macOS, yt-dlp 2026.11.23, gallery-dl
 1.32.21): a YouTube video, the 2nd and 3rd of a YouTube list as sound,
 a Wikimedia Commons photo, and a running YouTube stream told apart and
-left out. Not yet run: recording a live stream (the machine's ffmpeg did
-not run).
+left out, then 10 s of it recorded (10.0 s by ffprobe: H.264 and AAC in
+MPEG-TS, under an `.mp4` name), and a list's address that YouTube
+redirects to its consent page, with no redirect allowed.
 
 ## Logins
 

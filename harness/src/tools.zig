@@ -985,12 +985,17 @@ fn download(env: Env, arena: std.mem.Allocator, url: []const u8, input_json: []c
 
     var sink: Sink = .{ .io = env.io, .dir = cf.path, .max_bytes = m.max_bytes, .seconds = m.seconds };
     var why_not: []const u8 = "";
-    if (getHops(env.gpa, env.io, arena, url, &.{}, 0, env.redirect, limitsOf(env), &sink)) |g| {
+    // a redirect of this first request to another host (a platform's
+    // consent page, a short link): with the program there it is not
+    // followed and not asked; the address goes to the program, which
+    // follows it as it follows everything else
+    var hand: HandOn = .{ .inner = env.redirect, .on = if (images) m.gallerydl.len > 0 else m.ytdlp.len > 0 };
+    if (getHops(env.gpa, env.io, arena, url, &.{}, 0, hand.redirect(), limitsOf(env), &sink)) |g| {
         var head: std.ArrayList(u8) = .empty;
         try head.print(arena, "status {d}", .{g.status});
         if (g.redirects > 0) try head.print(arena, " from {s} (after {d} redirect{s})", .{ g.url, g.redirects, if (g.redirects == 1) "" else "s" });
         // a refused redirect ends it: yt-dlp would follow it unasked
-        if (g.stopped) |st| return .{ .text = try std.fmt.allocPrint(arena, "{s}: the redirect to {s} was not followed: {s}", .{ head.items, st.to, st.why }), .is_error = true };
+        if (!hand.handed) if (g.stopped) |st| return .{ .text = try std.fmt.allocPrint(arena, "{s}: the redirect to {s} was not followed: {s}", .{ head.items, st.to, st.why }), .is_error = true };
         switch (sink.result) {
             .saved => |s| {
                 var out: std.ArrayList(u8) = .empty;
@@ -1019,6 +1024,29 @@ fn download(env: Env, arena: std.mem.Allocator, url: []const u8, input_json: []c
     if (live_note.len > 0 and !o.is_error) o.text = try std.mem.concat(arena, u8, &.{ o.text, live_note });
     return o;
 }
+
+/// The judge of `download`'s first request: a redirect to another host is
+/// handed on (`on`: the program that takes the address is there), the
+/// rest goes to `inner`.
+const HandOn = struct {
+    inner: ?Redirect,
+    on: bool,
+    handed: bool = false,
+
+    fn redirect(h: *HandOn) Redirect {
+        return .{ .ctx = h, .allow = allow };
+    }
+
+    fn allow(ctx: *anyopaque, arena: std.mem.Allocator, url: []const u8, known_host: bool) ?[]const u8 {
+        const h: *HandOn = @ptrCast(@alignCast(ctx));
+        if (!known_host and h.on) {
+            h.handed = true;
+            return "handed on";
+        }
+        if (h.inner) |r| return r.allow(r.ctx, arena, url, known_host);
+        return if (known_host) null else "redirects to another host are not followed here";
+    }
+};
 
 /// What a call asks of yt-dlp.
 const Ask = struct {
@@ -2659,15 +2687,9 @@ test "download_with_the_real_programs" {
     f.env.media.ffmpeg = if (std.mem.eql(u8, ff, "none")) "" else if (ff.len > 0) ff else util.findProgram(t.io, a, "ffmpeg", "", "", path) orelse "";
     f.env.media.max_height = 360;
     f.env.media.seconds = 300;
-    // the gate is not what this checks: every redirect may be followed
-    // (YouTube sends a list's address to consent.youtube.com in the EU)
-    const AllowAll = struct {
-        fn allow(_: *anyopaque, _: std.mem.Allocator, _: []const u8, _: bool) ?[]const u8 {
-            return null;
-        }
-    };
-    var any: u8 = 0;
-    f.env.redirect = .{ .ctx = &any, .allow = AllowAll.allow };
+    // no judge: a redirect to another host would be refused, so a list's
+    // address that YouTube sends to consent.youtube.com (in the EU) shows
+    // that such a redirect goes to the program unasked
     std.debug.print("\nyt-dlp: {s}\ngallery-dl: {s}\nffmpeg: {s}\n", .{ f.env.media.ytdlp, f.env.media.gallerydl, f.env.media.ffmpeg });
     if (t.environ.getAlloc(a, "HARNESS_REAL_VIDEO")) |u| try realDownload(&f, "video", u, "") else |_| {}
     if (t.environ.getAlloc(a, "HARNESS_REAL_LIST")) |u| try realDownload(&f, "list", u, ",\"from\":2,\"count\":2,\"audio\":true") else |_| {}
@@ -2740,7 +2762,7 @@ test "download_redirects_pass_the_gate_and_a_refused_one_saves_nothing" {
     const a = f.e.arena.allocator();
     const base = try f.e.url();
     const other = try std.fmt.allocPrint(a, "http://localhost:{d}", .{f.e.server.port});
-    try standIn(&f);
+    // no yt-dlp: harness follows the redirect itself, through the gate
     try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/cat.jpg", .data = "JPEG" });
     try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/mv.redirect", .data = try std.fmt.allocPrint(a, "302 {s}/page/cat.jpg", .{other}) });
     var hops: HopLog = .{};
@@ -2750,12 +2772,44 @@ test "download_redirects_pass_the_gate_and_a_refused_one_saves_nothing" {
     try t.expectEqual(1, hops.n);
     try t.expect(!hops.last_known);
     try t.expectEqualStrings(try std.fmt.allocPrint(a, "{s}/page/cat.jpg", .{other}), hops.last);
-    // refused: nothing is saved, and yt-dlp is not sent after it either
+    // refused: nothing is saved
     hops.refuse = "denied by the owner";
     const no = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/mv", .{base}), "");
     try t.expect(no.is_error);
     try t.expectEqualStrings(try std.fmt.allocPrint(a, "status 302: the redirect to {s}/page/cat.jpg was not followed: denied by the owner", .{other}), no.text);
     try t.expectEqualStrings("cat.jpg", try mediaNames(&f));
+}
+
+test "download_hands_a_redirect_to_another_host_to_the_program_unasked" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const base = try f.e.url();
+    const other = try std.fmt.allocPrint(a, "http://localhost:{d}", .{f.e.server.port});
+    try standIn(&f);
+    try galleryStandIn(&f);
+    // a platform's page that sends harness's own request elsewhere (a
+    // consent page): not followed, not asked, the address goes to yt-dlp
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/hop.redirect", .data = try std.fmt.allocPrint(a, "302 {s}/page/consent", .{other}) });
+    var hops: HopLog = .{ .refuse = "the owner would have been asked" };
+    f.env.redirect = hops.redirect();
+    const url = try std.fmt.allocPrint(a, "{s}/page/hop", .{base});
+    const o = try dl(&f, url, "");
+    try t.expect(!o.is_error);
+    try t.expect(std.mem.startsWith(u8, o.text, "saved media/fake-hop.mp4 ("));
+    try t.expect(std.mem.endsWith(u8, try argsOf(&f, "fake-hop.mp4"), try std.fmt.allocPrint(a, "\n--\n{s}\n", .{url})));
+    try t.expectEqual(0, hops.n);
+    // and to gallery-dl for a photo post
+    const g = try dl(&f, url, ",\"images\":true");
+    try t.expect(std.mem.startsWith(u8, g.text, "saved media/gallery-hop-1.jpg ("));
+    try t.expectEqual(0, hops.n);
+    // a redirect on the same host is still the gate's
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/near.redirect", .data = "302 /page/list" });
+    const near = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/near", .{base}), "");
+    try t.expect(near.is_error);
+    try t.expectEqual(1, hops.n);
+    try t.expect(hops.last_known);
 }
 
 test "download_refuses_a_media_folder_that_leads_out_of_the_workspace" {

@@ -393,7 +393,7 @@ Found and built:
     `harness doctor`'s `Media` line is not ok for it. A failed `live`
     no longer points to `images`.
 
-Found, not built (the owner's to decide): a YouTube list's address is
+Found, then built on the owner's yes (22 below): a YouTube list's address is
 redirected by harness's own first request to `consent.youtube.com` in
 the EU. The gate asks that hop as a download, so the owner is asked
 about a host they did not name, and a "no" ends a call yt-dlp would
@@ -402,4 +402,18 @@ first request to another host is not followed and not asked; the
 address goes to yt-dlp (or gallery-dl), which follows it as it follows
 everything else. Without either program it is asked as now.
 
-Not yet run: recording a live stream.
+Then, on the owner's "Yes on everything": ffmpeg reinstalled (9.1), and
+a live stream recorded through `download` (`live: 10`): ffprobe gives
+10.0 s, H.264 and AAC, MPEG-TS inside the `.mp4` name.
+
+22. **A redirect to another host goes to the program.** In `download`'s
+    own first request, a redirect to another host is not followed and not
+    asked when the program that takes the address is there (yt-dlp, or
+    gallery-dl with `images`); the original address goes to it. A
+    redirect on the same host is still the gate's; without the program a
+    redirect to another host is asked as before. Seen for real: YouTube
+    answers harness's request for a list (User-Agent `harness`) with a
+    302 to `consent.youtube.com`; with no redirect allowed at all, the
+    list's 2nd and 3rd files were saved. **Call:** a direct file behind
+    such a redirect (a CDN) then goes to yt-dlp's generic extractor when
+    yt-dlp is there, named `generic-…`, instead of harness saving it.
