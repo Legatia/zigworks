@@ -350,7 +350,7 @@ details.fold[open] > summary { margin-bottom: 0; }
 }
 
 /* ---- settings ---- */
-dialog { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 0; border: 1px solid var(--line-hi); background: var(--panel); color: var(--text); }
+dialog { width: min(680px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 0; border: 1px solid var(--line-hi); background: var(--panel); color: var(--text); }
 dialog::backdrop { background: var(--backdrop); }
 .dlg { padding: 20px 22px 22px; display: flex; flex-direction: column; gap: 20px; }
 .dlg-head { display: flex; justify-content: space-between; align-items: center; }
@@ -380,6 +380,42 @@ dialog::backdrop { background: var(--backdrop); }
 .missing:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; }
 .missing-line { margin: 0; font-weight: 600; display: flex; align-items: center; gap: 8px; }
 .missing .mono { overflow-wrap: anywhere; color: var(--soft); }
+/* Settings' tabs: one pane at a time, the tabs staying put above it */
+#settings { height: min(700px, calc(100vh - 32px)); }
+.dlg-head, .tabs { position: sticky; z-index: 2; background: var(--panel); }
+.dlg-head { top: 0; margin: -20px -22px 0; padding: 16px 22px 0; }
+.tabs { top: 52px; display: flex; gap: 4px; margin: -8px -22px 0; padding: 0 22px; border-bottom: 1px solid var(--line); overflow-x: auto; }
+.tabs [role="tab"] { flex: none; height: 44px; padding: 0 14px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: transparent; color: var(--muted); font-size: 14px; font-weight: 600; letter-spacing: 0.04em; cursor: pointer; }
+.tabs [role="tab"]:hover { color: var(--text); }
+.tabs [role="tab"][aria-selected="true"] { color: var(--text); border-bottom-color: var(--cyan); }
+.pane { display: flex; flex-direction: column; gap: 20px; min-height: 320px; }
+.pane[hidden] { display: none; }
+.who-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; }
+.who-choices label { display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 8px 12px; border: 1px solid var(--line); cursor: pointer; }
+.who-choices label:hover { border-color: var(--line-hi); }
+.who-choices label:has(input:checked) { border-color: var(--cyan); background: var(--panel-2); }
+.who-choices input { flex: none; width: 18px; height: 18px; accent-color: var(--cyan); }
+.who-choices .name { display: block; font-weight: 600; }
+.who-choices .kind { display: block; font-size: 13px; color: var(--muted); }
+.dlg details.fold.plain { border: 0; padding: 0; margin-top: 12px; }
+.dlg details.fold.plain > summary { justify-content: flex-start; margin: 0; font: 500 13px var(--body); color: var(--muted); }
+.dlg details.fold.plain[open] > summary { margin-bottom: 4px; }
+.quote { margin: 0; padding-left: 12px; border-left: 2px solid var(--line-hi); font-size: 14px; color: var(--soft); white-space: pre-wrap; }
+.form { display: grid; grid-template-columns: max-content 1fr; gap: 10px 14px; align-items: center; }
+.form label, label.block { font-size: 14px; color: var(--soft); }
+.form input, .dlg textarea { padding: 0 10px; background: var(--bg); border: 1px solid var(--line-hi); min-width: 0; font: inherit; color: inherit; }
+.form input { height: 44px; }
+label.block { display: block; margin: 14px 0 6px; }
+.dlg textarea { display: block; width: 100%; padding: 10px; resize: vertical; min-height: 96px; line-height: 1.45; }
+.row.end { justify-content: flex-end; margin-top: 10px; }
+.fact { margin: 0; font-size: 14px; color: var(--soft); }
+.facts-list { display: grid; grid-template-columns: max-content 1fr; gap: 8px 18px; margin: 0 0 12px; font-size: 14px; }
+.facts-list dt { color: var(--muted); }
+.facts-list dd { margin: 0; overflow-wrap: anywhere; }
+.dlg legend { display: flex; align-items: center; gap: 8px; }
+.who-name { color: var(--text); }
+.who-name::after { content: "·"; margin-left: 8px; color: var(--muted); }
+@media (max-width: 520px) { .form { grid-template-columns: 1fr; gap: 4px; } .form input { margin-bottom: 8px; } }
 .dlg select { height: 44px; padding: 0 10px; background: var(--bg); border: 1px solid var(--line-hi); min-width: 240px; }
 
 /* the "i" and its bubble */

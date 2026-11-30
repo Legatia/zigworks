@@ -23,6 +23,9 @@ const S = {
   runs: [],
   quiet: { now: false, hours: "" },
   settings: { avatar: "", avatars: [], speak: "off", speak_choices: ["off"], voice: false },
+  // who answers: the personality harness runs with, and the ones there are
+  who: { id: "", name: "", own_name: "", address: "", language: "", words: "", note: "", choices: [] },
+  version: "",
   offset: 0,
   speaking: false,
   speakQueue: [],
@@ -144,6 +147,8 @@ function renderCard() {
   document.body.dataset.state = st;
   if (S.avatar) S.avatar.setState(st);
   $("stateLabel").textContent = labels[st];
+  $("whoShown").textContent = S.who.name || "";
+  $("whoShown").hidden = !S.who.name;
   let one = "";
   let two = "";
   if (st === "urgent") {
@@ -341,7 +346,7 @@ function msgItem(m) {
 
 function msgEl(m) {
   const li = el("li", "msg " + m.from + (m.urgent ? " urgent" : ""));
-  const who = m.from === "you" ? "you" + (m.via === "telegram" ? " in Telegram" : m.via === "terminal" ? " in the terminal" : "") : "harness";
+  const who = m.from === "you" ? "you" + (m.via === "telegram" ? " in Telegram" : m.via === "terminal" ? " in the terminal" : "") : S.who.name || "harness";
   li.append(el("span", "who", who + ", " + clock(m.at)));
   const open = msgItem(m);
   if (open) li.append(itemBox(open));
@@ -677,6 +682,8 @@ function take(d) {
   S.quiet = d.quiet || { now: false, hours: "" };
   S.convs = d.conversations || [];
   S.settings = d.settings || S.settings;
+  S.who = d.personality || S.who;
+  S.version = d.version || "";
   S.offset = d.utc_offset || 0;
   if (!S.convs.some((c) => c.name === S.conv)) S.conv = "main";
   // an urgent item or alert that wasn't there: the desk app asks for attention once
@@ -878,6 +885,7 @@ async function setAvatarSize(size) {
   try {
     await post("settings", { avatar_size: size });
     if (S.settings) S.settings.avatar_size = size;
+    renderSizeChoice();
   } catch (e) {
     if (e instanceof SignedOut) return;
     showAvatarSize(was);
@@ -887,6 +895,104 @@ async function setAvatarSize(size) {
 
 $("stageBtn").addEventListener("click", () => setAvatarSize(avatarSize() === "small" ? "large" : "small"));
 renderStageBtn();
+const renderSizeChoice = () => { for (const r of document.querySelectorAll('input[name="avatarSize"]')) r.checked = r.value === avatarSize(); };
+for (const r of document.querySelectorAll('input[name="avatarSize"]')) r.addEventListener("change", () => { if (r.checked) setAvatarSize(r.value); });
+
+// ---- Settings' tabs: one pane shown; arrows move between tabs
+const tabs = [...document.querySelectorAll('.tabs [role="tab"]')];
+function showTab(tab, focus) {
+  for (const x of tabs) {
+    const on = x === tab;
+    x.setAttribute("aria-selected", String(on));
+    x.tabIndex = on ? 0 : -1;
+    $(x.getAttribute("aria-controls")).hidden = !on;
+  }
+  if (focus) tab.focus();
+}
+for (const [i, x] of tabs.entries()) {
+  x.addEventListener("click", () => showTab(x));
+  x.addEventListener("keydown", (e) => {
+    const to = e.key === "ArrowRight" ? i + 1 : e.key === "ArrowLeft" ? i - 1 : e.key === "Home" ? 0 : e.key === "End" ? tabs.length - 1 : -1;
+    if (to < 0 || e.key.length === 1) return;
+    e.preventDefault();
+    showTab(tabs[(to + tabs.length) % tabs.length], true);
+  });
+}
+
+// ---- the personality: which one, and the owner's additions (persona.md)
+const whoLabel = (w) => w.name || w.title || w.id;
+
+function renderWho() {
+  const w = S.who;
+  const box = $("whoChoices");
+  const had = document.activeElement && box.contains(document.activeElement) ? document.activeElement.value : "";
+  box.textContent = "";
+  for (const c of w.choices || []) {
+    const lab = el("label");
+    const r = el("input");
+    r.type = "radio";
+    r.name = "who";
+    r.value = c.id;
+    r.checked = c.id === w.id;
+    r.addEventListener("change", () => setWho({ personality: c.id }, c));
+    const words = el("span");
+    const kind = [c.name && c.title ? c.title : "", c.own ? "yours" : "", c.id === w.default ? "default" : ""].filter(Boolean).join(", ");
+    words.append(el("span", "name", whoLabel(c)), el("span", "kind", kind.charAt(0).toUpperCase() + kind.slice(1)));
+    lab.append(r, words);
+    box.append(lab);
+    if (had === c.id) r.focus();
+  }
+  const now = (w.choices || []).find((c) => c.id === w.id);
+  $("whoText").hidden = !(now && now.text);
+  $("whoTextBody").textContent = now ? now.text : "";
+  note("whoNote", w.note || "", true);
+  $("whoNote").hidden = !w.note;
+  // never under the owner's typing
+  for (const [id, key] of [["whoName", "own_name"], ["whoAddress", "address"], ["whoLanguage", "language"]]) {
+    if (document.activeElement !== $(id)) $(id).value = w[key] || "";
+  }
+  $("whoName").placeholder = now && now.name ? now.name : "No name";
+  if (document.activeElement !== $("whoWords") && !wordsChanged()) $("whoWords").value = w.words || "";
+  $("whoWordsBtn").disabled = !wordsChanged();
+}
+
+const wordsChanged = () => $("whoWords").value.trim() !== (S.who.words || "");
+
+async function setWho(change, chosen) {
+  try {
+    await post("personality", change);
+    // its portrait comes with it, where that portrait is installed
+    if (chosen && chosen.avatar && chosen.avatar !== S.settings.avatar && (S.settings.avatars || []).includes(chosen.avatar)) await post("settings", { avatar: chosen.avatar });
+    note("whoOutcome", change.words !== undefined ? "Saved. It applies from your next message." : "");
+    $("whoOutcome").hidden = change.words === undefined;
+    await loadState();
+  } catch (e) {
+    if (!(e instanceof SignedOut)) { note("whoOutcome", e.message, true); $("whoOutcome").hidden = false; }
+    renderWho();
+  }
+}
+
+for (const [id, key] of [["whoName", "name"], ["whoAddress", "address"], ["whoLanguage", "language"]]) {
+  $(id).addEventListener("change", () => setWho({ [key]: $(id).value.trim() }));
+}
+$("whoWords").addEventListener("input", () => { $("whoWordsBtn").disabled = !wordsChanged(); });
+$("whoWordsBtn").addEventListener("click", async () => {
+  const words = $("whoWords").value.trim();
+  await setWho({ words });
+  if ((S.who.words || "") === words) $("whoWords").value = words;
+  $("whoWordsBtn").disabled = !wordsChanged();
+});
+
+function renderSystem() {
+  const sys = S.settings.system || {};
+  $("sysVersion").textContent = S.version || "";
+  $("sysModel").textContent = sys.model ? sys.model + (sys.provider ? " (" + sys.provider + ")" : "") : "";
+  $("sysQuiet").textContent = S.quiet && S.quiet.hours ? S.quiet.hours + (S.quiet.now ? ", on now" : "") : "Off";
+  $("sysHome").textContent = sys.home || "";
+  const vp = S.settings.voice_provider || "";
+  const vh = S.settings.voice_host || "";
+  $("micFact").textContent = S.settings.voice ? "On. Recordings are sent to " + (vp || "the voice provider") + (vh ? " (" + vh + ")" : "") + " to be transcribed." : "Off. A [voice] provider in config.ini turns it on (README: Voice).";
+}
 
 // ---- what folds: the side's lists, as left (this window's storage)
 for (const d of document.querySelectorAll(".side details.fold")) {
@@ -895,9 +1001,12 @@ for (const d of document.querySelectorAll(".side details.fold")) {
 }
 
 function renderSettings() {
+  renderWho();
+  renderSystem();
   if (S.settings.avatar_size && S.settings.avatar_size !== avatarSize()) showAvatarSize(S.settings.avatar_size);
   // another window changed it
   if (S.settings.theme && S.settings.theme !== themeChoice()) showTheme(S.settings.theme);
+  renderSizeChoice();
   const box = $("avatarChoices");
   box.textContent = "";
   $("avatarNone").hidden = (S.settings.avatars || []).length > 0;
@@ -909,7 +1018,8 @@ function renderSettings() {
     r.value = name;
     r.checked = name === S.settings.avatar;
     r.addEventListener("change", () => setSetting({ avatar: name }, "upOutcome"));
-    lab.append(r, el("span", null, name === "butler" ? "The butler (built in)" : name));
+    const of = (S.who.choices || []).find((c) => c.avatar === name);
+    lab.append(r, el("span", null, of ? whoLabel(of) + "'s (" + name + ")" : name));
     box.append(lab);
   }
   const sel = $("speakSel");
@@ -1145,6 +1255,7 @@ $("settingsBtn").addEventListener("click", openSettings);
 // the avatar part of Settings, ready for a photo (or saying what's missing)
 $("addPortraitBtn").addEventListener("click", () => {
   openSettings();
+  showTab($("tabWho"));
   $("ownAvatar").open = true;
   const fit = S.settings.fit_files !== false;
   const at = fit ? $("ownAvatar") : $("fitMissing");

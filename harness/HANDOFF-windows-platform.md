@@ -1877,6 +1877,15 @@ CI was green on Linux, macOS and Windows (Debug and ReleaseSafe) at 664aa83.
 
 ## Yours now (nothing here touches the gate, so you can start at once)
 
+**New, 2026-11-30: personalities (nothing for the window layers to do).**
+The butler's manner is no longer in persona.zig: a personality is a file
+(`src/personalities/alfie.md`, `plain.md`, `friend.md`, built in with
+`@embedFile`; the owner's own in `personalities/NAME.md`). Without
+`persona.md` the agent is Alfie. `persona.md` writes `personality: NAME`
+and still reads `preset:`. The desk has `POST /desk/api/personality` and
+`personality` in its state; Settings is four tabs. The pages are shared,
+so Windows and Linux get all of it with no change.
+
 **New, 2026-11-30: the desk's theme (small).** The desk is bright or dark
 (`[desk] theme = system | bright | dark`; spec: the desktop app design's
 Calls). The page does everything itself, so nothing is broken on Windows
