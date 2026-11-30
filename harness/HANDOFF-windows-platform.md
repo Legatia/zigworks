@@ -1888,6 +1888,14 @@ the window title, tray and menu texts and the installer's display name
 should read "Gweyn Harness"; file names and registry or desktop-file ids
 stay as they are.
 
+Done (Windows session, branch platform/gweyn-name): the window title (with
+the badge, "Gweyn Harness (3)"), the app menu and its Start, Stop and Quit
+items, the message boxes and the key window on Windows; the window title,
+menu and dialog on Linux. There is no tray icon on either, and no installer:
+the Windows download is a zip and the Linux one a .tar.gz, named harness-desk
+as before. Kept: window classes, the user agent, the GTK application id and
+the script message names.
+
 **New, 2026-11-30: personalities (nothing for the window layers to do).**
 The butler's manner is no longer in persona.zig: a personality is a file
 (`src/personalities/alfie.md`, `plain.md`, `friend.md`, built in with

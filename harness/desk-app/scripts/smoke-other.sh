@@ -587,7 +587,7 @@ if [ $OS = windows ]; then
         end_pid "$APP_PID"
     fi
     APP_PID=
-    expect_log "native no web view: it is too old for harness here" "and says why" 2
+    expect_log "native no web view: it is too old for Gweyn Harness here" "and says why" 2
     if grep -q "^ready" "$TP/log"; then not_ok "and shows no page"; else ok "and shows no page"; fi
 else
     # bubblewrap that can't make a user namespace, as on a stock Ubuntu
