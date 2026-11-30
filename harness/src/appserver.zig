@@ -93,10 +93,14 @@ pub const Host = struct {
     opened: *const fn (ctx: *anyopaque, name: []const u8, version: []const u8) void,
     /// The desk's API; null: it answers 404.
     desk: ?*const fn (ctx: *anyopaque, a: std.mem.Allocator, call: DeskCall) Answer = null,
-    /// The owner's theme, written into each of harness's pages; null: the
-    /// system's.
-    theme: ?*const fn (ctx: *anyopaque) Theme = null,
+    /// The owner's theme and avatar size, written into harness's pages;
+    /// null: the system's theme, the avatar large.
+    look: ?*const fn (ctx: *anyopaque) Look = null,
 };
+
+/// How the desk looks from its first byte: `[desk] theme` and `avatar_size`.
+pub const Look = struct { theme: Theme = .system, avatar_size: Size = .large };
+pub const Size = @import("config.zig").Config.Desk.Size;
 
 /// `[desk] theme`: the system's, bright or dark.
 pub const Theme = @import("config.zig").Config.Desk.Theme;
@@ -537,9 +541,10 @@ pub const Server = struct {
         if (std.mem.eql(u8, path, "/desk") or std.mem.eql(u8, path, "/desk/")) {
             // the theme from the page's first byte: no flash of the other one
             const page = deskFile("index.html").?;
-            const mark = "data-theme=\"system\"";
+            const mark = "data-theme=\"system\" data-avatar=\"large\"";
             const at = std.mem.indexOf(u8, page, mark) orelse return s.respond(req, .ok, page, "text/html; charset=utf-8", o, .desk, null);
-            const themed = try std.fmt.allocPrint(a, "{s}data-theme=\"{s}\"{s}", .{ page[0..at], @tagName(s.theme()), page[at + mark.len ..] });
+            const lk = s.look();
+            const themed = try std.fmt.allocPrint(a, "{s}data-theme=\"{s}\" data-avatar=\"{s}\"{s}", .{ page[0..at], @tagName(lk.theme), @tagName(lk.avatar_size), page[at + mark.len ..] });
             return s.respond(req, .ok, themed, "text/html; charset=utf-8", o, .desk, null);
         }
         if (std.mem.startsWith(u8, path, "/desk/static/")) {
@@ -639,13 +644,13 @@ pub const Server = struct {
             \\<header>{s}</header>
             \\<section id="bar" aria-label="What waits for you"></section>
             \\
-        , .{ @tagName(s.theme()), try escape(a, title), &s.shell_token, &s.shell_token, header });
+        , .{ @tagName(s.look().theme), try escape(a, title), &s.shell_token, &s.shell_token, header });
     }
 
-    /// The owner's theme, as the core has it now.
-    fn theme(s: *Server) Theme {
-        const h = s.host orelse return .system;
-        const f = h.theme orelse return .system;
+    /// The owner's theme and avatar size, as the core has them now.
+    fn look(s: *Server) Look {
+        const h = s.host orelse return .{};
+        const f = h.look orelse return .{};
         return f(h.ctx);
     }
 
@@ -1339,15 +1344,15 @@ const FakeHost = struct {
     shell_calls: u32 = 0,
     opened: u32 = 0,
     desk_calls: u32 = 0,
-    theme_now: Theme = .system,
+    look_now: Look = .{},
 
     fn host(h: *FakeHost) Host {
-        return .{ .ctx = h, .api = api, .shell = shell, .opened = wasOpened, .desk = deskCall, .theme = themeOf };
+        return .{ .ctx = h, .api = api, .shell = shell, .opened = wasOpened, .desk = deskCall, .look = lookOf };
     }
 
-    fn themeOf(ctx: *anyopaque) Theme {
+    fn lookOf(ctx: *anyopaque) Look {
         const h: *FakeHost = @ptrCast(@alignCast(ctx));
-        return h.theme_now;
+        return h.look_now;
     }
 
     fn deskCall(ctx: *anyopaque, a: std.mem.Allocator, call: DeskCall) Answer {
@@ -2101,13 +2106,12 @@ test "the_desk_and_harnesss_pages_carry_the_theme_from_their_first_byte" {
     try withDesk(&f, &fh);
     const e = try enterDesk(&f);
     const with = try std.fmt.allocPrint(a, "{s}{s}", .{ f.host, e.cookie });
-    try expectHas(deskFile("index.html").?, "<html lang=\"en\" data-theme=\"system\">");
-    try expectHas((try get(a, f.s.port, "/desk", with)).body, "<html lang=\"en\" data-theme=\"system\">");
-    fh.theme_now = .bright;
-    try expectHas((try get(a, f.s.port, "/desk", with)).body, "<html lang=\"en\" data-theme=\"bright\">");
+    try expectHas((try get(a, f.s.port, "/desk", with)).body, "<html lang=\"en\" data-theme=\"system\" data-avatar=\"large\">");
+    fh.look_now.theme = .bright;
+    try expectHas((try get(a, f.s.port, "/desk", with)).body, "<html lang=\"en\" data-theme=\"bright\" data-avatar=\"large\">");
     try expectHas((try get(a, f.s.port, "/desk/apps/inbox", with)).body, "<html lang=\"en\" data-theme=\"bright\">");
-    fh.theme_now = .dark;
-    try expectHas((try get(a, f.s.port, "/desk", with)).body, "<html lang=\"en\" data-theme=\"dark\">");
+    fh.look_now.theme = .dark;
+    try expectHas((try get(a, f.s.port, "/desk", with)).body, "<html lang=\"en\" data-theme=\"dark\" data-avatar=\"large\">");
     // both themes' colours under one set of names; the bright ones twice,
     // the same: the owner's choice, and the system's when it is left to it
     const css = deskFile("desk.css").?;
@@ -2117,6 +2121,18 @@ test "the_desk_and_harnesss_pages_carry_the_theme_from_their_first_byte" {
     const j = (std.mem.indexOf(u8, css, sys) orelse return error.TestExpectedEqual) + sys.len;
     try t.expect(std.mem.lastIndexOf(u8, css[0..j], "@media (prefers-color-scheme: light)") != null);
     try t.expectEqualStrings(css[i .. i + std.mem.indexOfScalar(u8, css[i..], '}').?], css[j .. j + std.mem.indexOfScalar(u8, css[j..], '}').?]);
+    // the avatar's size too: no jump from large to small after the page is up
+    try expectHas(deskFile("index.html").?, "<html lang=\"en\" data-theme=\"system\" data-avatar=\"large\">");
+    fh.look_now = .{ .theme = .dark, .avatar_size = .small };
+    try expectHas((try get(a, f.s.port, "/desk", with)).body, "<html lang=\"en\" data-theme=\"dark\" data-avatar=\"small\">");
+    try expectHas(deskFile("index.html").?, "<button type=\"button\" id=\"stageBtn\" class=\"icon stage-btn\"");
+    try expectHas(deskFile("desk.js").?, "post(\"settings\", { avatar_size: size })");
+    try expectHas(deskFile("desk.css").?, ":root[data-avatar=\"small\"] .stage { position: fixed; right: 16px; bottom: 16px;");
+    // what folds: the side's lists and the long part of Settings; never
+    // what the owner is asked to approve
+    for ([_][]const u8{ "foldTopics", "foldApps", "foldLately" }) |id| try expectHas(deskFile("index.html").?, try std.fmt.allocPrint(a, "<details class=\"fold\" id=\"{s}\" open>", .{id}));
+    try expectHas(deskFile("index.html").?, "<details class=\"fold\" id=\"ownAvatar\">");
+    try t.expect(std.mem.indexOf(u8, deskFile("index.html").?, "<details class=\"fold\" id=\"foldNeeds\"") == null);
     // the switch: a button of its own, 44 px, and still for those who ask
     try expectHas(deskFile("index.html").?, "<button type=\"button\" id=\"themeBtn\" class=\"icon cut-s\"");
     try expectHas(deskFile("desk.js").?, "post(\"settings\", { theme: choice })");

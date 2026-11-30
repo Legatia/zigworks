@@ -2263,6 +2263,13 @@ to the window (macOS; on Windows and Linux the page changes and the
 window's own frame stays the system's). The stage's frame stays dark in
 both. The change is a short cross-fade; with reduced motion it is instant.
 
+**Avatar size and folding.** The button at the stage's lower right makes
+the avatar small, docked in the window's lower right corner with one line
+of status, and gives the chat the whole column; the same button brings it
+back (`[desk] avatar_size = large | small`). Topics, Apps and Lately fold
+under their headings, "Your own avatar" in Settings starts folded, and a
+long reply shows its first 12 lines with "Show all". Open items never fold.
+
 A run that ends with a reply gives a brief smile; one that ends in an
 error, a look of concern. The status card says what harness knows: the run
 going (your message's first line, or "Routine: NAME"), its helpers and how

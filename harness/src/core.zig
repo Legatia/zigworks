@@ -14416,18 +14416,22 @@ pub const Core = struct {
     };
 
     fn appHost(c: *Core) appserver.Host {
-        return .{ .ctx = c, .api = appApi, .shell = appShellApi, .opened = appOpened, .desk = deskApi, .theme = appTheme };
+        return .{ .ctx = c, .api = appApi, .shell = appShellApi, .opened = appOpened, .desk = deskApi, .look = appLook };
     }
 
-    fn appTheme(ctx: *anyopaque) appserver.Theme {
-        return deskTheme(@ptrCast(@alignCast(ctx)));
+    fn appLook(ctx: *anyopaque) appserver.Look {
+        return deskLook(@ptrCast(@alignCast(ctx)));
     }
 
-    /// `[desk] theme` as harness runs with it.
     fn deskTheme(c: *Core) appserver.Theme {
+        return c.deskLook().theme;
+    }
+
+    /// `[desk] theme` and `avatar_size` as harness runs with them.
+    fn deskLook(c: *Core) appserver.Look {
         c.settings_mutex.lockUncancelable(c.io);
         defer c.settings_mutex.unlock(c.io);
-        return c.cfg.desk.theme;
+        return .{ .theme = c.cfg.desk.theme, .avatar_size = c.cfg.desk.avatar_size };
     }
 
     fn appErr(a: std.mem.Allocator, status: std.http.Status, why: []const u8) appserver.Answer {
@@ -15571,17 +15575,18 @@ pub const Core = struct {
     /// the one config.ini names clears the model and the voice, which were
     /// the other kind's.
     fn deskSettings(c: *Core, a: std.mem.Allocator, body: []const u8) !appserver.Answer {
-        // the theme: written, and shown from here on; nothing else of
-        // harness reads it, so no reload (which waits for a run)
-        if (jv.parse(a, body)) |v| if (jv.get(v, "theme")) |x| {
-            const want = std.meta.stringToEnum(appserver.Theme, jv.str(x) orelse "") orelse return deskErr(a, .bad_request, "{\"theme\":\"system\"}, \"bright\" or \"dark\"");
+        // the theme and the avatar's size: written, and shown from here
+        // on; nothing else of harness reads them, so no reload (which
+        // waits for a run)
+        if (jv.parse(a, body)) |v| inline for (.{ "theme", "avatar_size" }) |key| if (jv.get(v, key)) |x| {
+            const want = std.meta.stringToEnum(@TypeOf(@field(c.cfg.desk, key)), jv.str(x) orelse "") orelse return deskErr(a, .bad_request, "{\"theme\": \"system\", \"bright\" or \"dark\"} or {\"avatar_size\": \"large\" or \"small\"}");
             c.setup_mutex.lockUncancelable(c.io);
             defer c.setup_mutex.unlock(c.io);
-            const text = try mail_mod.setKey(a, c.readOr(a, c.paths.config), "desk", "theme", @tagName(want));
+            const text = try mail_mod.setKey(a, c.readOr(a, c.paths.config), "desk", key, @tagName(want));
             c.writeSetting(c.paths.config, text) catch |e| return deskErr(a, .internal_server_error, try std.fmt.allocPrint(a, "Not changed: config.ini could not be written ({s}).", .{@errorName(e)}));
             c.settings_mutex.lockUncancelable(c.io);
             defer c.settings_mutex.unlock(c.io);
-            c.cfg.desk.theme = want;
+            @field(c.cfg.desk, key) = want;
             return .{ .body = "{\"ok\":true}" };
         };
         if (try c.deskSettingWrite(a, body)) |refused| return refused;
@@ -16070,7 +16075,7 @@ pub const Core = struct {
         try out.appendSlice(a, ",\"voice_host\":");
         try util.jsonString(out, a, if (vp.len > 0) c.providerHost(a, vp) else "");
         // the data folder's (the last place looked in): where the owner puts them
-        try out.print(a, ",\"theme\":\"{s}\"", .{@tagName(d.theme)});
+        try out.print(a, ",\"theme\":\"{s}\",\"avatar_size\":\"{s}\"", .{ @tagName(d.theme), @tagName(d.avatar_size) });
         try out.print(a, ",\"fit_files\":{s},\"fit_dir\":", .{if (fit_there) "true" else "false"});
         try util.jsonString(out, a, dirs[dirs.len - 1]);
         try out.append(a, '}');
@@ -38229,6 +38234,14 @@ test "the_desks_theme_is_checked_written_and_shown_without_a_reload" {
     try t.expectEqual(appserver.Theme.bright, Core.deskTheme(f.core));
     try t.expectEqual(std.http.Status.bad_request, deskCall(&f, .POST, "settings", "", "{\"theme\":\"pink\"}").status);
     try t.expectEqual(appserver.Theme.bright, Core.deskTheme(f.core));
+    // the avatar's size the same way: large, or small in the corner
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"avatar_size\":\"large\"");
+    try t.expectEqualStrings("{\"ok\":true}", deskCall(&f, .POST, "settings", "", "{\"avatar_size\":\"small\"}").body);
+    try expectHas(f.core.readOr(a, f.core.paths.config), "avatar_size = small");
+    try expectHas(f.core.readOr(a, f.core.paths.config), "theme = bright");
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"avatar_size\":\"small\"");
+    try t.expectEqual(appserver.Look{ .theme = .bright, .avatar_size = .small }, Core.deskLook(f.core));
+    try t.expectEqual(std.http.Status.bad_request, deskCall(&f, .POST, "settings", "", "{\"avatar_size\":\"huge\"}").status);
 }
 
 test "desk_model_and_voice_are_checked_then_written" {

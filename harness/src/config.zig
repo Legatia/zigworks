@@ -278,8 +278,12 @@ pub const Config = struct {
         speak_voice: []const u8 = "",
         /// The window's colours: the system's choice, bright or dark.
         theme: Theme = .system,
+        /// The avatar: large above the chat, or small in the window's
+        /// lower right corner, the chat taking the room.
+        avatar_size: Size = .large,
 
         pub const Theme = enum { system, bright, dark };
+        pub const Size = enum { large, small };
     };
     /// The butler's manners.
     pub const Butler = struct {
@@ -817,7 +821,7 @@ fn setField(sec: anytype, l: Line) Error!void {
                 },
                 u32 => @field(sec.*, fname) = std.fmt.parseInt(u32, l.value, 10) catch return error.BadConfig,
                 bool => @field(sec.*, fname) = parseBool(l.value) orelse return error.BadConfig,
-                Config.Desk.Theme => @field(sec.*, fname) = std.meta.stringToEnum(Config.Desk.Theme, l.value) orelse return error.BadConfig,
+                Config.Desk.Theme, Config.Desk.Size => @field(sec.*, fname) = std.meta.stringToEnum(ftype, l.value) orelse return error.BadConfig,
                 else => @compileError("no parser for " ++ @typeName(ftype)),
             }
             return;
@@ -1148,6 +1152,7 @@ pub const defaults_ini =
     \\; speak_model = tts-1               ; the provider's speech model; default tts-1 (openai), gemini-3.8-flash-lite-tts (gemini)
     \\; speak_voice = alloy               ; its voice; default alloy (openai), Schedar (gemini)
     \\; theme = system                    ; the window's colours: system, bright or dark
+    \\; avatar_size = large               ; large above the chat, or small in the lower right corner
     \\
     \\[butler]
     \\; quiet = 22:00-07:00                ; quiet hours, your time: posts of schedules, triggers and workflows wait for a digest
@@ -1968,6 +1973,9 @@ test "desk_section_reads_and_checks" {
     try t.expectEqual(Config.Desk.Theme.bright, (try parse(a, "[desk]\ntheme = bright\n")).desk.theme);
     try t.expectEqual(Config.Desk.Theme.dark, (try parse(a, "[desk]\ntheme = dark\n")).desk.theme);
     try t.expectError(error.BadConfig, parse(a, "[desk]\ntheme = pink\n"));
+    try t.expectEqual(Config.Desk.Size.large, d.desk.avatar_size);
+    try t.expectEqual(Config.Desk.Size.small, (try parse(a, "[desk]\navatar_size = small\n")).desk.avatar_size);
+    try t.expectError(error.BadConfig, parse(a, "[desk]\navatar_size = huge\n"));
     try t.expectEqualDeep(d.desk, (try parse(a, defaults_ini)).desk);
     const b = try parse(a, "[desk]\necho = off\navatar = my-face\nspeak = browser\n");
     try t.expect(!b.desk.echo);
