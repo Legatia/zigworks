@@ -1,16 +1,47 @@
 //! The persona: how the agent talks, layered on `main`'s own instructions
-//! (never instead of them). `persona.md` in the data folder, the owner's
-//! file: optional frontmatter (`preset`, `name`, `address`, `language`)
-//! and the character in the owner's own words. Without the file: today's
-//! voice, and nothing is added to the prompt. A file that is too big,
-//! can't be read or can be changed by others never stops harness: the
-//! preset it names is used, or `assistant`, and the reason is said.
+//! (never instead of them). A personality is a file: the ones harness
+//! ships (`src/personalities/`: alfie the butler, plain, friend) and the
+//! owner's own (`personalities/NAME.md` in the data folder), none of them
+//! part of harness's own instructions. `persona.md` in the data folder,
+//! the owner's file, picks one and adds to it: optional frontmatter
+//! (`personality`, `name`, `address`, `language`) and the character in the
+//! owner's own words. Without the file: Alfie, the default. A file that is
+//! too big, can't be read or can be changed by others never stops harness:
+//! the personality it names is used, or `plain`, and the reason is said.
 const std = @import("std");
 const builtin = @import("builtin");
 const evening = @import("evening.zig");
 const Io = std.Io;
 
-pub const Preset = enum { butler, assistant, friend };
+/// A character: what harness ships, or a file of the owner's.
+pub const Personality = struct {
+    /// Its file's name without `.md`: a-z, 0-9 and `-`, up to 32. "": none read yet.
+    id: []const u8 = "",
+    /// What it calls itself; "": no name.
+    name: []const u8 = "",
+    /// A word or two for a list ("Butler"); "": its id.
+    title: []const u8 = "",
+    /// The avatar that goes with it (a folder of `avatars/`); "": none.
+    avatar: []const u8 = "",
+    /// With no address set, it is told to address the owner plainly.
+    plainly: bool = false,
+    /// How it talks.
+    text: []const u8 = "",
+    /// From the owner's `personalities/`, not shipped.
+    own: bool = false,
+};
+
+/// The personalities in the binary, as their files read.
+const shipped = [_]struct { id: []const u8, file: []const u8 }{
+    .{ .id = "alfie", .file = @embedFile("personalities/alfie.md") },
+    .{ .id = "plain", .file = @embedFile("personalities/plain.md") },
+    .{ .id = "friend", .file = @embedFile("personalities/friend.md") },
+};
+
+/// Without persona.md.
+pub const default_id = "alfie";
+/// A persona.md that names none, or one that can't be used.
+pub const neutral_id = "plain";
 
 /// The owner's words: at most this many bytes.
 pub const max_body = 4096;
@@ -19,21 +50,130 @@ pub const max_line = 40;
 /// Read at most this much of the file (frontmatter and body).
 const max_file = 64 * 1024;
 
-/// Each preset's paragraph, shipped in the binary.
-pub fn presetText(p: Preset) []const u8 {
-    return switch (p) {
-        .butler => "You talk as a butler: courteous, brief, discreet and unhurried. You anticipate rather than wait: the result first, then what needs attention, then you stop. You are a little formal, with dry understatement and no exclamation marks. You never gush or pretend to feelings.",
-        .assistant => "You talk plainly and briefly: the result first, in a sentence or two, with units; no small talk.",
-        .friend => "You talk as a friend: casual and warm, with first names and short sentences. You never pad or flatter.",
+/// A personality's id as written before: `butler` is alfie, `assistant` is plain.
+pub fn alias(id: []const u8) []const u8 {
+    if (std.mem.eql(u8, id, "butler")) return "alfie";
+    if (std.mem.eql(u8, id, "assistant")) return "plain";
+    return id;
+}
+
+/// An id: 1 to 32 of a-z, 0-9 and `-`.
+pub fn idOk(id: []const u8) bool {
+    if (id.len == 0 or id.len > 32) return false;
+    for (id) |ch| if (!(std.ascii.isLower(ch) or std.ascii.isDigit(ch) or ch == '-')) return false;
+    return true;
+}
+
+/// A shipped personality's text, for a test or a document.
+pub fn shippedText(comptime id: []const u8) []const u8 {
+    inline for (shipped) |s| if (comptime std.mem.eql(u8, s.id, id)) {
+        const at = comptime std.mem.indexOf(u8, s.file[3..], "\n---\n").?;
+        return comptime std.mem.trim(u8, s.file[3 + at + 5 ..], " \t\n");
     };
+    @compileError("no shipped personality " ++ id);
+}
+
+/// Reads `text` as a personality's file: frontmatter (`name`, `title`,
+/// `avatar`, `address: plainly`), then how it talks (up to 4 KB).
+pub fn personality(a: std.mem.Allocator, id: []const u8, text_in: []const u8) Error!Personality {
+    const text = try std.mem.replaceOwned(u8, a, std.mem.trimStart(u8, text_in, "\xEF\xBB\xBF"), "\r\n", "\n");
+    var p: Personality = .{ .id = try a.dupe(u8, id) };
+    var rest: []const u8 = text;
+    if (std.mem.startsWith(u8, text, "---\n")) {
+        const end = std.mem.indexOf(u8, text[3..], "\n---") orelse return error.BadLine;
+        const head = text[4 .. 3 + end + 1];
+        rest = text[3 + end + 4 ..];
+        if (rest.len > 0 and rest[0] != '\n') return error.BadLine;
+        var lines = std.mem.splitScalar(u8, head, '\n');
+        while (lines.next()) |raw| {
+            const line = std.mem.trim(u8, raw, " \t");
+            if (line.len == 0 or line[0] == '#') continue;
+            const colon = std.mem.indexOfScalar(u8, line, ':') orelse return error.BadLine;
+            const key = std.mem.trim(u8, line[0..colon], " \t");
+            const value = valueOf(line[colon + 1 ..]);
+            if (std.mem.eql(u8, key, "name")) {
+                if (!lineOk(value)) return error.BadName;
+                p.name = value;
+            } else if (std.mem.eql(u8, key, "title")) {
+                if (!lineOk(value)) return error.BadName;
+                p.title = value;
+            } else if (std.mem.eql(u8, key, "avatar")) {
+                if (!idOk(value)) return error.BadLine;
+                p.avatar = value;
+            } else if (std.mem.eql(u8, key, "address")) {
+                if (!std.mem.eql(u8, value, "plainly")) return error.BadAddress;
+                p.plainly = true;
+            } else return error.BadLine;
+        }
+    }
+    const body = std.mem.trim(u8, rest, " \t\n");
+    if (body.len > max_body) return error.TooBig;
+    p.text = body;
+    return p;
+}
+
+/// The personality `id` (as written: an alias reads too): the owner's
+/// file in `dir` ("": no folder) when it reads and only the owner can
+/// change it, else the shipped one; null when there is none.
+pub fn find(io: Io, a: std.mem.Allocator, dir: []const u8, id_in: []const u8) ?Personality {
+    const id = alias(id_in);
+    if (!idOk(id)) return null;
+    if (ownFile(io, a, dir, id)) |p| return p;
+    inline for (shipped) |s| if (std.mem.eql(u8, s.id, id)) return personality(a, s.id, s.file) catch null;
+    return null;
+}
+
+/// `dir`'s `ID.md` as a personality; null when missing or not usable.
+fn ownFile(io: Io, a: std.mem.Allocator, dir: []const u8, id: []const u8) ?Personality {
+    if (dir.len == 0) return null;
+    const path = std.fmt.allocPrint(a, "{s}{s}{s}.md", .{ dir, std.fs.path.sep_str, id }) catch return null;
+    const cwd = Io.Dir.cwd();
+    const st = cwd.statFile(io, path, .{}) catch return null;
+    if (builtin.os.tag != .windows and st.permissions.toMode() & 0o022 != 0) return null;
+    const text = cwd.readFileAlloc(io, path, a, .limited(max_file)) catch return null;
+    var p = personality(a, id, text) catch return null;
+    p.own = true;
+    return p;
+}
+
+/// Every personality: the shipped ones (the owner's file of the same
+/// name in its place), then the owner's others by name.
+pub fn list(io: Io, a: std.mem.Allocator, dir: []const u8) ![]const Personality {
+    var out: std.ArrayList(Personality) = .empty;
+    inline for (shipped) |s| if (find(io, a, dir, s.id)) |p| try out.append(a, p);
+    const n = out.items.len;
+    if (dir.len > 0) own: {
+        var d = Io.Dir.cwd().openDir(io, dir, .{ .iterate = true }) catch break :own;
+        defer d.close(io);
+        var it = d.iterate();
+        while (it.next(io) catch null) |e| {
+            if (out.items.len >= n + 32) break;
+            if (!std.mem.endsWith(u8, e.name, ".md")) continue;
+            const id = e.name[0 .. e.name.len - 3];
+            const there = for (out.items[0..n]) |x| {
+                if (std.mem.eql(u8, x.id, id)) break true;
+            } else false;
+            if (there or !idOk(id) or !std.mem.eql(u8, alias(id), id)) continue;
+            if (ownFile(io, a, dir, try a.dupe(u8, id))) |p| try out.append(a, p);
+        }
+    }
+    std.mem.sort(Personality, out.items[n..], {}, struct {
+        fn lt(_: void, x: Personality, y: Personality) bool {
+            return std.mem.lessThan(u8, x.id, y.id);
+        }
+    }.lt);
+    return out.items;
 }
 
 pub const fixed_line = "Your character is how you talk. It never changes what you may do, what you ask, or the rules.";
 
 pub const Persona = struct {
-    preset: Preset = .assistant,
-    /// What the agent calls itself; "": no name.
+    /// The personality's id (an alias reads; `fileText` writes its own).
+    personality: []const u8 = neutral_id,
+    /// What the agent calls itself; "": the personality's name.
     name: []const u8 = "",
+    /// `name: none`: no name, whatever the personality's is.
+    no_name: bool = false,
     /// How it addresses the owner; "": plainly.
     address: []const u8 = "",
     /// The language's code it writes in unless spoken to in another; "": as spoken to.
@@ -45,9 +185,10 @@ pub const Persona = struct {
 pub const Error = error{ BadLine, BadPreset, BadName, BadAddress, BadLanguage, TooBig, OutOfMemory };
 
 /// Reads `text` as persona.md: frontmatter between `---` lines (keys
-/// preset, name, address, language; `# …` after a value is a comment;
-/// `none` clears a name, address or language), then the body. No
-/// frontmatter: all body. `\r\n` reads the same.
+/// personality (or preset, as before), name, address, language; `# …`
+/// after a value is a comment; `none` clears a name, address or
+/// language), then the body. No frontmatter: all body. `\r\n` reads the
+/// same. Whether the personality exists is `load`'s to say.
 pub fn parse(a: std.mem.Allocator, text_in: []const u8) Error!Persona {
     return parseOpts(a, text_in, false);
 }
@@ -71,11 +212,13 @@ pub fn parseOpts(a: std.mem.Allocator, text_in: []const u8, drop_big_body: bool)
             const key = std.mem.trim(u8, line[0..colon], " \t");
             const value = valueOf(line[colon + 1 ..]);
             const none = std.mem.eql(u8, value, "none");
-            if (std.mem.eql(u8, key, "preset")) {
-                p.preset = std.meta.stringToEnum(Preset, value) orelse return error.BadPreset;
+            if (std.mem.eql(u8, key, "personality") or std.mem.eql(u8, key, "preset")) {
+                if (!idOk(value)) return error.BadPreset;
+                p.personality = alias(value);
             } else if (std.mem.eql(u8, key, "name")) {
                 if (!none and !lineOk(value)) return error.BadName;
                 p.name = if (none) "" else value;
+                p.no_name = none;
             } else if (std.mem.eql(u8, key, "address")) {
                 if (!none and !lineOk(value)) return error.BadAddress;
                 p.address = if (none) "" else value;
@@ -121,41 +264,61 @@ pub fn languageOk(s: []const u8) bool {
 
 /// What harness runs with, and why it fell back ("": it didn't).
 pub const Loaded = struct {
-    p: Persona = .{},
-    /// persona.md exists (else nothing is added to the prompt).
+    p: Persona = .{ .personality = default_id },
+    /// The personality `p` names, as read (its id "" before any load).
+    who: Personality = .{},
+    /// persona.md exists (else the default personality, nothing of the owner's).
     present: bool = false,
     /// Why the file is not used as written ("": it is).
     note: []const u8 = "",
+
+    /// What the agent calls itself: the owner's name for it, else the
+    /// personality's; "": none.
+    pub fn name(l: Loaded) []const u8 {
+        if (l.p.no_name) return "";
+        return if (l.p.name.len > 0) l.p.name else l.who.name;
+    }
 };
 
-/// Reads persona.md at `path` (in `a`). Never fails: missing, nothing;
-/// too big, unreadable, writable by others or a line that does not read,
-/// the preset it names (else assistant) and a note saying why.
-pub fn load(io: Io, a: std.mem.Allocator, path: []const u8) Loaded {
+/// Reads persona.md at `path` (in `a`), its personality from `dir` (the
+/// owner's `personalities/`; "": none) or the shipped ones. Never fails:
+/// missing, the default personality; too big, unreadable, writable by
+/// others, a line that does not read or a personality that isn't there,
+/// the personality it names (else plain) and a note saying why.
+pub fn load(io: Io, a: std.mem.Allocator, path: []const u8, dir: []const u8) Loaded {
     const cwd = Io.Dir.cwd();
     const st = cwd.statFile(io, path, .{}) catch |e| switch (e) {
-        error.FileNotFound => return .{},
-        else => return fallback(a, "", std.fmt.allocPrint(a, "can't be read ({s})", .{@errorName(e)}) catch "can't be read"),
+        error.FileNotFound => return .{ .who = find(io, a, dir, default_id) orelse .{ .id = default_id } },
+        else => return fallback(io, a, dir, "", std.fmt.allocPrint(a, "can't be read ({s})", .{@errorName(e)}) catch "can't be read"),
     };
     const text = cwd.readFileAlloc(io, path, a, .limited(max_file)) catch |e| switch (e) {
-        error.StreamTooLong => return fallback(a, firstPart(io, a, path), "is over 4 KB"),
-        else => return fallback(a, "", std.fmt.allocPrint(a, "can't be read ({s})", .{@errorName(e)}) catch "can't be read"),
+        error.StreamTooLong => return fallback(io, a, dir, firstPart(io, a, path), "is over 4 KB"),
+        else => return fallback(io, a, dir, "", std.fmt.allocPrint(a, "can't be read ({s})", .{@errorName(e)}) catch "can't be read"),
     };
     if (builtin.os.tag != .windows and st.permissions.toMode() & 0o022 != 0)
-        return fallback(a, text, "can be changed by other users (chmod 600 persona.md)");
-    const p = parse(a, text) catch |e| return fallback(a, text, switch (e) {
+        return fallback(io, a, dir, text, "can be changed by other users (chmod 600 persona.md)");
+    const p = parse(a, text) catch |e| return fallback(io, a, dir, text, switch (e) {
         error.TooBig => "is over 4 KB",
-        error.BadPreset => ": preset is butler, assistant or friend",
+        error.BadPreset => ": personality is a name of a-z, 0-9 and -",
         error.BadName => ": name is up to 40 letters, spaces, . ' and -",
         error.BadAddress => ": address is up to 40 letters, spaces, . ' and -",
         error.BadLanguage => ": language is a language's code, like en or pl",
-        error.BadLine => ": a line doesn't read (preset, name, address and language between --- lines)",
+        error.BadLine => ": a line doesn't read (personality, name, address and language between --- lines)",
         error.OutOfMemory => "can't be read (out of memory)",
     });
-    return .{ .p = p, .present = true };
+    const who = find(io, a, dir, p.personality) orelse
+        return fallback(io, a, dir, "", std.fmt.allocPrint(a, ": no personality named {s} ({s})", .{ p.personality, ids(io, a, dir) }) catch ": no such personality");
+    return .{ .p = p, .who = who, .present = true };
 }
 
-/// The file's first part, for the preset it names when it is too big.
+/// The personalities' ids, ", " between them.
+pub fn ids(io: Io, a: std.mem.Allocator, dir: []const u8) []const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (list(io, a, dir) catch &.{}, 0..) |p, i| out.print(a, "{s}{s}", .{ if (i > 0) ", " else "", p.id }) catch return "";
+    return out.items;
+}
+
+/// The file's first part, for the personality it names when it is too big.
 fn firstPart(io: Io, a: std.mem.Allocator, path: []const u8) []const u8 {
     var f = Io.Dir.cwd().openFile(io, path, .{}) catch return "";
     defer f.close(io);
@@ -164,36 +327,37 @@ fn firstPart(io: Io, a: std.mem.Allocator, path: []const u8) []const u8 {
     return buf[0..n];
 }
 
-/// The preset `text`'s frontmatter names (else assistant), nothing else,
-/// and why.
-fn fallback(a: std.mem.Allocator, text: []const u8, why: []const u8) Loaded {
-    const preset = presetNamed(text) orelse .assistant;
+/// The personality `text`'s frontmatter names when there is one (else
+/// plain), nothing else, and why.
+fn fallback(io: Io, a: std.mem.Allocator, dir: []const u8, text: []const u8, why: []const u8) Loaded {
+    const named: ?Personality = if (named_in(text)) |id| find(io, a, dir, id) else null;
+    const who = named orelse find(io, a, dir, neutral_id) orelse Personality{ .id = neutral_id };
     const sep: []const u8 = if (why.len > 0 and why[0] == ':') "" else " ";
     return .{
-        .p = .{ .preset = preset },
+        .p = .{ .personality = who.id },
+        .who = who,
         .present = true,
-        .note = std.fmt.allocPrint(a, "persona.md{s}{s}; using the {s} preset.", .{ sep, why, @tagName(preset) }) catch "persona.md can't be used; using a preset.",
+        .note = std.fmt.allocPrint(a, "persona.md{s}{s}; using {s}.", .{ sep, why, who.id }) catch "persona.md can't be used; using plain.",
     };
 }
 
-/// The preset a `preset:` line of the frontmatter names, if one reads.
-fn presetNamed(text: []const u8) ?Preset {
+/// The personality a `personality:` (or `preset:`) line of the frontmatter names, if one reads.
+fn named_in(text: []const u8) ?[]const u8 {
     var lines = std.mem.splitScalar(u8, text, '\n');
     if (!std.mem.eql(u8, std.mem.trim(u8, lines.next() orelse return null, " \t\r"), "---")) return null;
     while (lines.next()) |raw| {
         const line = std.mem.trim(u8, raw, " \t\r");
         if (std.mem.eql(u8, line, "---")) return null;
-        if (!std.mem.startsWith(u8, line, "preset:")) continue;
-        return std.meta.stringToEnum(Preset, valueOf(line["preset:".len..]));
+        for ([_][]const u8{ "personality:", "preset:" }) |k| if (std.mem.startsWith(u8, line, k)) return valueOf(line[k.len..]);
     }
     return null;
 }
 
-/// persona.md as `/persona` writes it.
+/// persona.md as `/persona` and the desk write it.
 pub fn fileText(a: std.mem.Allocator, p: Persona) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
-    try out.print(a, "---\npreset: {s}\n", .{@tagName(p.preset)});
-    if (p.name.len > 0) try out.print(a, "name: {s}\n", .{p.name});
+    try out.print(a, "---\npersonality: {s}\n", .{alias(p.personality)});
+    if (p.no_name) try out.appendSlice(a, "name: none\n") else if (p.name.len > 0) try out.print(a, "name: {s}\n", .{p.name});
     if (p.address.len > 0) try out.print(a, "address: {s}\n", .{p.address});
     if (p.language.len > 0) try out.print(a, "language: {s}\n", .{p.language});
     try out.appendSlice(a, "---\n");
@@ -202,37 +366,37 @@ pub fn fileText(a: std.mem.Allocator, p: Persona) ![]const u8 {
 }
 
 /// Who a run's words go to: the owner (everything), or others (members,
-/// a group, speech in the house: the preset and the name only).
+/// a group, speech in the house: the personality and the name only).
 pub const Scope = enum { owner, others };
 
-/// The prompt's persona block ("" without persona.md), ending with the
+/// The prompt's persona block ("" before any load), ending with the
 /// fixed line.
 pub fn block(a: std.mem.Allocator, l: Loaded, scope: Scope) ![]const u8 {
-    if (!l.present) return "";
+    if (l.who.id.len == 0) return "";
     const p = l.p;
     var out: std.ArrayList(u8) = .empty;
-    try out.print(a, "{s}\n", .{presetText(p.preset)});
+    if (l.who.text.len > 0) try out.print(a, "{s}\n", .{l.who.text});
     if (scope == .owner and p.body.len > 0) try out.print(a, "{s}\n", .{p.body});
-    if (p.name.len > 0) try out.print(a, "Your name is {s}.\n", .{p.name});
+    if (l.name().len > 0) try out.print(a, "Your name is {s}.\n", .{l.name()});
     if (scope == .owner) {
         if (p.address.len > 0) {
             try out.print(a, "Address the owner as {s}.\n", .{p.address});
-        } else if (p.preset == .butler) try out.appendSlice(a, "Address the owner plainly, with no name or title.\n");
+        } else if (l.who.plainly) try out.appendSlice(a, "Address the owner plainly, with no name or title.\n");
         if (p.language.len > 0) try out.print(a, "Write in the language with the code {s} unless spoken to in another.\n", .{p.language});
     }
     try out.print(a, "{s}\n", .{fixed_line});
     return out.items;
 }
 
-/// `/persona`: the preset, name, address, the first lines of the owner's
-/// words, and the presets.
-pub fn showText(a: std.mem.Allocator, l: Loaded) ![]const u8 {
+/// `/persona`: the personality, name, address, the first lines of the
+/// owner's words, and the personalities there are (`all`, ", " between).
+pub fn showText(a: std.mem.Allocator, l: Loaded, all: []const u8) ![]const u8 {
     const p = l.p;
     var out: std.ArrayList(u8) = .empty;
     try out.print(a, "Persona: {s}{s}. Name: {s}. Address: {s}. Language: {s}.\n", .{
-        @tagName(p.preset),
-        if (l.present) "" else " (no persona.md)",
-        if (p.name.len > 0) p.name else "none",
+        p.personality,
+        if (l.present) "" else " (the default; no persona.md)",
+        if (l.name().len > 0) l.name() else "none",
         if (p.address.len > 0) p.address else "plainly",
         if (p.language.len > 0) p.language else "as spoken to",
     });
@@ -250,7 +414,7 @@ pub fn showText(a: std.mem.Allocator, l: Loaded) ![]const u8 {
         try out.print(a, "Your words:\n{s}\n", .{first.items});
     } else try out.appendSlice(a, "Your words: none.\n");
     if (l.note.len > 0) try out.print(a, "{s}\n", .{l.note});
-    try out.appendSlice(a, "Presets: butler, assistant, friend. /persona butler switches; /persona name, address or language WORDS (none clears); /persona write; /persona reset drops your words.");
+    try out.print(a, "Personalities: {s}. /persona NAME switches; /persona name, address or language WORDS (none clears); /persona write; /persona reset drops your words.", .{all});
     return out.items;
 }
 
@@ -262,20 +426,23 @@ test "persona_a_file_reads_with_and_without_frontmatter" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const p = try parse(a, "---\npreset: butler          # butler | assistant | friend\nname: Jeeves\naddress: Mr Nowak\nlanguage: pl\n---\nDry. Never cheerful.\n");
-    try t.expectEqual(Preset.butler, p.preset);
+    // the key of before reads, and its names
+    const p = try parse(a, "---\npreset: butler          # a personality's name\nname: Jeeves\naddress: Mr Nowak\nlanguage: pl\n---\nDry. Never cheerful.\n");
+    try t.expectEqualStrings("alfie", p.personality);
     try t.expectEqualStrings("Jeeves", p.name);
     try t.expectEqualStrings("Mr Nowak", p.address);
     try t.expectEqualStrings("pl", p.language);
     try t.expectEqualStrings("Dry. Never cheerful.", p.body);
+    try t.expectEqualStrings("plain", (try parse(a, "---\npreset: assistant\n---\n")).personality);
     // CRLF reads the same; none clears
-    const crlf = try parse(a, "---\r\npreset: friend\r\nname: none\r\n---\r\nWarm.\r\n");
-    try t.expectEqual(Preset.friend, crlf.preset);
+    const crlf = try parse(a, "---\r\npersonality: friend\r\nname: none\r\n---\r\nWarm.\r\n");
+    try t.expectEqualStrings("friend", crlf.personality);
     try t.expectEqualStrings("", crlf.name);
+    try t.expect(crlf.no_name);
     try t.expectEqualStrings("Warm.", crlf.body);
-    // no frontmatter: all body, on top of assistant (a SOUL.md's shape)
+    // no frontmatter: all body, on top of plain (a SOUL.md's shape)
     const soul = try parse(a, "You are Kai, a calm companion.\nSpeak plainly.\n");
-    try t.expectEqual(Preset.assistant, soul.preset);
+    try t.expectEqualStrings("plain", soul.personality);
     try t.expectEqualStrings("You are Kai, a calm companion.\nSpeak plainly.", soul.body);
     try t.expectEqualStrings("", soul.name);
 }
@@ -288,7 +455,7 @@ test "persona_bad_lines_are_refused" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    try t.expectError(error.BadPreset, parse(a, "---\npreset: pirate\n---\n"));
+    try t.expectError(error.BadPreset, parse(a, "---\npersonality: Pirate King\n---\n"));
     try t.expectError(error.BadName, parse(a, "---\nname: sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789\n---\n"));
     try t.expectError(error.BadName, parse(a, "---\nname: " ++ long41 ++ "\n---\n"));
     try t.expectError(error.BadAddress, parse(a, "---\naddress: {tobias}\n---\n"));
@@ -300,14 +467,70 @@ test "persona_bad_lines_are_refused" {
     _ = try parse(a, &full_body);
 }
 
+test "persona_the_personalities_are_files_and_alfie_is_the_default" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    // shipped: alfie the butler (a name, an avatar), plain, friend
+    const alfie = find(t.io, a, "", "alfie").?;
+    try t.expectEqualStrings("Alfie", alfie.name);
+    try t.expectEqualStrings("Butler", alfie.title);
+    try t.expectEqualStrings("butler", alfie.avatar);
+    try t.expect(alfie.plainly and !alfie.own);
+    try t.expect(std.mem.startsWith(u8, alfie.text, "You talk as a butler:"));
+    try t.expectEqualStrings(alfie.text, shippedText("alfie"));
+    try t.expectEqualStrings("alfie", find(t.io, a, "", "butler").?.id);
+    try t.expectEqualStrings("", find(t.io, a, "", "assistant").?.name);
+    try t.expect(find(t.io, a, "", "pirate") == null);
+    try t.expectEqualStrings("alfie, plain, friend", ids(t.io, a, dir));
+    // without persona.md: Alfie, by name, addressing plainly
+    const none = load(t.io, a, try std.fs.path.join(a, &.{ dir, "persona.md" }), dir);
+    try t.expect(!none.present);
+    try t.expectEqualStrings("alfie", none.p.personality);
+    try t.expectEqualStrings("Alfie", none.name());
+    const said = try block(a, none, .owner);
+    for ([_][]const u8{ shippedText("alfie"), "Your name is Alfie.", "Address the owner plainly, with no name or title.", fixed_line }) |w| try t.expect(std.mem.indexOf(u8, said, w) != null);
+    // the owner's own: a new one, and one in a shipped one's place
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "pirate.md", .data = "---\nname: Red\ntitle: Pirate\navatar: red\n---\nYou talk as a pirate.\n" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "friend.md", .data = "You talk as an old friend.\n" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "Not A Name.md", .data = "x\n" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "broken.md", .data = "---\ncolour: red\n---\nx\n" });
+    try t.expectEqualStrings("alfie, plain, friend, pirate", ids(t.io, a, dir));
+    const pirate = find(t.io, a, dir, "pirate").?;
+    try t.expect(pirate.own);
+    try t.expectEqualStrings("Red", pirate.name);
+    try t.expectEqualStrings("red", pirate.avatar);
+    try t.expectEqualStrings("You talk as an old friend.", find(t.io, a, dir, "friend").?.text);
+    // persona.md names it; a name of the owner's goes over the personality's, none drops it
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "persona.md", .data = "---\npersonality: pirate\n---\n" });
+    const path = try std.fs.path.join(a, &.{ dir, "persona.md" });
+    try t.expectEqualStrings("Red", load(t.io, a, path, dir).name());
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "persona.md", .data = "---\npersonality: pirate\nname: Anne\n---\n" });
+    try t.expectEqualStrings("Anne", load(t.io, a, path, dir).name());
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "persona.md", .data = "---\npersonality: alfie\nname: none\n---\n" });
+    const nameless = load(t.io, a, path, dir);
+    try t.expectEqualStrings("", nameless.name());
+    try t.expect(std.mem.indexOf(u8, try block(a, nameless, .owner), "Your name") == null);
+    try t.expectEqualStrings("---\npersonality: alfie\nname: none\n---\n", try fileText(a, nameless.p));
+    // one that isn't there: plain, and why
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "persona.md", .data = "---\npersonality: ghost\n---\nBoo.\n" });
+    const ghost = load(t.io, a, path, dir);
+    try t.expectEqualStrings("plain", ghost.p.personality);
+    try t.expectEqualStrings("persona.md: no personality named ghost (alfie, plain, friend, pirate); using plain.", ghost.note);
+}
+
 test "persona_the_block_has_the_parts_in_order" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const l: Loaded = .{ .present = true, .p = .{ .preset = .butler, .name = "Jeeves", .address = "Tobias", .language = "pl", .body = "Never cheerful before nine." } };
+    const alfie = find(t.io, a, "", "alfie").?;
+    const l: Loaded = .{ .present = true, .who = alfie, .p = .{ .personality = "alfie", .name = "Jeeves", .address = "Tobias", .language = "pl", .body = "Never cheerful before nine." } };
     const own = try block(a, l, .owner);
     const at = [_]usize{
-        std.mem.indexOf(u8, own, presetText(.butler)).?,
+        std.mem.indexOf(u8, own, shippedText("alfie")).?,
         std.mem.indexOf(u8, own, "Never cheerful before nine.").?,
         std.mem.indexOf(u8, own, "Your name is Jeeves.").?,
         std.mem.indexOf(u8, own, "Address the owner as Tobias.").?,
@@ -316,15 +539,15 @@ test "persona_the_block_has_the_parts_in_order" {
     };
     for (at[0 .. at.len - 1], at[1..]) |x, y| try t.expect(x < y);
     try t.expect(std.mem.endsWith(u8, own, fixed_line ++ "\n"));
-    // others: the preset and the name, never the owner's words or address
+    // others: the personality and the name, never the owner's words or address
     const others = try block(a, l, .others);
-    try t.expect(std.mem.indexOf(u8, others, presetText(.butler)) != null);
+    try t.expect(std.mem.indexOf(u8, others, shippedText("alfie")) != null);
     try t.expect(std.mem.indexOf(u8, others, "Your name is Jeeves.") != null);
     try t.expect(std.mem.indexOf(u8, others, fixed_line) != null);
     for ([_][]const u8{ "Never cheerful", "Tobias", "the code pl" }) |w| try t.expect(std.mem.indexOf(u8, others, w) == null);
-    // a butler with no address: plainly; no persona.md: nothing at all
-    const plain = try block(a, .{ .present = true, .p = .{ .preset = .butler } }, .owner);
-    try t.expect(std.mem.indexOf(u8, plain, "Address the owner plainly, with no name or title.") != null);
+    // plain says nothing of an address; before any load: nothing at all
+    const plain = try block(a, .{ .present = true, .who = find(t.io, a, "", "plain").?, .p = .{} }, .owner);
+    try t.expect(std.mem.indexOf(u8, plain, "Address the owner") == null);
     try t.expect(std.mem.indexOf(u8, plain, "Your name") == null);
     try t.expectEqualStrings("", try block(a, .{}, .owner));
     try t.expectEqualStrings("", try block(a, .{}, .others));
@@ -334,18 +557,18 @@ test "persona_a_file_written_reads_back" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const p: Persona = .{ .preset = .friend, .name = "Kai", .language = "en", .body = "Short sentences.\nNo emoji." };
+    const p: Persona = .{ .personality = "friend", .name = "Kai", .language = "en", .body = "Short sentences.\nNo emoji." };
     const text = try fileText(a, p);
-    try t.expect(std.mem.startsWith(u8, text, "---\npreset: friend\nname: Kai\nlanguage: en\n---\n"));
+    try t.expect(std.mem.startsWith(u8, text, "---\npersonality: friend\nname: Kai\nlanguage: en\n---\n"));
     try t.expect(std.mem.indexOf(u8, text, "address") == null);
     const back = try parse(a, text);
-    try t.expectEqual(p.preset, back.preset);
+    try t.expectEqualStrings(p.personality, back.personality);
     try t.expectEqualStrings(p.name, back.name);
     try t.expectEqualStrings(p.language, back.language);
     try t.expectEqualStrings(p.body, back.body);
-    // shown: the preset, the name, the words' first lines, the presets
-    const shown = try showText(a, .{ .present = true, .p = back });
-    for ([_][]const u8{ "Persona: friend.", "Name: Kai.", "Address: plainly.", "Short sentences.", "butler, assistant, friend" }) |w| try t.expect(std.mem.indexOf(u8, shown, w) != null);
+    // shown: the personality, the name, the words' first lines, the personalities
+    const shown = try showText(a, .{ .present = true, .who = find(t.io, a, "", "friend").?, .p = back }, "alfie, plain, friend");
+    for ([_][]const u8{ "Persona: friend.", "Name: Kai.", "Address: plainly.", "Short sentences.", "Personalities: alfie, plain, friend." }) |w| try t.expect(std.mem.indexOf(u8, shown, w) != null);
 }
 
 test "persona_load_falls_back_with_a_reason" {
@@ -356,29 +579,26 @@ test "persona_load_falls_back_with_a_reason" {
     const a = arena.allocator();
     const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
     const path = try std.fs.path.join(a, &.{ dir, "persona.md" });
-    // none: nothing
-    const none = load(t.io, a, path);
-    try t.expect(!none.present);
-    try t.expectEqualStrings("", none.note);
     // a good one
     try tmp.dir.writeFile(t.io, .{ .sub_path = "persona.md", .data = "---\npreset: butler\naddress: Tobias\n---\nDry.\n" });
-    const good = load(t.io, a, path);
+    const good = load(t.io, a, path, "");
     try t.expect(good.present);
     try t.expectEqualStrings("Tobias", good.p.address);
+    try t.expectEqualStrings("Alfie", good.name());
     try t.expectEqualStrings("", good.note);
-    // too big: the preset it names, nothing else, and why
+    // too big: the personality it names, nothing else, and why
     try tmp.dir.writeFile(t.io, .{ .sub_path = "persona.md", .data = "---\npreset: butler\naddress: Tobias\n---\n" ++ over_body });
-    const big = load(t.io, a, path);
+    const big = load(t.io, a, path, "");
     try t.expect(big.present);
-    try t.expectEqual(Preset.butler, big.p.preset);
+    try t.expectEqualStrings("alfie", big.p.personality);
     try t.expectEqualStrings("", big.p.address);
     try t.expectEqualStrings("", big.p.body);
-    try t.expectEqualStrings("persona.md is over 4 KB; using the butler preset.", big.note);
-    // a line that does not read: assistant when no preset reads
-    try tmp.dir.writeFile(t.io, .{ .sub_path = "persona.md", .data = "---\npreset: pirate\n---\nArr.\n" });
-    const bad = load(t.io, a, path);
-    try t.expectEqual(Preset.assistant, bad.p.preset);
-    try t.expectEqualStrings("persona.md: preset is butler, assistant or friend; using the assistant preset.", bad.note);
+    try t.expectEqualStrings("persona.md is over 4 KB; using alfie.", big.note);
+    // a line that does not read: plain when no personality reads
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "persona.md", .data = "---\npreset: pirate\ncolour: red\n---\nArr.\n" });
+    const bad = load(t.io, a, path, "");
+    try t.expectEqualStrings("plain", bad.p.personality);
+    try t.expectEqualStrings("persona.md: a line doesn't read (personality, name, address and language between --- lines); using plain.", bad.note);
     if (builtin.os.tag == .windows) return;
     // writable by others
     try tmp.dir.writeFile(t.io, .{ .sub_path = "persona.md", .data = "---\npreset: friend\nname: Kai\n---\nWarm.\n" });
@@ -387,8 +607,8 @@ test "persona_load_falls_back_with_a_reason" {
         defer file.close(t.io);
         try file.setPermissions(t.io, .fromMode(0o666));
     }
-    const open = load(t.io, a, path);
-    try t.expectEqual(Preset.friend, open.p.preset);
+    const open = load(t.io, a, path, "");
+    try t.expectEqualStrings("friend", open.p.personality);
     try t.expectEqualStrings("", open.p.name);
-    try t.expectEqualStrings("persona.md can be changed by other users (chmod 600 persona.md); using the friend preset.", open.note);
+    try t.expectEqualStrings("persona.md can be changed by other users (chmod 600 persona.md); using friend.", open.note);
 }

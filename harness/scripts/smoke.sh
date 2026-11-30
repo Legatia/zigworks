@@ -327,13 +327,13 @@ check "quiet hours are off until set" 'wait_for "$OUT" "Quiet hours are off."'
 
 # the persona: /persona writes persona.md (yours only), shown back; no topics yet
 say "/persona butler"
-check "persona butler writes persona.md" 'wait_for "$OUT" "Persona: butler, from your next message." && grep -qF "preset: butler" "$HARNESS_HOME/persona.md"'
+check "persona butler writes persona.md" 'wait_for "$OUT" "Persona: alfie, from your next message." && grep -qF "personality: alfie" "$HARNESS_HOME/persona.md"'
 say "/persona"
-check "persona shows the preset and the presets" 'wait_for "$OUT" "Persona: butler. Name: none. Address: plainly." && wait_for "$OUT" "Presets: butler, assistant, friend."'
+check "persona shows the personality and the personalities" 'wait_for "$OUT" "Persona: alfie. Name: Alfie. Address: plainly." && wait_for "$OUT" "Personalities: alfie, plain, friend."'
 say "/overview"
 check "overview without topics says how to make them" 'wait_for "$OUT" "No topics yet. /setup topics makes the butler'"'"'s"'
 say "/persona assistant"
-check "persona assistant goes back" 'wait_for "$OUT" "Persona: assistant, from your next message."'
+check "persona assistant goes back" 'wait_for "$OUT" "Persona: plain, from your next message."'
 
 say "/status"
 check "the MCP server started" 'wait_for "$OUT" "MCP: fake (3 tools)"'
@@ -732,7 +732,7 @@ fi
 
 # a home butler: init asks (here --butler says yes) and turns quiet hours on
 BH="$T/butler"
-check "init --butler turns quiet hours on and names /setup" 'HARNESS_HOME="$BH" "$H" init --butler >"$T/binit.out" 2>&1 && grep -qE "^quiet = 22:00-07:00 " "$BH/config.ini" && grep -qF "In the chat: /setup home" "$T/binit.out" && grep -qF "harness secret add ha " "$T/binit.out" && grep -qF "preset: butler" "$BH/persona.md"'
+check "init --butler turns quiet hours on and names /setup" 'HARNESS_HOME="$BH" "$H" init --butler >"$T/binit.out" 2>&1 && grep -qE "^quiet = 22:00-07:00 " "$BH/config.ini" && grep -qF "In the chat: /setup home" "$T/binit.out" && grep -qF "harness secret add ha " "$T/binit.out" && grep -qF "personality: alfie" "$BH/persona.md"'
 
 # the butler, set up in chat against homemcp-sim and carcloud-sim: /setup
 # home through homemcp discover, every routine turned on and run against

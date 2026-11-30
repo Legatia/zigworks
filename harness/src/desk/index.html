@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>harness</title>
+<title>Gweyn Harness</title>
 <link rel="stylesheet" href="/desk/static/desk.css">
 </head>
 <body data-state="resting">
 <div class="app">
   <header class="top">
     <div class="brand">
-      <span class="mark">HARNESS</span>
+      <span class="mark">GWEYN <span class="mark-2">HARNESS</span></span>
       <span class="where" id="where">main</span>
     </div>
     <div class="facts">
@@ -47,7 +47,7 @@
           <div class="readouts" id="readouts" aria-hidden="true"></div>
           <div class="caption" id="caption" aria-hidden="true"></div>
           <div class="card cut" id="card" role="status" aria-live="polite">
-            <div class="state"><span class="dot" aria-hidden="true"></span><span id="stateLabel">resting</span></div>
+            <div class="state"><span class="dot" aria-hidden="true"></span><span class="who-name" id="whoShown" hidden></span><span id="stateLabel">resting</span></div>
             <div class="line1" id="line1"></div>
             <div class="line2" id="line2"></div>
             <div class="actions">
@@ -113,6 +113,14 @@
       <button type="button" id="settingsClose" class="btn cut-s">Close</button>
     </div>
 
+    <div class="tabs" role="tablist" aria-label="Settings">
+      <button type="button" role="tab" id="tabLook" aria-controls="paneLook" aria-selected="true">Appearance</button>
+      <button type="button" role="tab" id="tabWho" aria-controls="paneWho" aria-selected="false" tabindex="-1">Personality</button>
+      <button type="button" role="tab" id="tabVoice" aria-controls="paneVoice" aria-selected="false" tabindex="-1">Voice</button>
+      <button type="button" role="tab" id="tabSystem" aria-controls="paneSystem" aria-selected="false" tabindex="-1">System</button>
+    </div>
+
+    <section class="pane" role="tabpanel" id="paneLook" aria-labelledby="tabLook">
     <fieldset>
       <legend>Theme</legend>
       <div class="choices-row" role="radiogroup" aria-label="Theme">
@@ -124,13 +132,64 @@
     </fieldset>
 
     <fieldset>
-      <legend>Avatar</legend>
-      <div id="avatarChoices" role="radiogroup" aria-label="Avatar"></div>
-      <p class="fine" id="avatarNone" hidden>No avatars yet.</p>
+      <legend>Avatar size</legend>
+      <div class="choices-row" role="radiogroup" aria-label="Avatar size">
+        <label class="choice"><input type="radio" name="avatarSize" value="large"><span>Large, above the chat</span></label>
+        <label class="choice"><input type="radio" name="avatarSize" value="small"><span>Small, in the corner</span></label>
+      </div>
+    </fieldset>
+    </section>
+
+    <section class="pane" role="tabpanel" id="paneWho" aria-labelledby="tabWho" hidden>
+    <fieldset>
+      <legend>
+        Personality
+        <span class="info">
+          <button type="button" aria-expanded="false" aria-controls="whoInfo" aria-label="About personalities">i</button>
+          <span class="bubble" id="whoInfo" hidden>
+            <ul>
+              <li>A personality is how the agent talks, its name and its portrait. It never changes what the agent may do or what it asks you first.</li>
+              <li>Alfie is the default. Your own go in <span class="mono">personalities/NAME.md</span> in the data folder (README: Persona).</li>
+              <li>Household members and groups get the personality and the name, never your own words or how you're addressed.</li>
+              <li>Changes apply from your next message.</li>
+            </ul>
+          </span>
+        </span>
+      </legend>
+      <div class="who-choices" id="whoChoices" role="radiogroup" aria-label="Personality"></div>
+      <details class="fold plain" id="whoText">
+        <summary><span>How it talks</span><svg class="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" aria-hidden="true"><path d="M3 4.5l3 3 3-3"></path></svg></summary>
+        <p class="quote" id="whoTextBody"></p>
+      </details>
+      <p class="outcome bad" id="whoNote" role="status" hidden></p>
+    </fieldset>
+
+    <fieldset>
+      <legend>Details</legend>
+      <div class="form">
+        <label for="whoName">Name</label>
+        <input type="text" id="whoName" maxlength="40" autocomplete="off" spellcheck="false">
+        <label for="whoAddress">Addresses you as</label>
+        <input type="text" id="whoAddress" maxlength="40" autocomplete="off" spellcheck="false" placeholder="No name or title">
+        <label for="whoLanguage">Language</label>
+        <input type="text" id="whoLanguage" maxlength="16" autocomplete="off" spellcheck="false" placeholder="As spoken to (or a code: en, pl)">
+      </div>
+      <label class="block" for="whoWords">Your own words</label>
+      <textarea id="whoWords" rows="4" maxlength="4096" placeholder="Added to the personality. Up to 4 KB."></textarea>
+      <div class="row end">
+        <button type="button" id="whoWordsBtn" class="btn cut-s" disabled>Save words</button>
+      </div>
+      <p class="outcome" id="whoOutcome" role="status" hidden></p>
+    </fieldset>
+
+    <fieldset>
+      <legend>Portrait</legend>
+      <div id="avatarChoices" role="radiogroup" aria-label="Portrait"></div>
+      <p class="fine" id="avatarNone" hidden>No portraits yet.</p>
     </fieldset>
 
     <details class="fold" id="ownAvatar">
-      <summary><span>Your own avatar</span><svg class="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" aria-hidden="true"><path d="M3 4.5l3 3 3-3"></path></svg></summary>
+      <summary><span>Your own portrait</span><svg class="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" aria-hidden="true"><path d="M3 4.5l3 3 3-3"></path></svg></summary>
       <div class="missing" id="fitMissing" tabindex="-1" hidden>
         <div class="missing-line">
           The fit files aren't installed.
@@ -203,7 +262,9 @@
       </fieldset>
       <p class="outcome" id="fitOutcome" role="status" hidden></p>
     </details>
+    </section>
 
+    <section class="pane" role="tabpanel" id="paneVoice" aria-labelledby="tabVoice" hidden>
     <fieldset>
       <legend>
         Speak replies
@@ -234,6 +295,25 @@
       <p class="disclose" id="speakFree" hidden>On Gemini's free tier, Google may use the spoken text to improve its products. A key on a paid plan keeps it out.</p>
       <p class="outcome" id="speakOutcome" role="status" hidden></p>
     </fieldset>
+
+    <fieldset>
+      <legend>Microphone</legend>
+      <p class="fact" id="micFact"></p>
+    </fieldset>
+    </section>
+
+    <section class="pane" role="tabpanel" id="paneSystem" aria-labelledby="tabSystem" hidden>
+    <fieldset>
+      <legend>This install</legend>
+      <dl class="facts-list">
+        <dt>Version</dt><dd id="sysVersion"></dd>
+        <dt>Model</dt><dd id="sysModel"></dd>
+        <dt>Quiet hours</dt><dd id="sysQuiet"></dd>
+        <dt>Data folder</dt><dd class="mono" id="sysHome"></dd>
+      </dl>
+      <p class="fine">Models, providers, mail, calendar and quiet hours are set in <span class="mono">config.ini</span> in the data folder, or with <span class="mono">/setup</span> and <span class="mono">/quiet</span> in the chat. Keys are stored with <span class="mono">harness secret add</span>.</p>
+    </fieldset>
+    </section>
   </div>
 </dialog>
 

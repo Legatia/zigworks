@@ -83,20 +83,20 @@ static NSMenuItem *item(NSMenu *m, NSString *title, SEL action, NSString *key, i
 - (void)buildMenu {
     NSMenu *bar = [NSMenu new];
 
-    NSMenu *app = [[NSMenu alloc] initWithTitle:@"harness"];
-    item(app, @"Start harness", @selector(menuAction:), @"", self, HDESK_MENU_START);
-    item(app, @"Stop harness", @selector(menuAction:), @"", self, HDESK_MENU_STOP);
+    NSMenu *app = [[NSMenu alloc] initWithTitle:@"Gweyn Harness"];
+    item(app, @"Start Gweyn Harness", @selector(menuAction:), @"", self, HDESK_MENU_START);
+    item(app, @"Stop Gweyn Harness", @selector(menuAction:), @"", self, HDESK_MENU_STOP);
     [app addItem:[NSMenuItem separatorItem]];
     item(app, @"Open at login", @selector(menuAction:), @"", self, HDESK_MENU_AUTOSTART);
     item(app, @"Provider and key…", @selector(menuAction:), @"", self, HDESK_MENU_PROVIDER);
     [app addItem:[NSMenuItem separatorItem]];
-    item(app, @"Hide harness", @selector(hide:), @"h", nil, 0);
+    item(app, @"Hide Gweyn Harness", @selector(hide:), @"h", nil, 0);
     NSMenuItem *others = item(app, @"Hide Others", @selector(hideOtherApplications:), @"h", nil, 0);
     others.keyEquivalentModifierMask = NSEventModifierFlagOption | NSEventModifierFlagCommand;
     item(app, @"Show All", @selector(unhideAllApplications:), @"", nil, 0);
     [app addItem:[NSMenuItem separatorItem]];
-    item(app, @"Quit harness", @selector(terminate:), @"q", nil, 0);
-    [bar addItemWithTitle:@"harness" action:nil keyEquivalent:@""].submenu = app;
+    item(app, @"Quit Gweyn Harness", @selector(terminate:), @"q", nil, 0);
+    [bar addItemWithTitle:@"Gweyn Harness" action:nil keyEquivalent:@""].submenu = app;
 
     // without these, copy and paste don't reach the page's text fields
     NSMenu *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
@@ -149,7 +149,7 @@ static NSMenuItem *item(NSMenu *m, NSString *title, SEL action, NSString *key, i
                                                         NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
                                                 backing:NSBackingStoreBuffered
                                                   defer:NO];
-    w.title = @"harness";
+    w.title = @"Gweyn Harness";
     w.releasedWhenClosed = NO;
     w.restorable = NO;
     w.tabbingMode = NSWindowTabbingModeDisallowed;

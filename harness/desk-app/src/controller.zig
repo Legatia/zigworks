@@ -298,14 +298,14 @@ pub const Controller = struct {
                 .autostart_on, .autostart_off => if (r.ok) {
                     c.autostart = r.cmd == .autostart_on;
                 } else try fx.add(.{ .alert = .{ .title = "Couldn't change Open at login", .text = r.text } }),
-                .stop => if (!r.ok) try fx.add(.{ .alert = .{ .title = "Couldn't stop harness", .text = r.text } }),
-                .run => if (!r.ok) try fx.add(.{ .alert = .{ .title = "Couldn't start harness", .text = r.text } }),
+                .stop => if (!r.ok) try fx.add(.{ .alert = .{ .title = "Couldn't stop Gweyn Harness", .text = r.text } }),
+                .run => if (!r.ok) try fx.add(.{ .alert = .{ .title = "Couldn't start Gweyn Harness", .text = r.text } }),
             },
             .exited => |x| if (c.started_ms) |at| {
                 c.started_ms = null;
                 // the app's own copy isn't on PATH: the whole command
                 if (x.code != 0 and now - at < early_exit_ms) try fx.add(.{ .alert = .{
-                    .title = "harness stopped",
+                    .title = "Gweyn Harness stopped",
                     .text = try std.fmt.allocPrint(a, "It exited right after starting, with code {d}. To see why, run in Terminal: \"{s}\" run --home \"{s}\"", .{ x.code, c.binary() orelse "harness", c.home }),
                 } });
             },
@@ -408,7 +408,7 @@ pub const Controller = struct {
         // once until it answers, exits, or 15 s pass
         if (c.starting(now)) return;
         const bin = c.binary() orelse return fx.add(.{ .alert = .{
-            .title = "Couldn't start harness",
+            .title = "Couldn't start Gweyn Harness",
             .text = "There's no harness beside the app, and state/desk.json doesn't name one.",
         } });
         try fx.add(.{ .run = c.runOf(.run, bin) });

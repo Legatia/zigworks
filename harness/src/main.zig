@@ -654,7 +654,7 @@ fn isYes(answer: []const u8) bool {
 }
 
 /// persona.md as `init --butler` writes it (when there is none).
-const butler_persona = "---\npreset: butler\n---\n";
+const butler_persona = "---\npersonality: alfie\n---\n";
 
 /// config.ini with quiet hours on (22:00-07:00), as a home butler's are:
 /// init's commented line turned on; a file that says otherwise is left.
@@ -2927,7 +2927,7 @@ test "init_asks_whether_this_is_a_home_butler" {
         try t.expect(std.mem.indexOf(u8, text[0..phone], "telegram") == null);
     }
     // the butler's manner: persona.md
-    try t.expectEqualStrings("---\npreset: butler\n---\n", butler_persona);
+    try t.expectEqualStrings("---\npersonality: alfie\n---\n", butler_persona);
     try t.expect(std.mem.indexOf(u8, said, "persona.md: the butler's manner (/persona changes it).") != null);
     // --butler, and nothing else
     try t.expect(badArgs(&.{ "init", "--butler" }) == null);

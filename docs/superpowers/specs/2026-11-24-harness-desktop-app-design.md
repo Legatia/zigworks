@@ -869,6 +869,40 @@ This section closes them. It is my call throughout, not the owner's (see
 
 ## Calls I made (the owner can overrule)
 
+- **The shown name is "Gweyn Harness" (2026-11-30).** The owner: "name
+  it gweyn btw. I have a domain gweyn.si, so the whole site can be Gweyn
+  Research and this harness is GHarness or sth"; asked, they chose Gweyn
+  as the brand only, "Gweyn Harness" as the product's shown name, and
+  shown names only. So the desk's mark and titles, the desk app's window,
+  menus, alerts and bundle name say "Gweyn Harness"; the command, the
+  environment variables, the data folder, packages and the repo keep
+  `harness`. Alfie stays the default personality. **Call:** a reply from
+  a personality with no name is labelled "Harness" in the chat, the short
+  form.
+
+- **Alfie is a personality, not harness (2026-11-30).** The owner: "Alfie
+  the butler should be a personality, not in the core of harness. let's
+  say it should be the default unless user wants to customise it", and
+  asked whether Settings is complete and straightforward (it was not: one
+  scrolling dialog with the theme, the portrait and speech). **Call:** a
+  personality is a file (a name, a title, the portrait that goes with it,
+  how it talks). Harness ships three, built into the binary from
+  `src/personalities/` (alfie, plain, friend); the owner's own are
+  `personalities/NAME.md` in the data folder. persona.zig holds no
+  character text any more. **Call:** without `persona.md` the agent is
+  Alfie (before: nothing was added to the prompt). **Call:** `preset:`
+  still reads (`butler` is alfie, `assistant` is plain), and an existing
+  `preset: butler` with no `name:` now answers to Alfie. **Call:** the
+  desk writes `persona.md` directly (`POST personality`); the owner's
+  words need no quote-back there, as the desk is the owner's own session.
+  **Call:** the config section `[butler]`, the avatar folder `butler` and
+  `init --butler` keep their names: they name what harness does for a
+  household and a folder on disk, not who answers, and renaming them
+  breaks installs. **Call:** Settings is four tabs (Appearance,
+  Personality, Voice, System); System only shows, since models, providers
+  and mail need keys and checks that `config.ini`, `/setup` and
+  `harness secret add` already do.
+
 - **Two themes, bright and dark, and "System" (2026-11-30).** The owner
   asked for a bright version and a smooth switch. **Call:** the choice is
   System, Bright or Dark, kept as `[desk] theme` in config.ini (default

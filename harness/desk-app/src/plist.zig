@@ -19,8 +19,8 @@ pub fn info(a: std.mem.Allocator, o: Options) ![]u8 {
     const strings = [_][2][]const u8{
         .{ "CFBundleDevelopmentRegion", "en" },
         .{ "CFBundleExecutable", "harness-desk" },
-        .{ "CFBundleName", "harness" },
-        .{ "CFBundleDisplayName", "harness" },
+        .{ "CFBundleName", "Gweyn Harness" },
+        .{ "CFBundleDisplayName", "Gweyn Harness" },
         .{ "CFBundleIdentifier", o.bundle_id },
         .{ "CFBundleIconFile", "harness" },
         .{ "CFBundleInfoDictionaryVersion", "6.0" },
@@ -62,8 +62,8 @@ test "the_plist_has_its_keys" {
     try t.expect(std.mem.startsWith(u8, p, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist"));
     for ([_][]const u8{
         "<key>CFBundleExecutable</key>\n\t<string>harness-desk</string>",
-        "<key>CFBundleName</key>\n\t<string>harness</string>",
-        "<key>CFBundleDisplayName</key>\n\t<string>harness</string>",
+        "<key>CFBundleName</key>\n\t<string>Gweyn Harness</string>",
+        "<key>CFBundleDisplayName</key>\n\t<string>Gweyn Harness</string>",
         "<key>CFBundleIdentifier</key>\n\t<string>io.github.legatia.harness-desk</string>",
         "<key>CFBundleIconFile</key>\n\t<string>harness</string>",
         "<key>CFBundlePackageType</key>\n\t<string>APPL</string>",

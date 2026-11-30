@@ -1919,11 +1919,11 @@ test "a_soul_fills_an_empty_persona_body_or_waits_for_you" {
     // no persona.md: SOUL.md's words, on top of assistant; nothing pinned
     var p = try tf.plan(.{}, false);
     for (p.memory.items) |m| try t.expect(!m.pinned);
-    try t.expectEqualStrings("---\npreset: assistant\n---\nSpeak plainly. Use metric units.\n", p.persona.?);
+    try t.expectEqualStrings("---\npersonality: plain\n---\nSpeak plainly. Use metric units.\n", p.persona.?);
     try t.expect(p.has(.will, "persona.md: SOUL.md's words: Speak plainly. Use metric units."));
     // init --butler's persona.md (no words): filled, its preset kept
     p = try tf.plan(.{ .persona_text = "---\npreset: butler\n---\n" }, false);
-    try t.expectEqualStrings("---\npreset: butler\n---\nSpeak plainly. Use metric units.\n", p.persona.?);
+    try t.expectEqualStrings("---\npersonality: alfie\n---\nSpeak plainly. Use metric units.\n", p.persona.?);
     // words of its own: Needs you, with SOUL.md's path
     p = try tf.plan(.{ .persona_text = "---\npreset: friend\n---\nWarm.\n" }, false);
     try t.expect(p.persona == null);
@@ -2333,7 +2333,7 @@ test "import_writes_what_maps_and_leaves_a_report" {
     try t.expect(contains(sources, "\tdeploy.helper_v2\n"));
     try t.expectEqual(5, try rx.memoryCount());
     // SOUL.md's words: persona.md
-    try t.expectEqualStrings("---\npreset: assistant\n---\nSpeak plainly. Use metric units.\n", try rx.file("persona.md"));
+    try t.expectEqualStrings("---\npersonality: plain\n---\nSpeak plainly. Use metric units.\n", try rx.file("persona.md"));
     // the copies taken first, the suggestions, the report
     const dir = try rx.importDir();
     for ([_][]const u8{ "tasks.ini", "rules", "config.ini" }) |n| {
