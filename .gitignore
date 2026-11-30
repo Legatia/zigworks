@@ -4,3 +4,7 @@ zig-out/
 # paymcp writes its record beside the pay file
 *.record.jsonl
 *.payments.jsonl
+
+# xmcp keeps its drafts and its count of reads beside the x file
+*.drafts.jsonl
+*.state.json

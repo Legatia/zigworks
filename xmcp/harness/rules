@@ -1,0 +1,13 @@
+# Add these lines to the rules file in your harness data folder.
+
+# The morning reading: it may read the mentions and the posts they answer,
+# and draft replies into xmcp's own file. It posts nothing (xmcp can't),
+# and it never marks a draft posted or dropped: that is yours to say.
+[schedule:x-mentions]
+allow mcp x/x_mentions *
+allow mcp x/x_post *
+allow mcp x/x_user *
+allow mcp x/x_draft_reply *
+allow mcp x/x_drafts *
+
+[all]
