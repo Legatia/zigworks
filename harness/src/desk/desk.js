@@ -288,6 +288,8 @@ function renderNeeds() {
 function renderTopics() {
   const ul = $("topics");
   ul.textContent = "";
+  // folded away, news still shows on the heading
+  $("topicsH").classList.toggle("news", S.convs.some((c) => c.news && c.name !== S.conv));
   for (const c of S.convs) {
     const li = el("li");
     const b = el("button");
@@ -343,7 +345,23 @@ function msgEl(m) {
   li.append(el("span", "who", who + ", " + clock(m.at)));
   const open = msgItem(m);
   if (open) li.append(itemBox(open));
-  else li.append(el("div", "text cut-s", m.text));
+  else {
+    const text = el("div", "text cut-s", m.text);
+    li.append(text);
+    // a long reply shows its start; the rest is one press away
+    if (m.from === "harness" && !m.urgent && (m.text.length > 1400 || m.text.split("\n").length > 18)) {
+      text.classList.add("clamp");
+      const more = el("button", "link more", "Show all");
+      more.type = "button";
+      more.setAttribute("aria-expanded", "false");
+      more.addEventListener("click", () => {
+        const open = text.classList.toggle("clamp") === false;
+        more.textContent = open ? "Show less" : "Show all";
+        more.setAttribute("aria-expanded", String(open));
+      });
+      li.append(more);
+    }
+  }
   // the desk alone: a message's own buttons (quick replies, Undo, Taken)
   if (!open && m.buttons && m.buttons.length) {
     const row = el("div", "choices");
@@ -831,7 +849,53 @@ lightScheme.addEventListener("change", renderTheme);
 renderTheme();
 bridge({ theme: themeChoice() });
 
+// ---- the avatar's size: large above the chat, or small in the lower
+// right corner with the chat taking the room. Kept by harness like the theme.
+const avatarSize = () => (document.documentElement.dataset.avatar === "small" ? "small" : "large");
+
+function renderStageBtn() {
+  const to = avatarSize() === "small" ? "Enlarge avatar" : "Minimise avatar";
+  $("stageBtn").setAttribute("aria-label", to);
+  $("stageBtn").title = to;
+}
+
+function showAvatarSize(size) {
+  const root = document.documentElement;
+  if (avatarSize() === size) return renderStageBtn();
+  const apply = () => {
+    root.dataset.avatar = size;
+    renderStageBtn();
+    const log = $("log");
+    log.scrollTop = log.scrollHeight;
+  };
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || !document.startViewTransition) apply();
+  else document.startViewTransition(apply);
+}
+
+async function setAvatarSize(size) {
+  const was = avatarSize();
+  showAvatarSize(size);
+  try {
+    await post("settings", { avatar_size: size });
+    if (S.settings) S.settings.avatar_size = size;
+  } catch (e) {
+    if (e instanceof SignedOut) return;
+    showAvatarSize(was);
+    note("composeNote", e.message, true);
+  }
+}
+
+$("stageBtn").addEventListener("click", () => setAvatarSize(avatarSize() === "small" ? "large" : "small"));
+renderStageBtn();
+
+// ---- what folds: the side's lists, as left (this window's storage)
+for (const d of document.querySelectorAll(".side details.fold")) {
+  try { const v = localStorage.getItem("desk." + d.id); if (v) d.open = v === "open"; } catch (_) {}
+  d.addEventListener("toggle", () => { try { localStorage.setItem("desk." + d.id, d.open ? "open" : "shut"); } catch (_) {} });
+}
+
 function renderSettings() {
+  if (S.settings.avatar_size && S.settings.avatar_size !== avatarSize()) showAvatarSize(S.settings.avatar_size);
   // another window changed it
   if (S.settings.theme && S.settings.theme !== themeChoice()) showTheme(S.settings.theme);
   const box = $("avatarChoices");
@@ -1081,6 +1145,7 @@ $("settingsBtn").addEventListener("click", openSettings);
 // the avatar part of Settings, ready for a photo (or saying what's missing)
 $("addPortraitBtn").addEventListener("click", () => {
   openSettings();
+  $("ownAvatar").open = true;
   const fit = S.settings.fit_files !== false;
   const at = fit ? $("ownAvatar") : $("fitMissing");
   at.scrollIntoView({ block: "start", behavior: reducedMotion ? "auto" : "smooth" });

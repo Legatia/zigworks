@@ -305,6 +305,50 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 .lately .at { flex: none; font-size: 12px; line-height: 19.5px; color: var(--muted); margin-right: 8px; font-variant-numeric: tabular-nums; }
 .lately li { color: var(--soft); }
 
+/* ---- what folds: a heading with a chevron; shut, the chevron points right ---- */
+details.fold { display: flex; flex-direction: column; }
+details.fold > summary { list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; margin: -12px 0; cursor: pointer; color: var(--muted); }
+details.fold > summary::-webkit-details-marker { display: none; }
+details.fold > summary:hover { color: var(--text); }
+details.fold > summary:hover h2 { color: var(--text); }
+details.fold .chev { flex: none; width: 12px; height: 12px; transition: transform 0.18s ease; transform: rotate(-90deg); }
+details.fold[open] .chev { transform: none; }
+details.fold[open] > summary { margin-bottom: 0; }
+.side details.fold > :not(summary) { margin-top: 0; }
+.side details:not([open]) h2.news::after { content: ""; width: 6px; height: 6px; background: var(--magenta); box-shadow: 0 0 8px var(--magenta); }
+.dlg details.fold { border: 1px solid var(--line); padding: 12px 14px; }
+.dlg details.fold > summary { font: 600 14px var(--display); color: var(--text); }
+.dlg details.fold[open] > summary { margin-bottom: 10px; }
+.msg .text.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 12; line-clamp: 12; overflow: hidden; }
+.msg .more { align-self: flex-start; min-height: 32px; margin-left: 12px; }
+
+/* ---- the avatar small, in the lower right corner: the chat takes the room ---- */
+.stage { view-transition-name: stage; }
+.stage-btn { position: absolute; right: 6px; bottom: 6px; z-index: 3; color: #B9BBD3; background: rgba(9, 9, 18, 0.55); }
+.stage-btn:hover { background: rgba(9, 9, 18, 0.85); color: #E8E9F3; }
+#stageUp { display: none; }
+:root[data-avatar="small"] #stageUp { display: inline; }
+:root[data-avatar="small"] #stageDown { display: none; }
+:root[data-avatar="small"] .stage { position: fixed; right: 16px; bottom: 16px; z-index: 4; width: 316px; height: 178px; min-height: 0; padding: 0; flex: none; background: none; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35); }
+:root[data-avatar="small"] .avatar { -webkit-mask-image: none; mask-image: none; }
+:root[data-avatar="small"] .readouts, :root[data-avatar="small"] .caption, :root[data-avatar="small"] .avatar-note, :root[data-avatar="small"] .card .line2, :root[data-avatar="small"] .card .actions, :root[data-avatar="small"] .empty-stage .btn { display: none; }
+:root[data-avatar="small"] .card { left: 0; right: 0; bottom: 0; max-width: none; flex-direction: row; align-items: center; gap: 10px; padding: 0 50px 0 10px; height: 32px; border: 0; border-left: 2px solid var(--ring); }
+:root[data-avatar="small"] .card .state { flex: none; }
+:root[data-avatar="small"] .card .line1 { font: 500 12.5px var(--body); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:root[data-avatar="small"] .stage-btn { right: 0; bottom: 0; width: 44px; height: 44px; background: none; }
+:root[data-avatar="small"] .chat { flex: 1 1 auto; padding-top: 16px; }
+:root[data-avatar="small"] .log { flex: 1 1 auto; max-height: none; }
+:root[data-avatar="small"] .log > :first-child { margin-top: auto; }
+/* beside the chat, the avatar docks under the side panel's lists */
+@media (min-width: 901px) {
+  :root[data-avatar="small"] .body { background: linear-gradient(to left, var(--panel) 348px, var(--line) 348px, var(--line) 349px, transparent 349px); }
+  :root[data-avatar="small"] .side { margin-bottom: 210px; border-bottom: 1px solid var(--line); }
+  :root[data-avatar="small"] .stage { box-shadow: none; }
+}
+@media (max-width: 900px) {
+  :root[data-avatar="small"] .side { padding-bottom: 214px; }
+}
+
 /* ---- settings ---- */
 dialog { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 0; border: 1px solid var(--line-hi); background: var(--panel); color: var(--text); }
 dialog::backdrop { background: var(--backdrop); }

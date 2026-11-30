@@ -916,6 +916,21 @@ This section closes them. It is my call throughout, not the owner's (see
   field; the ">" prompt is gone. Cut corners stay on filled buttons only;
   the top bar's buttons are bare icons in 44 px targets; an open item is a
   plain card with a magenta rule, not a tinted box.
+- **The avatar can be made small (2026-11-30; the owner: "an option to
+  minimise the avatar to right lower corner, in case the user wants
+  bigger work space").** A button on the stage's lower right. Small, the
+  avatar is a 316 by 178 tile docked under the side panel's lists with a
+  one-line status strip, and the chat takes the whole column. **Call:**
+  kept as `[desk] avatar_size = large | small` and written into
+  `data-avatar` on the page, like the theme; the change is a view
+  transition (the stage moves and shrinks), instant with reduced motion.
+- **Call: what folds, and what never does** (the owner: "use collapse/show
+  details wisely"). Topics, Apps and Lately fold under their headings (as
+  left, in the window's storage; Topics folded shows a dot when a topic
+  has news); "Your own avatar" in Settings starts folded; a reply over
+  about 18 lines shows 12 with "Show all". "Needs you" doesn't fold, and
+  an item's body and draft are never folded: what the owner is asked to
+  approve stays in view.
 - **Call: quieter, for a more exact look.** One filled button per place
   that calls on the owner; a message's own button (Undo) is outlined; side
   headings are small and muted; apps are buttons, not underlined links; the

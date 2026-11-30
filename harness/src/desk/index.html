@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="system">
+<html lang="en" data-theme="system" data-avatar="large">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -58,6 +58,9 @@
               <button type="button" id="workBtn" class="link" hidden>See the work</button>
             </div>
           </div>
+          <button type="button" id="stageBtn" class="icon stage-btn" aria-label="Minimise avatar" title="Minimise avatar">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" aria-hidden="true"><g id="stageDown"><path d="M5 5l9 9M14 7v7H7"></path><path d="M19 11v8h-8"></path></g><g id="stageUp"><path d="M19 19l-9-9M10 17v-7h7"></path><path d="M5 13V5h8"></path></g></svg>
+          </button>
         </div>
       </section>
 
@@ -86,19 +89,19 @@
         <div id="needs"></div>
         <p class="empty" id="needsEmpty">No open items</p>
       </section>
-      <section aria-labelledby="topicsH">
-        <h2 id="topicsH">Topics</h2>
+      <details class="fold" id="foldTopics" open>
+        <summary><h2 id="topicsH">Topics</h2><svg class="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" aria-hidden="true"><path d="M3 4.5l3 3 3-3"></path></svg></summary>
         <ul class="topics" id="topics"></ul>
-      </section>
-      <section aria-labelledby="appsH">
-        <h2 id="appsH">Apps</h2>
+      </details>
+      <details class="fold" id="foldApps" open>
+        <summary><h2 id="appsH">Apps</h2><svg class="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" aria-hidden="true"><path d="M3 4.5l3 3 3-3"></path></svg></summary>
         <ul class="apps" id="apps"></ul>
-      </section>
-      <section aria-labelledby="latelyH">
-        <h2 id="latelyH">Lately</h2>
+      </details>
+      <details class="fold" id="foldLately" open>
+        <summary><h2 id="latelyH">Lately</h2><svg class="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" aria-hidden="true"><path d="M3 4.5l3 3 3-3"></path></svg></summary>
         <ul class="lately" id="lately"></ul>
         <p class="empty" id="latelyEmpty">Nothing yet.</p>
-      </section>
+      </details>
     </aside>
   </div>
 </div>
@@ -126,8 +129,8 @@
       <p class="fine" id="avatarNone" hidden>No avatars yet.</p>
     </fieldset>
 
-    <fieldset id="ownAvatar">
-      <legend>Your own avatar</legend>
+    <details class="fold" id="ownAvatar">
+      <summary><span>Your own avatar</span><svg class="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" aria-hidden="true"><path d="M3 4.5l3 3 3-3"></path></svg></summary>
       <div class="missing" id="fitMissing" tabindex="-1" hidden>
         <div class="missing-line">
           The fit files aren't installed.
@@ -199,7 +202,7 @@
       </div>
       </fieldset>
       <p class="outcome" id="fitOutcome" role="status" hidden></p>
-    </fieldset>
+    </details>
 
     <fieldset>
       <legend>
