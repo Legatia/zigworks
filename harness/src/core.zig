@@ -53,6 +53,7 @@ const sources = @import("sources.zig");
 const workflows = @import("workflows.zig");
 const wstate = @import("wstate.zig");
 const voice_mod = @import("voice.zig");
+const config_cmd = @import("config_cmd.zig");
 const quiet_mod = @import("quiet.zig");
 const household = @import("household.zig");
 const people_mod = @import("people.zig");
@@ -15566,10 +15567,11 @@ pub const Core = struct {
         }
         if (post and eql(u8, call.path, "settings")) return c.deskSettings(a, call.body);
         if (post and eql(u8, call.path, "personality")) return c.deskPersonality(a, call.body);
+        if (post and eql(u8, call.path, "system")) return c.deskSystem(a, call.body);
         if (post and eql(u8, call.path, "voice")) return c.deskVoice(a, call);
         if (post and eql(u8, call.path, "upload")) return c.deskUpload(a, call);
         if (post and eql(u8, call.path, "speech")) return c.deskSpeech(a, call);
-        return deskErr(a, .not_found, "the desk has state, history, events, send, answer, press, seen, settings, personality, voice, upload and speech");
+        return deskErr(a, .not_found, "the desk has state, history, events, send, answer, press, seen, settings, personality, system, voice, upload and speech");
     }
 
     /// `POST personality` with any of `personality` (one there is), `name`
@@ -15681,6 +15683,54 @@ pub const Core = struct {
         // applied after the write's lock: a reload that waits for a run
         // holds up no other setting
         if (c.applySetup()) |why| return deskErr(a, .conflict, why);
+        return .{ .body = "{\"ok\":true}" };
+    }
+
+    /// `POST system`: the provider and the models (`[model]` in config.ini,
+    /// read back at once) and quiet hours (as `/quiet` sets them). Any of
+    /// them in one call; all checked before anything is written.
+    fn deskSystem(c: *Core, a: std.mem.Allocator, body: []const u8) !appserver.Answer {
+        const shape = "{\"provider\":NAME}, {\"model\":M}, {\"worker_model\":M}, {\"memory_model\":M} or {\"quiet\":\"22:00-07:00\"} (\"\" for off)";
+        const v = jv.parse(a, body) orelse return deskErr(a, .bad_request, shape);
+        var pairs: std.ArrayList(config_cmd.Pair) = .empty;
+        inline for (.{ "provider", "model", "worker_model", "memory_model" }) |key| if (jv.get(v, key)) |x| {
+            const w = std.mem.trim(u8, jv.str(x) orelse return deskErr(a, .bad_request, shape), " \t\r\n");
+            if (comptime std.mem.eql(u8, key, "provider")) {
+                // what harness runs with, read under its lock (a /reload frees it)
+                c.settings_mutex.lockUncancelable(c.io);
+                defer c.settings_mutex.unlock(c.io);
+                // gemini's is for speech only
+                const there = c.providers.find(w) orelse return deskErr(a, .bad_request, "No such provider.");
+                if (there.api == .gemini) return deskErr(a, .bad_request, "No such provider.");
+            } else if (!speakName(w)) return deskErr(a, .bad_request, "A model's name uses letters, digits and . _ - : / @ +, up to 100.");
+            try pairs.append(a, .{ .key = .{ .section = "model", .key = key }, .value = w });
+        };
+        const Hours = struct { on: bool, hours: ?config.Quiet };
+        var quiet: ?Hours = null;
+        if (jv.get(v, "quiet")) |x| {
+            const w = std.mem.trim(u8, jv.str(x) orelse return deskErr(a, .bad_request, shape), " \t\r\n");
+            quiet = if (w.len == 0 or std.ascii.eqlIgnoreCase(w, "off")) .{ .on = false, .hours = null } else .{ .on = true, .hours = config.parseQuiet(w) catch return deskErr(a, .bad_request, "Quiet hours are two times, like 22:00-07:00.") };
+        }
+        if (pairs.items.len == 0 and quiet == null) return deskErr(a, .bad_request, shape);
+        if (pairs.items.len > 0) {
+            // one writer of config.ini at a time (setup's answers take it too)
+            c.setup_mutex.lockUncancelable(c.io);
+            defer c.setup_mutex.unlock(c.io);
+            const got = try config_cmd.setAll(a, c.readOr(a, c.paths.config), pairs.items);
+            if (got.refused) |line| return deskErr(a, .bad_request, line);
+            c.writeSetting(c.paths.config, got.text.?) catch |e| return deskErr(a, .internal_server_error, try std.fmt.allocPrint(a, "Not changed: config.ini could not be written ({s}).", .{@errorName(e)}));
+            for (pairs.items) |pr| c.log.write(.config, false, .{ .event = "desk setting", .key = pr.key.key, .value = pr.value }) catch {};
+        }
+        if (quiet) |q| {
+            c.quiet.setSwitch(q.on, q.hours) catch |e| return deskErr(a, .internal_server_error, try std.fmt.allocPrint(a, "Not changed: state/quiet could not be written ({s}).", .{@errorName(e)}));
+            var hb: [24]u8 = undefined;
+            const now_hours = c.quiet.effective(c.cfg.butler.quiet);
+            c.log.write(.config, false, .{ .event = "quiet", .on = q.on, .hours = if (now_hours) |h| quiet_mod.hoursText(&hb, h) else null }) catch {};
+        }
+        // applied after the write's lock: a reload that waits for a run
+        // holds up no other setting
+        if (pairs.items.len > 0) if (c.applySetup()) |why| return deskErr(a, .conflict, why);
+        c.desk_feed.push("topics", "");
         return .{ .body = "{\"ok\":true}" };
     }
 
@@ -16173,7 +16223,23 @@ pub const Core = struct {
         try util.jsonString(out, a, c.cfg.model.provider);
         try out.appendSlice(a, ",\"model\":");
         try util.jsonString(out, a, c.cfg.model.model);
-        try out.append(a, '}');
+        try out.appendSlice(a, ",\"worker_model\":");
+        try util.jsonString(out, a, c.cfg.model.worker_model);
+        try out.appendSlice(a, ",\"memory_model\":");
+        try util.jsonString(out, a, c.cfg.model.memory_model);
+        // each provider, and whether it has what it needs to be called
+        try out.appendSlice(a, ",\"providers\":[");
+        var listed: usize = 0;
+        for (c.providers.list) |pv| {
+            // one a model can be called on (gemini's is for speech only)
+            if (pv.api == .gemini) continue;
+            if (listed > 0) try out.append(a, ',');
+            listed += 1;
+            try out.appendSlice(a, "{\"name\":");
+            try util.jsonString(out, a, pv.name);
+            try out.print(a, ",\"key\":{s}}}", .{if (pv.hasKey()) "true" else "false"});
+        }
+        try out.appendSlice(a, "]}");
         try out.print(a, ",\"fit_files\":{s},\"fit_dir\":", .{if (fit_there) "true" else "false"});
         try util.jsonString(out, a, dirs[dirs.len - 1]);
         try out.append(a, '}');
@@ -38376,6 +38442,45 @@ test "the_desk_shows_the_personalities_and_writes_the_owners_choice" {
     for ([_][]const u8{ "{\"personality\":\"ghost\"}", "{\"name\":\"sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123\"}", "{\"address\":\"{x}\"}", "{\"language\":\"English please\"}", try std.fmt.allocPrint(a, "{{\"words\":\"{s}\"}}", .{&big}), "{}", "{\"name\":7}" }) |body|
         try t.expectEqual(std.http.Status.bad_request, deskCall(&f, .POST, "personality", "", body).status);
     try t.expectEqualStrings("---\npersonality: alfie\n---\n", fileText(&f, f.core.paths.persona));
+}
+
+test "the_desk_changes_the_models_the_provider_and_quiet_hours" {
+    var f: Fix = undefined;
+    try f.init("[provider local]\napi = openai\nurl = http://127.0.0.1:9/v1\nauth = none\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const p = f.core.paths;
+    // what there is to choose from: each provider, whether its key is stored
+    var st = deskCall(&f, .GET, "state", "", "").body;
+    try expectHas(st, "\"provider\":\"omnigate\",\"model\":\"claude-sonnet\",\"worker_model\":\"claude-haiku\",\"memory_model\":\"claude-haiku\",\"providers\":[{\"name\":\"omnigate\",\"key\":true}");
+    try expectHas(st, "{\"name\":\"anthropic\",\"key\":false}");
+    try expectHas(st, "{\"name\":\"local\",\"key\":true}");
+    try t.expect(std.mem.indexOf(u8, st, "{\"name\":\"gemini\",\"key\":") == null);
+    // the model and the provider: config.ini, in use at once
+    try t.expectEqualStrings("{\"ok\":true}", deskCall(&f, .POST, "system", "", "{\"provider\":\"local\",\"model\":\"llama3.1:8b\"}").body);
+    try expectHas(f.core.readOr(a, p.config), "provider = local");
+    try expectHas(f.core.readOr(a, p.config), "model = llama3.1:8b");
+    try t.expectEqualStrings("local", f.core.cfg.model.provider);
+    try t.expectEqualStrings("llama3.1:8b", f.core.cfg.model.model);
+    try t.expectEqualStrings("{\"ok\":true}", deskCall(&f, .POST, "system", "", "{\"worker_model\":\"omnigate:claude-haiku\",\"memory_model\":\"small-1\"}").body);
+    try t.expectEqualStrings("omnigate:claude-haiku", f.core.cfg.model.worker_model);
+    try t.expectEqualStrings("small-1", f.core.cfg.model.memory_model);
+    st = deskCall(&f, .GET, "state", "", "").body;
+    try expectHas(st, "\"provider\":\"local\",\"model\":\"llama3.1:8b\",\"worker_model\":\"omnigate:claude-haiku\",\"memory_model\":\"small-1\"");
+    // quiet hours, as /quiet sets them: no reload
+    try t.expectEqualStrings("{\"ok\":true}", deskCall(&f, .POST, "system", "", "{\"quiet\":\"23:00 - 06:30\"}").body);
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"hours\":\"23:00-06:30\"}");
+    try t.expectEqualStrings("{\"ok\":true}", deskCall(&f, .POST, "system", "", "{\"quiet\":\"\"}").body);
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"hours\":\"\"}");
+    // refused, nothing written: no such provider, what is no model's name, hours that aren't, nothing asked
+    const before = f.core.readOr(a, p.config);
+    for ([_][]const u8{ "{\"provider\":\"ghost\"}", "{\"provider\":\"gemini\"}", "{\"model\":\"\"}", "{\"model\":\"a b\"}", "{\"worker_model\":\"x;y\"}", "{\"memory_model\":\"[model]\"}", "{\"quiet\":\"late\"}", "{\"quiet\":\"22:00-22:00\"}", "{}", "{\"model\":7}", "{\"provider\":\"ghost\",\"model\":\"fine-1\"}" }) |body| {
+        const got = deskCall(&f, .POST, "system", "", body);
+        if (got.status != .bad_request) std.debug.print("{s}: {d}\n", .{ body, @backingInt(got.status) });
+        try t.expectEqual(std.http.Status.bad_request, got.status);
+    }
+    try t.expectEqualStrings(before, f.core.readOr(a, p.config));
+    try t.expectEqualStrings("llama3.1:8b", f.core.cfg.model.model);
 }
 
 test "desk_model_and_voice_are_checked_then_written" {

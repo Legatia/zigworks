@@ -1897,6 +1897,14 @@ and still reads `preset:`. The desk has `POST /desk/api/personality` and
 `personality` in its state; Settings is four tabs. The pages are shared,
 so Windows and Linux get all of it with no change.
 
+**New, 2026-11-30: the System tab changes things.** `POST /desk/api/system`
+takes any of `provider`, `model`, `worker_model`, `memory_model` (written
+to `[model]` through `config_cmd.setAll`, then a reload) and `quiet` (the
+switch `/quiet` sets). The state's `settings.system` also has
+`worker_model`, `memory_model` and `providers` (`[{"name","key"}]`, the
+speech-only one left out). Shared pages again: nothing for the Windows or
+Linux layers. The desk app's own "Provider and key…" is unchanged.
+
 **New, 2026-11-30: the desk's theme (small).** The desk is bright or dark
 (`[desk] theme = system | bright | dark`; spec: the desktop app design's
 Calls). The page does everything itself, so nothing is broken on Windows

@@ -986,13 +986,54 @@ $("whoWordsBtn").addEventListener("click", async () => {
 function renderSystem() {
   const sys = S.settings.system || {};
   $("sysVersion").textContent = S.version || "";
-  $("sysModel").textContent = sys.model ? sys.model + (sys.provider ? " (" + sys.provider + ")" : "") : "";
-  $("sysQuiet").textContent = S.quiet && S.quiet.hours ? S.quiet.hours + (S.quiet.now ? ", on now" : "") : "Off";
   $("sysHome").textContent = sys.home || "";
+  const sel = $("sysProvider");
+  if (document.activeElement !== sel) {
+    sel.textContent = "";
+    for (const p of sys.providers || []) {
+      const o = el("option", null, p.name + (p.key ? "" : " (no key)"));
+      o.value = p.name;
+      o.selected = p.name === sys.provider;
+      sel.append(o);
+    }
+  }
+  // never under the owner's typing
+  for (const [id, key] of sysFields) {
+    if (document.activeElement !== $(id)) $(id).value = sys[key] || "";
+  }
+  const now = (sys.providers || []).find((p) => p.name === sys.provider);
+  note("sysNoKey", now && !now.key ? "No " + now.name + " key is stored (harness secret add " + now.name + "): model calls are refused." : "", true);
+  const hours = S.quiet && S.quiet.hours ? S.quiet.hours : "";
+  if (document.activeElement !== $("sysQuietIn")) $("sysQuietIn").value = hours;
+  $("sysQuiet").textContent = hours ? (S.quiet.now ? "Quiet now." : "Not quiet now.") : "Off.";
   const vp = S.settings.voice_provider || "";
   const vh = S.settings.voice_host || "";
   $("micFact").textContent = S.settings.voice ? "On. Recordings are sent to " + (vp || "the voice provider") + (vh ? " (" + vh + ")" : "") + " to be transcribed." : "Off. A [voice] provider in config.ini turns it on (README: Voice).";
 }
+
+const sysFields = [["sysModelIn", "model"], ["sysWorker", "worker_model"], ["sysMemory", "memory_model"]];
+
+/** One change of the System tab; what harness says of it goes under its part. */
+async function setSystem(change, outcome) {
+  try {
+    await post("system", change);
+    note(outcome, "Saved.");
+  } catch (e) {
+    if (!(e instanceof SignedOut)) note(outcome, e.message, true);
+  }
+  // what harness has now, a refused value's field among it
+  if (document.activeElement && $("paneSystem").contains(document.activeElement)) document.activeElement.blur();
+  await loadState().catch(() => {});
+}
+
+$("sysProvider").addEventListener("change", () => setSystem({ provider: $("sysProvider").value }, "sysOutcome"));
+for (const [id, key] of sysFields) {
+  $(id).addEventListener("change", () => {
+    const v = $(id).value.trim();
+    if (v !== ((S.settings.system || {})[key] || "")) setSystem({ [key]: v }, "sysOutcome");
+  });
+}
+$("sysQuietIn").addEventListener("change", () => setSystem({ quiet: $("sysQuietIn").value.trim() }, "sysQuietOutcome"));
 
 // ---- what folds: the side's lists, as left (this window's storage)
 for (const d of document.querySelectorAll(".side details.fold")) {

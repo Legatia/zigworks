@@ -2325,9 +2325,12 @@ dot for news since you last opened a topic on the desk
   JPEG or PNG, up to 10 MB, with the line "This is me, someone who agreed,
   or a made-up character." ticked first, and stays in `avatars/NAME/`).
 - **Voice:** reading replies aloud, and whether the microphone is on.
-- **System:** the version, the model, quiet hours and the data folder, to
-  read. Models, providers, mail, calendar and quiet hours stay in
-  `config.ini`, `/setup` and `/quiet`.
+- **System:** the provider and the three models (the agent's, the
+  helpers', memory's), written to `[model]` in `config.ini` and in use at
+  once (when a run is under way: after `/reload`); quiet hours, as `/quiet`
+  sets them (empty is off); the version and the data folder. A provider
+  whose key isn't stored says so; keys go in with `harness secret add`.
+  Mail, calendar and new providers stay in `/setup` and `config.ini`.
 
 The personality's name stands on the avatar's card and on its replies in
 the chat (`harness` when it has none). `POST /desk/api/personality` takes
