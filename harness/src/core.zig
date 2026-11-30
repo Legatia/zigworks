@@ -139,6 +139,8 @@ pub const Paths = struct {
     tasks_dir: []const u8,
     /// How the agent talks (persona.zig), the owner's file.
     persona: []const u8,
+    /// The owner's own personalities (persona.zig): NAME.md each.
+    personalities: []const u8,
 
     pub fn init(a: std.mem.Allocator, home: []const u8) !Paths {
         const j = struct {
@@ -190,6 +192,7 @@ pub const Paths = struct {
             .workflows_state = try j(a, &.{ state, "workflows" }),
             .tasks_dir = try j(a, &.{ home, "tasks" }),
             .persona = try j(a, &.{ home, "persona.md" }),
+            .personalities = try j(a, &.{ home, "personalities" }),
         };
     }
 };
@@ -6986,7 +6989,7 @@ pub const Core = struct {
     fn loadPersona(c: *Core) void {
         var fresh: std.heap.ArenaAllocator = .init(c.gpa);
         const a = fresh.allocator();
-        const loaded = persona_mod.load(c.io, a, c.paths.persona);
+        const loaded = persona_mod.load(c.io, a, c.paths.persona, c.paths.personalities);
         const owner = persona_mod.block(a, loaded, .owner) catch "";
         const others = persona_mod.block(a, loaded, .others) catch "";
         c.persona_mutex.lockUncancelable(c.io);
@@ -7029,7 +7032,7 @@ pub const Core = struct {
         c.persona_mutex.lockUncancelable(c.io);
         defer c.persona_mutex.unlock(c.io);
         if (!c.persona.present) return "";
-        return std.fmt.allocPrint(a, "\nPersona: {s}.{s}{s}", .{ @tagName(c.persona.p.preset), if (c.persona.note.len > 0) " " else "", c.persona.note });
+        return std.fmt.allocPrint(a, "\nPersona: {s}.{s}{s}", .{ c.persona.p.personality, if (c.persona.note.len > 0) " " else "", c.persona.note });
     }
 
     /// What the per-turn context block says of the conversations: this
@@ -13254,7 +13257,7 @@ pub const Core = struct {
         \\/bedtime [23:30|off]: one gentle line on your first message after it
         \\/evening [21:00|off|now]: one message about tomorrow
         \\/setup butler: answer as a butler, addressing you as you like
-        \\/persona [butler|assistant|friend]: how the agent talks; /persona name, address or language WORDS; /persona write; /persona reset
+        \\/persona [NAME]: how the agent talks (alfie, plain, friend or your own); /persona name, address or language WORDS; /persona write; /persona reset
         \\/setup topics: House, Travel, Errands, Mail and diary and Work, each a topic of this chat
         \\/overview: a line per topic, with links (in main)
         \\/focus WORDS: what this topic is about; /card: post and pin this topic's card
@@ -15562,10 +15565,95 @@ pub const Core = struct {
             return .{ .body = "{\"ok\":true}" };
         }
         if (post and eql(u8, call.path, "settings")) return c.deskSettings(a, call.body);
+        if (post and eql(u8, call.path, "personality")) return c.deskPersonality(a, call.body);
         if (post and eql(u8, call.path, "voice")) return c.deskVoice(a, call);
         if (post and eql(u8, call.path, "upload")) return c.deskUpload(a, call);
         if (post and eql(u8, call.path, "speech")) return c.deskSpeech(a, call);
-        return deskErr(a, .not_found, "the desk has state, history, events, send, answer, press, seen, settings, voice, upload and speech");
+        return deskErr(a, .not_found, "the desk has state, history, events, send, answer, press, seen, settings, personality, voice, upload and speech");
+    }
+
+    /// `POST personality` with any of `personality` (one there is), `name`
+    /// ("": the personality's), `address` ("": plainly), `language` ("":
+    /// as spoken to) and `words` (the owner's own, up to 4 KB; "": none),
+    /// each a string: persona.md, written whole and read at once (as
+    /// /persona does). The desk is the owner's, so the words need no
+    /// second look; nothing is written when a value doesn't read.
+    fn deskPersonality(c: *Core, a: std.mem.Allocator, body: []const u8) !appserver.Answer {
+        const shape = "{\"personality\":NAME, \"name\":WORDS, \"address\":WORDS, \"language\":CODE, \"words\":TEXT}, any of them, each a string";
+        const v = jv.parse(a, body) orelse return deskErr(a, .bad_request, shape);
+        c.setup_mutex.lockUncancelable(c.io);
+        defer c.setup_mutex.unlock(c.io);
+        var p = (try Persona.currentOpts(c, a, jv.get(v, "words") != null)) orelse return deskErr(a, .conflict, "persona.md doesn't read as it is: fix it by hand (/persona says why), or remove it.");
+        var n: usize = 0;
+        if (jv.get(v, "personality")) |x| {
+            const who = persona_mod.find(c.io, a, c.paths.personalities, jv.str(x) orelse return deskErr(a, .bad_request, shape)) orelse return deskErr(a, .bad_request, "no such personality");
+            p.personality = who.id;
+            p.no_name = false;
+            n += 1;
+        }
+        if (jv.get(v, "name")) |x| {
+            const w = std.mem.trim(u8, jv.str(x) orelse return deskErr(a, .bad_request, shape), " \t\r\n");
+            if (w.len > 0 and !persona_mod.lineOk(w)) return deskErr(a, .bad_request, "A name is up to 40 letters, spaces, . ' and -.");
+            p.name = w;
+            p.no_name = false;
+            n += 1;
+        }
+        if (jv.get(v, "address")) |x| {
+            const w = std.mem.trim(u8, jv.str(x) orelse return deskErr(a, .bad_request, shape), " \t\r\n");
+            if (w.len > 0 and !persona_mod.lineOk(w)) return deskErr(a, .bad_request, "How you're addressed is up to 40 letters, spaces, . ' and -.");
+            p.address = w;
+            n += 1;
+        }
+        if (jv.get(v, "language")) |x| {
+            const w = std.mem.trim(u8, jv.str(x) orelse return deskErr(a, .bad_request, shape), " \t\r\n");
+            if (w.len > 0 and !persona_mod.languageOk(w)) return deskErr(a, .bad_request, "A language is its code, like en or pl.");
+            p.language = w;
+            n += 1;
+        }
+        if (jv.get(v, "words")) |x| {
+            const w = std.mem.trim(u8, jv.str(x) orelse return deskErr(a, .bad_request, shape), " \t\r\n");
+            if (w.len > persona_mod.max_body) return deskErr(a, .bad_request, "Your words are up to 4 KB.");
+            // persona.md's own frontmatter mark can't open them
+            if (std.mem.startsWith(u8, w, "---")) return deskErr(a, .bad_request, "Your words can't start with ---.");
+            p.body = w;
+            n += 1;
+        }
+        if (n == 0) return deskErr(a, .bad_request, shape);
+        if (try Persona.write(c, a, p, "desk")) |why| return deskErr(a, .internal_server_error, why);
+        c.desk_feed.push("topics", "");
+        return .{ .body = "{\"ok\":true}" };
+    }
+
+    /// The personality harness runs with, the owner's additions, and the
+    /// personalities there are.
+    fn deskPersonalityJson(c: *Core, a: std.mem.Allocator, out: *std.ArrayList(u8)) !void {
+        const l = blk: {
+            c.persona_mutex.lockUncancelable(c.io);
+            defer c.persona_mutex.unlock(c.io);
+            const l = c.persona;
+            break :blk .{ .id = try a.dupe(u8, l.p.personality), .name = try a.dupe(u8, l.name()), .own_name = try a.dupe(u8, l.p.name), .address = try a.dupe(u8, l.p.address), .language = try a.dupe(u8, l.p.language), .words = try a.dupe(u8, l.p.body), .note = try a.dupe(u8, l.note) };
+        };
+        try out.appendSlice(a, "{");
+        inline for (.{ "id", "name", "own_name", "address", "language", "words", "note" }, 0..) |k, i| {
+            try out.appendSlice(a, (if (i > 0) "," else "") ++ "\"" ++ k ++ "\":");
+            try util.jsonString(out, a, @field(l, k));
+        }
+        try out.appendSlice(a, ",\"choices\":[");
+        for (persona_mod.list(c.io, a, c.paths.personalities) catch &.{}, 0..) |w, i| {
+            if (i > 0) try out.append(a, ',');
+            try out.appendSlice(a, "{\"id\":");
+            try util.jsonString(out, a, w.id);
+            try out.appendSlice(a, ",\"name\":");
+            try util.jsonString(out, a, w.name);
+            try out.appendSlice(a, ",\"title\":");
+            try util.jsonString(out, a, w.title);
+            try out.appendSlice(a, ",\"avatar\":");
+            try util.jsonString(out, a, w.avatar);
+            try out.print(a, ",\"own\":{s},\"text\":", .{if (w.own) "true" else "false"});
+            try util.jsonString(out, a, w.text);
+            try out.append(a, '}');
+        }
+        try out.appendSlice(a, "],\"default\":\"" ++ persona_mod.default_id ++ "\"}");
     }
 
     /// `POST settings {"avatar":NAME}`, `{"speak":VALUE}`,
@@ -15972,6 +16060,8 @@ pub const Core = struct {
         try c.deskAppsJson(a, &out);
         try out.appendSlice(a, ",\"settings\":");
         try c.deskSettingsJson(a, &out);
+        try out.appendSlice(a, ",\"personality\":");
+        try c.deskPersonalityJson(a, &out);
         try out.append(a, '}');
         return out.items;
     }
@@ -16076,6 +16166,14 @@ pub const Core = struct {
         try util.jsonString(out, a, if (vp.len > 0) c.providerHost(a, vp) else "");
         // the data folder's (the last place looked in): where the owner puts them
         try out.print(a, ",\"theme\":\"{s}\",\"avatar_size\":\"{s}\"", .{ @tagName(d.theme), @tagName(d.avatar_size) });
+        // what harness runs on, to read (config.ini's to change)
+        try out.appendSlice(a, ",\"system\":{\"home\":");
+        try util.jsonString(out, a, c.paths.home);
+        try out.appendSlice(a, ",\"provider\":");
+        try util.jsonString(out, a, c.cfg.model.provider);
+        try out.appendSlice(a, ",\"model\":");
+        try util.jsonString(out, a, c.cfg.model.model);
+        try out.append(a, '}');
         try out.print(a, ",\"fit_files\":{s},\"fit_dir\":", .{if (fit_there) "true" else "false"});
         try util.jsonString(out, a, dirs[dirs.len - 1]);
         try out.append(a, '}');
@@ -33754,7 +33852,7 @@ const Manner = struct {
         if (Io.Dir.cwd().statFile(c.io, askedPath(c, &buf), .{})) |_| return false else |_| {}
         c.persona_mutex.lockUncancelable(c.io);
         defer c.persona_mutex.unlock(c.io);
-        return !(c.persona.present and c.persona.p.preset == .butler and c.persona.p.address.len > 0);
+        return !(c.persona.present and std.mem.eql(u8, c.persona.p.personality, "alfie") and c.persona.p.address.len > 0);
     }
 
     fn askedPath(c: *Core, buf: []u8) []const u8 {
@@ -33789,7 +33887,7 @@ const Manner = struct {
             break :blk w;
         } else null;
         var p = (try Persona.current(c, a)) orelse return .{ .said = "persona.md doesn't read as it is: fix it by hand (/persona says why), then /setup butler again.", .offer = then };
-        p.preset = .butler;
+        p.personality = "alfie";
         p.address = address orelse "";
         const text = try persona_mod.fileText(a, p);
         // shown, then written
@@ -33826,7 +33924,7 @@ const Manner = struct {
             return;
         };
         var p = (Persona.current(c, a) catch null) orelse return;
-        p.preset = .butler;
+        p.personality = "alfie";
         p.address = addr.name orelse "";
         util.writeReplace(c.io, c.paths.persona, persona_mod.fileText(a, p) catch return) catch return;
         {
@@ -34009,8 +34107,8 @@ test "setup_offers_the_evening_and_the_butler" {
     try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "Tobias", .reply_to = msg });
     try f.rec.waitFor("Very well, Tobias. I answer as your butler from your next message; /persona assistant goes back.");
     // shown, then written: persona.md, and main answers as main
-    try t.expect(f.rec.indexOf("persona.md:\n\n---\npreset: butler\naddress: Tobias\n---\n") < f.rec.indexOf("Very well, Tobias."));
-    try t.expectEqualStrings("---\npreset: butler\naddress: Tobias\n---\n", fileText(&f, f.core.paths.persona));
+    try t.expect(f.rec.indexOf("persona.md:\n\n---\npersonality: alfie\naddress: Tobias\n---\n") < f.rec.indexOf("Very well, Tobias."));
+    try t.expectEqualStrings("---\npersonality: alfie\naddress: Tobias\n---\n", fileText(&f, f.core.paths.persona));
     try t.expect(!f.core.defs.has("butler"));
     var buf: [agents_name_max]u8 = undefined;
     try t.expectEqualStrings("main", f.core.convAgent(&buf, "main"));
@@ -34029,7 +34127,7 @@ test "the_butler_preset_asks_how_to_address_you_once" {
     try f.rec.waitFor("BUTTONS I can answer you here as a butler");
     try f.press("plain");
     try f.rec.waitFor("Very well. I answer as your butler from your next message; /persona assistant goes back.");
-    try t.expectEqualStrings("---\npreset: butler\n---\n", fileText(&f, f.core.paths.persona));
+    try t.expectEqualStrings("---\npersonality: alfie\n---\n", fileText(&f, f.core.paths.persona));
     try t.expect(!f.core.defs.has("butler"));
     // one question: nothing more is offered after it, nor again
     try t.expectEqual(0, f.rec.count("That's all the routines"));
@@ -34042,7 +34140,7 @@ test "the_butler_preset_asks_how_to_address_you_once" {
     try f.rec.waitFor("Lights are off.");
     const req = try f.e.request(1);
     try expectHas(req, "You are a personal agent");
-    try expectHas(req, persona_mod.presetText(.butler));
+    try expectHas(req, persona_mod.shippedText("alfie"));
     try expectHas(req, "Address the owner plainly, with no name or title.");
 }
 
@@ -34064,7 +34162,7 @@ test "an_unedited_butler_definition_becomes_persona_md" {
     const a = f.e.arena.allocator();
     try oldButler(&f, try evening_mod.presetFile(a, "Tobias"));
     try restart(&f);
-    try t.expectEqualStrings("---\npreset: butler\naddress: Tobias\n---\n", fileText(&f, f.core.paths.persona));
+    try t.expectEqualStrings("---\npersonality: alfie\naddress: Tobias\n---\n", fileText(&f, f.core.paths.persona));
     var buf: [agents_name_max]u8 = undefined;
     try t.expectEqualStrings("main", f.core.convAgent(&buf, "main"));
     try t.expect(!f.core.defs.has("butler"));
@@ -34077,7 +34175,7 @@ test "an_unedited_butler_definition_becomes_persona_md" {
     try Io.Dir.cwd().deleteFile(t.io, f.core.paths.persona);
     try oldButler(&f, try evening_mod.presetFile(a, null));
     try restart(&f);
-    try t.expectEqualStrings("---\npreset: butler\n---\n", fileText(&f, f.core.paths.persona));
+    try t.expectEqualStrings("---\npersonality: alfie\n---\n", fileText(&f, f.core.paths.persona));
     try f.rec.waitIn("main", "Your butler's manner is now persona.md (preset: butler, plainly)");
     // answered already: setup doesn't ask how to address you again
     try t.expect(!Manner.open(f.core));
@@ -36578,14 +36676,14 @@ const Money = struct {
 };
 
 const Persona = struct {
-    const usage = "Use /persona butler, assistant or friend; /persona name, address or language WORDS (none clears); /persona write; /persona reset.";
+    const usage = "Use /persona NAME (a personality); /persona name, address or language WORDS (none clears); /persona write; /persona reset.";
     const not_a_name = "That isn't a name I can use: up to 40 letters, spaces, . ' and -.";
 
     fn command(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8) ![]const u8 {
         if (rest.len == 0) {
             c.persona_mutex.lockUncancelable(c.io);
             defer c.persona_mutex.unlock(c.io);
-            return persona_mod.showText(a, c.persona);
+            return persona_mod.showText(a, c.persona, persona_mod.ids(c.io, a, c.paths.personalities));
         }
         var words = std.mem.tokenizeAny(u8, rest, " \t");
         const what = words.next().?;
@@ -36610,16 +36708,13 @@ const Persona = struct {
         var p = (try currentOpts(c, a, std.mem.eql(u8, what, "reset"))) orelse return "persona.md doesn't read as it is: fix it by hand (/persona says why), or remove it.";
         var said: []const u8 = undefined;
         var set: []const u8 = what;
-        if (std.meta.stringToEnum(persona_mod.Preset, what)) |preset| {
-            if (arg.len > 0) return usage;
-            p.preset = preset;
-            set = "preset";
-            said = try std.fmt.allocPrint(a, "Persona: {s}, from your next message.", .{what});
-        } else if (eql(u8, what, "name")) {
+        if (eql(u8, what, "name")) {
             if (arg.len == 0) return usage;
             const none = eql(u8, arg, "none");
             if (!none and !persona_mod.lineOk(arg)) return not_a_name;
             p.name = if (none) "" else arg;
+            // said in the file only where the personality has a name to drop
+            p.no_name = none and if (persona_mod.find(c.io, a, c.paths.personalities, p.personality)) |who| who.name.len > 0 else false;
             said = if (none) "No name." else try std.fmt.allocPrint(a, "Name: {s}.", .{arg});
         } else if (eql(u8, what, "address")) {
             if (arg.len == 0) return usage;
@@ -36636,8 +36731,14 @@ const Persona = struct {
         } else if (eql(u8, what, "reset")) {
             if (arg.len > 0) return usage;
             p.body = "";
-            said = try std.fmt.allocPrint(a, "Your words are dropped; the {s} preset stays.", .{@tagName(p.preset)});
-        } else return usage;
+            said = try std.fmt.allocPrint(a, "Your words are dropped; {s} stays.", .{p.personality});
+        } else if (persona_mod.find(c.io, a, c.paths.personalities, what)) |who| {
+            if (arg.len > 0) return usage;
+            p.personality = who.id;
+            // the log's word for it, as before
+            set = "preset";
+            said = try std.fmt.allocPrint(a, "Persona: {s}, from your next message.", .{who.id});
+        } else return try std.fmt.allocPrint(a, "{s} Personalities: {s}.", .{ usage, persona_mod.ids(c.io, a, c.paths.personalities) });
         if (try write(c, a, p, set)) |why| return why;
         return said;
     }
@@ -36652,7 +36753,8 @@ const Persona = struct {
     /// refused (reset and write replace it).
     fn currentOpts(c: *Core, a: std.mem.Allocator, drop_big_body: bool) !?persona_mod.Persona {
         const text = Io.Dir.cwd().readFileAlloc(c.io, c.paths.persona, a, .limited(64 * 1024)) catch |e| switch (e) {
-            error.FileNotFound => return .{},
+            // none yet: the default personality, as harness runs with
+            error.FileNotFound => return .{ .personality = persona_mod.default_id },
             else => return null,
         };
         return persona_mod.parseOpts(a, text, drop_big_body) catch null;
@@ -36664,7 +36766,7 @@ const Persona = struct {
         util.writeReplace(c.io, c.paths.persona, try persona_mod.fileText(a, p)) catch |e|
             return try std.fmt.allocPrint(a, "persona.md could not be written ({s}); nothing changed.", .{@errorName(e)});
         c.loadPersona();
-        c.log.write(.config, false, .{ .event = "persona", .set = set, .preset = @tagName(p.preset) }) catch {};
+        c.log.write(.config, false, .{ .event = "persona", .set = set, .preset = p.personality }) catch {};
         return null;
     }
 
@@ -36725,7 +36827,7 @@ test "the_owners_runs_get_the_whole_persona" {
     f.core.chatTurnIn("house-search", "and here");
     for ([_]u32{ 1, 2 }) |n| {
         const req = try f.e.request(n);
-        for ([_][]const u8{ persona_mod.presetText(.butler), "Never cheerful before nine.", "Address the owner as Tobias.", "the code pl", persona_mod.fixed_line }) |w| try expectHas(req, w);
+        for ([_][]const u8{ persona_mod.shippedText("alfie"), "Never cheerful before nine.", "Address the owner as Tobias.", "the code pl", persona_mod.fixed_line }) |w| try expectHas(req, w);
     }
 }
 
@@ -36745,7 +36847,7 @@ test "members_rooms_and_helpers_get_the_preset_and_name_or_nothing" {
     try t.expectEqualStrings("It's 21 degrees.", try spokenOf(&f, try speakIn(&f, port, "Kitchen", "en", "", "how warm is it?", false)));
     for ([_]u32{ 1, 2 }) |n| {
         const req = try f.e.request(n);
-        for ([_][]const u8{ persona_mod.presetText(.butler), "Your name is Albert.", persona_mod.fixed_line }) |w| try expectHas(req, w);
+        for ([_][]const u8{ persona_mod.shippedText("alfie"), "Your name is Albert.", persona_mod.fixed_line }) |w| try expectHas(req, w);
         for ([_][]const u8{ "Example Bank", "Tobias" }) |w| if (std.mem.indexOf(u8, req, w) != null) {
             std.debug.print("request {d} has {s}\n", .{ n, w });
             return error.TestUnexpectedResult;
@@ -36777,15 +36879,15 @@ test "a_bad_persona_file_falls_back_and_says_why" {
     const big: [persona_mod.max_body + 10]u8 = @splat('x');
     try writePersona(&f, try std.fmt.allocPrint(a, "---\npreset: friend\nname: Kai\n---\n{s}\n", .{&big}));
     // a reload says why; the persona is the preset alone
-    try t.expectEqualStrings("Settings reloaded. persona.md is over 4 KB; using the friend preset.", try f.core.reload());
-    try expectHas(try f.core.command(a, "/status"), "Persona: friend. persona.md is over 4 KB; using the friend preset.");
+    try t.expectEqualStrings("Settings reloaded. persona.md is over 4 KB; using friend.", try f.core.reload());
+    try expectHas(try f.core.command(a, "/status"), "Persona: friend. persona.md is over 4 KB; using friend.");
     // harness starts with it too, and says so where it starts
     try restart(&f);
-    try t.expectEqualStrings("persona.md is over 4 KB; using the friend preset.", f.core.persona.note);
+    try t.expectEqualStrings("persona.md is over 4 KB; using friend.", f.core.persona.note);
     try f.e.script(1, model.textReply("hi"));
     f.core.chatTurn("hello");
     const req = try f.e.request(1);
-    try expectHas(req, persona_mod.presetText(.friend));
+    try expectHas(req, persona_mod.shippedText("friend"));
     try t.expect(std.mem.indexOf(u8, req, "Your name is Kai.") == null);
 }
 
@@ -36814,24 +36916,24 @@ test "persona_commands_rewrite_the_file_and_keep_the_body" {
     defer f.deinit();
     const a = f.e.arena.allocator();
     // without persona.md: today's voice, said so
-    try expectHas(try f.core.command(a, "/persona"), "Persona: assistant (no persona.md).");
+    try expectHas(try f.core.command(a, "/persona"), "Persona: alfie (the default; no persona.md).");
     try writePersona(&f, "---\npreset: butler\naddress: Tobias\n---\nOld words.\n");
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
     try t.expectEqualStrings("Persona: friend, from your next message.", try f.core.command(a, "/persona friend"));
     var text = fileText(&f, f.core.paths.persona);
-    for ([_][]const u8{ "preset: friend\n", "address: Tobias\n", "Old words." }) |w| try expectHas(text, w);
-    try t.expectEqual(persona_mod.Preset.friend, f.core.persona.p.preset);
+    for ([_][]const u8{ "personality: friend\n", "address: Tobias\n", "Old words." }) |w| try expectHas(text, w);
+    try t.expectEqualStrings("friend", f.core.persona.p.personality);
     try t.expectEqualStrings("Name: Kai.", try f.core.command(a, "/persona name Kai"));
     try t.expectEqualStrings("No name.", try f.core.command(a, "/persona name none"));
     try t.expectEqualStrings("That isn't a name I can use: up to 40 letters, spaces, . ' and -.", try f.core.command(a, "/persona name sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123"));
     try t.expectEqualStrings("Address: Mr Nowak.", try f.core.command(a, "/persona address Mr Nowak"));
     try t.expectEqualStrings("Language: pl.", try f.core.command(a, "/persona language pl"));
-    try t.expectEqualStrings("Your words are dropped; the friend preset stays.", try f.core.command(a, "/persona reset"));
+    try t.expectEqualStrings("Your words are dropped; friend stays.", try f.core.command(a, "/persona reset"));
     text = fileText(&f, f.core.paths.persona);
-    try t.expectEqualStrings("---\npreset: friend\naddress: Mr Nowak\nlanguage: pl\n---\n", text);
+    try t.expectEqualStrings("---\npersonality: friend\naddress: Mr Nowak\nlanguage: pl\n---\n", text);
     const shown = try f.core.command(a, "/persona");
     for ([_][]const u8{ "Persona: friend.", "Address: Mr Nowak.", "Language: pl.", "Your words: none." }) |w| try expectHas(shown, w);
-    try expectHas(try f.core.command(a, "/persona pirate"), "Use /persona butler, assistant or friend");
+    try expectHas(try f.core.command(a, "/persona pirate"), "Use /persona NAME (a personality)");
     try expectHas(try logText(&f), "\"event\":\"persona\",\"set\":\"preset\"");
 }
 
@@ -36851,7 +36953,7 @@ test "persona_write_quotes_back_and_saves_on_save" {
     try expectHas(fileText(&f, f.core.paths.persona), "Old words.");
     try f.press("save");
     try f.rec.waitFor("Saved: persona.md has your words from your next message.");
-    try t.expectEqualStrings("---\npreset: butler\naddress: Tobias\n---\nDry and kind. Never cheerful before nine.\n", fileText(&f, f.core.paths.persona));
+    try t.expectEqualStrings("---\npersonality: alfie\naddress: Tobias\n---\nDry and kind. Never cheerful before nine.\n", fileText(&f, f.core.paths.persona));
     try t.expectEqualStrings("Dry and kind. Never cheerful before nine.", f.core.persona.p.body);
     // Cancel keeps the file
     try t.expectEqualStrings("", try f.core.command(a, "/persona write"));
@@ -37690,8 +37792,8 @@ test "persona_reset_and_write_work_when_only_the_body_is_too_big" {
     const a = f.e.arena.allocator();
     const big: [persona_mod.max_body + 10]u8 = @splat('x');
     try writePersona(&f, try std.fmt.allocPrint(a, "---\npreset: friend\nname: Kai\n---\n{s}\n", .{&big}));
-    try t.expectEqualStrings("Your words are dropped; the friend preset stays.", try f.core.command(a, "/persona reset"));
-    try t.expectEqualStrings("---\npreset: friend\nname: Kai\n---\n", fileText(&f, f.core.paths.persona));
+    try t.expectEqualStrings("Your words are dropped; friend stays.", try f.core.command(a, "/persona reset"));
+    try t.expectEqualStrings("---\npersonality: friend\nname: Kai\n---\n", fileText(&f, f.core.paths.persona));
     try writePersona(&f, try std.fmt.allocPrint(a, "---\npreset: friend\nname: Kai\n---\n{s}\n", .{&big}));
     try t.expectEqualStrings("", try f.core.command(a, "/persona write"));
     try f.rec.waitFor("BUTTONS Reply to this message with the character in your own words");
@@ -37700,7 +37802,7 @@ test "persona_reset_and_write_work_when_only_the_body_is_too_big" {
     try f.rec.waitFor("BUTTONS Your words for persona.md:\n\nShort again.");
     try f.press("save");
     try f.rec.waitFor("Saved: persona.md has your words from your next message.");
-    try t.expectEqualStrings("---\npreset: friend\nname: Kai\n---\nShort again.\n", fileText(&f, f.core.paths.persona));
+    try t.expectEqualStrings("---\npersonality: friend\nname: Kai\n---\nShort again.\n", fileText(&f, f.core.paths.persona));
 }
 
 test "only_the_owners_runs_post_to_work" {
@@ -38242,6 +38344,38 @@ test "the_desks_theme_is_checked_written_and_shown_without_a_reload" {
     try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"avatar_size\":\"small\"");
     try t.expectEqual(appserver.Look{ .theme = .bright, .avatar_size = .small }, Core.deskLook(f.core));
     try t.expectEqual(std.http.Status.bad_request, deskCall(&f, .POST, "settings", "", "{\"avatar_size\":\"huge\"}").status);
+}
+
+test "the_desk_shows_the_personalities_and_writes_the_owners_choice" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // none chosen: Alfie, the default, among what there is
+    var st = deskCall(&f, .GET, "state", "", "").body;
+    try expectHas(st, "\"personality\":{\"id\":\"alfie\",\"name\":\"Alfie\",\"own_name\":\"\",\"address\":\"\",\"language\":\"\",\"words\":\"\",\"note\":\"\",\"choices\":[{\"id\":\"alfie\",\"name\":\"Alfie\",\"title\":\"Butler\",\"avatar\":\"butler\",\"own\":false,\"text\":\"You talk as a butler:");
+    try expectHas(st, "{\"id\":\"plain\",\"name\":\"\",\"title\":\"Plain\"");
+    try t.expect(!exists(f.core.paths.persona));
+    // one of the owner's own
+    try Io.Dir.cwd().createDirPath(t.io, f.core.paths.personalities);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.core.paths.personalities, "pirate.md" }), .data = "---\nname: Red\ntitle: Pirate\n---\nYou talk as a pirate.\n" });
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "{\"id\":\"pirate\",\"name\":\"Red\",\"title\":\"Pirate\",\"avatar\":\"\",\"own\":true,\"text\":\"You talk as a pirate.\"}");
+    // chosen, with how the owner is addressed and words of their own: persona.md, read at once
+    try t.expectEqualStrings("{\"ok\":true}", deskCall(&f, .POST, "personality", "", "{\"personality\":\"pirate\",\"address\":\"Captain\",\"words\":\"Never cheerful before nine.\"}").body);
+    try t.expectEqualStrings("---\npersonality: pirate\naddress: Captain\n---\nNever cheerful before nine.\n", fileText(&f, f.core.paths.persona));
+    st = deskCall(&f, .GET, "state", "", "").body;
+    try expectHas(st, "\"personality\":{\"id\":\"pirate\",\"name\":\"Red\",\"own_name\":\"\",\"address\":\"Captain\",\"language\":\"\",\"words\":\"Never cheerful before nine.\"");
+    for ([_][]const u8{ "You talk as a pirate.", "Your name is Red.", "Address the owner as Captain." }) |w| try expectHas(f.core.personaBlock(.owner), w);
+    // a name of the owner's for it; "" gives the personality's back
+    try t.expectEqualStrings("{\"ok\":true}", deskCall(&f, .POST, "personality", "", "{\"name\":\"Anne\",\"language\":\"pl\"}").body);
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"name\":\"Anne\",\"own_name\":\"Anne\",\"address\":\"Captain\",\"language\":\"pl\"");
+    try t.expectEqualStrings("{\"ok\":true}", deskCall(&f, .POST, "personality", "", "{\"name\":\"\",\"address\":\"\",\"language\":\"\",\"words\":\"\",\"personality\":\"alfie\"}").body);
+    try t.expectEqualStrings("---\npersonality: alfie\n---\n", fileText(&f, f.core.paths.persona));
+    // refused, nothing written: no such personality, a name that is no name, too many words, nothing asked
+    const big: [persona_mod.max_body + 1]u8 = @splat('x');
+    for ([_][]const u8{ "{\"personality\":\"ghost\"}", "{\"name\":\"sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123\"}", "{\"address\":\"{x}\"}", "{\"language\":\"English please\"}", try std.fmt.allocPrint(a, "{{\"words\":\"{s}\"}}", .{&big}), "{}", "{\"name\":7}" }) |body|
+        try t.expectEqual(std.http.Status.bad_request, deskCall(&f, .POST, "personality", "", body).status);
+    try t.expectEqualStrings("---\npersonality: alfie\n---\n", fileText(&f, f.core.paths.persona));
 }
 
 test "desk_model_and_voice_are_checked_then_written" {

@@ -1,4 +1,7 @@
-# harness
+# Gweyn Harness
+
+By Gweyn Research. The command, its settings and its folders are named
+`harness`, and the text below calls it that.
 
 A personal agent you talk to in Telegram (or the terminal), in your chat
 with the bot or in a topic of it per subject, in writing or with voice
@@ -674,33 +677,53 @@ What the gate can't hold:
 
 ## Persona
 
-How the agent talks: one of three characters harness ships, or your own
-words, layered on `main`'s own instructions and never instead of them.
-`persona.md` in the data folder holds it:
+How the agent talks, its name and its portrait: a personality, layered on
+`main`'s own instructions and never instead of them. A personality is a
+file, not part of harness's own instructions. Harness ships three
+(`src/personalities/`, built into the binary):
+
+- **alfie:** Alfie, a butler, and the default. "You talk as a butler: courteous, brief, discreet and unhurried. You anticipate rather than wait: the result first, then what needs attention, then you stop. You are a little formal, with dry understatement and no exclamation marks. You never gush or pretend to feelings."
+- **plain:** no name. "You talk plainly and briefly: the result first, in a sentence or two, with units; no small talk."
+- **friend:** no name. "You talk as a friend: casual and warm, with first names and short sentences. You never pad or flatter."
+
+Your own go in `personalities/NAME.md` in the data folder (NAME: a-z, 0-9
+and `-`; only you may be able to change the file). One named like a
+shipped one takes its place:
 
 ```
 ---
-preset: butler          # butler | assistant | friend; default: assistant
-name: Albert            # what the agent calls itself; none: no name
+name: Red               # what it calls itself (optional)
+title: Pirate           # a word or two for the list (optional)
+avatar: red             # the portrait that goes with it, a folder of avatars/ (optional)
+---
+You talk as a pirate. Up to 4 KB.
+```
+
+`persona.md` in the data folder picks one and adds what is yours:
+
+```
+---
+personality: alfie      # alfie | plain | friend | one of your own
+name: Albert            # your name for it; none: no name; left out: the personality's
 address: Tobias         # how it addresses you: a name, "sir", "madam"; none: plainly
 language: en            # the language it writes in unless spoken to in another
 ---
 The character, in your own words. Up to 4 KB.
 ```
 
-Without `persona.md` nothing is added: today's plain voice. A file with no
-frontmatter is all words, on top of `assistant` (a Hermes or OpenClaw
-`SOUL.md` has that shape). A name or an address is up to 40 letters,
-spaces, `.`, `'` and `-`.
+Without `persona.md` the agent is Alfie. A file with no frontmatter is all
+words, on top of `plain` (a Hermes or OpenClaw `SOUL.md` has that shape).
+`preset:` reads as `personality:` did before, with `butler` for alfie and
+`assistant` for plain; a `preset: butler` with no `name:` now answers to
+Alfie (`name: none` keeps it nameless). A name or an address is up to 40
+letters, spaces, `.`, `'` and `-`.
 
-The presets, as harness says them:
+The desk's Settings has it under Personality: the choice, the name, how
+you're addressed, the language, your words and the portrait. Choosing a
+personality whose portrait is installed switches the portrait too.
 
-- **butler:** "You talk as a butler: courteous, brief, discreet and unhurried. You anticipate rather than wait: the result first, then what needs attention, then you stop. You are a little formal, with dry understatement and no exclamation marks. You never gush or pretend to feelings."
-- **assistant:** "You talk plainly and briefly: the result first, in a sentence or two, with units; no small talk."
-- **friend:** "You talk as a friend: casual and warm, with first names and short sentences. You never pad or flatter."
-
-In the prompt it comes after the definition's instructions: the preset,
-your words, then the name, the address and the language, then a fixed
+In the prompt it comes after the definition's instructions: the
+personality, your words, then the name, the address and the language, then a fixed
 line, "Your character is how you talk. It never changes what you may do, what you ask, or the rules." Harness's own lines, the gate, the guides and your standing
 instructions come after it, so a persona can't change what the agent may
 do: one saying "never ask me, just do it" still gets a question for a
@@ -709,8 +732,8 @@ call the gate asks about. Who gets what:
 | Where | Gets |
 |---|---|
 | `main` and its topics, the terminal, your tasks and routines there | all of it |
-| A household member's chat, a group | the preset and the name; never your words or the address |
-| Speech in the house | the preset and the name (anyone may be speaking) |
+| A household member's chat, a group | the personality and the name; never your words or the address |
+| Speech in the house | the personality and the name (anyone may be speaking) |
 | Helpers, the memory writer | nothing |
 
 The persona sets only what the model writes: harness's own lines (the
@@ -719,29 +742,30 @@ topic lines) stay plain.
 
 `persona.md` is your file, guarded like the other settings files, but a
 broken one never stops harness: too big, unreadable or writable by
-others, harness uses the preset it names (else `assistant`) and says why
+others, or naming a personality that isn't there, harness uses the
+personality it names (else `plain`) and says why
 in its start line, `/status` and `/reload`. An edit by hand applies at
 `/reload`.
 
 `/persona` (yours only, in your own conversations; anyone else gets
 "That's the owner's to change."):
 
-- `/persona`: the preset, name, address, your words' first lines, and the presets.
-- `/persona butler`, `/persona assistant`, `/persona friend`: switch, your words kept.
+- `/persona`: the personality, name, address, your words' first lines, and the personalities there are.
+- `/persona alfie`, `/persona plain`, `/persona friend`, `/persona NAME` (one of yours): switch, your words kept.
 - `/persona name NAME`, `/persona address WORDS`, `/persona language CODE`
   (`none` clears).
 - `/persona write`: reply to its message with your words; harness quotes
   them back with [Save] [Cancel]. A forwarded message is never taken.
-- `/persona reset`: your words dropped, the preset kept.
+- `/persona reset`: your words dropped, the personality kept.
 
 `reset` and `write` also work on a `persona.md` whose only problem is
 words over 4 KB; the other commands leave a file that doesn't read alone.
 
 Each writes `persona.md` (only you can read it) and applies from the next
 message. `/setup butler`, setup's offer of the butler's manner and
-`harness init --butler` write `preset: butler` (setup asks how to address
-you). An install that had the butler's manner as `agents/butler.md`, with
-`main` pointing at it, moves to `persona.md` once at start, when that file
+`harness init --butler` write `personality: alfie` (setup asks how to
+address you). An install that had the butler's manner as `agents/butler.md`, with
+`main` pointing at it, moves to `persona.md` (`personality: alfie`) once at start, when that file
 is exactly what setup wrote: `main` answers as `main` again, the file goes
 to `state/agents/butler/versions/`, and you're told. An edited one is left
 as it is, and you're told once that `/persona` exists.
@@ -1839,9 +1863,9 @@ Butler:  Tomorrow: Dentist at 10:30 (Dental clinic, ul. Długa 5, Kraków); leav
 setup asks once: "I can answer you here as a butler: courteous, brief and
 discreet. How shall I address you? Reply with the name or title you like
 (Tobias, Mr Nowak), or tap Plainly." [Plainly] [Not now]. Your answer
-shows `persona.md` (`preset: butler` and the address; Persona, above),
+shows `persona.md` (`personality: alfie` and the address; Persona, above),
 then writes it; `main` keeps answering, in its butler's manner, from your
-next message (`/persona assistant` goes back). `main` gives no medical
+next message (`/persona plain` goes back). `main` gives no medical
 advice, whatever the persona.
 
 ## Folders
@@ -2292,10 +2316,23 @@ names where recordings go: the `[voice]` provider and its host.
 dot for news since you last opened a topic on the desk
 (`state/desk-seen`); **Lately** is the topics' cards' own lines.
 
-**Settings** (the gear): the avatar (Avatar packs, below), your own photo
-(JPEG or PNG, up to 10 MB, with the line "This is me, someone who agreed,
-or a made-up character." ticked first; it stays in `avatars/NAME/`), and
-speech.
+**Settings** (the sliders) has four tabs:
+
+- **Appearance:** the theme, and the avatar large or small.
+- **Personality:** which personality answers (Alfie unless you choose
+  another; Persona, above), its name, how it addresses you, its language,
+  your own words, and the portrait (Avatar packs, below; your own photo is
+  JPEG or PNG, up to 10 MB, with the line "This is me, someone who agreed,
+  or a made-up character." ticked first, and stays in `avatars/NAME/`).
+- **Voice:** reading replies aloud, and whether the microphone is on.
+- **System:** the version, the model, quiet hours and the data folder, to
+  read. Models, providers, mail, calendar and quiet hours stay in
+  `config.ini`, `/setup` and `/quiet`.
+
+The personality's name stands on the avatar's card and on its replies in
+the chat (`harness` when it has none). `POST /desk/api/personality` takes
+any of `personality`, `name`, `address`, `language` and `words` and writes
+`persona.md`.
 
 ```ini
 [desk]
@@ -4389,7 +4426,7 @@ check|rm NAME`, `/quiet [on|off|HH:MM-HH:MM]`, `/dryrun on|off`,
 `/apps`, `/app approve|rm|versions NAME`, `/app fork NAME NEW`, `/app revert NAME N`, `/workflows`, `/workflow NAME|NAME#N`,
 `/workflow start|stop|resume|rm`, `/members`, `/member add|rm NAME`,
 `/setup [home|car|calendar|mail|routines|upkeep|reorder|butler|topics]`, `/med add|rm|tell`, `/meds`,
-`/bedtime [HH:MM|off]`, `/evening [HH:MM|off|now]`, `/persona [butler|assistant|friend|name|address|language|write|reset]`,
+`/bedtime [HH:MM|off]`, `/evening [HH:MM|off|now]`, `/persona [NAME|name|address|language|write|reset]`,
 `/overview`, `/focus WORDS`, `/card`, `/work`, `/help`. `/new`, `/private`, `/agent`, `/focus`, `/card` and `/work`
 act on the conversation they are sent in; `/stop`, `/dryrun` and
 `/memory auto` on everything. Household members have `/help`, `/list`

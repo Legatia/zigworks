@@ -684,9 +684,9 @@ const Login = struct {
 fn page(req: *std.http.Server.Request, ok: bool, name: []const u8) void {
     var buf: [512]u8 = undefined;
     const text = (if (ok)
-        std.fmt.bufPrint(&buf, "<!doctype html><meta charset=\"utf-8\"><title>harness</title><p>Signed in to {s}.</p><p>You can close this tab.</p>\n", .{name})
+        std.fmt.bufPrint(&buf, "<!doctype html><meta charset=\"utf-8\"><title>Gweyn Harness</title><p>Signed in to {s}.</p><p>You can close this tab.</p>\n", .{name})
     else
-        std.fmt.bufPrint(&buf, "<!doctype html><meta charset=\"utf-8\"><title>harness</title><p>Sign-in to {s} failed.</p><p>Nothing was stored; the terminal says why.</p>\n", .{name})) catch return;
+        std.fmt.bufPrint(&buf, "<!doctype html><meta charset=\"utf-8\"><title>Gweyn Harness</title><p>Sign-in to {s} failed.</p><p>Nothing was stored; the terminal says why.</p>\n", .{name})) catch return;
     req.respond(text, .{ .status = if (ok) .ok else .bad_request, .keep_alive = false, .extra_headers = &.{
         .{ .name = "content-type", .value = "text/html; charset=utf-8" },
         .{ .name = "cache-control", .value = "no-store" },
