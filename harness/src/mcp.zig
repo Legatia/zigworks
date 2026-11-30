@@ -67,7 +67,34 @@ pub const ServerConfig = struct {
     budget_per_month: ?u32 = null,
     /// `env = NAME=VALUE` lines: a program's plain variables, in order.
     env: []const EnvVar = &.{},
+    /// `reads =`: the tools that only read, allowed unasked in a run
+    /// someone watches (gate.zig); `.none`: every tool asks.
+    reads: Reads = .none,
 };
+
+/// `reads = hints | none | glob, glob`: which of a server's tools count as
+/// reads. `hints`: those the server itself marks read-only.
+pub const Reads = union(enum) {
+    none,
+    hints,
+    names: []const []const u8,
+};
+
+/// Whether `tool` of a server with `cfg` counts as a read (never a money
+/// tool: agent.zig checks that).
+pub fn isRead(cfg: ServerConfig, tool: Tool) bool {
+    return switch (cfg.reads) {
+        .none => false,
+        .hints => tool.read_only,
+        .names => |globs| for (globs) |g| {
+            if (rules_glob(g, tool.name)) break true;
+        } else false,
+    };
+}
+
+fn rules_glob(pattern: []const u8, s: []const u8) bool {
+    return @import("rules.zig").glob(pattern, s);
+}
 
 pub const EnvSecret = struct { env: []const u8, secret: []const u8 };
 
@@ -146,6 +173,7 @@ pub fn configReason(e: anyerror) ?[]const u8 {
         error.BadTokenName => "token = the name of a stored secret (harness secret add NAME): a-z, 0-9, - and _",
         error.SecretEnv => "env = is for plain values; a variable named like a secret (TOKEN, KEY, SECRET, PASSWORD, AUTH) is given with secret = NAME:storedname",
         error.EnvWithUrl => "env = gives a program its plain variables; a server at a url takes none",
+        error.BadReads => "reads = hints (the tools the server marks read-only), none, or tool names, * for any characters (get_*, list_*)",
         else => null,
     };
 }
@@ -167,6 +195,7 @@ pub const ConfigError = error{
     BadTokenName,
     SecretEnv,
     EnvWithUrl,
+    BadReads,
     OutOfMemory,
 };
 
@@ -277,7 +306,7 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
         var cfg: ServerConfig = .{ .name = name, .command = "", .secrets = &.{}, .money = &.{} };
         var headers: std.ArrayList(std.http.Header) = .empty;
         var env_vars: std.ArrayList(EnvVar) = .empty;
-        const keys = [_][]const u8{ "command", "secret", "money", "amount", "max_per_call", "max_per_day", "url", "token", "header", "login", "client_id", "scope", "env", "budget_per_day", "budget_per_month" };
+        const keys = [_][]const u8{ "command", "secret", "money", "amount", "max_per_call", "max_per_day", "url", "token", "header", "login", "client_id", "scope", "env", "budget_per_day", "budget_per_month", "reads" };
         var seen: [keys.len]bool = @splat(false);
         while (i < ls.len and std.mem.eql(u8, ls[i].section, name)) : (i += 1) {
             const l = ls[i];
@@ -360,6 +389,7 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
                 5 => cfg.max_per_day = try parseCap(l.value),
                 13 => cfg.budget_per_day = try parseBudget(l.value),
                 14 => cfg.budget_per_month = try parseBudget(l.value),
+                15 => cfg.reads = try parseReads(arena, l.value),
                 else => unreachable,
             }
         }
@@ -383,6 +413,21 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
         try out.append(arena, cfg);
     }
     return out.items;
+}
+
+/// `reads =`: `hints`, `none`, or tool names with `*` (each a tool's
+/// characters and `*`).
+fn parseReads(arena: std.mem.Allocator, value: []const u8) ConfigError!Reads {
+    if (std.mem.eql(u8, value, "hints")) return .hints;
+    if (std.mem.eql(u8, value, "none")) return .none;
+    const names = items(arena, value) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.BadReads;
+    for (names) |n| {
+        if (n.len > 128) return error.BadReads;
+        for (n) |c| if (!(std.ascii.isAlphanumeric(c) or c == '_' or c == '-' or c == '.' or c == '*')) return error.BadReads;
+        // a lone * would make every tool a read: said as hints or names
+        if (std.mem.eql(u8, n, "*")) return error.BadReads;
+    }
+    return .{ .names = names };
 }
 
 /// `field` alone, or `tool:field, tool:none, ...` (each tool once). A
@@ -479,7 +524,16 @@ pub fn splitCommand(arena: std.mem.Allocator, cmd: []const u8) error{ BadCommand
 
 // ---- servers ----
 
-pub const Tool = struct { server: []const u8, name: []const u8, description: []const u8, schema_json: []const u8 };
+pub const Tool = struct {
+    server: []const u8,
+    name: []const u8,
+    description: []const u8,
+    schema_json: []const u8,
+    /// The server marks it read-only (`annotations.readOnlyHint`, and not
+    /// `destructiveHint`): the server's own word, used only with `reads =
+    /// hints`.
+    read_only: bool = false,
+};
 pub const Result = struct { text: []const u8, is_error: bool };
 
 /// The end of a server's stderr, for saying why it failed to start.
@@ -747,6 +801,7 @@ pub const Server = struct {
                     .name = try a.dupe(u8, name),
                     .description = try a.dupe(u8, jv.str(jv.get(tv, "description")) orelse ""),
                     .schema_json = schema,
+                    .read_only = (jv.boolean(jv.at(tv, &.{ "annotations", "readOnlyHint" })) orelse false) and !(jv.boolean(jv.at(tv, &.{ "annotations", "destructiveHint" })) orelse false),
                 });
             }
             const next = jv.str(jv.get(result, "nextCursor")) orelse break;
@@ -1568,6 +1623,45 @@ test "start_lists_the_tools_with_their_schemas" {
     try t.expectEqualStrings("fake", ts[0].server);
     try t.expectEqualStrings("Echo text back.", ts[0].description);
     try t.expectEqualStrings("{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}", ts[0].schema_json);
+    // the server's own marks: read-only, unless it also says destructive
+    try t.expect(ts[0].read_only);
+    try t.expect(!ts[1].read_only);
+    try t.expect(!ts[2].read_only);
+}
+
+test "reads_names_the_tools_that_only_read" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cfgs = try parseConfig(a,
+        \\[none]
+        \\url = https://a.example/mcp
+        \\[hinted]
+        \\url = https://b.example/mcp
+        \\reads = hints
+        \\[named]
+        \\command = srv --mcp
+        \\reads = get_*, list_issues
+        \\[off]
+        \\url = https://c.example/mcp
+        \\reads = none
+        \\
+    );
+    const marked: Tool = .{ .server = "x", .name = "create_issue", .description = "", .schema_json = "{}", .read_only = true };
+    const get: Tool = .{ .server = "x", .name = "get_file", .description = "", .schema_json = "{}" };
+    const list: Tool = .{ .server = "x", .name = "list_issues", .description = "", .schema_json = "{}" };
+    try t.expect(!isRead(cfgs[0], marked));
+    try t.expect(isRead(cfgs[1], marked));
+    try t.expect(!isRead(cfgs[1], get));
+    try t.expect(isRead(cfgs[2], get));
+    try t.expect(isRead(cfgs[2], list));
+    try t.expect(!isRead(cfgs[2], marked));
+    try t.expect(!isRead(cfgs[3], marked));
+    for ([_][]const u8{ "reads = *", "reads = a b", "reads = ", "reads = list_*,", "reads = a/b" }) |line| {
+        const text = try std.fmt.allocPrint(a, "[s]\nurl = https://a.example/mcp\n{s}\n", .{line});
+        try t.expect(std.meta.isError(parseConfig(a, text)));
+    }
+    try t.expectError(error.BadReads, parseConfig(a, "[s]\nurl = https://a.example/mcp\nreads = *\n"));
 }
 
 test "call_returns_text_and_errors_and_skips_notifications" {
