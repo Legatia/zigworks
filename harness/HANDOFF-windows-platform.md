@@ -1958,7 +1958,7 @@ phase 0: environments in the gate (`shell@ENV`, pins, `env_save`), apps'
 
 ## For you: one macOS test job in CI (2026-11-30)
 
-- `ci.yml`'s `test` matrix no longer has `macos-15`. A job `test-macos` runs the same three steps for trigrep, headterm, headsight, headsound, llmcheck, keygate and harness, one after the other, and names the ones that failed at its end and as annotations. A push now asks for three macOS runners (`test-macos`, `harness-browser (macos-15)`, `desk-app-macos`), not nine.
+- `ci.yml`'s `test` matrix no longer has `macos-15`. A job `test-macos` runs the same three steps for trigrep, headterm, headsight, headsound, llmcheck, keygate and harness, one after the other. A project that fails is run a second time (the first failure stays on the run as a warning); the job names the ones that failed twice at its end and as annotations. A push now asks for three macOS runners (`test-macos`, `harness-browser (macos-15)`, `desk-app-macos`), not nine.
 - Why: on 50e407b six macOS jobs were cancelled after 50 minutes without a runner, and three of them again on the re-run.
 - For you: a check named `test (macos-15, X)` no longer exists; a macOS failure of X shows as `test-macos` with "X (macOS): ..." lines. A project you add to the matrix runs on Linux only until its name is also in `test-macos`'s list (paymcp and the four others excluded before stay out). Merging `main` into a branch that changed the matrix will conflict there: keep `os: [ubuntu-latest]`.
 

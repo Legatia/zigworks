@@ -93,8 +93,8 @@ jobs:
   # after the other. GitHub runs few macOS jobs at once for an account (5,
   # as far as known), and with a job per project a push asked for nine:
   # jobs that waited too long for a runner were cancelled. A project that
-  # fails doesn't stop the ones after it; the job fails at the end and names
-  # them. homemcp, carcloud, mailmcp, calmcp and paymcp run on Linux and
+  # fails is run a second time and doesn't stop the ones after it; the job
+  # fails at the end and names the ones that failed twice. homemcp, carcloud, mailmcp, calmcp and paymcp run on Linux and
   # Windows only (checked on a Mac by hand; their macOS code is the libc
   # link).
   # macos-15: Zig 0.15.1 couldn't link against the macOS 26 SDK on
@@ -108,6 +108,20 @@ jobs:
           version: 0.17.1
       - shell: bash
         run: |
+          # the three steps for one project, its output in $log
+          run_project() {
+            (cd "$project" && set -o pipefail &&
+              zig build test --summary all $flags 2>&1 | tee "$log" &&
+              zig build test -Doptimize=ReleaseSafe $flags 2>&1 | tee -a "$log" &&
+              zig build -Doptimize=ReleaseFast 2>&1 | tee -a "$log")
+          }
+          # what failed, from the log: it can't be read without signing in,
+          # annotations can
+          say() {
+            grep -a -E "FAIL|failed|expected|error:|no '" "$log" | grep -v "^::error::" | head -12 | while IFS= read -r line; do
+              echo "::$1::$project (macOS): ${line:0:500}"
+            done
+          }
           failed=""
           for project in trigrep headterm headsight headsound llmcheck keygate harness; do
             flags=""
@@ -115,18 +129,23 @@ jobs:
             [ "$project" = harness ] && flags="-Dbrowser-tests=false"
             log="$RUNNER_TEMP/test-$project.log"
             echo "::group::$project"
-            if (cd "$project" && set -o pipefail &&
-                zig build test --summary all $flags 2>&1 | tee "$log" &&
-                zig build test -Doptimize=ReleaseSafe $flags 2>&1 | tee -a "$log" &&
-                zig build -Doptimize=ReleaseFast 2>&1 | tee -a "$log"); then
+            if run_project; then
+              echo "::endgroup::"
+              continue
+            fi
+            echo "::endgroup::"
+            # Once more: with a job per project a failure that doesn't repeat
+            # cost a re-run of that project, here it would cost all seven.
+            # The first failure stays on the run as a warning.
+            echo "::warning::$project (macOS): failed, run a second time"
+            say warning
+            echo "::group::$project, second time"
+            if run_project; then
               echo "::endgroup::"
             else
               echo "::endgroup::"
               failed="$failed $project"
-              # The log can't be read without signing in; annotations can
-              grep -a -E "FAIL|failed|expected|error:|no '" "$log" | grep -v "^::error::" | head -12 | while IFS= read -r line; do
-                echo "::error::$project (macOS): ${line:0:500}"
-              done
+              say error
             fi
           done
           if [ -n "$failed" ]; then echo "::error::failed on macOS:$failed"; exit 1; fi
