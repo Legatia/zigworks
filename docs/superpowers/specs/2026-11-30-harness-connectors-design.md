@@ -124,6 +124,60 @@ Rulings:
   known about it; the owner writes the line. Cost if wrong: its reads ask
   until then.
 
+## Google: Gmail, Calendar and Drive
+
+Google runs an MCP server for each (checked 2026-11-30):
+`https://gmailmcp.googleapis.com/mcp/v1self`, `calendarmcp…` and
+`drivemcp…`. Three things differ from the services above:
+
+- An `initialize` is answered without a sign-in, and `tools/list` too;
+  only a tool call needs one. Its protected resource metadata is at the
+  well-known place for the path (issuer `https://accounts.google.com/`).
+- Google's authorization server takes no registration. The owner makes
+  an OAuth client (Desktop app) in a Cloud project of their own, with the
+  Gmail, Calendar and Drive APIs and their MCP APIs on.
+- Google gives a refresh token only to `access_type=offline`, and again
+  for a client that signed in before only with `prompt=consent`.
+
+What harness gained:
+
+- mcp.ini: `client_secret = NAME` (the stored secret holding the client's
+  secret; it needs `client_id =`) and `sign_in_params = name=value&…`
+  (plain characters, at most 8, none a name the sign-in sets itself).
+- oauth.zig: the secret goes to the token endpoint, in the form when the
+  server lists `client_secret_post`, else as basic; it is kept with the
+  tokens (masked) for renewals. A server that answers the first request
+  without a sign-in signs in when its metadata is at a well-known place;
+  without metadata it is told, as before, that it needs none.
+- The directory: `gmail`, `google-calendar` and `google-drive`, each with
+  `client_secret = google-client`, its scopes, `sign_in_params =
+  access_type=offline&prompt=consent` and `reads = hints`.
+- `harness connect gmail --client-id ID`. Without an ID or a stored secret
+  it says the steps and writes nothing; the second and third take the ID
+  from a section with the same secret. `disconnect` keeps the secret.
+
+Rulings:
+
+- R8: the `/mcp/v1self` addresses, not `/mcp/v1`. Why: `v1` adds the tools
+  that act at once (Gmail's send_message, reply and forward, Calendar's
+  delete_event, Drive's request_access), which Google gates behind form
+  elicitation, which harness doesn't speak; `v1self` leaves them out. So
+  Gmail reads and drafts, as xmcp does for X. Cost if wrong: an owner who
+  wants harness to send mail changes the url and adds the scope.
+- R9: the narrowest scopes Google's guide names: Gmail `gmail.readonly`
+  and `gmail.compose` (no `gmail.modify`, so labels, trash and spam
+  fail until the owner adds it), Drive `drive.readonly` and `drive.file`,
+  Calendar its four. Never `https://mail.google.com/`, which the metadata
+  offers first and which harness would otherwise ask for. Cost if wrong:
+  a tool fails with Google's scope error, and `scope =` says what to add.
+- R10: three sections, three sign-ins, one client. Why: each server is its
+  own resource with its own scopes; one sign-in for three would need a
+  token shared across sections, which harness's store doesn't have. Cost:
+  three consent pages once.
+- R11: the client's secret is a stored secret, never in mcp.ini, though
+  Google says a Desktop app's secret isn't confidential. Why: it is a
+  secret by name, and harness keeps those in one place.
+
 ## For the desk (the Mac session)
 
 The desk has no page for MCP servers. A Connectors page would show the
@@ -143,4 +197,11 @@ here: the desk is the Mac session's.
   directory servers: they need a public page for harness's client, so
   that is the owner's decision. Seven services offer them; all of those
   also offer dynamic registration.
-- A client secret setting, for the four left out.
+- Slack, Asana, HubSpot and Box: `client_secret =` is there now, but
+  their entries aren't; each needs its redirect address registered with
+  the service, checked one by one.
+- A completed sign-in to Google: it needs the owner's Cloud project and
+  client. Not checked against Google: that a Desktop app client takes
+  `http://127.0.0.1:PORT/callback` (Google documents the loopback address
+  with any port) and that Google's token endpoint takes the `resource`
+  parameter.

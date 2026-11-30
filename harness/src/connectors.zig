@@ -32,6 +32,14 @@ pub const Entry = struct {
     token_help: []const u8 = "",
     /// mcp.ini's `reads =` for it ("": none written).
     reads: []const u8 = "",
+    /// A service that takes no registration: the stored secret holding
+    /// the secret of the owner's own client (`client_secret =`), and where
+    /// that client is made. "": harness registers itself.
+    client_secret: []const u8 = "",
+    client_help: []const u8 = "",
+    /// mcp.ini's `scope =` and `sign_in_params =` ("": none written).
+    scope: []const u8 = "",
+    sign_in_params: []const u8 = "",
 };
 
 /// The directory, in the file's order. A bad entry is an error: the
@@ -46,11 +54,25 @@ pub fn parse(arena: std.mem.Allocator, source: []const u8) ![]Entry {
             try out.append(arena, .{ .name = l.section });
         }
         const e = &out.items[out.items.len - 1];
-        if (std.mem.eql(u8, l.key, "title")) e.title = l.value else if (std.mem.eql(u8, l.key, "about")) e.about = l.value else if (std.mem.eql(u8, l.key, "url")) e.url = l.value else if (std.mem.eql(u8, l.key, "sign_in")) e.sign_in = SignIn.parse(l.value) orelse return error.BadConfig else if (std.mem.eql(u8, l.key, "token_help")) e.token_help = l.value else if (std.mem.eql(u8, l.key, "reads")) e.reads = l.value else return error.BadConfig;
+        const fields = .{ "title", "about", "url", "token_help", "reads", "client_secret", "client_help", "scope", "sign_in_params" };
+        if (std.mem.eql(u8, l.key, "sign_in")) {
+            e.sign_in = SignIn.parse(l.value) orelse return error.BadConfig;
+            continue;
+        }
+        const known = inline for (fields) |f| {
+            if (std.mem.eql(u8, l.key, f)) {
+                @field(e.*, f) = l.value;
+                break true;
+            }
+        } else false;
+        if (!known) return error.BadConfig;
     }
     for (out.items) |e| {
         if (e.title.len == 0 or e.about.len == 0 or e.url.len == 0) return error.BadConfig;
         if ((e.sign_in == .token) != (e.token_help.len > 0)) return error.BadConfig;
+        // a client of the owner's is a sign-in's, said with where it is made
+        if ((e.client_secret.len > 0) != (e.client_help.len > 0)) return error.BadConfig;
+        if ((e.client_secret.len > 0 or e.scope.len > 0 or e.sign_in_params.len > 0) and e.sign_in != .oauth) return error.BadConfig;
     }
     return out.items;
 }
@@ -65,18 +87,21 @@ pub fn find(entries: []const Entry, name: []const u8) ?Entry {
     return null;
 }
 
-/// The mcp.ini section for a server `name` at `url`, signed in as
-/// `sign_in` (a token is the stored secret of the server's name), with
-/// `reads` ("": none) and a comment saying where it came from.
-pub fn section(a: std.mem.Allocator, name: []const u8, url: []const u8, sign_in: SignIn, reads: []const u8, from: []const u8) ![]u8 {
+/// The mcp.ini section for entry `e` (a token is the stored secret of its
+/// name; `client_id`, the owner's client, for an entry with one), with a
+/// comment saying where it came from.
+pub fn section(a: std.mem.Allocator, e: Entry, client_id: []const u8, from: []const u8) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
-    try out.print(a, "; {s}\n[{s}]\nurl = {s}\n", .{ from, name, url });
-    switch (sign_in) {
+    try out.print(a, "; {s}\n[{s}]\nurl = {s}\n", .{ from, e.name, e.url });
+    switch (e.sign_in) {
         .oauth => try out.appendSlice(a, "login = oauth\n"),
-        .token => try out.print(a, "token = {s}\n", .{name}),
+        .token => try out.print(a, "token = {s}\n", .{e.name}),
         .none => {},
     }
-    if (reads.len > 0) try out.print(a, "reads = {s}\n", .{reads});
+    if (e.client_secret.len > 0) try out.print(a, "client_id = {s}\nclient_secret = {s}\n", .{ client_id, e.client_secret });
+    if (e.scope.len > 0) try out.print(a, "scope = {s}\n", .{e.scope});
+    if (e.sign_in_params.len > 0) try out.print(a, "sign_in_params = {s}\n", .{e.sign_in_params});
+    if (e.reads.len > 0) try out.print(a, "reads = {s}\n", .{e.reads});
     return out.items;
 }
 
@@ -135,7 +160,7 @@ test "every_directory_entry_makes_an_mcp_ini_section_harness_reads" {
     const entries = try all(a);
     try t.expect(entries.len >= 20);
     for (entries) |e| {
-        const sec = try section(a, e.name, e.url, e.sign_in, e.reads, "from harness's directory");
+        const sec = try section(a, e, "test-client.example", "from harness's directory");
         const cfgs = mcp.parseConfig(a, sec) catch |err| {
             std.debug.print("{s}: {s}\n{s}\n", .{ e.name, @errorName(err), sec });
             return err;
@@ -144,7 +169,19 @@ test "every_directory_entry_makes_an_mcp_ini_section_harness_reads" {
         try t.expect(std.mem.startsWith(u8, cfgs[0].url, "https://"));
         try t.expectEqual(e.sign_in == .oauth, cfgs[0].login);
         if (e.sign_in == .token) try t.expectEqualStrings(e.name, cfgs[0].token);
+        if (e.client_secret.len > 0) try t.expectEqualStrings("test-client.example", cfgs[0].client_id);
     }
+    // Google's: the owner's client, the addresses with no tool that sends
+    // or deletes, a refresh token asked for, scopes no wider than named
+    for ([_][]const u8{ "gmail", "google-calendar", "google-drive" }) |n| {
+        const g = find(entries, n).?;
+        try t.expectEqualStrings("google-client", g.client_secret);
+        try t.expect(std.mem.endsWith(u8, g.url, "/mcp/v1self"));
+        try t.expectEqualStrings("access_type=offline&prompt=consent", g.sign_in_params);
+        try t.expectEqualStrings("hints", g.reads);
+        try t.expect(std.mem.indexOf(u8, g.scope, "https://mail.google.com/") == null);
+    }
+    try t.expect(std.mem.indexOf(u8, find(entries, "gmail").?.scope, "gmail.modify") == null);
     // a tool that reads any address it is given is a fetch, not a read
     try t.expectEqualStrings("web_search_exa", find(entries, "exa").?.reads);
     // no service that moves money: harness's money work waits
@@ -160,6 +197,8 @@ test "a_bad_directory_entry_is_refused" {
         "[x]\ntitle = X\nabout = y\nurl = https://a.example\nsign_in = maybe\n",
         "[x]\ntitle = X\nabout = y\nurl = https://a.example\nsign_in = token\n", // no token_help
         "[x]\ntitle = X\nabout = y\nurl = https://a.example\ncolour = red\n",
+        "[x]\ntitle = X\nabout = y\nurl = https://a.example\nclient_secret = c\n", // no client_help
+        "[x]\ntitle = X\nabout = y\nurl = https://a.example\nsign_in = none\nscope = a\n",
         "[X]\ntitle = X\nabout = y\nurl = https://a.example\n",
     }) |src| try t.expectError(error.BadConfig, parse(a, src));
 }
@@ -169,7 +208,7 @@ test "a_section_is_appended_and_taken_out_with_its_comment" {
     defer arena.deinit();
     const a = arena.allocator();
     const before = "; my servers\n[fake]\ncommand = fake --mcp\n";
-    const sec = try section(a, "notion", "https://mcp.notion.com/mcp", .oauth, "hints", "from harness's directory: harness connect notion");
+    const sec = try section(a, .{ .name = "notion", .url = "https://mcp.notion.com/mcp", .reads = "hints" }, "", "from harness's directory: harness connect notion");
     const with = try appended(a, before, sec);
     try t.expectEqualStrings("; my servers\n[fake]\ncommand = fake --mcp\n\n; from harness's directory: harness connect notion\n[notion]\nurl = https://mcp.notion.com/mcp\nlogin = oauth\nreads = hints\n", with);
     try t.expectEqualStrings(before, try without(a, with, "notion"));

@@ -4,10 +4,13 @@
 //!
 //! 1. A request without a sign-in is answered 401, naming the server's
 //!    protected resource metadata (RFC 9728; without it, the well-known
-//!    places);
+//!    places). A server that answers it (Google's answer an initialize
+//!    without one) signs in when its metadata is at a well-known place;
 //! 2. that names the authorization server, whose metadata (RFC 8414, or
 //!    OpenID discovery) gives its endpoints;
-//! 3. harness registers itself (RFC 7591) unless `client_id =` is set;
+//! 3. harness registers itself (RFC 7591) unless `client_id =` is set
+//!    (with `client_secret =`, the stored secret sent to the token
+//!    endpoint);
 //! 4. the owner opens a link (printed, not opened) carrying PKCE (S256), a
 //!    `state` and the `resource` (RFC 8707); the authorization server sends
 //!    the browser back to `http://127.0.0.1:PORT/callback`, a listener
@@ -365,6 +368,11 @@ pub const LoginOptions = struct {
     client_id: []const u8 = "",
     /// `scope =`: else the server's.
     scope: []const u8 = "",
+    /// The secret of `client_id`'s client (the stored secret
+    /// `client_secret =` names): to the token endpoint only.
+    client_secret: []const u8 = "",
+    /// `sign_in_params =`: added to the link.
+    params: []const mcp.SignInParam = &.{},
     link: Link,
     /// How long the listener waits for the browser.
     // long enough to log in to the service first (5 minutes was not, 2026-11-30)
@@ -430,7 +438,10 @@ const Login = struct {
             prm_url = place;
             break;
         }
-        const prm = prm_v orelse return s.fail(error.BadMetadata, "{s} did not say where to sign in (no protected resource metadata)", .{name});
+        const prm = prm_v orelse {
+            if (first.open) return s.fail(error.NoSignInNeeded, "{s} answered without a sign-in: it needs none (remove login = oauth from [{s}] in mcp.ini)", .{ name, name });
+            return s.fail(error.BadMetadata, "{s} did not say where to sign in (no protected resource metadata)", .{name});
+        };
         // the resource the tokens are for: the metadata's, on the server's own address
         const server = url_mod.parse(a, s.o.url) catch return s.fail(error.BadMetadata, "{s}'s url is not usable", .{name});
         var resource = server.href;
@@ -471,6 +482,11 @@ const Login = struct {
         var client_id = s.o.client_id;
         var client_secret: []const u8 = "";
         var auth_method: []const u8 = "none";
+        if (client_id.len > 0 and s.o.client_secret.len > 0) {
+            client_secret = s.o.client_secret;
+            // in the form if the server takes that, else (RFC 6749's default) basic
+            auth_method = if (listsMethod(asm_v, "client_secret_post")) "client_secret_post" else "client_secret_basic";
+        }
         if (client_id.len == 0) {
             const reg = jv.str(jv.get(asm_v, "registration_endpoint")) orelse return s.fail(error.NoRegistration, "{s}'s authorization server takes no client registration: set client_id = in [{s}] in mcp.ini", .{ name, name });
             _ = try s.endpoint(reg, "registration endpoint");
@@ -508,6 +524,7 @@ const Login = struct {
         try q.add("state", &state);
         try q.add("resource", resource);
         if (scope.len > 0) try q.add("scope", scope);
+        for (s.o.params) |p| try q.add(p.name, p.value);
         const link = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ auth_ep, if (std.mem.indexOfScalar(u8, auth_ep, '?') != null) "&" else "?", q.text() });
         s.o.link.f(s.o.link.ctx, link, listener.port);
         // 6. the browser comes back
@@ -540,13 +557,19 @@ const Login = struct {
         };
     }
 
-    const Probe = struct { resource_metadata: []const u8 = "", scope: []const u8 = "" };
+    const Probe = struct {
+        resource_metadata: []const u8 = "",
+        scope: []const u8 = "",
+        /// Answered without a sign-in.
+        open: bool = false,
+    };
 
     /// A request without a sign-in: the 401's WWW-Authenticate.
     fn probe(s: *Login) Error!Probe {
         const body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"harness\",\"version\":\"" ++ @import("build_options").version ++ "\"}}}";
         const got = try s.request(s.o.url, .POST, body, "application/json", s.o.headers);
-        if (got.status >= 200 and got.status < 300) return s.fail(error.NoSignInNeeded, "{s} answered without a sign-in: it needs none (remove login = oauth from [{s}] in mcp.ini)", .{ s.o.name, s.o.name });
+        // its metadata at a well-known place says whether it signs in
+        if (got.status >= 200 and got.status < 300) return .{ .open = true };
         if (got.status != 401) return s.fail(error.Refused, "{s} answered {d} to a request without a sign-in, not 401", .{ s.o.name, got.status });
         return .{
             .resource_metadata = authParam(got.www_authenticate, "resource_metadata") orelse "",
@@ -764,6 +787,15 @@ fn tokenRequest(gpa: Allocator, io: Io, a: Allocator, endpoint_url: []const u8, 
 }
 
 /// ": DESCRIPTION" of an OAuth error answer ("" without one).
+/// Whether the authorization server's metadata lists `method` among its
+/// token endpoint's ways for a client to prove itself.
+fn listsMethod(md: jv.Value, method: []const u8) bool {
+    for (jv.arr(jv.get(md, "token_endpoint_auth_methods_supported")) orelse return false) |m| {
+        if (std.mem.eql(u8, jv.str(m) orelse "", method)) return true;
+    }
+    return false;
+}
+
 fn oauthDetail(a: Allocator, body: []const u8) ![]const u8 {
     const v = jv.parse(a, body);
     const d = jv.str(jv.get(v, "error_description")) orelse jv.str(jv.get(v, "error")) orelse return "";
@@ -1073,6 +1105,50 @@ test "a_set_client_id_skips_registration_and_openid_is_the_fallback" {
     // a server that needs no sign-in says so
     try t.expectError(error.NoSignInNeeded, login(t.allocator, t.io, a, .{ .name = "open", .url = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}/mcp/json", .{e.server.port}), .link = .{ .f = nobody } }, &said));
     try t.expectEqualStrings("open answered without a sign-in: it needs none (remove login = oauth from [open] in mcp.ini)", said);
+}
+
+test "a_client_with_a_secret_signs_in_where_initialize_needs_no_sign_in" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    const a = e.arena.allocator();
+    const h = &e.server.mcp;
+    // as Google's: an initialize is answered without a sign-in, its
+    // metadata is at the well-known place, the client is the owner's own
+    const server = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}/mcp/signin-open", .{e.server.port});
+    h.setExpiresIn(30);
+    const params = [_]mcp.SignInParam{ .{ .name = "access_type", .value = "offline" }, .{ .name = "prompt", .value = "consent" } };
+    var b: fake.Browser = .{ .io = t.io };
+    var said: []const u8 = "";
+    const tokens = login(t.allocator, t.io, a, .{ .name = "mail", .url = server, .client_id = "secret-client", .client_secret = "fake-client-secret", .scope = "mcp.read", .params = &params, .link = .{ .ctx = &b, .f = fake.Browser.opened } }, &said) catch |err| {
+        std.debug.print("said: {s}\n", .{said});
+        return err;
+    };
+    b.join();
+    try t.expectEqual(0, h.registered.load(.acquire));
+    try t.expectEqual(1, h.secret_ok.load(.acquire));
+    try t.expectEqualStrings("secret-client", tokens.client_id);
+    try t.expectEqualStrings("fake-client-secret", tokens.client_secret);
+    try t.expectEqualStrings("client_secret_post", tokens.auth_method);
+    const asked = try h.lastAuthorize(a);
+    try t.expect(std.mem.endsWith(u8, asked, "&scope=mcp.read&access_type=offline&prompt=consent"));
+    // the secret is never in the link
+    try t.expect(std.mem.indexOf(u8, asked, "fake-client-secret") == null);
+    // a renewal proves the client again
+    const st: store_mod.Store = .{ .dir = try std.fs.path.join(a, &.{ e.dir, "secrets" }) };
+    try save(t.io, t.allocator, st, "mcp-mail", tokens);
+    const k = try Keeper.open(t.allocator, t.io, st, "mail", "mcp-mail", null);
+    defer k.destroy();
+    h.setExpiresIn(3600);
+    _ = try k.bearer(a, null, 5000);
+    try t.expectEqual(1, h.refreshes.load(.acquire));
+    try t.expectEqual(2, h.secret_ok.load(.acquire));
+    // a wrong secret: refused, nothing to keep
+    var b2: fake.Browser = .{ .io = t.io };
+    try t.expectError(error.Refused, login(t.allocator, t.io, a, .{ .name = "mail", .url = server, .client_id = "secret-client", .client_secret = "not-the-secret", .link = .{ .ctx = &b2, .f = fake.Browser.opened } }, &said));
+    b2.join();
+    try t.expect(std.mem.indexOf(u8, said, "client_secret") != null);
+    try t.expect(std.mem.indexOf(u8, said, "not-the-secret") == null);
 }
 
 test "a_www_authenticate_header_gives_its_parameters" {

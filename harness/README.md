@@ -3134,7 +3134,14 @@ prints a link; it does not open it. Open the link in a browser on this
 machine within 15 minutes: the authorization server sends the browser back
 to `http://127.0.0.1:PORT/callback`, where harness takes that one answer
 and exchanges its code (PKCE S256, a state, the server as the resource).
-`scope =` asks for other scopes than the server names.
+`scope =` asks for other scopes than the server names. A service that
+takes no registration (Google's) needs a client you make: `client_id =`
+names it and `client_secret =` the stored secret holding its secret, which
+goes to the token endpoint only. `sign_in_params = name=value&name=value`
+adds to the link (Google gives a refresh token only to
+`access_type=offline`). A server that answers without a sign-in, as
+Google's answer an `initialize`, still signs in when its metadata is at the
+well-known place.
 
 On a machine without a browser (one you reach over SSH), forward the port
 the command prints, then open the link on your own machine:
@@ -3169,8 +3176,9 @@ $ harness disconnect notion        # out of mcp.ini, the sign-in forgotten
 
 harness carries a directory of services that run an MCP server of their
 own (`src/connectors.ini`): Atlassian, Airtable, Canva, ClickUp, Dropbox,
-Figma, GitHub, GitLab, Intercom, Linear, monday.com, Netlify, Notion,
-Sentry, Supabase, Todoist, Vercel, Webflow, Wix and Zapier, and five that
+Figma, GitHub, GitLab, Gmail, Google Calendar, Google Drive, Intercom,
+Linear, monday.com, Netlify, Notion, Sentry, Supabase, Todoist, Vercel,
+Webflow, Wix and Zapier, and five that
 need no sign-in (Cloudflare's docs, Context7, DeepWiki, Exa, Hugging
 Face). Each address and its sign-in were checked on 2026-11-30. `harness
 connect NAME` writes the service's section into mcp.ini (under a comment
@@ -3188,6 +3196,52 @@ at `/reload`.
 Not in the directory yet: services that move money (harness's money work
 waits), and Slack, Asana, HubSpot and Box, whose sign-in needs an app you
 register with them first.
+
+### Google: Gmail, Calendar and Drive
+
+```
+$ harness secret add google-client                 # your client's secret (asked for, not shown)
+$ harness connect gmail --client-id 1234-abc.apps.googleusercontent.com
+$ harness connect google-calendar                  # the same client, taken from [gmail]
+$ harness connect google-drive
+```
+
+Google runs an MCP server for each, at `https://gmailmcp.googleapis.com`,
+`calendarmcp` and `drivemcp`. Google registers no app by itself, so the
+sign-in uses an OAuth client of your own, made once in the Google Cloud
+console:
+
+1. A project (a new one is fine) with these APIs on: Gmail API, Gmail MCP
+   API, Google Calendar API, Calendar MCP API, Google Drive API, Drive MCP
+   API.
+2. Google Auth Platform: the audience External with yourself as a test
+   user (Internal, in a Google Workspace organization).
+3. Clients, Create client, of the kind **Desktop app** (it may ask whether
+   the client is for an AI agent: it is). Keep its ID and its secret.
+4. `harness secret add google-client` stores the secret; `harness connect
+   gmail --client-id ID` signs in. Calendar and Drive take the ID from the
+   section that has the same secret, and each signs in on its own page.
+
+What each may do is the scopes its section asks for, and the tools of the
+`/mcp/v1self` addresses, where Gmail has no tool that sends and Calendar
+none that deletes:
+
+- **Gmail:** reading (`gmail.readonly`) and drafts (`gmail.compose`). The
+  label, trash and spam tools need `gmail.modify`: add it to `scope =` and
+  `harness mcp login gmail` again. Google's scope for drafts would also let
+  a program send mail through Gmail's own API; harness only calls the
+  server's tools.
+- **Calendar:** your calendars and events, reading and writing.
+- **Drive:** reading every file, and changing only the files harness made
+  (`drive.file`).
+
+Their reads (`reads = hints`) run without a question in a run you watch;
+everything else asks. Google may end a sign-in of a client still in
+testing after 7 days: `harness mcp login NAME` signs in again.
+`harness disconnect gmail` forgets its sign-in; `google-client` stays for
+the others (`harness secret rm google-client` removes it), and Google lists
+the client under your account's third-party connections. Google's free
+usage tier applies.
 
 ### Reads that ask no one: `reads =`
 

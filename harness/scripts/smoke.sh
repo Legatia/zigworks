@@ -682,6 +682,23 @@ check "connect NAME --url sets a service up and signs in in one step" 'grep -qF 
 printf '\n[readsome]\ncommand = "%s" --mcp\nreads = hints\n' "$F" >>"$HARNESS_HOME/mcp.ini"
 check "mcp list marks the tools that count as reads" '"$H" mcp list >"$T/mcp-reads.out" 2>&1 && grep -qxF "  readsome/echo (read)  Echo text back." "$T/mcp-reads.out" && grep -qxF "  readsome/fail  Always fails." "$T/mcp-reads.out" && grep -qxF "  cloud2/echo  Echo text back." "$T/mcp-reads.out"'
 check "disconnect forgets the sign-in too" '"$H" disconnect cloud2 >"$T/d2.out" 2>&1 && grep -qxF "cloud2 is out of mcp.ini and its sign-in is forgotten." "$T/d2.out" && [ ! -e "$HARNESS_STORE/mcp-cloud2" ] && ! grep -qF "[cloud2]" "$HARNESS_HOME/mcp.ini" && ! "$H" disconnect cloud2 2>/dev/null'
+# Google's way: no registration, a client of the owner's own
+check "connect gmail without a client says how to make one, and writes nothing" 'cp "$HARNESS_HOME/mcp.ini" "$T/mcp.before" && ! "$H" connect gmail >"$T/g1.out" 2>&1 && grep -qF "Gmail signs in with a client of your own" "$T/g1.out" && grep -qF "harness secret add google-client" "$T/g1.out" && grep -qF "harness connect gmail --client-id ID" "$T/g1.out" && grep -qF "Nothing was written to mcp.ini." "$T/g1.out" && cmp -s "$HARNESS_HOME/mcp.ini" "$T/mcp.before"'
+check "connect refuses a client of yours for a service that registers harness" '! "$H" connect notion --client-id c1 2>"$T/err" && grep -qF "notion registers harness by itself" "$T/err" && cmp -s "$HARNESS_HOME/mcp.ini" "$T/mcp.before"'
+# as Google's servers do (harness-fake's signin-open): initialize answered
+# without a sign-in, the client's secret proved at the token endpoint
+printf 'fake-client-secret\n' | "$H" secret add cloudclient --stdin >/dev/null 2>&1
+printf '\n[cloud3]\nurl = %s/mcp/signin-open\nlogin = oauth\nclient_id = secret-client\nclient_secret = cloudclient\nsign_in_params = access_type=offline&prompt=consent\n' "$URL" >>"$HARNESS_HOME/mcp.ini"
+"$H" mcp login cloud3 >"$T/c4.out" 2>&1 &
+LPID=$!
+wait_for "$T/c4.out" "/auth/authorize?" 10
+LINK=$(grep -o 'http://127\.0\.0\.1:[0-9]*/auth/authorize?[^ ]*' "$T/c4.out" | head -n 1)
+"$F" --browse "$LINK" >"$T/browse3.out" 2>&1
+wait_for "$T/c4.out" "Signed in to cloud3." 10
+kill "$LPID" 2>/dev/null
+wait "$LPID" 2>/dev/null
+check "a client of the owner's signs in with its stored secret, which is never said" 'grep -qF "Signed in to cloud3." "$T/c4.out" && grep -qF "access_type=offline&prompt=consent" "$T/c4.out" && ! grep -qF "fake-client-secret" "$T/c4.out" && ! grep -rqF "fake-client-secret" "$HARNESS_HOME" && "$H" mcp list 2>&1 | grep -qxF "cloud3 (sign-in, signed in): 3 tools"'
+check "disconnect keeps the client's secret for the others" '"$H" disconnect cloud3 >"$T/d3.out" 2>&1 && grep -qF "stored as cloudclient, stays" "$T/d3.out" && [ -e "$HARNESS_STORE/cloudclient" ] && [ ! -e "$HARNESS_STORE/mcp-cloud3" ]'
 # the work morning (examples/morning) against the stand-in MCP server
 # playing Slack, Jira and GitHub: the reads, a digest to review, the
 # replies posted once approved
