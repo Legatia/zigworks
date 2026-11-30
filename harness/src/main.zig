@@ -2146,7 +2146,7 @@ const LinkShow = struct {
 
     fn f(ctx: ?*anyopaque, link: []const u8, port: u16) void {
         const ls: *LinkShow = @ptrCast(@alignCast(ctx.?));
-        outPrint(ls.app.io, "To sign in to {s}, open this link in a browser on this machine within 5 minutes:\n\n{s}\n\nNo browser here? Forward the port first (ssh -L {d}:127.0.0.1:{d} to this machine), then open the link where you are.\n", .{ ls.name, link, port, port }) catch {};
+        outPrint(ls.app.io, "To sign in to {s}, open this link in a browser on this machine within 15 minutes:\n\n{s}\n\nNo browser here? Forward the port first (ssh -L {d}:127.0.0.1:{d} to this machine), then open the link where you are.\n", .{ ls.name, link, port, port }) catch {};
     }
 };
 

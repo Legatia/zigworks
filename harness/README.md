@@ -3094,7 +3094,7 @@ not) signs in with OAuth as MCP's authorization spec says: harness asks
 the server where its sign-in is, registers itself with the authorization
 server (unless `client_id =` names a client registered beforehand) and
 prints a link; it does not open it. Open the link in a browser on this
-machine within 5 minutes: the authorization server sends the browser back
+machine within 15 minutes: the authorization server sends the browser back
 to `http://127.0.0.1:PORT/callback`, where harness takes that one answer
 and exchanges its code (PKCE S256, a state, the server as the resource).
 `scope =` asks for other scopes than the server names.
