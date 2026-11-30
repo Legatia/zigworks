@@ -276,6 +276,10 @@ pub const Config = struct {
         /// (voice.speakDefaults).
         speak_model: []const u8 = "",
         speak_voice: []const u8 = "",
+        /// The window's colours: the system's choice, bright or dark.
+        theme: Theme = .system,
+
+        pub const Theme = enum { system, bright, dark };
     };
     /// The butler's manners.
     pub const Butler = struct {
@@ -813,6 +817,7 @@ fn setField(sec: anytype, l: Line) Error!void {
                 },
                 u32 => @field(sec.*, fname) = std.fmt.parseInt(u32, l.value, 10) catch return error.BadConfig,
                 bool => @field(sec.*, fname) = parseBool(l.value) orelse return error.BadConfig,
+                Config.Desk.Theme => @field(sec.*, fname) = std.meta.stringToEnum(Config.Desk.Theme, l.value) orelse return error.BadConfig,
                 else => @compileError("no parser for " ++ @typeName(ftype)),
             }
             return;
@@ -1142,6 +1147,7 @@ pub const defaults_ini =
     \\speak = off                         ; replies read aloud: off, browser, openai, gemini, or a [provider NAME] with api = openai or gemini
     \\; speak_model = tts-1               ; the provider's speech model; default tts-1 (openai), gemini-3.8-flash-lite-tts (gemini)
     \\; speak_voice = alloy               ; its voice; default alloy (openai), Schedar (gemini)
+    \\; theme = system                    ; the window's colours: system, bright or dark
     \\
     \\[butler]
     \\; quiet = 22:00-07:00                ; quiet hours, your time: posts of schedules, triggers and workflows wait for a digest
@@ -1958,6 +1964,10 @@ test "desk_section_reads_and_checks" {
     // model and voice unset: the chosen provider's kind's defaults
     try t.expectEqualStrings("", d.desk.speak_model);
     try t.expectEqualStrings("", d.desk.speak_voice);
+    try t.expectEqual(Config.Desk.Theme.system, d.desk.theme);
+    try t.expectEqual(Config.Desk.Theme.bright, (try parse(a, "[desk]\ntheme = bright\n")).desk.theme);
+    try t.expectEqual(Config.Desk.Theme.dark, (try parse(a, "[desk]\ntheme = dark\n")).desk.theme);
+    try t.expectError(error.BadConfig, parse(a, "[desk]\ntheme = pink\n"));
     try t.expectEqualDeep(d.desk, (try parse(a, defaults_ini)).desk);
     const b = try parse(a, "[desk]\necho = off\navatar = my-face\nspeak = browser\n");
     try t.expect(!b.desk.echo);

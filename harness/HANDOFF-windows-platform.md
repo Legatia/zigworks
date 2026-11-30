@@ -1877,6 +1877,19 @@ CI was green on Linux, macOS and Windows (Debug and ReleaseSafe) at 664aa83.
 
 ## Yours now (nothing here touches the gate, so you can start at once)
 
+**New, 2026-11-30: the desk's theme (small).** The desk is bright or dark
+(`[desk] theme = system | bright | dark`; spec: the desktop app design's
+Calls). The page does everything itself, so nothing is broken on Windows
+or Linux today. What is left for your two layers, when you have a moment:
+`hdesk_theme(int theme)` (0 the system's, 1 bright, 2 dark; declared in
+`desk-app/src/mac/desk.h`, may be called before `hdesk_run` and any time
+after). Windows: WebView2's `Profile.PreferredColorScheme` and the title
+bar's dark mode (`DWMWA_USE_IMMERSIVE_DARK_MODE`), window background
+`#07070D` dark, `#EEF0F6` bright. Linux: `gtk-application-prefer-dark-theme`
+and the same grounds. Then widen `setTheme` in `desk-app/src/main.zig`,
+which calls it on macOS only so the other two still link. The app's own
+pages (pages.zig) already follow `prefers-color-scheme`.
+
 Do them in this order; each on its own branch from `harness-logins`
 (suggested names in brackets), test-driven, full suite and cross builds
 green before you ask the owner to push.

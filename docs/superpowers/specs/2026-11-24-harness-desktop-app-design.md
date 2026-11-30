@@ -869,6 +869,58 @@ This section closes them. It is my call throughout, not the owner's (see
 
 ## Calls I made (the owner can overrule)
 
+- **Two themes, bright and dark, and "System" (2026-11-30).** The owner
+  asked for a bright version and a smooth switch. **Call:** the choice is
+  System, Bright or Dark, kept as `[desk] theme` in config.ini (default
+  `system`), so it survives a restart (the macOS web view keeps no storage)
+  and is the same in every window. harness writes it into `data-theme` on
+  the desk's page and on its own pages around an app, so no page flashes
+  the other theme first. A change is `POST settings {"theme": …}`: written,
+  and applied without a reload.
+- **Call: one set of colour names, two sets of values.** Dark keeps the
+  neon hues. Bright uses the same hues as pigment on a cool grey-white
+  (cyan `#006C8A`, magenta `#B0008F`, red `#C4261A`, ink `#10122B` on
+  `#EEF0F6`), each at 4.5:1 or better against its ground, with white text
+  on filled buttons. The bright values stand twice in desk.css (the
+  owner's choice, and the system's); a test holds the two the same.
+- **Call: the stage's frame is a screen.** It stays dark, with neon
+  brackets, in both themes: the portrait, the status card and the caption
+  are drawn over a photo and read the same either way.
+- **Call: the switch is a cross-fade of the whole page** (a view
+  transition, 0.26 s) where the web view has it, else the colours ease;
+  with reduced motion it changes at once. A sun or moon button in the top
+  bar switches between bright and dark; Settings has all three.
+- **Call: app pages follow.** harness's pages around an app take
+  `data-theme`; the app in its sandboxed frame gets the same scheme through
+  `color-scheme` on the frame, which its `prefers-color-scheme` rules see.
+  Built-in apps use the desk's colours and the system's fonts.
+- **Call: the window follows the page.** The page tells the app
+  (`{"theme": …}` over the bridge); the app also reads `[desk] theme` at
+  start. macOS sets the window's appearance (none for System) and a ground
+  colour by appearance; the app's own pages follow the window through
+  `prefers-color-scheme`. Windows and Linux: the page carries the theme
+  already; their windows are in the handoff note.
+- **Call: the whole portrait, and the stage first (second pass, same
+  day; the owner: "still amateur").** The avatar is drawn at the photo's
+  own shape (16:9 at the widest), whole and centred, its sides fading into
+  the dark screen, where before a wide stage showed a strip from brow to
+  chin. The log is capped at 26vh (was 34vh) so the stage is the larger
+  part of the window at 1280 by 820.
+- **Call: reading text in the system's face.** Chakra Petch stays for the
+  name, headings, buttons and the status card; messages, items and notes
+  are set in the system's own sans at 14 px. JetBrains Mono only for the
+  stage's readouts and code.
+- **Call: replies as plain text, one composer.** harness's replies stand
+  on the page with a thin rule at the left; the owner's messages are in a
+  block. The message field, the microphone and Send share one bordered
+  field; the ">" prompt is gone. Cut corners stay on filled buttons only;
+  the top bar's buttons are bare icons in 44 px targets; an open item is a
+  plain card with a magenta rule, not a tinted box.
+- **Call: quieter, for a more exact look.** One filled button per place
+  that calls on the owner; a message's own button (Undo) is outlined; side
+  headings are small and muted; apps are buttons, not underlined links; the
+  log fades at its top edge; the settings icon is sliders, not a second sun.
+
 - **The desk is a native desktop app per system,** with the system's web
   view inside: no Electron, no browser tab. harness stays std only; the
   app links only the system's window and web-view libraries.

@@ -231,39 +231,42 @@ const head =
     \\<meta charset="utf-8">
     \\<title>harness</title>
     \\<style>
-    \\:root { color-scheme: dark; }
-    \\html, body { margin: 0; height: 100%; background: #07070D; color: #E8E9F3;
+    \\:root { color-scheme: light dark; --bg: #07070D; --fg: #E8E9F3; --muted: #9A9CB8; --field: #0E0F1A; --line: #24263A;
+    \\  --accent: #22E5FF; --on-accent: #07070D; --warn: #FFB454; --bad: #FF5C7A; }
+    \\@media (prefers-color-scheme: light) { :root { --bg: #EEF0F6; --fg: #10122B; --muted: #5A5E7C; --field: #FFFFFF; --line: #A4A9C0;
+    \\  --accent: #006C8A; --on-accent: #FFFFFF; --warn: #8A5200; --bad: #C4261A; } }
+    \\html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
     \\  font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
     \\main { box-sizing: border-box; min-height: 100%; padding: 24px; display: flex; flex-direction: column;
     \\  align-items: center; justify-content: center; gap: 16px; text-align: center; }
     \\h1 { margin: 0; font-size: 22px; font-weight: 600; }
-    \\p { margin: 0; color: #9A9CB8; }
-    \\code { font: 14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #E8E9F3;
-    \\  background: #0E0F1A; border: 1px solid #24263A; padding: 2px 6px; }
+    \\p { margin: 0; color: var(--muted); }
+    \\code { font: 14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--fg);
+    \\  background: var(--field); border: 1px solid var(--line); padding: 2px 6px; }
     \\button { min-height: 44px; min-width: 44px; padding: 0 20px; font: inherit; font-weight: 600;
-    \\  color: #07070D; background: #22E5FF; border: 0; border-radius: 2px; cursor: pointer; }
-    \\button:focus-visible { outline: 2px solid #E8E9F3; outline-offset: 3px; }
-    \\button:disabled { color: #9A9CB8; background: #24263A; cursor: default; }
+    \\  color: var(--on-accent); background: var(--accent); border: 0; border-radius: 2px; cursor: pointer; }
+    \\button:focus-visible { outline: 2px solid var(--fg); outline-offset: 3px; }
+    \\button:disabled { color: var(--muted); background: var(--line); cursor: default; }
     \\form { width: 100%; max-width: 440px; display: flex; flex-direction: column; gap: 12px; text-align: left; }
     \\.row { display: grid; grid-template-columns: 88px 1fr auto; align-items: center; gap: 10px; }
     \\.row[hidden], .bubble[hidden], .warn[hidden] { display: none; }
-    \\.warn { margin: 0 0 0 98px; font-size: 13px; color: #FFB454; }
+    \\.warn { margin: 0 0 0 98px; font-size: 13px; color: var(--warn); }
     \\.row.check { grid-template-columns: 88px auto 1fr; }
     \\.row.check input { grid-column: 2; }
-    \\label { color: #9A9CB8; }
-    \\input, select { box-sizing: border-box; min-height: 36px; width: 100%; font: inherit; color: #E8E9F3;
-    \\  background: #0E0F1A; border: 1px solid #24263A; border-radius: 2px; padding: 0 10px; }
-    \\input[type=checkbox] { width: 18px; min-height: 18px; accent-color: #22E5FF; }
-    \\input:focus-visible, select:focus-visible { outline: 2px solid #22E5FF; outline-offset: 1px; }
+    \\label { color: var(--muted); }
+    \\input, select { box-sizing: border-box; min-height: 36px; width: 100%; font: inherit; color: var(--fg);
+    \\  background: var(--field); border: 1px solid var(--line); border-radius: 2px; padding: 0 10px; }
+    \\input[type=checkbox] { width: 18px; min-height: 18px; accent-color: var(--accent); }
+    \\input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     \\button.i { min-height: 24px; min-width: 24px; width: 24px; padding: 0; border-radius: 50%; font-size: 13px;
-    \\  color: #9A9CB8; background: transparent; border: 1px solid #24263A; }
-    \\button.plain { color: #E8E9F3; background: transparent; border: 1px solid #24263A; }
-    \\.bubble { margin-left: 98px; padding: 10px 12px; font-size: 13px; color: #E8E9F3; background: #0E0F1A; border: 1px solid #24263A; }
+    \\  color: var(--muted); background: transparent; border: 1px solid var(--line); }
+    \\button.plain { color: var(--fg); background: transparent; border: 1px solid var(--line); }
+    \\.bubble { margin-left: 98px; padding: 10px 12px; font-size: 13px; color: var(--fg); background: var(--field); border: 1px solid var(--line); }
     \\.buttons { display: flex; justify-content: flex-end; gap: 10px; }
     \\.note:empty { display: none; }
-    \\form .note { color: #FF5C7A; }
+    \\form .note { color: var(--bad); }
     \\.home { font-size: 13px; }
-    \\.group { display: flex; align-items: center; gap: 10px; margin-top: 8px; padding-top: 14px; border-top: 1px solid #24263A; }
+    \\.group { display: flex; align-items: center; gap: 10px; margin-top: 8px; padding-top: 14px; border-top: 1px solid var(--line); }
     \\h2 { margin: 0; font-size: 15px; font-weight: 600; }
     \\.bubble.wide { margin-left: 0; }
     \\.fixed { font-size: 13px; }

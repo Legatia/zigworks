@@ -85,6 +85,8 @@ pub const Effect = union(enum) {
     run: struct { cmd: Command, binary: []const u8, home: []const u8, path: []const u8 },
     badge: u32,
     attention,
+    /// The window takes the desk's theme.
+    theme: bridge.Theme,
     menu: Menu,
     alert: struct { title: []const u8, text: []const u8 },
     /// Run a setup step to its end; answer `stepped`. `path`: PATH for it
@@ -215,6 +217,7 @@ pub const Controller = struct {
             .message => |m| switch (m.source) {
                 .desk => {
                     if (m.msg.badge) |n| try fx.add(.{ .badge = n });
+                    if (m.msg.theme) |th| try fx.add(.{ .theme = th });
                     // a page that keeps asking gets one of each in
                     // `page_ask_every_ms`: no check, entry and reload, and
                     // no bounce, for every message
@@ -1035,6 +1038,17 @@ test "stale_results_are_dropped" {
     const e = try Rig.enterGen(try r.ev(.{ .checked = .{ .gen = g, .result = .{ .alive = d1 } } }));
     try t.expect(loaded(try r.ev(.{ .entered = .{ .gen = e +% 7, .code = "x" } })) == null);
     try t.expectEqual(State.connecting, r.c.state);
+}
+
+test "the_window_takes_the_theme_from_the_desk_page_only" {
+    var r: Rig = .init();
+    defer r.deinit();
+    try r.getIn(d1, "c1");
+    const fx = try r.ev(.{ .message = .{ .msg = .{ .theme = .bright }, .source = .desk } });
+    try t.expectEqual(@as(usize, 1), count(fx, .theme));
+    for ([_]bridge.Source{ .builtin, .other }) |src| {
+        try t.expectEqual(@as(usize, 0), count(try r.ev(.{ .message = .{ .msg = .{ .theme = .dark }, .source = src } }), .theme));
+    }
 }
 
 test "badge_and_attention_from_the_desk_page_only" {

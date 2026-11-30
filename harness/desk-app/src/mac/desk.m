@@ -20,7 +20,21 @@ static const char *cstr(NSString *s) { return s ? (s.UTF8String ?: "") : ""; }
 
 static HDDesk *desk;
 
-static NSColor *deskBlack(void) { return [NSColor colorWithSRGBRed:7 / 255.0 green:7 / 255.0 blue:13 / 255.0 alpha:1]; }
+// The page's ground in each theme (desk.css --bg), by the appearance drawn in.
+static NSColor *deskGround(void) {
+    return [NSColor colorWithName:nil dynamicProvider:^NSColor *(NSAppearance *ap) {
+        NSAppearanceName best = [ap bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+        if ([best isEqualToString:NSAppearanceNameDarkAqua]) return [NSColor colorWithSRGBRed:7 / 255.0 green:7 / 255.0 blue:13 / 255.0 alpha:1];
+        return [NSColor colorWithSRGBRed:238 / 255.0 green:240 / 255.0 blue:246 / 255.0 alpha:1];
+    }];
+}
+// 0 the system's, 1 bright, 2 dark
+static int deskTheme = 0;
+static NSAppearance *deskAppearance(void) {
+    if (deskTheme == 1) return [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+    if (deskTheme == 2) return [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    return nil;
+}
 
 @implementation HDDesk
 
@@ -140,8 +154,8 @@ static NSMenuItem *item(NSMenu *m, NSString *title, SEL action, NSString *key, i
     w.restorable = NO;
     w.tabbingMode = NSWindowTabbingModeDisallowed;
     w.contentMinSize = NSMakeSize(1024, 700);
-    w.backgroundColor = deskBlack();
-    w.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    w.backgroundColor = deskGround();
+    w.appearance = deskAppearance();
     w.delegate = self;
     [w center];
     // a frame saved earlier, when there is one
@@ -160,7 +174,7 @@ static NSMenuItem *item(NSMenu *m, NSString *title, SEL action, NSString *key, i
     web.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     web.navigationDelegate = self;
     web.UIDelegate = self;
-    web.underPageBackgroundColor = deskBlack();
+    web.underPageBackgroundColor = deskGround();
     web.allowsBackForwardNavigationGestures = NO;
     w.contentView = web;
     self.web = web;
@@ -430,6 +444,11 @@ void hdesk_badge_label(char *buf, int len) {
 }
 
 void hdesk_attention(void) { [NSApp requestUserAttention:NSInformationalRequest]; }
+
+void hdesk_theme(int theme) {
+    deskTheme = theme;
+    if (desk.window) desk.window.appearance = deskAppearance();
+}
 
 void hdesk_open_external(const char *url) {
     NSURL *u = [NSURL URLWithString:str(url)];

@@ -1,5 +1,7 @@
 //! The messages the page sends the app, one way: `{"badge": N}`,
-//! `{"attention": "urgent"}`, `{"reenter": true}`, and from the app's own
+//! `{"attention": "urgent"}`, `{"reenter": true}`,
+//! `{"theme": "system"|"bright"|"dark"}` (the window takes the page's
+//! colours), and from the app's own
 //! "harness isn't running" page `{"start": true}`, and from its "Set up"
 //! page `{"setup": {provider, model, url, api, replace}}` and `{"cancel": true}`. Through
 //! `window.webkit.messageHandlers.harness.postMessage(…)`, an object or its JSON
@@ -18,7 +20,46 @@ pub const Message = struct {
     setup: ?setup.Form = null,
     /// Its [Cancel].
     cancel: bool = false,
+    /// The desk's theme, for the window around the page.
+    theme: ?Theme = null,
 };
+
+/// The owner's theme; the numbers are the native layer's (`hdesk_theme`).
+pub const Theme = enum(c_int) { system = 0, bright = 1, dark = 2 };
+
+/// `[desk] theme` of config.ini's text; the system's when it isn't set or
+/// doesn't read. The window has it before harness answers.
+pub fn themeOfConfig(text: []const u8) Theme {
+    var in_desk = false;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        var line = std.mem.trim(u8, raw, " \t\r");
+        if (line.len == 0 or line[0] == ';' or line[0] == '#') continue;
+        if (line[0] == '[') {
+            in_desk = std.mem.eql(u8, line, "[desk]");
+            continue;
+        }
+        if (!in_desk) continue;
+        if (std.mem.indexOfScalar(u8, line, ';')) |c| line = line[0..c];
+        const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
+        if (!std.mem.eql(u8, std.mem.trim(u8, line[0..eq], " \t"), "theme")) continue;
+        return std.meta.stringToEnum(Theme, std.mem.trim(u8, line[eq + 1 ..], " \t")) orelse .system;
+    }
+    return .system;
+}
+
+test "the_theme_is_read_from_the_page_and_from_config_ini" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqual(Theme.bright, parse(a, "{\"theme\":\"bright\"}").?.theme.?);
+    try std.testing.expectEqual(Theme.system, parse(a, "{\"theme\":\"system\"}").?.theme.?);
+    try std.testing.expect(parse(a, "{\"theme\":\"pink\"}") == null);
+    try std.testing.expect(parse(a, "{\"badge\":1}").?.theme == null);
+    try std.testing.expectEqual(Theme.dark, themeOfConfig("[model]\ntheme = bright\n[desk]\navatar = butler\ntheme = dark ; mine\n"));
+    try std.testing.expectEqual(Theme.system, themeOfConfig("[desk]\n; theme = dark\n[x]\ntheme = dark\n"));
+    try std.testing.expectEqual(Theme.system, themeOfConfig("[desk]\ntheme = pink\n"));
+}
 
 pub const max_badge = 99999;
 
@@ -51,6 +92,10 @@ pub fn parse(a: std.mem.Allocator, json: []const u8) ?Message {
     };
     if (obj.get("cancel")) |v| if (v == .bool and v.bool) {
         m.cancel = true;
+        any = true;
+    };
+    if (obj.get("theme")) |v| if (v == .string) if (std.meta.stringToEnum(Theme, v.string)) |th| {
+        m.theme = th;
         any = true;
     };
     if (obj.get("setup")) |v| if (formOf(a, v)) |f| {

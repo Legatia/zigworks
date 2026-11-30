@@ -25,6 +25,9 @@ void hdesk_badge(const char *label);
 // The badge as the Dock tile has it, into buf ("" when none).
 void hdesk_badge_label(char *buf, int len);
 void hdesk_attention(void);
+// The window's appearance: 0 the system's, 1 bright, 2 dark. May be called
+// before hdesk_run (the window starts with it) and at any time after.
+void hdesk_theme(int theme);
 
 // The system browser (or mail app) for a link that isn't the desk's.
 void hdesk_open_external(const char *url);

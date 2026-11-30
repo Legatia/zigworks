@@ -93,7 +93,13 @@ pub const Host = struct {
     opened: *const fn (ctx: *anyopaque, name: []const u8, version: []const u8) void,
     /// The desk's API; null: it answers 404.
     desk: ?*const fn (ctx: *anyopaque, a: std.mem.Allocator, call: DeskCall) Answer = null,
+    /// The owner's theme, written into each of harness's pages; null: the
+    /// system's.
+    theme: ?*const fn (ctx: *anyopaque) Theme = null,
 };
+
+/// `[desk] theme`: the system's, bright or dark.
+pub const Theme = @import("config.zig").Config.Desk.Theme;
 
 /// The longest body a call may carry.
 pub const max_body: usize = 1 << 20;
@@ -528,7 +534,14 @@ pub const Server = struct {
             return s.respond(req, got.status, got.body, got.content_type, o, .plain, null);
         }
         if (!signed_in) return s.refuse(req, .desk, .unauthorized, "Open the desk from the harness app.");
-        if (std.mem.eql(u8, path, "/desk") or std.mem.eql(u8, path, "/desk/")) return s.respond(req, .ok, deskFile("index.html").?, "text/html; charset=utf-8", o, .desk, null);
+        if (std.mem.eql(u8, path, "/desk") or std.mem.eql(u8, path, "/desk/")) {
+            // the theme from the page's first byte: no flash of the other one
+            const page = deskFile("index.html").?;
+            const mark = "data-theme=\"system\"";
+            const at = std.mem.indexOf(u8, page, mark) orelse return s.respond(req, .ok, page, "text/html; charset=utf-8", o, .desk, null);
+            const themed = try std.fmt.allocPrint(a, "{s}data-theme=\"{s}\"{s}", .{ page[0..at], @tagName(s.theme()), page[at + mark.len ..] });
+            return s.respond(req, .ok, themed, "text/html; charset=utf-8", o, .desk, null);
+        }
         if (std.mem.startsWith(u8, path, "/desk/static/")) {
             const rel = path["/desk/static/".len..];
             const body = deskFile(rel) orelse return s.plain(req, .not_found, "No such file.", o, null);
@@ -621,12 +634,19 @@ pub const Server = struct {
     /// where every open inbox item is answered.
     fn pageHead(s: *Server, out: *std.ArrayList(u8), a: std.mem.Allocator, title: []const u8, header: []const u8) !void {
         try out.print(a,
-            \\<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{s}</title>
+            \\<!doctype html><html lang="en" data-theme="{s}"><head><meta charset="utf-8"><title>{s}</title>
             \\<link rel="stylesheet" href="/s/{s}/shell.css"></head><body data-api="/s/{s}/api/">
             \\<header>{s}</header>
             \\<section id="bar" aria-label="What waits for you"></section>
             \\
-        , .{ try escape(a, title), &s.shell_token, &s.shell_token, header });
+        , .{ @tagName(s.theme()), try escape(a, title), &s.shell_token, &s.shell_token, header });
+    }
+
+    /// The owner's theme, as the core has it now.
+    fn theme(s: *Server) Theme {
+        const h = s.host orelse return .system;
+        const f = h.theme orelse return .system;
+        return f(h.ctx);
     }
 
     fn pageTail(s: *Server, out: *std.ArrayList(u8), a: std.mem.Allocator) !void {
@@ -1319,9 +1339,15 @@ const FakeHost = struct {
     shell_calls: u32 = 0,
     opened: u32 = 0,
     desk_calls: u32 = 0,
+    theme_now: Theme = .system,
 
     fn host(h: *FakeHost) Host {
-        return .{ .ctx = h, .api = api, .shell = shell, .opened = wasOpened, .desk = deskCall };
+        return .{ .ctx = h, .api = api, .shell = shell, .opened = wasOpened, .desk = deskCall, .theme = themeOf };
+    }
+
+    fn themeOf(ctx: *anyopaque) Theme {
+        const h: *FakeHost = @ptrCast(@alignCast(ctx));
+        return h.theme_now;
     }
 
     fn deskCall(ctx: *anyopaque, a: std.mem.Allocator, call: DeskCall) Answer {
@@ -2060,10 +2086,42 @@ test "the_desk_page_sends_nothing_before_its_script_runs_and_gives_the_conversat
     // the stage keeps its least height
     const log = std.mem.indexOf(u8, css, "\n.log {").?;
     const log_end = std.mem.indexOfScalarPos(u8, css, log, '}').?;
-    try expectHas(css[log..log_end], "max-height: 34vh;");
+    try expectHas(css[log..log_end], "max-height: 26vh;");
     try expectHas(css, ".stage { position: relative; flex: 1 1 auto; min-height: 240px;");
     // in a short window the conversation gives way, never the stage or the field
     try expectHas(css, ".chat { flex: 0 1 auto; min-height: 0;");
+}
+
+test "the_desk_and_harnesss_pages_carry_the_theme_from_their_first_byte" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.a;
+    var fh: FakeHost = .{};
+    try withDesk(&f, &fh);
+    const e = try enterDesk(&f);
+    const with = try std.fmt.allocPrint(a, "{s}{s}", .{ f.host, e.cookie });
+    try expectHas(deskFile("index.html").?, "<html lang=\"en\" data-theme=\"system\">");
+    try expectHas((try get(a, f.s.port, "/desk", with)).body, "<html lang=\"en\" data-theme=\"system\">");
+    fh.theme_now = .bright;
+    try expectHas((try get(a, f.s.port, "/desk", with)).body, "<html lang=\"en\" data-theme=\"bright\">");
+    try expectHas((try get(a, f.s.port, "/desk/apps/inbox", with)).body, "<html lang=\"en\" data-theme=\"bright\">");
+    fh.theme_now = .dark;
+    try expectHas((try get(a, f.s.port, "/desk", with)).body, "<html lang=\"en\" data-theme=\"dark\">");
+    // both themes' colours under one set of names; the bright ones twice,
+    // the same: the owner's choice, and the system's when it is left to it
+    const css = deskFile("desk.css").?;
+    const own = ":root[data-theme=\"bright\"] {";
+    const sys = ":root[data-theme=\"system\"] {";
+    const i = (std.mem.indexOf(u8, css, own) orelse return error.TestExpectedEqual) + own.len;
+    const j = (std.mem.indexOf(u8, css, sys) orelse return error.TestExpectedEqual) + sys.len;
+    try t.expect(std.mem.lastIndexOf(u8, css[0..j], "@media (prefers-color-scheme: light)") != null);
+    try t.expectEqualStrings(css[i .. i + std.mem.indexOfScalar(u8, css[i..], '}').?], css[j .. j + std.mem.indexOfScalar(u8, css[j..], '}').?]);
+    // the switch: a button of its own, 44 px, and still for those who ask
+    try expectHas(deskFile("index.html").?, "<button type=\"button\" id=\"themeBtn\" class=\"icon cut-s\"");
+    try expectHas(deskFile("desk.js").?, "post(\"settings\", { theme: choice })");
+    const red = std.mem.lastIndexOf(u8, deskFile("desk.css").?, "@media (prefers-reduced-motion: reduce)").?;
+    try expectHas(deskFile("desk.css").?[red..], "::view-transition-group(*)");
 }
 
 test "the_desk_page_keeps_to_its_own_facts_and_says_where_speech_goes" {

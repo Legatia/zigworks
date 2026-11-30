@@ -779,7 +779,61 @@ async function poll() {
 
 const AVATAR_NAME = /^[a-z0-9-]{1,32}$/;
 
+// ---- theme: system, bright or dark. The page carries the choice in
+// data-theme from its first byte (harness writes it there); a change shows
+// at once, is kept by harness ([desk] theme), and the app's window is told.
+const lightScheme = window.matchMedia("(prefers-color-scheme: light)");
+const themeChoice = () => { const v = document.documentElement.dataset.theme; return v === "bright" || v === "dark" ? v : "system"; };
+const themeShown = () => { const c = themeChoice(); return c === "system" ? (lightScheme.matches ? "bright" : "dark") : c; };
+
+function renderTheme() {
+  const to = themeShown() === "bright" ? "Dark theme" : "Bright theme";
+  $("themeBtn").setAttribute("aria-label", to);
+  $("themeBtn").title = to;
+  for (const r of document.querySelectorAll('input[name="theme"]')) r.checked = r.value === themeChoice();
+}
+
+// The whole page cross-fades where the web view can; else its colours ease.
+function showTheme(choice) {
+  const root = document.documentElement;
+  if (root.dataset.theme === choice) return renderTheme();
+  const before = themeShown();
+  const apply = () => { root.dataset.theme = choice; renderTheme(); };
+  const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const after = choice === "system" ? (lightScheme.matches ? "bright" : "dark") : choice;
+  if (still || before === after) apply();
+  else if (document.startViewTransition) document.startViewTransition(apply);
+  else {
+    root.classList.add("theme-shift");
+    apply();
+    setTimeout(() => root.classList.remove("theme-shift"), 320);
+  }
+  bridge({ theme: choice });
+}
+
+async function setTheme(choice) {
+  const was = themeChoice();
+  showTheme(choice);
+  try {
+    await post("settings", { theme: choice });
+    if (S.settings) S.settings.theme = choice;
+    note("themeOutcome", "");
+  } catch (e) {
+    if (e instanceof SignedOut) return;
+    showTheme(was);
+    note("themeOutcome", e.message, true);
+  }
+}
+
+$("themeBtn").addEventListener("click", () => setTheme(themeShown() === "bright" ? "dark" : "bright"));
+for (const r of document.querySelectorAll('input[name="theme"]')) r.addEventListener("change", () => { if (r.checked) setTheme(r.value); });
+lightScheme.addEventListener("change", renderTheme);
+renderTheme();
+bridge({ theme: themeChoice() });
+
 function renderSettings() {
+  // another window changed it
+  if (S.settings.theme && S.settings.theme !== themeChoice()) showTheme(S.settings.theme);
   const box = $("avatarChoices");
   box.textContent = "";
   $("avatarNone").hidden = (S.settings.avatars || []).length > 0;

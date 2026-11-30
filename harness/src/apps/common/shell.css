@@ -1,20 +1,12 @@
-:root {
-  --bg: #fbfbfa;
-  --fg: #1d1d1b;
-  --muted: #6b6b66;
-  --line: #e2e1dc;
-  --accent: #2f5d8a;
-  color-scheme: light dark;
+/* harness's own pages around an app: the desk's colours, by the owner's
+   theme (data-theme, written by harness), else the system's. */
+:root { --bg: #07070D; --panel: #0B0B15; --fg: #E8E9F3; --muted: #9A9CB8; --line: #24263A; --line-hi: #3A3D5C; --accent: #22E5FF; --need: #FF2BD6; --bad: #FF8A7D; --raised: #14152A; color-scheme: dark; }
+:root[data-theme="bright"] { --bg: #EEF0F6; --panel: #F7F8FC; --fg: #10122B; --muted: #5A5E7C; --line: #CDD1DF; --line-hi: #A4A9C0; --accent: #006C8A; --need: #B0008F; --bad: #C4261A; --raised: #E3E6F0; color-scheme: light; }
+@media (prefers-color-scheme: light) {
+:root[data-theme="system"], :root:not([data-theme]) { --bg: #EEF0F6; --panel: #F7F8FC; --fg: #10122B; --muted: #5A5E7C; --line: #CDD1DF; --line-hi: #A4A9C0; --accent: #006C8A; --need: #B0008F; --bad: #C4261A; --raised: #E3E6F0; color-scheme: light; }
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #1b1b1a;
-    --fg: #ecebe7;
-    --muted: #a3a29c;
-    --line: #34332f;
-    --accent: #8db8e0;
-  }
-}
+/* the app in its frame sees the same scheme as the page around it */
+iframe { color-scheme: inherit; }
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body {
@@ -28,11 +20,13 @@ header {
   display: flex;
   gap: 16px;
   align-items: baseline;
-  padding: 10px 16px;
+  padding: 12px 20px;
   border-bottom: 1px solid var(--line);
+  background: var(--panel);
 }
 header a { color: var(--accent); text-decoration: none; }
-header span { font-weight: 600; }
+header span { font-weight: 600; letter-spacing: 0.02em; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 main { padding: 16px; }
 main ul { list-style: none; margin: 0; padding: 0; }
 main li { padding: 6px 0; }
@@ -41,16 +35,17 @@ main a { color: var(--accent); }
 iframe { flex: 1; width: 100%; border: 0; }
 #bar { border-bottom: 1px solid var(--line); max-height: 45vh; overflow: auto; }
 #bar:empty { display: none; }
-#bar .note { margin: 0; padding: 6px 16px; color: var(--muted); }
-#bar .item { padding: 8px 16px; border-top: 1px solid var(--line); }
+#bar .note { margin: 0; padding: 6px 20px; color: var(--muted); }
+#bar .item { padding: 10px 20px; border-top: 1px solid var(--line); border-left: 2px solid var(--need); }
 #bar .item:first-child { border-top: 0; }
 #bar .head { display: flex; gap: 10px; color: var(--muted); font-size: 13px; }
 #bar .title { font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
 #bar pre { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.4 ui-monospace, Consolas, monospace; }
 #bar .choices { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
-#bar button { font: inherit; padding: 3px 12px; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: var(--fg); cursor: pointer; }
-#bar input { font: inherit; flex: 1; min-width: 160px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: var(--fg); }
+#bar button { font: inherit; min-height: 32px; padding: 3px 14px; border: 1px solid var(--line-hi); background: transparent; color: var(--fg); cursor: pointer; }
+#bar input { font: inherit; flex: 1; min-width: 160px; min-height: 32px; padding: 3px 8px; border: 1px solid var(--line-hi); background: transparent; color: var(--fg); }
 main.review { overflow: auto; flex: 1; display: flex; flex-direction: column; }
 main.review h2 { font-size: 15px; margin: 18px 0 6px; }
-main.review pre { margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.4 ui-monospace, Consolas, monospace; }
-main.review iframe { min-height: 480px; border: 1px solid var(--line); border-radius: 4px; }
+main.review pre { margin: 0; padding: 10px; border: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.4 ui-monospace, Consolas, monospace; }
+main.review iframe { min-height: 480px; border: 1px solid var(--line); }
+#bar button:hover { border-color: var(--accent); }

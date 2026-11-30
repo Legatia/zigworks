@@ -2255,6 +2255,14 @@ from what the model wrote:
 | quiet | quiet hours | dimmed |
 | resting | none of these | grey |
 
+**Theme.** The desk is dark or bright: the sun or moon button in the top
+bar switches, and Settings has System (the computer's own setting), Bright
+and Dark. The choice is kept as `[desk] theme = system | bright | dark` in
+config.ini and applies to the desk, to the pages of apps opened from it and
+to the window (macOS; on Windows and Linux the page changes and the
+window's own frame stays the system's). The stage's frame stays dark in
+both. The change is a short cross-fade; with reduced motion it is instant.
+
 A run that ends with a reply gives a brief smile; one that ends in an
 error, a look of concern. The status card says what harness knows: the run
 going (your message's first line, or "Routine: NAME"), its helpers and how

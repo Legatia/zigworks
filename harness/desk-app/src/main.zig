@@ -38,6 +38,8 @@ const sys = struct {
     extern fn hdesk_badge(label: [*:0]const u8) void;
     extern fn hdesk_badge_label(buf: [*]u8, len: c_int) void;
     extern fn hdesk_attention() void;
+    /// macOS only so far (the Windows and Linux layers: the handoff note).
+    extern fn hdesk_theme(theme: c_int) void;
     extern fn hdesk_open_external(url: [*:0]const u8) void;
     extern fn hdesk_menu_state(start: c_int, stop: c_int, autostart_enabled: c_int, autostart_on: c_int, provider: c_int) void;
     extern fn hdesk_ask_key(title: [*:0]const u8, note: [*:0]const u8) void;
@@ -117,7 +119,23 @@ pub fn main(init: std.process.Init) u8 {
     if (hooks_on) if (args.test_dir) |dir| {
         app.hooks = testhooks.Hooks.open(init.io, gpa, dir) catch null;
     };
+    // the window in the owner's theme before harness answers
+    if (std.fs.path.join(gpa, &.{ home, "config.ini" })) |p| {
+        defer gpa.free(p);
+        if (std.Io.Dir.cwd().readFileAlloc(init.io, p, gpa, .limited(1 << 20))) |text| {
+            defer gpa.free(text);
+            // nothing logged: a second start ends in hdesk_run, having done nothing
+            if (comptime @import("builtin").os.tag == .macos) sys.hdesk_theme(@intFromEnum(bridge.themeOfConfig(text)));
+        } else |_| {}
+    } else |_| {}
     return @intCast(sys.hdesk_run("harness-desk/" ++ build_options.version));
+}
+
+/// The window's appearance; where the native layer has none yet, the page
+/// alone carries the theme.
+fn setTheme(th: bridge.Theme) void {
+    log("theme {t}", .{th});
+    if (comptime @import("builtin").os.tag == .macos) sys.hdesk_theme(@intFromEnum(th));
 }
 
 // ---- events in, effects out ----
@@ -185,6 +203,7 @@ fn perform(fx: Effect, a: std.mem.Allocator) void {
             log("attention", .{});
             sys.hdesk_attention();
         },
+        .theme => |th| setTheme(th),
         .menu => |m| {
             log("menu start={d} stop={d} autostart={s} provider={d}", .{
                 @intFromBool(m.start),                                                                       @intFromBool(m.stop),
