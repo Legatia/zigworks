@@ -995,6 +995,8 @@ const Fix = struct {
     /// What the last `act` answered, for `session` to print when the
     /// browser is gone.
     last: []const u8 = "",
+    /// What the last `open` answered: why there is no browser, when there is none.
+    last_open: []const u8 = "",
 
     fn init(f: *Fix, logins_ini: []const u8) !void {
         try f.e.init();
@@ -1057,6 +1059,7 @@ const Fix = struct {
     fn act(f: *Fix, json: []const u8) !Output {
         const out = try f.web.run(f.e.arena.allocator(), json);
         f.last = out.text;
+        if (std.mem.indexOf(u8, json, "\"action\":\"open\"") != null) f.last_open = out.text;
         return out;
     }
 
@@ -1065,7 +1068,7 @@ const Fix = struct {
     /// answered, where `f.web.s.?` would stop the whole test run on a null.
     fn session(f: *Fix) !*cdp.Session {
         return f.web.s orelse {
-            std.debug.print("\nno browser session; the last action answered:\n{s}\n", .{f.last});
+            std.debug.print("\nno browser session; the last action answered:\n{s}\nthe last open answered:\n{s}\n", .{ f.last, f.last_open });
             return error.NoBrowserSession;
         };
     }
