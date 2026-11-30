@@ -103,7 +103,8 @@ Rulings:
   their tools. Cost if wrong: a service that marks a changing tool
   read-only gets it run unasked in a watched run; the gate's log has
   every call, and `reads = none` turns it off.
-- R3: the four services that need a registered app are left out rather
+- R3 (first round; the second round's R15-R17 put Asana, Box and HubSpot
+  in): the four services that need a registered app are left out rather
   than listed half-working. Cost if wrong: the owner sets them up by hand
   with `client_id =` as before, where the service takes a public client.
 - R4: `disconnect` removes the sign-in but not a token from `secret add`.
@@ -178,6 +179,94 @@ Rulings:
   Google says a Desktop app's secret isn't confidential. Why: it is a
   secret by name, and harness keeps those in one place.
 
+## More services (second round, 2026-11-30)
+
+The owner: "Build more connectors". Candidates came from the MCP
+directory's listings and the services' own pages; each was then checked
+live with the steps harness's sign-in takes, short of registering: an
+`initialize` without a sign-in, the protected resource metadata (the
+401's, else the well-known places), the resource on the server's own
+host, the authorization server's metadata at the places harness reads,
+its issuer, https endpoints, PKCE S256 and a registration endpoint. All
+of these passed:
+
+- With a sign-in harness registers itself: Apify, Attio, Better Stack,
+  Calendly, CircleCI, Close, Cloudflare (Workers, observability, Radar),
+  Cloudinary, Fireflies, Gamma, Grafana Cloud, Granola, Honeycomb, Jam,
+  Lucid, Mapbox, Miro, Mixpanel, Neon, Pipedrive, PlanetScale, PostHog,
+  Postman, Prisma Postgres, Railway, Sanity, Semgrep, tl;dv.
+- With no sign-in: AWS Knowledge and Microsoft Learn. Both were connected
+  with `harness connect` and listed with `harness mcp list`: every tool is
+  marked read-only, and both fetch tools refused `https://example.com/`
+  (each reads only its own documentation sites).
+
+Services that take no registration were read up in their own developer
+docs (2026-11-30) and their metadata fetched:
+
+- Asana, Box, HubSpot: a client the owner makes, with a secret.
+- PagerDuty, Zoom: a client with no secret (PKCE only), which each
+  service advises for a program on the owner's machine. Zoom's is its
+  "public client".
+- Render: an API key as the bearer, which Render documents for programs
+  other than its listed ones.
+
+What harness gained for them:
+
+- mcp.ini's `redirect_port = PORT`: the sign-in comes back to
+  `http://127.0.0.1:PORT/callback`, not a free port; if the port is held,
+  the sign-in says so and shows no link. Asana, HubSpot and PagerDuty
+  match the registered redirect address port and all. Box and Zoom take
+  any loopback port, but one address for all five keeps the owner's
+  steps the same.
+- A directory entry with `client_help` and no `client_secret`: a client
+  of the owner's with no secret. `harness connect` asks for its ID and
+  stores nothing.
+
+The directory has 66 entries now.
+
+Rulings:
+
+- R12: where a server's metadata offers a scope that deletes or sends,
+  the entry asks for the others: Close without `mcp.write_destructive`,
+  Pipedrive without `admin` and `mail-sending:full`. Elsewhere the
+  metadata's scopes, as before. Cost if wrong: a tool fails with the
+  service's scope error; `scope =` in mcp.ini adds it.
+- R13: Apify and Cloudflare Radar get no `reads =` (R7): Apify's scrapers
+  and browser read any address they are given, and Radar's URL scanner has
+  Cloudflare visit one. Every tool of theirs asks.
+- R14: left out: Cloudflare's browser rendering server (every tool reads an
+  address the model picks), Stack Overflow's (its 401 names no metadata
+  and none is at the well-known places, so harness can't find its
+  sign-in), and addresses a service made for one client (HubSpot's
+  `/anthropic`, Dropbox's `/claude_app_mcp`, a Microsoft 365 server on
+  claude.com).
+
+- R15: one redirect address for every client the owner makes:
+  `http://127.0.0.1:47615/callback`. Why: a service that matches the port
+  needs a fixed one, and one to remember is simpler than five. Cost if
+  wrong: another program on 47615 at the time of a sign-in; the sign-in
+  says so, and `redirect_port =` in mcp.ini moves it (the client's
+  address too).
+- R16: read only where the service makes that a choice: Zoom asks for its
+  read scopes only, PagerDuty's address is its read-only tool group with
+  read scopes. Asana, Box and HubSpot have no read-only choice: their
+  changing tools ask. Cost if wrong: the owner adds scopes or takes the
+  address's tool group off.
+- R17: left out: Slack (an app's redirect address must be https, or
+  `localhost` after opting into PKCE, which Slack can't undo; harness
+  comes back to `127.0.0.1`) and MongoDB Atlas (its sign-in takes only
+  the clients MongoDB lists; else a service account with the
+  client_credentials grant, which harness's sign-in doesn't have).
+
+Not checked: a sign-in to any of them (it needs the owner's accounts).
+For the clients the owner makes, also not seen: that HubSpot takes an
+http loopback address (its docs show `http://localhost:6274/...` for the
+MCP Inspector), that Asana's MCP app takes one (its guide shows them, its
+OAuth page says https), that Box's admin-made credentials take one, and
+that Zoom's MCP server takes a public client's token.
+PostHog's metadata names 161 scopes, all of which harness asks for; that
+its sign-in takes them all is not seen yet.
+
 ## For the desk (the Mac session)
 
 The desk has no page for MCP servers. A Connectors page would show the
@@ -197,9 +286,7 @@ here: the desk is the Mac session's.
   directory servers: they need a public page for harness's client, so
   that is the owner's decision. Seven services offer them; all of those
   also offer dynamic registration.
-- Slack, Asana, HubSpot and Box: `client_secret =` is there now, but
-  their entries aren't; each needs its redirect address registered with
-  the service, checked one by one.
+- Slack and MongoDB Atlas (R17).
 - A completed sign-in to Google: it needs the owner's Cloud project and
   client. Not checked against Google: that a Desktop app client takes
   `http://127.0.0.1:PORT/callback` (Google documents the loopback address

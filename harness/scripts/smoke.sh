@@ -685,6 +685,7 @@ check "disconnect forgets the sign-in too" '"$H" disconnect cloud2 >"$T/d2.out" 
 # Google's way: no registration, a client of the owner's own
 check "connect gmail without a client says how to make one, and writes nothing" 'cp "$HARNESS_HOME/mcp.ini" "$T/mcp.before" && ! "$H" connect gmail >"$T/g1.out" 2>&1 && grep -qF "Gmail signs in with a client of your own" "$T/g1.out" && grep -qF "harness secret add google-client" "$T/g1.out" && grep -qF "harness connect gmail --client-id ID" "$T/g1.out" && grep -qF "Nothing was written to mcp.ini." "$T/g1.out" && cmp -s "$HARNESS_HOME/mcp.ini" "$T/mcp.before"'
 check "connect refuses a client of yours for a service that registers harness" '! "$H" connect notion --client-id c1 2>"$T/err" && grep -qF "notion registers harness by itself" "$T/err" && cmp -s "$HARNESS_HOME/mcp.ini" "$T/mcp.before"'
+check "connect zoom without a client says its kind needs no secret, and writes nothing" '! "$H" connect zoom >"$T/z1.out" 2>&1 && grep -qF "Zoom signs in with a client of your own" "$T/z1.out" && grep -qF "http://127.0.0.1:47615/callback" "$T/z1.out" && grep -qF "harness connect zoom --client-id ID" "$T/z1.out" && ! grep -qF "secret add" "$T/z1.out" && cmp -s "$HARNESS_HOME/mcp.ini" "$T/mcp.before"'
 # as Google's servers do (harness-fake's signin-open): initialize answered
 # without a sign-in, the client's secret proved at the token endpoint
 printf 'fake-client-secret\n' | "$H" secret add cloudclient --stdin >/dev/null 2>&1

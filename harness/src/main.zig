@@ -1963,6 +1963,7 @@ fn signIn(app: *App, sc: mcp.ServerConfig) !bool {
         .client_id = sc.client_id,
         .client_secret = client_secret,
         .params = sc.sign_in_params,
+        .redirect_port = sc.redirect_port,
         .scope = sc.scope,
         .link = .{ .ctx = &show, .f = LinkShow.f },
     }, &said) catch |e| {
@@ -2051,20 +2052,21 @@ fn connectCmd(app: *App, rest: []const []const u8) !Exit {
     // a service with no registration signs in with the owner's own client:
     // its id given, or the one another section with the same secret has
     var client_id = ca.client_id;
-    if (entry.client_secret.len == 0 and client_id.len > 0) {
+    if (entry.client_help.len == 0 and client_id.len > 0) {
         complain("{s} registers harness by itself: --client-id is for a service that signs in with a client of yours", .{ca.name});
         return .failed;
     }
-    if (entry.client_secret.len > 0) {
-        if (client_id.len == 0) for (cfgs) |c| {
+    if (entry.client_help.len > 0) {
+        if (client_id.len == 0 and entry.client_secret.len > 0) for (cfgs) |c| {
             if (eql(c.client_secret, entry.client_secret) and c.client_id.len > 0) {
                 client_id = c.client_id;
                 break;
             }
         };
-        const stored = (s.get(app.io, a, entry.client_secret) catch null) != null;
+        // a client with no secret (PKCE only) has nothing stored
+        const stored = entry.client_secret.len == 0 or (s.get(app.io, a, entry.client_secret) catch null) != null;
         if (client_id.len == 0 or !stored) {
-            try outPrint(app.io, "{s} signs in with a client of your own: {s}.\nThen{s}:\n", .{ entry.title, entry.client_help, if (stored) "" else " store its secret (it is asked for, not shown) and connect with its ID" });
+            try outPrint(app.io, "{s} signs in with a client of your own: {s}.\nThen{s}:\n", .{ entry.title, entry.client_help, if (stored) " connect with its ID" else " store its secret (it is asked for, not shown) and connect with its ID" });
             if (!stored) try outPrint(app.io, "  harness secret add {s}\n", .{entry.client_secret});
             try outPrint(app.io, "  harness connect {s} --client-id {s}\n", .{ ca.name, if (client_id.len > 0) client_id else "ID" });
             try outAll(app.io, "Nothing was written to mcp.ini.\n");

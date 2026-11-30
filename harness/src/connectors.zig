@@ -32,14 +32,18 @@ pub const Entry = struct {
     token_help: []const u8 = "",
     /// mcp.ini's `reads =` for it ("": none written).
     reads: []const u8 = "",
-    /// A service that takes no registration: the stored secret holding
-    /// the secret of the owner's own client (`client_secret =`), and where
-    /// that client is made. "": harness registers itself.
+    /// A service that takes no registration: where the owner's own client
+    /// is made (`client_help =`), and the stored secret holding its secret
+    /// (`client_secret =`; "": a client with no secret, PKCE only). Both
+    /// "": harness registers itself.
     client_secret: []const u8 = "",
     client_help: []const u8 = "",
     /// mcp.ini's `scope =` and `sign_in_params =` ("": none written).
     scope: []const u8 = "",
     sign_in_params: []const u8 = "",
+    /// mcp.ini's `redirect_port =`: the port the owner's client is
+    /// registered with ("": any free port).
+    redirect_port: []const u8 = "",
 };
 
 /// The directory, in the file's order. A bad entry is an error: the
@@ -54,7 +58,7 @@ pub fn parse(arena: std.mem.Allocator, source: []const u8) ![]Entry {
             try out.append(arena, .{ .name = l.section });
         }
         const e = &out.items[out.items.len - 1];
-        const fields = .{ "title", "about", "url", "token_help", "reads", "client_secret", "client_help", "scope", "sign_in_params" };
+        const fields = .{ "title", "about", "url", "token_help", "reads", "client_secret", "client_help", "scope", "sign_in_params", "redirect_port" };
         if (std.mem.eql(u8, l.key, "sign_in")) {
             e.sign_in = SignIn.parse(l.value) orelse return error.BadConfig;
             continue;
@@ -71,8 +75,10 @@ pub fn parse(arena: std.mem.Allocator, source: []const u8) ![]Entry {
         if (e.title.len == 0 or e.about.len == 0 or e.url.len == 0) return error.BadConfig;
         if ((e.sign_in == .token) != (e.token_help.len > 0)) return error.BadConfig;
         // a client of the owner's is a sign-in's, said with where it is made
-        if ((e.client_secret.len > 0) != (e.client_help.len > 0)) return error.BadConfig;
-        if ((e.client_secret.len > 0 or e.scope.len > 0 or e.sign_in_params.len > 0) and e.sign_in != .oauth) return error.BadConfig;
+        if (e.client_secret.len > 0 and e.client_help.len == 0) return error.BadConfig;
+        if ((e.client_help.len > 0 or e.scope.len > 0 or e.sign_in_params.len > 0 or e.redirect_port.len > 0) and e.sign_in != .oauth) return error.BadConfig;
+        // a fixed port is for a client registered with it: the owner's
+        if (e.redirect_port.len > 0 and e.client_help.len == 0) return error.BadConfig;
     }
     return out.items;
 }
@@ -98,9 +104,11 @@ pub fn section(a: std.mem.Allocator, e: Entry, client_id: []const u8, from: []co
         .token => try out.print(a, "token = {s}\n", .{e.name}),
         .none => {},
     }
-    if (e.client_secret.len > 0) try out.print(a, "client_id = {s}\nclient_secret = {s}\n", .{ client_id, e.client_secret });
+    if (e.client_help.len > 0) try out.print(a, "client_id = {s}\n", .{client_id});
+    if (e.client_secret.len > 0) try out.print(a, "client_secret = {s}\n", .{e.client_secret});
     if (e.scope.len > 0) try out.print(a, "scope = {s}\n", .{e.scope});
     if (e.sign_in_params.len > 0) try out.print(a, "sign_in_params = {s}\n", .{e.sign_in_params});
+    if (e.redirect_port.len > 0) try out.print(a, "redirect_port = {s}\n", .{e.redirect_port});
     if (e.reads.len > 0) try out.print(a, "reads = {s}\n", .{e.reads});
     return out.items;
 }
@@ -169,7 +177,7 @@ test "every_directory_entry_makes_an_mcp_ini_section_harness_reads" {
         try t.expect(std.mem.startsWith(u8, cfgs[0].url, "https://"));
         try t.expectEqual(e.sign_in == .oauth, cfgs[0].login);
         if (e.sign_in == .token) try t.expectEqualStrings(e.name, cfgs[0].token);
-        if (e.client_secret.len > 0) try t.expectEqualStrings("test-client.example", cfgs[0].client_id);
+        if (e.client_help.len > 0) try t.expectEqualStrings("test-client.example", cfgs[0].client_id);
     }
     // Google's: the owner's client, the addresses with no tool that sends
     // or deletes, a refresh token asked for, scopes no wider than named
@@ -184,6 +192,22 @@ test "every_directory_entry_makes_an_mcp_ini_section_harness_reads" {
     try t.expect(std.mem.indexOf(u8, find(entries, "gmail").?.scope, "gmail.modify") == null);
     // a tool that reads any address it is given is a fetch, not a read
     try t.expectEqualStrings("web_search_exa", find(entries, "exa").?.reads);
+    for ([_][]const u8{ "apify", "cloudflare-radar" }) |n| try t.expectEqualStrings("", find(entries, n).?.reads);
+    // scopes narrowed: none that deletes in Close, none that sends mail in Pipedrive
+    try t.expect(std.mem.indexOf(u8, find(entries, "close").?.scope, "destructive") == null);
+    try t.expect(std.mem.indexOf(u8, find(entries, "pipedrive").?.scope, "mail-sending") == null);
+    try t.expect(std.mem.indexOf(u8, find(entries, "pipedrive").?.scope, "admin") == null);
+    // a client of the owner's, registered with one redirect address
+    for ([_][]const u8{ "asana", "box", "hubspot", "pagerduty", "zoom" }) |n| {
+        const c = find(entries, n).?;
+        try t.expect(c.client_help.len > 0);
+        try t.expectEqualStrings("47615", c.redirect_port);
+        try t.expect(std.mem.indexOf(u8, c.client_help, "http://127.0.0.1:47615/callback") != null);
+    }
+    // PagerDuty and Zoom: clients with no secret, read only
+    for ([_][]const u8{ "pagerduty", "zoom" }) |n| try t.expectEqualStrings("", find(entries, n).?.client_secret);
+    try t.expect(std.mem.endsWith(u8, find(entries, "pagerduty").?.url, "?tool_groups=read-only-tools"));
+    for ([_][]const u8{ ":write", ":update", ":delete" }) |w| try t.expect(std.mem.indexOf(u8, find(entries, "zoom").?.scope, w) == null);
     // no service that moves money: harness's money work waits
     for ([_][]const u8{ "stripe", "paypal", "square" }) |n| try t.expect(find(entries, n) == null);
 }
@@ -199,6 +223,7 @@ test "a_bad_directory_entry_is_refused" {
         "[x]\ntitle = X\nabout = y\nurl = https://a.example\ncolour = red\n",
         "[x]\ntitle = X\nabout = y\nurl = https://a.example\nclient_secret = c\n", // no client_help
         "[x]\ntitle = X\nabout = y\nurl = https://a.example\nsign_in = none\nscope = a\n",
+        "[x]\ntitle = X\nabout = y\nurl = https://a.example\nredirect_port = 53682\n", // no client of the owner's
         "[X]\ntitle = X\nabout = y\nurl = https://a.example\n",
     }) |src| try t.expectError(error.BadConfig, parse(a, src));
 }

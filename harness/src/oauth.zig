@@ -373,6 +373,8 @@ pub const LoginOptions = struct {
     client_secret: []const u8 = "",
     /// `sign_in_params =`: added to the link.
     params: []const mcp.SignInParam = &.{},
+    /// `redirect_port =`: the port the browser comes back to; 0: a free one.
+    redirect_port: u16 = 0,
     link: Link,
     /// How long the listener waits for the browser.
     // long enough to log in to the service first (5 minutes was not, 2026-11-30)
@@ -475,7 +477,10 @@ const Login = struct {
             } else return s.fail(error.BadMetadata, "{s}'s authorization server does not take PKCE with S256", .{name});
         }
         // 3. where the browser comes back to
-        var listener = sock.Listener.openExclusive(0) catch return s.fail(error.Unreachable, "no port on 127.0.0.1 for the sign-in to come back to", .{});
+        var listener = sock.Listener.openExclusive(s.o.redirect_port) catch {
+            if (s.o.redirect_port != 0) return s.fail(error.Unreachable, "port {d} on 127.0.0.1, where {s}'s sign-in comes back to (redirect_port =), is in use: close what uses it and sign in again", .{ s.o.redirect_port, name });
+            return s.fail(error.Unreachable, "no port on 127.0.0.1 for the sign-in to come back to", .{});
+        };
         defer listener.close();
         const redirect = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}/callback", .{listener.port});
         // 4. the client
@@ -1148,6 +1153,27 @@ test "a_client_with_a_secret_signs_in_where_initialize_needs_no_sign_in" {
     try t.expectError(error.Refused, login(t.allocator, t.io, a, .{ .name = "mail", .url = server, .client_id = "secret-client", .client_secret = "not-the-secret", .link = .{ .ctx = &b2, .f = fake.Browser.opened } }, &said));
     b2.join();
     try t.expect(std.mem.indexOf(u8, said, "client_secret") != null);
+    // a client whose service takes only the address registered with it:
+    // the sign-in comes back to redirect_port
+    const port = blk: {
+        var l = try sock.Listener.openExclusive(0);
+        defer l.close();
+        break :blk l.port;
+    };
+    var b3: fake.Browser = .{ .io = t.io };
+    _ = login(t.allocator, t.io, a, .{ .name = "mail", .url = server, .client_id = "secret-client", .client_secret = "fake-client-secret", .redirect_port = port, .link = .{ .ctx = &b3, .f = fake.Browser.opened } }, &said) catch |err| {
+        std.debug.print("said: {s}\n", .{said});
+        return err;
+    };
+    b3.join();
+    try t.expect(std.mem.indexOf(u8, try h.lastAuthorize(a), try std.fmt.allocPrint(a, "redirect_uri=http%3A%2F%2F127.0.0.1%3A{d}%2Fcallback", .{port})) != null);
+    // that port taken: said so, and no link shown
+    var held = try sock.Listener.openExclusive(port);
+    defer held.close();
+    var b4: fake.Browser = .{ .io = t.io };
+    try t.expectError(error.Unreachable, login(t.allocator, t.io, a, .{ .name = "mail", .url = server, .client_id = "secret-client", .client_secret = "fake-client-secret", .redirect_port = port, .link = .{ .ctx = &b4, .f = fake.Browser.opened } }, &said));
+    b4.join();
+    try t.expect(std.mem.indexOf(u8, said, "is in use") != null);
     try t.expect(std.mem.indexOf(u8, said, "not-the-secret") == null);
 }
 
