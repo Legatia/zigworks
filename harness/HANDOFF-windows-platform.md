@@ -1877,6 +1877,17 @@ CI was green on Linux, macOS and Windows (Debug and ReleaseSafe) at 664aa83.
 
 ## Yours now (nothing here touches the gate, so you can start at once)
 
+**New, 2026-11-30: the shown name is "Gweyn Harness" (small, yours to do).**
+The owner named the brand Gweyn (Gweyn Research) and the product "Gweyn
+Harness", shown names only: the `harness` command, `HARNESS_HOME`, the
+data folder, package and repo names do not change. Done on the shared
+side: the desk's top bar and `<title>`, the desk app's own pages
+(pages.zig), the alerts' titles (controller.zig), and on macOS the window
+title, the menus and the bundle's name. For the Windows and Linux layers:
+the window title, tray and menu texts and the installer's display name
+should read "Gweyn Harness"; file names and registry or desktop-file ids
+stay as they are.
+
 **New, 2026-11-30: personalities (nothing for the window layers to do).**
 The butler's manner is no longer in persona.zig: a personality is a file
 (`src/personalities/alfie.md`, `plain.md`, `friend.md`, built in with

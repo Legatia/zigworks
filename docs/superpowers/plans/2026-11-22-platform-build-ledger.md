@@ -796,3 +796,5 @@ and branch, test-driven, then merged here, suite + cross builds, CI.
   - Ruling: `[butler]`, `avatars/butler` and `init --butler` keep their names — why: they are config and folders on disk — cost if wrong: the word "butler" stays in config for an owner who chose another personality.
   - Ruling: the log's `"set":"preset"` is kept for a switch — why: what reads the log — cost if wrong: an old word in the log.
   - Not built: Settings does not edit models, providers, mail, calendar or quiet hours; the System tab shows them and says where they are set.
+- 2026-11-30, the shown name (the owner: "name it gweyn btw ... the whole site can be Gweyn Research and this harness is GHarness or sth"; asked, chose: Gweyn the brand only, "Gweyn Harness", shown names only).
+  - Changed: the desk's mark, `<title>` and version line; the sign-in pages' titles; the desk app's pages, alert titles, and on macOS the window title, menus and bundle name; README's heading. Not changed: the command, `HARNESS_HOME`, folders, packages, the repo, and the Windows and Linux layers (handoff note).

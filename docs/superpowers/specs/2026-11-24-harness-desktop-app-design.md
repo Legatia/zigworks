@@ -869,6 +869,17 @@ This section closes them. It is my call throughout, not the owner's (see
 
 ## Calls I made (the owner can overrule)
 
+- **The shown name is "Gweyn Harness" (2026-11-30).** The owner: "name
+  it gweyn btw. I have a domain gweyn.si, so the whole site can be Gweyn
+  Research and this harness is GHarness or sth"; asked, they chose Gweyn
+  as the brand only, "Gweyn Harness" as the product's shown name, and
+  shown names only. So the desk's mark and titles, the desk app's window,
+  menus, alerts and bundle name say "Gweyn Harness"; the command, the
+  environment variables, the data folder, packages and the repo keep
+  `harness`. Alfie stays the default personality. **Call:** a reply from
+  a personality with no name is labelled "Harness" in the chat, the short
+  form.
+
 - **Alfie is a personality, not harness (2026-11-30).** The owner: "Alfie
   the butler should be a personality, not in the core of harness. let's
   say it should be the default unless user wants to customise it", and

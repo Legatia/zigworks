@@ -153,7 +153,8 @@ button:disabled { cursor: default; opacity: 0.5; }
 .app { height: 100vh; display: flex; flex-direction: column; }
 .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 12px 4px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .brand { display: flex; align-items: baseline; gap: 16px; min-width: 0; }
-.brand .mark { font-weight: 700; font-size: 15px; letter-spacing: 0.16em; }
+.brand .mark { font-weight: 700; font-size: 15px; letter-spacing: 0.16em; white-space: nowrap; }
+.brand .mark-2 { font-weight: 500; color: var(--muted); }
 .brand .where { font-size: 13px; color: var(--muted); padding-left: 16px; border-left: 1px solid var(--line-hi); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .facts { display: flex; align-items: center; gap: 2px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .facts .fact-on { color: var(--cyan); }

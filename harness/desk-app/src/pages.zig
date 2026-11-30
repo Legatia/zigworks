@@ -229,7 +229,7 @@ const head =
     \\<html lang="en">
     \\<head>
     \\<meta charset="utf-8">
-    \\<title>harness</title>
+    \\<title>Gweyn Harness</title>
     \\<style>
     \\:root { color-scheme: light dark; --bg: #07070D; --fg: #E8E9F3; --muted: #9A9CB8; --field: #0E0F1A; --line: #24263A;
     \\  --accent: #22E5FF; --on-accent: #07070D; --warn: #FFB454; --bad: #FF5C7A; }
@@ -315,7 +315,7 @@ test "screens_say_the_fixed_copy" {
     const set = try html(a, .setup, "", "/Users/me/.local/share/harness", .{});
     for ([_][]const u8{ set, down, conn }) |page| {
         try t.expect(std.mem.startsWith(u8, page, "<!doctype html>"));
-        try t.expect(std.mem.indexOf(u8, page, "<title>harness</title>") != null);
+        try t.expect(std.mem.indexOf(u8, page, "<title>Gweyn Harness</title>") != null);
         // nothing from outside: no address to load anything from
         try t.expect(std.mem.indexOf(u8, page, "src=\"http") == null);
         try t.expect(std.mem.indexOf(u8, page, "href=\"http") == null);

@@ -1,4 +1,7 @@
-# harness
+# Gweyn Harness
+
+By Gweyn Research. The command, its settings and its folders are named
+`harness`, and the text below calls it that.
 
 A personal agent you talk to in Telegram (or the terminal), in your chat
 with the bot or in a topic of it per subject, in writing or with voice

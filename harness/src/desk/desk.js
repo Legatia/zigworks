@@ -186,7 +186,7 @@ function renderCard() {
   ro.textContent = "";
   const helpers = S.runs.reduce((n, r) => n + (r.helpers || 0), 0);
   if (S.runs.length > 0) ro.append(el("span", null, S.runs.length + " running" + (helpers ? ", " + helpers + (helpers === 1 ? " helper" : " helpers") : "")));
-  if (S.data) ro.append(el("span", null, "harness " + S.data.version));
+  if (S.data) ro.append(el("span", null, "Gweyn Harness " + S.data.version));
 }
 
 function renderHeader() {
@@ -346,7 +346,7 @@ function msgItem(m) {
 
 function msgEl(m) {
   const li = el("li", "msg " + m.from + (m.urgent ? " urgent" : ""));
-  const who = m.from === "you" ? "you" + (m.via === "telegram" ? " in Telegram" : m.via === "terminal" ? " in the terminal" : "") : S.who.name || "harness";
+  const who = m.from === "you" ? "you" + (m.via === "telegram" ? " in Telegram" : m.via === "terminal" ? " in the terminal" : "") : S.who.name || "Harness";
   li.append(el("span", "who", who + ", " + clock(m.at)));
   const open = msgItem(m);
   if (open) li.append(itemBox(open));
