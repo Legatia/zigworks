@@ -41,6 +41,7 @@
     <div class="desk" data-desk>
       <div class="stage">
         <canvas class="head" data-head aria-hidden="true"></canvas>
+        <p class="status" aria-hidden="true"><span data-state>resting</span><span>harness 0.4.1</span></p>
         <span class="tick tl" aria-hidden="true"></span><span class="tick tr" aria-hidden="true"></span><span class="tick bl" aria-hidden="true"></span><span class="tick br" aria-hidden="true"></span>
         <div class="pitch">
           <p class="product">Gweyn Harness <span class="ver">0.4.1</span></p>
@@ -53,18 +54,23 @@
         </div>
       </div>
 
-      <div class="talk" aria-label="Example conversation">
-        <ol class="log" data-log>
+      <div class="talk">
+        <div class="scenes" role="tablist" aria-label="Example" data-scenes>
+          <button type="button" role="tab" aria-selected="true" data-scene="day">The day</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-scene="research">Research</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-scene="home">The home</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-scene="errands">Errands</button>
+        </div>
+        <ol class="log" data-log aria-live="polite">
           <li class="you"><span class="who">you, 21:40</span><p>What does tomorrow hold?</p></li>
-          <li class="it"><span class="who">Alfie, 21:40</span><p data-reply>Dentist at 9:30; leave by 9:05. A parcel from the bookshop arrives before noon. The boiler's service is due this week: shall I book Friday at 10:00?</p>
-            <span class="answers"><span class="chipbtn">Book it</span><span class="chipbtn quiet">Not now</span></span></li>
+          <li class="it"><span class="who">Alfie, 21:40</span><p>Dentist at 9:30; leave by 9:05. A parcel from the bookshop arrives before noon. The boiler's service is due this week: shall I book Friday at 10:00?</p></li>
         </ol>
         <div class="composer" aria-hidden="true"><span>Message</span><span class="send">Send</span></div>
       </div>
 
       <aside class="side" aria-label="Example side panel">
         <h2 class="needs">Needs you</h2>
-        <p class="item"><span class="dot hot"></span>Boiler service: book Friday 10:00?</p>
+        <p class="item" data-needs><span class="dot hot"></span>Boiler service: book Friday 10:00?</p>
         <h2>Topics</h2>
         <ul class="topics">
           <li class="here"><b>Main</b><span>Open here</span></li>
@@ -73,13 +79,13 @@
           <li><b>Health</b><span>Dentist tomorrow 9:30</span></li>
         </ul>
         <h2>Lately</h2>
-        <ul class="lately">
+        <ul class="lately" data-lately>
           <li><time>10:15</time>Booked the Thursday viewing</li>
           <li><time>07:53</time>Sent the morning brief</li>
         </ul>
       </aside>
     </div>
-    <p class="note">The desk app's layout, with an example conversation. The head is the one every portrait is fitted onto; move the pointer over it.</p>
+    <p class="note">The desk app's layout, with examples: pick one and answer it. The head is the one every portrait is fitted onto.</p>
   </section>
 
   <section class="frame block" id="does">

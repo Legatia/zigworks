@@ -87,7 +87,19 @@ h1 { font-family: var(--display); font-weight: 600; font-size: clamp(2rem, 1.1re
 .button.primary { background: var(--cyan); color: var(--bg); border-color: var(--cyan); clip-path: polygon(0 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% 100%, var(--cut) 100%, 0 calc(100% - var(--cut))); padding-inline: 26px; }
 .button.primary:hover { background: #9AF3FF; color: var(--bg); }
 
-.talk { border-top: 1px solid var(--line); padding: 18px 24px 20px; }
+.status { position: absolute; top: 16px; right: 20px; z-index: 1; display: grid; justify-items: end; gap: 2px; font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.desk.urgent .status span:first-child { color: #FF8A7D; }
+.talk { border-top: 1px solid var(--line); padding: 0 24px 20px; }
+.scenes { display: flex; gap: 0; margin: 0 -24px 18px; padding-inline: 12px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.scenes button { font: 600 14px var(--display); color: var(--muted); background: none; border: 0; border-bottom: 2px solid transparent; padding: 12px; cursor: pointer; white-space: nowrap; }
+.scenes button:hover { color: var(--text); }
+.scenes button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--cyan); }
+.no-js .scenes { display: none; }
+.no-js .talk { padding-top: 18px; }
+.log { min-height: 168px; align-content: start; }
+.side .item.none { color: var(--muted); }
+.side .item.urgent { color: #FF8A7D; }
+.side .item.urgent .dot { background: #FF4D3D; }
 .log { display: grid; gap: 12px; }
 .log .who { display: block; font-size: 12.5px; color: var(--muted); margin-bottom: 4px; }
 .log .you { justify-self: end; text-align: right; }
@@ -95,10 +107,9 @@ h1 { font-family: var(--display); font-weight: 600; font-size: clamp(2rem, 1.1re
 .log .it .who { color: var(--cyan); }
 .log .it p { border-left: 2px solid #16404A; padding-left: 12px; max-width: 68ch; min-height: 1.6em; }
 .answers { display: flex; gap: 8px; margin-top: 12px; }
-.chipbtn { font-family: var(--display); font-weight: 600; font-size: 14px; padding: 7px 14px; border: 1px solid var(--cyan); color: var(--cyan); }
+.chipbtn { font-family: var(--display); font-weight: 600; font-size: 14px; padding: 7px 14px; border: 1px solid var(--cyan); color: var(--cyan); background: none; cursor: pointer; }
+.chipbtn:hover { background: var(--raised); }
 .chipbtn.quiet { border-color: var(--line-hi); color: var(--soft); }
-.js .answers { opacity: 0; transition: opacity 240ms ease-out; }
-.js .answers.on { opacity: 1; }
 .composer { margin-top: 16px; display: flex; justify-content: space-between; align-items: stretch; border: 1px solid var(--line-hi); background: var(--raised); color: var(--muted); }
 .composer span { padding: 10px 14px; }
 .composer .send { font-family: var(--display); font-weight: 600; background: var(--cyan); color: var(--bg); padding-inline: 22px; clip-path: polygon(var(--cut) 0, 100% 0, 100% 100%, 0 100%, 0 var(--cut)); }
@@ -130,7 +141,8 @@ h1 { font-family: var(--display); font-weight: 600; font-size: clamp(2rem, 1.1re
   .pitch { padding: 40px; }
 }
 @media (max-width: 759px) {
-  .stage, .pitch { min-height: 600px; }
+  .stage, .pitch { min-height: 620px; }
+  .scenes { margin-inline: -16px; padding-inline: 4px; }
   .pitch { padding: 20px; }
   .talk, .side { padding-inline: 16px; }
   .topics li.here { margin-inline: -16px; padding-inline: 34px 16px; }
@@ -200,5 +212,4 @@ h3 { font-family: var(--display); font-weight: 600; font-size: 1.2rem; margin-bo
 
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
-  .js .answers { transition: none; }
 }

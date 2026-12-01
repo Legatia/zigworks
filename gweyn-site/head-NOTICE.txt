@@ -52,6 +52,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-This site's head.bin is a smaller file made from base-head.bin: the head's
-vertices without the mouth's inside, their normals, the mesh's edges, and
-the jawOpen and eyeBlink (left and right summed) shapes, as 16-bit numbers.
+This site's head.bin is a smaller file made from base-head.bin by
+harness/tools/make-site-head.mjs: the head's surface without the mouth's
+inside, its normals and triangles, the jawOpen and eyeBlink (left and right
+summed) shapes, as 16-bit numbers, and two spheres added as eyeballs.
