@@ -165,19 +165,6 @@ if (!still) {
   addEventListener('scroll', () => { if (!queued) { queued = true; requestAnimationFrame(onScroll); } }, { passive: true });
   addEventListener('resize', onScroll);
   onScroll();
-  const glyphs = '01<>/[]{}#=+_';
-  const resolve = (el) => {
-    const text = el.textContent, t0 = performance.now(), dur = 260 + text.length * 22;
-    el.setAttribute('aria-label', text);
-    const step = (t) => {
-      const n = Math.floor(Math.min(1, (t - t0) / dur) * text.length);
-      let tail = '';
-      for (let i = n; i < Math.min(text.length, n + 3); i++) tail += text[i] === ' ' ? ' ' : glyphs[Math.floor(Math.random() * glyphs.length)];
-      el.textContent = text.slice(0, n) + tail;
-      if (n < text.length) requestAnimationFrame(step); else el.removeAttribute('aria-label');
-    };
-    requestAnimationFrame(step);
-  };
   const count = (el) => {
     const to = +el.dataset.count, t0 = performance.now();
     const step = (t) => {
@@ -192,7 +179,6 @@ if (!still) {
       if (!e.isIntersecting) continue;
       io.unobserve(e.target);
       e.target.classList.add('in');
-      if (e.target.matches('h2, .tag')) resolve(e.target);
       if (e.target.dataset.count) count(e.target);
     }
   });
@@ -227,11 +213,11 @@ precision highp float;
 #else
 precision mediump float;
 #endif
-uniform float uAlert, uScan;
+uniform float uAlert, uScan; uniform vec3 uBase, uA, uB;
 varying vec3 vN, vP;
 void main() {
   vec3 n = normalize(vN);
-  vec3 cyan = vec3(0.13, 0.9, 1.0), mag = mix(vec3(1.0, 0.17, 0.84), vec3(1.0, 0.3, 0.24), uAlert);
+  vec3 rimc = mix(uB, vec3(0.95, 0.28, 0.22), uAlert);
   float key = max(dot(n, normalize(vec3(-0.7, 0.35, 0.6))), 0.0);
   float rim = pow(max(dot(n, normalize(vec3(0.95, 0.12, -0.2))), 0.0), 2.0);
   float f = dot(vP, vec3(0.0, 0.93, 0.37)) * 30.0;
@@ -239,9 +225,8 @@ void main() {
   float d = abs(fract(f - 0.5) - 0.5);
   float line = (1.0 - smoothstep(w * 0.5, w * 1.5, d)) * (1.0 - smoothstep(0.3, 0.75, w));
   float band = exp(-pow((vP.y - uScan) * 7.0, 2.0));
-  vec3 c = vec3(0.016, 0.02, 0.042) + cyan * key * 0.035 + mag * rim * 0.16;
-  c += (cyan * (0.16 + 0.7 * key) + mag * rim * 0.9 + cyan * band * 0.8) * line;
-  c += cyan * band * 0.06;
+  float s = line * clamp(0.28 + 0.72 * key + rim * 0.7 + band * 0.6, 0.0, 1.0);
+  vec3 c = mix(uBase, mix(uA, rimc, clamp(rim * 1.3 - key * 0.4, 0.0, 1.0)), s);
   float a = smoothstep(-0.93, -0.74, vP.y) * (1.0 - (1.0 - smoothstep(-0.42, -0.02, vP.z)) * (1.0 - smoothstep(-0.3, 0.3, vP.y)));
   gl_FragColor = vec4(c * a, a);
 }`;
@@ -273,10 +258,20 @@ function head(canvas, buf) {
   attr('aPos', 3, gl.SHORT, false, 6); attr('aJaw', 3, gl.SHORT, false, 6); attr('aBlink', 3, gl.SHORT, false, 6); attr('aNrm', 4, gl.BYTE, true, 4);
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(buf, o, nt * 3), gl.STATIC_DRAW);
   const U = (name) => gl.getUniformLocation(prog, name);
-  const uRot = U('uRot'), uJaw = U('uJaw'), uScan = U('uScan'), uScale = U('uScale'), uCentre = U('uCentre'), uAlert = U('uAlert');
+  const uRot = U('uRot'), uJaw = U('uJaw'), uScan = U('uScan'), uScale = U('uScale'), uCentre = U('uCentre'), uAlert = U('uAlert'), uBase = U('uBase'), uA = U('uA'), uB = U('uB');
   gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
   gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   gl.clearColor(0, 0, 0, 0);
+  // The head takes its colours from the theme around it.
+  const tint = () => {
+    const cs = getComputedStyle(canvas);
+    for (const [u, name] of [[uBase, '--head-base'], [uA, '--head-a'], [uB, '--head-b']]) {
+      const v = parseInt(cs.getPropertyValue(name).trim().slice(1), 16);
+      gl.uniform3f(u, (v >> 16) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255);
+    }
+  };
+  tint();
+  document.addEventListener('themechange', () => { tint(); if (still) draw(0); });
 
   const stage = canvas.parentElement, pose = $('[data-pose]', stage), mesh = $('[data-mesh]', stage);
   let posed = -1e9, jaw = 0;
@@ -294,16 +289,14 @@ function head(canvas, buf) {
   stage.addEventListener('pointermove', (e) => {
     const r = stage.getBoundingClientRect();
     hover = true;
-    tyaw = ((e.clientX - r.left) / r.width - (onDesk ? 0.5 : 0.76)) * 1.2;
+    tyaw = ((e.clientX - r.left) / r.width - 0.5) * 1.2;
     tpitch = ((e.clientY - r.top) / r.height - 0.45) * 0.5;
   });
   stage.addEventListener('pointerleave', () => { hover = false; });
 
   function draw(t) {
-    const wide = w >= 760;
-    // On a wide stage the head stands to the right of the words; on a narrow one above them.
-    const cx = onDesk ? 0.5 : wide ? 0.76 : 0.5, cy = onDesk ? 0.54 : wide ? 0.5 : 0.25;
-    const R = onDesk ? Math.min(hgt * 0.46, w * 0.3) : wide ? Math.min(hgt * 0.42, w * 0.25) : Math.min(w * 0.4, hgt * 0.22);
+    const cx = 0.5, cy = onDesk ? 0.54 : 0.5;
+    const R = onDesk ? Math.min(hgt * 0.46, w * 0.3) : Math.min(hgt * 0.47, w * 0.42);
     if (!hover) { tyaw = (onDesk ? 0 : -0.36) + Math.sin(t / 3100) * 0.2; tpitch = 0.02 + Math.sin(t / 4300) * 0.05; }
     yaw += (tyaw - yaw) * 0.06; pitch += (tpitch - pitch) * 0.06;
     let scan = 2;
@@ -330,4 +323,27 @@ function head(canvas, buf) {
   if (still) { draw(0); return; }
   const loop = (t) => { if (seen && !document.hidden) draw(t); requestAnimationFrame(loop); };
   requestAnimationFrame(loop);
+}
+
+/* Theme: the system's, until the visitor picks one. */
+const toggle = $('[data-theme-toggle]');
+if (toggle) {
+  const root = document.documentElement, mq = matchMedia('(prefers-color-scheme: dark)');
+  let saved = null;
+  try { saved = localStorage.getItem('theme'); } catch {}
+  const apply = (t) => {
+    if (t) root.dataset.theme = t;
+    const dark = (root.dataset.theme || (mq.matches ? 'dark' : 'light')) === 'dark';
+    toggle.textContent = dark ? 'Light' : 'Dark';
+    toggle.setAttribute('aria-label', dark ? 'Switch to the light theme' : 'Switch to the dark theme');
+    document.dispatchEvent(new Event('themechange'));
+  };
+  toggle.hidden = false;
+  apply(saved === 'dark' || saved === 'light' ? saved : null);
+  toggle.addEventListener('click', () => {
+    const next = toggle.textContent === 'Dark' ? 'dark' : 'light';
+    try { localStorage.setItem('theme', next); } catch {}
+    apply(next);
+  });
+  mq.addEventListener('change', () => apply(null));
 }

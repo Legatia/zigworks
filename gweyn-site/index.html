@@ -6,8 +6,7 @@
 <title>Gweyn Research</title>
 <meta name="description" content="Gweyn Research builds what people need to live with AI: agents that run on their own machines, the means to control them, and the tools to put them to work. Open source, MIT. Maker of Gweyn Harness, a personal agent that runs on your own computer.">
 <link rel="canonical" href="https://gweyn.si/">
-<meta name="theme-color" content="#07070D">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="light dark">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://gweyn.si/">
 <meta property="og:title" content="Gweyn Research">
@@ -17,7 +16,6 @@
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="preload" href="fonts/chakra-petch-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="styles.css">
 <script defer src="main.js"></script>
 </head>
@@ -26,47 +24,40 @@
 <div class="progress" data-progress aria-hidden="true"></div>
 
 <header class="top frame">
-  <a class="mark" href="./" aria-label="Gweyn Research home"><img src="favicon.svg" alt="" width="22" height="22"><b>Gweyn</b> Research</a>
+  <a class="mark" href="./" aria-label="Gweyn Research home"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M2 2h15l5 5v15H7l-5-5z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 9h-6v6h6v-3h-3" fill="none" stroke="currentColor" stroke-width="2"/></svg><b>Gweyn</b> Research</a>
   <nav aria-label="Main">
     <a href="#research">Research</a>
     <a href="#harness">Harness</a>
     <a href="#gate">The gate</a>
     <a href="#install">Install</a>
     <a class="gh" href="https://github.com/Legatia/zigworks">GitHub</a>
+    <button type="button" class="theme" data-theme-toggle hidden>Dark</button>
   </nav>
 </header>
 
 <main id="main">
   <section class="frame hero">
-    <div class="stage lab">
-      <canvas class="head" data-head aria-hidden="true"></canvas>
-      <p class="status" aria-hidden="true"><span>14 projects, 5 released</span><span>MIT, written in Zig</span></p>
-      <p class="tele" aria-hidden="true"><span data-mesh></span><span data-pose></span></p>
-      <span class="tick tl" aria-hidden="true"></span><span class="tick tr" aria-hidden="true"></span><span class="tick bl" aria-hidden="true"></span><span class="tick br" aria-hidden="true"></span>
+    <div class="lead">
       <div class="pitch">
-        <p class="product">Gweyn Research</p>
         <h1>The control layer between people and machine intelligence.</h1>
         <p class="lede">We build what people need to live with AI: agents that run on their own machines, the means to control them, and the tools to put them to work.</p>
         <p class="actions">
           <a class="button primary" href="#research">Research programme</a>
-          <a class="button" href="#harness">Gweyn Harness</a>
+          <a class="button" href="#releases">Releases</a>
         </p>
       </div>
+      <div class="figure"><canvas class="head" data-head aria-hidden="true"></canvas></div>
     </div>
-    <ul class="index" aria-label="Lines of research">
-      <li><a href="#r-operation"><b>Machine operation</b><span>5</span></a></li>
-      <li><a href="#r-authority"><b>Delegated authority</b><span>5</span></a></li>
-      <li><a href="#r-local"><b>Local intelligence</b><span>4</span></a></li>
-      <li><a href="#r-models"><b>Personal models</b><span>3</span></a></li>
-      <li><a href="#r-world"><b>The physical world</b><span>6</span></a></li>
-      <li><a href="#r-presence"><b>Presence</b><span>2</span></a></li>
-      <li><a href="#r-verification"><b>Model verification</b><span>1</span></a></li>
-      <li><a href="#r-retrieval"><b>Retrieval</b><span>2</span></a></li>
-    </ul>
+    <dl class="evidence">
+      <div><dt>14</dt><dd>open-source projects, 5 with tagged releases</dd></div>
+      <div><dt>1,719</dt><dd>unit tests on harness, and 183 end-to-end checks, on macOS, Linux and Windows</dd></div>
+      <div><dt>12 to 160 ms</dt><dd>trigrep searching the Linux kernel, against ripgrep's 1.4 s</dd></div>
+      <div><dt>8 MB</dt><dd>harness, the whole agent, as one program</dd></div>
+    </dl>
   </section>
 
   <section class="frame block" id="thesis">
-    <div class="rail" data-rail aria-hidden="true"><span class="tag">#thesis</span><span>why we exist</span><i class="beam"></i><i class="tip"></i></div>
+    <div class="rail" data-rail aria-hidden="true"><span class="tag">Thesis</span><span></span><i class="beam"></i></div>
     <p class="big">AI is arriving in every machine. Who it answers to is still open. We build so the answer is the person who owns it.</p>
     <ul class="pillars">
       <li><h3>Own it</h3><p>Your intelligence runs on the devices you already own, with your keys. Its memory and its log stay there, and the model behind it is the one you choose, local or hosted.</p></li>
@@ -76,7 +67,7 @@
   </section>
 
   <section class="frame block" id="research">
-    <div class="rail" data-rail aria-hidden="true"><span class="tag">#research</span><span>8 lines of work</span><i class="beam"></i><i class="tip"></i></div>
+    <div class="rail" data-rail aria-hidden="true"><span class="tag">Research</span><span>8 lines of work</span><i class="beam"></i></div>
     <h2>Research programme</h2>
     <p class="intro">Each line is a question, what we have built to answer it, and what is still open.</p>
     <p class="legend"><span class="st rel">released</span> a tagged build <span class="st">source</span> in the repository, built from source <span class="st open">open</span> not built yet</p>
@@ -160,8 +151,26 @@
     </div>
   </section>
 
+  <section class="frame block" id="releases">
+    <div class="rail" data-rail aria-hidden="true"><span class="tag">Releases</span><span>5 tagged</span><i class="beam"></i></div>
+    <h2>Releases</h2>
+    <div class="tablewrap">
+    <table class="releases">
+      <thead><tr><th scope="col">Project</th><th scope="col">Version</th><th scope="col">Date</th><th scope="col">What it is</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><a href="https://github.com/Legatia/zigworks/releases/tag/harness-v0.4.1">harness</a></th><td>0.4.1</td><td><time>2026-11-27</time></td><td>A personal agent: desktop app, Telegram, one gate and one log</td></tr>
+        <tr><th scope="row"><a href="https://github.com/Legatia/zigworks/releases/tag/trigrep-v0.4.0">trigrep</a></th><td>0.4.0</td><td><time>2026-11-19</time></td><td>Indexed code search with ripgrep's flags and output</td></tr>
+        <tr><th scope="row"><a href="https://github.com/Legatia/zigworks/releases/tag/headterm-v0.4.0">headterm</a></th><td>0.4.0</td><td><time>2026-11-19</time></td><td>A terminal an agent can use</td></tr>
+        <tr><th scope="row"><a href="https://github.com/Legatia/zigworks/releases/tag/headdesk-v0.1.0">headdesk</a></th><td>0.1.0</td><td><time>2026-11-19</time></td><td>A desktop with no monitor, for agents on Linux</td></tr>
+        <tr><th scope="row"><a href="https://github.com/Legatia/zigworks/releases/tag/headsight-v0.2.0">headsight</a></th><td>0.2.0</td><td><time>2026-11-14</time></td><td>Waits for the screen, a window or the camera to change</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p class="fine">Nine more projects are in the <a href="https://github.com/Legatia/zigworks">repository</a> and build from source. Everything is MIT licensed and written in Zig.</p>
+  </section>
+
   <section class="frame block" id="harness">
-    <div class="rail" data-rail aria-hidden="true"><span class="tag">#harness</span><span>0.4.1</span><i class="beam"></i><i class="tip"></i></div>
+    <div class="rail" data-rail aria-hidden="true"><span class="tag">Harness</span><span>0.4.1</span><i class="beam"></i></div>
     <h2>Gweyn Harness</h2>
     <p class="intro">The programme in one product: a personal agent that runs on your own computer. A desktop app for macOS, Windows and Linux, with the same conversations in Telegram.</p>
     <div class="desk" data-desk>
@@ -218,7 +227,7 @@
   </section>
 
   <section class="frame block split" id="gate">
-    <div class="rail" data-rail aria-hidden="true"><span class="tag">#gate</span><span>1 gate, 1 log</span><i class="beam"></i><i class="tip"></i></div>
+    <div class="rail" data-rail aria-hidden="true"><span class="tag">The gate</span><span>1 gate, 1 log</span><i class="beam"></i></div>
     <div>
       <h2>One gate, one log</h2>
       <p>Every action the agent takes, and every action of its helpers, passes one gate and is written to one log you can check. Money tools ask every time.</p>
@@ -269,7 +278,7 @@
   </section>
 
   <section class="frame block split" id="avatar">
-    <div class="rail" data-rail aria-hidden="true"><span class="tag">#avatar</span><span>52 expression shapes</span><i class="beam"></i><i class="tip"></i></div>
+    <div class="rail" data-rail aria-hidden="true"><span class="tag">Avatar</span><span>52 expression shapes</span><i class="beam"></i></div>
     <div>
       <h2>The avatar</h2>
       <p>A live 3D head: a portrait projected onto a rigged head with the 52 standard expression shapes, so it blinks, looks about, breathes, nods and moves its mouth with the voice.</p>
@@ -287,7 +296,7 @@
   </section>
 
   <section class="frame block" id="install">
-    <div class="rail" data-rail aria-hidden="true"><span class="tag">#install</span><span>0.4.1</span><i class="beam"></i><i class="tip"></i></div>
+    <div class="rail" data-rail aria-hidden="true"><span class="tag">Install</span><span>0.4.1</span><i class="beam"></i></div>
     <h2>Install</h2>
     <div class="install" data-tabs>
       <div class="tablist" role="tablist" aria-label="System">
@@ -329,7 +338,7 @@ harness run</code></pre><button type="button" class="copy" data-copy="c-cli">Cop
 </main>
 
 <footer class="frame foot">
-  <a class="mark" href="./"><img src="favicon.svg" alt="" width="22" height="22"><b>Gweyn</b> Research</a>
+  <a class="mark" href="./"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M2 2h15l5 5v15H7l-5-5z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 9h-6v6h6v-3h-3" fill="none" stroke="currentColor" stroke-width="2"/></svg><b>Gweyn</b> Research</a>
   <nav aria-label="Footer">
     <a href="https://github.com/Legatia/zigworks">Source</a>
     <a href="https://github.com/Legatia/zigworks/releases">Releases</a>
