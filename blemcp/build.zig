@@ -16,6 +16,19 @@ pub fn build(b: *std.Build) void {
         .link_libc = target.result.os.tag == .macos,
     });
     mod.addOptions("build_options", options);
+    if (target.result.os.tag == .macos) {
+        // The Mac's Bluetooth is reached through a little Objective-C.
+        b.graph.poisonCache();
+        if (std.zig.system.darwin.getSdk(b.graph.arena, b.graph.io, &target.result)) |sdk| {
+            mod.addSystemFrameworkPath(b.graph.cwdRelativePath(b.pathJoin(&.{ sdk, "System/Library/Frameworks" })));
+            mod.addSystemIncludePath(b.graph.cwdRelativePath(b.pathJoin(&.{ sdk, "usr/include" })));
+            mod.addLibraryPath(b.graph.cwdRelativePath(b.pathJoin(&.{ sdk, "usr/lib" })));
+        }
+        mod.addCSourceFile(.{ .file = b.path("src/mac/ble.m"), .flags = &.{"-fobjc-arc"} });
+        mod.linkFramework("Foundation", .{});
+        mod.linkFramework("CoreBluetooth", .{});
+        mod.linkSystemLibrary("objc", .{});
+    }
     const exe = b.addExecutable(.{ .name = "blemcp", .root_module = mod });
     b.installArtifact(exe);
 

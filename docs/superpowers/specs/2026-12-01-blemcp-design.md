@@ -128,8 +128,11 @@ Changes on subscribed readings are pushed as MCP resource updates
 
 2026-12-01: the device file, the decoders, the write rules, the six tools,
 limits, read-back and the log, against an in-process stand-in (`--sim`).
-Not built: both radio backends, notifications, resource updates,
-`discover`, and the fake BlueZ for the stand-in.
+Then the macOS backend (CoreBluetooth through a small Objective-C file,
+not the bare runtime as first planned: it is what headsight does) and
+`discover`. Built, never run past the system's permission question.
+Not built: the BlueZ backend, notifications, resource updates, and the
+fake BlueZ for the stand-in.
 
 ## Testing
 

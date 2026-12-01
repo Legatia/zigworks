@@ -124,7 +124,7 @@ jobs:
             done
           }
           failed=""
-          for project in trigrep headterm headsight headsound llmcheck keygate harness; do
+          for project in trigrep headterm headsight headsound llmcheck keygate harness blemcp; do
             flags=""
             # harness's tests that start a browser run in harness-browser
             [ "$project" = harness ] && flags="-Dbrowser-tests=false"

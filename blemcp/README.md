@@ -13,11 +13,14 @@ agent ◀─MCP, stdio─▶ blemcp ──▶ radio ──▶ devices
 
 One binary, nothing beyond the Zig standard library (and libc on macOS).
 
-**State: 0.1.0-dev, and there is no radio in it yet.** Everything below
-works against made-up devices from a file (`--sim`): 23 unit tests and a
-smoke script of 23 checks, run on macOS. The two radio backends (BlueZ on
-Linux, CoreBluetooth on macOS) are not written, so blemcp has never talked
-to a real device. The design is in
+**State: 0.1.0-dev. The tools are tested against made-up devices only,
+and the Mac's Bluetooth has never been tried with a real device.** 24 unit
+tests and a smoke script of 21 checks (23 on Linux and Windows) run against
+made-up devices from a file (`--sim`). The macOS backend (CoreBluetooth)
+builds and starts, and stops where macOS has to be told that the program
+may use Bluetooth; past that point nothing has been run: no scan, no
+connection, no read, no write. There is no radio for Linux (BlueZ) or
+Windows yet. The design is in
 [the spec](../docs/superpowers/specs/2026-12-01-blemcp-design.md).
 
 ## Try it, without a radio
@@ -42,6 +45,27 @@ Log: examples/ble.log
 ```
 
 An agent starts it as `blemcp DEVICES.ini --sim SIM.ini`.
+
+## On a Mac, with real devices
+
+```
+$ ./zig-out/bin/blemcp discover          # everything in range, for you only
+7e1f0c52-…-9a41   -52 dBm  near      "Polar H10 1A2B3C4D"
+…
+$ ./zig-out/bin/blemcp check devices.ini # the listed devices, read once
+```
+
+- macOS names a device by an identifier of its own, not by its hardware
+  address, and the identifier differs from Mac to Mac. `discover` prints it;
+  put it in the file as `address`.
+- The first run makes macOS ask whether the program that started blemcp
+  (your terminal, or the agent's app) may use Bluetooth. Until that is
+  answered, blemcp says so and stops.
+- `discover` is not a tool: an agent never gets the list of what is in
+  range.
+- A device counts as here when it was heard in the last 12 seconds; `near`
+  is a signal of -60 dBm or stronger. blemcp lets go of a device 5 seconds
+  after the last call, so that other things can connect to it.
 
 ## The device file
 
@@ -116,7 +140,8 @@ write.lock = 0000a002-1212-efde-1523-785feabcd123, const, 01, state=locked
 
 ## Limits
 
-- No radio yet. See State.
+- Never run with a real device. See State.
+- A radio on macOS only.
 - Low Energy only, connecting out. No audio, no classic Bluetooth, no
   pairing: a device that needs a passkey is paired in the system's own
   settings.

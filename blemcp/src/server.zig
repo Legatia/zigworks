@@ -363,6 +363,9 @@ fn problem(e: anyerror) []const u8 {
         error.TooShort => "the device sent too few bytes",
         error.NotText => "the device sent something that isn't text",
         error.NotANumber => "the device sent something that isn't a number",
+        error.NoAnswer => "the device did not answer in time",
+        error.TooLong => "the device sent more than 512 bytes",
+        error.Failed => "the device refused, or the connection dropped",
         else => @errorName(e),
     };
 }
