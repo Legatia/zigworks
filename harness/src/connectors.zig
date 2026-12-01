@@ -198,15 +198,18 @@ test "every_directory_entry_makes_an_mcp_ini_section_harness_reads" {
     try t.expect(std.mem.indexOf(u8, find(entries, "pipedrive").?.scope, "mail-sending") == null);
     try t.expect(std.mem.indexOf(u8, find(entries, "pipedrive").?.scope, "admin") == null);
     // a client of the owner's, registered with one redirect address
-    for ([_][]const u8{ "asana", "box", "hubspot", "pagerduty", "zoom" }) |n| {
+    for ([_][]const u8{ "asana", "box", "hubspot", "pagerduty", "pagerduty-eu", "zoom" }) |n| {
         const c = find(entries, n).?;
         try t.expect(c.client_help.len > 0);
         try t.expectEqualStrings("47615", c.redirect_port);
         try t.expect(std.mem.indexOf(u8, c.client_help, "http://127.0.0.1:47615/callback") != null);
     }
     // PagerDuty and Zoom: clients with no secret, read only
-    for ([_][]const u8{ "pagerduty", "zoom" }) |n| try t.expectEqualStrings("", find(entries, n).?.client_secret);
-    try t.expect(std.mem.endsWith(u8, find(entries, "pagerduty").?.url, "?tool_groups=read-only-tools"));
+    for ([_][]const u8{ "pagerduty", "pagerduty-eu", "zoom" }) |n| try t.expectEqualStrings("", find(entries, n).?.client_secret);
+    for ([_][]const u8{ "pagerduty", "pagerduty-eu" }) |n| try t.expect(std.mem.endsWith(u8, find(entries, n).?.url, "?tool_groups=read-only-tools"));
+    // an EU account's token works only on PagerDuty's EU server
+    try t.expect(std.mem.startsWith(u8, find(entries, "pagerduty-eu").?.url, "https://mcp.eu.pagerduty.com/"));
+    try t.expectEqualStrings(find(entries, "pagerduty").?.scope, find(entries, "pagerduty-eu").?.scope);
     for ([_][]const u8{ ":write", ":update", ":delete" }) |w| try t.expect(std.mem.indexOf(u8, find(entries, "zoom").?.scope, w) == null);
     // no service that moves money: harness's money work waits
     for ([_][]const u8{ "stripe", "paypal", "square" }) |n| try t.expect(find(entries, n) == null);

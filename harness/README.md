@@ -3252,11 +3252,15 @@ if something else holds that port, the sign-in says so. What to make:
 - **PagerDuty:** an app under Integrations, Developer Tools, App
   Registration, with Scoped OAuth, *Confidential client* off (no secret)
   and read scopes. The directory's address takes the server's read-only
-  tools only.
+  tools only. An account in PagerDuty's EU region (its address ends in
+  `eu.pagerduty.com`) connects as `pagerduty-eu`: the sign-in is the
+  same, but the US server refuses an EU account's token.
 - **Zoom:** a General app at https://marketplace.zoom.us (Develop, Build
-  app) with *Use Public Client OAuth* on; give harness its public client
-  ID (no secret). harness asks for Zoom's read scopes only: no meeting is
-  made, changed or deleted.
+  app), user-managed, with *Use Public Client OAuth* on and the redirect
+  address in *PKCE OAuth Redirect URL* (the field that takes a loopback
+  address). Under Scopes, add the read scopes `harness connect zoom`
+  prints. Give harness its public client ID (no secret). harness asks
+  for Zoom's read scopes only: no meeting is made, changed or deleted.
 
 Render takes an API key instead (`harness connect render` says where):
 choose *Read only* if harness should only look.

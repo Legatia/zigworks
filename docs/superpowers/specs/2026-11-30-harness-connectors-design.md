@@ -222,7 +222,7 @@ What harness gained for them:
   of the owner's with no secret. `harness connect` asks for its ID and
   stores nothing.
 
-The directory has 66 entries now.
+The directory has 67 entries now (PagerDuty's EU server added after the first real sign-in, 2026-12-01).
 
 Rulings:
 

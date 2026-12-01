@@ -841,3 +841,9 @@ and branch, test-driven, then merged here, suite + cross builds, CI.
   - Found: Box shows a secret once, and the browser pane's copy buttons don't reach the machine's clipboard; secrets were copied in the owner's own browser. A secret's shape and a dummy token request (invalid_grant, not invalid_client) check it without showing it.
   - No tool was called on the owner's accounts; listing tools was the check.
   - Not done: PagerDuty and Zoom, and the other services harness registers itself with (no accounts).
+
+- 2026-12-01, harness connectors, PagerDuty and Zoom signed in (free accounts the owner made; same trial home):
+  - PagerDuty: a Scoped OAuth app with no secret and read access only. The sign-in worked, but the US server refused the token: the account is in PagerDuty's EU region, and its token works only on mcp.eu.pagerduty.com (same global sign-in). Added the directory entry pagerduty-eu (67 entries); signed in with it: 11 tools, all read.
+  - Zoom: a user-managed General app with public client OAuth; the loopback address goes in its PKCE OAuth Redirect URL field. 12 read scopes added by hand. Signed in: 15 tools, 14 read; capabilities_invoke_write asks, and the token has read scopes only. Settled: Zoom's MCP server takes a public client's token.
+  - Windows `zig build test`: passed (exit 0), smoke all ok; the first run stopped on a SHARING_VIOLATION inside the test runner and passed when run again.
+  - Every service in the directory with a client the owner makes has now signed in for real.
