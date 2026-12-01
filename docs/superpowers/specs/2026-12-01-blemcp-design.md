@@ -58,13 +58,13 @@ max_connect_per_hour = 30
 address = F0:99:19:AA:BB:CC
 reading.level = 0000ff01-…, u8, percent
 write.level = 0000ff01-…, u8, 0..100
-write.per_minute = 6
+writes_per_minute = 6
 
 [front_door]
 address = D0:03:DF:11:22:33
 guarded = true                      ; every write asks a person
 reading.state = 0000a001-…, map, 0=locked 1=unlocked
-write.lock = 0000a002-…, const, 01
+write.lock = 0000a002-…, const, 01, state=locked   ; what should read back
 ```
 
 - Standard readings are built in by name and decode themselves: `battery`
@@ -123,6 +123,13 @@ Changes on subscribed readings are pushed as MCP resource updates
   not the hardware address, so `discover` prints the identifier to put in
   the file. The first run shows the system's Bluetooth permission prompt for
   the terminal or app that started blemcp; that is the owner's click.
+
+## Built so far
+
+2026-12-01: the device file, the decoders, the write rules, the six tools,
+limits, read-back and the log, against an in-process stand-in (`--sim`).
+Not built: both radio backends, notifications, resource updates,
+`discover`, and the fake BlueZ for the stand-in.
 
 ## Testing
 

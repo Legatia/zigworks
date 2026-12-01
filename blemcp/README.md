@@ -1,0 +1,131 @@
+# blemcp
+
+Nearby Bluetooth Low Energy devices as a few named, allowlisted tools for an
+AI agent, over MCP on stdio. A device file lists the devices the agent may
+see and, for each, which readings it gets under which names and what it may
+write. The agent asks for `ble_read strap` and gets "heart_rate: 62 bpm". It
+never scans the room and never sees raw bytes unless the file says so.
+
+```
+agent ◀─MCP, stdio─▶ blemcp ──▶ radio ──▶ devices
+       allowlist, named readings, limits, read-back, one log line per call
+```
+
+One binary, nothing beyond the Zig standard library (and libc on macOS).
+
+**State: 0.1.0-dev, and there is no radio in it yet.** Everything below
+works against made-up devices from a file (`--sim`): 23 unit tests and a
+smoke script of 23 checks, run on macOS. The two radio backends (BlueZ on
+Linux, CoreBluetooth on macOS) are not written, so blemcp has never talked
+to a real device. The design is in
+[the spec](../docs/superpowers/specs/2026-12-01-blemcp-design.md).
+
+## Try it, without a radio
+
+```
+$ zig build -Doptimize=ReleaseSafe
+$ ./zig-out/bin/blemcp check examples/devices.ini --sim examples/sim.ini
+3 devices. Made-up devices (--sim).
+strap (c4:7c:8d:12:34:56, should call itself "Polar H10"): near
+  reads heart_rate: 62 bpm
+  reads battery: 90 %
+  at most 30 connections an hour
+desk_lamp (f0:99:19:aa:bb:cc): in range
+  reads level: 20 percent
+  may write level 0..100
+  at most 60 connections an hour, 3 writes a minute
+front_door (d0:03:df:11:22:33, guarded): near
+  reads state: unlocked
+  may write lock, then state should read locked
+  at most 60 connections an hour, 6 writes a minute
+Log: examples/ble.log
+```
+
+An agent starts it as `blemcp DEVICES.ini --sim SIM.ini`.
+
+## The device file
+
+```ini
+[blemcp]
+log = ble.log                       ; one line per tool call; beside this file
+
+[strap]
+address = C4:7C:8D:12:34:56
+name = Polar H10                    ; what it should call itself, checked
+reading.heart_rate = heart_rate     ; a standard reading
+reading.battery = battery
+max_connect_per_hour = 30           ; default 60
+
+[desk_lamp]
+address = F0:99:19:AA:BB:CC
+reading.level = 0000ff01-1212-efde-1523-785feabcd123, u8, percent
+write.level = 0000ff01-1212-efde-1523-785feabcd123, u8, 0..100
+writes_per_minute = 3               ; default 6
+
+[front_door]
+address = D0:03:DF:11:22:33
+guarded = true                      ; every write asks a person
+reading.state = 0000a001-1212-efde-1523-785feabcd123, map, 0=locked 1=unlocked
+write.lock = 0000a002-1212-efde-1523-785feabcd123, const, 01, state=locked
+```
+
+- **Standard readings**, by name: `battery`, `heart_rate`, `temperature`,
+  `humidity`, `pressure`, `body_temperature`, `weight`, `device_name`,
+  `manufacturer`, `firmware`.
+- **Your own readings:** `UUID, format, unit`. Formats: `u8`, `u16le`,
+  `s16le`, `u32le`, `f32le`, `utf8`, `map`, `hex`. A number before the unit
+  is a scale (`s16le, 0.1 °C`). A `map` gives its words (`0=locked
+  1=unlocked`). `hex` shows the bytes; nothing is raw unless you ask for it
+  here.
+- **Writes:** `UUID, u8|u16le|s16le, MIN..MAX`, or `UUID, const, HEX` for a
+  fixed command. A fourth part, `reading=word`, says what a reading should
+  show once the write took.
+- A UUID is the four hex digits of a standard one (`2a19`) or all 36
+  characters.
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `ble_devices` | The listed devices: in range or not, what each reads, what may be written. |
+| `ble_read` | One reading or all of a device's, decoded. |
+| `ble_nearby` | `near`, `in range` or `not seen`. Signal strength is rough; this is not a distance. |
+| `ble_wait` | Waits until a reading changes or meets a condition, for at most 300 s. |
+| `ble_write` | A listed write on a device that is not guarded, read back afterwards. |
+| `ble_guarded` | The same for a guarded device. Marked so the client asks a person every time. |
+
+## What holds
+
+- **Only listed devices exist.** A name that isn't in the file gets "no
+  device called …".
+- **The name is a check.** If what answers at a device's address calls
+  itself something else than the file says, blemcp refuses it. Names can
+  be copied, so this catches a mix-up, not an attacker.
+- **What a device says is data.** Names and text readings reach the agent
+  in quotes, on one line, cut to 64 bytes, with control and direction
+  characters replaced.
+- **A write outside its range is refused before anything is sent**, and so
+  is a number that isn't whole.
+- **Read-back.** After a write, the reading the file names (or the one on
+  the same characteristic) is read. "It took", "it did not take" and "sent,
+  nothing reads it back" are three different answers.
+- **Limits per device:** connections per hour and writes per minute. Past
+  them the call is refused with when to try again. `ble_nearby` is not a
+  connection.
+- **One log line per call**, refusals included.
+
+## Limits
+
+- No radio yet. See State.
+- Low Energy only, connecting out. No audio, no classic Bluetooth, no
+  pairing: a device that needs a passkey is paired in the system's own
+  settings.
+- `ble_wait` polls; it does not yet use the device's notifications, and
+  changes are not pushed as MCP resources.
+- Windows is not planned for 0.1.
+- The standard decoders are tested against values worked out by hand from
+  the Bluetooth specifications, not against recordings of real devices.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
