@@ -1,0 +1,157 @@
+# blemcp: Bluetooth devices as tools for an agent
+
+2026-12-01. First piece of the "Reach" line: agents that reach what is not on
+the internet. Texts and calls through an old phone are a later, separate spec.
+
+Choices I made without asking are marked **Call**.
+
+## What it is
+
+Nearby Bluetooth Low Energy devices as a few named, allowlisted tools for an
+AI agent, over MCP on stdio. A device file lists the devices the agent may
+see and, for each, which readings it gets under which names and what it may
+write. The agent asks for `ble_read strap heart_rate` and gets
+"heart_rate: 62 bpm". It never scans the room and never sees raw bytes unless
+the file says so.
+
+```
+agent ◀─MCP, stdio─▶ blemcp ──BlueZ (D-Bus)────▶ adapter ──▶ devices
+                        │   └─CoreBluetooth────▶ adapter ──▶ devices
+       allowlist, named readings, limits, read-back, one log line per call
+```
+
+Same shape as homemcp and canmcp, on purpose: one binary, a file the owner
+writes, a stand-in to test against, the Zig standard library and nothing
+else (libc and the Objective-C runtime on macOS).
+
+## Scope of 0.1
+
+In:
+- BLE only, as a central: connect to a listed device, read a characteristic,
+  subscribe to notifications, write where the file allows.
+- Devices that need no pairing, or that the operating system has already
+  paired. **Call:** blemcp does not pair. Pairing with a passkey is the
+  owner's act in the system's own Bluetooth settings.
+- Presence: whether a listed device is in range, and roughly how near.
+
+Out, for later:
+- Classic Bluetooth (audio, serial ports, file transfer).
+- Acting as a peripheral, advertising, beacons we send.
+- Windows. **Call:** Linux and macOS first. Windows needs WinRT, which is a
+  large job from Zig and gets its own plan.
+- Firmware updates, bonding management, anything that changes a device's
+  own settings.
+
+## The device file
+
+INI, like homemcp's home file. Secrets never go in it.
+
+```ini
+[strap]
+address = C4:7C:8D:12:34:56        ; or, on macOS, the system's identifier
+name = Polar H10                    ; shown to the agent, and a check on connect
+reading.heart_rate = heart_rate     ; a standard reading, see below
+reading.battery = battery
+max_connect_per_hour = 30
+
+[desk_lamp]
+address = F0:99:19:AA:BB:CC
+reading.level = 0000ff01-…, u8, percent
+write.level = 0000ff01-…, u8, 0..100
+write.per_minute = 6
+
+[front_door]
+address = D0:03:DF:11:22:33
+guarded = true                      ; every write asks a person
+reading.state = 0000a001-…, map, 0=locked 1=unlocked
+write.lock = 0000a002-…, const, 01
+```
+
+- Standard readings are built in by name and decode themselves: `battery`
+  (0x2A19), `heart_rate` (0x2A37), `temperature` (0x2A6E), `humidity`
+  (0x2A6F), `pressure` (0x2A6D), `body_temperature` (0x2A1C),
+  `weight` (0x2A9D), `device_name`, `manufacturer`, `firmware`.
+- Custom readings name a characteristic UUID, a format (`u8`, `u16le`,
+  `s16le`, `u32le`, `f32le`, `utf8`, `map`, `hex`) and a unit or scale.
+- A write names a UUID, a format and the range or fixed value allowed. A
+  write outside the range is refused before anything is sent.
+- **Call:** `hex` readings (raw bytes) exist but must be asked for per
+  reading; nothing is raw by default.
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `ble_devices` | The listed devices, each with its readings, what may be written, and whether it is in range now. |
+| `ble_read` | One device, one or more readings, decoded. Connects, reads, disconnects unless subscribed. |
+| `ble_wait` | Waits until a condition on a reading holds (`heart_rate > 150`) or a time limit passes. Uses notifications where the device offers them. |
+| `ble_nearby` | Whether a listed device is in range, as `near`, `in range` or `not seen`, with when it was last seen. No distances: signal strength is too rough to promise metres. |
+| `ble_write` | A listed write on a device that is not guarded. Reads the value back afterwards and says whether it took. |
+| `ble_guarded` | The same for a guarded device. The tool is annotated so the client asks a person every time, as homemcp's guarded tool is. |
+
+Changes on subscribed readings are pushed as MCP resource updates
+(`ble://strap/heart_rate`), so harness can fire a trigger from them.
+
+## Rules that hold everywhere
+
+- **Only listed devices exist.** A scan sees every neighbour's device; the
+  agent is told about none of them. `blemcp discover` on the command line
+  lists everything in range, for the owner writing the file, and is not a
+  tool.
+- **The name is a check.** If a listed address answers with a different
+  name than the file says, blemcp refuses the device and says so. It is a
+  weak check (names can be copied) and the README says that.
+- **Limits per device:** connects per hour, writes per minute. Past the
+  limit the call is refused with when it may be tried again.
+- **Read-back:** after every write, the matching reading is read and
+  compared. "Sent" and "took" are reported apart.
+- **One log line per call**, to a file the owner picks: time, tool, device,
+  reading or write, result. Values of readings are logged; that file is the
+  owner's.
+- **Nothing is cached as truth.** A reading older than the call says how old
+  it is.
+
+## Platforms
+
+- **Linux:** BlueZ over D-Bus, spoken directly on the system bus socket.
+  **Call:** no libdbus; the wire format is small enough to write, and it
+  keeps the "standard library only" rule. Needs the user to be allowed to
+  use Bluetooth (the `bluetooth` group or a polkit rule); `blemcp check`
+  says which is missing.
+- **macOS:** CoreBluetooth through the Objective-C runtime, as headsight
+  reaches Apple's capture APIs. macOS identifies devices by its own UUID,
+  not the hardware address, so `discover` prints the identifier to put in
+  the file. The first run shows the system's Bluetooth permission prompt for
+  the terminal or app that started blemcp; that is the owner's click.
+
+## Testing
+
+- **Unit tests:** the INI reader, every decoder against the Bluetooth SIG's
+  example values, ranges and limits, the condition parser, the D-Bus
+  message encoder and decoder against recorded messages.
+- **`blemcp-sim`:** a stand-in that plays a made-up set of devices (a
+  strap, a lamp, a lock, a thermometer) at the transport boundary: a fake
+  BlueZ on a private D-Bus socket on Linux, and an in-process backend on
+  macOS. A smoke script runs every tool against it, including refusals,
+  limits, a write that does not take, and a device that answers with the
+  wrong name.
+- **What this does not test:** a radio. I cannot run real Bluetooth
+  hardware. 0.1 will say so in its README, as homemcp does, until the owner
+  has tried it with a real device.
+
+## With harness
+
+- Added like the other MCP servers: `harness mcp add ble -- blemcp serve
+  devices.ini`. Guarded writes surface as harness's approval buttons.
+- **Later, own spec:** proximity as a condition in the gate ("only while my
+  phone is `near`"). It needs a decision on what counts as the owner's
+  device and what happens when it is not seen, and should not be folded in
+  here.
+- **Later, own spec:** devices of one owner finding each other for the
+  router. Different problem (both ends are ours), same radio code.
+
+## Not decided here
+
+- Texts and calls through an old Android phone as a gateway.
+- Voice calls by the agent. The rules on automated calls, disclosure and
+  recording differ by country and have not been checked.
