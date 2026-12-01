@@ -288,3 +288,9 @@ body { background-image: linear-gradient(rgba(255,255,255,0.022) 1px, transparen
 .sub { margin-top: 48px; margin-bottom: 16px; }
 #harness .desk { margin-top: 8px; }
 @media (max-width: 759px) { .stage.lab .status { display: none; } }
+
+.block .big { font-family: var(--display); font-weight: 500; font-size: clamp(1.6rem, 1rem + 2.6vw, 2.9rem); line-height: 1.16; color: var(--text); max-width: 26ch; text-wrap: balance; }
+.pillars { margin-top: 48px; display: grid; gap: 0; border-top: 1px solid var(--line); }
+.pillars li { padding: 24px 0; border-bottom: 1px solid var(--line); }
+.pillars h3 { font-size: 1.5rem; color: var(--cyan); }
+@media (min-width: 860px) { .pillars { grid-template-columns: repeat(3, minmax(0, 1fr)); } .pillars li { padding: 28px 32px 28px 0; } .pillars li + li { padding-left: 32px; border-left: 1px solid var(--line); } }

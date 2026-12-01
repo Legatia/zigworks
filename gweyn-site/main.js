@@ -197,7 +197,7 @@ if (!still) {
     }
   });
   for (const group of document.querySelectorAll('.block')) {
-    const items = group.querySelectorAll(':scope > h2, :scope > p, :scope > div > h2, :scope > div > h3, :scope > div > p, .does > div, .facts li, .people li, .flow, .install, .state, .rail .tag, [data-count]');
+    const items = group.querySelectorAll(':scope > h2, :scope > p, .pillars li, :scope > div > h2, :scope > div > h3, :scope > div > p, .does > div, .facts li, .people li, .flow, .install, .state, .rail .tag, [data-count]');
     let i = 0;
     for (const el of items) {
       if (!el.matches('.tag, [data-count]')) { el.classList.add('rv'); el.style.setProperty('--i', String(i++ % 8)); }
