@@ -55,7 +55,9 @@
     </div>
     <ul class="index" aria-label="Lines of research">
       <li><a href="#r-operation"><b>Machine operation</b><span>5</span></a></li>
-      <li><a href="#r-authority"><b>Delegated authority</b><span>4</span></a></li>
+      <li><a href="#r-authority"><b>Delegated authority</b><span>5</span></a></li>
+      <li><a href="#r-local"><b>Local intelligence</b><span>4</span></a></li>
+      <li><a href="#r-models"><b>Personal models</b><span>3</span></a></li>
       <li><a href="#r-world"><b>The physical world</b><span>6</span></a></li>
       <li><a href="#r-presence"><b>Presence</b><span>2</span></a></li>
       <li><a href="#r-verification"><b>Model verification</b><span>1</span></a></li>
@@ -67,14 +69,14 @@
     <div class="rail" data-rail aria-hidden="true"><span class="tag">#thesis</span><span>why we exist</span><i class="beam"></i><i class="tip"></i></div>
     <p class="big">AI is arriving in every machine. Who it answers to is still open. We build so the answer is the person who owns it.</p>
     <ul class="pillars">
-      <li><h3>Own it</h3><p>Your intelligence runs on your computer, with your keys. Its memory and its log stay there, and the model behind it is the one you choose, local or hosted.</p></li>
+      <li><h3>Own it</h3><p>Your intelligence runs on the devices you already own, with your keys. Its memory and its log stay there, and the model behind it is the one you choose, local or hosted.</p></li>
       <li><h3>Command it</h3><p>Everything it does passes a gate you set and lands in a log you can read. What can't be undone waits for your yes.</p></li>
       <li><h3>Put it to work</h3><p>It operates your computer, your home, your car and your accounts, within the limits you gave it, while you get on with your life.</p></li>
     </ul>
   </section>
 
   <section class="frame block" id="research">
-    <div class="rail" data-rail aria-hidden="true"><span class="tag">#research</span><span>6 lines of work</span><i class="beam"></i><i class="tip"></i></div>
+    <div class="rail" data-rail aria-hidden="true"><span class="tag">#research</span><span>8 lines of work</span><i class="beam"></i><i class="tip"></i></div>
     <h2>Research programme</h2>
     <p class="intro">Each line is a question, what we have built to answer it, and what is still open.</p>
     <p class="legend"><span class="st rel">released</span> a tagged build <span class="st">source</span> in the repository, built from source <span class="st open">open</span> not built yet</p>
@@ -97,7 +99,27 @@
           <li><a href="https://github.com/Legatia/zigworks/tree/main/harness">harness: the gate and the log</a><span class="st rel">released 0.4.1</span></li>
           <li><a href="https://github.com/Legatia/zigworks/tree/main/keygate">keygate</a><span class="st ">source</span></li>
           <li><span>Proving a fact about your data on your device, without sending the data</span><span class="st open">open</span></li>
+          <li><span>A signed receipt for every action: what was asked, under which grant, what was done, and what the system showed afterwards</span><span class="st open">open</span></li>
           <li><span>Two people's agents settling something, with both gates in force</span><span class="st open">open</span></li>
+        </ul>
+      </article>
+      <article class="line" id="r-local">
+        <h3>Local intelligence</h3>
+        <div><p class="q">No new machine. Your agent runs on what you already own.</p><p>Control stays on the device. The thinking happens on the nearest machine you trust: this one, another you own, one your household shares, and only then a hosted model.</p></div>
+        <ul class="arts">
+          <li><a href="https://github.com/Legatia/zigworks/tree/main/harness">harness: one 8 MB program for macOS, Linux and Windows</a><span class="st rel">released 0.4.1</span></li>
+          <li><span>A router that decides, task by task, where the thinking happens</span><span class="st open">open</span></li>
+          <li><span>Pairing your own devices with no account in between</span><span class="st open">open</span></li>
+          <li><span>A filter that takes private details out of what goes to a hosted model</span><span class="st open">open</span></li>
+        </ul>
+      </article>
+      <article class="line" id="r-models">
+        <h3>Personal models</h3>
+        <div><p class="q">A model that knows you, trained on your own devices, that never leaves them.</p><p>A hierarchy of models. A small one, trained locally on your data, keeps what is private. Larger ones, at home or hosted, ask it questions and never read the data themselves.</p></div>
+        <ul class="arts">
+          <li><span>A memory model trained on the owner's devices, on the owner's data</span><span class="st open">open</span></li>
+          <li><span>Large models that question the small one instead of reading your files</span><span class="st open">open</span></li>
+          <li><span>A hierarchy across your devices, each model doing what it is sized for</span><span class="st open">open</span></li>
         </ul>
       </article>
       <article class="line" id="r-world">
