@@ -175,7 +175,7 @@ pub const Server = struct {
         };
         if (this_hour >= c.max_per_hour) return s.finish(a, id, tool, c.name, "refused", try std.fmt.allocPrint(a, "{s} gets at most {d} texts an hour; try again in {d} min", .{ c.name, c.max_per_hour, @divFloor(hour_ms - (now - oldest_hour) + 59_999, 60_000) }), true);
         if (s.sent.items.len >= s.cfg.max_per_day) return s.finish(a, id, tool, c.name, "refused", try std.fmt.allocPrint(a, "at most {d} texts a day in all; the next may go in {d} h", .{ s.cfg.max_per_day, @divFloor(day_ms - (now - s.sent.items[0].at_ms) + hour_ms - 1, hour_ms) }), true);
-        s.phone.send(a, c.number, body) catch |e| return s.finish(a, id, tool, c.name, "failed", try std.fmt.allocPrint(a, "the text to {s} was not sent: {s}", .{ c.name, problem(e) }), true);
+        s.phone.send(a, c.number, body, c.imessage) catch |e| return s.finish(a, id, tool, c.name, "failed", try std.fmt.allocPrint(a, "the text to {s} was not sent: {s}", .{ c.name, problem(e) }), true);
         try s.sent.append(s.gpa, .{ .at_ms = now, .contact = ci });
         return s.finish(a, id, tool, c.name, "sent", try std.fmt.allocPrint(a, "The phone took the text to {s}. Whether it was delivered is not known.", .{c.name}), false);
     }
@@ -293,6 +293,10 @@ pub fn problem(e: anyerror) []const u8 {
         error.Unauthorized => "the phone refused the user name and password",
         error.GatewayRefused => "the phone's app refused",
         error.NotAnInbox => "the phone answered with something that isn't a list of texts",
+        error.MayNotReadMessages => "this program may not read Messages' texts: the app that starts smsmcp needs Full Disk Access (System Settings, Privacy & Security)",
+        error.MayNotControlMessages => "this program may not tell Messages to send: allow it under System Settings, Privacy & Security, Automation",
+        error.MessagesRefused => "Messages did not send it (is the iPhone forwarding text messages to this Mac, and is the number reachable that way?)",
+        error.MessagesUnreachable => "Messages could not be reached on this Mac",
         else => @errorName(e),
     };
 }
@@ -417,6 +421,7 @@ test "a_text_goes_only_to_a_listed_contact_through_the_right_tool" {
     defer r.done();
     try r.expect("sms_send", "{\"contact\":\"plumber\",\"text\":\"Is Thursday 9:00 still fine?\"}", false, "The phone took the text to plumber. Whether it was delivered is not known.");
     try testing.expectEqualStrings("+48601222333", r.sim.sent.items[0].sender);
+    try testing.expectEqualStrings("sms", r.sim.sent.items[0].id);
     try testing.expectEqualStrings("Is Thursday 9:00 still fine?", r.sim.sent.items[0].text);
     try r.expect("sms_send", "{\"contact\":\"mum\",\"text\":\"hi\"}", true, "mum is texted only after asking a person: use sms_guarded");
     try r.expect("sms_guarded", "{\"contact\":\"plumber\",\"text\":\"hi\"}", true, "plumber needs no asking: use sms_send");

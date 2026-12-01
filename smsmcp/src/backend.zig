@@ -14,13 +14,14 @@ pub const Message = struct { id: []const u8, sender: []const u8, text: []const u
 
 pub const Backend = struct {
     ctx: *anyopaque,
-    sendFn: *const fn (*anyopaque, Allocator, []const u8, []const u8) anyerror!void,
+    sendFn: *const fn (*anyopaque, Allocator, []const u8, []const u8, bool) anyerror!void,
     inboxFn: *const fn (*anyopaque, Allocator) anyerror![]Message,
     aboutFn: *const fn (*anyopaque) []const u8,
 
     /// Hands the text to the phone. That the phone took it is all this says.
-    pub fn send(b: Backend, a: Allocator, number: []const u8, body: []const u8) !void {
-        return b.sendFn(b.ctx, a, number, body);
+    /// `imessage`: as an iMessage, where the phone is a Mac's Messages app.
+    pub fn send(b: Backend, a: Allocator, number: []const u8, body: []const u8, imessage: bool) !void {
+        return b.sendFn(b.ctx, a, number, body, imessage);
     }
     /// The most recent texts the phone holds, newest first.
     pub fn inbox(b: Backend, a: Allocator) ![]Message {
@@ -83,7 +84,7 @@ pub const Gateway = struct {
         return g.where;
     }
 
-    fn sendFn(ctx: *anyopaque, a: Allocator, number: []const u8, body: []const u8) anyerror!void {
+    fn sendFn(ctx: *anyopaque, a: Allocator, number: []const u8, body: []const u8, _: bool) anyerror!void {
         const g: *Gateway = @ptrCast(@alignCast(ctx));
         const ans = try http.fetch(&g.client, a, .{
             .path = "/message",
@@ -169,14 +170,14 @@ pub const Sim = struct {
         return "a made-up phone (--sim)";
     }
 
-    fn sendFn(ctx: *anyopaque, _: Allocator, number: []const u8, body: []const u8) anyerror!void {
+    fn sendFn(ctx: *anyopaque, _: Allocator, number: []const u8, body: []const u8, imessage: bool) anyerror!void {
         const s: *Sim = @ptrCast(@alignCast(ctx));
         if (s.fail_next) {
             s.fail_next = false;
             return error.GatewayRefused;
         }
         const a = s.arena.allocator();
-        try s.sent.append(a, .{ .id = "", .sender = try a.dupe(u8, number), .text = try a.dupe(u8, body), .at = "" });
+        try s.sent.append(a, .{ .id = if (imessage) "imessage" else "sms", .sender = try a.dupe(u8, number), .text = try a.dupe(u8, body), .at = "" });
     }
 
     fn inboxFn(ctx: *anyopaque, a: Allocator) anyerror![]Message {
@@ -240,6 +241,6 @@ test "the_made_up_phone_keeps_what_was_sent" {
     defer arena_state.deinit();
     const b = s.backend();
     try testing.expectEqual(@as(usize, 4), (try b.inbox(arena_state.allocator())).len);
-    try b.send(arena_state.allocator(), "+48600100200", "ok");
+    try b.send(arena_state.allocator(), "+48600100200", "ok", false);
     try testing.expectEqualStrings("ok", s.sent.items[0].text);
 }

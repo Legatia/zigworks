@@ -6,15 +6,18 @@ const build_options = @import("build_options");
 const config = @import("config.zig");
 const backend = @import("backend.zig");
 const server = @import("server.zig");
+const messages = @import("messages.zig");
+const builtin = @import("builtin");
 
 const usage =
     \\usage: smsmcp CONTACTS.ini [--sim SIM.ini]        serve MCP on stdin and stdout (what an agent starts)
     \\       smsmcp check CONTACTS.ini [--sim SIM.ini]  read the contact file and ask the phone for its texts
     \\       smsmcp version
     \\
-    \\The phone runs the app "SMS Gateway for Android" with its local server
-    \\started. The user name and password the app shows come from the
-    \\environment, never from the file: SMS_GATEWAY_USER, SMS_GATEWAY_PASSWORD.
+    \\The phone is an Android one running the app "SMS Gateway for Android"
+    \\with its local server started (the user name and password it shows come
+    \\from the environment: SMS_GATEWAY_USER, SMS_GATEWAY_PASSWORD), or, with
+    \\phone = messages, this Mac's Messages app and the iPhone behind it.
     \\--sim plays a phone from a file instead (see examples/).
     \\
 ;
@@ -51,6 +54,13 @@ pub fn main(init: std.process.Init) !u8 {
         sim = backend.Sim.init(init.gpa, body, &bad) catch
             return fail(io, try std.fmt.allocPrint(a, "smsmcp: {s} line {d}: not a made-up text (see examples/sim.ini)\n", .{ sp, bad }), 1);
         break :blk sim.?.backend();
+    } else if (cfg.messages) blk: {
+        if (builtin.os.tag != .macos) return fail(io, "smsmcp: phone = messages is this Mac's Messages app, and this is not a Mac\n", 1);
+        const env = init.environ_map;
+        const db = env.get("SMSMCP_MESSAGES_DB") orelse try std.fs.path.join(a, &.{ env.get("HOME") orelse return fail(io, "smsmcp: HOME is not set\n", 1), "Library/Messages/chat.db" });
+        const m = try a.create(messages.Messages);
+        m.* = .{ .io = io, .db = db, .osascript = env.get("SMSMCP_OSASCRIPT") orelse "/usr/bin/osascript", .sqlite = "/usr/bin/sqlite3" };
+        break :blk m.backendOf();
     } else blk: {
         if (cfg.gateway.len == 0) return fail(io, "smsmcp: the file names no phone: [smsmcp] gateway = http://PHONE:8080 (or use --sim SIM.ini)\n", 1);
         const user = init.environ_map.get("SMS_GATEWAY_USER") orelse "";
@@ -114,4 +124,5 @@ test {
     _ = @import("ini.zig");
     _ = @import("jv.zig");
     _ = @import("when.zig");
+    _ = @import("messages.zig");
 }

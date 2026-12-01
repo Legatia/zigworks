@@ -69,6 +69,46 @@ check "the log has no text in it" '! grep -q "On my way\|Thursday" "$T/sms.log"'
 } | "$B" "$T/contacts.ini" --sim "$T/sim.ini" >"$T/out2" 2>&1
 check "limits survive a restart" 'grep -q "took the text to plumber" "$T/out2" && grep -q "plumber gets at most 2 texts an hour" "$T/out2"'
 
+# This Mac's Messages app as the phone: against a made-up database laid out
+# like Messages' own, and a stand-in for osascript that writes down what it
+# was asked. Messages itself is not touched.
+if [ "$(uname -s)" = Darwin ] && command -v sqlite3 >/dev/null; then
+	sqlite3 "$T/chat.db" <<'SQL'
+CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT);
+CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, style INTEGER);
+CREATE TABLE message (ROWID INTEGER PRIMARY KEY, text TEXT, attributedBody BLOB, handle_id INTEGER, is_from_me INTEGER, item_type INTEGER, date INTEGER);
+CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);
+INSERT INTO handle VALUES (1, '+48600100200'), (2, '+48999000111'), (3, '+48601222333');
+INSERT INTO chat VALUES (1, 45), (2, 45), (3, 43), (4, 45);
+-- 2026-12-01 09:02:00 UTC is 817808520 s after 2001-01-01
+INSERT INTO message VALUES (1, 'See you at 5', NULL, 1, 0, 0, 817808520000000000);
+INSERT INTO message VALUES (2, 'You have won', NULL, 2, 0, 0, 817808400000000000);
+INSERT INTO message VALUES (3, 'said in a group', NULL, 1, 0, 0, 817808300000000000);
+INSERT INTO message VALUES (4, 'my own text', NULL, 1, 1, 0, 817808200000000000);
+INSERT INTO message VALUES (5, NULL, X'040B73747265616D7479706564848484084E53537472696E67019484012B1054687572736461792069732066696E658684', 3, 0, 0, 817808100000000000);
+INSERT INTO chat_message_join VALUES (1, 1), (2, 2), (3, 3), (1, 4), (4, 5);
+SQL
+	printf '#!/bin/sh\n# what Messages would have been told\nshift 2\nprintf "%%s|%%s|%%s\\n" "$1" "$2" "$3" >>"%s/told"\n' "$T" >"$T/osascript"
+	chmod +x "$T/osascript"
+	sed 's|^gateway = .*|phone = messages|; s|^log = .*|log = mac.log|' examples/contacts.ini >"$T/mac.ini"
+	printf '\n[contact friend]\nnumber = +48 602 333 444\nvia = imessage\nask = false\n' >>"$T/mac.ini"
+	SMSMCP_MESSAGES_DB="$T/chat.db" "$B" check "$T/mac.ini" >"$T/mcheck" 2>&1
+	check "Messages: check reads the made-up database" 'grep -q "The phone: this Mac.s Messages app" "$T/mcheck" && grep -q "^mum (+48600100200).*1 of the phone.s latest 3 texts" "$T/mcheck"'
+	{
+		call sms_inbox '{}'
+		call sms_send '{"contact":"plumber","text":"Is Thursday 9:00 still fine?"}'
+		call sms_send '{"contact":"friend","text":"Coffee?"}'
+	} | SMSMCP_MESSAGES_DB="$T/chat.db" SMSMCP_OSASCRIPT="$T/osascript" "$B" "$T/mac.ini" >"$T/mout" 2>&1
+	check "Messages: a one-to-one text is shown" 'grep -q "mum, 2026-12-01 [0-9][0-9]:02: \\\\\"See you at 5\\\\\"" "$T/mout"'
+	check "Messages: words kept in attributedBody are read" 'grep -q "plumber, 2026-12-01 [0-9:]*: \\\\\"Thursday is fine\\\\\"" "$T/mout"'
+	check "Messages: group texts, my own and strangers are not shown" '! grep -q "said in a group\|my own text\|You have won" "$T/mout" && grep -q "1 text from numbers not in the file" "$T/mout"'
+	check "Messages: a text is sent as SMS to the number" 'grep -q "^+48601222333|Is Thursday 9:00 still fine?|sms$" "$T/told"'
+	check "Messages: a contact marked so is sent an iMessage" 'grep -q "^+48602333444|Coffee?|imessage$" "$T/told"'
+	SMSMCP_MESSAGES_DB="$T/none.db" "$B" check "$T/mac.ini" >"$T/mnone" 2>&1
+	rc=$?
+	check "Messages: a database that can't be read is said plainly" '[ $rc -eq 1 ] && grep -q "may not read Messages\|isn.t a list of texts" "$T/mnone"'
+fi
+
 if ! command -v python3 >/dev/null; then
 	echo "# python3 missing: the checks against the stand-in phone were skipped"
 	echo "# $n checks"

@@ -11,18 +11,34 @@ agent ◀─MCP, stdio─▶ smsmcp ──HTTP, your network──▶ an Android
        contacts by name, limits, codes hidden, a log of who and when
 ```
 
-The phone is one you already have, running the open-source app
-[SMS Gateway for Android](https://github.com/capcom6/android-sms-gateway)
-(Apache-2.0, not ours) with its local server started. smsmcp talks to the
-phone directly over your own network; nothing goes through a service.
+The phone is one you already have, reached in one of two ways:
+
+- **An iPhone, through this Mac.** The Mac's Messages app sends and
+  receives the iPhone's text messages once Text Message Forwarding is on.
+  smsmcp tells Messages to send, and reads Messages' own database.
+- **An Android phone**, running the open-source app
+  [SMS Gateway for Android](https://github.com/capcom6/android-sms-gateway)
+  (Apache-2.0, not ours) with its local server started. smsmcp talks to it
+  directly over your own network.
+
+Either way nothing goes through a service.
 
 One binary, nothing beyond the Zig standard library (and libc on macOS).
 
-**State: 0.1.0-dev, never run with a real phone.** 21 unit tests and a
-smoke script of 24 checks, run on macOS: against a made-up phone from a
-file, and over HTTP against `scripts/phone.py`, a stand-in written from the
-app's documentation. It has not talked to the app itself, so anything the
-documentation leaves out or gets wrong is untested. See [Limits](#limits).
+**State: 0.1.0-dev, never run with a real phone or with Messages.** 23
+unit tests and a smoke script of 31 checks, run on macOS:
+
+- against a made-up phone from a file;
+- over HTTP against `scripts/phone.py`, a stand-in written from the Android
+  app's documentation, never against the app itself;
+- for the Mac: against a made-up database laid out the way I understand
+  Messages' own to be, and a stand-in for `osascript`. The script that
+  tells Messages to send compiles against the Messages app on this Mac. It
+  has never been run, no text has been sent, and the real database has
+  never been read: both need the owner's permission in System Settings.
+
+Anything the documentation, or my understanding of Messages' database,
+gets wrong is untested. See [Limits](#limits).
 
 ## Try it, without a phone
 
@@ -37,7 +53,24 @@ bank (+48225550011): asks a person first, at most 6 an hour, login codes shown; 
 Log: examples/sms.log
 ```
 
-## With a phone
+## With an iPhone, on a Mac
+
+1. On the iPhone: Settings, Messages, Text Message Forwarding, and turn
+   this Mac on. Without it Messages on the Mac can only send iMessages.
+2. In the contact file: `phone = messages` in `[smsmcp]`, and no `gateway`.
+3. Two permissions for the program that starts smsmcp (your terminal, or
+   the agent's app), both under System Settings, Privacy & Security:
+   - **Automation, Messages**, to send. macOS asks the first time.
+   - **Full Disk Access**, to read incoming texts. This is a broad
+     permission: it opens far more than texts to that program. Without it
+     sending still works and reading says why it can't.
+4. `smsmcp check contacts.ini`.
+
+A contact with `via = imessage` is sent an iMessage instead of a text
+message. Only one-to-one conversations are read: what a contact wrote in a
+group is not shown.
+
+## With an Android phone
 
 1. Install SMS Gateway for Android on the phone, turn on Local Server and
    start it. The app shows an address, a user name and a password.
@@ -98,7 +131,13 @@ codes = show                         ; its login codes are shown; default hide
 
 ## Limits
 
-- Never run with the real app or a real phone. See State.
+- Never run with the real app, a real phone or Messages. See State.
+- **Messages' database is not a public interface.** Apple changes it
+  between systems. Reading words kept in `attributedBody`, telling
+  one-to-one chats from groups, and the times are from what is generally
+  known about its layout, checked only against a database I made up.
+- **On a Mac, sending is as you.** The text leaves from your own number
+  and appears in your Messages like any you wrote.
 - **Delivery is not known.** smsmcp does not ask the phone whether a text
   arrived: how to ask in local mode was not in the documentation read.
 - **Texts may be cut.** The app's inbox list gives a field called
@@ -109,7 +148,8 @@ codes = show                         ; its login codes are shown; default hide
   network you trust.
 - **A sender without a country code is matched by its last digits**, seven
   or more. Two contacts whose numbers end alike could be confused.
-- **Android only.** iPhones do not let apps send or read texts.
+- **An iPhone only through a Mac.** iPhones do not let apps send or read
+  texts; the Mac's Messages app is the way in.
 - No calls, no pictures (MMS), no group texts, one phone.
 - Waiting polls the phone every 5 seconds.
 - Carriers can block numbers that send many automated texts, and the rules

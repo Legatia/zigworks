@@ -41,6 +41,21 @@ an Android phone the owner already has.
 against a stand-in for the app's HTTP interface written from its
 documentation. Never run with the app or a phone.
 
+## Added the same day: the Mac's Messages app as the phone
+
+The owner has an iPhone. `phone = messages`: sending is `osascript` with a
+fixed script (number and text as arguments, never in the script), reading
+is `sqlite3 -readonly -json` on `~/Library/Messages/chat.db`.
+
+- **Call: one-to-one chats only** (`chat.style = 45`). A contact's words in
+  a group are not a text to the owner.
+- **Call: `via = imessage` per contact**, text message by default.
+- **Call: the two programs are the system's own** (`/usr/bin/osascript`,
+  `/usr/bin/sqlite3`); nothing is linked in.
+- Built against a made-up database and a stand-in for `osascript`. Not run
+  against Messages: reading needs Full Disk Access and sending sends as
+  the owner, and both are the owner's to allow.
+
 ## Not built, not decided
 
 - Delivery status (the local-mode call was not in the documentation read).

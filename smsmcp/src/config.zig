@@ -13,10 +13,14 @@ pub const Contact = struct {
     /// Login codes this contact sends are shown, not hidden.
     show_codes: bool = false,
     max_per_hour: u32 = 6,
+    /// Sent as an iMessage, not a text message (Messages on a Mac only).
+    imessage: bool = false,
 };
 
 pub const Config = struct {
     gateway: []const u8 = "",
+    /// The phone is this Mac's Messages app.
+    messages: bool = false,
     log_path: []const u8 = "",
     max_per_day: u32 = 20,
     contacts: []Contact = &.{},
@@ -60,6 +64,8 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
             if (eql(e.key, "gateway")) {
                 if (!std.mem.startsWith(u8, e.value, "http://") and !std.mem.startsWith(u8, e.value, "https://")) return fail(diag, e.line, "gateway is the phone's address, such as http://192.168.1.50:8080");
                 cfg.gateway = e.value;
+            } else if (eql(e.key, "phone")) {
+                cfg.messages = if (eql(e.value, "messages")) true else if (eql(e.value, "gateway")) false else return fail(diag, e.line, "phone is gateway (an Android phone's app) or messages (this Mac's Messages app)");
             } else if (eql(e.key, "log")) {
                 cfg.log_path = e.value;
             } else if (eql(e.key, "max_per_day")) {
@@ -82,6 +88,8 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
             c.ask = yes(e.value) orelse return fail(diag, e.line, "ask is true or false");
         } else if (eql(e.key, "codes")) {
             c.show_codes = if (eql(e.value, "show")) true else if (eql(e.value, "hide")) false else return fail(diag, e.line, "codes is show or hide");
+        } else if (eql(e.key, "via")) {
+            c.imessage = if (eql(e.value, "imessage")) true else if (eql(e.value, "sms")) false else return fail(diag, e.line, "via is sms or imessage");
         } else if (eql(e.key, "max_per_hour")) {
             c.max_per_hour = count(e.value, 60) orelse return fail(diag, e.line, "max_per_hour is a number from 1 to 60");
         } else return fail(diag, e.line, try std.fmt.allocPrint(a, "a contact has no key called {s}", .{e.key}));
@@ -91,6 +99,9 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
         for (contacts.items[0..i]) |o| if (eql(o.number, c.number)) return fail(diag, line, try std.fmt.allocPrint(a, "{s} and {s} have the same number", .{ o.name, c.name }));
     }
     if (contacts.items.len == 0) return fail(diag, 0, "the file lists no contact");
+    if (!cfg.messages) for (contacts.items, first_line.items) |c, line| {
+        if (c.imessage) return fail(diag, line, try std.fmt.allocPrint(a, "{s} is via = imessage, which needs phone = messages", .{c.name}));
+    };
     cfg.contacts = contacts.items;
     return cfg;
 }
@@ -181,4 +192,7 @@ test "a_wrong_file_says_where_and_why" {
     try expectBad("[smsmcp]\ngateway = 192.168.1.50\n", 2, "the phone's address");
     try expectBad("[smsmcp]\npassword = x\n", 2, "no key called password");
     try expectBad("[people]\nx = y\n", 2, "sections are");
+    try expectBad("[smsmcp]\nphone = iphone\n", 2, "gateway (an Android");
+    try expectBad("[contact a]\nnumber = +48600100200\nvia = imessage\n", 2, "needs phone = messages");
+    try expectBad("[contact a]\nnumber = +48600100200\nvia = mms\n", 3, "sms or imessage");
 }
