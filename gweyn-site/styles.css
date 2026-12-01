@@ -150,7 +150,7 @@ h1 { font-family: var(--display); font-weight: 600; font-size: clamp(2rem, 1.1re
 }
 
 /* Sections */
-.block { padding-block: 72px 0; }
+.block { padding-block: 64px 0; }
 .block > h2, .split h2 { font-family: var(--display); font-weight: 600; font-size: clamp(1.6rem, 1.2rem + 1.4vw, 2.25rem); line-height: 1.15; margin-bottom: 24px; }
 h3 { font-family: var(--display); font-weight: 600; font-size: 1.2rem; margin-bottom: 10px; }
 .block p { color: var(--soft); max-width: 66ch; }
@@ -176,8 +176,6 @@ h3 { font-family: var(--display); font-weight: 600; font-size: 1.2rem; margin-bo
 .block .warn { margin-top: 20px; padding: 12px 14px; background: var(--warn-bg); border: 1px solid var(--warn-line); border-left: 2px solid var(--magenta); color: var(--text); font-size: 15px; }
 
 .flow { border: 1px solid var(--line); background: var(--panel); min-width: 0; }
-.flow pre { padding: 24px; overflow-x: auto; color: var(--soft); line-height: 1.7; font-size: 14px; }
-.flow pre b { color: var(--cyan); font-weight: 400; }
 .flow figcaption { border-top: 1px solid var(--line); padding: 10px 24px; color: var(--muted); font-size: 13.5px; }
 
 .people { margin-top: 18px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
@@ -210,6 +208,50 @@ h3 { font-family: var(--display); font-weight: 600; font-size: 1.2rem; margin-bo
 .foot nav a { color: var(--soft); font-size: 14px; text-decoration: none; }
 .foot nav a:hover { color: var(--text); text-decoration: underline; }
 
+
+/* Page grid, progress, and the rails between sections */
+body { background-image: linear-gradient(rgba(255,255,255,0.022) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.022) 1px, transparent 1px); background-size: 64px 64px; background-position: center top; }
+.progress { position: fixed; z-index: 5; left: 0; top: 0; width: 100%; height: 2px; background: linear-gradient(90deg, var(--cyan), var(--magenta)); transform-origin: left; transform: scaleX(var(--p, 0)); }
+.tele { position: absolute; right: 20px; bottom: 16px; z-index: 1; display: grid; justify-items: end; gap: 2px; font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: pre; }
+@media (max-width: 759px) { .tele { display: none; } }
+
+.rail { position: relative; grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; height: 44px; padding-bottom: 12px; margin-bottom: 32px; font-family: var(--mono); font-size: 12.5px; color: var(--muted);
+  border-bottom: 1px solid var(--line);
+  background: repeating-linear-gradient(90deg, var(--line-hi) 0 1px, transparent 1px 16px) left bottom / 100% 5px no-repeat; }
+.split > .rail { margin-bottom: -8px; }
+.rail .tag { color: var(--cyan); }
+.rail .beam { position: absolute; left: 0; bottom: -1px; width: 100%; height: 1px; transform-origin: left; transform: scaleX(var(--p, 1));
+  background: repeating-linear-gradient(90deg, var(--cyan) 0 10px, rgba(34,229,255,0.35) 10px 16px); background-size: 16px 1px; animation: flow 0.9s linear infinite; }
+.rail .tip { position: absolute; bottom: -4px; left: calc(var(--p, 1) * 100%); width: 7px; height: 7px; margin-left: -3px; background: var(--magenta); box-shadow: 0 0 12px var(--magenta); }
+@keyframes flow { to { background-position-x: 16px; } }
+
+.rv { opacity: 0; transform: translateY(12px); transition: opacity 0.5s ease-out, transform 0.5s cubic-bezier(0.2, 0.7, 0.2, 1); transition-delay: calc(var(--i, 0) * 60ms); }
+.rv.in { opacity: 1; transform: none; }
+.does > div { position: relative; border-bottom-color: transparent; }
+.does > div::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; background: var(--line); transform-origin: left; transition: transform 0.7s cubic-bezier(0.2, 0.7, 0.2, 1); transition-delay: calc(var(--i, 0) * 60ms); }
+.does > .rv:not(.in)::after { transform: scaleX(0); }
+.does > div:hover dt { color: var(--cyan); }
+
+/* The flow diagram */
+.flow .scroll { overflow-x: auto; padding: 24px; }
+.flow svg { display: block; width: 100%; min-width: 760px; height: auto; }
+.flow .node rect { fill: var(--bg); stroke: var(--line-hi); }
+.flow .node text { fill: var(--soft); font-family: var(--mono); font-size: 14px; text-anchor: middle; }
+.flow .gate rect { stroke: var(--cyan); }
+.flow .gate text { fill: var(--cyan); }
+.flow .node.gate:nth-of-type(odd) rect, .flow .gate rect { animation: gate 2.4s ease-in-out infinite; }
+.flow .wire { fill: none; stroke: var(--line-hi); stroke-width: 1.5; stroke-dasharray: 5 7; animation: wire 0.8s linear infinite; }
+.flow .wire.hot { stroke: var(--cyan); }
+.flow .wire.back { stroke: var(--magenta); }
+.flow .wire.dim { stroke-dasharray: 2 6; animation-duration: 1.6s; }
+.flow marker path { fill: var(--muted); }
+@keyframes wire { to { stroke-dashoffset: -12; } }
+@keyframes gate { 50% { stroke-width: 2.5; fill: #0A2630; } }
+.flow .wire.dim { animation-name: wire8; }
+@keyframes wire8 { to { stroke-dashoffset: -8; } }
+
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
+  .rail .beam, .flow .wire, .flow .gate rect { animation: none; }
+  .progress { display: none; }
 }

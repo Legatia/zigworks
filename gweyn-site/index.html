@@ -23,6 +23,7 @@
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
+<div class="progress" data-progress aria-hidden="true"></div>
 
 <header class="top frame">
   <a class="mark" href="./" aria-label="Gweyn Research home"><img src="favicon.svg" alt="" width="22" height="22"><b>Gweyn</b> Research</a>
@@ -42,6 +43,7 @@
       <div class="stage">
         <canvas class="head" data-head aria-hidden="true"></canvas>
         <p class="status" aria-hidden="true"><span data-state>resting</span><span>harness 0.4.1</span></p>
+        <p class="tele" aria-hidden="true"><span data-mesh></span><span data-pose></span></p>
         <span class="tick tl" aria-hidden="true"></span><span class="tick tr" aria-hidden="true"></span><span class="tick bl" aria-hidden="true"></span><span class="tick br" aria-hidden="true"></span>
         <div class="pitch">
           <p class="product">Gweyn Harness <span class="ver">0.4.1</span></p>
@@ -89,6 +91,7 @@
   </section>
 
   <section class="frame block" id="does">
+    <div class="rail" data-rail aria-hidden="true"><span class="tag">#does</span><span>8 areas</span><i class="beam"></i><i class="tip"></i></div>
     <h2>What it does</h2>
     <dl class="does">
       <div><dt>Research</dt><dd>Reads the web, pages behind your logins and your files, and hands parts of a job to helpers that work in parallel.</dd></div>
@@ -103,6 +106,7 @@
   </section>
 
   <section class="frame block split" id="gate">
+    <div class="rail" data-rail aria-hidden="true"><span class="tag">#gate</span><span>1 gate, 1 log</span><i class="beam"></i><i class="tip"></i></div>
     <div>
       <h2>One gate, one log</h2>
       <p>Every action the agent takes, and every action of its helpers, passes one gate and is written to one log you can check. Money tools ask every time.</p>
@@ -115,16 +119,45 @@
       <p class="warn">Your messages, and what is read to answer them, are sent to the model provider you choose. Voice notes are sent to the transcription provider you set.</p>
     </div>
     <figure class="flow">
-<pre>Telegram ⇄ ┐                          ┌─ shell, files, fetch, browse, search
-desk     ⇄ ┼─► agent ─► <b>gate</b> ─► tools ┼─ MCP servers
-triggers ──┘    │  ▲  ▲   │           └─ delegate ─► helpers ─► <b>gate</b> ─► tools
-                ▼  │  │   ▼
-          models   memory skills  <b>action log</b></pre>
-      <figcaption>How a request moves through harness.</figcaption>
+      <div class="scroll">
+      <svg viewBox="0 0 1064 290" role="img" aria-label="Telegram, the desk and triggers reach the agent. Everything the agent does passes the gate before it reaches the tools: shell, files, fetch, browse and search, MCP servers, and delegation to helpers. What helpers do passes the same gate. The gate writes to the action log. The agent uses models, memory and skills.">
+        <defs><marker id="arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L8,4 L0,8 z"/></marker></defs>
+        <path class="wire" d="M140,50 H175 V110 H208" marker-end="url(#arr)"/>
+        <path class="wire" d="M140,110 H208" marker-end="url(#arr)"/>
+        <path class="wire" d="M140,170 H175 V110 H208" marker-end="url(#arr)"/>
+        <path class="wire" d="M320,110 H388" marker-end="url(#arr)"/>
+        <path class="wire hot" d="M490,110 H558" marker-end="url(#arr)"/>
+        <path class="wire" d="M660,110 H700 V50 H738" marker-end="url(#arr)"/>
+        <path class="wire" d="M660,110 H738" marker-end="url(#arr)"/>
+        <path class="wire" d="M660,110 H700 V170 H738" marker-end="url(#arr)"/>
+        <path class="wire" d="M790,190 V228" marker-end="url(#arr)"/>
+        <path class="wire back" d="M740,250 H440 V132" marker-end="url(#arr)"/>
+        <path class="wire hot" d="M440,90 V58" marker-end="url(#arr)"/>
+        <path class="wire dim" d="M265,130 V190 H155 V228" marker-end="url(#arr)"/>
+        <path class="wire dim" d="M265,130 V228" marker-end="url(#arr)"/>
+        <path class="wire dim" d="M265,130 V190 H375 V228" marker-end="url(#arr)"/>
+        <g class="node"><rect x="20" y="30" width="120" height="40"/><text x="80" y="55">Telegram</text></g>
+        <g class="node"><rect x="20" y="90" width="120" height="40"/><text x="80" y="115">desk</text></g>
+        <g class="node"><rect x="20" y="150" width="120" height="40"/><text x="80" y="175">triggers</text></g>
+        <g class="node"><rect x="210" y="90" width="110" height="40"/><text x="265" y="115">agent</text></g>
+        <g class="node gate"><rect x="390" y="90" width="100" height="40"/><text x="440" y="115">gate</text></g>
+        <g class="node"><rect x="560" y="90" width="100" height="40"/><text x="610" y="115">tools</text></g>
+        <g class="node gate"><rect x="380" y="16" width="120" height="40"/><text x="440" y="41">action log</text></g>
+        <g class="node"><rect x="740" y="30" width="304" height="40"/><text x="892" y="55">shell, files, fetch, browse, search</text></g>
+        <g class="node"><rect x="740" y="90" width="140" height="40"/><text x="810" y="115">MCP servers</text></g>
+        <g class="node"><rect x="740" y="150" width="100" height="40"/><text x="790" y="175">delegate</text></g>
+        <g class="node"><rect x="740" y="230" width="100" height="40"/><text x="790" y="255">helpers</text></g>
+        <g class="node"><rect x="110" y="230" width="90" height="40"/><text x="155" y="255">models</text></g>
+        <g class="node"><rect x="220" y="230" width="90" height="40"/><text x="265" y="255">memory</text></g>
+        <g class="node"><rect x="330" y="230" width="90" height="40"/><text x="375" y="255">skills</text></g>
+      </svg>
+      </div>
+      <figcaption>How a request moves through harness. What helpers do passes the same gate.</figcaption>
     </figure>
   </section>
 
   <section class="frame block split" id="avatar">
+    <div class="rail" data-rail aria-hidden="true"><span class="tag">#avatar</span><span>52 expression shapes</span><i class="beam"></i><i class="tip"></i></div>
     <div>
       <h2>The avatar</h2>
       <p>A live 3D head: a portrait projected onto a rigged head with the 52 standard expression shapes, so it blinks, looks about, breathes, nods and moves its mouth with the voice.</p>
@@ -142,6 +175,7 @@ triggers ──┘    │  ▲  ▲   │           └─ delegate ─► helpe
   </section>
 
   <section class="frame block" id="install">
+    <div class="rail" data-rail aria-hidden="true"><span class="tag">#install</span><span>0.4.1</span><i class="beam"></i><i class="tip"></i></div>
     <h2>Install</h2>
     <div class="install" data-tabs>
       <div class="tablist" role="tablist" aria-label="System">
@@ -176,12 +210,13 @@ harness run</code></pre><button type="button" class="copy" data-copy="c-cli">Cop
 
     <div class="state">
       <h3>State of 0.4.1</h3>
-      <p>Early. 1,719 unit tests and an end-to-end script of 183 checks run on macOS, Linux and Windows, against stand-ins for Telegram, the model providers, Home Assistant, Smartcar, mail and calendar. It has had one day's use with a real model, and has not yet run against a real Telegram bot, home, car, shop or mail server.</p>
+      <p>Early. <span data-count="1719">1,719</span> unit tests and an end-to-end script of <span data-count="183">183</span> checks run on macOS, Linux and Windows, against stand-ins for Telegram, the model providers, Home Assistant, Smartcar, mail and calendar. It has had one day's use with a real model, and has not yet run against a real Telegram bot, home, car, shop or mail server.</p>
       <p><a href="https://github.com/Legatia/zigworks/blob/main/harness/README.md">The README says what is and isn't tested</a></p>
     </div>
   </section>
 
   <section class="frame block" id="tools">
+    <div class="rail" data-rail aria-hidden="true"><span class="tag">#tools</span><span>3 tools, Zig</span><i class="beam"></i><i class="tip"></i></div>
     <h2>Tools for coding agents</h2>
     <p class="intro">Also from Gweyn Research: small command-line tools, written in Zig, that harness and other agents run on.</p>
     <dl class="does tools">

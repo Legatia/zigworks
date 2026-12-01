@@ -148,40 +148,101 @@ if (desk) {
   play('day', still ? 0 : 900);
 }
 
-/* The head: the desk's base head (head-NOTICE.txt), lit the way the desk
-   lights a portrait: cyan from the left, magenta behind on the right. */
+/* Sections: rails that fill as they cross the screen, headings that resolve,
+   rows that come in, numbers that count. All of it off under reduced motion. */
+const rails = [...document.querySelectorAll('[data-rail]')], bar = $('[data-progress]');
+let queued = false;
+const onScroll = () => {
+  queued = false;
+  const vh = innerHeight, doc = document.documentElement;
+  if (bar) bar.style.setProperty('--p', Math.min(1, scrollY / Math.max(1, doc.scrollHeight - vh)).toFixed(4));
+  for (const r of rails) {
+    const top = r.getBoundingClientRect().top;
+    r.style.setProperty('--p', Math.max(0, Math.min(1, (vh * 0.95 - top) / (vh * 0.6))).toFixed(4));
+  }
+};
+if (!still) {
+  addEventListener('scroll', () => { if (!queued) { queued = true; requestAnimationFrame(onScroll); } }, { passive: true });
+  addEventListener('resize', onScroll);
+  onScroll();
+  const glyphs = '01<>/[]{}#=+_';
+  const resolve = (el) => {
+    const text = el.textContent, t0 = performance.now(), dur = 260 + text.length * 22;
+    el.setAttribute('aria-label', text);
+    const step = (t) => {
+      const n = Math.floor(Math.min(1, (t - t0) / dur) * text.length);
+      let tail = '';
+      for (let i = n; i < Math.min(text.length, n + 3); i++) tail += text[i] === ' ' ? ' ' : glyphs[Math.floor(Math.random() * glyphs.length)];
+      el.textContent = text.slice(0, n) + tail;
+      if (n < text.length) requestAnimationFrame(step); else el.removeAttribute('aria-label');
+    };
+    requestAnimationFrame(step);
+  };
+  const count = (el) => {
+    const to = +el.dataset.count, t0 = performance.now();
+    const step = (t) => {
+      const k = Math.min(1, (t - t0) / 1100), e = 1 - Math.pow(1 - k, 3);
+      el.textContent = Math.round(to * e).toLocaleString('en-US');
+      if (k < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  };
+  const io = new IntersectionObserver((es) => {
+    for (const e of es) {
+      if (!e.isIntersecting) continue;
+      io.unobserve(e.target);
+      e.target.classList.add('in');
+      if (e.target.matches('h2, .tag')) resolve(e.target);
+      if (e.target.dataset.count) count(e.target);
+    }
+  });
+  for (const group of document.querySelectorAll('.block')) {
+    const items = group.querySelectorAll(':scope > h2, :scope > p, :scope > div > h2, :scope > div > h3, :scope > div > p, .does > div, .facts li, .people li, .flow, .install, .state, .rail .tag, [data-count]');
+    let i = 0;
+    for (const el of items) {
+      if (!el.matches('.tag, [data-count]')) { el.classList.add('rv'); el.style.setProperty('--i', String(i++ % 8)); }
+      io.observe(el);
+    }
+  }
+}
+
+/* The head: the desk's base head (head-NOTICE.txt) drawn as a scan: the
+   surface in contour lines, cyan from the left, magenta behind on the right,
+   and a band that passes down it. */
 const VS = `
 attribute vec3 aPos, aJaw, aBlink; attribute vec4 aNrm;
-uniform mat3 uRot; uniform float uJaw, uBlink; uniform vec2 uScale, uCentre;
-varying vec3 vN, vO; varying float vEye, vY, vZ;
+uniform mat3 uRot; uniform float uJaw; uniform vec2 uScale, uCentre;
+varying vec3 vN, vP;
 void main() {
-  vY = aPos.y / 30000.0; vZ = aPos.z / 30000.0;
-  vec3 p = uRot * ((aPos + aJaw * uJaw + aBlink * uBlink) / 30000.0);
+  vP = aPos / 30000.0;
+  vec3 p = uRot * ((aPos + aJaw * uJaw) / 30000.0);
   float f = 1.0 / (1.0 - p.z / 4.6);
-  vN = uRot * aNrm.xyz; vO = aNrm.xyz; vEye = aNrm.w * 127.0;
+  vN = uRot * aNrm.xyz;
   gl_Position = vec4(uCentre + p.xy * f * uScale, -p.z * 0.5, 1.0);
 }`;
 const FS = `
+#extension GL_OES_standard_derivatives : enable
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
-uniform float uAlert;
-varying vec3 vN, vO; varying float vEye, vY, vZ;
+#endif
+uniform float uAlert, uScan;
+varying vec3 vN, vP;
 void main() {
   vec3 n = normalize(vN);
   vec3 cyan = vec3(0.13, 0.9, 1.0), mag = mix(vec3(1.0, 0.17, 0.84), vec3(1.0, 0.3, 0.24), uAlert);
-  float key = pow(max(dot(n, normalize(vec3(-0.8, 0.35, 0.45))), 0.0), 2.0);
-  float rim = pow(max(dot(n, normalize(vec3(0.95, 0.12, -0.28))), 0.0), 2.6);
-  float top = max(dot(n, vec3(0.0, 1.0, 0.1)), 0.0);
-  float edge = pow(1.0 - max(n.z, 0.0), 3.0);
-  vec3 c = vec3(0.028, 0.032, 0.062) + cyan * key * 0.36 + mag * rim * 0.95 + vec3(0.3, 0.34, 0.6) * top * 0.08 + cyan * edge * 0.10;
-  c += vec3(1.0) * pow(max(dot(n, normalize(vec3(-0.5, 0.45, 1.0))), 0.0), 40.0) * 0.16;
-  if (vEye > 0.5) {
-    float d = normalize(vO).z;
-    vec3 e = vec3(0.05, 0.06, 0.1) + cyan * key * 0.12 + mag * rim * 0.3;
-    e = mix(e, cyan * 0.55, smoothstep(0.9, 0.925, d) * (1.0 - smoothstep(0.965, 0.978, d)));
-    e = mix(e, vec3(0.0), smoothstep(0.965, 0.978, d));
-    c = e + vec3(1.0) * pow(max(dot(n, normalize(vec3(-0.35, 0.4, 1.0))), 0.0), 90.0) * 0.8;
-  }
-  float a = smoothstep(-0.93, -0.74, vY) * (1.0 - (1.0 - smoothstep(-0.42, -0.02, vZ)) * (1.0 - smoothstep(-0.3, 0.3, vY)));
+  float key = max(dot(n, normalize(vec3(-0.7, 0.35, 0.6))), 0.0);
+  float rim = pow(max(dot(n, normalize(vec3(0.95, 0.12, -0.2))), 0.0), 2.0);
+  float f = dot(vP, vec3(0.0, 0.93, 0.37)) * 30.0;
+  float w = fwidth(f);
+  float d = abs(fract(f - 0.5) - 0.5);
+  float line = (1.0 - smoothstep(w * 0.5, w * 1.5, d)) * (1.0 - smoothstep(0.3, 0.75, w));
+  float band = exp(-pow((vP.y - uScan) * 7.0, 2.0));
+  vec3 c = vec3(0.016, 0.02, 0.042) + cyan * key * 0.035 + mag * rim * 0.16;
+  c += (cyan * (0.16 + 0.7 * key) + mag * rim * 0.9 + cyan * band * 0.8) * line;
+  c += cyan * band * 0.06;
+  float a = smoothstep(-0.93, -0.74, vP.y) * (1.0 - (1.0 - smoothstep(-0.42, -0.02, vP.z)) * (1.0 - smoothstep(-0.3, 0.3, vP.y)));
   gl_FragColor = vec4(c * a, a);
 }`;
 const canvas = $('[data-head]');
@@ -190,7 +251,7 @@ if (canvas) fetch('head.bin').then((r) => (r.ok ? r.arrayBuffer() : Promise.reje
   if (h[0] !== 0x33594547) return;
   const n = h[1], nt = h[2];
   const gl = canvas.getContext('webgl', { alpha: true, antialias: true, premultipliedAlpha: true });
-  if (!gl) return;
+  if (!gl || !gl.getExtension('OES_standard_derivatives')) return;
   const sh = (kind, src) => { const s = gl.createShader(kind); gl.shaderSource(s, src); gl.compileShader(s); return s; };
   const prog = gl.createProgram();
   gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
@@ -199,23 +260,26 @@ if (canvas) fetch('head.bin').then((r) => (r.ok ? r.arrayBuffer() : Promise.reje
   gl.useProgram(prog);
   let o = 16;
   const attr = (name, size, type, norm, bytes) => {
-    const loc = gl.getAttribLocation(prog, name);
+    const loc = gl.getAttribLocation(prog, name), at = o;
+    o += n * bytes;
+    if (loc < 0) return; // in the file, not drawn (the blink shape)
     gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-    gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(buf, o, n * bytes), gl.STATIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(buf, at, n * bytes), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(loc);
     gl.vertexAttribPointer(loc, size, type, norm, 0, 0);
-    o += n * bytes;
   };
   attr('aPos', 3, gl.SHORT, false, 6); attr('aJaw', 3, gl.SHORT, false, 6); attr('aBlink', 3, gl.SHORT, false, 6); attr('aNrm', 4, gl.BYTE, true, 4);
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(buf, o, nt * 3), gl.STATIC_DRAW);
   const U = (name) => gl.getUniformLocation(prog, name);
-  const uRot = U('uRot'), uJaw = U('uJaw'), uBlink = U('uBlink'), uScale = U('uScale'), uCentre = U('uCentre'), uAlert = U('uAlert');
+  const uRot = U('uRot'), uJaw = U('uJaw'), uScan = U('uScan'), uScale = U('uScale'), uCentre = U('uCentre'), uAlert = U('uAlert');
   gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
   gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   gl.clearColor(0, 0, 0, 0);
 
-  const stage = canvas.parentElement;
-  let w = 0, hgt = 0, yaw = -0.42, pitch = 0.02, tyaw = -0.42, tpitch = 0.02, seen = true, blinkAt = 2200, hover = false, alert = 0;
+  const stage = canvas.parentElement, pose = $('[data-pose]'), mesh = $('[data-mesh]');
+  let posed = -1e9;
+  if (mesh) mesh.textContent = n.toLocaleString('en-US') + ' vertices  ' + nt.toLocaleString('en-US') + ' triangles';
+  let w = 0, hgt = 0, yaw = -0.42, pitch = 0.02, tyaw = -0.42, tpitch = 0.02, seen = true, hover = false, alert = 0;
   const size = () => {
     const dpr = Math.min(devicePixelRatio || 1, 2);
     w = stage.clientWidth; hgt = stage.clientHeight;
@@ -240,11 +304,10 @@ if (canvas) fetch('head.bin').then((r) => (r.ok ? r.arrayBuffer() : Promise.reje
     const R = wide ? Math.min(hgt * 0.5, w * 0.27) : Math.min(w * 0.4, hgt * 0.22);
     if (!hover) { tyaw = -0.36 + Math.sin(t / 3100) * 0.2; tpitch = 0.02 + Math.sin(t / 4300) * 0.05; }
     yaw += (tyaw - yaw) * 0.06; pitch += (tpitch - pitch) * 0.06;
-    let blink = 0;
+    let scan = 2;
     if (!still) {
-      const d = t - blinkAt;
-      if (d > 0) blink = d < 90 ? d / 90 : d < 220 ? 1 - (d - 90) / 130 : 0;
-      if (d > 220) blinkAt = t + 2400 + Math.random() * 3600;
+      // One pass down the head every six seconds.
+      scan = 1.3 - ((t % 6000) / 2600) * 2.6;
       const want = talk.on ? 0.16 + 0.34 * Math.abs(Math.sin(t / 83) * Math.sin(t / 211)) : 0;
       talk.level += (want - talk.level) * 0.3;
     }
@@ -252,11 +315,15 @@ if (canvas) fetch('head.bin').then((r) => (r.ok ? r.arrayBuffer() : Promise.reje
     const cyw = Math.cos(yaw), syw = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
     // Column-major: yaw about y, then pitch about x.
     gl.uniformMatrix3fv(uRot, false, [cyw, syw * sp, -syw * cp, 0, cp, sp, syw, -cyw * sp, cyw * cp]);
-    gl.uniform1f(uJaw, talk.level); gl.uniform1f(uBlink, blink); gl.uniform1f(uAlert, alert);
+    gl.uniform1f(uJaw, talk.level); gl.uniform1f(uScan, scan); gl.uniform1f(uAlert, alert);
     gl.uniform2f(uScale, 2 * R / w, 2 * R / hgt);
     gl.uniform2f(uCentre, cx * 2 - 1, 1 - cy * 2);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.drawElements(gl.TRIANGLES, nt * 3, gl.UNSIGNED_SHORT, 0);
+    if (pose && t - posed > 120) {
+      posed = t;
+      pose.textContent = 'yaw ' + yaw.toFixed(2) + '  pitch ' + pitch.toFixed(2) + '  jaw ' + talk.level.toFixed(2);
+    }
   }
   if (still) { draw(0); return; }
   const loop = (t) => { if (seen && !document.hidden) draw(t); requestAnimationFrame(loop); };
