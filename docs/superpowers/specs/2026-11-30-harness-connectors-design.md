@@ -249,9 +249,11 @@ Rulings:
   address too).
 - R16: read only where the service makes that a choice: Zoom asks for its
   read scopes only, PagerDuty's address is its read-only tool group with
-  read scopes. Asana, Box and HubSpot have no read-only choice: their
-  changing tools ask. Cost if wrong: the owner adds scopes or takes the
-  address's tool group off.
+  read scopes. Asana has no read-only choice: its changing tools ask.
+  Box's credentials and HubSpot's sign-in page do offer it (found at the
+  first real sign-ins, 2026-12-01), and the README says to choose it.
+  Cost if wrong: the owner adds scopes or takes the address's tool group
+  off.
 - R17: left out: Slack (an app's redirect address must be https, or
   `localhost` after opting into PKCE, which Slack can't undo; harness
   comes back to `127.0.0.1`) and MongoDB Atlas (its sign-in takes only

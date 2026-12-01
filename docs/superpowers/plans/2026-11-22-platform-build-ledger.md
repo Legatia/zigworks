@@ -833,3 +833,11 @@ and branch, test-driven, then merged here, suite + cross builds, CI.
   - Found: a browser on another machine comes back to its own 127.0.0.1, so the sign-in never reaches harness; harness already says to forward the port. Signed in from a browser on the same machine instead.
   - No tool was called on the owner's accounts; listing tools was the check.
   - Not done: Asana, Box, HubSpot, PagerDuty, Zoom (the owner has no accounts there), PostHog and the other services harness registers itself with (no accounts).
+
+- 2026-12-01, harness connectors, more real sign-ins (free accounts the owner made for this; same trial home):
+  - Signed in and listed: Box (37 tools, 27 read; a read-only client), PostHog (1 tool, `exec`, which runs PostHog's other tools inside it, so every call asks), HubSpot (39, 24 read; signed in View-only), Asana (52, 31 read).
+  - Settled: Box, HubSpot and Asana take the plain http loopback return address `http://127.0.0.1:47615/callback`; PostHog's sign-in takes the 161 scopes its metadata names.
+  - Found: HubSpot's sign-in page offers View-only, and Box's credentials can be read-only (Box AI's Manage AI Requests turns write back on). R16 and the README now say so.
+  - Found: Box shows a secret once, and the browser pane's copy buttons don't reach the machine's clipboard; secrets were copied in the owner's own browser. A secret's shape and a dummy token request (invalid_grant, not invalid_client) check it without showing it.
+  - No tool was called on the owner's accounts; listing tools was the check.
+  - Not done: PagerDuty and Zoom, and the other services harness registers itself with (no accounts).

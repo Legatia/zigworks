@@ -3242,9 +3242,13 @@ if something else holds that port, the sign-in says so. What to make:
 - **Box:** a Box admin adds credentials to the *Box MCP server*
   integration in the Admin Console (Integrations). Its secret: `harness
   secret add box-client`. The admin also chooses which of its tools are on.
+  For read only, leave *Write all files and folders* off; Box AI's
+  *Manage AI Requests* turns it back on, so leave that off too.
 - **HubSpot:** an MCP connector, under Development, MCP Connectors. Its
-  secret: `harness secret add hubspot-client`. Its tools that publish
-  pages, blog posts or social posts ask, as every changing tool does.
+  secret: `harness secret add hubspot-client`. At the sign-in, HubSpot
+  asks what harness may use: *View-only* keeps it to reading. Otherwise
+  its tools that publish pages, blog posts or social posts ask, as every
+  changing tool does.
 - **PagerDuty:** an app under Integrations, Developer Tools, App
   Registration, with Scoped OAuth, *Confidential client* off (no secret)
   and read scopes. The directory's address takes the server's read-only
