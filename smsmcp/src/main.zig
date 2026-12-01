@@ -1,0 +1,117 @@
+//! smsmcp: text messages through the owner's phone as a few named,
+//! allowlisted tools for an AI agent, over MCP on stdio.
+const std = @import("std");
+const Io = std.Io;
+const build_options = @import("build_options");
+const config = @import("config.zig");
+const backend = @import("backend.zig");
+const server = @import("server.zig");
+
+const usage =
+    \\usage: smsmcp CONTACTS.ini [--sim SIM.ini]        serve MCP on stdin and stdout (what an agent starts)
+    \\       smsmcp check CONTACTS.ini [--sim SIM.ini]  read the contact file and ask the phone for its texts
+    \\       smsmcp version
+    \\
+    \\The phone runs the app "SMS Gateway for Android" with its local server
+    \\started. The user name and password the app shows come from the
+    \\environment, never from the file: SMS_GATEWAY_USER, SMS_GATEWAY_PASSWORD.
+    \\--sim plays a phone from a file instead (see examples/).
+    \\
+;
+
+pub fn main(init: std.process.Init) !u8 {
+    const io = init.io;
+    const a = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(a);
+    if (args.len < 2) return fail(io, usage, 2);
+    if (eql(args[1], "version") or eql(args[1], "--version")) {
+        try out(io, "smsmcp " ++ build_options.version ++ "\n");
+        return 0;
+    }
+    const check = eql(args[1], "check");
+    const rest = args[if (check) 2 else 1..];
+    if (rest.len == 0 or rest[0].len == 0 or rest[0][0] == '-') return fail(io, usage, 2);
+    const path = rest[0];
+    var sim_path: ?[]const u8 = null;
+    if (rest.len == 3 and eql(rest[1], "--sim")) sim_path = rest[2] else if (rest.len != 1) return fail(io, usage, 2);
+
+    var d: config.Diag = .{};
+    const cfg = config.load(a, io, path, &d) catch {
+        const where = if (d.line > 0) try std.fmt.allocPrint(a, " line {d}", .{d.line}) else "";
+        return fail(io, try std.fmt.allocPrint(a, "smsmcp: {s}{s}: {s}\n", .{ path, where, d.what }), 1);
+    };
+    var sim: ?*backend.Sim = null;
+    defer if (sim) |s| s.deinit();
+    var gateway: ?*backend.Gateway = null;
+    defer if (gateway) |g| g.deinit();
+    const phone = if (sim_path) |sp| blk: {
+        const body = Io.Dir.cwd().readFileAlloc(io, sp, a, .unlimited) catch |e|
+            return fail(io, try std.fmt.allocPrint(a, "smsmcp: can't read {s}: {s}\n", .{ sp, @errorName(e) }), 1);
+        var bad: usize = 0;
+        sim = backend.Sim.init(init.gpa, body, &bad) catch
+            return fail(io, try std.fmt.allocPrint(a, "smsmcp: {s} line {d}: not a made-up text (see examples/sim.ini)\n", .{ sp, bad }), 1);
+        break :blk sim.?.backend();
+    } else blk: {
+        if (cfg.gateway.len == 0) return fail(io, "smsmcp: the file names no phone: [smsmcp] gateway = http://PHONE:8080 (or use --sim SIM.ini)\n", 1);
+        const user = init.environ_map.get("SMS_GATEWAY_USER") orelse "";
+        const password = init.environ_map.get("SMS_GATEWAY_PASSWORD") orelse "";
+        if (user.len == 0 or password.len == 0) return fail(io, "smsmcp: the phone's app shows a user name and a password; put them in SMS_GATEWAY_USER and SMS_GATEWAY_PASSWORD\n", 1);
+        gateway = backend.Gateway.init(a, init.gpa, io, cfg.gateway, user, password) catch
+            return fail(io, try std.fmt.allocPrint(a, "smsmcp: {s} is not an address like http://192.168.1.50:8080\n", .{cfg.gateway}), 1);
+        break :blk gateway.?.backend();
+    };
+    if (check) return checkFile(a, io, &cfg, phone);
+    server.run(init.gpa, io, &cfg, phone) catch |e| {
+        if (e == error.LogUnopenable) return 1;
+        return e;
+    };
+    return 0;
+}
+
+fn checkFile(a: std.mem.Allocator, io: Io, cfg: *const config.Config, phone: backend.Backend) !u8 {
+    var o: std.ArrayList(u8) = .empty;
+    try o.print(a, "{d} contact{s}, at most {d} texts a day. The phone: {s}.\n", .{ cfg.contacts.len, if (cfg.contacts.len == 1) "" else "s", cfg.max_per_day, phone.about() });
+    const inbox = phone.inbox(a) catch |e| {
+        try out(io, o.items);
+        return fail(io, try std.fmt.allocPrint(a, "smsmcp: the phone's texts could not be read: {s}\n", .{server.problem(e)}), 1);
+    };
+    var strangers: usize = 0;
+    for (inbox) |m| {
+        if (cfg.from(m.sender) == null) strangers += 1;
+    }
+    for (cfg.contacts) |*c| {
+        var n: usize = 0;
+        for (inbox) |m| {
+            if (cfg.from(m.sender) == c) n += 1;
+        }
+        // this is the owner's own screen: the number is theirs to see
+        try o.print(a, "{s} ({s}): {s}, at most {d} an hour, login codes {s}; {d} of the phone's latest {d} texts\n", .{ c.name, c.number, if (c.ask) "asks a person first" else "no asking", c.max_per_hour, if (c.show_codes) "shown" else "hidden", n, inbox.len });
+    }
+    try o.print(a, "{d} of the latest {d} are from numbers not in the file; the agent is told how many, nothing else.\n", .{ strangers, inbox.len });
+    if (cfg.log_path.len > 0) try o.print(a, "Log: {s}\n", .{cfg.log_path});
+    try out(io, o.items);
+    return 0;
+}
+
+fn eql(x: []const u8, y: []const u8) bool {
+    return std.mem.eql(u8, x, y);
+}
+
+fn out(io: Io, s: []const u8) !void {
+    try Io.File.stdout().writeStreamingAll(io, s);
+}
+
+fn fail(io: Io, msg: []const u8, code: u8) u8 {
+    Io.File.stderr().writeStreamingAll(io, msg) catch {};
+    return code;
+}
+
+test {
+    _ = @import("text.zig");
+    _ = @import("config.zig");
+    _ = @import("backend.zig");
+    _ = @import("server.zig");
+    _ = @import("ini.zig");
+    _ = @import("jv.zig");
+    _ = @import("when.zig");
+}
