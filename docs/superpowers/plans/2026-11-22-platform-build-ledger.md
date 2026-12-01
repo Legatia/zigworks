@@ -824,3 +824,12 @@ and branch, test-driven, then merged here, suite + cross builds, CI.
   - By hand: Microsoft Learn and AWS Knowledge connected with `harness connect` and listed with `harness mcp list` (every tool read-only; both fetch tools refused an outside address); Asana, Box, HubSpot, PagerDuty and Zoom run with a made-up client against their real servers up to the printed link (discovery, the authorize endpoint, port 47615, the scopes).
   - Not done: a sign-in to any of the new services (the owner's accounts; left to the end, as asked).
   - Run: Windows `zig build test` 1711 passed, 59 skipped, 0 failed, smoke all ok (199); Linux (WSL, as an ordinary user) 1744 passed, 25 skipped, 1 failed (the known WSL-only `mcp_list_says_each_servers_kind_sign_in_and_tools`), smoke alone all ok (200).
+
+- 2026-12-01, harness connectors, real sign-ins (the owner at the machine, with the owner's own accounts; a trial home, not the owner's harness home):
+  - Signed in and listed with `harness mcp list`: Cloudflare Workers (23 tools, 12 read), Cloudflare observability (8, 5 read), Cloudflare Radar (66, none read: every tool asks, as R13 says), Miro (42, 20 read); each registered itself.
+  - Render with the owner's API key (50 tools).
+  - Google with the owner's own Desktop client: Gmail (25 tools, none that sends), Calendar (8, none that deletes), Drive (12); Calendar and Drive took the client ID from [gmail].
+  - Found: Google blocks a sign-in until the account that signs in is the client's test user; the README's Google steps now say so.
+  - Found: a browser on another machine comes back to its own 127.0.0.1, so the sign-in never reaches harness; harness already says to forward the port. Signed in from a browser on the same machine instead.
+  - No tool was called on the owner's accounts; listing tools was the check.
+  - Not done: Asana, Box, HubSpot, PagerDuty, Zoom (the owner has no accounts there), PostHog and the other services harness registers itself with (no accounts).

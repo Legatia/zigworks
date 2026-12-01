@@ -3274,8 +3274,10 @@ console:
 1. A project (a new one is fine) with these APIs on: Gmail API, Gmail MCP
    API, Google Calendar API, Calendar MCP API, Google Drive API, Drive MCP
    API.
-2. Google Auth Platform: the audience External with yourself as a test
-   user (Internal, in a Google Workspace organization).
+2. Google Auth Platform: the audience External, with the Google account
+   you will sign in with as a test user; while the app is in testing,
+   Google blocks every other account (Internal, in a Google Workspace
+   organization).
 3. Clients, Create client, of the kind **Desktop app** (it may ask whether
    the client is for an AI agent: it is). Keep its ID and its secret.
 4. `harness secret add google-client` stores the secret; `harness connect
