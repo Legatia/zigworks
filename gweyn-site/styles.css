@@ -255,3 +255,36 @@ body { background-image: linear-gradient(rgba(255,255,255,0.022) 1px, transparen
   .rail .beam, .flow .wire, .flow .gate rect { animation: none; }
   .progress { display: none; }
 }
+
+/* The lab's hero and the research programme */
+.stage.lab { border: 1px solid var(--line); min-height: 600px; }
+.stage.lab .pitch { min-height: 600px; max-width: 680px; }
+.stage.small { min-height: 300px; }
+.index { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border: 1px solid var(--line); border-top: 0; background: var(--panel); }
+@media (min-width: 760px) { .index { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (min-width: 1100px) { .index { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
+.index a { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 14px 14px; text-decoration: none; color: var(--soft); font-family: var(--display); font-weight: 600; font-size: 14px; white-space: nowrap; box-shadow: inset -1px -1px 0 var(--line); transition: background 0.15s, color 0.15s; }
+.index a b { font-weight: 600; }
+.index a span { font-family: var(--mono); font-weight: 400; font-size: 12.5px; color: var(--muted); }
+.index a:hover { background: var(--raised); color: var(--cyan); box-shadow: inset 0 2px 0 var(--cyan), inset -1px -1px 0 var(--line); }
+.block .legend { font-size: 13.5px; color: var(--muted); margin-bottom: 24px; max-width: none; }
+.legend .st { margin: 0 6px 0 14px; } .legend .st:first-child { margin-left: 0; }
+.st { font-family: var(--mono); font-size: 12.5px; color: var(--soft); white-space: nowrap; }
+.st.rel { color: var(--cyan); }
+.st.open { color: var(--magenta); }
+.lines { border-top: 1px solid var(--line); }
+.line { position: relative; display: grid; gap: 16px; padding: 32px 0; border-bottom: 1px solid var(--line); scroll-margin-top: 16px; }
+.line::before { content: ""; position: absolute; left: 0; top: -1px; width: 56px; height: 1px; background: var(--cyan); transition: width 0.5s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.line:hover::before, .line:target::before { width: 100%; }
+.line h3 { font-size: 1.3rem; margin: 0; }
+.line .q { font-family: var(--display); font-weight: 500; font-size: clamp(1.25rem, 1rem + 1vw, 1.6rem); line-height: 1.25; color: var(--text); text-wrap: balance; max-width: 30ch; }
+.line .q + p { margin-top: 12px; max-width: 56ch; }
+.arts { font-size: 14px; align-self: start; }
+.arts li { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 8px 0; border-bottom: 1px dashed var(--line); color: var(--soft); }
+.arts li:first-child { border-top: 1px dashed var(--line); }
+.arts a { font-family: var(--mono); font-size: 13.5px; text-decoration: none; }
+.arts a:hover { text-decoration: underline; }
+@media (min-width: 980px) { .line { grid-template-columns: 200px minmax(0, 1fr) 360px; gap: 40px; } }
+.sub { margin-top: 48px; margin-bottom: 16px; }
+#harness .desk { margin-top: 8px; }
+@media (max-width: 759px) { .stage.lab .status { display: none; } }

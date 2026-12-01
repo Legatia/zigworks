@@ -245,8 +245,10 @@ void main() {
   float a = smoothstep(-0.93, -0.74, vP.y) * (1.0 - (1.0 - smoothstep(-0.42, -0.02, vP.z)) * (1.0 - smoothstep(-0.3, 0.3, vP.y)));
   gl_FragColor = vec4(c * a, a);
 }`;
-const canvas = $('[data-head]');
-if (canvas) fetch('head.bin').then((r) => (r.ok ? r.arrayBuffer() : Promise.reject())).then((buf) => {
+const heads = [...document.querySelectorAll('[data-head]')];
+if (heads.length) fetch('head.bin').then((r) => (r.ok ? r.arrayBuffer() : Promise.reject())).then((buf) => { for (const c of heads) head(c, buf); }).catch(() => {});
+function head(canvas, buf) {
+  const onDesk = canvas.dataset.head === 'desk';
   const h = new Uint32Array(buf, 0, 4);
   if (h[0] !== 0x33594547) return;
   const n = h[1], nt = h[2];
@@ -276,8 +278,8 @@ if (canvas) fetch('head.bin').then((r) => (r.ok ? r.arrayBuffer() : Promise.reje
   gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   gl.clearColor(0, 0, 0, 0);
 
-  const stage = canvas.parentElement, pose = $('[data-pose]'), mesh = $('[data-mesh]');
-  let posed = -1e9;
+  const stage = canvas.parentElement, pose = $('[data-pose]', stage), mesh = $('[data-mesh]', stage);
+  let posed = -1e9, jaw = 0;
   if (mesh) mesh.textContent = n.toLocaleString('en-US') + ' vertices  ' + nt.toLocaleString('en-US') + ' triangles';
   let w = 0, hgt = 0, yaw = -0.42, pitch = 0.02, tyaw = -0.42, tpitch = 0.02, seen = true, hover = false, alert = 0;
   const size = () => {
@@ -292,7 +294,7 @@ if (canvas) fetch('head.bin').then((r) => (r.ok ? r.arrayBuffer() : Promise.reje
   stage.addEventListener('pointermove', (e) => {
     const r = stage.getBoundingClientRect();
     hover = true;
-    tyaw = ((e.clientX - r.left) / r.width - 0.77) * 1.2;
+    tyaw = ((e.clientX - r.left) / r.width - (onDesk ? 0.5 : 0.76)) * 1.2;
     tpitch = ((e.clientY - r.top) / r.height - 0.45) * 0.5;
   });
   stage.addEventListener('pointerleave', () => { hover = false; });
@@ -300,32 +302,32 @@ if (canvas) fetch('head.bin').then((r) => (r.ok ? r.arrayBuffer() : Promise.reje
   function draw(t) {
     const wide = w >= 760;
     // On a wide stage the head stands to the right of the words; on a narrow one above them.
-    const cx = wide ? 0.77 : 0.5, cy = wide ? 0.5 : 0.25;
-    const R = wide ? Math.min(hgt * 0.5, w * 0.27) : Math.min(w * 0.4, hgt * 0.22);
-    if (!hover) { tyaw = -0.36 + Math.sin(t / 3100) * 0.2; tpitch = 0.02 + Math.sin(t / 4300) * 0.05; }
+    const cx = onDesk ? 0.5 : wide ? 0.76 : 0.5, cy = onDesk ? 0.54 : wide ? 0.5 : 0.25;
+    const R = onDesk ? Math.min(hgt * 0.46, w * 0.3) : wide ? Math.min(hgt * 0.42, w * 0.25) : Math.min(w * 0.4, hgt * 0.22);
+    if (!hover) { tyaw = (onDesk ? 0 : -0.36) + Math.sin(t / 3100) * 0.2; tpitch = 0.02 + Math.sin(t / 4300) * 0.05; }
     yaw += (tyaw - yaw) * 0.06; pitch += (tpitch - pitch) * 0.06;
     let scan = 2;
     if (!still) {
       // One pass down the head every six seconds.
       scan = 1.3 - ((t % 6000) / 2600) * 2.6;
-      const want = talk.on ? 0.16 + 0.34 * Math.abs(Math.sin(t / 83) * Math.sin(t / 211)) : 0;
-      talk.level += (want - talk.level) * 0.3;
+      const want = onDesk && talk.on ? 0.16 + 0.34 * Math.abs(Math.sin(t / 83) * Math.sin(t / 211)) : 0;
+      jaw += (want - jaw) * 0.3;
     }
-    alert += ((desk && desk.classList.contains('urgent') ? 1 : 0) - alert) * (still ? 1 : 0.08);
+    alert += ((onDesk && desk.classList.contains('urgent') ? 1 : 0) - alert) * (still ? 1 : 0.08);
     const cyw = Math.cos(yaw), syw = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
     // Column-major: yaw about y, then pitch about x.
     gl.uniformMatrix3fv(uRot, false, [cyw, syw * sp, -syw * cp, 0, cp, sp, syw, -cyw * sp, cyw * cp]);
-    gl.uniform1f(uJaw, talk.level); gl.uniform1f(uScan, scan); gl.uniform1f(uAlert, alert);
+    gl.uniform1f(uJaw, jaw); gl.uniform1f(uScan, scan); gl.uniform1f(uAlert, alert);
     gl.uniform2f(uScale, 2 * R / w, 2 * R / hgt);
     gl.uniform2f(uCentre, cx * 2 - 1, 1 - cy * 2);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.drawElements(gl.TRIANGLES, nt * 3, gl.UNSIGNED_SHORT, 0);
     if (pose && t - posed > 120) {
       posed = t;
-      pose.textContent = 'yaw ' + yaw.toFixed(2) + '  pitch ' + pitch.toFixed(2) + '  jaw ' + talk.level.toFixed(2);
+      pose.textContent = 'yaw ' + yaw.toFixed(2) + '  pitch ' + pitch.toFixed(2) + '  jaw ' + jaw.toFixed(2);
     }
   }
   if (still) { draw(0); return; }
   const loop = (t) => { if (seen && !document.hidden) draw(t); requestAnimationFrame(loop); };
   requestAnimationFrame(loop);
-}).catch(() => {});
+}
