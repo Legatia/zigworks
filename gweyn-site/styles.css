@@ -43,7 +43,7 @@
 @media (min-width: 760px) { :root { --gutter: 40px; } }
 
 *, *::before, *::after { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; scroll-padding-top: 24px; }
+html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; scroll-padding-top: 84px; }
 body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--body); font-size: 16px; line-height: 1.6; -webkit-font-smoothing: antialiased; }
 h1, h2, h3, p, ul, ol, dl, dd, figure, pre, table { margin: 0; }
 ul, ol { padding: 0; list-style: none; }
@@ -56,7 +56,9 @@ code, pre { font-family: var(--mono); font-size: 0.875em; }
 .skip:focus { left: 8px; }
 
 /* Header */
-.top { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-block: 20px; }
+.top { position: sticky; top: 0; z-index: 4; background: color-mix(in srgb, var(--bg) 82%, transparent); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); border-bottom: 1px solid transparent; transition: border-color 0.2s; }
+.top.stuck { border-bottom-color: var(--line); }
+.bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-block: 14px; }
 .mark { display: inline-flex; align-items: center; gap: 10px; font-weight: 400; font-size: 16px; color: var(--muted); text-decoration: none; white-space: nowrap; }
 .mark svg { color: var(--text); }
 .mark b { font-weight: 650; color: var(--text); }
@@ -98,10 +100,10 @@ h3 { font-family: var(--display); font-weight: 650; font-size: 1.15rem; letter-s
 .block .fine { margin-top: 16px; color: var(--muted); font-size: 14px; }
 .sub { margin-top: 56px; margin-bottom: 16px; }
 
-.rail { position: relative; grid-column: 1 / -1; display: flex; justify-content: space-between; gap: 16px; padding-bottom: 10px; margin-bottom: 36px; font-size: 13.5px; color: var(--muted); border-bottom: 1px solid var(--line); }
-.split > .rail { margin-bottom: -4px; }
+.rail { position: relative; grid-column: 1 / -1; height: 1px; margin-bottom: 44px; background: var(--line); }
+.split > .rail { margin-bottom: 4px; }
 .rail .tag { color: var(--text); font-weight: 600; }
-.rail .beam { position: absolute; left: 0; bottom: -1px; width: 100%; height: 1px; background: var(--text); transform-origin: left; transform: scaleX(var(--p, 1)); }
+.rail .beam { position: absolute; left: 0; top: 0; width: 100%; height: 1px; background: var(--text); transform-origin: left; transform: scaleX(var(--p, 1)); }
 .progress { position: fixed; z-index: 5; left: 0; top: 0; width: 100%; height: 2px; background: var(--accent); transform-origin: left; transform: scaleX(var(--p, 0)); }
 .rv { opacity: 0; transform: translateY(10px); transition: opacity 0.5s ease-out, transform 0.5s cubic-bezier(0.2, 0.7, 0.2, 1); transition-delay: calc(var(--i, 0) * 50ms); }
 .rv.in { opacity: 1; transform: none; }
@@ -120,7 +122,7 @@ h3 { font-family: var(--display); font-weight: 650; font-size: 1.15rem; letter-s
 .st.rel { color: var(--accent); }
 .st.open { color: var(--signal); }
 .lines { border-top: 1px solid var(--text); }
-.line { display: grid; gap: 16px; padding: 32px 0; border-bottom: 1px solid var(--line); scroll-margin-top: 16px; }
+.line { display: grid; gap: 16px; padding: 32px 0; border-bottom: 1px solid var(--line); }
 .line h3 { font-size: 1.05rem; margin: 0; color: var(--muted); font-weight: 600; }
 .line .q { font-family: var(--display); font-weight: 600; font-size: clamp(1.2rem, 1rem + 0.9vw, 1.55rem); line-height: 1.22; letter-spacing: -0.015em; color: var(--text); text-wrap: balance; max-width: 30ch; }
 .line .q + p { margin-top: 12px; max-width: 56ch; }
@@ -130,6 +132,14 @@ h3 { font-family: var(--display); font-weight: 650; font-size: 1.15rem; letter-s
 .arts a { font-family: var(--mono); font-size: 13.5px; text-decoration: none; }
 .arts a:hover { text-decoration: underline; }
 @media (min-width: 980px) { .line { grid-template-columns: 190px minmax(0, 1fr) 360px; gap: 40px; } }
+
+/* Next */
+.next { display: grid; gap: 16px; }
+@media (min-width: 760px) { .next { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.next li { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 28px; display: flex; flex-direction: column; }
+.next h3 { font-size: 1.35rem; letter-spacing: -0.02em; margin-bottom: 12px; }
+.next p { max-width: 48ch; }
+.block .next .on { margin-top: auto; padding-top: 20px; font-size: 14px; color: var(--muted); }
 
 /* Releases */
 .tablewrap { overflow-x: auto; }

@@ -23,17 +23,18 @@
 <a class="skip" href="#main">Skip to content</a>
 <div class="progress" data-progress aria-hidden="true"></div>
 
-<header class="top frame">
+<header class="top"><div class="frame bar">
   <a class="mark" href="./" aria-label="Gweyn Research home"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M2 2h15l5 5v15H7l-5-5z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 9h-6v6h6v-3h-3" fill="none" stroke="currentColor" stroke-width="2"/></svg><b>Gweyn</b> Research</a>
   <nav aria-label="Main">
     <a href="#research">Research</a>
+    <a href="#releases">Releases</a>
+    <a href="#next">Next</a>
     <a href="#harness">Harness</a>
-    <a href="#gate">The gate</a>
     <a href="#install">Install</a>
     <a class="gh" href="https://github.com/Legatia/zigworks">GitHub</a>
     <button type="button" class="theme" data-theme-toggle hidden>Dark</button>
   </nav>
-</header>
+</div></header>
 
 <main id="main">
   <section class="frame hero">
@@ -57,7 +58,7 @@
   </section>
 
   <section class="frame block" id="thesis">
-    <div class="rail" data-rail aria-hidden="true"><span class="tag">Thesis</span><span></span><i class="beam"></i></div>
+    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
     <p class="big">AI is arriving in every machine. Who it answers to is still open. We build so the answer is the person who owns it.</p>
     <ul class="pillars">
       <li><h3>Own it</h3><p>Your intelligence runs on the devices you already own, with your keys. Its memory and its log stay there, and the model behind it is the one you choose, local or hosted.</p></li>
@@ -67,10 +68,10 @@
   </section>
 
   <section class="frame block" id="research">
-    <div class="rail" data-rail aria-hidden="true"><span class="tag">Research</span><span>8 lines of work</span><i class="beam"></i></div>
+    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
     <h2>Research programme</h2>
-    <p class="intro">Each line is a question, what we have built to answer it, and what is still open.</p>
-    <p class="legend"><span class="st rel">released</span> a tagged build <span class="st">source</span> in the repository, built from source <span class="st open">open</span> not built yet</p>
+    <p class="intro">Each line is a question and what we have built so far to answer it.</p>
+    <p class="legend"><span class="st rel">released</span> a tagged build <span class="st">source</span> in the repository, built from source</p>
     <div class="lines">
       <article class="line" id="r-operation">
         <h3>Machine operation</h3>
@@ -80,7 +81,6 @@
           <li><a href="https://github.com/Legatia/zigworks/tree/main/headdesk">headdesk</a><span class="st rel">released 0.1.0</span></li>
           <li><a href="https://github.com/Legatia/zigworks/tree/main/headsight">headsight</a><span class="st rel">released 0.2.0</span></li>
           <li><a href="https://github.com/Legatia/zigworks/tree/main/headsound">headsound</a><span class="st ">source</span></li>
-          <li><span>Operating a machine from outside it, through its video output and USB</span><span class="st open">open</span></li>
         </ul>
       </article>
       <article class="line" id="r-authority">
@@ -89,9 +89,6 @@
         <ul class="arts">
           <li><a href="https://github.com/Legatia/zigworks/tree/main/harness">harness: the gate and the log</a><span class="st rel">released 0.4.1</span></li>
           <li><a href="https://github.com/Legatia/zigworks/tree/main/keygate">keygate</a><span class="st ">source</span></li>
-          <li><span>Proving a fact about your data on your device, without sending the data</span><span class="st open">open</span></li>
-          <li><span>A signed receipt for every action: what was asked, under which grant, what was done, and what the system showed afterwards</span><span class="st open">open</span></li>
-          <li><span>Two people's agents settling something, with both gates in force</span><span class="st open">open</span></li>
         </ul>
       </article>
       <article class="line" id="r-local">
@@ -99,18 +96,6 @@
         <div><p class="q">Your agent should run on the devices you already own.</p><p>We start from hardware already on the market, before designing any of our own. Control stays on the device, and the thinking happens on the nearest machine you trust: this one, another you own, one your household shares, and only then a hosted model.</p></div>
         <ul class="arts">
           <li><a href="https://github.com/Legatia/zigworks/tree/main/harness">harness: one 8 MB program for macOS, Linux and Windows</a><span class="st rel">released 0.4.1</span></li>
-          <li><span>A router that decides, task by task, where the thinking happens</span><span class="st open">open</span></li>
-          <li><span>Pairing your own devices with no account in between</span><span class="st open">open</span></li>
-          <li><span>A filter that takes private details out of what goes to a hosted model</span><span class="st open">open</span></li>
-        </ul>
-      </article>
-      <article class="line" id="r-models">
-        <h3>Personal models</h3>
-        <div><p class="q">A model that knows you, trained on your own devices, that never leaves them.</p><p>A hierarchy of models. A small one, trained locally on your data, keeps what is private. Larger ones, at home or hosted, ask it questions and never read the data themselves.</p></div>
-        <ul class="arts">
-          <li><span>A memory model trained on the owner's devices, on the owner's data</span><span class="st open">open</span></li>
-          <li><span>Large models that question the small one instead of reading your files</span><span class="st open">open</span></li>
-          <li><span>A hierarchy across your devices, each model doing what it is sized for</span><span class="st open">open</span></li>
         </ul>
       </article>
       <article class="line" id="r-world">
@@ -130,7 +115,6 @@
         <div><p class="q">An agent you live with has a face and a voice.</p><p>A live 3D head fitted to one photo in a few seconds, on the device, with the 52 standard expression shapes. The photo never leaves the machine.</p></div>
         <ul class="arts">
           <li><a href="#avatar">harness: the desk's avatar</a><span class="st rel">released 0.4.1</span></li>
-          <li><span>A face that reacts while it listens</span><span class="st open">open</span></li>
         </ul>
       </article>
       <article class="line" id="r-verification">
@@ -152,7 +136,7 @@
   </section>
 
   <section class="frame block" id="releases">
-    <div class="rail" data-rail aria-hidden="true"><span class="tag">Releases</span><span>5 tagged</span><i class="beam"></i></div>
+    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
     <h2>Releases</h2>
     <div class="tablewrap">
     <table class="releases">
@@ -169,8 +153,20 @@
     <p class="fine">Nine more projects are in the <a href="https://github.com/Legatia/zigworks">repository</a> and build from source. Everything is MIT licensed and written in Zig.</p>
   </section>
 
+  <section class="frame block" id="next">
+    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
+    <h2>What we are building next</h2>
+    <p class="intro">Four problems we have not solved yet. None of this is released.</p>
+    <ul class="next">
+      <li><h3>Receipts</h3><p>A signed record of every action an agent takes: what was asked, under which grant, what was done, and what the system showed afterwards. Proof you can hand to someone else.</p><p class="on">Builds on the gate and the log in <a href="https://github.com/Legatia/zigworks/tree/main/harness">harness</a>.</p></li>
+      <li><h3>The router</h3><p>Decides, task by task, where the thinking happens: on this device, on another you own, on one your household shares, or on a hosted model with private details taken out first.</p><p class="on">Builds on <a href="https://github.com/Legatia/zigworks/tree/main/harness">harness</a>, one program on three systems.</p></li>
+      <li><h3>Personal memory models</h3><p>A small model trained on your own devices, on your own data. Larger models ask it questions and never read the data themselves.</p><p class="on">Builds on memory in <a href="https://github.com/Legatia/zigworks/tree/main/harness">harness</a>.</p></li>
+      <li><h3>Control from outside</h3><p>Operating a computer through its video output and USB, with nothing installed on it, so an agent can work on any machine a person can.</p><p class="on">Builds on <a href="https://github.com/Legatia/zigworks/tree/main/headterm">headterm</a>, <a href="https://github.com/Legatia/zigworks/tree/main/headdesk">headdesk</a> and <a href="https://github.com/Legatia/zigworks/tree/main/headsight">headsight</a>.</p></li>
+    </ul>
+  </section>
+
   <section class="frame block" id="harness">
-    <div class="rail" data-rail aria-hidden="true"><span class="tag">Harness</span><span>0.4.1</span><i class="beam"></i></div>
+    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
     <h2>Gweyn Harness</h2>
     <p class="intro">The programme in one product: a personal agent that runs on your own computer. A desktop app for macOS, Windows and Linux, with the same conversations in Telegram.</p>
     <div class="desk" data-desk>
@@ -227,7 +223,7 @@
   </section>
 
   <section class="frame block split" id="gate">
-    <div class="rail" data-rail aria-hidden="true"><span class="tag">The gate</span><span>1 gate, 1 log</span><i class="beam"></i></div>
+    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
     <div>
       <h2>One gate, one log</h2>
       <p>Every action the agent takes, and every action of its helpers, passes one gate and is written to one log you can check. Money tools ask every time.</p>
@@ -278,7 +274,7 @@
   </section>
 
   <section class="frame block split" id="avatar">
-    <div class="rail" data-rail aria-hidden="true"><span class="tag">Avatar</span><span>52 expression shapes</span><i class="beam"></i></div>
+    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
     <div>
       <h2>The avatar</h2>
       <p>A live 3D head: a portrait projected onto a rigged head with the 52 standard expression shapes, so it blinks, looks about, breathes, nods and moves its mouth with the voice.</p>
@@ -296,7 +292,7 @@
   </section>
 
   <section class="frame block" id="install">
-    <div class="rail" data-rail aria-hidden="true"><span class="tag">Install</span><span>0.4.1</span><i class="beam"></i></div>
+    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
     <h2>Install</h2>
     <div class="install" data-tabs>
       <div class="tablist" role="tablist" aria-label="System">

@@ -151,6 +151,8 @@ if (desk) {
 /* Sections: rails that fill as they cross the screen, headings that resolve,
    rows that come in, numbers that count. All of it off under reduced motion. */
 const rails = [...document.querySelectorAll('[data-rail]')], bar = $('[data-progress]');
+const header = $('.top');
+if (header) addEventListener('scroll', () => header.classList.toggle('stuck', scrollY > 8), { passive: true });
 let queued = false;
 const onScroll = () => {
   queued = false;
@@ -183,7 +185,7 @@ if (!still) {
     }
   });
   for (const group of document.querySelectorAll('.block')) {
-    const items = group.querySelectorAll(':scope > h2, :scope > p, .pillars li, :scope > div > h2, :scope > div > h3, :scope > div > p, .does > div, .facts li, .people li, .flow, .install, .state, .rail .tag, [data-count]');
+    const items = group.querySelectorAll(':scope > h2, :scope > p, .pillars li, .next li, .evidence > div, .tablewrap, :scope > div > h2, :scope > div > h3, :scope > div > p, .does > div, .facts li, .people li, .flow, .install, .state, .rail .tag, [data-count]');
     let i = 0;
     for (const el of items) {
       if (!el.matches('.tag, [data-count]')) { el.classList.add('rv'); el.style.setProperty('--i', String(i++ % 8)); }
@@ -220,10 +222,10 @@ void main() {
   vec3 rimc = mix(uB, vec3(0.95, 0.28, 0.22), uAlert);
   float key = max(dot(n, normalize(vec3(-0.7, 0.35, 0.6))), 0.0);
   float rim = pow(max(dot(n, normalize(vec3(0.95, 0.12, -0.2))), 0.0), 2.0);
-  float f = dot(vP, vec3(0.0, 0.93, 0.37)) * 30.0;
+  float f = dot(vP, vec3(0.0, 0.93, 0.37)) * 34.0;
   float w = fwidth(f);
   float d = abs(fract(f - 0.5) - 0.5);
-  float line = (1.0 - smoothstep(w * 0.5, w * 1.5, d)) * (1.0 - smoothstep(0.3, 0.75, w));
+  float line = (1.0 - smoothstep(w * 0.35, w * 1.25, d)) * (1.0 - smoothstep(0.3, 0.75, w));
   float band = exp(-pow((vP.y - uScan) * 7.0, 2.0));
   float s = line * clamp(0.28 + 0.72 * key + rim * 0.7 + band * 0.6, 0.0, 1.0);
   vec3 c = mix(uBase, mix(uA, rimc, clamp(rim * 1.3 - key * 0.4, 0.0, 1.0)), s);
