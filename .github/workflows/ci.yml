@@ -26,7 +26,7 @@ jobs:
       matrix:
         # macOS: one job for all of these, test-macos below
         os: [ubuntu-latest]
-        project: [trigrep, headterm, headsight, headsound, llmcheck, keygate, harness, homemcp, carcloud, mailmcp, calmcp, paymcp, blemcp, smsmcp]
+        project: [trigrep, headterm, headsight, headsound, llmcheck, keygate, harness, homemcp, carcloud, mailmcp, calmcp, paymcp, blemcp, smsmcp, basket]
         include:
           # Windows: everything but headsight (headsound's file commands, for
           # GoldWave users; headterm on ConPTY)
@@ -46,6 +46,7 @@ jobs:
           - { os: windows-latest, project: paymcp }
           - { os: windows-latest, project: blemcp }
           - { os: windows-latest, project: smsmcp }
+          - { os: windows-latest, project: basket }
           # Linux only: SocketCAN
           - { os: ubuntu-latest, project: canmcp }
     runs-on: ${{ matrix.os }}

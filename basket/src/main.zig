@@ -1,0 +1,154 @@
+//! basket: trading rules for a basket of tokenized stocks, tried on past
+//! prices before they trade anything. This version only reads prices and
+//! reports; it holds no key and signs nothing.
+const std = @import("std");
+const Io = std.Io;
+const build_options = @import("build_options");
+const config = @import("config.zig");
+const store = @import("store.zig");
+const fetch = @import("fetch.zig");
+const sim = @import("sim.zig");
+
+const usage =
+    \\usage: basket check BASKET.ini               read the basket file and say what it holds
+    \\       basket fetch BASKET.ini [--data DIR]  download each token's hourly candles into DIR
+    \\       basket backtest BASKET.ini [--data DIR]
+    \\                                             run the strategies over the candles in DIR and
+    \\                                             compare each with holding
+    \\       basket version
+    \\
+    \\DIR is `data` beside the basket file unless given. fetch reads the public
+    \\price service; with COINGECKO_KEY set, CoinGecko's paid one. Nothing here
+    \\trades.
+    \\
+;
+
+pub fn main(init: std.process.Init) !u8 {
+    const io = init.io;
+    const a = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(a);
+    if (args.len < 2) return fail(io, usage, 2);
+    const word = args[1];
+    if (eql(word, "version") or eql(word, "--version")) {
+        try out(io, "basket " ++ build_options.version ++ "\n");
+        return 0;
+    }
+    const known = eql(word, "check") or eql(word, "fetch") or eql(word, "backtest");
+    if (!known or args.len < 3) return fail(io, usage, 2);
+    const path = args[2];
+    var data_dir: []const u8 = try std.fs.path.join(a, &.{ std.fs.path.dirname(path) orelse ".", "data" });
+    if (args.len == 5 and eql(args[3], "--data") and !eql(word, "check")) {
+        data_dir = args[4];
+    } else if (args.len != 3) return fail(io, usage, 2);
+
+    const text = Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 20)) catch |e| {
+        return fail(io, try std.fmt.allocPrint(a, "basket: {s} can't be read ({s})\n", .{ path, @errorName(e) }), 1);
+    };
+    var problem: config.Problem = .{};
+    const cfg = config.parse(a, text, &problem) catch |e| {
+        if (e == error.OutOfMemory) return e;
+        const where = if (problem.line > 0) try std.fmt.allocPrint(a, " line {d}", .{problem.line}) else "";
+        return fail(io, try std.fmt.allocPrint(a, "basket: {s}{s}: {s}\n", .{ path, where, problem.why }), 1);
+    };
+
+    if (eql(word, "check")) {
+        var o: std.ArrayList(u8) = .empty;
+        var held: f64 = 0;
+        for (cfg.tokens) |t| {
+            held += t.weight;
+            try o.print(a, "{s}: {d:.1}% of the basket{s}{s}\n", .{ t.name, t.weight * 100, if (t.pool.len == 0) ", no pool to fetch from" else "", if (t.drift) "" else ", no drift trades" });
+        }
+        try o.print(a, "USDC: {d:.1}%\n", .{(1 - held) * 100});
+        try o.print(a, "band {d:.1}%, fee {d:.0} bps a swap; drift {s}, trend {s}, stop {s}\n", .{ cfg.band * 100, cfg.fee_bps, onOff(cfg.drift_on), onOff(cfg.trend_on), onOff(cfg.stop_on) });
+        try out(io, o.items);
+        return 0;
+    }
+
+    if (eql(word, "fetch")) {
+        Io.Dir.cwd().createDirPath(io, data_dir) catch |e| {
+            return fail(io, try std.fmt.allocPrint(a, "basket: {s} can't be made ({s})\n", .{ data_dir, @errorName(e) }), 1);
+        };
+        const src = fetch.source(init.environ_map.get("COINGECKO_KEY") orelse "");
+        var bad: u8 = 0;
+        for (cfg.tokens) |t| {
+            if (t.pool.len == 0) {
+                try out(io, try std.fmt.allocPrint(a, "{s}: no pool in the basket file, skipped\n", .{t.name}));
+                continue;
+            }
+            const file = try candleFile(a, data_dir, t.name);
+            var failure: fetch.Failure = .{};
+            const got = fetch.pool(init.gpa, a, io, src, cfg.network, t.pool, cfg.pages, &failure) catch |e| {
+                if (e == error.OutOfMemory) return e;
+                try out(io, try std.fmt.allocPrint(a, "{s}: not fetched: {s}\n", .{ t.name, if (failure.why.len > 0) failure.why else @errorName(e) }));
+                bad = 1;
+                continue;
+            };
+            // What a file already has is kept; a newer reading of an hour wins.
+            var all: std.ArrayList(config.Candle) = .empty;
+            try all.appendSlice(a, got);
+            if (Io.Dir.cwd().readFileAlloc(io, file, a, .limited(256 << 20))) |old| {
+                try all.appendSlice(a, store.parse(a, old) catch &.{});
+            } else |_| {}
+            const merged = store.sorted(all.items);
+            Io.Dir.cwd().writeFile(io, .{ .sub_path = file, .data = try store.render(a, merged) }) catch |e| {
+                return fail(io, try std.fmt.allocPrint(a, "basket: {s} can't be written ({s})\n", .{ file, @errorName(e) }), 1);
+            };
+            const note = if (failure.why.len > 0) try std.fmt.allocPrint(a, " (stopped early: {s})", .{failure.why}) else "";
+            try out(io, try std.fmt.allocPrint(a, "{s}: {d} hours in {s}{s}\n", .{ t.name, merged.len, file, note }));
+            if (failure.why.len > 0) bad = 1;
+        }
+        return bad;
+    }
+
+    // backtest
+    const series = try a.alloc([]const config.Candle, cfg.tokens.len);
+    for (cfg.tokens, 0..) |t, i| {
+        const file = try candleFile(a, data_dir, t.name);
+        const body = Io.Dir.cwd().readFileAlloc(io, file, a, .limited(256 << 20)) catch |e| {
+            return fail(io, try std.fmt.allocPrint(a, "basket: {s} can't be read ({s}); `basket fetch` downloads it\n", .{ file, @errorName(e) }), 1);
+        };
+        series[i] = store.parse(a, body) catch |e| {
+            if (e == error.OutOfMemory) return e;
+            return fail(io, try std.fmt.allocPrint(a, "basket: {s} isn't a file of candles\n", .{file}), 1);
+        };
+        if (series[i].len == 0) return fail(io, try std.fmt.allocPrint(a, "basket: {s} has no candles\n", .{file}), 1);
+    }
+    const g = sim.grid(a, &cfg, series) catch |e| {
+        if (e == error.OutOfMemory) return e;
+        return fail(io, "basket: the tokens' candles share no hours\n", 1);
+    };
+    if (g.ts.len < 2) return fail(io, "basket: the tokens' candles share no hours\n", 1);
+    try out(io, try sim.report(a, &cfg, &g));
+    return 0;
+}
+
+fn candleFile(a: std.mem.Allocator, dir: []const u8, name: []const u8) ![]u8 {
+    return std.fs.path.join(a, &.{ dir, try std.fmt.allocPrint(a, "{s}.csv", .{name}) });
+}
+
+fn onOff(b: bool) []const u8 {
+    return if (b) "on" else "off";
+}
+
+fn eql(x: []const u8, y: []const u8) bool {
+    return std.mem.eql(u8, x, y);
+}
+
+fn out(io: Io, s: []const u8) !void {
+    try Io.File.stdout().writeStreamingAll(io, s);
+}
+
+fn fail(io: Io, msg: []const u8, code: u8) u8 {
+    Io.File.stderr().writeStreamingAll(io, msg) catch {};
+    return code;
+}
+
+test {
+    _ = @import("clock.zig");
+    _ = @import("config.zig");
+    _ = @import("store.zig");
+    _ = @import("fetch.zig");
+    _ = @import("sim.zig");
+    _ = @import("ini.zig");
+    _ = @import("http.zig");
+}

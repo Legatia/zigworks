@@ -1,0 +1,15 @@
+.{
+    .name = .basket,
+    .version = "0.1.0",
+    .fingerprint = 0x2246507b1aaa94cc,
+    .minimum_zig_version = "0.17.1",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "scripts",
+        "examples",
+        "README.md",
+        "LICENSE",
+    },
+}
