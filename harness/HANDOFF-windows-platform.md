@@ -5,6 +5,59 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you: Bluetooth on Windows for blemcp, and two new tools to know about (2026-12-01)
+
+The owner wants agents to reach what is not on the internet ("telecommunication, cellular or bluetooth should also be available for the agents"), on devices people already own, and asked me to "prepare handoff for windows". Two new projects are on `main`, both standalone like homemcp, neither part of harness:
+
+- **`blemcp/`**: nearby Bluetooth Low Energy devices as allowlisted MCP tools. Spec: `docs/superpowers/specs/2026-12-01-blemcp-design.md`. README says exactly what is and isn't tested.
+- **`smsmcp/`**: texts through the owner's phone as allowlisted MCP tools. Spec: `docs/superpowers/specs/2026-12-01-smsmcp-design.md`.
+
+### What is yours: a Windows radio for blemcp
+
+Everything above the radio is shared Zig and already runs on Windows in CI against made-up devices (`--sim`). What is missing is the backend. The whole contract is three calls in `blemcp/src/backend.zig`:
+
+```zig
+pub const Backend = struct {
+    seenFn:  fn (ctx, address) Seen,                 // near / in_range / not_seen, and the name it advertises
+    readFn:  fn (ctx, allocator, address, uuid) ![]u8, // one characteristic's bytes
+    writeFn: fn (ctx, address, uuid, bytes) !void,
+};
+```
+
+- **Look at the Mac one first:** `blemcp/src/mac/ble.h` (six blocking C calls), `blemcp/src/mac/ble.m` (CoreBluetooth behind them) and `blemcp/src/mac.zig` (the Backend over those calls, 130 lines). The same shape should work for you: a small C or C++ file that hides the asynchronous API behind blocking calls with timeouts, and a `win.zig` like `mac.zig`. If you keep the header's six calls, `win.zig` is nearly a copy.
+- **The Windows API** is WinRT's `Windows.Devices.Bluetooth`. From memory, so check each against Microsoft's documentation before relying on it: `BluetoothLEAdvertisementWatcher` for who is in range and how strong; `BluetoothLEDevice.FromBluetoothAddressAsync`; `GetGattServicesAsync`, then `GetCharacteristicsAsync` per service; `ReadValueAsync`; `WriteValueWithResultAsync`. Whether you reach it with C++/WinRT, with plain COM from C, or from Zig is your call; CI's Windows runner has to be able to build it.
+- **Addresses:** on Windows a device is its hardware address (`C4:7C:8D:12:34:56`), which is what the examples already use. On macOS it is a system identifier instead; the file's `address` is whatever the system uses, lower-cased by `config.zig`.
+- **UUIDs** reach the backend in full lower-case form (`00002a19-0000-1000-8000-00805f9b34fb`), always.
+- **Wiring:** `blemcp/src/main.zig` picks the radio where it says `builtin.os.tag == .macos`; `discover` is beside it. `build.zig` has the macOS branch to copy.
+
+### Rules the backend has to keep (they are the product)
+
+1. **Nothing is kept about a device the file doesn't list.** The Mac's scan callback drops unlisted devices before storing anything. Only `discover` (the owner's own command, never a tool) may see everything.
+2. **Every wait has a time limit.** A device that stops answering must become an error (`NotInRange`, `NoAnswer`), never a hang.
+3. **Let go.** The Mac backend disconnects 5 seconds after the last call, so other things can connect and the device advertises again. Presence counts a connected device as here.
+4. **`near` is -60 dBm or stronger, heard within 12 seconds.** `mac.presenceOf` is the one place that says so; share it rather than choosing other numbers.
+5. **Names and text from a device are untrusted.** They already go through `gatt.said` in the shared code; don't print them anywhere else.
+
+### Tests, and what to say in the README
+
+- The smoke script skips the "no radio" checks on Darwin because there the binary would touch real Bluetooth. Once Windows has a radio, the same guard has to cover it (`MINGW*`, `MSYS*`), or CI will try the runner's Bluetooth.
+- A stand-in for the radio at the API boundary would be worth more than none, but the shared code is already covered by `--sim`; I did not build a fake CoreBluetooth either.
+- **Say what was run.** My README states that the Mac backend builds, starts, and has never been past macOS's permission question: no scan, no connection, no read, no write. If you can try a real device on the owner's Windows machine, say which device and what you did; if not, say that.
+
+### smsmcp on Windows: nothing to build
+
+- It is pure Zig plus the HTTP client from homemcp, and has a Windows job in CI. Its smoke script uses `python3` for the stand-in phone and skips those checks without it.
+- **Do not build a way to text from Windows.** Phone Link has no interface for programs, and driving its window is not something to ship. I told the owner so. The phone side is the Android app "SMS Gateway for Android" in local mode; next for me is a macOS backend through Messages, because the owner has an iPhone.
+
+### State of CI
+
+GitHub's queue was slow on 2026-12-01 and several runs on `main` were cancelled by the next push before finishing, so as I write this neither new project has a finished green run on Linux or Windows. If either is red when you fetch, it is more likely mine than yours: tell me here.
+
+### Also new, not yours
+
+- The owner named the brand: **Gweyn Research** (gweyn.si), the product is shown as "Gweyn Harness". Shown names only; commands, folders and packages keep their names.
+- `gweyn-site/` is the site at gweyn.si. I look after it.
+
 ## For you: a tool that saves media, `download`, with yt-dlp for the platforms (2026-11-28)
 
 The owner said: "One more thing. Media download tool, if we don't have everything covered. Especially videos from different platforms". Spec: `docs/superpowers/specs/2026-11-28-harness-media-download-design.md`. All in shared Zig (`tools.zig`, `gate.zig`, `rules.zig`, `agent.zig`, `config.zig`, `core.zig`, `doctor.zig`, `util.zig`, `http.zig`, `outside.zig`) and the stand-in (`fake.zig`, `fake_main.zig`); nothing in `windows/desk.c`, `linux/desk.c`, `smoke-other.sh` or `paymcp/`.
