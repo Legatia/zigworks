@@ -1914,6 +1914,7 @@ fn mcpCmd(app: *App, args: []const []const u8) !Exit {
             .path_var = app.env.get("PATH") orelse "",
             .home_var = app.env.get(if (builtin.os.tag == .windows) "USERPROFILE" else "HOME") orelse "",
             .system_vars = util.pickVars(app.arena, app.env, util.system_var_names) catch &.{},
+            .reads_path = try std.fs.path.join(app.arena, &.{ app.home, "state", "mcp-reads" }),
         }));
         return .ok;
     }
@@ -2173,6 +2174,12 @@ fn disconnectCmd(app: *App, name: []const u8) !Exit {
         complain("could not write {s}: {s}", .{ p, @errorName(e) });
         return .failed;
     };
+    // what its reads were seen as goes with it: connected again, it is new
+    {
+        const rp = try std.fs.path.join(a, &.{ app.home, "state", "mcp-reads" });
+        const seen: mcp.ReadsSeen = .{ .text = Io.Dir.cwd().readFileAlloc(app.io, rp, a, .limited(4 << 20)) catch "" };
+        if (seen.knows(name)) util.writeReplace(app.io, rp, try seen.with(a, name, null)) catch {};
+    }
     var nb: [40]u8 = undefined;
     const secret = mcp.signinSecret(&nb, name);
     const gone = s.removeLong(app.io, app.gpa, secret) catch false;
@@ -2207,6 +2214,9 @@ const McpListEnv = struct {
     system_vars: []const util.Var,
     /// All the starts end by then.
     start_ms: u32 = 20_000,
+    /// `state/mcp-reads`: the list shows the owner each server's reads, so
+    /// it is what writes them down ("": nothing is written).
+    reads_path: []const u8 = "",
 };
 
 /// One server of `mcp list`, started on a thread of its own.
@@ -2305,6 +2315,8 @@ fn mcpListText(gpa: std.mem.Allocator, a: std.mem.Allocator, io: Io, cfgs: []con
     for (threads) |th| if (th) |x| x.join();
     var out: std.ArrayList(u8) = .empty;
     var started: std.ArrayList(*mcp.Server) = .empty;
+    const seen_before: mcp.ReadsSeen = .{ .text = if (env.reads_path.len > 0) Io.Dir.cwd().readFileAlloc(io, env.reads_path, a, .limited(4 << 20)) catch "" else "" };
+    var seen_now = seen_before;
     for (probes) |*p| {
         const name = p.cfg.name;
         if (p.skipped) |why| {
@@ -2320,16 +2332,25 @@ fn mcpListText(gpa: std.mem.Allocator, a: std.mem.Allocator, io: Io, cfgs: []con
         };
         try started.append(a, srv);
         try out.print(a, "{s} ({s}): {d} tools\n", .{ name, p.label, srv.tools().len });
+        var read_names: std.ArrayList([]const u8) = .empty;
         for (srv.tools()) |tl| {
             const desc = std.mem.trim(u8, tl.description[0 .. std.mem.indexOfAny(u8, tl.description, "\r\n") orelse tl.description.len], " \t");
             // a read runs unasked where someone watches: shown, so it can be seen
             const read = mcp.isRead(p.cfg, tl) and for (p.cfg.money) |m| {
                 if (eql(m, tl.name)) break false;
             } else true;
-            try out.print(a, "  {s}/{s}{s}{s}{s}\n", .{ name, tl.name, if (read) " (read)" else "", if (desc.len > 0) "  " else "", util.cut(desc, 100) });
+            // one the server did not mark so when its list was last shown
+            const new = read and p.cfg.reads == .hints and seen_before.knows(name) and !seen_before.has(name, tl.name);
+            if (read) try read_names.append(a, tl.name);
+            try out.print(a, "  {s}/{s}{s}{s}{s}\n", .{ name, tl.name, if (new) " (read, newly marked so by the service: it runs unasked from now on)" else if (read) " (read)" else "", if (desc.len > 0) "  " else "", util.cut(desc, 100) });
         }
+        if (p.cfg.reads == .hints) seen_now.text = try seen_now.with(a, name, read_names.items);
     }
     mcp.stopAll(started.items);
+    // shown to the owner: these are the reads harness goes by from here
+    if (env.reads_path.len > 0 and !std.mem.eql(u8, seen_now.text, seen_before.text)) util.writeReplace(io, env.reads_path, seen_now.text) catch {
+        try out.appendSlice(a, "state/mcp-reads could not be written: reads the services marked since the last list keep asking.\n");
+    };
     if (shown.items.len == 0) return out.items;
     var sc_mask = try scrub.Scrubber.init(a, shown.items);
     return sc_mask.scrubAlloc(a, out.items);

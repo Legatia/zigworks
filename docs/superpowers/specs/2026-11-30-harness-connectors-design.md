@@ -125,6 +125,24 @@ Rulings:
   known about it; the owner writes the line. Cost if wrong: its reads ask
   until then.
 
+Two rulings from the Mac session's review of pull requests 10, 12 and 13
+(2026-12-02; the owner: "Merge you fix"):
+
+- R18: a `reads = hints` server's marks are kept as first seen
+  (`state/mcp-reads`), and a tool that newly says it only reads asks until
+  `harness mcp list` has shown it. Why: the marks are the server's own
+  word, re-read at every start; without this a service that marks a
+  changing tool read-only, by mistake or after an update, gets it through
+  unasked with nothing said. Cost if wrong: after a service adds a read
+  tool, it asks until the owner runs `mcp list` once.
+- R19: a read asks by default once the run has read outside text that
+  did not come from the read's own server. Why: a read's arguments leave
+  the machine. With Gmail connected, a mail could have the agent search
+  another service for what the mail before it said. Cost if wrong: more
+  questions in runs that mix services; an `allow mcp SERVER/TOOL *` line
+  takes them away for the tools the owner trusts with that. The built-in
+  `search` is not changed here and has the same property; that is a
+  separate decision.
 ## Google: Gmail, Calendar and Drive
 
 Google runs an MCP server for each (checked 2026-11-30):

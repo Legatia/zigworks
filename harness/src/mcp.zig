@@ -102,6 +102,83 @@ pub fn isRead(cfg: ServerConfig, tool: Tool) bool {
     };
 }
 
+/// The tools each `reads = hints` server marked read-only when the owner
+/// last saw its list (`state/mcp-reads`, a line each: SERVER, a tab, TOOL;
+/// SERVER and a tab alone for a server seen with none). A server's marks
+/// are its own word and can change: a tool that says it only reads and is
+/// not here asks, until `harness mcp list` has shown it.
+pub const ReadsSeen = struct {
+    text: []const u8 = "",
+
+    /// Whether `server` has been seen at all.
+    pub fn knows(s: ReadsSeen, server: []const u8) bool {
+        var it = std.mem.splitScalar(u8, s.text, '\n');
+        while (it.next()) |l| {
+            const tab = std.mem.indexOfScalar(u8, l, '\t') orelse continue;
+            if (std.mem.eql(u8, l[0..tab], server)) return true;
+        }
+        return false;
+    }
+
+    pub fn has(s: ReadsSeen, server: []const u8, tool: []const u8) bool {
+        if (tool.len == 0) return false;
+        var it = std.mem.splitScalar(u8, s.text, '\n');
+        while (it.next()) |l| {
+            const tab = std.mem.indexOfScalar(u8, l, '\t') orelse continue;
+            if (std.mem.eql(u8, l[0..tab], server) and std.mem.eql(u8, l[tab + 1 ..], tool)) return true;
+        }
+        return false;
+    }
+
+    /// The text with `server`'s lines replaced by `tools` (null: taken
+    /// out). A tool whose name could not be a line is left out, so it asks.
+    pub fn with(s: ReadsSeen, a: std.mem.Allocator, server: []const u8, tools: ?[]const []const u8) ![]u8 {
+        var out: std.ArrayList(u8) = .empty;
+        var it = std.mem.splitScalar(u8, s.text, '\n');
+        while (it.next()) |l| {
+            const tab = std.mem.indexOfScalar(u8, l, '\t') orelse continue;
+            if (std.mem.eql(u8, l[0..tab], server)) continue;
+            try out.print(a, "{s}\n", .{l});
+        }
+        const list = tools orelse return out.items;
+        try out.print(a, "{s}\t\n", .{server});
+        for (list) |tl| {
+            if (tl.len == 0 or tl.len > 256) continue;
+            const plain = for (tl) |c| {
+                if (c < 0x21 or c > 0x7e) break false;
+            } else true;
+            if (plain) try out.print(a, "{s}\t{s}\n", .{ server, tl });
+        }
+        return out.items;
+    }
+};
+
+test "the_reads_a_server_was_seen_with_are_kept_a_line_each" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var seen: ReadsSeen = .{};
+    try t.expect(!seen.knows("notion"));
+    seen.text = try seen.with(a, "notion", &.{ "search", "fetch", "bad name", "" });
+    try t.expectEqualStrings("notion\t\nnotion\tsearch\nnotion\tfetch\n", seen.text);
+    try t.expect(seen.knows("notion"));
+    try t.expect(seen.has("notion", "search"));
+    try t.expect(!seen.has("notion", "update_page"));
+    try t.expect(!seen.has("notion", ""));
+    try t.expect(!seen.has("notion-eu", "search"));
+    // a server seen with no reads is known, so a later read of its is new
+    seen.text = try seen.with(a, "deepwiki", &.{});
+    try t.expect(seen.knows("deepwiki"));
+    try t.expect(!seen.has("deepwiki", "ask_question"));
+    // seen again: its lines are replaced, the others stay
+    seen.text = try seen.with(a, "notion", &.{"search"});
+    try t.expect(!seen.has("notion", "fetch"));
+    try t.expect(seen.knows("deepwiki"));
+    seen.text = try seen.with(a, "notion", null);
+    try t.expect(!seen.knows("notion"));
+    try t.expectEqualStrings("deepwiki\t\n", seen.text);
+}
+
 fn rules_glob(pattern: []const u8, s: []const u8) bool {
     return @import("rules.zig").glob(pattern, s);
 }

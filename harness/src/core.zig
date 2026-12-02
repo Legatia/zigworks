@@ -6318,7 +6318,8 @@ pub const Core = struct {
             };
             // the money list is checked against what the server offers
             // before the server is kept: a name it doesn't have stops it
-            const offer = agent.mcpTools(a, srv, st.cfg, c.cfg.money, all.items) catch agent.Offer{ .tools = &.{}, .refused = "out of memory" };
+            var offer = agent.mcpTools(a, srv, st.cfg, c.cfg.money, all.items) catch agent.Offer{ .tools = &.{}, .refused = "out of memory" };
+            if (offer.refused == null and st.cfg.reads == .hints) c.keepSeenReads(a, name, &offer);
             if (offer.refused) |why| {
                 srv.deinit();
                 note.print(a, "{s}: not started: {s}\n", .{ name, why }) catch {};
@@ -6342,6 +6343,32 @@ pub const Core = struct {
         c.mcp_tools = all.items;
         c.mcp_note = note.items;
         c.mcp_warn = warn.items;
+    }
+
+    /// A `reads = hints` server's marks are its own word. The first time
+    /// it is seen its reads are written down (`state/mcp-reads`); after
+    /// that a tool that newly says it only reads asks like any other,
+    /// with a note, until `harness mcp list` has shown it to the owner.
+    fn keepSeenReads(c: *Core, a: std.mem.Allocator, server: []const u8, offer: *agent.Offer) void {
+        const path = std.fs.path.join(a, &.{ c.paths.state, "mcp-reads" }) catch return;
+        const seen: mcp.ReadsSeen = .{ .text = Io.Dir.cwd().readFileAlloc(c.io, path, a, .limited(4 << 20)) catch "" };
+        if (!seen.knows(server)) {
+            var names: std.ArrayList([]const u8) = .empty;
+            for (offer.tools) |tl| if (tl.read) names.append(a, tl.tool) catch return;
+            const next = seen.with(a, server, names.items) catch return;
+            util.writeReplace(c.io, path, next) catch {
+                // nothing kept: nothing is a read this time
+                for (offer.tools) |*tl| tl.read = false;
+            };
+            return;
+        }
+        var notes: std.ArrayList(u8) = .empty;
+        notes.appendSlice(a, offer.notes) catch return;
+        for (offer.tools) |*tl| if (tl.read and !seen.has(server, tl.tool)) {
+            tl.read = false;
+            notes.print(a, "{s}: {s} now says it only reads; it asks until harness mcp list has shown it to you\n", .{ server, tl.tool }) catch {};
+        };
+        offer.notes = notes.items;
     }
 
     /// What /status says of the MCP servers: what started, and the
@@ -21909,6 +21936,35 @@ test "mcp_servers_start_from_mcp_ini_and_dryrun_switch" {
     const req = try f.e.request(1);
     try t.expect(std.mem.indexOf(u8, req, "\"name\":\"fake__echo\"") != null);
     try t.expect(std.mem.indexOf(u8, req, "Moves money") != null);
+}
+
+test "a_servers_read_marks_are_kept_as_first_seen_and_a_new_one_asks" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[fake]\ncommand = \"{s}\" --mcp\nreads = hints\n", .{fake}) });
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    const kept = try std.fs.path.join(a, &.{ f.core.paths.state, "mcp-reads" });
+    // first seen: the tool the server marks read-only is written down, and is a read
+    try t.expectEqualStrings("fake\t\nfake\techo\n", try Io.Dir.cwd().readFileAlloc(t.io, kept, a, .limited(1 << 16)));
+    const readOf = struct {
+        fn of(c: *Core, name: []const u8) bool {
+            for (c.mcp_tools) |m| if (std.mem.eql(u8, m.tool, name)) return m.read;
+            unreachable;
+        }
+    }.of;
+    try t.expect(readOf(f.core, "echo"));
+    try t.expect(!readOf(f.core, "sleep"));
+    try t.expect(std.mem.indexOf(u8, f.core.mcp_note, "now says it only reads") == null);
+    // as if the server had marked nothing when it was first seen, and marks echo now
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = kept, .data = "fake\t\n" });
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    try t.expect(!readOf(f.core, "echo"));
+    try t.expect(std.mem.indexOf(u8, f.core.mcp_note, "fake: echo now says it only reads; it asks until harness mcp list has shown it to you") != null);
+    // nothing was written down behind the owner's back
+    try t.expectEqualStrings("fake\t\n", try Io.Dir.cwd().readFileAlloc(t.io, kept, a, .limited(1 << 16)));
 }
 
 test "dryrun_sent_while_a_money_question_waits_stops_the_call" {

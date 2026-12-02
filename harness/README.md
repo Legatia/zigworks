@@ -3336,6 +3336,19 @@ the directory's entries say `reads = hints`, a server you add with
 `--url` gets no `reads =` line. `harness mcp list` marks the tools that
 count as reads with `(read)`.
 
+Two limits on that:
+
+- **A service's marks are its own word, and can change.** harness writes
+  down which tools a `reads = hints` server marked read-only the first
+  time it sees it (`state/mcp-reads`). A tool that says so only later asks
+  like any other, and `/status` says which, until you run `harness mcp
+  list`: that shows it to you and writes it down. `harness disconnect`
+  forgets a server's list.
+- **A read asks once the run has read outside text from somewhere else.**
+  What a read is asked (a search's words) goes to its server. So after a
+  mail, a page or another server's result, a read on a different server
+  asks first, and says why. Reads on the server the text came from go on
+  unasked, and an `allow mcp` line of yours decides before any of this.
 ### Money
 
 Tools listed under `money =` are asked every time, with no "Allow 24 h"

@@ -343,13 +343,49 @@ pub fn list(a: Allocator, o: *std.ArrayList(u8), posts: []const x.Post) !void {
     }
 }
 
-/// Control characters (a newline in a post) become spaces: one post, one block.
-fn flat(a: Allocator, v: []const u8) ![]const u8 {
-    const out = try a.dupe(u8, v);
-    for (out) |*ch| if (ch.* < 0x20 or ch.* == 0x7f) {
-        ch.* = ' ';
-    };
-    return out;
+/// Control characters (a newline in a post) become spaces: one post, one
+/// block. Characters that turn the direction of text around or take no
+/// room (U+200B to U+200F, U+202A to U+202E, U+2060 to U+2069, U+FEFF)
+/// are left out: a post can use them to show a reader something other
+/// than what a model reads. Bytes that aren't UTF-8 become `?`.
+pub fn flat(a: Allocator, v: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < v.len) {
+        const n = std.unicode.utf8ByteSequenceLength(v[i]) catch {
+            try out.append(a, '?');
+            i += 1;
+            continue;
+        };
+        if (i + n > v.len) {
+            try out.append(a, '?');
+            break;
+        }
+        const cp = std.unicode.utf8Decode(v[i .. i + n]) catch {
+            try out.append(a, '?');
+            i += 1;
+            continue;
+        };
+        if (cp < 0x20 or cp == 0x7f or (cp >= 0x80 and cp < 0xa0)) {
+            try out.append(a, ' ');
+        } else if ((cp >= 0x200b and cp <= 0x200f) or (cp >= 0x202a and cp <= 0x202e) or (cp >= 0x2060 and cp <= 0x2069) or cp == 0xfeff) {
+            // left out
+        } else try out.appendSlice(a, v[i .. i + n]);
+        i += n;
+    }
+    return out.items;
+}
+
+test "what_a_post_carries_is_flattened_and_hidden_characters_are_left_out" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("one two  three", try flat(a, "one\ntwo\r\tthree"));
+    try std.testing.expectEqualStrings("Zażółć gęślą 🙂", try flat(a, "Zażółć gęślą 🙂"));
+    // a right-to-left override, a zero-width space and a byte-order mark
+    try std.testing.expectEqualStrings("safetxt.exe", try flat(a, "safe\u{202e}txt\u{200b}.exe\u{feff}"));
+    try std.testing.expectEqualStrings("a?b", try flat(a, "a\xffb"));
+    try std.testing.expectEqualStrings("cut?", try flat(a, "cut\xe2\x80"));
 }
 
 /// "2026-11-30T09:12:00.000Z" as "2026-11-30 09:12 UTC".

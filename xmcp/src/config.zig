@@ -44,6 +44,16 @@ pub fn username(v: []const u8) ?[]const u8 {
     return u;
 }
 
+/// `http://127.0.0.1` or `http://localhost`, then a port, a path or
+/// nothing: `http://127.0.0.1.example.com` is another computer.
+fn thisComputer(url: []const u8) bool {
+    for ([_][]const u8{ "http://127.0.0.1", "http://localhost" }) |host| {
+        if (!std.mem.startsWith(u8, url, host)) continue;
+        if (url.len == host.len or url[host.len] == ':' or url[host.len] == '/') return true;
+    }
+    return false;
+}
+
 pub fn parse(a: Allocator, text: []const u8, diag: *Diag) !Config {
     var bad_line: usize = 0;
     const entries = ini.parse(a, text, &bad_line) catch return bad(diag, bad_line, "not a [section] or a key = value line");
@@ -53,7 +63,7 @@ pub fn parse(a: Allocator, text: []const u8, diag: *Diag) !Config {
         if (eql(e.key, "account")) {
             c.account = username(e.value) orelse return bad(diag, e.line, "account is a username: 1 to 15 letters, digits or _");
         } else if (eql(e.key, "url")) {
-            if (!std.mem.startsWith(u8, e.value, "https://") and !std.mem.startsWith(u8, e.value, "http://127.0.0.1") and !std.mem.startsWith(u8, e.value, "http://localhost"))
+            if (!std.mem.startsWith(u8, e.value, "https://") and !thisComputer(e.value))
                 return bad(diag, e.line, "url is https://..., or http:// on this computer only (the stand-in): a token isn't sent in the clear");
             c.url = e.value;
         } else if (eql(e.key, "max_results")) {
@@ -122,4 +132,15 @@ test "the_x_file" {
     try t.expect(tokenProblem("") != null);
     try t.expect(tokenProblem("AAAA") != null);
     try t.expect(tokenProblem("made-up-token-0123456789-0123456789-0123456789") == null);
+}
+
+test "a_token_goes_in_the_clear_to_this_computer_only" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d: Diag = .{};
+    for ([_][]const u8{ "https://api.x.com", "http://127.0.0.1:8080", "http://127.0.0.1", "http://localhost:9000/x", "http://localhost/" }) |u|
+        _ = try parse(a, try std.fmt.allocPrint(a, "[x]\nurl = {s}\n", .{u}), &d);
+    for ([_][]const u8{ "http://127.0.0.1.example.com", "http://localhost.example.com:8080", "http://127.0.0.10", "http://localhostx", "http://api.x.com", "http://127.0.0.1@example.com" }) |u|
+        try std.testing.expectError(error.BadConfig, parse(a, try std.fmt.allocPrint(a, "[x]\nurl = {s}\n", .{u}), &d));
 }
