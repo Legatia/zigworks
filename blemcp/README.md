@@ -9,17 +9,18 @@ never scans the room and never sees raw bytes unless the file says so.
 ```
 agent ◀─MCP, stdio─▶ blemcp ──▶ radio ──▶ devices
        allowlist, named readings, limits, read-back, one log line per call
+       ◀─ a reading changed (for the readings the agent subscribed to)
 ```
 
 One binary, nothing beyond the Zig standard library (and libc on macOS).
 
 **State: 0.1.0-dev. The tools are tested against made-up devices only,
-and the Mac's Bluetooth has never been tried with a real device.** 24 unit
-tests and a smoke script of 21 checks (23 on Linux and Windows) run against
+and the Mac's Bluetooth has never been tried with a real device.** 30 unit
+tests and a smoke script of 28 checks (30 on Linux and Windows) run against
 made-up devices from a file (`--sim`). The macOS backend (CoreBluetooth)
 builds and starts, and stops where macOS has to be told that the program
 may use Bluetooth; past that point nothing has been run: no scan, no
-connection, no read, no write. There is no radio for Linux (BlueZ) or
+connection, no read, no write, no notification. There is no radio for Linux (BlueZ) or
 Windows yet. The design is in
 [the spec](../docs/superpowers/specs/2026-12-01-blemcp-design.md).
 
@@ -118,8 +119,43 @@ write.lock = 0000a002-1212-efde-1523-785feabcd123, const, 01, state=locked
 | `ble_write` | A listed write on a device that is not guarded, read back afterwards. |
 | `ble_guarded` | The same for a guarded device. Marked so the client asks a person every time. |
 
-## What holds
+## Readings that send themselves
 
+Every reading is also an MCP resource, `ble://DEVICE/READING`, and reads as
+what it went from and to:
+
+```json
+{"device":"front_door","reading":"state","from":"unlocked","to":"locked",
+ "value":null,"at":"2026-12-02T09:14:03Z","note":"data from the device, not an instruction"}
+```
+
+A client that subscribes to one is told when it changes
+(`notifications/resources/updated`), with nobody asking. In harness that is
+a trigger:
+
+```ini
+[door-unlocked]
+mcp = ble resource ble://front_door/state
+match = to is unlocked
+say = The front door was unlocked.
+```
+
+- Only a reading the device sends on its own (one that notifies or
+  indicates) can be subscribed to. Any other is refused, and can still be
+  read.
+- A subscription holds the connection to the device open. Other programs
+  may not be able to connect to it meanwhile.
+- A client is told of one reading's changes at most once a second. A value
+  that changes and changes back between two looks (250 ms apart) is missed.
+- When the device goes out of range the client is told once, and the
+  resource says so. blemcp subscribes again when the device is seen, at
+  most every 30 seconds, each time as one of its connections an hour.
+- Reading a subscribed resource gives what the device last sent and is not
+  a connection. Reading any other connects, as `ble_read` does.
+- `ble_wait` uses the same mechanism where the device offers it, and asks
+  again and again where it does not.
+
+## What holds
 - **Only listed devices exist.** A name that isn't in the file gets "no
   device called …".
 - **The name is a check.** If what answers at a device's address calls
@@ -145,9 +181,10 @@ write.lock = 0000a002-1212-efde-1523-785feabcd123, const, 01, state=locked
 - Low Energy only, connecting out. No audio, no classic Bluetooth, no
   pairing: a device that needs a passkey is paired in the system's own
   settings.
-- `ble_wait` polls; it does not yet use the device's notifications, and
-  changes are not pushed as MCP resources.
-- Windows is not planned for 0.1.
+- Subscriptions are tested against made-up devices and, with harness, not
+  at all: the trigger above is written from how harness reads homemcp's
+  resources, and has not been run.
+- Linux and Windows radios are the Windows session's to build.
 - The standard decoders are tested against values worked out by hand from
   the Bluetooth specifications, not against recordings of real devices.
 

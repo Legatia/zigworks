@@ -12,6 +12,9 @@ extern fn ble_mac_seen(h: *BleMac, id: [*:0]const u8, rssi: *c_int, age_s: *f64,
 extern fn ble_mac_nth(h: *BleMac, i: c_int, id: [*]u8, idlen: c_int, rssi: *c_int, age_s: *f64, name: [*]u8, namelen: c_int) c_int;
 extern fn ble_mac_read(h: *BleMac, id: [*:0]const u8, uuid: [*:0]const u8, buf: [*]u8, cap: c_int, len: *c_int) c_int;
 extern fn ble_mac_write(h: *BleMac, id: [*:0]const u8, uuid: [*:0]const u8, bytes: [*]const u8, len: c_int) c_int;
+extern fn ble_mac_watch(h: *BleMac, id: [*:0]const u8, uuid: [*:0]const u8) c_int;
+extern fn ble_mac_latest(h: *BleMac, id: [*:0]const u8, uuid: [*:0]const u8, buf: [*]u8, cap: c_int, len: *c_int, seq: *c_ulonglong) c_int;
+extern fn ble_mac_unwatch(h: *BleMac, id: [*:0]const u8, uuid: [*:0]const u8) void;
 
 /// A device counts as here when it was heard this recently.
 pub const fresh_s = 12;
@@ -58,7 +61,7 @@ pub const Mac = struct {
     }
 
     pub fn backend(m: *Mac) radio.Backend {
-        return .{ .ctx = m, .seenFn = seenFn, .readFn = readFn, .writeFn = writeFn };
+        return .{ .ctx = m, .seenFn = seenFn, .readFn = readFn, .writeFn = writeFn, .watchFn = watchFn, .latestFn = latestFn, .unwatchFn = unwatchFn };
     }
 
     pub const Heard = struct { id: [40]u8, name: [248]u8, rssi: i32, age_s: f64 };
@@ -104,6 +107,39 @@ pub const Mac = struct {
         ubuf[uuid.len] = 0;
         try check(ble_mac_write(m.h, m.ids[i].ptr, @ptrCast(&ubuf), bytes.ptr, @intCast(bytes.len)));
     }
+
+    fn zUuid(buf: *[40]u8, uuid: []const u8) ![*:0]const u8 {
+        if (uuid.len >= buf.len) return error.NoSuchCharacteristic;
+        @memcpy(buf[0..uuid.len], uuid);
+        buf[uuid.len] = 0;
+        return @ptrCast(buf);
+    }
+
+    fn watchFn(ctx: *anyopaque, address: []const u8, uuid: []const u8) anyerror!void {
+        const m: *Mac = @ptrCast(@alignCast(ctx));
+        const i = m.index(address) orelse return error.NotInRange;
+        var ubuf: [40]u8 = undefined;
+        try check(ble_mac_watch(m.h, m.ids[i].ptr, try zUuid(&ubuf, uuid)));
+    }
+
+    fn latestFn(ctx: *anyopaque, a: Allocator, address: []const u8, uuid: []const u8) anyerror!?radio.Latest {
+        const m: *Mac = @ptrCast(@alignCast(ctx));
+        const i = m.index(address) orelse return error.NotInRange;
+        var ubuf: [40]u8 = undefined;
+        var buf: [512]u8 = undefined;
+        var len: c_int = 0;
+        var seq: c_ulonglong = 0;
+        try check(ble_mac_latest(m.h, m.ids[i].ptr, try zUuid(&ubuf, uuid), &buf, buf.len, &len, &seq));
+        if (seq == 0) return null;
+        return .{ .bytes = try a.dupe(u8, buf[0..@intCast(len)]), .seq = seq };
+    }
+
+    fn unwatchFn(ctx: *anyopaque, address: []const u8, uuid: []const u8) void {
+        const m: *Mac = @ptrCast(@alignCast(ctx));
+        const i = m.index(address) orelse return;
+        var ubuf: [40]u8 = undefined;
+        ble_mac_unwatch(m.h, m.ids[i].ptr, zUuid(&ubuf, uuid) catch return);
+    }
 };
 
 pub fn presenceOf(rssi: i32, age_s: f64) radio.Presence {
@@ -118,6 +154,8 @@ fn check(code: c_int) !void {
         2 => error.NoSuchCharacteristic,
         3 => error.NoAnswer,
         5 => error.TooLong,
+        6 => error.NotOffered,
+        7 => error.NotWatched,
         else => error.Failed,
     };
 }

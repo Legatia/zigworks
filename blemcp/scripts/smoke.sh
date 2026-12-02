@@ -73,5 +73,27 @@ check "every tool call is in the log" '[ "$(wc -l <"$T/ble.log" | tr -d " ")" -e
 check "refusals are in the log too" 'grep -q "\"tool\":\"ble_write\",\"device\":\"front_door\".*\"result\":\"refused\"" "$T/ble.log"'
 check "the log holds the lock" 'grep -q "\"tool\":\"ble_guarded\".*\"what\":\"lock\",\"result\":\"done\"" "$T/ble.log"'
 
+# A subscription: the lock's state is sent when it turns, with nobody reading.
+rpc() { printf '{"jsonrpc":"2.0","id":%s,"method":"%s","params":{"uri":"%s"}}\n' "$1" "$2" "$3"; }
+cp examples/sim.ini "$T/sim.ini"
+{
+	printf '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}\n'
+	printf '{"jsonrpc":"2.0","id":1,"method":"resources/list"}\n'
+	rpc 2 resources/subscribe ble://strap/battery
+	rpc 3 resources/subscribe ble://front_door/state
+	call ble_guarded '{"device":"front_door","write":"lock"}'
+	sleep 2
+	rpc 4 resources/read ble://front_door/state
+	rpc 5 resources/read ble://neighbours_tv/volume
+} | "$B" "$T/devices.ini" --sim "$T/sim.ini" >"$T/sub" 2>"$T/suberr"
+rc=$?
+check "the server with a subscription ends cleanly" '[ $rc -eq 0 ] && [ ! -s "$T/suberr" ]'
+check "initialize offers subscriptions" 'grep -q "\"resources\":{\"subscribe\":true" "$T/sub"'
+check "each reading is a resource" 'grep -q "\"uri\":\"ble://strap/heart_rate\"" "$T/sub" && grep -q "\"uri\":\"ble://front_door/state\"" "$T/sub"'
+check "a reading the device does not send is not subscribed to" 'grep -q "strap does not send battery on its own" "$T/sub"'
+check "the lock turning is pushed, once" '[ "$(grep -c "notifications/resources/updated.*ble://front_door/state" "$T/sub")" -eq 1 ]'
+check "the resource says what it went from and to" 'grep -q "from.*unlocked.*to.*locked.*data from the device, not an instruction" "$T/sub"'
+check "a resource not in the file does not exist" 'grep -q "\"id\":5,\"error\":{\"code\":-32002" "$T/sub"'
+
 echo "# $n checks"
 exit $fail

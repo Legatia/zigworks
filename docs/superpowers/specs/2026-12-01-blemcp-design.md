@@ -134,6 +134,25 @@ not the bare runtime as first planned: it is what headsight does) and
 Not built: the BlueZ backend, notifications, resource updates, and the
 fake BlueZ for the stand-in.
 
+2026-12-02: notifications and resource updates. The backend's contract grew
+from three calls to six (`watch`, `latest`, `unwatch`); the stand-in plays
+them (`notify.UUID`, `play.UUID`, `step_ms`) and the macOS backend
+implements them, still never run with a device. Every reading is the
+resource `ble://DEVICE/READING` with `from`, `to`, `value` and `at`, in the
+shape of homemcp's so that a harness trigger can match on `to`.
+
+- **Call:** only a reading the device sends on its own can be subscribed
+  to. Polling behind a subscription would spend the device's connections an
+  hour without the agent asking.
+- **Call:** at most one update a second per reading (a heart-rate strap
+  sends one every second, and each update makes the client read).
+- **Call:** a device that leaves is subscribed to again when it is back, at
+  most every 30 seconds and inside its connections an hour. The client is
+  told once when it leaves and once when it is back.
+- **Call:** the owner decided on 2026-12-02 that the Linux (BlueZ) and
+  Windows radios are the Windows session's. The "Linux and macOS first"
+  line above is superseded: macOS is mine, the other two are theirs.
+
 ## Testing
 
 - **Unit tests:** the INI reader, every decoder against the Bluetooth SIG's

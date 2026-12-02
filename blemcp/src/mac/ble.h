@@ -11,6 +11,8 @@ enum {
     BLE_TIMEOUT = 3,
     BLE_FAILED = 4,
     BLE_TOO_LONG = 5,
+    BLE_NOT_OFFERED = 6,
+    BLE_NOT_WATCHED = 7,
 };
 
 // Starts scanning. `ids` are the system's identifiers of the devices that may
@@ -26,5 +28,14 @@ int ble_mac_nth(BleMac *h, int i, char *id, int idlen, int *rssi, double *age_s,
 
 int ble_mac_read(BleMac *h, const char *id, const char *uuid, unsigned char *buf, int cap, int *len);
 int ble_mac_write(BleMac *h, const char *id, const char *uuid, const unsigned char *bytes, int len);
+
+// Asks the device to send the characteristic whenever it changes, and keeps
+// the connection for it. BLE_NOT_OFFERED when it neither notifies nor indicates.
+int ble_mac_watch(BleMac *h, const char *id, const char *uuid);
+// What a watched characteristic last sent, and how many values have come
+// (`seq` 0: none yet). BLE_NOT_IN_RANGE once the connection is gone: the
+// watch is over.
+int ble_mac_latest(BleMac *h, const char *id, const char *uuid, unsigned char *buf, int cap, int *len, unsigned long long *seq);
+void ble_mac_unwatch(BleMac *h, const char *id, const char *uuid);
 
 #endif
