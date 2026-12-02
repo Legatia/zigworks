@@ -705,10 +705,17 @@ run you watch that has read outside text, and as a run nobody watches.
   each service's reads. A narrow line (`allow fetch
   https://en.wikipedia.org/*`) is listed and opens nothing.
 
+- **Sections of rules** for a definition, a schedule, a trigger or a
+  workflow (`[agent:coder]`, `[schedule:nightly]`) that have an allow line
+  are tried too, as a run each reaches, where environments.ini runs it.
+  What a section opens beyond the shared part is listed as "In runs under
+  [schedule:nightly]".
+
 It needs no key, makes no model call, starts no server and sends nothing
 (`audit.invalid` is a name that can't resolve). It doesn't try lines under
-`[agent:NAME]`, `[member]` or `[room]`, runs that `[use]` in
-environments.ini sends elsewhere, or folder roles, and says so. The budget
+`[member]`, `[room]`, `[app]` or `[client]`, an environment a definition's
+own file names, or folder roles, and says so.
+`harness doctor` carries its count in a line of its own, "Your rules". The budget
 for routines is not tried either: money shows as refused when nobody
 watches, which is the gate's answer without one.
 
@@ -1360,7 +1367,10 @@ settings files read, the bot answers and you are paired, the model answers
 own `check`), a trigger is paused or failing, voice notes have their key,
 and the quiet hours; each that doesn't work says what to do, like "Bot: no
 bot token stored. Store the one @BotFather gave you: harness secret add
-telegram". It takes no lock, so it works while harness runs.
+telegram". It takes no lock, so it works while harness runs. One line,
+"Your rules", is `harness audit`'s count: how many of the hostile calls it
+tries would run without asking with your settings as they are. Wide lines
+are yours to write, so it never counts as a piece that doesn't work.
 
 **`harness report`** writes one file for a bug report,
 `harness-report-YYYYMMDD-HHMMSS.txt` in the folder you run it from (else

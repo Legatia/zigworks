@@ -20,6 +20,7 @@ const folders = @import("folders.zig");
 const logins = @import("logins.zig");
 const environments = @import("environments.zig");
 const sandbox = @import("sandbox.zig");
+const audit = @import("audit.zig");
 const util = @import("util.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -91,6 +92,7 @@ pub fn check(a: Allocator, env: Env) ![]const Line {
     try out.append(a, try program(a, env, p, "home"));
     try out.append(a, try program(a, env, p, "car"));
     try out.append(a, try sandboxLine(a, env, p));
+    try out.append(a, try auditLine(a, env, p));
     try out.appendSlice(a, try triggerLines(a, env, p));
     try out.append(a, try voiceLine(a, env, cfg));
     try out.append(a, try quietLine(a, env, cfg, p));
@@ -130,6 +132,18 @@ fn mediaLine(a: Allocator, env: Env, cfg: config.Config) !Line {
 /// Where the commands of runs nobody watches run (`[default] unattended`,
 /// the built-in sandbox unless environments.ini says otherwise), and
 /// whether that can be made here: where it can't they are refused.
+/// What the owner's own rules, grants and services let through
+/// (audit.zig). Wide lines are the owner's to write, so this never counts
+/// as a piece that doesn't work: it says the number and where to look.
+fn auditLine(a: Allocator, env: Env, p: core.Paths) !Line {
+    const name = "Your rules";
+    return switch (try audit.ofHome(env.gpa, a, env.io, p, env.now_s)) {
+        // (a file that doesn't read is the Settings line's)
+        .problem => .{ .name = name, .text = "not tried: see Settings", .ok = true },
+        .report => |r| .{ .name = name, .text = try audit.line(a, r), .ok = true },
+    };
+}
+
 fn sandboxLine(a: Allocator, env: Env, p: core.Paths) !Line {
     const name = "Routines' commands";
     // (a file that doesn't read is the Settings line's)
