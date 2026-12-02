@@ -122,28 +122,44 @@ pub fn appended(a: std.mem.Allocator, current: []const u8, sec: []const u8) ![]u
 
 /// `text` (mcp.ini) without section `name`, and the comment lines just
 /// above its header that `section` wrote ("; from harness's directory" or
-/// "; added with harness connect"). error.NotFound: no such section.
+/// "; added with harness connect"). Comment lines directly above the next
+/// section's header are that section's and stay. error.NotFound: no such
+/// section.
 pub fn without(a: std.mem.Allocator, current: []const u8, name: []const u8) ![]u8 {
-    var kept: std.ArrayList([]const u8) = .empty;
+    var lines: std.ArrayList([]const u8) = .empty;
     var it = std.mem.splitScalar(u8, current, '\n');
-    var skipping = false;
+    while (it.next()) |l| try lines.append(a, l);
+    var from: usize = 0;
+    var to: usize = lines.items.len;
     var found = false;
-    while (it.next()) |l| {
+    for (lines.items, 0..) |l, n| {
         const tl = std.mem.trim(u8, l, " \t\r");
-        if (tl.len > 1 and tl[0] == '[' and tl[tl.len - 1] == ']') {
-            skipping = std.mem.eql(u8, std.mem.trim(u8, tl[1 .. tl.len - 1], " \t"), name);
-            if (skipping) {
-                found = true;
-                // the comment connect wrote above it goes with it
-                while (kept.items.len > 0) {
-                    const prev = std.mem.trim(u8, kept.items[kept.items.len - 1], " \t\r");
-                    if (!(std.mem.startsWith(u8, prev, "; from harness's directory") or std.mem.startsWith(u8, prev, "; added with harness connect"))) break;
-                    _ = kept.pop();
-                }
+        if (!(tl.len > 1 and tl[0] == '[' and tl[tl.len - 1] == ']')) continue;
+        if (found) {
+            to = n;
+            // the comment above the next header is the next section's
+            while (to > from + 1) {
+                const prev = std.mem.trim(u8, lines.items[to - 1], " \t\r");
+                if (!(prev.len > 0 and (prev[0] == ';' or prev[0] == '#'))) break;
+                to -= 1;
             }
+            break;
         }
-        if (!skipping) try kept.append(a, l);
+        if (std.mem.eql(u8, std.mem.trim(u8, tl[1 .. tl.len - 1], " \t"), name)) {
+            found = true;
+            from = n;
+        }
     }
+    if (found) {
+        // the comment connect wrote above it goes with it
+        while (from > 0) {
+            const prev = std.mem.trim(u8, lines.items[from - 1], " \t\r");
+            if (!(std.mem.startsWith(u8, prev, "; from harness's directory") or std.mem.startsWith(u8, prev, "; added with harness connect"))) break;
+            from -= 1;
+        }
+    }
+    var kept: std.ArrayList([]const u8) = .empty;
+    for (lines.items, 0..) |l, n| if (!found or n < from or n >= to) try kept.append(a, l);
     if (!found) return error.NotFound;
     // no run of blank lines where the section was
     var out: std.ArrayList(u8) = .empty;
@@ -245,5 +261,8 @@ test "a_section_is_appended_and_taken_out_with_its_comment" {
     try t.expectEqualStrings("; my servers\n[fake]\ncommand = fake --mcp\n\n[other]\nurl = https://b.example/mcp\n", try without(a, more, "notion"));
     try t.expectError(error.NotFound, without(a, before, "notion"));
     try t.expectEqualStrings("", try without(a, sec, "notion"));
+    // a comment above the section after it is that section's, connect's line included
+    const two = "[notion]\nurl = https://a.example/mcp\n\n; added with harness connect\n; mine: the work one\n[other]\nurl = https://b.example/mcp\n";
+    try t.expectEqualStrings("; added with harness connect\n; mine: the work one\n[other]\nurl = https://b.example/mcp\n", try without(a, two, "notion"));
     try t.expectEqualStrings(sec, try appended(a, "\n", sec));
 }

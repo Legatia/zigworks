@@ -264,7 +264,7 @@ pub fn configReason(e: anyerror) ?[]const u8 {
         error.SignInOnlyKey => "client_id, client_secret, scope, sign_in_params and redirect_port are for a sign-in (login = oauth)",
         error.BadRedirectPort => "redirect_port = the port the sign-in comes back to on 127.0.0.1, 1024 to 65535",
         error.ClientSecretAlone => "client_secret = the stored secret of the client client_id = names: it needs client_id",
-        error.BadSignInParams => "sign_in_params = name=value&name=value (at most 8; letters, digits, . _ ~ -), none of the names harness sends itself",
+        error.BadSignInParams => "sign_in_params = name=value&name=value (at most 8; letters, digits, . _ ~ -), none of the names harness sends itself or keeps for the token request",
         error.BadLoginValue => "login takes oauth (then: harness mcp login NAME)",
         error.BadTokenName => "token = the name of a stored secret (harness secret add NAME): a-z, 0-9, - and _",
         error.SecretEnv => "env = is for plain values; a variable named like a secret (TOKEN, KEY, SECRET, PASSWORD, AUTH) is given with secret = NAME:storedname",
@@ -542,7 +542,9 @@ fn parseSignInParams(arena: std.mem.Allocator, value: []const u8) ConfigError![]
         if (name.len == 0 or name.len > 64 or v.len == 0 or v.len > 256) return error.BadSignInParams;
         for (name) |c| if (!(std.ascii.isLower(c) or c == '_')) return error.BadSignInParams;
         for (v) |c| if (!(std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "._~-", c) != null)) return error.BadSignInParams;
-        for ([_][]const u8{ "response_type", "client_id", "redirect_uri", "code_challenge", "code_challenge_method", "state", "resource", "scope" }) |own| {
+        for ([_][]const u8{ "response_type", "client_id", "redirect_uri", "code_challenge", "code_challenge_method", "state", "resource", "scope",
+            // never in a link: they belong to the token request, or would swap the request for another
+            "client_secret", "code_verifier", "code", "grant_type", "refresh_token", "client_assertion", "client_assertion_type", "request", "request_uri" }) |own| {
             if (std.mem.eql(u8, name, own)) return error.BadSignInParams;
         }
         for (out.items) |o| if (std.mem.eql(u8, o.name, name)) return error.BadSignInParams;
@@ -1652,6 +1654,9 @@ test "parse_config_refuses_bad_remote_lines" {
         .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nsign_in_params = access_type\n", error.BadSignInParams },
         .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nsign_in_params = scope=everything\n", error.BadSignInParams },
         .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nsign_in_params = a=b&a=c\n", error.BadSignInParams },
+        .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nsign_in_params = client_secret=abc\n", error.BadSignInParams },
+        .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nsign_in_params = code_verifier=abc\n", error.BadSignInParams },
+        .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nsign_in_params = request_uri=abc\n", error.BadSignInParams },
         .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nsign_in_params = a=b c\n", error.BadSignInParams },
         .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nsign_in_params = a=%26\n", error.BadSignInParams },
         .{ "[a]\nurl = https://h.example/mcp\nredirect_port = 53682\n", error.SignInOnlyKey },

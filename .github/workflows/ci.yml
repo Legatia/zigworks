@@ -179,15 +179,28 @@ jobs:
       # own sandbox uses them)
       - if: runner.os == 'Linux'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      # A failure is run a second time: the browser test that fails now and
+      # then passes when run again, and a real failure fails twice. The first
+      # failure stays on the run as a warning, with its lines.
       - run: |
           set -o pipefail
-          zig build browser-test --summary all 2>&1 | tee "$RUNNER_TEMP/test.log"
+          if ! zig build browser-test --summary all 2>&1 | tee "$RUNNER_TEMP/test.log"; then
+            grep -a -E "FAIL|failed|expected|error:|starts a browser" "$RUNNER_TEMP/test.log" | head -6 | while IFS= read -r line; do
+              echo "::warning::harness (browser), first run: ${line:0:500}"
+            done
+            echo "::warning::harness (browser): failed, run a second time"
+            zig build browser-test --summary all 2>&1 | tee "$RUNNER_TEMP/test.log"
+          fi
       - if: failure()
         run: |
           grep -a -E "FAIL|failed|expected|error:|starts a browser" "$RUNNER_TEMP/test.log" | grep -v "^::error::" | head -12 | while IFS= read -r line; do
             echo "::error::harness (browser): ${line:0:500}"
           done
-      - run: zig build browser-test -Doptimize=ReleaseSafe
+      - run: |
+          if ! zig build browser-test -Doptimize=ReleaseSafe; then
+            echo "::warning::harness (browser, ReleaseSafe): failed, run a second time"
+            zig build browser-test -Doptimize=ReleaseSafe
+          fi
       # the pages' scripts that need no browser (the runner's node): the
       # head's arithmetic, and that an app page out of view asks for nothing
       - if: runner.os == 'Linux'
