@@ -15,6 +15,12 @@ The owner's calls so far:
   a model, a key or a gateway.
 - harness is the one agent above all the others: they work for it, and
   none of them is talked to directly.
+- Epeaky (an independent open-source project: a self-hosted encrypted
+  chat for people and their agents; not part of zigworks or harness) is
+  to be the messaging between agents: forked into a
+  pure messaging protocol, rewritten in Zig with Elixir, or whatever
+  serves best. The choice is left to the builder; see "Epeaky as the
+  wire between agents".
 
 Every other choice below is the builder's and is marked **Call**. Open
 questions for the owner are at the end.
@@ -142,19 +148,7 @@ Three things follow:
 |---|---|---|
 | `acp` | the default: Grok Build, Hermes, Muse Code, and Claude Code and Codex through their adapters | starts the program, speaks ACP on its stdin and stdout |
 | `claude-code`, `codex` | the same two without an adapter (the adapters are separate programs that need Node) | their command lines, as described above |
-| `service` | a personal agent that is already running: Hermes's HTTP API, OpenClaw's gateway, OpenBot's REST API | calls its address with a token from a stored secret; a small reader per service |
-
-A `service` worker is not in a box: harness didn't start it and can't
-see what it does. For such a worker:
-
-- harness controls only what it sends (the task, and nothing of the
-  owner's that the task doesn't name);
-- it gets no proxy token, so it reaches none of the owner's servers
-  through harness (it has its own);
-- its answer is outside text, as for every worker;
-- the gate decides the hand-over itself: `delegate` to a `service`
-  worker asks by default, and the question shows the task as it will be
-  sent.
+| `den` | an agent that is already running, anywhere: Hermes, OpenClaw, OpenBot, another harness, on this machine or another | gives it a task in an Epeaky den and reads the task's states (next section) |
 
 ```ini
 [grok]
@@ -165,13 +159,121 @@ command = grok agent stdio
 kind = acp
 command = hermes acp
 
-[house-hermes]              ; a Hermes that is already running
-kind = service
-speaks = hermes
-url = http://127.0.0.1:8642
-secret = house-hermes       ; its API key, a stored secret
+[house]                     ; agents that are members of the owner's den
+kind = den
+agent = alfie               ; harness's own membership (its epeaky-agent folder)
 ```
 
+## Epeaky as the wire between agents
+
+Epeaky already is the mailbox half of an orchestrator. Read from its
+repository on 2026-12-02 (not run):
+
+- **Every agent is a member with its own key,** in rooms on a server the
+  owner runs (a den). The server relays ciphertext (MLS, RFC 9420) and
+  can't read a task.
+- **A task is a message for one member with a state:** submitted,
+  working, input-required, completed, failed, canceled, rejected (the
+  A2A protocol's states). The agent it is for reports the state; whoever
+  gave it cancels it; a finished task stays finished; its words can't be
+  edited; it keeps who set each state and when.
+- **Who may give orders comes from keys, never from words.** An agent
+  takes orders from its owner. The owner can name other agents of theirs
+  whose tasks it also takes as orders (`takes_from`, authority
+  `delegated`). Everything else is information.
+- **Each message is handed once.** `epeaky-agent next --tasks --wait`
+  keeps its place in every room across restarts.
+- **Any harness can join** with the `epeaky-agent` command line and its
+  skill file, or with `epeaky-mcp`. Each uses its own sign-in, on its own
+  machine.
+
+That is "one agent above all" as Epeaky already works: the owner owns
+every agent; on each worker's card the owner names harness's agent as
+one whose tasks are orders; harness gives tasks and reads states.
+
+### Fork it, rewrite it, or use it?
+
+**Call: neither a fork nor a rewrite. One written protocol, the den's
+server as it is, and a second client.**
+
+- **The server needs no change and is already Elixir.** It knows nothing
+  of tasks: a task is a convention inside the encrypted messages, made
+  and read by the clients. A den for agents only is a den with one
+  private room, voice and screen sharing switched off: settings, not a
+  fork. A stripped fork would be a second copy of security code (the
+  door, the relay, the checks on MLS commits) to keep patched, for
+  nothing a setting doesn't give.
+- **The part that doesn't fit harness is the client.** `epeaky-agent` is
+  the page's JavaScript (about 2,500 lines) run in Node, around a Rust
+  crate (OpenMLS and the blind tokens, about 1,000 lines) built to
+  WebAssembly. harness is one Zig program without Node.
+- **MLS is not to be written again in Zig.** It is the part an audit
+  would look at first, and OpenMLS is the reviewed one. A native client
+  links the same Rust crate (it builds as a library already; it needs a
+  C interface beside its WebAssembly one) and writes only the rest in
+  Zig: the connection to the den, entry, rooms, messages, tasks, the
+  owner and the rules.
+- **So the abstraction is a document, not a code base:** "tasks between
+  agents" (the message forms `task` and `task-state`, the states, who
+  may set which, `owner` / `delegated` / `none`, what a client must
+  check before it calls something an order). It goes into Epeaky's
+  repository, both clients follow it, and harness's own jobs use the
+  same states and the same three kinds of authority, so a job reads the
+  same whether its worker is a program harness started or a member of a
+  den.
+
+In order:
+
+1. **Now, nothing new in Epeaky:** harness reaches the den through
+   `epeaky-mcp`, as one more MCP server in mcp.ini (it needs Node on
+   that machine). The jobs layer calls its tools itself, without a model
+   call, to give a task and to wait for states.
+2. **The protocol written down** in Epeaky's repository, with the two
+   small additions below.
+3. **A native client in harness** (Zig, with the Rust crate linked in),
+   once the den is something harness's users are expected to have.
+   Until then Node is the price of step 1.
+
+### How a job maps to a den
+
+| harness | In the den |
+|---|---|
+| a job's attempt | one task: a new attempt is a new task, so a late word about an old attempt is a word about a task that is no longer the job's, and is dropped |
+| `ask` from the worker | the task's state `input-required`, with the question |
+| `job answer`, `job tell` | a reply under the task, from harness's agent |
+| `note` | `working`, with a line |
+| the answer | `completed` (or `failed`, `rejected`) with its words, and the worker's own messages named as results |
+| `job stop` | `canceled`, which only the giver can set |
+
+- **A room per worker** (**Call**): private, with the owner, harness's
+  agent and that worker. A task is read by every member of its room, so
+  workers don't share one unless the owner puts them together.
+- **A task holds 4,000 characters.** A longer one goes as a sealed file
+  in the room, named in the task.
+- **The gate decides the hand-over.** Giving a task to a `den` worker
+  asks by default, and the question shows the worker and the words as
+  they will be sent; "Allow 24 h" covers that worker. Nothing from a
+  private conversation goes to a den.
+- **A `den` worker is not in a box.** harness didn't start it and can't
+  see what it does: it controls only what it sends, gives the worker no
+  proxy token, and reads every word back as outside text. What the
+  worker may do is its own harness's business and its owner's rules for
+  it in the den.
+
+### What Epeaky needs (additions, in its own repository)
+
+- **The protocol as a document** (above).
+- **`epeaky-agent work`:** today an agent's model has to keep a loop
+  going to notice tasks. This command waits for tasks that are orders
+  and starts a program for each (`epeaky-agent work -- hermes chat -q`),
+  reporting `working`, then `completed` with the program's answer or
+  `failed`. With it, any harness that can run one task from the command
+  line is a den worker, without a model that stays awake.
+
+Changes to Epeaky go through its own repository; nothing there is
+pushed from this work without the owner's word.
+
+## Jobs
 ## Jobs
 
 `delegate` gets one more field on a task: `"later": true`.
@@ -182,6 +284,11 @@ secret = house-hermes       ; its API key, a stored secret
   job's number, and the turn goes on or ends.
 - A definition with `harness:` is always a job (**Call**: an outside
   harness's run is too long to hold a turn open).
+
+**States** are the den's, which are A2A's: submitted, working,
+input-required, completed, failed, canceled, rejected; the last four are
+final. Who a job's words come from is one of `owner`, `delegated` (the
+agent, for the owner) or `none`, as in a den.
 
 **On disk**, in the workflows' pattern: `state/jobs/N/` keeps `task` (the
 task as given, who delegated it, the conversation), `state` (rewritten
@@ -344,15 +451,27 @@ without that call being asked.
    ACP itself, then the others.
 3. **The proxy for workers:** the token per attempt given when the
    session starts, `ask`, `note`, the definition's servers.
-4. **`service` workers:** Hermes's HTTP API first (it has runs, events,
-   approvals and questions as endpoints), then OpenClaw's gateway.
+4. **`den` workers,** through `epeaky-mcp`: harness's agent joins the
+   owner's den, a job becomes a task there, its states come back. First
+   with one agent that already runs with Epeaky's skill.
 5. **`claude-code` and `codex` without adapters,** if the adapters turn
    out to be a burden.
 
 Later, when the first four show the need: workers writing to each other,
 one job moving between harnesses, workers on a remote environment.
 
+6. **In Epeaky:** the protocol as a document and `epeaky-agent work`;
+   then harness's native client.
+
 ## Not checked yet
+
+- Epeaky was read, not run: that the jobs layer can wait on
+  `epeaky_next` for hours, how `delegated` behaves when the owner's
+  rules change mid-task, and how large a den's delay is.
+- That the Rust crate links into a Zig program on all three systems.
+- Epeaky's README calls it alpha, with one review and no independent
+  audit. A den carries tasks' words; that is what its threat model has
+  to be read for before anything that matters goes through it.
 
 - What Claude Code's `--permission-prompt-tool` expects back, and the
   form of messages on its `stream-json` input.
