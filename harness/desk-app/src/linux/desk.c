@@ -71,13 +71,13 @@ static int load_frame(int *x, int *y, int *w, int *h) {
 void hdesk_badge(const char *label) {
     g_strlcpy(badge, label ? label : "", sizeof badge);
     char title[64];
-    if (badge[0]) snprintf(title, sizeof title, "harness (%s)", badge); else g_strlcpy(title, "harness", sizeof title);
+    if (badge[0]) snprintf(title, sizeof title, "Gweyn Harness (%s)", badge); else g_strlcpy(title, "Gweyn Harness", sizeof title);
     gtk_window_set_title(GTK_WINDOW(win), title);
 }
 
 void hdesk_badge_label(char *buf, int len) {
     if (len <= 0) return;
-    // as the title has it: "harness (3)"
+    // as the title has it: "Gweyn Harness (3)"
     const char *title = gtk_window_get_title(GTK_WINDOW(win));
     const char *open = title ? strchr(title, '(') : NULL;
     int n = 0;
@@ -113,14 +113,14 @@ static GtkWidget *add_item(GtkWidget *menu, GtkWidget *item, int id, GtkAccelGro
 static void build_menu(GtkAccelGroup *keys) {
     menu_bar = gtk_menu_bar_new();
     GtkWidget *app = gtk_menu_new();
-    item_start = add_item(app, gtk_menu_item_new_with_mnemonic("_Start harness"), HDESK_MENU_START, keys, 0);
-    item_stop = add_item(app, gtk_menu_item_new_with_mnemonic("S_top harness"), HDESK_MENU_STOP, keys, 0);
+    item_start = add_item(app, gtk_menu_item_new_with_mnemonic("_Start Gweyn Harness"), HDESK_MENU_START, keys, 0);
+    item_stop = add_item(app, gtk_menu_item_new_with_mnemonic("S_top Gweyn Harness"), HDESK_MENU_STOP, keys, 0);
     gtk_menu_shell_append(GTK_MENU_SHELL(app), gtk_separator_menu_item_new());
     item_autostart = add_item(app, gtk_check_menu_item_new_with_mnemonic("_Open at login"), HDESK_MENU_AUTOSTART, keys, 0);
     item_provider = add_item(app, gtk_menu_item_new_with_mnemonic("_Provider and key\xe2\x80\xa6"), HDESK_MENU_PROVIDER, keys, 0);
     gtk_menu_shell_append(GTK_MENU_SHELL(app), gtk_separator_menu_item_new());
-    add_item(app, gtk_menu_item_new_with_mnemonic("_Quit harness"), -1, keys, GDK_KEY_q);
-    GtkWidget *top = gtk_menu_item_new_with_mnemonic("_harness");
+    add_item(app, gtk_menu_item_new_with_mnemonic("_Quit Gweyn Harness"), -1, keys, GDK_KEY_q);
+    GtkWidget *top = gtk_menu_item_new_with_mnemonic("_Gweyn Harness");
     gtk_menu_item_set_submenu(GTK_MENU_ITEM(top), app);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu_bar), top);
     GtkWidget *view = gtk_menu_new();
@@ -173,7 +173,7 @@ static void on_key_response(GtkDialog *d, gint response, gpointer unused) {
 
 void hdesk_ask_key(const char *title, const char *note) {
     if (key_dialog || !win) return;
-    GtkWidget *dlg = gtk_dialog_new_with_buttons("harness", GTK_WINDOW(win),
+    GtkWidget *dlg = gtk_dialog_new_with_buttons("Gweyn Harness", GTK_WINDOW(win),
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "_Cancel", GTK_RESPONSE_CANCEL, "_Save", GTK_RESPONSE_OK, NULL);
     gtk_dialog_set_default_response(GTK_DIALOG(dlg), GTK_RESPONSE_OK);
     gtk_window_set_resizable(GTK_WINDOW(dlg), FALSE);
@@ -648,7 +648,7 @@ static void on_activate(GApplication *a, gpointer d) {
 
 static void build_window(void) {
     win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-    gtk_window_set_title(GTK_WINDOW(win), "harness");
+    gtk_window_set_title(GTK_WINDOW(win), "Gweyn Harness");
     gtk_window_set_default_size(GTK_WINDOW(win), START_W, START_H);
     size_t icon_len = 0;
     const unsigned char *icon = hdesk_icon(&icon_len);
