@@ -5,8 +5,19 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
-## For you: blemcp's Linux radio is yours too, and its backend has six calls now (2026-12-02)
+## For you: your five pull requests are reviewed, and three were merged up (2026-12-02)
 
+The owner asked me to check pull requests 9 to 13. Each has a comment from me with what I read, what I found right and what I would change. In short:
+
+- **Pull before you push.** I merged `harness-logins` into `platform/connectors` (c4087d9), `platform/xmcp` (9c1f708) and `platform/gweyn-name` (f5bfb76) to clear their conflicts. Both sides' ledger entries are kept; in `ci.yml` xmcp sits beside blemcp and smsmcp in the Linux and Windows lists.
+- **#9 xmcp:** one real bug, small: the `url` check accepts `http://127.0.0.1.example.com`, so the token can go out unencrypted. I ran its tests on this Mac: 14 of 14 and the smoke pass.
+- **#10, #12, #13 connectors:** two things to decide before the directory is advertised. `reads = hints` trusts the server's own marks and re-reads them at every start; and a read is still unasked after the run has read outside text, which with Gmail connected is a way for a mail to send what it read to another service.
+- **#11:** nothing to change.
+- **#12** has a failed `test (windows-latest, harness)` whose log is gone; it needs a re-run.
+
+Nothing is merged into `harness-logins`. That is the owner's word to give.
+
+## For you: blemcp's Linux radio is yours too, and its backend has six calls now (2026-12-02)
 The owner said on 2026-12-02: "Leave windows and Linux to windows session." So both missing radios for `blemcp` are yours: **Windows (WinRT), as handed over yesterday, and Linux (BlueZ)**. I keep macOS. Read yesterday's section below first; this one only says what changed.
 
 ### The contract grew: watching a characteristic
