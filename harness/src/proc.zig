@@ -280,6 +280,27 @@ pub fn systemDir(gpa: std.mem.Allocator) ![]u8 {
 /// The launcher's argument, for harness itself and for harness-fake.
 pub const launch_arg = "sandbox-launch";
 
+/// `harness mind-group PGID`: the minder of a worker's process group on
+/// macOS and Linux. Harness starts it beside the worker with a pipe as
+/// its input and never writes to it; when the pipe ends (harness is gone,
+/// however it went) the minder kills the group and ends. Harness itself
+/// kills the minder first when it ends a worker in the ordinary way.
+pub const mind_arg = "mind-group";
+
+pub fn mindGroup(io: Io, pgid_text: []const u8) u8 {
+    if (is_windows) return 2;
+    const pgid = std.fmt.parseInt(std.posix.pid_t, pgid_text, 10) catch return 2;
+    if (pgid <= 1) return 2;
+    var buf: [64]u8 = undefined;
+    const in = Io.File.stdin();
+    while (true) {
+        const got = in.readStreaming(io, &.{&buf}) catch break;
+        if (got == 0) break;
+    }
+    std.posix.kill(-pgid, .KILL) catch {};
+    return 0;
+}
+
 /// The drive letters this session has (bit 0 is A).
 pub fn logicalDrives() u32 {
     return if (is_windows) win.GetLogicalDrives() else 0;

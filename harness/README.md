@@ -2826,7 +2826,40 @@ login = grok login            ; what `harness worker login grok` runs (optional)
 ; auth = grok.com             ; its own sign-in method to use, when it wants one named
 ; mode = default              ; a mode of its own to put every session in
 ; sandbox = on                ; its program runs inside its environment's sandbox (below)
+; max_cost = 2.50             ; the most one job may cost, as the worker itself counts it
 ```
+
+**What a worker's job is held to.** Its time, always: the definition's
+`seconds`, else `[jobs] seconds`. Three more bounds hold where you write
+them, by what the worker itself reports while it works:
+
+- `steps: N` in the definition: its tool calls, over the whole job.
+- `tokens: N` in the definition: the tokens of its session.
+- `max_cost = N` in its section: its session's cost, in the worker's
+  own currency.
+
+When a report goes over one, the turn is cancelled, the program ended,
+the job failed with the bound named, and its copy dropped. The call that
+went over has already been made by then: the bound stops what follows.
+`[agents]`' steps and tokens are not applied to a worker, which counts
+in its own way, and a worker that reports no tokens or cost is not held
+by those two.
+
+**A worker's program that hangs or outlives harness.**
+
+- A worker that stops reading what harness writes to it does not hold
+  the job past its time or a stop: the line is given up on, the job
+  ends as timed out or stopped, and the program is ended.
+- Everything a worker starts is ended with it. On Windows the system
+  does that for harness even if harness itself is killed. On macOS and
+  Linux a small second process of harness's (`harness mind-group`, in
+  your process list beside each worker) ends the worker's process group
+  the moment harness is gone. A program the worker starts that leaves
+  that group (one that calls `setsid`, a daemon) is not found by this:
+  only the sandbox holds such a one.
+- A job that was under way when harness stopped has failed (or runs
+  again, if it only reads); the copy that attempt worked in is removed
+  at the next start, since nobody was shown it and nothing checked it.
 
 | Worker | `command` | Notes |
 |---|---|---|
@@ -2945,7 +2978,11 @@ to argue about which worker would do it best.
   Each job that changed files has an inbox item (Show, Apply, Drop).
   Apply writes what the item listed or nothing: if a file in the copy
   changed after the job ended, Apply is refused and Show names the
-  file. Show says how many files it did not show in full (cut short,
+  file. Each file is hashed as it is copied out, so a change made
+  while Apply runs is refused too. For a worker this holds with the
+  sandbox on: what was listed is written down beside the copy, where a
+  worker in a sandbox cannot reach, and a worker outside one can
+  rewrite it with the copy. Show says how many files it did not show in full (cut short,
   not text). Files with a name starting with a dot (`.git/hooks/…`,
   `.npmrc`, `.env`) are held back at Apply and get an item of their own
   with "Apply these too", because programs read them as settings. All

@@ -64,11 +64,44 @@ pub const Turn = struct {
     currency: []const u8,
 };
 
-pub const Error = error{ WorkerExited, WorkerRefused, BadAnswer, Stopped, TimedOut, LineTooLong, TooMuchOutput, UnsupportedVersion, AuthRequired, OutOfMemory };
+pub const Error = error{ WorkerExited, WorkerRefused, BadAnswer, Stopped, TimedOut, LineTooLong, TooMuchOutput, OverSteps, OverTokens, OverCost, UnsupportedVersion, AuthRequired, OutOfMemory };
+
+/// What a prompt may come to before its turn is cancelled, by what the
+/// worker itself reports: tool calls in this prompt, the tokens and the
+/// cost of its session so far. Null: no bound. A worker that reports
+/// none of these is not held by them.
+pub const Limits = struct { calls: ?u32 = null, tokens: ?u64 = null, cost: ?f64 = null };
 
 /// The most a worker may send over the life of its program: each line is
 /// kept until the job ends, so this is the bound on a job's memory for it.
 pub const max_taken = 128 << 20;
+
+/// How long a write to a worker is given whatever the deadline or a
+/// stop says: a worker that reads takes a line in far less.
+const write_grace_ns = 200 * std.time.ns_per_ms;
+
+/// One line on its way to a worker's input, written by a thread of its
+/// own: a pipe has no "writable within", and a worker that has stopped
+/// reading would hold the writer for good.
+const Write = struct {
+    gpa: Allocator,
+    io: Io,
+    f: Io.File,
+    buf: []u8,
+    th: std.Thread = undefined,
+    done: std.atomic.Value(bool) = .init(false),
+    ok: bool = false,
+
+    fn run(w: *Write) void {
+        w.ok = if (w.f.writeStreamingAll(w.io, w.buf)) |_| true else |_| false;
+        w.done.store(true, .release);
+    }
+
+    fn free(w: *Write) void {
+        w.gpa.free(w.buf);
+        w.gpa.destroy(w);
+    }
+};
 
 pub const Client = struct {
     gpa: Allocator,
@@ -102,6 +135,14 @@ pub const Client = struct {
     /// The worker's words for its last refusal (an error answer).
     last_error: [512]u8 = undefined,
     last_error_len: usize = 0,
+    /// A line the worker had not taken when its time was up: nothing more
+    /// is written while it is on its way.
+    stuck: ?*Write = null,
+    /// What the next prompts may come to.
+    limits: Limits = .{},
+    /// macOS and Linux: the program that kills the worker's group if
+    /// harness itself is gone (`proc.mindGroup`).
+    minder: ?std.process.Child = null,
 
     /// Starts the worker's program in `cwd` with the variables `vars`.
     pub fn start(gpa: Allocator, io: Io, argv: []const []const u8, cwd: []const u8, vars: *const std.process.Environ.Map) !*Client {
@@ -157,17 +198,61 @@ pub const Client = struct {
         c.child.stdout = null;
         c.child.stderr = null;
         c.th_err = std.Thread.spawn(.{}, readErr, .{c}) catch null;
+        if (!is_windows) c.minder = startMinder(io, c.pid);
         return c;
+    }
+
+    /// Without one the worker runs all the same: it is then ended only
+    /// when harness ends it.
+    fn startMinder(io: Io, pgid: std.process.Child.Id) ?std.process.Child {
+        var mem: [Io.Dir.max_path_bytes + 256]u8 = undefined;
+        var fba: std.heap.FixedBufferAllocator = .init(&mem);
+        const a = fba.allocator();
+        const exe: []const u8 = if (builtin.is_test) fake_path else std.process.executablePathAlloc(io, a) catch return null;
+        const arg: []const u8 = if (builtin.is_test) "--" ++ proc.mind_arg else proc.mind_arg;
+        var num: [24]u8 = undefined;
+        const id = std.fmt.bufPrint(&num, "{d}", .{pgid}) catch return null;
+        return std.process.spawn(io, .{
+            .argv = &.{ exe, arg, id },
+            .stdin = .pipe,
+            .stdout = .ignore,
+            .stderr = .ignore,
+            // a group of its own: what is sent to harness's group (the
+            // terminal's interrupt) must not end it before it has acted
+            .pgid = 0,
+        }) catch null;
     }
 
     /// Ends the worker and everything it started.
     pub fn deinit(c: *Client) void {
         const io = c.io;
-        if (c.stdin) |f| f.close(io);
-        c.stdin = null;
+        // first, so that it never acts on a group number that is free again
+        if (c.minder) |*m| {
+            if (!is_windows) if (m.id) |id| std.posix.kill(id, .KILL) catch {};
+            _ = m.wait(io) catch {};
+            c.minder = null;
+        }
+        // a line still on its way holds the pipe: it is closed after it
+        if (c.stuck == null) {
+            if (c.stdin) |f| f.close(io);
+            c.stdin = null;
+        }
         killTree(c.pid, &c.job);
         _ = c.child.wait(io) catch {};
         if (is_windows) c.job.kill(null) else std.posix.kill(-c.pid, .KILL) catch {};
+        if (c.stuck) |w| {
+            // its reader is gone, so the write ends; one that escaped the
+            // kill and keeps the pipe open leaves the thread to itself
+            var waited: u32 = 0;
+            while (!w.done.load(.acquire) and waited < 1000) : (waited += 10) io.sleep(.fromMilliseconds(10), .awake) catch {};
+            if (w.done.load(.acquire)) {
+                w.th.join();
+                w.free();
+                if (c.stdin) |f| f.close(io);
+            } else w.th.detach();
+            c.stuck = null;
+            c.stdin = null;
+        }
         c.ended.store(true, .release);
         if (c.th_err) |th| th.join();
         c.stdout.close(io);
@@ -210,11 +295,52 @@ pub const Client = struct {
         }
     }
 
-    fn send(c: *Client, a: Allocator, line: []const u8) Error!void {
+    /// Writes one line to the worker, waiting until `deadline_ns` and
+    /// while `stop` is unset (and `write_grace_ns` at least). A worker
+    /// that does not take it by then: TimedOut or Stopped, and every
+    /// later write ends the same way until that line has gone.
+    fn send(c: *Client, line: []const u8, stop: ?*const std.atomic.Value(bool), deadline_ns: i128) Error!void {
         std.debug.assert(std.mem.indexOfScalar(u8, line, '\n') == null);
-        const buf = try std.mem.concat(a, u8, &.{ line, "\n" });
         const f = c.stdin orelse return error.WorkerExited;
-        f.writeStreamingAll(c.io, buf) catch return error.WorkerExited;
+        if (c.stuck) |w| {
+            if (!w.done.load(.acquire)) return error.TimedOut;
+            w.th.join();
+            const ok = w.ok;
+            w.free();
+            c.stuck = null;
+            if (!ok) return error.WorkerExited;
+        }
+        const buf = try std.mem.concat(c.gpa, u8, &.{ line, "\n" });
+        const w = c.gpa.create(Write) catch {
+            c.gpa.free(buf);
+            return error.OutOfMemory;
+        };
+        w.* = .{ .gpa = c.gpa, .io = c.io, .f = f, .buf = buf };
+        w.th = std.Thread.spawn(.{ .stack_size = 256 << 10 }, Write.run, .{w}) catch {
+            // no thread to be had: written here, as before
+            defer w.free();
+            return f.writeStreamingAll(c.io, buf) catch error.WorkerExited;
+        };
+        const began = nowNs(c.io);
+        while (!w.done.load(.acquire)) {
+            const now = nowNs(c.io);
+            if (now - began < 2 * std.time.ns_per_ms) {
+                std.atomic.spinLoopHint();
+                continue;
+            }
+            if (now - began >= write_grace_ns) {
+                const stopped = if (stop) |s| s.load(.acquire) else false;
+                if (stopped or now >= deadline_ns) {
+                    c.stuck = w;
+                    return if (stopped) error.Stopped else error.TimedOut;
+                }
+            }
+            c.io.sleep(.fromMilliseconds(1), .awake) catch {};
+        }
+        w.th.join();
+        const ok = w.ok;
+        w.free();
+        if (!ok) return error.WorkerExited;
     }
 
     /// The next whole line (in `a`), waiting until `deadline_ns` (awake
@@ -259,16 +385,21 @@ pub const Client = struct {
     fn call(c: *Client, a: Allocator, method: []const u8, params_json: []const u8, handler: ?Handler, sink: ?*Sink, stop: *const std.atomic.Value(bool), deadline_ns: i128) Error!jv.Value {
         const id = c.next_id;
         c.next_id += 1;
-        try c.send(a, try std.fmt.allocPrint(a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"{s}\",\"params\":{s}}}", .{ id, method, params_json }));
+        try c.send(try std.fmt.allocPrint(a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"{s}\",\"params\":{s}}}", .{ id, method, params_json }), stop, deadline_ns);
         while (true) {
             const line = try c.readLine(a, stop, deadline_ns);
             const v = jv.parse(a, line) orelse continue;
             if (v != .object) continue;
             if (jv.str(jv.get(v, "method"))) |m| {
                 if (jv.get(v, "id")) |their_id| {
-                    try c.answerRequest(a, m, their_id, jv.get(v, "params"), handler, sink);
+                    try c.answerRequest(a, m, their_id, jv.get(v, "params"), handler, sink, stop, deadline_ns);
                 } else if (std.mem.eql(u8, m, "session/update")) {
-                    if (sink) |s| try takeUpdate(a, s, jv.get(jv.get(v, "params"), "update"), handler);
+                    if (sink) |s| {
+                        try takeUpdate(a, s, jv.get(jv.get(v, "params"), "update"), handler);
+                        if (c.limits.calls) |max| if (s.calls > max) return error.OverSteps;
+                        if (c.limits.tokens) |max| if (s.used > max) return error.OverTokens;
+                        if (c.limits.cost) |max| if (s.cost > max) return error.OverCost;
+                    }
                 } else if (std.mem.eql(u8, m, "auth/status_update")) {
                     if (jv.str(jv.at(v, &.{ "params", "state" }))) |state| c.signed_out = std.mem.eql(u8, state, "unauthenticated");
                 }
@@ -289,10 +420,10 @@ pub const Client = struct {
     /// The worker asked something of the client. Only a permission
     /// question is answered; every other method is one this client does
     /// not offer.
-    fn answerRequest(c: *Client, a: Allocator, method: []const u8, their_id: jv.Value, params: ?jv.Value, handler: ?Handler, sink: ?*Sink) Error!void {
+    fn answerRequest(c: *Client, a: Allocator, method: []const u8, their_id: jv.Value, params: ?jv.Value, handler: ?Handler, sink: ?*Sink, stop: *const std.atomic.Value(bool), deadline_ns: i128) Error!void {
         const id_json = std.json.Stringify.valueAlloc(a, their_id, .{}) catch return error.OutOfMemory;
         if (!std.mem.eql(u8, method, "session/request_permission")) {
-            return c.send(a, try std.fmt.allocPrint(a, "{{\"jsonrpc\":\"2.0\",\"id\":{s},\"error\":{{\"code\":-32601,\"message\":\"Method not found\"}}}}", .{id_json}));
+            return c.send(try std.fmt.allocPrint(a, "{{\"jsonrpc\":\"2.0\",\"id\":{s},\"error\":{{\"code\":-32601,\"message\":\"Method not found\"}}}}", .{id_json}), stop, deadline_ns);
         }
         const tc = jv.get(params, "toolCall");
         const input = if (jv.get(tc, "rawInput")) |raw| (std.json.Stringify.valueAlloc(a, raw, .{}) catch return error.OutOfMemory) else "";
@@ -333,7 +464,7 @@ pub const Client = struct {
             // a worker must not take as leave
             try out.appendSlice(a, "{\"outcome\":\"cancelled\"}}}");
         }
-        try c.send(a, out.items);
+        try c.send(out.items, stop, deadline_ns);
     }
 
     fn takeUpdate(a: Allocator, s: *Sink, update: ?jv.Value, handler: ?Handler) Error!void {
@@ -447,7 +578,10 @@ pub const Client = struct {
         try p.appendSlice(a, "}]}");
         var sink: Sink = .{};
         const res = c.call(a, "session/prompt", p.items, handler, &sink, stop, deadline_ns) catch |e| {
-            if (e == error.Stopped or e == error.TimedOut) c.cancel(a, session);
+            switch (e) {
+                error.Stopped, error.TimedOut, error.OverSteps, error.OverTokens, error.OverCost => c.cancel(a, session),
+                else => {},
+            }
             return e;
         };
         const why = jv.str(jv.get(res, "stopReason")) orelse "";
@@ -469,7 +603,9 @@ pub const Client = struct {
         p.appendSlice(a, "{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":") catch return;
         util.jsonString(&p, a, session) catch return;
         p.appendSlice(a, "}}") catch return;
-        c.send(a, p.items) catch {};
+        // told whatever stopped the turn; a worker that is not reading
+        // is not waited for long
+        c.send(p.items, null, nowNs(c.io) + 2 * std.time.ns_per_s) catch {};
     }
 };
 
@@ -650,6 +786,84 @@ test "a_stop_or_the_deadline_cancels_the_workers_turn" {
         t.io.sleep(.fromMilliseconds(20), .awake) catch {};
     }
     try t.expectEqual(@as(usize, 2), std.mem.count(u8, try f.requests(), "\"method\":\"session/cancel\""));
+}
+
+test "a_prompt_is_cancelled_when_the_worker_reports_more_than_it_may_use" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const c = try f.start();
+    defer c.deinit();
+    try c.initialize(f.a(), &f.stop, f.soon());
+    const session = try c.newSession(f.a(), f.ws, "[]", &f.stop, f.soon());
+    // the stand-in reports one call for WRITE, 1234 tokens and 0.25 USD
+    c.limits = .{ .calls = 1, .tokens = 1234, .cost = 0.25 };
+    _ = try c.prompt(f.a(), session, "WRITE a.txt", f.handler(), &f.stop, f.soon());
+    c.limits = .{ .calls = 0 };
+    try t.expectError(error.OverSteps, c.prompt(f.a(), session, "WRITE b.txt", f.handler(), &f.stop, f.soon()));
+    c.limits = .{ .tokens = 1233 };
+    try t.expectError(error.OverTokens, c.prompt(f.a(), session, "more", f.handler(), &f.stop, f.soon()));
+    c.limits = .{ .cost = 0.2 };
+    try t.expectError(error.OverCost, c.prompt(f.a(), session, "more", f.handler(), &f.stop, f.soon()));
+    // the worker was told to stop each time
+    var waited: u32 = 0;
+    while (waited < 2000) : (waited += 20) {
+        if (std.mem.count(u8, f.requests() catch "", "\"method\":\"session/cancel\"") == 3) break;
+        t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    }
+    try t.expectEqual(@as(usize, 3), std.mem.count(u8, try f.requests(), "\"method\":\"session/cancel\""));
+}
+
+test "a_worker_that_stops_reading_does_not_hold_the_writer_past_the_deadline" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const c = try f.start();
+    try c.initialize(f.a(), &f.stop, f.soon());
+    const session = try c.newSession(f.a(), f.ws, "[]", &f.stop, f.soon());
+    const turn = try c.prompt(f.a(), session, "DEAF", f.handler(), &f.stop, f.soon());
+    try t.expectEqualStrings("did: DEAF (prompt 1)", turn.text);
+    // more than any pipe holds, to a worker that reads nothing more
+    const big = try f.a().alloc(u8, 8 << 20);
+    @memset(big, 'x');
+    const began = nowNs(t.io);
+    try t.expectError(error.TimedOut, c.prompt(f.a(), session, big, f.handler(), &f.stop, began + 400 * std.time.ns_per_ms));
+    // and nothing after it waits for that line
+    try t.expectError(error.TimedOut, c.prompt(f.a(), session, "more", f.handler(), &f.stop, f.soon()));
+    // ending the worker ends the write
+    c.deinit();
+    try t.expect(nowNs(t.io) - began < 10 * std.time.ns_per_s);
+}
+
+test "when_harness_is_gone_the_minder_ends_the_workers_group" {
+    if (is_windows) return error.SkipZigTest;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    // every worker has one
+    const c = try f.start();
+    try t.expect(c.minder != null);
+    c.deinit();
+    // a group with a child of its own, as a worker with a shell command
+    var group = try std.process.spawn(t.io, .{ .argv = &.{ "/bin/sh", "-c", "sleep 300 & sleep 300" }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore, .pgid = 0 });
+    var num: [24]u8 = undefined;
+    var minder = try std.process.spawn(t.io, .{ .argv = &.{ fake_path, "--" ++ proc.mind_arg, try std.fmt.bufPrint(&num, "{d}", .{group.id.?}) }, .stdin = .pipe, .stdout = .ignore, .stderr = .ignore, .pgid = 0 });
+    // while its pipe is open it does nothing
+    t.io.sleep(.fromMilliseconds(200), .awake) catch {};
+    try std.posix.kill(group.id.?, .CONT);
+    // harness gone: the pipe ends
+    minder.stdin.?.close(t.io);
+    minder.stdin = null;
+    try t.expectEqual(std.process.Child.Term{ .exited = 0 }, try minder.wait(t.io));
+    const pgid = group.id.?;
+    try t.expectEqual(std.process.Child.Term{ .signal = .KILL }, try group.wait(t.io));
+    // the second sleep too: nothing is left in the group
+    var waited: u32 = 0;
+    while (waited < 2000) : (waited += 20) {
+        std.posix.kill(-pgid, .CONT) catch break;
+        t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    }
+    try t.expectError(error.ProcessNotFound, std.posix.kill(-pgid, .CONT));
 }
 
 test "a_worker_that_exits_refuses_or_is_not_signed_in_ends_in_its_own_error" {

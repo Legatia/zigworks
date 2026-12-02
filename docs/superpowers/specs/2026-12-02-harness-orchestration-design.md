@@ -554,9 +554,15 @@ one job moving between harnesses, workers on a remote environment.
   after outside text (`gate.keepsText`); the `job` tool reaches only
   its conversation's jobs; a copy's item is sealed (`copies.seal`) and
   Apply writes what was listed or nothing, with dot names asked by
-  themselves. Open from that review: a deadline on writing to a worker,
-  ending a worker's children when harness dies on macOS and Linux,
-  limits on a worker's steps, tokens and cost.
+  themselves. Built after it, the same day: a line to a worker is
+  written by a thread of its own and given up on at the deadline or a
+  stop (`acp.Write`, `Client.stuck`); on macOS and Linux a minder
+  process ends the worker's group when harness is gone
+  (`proc.mindGroup`); a definition's `steps` and `tokens` and a
+  section's `max_cost` cancel a worker's turn (`acp.Limits`); a cut-off
+  attempt's copy goes at the next start; Apply hashes each file as it
+  copies it (`copies.apply`). Still open: a worker's child that leaves
+  its process group outside a sandbox.
 - **Step 5, `claude-code` and `codex` without adapters:** not built, on
   purpose. Both adapters installed from npm and answered harness's
   client on Windows, so the reason for the step (the adapters being a

@@ -845,6 +845,9 @@ pub const Core = struct {
     job_clients: std.ArrayList(*JobClient) = .empty,
     /// Words kept for running jobs (`job tell`).
     job_tells: std.ArrayList(JobTell) = .empty,
+    /// The jobs (a number) and races (a number over 2^32) whose end is
+    /// being told of just now, under `jobs_mutex`: one teller each.
+    job_telling: std.ArrayList(u64) = .empty,
     /// Tests: an instance's job stops there, as if harness stopped.
     wf_test_stop: WfStop = .none,
     told_settings_changed: bool = false,
@@ -1214,6 +1217,7 @@ pub const Core = struct {
         c.job_flags = .empty;
         c.job_clients = .empty;
         c.job_tells = .empty;
+        c.job_telling = .empty;
         c.wf_test_stop = .none;
         c.desk_feed = .init(gpa, io);
         c.desk_history = .init(gpa, io);
@@ -1554,6 +1558,7 @@ pub const Core = struct {
         c.job_clients.deinit(c.gpa);
         for (c.job_tells.items) |x| c.gpa.free(x.text);
         c.job_tells.deinit(c.gpa);
+        c.job_telling.deinit(c.gpa);
         c.wf_arena.deinit();
         for (c.quick.items) |q| q.deinit(c.gpa);
         c.quick.deinit(c.gpa);
@@ -10674,8 +10679,28 @@ pub const Core = struct {
                 }
                 st.updated = now_s;
                 d.save(a, st) catch continue;
+                // a worker's copy of that attempt: nobody was shown it and
+                // nothing checked it
+                c.dropJobCopy(a, n, st.attempt);
             }
             c.jobs_live.append(c.gpa, n) catch {};
+        }
+    }
+
+    /// Removes the copy a worker's job worked in at `attempt`, in whichever
+    /// environment it is (its definition may be gone by now).
+    fn dropJobCopy(c: *Core, a: std.mem.Allocator, n: u32, attempt: u32) void {
+        const name = std.fmt.allocPrint(a, "job{d}-{d}", .{ n, attempt }) catch return;
+        var dir = Io.Dir.cwd().openDir(c.io, c.paths.env_dir, .{ .iterate = true }) catch return;
+        defer dir.close(c.io);
+        var it = dir.iterate();
+        while (it.next(c.io) catch null) |e| {
+            if (e.kind != .directory) continue;
+            const path = std.fs.path.join(a, &.{ c.paths.env_dir, e.name, "copies", name }) catch continue;
+            Io.Dir.cwd().access(c.io, path, .{}) catch continue;
+            copies.drop(c.io, a, path);
+            c.log.write(.env, false, .{ .event = "dropped", .name = e.name, .copy = name, .why = "harness stopped while its job ran" }) catch {};
+            c.jobsDir().journal(a, n, c.now(), attempt, "dropped", "its copy went: harness stopped while it worked in it") catch {};
         }
     }
 
@@ -10726,11 +10751,31 @@ pub const Core = struct {
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        c.jobs_mutex.lockUncancelable(c.io);
-        defer c.jobs_mutex.unlock(c.io);
         const d = c.jobsDir();
-        var st = d.load(a, n) catch return false;
-        if (!st.status.final() or st.told) return false;
+        // the tick and a job's own thread both come here. One of them
+        // tells: it puts the job (or its race) on `job_telling` under the
+        // lock, and the lock is then held for one file at a time, never
+        // while every job's file is read
+        var key: u64 = 0;
+        const st = blk: {
+            c.jobs_mutex.lockUncancelable(c.io);
+            defer c.jobs_mutex.unlock(c.io);
+            const got = d.load(a, n) catch return false;
+            if (!got.status.final() or got.told) return false;
+            key = if (got.race != 0) (@as(u64, 1) << 32) | got.race else n;
+            // another is telling of it: still live until that is written
+            for (c.job_telling.items) |k| if (k == key) return true;
+            c.job_telling.append(c.gpa, key) catch return true;
+            break :blk got;
+        };
+        defer {
+            c.jobs_mutex.lockUncancelable(c.io);
+            defer c.jobs_mutex.unlock(c.io);
+            for (c.job_telling.items, 0..) |k, i| if (k == key) {
+                _ = c.job_telling.swapRemove(i);
+                break;
+            };
+        }
         var members: []jobs_mod.State = &.{};
         if (st.race != 0) {
             members = c.raceJobs(a, st.race);
@@ -10758,14 +10803,19 @@ pub const Core = struct {
             item.deinit(c.gpa);
             return true;
         };
-        st.told = true;
-        d.save(a, st) catch {};
-        for (members) |m| if (m.n != st.n and !m.told) {
-            var other = m;
-            other.told = true;
-            d.save(a, other) catch {};
-        };
+        c.markTold(a, st.n);
+        for (members) |m| if (m.n != st.n and !m.told) c.markTold(a, m.n);
         return false;
+    }
+
+    /// Writes down that job `n`'s end was told of, on its state as it is now.
+    fn markTold(c: *Core, a: std.mem.Allocator, n: u32) void {
+        c.jobs_mutex.lockUncancelable(c.io);
+        defer c.jobs_mutex.unlock(c.io);
+        const d = c.jobsDir();
+        var cur = d.load(a, n) catch return;
+        cur.told = true;
+        d.save(a, cur) catch {};
     }
 
     // ---- races: one task given to several definitions (jobs.zig's `race`) ----
@@ -10838,11 +10888,8 @@ pub const Core = struct {
         const first = words.next() orelse return usage;
         const keep = std.mem.eql(u8, first, "keep");
         const race = std.fmt.parseInt(u32, if (keep) words.next() orelse return usage else first, 10) catch return usage;
-        const members = blk: {
-            c.jobs_mutex.lockUncancelable(c.io);
-            defer c.jobs_mutex.unlock(c.io);
-            break :blk c.raceJobs(a, race);
-        };
+        // each state file is written whole or not at all: read without the lock
+        const members = c.raceJobs(a, race);
         if (race == 0 or members.len == 0) return std.fmt.allocPrint(a, "No race {d}.", .{race});
         if (!keep) {
             var going: usize = 0;
@@ -10902,13 +10949,20 @@ pub const Core = struct {
             // applied: its copy is its no more
             st.copy = "";
             d.save(a, st) catch {};
-            for (c.raceJobs(a, race)) |m| {
-                if (m.n == n or m.copy.len == 0) continue;
-                others.append(a, m) catch continue;
-                var gone = m;
-                gone.copy = "";
-                d.save(a, gone) catch {};
-            }
+        }
+        // every job's file is read to find the race's: not under the lock,
+        // which a starting or ending job waits for. Each of them is then
+        // read again under it, by itself, and changed as it is then.
+        for (c.raceJobs(a, race)) |seen| {
+            if (seen.n == n or seen.copy.len == 0) continue;
+            c.jobs_mutex.lockUncancelable(c.io);
+            defer c.jobs_mutex.unlock(c.io);
+            const m = d.load(a, seen.n) catch continue;
+            if (m.race != race or m.copy.len == 0) continue;
+            others.append(a, m) catch continue;
+            var gone = m;
+            gone.copy = "";
+            d.save(a, gone) catch {};
         }
         d.journal(a, n, c.now(), 0, "kept", std.fmt.allocPrint(a, "the one of race {d} the owner kept", .{race}) catch "") catch {};
         var said: std.ArrayList(u8) = .empty;
@@ -11907,6 +11961,18 @@ pub const Core = struct {
         return acp.Client.adopt(c.gpa, c.io, child, job);
     }
 
+    /// What a worker's next prompt may come to: its definition's `steps`
+    /// (less the `done` calls of the job's earlier prompts) and `tokens`,
+    /// and its section's `max_cost`. Each only where it is written: a
+    /// worker counts in its own way, so `[agents]`' bounds are not its.
+    fn workerLimits(def: agents.Def, worker: config.Config.Worker, done: u32) acp.Limits {
+        return .{
+            .calls = if (def.steps) |m| m -| done else null,
+            .tokens = if (def.tokens) |m| m else null,
+            .cost = if (worker.max_cost > 0) worker.max_cost else null,
+        };
+    }
+
     /// Why a worker's program did not start, in words.
     fn workerStartWhy(a: std.mem.Allocator, worker: config.Config.Worker, env_name: []const u8, e: anyerror) ![]const u8 {
         return switch (e) {
@@ -11999,11 +12065,13 @@ pub const Core = struct {
             if (client.signed_out) break :blk error.AuthRequired;
             if (worker.mode.len > 0) client.setMode(a, sid, worker.mode, &flag, deadline) catch |e| break :blk e;
             st.session = a.dupe(u8, sid) catch "";
+            client.limits = workerLimits(def, worker, 0);
             var got = client.prompt(a, sid, prompt, .{ .ctx = &ask, .permit = WorkerAsk.permit }, &flag, deadline) catch |e| break :blk e;
             // words kept for it meanwhile (`job tell`): each is its next step, in the same session
             while (got.stop == .end_turn) {
                 const more = c.takeTell(a, st.n) orelse break;
                 c.jobsDir().journal(a, st.n, c.now(), st.attempt, "told", more) catch {};
+                client.limits = workerLimits(def, worker, got.calls);
                 const next = client.prompt(a, sid, more, .{ .ctx = &ask, .permit = WorkerAsk.permit }, &flag, deadline) catch |e| break :blk e;
                 more_text.print(a, "{s}{s}", .{ if (more_text.items.len > 0 or got.text.len > 0) "\n\n" else "", std.mem.trim(u8, next.text, " \r\n\t") }) catch {};
                 got = .{ .text = got.text, .stop = next.stop, .calls = got.calls + next.calls, .asked = got.asked + next.asked, .refused = got.refused + next.refused, .used_tokens = next.used_tokens, .cost = next.cost, .currency = next.currency };
@@ -12015,6 +12083,9 @@ pub const Core = struct {
             return switch (e) {
                 error.Stopped => c.endJob(a, st, .canceled, "", "stopped"),
                 error.TimedOut => c.endJob(a, st, .failed, "", try std.fmt.allocPrint(a, "worker {s} ran past its {d} seconds and was ended", .{ worker.name, seconds })),
+                error.OverSteps => c.endJob(a, st, .failed, "", try std.fmt.allocPrint(a, "worker {s} made more than the {d} calls its definition allows (steps) and was ended", .{ worker.name, def.steps orelse 0 })),
+                error.OverTokens => c.endJob(a, st, .failed, "", try std.fmt.allocPrint(a, "worker {s} reported more than the {d} tokens its definition allows and was ended", .{ worker.name, def.tokens orelse 0 })),
+                error.OverCost => c.endJob(a, st, .failed, "", try std.fmt.allocPrint(a, "worker {s} reported a cost over its max_cost of {d:.2} and was ended", .{ worker.name, worker.max_cost })),
                 error.AuthRequired => c.endJob(a, st, .failed, "", try std.fmt.allocPrint(a, "worker {s} is not signed in: run `harness worker login {s}` once", .{ worker.name, worker.name })),
                 error.UnsupportedVersion => c.endJob(a, st, .failed, "", try std.fmt.allocPrint(a, "worker {s} speaks another version of the Agent Client Protocol", .{worker.name})),
                 error.WorkerRefused => c.endJob(a, st, .failed, "", try std.fmt.allocPrint(a, "worker {s} refused: {s}", .{ worker.name, try a.dupe(u8, client.lastError()) })),
@@ -12039,6 +12110,7 @@ pub const Core = struct {
             const wrote = std.mem.trim(u8, checked.?.text, " \r\n\t");
             const again = try std.fmt.allocPrint(a, "Your task is done only when this check passes in your folder, and it failed there after your changes.\nThe check: {s}\nWhat it wrote:\n{s}\n\nMend what it shows, in the same folder, and say what you changed. This is the one further try.", .{ env.check, if (wrote.len > 0) util.cut(wrote, 2000) else "(nothing)" });
             c.jobsDir().journal(a, st.n, c.now(), st.attempt, "check failed", "the worker was told and tries once more") catch {};
+            client.limits = workerLimits(def, worker, turn.calls);
             const next = client.prompt(a, st.session, again, .{ .ctx = &ask, .permit = WorkerAsk.permit }, &flag, deadline) catch |e| {
                 c.jobsDir().journal(a, st.n, c.now(), st.attempt, "check failed", try std.fmt.allocPrint(a, "its further try ended without an answer ({s})", .{@errorName(e)})) catch {};
                 break;
@@ -41558,7 +41630,16 @@ test "a_job_cut_off_by_a_restart_runs_again_if_it_only_reads_and_has_failed_othe
     try f.e.script(1, model.textReply("looked up: 42"));
     try f.e.script(2, model.textReply("About the tidying: it was cut off."));
     try f.e.script(3, model.textReply("The answer is 42."));
+    // the copy a worker's attempt was in, and another job's kept one
+    const cut = try std.fs.path.join(a, &.{ f.core.paths.env_dir, "box", "copies", "job2-1" });
+    const kept = try std.fs.path.join(a, &.{ f.core.paths.env_dir, "box", "copies", "job9-1" });
+    try Io.Dir.cwd().createDirPath(t.io, cut);
+    try Io.Dir.cwd().createDirPath(t.io, kept);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}.base", .{cut}), .data = "" });
     try restart(&f);
+    try t.expectError(error.FileNotFound, Io.Dir.cwd().access(t.io, cut, .{}));
+    try t.expectError(error.FileNotFound, Io.Dir.cwd().access(t.io, try std.fmt.allocPrint(a, "{s}.base", .{cut}), .{}));
+    try Io.Dir.cwd().access(t.io, kept, .{});
     const one = try jobState(&f, 1);
     try t.expectEqual(jobs_mod.Status.submitted, one.status);
     const two = try jobState(&f, 2);
@@ -41678,6 +41759,33 @@ test "a_worker_does_a_job_in_a_copy_and_its_changes_wait_for_the_owner" {
     try expectHas(try f.core.jobsDir().readJournal(a, 1, 8192), "tokens 1234, cost 0.2500 USD");
     // its home is its own
     try Io.Dir.cwd().access(t.io, try std.fs.path.join(a, &.{ f.core.paths.state, "workers", "fake", "home" }), .{});
+}
+
+test "a_worker_that_reports_more_than_its_definition_allows_is_ended_and_the_job_fails" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try workerSetup(&f, "");
+    // the stand-in reports 1234 tokens
+    try addDefinition(&f, "thrifty", "---\nname: thrifty\ndescription: Changes code in a copy, within bounds.\nworker: fake\nenvironment: try\ntokens: 1000\n---\nKeep to the task.\n");
+    try f.e.script(1, model.toolReply("tu_1", "delegate", "{\"tasks\":[{\"task\":\"WRITE out.txt\",\"agent\":\"thrifty\"}]}"));
+    try f.e.script(2, model.textReply("Started."));
+    try f.e.script(3, model.textReply("It went over."));
+    try f.core.startWorker();
+    try f.core.handleText("go");
+    try f.rec.waitFor("Started.");
+    f.core.tick();
+    try f.rec.waitFor("It went over.");
+    const st = try jobState(&f, 1);
+    try t.expectEqual(jobs_mod.Status.failed, st.status);
+    try t.expectEqualStrings("worker fake reported more than the 1000 tokens its definition allows and was ended", st.why);
+    // nothing of it is kept
+    try t.expectError(error.FileNotFound, Io.Dir.cwd().access(t.io, try std.fs.path.join(a, &.{ f.core.paths.env_dir, "try", "copies", "job1-1" }), .{}));
+    // a section's bound on cost reads, and one that is no amount does not
+    const cfg = try config.parse(a, "[worker w]\nkind = acp\ncommand = x\nmax_cost = 2.5\n");
+    try t.expectEqual(@as(f64, 2.5), cfg.workers[0].max_cost);
+    try t.expectError(error.BadWorker, config.parse(a, "[worker w]\nkind = acp\ncommand = x\nmax_cost = 0\n"));
 }
 
 test "a_worker_outside_a_sandbox_that_writes_the_workspace_is_named_in_its_report" {

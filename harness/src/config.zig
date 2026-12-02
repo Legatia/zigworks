@@ -288,6 +288,9 @@ pub const Config = struct {
         /// environment (which needs `network = on`, and `read =` for the
         /// program's own folder); off: it runs as harness does.
         sandbox: bool = false,
+        /// The most one job may cost, in the worker's own count and
+        /// currency (what it reports for its session); 0: no bound.
+        max_cost: f64 = 0,
         /// `kind = den`: mcp.ini's server that is harness's membership of
         /// the den, the room tasks are given in, and the member they are for.
         server: []const u8 = "",
@@ -526,7 +529,7 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
     cfg.clients = clients;
     for (workers.items) |w| switch (w.kind) {
         .acp => if (w.command.len == 0 or w.server.len > 0 or w.room.len > 0 or w.to.len > 0) return error.BadWorker,
-        .den => if (w.server.len == 0 or w.room.len == 0 or w.to.len == 0 or w.command.len > 0 or w.login.len > 0 or w.auth.len > 0 or w.mode.len > 0 or w.sandbox) return error.BadWorker,
+        .den => if (w.server.len == 0 or w.room.len == 0 or w.to.len == 0 or w.command.len > 0 or w.login.len > 0 or w.auth.len > 0 or w.mode.len > 0 or w.sandbox or w.max_cost != 0) return error.BadWorker,
     };
     cfg.workers = workers.items;
     if (!std.mem.eql(u8, cfg.proxy.listen, "off") and parseLoopback(cfg.proxy.listen) == null) return error.BadProxy;
@@ -813,6 +816,9 @@ fn workerLine(arena: std.mem.Allocator, workers: *std.ArrayList(Config.Worker), 
         if (std.mem.eql(u8, l.key, "auth")) w.auth = l.value else w.mode = l.value;
     } else if (std.mem.eql(u8, l.key, "sandbox")) {
         w.sandbox = parseBool(l.value) orelse return error.BadWorker;
+    } else if (std.mem.eql(u8, l.key, "max_cost")) {
+        w.max_cost = std.fmt.parseFloat(f64, l.value) catch return error.BadWorker;
+        if (!(w.max_cost > 0) or w.max_cost > 1e9) return error.BadWorker;
     } else if (std.mem.eql(u8, l.key, "server")) {
         if (!mcp.validName(l.value)) return error.BadWorker;
         w.server = l.value;

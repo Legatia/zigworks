@@ -16,6 +16,7 @@
 //!   CALL name      calls that tool there with {"text":"hi"}
 //!   MEND name      writes `name` at any later prompt of the session (a
 //!                  worker that gets it right when it is told what failed)
+//!   DEAF           answers, then reads nothing more and stays
 //!
 //! It always says "did: " and the prompt, counts its prompts in the
 //! session, and reports tokens and a cost. With `ACP_FAKE_AUTH` set, a new
@@ -170,6 +171,7 @@ pub fn run(io: Io, gpa: std.mem.Allocator, env: *const std.process.Environ.Map, 
             update(io, out, a, chunk.items);
             update(io, out, a, "{\"sessionUpdate\":\"usage_update\",\"used\":1234,\"size\":200000,\"cost\":{\"amount\":0.25,\"currency\":\"USD\"}}");
             say(io, out, a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"stopReason\":\"end_turn\"}}}}", .{id});
+            if (std.mem.indexOf(u8, text, "DEAF") != null) while (true) io.sleep(.fromSeconds(1), .awake) catch {};
         } else {
             say(io, out, a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32601,\"message\":\"Method not found\"}}}}", .{id});
         }

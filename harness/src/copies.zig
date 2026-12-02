@@ -195,6 +195,26 @@ pub fn seal(io: Io, arena: std.mem.Allocator, dst: []const u8, list: []const Cha
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = try sealPath(arena, dst), .data = out.items });
 }
 
+/// What `seal` wrote down of the copy `dst`: each changed file's hash by
+/// its name ("-" for one removed). Null: it was never sealed.
+fn sealed(io: Io, arena: std.mem.Allocator, dst: []const u8) !?std.StringHashMapUnmanaged([]const u8) {
+    const text = Io.Dir.cwd().readFileAlloc(io, try sealPath(arena, dst), arena, .limited(64 << 20)) catch |e| switch (e) {
+        error.FileNotFound => return null,
+        else => return e,
+    };
+    var map: std.StringHashMapUnmanaged([]const u8) = .empty;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        var parts = std.mem.splitScalar(u8, line, '\t');
+        const k = parts.next() orelse continue;
+        const sha = parts.next() orelse continue;
+        const rel = parts.rest();
+        if (k.len != 1 or rel.len == 0) continue;
+        try map.put(arena, rel, sha);
+    }
+    return map;
+}
+
 /// The files of the copy `dst` that are not as `seal` wrote them down,
 /// `list` being its changes now: changed again, changed for the first
 /// time, or no longer changed. Empty: the copy is what was sealed. Null:
@@ -400,10 +420,24 @@ pub const Applied = struct {
 /// Writes the copy's changes into the workspace `src`: each file whose
 /// workspace file is still as it was when copied; the others are left and
 /// named. Nothing is written through a link, in the copy or the workspace.
+///
+/// A sealed copy is written as it was sealed or not at all: each file is
+/// first copied beside where it goes and what was copied is hashed; if one
+/// is not what the seal says (the copy changed between the look at it and
+/// here), nothing has been written or removed and the error is
+/// CopyChangedSinceShown. Only then is each put in place.
 pub fn apply(io: Io, arena: std.mem.Allocator, src: []const u8, dst: []const u8, list: []const Change, which: Which) !Applied {
     var out: Applied = .{};
     var left: std.ArrayList([]const u8) = .empty;
     var held: std.ArrayList([]const u8) = .empty;
+    const was = try sealed(io, arena, dst);
+    const Step = struct { rel: []const u8, to: []const u8, tmp: ?[]const u8 };
+    var steps: std.ArrayList(Step) = .empty;
+    var placed = false;
+    defer if (!placed) for (steps.items) |s| if (s.tmp) |p| Io.Dir.cwd().deleteFile(io, p) catch {};
+    var rnd: [6]u8 = undefined;
+    io.random(&rnd);
+    const mark = std.fmt.bytesToHex(rnd, .lower);
     for (list) |ch| {
         if (dotName(ch.rel) != (which == .dots)) {
             if (which == .but_dots) try held.append(arena, ch.rel);
@@ -418,33 +452,79 @@ pub fn apply(io: Io, arena: std.mem.Allocator, src: []const u8, dst: []const u8,
             try left.append(arena, ch.rel);
             continue;
         }
+        const want: ?[]const u8 = if (was) |w| (w.get(ch.rel) orelse return error.CopyChangedSinceShown) else null;
+        const from = try std.fs.path.join(arena, &.{ dst, ch.rel });
         if (ch.what == .removed) {
-            Io.Dir.cwd().deleteFile(io, to) catch {
-                try left.append(arena, ch.rel);
-                continue;
-            };
-            out.removed += 1;
+            // sealed as removed: it must still be gone from the copy
+            if (want) |sha| {
+                if (!std.mem.eql(u8, sha, "-")) return error.CopyChangedSinceShown;
+                if (Io.Dir.cwd().statFile(io, from, .{ .follow_symlinks = false })) |st| {
+                    if (st.kind == .file) return error.CopyChangedSinceShown;
+                } else |_| {}
+            }
+            try steps.append(arena, .{ .rel = ch.rel, .to = to, .tmp = null });
             continue;
         }
-        const from = try std.fs.path.join(arena, &.{ dst, ch.rel });
         const st = Io.Dir.cwd().statFile(io, from, .{ .follow_symlinks = false }) catch {
+            if (want != null) return error.CopyChangedSinceShown;
             try left.append(arena, ch.rel);
             continue;
         };
         if (st.kind != .file) {
+            if (want != null) return error.CopyChangedSinceShown;
             try left.append(arena, ch.rel);
             continue;
         }
         if (std.fs.path.dirname(to)) |d| Io.Dir.cwd().createDirPath(io, d) catch {};
-        Io.Dir.cwd().copyFile(from, Io.Dir.cwd(), to, io, .{}) catch {
+        const tmp = try std.fmt.allocPrint(arena, "{s}.apply-{s}", .{ to, &mark });
+        Io.Dir.cwd().copyFile(from, Io.Dir.cwd(), tmp, io, .{}) catch {
             try left.append(arena, ch.rel);
             continue;
         };
-        out.written += 1;
+        try steps.append(arena, .{ .rel = ch.rel, .to = to, .tmp = tmp });
+        // what was copied, not what the copy holds a moment later
+        if (want) |sha| {
+            const is = hashFile(io, tmp) catch return error.CopyChangedSinceShown;
+            if (!std.mem.eql(u8, sha, &is)) return error.CopyChangedSinceShown;
+        }
     }
+    placed = true;
+    for (steps.items) |s| {
+        const tmp = s.tmp orelse {
+            if (Io.Dir.cwd().deleteFile(io, s.to)) |_| {
+                out.removed += 1;
+            } else |_| try left.append(arena, s.rel);
+            continue;
+        };
+        if (place(io, tmp, s.to)) |_| {
+            out.written += 1;
+        } else |_| {
+            Io.Dir.cwd().deleteFile(io, tmp) catch {};
+            try left.append(arena, s.rel);
+        }
+    }
+    std.mem.sort([]const u8, left.items, {}, struct {
+        fn less(_: void, x: []const u8, y: []const u8) bool {
+            return std.mem.lessThan(u8, x, y);
+        }
+    }.less);
     out.left = left.items;
     out.held = held.items;
     return out;
+}
+
+/// Renames `tmp` over `to`. On Windows a program that holds `to` open
+/// without sharing deletion makes this fail while it does: tried for 2 s.
+fn place(io: Io, tmp: []const u8, to: []const u8) !void {
+    var waited: u32 = 0;
+    while (true) {
+        if (Io.Dir.cwd().rename(tmp, Io.Dir.cwd(), to, io)) |_| return else |e| {
+            const held_open = builtin.os.tag == .windows and (e == error.AccessDenied or e == error.Unexpected);
+            if (!held_open or waited >= 2000) return e;
+        }
+        io.sleep(.fromMilliseconds(50), .awake) catch {};
+        waited += 50;
+    }
 }
 
 fn readText(io: Io, arena: std.mem.Allocator, path: []const u8) ?[]const u8 {
@@ -605,7 +685,24 @@ test "a_seal_says_when_the_copy_is_no_longer_what_was_shown_and_dot_names_are_he
     try t.expectEqualStrings("late.txt", broken[1]);
     // dot names: held back at first, written when asked for by themselves
     try t.expect(dotName(".npmrc") and dotName(".git/hooks/pre-commit") and dotName("a/.env") and !dotName("a.b/c.txt"));
+    // Apply itself holds each file it copied against the seal: a.txt is
+    // no longer what was sealed, so nothing is written, nothing removed
+    // and nothing left beside the workspace's files
+    try t.expectError(error.CopyChangedSinceShown, apply(t.io, f.a, f.ws, f.copy, list, .but_dots));
+    try t.expectEqualStrings("one\ntwo\nthree\n", try f.get("ws/a.txt"));
+    try t.expectEqualStrings("going\n", try f.get("ws/gone.txt"));
+    try t.expectError(error.FileNotFound, f.tmp.dir.statFile(t.io, "ws/new/c.txt", .{}));
+    var ws_dir = try f.tmp.dir.openDir(t.io, "ws", .{ .iterate = true });
+    defer ws_dir.close(t.io);
+    var it = ws_dir.iterate();
+    while (try it.next(t.io)) |e| try t.expect(std.mem.indexOf(u8, e.name, ".apply-") == null);
+    // as it was sealed again: written
+    try f.put("copies/41/a.txt", "one\n2\nthree\n");
+    try f.tmp.dir.deleteFile(t.io, "copies/41/late.txt");
     const first = try apply(t.io, f.a, f.ws, f.copy, list, .but_dots);
+    try t.expectEqual(@as(usize, 2), first.written);
+    try t.expectEqual(@as(usize, 1), first.removed);
+    try t.expectEqualStrings("one\n2\nthree\n", try f.get("ws/a.txt"));
     try t.expectEqual(@as(usize, 2), first.held.len);
     try t.expectEqualStrings(".git/hooks/pre-commit", first.held[0]);
     try t.expectError(error.FileNotFound, f.tmp.dir.statFile(t.io, "ws/.npmrc", .{}));
