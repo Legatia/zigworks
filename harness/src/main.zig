@@ -97,6 +97,8 @@ const usage =
     \\  mcp logout NAME            forget a server's sign-in
     \\  connect [NAME]             the directory of services to connect; one set up in
     \\                             mcp.ini and signed in to (its reads then ask no one)
+    \\  connect NAME --client-id ID
+    \\                             one that signs in with a client of yours (Google's)
     \\  connect NAME --url URL [--sign-in oauth|token|none]
     \\                             a service the directory lacks
     \\  disconnect NAME            take a server out of mcp.ini and forget its sign-in
@@ -1949,11 +1951,19 @@ fn signIn(app: *App, sc: mcp.ServerConfig) !bool {
     const secret = mcp.signinSecret(&nb, name);
     var show: LinkShow = .{ .app = app, .name = name };
     var said: []const u8 = "";
+    // the client's secret, stored: to the token endpoint only
+    const client_secret: []const u8 = if (sc.client_secret.len == 0) "" else (s.get(app.io, app.arena, sc.client_secret) catch null) orelse {
+        complain("{s} signs in with its client's secret, stored as {s}, and it is not stored: harness secret add {s}", .{ name, sc.client_secret, sc.client_secret });
+        return false;
+    };
     const tokens = oauth.login(app.gpa, app.io, app.arena, .{
         .name = name,
         .url = sc.url,
         .headers = sc.headers,
         .client_id = sc.client_id,
+        .client_secret = client_secret,
+        .params = sc.sign_in_params,
+        .redirect_port = sc.redirect_port,
         .scope = sc.scope,
         .link = .{ .ctx = &show, .f = LinkShow.f },
     }, &said) catch |e| {
@@ -1968,7 +1978,7 @@ fn signIn(app: *App, sc: mcp.ServerConfig) !bool {
     return true;
 }
 
-const connect_usage = "usage: harness connect | connect NAME | connect NAME --url URL [--sign-in oauth|token|none]";
+const connect_usage = "usage: harness connect | connect NAME [--client-id ID] | connect NAME --url URL [--sign-in oauth|token|none]";
 
 const ConnectArgs = struct {
     /// "": the directory's list.
@@ -1976,6 +1986,8 @@ const ConnectArgs = struct {
     /// A service the directory lacks: its address.
     url: []const u8 = "",
     sign_in: connectors.SignIn = .oauth,
+    /// `--client-id`: the owner's own client (a directory entry's).
+    client_id: []const u8 = "",
 };
 
 fn connectArgs(rest: []const []const u8) ?ConnectArgs {
@@ -1992,10 +2004,19 @@ fn connectArgs(rest: []const []const u8) ?ConnectArgs {
         } else if (eql(rest[i], "--sign-in") and !sign_in_given) {
             out.sign_in = connectors.SignIn.parse(rest[i + 1]) orelse return null;
             sign_in_given = true;
+        } else if (eql(rest[i], "--client-id") and out.client_id.len == 0) {
+            // one word of a client id's characters: it goes into mcp.ini
+            const id = rest[i + 1];
+            if (id.len == 0 or id.len > 256) return null;
+            for (id) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '.' or ch == '-' or ch == '_')) return null;
+            out.client_id = id;
         } else return null;
     }
-    // --sign-in is for a service named by its address
+    // an address goes into mcp.ini as a line of its own
+    for (out.url) |ch| if (ch <= ' ' or ch == 0x7f) return null;
+    // --sign-in is for a service named by its address, --client-id for one of the directory's
     if (sign_in_given and out.url.len == 0) return null;
+    if (out.client_id.len > 0 and out.url.len > 0) return null;
     return out;
 }
 
@@ -2028,11 +2049,35 @@ fn connectCmd(app: *App, rest: []const []const u8) !Exit {
         complain("{s} is not in harness's directory (harness connect lists it); a service it lacks: harness connect {s} --url URL", .{ ca.name, ca.name });
         return .failed;
     };
+    // a service with no registration signs in with the owner's own client:
+    // its id given, or the one another section with the same secret has
+    var client_id = ca.client_id;
+    if (entry.client_help.len == 0 and client_id.len > 0) {
+        complain("{s} registers harness by itself: --client-id is for a service that signs in with a client of yours", .{ca.name});
+        return .failed;
+    }
+    if (entry.client_help.len > 0) {
+        if (client_id.len == 0 and entry.client_secret.len > 0) for (cfgs) |c| {
+            if (eql(c.client_secret, entry.client_secret) and c.client_id.len > 0) {
+                client_id = c.client_id;
+                break;
+            }
+        };
+        // a client with no secret (PKCE only) has nothing stored
+        const stored = entry.client_secret.len == 0 or (s.get(app.io, a, entry.client_secret) catch null) != null;
+        if (client_id.len == 0 or !stored) {
+            try outPrint(app.io, "{s} signs in with a client of your own: {s}.\nThen{s}:\n", .{ entry.title, entry.client_help, if (stored) " connect with its ID" else " store its secret (it is asked for, not shown) and connect with its ID" });
+            if (!stored) try outPrint(app.io, "  harness secret add {s}\n", .{entry.client_secret});
+            try outPrint(app.io, "  harness connect {s} --client-id {s}\n", .{ ca.name, if (client_id.len > 0) client_id else "ID" });
+            try outAll(app.io, "Nothing was written to mcp.ini.\n");
+            return .failed;
+        }
+    }
     const from = if (ca.url.len > 0)
         try std.fmt.allocPrint(a, "added with harness connect {s} --url", .{ca.name})
     else
         try std.fmt.allocPrint(a, "from harness's directory: harness connect {s}", .{ca.name});
-    const sec = try connectors.section(a, entry.name, entry.url, entry.sign_in, entry.reads, from);
+    const sec = try connectors.section(a, entry, client_id, from);
     // the section is read as harness reads mcp.ini before it is written
     const cfg = blk: {
         const got = mcp.parseConfig(a, sec) catch |e| {
@@ -2134,6 +2179,8 @@ fn disconnectCmd(app: *App, name: []const u8) !Exit {
     try outPrint(app.io, "{s} is out of mcp.ini{s}.\n", .{ name, if (gone) " and its sign-in is forgotten" else "" });
     if (cfg) |c| if (c.token.len > 0 and (s.get(app.io, a, c.token) catch null) != null)
         try outPrint(app.io, "The token stored as {s} stays (harness secret rm {s} removes it).\n", .{ c.token, c.token });
+    if (cfg) |c| if (c.client_secret.len > 0 and (s.get(app.io, a, c.client_secret) catch null) != null)
+        try outPrint(app.io, "Your client's secret, stored as {s}, stays for the others that use it (harness secret rm {s} removes it).\n", .{ c.client_secret, c.client_secret });
     if (gone) try outAll(app.io, "The service may still list harness among the apps you allowed: take it off there too.\n");
     try outAll(app.io, "A running harness lets it go at /reload.\n");
     return .ok;
@@ -3788,11 +3835,11 @@ test "mcp_commands_take_their_arguments" {
 }
 
 test "connect_and_disconnect_take_their_arguments" {
-    for ([_][]const []const u8{ &.{"connect"}, &.{ "connect", "notion" }, &.{ "connect", "mine", "--url", "https://a.example/mcp" }, &.{ "connect", "mine", "--url", "https://a.example/mcp", "--sign-in", "none" }, &.{ "connect", "mine", "--sign-in", "token", "--url", "https://a.example/mcp" }, &.{ "disconnect", "notion" } }) |line| if (badArgs(line)) |why| {
+    for ([_][]const []const u8{ &.{"connect"}, &.{ "connect", "notion" }, &.{ "connect", "mine", "--url", "https://a.example/mcp" }, &.{ "connect", "mine", "--url", "https://a.example/mcp", "--sign-in", "none" }, &.{ "connect", "mine", "--sign-in", "token", "--url", "https://a.example/mcp" }, &.{ "connect", "gmail", "--client-id", "1234-abc.apps.googleusercontent.com" }, &.{ "disconnect", "notion" } }) |line| if (badArgs(line)) |why| {
         std.debug.print("{s}: {s}\n", .{ line[0], why });
         return error.TestUnexpectedResult;
     };
-    for ([_][]const []const u8{ &.{ "connect", "Notion" }, &.{ "connect", "a__b" }, &.{ "connect", "notion", "extra" }, &.{ "connect", "mine", "--url" }, &.{ "connect", "mine", "--sign-in", "none" }, &.{ "connect", "mine", "--url", "u", "--sign-in", "maybe" }, &.{ "connect", "mine", "--url", "u", "--url", "v" }, &.{"disconnect"}, &.{ "disconnect", "a", "b" }, &.{ "disconnect", "--x" } }) |line|
+    for ([_][]const []const u8{ &.{ "connect", "Notion" }, &.{ "connect", "a__b" }, &.{ "connect", "notion", "extra" }, &.{ "connect", "mine", "--url" }, &.{ "connect", "mine", "--sign-in", "none" }, &.{ "connect", "mine", "--url", "u", "--sign-in", "maybe" }, &.{ "connect", "mine", "--url", "u", "--url", "v" }, &.{"disconnect"}, &.{ "disconnect", "a", "b" }, &.{ "disconnect", "--x" }, &.{ "connect", "gmail", "--client-id", "a b" }, &.{ "connect", "gmail", "--client-id", "x\nmoney = y" }, &.{ "connect", "mine", "--url", "https://a.example/mcp", "--client-id", "c1" }, &.{ "connect", "mine", "--url", "https://a.example/mcp\nlogin = oauth" } }) |line|
         try std.testing.expect(badArgs(line) != null);
     const c = connectArgs(&.{ "mine", "--url", "https://a.example/mcp", "--sign-in", "token" }).?;
     try std.testing.expectEqualStrings("mine", c.name);

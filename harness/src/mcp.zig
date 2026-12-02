@@ -49,6 +49,16 @@ pub const ServerConfig = struct {
     client_id: []const u8 = "",
     /// `scope =`: the scopes asked for; "": the server's metadata's.
     scope: []const u8 = "",
+    /// `client_secret =`: the stored secret holding the secret of the
+    /// client `client_id =` names (Google's clients have one); "": none.
+    client_secret: []const u8 = "",
+    /// `sign_in_params = name=value&name=value`: more for the sign-in link
+    /// (Google gives a refresh token only to access_type=offline).
+    sign_in_params: []const SignInParam = &.{},
+    /// `redirect_port =`: the sign-in comes back to
+    /// http://127.0.0.1:PORT/callback on this port, for a client whose
+    /// service takes only the address registered with it; 0: any free port.
+    redirect_port: u16 = 0,
     /// `secret = ENV:storedname, ENV2:name2`
     secrets: []const EnvSecret,
     /// `money = a, b`: tools that move money.
@@ -97,6 +107,12 @@ fn rules_glob(pattern: []const u8, s: []const u8) bool {
 }
 
 pub const EnvSecret = struct { env: []const u8, secret: []const u8 };
+
+/// One `sign_in_params =` pair.
+pub const SignInParam = struct { name: []const u8, value: []const u8 };
+
+/// Most pairs `sign_in_params =` takes.
+pub const max_sign_in_params = 8;
 
 /// A plain variable a program is started with (`env = NAME=VALUE`).
 pub const EnvVar = struct { name: []const u8, value: []const u8 };
@@ -167,8 +183,11 @@ pub fn configReason(e: anyerror) ?[]const u8 {
         error.BadMcpHeader => "header = Name: value, at most 8 a server",
         error.ReservedMcpHeader => "harness sets this header itself: not Authorization (use token = or login = oauth), Host, Content-*, Mcp-*, MCP-Protocol-Version, Accept, Accept-Encoding, Connection, Transfer-Encoding, User-Agent or Last-Event-ID",
         error.SecretWithUrl => "secret = gives a program its variables; a server at a url takes token = (a stored secret) or login = oauth",
-        error.UrlOnlyKey => "token, header, login, client_id and scope are for a server at a url (url =), not a program",
-        error.SignInOnlyKey => "client_id and scope are for a sign-in (login = oauth)",
+        error.UrlOnlyKey => "token, header, login, client_id, client_secret, scope, sign_in_params and redirect_port are for a server at a url (url =), not a program",
+        error.SignInOnlyKey => "client_id, client_secret, scope, sign_in_params and redirect_port are for a sign-in (login = oauth)",
+        error.BadRedirectPort => "redirect_port = the port the sign-in comes back to on 127.0.0.1, 1024 to 65535",
+        error.ClientSecretAlone => "client_secret = the stored secret of the client client_id = names: it needs client_id",
+        error.BadSignInParams => "sign_in_params = name=value&name=value (at most 8; letters, digits, . _ ~ -), none of the names harness sends itself",
         error.BadLoginValue => "login takes oauth (then: harness mcp login NAME)",
         error.BadTokenName => "token = the name of a stored secret (harness secret add NAME): a-z, 0-9, - and _",
         error.SecretEnv => "env = is for plain values; a variable named like a secret (TOKEN, KEY, SECRET, PASSWORD, AUTH) is given with secret = NAME:storedname",
@@ -191,6 +210,9 @@ pub const ConfigError = error{
     SecretWithUrl,
     UrlOnlyKey,
     SignInOnlyKey,
+    ClientSecretAlone,
+    BadSignInParams,
+    BadRedirectPort,
     BadLoginValue,
     BadTokenName,
     SecretEnv,
@@ -306,7 +328,7 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
         var cfg: ServerConfig = .{ .name = name, .command = "", .secrets = &.{}, .money = &.{} };
         var headers: std.ArrayList(std.http.Header) = .empty;
         var env_vars: std.ArrayList(EnvVar) = .empty;
-        const keys = [_][]const u8{ "command", "secret", "money", "amount", "max_per_call", "max_per_day", "url", "token", "header", "login", "client_id", "scope", "env", "budget_per_day", "budget_per_month", "reads" };
+        const keys = [_][]const u8{ "command", "secret", "money", "amount", "max_per_call", "max_per_day", "url", "token", "header", "login", "client_id", "scope", "env", "budget_per_day", "budget_per_month", "reads", "client_secret", "sign_in_params", "redirect_port" };
         var seen: [keys.len]bool = @splat(false);
         while (i < ls.len and std.mem.eql(u8, ls[i].section, name)) : (i += 1) {
             const l = ls[i];
@@ -317,7 +339,7 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
             if (seen[k] and k != 8 and k != 12) return error.BadConfig;
             seen[k] = true;
             // keys of a server at a url, in a program's section (either way round)
-            const url_keys = seen[7] or seen[8] or seen[9] or seen[10] or seen[11];
+            const url_keys = seen[7] or seen[8] or seen[9] or seen[10] or seen[11] or seen[16] or seen[17] or seen[18];
             switch (k) {
                 0 => {
                     if (seen[6]) return error.CommandAndUrl;
@@ -390,12 +412,28 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
                 13 => cfg.budget_per_day = try parseBudget(l.value),
                 14 => cfg.budget_per_month = try parseBudget(l.value),
                 15 => cfg.reads = try parseReads(arena, l.value),
+                16 => {
+                    if (seen[0]) return error.UrlOnlyKey;
+                    if (!validSecretName(l.value)) return error.BadTokenName;
+                    cfg.client_secret = l.value;
+                },
+                17 => {
+                    if (seen[0]) return error.UrlOnlyKey;
+                    cfg.sign_in_params = try parseSignInParams(arena, l.value);
+                },
+                18 => {
+                    if (seen[0]) return error.UrlOnlyKey;
+                    const p = std.fmt.parseInt(u16, l.value, 10) catch return error.BadRedirectPort;
+                    if (p < 1024) return error.BadRedirectPort;
+                    cfg.redirect_port = p;
+                },
                 else => unreachable,
             }
         }
         if (cfg.command.len == 0 and cfg.url.len == 0) return error.BadConfig;
         // a client and scopes are a sign-in's
-        if ((cfg.client_id.len > 0 or cfg.scope.len > 0) and !cfg.login) return error.SignInOnlyKey;
+        if ((cfg.client_id.len > 0 or cfg.scope.len > 0 or cfg.client_secret.len > 0 or cfg.sign_in_params.len > 0 or cfg.redirect_port != 0) and !cfg.login) return error.SignInOnlyKey;
+        if (cfg.client_secret.len > 0 and cfg.client_id.len == 0) return error.ClientSecretAlone;
         cfg.headers = headers.items;
         cfg.env = env_vars.items;
         // caps are for money tools: without them they are a mistake
@@ -411,6 +449,28 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
             },
         }
         try out.append(arena, cfg);
+    }
+    return out.items;
+}
+
+/// `sign_in_params =`: `name=value` pairs joined by `&`, plain characters
+/// only (sent as they are), none a name the sign-in sets itself.
+fn parseSignInParams(arena: std.mem.Allocator, value: []const u8) ConfigError![]const SignInParam {
+    var out: std.ArrayList(SignInParam) = .empty;
+    var it = std.mem.splitScalar(u8, value, '&');
+    while (it.next()) |pair| {
+        const eq = std.mem.indexOfScalar(u8, pair, '=') orelse return error.BadSignInParams;
+        const name = pair[0..eq];
+        const v = pair[eq + 1 ..];
+        if (name.len == 0 or name.len > 64 or v.len == 0 or v.len > 256) return error.BadSignInParams;
+        for (name) |c| if (!(std.ascii.isLower(c) or c == '_')) return error.BadSignInParams;
+        for (v) |c| if (!(std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "._~-", c) != null)) return error.BadSignInParams;
+        for ([_][]const u8{ "response_type", "client_id", "redirect_uri", "code_challenge", "code_challenge_method", "state", "resource", "scope" }) |own| {
+            if (std.mem.eql(u8, name, own)) return error.BadSignInParams;
+        }
+        for (out.items) |o| if (std.mem.eql(u8, o.name, name)) return error.BadSignInParams;
+        if (out.items.len >= max_sign_in_params) return error.BadSignInParams;
+        try out.append(arena, .{ .name = name, .value = v });
     }
     return out.items;
 }
@@ -1442,6 +1502,9 @@ test "parse_config_reads_servers_at_a_url" {
         \\url = https://mcp.corp.example/mcp
         \\login = oauth
         \\client_id = harness-desktop
+        \\client_secret = corp-client
+        \\sign_in_params = access_type=offline&prompt=consent
+        \\redirect_port = 53682
         \\scope = read write
         \\header = X-Team: tools
         \\header = X-Region: eu
@@ -1468,6 +1531,12 @@ test "parse_config_reads_servers_at_a_url" {
     const corp = servers[3];
     try t.expectEqualStrings("harness-desktop", corp.client_id);
     try t.expectEqualStrings("read write", corp.scope);
+    try t.expectEqualStrings("corp-client", corp.client_secret);
+    try t.expectEqual(2, corp.sign_in_params.len);
+    try t.expectEqualStrings("access_type", corp.sign_in_params[0].name);
+    try t.expectEqualStrings("consent", corp.sign_in_params[1].value);
+    try t.expectEqual(53682, corp.redirect_port);
+    try t.expectEqual(0, servers[1].redirect_port);
     try t.expectEqual(2, corp.headers.len);
     try t.expectEqualStrings("X-Region", corp.headers[1].name);
     try t.expectEqualStrings("eu", corp.headers[1].value);
@@ -1499,6 +1568,20 @@ test "parse_config_refuses_bad_remote_lines" {
         .{ "[a]\nurl = https://h.example/mcp\nlogin = yes\n", error.BadLoginValue },
         .{ "[a]\nurl = https://h.example/mcp\nclient_id = c1\n", error.SignInOnlyKey },
         .{ "[a]\nurl = https://h.example/mcp\nscope = read\n", error.SignInOnlyKey },
+        .{ "[a]\nurl = https://h.example/mcp\nsign_in_params = a=b\n", error.SignInOnlyKey },
+        .{ "[a]\ncommand = x\nclient_secret = c\n", error.UrlOnlyKey },
+        .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nclient_secret = c\n", error.ClientSecretAlone },
+        .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nclient_id = c1\nclient_secret = ../x\n", error.BadTokenName },
+        .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nsign_in_params = access_type\n", error.BadSignInParams },
+        .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nsign_in_params = scope=everything\n", error.BadSignInParams },
+        .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nsign_in_params = a=b&a=c\n", error.BadSignInParams },
+        .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nsign_in_params = a=b c\n", error.BadSignInParams },
+        .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nsign_in_params = a=%26\n", error.BadSignInParams },
+        .{ "[a]\nurl = https://h.example/mcp\nredirect_port = 53682\n", error.SignInOnlyKey },
+        .{ "[a]\ncommand = x\nredirect_port = 53682\n", error.UrlOnlyKey },
+        .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nredirect_port = 80\n", error.BadRedirectPort },
+        .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nredirect_port = 70000\n", error.BadRedirectPort },
+        .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nredirect_port = 8080x\n", error.BadRedirectPort },
         .{ "[a]\nurl = https://h.example/mcp\ntoken = Bad Name\n", error.BadTokenName },
         .{ "[a]\nurl = https://h.example/mcp\ntoken = ../config.ini\n", error.BadTokenName },
         .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\ntoken = gh\n", error.TokenAndLogin },
