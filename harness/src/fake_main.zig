@@ -19,6 +19,7 @@ const std = @import("std");
 const fake = @import("fake.zig");
 const fake_mcp = @import("fake_mcp.zig");
 const fake_acp = @import("fake_acp.zig");
+const fake_den = @import("fake_den.zig");
 const fake_cal = @import("fake_cal.zig");
 const fake_shop = @import("fake_shop.zig");
 const proc = @import("proc.zig");
@@ -41,6 +42,8 @@ pub fn main(init: std.process.Init) u8 {
     if ((args.len == 2 or args.len == 3) and std.mem.eql(u8, args[1], "--acp")) return fake_acp.run(io, init.gpa, init.environ_map, if (args.len == 3) args[2] else "");
     // the unit tests' sandboxes: harness's own launcher (proc.zig)
     if (args.len == 2 and std.mem.eql(u8, args[1], "--" ++ proc.launch_arg)) return proc.sandboxLaunch(init.arena.allocator(), init.environ_map);
+    // epeaky-mcp's stand-in: a den with one member that takes tasks (fake_den.zig)
+    if (args.len == 3 and std.mem.eql(u8, args[1], "--mcp") and std.mem.eql(u8, args[2], "--den")) return fake_den.run(io, init.gpa);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--mcp") and std.mem.eql(u8, args[2], "--home")) return fake_mcp.runHome(io, init.gpa, init.environ_map);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--mcp") and std.mem.eql(u8, args[2], "--car")) return fake_mcp.runCar(io, init.gpa, init.environ_map);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--mcp") and std.mem.eql(u8, args[2], "--tesla")) return fake_mcp.runTesla(io, init.gpa, init.environ_map);

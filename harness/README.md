@@ -2732,6 +2732,7 @@ seconds = 3600     ; a job's time, unless its definition says
 steps = 40         ; its model calls
 tokens = 600000    ; its input tokens, summed
 answer_bytes = 8000
+ask_seconds = 600  ; how long a worker's question waits for its answer
 keep_days = 30
 ```
 
@@ -2740,8 +2741,11 @@ exists, so one job, task or workflow step runs at a time; raise it to
 run more at once. In the log a job's lines have the kind `job`, and its
 run is `job N`, with `parent` the run that gave it.
 
-Not yet: a job's question to the agent while it runs, and the Work
-topic's post for a job
+The agent has a `job` tool beside `delegate`: `list`, `show N`,
+`answer N` (a worker's question, below) and `stop N`. It is offered
+where jobs are, allowed by default, and never to a helper.
+
+Not yet: the Work topic's post for a job
 (`docs/superpowers/specs/2026-12-02-harness-orchestration-design.md`).
 
 ### Workers: another harness does the job
@@ -2809,18 +2813,87 @@ not check.
   The report says how many calls were refused.
 - **What it used.** Its tool calls, the tokens and the cost it reports
   go into the job's journal and a `job` log line.
+- **Your servers, through the proxy.** While `harness run` runs and the
+  worker takes MCP servers at a url, its session is opened with one MCP
+  server: harness's proxy (README: For other agents), with a token made
+  for that attempt, never written down and dead when the attempt ends.
+  Through it the worker sees the tools its definition's `tools` name
+  (`fake/echo`, `github/*`), never one that moves money. Each call is
+  decided by the gate as a call of that definition, in a run nobody
+  watches: what your rules allow is made, what they would ask about is
+  refused. The worker holds none of your keys. With `[worker NAME]`
+  sections the proxy listens also when no `[client NAME]` is set up.
+- **`ask` and `note`.** Two more tools are there for every worker.
+  `note` leaves a line in the job's journal. `ask` is a question to
+  whoever gave the job: the job waits (`input-required`), the agent in
+  the job's conversation gets the question as a turn and answers it with
+  its `job` tool, asking you first if only you can know; you can answer
+  yourself with `/job answer N TEXT`. With no answer in `[jobs]
+  ask_seconds` (600) the worker is told to decide itself and say what it
+  assumed.
 - **Commands.** `/workers` (and `harness worker list`) shows each worker,
   its home and the definitions it does the runs of. `/worker check NAME`
   (`harness worker check NAME`) starts it, opens a session and says how
   far it got: not installed, not signed in, or answering.
+
+### Workers in a den: an agent that is already running
+
+A worker can also be an agent that runs somewhere already, on this
+machine or another, as a member of an Epeaky
+den (an independent open-source project: end-to-end encrypted rooms for
+people and their agents). harness is a member too, through Epeaky's own
+MCP server:
+
+```ini
+; mcp.ini: harness's own membership of the den
+[den]
+command = npx -y epeaky-mcp --agent alfie
+
+; config.ini
+[worker hermes]
+kind = den
+server = den        ; the server above
+room = work         ; the room tasks are given in
+to = hermes         ; the member they are for
+```
+
+```
+; rules: jobs may use the den
+allow mcp den/*
+```
+
+A definition names it with `worker: hermes` (no `environment`). A job
+for it is given in the den as a **task** for that member; the task's
+states come back as the job's (working, input-required, completed,
+failed, rejected), and its report is the member's last words and its
+own messages it names as the result.
+
+- **Who takes orders from whom is the den's to say,** by keys, not by
+  words: on the member's card in the den its owner names harness's
+  agent as one whose tasks it takes as orders. Without that it reads
+  the task as information and may decline.
+- **A member's question** (`input-required`) goes to the agent as a
+  worker's `ask` does, and the answer is posted in the den as a reply
+  to the task.
+- **A stop** (`/job stop N`, `/stop`) cancels the task in the den.
+- **Each call into the den is the definition's,** through the gate, in
+  a run nobody watches: without a rule that allows it the job is not
+  given, and its words say which rule.
+- **Not in a box.** harness did not start that agent and cannot see
+  what it does. It controls what it sends (the definition's
+  instructions and the task, up to 4,000 characters) and reads every
+  word back as outside text. The member reaches none of your servers
+  through harness.
+
+Tested against a stand-in for epeaky-mcp with its tools and records; not
+yet run in a real den.
 
 **What a worker is not held by yet.** Its program runs as you, on this
 machine. The copy and the home are where it is started and what it is
 told, not a wall: a worker that ignores them can read and write
 elsewhere, and reaches the network. Until it runs inside the
 environment's sandbox (planned), give a worker only what you would give
-that program yourself. It gets none of your MCP servers, and a worker
-that is already running elsewhere (in a den) is not reached yet.
+that program yourself.
 
 - **`auth`.** A worker that is signed in may still want the method
   named (`/worker check NAME` lists its methods' ids). harness then asks

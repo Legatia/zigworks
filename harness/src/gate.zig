@@ -75,6 +75,10 @@ pub const Tool = enum {
     /// started in a conversation only they read; never a member's or a
     /// room's.
     people,
+    /// The agent's look at, and word to, the jobs it started with
+    /// `delegate`'s `later`: `list`, `show N`, `answer N` (a worker's
+    /// question), `stop N`. Offered only where jobs are.
+    job,
 
     /// The kind's default, as the rules file's comment names it: a send
     /// asks where others read it, trigger and workflow for some actions

@@ -125,6 +125,8 @@ pub const Config = struct {
         steps: u32 = 40,
         tokens: u32 = 600000,
         answer_bytes: u32 = 8000,
+        /// How long a worker's question waits for its answer.
+        ask_seconds: u32 = 600,
         /// Days a finished job is kept.
         keep_days: u32 = 30,
     };
@@ -257,6 +259,10 @@ pub const Config = struct {
     pub const WorkerKind = enum {
         /// The Agent Client Protocol on the program's stdin and stdout.
         acp,
+        /// A member of an Epeaky den, already running somewhere: a job is
+        /// a task given to it there, through the MCP server that is
+        /// harness's own membership (epeaky-mcp).
+        den,
     };
     /// An outside harness harness starts as a worker: a `[worker NAME]`
     /// section. It signs in itself, in a home of its own
@@ -278,6 +284,11 @@ pub const Config = struct {
         /// for Claude Code `default`, which asks before it acts); "": as
         /// the worker starts.
         mode: []const u8 = "",
+        /// `kind = den`: mcp.ini's server that is harness's membership of
+        /// the den, the room tasks are given in, and the member they are for.
+        server: []const u8 = "",
+        room: []const u8 = "",
+        to: []const u8 = "",
     };
     /// Home Assistant's conversation agent: speech in the house, answered
     /// by harness (README: Home Assistant's voice).
@@ -509,7 +520,10 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
         if (colon + 1 == value.len) return error.BadPrivateModel;
     }
     cfg.clients = clients;
-    for (workers.items) |w| if (w.command.len == 0) return error.BadWorker;
+    for (workers.items) |w| switch (w.kind) {
+        .acp => if (w.command.len == 0 or w.server.len > 0 or w.room.len > 0 or w.to.len > 0) return error.BadWorker,
+        .den => if (w.server.len == 0 or w.room.len == 0 or w.to.len == 0 or w.command.len > 0 or w.login.len > 0 or w.auth.len > 0 or w.mode.len > 0) return error.BadWorker,
+    };
     cfg.workers = workers.items;
     if (!std.mem.eql(u8, cfg.proxy.listen, "off") and parseLoopback(cfg.proxy.listen) == null) return error.BadProxy;
     const va = cfg.voice_agent;
@@ -673,7 +687,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.BadVoice => "[voice] provider = openai or a [provider NAME] section with api = openai (Groq, a whisper.cpp server), model = its transcription model (whisper-large-v3-turbo at Groq, gpt-4o-mini-transcribe at OpenAI), language = a two-letter code (pl) or nothing",
         error.BadVoiceAgent => "[voice_agent] listen = an IP address of this machine and a port, like 127.0.0.1:8765 or 192.168.1.20:8765 (not a name, not 0.0.0.0 or ::), or off; seconds = 5 to 60; token = a stored secret's name (a-z, 0-9, - and _)",
         error.BadProxy => "[proxy] listen = 127.0.0.1 or [::1] and a port, like 127.0.0.1:8766, or off (the proxy answers on this machine only; from another one, use an SSH tunnel)",
-        error.BadWorker => "[worker NAME]: NAME is a-z, 0-9, - and _ (at most 32, at most 16 workers); its keys are kind (acp), command (the program and its arguments, required), login (the command that signs it in), auth (the id of its own sign-in method to use) and mode (the mode of its own to put sessions in)",
+        error.BadWorker => "[worker NAME]: NAME is a-z, 0-9, - and _ (at most 32, at most 16 workers); its keys are kind (acp or den); for acp: command (the program and its arguments, required), login (the command that signs it in), auth (the id of its own sign-in method to use) and mode (the mode of its own to put sessions in); for den: server (mcp.ini's server that is harness's membership of the den), room and to (the member tasks are for), all three required",
         error.BadClient => "[client NAME]: NAME is a-z, 0-9, - and _ (at most 32, at most 16 clients); its keys are servers (names from mcp.ini, separated by commas), token (a stored secret's name) and money (on or off)",
         error.SpeechOnlyModel => "api = gemini is for speech only for now ([desk] speak); a model needs a provider with api = anthropic or openai",
         error.BadPrivateModel => "[model] private_model = PROVIDER:MODEL, where PROVIDER is a preset or a [provider NAME] section with api = anthropic or openai (the provider's name is required here, so that a mistyped one is never read as a model of the default provider)",
@@ -793,6 +807,14 @@ fn workerLine(arena: std.mem.Allocator, workers: *std.ArrayList(Config.Worker), 
         if (l.value.len == 0 or l.value.len > 64) return error.BadWorker;
         for (l.value) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '-' or ch == '_' or ch == '.')) return error.BadWorker;
         if (std.mem.eql(u8, l.key, "auth")) w.auth = l.value else w.mode = l.value;
+    } else if (std.mem.eql(u8, l.key, "server")) {
+        if (!mcp.validName(l.value)) return error.BadWorker;
+        w.server = l.value;
+    } else if (std.mem.eql(u8, l.key, "room") or std.mem.eql(u8, l.key, "to")) {
+        // a room's or a member's name in the den: one line, and no option
+        if (l.value.len == 0 or l.value.len > 64 or l.value[0] == '-') return error.BadWorker;
+        for (l.value) |ch| if (ch < 0x20 or ch == 0x7f) return error.BadWorker;
+        if (std.mem.eql(u8, l.key, "room")) w.room = l.value else w.to = l.value;
     } else return error.BadWorker;
 }
 
@@ -2249,6 +2271,16 @@ test "workers_parse_and_one_without_a_command_is_refused" {
     try t.expectEqualStrings("grok.com", more.workers[0].auth);
     try t.expectEqualStrings("default", more.workers[0].mode);
     try t.expectError(error.BadWorker, parse(a, "[worker cc]\ncommand = x\nmode = two words\n"));
+    const den = try parse(a, "[worker hermes]\nkind = den\nserver = den\nroom = work\nto = hermes\n");
+    try t.expectEqual(Config.WorkerKind.den, den.workers[0].kind);
+    try t.expectEqualStrings("work", den.workers[0].room);
+    try t.expectEqualStrings("hermes", den.workers[0].to);
+    inline for (.{
+        "[worker h]\nkind = den\nserver = den\nroom = work\n",
+        "[worker h]\nkind = den\nserver = den\nroom = work\nto = hermes\ncommand = x\n",
+        "[worker h]\nkind = den\nserver = den\nroom = work\nto = --agent\n",
+        "[worker h]\ncommand = x\nroom = work\n",
+    }) |text| try t.expectError(error.BadWorker, parse(a, text));
     try t.expectEqual(Config.WorkerKind.acp, c.workers[1].kind);
     try t.expectEqualStrings("hermes", worker(&c, "hermes").?.name);
     try t.expect(worker(&c, "none") == null);

@@ -9,6 +9,10 @@
 //!   CRASH          exits with 3
 //!   REFUSE         answers the prompt with an error
 //!   ENV name       says the value of that variable of its own
+//!   LIST           lists the tools of the MCP server its session was given
+//!   NOTE           leaves a note there ("halfway")
+//!   QUESTION       asks there "which branch?" and says the answer
+//!   CALL name      calls that tool there with {"text":"hi"}
 //!
 //! It always says "did: " and the prompt, counts its prompts in the
 //! session, and reports tokens and a cost. With `ACP_FAKE_AUTH` set, a new
@@ -18,6 +22,7 @@
 const std = @import("std");
 const util = @import("util.zig");
 const jv = @import("jv.zig");
+const mcpserve = @import("mcpserve.zig");
 const Io = std.Io;
 
 /// `mode`: "", "auth" (`--acp auth`: as with `ACP_FAKE_AUTH` set: no
@@ -32,6 +37,10 @@ pub fn run(io: Io, gpa: std.mem.Allocator, env: *const std.process.Environ.Map, 
     var authed = false;
     var session_mode: [32]u8 = undefined;
     var session_mode_len: usize = 0;
+    // the MCP server the session was opened with (its port and its header)
+    var mcp_port: u16 = 0;
+    var mcp_auth_buf: [200]u8 = undefined;
+    var mcp_auth_len: usize = 0;
     while (true) {
         var arena_state = std.heap.ArenaAllocator.init(gpa);
         defer arena_state.deinit();
@@ -66,6 +75,19 @@ pub fn run(io: Io, gpa: std.mem.Allocator, env: *const std.process.Environ.Map, 
                 say(io, out, a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32000,\"message\":\"Authentication required\"}}}}", .{id});
                 continue;
             }
+            for (jv.arr(jv.get(params, "mcpServers")) orelse &.{}) |srv| {
+                const url = jv.str(jv.get(srv, "url")) orelse continue;
+                // http://127.0.0.1:PORT/mcp
+                const colon = std.mem.lastIndexOfScalar(u8, url, ':') orelse continue;
+                const slash = std.mem.indexOfScalarPos(u8, url, colon, '/') orelse url.len;
+                mcp_port = std.fmt.parseInt(u16, url[colon + 1 .. slash], 10) catch continue;
+                for (jv.arr(jv.get(srv, "headers")) orelse &.{}) |h| {
+                    if (!std.ascii.eqlIgnoreCase(jv.str(jv.get(h, "name")) orelse "", "authorization")) continue;
+                    const val = jv.str(jv.get(h, "value")) orelse "";
+                    mcp_auth_len = @min(val.len, mcp_auth_buf.len);
+                    @memcpy(mcp_auth_buf[0..mcp_auth_len], val[0..mcp_auth_len]);
+                }
+            }
             say(io, out, a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"sessionId\":\"sess-1\"}}}}", .{id});
         } else if (std.mem.eql(u8, method, "session/load")) {
             // the earlier conversation, replayed before the answer
@@ -93,6 +115,16 @@ pub fn run(io: Io, gpa: std.mem.Allocator, env: *const std.process.Environ.Map, 
                 };
             }
             if (session_mode_len > 0) words.print(a, "; mode: {s}", .{session_mode[0..session_mode_len]}) catch {};
+            const mcp_auth = mcp_auth_buf[0..mcp_auth_len];
+            if (std.mem.indexOf(u8, text, "LIST") != null) {
+                words.appendSlice(a, "; tools:") catch {};
+                if (rpc(io, a, mcp_port, mcp_auth, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}")) |v2| {
+                    for (jv.arr(jv.at(v2, &.{ "result", "tools" })) orelse &.{}) |tl| words.print(a, " {s}", .{jv.str(jv.get(tl, "name")) orelse "?"}) catch {};
+                } else words.appendSlice(a, " (no server)") catch {};
+            }
+            if (std.mem.indexOf(u8, text, "NOTE") != null) words.print(a, "; note: {s}", .{toolText(io, a, mcp_port, mcp_auth, "note", "{\"text\":\"halfway\"}")}) catch {};
+            if (std.mem.indexOf(u8, text, "QUESTION") != null) words.print(a, "; asked: {s}", .{toolText(io, a, mcp_port, mcp_auth, "ask", "{\"question\":\"which branch?\"}")}) catch {};
+            if (word(text, "CALL")) |name| words.print(a, "; called: {s}", .{toolText(io, a, mcp_port, mcp_auth, name, "{\"text\":\"hi\"}")}) catch {};
             if (word(text, "ENV")) |name| {
                 words.print(a, "; {s}={s}", .{ name, env.get(name) orelse "(unset)" }) catch {};
             }
@@ -125,6 +157,24 @@ pub fn run(io: Io, gpa: std.mem.Allocator, env: *const std.process.Environ.Map, 
             say(io, out, a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32601,\"message\":\"Method not found\"}}}}", .{id});
         }
     }
+}
+
+/// One MCP request to the server the session was given; the answer parsed.
+fn rpc(io: Io, a: std.mem.Allocator, port: u16, auth: []const u8, body: []const u8) ?jv.Value {
+    if (port == 0) return null;
+    const r = mcpserve.request(io, a, "127.0.0.1", port, .{ .auth = auth, .body = body }) catch return null;
+    return jv.parse(a, r.body);
+}
+
+/// A tool's answer there, as text ("(no server)", "(error: ...)").
+fn toolText(io: Io, a: std.mem.Allocator, port: u16, auth: []const u8, name: []const u8, args: []const u8) []const u8 {
+    const body = std.fmt.allocPrint(a, "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"{s}\",\"arguments\":{s}}}}}", .{ name, args }) catch return "(out of memory)";
+    const v = rpc(io, a, port, auth, body) orelse return "(no server)";
+    if (jv.get(v, "error")) |e| return std.fmt.allocPrint(a, "(error: {s})", .{jv.str(jv.get(e, "message")) orelse "?"}) catch "(error)";
+    for (jv.arr(jv.at(v, &.{ "result", "content" })) orelse &.{}) |block| {
+        if (jv.str(jv.get(block, "text"))) |t| return t;
+    }
+    return "(no text)";
 }
 
 /// The word after `key` in `text` ("WRITE notes.txt" gives "notes.txt").

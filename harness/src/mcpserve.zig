@@ -16,6 +16,11 @@ const mcp_http = @import("mcp_http.zig");
 /// The shortest token taken.
 pub const min_token = 32;
 
+/// Clients added while it runs (`addClient`): a job's worker, for the
+/// time of its attempt.
+pub const max_added = 8;
+const slots = config.max_clients + max_added;
+
 /// A client and the token that names it.
 pub const ClientToken = struct { name: []const u8, token: []const u8 };
 
@@ -47,6 +52,8 @@ pub const Options = struct {
     listen: []const u8,
     /// The clients served; only each token's SHA-256 is kept.
     clients: []const ClientToken,
+    /// Start with no client at all: every one is added later (`addClient`).
+    allow_empty: bool = false,
     backend: Backend,
     log: ?*log_mod.Log = null,
     /// A request's body past this is refused.
@@ -141,11 +148,14 @@ pub const Server = struct {
     max_connections: u32,
     calls_per_client: u32,
     n: usize = 0,
-    names: [config.max_clients][32]u8 = undefined,
-    name_lens: [config.max_clients]u8 = undefined,
-    digests: [config.max_clients][32]u8 = undefined,
+    names: [slots][32]u8 = undefined,
+    name_lens: [slots]u8 = undefined,
+    digests: [slots][32]u8 = undefined,
+    /// Which slots hold a client: the first `n` from the start, the rest
+    /// added and taken away while it runs.
+    used: [slots]std.atomic.Value(bool) = @splat(.init(false)),
     /// Calls going, by client.
-    calls: [config.max_clients]std.atomic.Value(u32) = @splat(.init(0)),
+    calls: [slots]std.atomic.Value(u32) = @splat(.init(0)),
     thread: ?std.Thread = null,
     watcher: ?std.Thread = null,
     stopping: std.atomic.Value(bool) = .init(false),
@@ -165,7 +175,7 @@ pub const Server = struct {
     /// and the listener's (`AddressInUse`).
     pub fn start(gpa: std.mem.Allocator, io: Io, o: Options) !*Server {
         var ip = config.parseLoopback(o.listen) orelse return error.BadAddress;
-        if (o.clients.len == 0) return error.NoClients;
+        if (o.clients.len == 0 and !o.allow_empty) return error.NoClients;
         if (o.clients.len > config.max_clients) return error.TooManyClients;
         const s = try gpa.create(Server);
         errdefer gpa.destroy(s);
@@ -189,6 +199,7 @@ pub const Server = struct {
             @memcpy(s.names[i][0..c.name.len], c.name);
             s.name_lens[i] = @intCast(c.name.len);
             std.crypto.hash.sha2.Sha256.hash(c.token, &s.digests[i], .{});
+            s.used[i].store(true, .release);
             for (0..i) |j| {
                 if (std.mem.eql(u8, s.name(j), c.name)) return error.SameName;
                 if (std.mem.eql(u8, &s.digests[j], &s.digests[i])) return error.SameToken;
@@ -422,10 +433,54 @@ pub const Server = struct {
         var got: [32]u8 = undefined;
         std.crypto.hash.sha2.Sha256.hash(std.mem.trim(u8, v[7..], " \t"), &got, .{});
         var found: ?usize = null;
-        for (s.digests[0..s.n], 0..) |d, i| {
-            if (std.crypto.timing_safe.eql([32]u8, got, d)) found = i;
+        for (0..slots) |i| {
+            if (!s.used[i].load(.acquire)) continue;
+            if (std.crypto.timing_safe.eql([32]u8, got, s.digests[i])) found = i;
         }
         return found;
+    }
+
+    /// Serves one more client from now on: a name no client has and a
+    /// token no client has. For a client that lives as long as one piece
+    /// of work (a job's worker); `removeClient` ends it.
+    pub fn addClient(s: *Server, client: []const u8, token: []const u8) !void {
+        if (!config.validClientName(client)) return error.BadName;
+        if (token.len < min_token) return error.ShortToken;
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(token, &digest, .{});
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        var free: ?usize = null;
+        var added: usize = 0;
+        for (0..slots) |i| {
+            if (!s.used[i].load(.acquire)) {
+                if (free == null and i >= s.n) free = i;
+                continue;
+            }
+            if (i >= s.n) added += 1;
+            if (std.mem.eql(u8, s.name(i), client)) return error.SameName;
+            if (std.mem.eql(u8, &s.digests[i], &digest)) return error.SameToken;
+        }
+        if (added >= max_added) return error.TooManyClients;
+        const i = free orelse return error.TooManyClients;
+        @memcpy(s.names[i][0..client.len], client);
+        s.name_lens[i] = @intCast(client.len);
+        s.digests[i] = digest;
+        s.calls[i].store(0, .release);
+        s.used[i].store(true, .release);
+    }
+
+    /// The client `addClient` added is served no more: its token names
+    /// nobody from now on. Calls of its that are going end as they would.
+    pub fn removeClient(s: *Server, client: []const u8) void {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        for (s.n..slots) |i| {
+            if (s.used[i].load(.acquire) and std.mem.eql(u8, s.name(i), client)) {
+                s.used[i].store(false, .release);
+                s.digests[i] = @splat(0);
+            }
+        }
     }
 
     /// One line a minute for each kind of refusal, without what came in.
@@ -1209,6 +1264,29 @@ test "short_same_and_missing_tokens_do_not_start" {
     const b = rec.backend();
     const start = Server.start;
     try t.expectError(error.NoClients, start(t.allocator, t.io, .{ .listen = "127.0.0.1:0", .clients = &.{}, .backend = b }));
+    {
+        // with none at the start, clients come and go while it runs
+        const s = try start(t.allocator, t.io, .{ .listen = "127.0.0.1:0", .clients = &.{}, .allow_empty = true, .backend = b });
+        defer s.stop();
+        const tok = "job-token-0123456789abcdef0123456789abcdef";
+        try t.expect(s.clientOf("Bearer " ++ tok) == null);
+        try s.addClient("job-7-1", tok);
+        try t.expectEqualStrings("job-7-1", s.name(s.clientOf("Bearer " ++ tok).?));
+        try t.expectError(error.SameName, s.addClient("job-7-1", "another-token-0123456789abcdef0123456789"));
+        try t.expectError(error.SameToken, s.addClient("job-8-1", tok));
+        try t.expectError(error.ShortToken, s.addClient("job-8-1", "short"));
+        s.removeClient("job-7-1");
+        try t.expect(s.clientOf("Bearer " ++ tok) == null);
+        // its place is free again, and only so many are added
+        var names: [max_added + 1][8]u8 = undefined;
+        var toks: [max_added + 1][40]u8 = undefined;
+        for (0..max_added) |i| {
+            const nm = try std.fmt.bufPrint(&names[i], "job-{d}", .{i});
+            const tk = try std.fmt.bufPrint(&toks[i], "token-{d:0>34}", .{i});
+            try s.addClient(nm, tk);
+        }
+        try t.expectError(error.TooManyClients, s.addClient("job-99", "token-9999999999999999999999999999999999"));
+    }
     try t.expectError(error.ShortToken, start(t.allocator, t.io, .{ .listen = "127.0.0.1:0", .clients = &.{ two[0], .{ .name = "c", .token = "0123456789abcdef0123456789abcde" } }, .backend = b }));
     try t.expectError(error.SameToken, start(t.allocator, t.io, .{ .listen = "127.0.0.1:0", .clients = &.{ two[0], two[1], .{ .name = "c", .token = tok_a } }, .backend = b }));
     try t.expectError(error.SameName, start(t.allocator, t.io, .{ .listen = "127.0.0.1:0", .clients = &.{ two[0], .{ .name = "a", .token = tok_b } }, .backend = b }));

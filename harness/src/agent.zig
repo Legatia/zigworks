@@ -873,11 +873,13 @@ pub const Run = struct {
         // delegated runs answer the run that started them: they never
         // post, ask, save or move money (helpers since 0.3, the rest since)
         if (r.helper) switch (tool) {
-            .delegate, .remember, .skill_save, .send, .ask_owner, .money, .web, .agent_save, .trigger, .workflow, .app_draft, .app_save, .env_save => return false,
+            .delegate, .job, .remember, .skill_save, .send, .ask_owner, .money, .web, .agent_save, .trigger, .workflow, .app_draft, .app_save, .env_save => return false,
             else => {},
         };
         switch (tool) {
             .delegate => if (r.model_cfg == null) return false,
+            // only where jobs are given: a conversation's turns
+            .job => if (r.jdesk == null) return false,
             .mcp, .money => if (r.mcp.len == 0) return false,
             .skill, .skill_save => if (r.skills_dir.len == 0) return false,
             // where there is a log to read, in every run, as recall
@@ -1407,6 +1409,7 @@ pub fn toolDefs(r: *const Run, arena: std.mem.Allocator) ![]const model.ToolDef 
     if (r.allows(.ask_owner)) try out.append(arena, ask_owner_def);
     if (r.allows(.web)) try out.append(arena, try web_mod.toolDef(arena, r.logins));
     if (r.allows(.delegate)) try out.append(arena, try delegateDef(r, arena));
+    if (r.allows(.job)) try out.append(arena, job_def);
     for (skill_defs) |d| if (r.allows(gate.Tool.fromName(d.name).?)) try out.append(arena, d);
     if (r.allows(.snapshot)) try out.append(arena, snapshot_def);
     if (r.allows(.agent_save)) try out.append(arena, agent_save_def);
@@ -2455,6 +2458,7 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
         // the whole input: rules and the owner see all of it
         .mcp, .money => try std.fmt.allocPrint(a, "{s}/{s} {s}", .{ mt.?.server.name, mt.?.tool, input_json }),
         .history => history_mod.gateArg(a, input_json) catch return .{ .text = "history needs words, or a run's number", .is_error = true },
+        .job => jobArg(a, input_json) catch return .{ .text = "job needs do: list, show, answer or stop", .is_error = true },
         .people => people_mod.gateArg(a, input_json) catch return .{ .text = "people needs an action (find, show or note), a name, and for note a field", .is_error = true },
         else => tools.mainArg(a, tool, input_json) catch return .{ .text = "the tool's input is missing its main field", .is_error = true },
     };
@@ -2633,6 +2637,7 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
             break :blk .{ .text = said };
         },
         .delegate => try delegate(r, a, input_json),
+        .job => try jobTool(r, a, input_json),
         // as far as this run may see; masked again with today's values
         .history => blk: {
             const src = r.history.?;
@@ -4670,7 +4675,37 @@ pub const JobBegun = union(enum) {
 pub const JobDesk = struct {
     ctx: *anyopaque,
     start: *const fn (ctx: *anyopaque, a: std.mem.Allocator, ask: JobAsk) JobBegun,
+    /// The `job` tool: `do` is list, show, answer or stop; the words it
+    /// answers the model with.
+    act: *const fn (ctx: *anyopaque, a: std.mem.Allocator, do: []const u8, n: u32, text: []const u8) []const u8,
 };
+
+const job_def: model.ToolDef = .{
+    .name = "job",
+    .description = "The jobs you started with delegate's `later`: list them, show one, answer a job's question (its worker waits for it), or stop one. A job's report and its questions come to you by themselves; you need not look.",
+    .schema_json =
+    \\{"type":"object","properties":{"do":{"type":"string","enum":["list","show","answer","stop"]},"job":{"type":"integer","description":"The job's number (not for list)."},"text":{"type":"string","description":"For answer: the answer, standing alone."}},"required":["do"]}
+    ,
+};
+
+/// What the gate and the log see for a `job` call: "answer 12: the words".
+fn jobArg(a: std.mem.Allocator, input_json: []const u8) ![]const u8 {
+    const v = jv.parse(a, input_json) orelse return error.BadInput;
+    const do = jv.str(jv.get(v, "do")) orelse return error.BadInput;
+    const n = jv.int(jv.get(v, "job")) orelse 0;
+    const text = jv.str(jv.get(v, "text")) orelse "";
+    if (n <= 0) return a.dupe(u8, do);
+    return std.fmt.allocPrint(a, "{s} {d}{s}{s}", .{ do, n, if (text.len > 0) ": " else "", text });
+}
+
+fn jobTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output {
+    const desk = r.jdesk orelse return .{ .text = "jobs are not offered in this run", .is_error = true };
+    const v = jv.parse(a, input_json) orelse return .{ .text = "job needs do: list, show, answer or stop", .is_error = true };
+    const do = jv.str(jv.get(v, "do")) orelse return .{ .text = "job needs do: list, show, answer or stop", .is_error = true };
+    const n = jv.int(jv.get(v, "job")) orelse 0;
+    const which: u32 = if (n > 0 and n <= std.math.maxInt(u32)) @intCast(n) else 0;
+    return .{ .text = desk.act(desk.ctx, a, do, which, jv.str(jv.get(v, "text")) orelse ""), .is_error = false };
+}
 
 const Helper = struct {
     parent: *Run,

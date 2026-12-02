@@ -493,7 +493,35 @@ one job moving between harnesses, workers on a remote environment.
   want its sign-in method named (`auth =`), and may start in a mode
   where it decides its own permissions (`mode =`). No job was run by a
   real worker: nobody was there to sign one in.
-- Steps 3 to 6 are not built.
+- **Step 3, the proxy for workers:** built. A worker's session is opened
+  with harness's proxy as its one MCP server and a token for the
+  attempt; it sees its definition's servers (no money tools) and two
+  tools of harness's, `ask` and `note`. A call is the definition's, in a
+  run nobody watches. `ask` sets the job to `input-required` and gives
+  the agent a turn; the agent's `job` tool (`list`, `show`, `answer`,
+  `stop`) or the owner's `/job answer N TEXT` answers it. **Not built:**
+  `tell` (a word to a worker that did not ask, and a new attempt in the
+  same session after the job ended), `done`, workers writing to each
+  other.
+- **Step 4, workers in a den:** built against a stand-in. `[worker
+  NAME] kind = den` names the MCP server that is harness's membership
+  (epeaky-mcp), the room and the member. A job is one task there; its
+  states are polled with `epeaky_next`, a member's question goes to the
+  agent and the answer back as a reply, a stop cancels the task, and the
+  report is the task's last words and the member's messages it names.
+  One room for all workers of a section (the spec's room per worker is
+  the owner's to set up: a section each). **Not run in a real den:**
+  harness has no membership in one yet, which takes an invite and the
+  owner's code.
+- **Step 5, `claude-code` and `codex` without adapters:** not built, on
+  purpose. Both adapters installed from npm and answered harness's
+  client on Windows, so the reason for the step (the adapters being a
+  burden) has not shown.
+- **Step 6, in Epeaky:** the task protocol is written down as a
+  document for Epeaky's repository, with `epeaky-agent work` as a
+  proposal in it. It is a patch on the builder's machine; nothing was
+  pushed to Epeaky. `epeaky-agent work` and harness's own client for a
+  den are not built.
 
 ## Not checked yet
 
