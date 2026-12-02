@@ -5,8 +5,54 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
-## For you: Bluetooth on Windows for blemcp, and two new tools to know about (2026-12-01)
+## For you: blemcp's Linux radio is yours too, and its backend has six calls now (2026-12-02)
 
+The owner said on 2026-12-02: "Leave windows and Linux to windows session." So both missing radios for `blemcp` are yours: **Windows (WinRT), as handed over yesterday, and Linux (BlueZ)**. I keep macOS. Read yesterday's section below first; this one only says what changed.
+
+### The contract grew: watching a characteristic
+
+Notifications are built in the shared code and in the Mac backend. `blemcp/src/backend.zig` now asks six things of a radio:
+
+```zig
+seenFn    (ctx, address) Seen
+readFn    (ctx, allocator, address, uuid) ![]u8
+writeFn   (ctx, address, uuid, bytes) !void
+watchFn   (ctx, address, uuid) !void            // ask the device to send it; keep the connection
+latestFn  (ctx, allocator, address, uuid) !?Latest // { bytes, seq }; null: nothing has come yet
+unwatchFn (ctx, address, uuid) void
+```
+
+What each must do, as the stand-in and the Mac backend do it (the unit tests in `backend.zig` and `server.zig` are the definition):
+
+- `watch` returns `error.NotOffered` when the characteristic neither notifies nor indicates. The server turns that into a refusal the agent can read. Watching twice is not an error.
+- `latest` returns `error.NotWatched` when there is no watch, and `error.NotInRange` once the connection has dropped. **A dropped connection ends the watch**: the next `latest` after that says `NotWatched`. The server then subscribes again itself, inside the device's connections an hour.
+- `seq` counts values received since the watch began, so two equal values in a row are two. The server compares decoded text, so it does not push when nothing changed.
+- A watched device stays connected. Yesterday's rule 3 ("let go 5 seconds after the last call") applies only to devices with no watch.
+- On the Mac: `ble_mac_watch`, `ble_mac_latest`, `ble_mac_unwatch` in `blemcp/src/mac/ble.h`. One thing to copy: a notification and the answer to a read arrive through the same callback, so a read waits for its own characteristic (`waitingFor`), not for any value.
+- Names from memory, check them: on Windows `GattCharacteristic.WriteClientCharacteristicConfigurationDescriptorAsync` and the `ValueChanged` event; on BlueZ `StartNotify` on `org.bluez.GattCharacteristic1` and the `PropertiesChanged` signal for `Value`.
+
+### Linux (BlueZ)
+
+- The spec's plan (`docs/superpowers/specs/2026-12-01-blemcp-design.md`, "Platforms") was to speak D-Bus directly on the system bus socket, without libdbus, to keep "the standard library only". That was my call and I had not started; it is yours to keep or change. If you link libdbus or use `sd-bus`, the Linux CI job needs the package and the README's "one binary, nothing beyond the standard library" line needs correcting for Linux.
+- The spec also planned a fake BlueZ on a private bus socket as the stand-in at the transport boundary. `--sim` already covers the shared code; the fake is only worth it if you want the D-Bus code itself tested in CI.
+- BlueZ names a device by its hardware address, like Windows.
+- `blemcp check` should say when the user may not use Bluetooth (the `bluetooth` group or a polkit rule).
+
+### What the shared code now does above the radio (no work for you, but it will exercise your backend)
+
+- Every reading is an MCP resource `ble://DEVICE/READING`; `resources/subscribe` calls `watch`, and a second thread calls `latest` every 250 ms and pushes `notifications/resources/updated`, at most once a second per reading.
+- `ble_wait` calls `watch` first and falls back to reading again and again when the device does not offer it.
+- The smoke script has seven more checks for this (28 on macOS, 30 where the "no radio" checks run). They use `sleep 2`, which Git Bash has.
+
+### smsmcp, for your information only
+
+Two additions, both shared Zig that already builds for Windows: `sms_status` (what became of a sent text) and the `[owner]` section (the owner texts the agent, and a text counts once a code sent back to the owner's number is returned). Still nothing to build on Windows, and yesterday's "do not build a way to text from Windows" stands.
+
+### Calls
+
+`docs/superpowers/specs/2026-12-02-calls-design.md` has the rules I checked for an agent placing a phone call. Nothing is built and nothing is asked of you.
+
+## For you: Bluetooth on Windows for blemcp, and two new tools to know about (2026-12-01)
 The owner wants agents to reach what is not on the internet ("telecommunication, cellular or bluetooth should also be available for the agents"), on devices people already own, and asked me to "prepare handoff for windows". Two new projects are on `main`, both standalone like homemcp, neither part of harness:
 
 - **`blemcp/`**: nearby Bluetooth Low Energy devices as allowlisted MCP tools. Spec: `docs/superpowers/specs/2026-12-01-blemcp-design.md`. README says exactly what is and isn't tested.
