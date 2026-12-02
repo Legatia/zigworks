@@ -500,9 +500,7 @@ one job moving between harnesses, workers on a remote environment.
   run nobody watches. `ask` sets the job to `input-required` and gives
   the agent a turn; the agent's `job` tool (`list`, `show`, `answer`,
   `stop`) or the owner's `/job answer N TEXT` answers it. **Not built:**
-  `tell` (a word to a worker that did not ask, and a new attempt in the
-  same session after the job ended), `done`, workers writing to each
-  other.
+  `done`, workers writing to each other.
 - **Step 4, workers in a den:** built against a stand-in. `[worker
   NAME] kind = den` names the MCP server that is harness's membership
   (epeaky-mcp), the room and the member. A job is one task there; its
@@ -513,6 +511,19 @@ one job moving between harnesses, workers on a remote environment.
   the owner's to set up: a section each). **Not run in a real den:**
   harness has no membership in one yet, which takes an invite and the
   owner's code.
+- **The sandbox around a worker's program:** built as `[worker NAME]
+  sandbox = on`, off unless said. The sandbox's spawners take a program
+  that is talked to (its input a pipe); the program's home stays the
+  worker's own. Run on Windows with the stand-in and with Antigravity's
+  real server. Found there: a program run by Node does not start in an
+  AppContainer (Node may not look at a drive's root), and a folder under
+  Program Files can't be given to the sandbox. On Windows and macOS a
+  sandboxed worker gets no proxy (a sandbox reaches this machine's own
+  address only on Linux). Off by default for those reasons, and because
+  no signed-in worker has been run in it.
+- **`tell`:** built. While a job runs, words are its worker's next step
+  in the same session; after it ended they are a new job that takes the
+  session up again.
 - **Step 5, `claude-code` and `codex` without adapters:** not built, on
   purpose. Both adapters installed from npm and answered harness's
   client on Windows, so the reason for the step (the adapters being a

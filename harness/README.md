@@ -2742,11 +2742,14 @@ run more at once. In the log a job's lines have the kind `job`, and its
 run is `job N`, with `parent` the run that gave it.
 
 The agent has a `job` tool beside `delegate`: `list`, `show N`,
-`answer N` (a worker's question, below) and `stop N`. It is offered
-where jobs are, allowed by default, and never to a helper.
+`answer N` (a worker's question, below), `tell N` (a word to a worker,
+below) and `stop N`. It is offered where jobs are, allowed by default,
+and never to a helper.
 
-Not yet: the Work topic's post for a job
-(`docs/superpowers/specs/2026-12-02-harness-orchestration-design.md`).
+A job done by harness's own helper is filed like a helper's work when
+it ends: one post in the Work topic, and `/work` shows it under the run
+that gave it. A worker's job is not filed there yet (its journal and
+`/job N` have it).
 
 ### Workers: another harness does the job
 
@@ -2764,6 +2767,7 @@ command = grok agent stdio    ; the program and its arguments
 login = grok login            ; what `harness worker login grok` runs (optional)
 ; auth = grok.com             ; its own sign-in method to use, when it wants one named
 ; mode = default              ; a mode of its own to put every session in
+; sandbox = on                ; its program runs inside its environment's sandbox (below)
 ```
 
 | Worker | `command` | Notes |
@@ -2831,10 +2835,20 @@ not check.
   yourself with `/job answer N TEXT`. With no answer in `[jobs]
   ask_seconds` (600) the worker is told to decide itself and say what it
   assumed.
+- **`tell`.** A word to a worker that it did not ask for: the agent's
+  `job` tool, or `/job tell N TEXT`. While the job runs, the words are
+  the worker's next step when its current one ends, in the same session.
+  After the job ended, a finished job stays finished: the words become a
+  new job that takes the worker's session up again (where the worker
+  can), so it still has what it read; each such job works in a fresh
+  copy of the workspace. Only for workers harness starts: its own
+  helpers and a den's members can't be told.
 - **Commands.** `/workers` (and `harness worker list`) shows each worker,
   its home and the definitions it does the runs of. `/worker check NAME`
   (`harness worker check NAME`) starts it, opens a session and says how
-  far it got: not installed, not signed in, or answering.
+  far it got: not installed, not signed in, or answering (for a
+  sandboxed worker: in the sandbox of the first definition that names
+  it).
 
 ### Workers in a den: an agent that is already running
 
@@ -2888,12 +2902,45 @@ own messages it names as the result.
 Tested against a stand-in for epeaky-mcp with its tools and records; not
 yet run in a real den.
 
-**What a worker is not held by yet.** Its program runs as you, on this
-machine. The copy and the home are where it is started and what it is
-told, not a wall: a worker that ignores them can read and write
-elsewhere, and reaches the network. Until it runs inside the
-environment's sandbox (planned), give a worker only what you would give
-that program yourself.
+**The sandbox.** Without `sandbox = on` a worker's program runs as you,
+on this machine. The copy and the home are then where it is started and
+what it is told, not a wall: a worker that ignores them can read and
+write elsewhere. Give such a worker only what you would give that
+program yourself.
+
+With `sandbox = on` the program runs inside the sandbox of its
+definition's environment (README: Environments): it sees its copy of the
+workspace, its own home and the system's programs, and not your home or
+harness's data folder. The environment needs:
+
+```ini
+[try]
+kind = sandbox
+workspace = copy
+network = on                ; its model is somewhere else
+read = D:/tools/agents      ; the folder its program is in
+```
+
+- A worker whose environment has `network = off` is not started.
+- **Windows.** The program and what it needs to run must be in folders
+  you own (`read =` gives the sandbox access; a folder under Program
+  Files can't be given). A native program works (Antigravity's ACP
+  server was started so). **A program run by Node does not start**: Node
+  can't look at a drive's root from inside an AppContainer. Leave
+  `sandbox` off for such a worker, or run harness on Linux or macOS.
+- **Your servers.** A sandbox reaches this machine's own address only on
+  Linux. On Windows and macOS a sandboxed worker therefore gets no
+  proxy: it has its own tools only, and neither `ask` nor `note`.
+- **Its sign-in.** `harness worker login` runs outside the sandbox, in
+  the same home. A program that keeps its sign-in in the system's
+  keyring instead of its home (Antigravity does on Windows) may not find
+  it inside the sandbox; that has not been tried with a signed-in
+  worker.
+
+Tested with the stand-in on Windows (it wrote to its copy and was
+refused a write into harness's data folder), and `harness worker check`
+started Antigravity's server in the sandbox. The macOS path is written
+and not run.
 
 - **`auth`.** A worker that is signed in may still want the method
   named (`/worker check NAME` lists its methods' ids). harness then asks

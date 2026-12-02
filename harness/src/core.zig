@@ -39,6 +39,7 @@ const folders_mod = @import("folders.zig");
 const environments_mod = @import("environments.zig");
 const copies = @import("copies.zig");
 const sandbox = @import("sandbox.zig");
+const proc_mod = @import("proc.zig");
 const remote = @import("remote.zig");
 const apps_mod = @import("apps.zig");
 const appserver = @import("appserver.zig");
@@ -842,6 +843,8 @@ pub const Core = struct {
     job_flags: std.ArrayList(JobFlag) = .empty,
     /// The workers' clients at the proxy, each for its attempt.
     job_clients: std.ArrayList(*JobClient) = .empty,
+    /// Words kept for running jobs (`job tell`).
+    job_tells: std.ArrayList(JobTell) = .empty,
     /// Tests: an instance's job stops there, as if harness stopped.
     wf_test_stop: WfStop = .none,
     told_settings_changed: bool = false,
@@ -1210,6 +1213,7 @@ pub const Core = struct {
         c.jobs_live = .empty;
         c.job_flags = .empty;
         c.job_clients = .empty;
+        c.job_tells = .empty;
         c.wf_test_stop = .none;
         c.desk_feed = .init(gpa, io);
         c.desk_history = .init(gpa, io);
@@ -1548,6 +1552,8 @@ pub const Core = struct {
         c.jobs_live.deinit(c.gpa);
         c.job_flags.deinit(c.gpa);
         c.job_clients.deinit(c.gpa);
+        for (c.job_tells.items) |x| c.gpa.free(x.text);
+        c.job_tells.deinit(c.gpa);
         c.wf_arena.deinit();
         for (c.quick.items) |q| q.deinit(c.gpa);
         c.quick.deinit(c.gpa);
@@ -10845,6 +10851,8 @@ pub const Core = struct {
             return c.endJob(a, st, .completed, answer, try std.fmt.allocPrint(a, "ended early: {s}", .{why}));
         }
         c.endJob(a, st, .completed, answer, "");
+        // its work, filed from the log like a helper's (the Work topic, /work)
+        if (st.parent != 0 and st.rid != 0) WorkTopic.post(c, a, .{ .parent = st.parent, .helpers = &.{st.rid}, .conversation = st.conversation, .private = st.private, .by = st.by });
     }
 
     // ---- workers: a job done by an outside harness (acp.zig) ----
@@ -11088,6 +11096,73 @@ pub const Core = struct {
         return .none;
     }
 
+    /// Words for a job that runs, kept until its worker's step ends.
+    const JobTell = struct { n: u32, text: []u8 };
+
+    /// The next words kept for job `n` (in `a`), taken off the list.
+    fn takeTell(c: *Core, a: std.mem.Allocator, n: u32) ?[]const u8 {
+        c.jobs_mutex.lockUncancelable(c.io);
+        defer c.jobs_mutex.unlock(c.io);
+        for (c.job_tells.items, 0..) |x, i| if (x.n == n) {
+            const got = a.dupe(u8, x.text) catch return null;
+            c.gpa.free(x.text);
+            _ = c.job_tells.orderedRemove(i);
+            return got;
+        };
+        return null;
+    }
+
+    /// `job tell N TEXT`: a word to a job's worker that it did not ask
+    /// for. While the job runs it is given when the worker's step ends,
+    /// in the same session. After the job ended, a finished job stays
+    /// finished: the words become a new job that goes on in the old
+    /// one's session, where the worker still has what it read.
+    fn sayToJob(c: *Core, a: std.mem.Allocator, n: u32, text: []const u8) ![]const u8 {
+        const words = std.mem.trim(u8, text, " \r\n\t");
+        if (words.len == 0) return "tell needs words.";
+        const d = c.jobsDir();
+        const st = d.load(a, n) catch return std.fmt.allocPrint(a, "No job {d}.", .{n});
+        const def = (c.defs.get(a, st.agent) catch null) orelse return std.fmt.allocPrint(a, "Job {d}'s agent {s} is not defined any more.", .{ n, st.agent });
+        const acp_worker = if (def.worker.len > 0) (if (config.worker(&c.cfg, def.worker)) |w| w.kind == .acp else false) else false;
+        if (!acp_worker) return std.fmt.allocPrint(a, "Job {d} is not done by a worker harness starts: nothing can be told to it. Give a new task instead.", .{n});
+        if (!st.status.final()) {
+            c.jobs_mutex.lockUncancelable(c.io);
+            defer c.jobs_mutex.unlock(c.io);
+            const owned = try c.gpa.dupe(u8, util.cut(words, 8000));
+            c.job_tells.append(c.gpa, .{ .n = n, .text = owned }) catch |e| {
+                c.gpa.free(owned);
+                return e;
+            };
+            return std.fmt.allocPrint(a, "Job {d} is told when its worker's step ends.", .{n});
+        }
+        if (st.session.len == 0) return std.fmt.allocPrint(a, "Job {d} is over and left no session to go on in: give a new task.", .{n});
+        const begun = try c.startJob(a, .{
+            .task = words,
+            .agent = st.agent,
+            .tools = st.tools,
+            .strong = st.strong,
+            .by = st.by,
+            .from = st.from,
+            .conversation = st.conversation,
+            .private = st.private,
+            .parent = st.parent,
+            .outside = st.outside,
+        });
+        switch (begun) {
+            .refused => |why| return std.fmt.allocPrint(a, "Not taken: {s}.", .{why}),
+            .started => |m| {
+                // it goes on where job N's worker left off
+                c.jobs_mutex.lockUncancelable(c.io);
+                defer c.jobs_mutex.unlock(c.io);
+                var next = try d.load(a, m);
+                next.session = st.session;
+                next.follow = true;
+                try d.save(a, next);
+                return std.fmt.allocPrint(a, "Job {d} is over, and a finished job stays finished: your words are job {d}, which goes on in the same session of its worker.", .{ n, m });
+            },
+        }
+    }
+
     /// Gives job `n`'s waiting question its answer.
     fn answerJob(c: *Core, a: std.mem.Allocator, n: u32, text: []const u8) ![]const u8 {
         const words = std.mem.trim(u8, text, " \r\n\t");
@@ -11129,7 +11204,8 @@ pub const Core = struct {
         if (eql(u8, do, "show")) return c.jobCommand(a, std.fmt.allocPrint(a, "{d}", .{n}) catch return "out of memory") catch "could not show it";
         if (eql(u8, do, "stop")) return c.jobCommand(a, std.fmt.allocPrint(a, "stop {d}", .{n}) catch return "out of memory") catch "could not stop it";
         if (eql(u8, do, "answer")) return c.answerJob(a, n, text) catch "could not pass the answer on";
-        return "do is one of list, show, answer, stop";
+        if (eql(u8, do, "tell")) return c.sayToJob(a, n, text) catch "could not pass the words on";
+        return "do is one of list, show, answer, tell, stop";
     }
 
     // ---- workers in a den: a job given as a task to a member (epeaky-mcp) ----
@@ -11409,7 +11485,7 @@ pub const Core = struct {
         for (c.cfg.workers) |w| {
             if (w.kind == .den) {
                 try out.print(a, "{s} (den): {s} in #{s}, through the MCP server {s}{s}\n", .{ w.name, w.to, w.room, w.server, if (c.hasMcpName(w.server)) "" else " (not in mcp.ini)" });
-            } else try out.print(a, "{s} ({s}): {s}\n  home: {s}\n", .{ w.name, @tagName(w.kind), w.command, try c.workerHome(a, w.name) });
+            } else try out.print(a, "{s} ({s}{s}): {s}\n  home: {s}\n", .{ w.name, @tagName(w.kind), if (w.sandbox) ", in its environment's sandbox" else ", not in a sandbox", w.command, try c.workerHome(a, w.name) });
             if (w.login.len > 0) try out.print(a, "  sign-in: harness worker login {s} (runs: {s})\n", .{ w.name, w.login });
             var any = false;
             for (defs) |d| if (std.mem.eql(u8, d.worker, w.name)) {
@@ -11436,17 +11512,26 @@ pub const Core = struct {
             if (!there) return std.fmt.allocPrint(a, "{s}: the MCP server {s} is not running, or has no epeaky_task_new (it runs with harness run, chat and task run).", .{ name, w.server });
             return std.fmt.allocPrint(a, "{s}: the MCP server {s} runs and gives tasks. Whether {s} is in #{s} and takes them shows with the first job.", .{ name, w.server, w.to, w.room });
         }
-        const argv = mcp.splitCommand(a, w.command) catch return std.fmt.allocPrint(a, "{s}: its command does not read.", .{name});
-        const home = try c.workerHome(a, w.name);
-        try Io.Dir.cwd().createDirPath(c.io, home);
+        _ = mcp.splitCommand(a, w.command) catch return std.fmt.allocPrint(a, "{s}: its command does not read.", .{name});
         const dir = try std.fs.path.join(a, &.{ c.paths.state, "workers", w.name, "check" });
         try Io.Dir.cwd().createDirPath(c.io, dir);
         const dir_real = Io.Dir.cwd().realPathFileAlloc(c.io, dir, a) catch dir;
-        var vars = try c.workerVars(a, home);
+        // in a sandbox: that of the first definition that names it
+        var env: ?*const environments_mod.Env = null;
+        var env_name: []const u8 = "";
+        if (w.sandbox) {
+            for (c.defs.list(a) catch &.{}) |d| if (std.mem.eql(u8, d.worker, w.name)) {
+                env = c.env_list.find(d.environment);
+                env_name = d.environment;
+                break;
+            };
+            if (env == null) return std.fmt.allocPrint(a, "{s}: it runs in a sandbox (sandbox = on), the one of its definition's environment, and no definition with a sandbox environment names it yet.", .{name});
+        }
         var never: std.atomic.Value(bool) = .init(false);
         const deadline = acp.nowNs(c.io) + 30 * std.time.ns_per_s;
-        const client = acp.Client.start(c.gpa, c.io, argv, dir_real, &vars) catch |e|
-            return std.fmt.allocPrint(a, "{s}: its program could not be started ({s}). Is it installed, and on harness's PATH?", .{ name, @errorName(e) });
+        var seen: []const u8 = dir_real;
+        const client = c.startWorkerProgram(a, w, env, dir_real, &seen) catch |e|
+            return std.fmt.allocPrint(a, "{s}: {s}.", .{ name, try workerStartWhy(a, w, env_name, e) });
         defer client.deinit();
         client.initialize(a, &never, deadline) catch |e| {
             var buf: [2048]u8 = undefined;
@@ -11456,16 +11541,16 @@ pub const Core = struct {
         };
         const methods = try client.authMethods(a);
         const not_signed_in = try std.fmt.allocPrint(a, "{s}: not signed in. Sign it in once, in its own home: harness worker login {s}{s}{s}{s}", .{ name, name, if (methods.len > 0) "\nIts sign-in methods: " else "", methods, if (methods.len > 0 and w.auth.len == 0) " (if it still asks once signed in, name one: auth = METHOD in its section)" else "" });
-        _ = client.newSession(a, dir_real, "[]", &never, deadline) catch |e| retry: {
+        _ = client.newSession(a, seen, "[]", &never, deadline) catch |e| retry: {
             if (e == error.AuthRequired) {
                 if (w.auth.len == 0) return not_signed_in;
                 client.authenticate(a, w.auth, &never, deadline) catch return not_signed_in;
-                break :retry client.newSession(a, dir_real, "[]", &never, deadline) catch return not_signed_in;
+                break :retry client.newSession(a, seen, "[]", &never, deadline) catch return not_signed_in;
             }
             return std.fmt.allocPrint(a, "{s}: it answers, but opened no session ({s}{s}{s}).", .{ name, @errorName(e), if (client.lastError().len > 0) ": " else "", try a.dupe(u8, client.lastError()) });
         };
         if (client.signed_out) return not_signed_in;
-        return std.fmt.allocPrint(a, "{s}: it answers and opened a session without asking for a sign-in. Takes up a session again: {s}. MCP servers at a url: {s}.", .{ name, if (client.load_session) "yes" else "no", if (client.mcp_http) "yes" else "no" });
+        return std.fmt.allocPrint(a, "{s}: it answers{s} and opened a session without asking for a sign-in. Takes up a session again: {s}. MCP servers at a url: {s}.", .{ name, if (w.sandbox) try std.fmt.allocPrint(a, " in the sandbox of {s}", .{env_name}) else "", if (client.load_session) "yes" else "no", if (client.mcp_http) "yes" else "no" });
     }
 
     /// `/worker check NAME`.
@@ -11475,6 +11560,57 @@ pub const Core = struct {
         if (!std.mem.eql(u8, first, "check")) return "Usage: /worker check NAME. /workers lists them.";
         const name = words.next() orelse return "Usage: /worker check NAME.";
         return c.workerCheckText(a, name);
+    }
+
+    /// Starts a worker's program in `folder` (a real path): inside the
+    /// sandbox of `env` when its section says `sandbox = on`, else as
+    /// harness itself runs, with a home of its own either way.
+    /// `session_cwd` is `folder` as the program sees it.
+    fn startWorkerProgram(c: *Core, a: std.mem.Allocator, worker: config.Config.Worker, env: ?*const environments_mod.Env, folder: []const u8, session_cwd: *[]const u8) !*acp.Client {
+        session_cwd.* = folder;
+        if (!worker.sandbox) {
+            const argv = try mcp.splitCommand(a, worker.command);
+            const home = try c.workerHome(a, worker.name);
+            try Io.Dir.cwd().createDirPath(c.io, home);
+            var vars = try c.workerVars(a, home);
+            return acp.Client.start(c.gpa, c.io, argv, folder, &vars);
+        }
+        const e = env orelse return error.NoEnvironment;
+        if (e.kind != .sandbox) return error.NoEnvironment;
+        // its model is somewhere else
+        if (!e.network) return error.NoNetwork;
+        // Linux: the folder is seen at the workspace's own path
+        const mount_at: []const u8 = if (builtin.os.tag == .linux) c.workspace else "";
+        if (mount_at.len > 0) session_cwd.* = mount_at;
+        var job = proc_mod.Job.create();
+        var child = sandbox.spawnChild(c.io, a, .{
+            .env = e,
+            .command = worker.command,
+            .workspace = folder,
+            .mount_at = mount_at,
+            // its home is the worker's own, `home` in here
+            .dir = try std.fs.path.join(a, &.{ c.paths.state, "workers", worker.name }),
+            .path_var = c.path_var,
+            .system_vars = c.system_vars,
+            .owner_home = c.home_var,
+            .profile = try sandbox.profileName(a, c.paths.home, try std.fmt.allocPrint(a, "worker-{s}", .{worker.name})),
+            .interactive = true,
+        }) catch |err| {
+            job.close();
+            return err;
+        };
+        job.adopt(&child);
+        return acp.Client.adopt(c.gpa, c.io, child, job);
+    }
+
+    /// Why a worker's program did not start, in words.
+    fn workerStartWhy(a: std.mem.Allocator, worker: config.Config.Worker, env_name: []const u8, e: anyerror) ![]const u8 {
+        return switch (e) {
+            error.NoSandbox => std.fmt.allocPrint(a, "worker {s} is to run in a sandbox ([worker {s}] sandbox = on), and none can be made here (harness doctor says why)", .{ worker.name, worker.name }),
+            error.NoNetwork => std.fmt.allocPrint(a, "worker {s} is to run in the sandbox of environment {s}, which has network = off: its program could not reach its model", .{ worker.name, env_name }),
+            error.NoEnvironment => std.fmt.allocPrint(a, "worker {s} is to run in a sandbox, and its definition names no sandbox environment", .{worker.name}),
+            else => std.fmt.allocPrint(a, "worker {s}'s program could not be started ({s}); is it installed and on PATH{s}?", .{ worker.name, @errorName(e), if (worker.sandbox) ", and may its environment read its folder (read = ...)" else "" }),
+        };
     }
 
     /// A job whose definition names a worker: the outside harness does it,
@@ -11489,7 +11625,7 @@ pub const Core = struct {
             return c.endJob(a, st, .rejected, "", try std.fmt.allocPrint(a, "a worker's definition names an environment with workspace = copy; {s} has environment: {s}", .{ def.name, def.environment }));
         if (env.kind != .sandbox or env.workspace != .copy)
             return c.endJob(a, st, .rejected, "", try std.fmt.allocPrint(a, "environment {s} is not a sandbox with workspace = copy: a worker works only in a copy", .{env.name}));
-        const argv = mcp.splitCommand(a, worker.command) catch return c.endJob(a, st, .rejected, "", "its worker's command does not read");
+        _ = mcp.splitCommand(a, worker.command) catch return c.endJob(a, st, .rejected, "", "its worker's command does not read");
 
         // the copy this attempt works in
         const copy_name = try std.fmt.allocPrint(a, "job{d}-{d}", .{ st.n, st.attempt });
@@ -11504,10 +11640,6 @@ pub const Core = struct {
         const copy_real = Io.Dir.cwd().realPathFileAlloc(c.io, copy_path, a) catch copy_path;
         var keep_copy = false;
         defer if (!keep_copy) copies.drop(c.io, a, copy_path);
-
-        const home = try c.workerHome(a, worker.name);
-        try Io.Dir.cwd().createDirPath(c.io, home);
-        var vars = try c.workerVars(a, home);
 
         var flag: std.atomic.Value(bool) = .init(false);
         c.register(&flag, def.name);
@@ -11533,8 +11665,10 @@ pub const Core = struct {
         // its run in the log: what the copy's item and the journal name
         st.rid = c.log.writeRun(.job, private, .{ .run = label, .by = st.by, .agent = def.name, .parent = if (st.parent != 0) st.parent else null, .conversation = st.conversation }, .{ .job = st.n, .state = "worker", .worker = worker.name, .attempt = st.attempt, .copy = copy_name }) catch 0;
 
-        const client = acp.Client.start(c.gpa, c.io, argv, copy_real, &vars) catch |e|
-            return c.endJob(a, st, .failed, "", try std.fmt.allocPrint(a, "worker {s}'s program could not be started ({s}); is it installed and on PATH?", .{ worker.name, @errorName(e) }));
+        // the copy as the program sees it (in a Linux sandbox: at the workspace's path)
+        var seen: []const u8 = copy_real;
+        const client = c.startWorkerProgram(a, worker, env, copy_real, &seen) catch |e|
+            return c.endJob(a, st, .failed, "", try workerStartWhy(a, worker, env.name, e));
         defer client.deinit();
 
         const seconds = def.seconds orelse c.cfg.jobs.seconds;
@@ -11542,20 +11676,35 @@ pub const Core = struct {
         var ask: WorkerAsk = .{ .core = c, .who = who, .label = label, .private = private };
         var jc: JobClient = .{ .n = st.n, .attempt = st.attempt, .def = def, .by = st.by, .from = st.from, .conversation = st.conversation, .private = private, .stop = &flag };
         defer c.unserveWorker(&jc);
-        const prompt = if (std.mem.trim(u8, def.body, " \r\n\t").len > 0) try std.fmt.allocPrint(a, "{s}\n\nYour task:\n{s}", .{ std.mem.trim(u8, def.body, " \r\n\t"), st.task }) else st.task;
+        const prompt = if (st.follow or std.mem.trim(u8, def.body, " \r\n\t").len == 0) st.task else try std.fmt.allocPrint(a, "{s}\n\nYour task:\n{s}", .{ std.mem.trim(u8, def.body, " \r\n\t"), st.task });
+        const earlier = st.session;
+        var more_text: std.ArrayList(u8) = .empty;
         const turn = blk: {
             client.initialize(a, &flag, deadline) catch |e| break :blk e;
             // its one MCP server: harness, with a token for this attempt
-            const servers = c.serveWorker(a, client, &jc);
-            const sid = client.newSession(a, copy_real, servers, &flag, deadline) catch |e| retry: {
+            // (a sandbox reaches this machine's own address only on Linux)
+            const servers = if (worker.sandbox and builtin.os.tag != .linux) "[]" else c.serveWorker(a, client, &jc);
+            // a follow-up goes on in the session the earlier job left, where the worker can
+            const resumed = st.follow and earlier.len > 0 and client.load_session and (if (client.loadSession(a, earlier, seen, servers, &flag, deadline)) |_| true else |_| false);
+            const sid = if (resumed) earlier else client.newSession(a, seen, servers, &flag, deadline) catch |e| retry: {
                 // it wants its sign-in method named: the one config.ini gives, if any
                 if (e != error.AuthRequired or worker.auth.len == 0) break :blk e;
                 client.authenticate(a, worker.auth, &flag, deadline) catch break :blk error.AuthRequired;
-                break :retry client.newSession(a, copy_real, servers, &flag, deadline) catch |e2| break :blk e2;
+                break :retry client.newSession(a, seen, servers, &flag, deadline) catch |e2| break :blk e2;
             };
             if (client.signed_out) break :blk error.AuthRequired;
             if (worker.mode.len > 0) client.setMode(a, sid, worker.mode, &flag, deadline) catch |e| break :blk e;
-            break :blk client.prompt(a, sid, prompt, .{ .ctx = &ask, .permit = WorkerAsk.permit }, &flag, deadline);
+            st.session = a.dupe(u8, sid) catch "";
+            var got = client.prompt(a, sid, prompt, .{ .ctx = &ask, .permit = WorkerAsk.permit }, &flag, deadline) catch |e| break :blk e;
+            // words kept for it meanwhile (`job tell`): each is its next step, in the same session
+            while (got.stop == .end_turn) {
+                const more = c.takeTell(a, st.n) orelse break;
+                c.jobsDir().journal(a, st.n, c.now(), st.attempt, "told", more) catch {};
+                const next = client.prompt(a, sid, more, .{ .ctx = &ask, .permit = WorkerAsk.permit }, &flag, deadline) catch |e| break :blk e;
+                more_text.print(a, "{s}{s}", .{ if (more_text.items.len > 0 or got.text.len > 0) "\n\n" else "", std.mem.trim(u8, next.text, " \r\n\t") }) catch {};
+                got = .{ .text = got.text, .stop = next.stop, .calls = got.calls + next.calls, .asked = got.asked + next.asked, .refused = got.refused + next.refused, .used_tokens = next.used_tokens, .cost = next.cost, .currency = next.currency };
+            }
+            break :blk got;
         } catch |e| {
             var tail_buf: [2048]u8 = undefined;
             const tail = std.mem.trim(u8, client.stderrTail(&tail_buf), " \r\n\t");
@@ -11582,7 +11731,7 @@ pub const Core = struct {
         c.log.write(.job, private, .{ .job = st.n, .state = "usage", .worker = worker.name, .calls = turn.calls, .asked = turn.asked, .refused = turn.refused, .tokens = turn.used_tokens, .cost = turn.cost, .currency = turn.currency, .changed = changed.len }) catch {};
 
         var answer: std.ArrayList(u8) = .empty;
-        try answer.appendSlice(a, util.cut(std.mem.trim(u8, turn.text, " \r\n\t"), def.answer_bytes orelse c.cfg.jobs.answer_bytes));
+        try answer.appendSlice(a, util.cut(try std.fmt.allocPrint(a, "{s}{s}", .{ std.mem.trim(u8, turn.text, " \r\n\t"), more_text.items }), def.answer_bytes orelse c.cfg.jobs.answer_bytes));
         if (changed.len > 0) try answer.print(a, "\n\n(It changed {d} file{s} in its copy of the workspace. Nothing in the workspace changed: the owner has an inbox item to apply or drop them.)", .{ changed.len, if (changed.len == 1) "" else "s" });
         if (turn.refused > 0) try answer.print(a, "\n\n({d} of its calls {s} refused by the owner's rules.)", .{ turn.refused, if (turn.refused == 1) "was" else "were" });
         switch (turn.stop) {
@@ -11639,11 +11788,11 @@ pub const Core = struct {
     /// `/job N`, `/job stop N`.
     fn jobCommand(c: *Core, a: std.mem.Allocator, rest: []const u8) ![]const u8 {
         var words = std.mem.tokenizeAny(u8, rest, " \t");
-        const first = words.next() orelse return "Usage: /job N, /job stop N, or /job answer N TEXT. /jobs lists them.";
-        if (std.mem.eql(u8, first, "answer")) {
-            const which = words.next() orelse return "Usage: /job answer N TEXT.";
+        const first = words.next() orelse return "Usage: /job N, /job stop N, /job answer N TEXT, or /job tell N TEXT. /jobs lists them.";
+        if (std.mem.eql(u8, first, "answer") or std.mem.eql(u8, first, "tell")) {
+            const which = words.next() orelse return if (std.mem.eql(u8, first, "answer")) "Usage: /job answer N TEXT." else "Usage: /job tell N TEXT.";
             const job_n = std.fmt.parseInt(u32, which, 10) catch return "A job is named by its number (/jobs lists them).";
-            return c.answerJob(a, job_n, words.rest());
+            return if (std.mem.eql(u8, first, "answer")) c.answerJob(a, job_n, words.rest()) else c.sayToJob(a, job_n, words.rest());
         }
         const stop = std.mem.eql(u8, first, "stop");
         const num = if (stop) words.next() orelse return "Usage: /job stop N." else first;
@@ -40851,6 +41000,8 @@ test "a_task_for_later_becomes_a_job_and_its_answer_starts_a_turn" {
     f.core.tick();
     waitIdle(f.core);
     try t.expectEqual(1, f.rec.count("The comparison is done: A beats B."));
+    // /work files the job's run under the run that gave it, as a helper's
+    try expectHas(try f.core.command(a, "/work"), "report: A beats B");
 }
 
 test "a_job_stopped_before_it_starts_never_runs" {
@@ -41086,7 +41237,7 @@ test "worker_check_says_how_far_a_worker_gets_and_workers_lists_them" {
     try expectHas(try f.core.command(a, "/workers"), "No workers. An outside harness is a [worker NAME] section in config.ini");
     try workerSetup(&f, "");
     const listed = try f.core.command(a, "/workers");
-    try expectHas(listed, "fake (acp): ");
+    try expectHas(listed, "fake (acp, not in a sandbox): ");
     try expectHas(listed, "does the runs of: coder");
     try expectHas(try f.core.command(a, "/worker check fake"), "fake: it answers and opened a session without asking for a sign-in. Takes up a session again: yes. MCP servers at a url: yes.");
     try expectHas(try f.core.command(a, "/worker check nobody"), "No worker nobody: config.ini has no [worker nobody] section");
@@ -41103,7 +41254,7 @@ test "worker_check_names_the_sign_in_command_and_a_program_that_is_not_there" {
     const old = try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.config, a, .limited(1 << 20));
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.fmt.allocPrint(a, "{s}\n[worker gone]\ncommand = no-such-program-here acp\n", .{old}), .flags = .{ .permissions = util.private_file } });
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
-    try expectHas(try f.core.command(a, "/worker check gone"), "gone: its program could not be started (");
+    try expectHas(try f.core.command(a, "/worker check gone"), "gone: worker gone's program could not be started (");
 }
 
 // ---- workers and the proxy: the owner's servers, `ask`, `note`, the job tool ----
@@ -41266,7 +41417,7 @@ test "the_job_tool_lists_shows_and_stops_and_is_not_a_helpers" {
     try expectHas(try f.e.request(3), "1 submitted [helper] read the thread");
     try expectHas(try f.e.request(4), "Job 1 stopped.");
     try expectHas(try f.e.request(5), "Job 1: canceled, attempt 0");
-    try expectHas(try f.e.request(6), "do is one of list, show, answer, stop");
+    try expectHas(try f.e.request(6), "do is one of list, show, answer, tell, stop");
     try t.expectEqual(jobs_mod.Status.canceled, (try jobState(&f, 1)).status);
 }
 
@@ -41395,4 +41546,128 @@ test "without_a_rule_a_job_is_not_given_into_the_den_and_says_which_rule" {
     try t.expectEqual(jobs_mod.Status.rejected, got.status);
     try expectHas(got.why, "the task was not given to hermes in the den: refused by the gate");
     try expectHas(got.why, "(a rule such as `allow mcp den/*` lets jobs use the den)");
+}
+
+// ---- workers in a sandbox ----
+
+/// As `workerSetup`, with the worker's program in the sandbox of `try`
+/// (`network`, and the stand-in's own folder readable).
+fn sandboxedWorkerSetup(f: *Fix, network: bool) !void {
+    const a = f.e.arena.allocator();
+    const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
+    const old = try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.config, a, .limited(1 << 20));
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.fmt.allocPrint(a, "{s}\n[worker fake]\nkind = acp\ncommand = \"{s}\" --acp\nsandbox = on\n", .{ old, fake }), .flags = .{ .permissions = util.private_file } });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.environments, .data = try std.fmt.allocPrint(a, "[try]\nkind = sandbox\nworkspace = copy\nnetwork = {s}\nread = {s}\n", .{ if (network) "on" else "off", std.fs.path.dirname(fake).? }) });
+    try addDefinition(f, "coder", "---\nname: coder\ndescription: Changes code in a copy.\nworker: fake\nenvironment: try\n---\nKeep to the task.\n");
+}
+
+test "a_sandboxed_worker_works_in_its_copy_and_can_not_write_outside_it" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    if (try sandbox.unavailable(t.io, a)) |_| return error.SkipZigTest;
+    try sandboxedWorkerSetup(&f, true);
+    try expectHas(try f.core.command(a, "/workers"), "fake (acp, in its environment's sandbox): ");
+    try expectHas(try f.core.command(a, "/worker check fake"), "fake: it answers in the sandbox of try and opened a session");
+    // a file in harness's own data folder, which no sandbox may touch
+    const escape = try std.fs.path.join(a, &.{ f.core.paths.state, "escape.txt" });
+    const escape_fwd = try a.dupe(u8, escape);
+    std.mem.replaceScalar(u8, escape_fwd, '\\', '/');
+    try f.e.script(1, try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"delegate\",\"input\":{{\"tasks\":[{{\"task\":\"WRITE out.txt then OUTSIDE {s} then ENV HOME\",\"agent\":\"coder\"}}]}}}}],\"stop_reason\":\"tool_use\"}}", .{escape_fwd}));
+    try f.e.script(2, model.textReply("Started."));
+    try f.e.script(3, model.textReply("Done in its box."));
+    try f.core.startWorker();
+    try f.core.handleText("have the coder do it");
+    try f.rec.waitFor("Started.");
+    f.core.tick();
+    try f.rec.waitFor("Done in its box.");
+    const st = try jobState(&f, 1);
+    try t.expectEqual(jobs_mod.Status.completed, st.status);
+    // inside its copy it writes; outside it the sandbox says no
+    try expectHas(st.answer, "It changed 1 file in its copy of the workspace");
+    try expectHas(st.answer, "; outside: refused");
+    try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, escape, .{}));
+    // its home is its own, not the owner's
+    try t.expect(std.mem.indexOf(u8, st.answer, "; HOME=(unset)") == null);
+    try expectHas(st.answer, if (builtin.os.tag == .linux) "; HOME=/home/agent" else "workers");
+    try f.rec.waitFor("(try) changed 1 file in its copy\n+ out.txt (22 bytes)");
+    try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, try std.fs.path.join(a, &.{ f.core.workspace, "out.txt" }), .{}));
+}
+
+test "a_sandboxed_worker_is_not_started_where_its_environment_has_no_network" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    if (try sandbox.unavailable(t.io, a)) |_| return error.SkipZigTest;
+    try sandboxedWorkerSetup(&f, false);
+    try f.core.jobsDir().save(a, .{ .n = 1, .task = "x", .agent = "coder" });
+    var st = try jobState(&f, 1);
+    try f.core.runJob(a, &st);
+    const got = try jobState(&f, 1);
+    try t.expectEqual(jobs_mod.Status.failed, got.status);
+    try t.expectEqualStrings("worker fake is to run in the sandbox of environment try, which has network = off: its program could not reach its model", got.why);
+    try expectHas(try f.core.command(a, "/worker check fake"), "which has network = off");
+}
+
+// ---- a word to a worker: while it runs, and after it ended ----
+
+test "a_worker_is_told_more_when_its_step_ends_and_goes_on_in_its_session_after_the_job" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try workerSetup(&f, "");
+    try f.e.script(1, model.toolReply("tu_1", "delegate", "{\"tasks\":[{\"task\":\"tidy the docs\",\"agent\":\"coder\"},{\"task\":\"read it\",\"later\":true}]}"));
+    try f.e.script(2, model.textReply("Started."));
+    try f.core.startWorker();
+    try f.core.handleText("have the coder tidy");
+    try f.rec.waitFor("Started.");
+    // before it starts: the words wait for the end of its first step
+    try t.expectEqualStrings("Job 1 is told when its worker's step ends.", try f.core.command(a, "/job tell 1 and fix the links"));
+    // harness's own helper has no session to be told in
+    try expectHas(try f.core.command(a, "/job tell 2 hurry"), "Job 2 is not done by a worker harness starts");
+    try t.expectEqualStrings("Job 2 stopped.", try f.core.command(a, "/job stop 2"));
+    try f.e.script(3, model.textReply("Tidied, links too."));
+    f.core.tick();
+    try f.rec.waitFor("Tidied, links too.");
+    const one = try jobState(&f, 1);
+    try t.expectEqual(jobs_mod.Status.completed, one.status);
+    // two steps in one session: the task with its instructions, then the words alone
+    try expectHas(one.answer, "tidy the docs (prompt 1)");
+    try expectHas(one.answer, "did: and fix the links (prompt 2)");
+    try t.expectEqualStrings("sess-1", one.session);
+    try expectHas(try f.core.jobsDir().readJournal(a, 1, 8192), "\"event\":\"told\"");
+
+    // after it ended: a finished job stays finished, the words are a new job in the same session
+    try t.expectEqualStrings("Job 1 is over, and a finished job stays finished: your words are job 3, which goes on in the same session of its worker.", try f.core.command(a, "/job tell 1 now run the tests"));
+    try f.e.script(4, model.textReply("Tests ran."));
+    f.core.tick();
+    try f.rec.waitFor("Tests ran.");
+    const three = try jobState(&f, 3);
+    try t.expectEqual(jobs_mod.Status.completed, three.status);
+    try t.expect(three.follow);
+    // the worker took its session up (the stand-in counts on from there), and got the words alone
+    try t.expectEqualStrings("did: now run the tests (prompt 2)", three.answer);
+    try t.expectEqual(jobs_mod.Status.completed, (try jobState(&f, 1)).status);
+    try expectHas(try f.core.command(a, "/job tell 9 x"), "No job 9.");
+}
+
+test "the_agent_tells_a_job_with_its_job_tool" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try workerSetup(&f, "");
+    try f.e.script(1, model.toolReply("tu_1", "delegate", "{\"tasks\":[{\"task\":\"tidy\",\"agent\":\"coder\"}]}"));
+    try f.e.script(2, model.toolReply("tu_2", "job", "{\"do\":\"tell\",\"job\":1,\"text\":\"keep the old names\"}"));
+    try f.e.script(3, model.textReply("Started, with a note."));
+    try f.e.script(4, model.textReply("Done, names kept."));
+    try f.core.startWorker();
+    try f.core.handleText("tidy, keeping names");
+    try f.rec.waitFor("Started, with a note.");
+    try expectHas(try f.e.request(3), "Job 1 is told when its worker's step ends.");
+    f.core.tick();
+    try f.rec.waitFor("Done, names kept.");
+    try expectHas((try jobState(&f, 1)).answer, "did: keep the old names (prompt 2)");
 }

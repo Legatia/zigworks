@@ -9,6 +9,7 @@
 //!   CRASH          exits with 3
 //!   REFUSE         answers the prompt with an error
 //!   ENV name       says the value of that variable of its own
+//!   OUTSIDE path   tries to write a file at that path (anywhere)
 //!   LIST           lists the tools of the MCP server its session was given
 //!   NOTE           leaves a note there ("halfway")
 //!   QUESTION       asks there "which branch?" and says the answer
@@ -127,6 +128,11 @@ pub fn run(io: Io, gpa: std.mem.Allocator, env: *const std.process.Environ.Map, 
             if (word(text, "CALL")) |name| words.print(a, "; called: {s}", .{toolText(io, a, mcp_port, mcp_auth, name, "{\"text\":\"hi\"}")}) catch {};
             if (word(text, "ENV")) |name| {
                 words.print(a, "; {s}={s}", .{ name, env.get(name) orelse "(unset)" }) catch {};
+            }
+            if (word(text, "OUTSIDE")) |path| {
+                if (Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "escaped\n" })) |_| {
+                    words.appendSlice(a, "; outside: written") catch {};
+                } else |_| words.appendSlice(a, "; outside: refused") catch {};
             }
             if (std.mem.indexOf(u8, text, "ASK") != null) {
                 next_id += 1;

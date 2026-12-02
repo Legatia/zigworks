@@ -113,6 +113,21 @@ pub const Client = struct {
             return e;
         };
         job.adopt(&child);
+        return adopt(gpa, io, child, job);
+    }
+
+    /// Takes over a worker's program started elsewhere (in a sandbox),
+    /// with pipes for its input and both outputs, already in `job` and
+    /// running.
+    pub fn adopt(gpa: Allocator, io: Io, child_in: std.process.Child, job_in: proc.Job) !*Client {
+        var child = child_in;
+        var job = job_in;
+        if (child.stdin == null or child.stdout == null or child.stderr == null) {
+            killTree(child.id.?, &job);
+            _ = child.wait(io) catch {};
+            job.close();
+            return error.NoPipes;
+        }
         const c = gpa.create(Client) catch |e| {
             killTree(child.id.?, &job);
             _ = child.wait(io) catch {};

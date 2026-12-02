@@ -284,6 +284,10 @@ pub const Config = struct {
         /// for Claude Code `default`, which asks before it acts); "": as
         /// the worker starts.
         mode: []const u8 = "",
+        /// Its program runs inside the sandbox of its definition's
+        /// environment (which needs `network = on`, and `read =` for the
+        /// program's own folder); off: it runs as harness does.
+        sandbox: bool = false,
         /// `kind = den`: mcp.ini's server that is harness's membership of
         /// the den, the room tasks are given in, and the member they are for.
         server: []const u8 = "",
@@ -522,7 +526,7 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
     cfg.clients = clients;
     for (workers.items) |w| switch (w.kind) {
         .acp => if (w.command.len == 0 or w.server.len > 0 or w.room.len > 0 or w.to.len > 0) return error.BadWorker,
-        .den => if (w.server.len == 0 or w.room.len == 0 or w.to.len == 0 or w.command.len > 0 or w.login.len > 0 or w.auth.len > 0 or w.mode.len > 0) return error.BadWorker,
+        .den => if (w.server.len == 0 or w.room.len == 0 or w.to.len == 0 or w.command.len > 0 or w.login.len > 0 or w.auth.len > 0 or w.mode.len > 0 or w.sandbox) return error.BadWorker,
     };
     cfg.workers = workers.items;
     if (!std.mem.eql(u8, cfg.proxy.listen, "off") and parseLoopback(cfg.proxy.listen) == null) return error.BadProxy;
@@ -687,7 +691,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.BadVoice => "[voice] provider = openai or a [provider NAME] section with api = openai (Groq, a whisper.cpp server), model = its transcription model (whisper-large-v3-turbo at Groq, gpt-4o-mini-transcribe at OpenAI), language = a two-letter code (pl) or nothing",
         error.BadVoiceAgent => "[voice_agent] listen = an IP address of this machine and a port, like 127.0.0.1:8765 or 192.168.1.20:8765 (not a name, not 0.0.0.0 or ::), or off; seconds = 5 to 60; token = a stored secret's name (a-z, 0-9, - and _)",
         error.BadProxy => "[proxy] listen = 127.0.0.1 or [::1] and a port, like 127.0.0.1:8766, or off (the proxy answers on this machine only; from another one, use an SSH tunnel)",
-        error.BadWorker => "[worker NAME]: NAME is a-z, 0-9, - and _ (at most 32, at most 16 workers); its keys are kind (acp or den); for acp: command (the program and its arguments, required), login (the command that signs it in), auth (the id of its own sign-in method to use) and mode (the mode of its own to put sessions in); for den: server (mcp.ini's server that is harness's membership of the den), room and to (the member tasks are for), all three required",
+        error.BadWorker => "[worker NAME]: NAME is a-z, 0-9, - and _ (at most 32, at most 16 workers); its keys are kind (acp or den); for acp: command (the program and its arguments, required), login (the command that signs it in), auth (the id of its own sign-in method to use) , mode (the mode of its own to put sessions in) and sandbox (on or off); for den: server (mcp.ini's server that is harness's membership of the den), room and to (the member tasks are for), all three required",
         error.BadClient => "[client NAME]: NAME is a-z, 0-9, - and _ (at most 32, at most 16 clients); its keys are servers (names from mcp.ini, separated by commas), token (a stored secret's name) and money (on or off)",
         error.SpeechOnlyModel => "api = gemini is for speech only for now ([desk] speak); a model needs a provider with api = anthropic or openai",
         error.BadPrivateModel => "[model] private_model = PROVIDER:MODEL, where PROVIDER is a preset or a [provider NAME] section with api = anthropic or openai (the provider's name is required here, so that a mistyped one is never read as a model of the default provider)",
@@ -807,6 +811,8 @@ fn workerLine(arena: std.mem.Allocator, workers: *std.ArrayList(Config.Worker), 
         if (l.value.len == 0 or l.value.len > 64) return error.BadWorker;
         for (l.value) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '-' or ch == '_' or ch == '.')) return error.BadWorker;
         if (std.mem.eql(u8, l.key, "auth")) w.auth = l.value else w.mode = l.value;
+    } else if (std.mem.eql(u8, l.key, "sandbox")) {
+        w.sandbox = parseBool(l.value) orelse return error.BadWorker;
     } else if (std.mem.eql(u8, l.key, "server")) {
         if (!mcp.validName(l.value)) return error.BadWorker;
         w.server = l.value;
@@ -2271,6 +2277,8 @@ test "workers_parse_and_one_without_a_command_is_refused" {
     try t.expectEqualStrings("grok.com", more.workers[0].auth);
     try t.expectEqualStrings("default", more.workers[0].mode);
     try t.expectError(error.BadWorker, parse(a, "[worker cc]\ncommand = x\nmode = two words\n"));
+    try t.expect((try parse(a, "[worker g]\ncommand = x\nsandbox = on\n")).workers[0].sandbox);
+    try t.expect(!(try parse(a, "[worker g]\ncommand = x\n")).workers[0].sandbox);
     const den = try parse(a, "[worker hermes]\nkind = den\nserver = den\nroom = work\nto = hermes\n");
     try t.expectEqual(Config.WorkerKind.den, den.workers[0].kind);
     try t.expectEqualStrings("work", den.workers[0].room);

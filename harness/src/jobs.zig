@@ -68,12 +68,18 @@ pub const State = struct {
     outside: []const []const u8 = &.{},
     /// Its end was handed to its conversation.
     told: bool = false,
+    /// A worker's session it ran in (the worker's own id for it), so a
+    /// later word can go on there; "": none.
+    session: []const u8 = "",
+    /// It goes on in `session` with its task as the next words (a `tell`
+    /// after another job ended), without the definition's instructions again.
+    follow: bool = false,
 };
 
 pub fn stateJson(a: Allocator, s: State) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.print(a, "{{\"v\":1,\"n\":{d},\"status\":\"{s}\",\"attempt\":{d}", .{ s.n, @tagName(s.status), s.attempt });
-    inline for (.{ "task", "agent", "by", "from", "conversation", "answer", "why" }) |f| {
+    inline for (.{ "task", "agent", "by", "from", "conversation", "answer", "why", "session" }) |f| {
         try out.print(a, ",\"{s}\":", .{f});
         try util.jsonString(&out, a, @field(s, f));
     }
@@ -81,7 +87,7 @@ pub fn stateJson(a: Allocator, s: State) ![]const u8 {
         try out.appendSlice(a, ",\"tools\":");
         try strings(&out, a, list);
     }
-    try out.print(a, ",\"strong\":{},\"private\":{},\"parent\":{d},\"rid\":{d},\"created\":{d},\"updated\":{d},\"ended\":{d},\"steps\":{d},\"told\":{},\"outside\":", .{ s.strong, s.private, s.parent, s.rid, s.created, s.updated, s.ended, s.steps, s.told });
+    try out.print(a, ",\"strong\":{},\"private\":{},\"parent\":{d},\"rid\":{d},\"created\":{d},\"updated\":{d},\"ended\":{d},\"steps\":{d},\"told\":{},\"follow\":{},\"outside\":", .{ s.strong, s.private, s.parent, s.rid, s.created, s.updated, s.ended, s.steps, s.told, s.follow });
     try strings(&out, a, s.outside);
     try out.appendSlice(a, "}\n");
     return out.items;
@@ -133,6 +139,8 @@ pub fn parseState(a: Allocator, text: []const u8) ?State {
     s.ended = nonNegative(jv.get(v, "ended"));
     s.steps = @intCast(@min(nonNegative(jv.get(v, "steps")), std.math.maxInt(u32)));
     s.told = jv.boolean(jv.get(v, "told")) orelse false;
+    s.session = jv.str(jv.get(v, "session")) orelse "";
+    s.follow = jv.boolean(jv.get(v, "follow")) orelse false;
     s.outside = (stringsOf(a, jv.get(v, "outside")) catch return null) orelse &.{};
     return s;
 }
@@ -239,8 +247,12 @@ test "a_jobs_state_is_written_and_read_back_whole" {
         .steps = 3,
         .outside = &.{"page example.com"},
         .told = false,
+        .session = "sess-9",
+        .follow = true,
     };
     const back = parseState(a, try stateJson(a, s)).?;
+    try t.expectEqualStrings("sess-9", back.session);
+    try t.expect(back.follow);
     try t.expectEqual(s.n, back.n);
     try t.expectEqual(Status.@"input-required", back.status);
     try t.expectEqual(@as(u32, 2), back.attempt);
