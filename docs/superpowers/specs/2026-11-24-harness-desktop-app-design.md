@@ -901,7 +901,18 @@ This section closes them. It is my call throughout, not the owner's (see
   breaks installs. **Call:** Settings is four tabs (Appearance,
   Personality, Voice, System); System only shows, since models, providers
   and mail need keys and checks that `config.ini`, `/setup` and
-  `harness secret add` already do.
+  `harness secret add` already do. **Call (later the same day, the owner:
+  "Go" to making it editable):** System changes what needs no key and no
+  sign-in: the default provider (one of those harness knows, not the
+  speech-only one), the agent's, helpers' and memory's models, and quiet
+  hours. `POST /desk/api/system` takes any of `provider`, `model`,
+  `worker_model`, `memory_model`, `quiet`; all are checked before anything
+  is written; the models go through the same code as `harness config set`
+  and a reload, quiet hours through `/quiet`'s switch. The page says
+  inline that messages go to the provider chosen and that a change applies
+  at once, and when the chosen provider has no key. Keys, mail, calendar
+  and new providers are not in the page: a key typed into a web page is
+  what `harness secret add` exists to avoid.
 
 - **Two themes, bright and dark, and "System" (2026-11-30).** The owner
   asked for a bright version and a smooth switch. **Call:** the choice is

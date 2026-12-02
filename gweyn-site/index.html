@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="en" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Gweyn Research</title>
+<meta name="description" content="Gweyn Research builds what people need to live with AI: agents that run on their own machines, the means to control them, and the tools to put them to work. Open source, MIT. Maker of Gweyn Harness, a personal agent that runs on your own computer.">
+<link rel="canonical" href="https://gweyn.si/">
+<meta name="color-scheme" content="light dark">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://gweyn.si/">
+<meta property="og:title" content="Gweyn Research">
+<meta property="og:description" content="The control layer between people and machine intelligence.">
+<meta property="og:image" content="https://gweyn.si/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+<script defer src="main.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="progress" data-progress aria-hidden="true"></div>
+
+<header class="top"><div class="frame bar">
+  <a class="mark" href="./" aria-label="Gweyn Research home"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M2 2h15l5 5v15H7l-5-5z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 9h-6v6h6v-3h-3" fill="none" stroke="currentColor" stroke-width="2"/></svg><b>Gweyn</b> Research</a>
+  <nav aria-label="Main">
+    <a href="#research">Research</a>
+    <a href="#releases">Releases</a>
+    <a href="#next">Next</a>
+    <a href="#harness">Harness</a>
+    <a href="#install">Install</a>
+    <a class="gh" href="https://github.com/Legatia/zigworks">GitHub</a>
+    <button type="button" class="theme" data-theme-toggle hidden>Dark</button>
+  </nav>
+</div></header>
+
+<main id="main">
+  <section class="frame hero">
+    <div class="lead">
+      <div class="pitch">
+        <h1>The control layer between people and machine intelligence.</h1>
+        <p class="lede">We build what people need to live with AI: agents that run on their own machines, the means to control them, and the tools to put them to work.</p>
+        <p class="actions">
+          <a class="button primary" href="#research">Research programme</a>
+          <a class="button" href="#releases">Releases</a>
+        </p>
+      </div>
+      <div class="figure"><canvas class="head" data-head aria-hidden="true"></canvas></div>
+    </div>
+    <dl class="evidence">
+      <div><dt>16</dt><dd>open-source projects, 5 with tagged releases</dd></div>
+      <div><dt>1,719</dt><dd>unit tests on harness, and 183 end-to-end checks, on macOS, Linux and Windows</dd></div>
+      <div><dt>12 to 160 ms</dt><dd>trigrep searching the Linux kernel, against ripgrep's 1.4 s</dd></div>
+      <div><dt>8 MB</dt><dd>harness, the whole agent, as one program</dd></div>
+    </dl>
+  </section>
+
+  <section class="frame block" id="thesis">
+    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
+    <p class="big">AI is arriving in every machine. Who it answers to is still open. We build so the answer is the person who owns it.</p>
+    <ul class="pillars">
+      <li><h3>Own it</h3><p>Your intelligence runs on the devices you already own, with your keys. Its memory and its log stay there, and the model behind it is the one you choose, local or hosted.</p></li>
+      <li><h3>Command it</h3><p>Everything it does passes a gate you set and lands in a log you can read. What can't be undone waits for your yes.</p></li>
+      <li><h3>Put it to work</h3><p>It operates your computer, your home, your car and your accounts, within the limits you gave it, while you get on with your life.</p></li>
+    </ul>
+  </section>
+
+  <section class="frame block" id="research">
+    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
+    <h2>Research programme</h2>
+    <p class="intro">Each line is a question and what we have built so far to answer it.</p>
+    <p class="legend"><span class="st rel">released</span> a tagged build <span class="st">source</span> in the repository, built from source</p>
+    <div class="lines">
+      <article class="line" id="r-operation">
+        <h3>Machine operation</h3>
+        <div><p class="q">Any computer a person can use, an agent should be able to use.</p><p>Most software has no API. We give agents a terminal they can read, a desktop with no monitor, sight that waits for a change instead of streaming screenshots, and hearing.</p></div>
+        <ul class="arts">
+          <li><a href="https://github.com/Legatia/zigworks/tree/main/headterm">headterm</a><span class="st rel">released 0.4.0</span></li>
+          <li><a href="https://github.com/Legatia/zigworks/tree/main/headdesk">headdesk</a><span class="st rel">released 0.1.0</span></li>
+          <li><a href="https://github.com/Legatia/zigworks/tree/main/headsight">headsight</a><span class="st rel">released 0.2.0</span></li>
+          <li><a href="https://github.com/Legatia/zigworks/tree/main/headsound">headsound</a><span class="st ">source</span></li>
+        </ul>
+      </article>
+      <article class="line" id="r-authority">
+        <h3>Delegated authority</h3>
+        <div><p class="q">An agent's power should be exactly what its owner granted, and checkable afterwards.</p><p>Every action through one gate and into one log. Keys the agent uses and never sees. Approval as one tap, and limits on how much and how often.</p></div>
+        <ul class="arts">
+          <li><a href="https://github.com/Legatia/zigworks/tree/main/harness">harness: the gate and the log</a><span class="st rel">released 0.4.1</span></li>
+          <li><a href="https://github.com/Legatia/zigworks/tree/main/keygate">keygate</a><span class="st ">source</span></li>
+        </ul>
+      </article>
+      <article class="line" id="r-local">
+        <h3>Local intelligence</h3>
+        <div><p class="q">Your agent should run on the devices you already own.</p><p>We start from hardware already on the market, before designing any of our own. Control stays on the device, and the thinking happens on the nearest machine you trust: this one, another you own, one your household shares, and only then a hosted model.</p></div>
+        <ul class="arts">
+          <li><a href="https://github.com/Legatia/zigworks/tree/main/harness">harness: one 8 MB program for macOS, Linux and Windows</a><span class="st rel">released 0.4.1</span></li>
+        </ul>
+      </article>
+      <article class="line" id="r-world">
+        <h3>The physical world</h3>
+        <div><p class="q">Locks, valves, cars and money, within limits a person set.</p><p>Tools that name each device and what may be done to it, ask a person before anything that can't be undone, and read the result back.</p></div>
+        <ul class="arts">
+          <li><a href="https://github.com/Legatia/zigworks/tree/main/homemcp">homemcp</a><span class="st ">source</span></li>
+          <li><a href="https://github.com/Legatia/zigworks/tree/main/carcloud">carcloud</a><span class="st ">source</span></li>
+          <li><a href="https://github.com/Legatia/zigworks/tree/main/canmcp">canmcp</a><span class="st ">source</span></li>
+          <li><a href="https://github.com/Legatia/zigworks/tree/main/mailmcp">mailmcp</a><span class="st ">source</span></li>
+          <li><a href="https://github.com/Legatia/zigworks/tree/main/calmcp">calmcp</a><span class="st ">source</span></li>
+          <li><a href="https://github.com/Legatia/zigworks/tree/main/paymcp">paymcp</a><span class="st ">source</span></li>
+          <li><a href="https://github.com/Legatia/zigworks/tree/main/blemcp">blemcp</a><span class="st ">source</span></li>
+          <li><a href="https://github.com/Legatia/zigworks/tree/main/smsmcp">smsmcp</a><span class="st ">source</span></li>
+        </ul>
+      </article>
+      <article class="line" id="r-presence">
+        <h3>Presence</h3>
+        <div><p class="q">An agent you live with has a face and a voice.</p><p>A live 3D head fitted to one photo in a few seconds, on the device, with the 52 standard expression shapes. The photo never leaves the machine.</p></div>
+        <ul class="arts">
+          <li><a href="#avatar">harness: the desk's avatar</a><span class="st rel">released 0.4.1</span></li>
+        </ul>
+      </article>
+      <article class="line" id="r-verification">
+        <h3>Model verification</h3>
+        <div><p class="q">Is the model you are served the model you were promised?</p><p>Checks of a served model through its API: whether the interface does what it accepts, and whether its token probabilities match a reference.</p></div>
+        <ul class="arts">
+          <li><a href="https://github.com/Legatia/zigworks/tree/main/llmcheck">llmcheck</a><span class="st ">source</span></li>
+        </ul>
+      </article>
+      <article class="line" id="r-retrieval">
+        <h3>Retrieval</h3>
+        <div><p class="q">Search that answers in milliseconds changes what an agent bothers to look up.</p><p>On the Linux kernel, trigrep answers in 12 to 160 ms against ripgrep's 1.4 s, and still sees every edit. harness ranks what it remembers by how often and how recently you bring it up.</p></div>
+        <ul class="arts">
+          <li><a href="https://github.com/Legatia/zigworks/tree/main/trigrep">trigrep</a><span class="st rel">released 0.4.0</span></li>
+          <li><a href="https://github.com/Legatia/zigworks/tree/main/harness">harness: memory</a><span class="st rel">released 0.4.1</span></li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <section class="frame block" id="releases">
+    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
+    <h2>Releases</h2>
+    <div class="tablewrap">
+    <table class="releases">
+      <thead><tr><th scope="col">Project</th><th scope="col">Version</th><th scope="col">Date</th><th scope="col">What it is</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><a href="https://github.com/Legatia/zigworks/releases/tag/harness-v0.4.1">harness</a></th><td>0.4.1</td><td><time>2026-11-27</time></td><td>A personal agent: desktop app, Telegram, one gate and one log</td></tr>
+        <tr><th scope="row"><a href="https://github.com/Legatia/zigworks/releases/tag/trigrep-v0.4.0">trigrep</a></th><td>0.4.0</td><td><time>2026-11-19</time></td><td>Indexed code search with ripgrep's flags and output</td></tr>
+        <tr><th scope="row"><a href="https://github.com/Legatia/zigworks/releases/tag/headterm-v0.4.0">headterm</a></th><td>0.4.0</td><td><time>2026-11-19</time></td><td>A terminal an agent can use</td></tr>
+        <tr><th scope="row"><a href="https://github.com/Legatia/zigworks/releases/tag/headdesk-v0.1.0">headdesk</a></th><td>0.1.0</td><td><time>2026-11-19</time></td><td>A desktop with no monitor, for agents on Linux</td></tr>
+        <tr><th scope="row"><a href="https://github.com/Legatia/zigworks/releases/tag/headsight-v0.2.0">headsight</a></th><td>0.2.0</td><td><time>2026-11-14</time></td><td>Waits for the screen, a window or the camera to change</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p class="fine">Eleven more projects are in the <a href="https://github.com/Legatia/zigworks">repository</a> and build from source. Everything is MIT licensed and written in Zig.</p>
+  </section>
+
+  <section class="frame block" id="next">
+    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
+    <h2>What we are building next</h2>
+    <p class="intro">Five problems we have not solved yet. None of this is released.</p>
+    <ul class="next">
+      <li><h3>Receipts</h3><p>A signed record of every action an agent takes: what was asked, under which grant, what was done, and what the system showed afterwards. Proof you can hand to someone else.</p><p class="on">Builds on the gate and the log in <a href="https://github.com/Legatia/zigworks/tree/main/harness">harness</a>.</p></li>
+      <li><h3>The router</h3><p>Decides, task by task, where the thinking happens: on this device, on another you own, on one your household shares, or on a hosted model with private details taken out first.</p><p class="on">Builds on <a href="https://github.com/Legatia/zigworks/tree/main/harness">harness</a>, one program on three systems.</p></li>
+      <li><h3>Personal memory models</h3><p>A small model trained on your own devices, on your own data. Larger models ask it questions and never read the data themselves.</p><p class="on">Builds on memory in <a href="https://github.com/Legatia/zigworks/tree/main/harness">harness</a>.</p></li>
+      <li><h3>Control from outside</h3><p>Operating a computer through its video output and USB, with nothing installed on it, so an agent can work on any machine a person can.</p><p class="on">Builds on <a href="https://github.com/Legatia/zigworks/tree/main/headterm">headterm</a>, <a href="https://github.com/Legatia/zigworks/tree/main/headdesk">headdesk</a> and <a href="https://github.com/Legatia/zigworks/tree/main/headsight">headsight</a>.</p></li>
+      <li><h3>Reach</h3><p>An agent that reaches what is not on the internet, and that you can reach from any phone. Bluetooth devices and texts through a phone you already own exist as source, tested against stand-ins only. Real devices are next, then phone calls that say in their first sentence that an AI is calling and for whom.</p><p class="on">Builds on <a href="https://github.com/Legatia/zigworks/tree/main/blemcp">blemcp</a> and <a href="https://github.com/Legatia/zigworks/tree/main/smsmcp">smsmcp</a>.</p></li>
+    </ul>
+  </section>
+
+  <section class="frame block" id="harness">
+    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
+    <h2>Gweyn Harness</h2>
+    <p class="intro">The programme in one product: a personal agent that runs on your own computer. A desktop app for macOS, Windows and Linux, with the same conversations in Telegram.</p>
+    <div class="desk" data-desk>
+      <div class="stage small">
+        <canvas class="head" data-head="desk" aria-hidden="true"></canvas>
+        <p class="status" aria-hidden="true"><span data-state>resting</span><span>harness 0.4.1</span></p>
+        <p class="tele" aria-hidden="true"><span data-mesh></span><span data-pose></span></p>
+        <span class="tick tl" aria-hidden="true"></span><span class="tick tr" aria-hidden="true"></span><span class="tick bl" aria-hidden="true"></span><span class="tick br" aria-hidden="true"></span>
+      </div>
+
+      <div class="talk">
+        <div class="scenes" role="tablist" aria-label="Example" data-scenes>
+          <button type="button" role="tab" aria-selected="true" data-scene="day">The day</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-scene="research">Research</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-scene="home">The home</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-scene="errands">Errands</button>
+        </div>
+        <ol class="log" data-log aria-live="polite">
+          <li class="you"><span class="who">you, 21:40</span><p>What does tomorrow hold?</p></li>
+          <li class="it"><span class="who">Alfie, 21:40</span><p>Dentist at 9:30; leave by 9:05. A parcel from the bookshop arrives before noon. The boiler's service is due this week: shall I book Friday at 10:00?</p></li>
+        </ol>
+        <div class="composer" aria-hidden="true"><span>Message</span><span class="send">Send</span></div>
+      </div>
+
+      <aside class="side" aria-label="Example side panel">
+        <h2 class="needs">Needs you</h2>
+        <p class="item" data-needs><span class="dot hot"></span>Boiler service: book Friday 10:00?</p>
+        <h2>Topics</h2>
+        <ul class="topics">
+          <li class="here"><b>Main</b><span>Open here</span></li>
+          <li class="news"><b>House search</b><span>3 flats shortlisted, viewing Thursday 17:00</span></li>
+          <li><b>Work</b><span>Invoice 2026-11 sent, 2 replies waiting</span></li>
+          <li><b>Health</b><span>Dentist tomorrow 9:30</span></li>
+        </ul>
+        <h2>Lately</h2>
+        <ul class="lately" data-lately>
+          <li><time>10:15</time>Booked the Thursday viewing</li>
+          <li><time>07:53</time>Sent the morning brief</li>
+        </ul>
+      </aside>
+    </div>
+    <p class="note">The desk app's layout, with examples: pick one and answer it. The head is the one every portrait is fitted onto.</p>
+    <h3 class="sub">What it does</h3>
+    <dl class="does">
+      <div><dt>Research</dt><dd>Reads the web, pages behind your logins and your files, and hands parts of a job to helpers that work in parallel.</dd></div>
+      <div><dt>The day</dt><dd>A morning brief on the topics you follow, today's events, when to leave, a note before a meeting, and an evening line on what tomorrow holds.</dd></div>
+      <div><dt>The home</dt><dd>With Home Assistant and a car on Smartcar: routines that ask with one tap before a lock or a valve, away mode, the doorbell, and alerts that go on to your household when you don't answer.</dd></div>
+      <div><dt>Errands</dt><dd>Shopping lists, an order proposed from a shop you set up and bought only when you tap, parcels, and reminders for the boiler's service and the car's insurance.</dd></div>
+      <div><dt>Standing work</dt><dd>Scheduled tasks, triggers on feeds, pages, folders and MCP servers, and workflows that wait for a time, an event or your approval.</dd></div>
+      <div><dt>Memory</dt><dd>Remembers what you bring up, keeps summaries by day, week and month, and can search every earlier turn. Quiet hours hold what isn't urgent for a digest.</dd></div>
+      <div><dt>Household</dt><dd>People you add can ask it too, in their own chat or a group, within what you allow.</dd></div>
+      <div><dt>Other agents</dt><dd>Uses MCP servers and saved skills, and is an MCP server itself for agents such as Claude Code and Hermes.</dd></div>
+    </dl>
+  </section>
+
+  <section class="frame block split" id="gate">
+    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
+    <div>
+      <h2>One gate, one log</h2>
+      <p>Every action the agent takes, and every action of its helpers, passes one gate and is written to one log you can check. Money tools ask every time.</p>
+      <ul class="facts">
+        <li><b>Where it runs</b>One program, about 8&nbsp;MB, on your machine. The desk's pages are served on 127.0.0.1 only.</li>
+        <li><b>Models</b>Your own key for Anthropic, OpenAI, OpenRouter or OpenCode Zen, any gateway in their formats, or a local server such as Ollama.</li>
+        <li><b>Keys</b>Kept in the macOS Keychain, the Windows Credential Manager, or a file only you can read.</li>
+        <li><b>What it is</b>The agent and each helper are files you can read and change.</li>
+      </ul>
+      <p class="warn">Your messages, and what is read to answer them, are sent to the model provider you choose. Voice notes are sent to the transcription provider you set.</p>
+    </div>
+    <figure class="flow">
+      <div class="scroll">
+      <svg viewBox="0 0 1064 290" role="img" aria-label="Telegram, the desk and triggers reach the agent. Everything the agent does passes the gate before it reaches the tools: shell, files, fetch, browse and search, MCP servers, and delegation to helpers. What helpers do passes the same gate. The gate writes to the action log. The agent uses models, memory and skills.">
+        <defs><marker id="arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L8,4 L0,8 z"/></marker></defs>
+        <path class="wire" d="M140,50 H175 V110 H208" marker-end="url(#arr)"/>
+        <path class="wire" d="M140,110 H208" marker-end="url(#arr)"/>
+        <path class="wire" d="M140,170 H175 V110 H208" marker-end="url(#arr)"/>
+        <path class="wire" d="M320,110 H388" marker-end="url(#arr)"/>
+        <path class="wire hot" d="M490,110 H558" marker-end="url(#arr)"/>
+        <path class="wire" d="M660,110 H700 V50 H738" marker-end="url(#arr)"/>
+        <path class="wire" d="M660,110 H738" marker-end="url(#arr)"/>
+        <path class="wire" d="M660,110 H700 V170 H738" marker-end="url(#arr)"/>
+        <path class="wire" d="M790,190 V228" marker-end="url(#arr)"/>
+        <path class="wire back" d="M740,250 H440 V132" marker-end="url(#arr)"/>
+        <path class="wire hot" d="M440,90 V58" marker-end="url(#arr)"/>
+        <path class="wire dim" d="M265,130 V190 H155 V228" marker-end="url(#arr)"/>
+        <path class="wire dim" d="M265,130 V228" marker-end="url(#arr)"/>
+        <path class="wire dim" d="M265,130 V190 H375 V228" marker-end="url(#arr)"/>
+        <g class="node"><rect x="20" y="30" width="120" height="40"/><text x="80" y="55">Telegram</text></g>
+        <g class="node"><rect x="20" y="90" width="120" height="40"/><text x="80" y="115">desk</text></g>
+        <g class="node"><rect x="20" y="150" width="120" height="40"/><text x="80" y="175">triggers</text></g>
+        <g class="node"><rect x="210" y="90" width="110" height="40"/><text x="265" y="115">agent</text></g>
+        <g class="node gate"><rect x="390" y="90" width="100" height="40"/><text x="440" y="115">gate</text></g>
+        <g class="node"><rect x="560" y="90" width="100" height="40"/><text x="610" y="115">tools</text></g>
+        <g class="node gate"><rect x="380" y="16" width="120" height="40"/><text x="440" y="41">action log</text></g>
+        <g class="node"><rect x="740" y="30" width="304" height="40"/><text x="892" y="55">shell, files, fetch, browse, search</text></g>
+        <g class="node"><rect x="740" y="90" width="140" height="40"/><text x="810" y="115">MCP servers</text></g>
+        <g class="node"><rect x="740" y="150" width="100" height="40"/><text x="790" y="175">delegate</text></g>
+        <g class="node"><rect x="740" y="230" width="100" height="40"/><text x="790" y="255">helpers</text></g>
+        <g class="node"><rect x="110" y="230" width="90" height="40"/><text x="155" y="255">models</text></g>
+        <g class="node"><rect x="220" y="230" width="90" height="40"/><text x="265" y="255">memory</text></g>
+        <g class="node"><rect x="330" y="230" width="90" height="40"/><text x="375" y="255">skills</text></g>
+      </svg>
+      </div>
+      <figcaption>How a request moves through harness. What helpers do passes the same gate.</figcaption>
+    </figure>
+  </section>
+
+  <section class="frame block split" id="avatar">
+    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
+    <div>
+      <h2>The avatar</h2>
+      <p>A live 3D head: a portrait projected onto a rigged head with the 52 standard expression shapes, so it blinks, looks about, breathes, nods and moves its mouth with the voice.</p>
+      <p>Give the desk a photo and it fits the head in its own window in a few seconds. The photo stays in your data folder.</p>
+    </div>
+    <div>
+      <h3>Personalities</h3>
+      <p>How it talks, its name and its portrait are a file. Three come with it, and you can write your own.</p>
+      <ul class="people">
+        <li><b>Alfie</b><span>Butler, default</span></li>
+        <li><b>Plain</b><span>Brief, the result first</span></li>
+        <li><b>Friend</b><span>Casual and warm</span></li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="frame block" id="install">
+    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
+    <h2>Install</h2>
+    <div class="install" data-tabs>
+      <div class="tablist" role="tablist" aria-label="System">
+        <button type="button" role="tab" id="t-mac" aria-selected="true" aria-controls="p-mac">macOS</button>
+        <button type="button" role="tab" id="t-win" aria-selected="false" aria-controls="p-win" tabindex="-1">Windows</button>
+        <button type="button" role="tab" id="t-linux" aria-selected="false" aria-controls="p-linux" tabindex="-1">Linux</button>
+        <button type="button" role="tab" id="t-cli" aria-selected="false" aria-controls="p-cli" tabindex="-1">Command line only</button>
+      </div>
+      <div class="tabpanel" role="tabpanel" id="p-mac" aria-labelledby="t-mac">
+        <p>macOS 12 and later, Apple Silicon and Intel. Open the zip and move the app to Applications; it sets harness up on its first start.</p>
+        <p><a class="button primary" href="https://github.com/Legatia/zigworks/releases/download/harness-v0.4.1/harness-desk-0.4.1-macos.zip">Download for macOS</a></p>
+        <p class="warn">Signed ad hoc, not notarized: on first run, System Settings › Privacy &amp; Security › Open Anyway.</p>
+      </div>
+      <div class="tabpanel" role="tabpanel" id="p-win" aria-labelledby="t-win" hidden>
+        <p>Windows 10 and 11, x86_64. Needs Microsoft's WebView2 Runtime.</p>
+        <p><a class="button primary" href="https://github.com/Legatia/zigworks/releases/download/harness-v0.4.1/harness-desk-0.4.1-windows.zip">Download for Windows</a></p>
+        <p class="warn">Not signed: on first run, “Windows protected your PC” › More info › Run anyway.</p>
+      </div>
+      <div class="tabpanel" role="tabpanel" id="p-linux" aria-labelledby="t-linux" hidden>
+        <p>Linux, x86_64. Needs GTK 3 and WebKitGTK 4.1 from the system.</p>
+        <p><a class="button primary" href="https://github.com/Legatia/zigworks/releases/download/harness-v0.4.1/harness-desk-0.4.1-linux-x86_64.tar.gz">Download for Linux</a></p>
+      </div>
+      <div class="tabpanel" role="tabpanel" id="p-cli" aria-labelledby="t-cli" hidden>
+        <p>harness alone, for macOS (Apple Silicon), Linux (x86_64, arm64) and Windows (x86_64), from the <a href="https://github.com/Legatia/zigworks/releases/tag/harness-v0.4.1">0.4.1 release</a>. With your own Anthropic key:</p>
+        <div class="cmd"><pre><code id="c-cli">harness init
+harness config set model.provider anthropic model.model claude-haiku-5-5 model.memory_model claude-haiku-4-5 model.worker_model claude-haiku-4-5
+harness secret add anthropic
+harness run</code></pre><button type="button" class="copy" data-copy="c-cli">Copy</button></div>
+      </div>
+      <p class="fine">Every file has a <code>.sha256</code> beside it on the <a href="https://github.com/Legatia/zigworks/releases/tag/harness-v0.4.1">release page</a>.</p>
+    </div>
+
+    <div class="state">
+      <h3>State of 0.4.1</h3>
+      <p>Early. <span data-count="1719">1,719</span> unit tests and an end-to-end script of <span data-count="183">183</span> checks run on macOS, Linux and Windows, against stand-ins for Telegram, the model providers, Home Assistant, Smartcar, mail and calendar. It has had one day's use with a real model, and has not yet run against a real Telegram bot, home, car, shop or mail server.</p>
+      <p><a href="https://github.com/Legatia/zigworks/blob/main/harness/README.md">The README says what is and isn't tested</a></p>
+    </div>
+  </section>
+</main>
+
+<footer class="frame foot">
+  <a class="mark" href="./"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M2 2h15l5 5v15H7l-5-5z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 9h-6v6h6v-3h-3" fill="none" stroke="currentColor" stroke-width="2"/></svg><b>Gweyn</b> Research</a>
+  <nav aria-label="Footer">
+    <a href="https://github.com/Legatia/zigworks">Source</a>
+    <a href="https://github.com/Legatia/zigworks/releases">Releases</a>
+    <a href="https://github.com/Legatia/zigworks/issues">Issues</a>
+    <a href="https://github.com/Legatia/zigworks/blob/main/harness/LICENSE">MIT licence</a>
+    <a href="head-NOTICE.txt">The head: ICT-FaceKit, MIT</a>
+  </nav>
+</footer>
+</body>
+</html>
