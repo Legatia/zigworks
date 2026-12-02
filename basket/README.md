@@ -3,7 +3,7 @@
 Trading rules for tokenized stocks and for perp markets on Solana, tried
 on past prices before they trade anything.
 
-This version (0.2.0) is the backtester. It only reads prices and prints a
+This version (0.3.0) is the backtester. It only reads prices and prints a
 comparison. It holds no key, signs nothing and trades nothing. Paper
 trading and a wallet come later (see
 `docs/superpowers/specs/2026-12-01-harness-basket-design.md`).
@@ -128,26 +128,40 @@ test assumes.
 ## Perp markets
 
 ```
-basket fetch examples/perps/crypto.ini     # hourly candles from the perp venue
+basket fetch examples/perps/crypto.ini     # hourly candles and funding from the venue
 basket backtest examples/perps/crypto.ini  # each rule against holding long
 ```
 
-`fetch` reads Pacifica's public API (a perp venue on Solana; no key),
-3,900 hours a request, back to the market's first hour. Which Solana
-venues list which markets, with their open interest and funding, is in
-CoinGecko's derivatives endpoints (`/derivatives/exchanges/{id}`).
+`fetch` reads the venue's public API (no key) and writes `NAME.csv` and
+`NAME.funding.csv` for each market:
+
+- **`venue = pacifica`:** a perp venue on Solana. Candles and hourly
+  funding back to each market's first hour (BTC: June 2025).
+- **`venue = binance`:** Binance's futures API, for six years of the
+  same markets, to see a rule in rising, falling and sideways years.
+  It is a second source of history, not where anything would trade.
+
+Which Solana venues list which markets, with their open interest and
+funding, is in CoinGecko's derivatives endpoints
+(`/derivatives/exchanges/{id}`).
 
 ```
 [perp]
+venue = pacifica
 start = 10000
-fee_bps = 5          ; paid on every change of a position
-funding_apr = 0.11   ; what a long pays a year; a short receives it
+fee_bps = 4          ; the venue's taker fee, first tier (0.040%)
+slippage_bps = 2     ; added to the fee: half the spread and the book's depth
+funding_apr = 0.11   ; used only for hours with no funding history
 max_leverage = 2     ; all positions together, as a multiple of the account
 deadband = 0.03      ; a position this close to its target is left
 weekends = yes       ; crypto: the rules decide on every day
 
 [trend]
 days = 40
+
+[walk]               ; the trend rule with its days picked as it goes
+lookback_days = 180  ; from how the candidates did over this stretch
+every_days = 30      ; picked again this often
 
 [drift]              ; as above; `add` is the position's size
 on = no
@@ -159,8 +173,24 @@ size = 0.5           ; each side, as a share of the account
 [market BTC]
 weight = 0.3333      ; the position's size when a rule is in it
 symbol = BTC         ; the venue's name for the market
-liquidity = 0        ; 0: only the fee is counted
+max_leverage = 50    ; the venue's limit: sets the maintenance margin
+liquidity = 0        ; 0: no price impact beyond the slippage
 ```
+
+What a run counts:
+
+- **Fee and slippage** on every change of a position. An order under
+  $10 isn't sent.
+- **Funding as the venue charged it,** payment by payment, from the
+  funding file. A long pays a positive rate and a short receives it.
+- **Liquidation.** Each hour the account is valued at the hour's worst
+  prices (a long at the low, a short at the high). Under the
+  maintenance margin (half of 1/max_leverage of each position, as
+  Pacifica defines it), everything is closed at those prices and the
+  venue's fee comes off (0.75% of the positions, or 40% of the
+  maintenance margin if that is more).
+- **No hindsight in a decision:** made at an hour's close, traded at the
+  next hour's open.
 
 The rules:
 
@@ -168,59 +198,109 @@ The rules:
 - **trend long/short:** each day at 15:00 New York, a market over its
   average price is long at its weight, one under it is short. "Long
   only" and "short only" leave the other side empty.
+- **trend, days picked:** the same rule, but every month it takes the
+  average (10, 20, 40, 80 or 160 days) that did best over the six
+  months before. This is the test of whether a good setting can be
+  found in advance.
 - **drift long/short:** stock markets only. At 04:00 New York, a market
   up more than the threshold since 20:00 is bought and one down more is
   shorted; both are closed at 11:00.
 - **strong/weak pair:** each Monday, long the market that rose most over
   the stretch and short the one that rose least, the same size each.
 
-A run whose account reaches zero ends there.
-
 ### Results (2026-12-02)
 
-`examples/perps/crypto.ini`: BTC, ETH and SOL, 10 Jun 2025 to 2 Dec
-2026, hourly, $10,000. Prices fell through most of it.
+All with $10,000, hourly, the costs above, real funding.
+
+**Six years** (`examples/perps/crypto-long.ini`: BTC, ETH and SOL on
+Binance futures, 14 Sep 2020 to 2 Dec 2026):
+
+| | Return | Largest fall | Trades | Fees | Funding paid |
+|---|---|---|---|---|---|
+| hold long | -100% (liquidated in 2022) | -100% | 3 | $6 | $50,086 |
+| trend long/short, 40 days | +1,540% | -71.73% | 1,250 | $11,962 | $24,652 |
+| trend long only | +2,105% | -59.94% | 620 | $11,028 | $82,539 |
+| trend short only | -32.28% | -74.76% | 1,087 | $596 | -$683 |
+| trend, days picked | -45.09% | -84.77% | 1,323 | $1,795 | $3,270 |
+| strong/weak pair | +151.41% | -53.12% | 625 | $3,274 | $4,621 |
+
+The trend rule, long and short, year by year and by the length of its
+average:
+
+| Days | Whole | Largest fall | 2020 | 2021 | 2022 | 2023 | 2024 | 2025 | 2026 |
+|---|---|---|---|---|---|---|---|---|---|
+| 10 | +106% | -54% | -11% | +65% | +19% | +46% | -24% | -47% | +4% |
+| 20 | +228% | -69% | +35% | +135% | +25% | +19% | +20% | -24% | +29% |
+| 40 | +1,540% | -72% | +17% | +279% | -16% | +65% | +6% | +40% | +79% |
+| 80 | +46% | -82% | +30% | +140% | -5% | -18% | -27% | +35% | +52% |
+| 160 | +27% | -69% | 0% | +34% | +76% | -9% | -2% | -10% | +38% |
+| picked as it goes | -45% | -85% | 0% | +37% | -48% | +1% | -36% | +6% | +13% |
+
+- **Every fixed length ended ahead, but by very different amounts,** and
+  each had losing years. The 40-day result is the best of five, seen
+  afterwards.
+- **Picking the length as it goes lost money.** The rule that did best
+  over the last six months was not the one that did best next. So the
+  40-day figure is not something that could have been chosen in advance.
+- **The falls are too large to live with:** between 54% and 85% from a
+  high, at positions no larger than the account. A real account would
+  need much smaller positions.
+- **Most of the gain was the long side in 2021 and 2023.** Short only
+  lost over the six years; it earned in 2022, 2025 and 2026.
+- **Funding is a larger cost than fees.** Counting it as charged took
+  the 40-day result from +3,011% to +1,540%.
+- **Holding a perp long is not holding the coin:** it grew tenfold in
+  2021 and was liquidated in 2022 after paying $50,086 of funding.
+
+**The Solana venue, 18 months** (`examples/perps/crypto.ini`: Pacifica,
+10 Jun 2025 to 2 Dec 2026, a falling market):
 
 | | Return | Largest fall | Trades | First half | Second half |
 |---|---|---|---|---|---|
-| hold long | -59.85% | -74.48% | 3 | -45.98% | -22.16% |
-| trend long/short | +89.28% | -29.38% | 264 | +24.67% | +49.40% |
-| trend long only | -0.60% | -32.81% | 110 | -14.13% | +15.76% |
-| trend short only | +87.94% | -23.26% | 253 | +44.84% | +27.69% |
-| strong/weak pair | +12.81% | -18.45% | 138 | +13.75% | -1.13% |
+| hold long | -54.44% | -70.48% | 3 | -43.37% | -17.23% |
+| trend long/short | +84.21% | -29.83% | 265 | +21.03% | +49.72% |
+| trend long only | +2.16% | -31.28% | 110 | -14.01% | +18.81% |
+| trend short only | +78.67% | -25.06% | 253 | +40.42% | +25.17% |
+| trend, days picked | +15.70% | -39.44% | 195 | +17.77% | -3.65% |
+| strong/weak pair | +11.29% | -19.05% | 139 | +12.29% | -1.10% |
 
-- **The trend rule earned in both halves,** and with other settings too:
-  +21.59% with a 20-day average, +58.03% with 80 days, +75.15% with the
-  fee tripled to 15 bps.
-- **Nearly all of it came from the short side.** The market fell 60%;
-  a rule that can be short in a fall is what this shows. Long only, the
-  same rule ended where it began. What it does in a rising or a
-  sideways market, this history can't say.
-- **It still fell 29% from a high** on the way.
+It agrees with the same months of the six-year run: the rule earned by
+being short while prices fell.
 
-`examples/perps/stocks.ini`: NVDA and TSLA, 15 Jan to 2 Dec 2026.
+**Stock perps** (`examples/perps/stocks.ini`: NVDA and TSLA on
+Pacifica, 15 Jan to 2 Dec 2026):
 
 | | Return | Largest fall | Trades | First half | Second half |
 |---|---|---|---|---|---|
-| hold long | -20.29% | -42.42% | 2 | -7.47% | -11.38% |
-| trend long/short | -23.97% | -41.81% | 88 | +6.08% | -29.81% |
-| drift long/short | +11.38% | -11.98% | 195 | -2.90% | +14.63% |
-| drift long only | +16.31% | -6.94% | 102 | +6.07% | +9.74% |
-| strong/weak pair | +4.40% | -18.56% | 55 | -10.78% | +10.37% |
+| hold long | -12.25% | -39.62% | 2 | +0.59% | -11.41% |
+| trend long/short | -25.70% | -41.92% | 85 | +3.54% | -29.77% |
+| trend, days picked | -24.80% | -38.44% | 54 | | |
+| drift long/short | +9.94% | -12.71% | 195 | -3.85% | +14.25% |
+| drift long only | +15.58% | -7.06% | 102 | +5.74% | +9.40% |
+| strong/weak pair | +4.70% | -18.77% | 56 | -10.88% | +10.80% |
 
 - **The trend rule lost** on these two stocks.
 - **The drift rule, long side only, was ahead in both halves.** But
   three of its 51 trades made almost all of it (the largest: +24% on
   23 Nov, when NVDA jumped before the open). Without those three, the
   rest add up to about +2%. That is too few trades to call it a rule.
-- **Shorting off-hours falls lost** in the first half.
 
-Not checked: the venue's real fee (5 bps is a guess), funding hour by
-hour (a flat 11% a year is used; the venue showed 0.00125% an hour on
-2 Dec), and liquidations inside an hour. The stock markets are small:
-about $0.2M of open interest each, $10,000 an hour traded in NVDA. The
-price a trade moves is set from one look at the order book (0.03% for
-$5,000 of NVDA at 04:16 New York on 2 Dec).
+### What the simulation still leaves out
+
+- **Fills at the next hour's open.** A real order is filled some seconds
+  after the decision, at the book's price then.
+- **Slippage is one number** (2 bps), from one look at the order book
+  (0.03% for $5,000 of NVDA at 04:16 New York on 2 Dec). In a fast
+  market it is more.
+- **Liquidation is all at once** at the hour's worst prices, as if every
+  market hit its worst at the same moment. The venue closes in steps and
+  may leave part of a position; the test is the harsher of the two.
+- **The six-year history is another venue's.** Its prices follow the
+  same coins, but its funding is its own, paid every eight hours.
+- **A venue that stops,** a wrong oracle price, a bug in a program: none
+  of that is in past candles.
+- **The stock markets are small:** about $0.2M of open interest each,
+  $10,000 an hour traded in NVDA.
 
 ## Tests
 

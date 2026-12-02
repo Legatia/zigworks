@@ -39,8 +39,12 @@ printf '[basket]\nband = 7\n[token AAA]\nweight = 0.5\n' >"$T/bad.ini"
 check "a bad line in the basket file is named" '"$B" check "$T/bad.ini" >/dev/null 2>"$T/e"; [ $? -eq 1 ] && grep -q "line 2" "$T/e"'
 check "the example basket reads" '"$B" check examples/stocks/basket.ini | grep -q "^USDC: 15.0%"'
 printf '[perp]\nstart = 1000\n[trend]\ndays = 2\n[pair]\ndays = 2\n[market AAA]\nweight = 0.5\nsymbol = AAA\n[market BBB]\nweight = 0.5\nsymbol = BBB\ndrift = no\n' >"$T/p.ini"
-check "check reads a perp file" '"$B" check "$T/p.ini" >"$T/o" && grep -q "^AAA: 50.0% of the account" "$T/o" && grep -q "^perp markets: fee 5.0 bps a trade, funding 11.0% a year" "$T/o"'
-check "backtest of a perp file compares long and short rules" '"$B" backtest "$T/p.ini" >"$T/o" && grep -q "^hold long  *+" "$T/o" && grep -q "^trend long/short" "$T/o" && grep -q "^trend short only" "$T/o" && grep -q "^strong/weak pair" "$T/o" && grep -q "paid by longs to shorts" "$T/o"'
+check "check reads a perp file" '"$B" check "$T/p.ini" >"$T/o" && grep -q "^AAA: 50.0% of the account" "$T/o" && grep -q "^perp markets at pacifica: 6.0 bps a trade (fee 4.0, slippage 2.0)" "$T/o"'
+check "backtest of a perp file compares long and short rules" '"$B" backtest "$T/p.ini" >"$T/o" && grep -q "^hold long  *+" "$T/o" && grep -q "^trend long/short" "$T/o" && grep -q "^trend short only" "$T/o" && grep -q "^strong/weak pair" "$T/o" && grep -q "^trend, days picked" "$T/o" && grep -q "paid by longs to shorts (no funding file was found)" "$T/o"'
+printf 'ts,rate\n1780275602,0.001\n' >"$T/data/AAA.funding.csv"
+check "a funding file beside the candles is used" '"$B" backtest "$T/p.ini" >"$T/o" && grep -q "history (1 payments read)" "$T/o"'
+printf 'ts,rate\n1780275602,nonsense\n' >"$T/data/BBB.funding.csv"
+check "a broken funding file is named" '"$B" backtest "$T/p.ini" >/dev/null 2>"$T/e"; [ $? -eq 1 ] && grep -q "BBB.funding.csv isn.t a file of funding payments" "$T/e"; rm "$T/data/BBB.funding.csv"'
 check "the example perp files read" '"$B" check examples/perps/crypto.ini | grep -q "every day" && "$B" check examples/perps/stocks.ini | grep -q "weekdays"'
 [ $fail -eq 0 ] && echo "all ok ($n checks)"
 exit $fail

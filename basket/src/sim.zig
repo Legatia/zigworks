@@ -35,9 +35,27 @@ pub const Grid = struct {
     sma: [][]f64,
     /// The hourly move (rms) over the volatility window; 0 until a week is there.
     vol: [][]f64,
+    high: [][]f64,
+    low: [][]f64,
+    /// The sum of every close up to and with this hour, for an average over any window.
+    psum: [][]f64,
+    /// Funding paid in this hour, as a share of a position; NaN: not known.
+    fund: [][]f64,
+
+    /// The average close of the `w` hours ending with `t`; 0 before there are `w`.
+    pub fn average(g: *const Grid, t: usize, i: usize, w: usize) f64 {
+        if (w == 0 or t + 1 < w) return 0;
+        const before: f64 = if (t >= w) g.psum[t - w][i] else 0;
+        return (g.psum[t][i] - before) / @as(f64, @floatFromInt(w));
+    }
 };
 
 pub fn grid(a: std.mem.Allocator, cfg: *const Config, series: []const []const Candle) !Grid {
+    return gridFunded(a, cfg, series, null);
+}
+
+/// As `grid`, with each market's funding payments put on the timeline.
+pub fn gridFunded(a: std.mem.Allocator, cfg: *const Config, series: []const []const Candle, funding: ?[]const []const config.Fund) !Grid {
     const n = series.len;
     var start: i64 = 0;
     var end: i64 = 0;
@@ -55,6 +73,10 @@ pub fn grid(a: std.mem.Allocator, cfg: *const Config, series: []const []const Ca
         .close = try a.alloc([]f64, hours),
         .sma = try a.alloc([]f64, hours),
         .vol = try a.alloc([]f64, hours),
+        .high = try a.alloc([]f64, hours),
+        .low = try a.alloc([]f64, hours),
+        .psum = try a.alloc([]f64, hours),
+        .fund = try a.alloc([]f64, hours),
     };
     const at = try a.alloc(usize, n);
     const last = try a.alloc(f64, n);
@@ -77,16 +99,27 @@ pub fn grid(a: std.mem.Allocator, cfg: *const Config, series: []const []const Ca
         g.close[t] = try a.alloc(f64, n);
         g.sma[t] = try a.alloc(f64, n);
         g.vol[t] = try a.alloc(f64, n);
+        g.high[t] = try a.alloc(f64, n);
+        g.low[t] = try a.alloc(f64, n);
+        g.psum[t] = try a.alloc(f64, n);
+        g.fund[t] = try a.alloc(f64, n);
         for (series, 0..) |s, i| {
             while (at[i] < s.len and s[at[i]].ts < ts) at[i] += 1;
             if (at[i] < s.len and s[at[i]].ts == ts) {
-                g.open[t][i] = s[at[i]].o;
-                g.close[t][i] = s[at[i]].c;
+                const c = s[at[i]];
+                g.open[t][i] = c.o;
+                g.close[t][i] = c.c;
+                g.high[t][i] = @max(c.h, @max(c.o, c.c));
+                g.low[t][i] = @min(if (c.l > 0) c.l else c.o, @min(c.o, c.c));
             } else {
                 g.open[t][i] = last[i];
                 g.close[t][i] = last[i];
+                g.high[t][i] = last[i];
+                g.low[t][i] = last[i];
             }
             last[i] = g.close[t][i];
+            g.psum[t][i] = g.close[t][i] + (if (t > 0) g.psum[t - 1][i] else 0);
+            g.fund[t][i] = std.math.nan(f64);
 
             sum[i] += g.close[t][i];
             if (t >= sma_w) sum[i] -= g.close[t - sma_w][i];
@@ -104,6 +137,15 @@ pub fn grid(a: std.mem.Allocator, cfg: *const Config, series: []const []const Ca
             g.vol[t][i] = if (have >= 168) @sqrt(@max(sq[i], 0) / @as(f64, @floatFromInt(have))) else 0;
         }
     }
+    if (funding) |all| for (all, 0..) |list, i| {
+        if (i >= n) break;
+        for (list) |f| {
+            const hour = @divFloor(f.ts, 3600) * 3600;
+            if (hour < start or hour > end) continue;
+            const t: usize = @intCast(@divFloor(hour - start, 3600));
+            g.fund[t][i] = f.rate + (if (std.math.isNan(g.fund[t][i])) 0 else g.fund[t][i]);
+        }
+    };
     return g;
 }
 
@@ -114,7 +156,7 @@ const Order = struct { i: usize, buy: bool, x: f64, tag: Tag };
 /// a pool of `liquidity` USD.
 pub fn swapCost(cfg: *const Config, notional: f64, liquidity: f64) f64 {
     const impact = if (liquidity > 0) notional * notional / liquidity else 0;
-    return notional * cfg.fee_bps / 10_000 + impact;
+    return notional * (cfg.fee_bps + cfg.slippage_bps) / 10_000 + impact;
 }
 
 /// Runs hours `from` up to `to` of the grid.

@@ -4,6 +4,12 @@ const ini = @import("ini.zig");
 
 pub const Candle = struct { ts: i64, o: f64, h: f64, l: f64, c: f64, v: f64 };
 
+/// One funding payment of a perp market: the share of a position's size a
+/// long paid (a short received) at `ts`.
+pub const Fund = struct { ts: i64, rate: f64 };
+
+pub const Venue = enum { pacifica, binance };
+
 pub const Token = struct {
     name: []const u8,
     /// Share of the basket, 0 to 1. What the tokens leave is USDC.
@@ -16,6 +22,13 @@ pub const Token = struct {
     drift: bool = true,
     /// In a perp file: the market's symbol at the venue, as in NVDA.
     symbol: []const u8 = "",
+    /// The most the venue lends on this market. The margin that must stay
+    /// behind a position is half of 1/max_leverage of its size.
+    max_leverage: f64 = 10,
+
+    pub fn maintenance(t: *const Token) f64 {
+        return 0.5 / t.max_leverage;
+    }
 };
 
 pub const Config = struct {
@@ -56,6 +69,18 @@ pub const Config = struct {
     deadband: f64 = 0.03,
     /// Markets that trade at weekends too (crypto): rules decide on every day.
     weekends: bool = false,
+    /// Added to the fee on every trade: half the spread and the book's depth.
+    slippage_bps: f64 = 0,
+    /// Where `fetch` reads candles and funding.
+    venue: Venue = .pacifica,
+    /// The least a liquidation takes, as a share of the positions closed.
+    liquidation_fee: f64 = 0.0075,
+
+    /// Walk-forward: the trend rule's days are picked again every
+    /// `walk_every_days` from the `walk_lookback_days` before.
+    walk_on: bool = true,
+    walk_lookback_days: u32 = 180,
+    walk_every_days: u32 = 30,
 
     pair_on: bool = true,
     pair_days: u32 = 20,
@@ -144,7 +169,8 @@ pub fn parse(a: std.mem.Allocator, text: []const u8, problem: *Problem) !Config 
         } else if (eq(u8, e.section, "perp")) {
             if (!cfg.perp) {
                 cfg.perp = true;
-                cfg.fee_bps = 5;
+                cfg.fee_bps = 4;
+                cfg.slippage_bps = 2;
             }
             if (eq(u8, k, "start")) {
                 if (amount(v)) |x| if (x > 0) {
@@ -172,6 +198,21 @@ pub fn parse(a: std.mem.Allocator, text: []const u8, problem: *Problem) !Config 
                     cfg.deadband = x;
                     ok = true;
                 }
+            } else if (eq(u8, k, "slippage_bps")) {
+                if (amount(v)) |x| if (x <= 1000) {
+                    cfg.slippage_bps = x;
+                    ok = true;
+                };
+            } else if (eq(u8, k, "liquidation_fee")) {
+                if (share(v)) |x| {
+                    cfg.liquidation_fee = x;
+                    ok = true;
+                }
+            } else if (eq(u8, k, "venue")) {
+                if (std.meta.stringToEnum(Venue, v)) |x| {
+                    cfg.venue = x;
+                    ok = true;
+                }
             } else if (eq(u8, k, "weekends")) {
                 if (yes(v)) |x| {
                     cfg.weekends = x;
@@ -182,6 +223,23 @@ pub fn parse(a: std.mem.Allocator, text: []const u8, problem: *Problem) !Config 
                     cfg.pages = x;
                     ok = true;
                 };
+            }
+        } else if (eq(u8, e.section, "walk")) {
+            if (eq(u8, k, "on")) {
+                if (yes(v)) |x| {
+                    cfg.walk_on = x;
+                    ok = true;
+                }
+            } else if (eq(u8, k, "lookback_days")) {
+                if (count(v)) |x| {
+                    cfg.walk_lookback_days = x;
+                    ok = true;
+                }
+            } else if (eq(u8, k, "every_days")) {
+                if (count(v)) |x| {
+                    cfg.walk_every_days = x;
+                    ok = true;
+                }
             }
         } else if (eq(u8, e.section, "pair")) {
             if (eq(u8, k, "on")) {
@@ -284,6 +342,11 @@ pub fn parse(a: std.mem.Allocator, text: []const u8, problem: *Problem) !Config 
                     t.pool = v;
                     ok = true;
                 }
+            } else if (eq(u8, k, "max_leverage")) {
+                if (amount(v)) |x| if (x >= 1 and x <= 200) {
+                    t.max_leverage = x;
+                    ok = true;
+                };
             } else if (eq(u8, k, "symbol")) {
                 if (nameOk(v)) {
                     t.symbol = v;
@@ -376,7 +439,9 @@ test "a_perp_file_is_read" {
         \\symbol = BTC
     , &p);
     try testing.expect(cfg.perp and cfg.weekends);
-    try testing.expectEqual(@as(f64, 5), cfg.fee_bps);
+    try testing.expectEqual(@as(f64, 4), cfg.fee_bps);
+    try testing.expectEqual(@as(f64, 2), cfg.slippage_bps);
+    try testing.expectEqual(@as(f64, 0.05), cfg.tokens[0].maintenance());
     try testing.expectEqual(@as(f64, 0.08), cfg.funding_apr);
     try testing.expectEqual(@as(u32, 10), cfg.pair_days);
     try testing.expectEqualStrings("BTC", cfg.tokens[0].symbol);

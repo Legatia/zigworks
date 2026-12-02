@@ -9,6 +9,7 @@ const store = @import("store.zig");
 const fetch = @import("fetch.zig");
 const sim = @import("sim.zig");
 const perp = @import("perp.zig");
+const venue = @import("venue.zig");
 
 const usage =
     \\usage: basket check FILE.ini                 read the file and say what it holds
@@ -58,7 +59,7 @@ pub fn main(init: std.process.Init) !u8 {
         for (cfg.tokens) |t| {
             try o.print(a, "{s}: {d:.1}% of the account{s}{s}\n", .{ t.name, t.weight * 100, if (t.symbol.len == 0) ", no symbol to fetch by" else "", if (t.drift) "" else ", no drift trades" });
         }
-        try o.print(a, "perp markets: fee {d:.1} bps a trade, funding {d:.1}% a year, at most {d:.1}x the account, {s}\n", .{ cfg.fee_bps, cfg.funding_apr * 100, cfg.max_leverage, if (cfg.weekends) "every day" else "weekdays" });
+        try o.print(a, "perp markets at {s}: {d:.1} bps a trade (fee {d:.1}, slippage {d:.1}), funding {d:.1}% a year where no history is read, at most {d:.1}x the account, {s}\n", .{ @tagName(cfg.venue), cfg.fee_bps + cfg.slippage_bps, cfg.fee_bps, cfg.slippage_bps, cfg.funding_apr * 100, cfg.max_leverage, if (cfg.weekends) "every day" else "weekdays" });
         try o.print(a, "trend {s} ({d} days), drift {s}, pair {s} ({d} days)\n", .{ onOff(cfg.trend_on), cfg.trend_days, onOff(cfg.drift_on), onOff(cfg.pair_on), cfg.pair_days });
         try out(io, o.items);
         return 0;
@@ -91,7 +92,9 @@ pub fn main(init: std.process.Init) !u8 {
             }
             const file = try candleFile(a, data_dir, t.name);
             var failure: fetch.Failure = .{};
-            const fetched = if (cfg.perp)
+            const fetched = if (cfg.perp and cfg.venue == .binance)
+                venue.binanceCandles(init.gpa, a, io, t.symbol, now, cfg.pages, &failure)
+            else if (cfg.perp)
                 fetch.perp(init.gpa, a, io, t.symbol, now, cfg.pages, &failure)
             else
                 fetch.pool(init.gpa, a, io, src, cfg.network, t.pool, cfg.pages, &failure);
@@ -114,6 +117,33 @@ pub fn main(init: std.process.Init) !u8 {
             const note = if (failure.why.len > 0) try std.fmt.allocPrint(a, " (stopped early: {s})", .{failure.why}) else "";
             try out(io, try std.fmt.allocPrint(a, "{s}: {d} hours in {s}{s}\n", .{ t.name, merged.len, file, note }));
             if (failure.why.len > 0) bad = 1;
+            if (!cfg.perp) continue;
+
+            // The market's funding payments, beside its candles.
+            const ffile = try fundingFile(a, data_dir, t.name);
+            var ffailure: fetch.Failure = .{};
+            const funded = if (cfg.venue == .binance)
+                venue.binanceFunding(init.gpa, a, io, t.symbol, now, cfg.pages, &ffailure)
+            else
+                venue.pacificaFunding(init.gpa, a, io, t.symbol, cfg.pages, &ffailure);
+            const fgot = funded catch |e| {
+                if (e == error.OutOfMemory) return e;
+                try out(io, try std.fmt.allocPrint(a, "{s}: funding not fetched: {s}\n", .{ t.name, if (ffailure.why.len > 0) ffailure.why else @errorName(e) }));
+                bad = 1;
+                continue;
+            };
+            var fall: std.ArrayList(config.Fund) = .empty;
+            try fall.appendSlice(a, fgot);
+            if (Io.Dir.cwd().readFileAlloc(io, ffile, a, .limited(256 << 20))) |old| {
+                try fall.appendSlice(a, store.parseFunding(a, old) catch &.{});
+            } else |_| {}
+            const fmerged = store.sortedFunding(fall.items);
+            Io.Dir.cwd().writeFile(io, .{ .sub_path = ffile, .data = try store.renderFunding(a, fmerged) }) catch |e| {
+                return fail(io, try std.fmt.allocPrint(a, "basket: {s} can't be written ({s})\n", .{ ffile, @errorName(e) }), 1);
+            };
+            const fnote = if (ffailure.why.len > 0) try std.fmt.allocPrint(a, " (stopped early: {s})", .{ffailure.why}) else "";
+            try out(io, try std.fmt.allocPrint(a, "{s}: {d} funding payments in {s}{s}\n", .{ t.name, fmerged.len, ffile, fnote }));
+            if (ffailure.why.len > 0) bad = 1;
         }
         return bad;
     }
@@ -131,7 +161,19 @@ pub fn main(init: std.process.Init) !u8 {
         };
         if (series[i].len == 0) return fail(io, try std.fmt.allocPrint(a, "basket: {s} has no candles\n", .{file}), 1);
     }
-    const g = sim.grid(a, &cfg, series) catch |e| {
+    // A perp market's funding history is used when its file is there.
+    const funding = try a.alloc([]const config.Fund, cfg.tokens.len);
+    for (cfg.tokens, 0..) |t, i| {
+        funding[i] = &.{};
+        if (!cfg.perp) continue;
+        const ffile = try fundingFile(a, data_dir, t.name);
+        const body = Io.Dir.cwd().readFileAlloc(io, ffile, a, .limited(256 << 20)) catch continue;
+        funding[i] = store.parseFunding(a, body) catch |e| {
+            if (e == error.OutOfMemory) return e;
+            return fail(io, try std.fmt.allocPrint(a, "basket: {s} isn't a file of funding payments\n", .{ffile}), 1);
+        };
+    }
+    const g = sim.gridFunded(a, &cfg, series, funding) catch |e| {
         if (e == error.OutOfMemory) return e;
         return fail(io, "basket: the tokens' candles share no hours\n", 1);
     };
@@ -142,6 +184,10 @@ pub fn main(init: std.process.Init) !u8 {
 
 fn candleFile(a: std.mem.Allocator, dir: []const u8, name: []const u8) ![]u8 {
     return std.fs.path.join(a, &.{ dir, try std.fmt.allocPrint(a, "{s}.csv", .{name}) });
+}
+
+fn fundingFile(a: std.mem.Allocator, dir: []const u8, name: []const u8) ![]u8 {
+    return std.fs.path.join(a, &.{ dir, try std.fmt.allocPrint(a, "{s}.funding.csv", .{name}) });
 }
 
 fn onOff(b: bool) []const u8 {
@@ -168,6 +214,7 @@ test {
     _ = @import("fetch.zig");
     _ = @import("sim.zig");
     _ = @import("perp.zig");
+    _ = @import("venue.zig");
     _ = @import("ini.zig");
     _ = @import("http.zig");
 }

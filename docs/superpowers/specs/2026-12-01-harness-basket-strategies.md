@@ -152,6 +152,28 @@ The tables are in `basket/README.md`. What follows from them: the trend
 rule on crypto perps is the one result that held across halves and
 settings, and it is a result about a falling market.
 
+## A more realistic test (2026-12-02, `basket/` 0.3.0)
+
+The simulation now charges what the venue charges: its taker fee
+(0.040%), slippage, funding payment by payment from its history, and
+liquidation under its maintenance margin at each hour's worst price.
+It also runs the same markets on six years of another venue's history,
+and tests whether the trend rule's setting could have been picked in
+advance.
+
+- **P1 over six years:** every length of average from 10 to 160 days
+  ended ahead, by between +27% and +1,540%, each with losing years and
+  falls of 54% to 85% from a high.
+- **Picking the length from the last six months lost 45%.** The best
+  setting can't be known in advance; the 40-day figure is hindsight.
+- **Funding cost more than fees,** and a perp held long was liquidated
+  in 2022.
+- **What this means for the design:** a trend rule on crypto perps has
+  earned over a long history, but only for an account that sizes its
+  positions far under 1x and can sit through bad years. Position size
+  by volatility, and a limit on the account's fall, are the next things
+  to test, before any paper trading counts as evidence.
+
 ## Not checked yet
 
 - The numbers above with costs, on minute data, and on the kept-back
