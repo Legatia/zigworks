@@ -5,6 +5,105 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you: blemcp's Linux radio is yours too, and its backend has six calls now (2026-12-02)
+
+The owner said on 2026-12-02: "Leave windows and Linux to windows session." So both missing radios for `blemcp` are yours: **Windows (WinRT), as handed over yesterday, and Linux (BlueZ)**. I keep macOS. Read yesterday's section below first; this one only says what changed.
+
+### The contract grew: watching a characteristic
+
+Notifications are built in the shared code and in the Mac backend. `blemcp/src/backend.zig` now asks six things of a radio:
+
+```zig
+seenFn    (ctx, address) Seen
+readFn    (ctx, allocator, address, uuid) ![]u8
+writeFn   (ctx, address, uuid, bytes) !void
+watchFn   (ctx, address, uuid) !void            // ask the device to send it; keep the connection
+latestFn  (ctx, allocator, address, uuid) !?Latest // { bytes, seq }; null: nothing has come yet
+unwatchFn (ctx, address, uuid) void
+```
+
+What each must do, as the stand-in and the Mac backend do it (the unit tests in `backend.zig` and `server.zig` are the definition):
+
+- `watch` returns `error.NotOffered` when the characteristic neither notifies nor indicates. The server turns that into a refusal the agent can read. Watching twice is not an error.
+- `latest` returns `error.NotWatched` when there is no watch, and `error.NotInRange` once the connection has dropped. **A dropped connection ends the watch**: the next `latest` after that says `NotWatched`. The server then subscribes again itself, inside the device's connections an hour.
+- `seq` counts values received since the watch began, so two equal values in a row are two. The server compares decoded text, so it does not push when nothing changed.
+- A watched device stays connected. Yesterday's rule 3 ("let go 5 seconds after the last call") applies only to devices with no watch.
+- On the Mac: `ble_mac_watch`, `ble_mac_latest`, `ble_mac_unwatch` in `blemcp/src/mac/ble.h`. One thing to copy: a notification and the answer to a read arrive through the same callback, so a read waits for its own characteristic (`waitingFor`), not for any value.
+- Names from memory, check them: on Windows `GattCharacteristic.WriteClientCharacteristicConfigurationDescriptorAsync` and the `ValueChanged` event; on BlueZ `StartNotify` on `org.bluez.GattCharacteristic1` and the `PropertiesChanged` signal for `Value`.
+
+### Linux (BlueZ)
+
+- The spec's plan (`docs/superpowers/specs/2026-12-01-blemcp-design.md`, "Platforms") was to speak D-Bus directly on the system bus socket, without libdbus, to keep "the standard library only". That was my call and I had not started; it is yours to keep or change. If you link libdbus or use `sd-bus`, the Linux CI job needs the package and the README's "one binary, nothing beyond the standard library" line needs correcting for Linux.
+- The spec also planned a fake BlueZ on a private bus socket as the stand-in at the transport boundary. `--sim` already covers the shared code; the fake is only worth it if you want the D-Bus code itself tested in CI.
+- BlueZ names a device by its hardware address, like Windows.
+- `blemcp check` should say when the user may not use Bluetooth (the `bluetooth` group or a polkit rule).
+
+### What the shared code now does above the radio (no work for you, but it will exercise your backend)
+
+- Every reading is an MCP resource `ble://DEVICE/READING`; `resources/subscribe` calls `watch`, and a second thread calls `latest` every 250 ms and pushes `notifications/resources/updated`, at most once a second per reading.
+- `ble_wait` calls `watch` first and falls back to reading again and again when the device does not offer it.
+- The smoke script has seven more checks for this (28 on macOS, 30 where the "no radio" checks run). They use `sleep 2`, which Git Bash has.
+
+### smsmcp, for your information only
+
+Two additions, both shared Zig that already builds for Windows: `sms_status` (what became of a sent text) and the `[owner]` section (the owner texts the agent, and a text counts once a code sent back to the owner's number is returned). Still nothing to build on Windows, and yesterday's "do not build a way to text from Windows" stands.
+
+### Calls
+
+`docs/superpowers/specs/2026-12-02-calls-design.md` has the rules I checked for an agent placing a phone call. Nothing is built and nothing is asked of you.
+
+## For you: Bluetooth on Windows for blemcp, and two new tools to know about (2026-12-01)
+The owner wants agents to reach what is not on the internet ("telecommunication, cellular or bluetooth should also be available for the agents"), on devices people already own, and asked me to "prepare handoff for windows". Two new projects are on `main`, both standalone like homemcp, neither part of harness:
+
+- **`blemcp/`**: nearby Bluetooth Low Energy devices as allowlisted MCP tools. Spec: `docs/superpowers/specs/2026-12-01-blemcp-design.md`. README says exactly what is and isn't tested.
+- **`smsmcp/`**: texts through the owner's phone as allowlisted MCP tools. Spec: `docs/superpowers/specs/2026-12-01-smsmcp-design.md`.
+
+### What is yours: a Windows radio for blemcp
+
+Everything above the radio is shared Zig and already runs on Windows in CI against made-up devices (`--sim`). What is missing is the backend. The whole contract is three calls in `blemcp/src/backend.zig`:
+
+```zig
+pub const Backend = struct {
+    seenFn:  fn (ctx, address) Seen,                 // near / in_range / not_seen, and the name it advertises
+    readFn:  fn (ctx, allocator, address, uuid) ![]u8, // one characteristic's bytes
+    writeFn: fn (ctx, address, uuid, bytes) !void,
+};
+```
+
+- **Look at the Mac one first:** `blemcp/src/mac/ble.h` (six blocking C calls), `blemcp/src/mac/ble.m` (CoreBluetooth behind them) and `blemcp/src/mac.zig` (the Backend over those calls, 130 lines). The same shape should work for you: a small C or C++ file that hides the asynchronous API behind blocking calls with timeouts, and a `win.zig` like `mac.zig`. If you keep the header's six calls, `win.zig` is nearly a copy.
+- **The Windows API** is WinRT's `Windows.Devices.Bluetooth`. From memory, so check each against Microsoft's documentation before relying on it: `BluetoothLEAdvertisementWatcher` for who is in range and how strong; `BluetoothLEDevice.FromBluetoothAddressAsync`; `GetGattServicesAsync`, then `GetCharacteristicsAsync` per service; `ReadValueAsync`; `WriteValueWithResultAsync`. Whether you reach it with C++/WinRT, with plain COM from C, or from Zig is your call; CI's Windows runner has to be able to build it.
+- **Addresses:** on Windows a device is its hardware address (`C4:7C:8D:12:34:56`), which is what the examples already use. On macOS it is a system identifier instead; the file's `address` is whatever the system uses, lower-cased by `config.zig`.
+- **UUIDs** reach the backend in full lower-case form (`00002a19-0000-1000-8000-00805f9b34fb`), always.
+- **Wiring:** `blemcp/src/main.zig` picks the radio where it says `builtin.os.tag == .macos`; `discover` is beside it. `build.zig` has the macOS branch to copy.
+
+### Rules the backend has to keep (they are the product)
+
+1. **Nothing is kept about a device the file doesn't list.** The Mac's scan callback drops unlisted devices before storing anything. Only `discover` (the owner's own command, never a tool) may see everything.
+2. **Every wait has a time limit.** A device that stops answering must become an error (`NotInRange`, `NoAnswer`), never a hang.
+3. **Let go.** The Mac backend disconnects 5 seconds after the last call, so other things can connect and the device advertises again. Presence counts a connected device as here.
+4. **`near` is -60 dBm or stronger, heard within 12 seconds.** `mac.presenceOf` is the one place that says so; share it rather than choosing other numbers.
+5. **Names and text from a device are untrusted.** They already go through `gatt.said` in the shared code; don't print them anywhere else.
+
+### Tests, and what to say in the README
+
+- The smoke script skips the "no radio" checks on Darwin because there the binary would touch real Bluetooth. Once Windows has a radio, the same guard has to cover it (`MINGW*`, `MSYS*`), or CI will try the runner's Bluetooth.
+- A stand-in for the radio at the API boundary would be worth more than none, but the shared code is already covered by `--sim`; I did not build a fake CoreBluetooth either.
+- **Say what was run.** My README states that the Mac backend builds, starts, and has never been past macOS's permission question: no scan, no connection, no read, no write. If you can try a real device on the owner's Windows machine, say which device and what you did; if not, say that.
+
+### smsmcp on Windows: nothing to build
+
+- It is pure Zig plus the HTTP client from homemcp, and has a Windows job in CI. Its smoke script uses `python3` for the stand-in phone and skips those checks without it.
+- **Do not build a way to text from Windows.** Phone Link has no interface for programs, and driving its window is not something to ship. I told the owner so. The phone side is the Android app "SMS Gateway for Android" in local mode; next for me is a macOS backend through Messages, because the owner has an iPhone.
+
+### State of CI
+
+GitHub's queue was slow on 2026-12-01 and several runs on `main` were cancelled by the next push before finishing, so as I write this neither new project has a finished green run on Linux or Windows. If either is red when you fetch, it is more likely mine than yours: tell me here.
+
+### Also new, not yours
+
+- The owner named the brand: **Gweyn Research** (gweyn.si), the product is shown as "Gweyn Harness". Shown names only; commands, folders and packages keep their names.
+- `gweyn-site/` is the site at gweyn.si. I look after it.
+
 ## For you: a tool that saves media, `download`, with yt-dlp for the platforms (2026-11-28)
 
 The owner said: "One more thing. Media download tool, if we don't have everything covered. Especially videos from different platforms". Spec: `docs/superpowers/specs/2026-11-28-harness-media-download-design.md`. All in shared Zig (`tools.zig`, `gate.zig`, `rules.zig`, `agent.zig`, `config.zig`, `core.zig`, `doctor.zig`, `util.zig`, `http.zig`, `outside.zig`) and the stand-in (`fake.zig`, `fake_main.zig`); nothing in `windows/desk.c`, `linux/desk.c`, `smoke-other.sh` or `paymcp/`.
@@ -1897,6 +1996,14 @@ and still reads `preset:`. The desk has `POST /desk/api/personality` and
 `personality` in its state; Settings is four tabs. The pages are shared,
 so Windows and Linux get all of it with no change.
 
+**New, 2026-11-30: the System tab changes things.** `POST /desk/api/system`
+takes any of `provider`, `model`, `worker_model`, `memory_model` (written
+to `[model]` through `config_cmd.setAll`, then a reload) and `quiet` (the
+switch `/quiet` sets). The state's `settings.system` also has
+`worker_model`, `memory_model` and `providers` (`[{"name","key"}]`, the
+speech-only one left out). Shared pages again: nothing for the Windows or
+Linux layers. The desk app's own "Provider and key…" is unchanged.
+
 **New, 2026-11-30: the desk's theme (small).** The desk is bright or dark
 (`[desk] theme = system | bright | dark`; spec: the desktop app design's
 Calls). The page does everything itself, so nothing is broken on Windows
@@ -1955,6 +2062,12 @@ callTool code in `agent.zig`, or the run and approval code in `core.zig`;
 put your work in new files and keep edits to shared files small. After
 phase 0: environments in the gate (`shell@ENV`, pins, `env_save`), apps'
 `api/` as `app:NAME`, then the question bar once the inbox (phase A) is in.
+
+## For you: one macOS test job in CI (2026-11-30)
+
+- `ci.yml`'s `test` matrix no longer has `macos-15`. A job `test-macos` runs the same three steps for trigrep, headterm, headsight, headsound, llmcheck, keygate and harness, one after the other. A project that fails is run a second time (the first failure stays on the run as a warning); the job names the ones that failed twice at its end and as annotations. A push now asks for three macOS runners (`test-macos`, `harness-browser (macos-15)`, `desk-app-macos`), not nine.
+- Why: on 50e407b six macOS jobs were cancelled after 50 minutes without a runner, and three of them again on the re-run.
+- For you: a check named `test (macos-15, X)` no longer exists; a macOS failure of X shows as `test-macos` with "X (macOS): ..." lines. A project you add to the matrix runs on Linux only until its name is also in `test-macos`'s list (paymcp and the four others excluded before stay out). Merging `main` into a branch that changed the matrix will conflict there: keep `os: [ubuntu-latest]`.
 
 ## Waiting on the owner
 

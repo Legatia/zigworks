@@ -7,3 +7,4 @@ harness/src/personalities/*.md text eol=lf
 
 # A Windows command file keeps Windows line ends
 *.cmd text eol=crlf
+harness/src/personalities/** text eol=lf

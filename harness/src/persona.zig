@@ -67,8 +67,9 @@ pub fn idOk(id: []const u8) bool {
 /// A shipped personality's text, for a test or a document.
 pub fn shippedText(comptime id: []const u8) []const u8 {
     inline for (shipped) |s| if (comptime std.mem.eql(u8, s.id, id)) {
-        const at = comptime std.mem.indexOf(u8, s.file[3..], "\n---\n").?;
-        return comptime std.mem.trim(u8, s.file[3 + at + 5 ..], " \t\n");
+        // a checkout with \r\n line ends reads the same
+        const at = comptime std.mem.indexOf(u8, s.file[3..], "\n---").?;
+        return comptime std.mem.trim(u8, s.file[3 + at + 4 ..], " \t\r\n");
     };
     @compileError("no shipped personality " ++ id);
 }
