@@ -43,9 +43,27 @@ pub fn load(a: Allocator, io: Io, path: []const u8, today: []const u8) !State {
 
 pub fn save(a: Allocator, io: Io, path: []const u8, s: State) !?[]const u8 {
     const body = try std.fmt.allocPrint(a, "{{\"day\":\"{s}\",\"posts\":{d},\"users\":{d},\"newest_mention\":{f}}}\n", .{ s.day, s.posts, s.users, std.json.fmt(s.newest_mention, .{}) });
-    Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = body }) catch |e|
+    replace(io, path, body) catch |e|
         return try std.fmt.allocPrint(a, "xmcp's state {s} couldn't be written ({s}): today's count of posts read is not kept", .{ path, @errorName(e) });
     return null;
+}
+
+/// Writes `data` beside `path` and renames it over: a crash or a full disk
+/// midway leaves the old file whole, never half of the new one.
+pub fn replace(io: Io, path: []const u8, data: []const u8) !void {
+    var rnd: [6]u8 = undefined;
+    io.random(&rnd);
+    var buf: [Io.Dir.max_path_bytes]u8 = undefined;
+    const tmp = try std.fmt.bufPrint(&buf, "{s}.tmp-{s}", .{ path, &std.fmt.bytesToHex(rnd, .lower) });
+    const cwd = Io.Dir.cwd();
+    errdefer cwd.deleteFile(io, tmp) catch {};
+    {
+        var f = try cwd.createFile(io, tmp, .{ .exclusive = true });
+        defer f.close(io);
+        try f.writeStreamingAll(io, data);
+        try f.sync(io);
+    }
+    try cwd.rename(tmp, cwd, path, io);
 }
 
 pub const post_cents_x10: u64 = 5; // USD 0.005, in tenths of a cent
@@ -92,4 +110,22 @@ test "posts_read_are_counted_per_day" {
     try t.expect(newer("1863000000000000010", "1863000000000000009"));
     try t.expect(newer("10", "9") and !newer("9", "10") and !newer("5", "5"));
     try t.expectEqualStrings("1.510", try cost(a, .{ .posts = 290, .users = 6 }));
+}
+
+test "a_file_is_replaced_whole_and_no_temporary_is_left" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var dir = t.tmpDir(.{ .iterate = true });
+    defer dir.cleanup();
+    const path = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/x.state", .{dir.sub_path});
+    try replace(t.io, path, "one\n");
+    try replace(t.io, path, "two\n");
+    try t.expectEqualStrings("two\n", try dir.dir.readFileAlloc(t.io, "x.state", a, .limited(100)));
+    var n: usize = 0;
+    var it = dir.dir.iterate();
+    while (try it.next(t.io)) |_| n += 1;
+    try t.expectEqual(1, n);
+    // a folder that isn't there: an error, nothing left behind
+    try t.expectError(error.FileNotFound, replace(t.io, ".zig-cache/tmp/none-such/x.state", "x"));
 }

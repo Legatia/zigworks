@@ -23,6 +23,10 @@ const connectors = @import("connectors.zig");
 const scrub = @import("scrub.zig");
 const undo_mod = @import("undo.zig");
 const doctor = @import("doctor.zig");
+const audit = @import("audit.zig");
+const gate_mod = @import("gate.zig");
+const environments = @import("environments.zig");
+const rules_mod = @import("rules.zig");
 const hermes_import = @import("hermes_import.zig");
 const skill_cmd = @import("skill_cmd.zig");
 const deskwin = @import("deskwin.zig");
@@ -103,6 +107,10 @@ const usage =
     \\                             a service the directory lacks
     \\  disconnect NAME            take a server out of mcp.ini and forget its sign-in
     \\  inbox [--json]             what waits for you (--json: every item kept, format v1)
+    \\  audit [--all] [--json]     try calls hostile text would ask for against your
+    \\                             rules, grants and mcp.ini: which would run without
+    \\                             asking, and your own allow lines; nothing is run or
+    \\                             sent; exit 1 when a tried call is open
     \\  health                     exit 0 if `harness run` is running and recent
     \\  doctor                     a line per piece (harness run, the bot, the model, the
     \\                             home, the car, triggers, voice, quiet hours): what to do
@@ -478,6 +486,7 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     if (eql(cmd, "log")) return logCmd(app, rest);
     if (eql(cmd, "app")) return appCmd(app, rest);
     if (eql(cmd, "inbox")) return inboxCmd(app, rest);
+    if (eql(cmd, "audit")) return auditCmd(app, rest);
     if (eql(cmd, "health")) return healthCmd(app);
     if (eql(cmd, "stop")) return stopCmd(app);
     if (eql(cmd, "open")) return openCmd(app);
@@ -2528,6 +2537,84 @@ fn inboxCmd(app: *App, args: []const []const u8) !Exit {
     return .ok;
 }
 
+/// `harness audit`: the gate, as the files in the data folder set it,
+/// tried with calls hostile text would ask for (audit.zig). Exit 0: nothing
+/// open; 1: a tried call would run without asking; 2: a file doesn't read.
+fn auditCmd(app: *App, args: []const []const u8) !Exit {
+    const a = app.arena;
+    var all = false;
+    var as_json = false;
+    for (args) |x| {
+        if (eql(x, "--all")) all = true else as_json = true;
+    }
+    const p = try core_mod.Paths.init(a, app.home);
+    const cwd = Io.Dir.cwd();
+    const workspace = cwd.realPathFileAlloc(app.io, p.workspace, a) catch {
+        complain("no data folder at {s}; run: harness init", .{app.home});
+        return .usage;
+    };
+    const Read = struct {
+        fn f(ap: *App, path: []const u8) ?[]const u8 {
+            return Io.Dir.cwd().readFileAlloc(ap.io, path, ap.arena, .limited(4 << 20)) catch |e| switch (e) {
+                error.FileNotFound => "",
+                else => {
+                    complain("can't read {s}: {s}", .{ path, @errorName(e) });
+                    return null;
+                },
+            };
+        }
+    }.f;
+    const rules_text = Read(app, p.rules) orelse return .usage;
+    const rule_list = rules_mod.parse(a, rules_text) catch |e| {
+        complain("{s} doesn't read: {s}", .{ p.rules, rules_mod.reason(e) orelse @errorName(e) });
+        return .usage;
+    };
+    const mcp_text = Read(app, p.mcp) orelse return .usage;
+    const servers = mcp.parseConfig(a, mcp_text) catch |e| {
+        complain("{s} doesn't read: {s}", .{ p.mcp, @errorName(e) });
+        return .usage;
+    };
+    const now = util.nowSeconds(app.io);
+    var grants: gate_mod.Grants = .init(app.gpa);
+    defer grants.deinit();
+    grants.load(app.io, p.grants, now) catch |e| {
+        complain("can't read {s}: {s}", .{ p.grants, @errorName(e) });
+        return .usage;
+    };
+    const seen = Read(app, try std.fs.path.join(a, &.{ p.state, "mcp-reads" })) orelse return .usage;
+    const folders_text = Read(app, p.folders) orelse return .usage;
+    var roles = false;
+    var lines = std.mem.splitScalar(u8, folders_text, '\n');
+    while (lines.next()) |l| {
+        if (std.mem.startsWith(u8, std.mem.trim(u8, l, " \t\r"), "[")) roles = true;
+    }
+    const envs_text = Read(app, p.environments) orelse return .usage;
+    const envs = environments.parse(a, envs_text) catch |e| {
+        complain("{s} doesn't read: {s}", .{ p.environments, @errorName(e) });
+        return .usage;
+    };
+    const Net = struct {
+        fn f(es: environments.Environments, name: []const u8) audit.Where {
+            if (std.mem.eql(u8, name, "host")) return .{};
+            const env = es.find(name) orelse return .{ .env = name, .network = false };
+            return .{ .env = name, .network = env.kind == .remote or env.network };
+        }
+    }.f;
+    const g: gate_mod.Gate = .{ .io = app.io, .rules = rule_list, .grants = &grants, .workspace = workspace };
+    const report = try audit.run(a, .{
+        .gate = &g,
+        .servers = servers,
+        .reads_seen = .{ .text = seen },
+        .now_s = now,
+        .folder_roles = roles,
+        .watched = Net(envs, envs.default),
+        .unwatched = Net(envs, envs.unattended),
+        .pins = envs.pins.len,
+    });
+    try outAll(app.io, if (as_json) try audit.json(a, report) else try audit.text(a, report, all, now));
+    return if (report.openCount() == 0) .ok else .failed;
+}
+
 /// What `harness inbox` prints: a line per open item (or that nothing
 /// waits); with `json`, every item kept in format v1, a line each.
 fn inboxText(a: std.mem.Allocator, box: *const inbox_mod.Box, json: bool, now_s: i64) ![]const u8 {
@@ -3078,6 +3165,13 @@ fn badArgs(args: []const []const u8) ?[]const u8 {
         return if ((agentCommandText(fba.allocator(), rest) catch null) == null) agent_usage else null;
     }
     if (eql(cmd, "inbox")) return if (rest.len == 0 or (rest.len == 1 and eql(rest[0], "--json"))) null else "usage: harness inbox [--json]";
+    if (eql(cmd, "audit")) {
+        for (rest, 0..) |x, i| {
+            if (!(eql(x, "--all") or eql(x, "--json"))) return "usage: harness audit [--all] [--json]";
+            for (rest[0..i]) |y| if (eql(x, y)) return "usage: harness audit [--all] [--json]";
+        }
+        return null;
+    }
     if (eql(cmd, "trigger")) return if (triggerArgsOk(rest)) null else trigger_usage;
     if (eql(cmd, "workflow")) return if (workflowArgsOk(rest)) null else workflow_usage;
     if (eql(cmd, "mcp")) return if (mcpArgsOk(rest)) null else mcp_usage;
@@ -3548,6 +3642,7 @@ test {
     _ = @import("config_cmd.zig");
     _ = @import("rules.zig");
     _ = @import("gate.zig");
+    _ = @import("audit.zig");
     _ = @import("util.zig");
     _ = @import("log.zig");
     _ = @import("memory.zig");
@@ -3862,6 +3957,10 @@ test "harness_inbox_json_prints_v1_without_the_kept_fields" {
     try t.expect(badArgs(&.{"inbox"}) == null);
     try t.expect(badArgs(&.{ "inbox", "--json" }) == null);
     try t.expect(badArgs(&.{ "inbox", "x" }) != null);
+    try t.expect(badArgs(&.{"audit"}) == null);
+    try t.expect(badArgs(&.{ "audit", "--json", "--all" }) == null);
+    try t.expect(badArgs(&.{ "audit", "--all", "--all" }) != null);
+    try t.expect(badArgs(&.{ "audit", "x" }) != null);
 }
 
 test "start_notes_name_each_provider_in_use_without_its_key" {

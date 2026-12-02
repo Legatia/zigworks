@@ -77,11 +77,11 @@ pub fn open(a: Allocator, io: Io, path: []const u8) !Kept {
 }
 
 /// Adds `line` (which ends with a newline) to the file: the whole file is
-/// written again, as it is small.
+/// written again beside it and renamed over, as it is small.
 pub fn save(a: Allocator, io: Io, path: []const u8, b: *Book, line: []const u8) !?[]const u8 {
     const sep: []const u8 = if (b.raw.len > 0 and b.raw[b.raw.len - 1] != '\n') "\n" else "";
     const all = try std.mem.concat(a, u8, &.{ b.raw, sep, line });
-    Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = all }) catch |e|
+    @import("state.zig").replace(io, path, all) catch |e|
         return try std.fmt.allocPrint(a, "xmcp's drafts {s} couldn't be written ({s})", .{ path, @errorName(e) });
     b.raw = all;
     return null;
