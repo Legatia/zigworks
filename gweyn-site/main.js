@@ -52,7 +52,7 @@ for (const b of document.querySelectorAll('[data-copy]')) {
 const scenes = {
   day: {
     you: 'What does tomorrow hold?', at: '21:40', state: 'resting',
-    reply: "Dentist at 9:30; leave by 9:05. A parcel from the bookshop arrives before noon. The boiler's service is due this week: shall I book Friday at 10:00?",
+    reply: "Dentist at 9:30; leave by 9:05. A parcel from the bookshop arrives before noon. The boiler’s service is due this week: shall I book Friday at 10:00?",
     yes: 'Book it', no: 'Not now', needs: 'Boiler service: book Friday 10:00?',
     done: 'Booked: Friday 10:00. It is in your calendar.', lately: 'Booked the boiler service',
   },
@@ -68,7 +68,7 @@ const scenes = {
   },
   errands: {
     at: '18:30', state: 'resting',
-    reply: "This week's order from the grocer is ready: 14 items, 212.40 zł, delivery tomorrow between 8:00 and 10:00. Buy it?",
+    reply: "This week’s order from the grocer is ready: 14 items, 212.40 zł, delivery tomorrow between 8:00 and 10:00. Buy it?",
     yes: 'Buy it', no: 'Not now', needs: 'Grocery order: 14 items, 212.40 zł',
     done: 'Ordered. The receipt is in Errands.', lately: 'Ordered the groceries',
   },
@@ -148,16 +148,15 @@ if (desk) {
   play('day', still ? 0 : 900);
 }
 
-/* Sections: rails that fill as they cross the screen, headings that resolve,
-   rows that come in, numbers that count. All of it off under reduced motion. */
-const rails = [...document.querySelectorAll('[data-rail]')], bar = $('[data-progress]');
+/* Sections: the rule above each fills as it crosses the screen. Off under
+   reduced motion. */
+const rails = [...document.querySelectorAll('[data-rail]')];
 const header = $('.top');
 if (header) addEventListener('scroll', () => header.classList.toggle('stuck', scrollY > 8), { passive: true });
 let queued = false;
 const onScroll = () => {
   queued = false;
-  const vh = innerHeight, doc = document.documentElement;
-  if (bar) bar.style.setProperty('--p', Math.min(1, scrollY / Math.max(1, doc.scrollHeight - vh)).toFixed(4));
+  const vh = innerHeight;
   for (const r of rails) {
     const top = r.getBoundingClientRect().top;
     r.style.setProperty('--p', Math.max(0, Math.min(1, (vh * 0.95 - top) / (vh * 0.6))).toFixed(4));
@@ -167,31 +166,6 @@ if (!still) {
   addEventListener('scroll', () => { if (!queued) { queued = true; requestAnimationFrame(onScroll); } }, { passive: true });
   addEventListener('resize', onScroll);
   onScroll();
-  const count = (el) => {
-    const to = +el.dataset.count, t0 = performance.now();
-    const step = (t) => {
-      const k = Math.min(1, (t - t0) / 1100), e = 1 - Math.pow(1 - k, 3);
-      el.textContent = Math.round(to * e).toLocaleString('en-US');
-      if (k < 1) requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
-  };
-  const io = new IntersectionObserver((es) => {
-    for (const e of es) {
-      if (!e.isIntersecting) continue;
-      io.unobserve(e.target);
-      e.target.classList.add('in');
-      if (e.target.dataset.count) count(e.target);
-    }
-  });
-  for (const group of document.querySelectorAll('.block')) {
-    const items = group.querySelectorAll(':scope > h2, :scope > p, .pillars li, .next li, .evidence > div, .tablewrap, :scope > div > h2, :scope > div > h3, :scope > div > p, .does > div, .facts li, .people li, .flow, .install, .state, .rail .tag, [data-count]');
-    let i = 0;
-    for (const el of items) {
-      if (!el.matches('.tag, [data-count]')) { el.classList.add('rv'); el.style.setProperty('--i', String(i++ % 8)); }
-      io.observe(el);
-    }
-  }
 }
 
 /* The head: the desk's base head (head-NOTICE.txt) drawn as a scan: the
