@@ -645,6 +645,10 @@ pub const Run = struct {
     narrow: ?[]const []const u8 = null,
     /// The run that delegated this one: no tool it lacks reaches this one.
     starter: ?*const Run = null,
+    /// A job's run: the definition that gave the job, as it is now. The
+    /// job uses nothing its giver could not (the giver's own run is over,
+    /// so there is no `starter` to ask).
+    giver: ?*const agents.Def = null,
     /// The definitions, for `delegate` and `agent_save`; null: the
     /// built-ins only, and no `agent_save`.
     defs: ?*agents.Set = null,
@@ -859,6 +863,8 @@ pub const Run = struct {
         var buf: [160]u8 = undefined;
         const name = std.fmt.bufPrint(&buf, "{s}/{s}", .{ m.server.name, m.tool }) catch return false;
         if (!r.permits(name)) return false;
+        // held to a server's reads (`reads_only`), as its giver is
+        if (!m.read and (r.def.readsOnly(m.server.name) or (if (r.giver) |g| g.readsOnly(m.server.name) else false))) return false;
         return if (r.starter) |s| s.allowsMcp(m) else true;
     }
 
@@ -937,6 +943,7 @@ pub const Run = struct {
     fn permits(r: *const Run, name: []const u8) bool {
         if (!r.def.allowsTool(name)) return false;
         if (r.narrow) |n| if (!agents.toolMatches(n, name)) return false;
+        if (r.giver) |g| if (!g.allowsTool(name)) return false;
         return true;
     }
 };

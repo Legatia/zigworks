@@ -64,6 +64,10 @@ pub const Def = struct {
     /// of config.ini); "": harness's own loop. Such a definition runs
     /// only as a job (`delegate` with `later`), in a copy of the workspace.
     worker: []const u8 = "",
+    /// MCP servers of which it gets only the tools counted as reads
+    /// (mcp.ini's `reads =`), whatever `tools` names there; `*`: every
+    /// server. A cap: it adds no tool.
+    reads_only: []const []const u8 = &.{},
     /// Who saved it with `agent_save`, and when (harness writes it).
     saved: []const u8 = "",
     /// The instructions.
@@ -79,6 +83,12 @@ pub const Def = struct {
         return toolMatches(d.tools, name);
     }
 
+    /// Whether it is held to the reading tools of the MCP server `server`.
+    pub fn readsOnly(d: *const Def, server: []const u8) bool {
+        for (d.reads_only) |s| if (std.mem.eql(u8, s, "*") or std.mem.eql(u8, s, server)) return true;
+        return false;
+    }
+
     /// Whether its `skills` take the skill `name`.
     pub fn allowsSkill(d: *const Def, name: []const u8) bool {
         for (d.skills) |p| if (rules.glob(p, name)) return true;
@@ -92,6 +102,7 @@ pub const Def = struct {
             @field(out, f) = try a.dupe(u8, @field(d, f));
         out.tools = try dupeList(a, d.tools);
         out.skills = try dupeList(a, d.skills);
+        out.reads_only = try dupeList(a, d.reads_only);
         return out;
     }
 };
@@ -189,7 +200,7 @@ pub const Diag = struct {
 pub const Error = error{ BadDefinition, OutOfMemory };
 
 /// The header's keys.
-const Key = enum { name, description, model, tools, skills, memory, steps, tokens, seconds, answer_bytes, parallel, environment, worker, saved };
+const Key = enum { name, description, model, tools, skills, memory, steps, tokens, seconds, answer_bytes, parallel, environment, worker, reads_only, saved };
 
 fn fail(diag: *Diag, line: usize, why: []const u8) Error {
     diag.line = line;
@@ -246,6 +257,17 @@ pub fn parse(a: std.mem.Allocator, name: []const u8, text: []const u8, diag: *Di
             .worker => {
                 if (!@import("config.zig").validClientName(v)) return fail(diag, f.line, try std.fmt.allocPrint(a, "worker {s}: a [worker NAME] section's name (a-z, 0-9, - and _)", .{v}));
                 d.worker = v;
+            },
+            .reads_only => {
+                if (std.mem.eql(u8, v, "none")) continue;
+                var list: std.ArrayList([]const u8) = .empty;
+                var it = std.mem.splitScalar(u8, v, ',');
+                while (it.next()) |raw| {
+                    const s = std.mem.trim(u8, raw, " \t");
+                    if (!std.mem.eql(u8, s, "*") and !serverName(s)) return fail(diag, f.line, "reads_only is a list of MCP servers' names on one line, separated by commas (* for every server, none for none)");
+                    try list.append(a, s);
+                }
+                d.reads_only = list.items;
             },
             .saved => d.saved = v,
         }
@@ -450,8 +472,23 @@ pub fn compare(a: std.mem.Allocator, old_def: ?Def, new: Def, d: Defaults) !Comp
         if (new.parallel > 0) try widens.append(a, try std.fmt.allocPrint(a, "parallel: {d}", .{new.parallel}));
         try widens.append(a, try std.fmt.allocPrint(a, "environment: {s}", .{if (new.environment_given) new.environment else "the default ([default] env)"}));
         if (new.worker.len > 0) try widens.append(a, try std.fmt.allocPrint(a, "worker: {s} (an outside harness does its runs)", .{new.worker}));
+        if (new.reads_only.len > 0) try other.append(a, try std.fmt.allocPrint(a, "reads_only: {s} (of these servers, only the tools counted as reads)", .{try listText(a, new.reads_only)}));
         return .{ .widens = widens.items, .other = other.items };
     };
+    // a server no longer held to its reads widens
+    if (!sameList(old.reads_only, new.reads_only)) {
+        var freed: std.ArrayList([]const u8) = .empty;
+        for (old.reads_only) |s| {
+            const still = for (new.reads_only) |q| {
+                if (std.mem.eql(u8, q, "*") or std.mem.eql(u8, q, s)) break true;
+            } else false;
+            if (!still) try freed.append(a, if (std.mem.eql(u8, s, "*")) "every server not named now" else s);
+        }
+        var line: std.ArrayList(u8) = .empty;
+        try line.print(a, "reads_only: {s} → {s}", .{ try listText(a, old.reads_only), try listText(a, new.reads_only) });
+        if (freed.items.len > 0) try line.print(a, " (no longer held to reads: {s})", .{try std.mem.join(a, ", ", freed.items)});
+        try (if (freed.items.len > 0) &widens else &other).append(a, line.items);
+    }
     if (!std.mem.eql(u8, old.description, new.description)) try other.append(a, try std.fmt.allocPrint(a, "description: {s} → {s}", .{ old.description, new.description }));
     // tools and skills: one the old ones did not cover widens
     inline for (.{ "tools", "skills" }) |field| {
@@ -1053,6 +1090,33 @@ test "bad_definitions_are_named_with_their_line" {
     try t.expectEqualStrings("agents/researcher.md line 4 has an error: unknown key colour", try d.text(a));
 }
 
+test "reads_only_holds_a_definition_to_a_servers_reads_and_lifting_it_widens" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var diag: Diag = .{};
+    const capped = try parse(a, "reader", "---\nname: reader\ndescription: Reads mail.\ntools: mail/*, notes/*\nreads_only: mail\n---\nRead.\n", &diag);
+    try t.expect(capped.readsOnly("mail") and !capped.readsOnly("notes"));
+    const all = try parse(a, "reader", "---\nname: reader\ndescription: Reads mail.\ntools: mail/*, notes/*\nreads_only: *\n---\nRead.\n", &diag);
+    try t.expect(all.readsOnly("mail") and all.readsOnly("notes"));
+    const free = try parse(a, "reader", "---\nname: reader\ndescription: Reads mail.\ntools: mail/*, notes/*\nreads_only: none\n---\nRead.\n", &diag);
+    try t.expect(!free.readsOnly("mail"));
+    try t.expectError(error.BadDefinition, parse(a, "reader", "---\nname: reader\ndescription: x\nreads_only: Mail Box\n---\n", &diag));
+    try t.expect(std.mem.indexOf(u8, diag.why, "reads_only is a list of MCP servers' names") != null);
+    const defaults: Defaults = .{ .steps = 10, .seconds = 60, .delegated_steps = 10, .delegated_tokens = 1000, .answer_bytes = 1000 };
+    // lifting the cap widens; setting it does not
+    const lifted = try compare(a, capped, free, defaults);
+    try t.expectEqual(@as(usize, 1), lifted.widens.len);
+    try t.expectEqualStrings("reads_only: mail → none (no longer held to reads: mail)", lifted.widens[0]);
+    const set = try compare(a, free, capped, defaults);
+    try t.expectEqual(@as(usize, 0), set.widens.len);
+    try t.expectEqualStrings("reads_only: none → mail", set.other[0]);
+    const narrowed = try compare(a, all, capped, defaults);
+    try t.expectEqualStrings("reads_only: * → mail (no longer held to reads: every server not named now)", narrowed.widens[0]);
+    const kept = try capped.clone(a);
+    try t.expect(kept.readsOnly("mail"));
+}
+
 test "a_definition_reads_every_key" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
@@ -1072,6 +1136,7 @@ test "a_definition_reads_every_key" {
         \\answer_bytes: 2000
         \\parallel: 4
         \\environment: host
+        \\reads_only: github, notes
         \\saved: agent:main 2026-11-22T14:02:11Z
         \\---
         \\Research one question at a time. Use at least two independent sources.

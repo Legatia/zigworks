@@ -533,6 +533,19 @@ one job moving between harnesses, workers on a remote environment.
   and drops the others'. An environment's `check` now runs in every
   worker's copy, and its result is in the job, the item and the race's
   lines. Run with the stand-in worker only.
+- **The check as what done means:** built (the owner's word of
+  2026-12-02). A worker's job whose changes fail its environment's
+  `check` is told once in its session, with the check and its last
+  lines, and tries again (`check_retries = 1`); still failing, the job
+  ends as failed and its copy waits with an item. Run with the stand-in
+  worker only.
+- **Held to reads, and who can reach what:** built (same word).
+  `reads_only: SERVERS` in a definition leaves it those servers' reads
+  only, for harness's own runs and at the proxy for a worker. A job is
+  offered no more than its giver's definition takes as it is now
+  (`Run.giver`, `JobClient.giver`), and a worker's job now keeps to the
+  task's `tools` too. `/reach [NAME]` lists each definition with who
+  does its runs and what it is offered of each server.
 - **Step 5, `claude-code` and `codex` without adapters:** not built, on
   purpose. Both adapters installed from npm and answered harness's
   client on Windows, so the reason for the step (the adapters being a

@@ -2865,14 +2865,22 @@ to argue about which worker would do it best.
       Race 3: one task given to 2 definitions.
       Task: make the importer read the new export format
       - job 3 [claude] completed; changed 4 files (9120 bytes); check passed; calls 31, tokens 48210, cost 0.4100 USD; ended 212 s after it was given
-      - job 4 [codex] completed; changed 2 files (3077 bytes); check failed; calls 12, tokens 20114, cost 0.1200 USD; ended 95 s after it was given
+      - job 4 [codex] failed (its environment's check did not pass, also after one further try: zig build test. Its changes wait in its copy all the same.); changed 2 files (3077 bytes); check failed; calls 19, tokens 31020, cost 0.1900 USD; ended 141 s after it was given
 
   The counts and the cost are the worker's own, as it reports them; a
   worker that reports none shows zeros.
-- **The check.** If the definitions' environment has a `check` line
-  (environments.ini), harness runs it in each job's copy after the
-  worker ended and the line says passed or failed. This holds for every
-  worker's job now, not only in a race. A race without a check still
+- **The check is what done means.** If the definitions' environment
+  has a `check` line (environments.ini), harness runs it in each job's
+  copy after the worker ended. This holds for every worker's job, not
+  only in a race. **A job whose changes fail the check is not
+  completed.** The worker is told once, in the same session, which
+  check failed and what it wrote (its last 20 lines), and tries again;
+  harness then runs the check a second time. If it passes, the job is
+  completed and its report says it passed at its second try. If it
+  still fails, the job ends as failed, with the check named as the
+  reason. Its changes wait in its copy all the same, with an inbox
+  item, so you can look at what it got wrong or drop it. A worker that
+  changed no files is not checked. A race without a check still
   compares the size of the changes, the cost and the reports.
 - **Keeping one.** Nothing changes in the workspace until you choose.
   Each job that changed files has an inbox item (Show, Apply, Drop).
@@ -3067,6 +3075,7 @@ Research one question at a time. Use at least two independent sources.
 | `steps`, `tokens`, `seconds` | per run (tokens: input, summed) | `[limits]`; delegated: `[agents]` and the rest of the turn |
 | `answer_bytes` | a delegated run's answer | `[agents] answer_bytes` |
 | `parallel` | most runs of it at once (0: only the global limits) | 0 |
+| `reads_only` | MCP servers of which it gets only the tools counted as reads (mcp.ini's `reads =`), whatever `tools` names there; `*` for every server. It only takes away: it adds no tool | none |
 | `environment` | where its commands run: `host` only for now | `host` |
 
 A file is at most 8 KB, and there are at most 32 definitions, the two
@@ -3101,6 +3110,37 @@ into the prompt; a `recall` the definition lists still searches memory.
 - **Places.** A definition's `parallel` holds for its helpers (one waits
   for a place until its turn ends) and its tasks (one finding no place
   runs at a later tick); your own turn always runs and counts toward it.
+- **Held to reading an app.** `reads_only: mail, notes` in a
+  definition leaves it only the reading tools of those servers, for
+  harness's own runs of it and for a worker that does its runs. Which
+  tools count as reads is what that server's `reads =` line in mcp.ini
+  says; a server with no such line has none, so the definition gets
+  nothing of it, and `/reach` says so. Taking `reads_only` away, or
+  naming fewer servers, is a widening and is shown to you as one when
+  the agent saves the definition.
+- **Nobody gives more than they hold.** A helper uses no tool the run
+  that started it could not. The same holds for a job, whose giver's
+  run is over when it starts: a job (and a worker through harness) is
+  offered a tool only if its own definition takes it, the task's
+  `tools` take it, and the definition that gave the job takes it as it
+  is now, `reads_only` included.
+- **Who can reach what.** `/reach` lists every definition in one
+  place: who does its runs (harness's own loop, or which worker, in a
+  sandbox or not), its built-in tools, and of each MCP server how many
+  tools it is offered:
+
+      main: harness's own loop, environment the default
+        built-in tools: all
+        mail: all 4 tools
+      reader: worker claude. Its program's own tools (files, commands) are its own: it works in a copy of the workspace (environment try), not in a sandbox, and its changes wait for you.
+        through harness: ask, note
+        mail: reads only, 2 of 4 tools
+
+  `/reach NAME` names each tool. It says what a definition is
+  offered; your rules and the questions harness asks still decide each
+  call. A worker's own program has its own tools, which harness does
+  not see one by one: it holds them to a copy of the workspace, and to
+  the sandbox where `sandbox = on`.
 - **Commands.** `/agents` lists each definition: what it may use, where it
   answers, who saved it, how many earlier versions are kept, how many runs
   of it are going. `/agent show NAME` shows its file. `/agent rm NAME`
@@ -4871,7 +4911,7 @@ check|rm NAME`, `/quiet [on|off|HH:MM-HH:MM]`, `/dryrun on|off`,
 `/session [N]`, `/history WORDS`, `/people`, `/person NAME`, `/list [NAME]
 [add|rm|clear|every]`, `/deliveries [rm NUMBER]`, `/upkeep [add|done|rm]`,
 `/away [on|until DAY|off|lights NAME…]`, `/trips`, `/inbox`, `/answer ID TEXT`, `/grants`, `/grant rm N`,
-`/agents`, `/agent [NAME]`, `/agent show|rm NAME`, `/ask NAME text`,
+`/agents`, `/reach [NAME]`, `/agent [NAME]`, `/agent show|rm NAME`, `/ask NAME text`,
 `/triggers`, `/trigger NAME`, `/trigger add|rm|pause|resume|run|test`,
 `/apps`, `/app approve|rm|versions NAME`, `/app fork NAME NEW`, `/app revert NAME N`, `/workflows`, `/workflow NAME|NAME#N`,
 `/workflow start|stop|resume|rm`, `/members`, `/member add|rm NAME`,

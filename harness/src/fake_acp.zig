@@ -14,6 +14,8 @@
 //!   NOTE           leaves a note there ("halfway")
 //!   QUESTION       asks there "which branch?" and says the answer
 //!   CALL name      calls that tool there with {"text":"hi"}
+//!   MEND name      writes `name` at any later prompt of the session (a
+//!                  worker that gets it right when it is told what failed)
 //!
 //! It always says "did: " and the prompt, counts its prompts in the
 //! session, and reports tokens and a cost. With `ACP_FAKE_AUTH` set, a new
@@ -34,6 +36,8 @@ pub fn run(io: Io, gpa: std.mem.Allocator, env: *const std.process.Environ.Map, 
     var r = Io.File.stdin().reader(io, &buf);
     const out = Io.File.stdout();
     var prompts: u32 = 0;
+    var mend: [64]u8 = undefined;
+    var mend_len: usize = 0;
     var next_id: u32 = 100;
     var authed = false;
     var session_mode: [32]u8 = undefined;
@@ -114,6 +118,13 @@ pub fn run(io: Io, gpa: std.mem.Allocator, env: *const std.process.Environ.Map, 
                 Io.Dir.cwd().writeFile(io, .{ .sub_path = name, .data = "written by the worker\n" }) catch {
                     words.appendSlice(a, "; could not write") catch {};
                 };
+            }
+            if (word(text, "MEND")) |name| {
+                mend_len = @min(name.len, mend.len);
+                @memcpy(mend[0..mend_len], name[0..mend_len]);
+            } else if (mend_len > 0) {
+                Io.Dir.cwd().writeFile(io, .{ .sub_path = mend[0..mend_len], .data = "written by the worker\n" }) catch {};
+                words.appendSlice(a, "; mended") catch {};
             }
             if (session_mode_len > 0) words.print(a, "; mode: {s}", .{session_mode[0..session_mode_len]}) catch {};
             const mcp_auth = mcp_auth_buf[0..mcp_auth_len];

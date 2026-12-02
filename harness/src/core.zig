@@ -11013,6 +11013,9 @@ pub const Core = struct {
         run.useDefinition(def);
         run.holds_place = true;
         run.narrow = st.tools;
+        // nothing its giver could not use (the giver's definition as it is now)
+        const giver: ?agents.Def = c.defs.get(a, st.from) catch null;
+        if (giver) |*g| run.giver = g;
         run.parent_rid = if (st.parent != 0) st.parent else null;
         run.helpers = null;
         run.work = null;
@@ -11062,6 +11065,11 @@ pub const Core = struct {
         private: bool,
         /// The job's stop flag.
         stop: *std.atomic.Value(bool),
+        /// The tools the task named (null: its definition's), and the
+        /// definition that gave the job, as it is now (null: gone): a
+        /// worker is offered nothing its giver could not use.
+        narrow: ?[]const []const u8 = null,
+        giver: ?agents.Def = null,
         proxy: ?*mcpserve.Server = null,
         /// Its calls going now.
         active: std.atomic.Value(u32) = .init(0),
@@ -11069,6 +11077,10 @@ pub const Core = struct {
         asking: bool = false,
         answer: ?[]u8 = null,
     };
+
+    /// How often a worker whose changes fail its environment's check is told
+    /// so and tries again, before the job ends as failed.
+    const check_retries = 1;
 
     /// The two tools every worker has beside the servers its definition names.
     const job_tools_json =
@@ -11134,13 +11146,28 @@ pub const Core = struct {
         return null;
     }
 
-    /// Whether a worker of definition `def` is offered the MCP tool `mt`:
-    /// its definition names it, and it moves no money.
-    fn workerOffered(def: *const agents.Def, mt: agent.McpTool) bool {
-        if (mt.money) return false;
+    /// Whether definition `def`'s own lines leave it the MCP tool `mt`: its
+    /// `tools` name it, and it is a read where `reads_only` names its server.
+    fn defOffers(def: *const agents.Def, mt: agent.McpTool) bool {
         var buf: [160]u8 = undefined;
         const full = std.fmt.bufPrint(&buf, "{s}/{s}", .{ mt.server.name, mt.tool }) catch return false;
-        return def.allowsTool(full);
+        if (!def.allowsTool(full)) return false;
+        return mt.read or !def.readsOnly(mt.server.name);
+    }
+
+    /// Whether the worker of `jc` is offered the MCP tool `mt`: its
+    /// definition leaves it, the task's own tools take it, the definition
+    /// that gave the job could use it, and it moves no money.
+    fn workerOffered(jc: *const JobClient, mt: agent.McpTool) bool {
+        if (mt.money) return false;
+        if (!defOffers(&jc.def, mt)) return false;
+        if (jc.giver) |*g| if (!defOffers(g, mt)) return false;
+        if (jc.narrow) |n| {
+            var buf: [160]u8 = undefined;
+            const full = std.fmt.bufPrint(&buf, "{s}/{s}", .{ mt.server.name, mt.tool }) catch return false;
+            if (!agents.toolMatches(n, full)) return false;
+        }
+        return true;
     }
 
     /// `tools/list` for a job's worker (a claim is held).
@@ -11151,7 +11178,7 @@ pub const Core = struct {
         out.append(a, '[') catch return .busy;
         out.appendSlice(a, job_tools_json) catch return .busy;
         for (c.mcp_tools) |mt| {
-            if (!workerOffered(&jc.def, mt)) continue;
+            if (!workerOffered(jc, mt)) continue;
             const name = std.json.Stringify.valueAlloc(a, mt.def.name, .{}) catch return .busy;
             const about = std.json.Stringify.valueAlloc(a, mt.def.description, .{}) catch return .busy;
             const schema = if (std.mem.trim(u8, mt.def.schema_json, " \t\r\n").len == 0) "{\"type\":\"object\"}" else mt.def.schema_json;
@@ -11178,7 +11205,7 @@ pub const Core = struct {
         }
         if (std.mem.eql(u8, name, "ask")) return c.jobAsk(a, jc, std.mem.trim(u8, jv.str(jv.get(args, "question")) orelse "", " \r\n\t"), gone);
         const offered = for (c.mcp_tools) |mt| {
-            if (std.mem.eql(u8, mt.def.name, name) and workerOffered(&jc.def, mt)) break true;
+            if (std.mem.eql(u8, mt.def.name, name) and workerOffered(jc, mt)) break true;
         } else false;
         if (!offered) return .unknown;
         // never called: a run needs a client
@@ -11195,6 +11222,8 @@ pub const Core = struct {
         run.helper = true;
         run.scheduled = true;
         run.useDefinition(jc.def);
+        run.narrow = jc.narrow;
+        if (jc.giver) |*g| run.giver = g;
         run.helpers = null;
         run.work = null;
         run.outbox = null;
@@ -11864,12 +11893,12 @@ pub const Core = struct {
         const seconds = def.seconds orelse c.cfg.jobs.seconds;
         const deadline = acp.nowNs(c.io) + @as(i128, seconds) * std.time.ns_per_s;
         var ask: WorkerAsk = .{ .core = c, .who = who, .label = label, .private = private };
-        var jc: JobClient = .{ .n = st.n, .attempt = st.attempt, .def = def, .by = st.by, .from = st.from, .conversation = st.conversation, .private = private, .stop = &flag };
+        var jc: JobClient = .{ .n = st.n, .attempt = st.attempt, .def = def, .by = st.by, .from = st.from, .conversation = st.conversation, .private = private, .stop = &flag, .narrow = st.tools, .giver = c.defs.get(a, st.from) catch null };
         defer c.unserveWorker(&jc);
         const prompt = if (st.follow or std.mem.trim(u8, def.body, " \r\n\t").len == 0) st.task else try std.fmt.allocPrint(a, "{s}\n\nYour task:\n{s}", .{ std.mem.trim(u8, def.body, " \r\n\t"), st.task });
         const earlier = st.session;
         var more_text: std.ArrayList(u8) = .empty;
-        const turn = blk: {
+        var turn = blk: {
             client.initialize(a, &flag, deadline) catch |e| break :blk e;
             // its one MCP server: harness, with a token for this attempt
             // (a sandbox reaches this machine's own address only on Linux)
@@ -11909,19 +11938,35 @@ pub const Core = struct {
         };
         st.steps = turn.calls;
 
-        // what it changed in its copy: the owner's to apply or drop
-        const changed = copies.changes(c.io, a, copy_real) catch &.{};
+        // what it changed in its copy: the owner's to apply or drop. Where its
+        // environment has a check, the job is done only when the check passes
+        // in the copy: a worker whose changes fail it is told once, with what
+        // the check wrote, and goes on in the same session.
+        var changed: []const copies.Change = copies.changes(c.io, a, copy_real) catch &.{};
+        var checked: ?agent.CopyCheck = null;
+        var check_tries: u32 = 0;
+        while (changed.len > 0 and env.check.len > 0 and !flag.load(.acquire)) {
+            checked = c.checkWorkerCopy(a, env, copy_real, who, label, st.conversation, &flag);
+            st.check = if (checked.?.passed) "passed" else "failed";
+            c.log.write(.env, private, .{ .event = "check", .name = env.name, .job = st.n, .passed = checked.?.passed, .tries = check_tries }) catch {};
+            if (checked.?.passed or check_tries >= check_retries or turn.stop != .end_turn or st.session.len == 0) break;
+            check_tries += 1;
+            const wrote = std.mem.trim(u8, checked.?.text, " \r\n\t");
+            const again = try std.fmt.allocPrint(a, "Your task is done only when this check passes in your folder, and it failed there after your changes.\nThe check: {s}\nWhat it wrote:\n{s}\n\nMend what it shows, in the same folder, and say what you changed. This is the one further try.", .{ env.check, if (wrote.len > 0) util.cut(wrote, 2000) else "(nothing)" });
+            c.jobsDir().journal(a, st.n, c.now(), st.attempt, "check failed", "the worker was told and tries once more") catch {};
+            const next = client.prompt(a, st.session, again, .{ .ctx = &ask, .permit = WorkerAsk.permit }, &flag, deadline) catch |e| {
+                c.jobsDir().journal(a, st.n, c.now(), st.attempt, "check failed", try std.fmt.allocPrint(a, "its further try ended without an answer ({s})", .{@errorName(e)})) catch {};
+                break;
+            };
+            more_text.print(a, "{s}{s}", .{ if (more_text.items.len > 0 or turn.text.len > 0) "\n\n" else "", std.mem.trim(u8, next.text, " \r\n\t") }) catch {};
+            turn = .{ .text = turn.text, .stop = next.stop, .calls = turn.calls + next.calls, .asked = turn.asked + next.asked, .refused = turn.refused + next.refused, .used_tokens = next.used_tokens, .cost = next.cost, .currency = next.currency };
+            st.steps = turn.calls;
+            changed = copies.changes(c.io, a, copy_real) catch changed;
+        }
         st.changed = @intCast(changed.len);
         st.changed_bytes = 0;
         for (changed) |ch| st.changed_bytes += ch.size;
-        var checked: ?agent.CopyCheck = null;
         if (changed.len > 0) {
-            // its environment's check, in the copy, as a run's own copy is checked
-            if (env.check.len > 0 and !flag.load(.acquire)) {
-                checked = c.checkWorkerCopy(a, env, copy_real, who, label, st.conversation, &flag);
-                st.check = if (checked.?.passed) "passed" else "failed";
-                c.log.write(.env, private, .{ .event = "check", .name = env.name, .job = st.n, .passed = checked.?.passed }) catch {};
-            }
             keep_copy = true;
             st.copy = try std.fmt.allocPrint(a, "{s}/{s}", .{ env.name, copy_name });
             // an outside harness's changes always wait for the owner, whatever
@@ -11941,8 +11986,12 @@ pub const Core = struct {
         try answer.appendSlice(a, util.cut(try std.fmt.allocPrint(a, "{s}{s}", .{ std.mem.trim(u8, turn.text, " \r\n\t"), more_text.items }), def.answer_bytes orelse c.cfg.jobs.answer_bytes));
         if (changed.len > 0)
             try answer.print(a, "\n\n(It changed {d} file{s} in its copy of the workspace. Nothing in the workspace changed: the owner has an inbox item to apply or drop them.)", .{ changed.len, if (changed.len == 1) "" else "s" });
-        if (checked) |ck| try answer.print(a, "\n\n(Its environment's check {s}: {s})", .{ if (ck.passed) "passed" else "failed", env.check });
+        if (checked) |ck| try answer.print(a, "\n\n(Its environment's check {s}{s}: {s})", .{ if (ck.passed) "passed" else "failed", if (check_tries == 0) "" else if (ck.passed) " at its second try, after it was told what failed" else ", also after it was told what failed and tried again", env.check });
         if (turn.refused > 0) try answer.print(a, "\n\n({d} of its calls {s} refused by the owner's rules.)", .{ turn.refused, if (turn.refused == 1) "was" else "were" });
+        // a check that did not pass: the job is not done, whatever the worker says
+        const not_passed = if (checked) |ck| !ck.passed else false;
+        if (not_passed and turn.stop != .cancelled and turn.stop != .refusal)
+            return c.endJob(a, st, .failed, answer.items, try std.fmt.allocPrint(a, "its environment's check did not pass{s}: {s}. Its changes wait in its copy all the same.", .{ if (check_tries > 0) ", also after one further try" else "", env.check }));
         switch (turn.stop) {
             .end_turn => c.endJob(a, st, .completed, answer.items, ""),
             .cancelled => c.endJob(a, st, .canceled, answer.items, "stopped"),
@@ -14776,6 +14825,7 @@ pub const Core = struct {
         \\/app approve NAME: serve an app as its files are now
         \\/app rm NAME: remove an app, its data and its versions
         \\/agents: the agent definitions
+        \\/reach [NAME]: who can reach what: each definition and worker with the tools and servers it is offered
         \\/agent [NAME]: which one answers here, or switch to NAME
         \\/agent show NAME, /agent rm NAME
         \\/ask NAME text: one message to NAME here, its answer marked [NAME]
@@ -14970,6 +15020,7 @@ pub const Core = struct {
         if (eql(u8, cmd, "/job")) return c.jobCommand(a, rest);
         if (eql(u8, cmd, "/race")) return c.raceCommand(a, rest);
         if (eql(u8, cmd, "/workers")) return c.workersText(a);
+        if (eql(u8, cmd, "/reach")) return c.reachText(a, rest);
         if (eql(u8, cmd, "/worker")) return c.workerCommand(a, rest);
         if (eql(u8, cmd, "/workflow")) return c.workflowCommand(a, conv, rest);
         if (eql(u8, cmd, "/logins")) return c.loginsText(a);
@@ -15124,6 +15175,7 @@ pub const Core = struct {
                 @tagName(d.memory),                              try std.mem.join(a, ", ", d.skills),
             });
             if (d.parallel > 0) try out.print(a, ", at most {d} at once", .{d.parallel});
+            if (d.reads_only.len > 0) try out.print(a, ", reads only in {s}", .{if (d.readsOnly("*")) "every MCP server" else try std.mem.join(a, ", ", d.reads_only)});
             if (builtin.os.tag == .windows and d.allowsTool("web")) try out.appendSlice(a, " (web is not available on Windows)");
             try out.appendSlice(a, "\n  ");
             var used: std.ArrayList([]const u8) = .empty;
@@ -15144,6 +15196,104 @@ pub const Core = struct {
             if (going > 0) try out.print(a, "; {d} running", .{going});
             try out.appendSlice(a, "\n");
         }
+        return out.items;
+    }
+
+    /// `/reach [NAME]`: who can reach what, in one place. Each
+    /// definition with who does its runs, its built-in tools, and of each
+    /// MCP server how many tools its lines leave it; with NAME, that
+    /// definition's tools by name.
+    fn reachText(c: *Core, a: std.mem.Allocator, rest: []const u8) ![]const u8 {
+        const only = std.mem.trim(u8, rest, " \t");
+        // the servers whose tools are known here, as first seen
+        var servers: std.ArrayList([]const u8) = .empty;
+        for (c.mcp_tools) |mt| {
+            const seen = for (servers.items) |s| {
+                if (std.mem.eql(u8, s, mt.server.name)) break true;
+            } else false;
+            if (!seen) try servers.append(a, mt.server.name);
+        }
+        var out: std.ArrayList(u8) = .empty;
+        try out.appendSlice(a, "Who can reach what, as the definitions and mcp.ini stand now. A line says what a definition is offered; your rules and questions still decide each call.\n");
+        var shown: usize = 0;
+        for (try c.defs.list(a)) |d| {
+            if (only.len > 0 and !std.mem.eql(u8, d.name, only)) continue;
+            shown += 1;
+            const is_worker = d.worker.len > 0;
+            if (is_worker) {
+                if (config.worker(&c.cfg, d.worker)) |w| {
+                    if (w.kind == .den)
+                        try out.print(a, "{s}: worker {s}, a member of a den. It gets the task's words; what it reaches where it runs is its own.\n", .{ d.name, w.name })
+                    else
+                        try out.print(a, "{s}: worker {s}. Its program's own tools (files, commands) are its own: it works in a copy of the workspace (environment {s}){s}, and its changes wait for you.\n", .{ d.name, w.name, d.environment, if (w.sandbox) ", in that environment's sandbox" else ", not in a sandbox" });
+                } else try out.print(a, "{s}: worker {s}, which has no [worker {s}] section in config.ini: its jobs are not taken.\n", .{ d.name, d.worker, d.worker });
+                try out.appendSlice(a, "  through harness: ask, note\n");
+            } else {
+                var own: std.ArrayList([]const u8) = .empty;
+                var every = false;
+                for (d.tools) |p| {
+                    if (std.mem.eql(u8, p, "*")) every = true;
+                    if (std.mem.indexOfScalar(u8, p, '/') == null) try own.append(a, p);
+                }
+                try out.print(a, "{s}: harness's own loop, environment {s}\n  built-in tools: {s}\n", .{ d.name, if (d.environment_given) d.environment else "the default", if (every) "all" else if (own.items.len > 0) try std.mem.join(a, ", ", own.items) else "none" });
+            }
+            var any = false;
+            for (servers.items) |s| {
+                var total: usize = 0;
+                var got: usize = 0;
+                var money_kept: usize = 0;
+                var money_left: usize = 0;
+                var names: std.ArrayList(u8) = .empty;
+                for (c.mcp_tools) |mt| {
+                    if (!std.mem.eql(u8, mt.server.name, s)) continue;
+                    total += 1;
+                    if (!defOffers(&d, mt)) continue;
+                    if (mt.money and is_worker) {
+                        money_left += 1;
+                        continue;
+                    }
+                    got += 1;
+                    if (mt.money) money_kept += 1;
+                    if (only.len > 0) try names.print(a, "{s}{s}", .{ if (names.items.len > 0) ", " else "", mt.tool });
+                }
+                const capped = d.readsOnly(s);
+                if (got == 0 and money_left == 0 and !capped) continue;
+                // capped to reads of a server it names no tool of: nothing to say
+                if (got == 0 and money_left == 0 and capped) {
+                    var buf: [160]u8 = undefined;
+                    const some = std.fmt.bufPrint(&buf, "{s}/", .{s}) catch continue;
+                    const named = for (d.tools) |p| {
+                        if (std.mem.eql(u8, p, "*") or std.mem.eql(u8, p, "*/*") or std.mem.startsWith(u8, p, some)) break true;
+                    } else false;
+                    if (!named) continue;
+                }
+                any = true;
+                if (capped)
+                    try out.print(a, "  {s}: reads only, {d} of {d} tools{s}", .{ s, got, total, if (got == 0) " (mcp.ini counts none of the tools it names as reads: reads = ... there)" else "" })
+                else if (got == total)
+                    try out.print(a, "  {s}: all {d} tools", .{ s, total })
+                else
+                    try out.print(a, "  {s}: {d} of {d} tools", .{ s, got, total });
+                if (money_kept > 0) try out.print(a, " ({d} move{s} money)", .{ money_kept, if (money_kept == 1) "s" else "" });
+                if (money_left > 0) try out.print(a, " ({d} that move{s} money {s} never offered to a worker)", .{ money_left, if (money_left == 1) "s" else "", if (money_left == 1) "is" else "are" });
+                if (names.items.len > 0) try out.print(a, ": {s}", .{util.cut(names.items, 1200)});
+                try out.append(a, '\n');
+            }
+            // a server it names that offers nothing here now
+            for (d.tools) |p| {
+                const slash = std.mem.indexOfScalar(u8, p, '/') orelse continue;
+                if (std.mem.eql(u8, p[0..slash], "*")) continue;
+                const known = for (servers.items) |s| {
+                    if (std.mem.eql(u8, s, p[0..slash])) break true;
+                } else false;
+                if (known) continue;
+                any = true;
+                try out.print(a, "  {s}: named, but that server offers no tools here now{s}\n", .{ p, if (d.readsOnly(p[0..slash])) " (it is held to its reads)" else "" });
+            }
+            if (!any) try out.appendSlice(a, if (servers.items.len == 0) "  MCP servers: none run here now\n" else "  MCP servers: none\n");
+        }
+        if (only.len > 0 and shown == 0) return std.fmt.allocPrint(a, "No definition {s} (/agents lists them).", .{only});
+        try out.appendSlice(a, if (only.len > 0) "A job uses no more than the definition that gave it could. reads_only: SERVER in a definition holds it to that server's reads." else "/reach NAME names each tool. A job uses no more than the definition that gave it could. reads_only: SERVER in a definition holds it to that server's reads.");
         return out.items;
     }
 
@@ -41522,6 +41672,72 @@ test "a_worker_reaches_the_owners_servers_through_the_proxy_as_its_definition" {
     try expectHas(try f.core.command(a, "/status"), "workers' jobs");
 }
 
+test "reads_only_holds_helpers_and_workers_to_a_servers_reads_and_reach_says_who_reaches_what" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try workerWithProxy(&f, "");
+    // of the stand-in server's three tools, one counts as a read
+    const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[fake]\ncommand = \"{s}\" --mcp\nreads = echo\n", .{fake}) });
+    try addDefinition(&f, "reader", "---\nname: reader\ndescription: Reads there.\ntools: fake/*\nreads_only: fake\nworker: fake\nenvironment: try\n---\nKeep to the task.\n");
+    try addDefinition(&f, "writer", "---\nname: writer\ndescription: Writes there.\ntools: fake/*\nworker: fake\nenvironment: try\n---\nKeep to the task.\n");
+    try addDefinition(&f, "peek", "---\nname: peek\ndescription: Looks.\ntools: fake/*\nreads_only: *\n---\nLook.\n");
+    try f.e.script(1, model.toolReply("tu_1", "delegate", "{\"tasks\":[{\"task\":\"LIST\",\"agent\":\"reader\"},{\"task\":\"LIST\",\"agent\":\"writer\"},{\"task\":\"look\",\"agent\":\"peek\"}]}"));
+    try f.e.script(2, model.textReply("Peeked."));
+    try f.e.script(3, model.textReply("Started."));
+    try f.e.script(4, model.textReply("First done."));
+    try f.e.script(5, model.textReply("Second done."));
+    try f.core.startWorker();
+    try f.core.handleText("three of them");
+    try f.rec.waitFor("Started.");
+    // harness's own helper: offered the read, not the others
+    const helper_asked = try f.e.request(2);
+    try expectHas(helper_asked, "fake__echo");
+    try t.expect(std.mem.indexOf(u8, helper_asked, "fake__sleep") == null);
+    try t.expect(std.mem.indexOf(u8, helper_asked, "fake__fail") == null);
+    var ticks: u32 = 0;
+    while (ticks < 400 and !((try jobState(&f, 1)).status.final() and (try jobState(&f, 2)).status.final())) : (ticks += 1) {
+        f.core.tick();
+        t.io.sleep(.fromMilliseconds(50), .awake) catch {};
+    }
+    f.core.tick();
+    try f.rec.waitFor("Second done.");
+    // the worker held to reads sees one tool of the server, the other all three
+    try expectHas((try jobState(&f, 1)).answer, "; tools: ask note fake__echo");
+    try t.expect(std.mem.indexOf(u8, (try jobState(&f, 1)).answer, "fake__fail") == null);
+    try expectHas((try jobState(&f, 2)).answer, "; tools: ask note fake__echo fake__fail fake__sleep");
+
+    // one place that says it
+    const one = try f.core.command(a, "/reach reader");
+    try expectHas(one, "reader: worker fake. Its program's own tools (files, commands) are its own: it works in a copy of the workspace (environment try), not in a sandbox, and its changes wait for you.\n  through harness: ask, note\n  fake: reads only, 1 of 3 tools: echo\n");
+    const all = try f.core.command(a, "/reach");
+    try expectHas(all, "main: harness's own loop, environment the default\n  built-in tools: all\n  fake: all 3 tools\n");
+    try expectHas(all, "peek: harness's own loop, environment the default\n  built-in tools: none\n  fake: reads only, 1 of 3 tools\n");
+    try expectHas(all, "writer: worker fake.");
+    try expectHas(all, "/reach NAME names each tool.");
+    try expectHas(try f.core.command(a, "/reach nobody"), "No definition nobody (/agents lists them).");
+    const listed = try f.core.command(a, "/agents");
+    try expectHas(listed, ", reads only in fake");
+    try expectHas(listed, ", reads only in every MCP server");
+
+    // a job is offered no more than the definition that gave it could use, and no more than its task names
+    var diag: agents.Diag = .{};
+    const wide = try agents.parse(a, "writer", "---\nname: writer\ndescription: x\ntools: fake/*\n---\n", &diag);
+    const boss = try agents.parse(a, "boss", "---\nname: boss\ndescription: x\ntools: delegate, fake/echo\n---\n", &diag);
+    var stop: std.atomic.Value(bool) = .init(false);
+    const under_boss: Core.JobClient = .{ .n = 9, .attempt = 1, .def = wide, .by = "owner", .from = "boss", .conversation = "main", .private = false, .stop = &stop, .giver = boss };
+    const narrowed: Core.JobClient = .{ .n = 9, .attempt = 1, .def = wide, .by = "owner", .from = "main", .conversation = "main", .private = false, .stop = &stop, .narrow = &.{"fake/fail"} };
+    var seen: usize = 0;
+    for (f.core.mcp_tools) |mt| {
+        seen += 1;
+        try t.expectEqual(std.mem.eql(u8, mt.tool, "echo"), Core.workerOffered(&under_boss, mt));
+        try t.expectEqual(std.mem.eql(u8, mt.tool, "fail"), Core.workerOffered(&narrowed, mt));
+    }
+    try t.expectEqual(@as(usize, 3), seen);
+}
+
 test "a_workers_call_the_rules_would_ask_about_is_refused_not_asked" {
     var f: Fix = undefined;
     try f.init("", "", "");
@@ -41932,7 +42148,8 @@ test "a_race_gives_one_task_to_several_workers_and_the_owner_keeps_one" {
     const told = try f.e.request(3);
     try expectHas(told, "Race 1 ended: every one of its jobs is over.");
     try expectHas(told, "- job 1 [good] completed; changed 1 file (22 bytes); check passed; calls ");
-    try expectHas(told, "- job 2 [poor] completed; changed 1 file (22 bytes); check failed; calls ");
+    try expectHas(told, "- job 2 [poor] failed (its environment's check did not pass, also after one further try: ");
+    try expectHas(told, "; changed 1 file (22 bytes); check failed; calls ");
     try expectHas(told, "/race keep 1 JOB");
     try t.expect(std.mem.indexOf(u8, told, "Job 1 (good) finished") == null);
     const one = try jobState(&f, 1);
@@ -41940,6 +42157,13 @@ test "a_race_gives_one_task_to_several_workers_and_the_owner_keeps_one" {
     try t.expect(one.told and two.told);
     try t.expectEqualStrings("passed", one.check);
     try t.expectEqualStrings("failed", two.check);
+    // the check is what done means: the one that failed it was told once, tried again and failed
+    try t.expectEqual(jobs_mod.Status.failed, two.status);
+    try expectHas(two.why, "its environment's check did not pass, also after one further try: ");
+    try expectHas(two.answer, "(prompt 2)");
+    try expectHas(two.answer, "also after it was told what failed and tried again");
+    try t.expectEqual(jobs_mod.Status.completed, one.status);
+    try expectHas(one.answer, "(Its environment's check passed: ");
     try t.expectEqualStrings("try/job1-1", one.copy);
     // a passed check applies nothing by itself in a race: the owner picks
     try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, try std.fs.path.join(a, &.{ f.core.workspace, "ok.txt" }), .{}));
@@ -41959,6 +42183,41 @@ test "a_race_gives_one_task_to_several_workers_and_the_owner_keeps_one" {
     try expectHas(try f.core.command(a, "/race 1"), "No copy of it waits: nothing to keep.");
     try expectHas(try f.core.command(a, "/race keep 1 2"), "Job 2 left no changes that wait");
     try expectHas(try f.core.command(a, "/inbox"), "Nothing is waiting for you.");
+}
+
+test "a_worker_whose_changes_fail_the_check_is_told_once_and_the_job_is_done_when_it_passes" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    if (try sandbox.unavailable(t.io, a)) |_| return error.SkipZigTest;
+    try raceSetup(&f);
+    // writes another file first, and the one the check wants when it is told
+    try addDefinition(&f, "slow", "---\nname: slow\ndescription: Gets there at its second try.\nworker: fake\nenvironment: try\n---\nWRITE other.txt and say so. MEND ok.txt\n");
+    try f.e.script(1, "{\"content\":[{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"delegate\",\"input\":{\"tasks\":[{\"task\":\"add the file the check wants\",\"agent\":\"slow\",\"later\":true}]}}],\"stop_reason\":\"tool_use\"}");
+    try f.e.script(2, model.textReply("Job 1 is under way."));
+    try f.e.script(3, model.textReply("It passed at its second try."));
+    try f.core.startWorker();
+    try f.core.handleText("have slow do it");
+    try f.rec.waitFor("Job 1 is under way.");
+    var ticks: u32 = 0;
+    while (ticks < 400 and !(try jobState(&f, 1)).status.final()) : (ticks += 1) {
+        f.core.tick();
+        t.io.sleep(.fromMilliseconds(50), .awake) catch {};
+    }
+    f.core.tick();
+    try f.rec.waitFor("It passed at its second try.");
+    const st = try jobState(&f, 1);
+    try t.expectEqual(jobs_mod.Status.completed, st.status);
+    try t.expectEqualStrings("passed", st.check);
+    try t.expectEqual(@as(u32, 2), st.changed);
+    try expectHas(st.answer, "(prompt 2)");
+    try expectHas(st.answer, "(Its environment's check passed at its second try, after it was told what failed: ");
+    // what it was told: the check and that one further try is all
+    try expectHas(st.answer, "Your task is done only when this check passes in your folder");
+    try expectHas(try f.core.command(a, "/job 1"), "Job 1: completed, attempt 1");
+    // nothing is applied by itself, passed or not
+    try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, try std.fs.path.join(a, &.{ f.core.workspace, "ok.txt" }), .{}));
 }
 
 test "a_race_names_two_to_four_definitions_that_exist" {
