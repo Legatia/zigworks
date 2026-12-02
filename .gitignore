@@ -7,3 +7,6 @@ zig-out/
 
 # Vercel project links
 .vercel/
+# xmcp keeps its drafts and its count of reads beside the x file
+*.drafts.jsonl
+*.state.json

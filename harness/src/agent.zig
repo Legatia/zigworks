@@ -1423,6 +1423,9 @@ pub const McpTool = struct {
     server: *mcp.Server,
     tool: []const u8,
     money: bool,
+    /// Counted as a read (mcp.ini's `reads =`): allowed unasked in a run
+    /// someone watches, unless a rule says otherwise. Never a money tool.
+    read: bool = false,
     /// For money tools: the input field holding the amount (mcp.ini's
     /// `amount =`), `.none` for a tool that moves no amount, `.unset` when
     /// mcp.ini does not say (refused while a cap is set).
@@ -1496,7 +1499,7 @@ pub fn mcpTools(arena: std.mem.Allocator, s: *mcp.Server, cfg: mcp.ServerConfig,
         const field: mcp.Field = if (is_money) cfg.amount.of(tl.name) else .unset;
         if (is_money and field == .unset and capped)
             try notes.print(arena, "{s}: {s} has no amount field in mcp.ini (amount =), so its calls are refused while a money cap is set\n", .{ tl.server, tl.name });
-        try out.append(arena, .{ .def = .{ .name = name, .description = desc, .schema_json = tl.schema_json }, .server = s, .tool = tl.name, .money = is_money, .amount = field, .max_per_call = cfg.max_per_call, .max_per_day = cfg.max_per_day, .budget_per_day = cfg.budget_per_day, .budget_per_month = cfg.budget_per_month });
+        try out.append(arena, .{ .def = .{ .name = name, .description = desc, .schema_json = tl.schema_json }, .server = s, .tool = tl.name, .money = is_money, .read = !is_money and mcp.isRead(cfg, tl), .amount = field, .max_per_call = cfg.max_per_call, .max_per_day = cfg.max_per_day, .budget_per_day = cfg.budget_per_day, .budget_per_month = cfg.budget_per_month });
     }
     return .{ .tools = out.items, .notes = notes.items };
 }
@@ -2557,7 +2560,7 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
         },
         else => "",
     };
-    if (try decideAndAskWith(r, a, tool, name, arg, detail, now_s, .{ .dir = dir, .env = where.name, .env_note = where.note, .unseen = where.unseen(), .budget = if (pass.budget) pass.note else null })) |refused| {
+    if (try decideAndAskWith(r, a, tool, name, arg, detail, now_s, .{ .dir = dir, .env = where.name, .env_note = where.note, .unseen = where.unseen(), .budget = if (pass.budget) pass.note else null, .read = if (mt) |m| m.read else false, .read_server = if (mt) |m| m.server.name else "" })) |refused| {
         if (tool == .money) releaseMoney(r, mt.?, reserved);
         return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{refused}), .is_error = true };
     }
@@ -3749,14 +3752,38 @@ const AskExtra = struct {
     /// An unattended money call moneyCheck found within the budget, and
     /// the budget's numbers: the gate may allow it unasked.
     budget: ?[]const u8 = null,
+    /// An MCP tool mcp.ini counts as a read (`McpTool.read`).
+    read: bool = false,
+    /// That tool's server, as outside.zig names what it returns.
+    read_server: []const u8 = "",
 };
+
+/// Whether `marks` (the outside text a run has read) holds anything that
+/// did not come from MCP server `server` itself.
+pub fn outsideElsewhere(marks: []const []const u8, server: []const u8) bool {
+    for (marks) |m| {
+        const own = std.mem.startsWith(u8, m, "mcp ") and std.mem.eql(u8, m["mcp ".len..], server);
+        if (!own) return true;
+    }
+    return false;
+}
+
+test "outside_text_from_a_reads_own_server_is_not_from_elsewhere" {
+    try std.testing.expect(!outsideElsewhere(&.{}, "notion"));
+    try std.testing.expect(!outsideElsewhere(&.{"mcp notion"}, "notion"));
+    try std.testing.expect(outsideElsewhere(&.{ "mcp notion", "mail ann@example.com" }, "notion"));
+    try std.testing.expect(outsideElsewhere(&.{"mcp notion-eu"}, "notion"));
+    try std.testing.expect(outsideElsewhere(&.{"page blog.example"}, "notion"));
+    // a server whose name outside.zig could not write whole is never its own
+    try std.testing.expect(outsideElsewhere(&.{"mcp"}, ""));
+}
 
 fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []const u8, arg: []const u8, detail: []const u8, now_s: i64, extra: AskExtra) !?[]const u8 {
     const dir = extra.dir;
     // the outside text this run's model has seen: named in the question
     const marks = try r.outside(a);
     const outside_line = try outside_mod.line(a, marks);
-    const ctx: gate.Ctx = .{ .scheduled = r.scheduled, .money_unattended = extra.budget != null, .who = r.who, .shared = extra.shared, .dir = dir, .env = extra.env, .here = tool == .send and std.mem.eql(u8, arg, r.conversation), .outside = marks.len > 0, .own_helper = extra.own_helper };
+    const ctx: gate.Ctx = .{ .scheduled = r.scheduled, .money_unattended = extra.budget != null, .who = r.who, .shared = extra.shared, .dir = dir, .env = extra.env, .here = tool == .send and std.mem.eql(u8, arg, r.conversation), .outside = marks.len > 0, .own_helper = extra.own_helper, .mcp_read = extra.read, .outside_elsewhere = extra.read and outsideElsewhere(marks, extra.read_server) };
     const env_logged: []const u8 = if (extra.env_note.len > 0) extra.env else "";
     const d = blk: {
         r.lock.lockUncancelable(r.io);

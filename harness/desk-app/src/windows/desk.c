@@ -206,7 +206,7 @@ void hdesk_badge(const char *label) {
     strncpy(badge, label ? label : "", sizeof badge - 1);
     badge[sizeof badge - 1] = 0;
     wchar_t title[64];
-    if (badge[0]) _snwprintf(title, 64, L"harness (%hs)", badge); else wcscpy(title, L"harness");
+    if (badge[0]) _snwprintf(title, 64, L"Gweyn Harness (%hs)", badge); else wcscpy(title, L"Gweyn Harness");
     title[63] = 0;
     SetWindowTextW(hwnd, title);
     if (taskbar) {
@@ -242,14 +242,14 @@ void hdesk_attention(void) {
 static void build_menu(void) {
     menu_bar = CreateMenu();
     HMENU app = CreatePopupMenu();
-    AppendMenuW(app, MF_STRING | MF_GRAYED, ID_START, L"&Start harness");
-    AppendMenuW(app, MF_STRING | MF_GRAYED, ID_STOP, L"S&top harness");
+    AppendMenuW(app, MF_STRING | MF_GRAYED, ID_START, L"&Start Gweyn Harness");
+    AppendMenuW(app, MF_STRING | MF_GRAYED, ID_STOP, L"S&top Gweyn Harness");
     AppendMenuW(app, MF_SEPARATOR, 0, NULL);
     AppendMenuW(app, MF_STRING | MF_GRAYED, ID_AUTOSTART, L"&Open at login");
     AppendMenuW(app, MF_STRING | MF_GRAYED, ID_PROVIDER, L"&Provider and key\x2026");
     AppendMenuW(app, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(app, MF_STRING, ID_QUIT, L"&Quit harness\tCtrl+Q");
-    AppendMenuW(menu_bar, MF_POPUP, (UINT_PTR)app, L"&harness");
+    AppendMenuW(app, MF_STRING, ID_QUIT, L"&Quit Gweyn Harness\tCtrl+Q");
+    AppendMenuW(menu_bar, MF_POPUP, (UINT_PTR)app, L"&Gweyn Harness");
     HMENU view = CreatePopupMenu();
     AppendMenuW(view, MF_STRING, ID_RELOAD, L"&Reload\tCtrl+R");
     AppendMenuW(menu_bar, MF_POPUP, (UINT_PTR)view, L"&View");
@@ -481,7 +481,7 @@ static void decide_permission(ICoreWebView2PermissionRequestedEventArgs *args, i
 // (frame_too_old).
 static int frames_untold;
 static void no_web_view(const wchar_t *why);
-static const wchar_t too_old[] = L"is too old for harness here";
+static const wchar_t too_old[] = L"is too old for Gweyn Harness here";
 static void frame_too_old(void *unused) {
     (void)unused;
     no_web_view(too_old);
@@ -673,9 +673,9 @@ static void no_web_view(const wchar_t *why) {
     }
 #endif
     wchar_t text[600];
-    _snwprintf(text, 600, L"harness shows its window through Microsoft's WebView2 Runtime, and it %ls.\n\nOpen Microsoft's page to install it?", why);
+    _snwprintf(text, 600, L"Gweyn Harness shows its window through Microsoft's WebView2 Runtime, and it %ls.\n\nOpen Microsoft's page to install it?", why);
     text[599] = 0;
-    if (MessageBoxW(hwnd, text, L"harness", MB_YESNO | MB_ICONINFORMATION) == IDYES)
+    if (MessageBoxW(hwnd, text, L"Gweyn Harness", MB_YESNO | MB_ICONINFORMATION) == IDYES)
         ShellExecuteW(NULL, L"open", L"https://developer.microsoft.com/microsoft-edge/webview2/", NULL, NULL, SW_SHOWNORMAL);
     exit_code = 1;
     PostQuitMessage(1);
@@ -855,7 +855,7 @@ static create_env_fn loader(void) {
 static void start_web_view(void) {
     create_env_fn create = loader();
     if (!create) {
-        MessageBoxW(hwnd, L"WebView2Loader.dll isn't beside harness-desk.exe. Both come in the same download: keep them together.", L"harness", MB_OK | MB_ICONERROR);
+        MessageBoxW(hwnd, L"WebView2Loader.dll isn't beside harness-desk.exe. Both come in the same download: keep them together.", L"Gweyn Harness", MB_OK | MB_ICONERROR);
         exit_code = 1;
         PostQuitMessage(1);
         return;
@@ -999,7 +999,7 @@ int hdesk_run(const char *ua) {
     SHCreateDirectoryExW(NULL, dir, NULL);
 
     SIZE s = outer(START_W, START_H);
-    hwnd = CreateWindowExW(0, cls, L"harness", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, s.cx, s.cy, NULL, menu_bar, inst, NULL);
+    hwnd = CreateWindowExW(0, cls, L"Gweyn Harness", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, s.cx, s.cy, NULL, menu_bar, inst, NULL);
     if (!hwnd) return 1;
     RECT saved;
     if (load_frame(&saved)) SetWindowPos(hwnd, NULL, saved.left, saved.top, saved.right - saved.left, saved.bottom - saved.top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -1213,7 +1213,7 @@ void hdesk_ask_key(const char *title, const char *note) {
     RECT over;
     GetWindowRect(hwnd, &over);
     int ww = r.right - r.left, wh = r.bottom - r.top;
-    HWND win = registered ? CreateWindowExW(WS_EX_DLGMODALFRAME, L"harness-desk-key", L"harness", style,
+    HWND win = registered ? CreateWindowExW(WS_EX_DLGMODALFRAME, L"harness-desk-key", L"Gweyn Harness", style,
         over.left + ((over.right - over.left) - ww) / 2, over.top + ((over.bottom - over.top) - wh) / 2, ww, wh, hwnd, NULL, inst, NULL) : NULL;
     wchar_t *wtitle = wide(title), *wnote = wide(note);
     HWND head = NULL, edit = NULL, label = NULL, save = NULL, cancel = NULL;

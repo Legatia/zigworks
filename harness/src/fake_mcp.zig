@@ -38,7 +38,7 @@ const jv = @import("jv.zig");
 const Io = std.Io;
 
 const tools_json =
-    \\{"tools":[{"name":"echo","description":"Echo text back.","inputSchema":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}},{"name":"fail","description":"Always fails.","inputSchema":{"type":"object","properties":{}}},{"name":"sleep","description":"Wait ms milliseconds.","inputSchema":{"type":"object","properties":{"ms":{"type":"integer"}},"required":["ms"]}}]}
+    \\{"tools":[{"name":"echo","description":"Echo text back.","inputSchema":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]},"annotations":{"readOnlyHint":true}},{"name":"fail","description":"Always fails.","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true,"destructiveHint":true}},{"name":"sleep","description":"Wait ms milliseconds.","inputSchema":{"type":"object","properties":{"ms":{"type":"integer"}},"required":["ms"]}}]}
 ;
 
 const home_tools_json =
@@ -694,8 +694,11 @@ pub const Header = struct { name: []const u8, value: []const u8 };
 /// refused and said back), `nostream` (no GET stream: 405), `getless`
 /// (GET answered 404, as by a server with a POST route only), `signin`
 /// (wants a token of the authorization server below; its 401 names its
-/// metadata) and `signin-hidden` (the same, its 401 names nothing); others
-/// 404. The authorization server (issuer `/auth`) serves its protected
+/// metadata), `signin-hidden` (the same, its 401 names nothing) and
+/// `signin-open` (as Google's: anything but tools/call is answered without
+/// a sign-in, its metadata is at the well-known place); others 404. The
+/// client `secret-client` is registered beforehand with the secret
+/// `fake-client-secret`, proved in the token request's form. The authorization server (issuer `/auth`) serves its protected
 /// resource metadata, its RFC 8414 metadata (or, `setOpenIdOnly`, OpenID
 /// discovery's), registration, `/auth/authorize` (sends the browser back
 /// at once with a code, the state and iss) and `/auth/token` (checks the
@@ -739,6 +742,8 @@ pub const Http = struct {
     refreshes: std.atomic.Value(u32) = .init(0),
     /// Codes exchanged with their verifier checked.
     pkce_ok: std.atomic.Value(u32) = .init(0),
+    /// Token requests that carried `secret-client`'s secret.
+    secret_ok: std.atomic.Value(u32) = .init(0),
     expires_in: i64 = 3600,
     openid_only: bool = false,
     clients: std.ArrayList(Client) = .empty,
@@ -896,7 +901,7 @@ pub const Http = struct {
         if (std.mem.startsWith(u8, route, "/.well-known/") or std.mem.startsWith(u8, route, "/auth/")) return h.authServer(c, a, req, method, target, route, body);
         if (!std.mem.startsWith(u8, route, "/mcp/")) return json(req, .not_found, "{}");
         const flavor = route["/mcp/".len..];
-        const known = [_][]const u8{ "json", "sse", "old", "future", "token", "nostream", "getless", "signin", "signin-hidden" };
+        const known = [_][]const u8{ "json", "sse", "old", "future", "token", "nostream", "getless", "signin", "signin-hidden", "signin-open" };
         for (known) |k| {
             if (std.mem.eql(u8, k, flavor)) break;
         } else return json(req, .not_found, "{\"error\":\"no such server\"}");
@@ -909,7 +914,9 @@ pub const Http = struct {
                     .{ .name = "www-authenticate", .value = "Bearer error=\"invalid_token\"" },
                 } });
         }
-        if (std.mem.startsWith(u8, flavor, "signin")) {
+        // signin-open: only a tool call needs the sign-in
+        const open = std.mem.eql(u8, flavor, "signin-open") and method == .POST and std.mem.indexOf(u8, body, "\"tools/call\"") == null;
+        if (std.mem.startsWith(u8, flavor, "signin") and !open) {
             const got = header(hs, "authorization") orelse "";
             if (!std.mem.startsWith(u8, got, "Bearer ") or !h.validAccess(c.io, got["Bearer ".len..])) {
                 const www = if (std.mem.eql(u8, flavor, "signin"))
@@ -1137,7 +1144,7 @@ fn authServerImpl(h: *Http, c: Ctx, a: std.mem.Allocator, req: *std.http.Server.
     const prm = "/.well-known/oauth-protected-resource/mcp/";
     if (method == .GET and std.mem.startsWith(u8, route, prm)) {
         const flavor = route[prm.len..];
-        if (!std.mem.eql(u8, flavor, "signin") and !std.mem.eql(u8, flavor, "signin-hidden")) return json(req, .not_found, "{}");
+        if (!std.mem.eql(u8, flavor, "signin") and !std.mem.eql(u8, flavor, "signin-hidden") and !std.mem.eql(u8, flavor, "signin-open")) return json(req, .not_found, "{}");
         return json(req, .ok, try std.fmt.allocPrint(a, "{{\"resource\":\"{s}/mcp/{s}\",\"authorization_servers\":[\"{s}\"],\"scopes_supported\":[\"mcp.read\",\"mcp.write\"],\"bearer_methods_supported\":[\"header\"]}}", .{ base, flavor, issuer }));
     }
     const openid_only = blk: {
@@ -1145,7 +1152,7 @@ fn authServerImpl(h: *Http, c: Ctx, a: std.mem.Allocator, req: *std.http.Server.
         defer h.mutex.unlock(c.io);
         break :blk h.openid_only;
     };
-    const metadata = try std.fmt.allocPrint(a, "{{\"issuer\":\"{s}\",\"authorization_endpoint\":\"{s}/authorize\",\"token_endpoint\":\"{s}/token\",\"registration_endpoint\":\"{s}/register\",\"response_types_supported\":[\"code\"],\"grant_types_supported\":[\"authorization_code\",\"refresh_token\"],\"code_challenge_methods_supported\":[\"S256\"],\"token_endpoint_auth_methods_supported\":[\"none\"]}}", .{ issuer, issuer, issuer, issuer });
+    const metadata = try std.fmt.allocPrint(a, "{{\"issuer\":\"{s}\",\"authorization_endpoint\":\"{s}/authorize\",\"token_endpoint\":\"{s}/token\",\"registration_endpoint\":\"{s}/register\",\"response_types_supported\":[\"code\"],\"grant_types_supported\":[\"authorization_code\",\"refresh_token\"],\"code_challenge_methods_supported\":[\"S256\"],\"token_endpoint_auth_methods_supported\":[\"none\",\"client_secret_post\"]}}", .{ issuer, issuer, issuer, issuer });
     if (method == .GET and std.mem.eql(u8, route, "/.well-known/oauth-authorization-server/auth")) return if (openid_only) json(req, .not_found, "{}") else json(req, .ok, metadata);
     if (method == .GET and std.mem.eql(u8, route, "/auth/.well-known/openid-configuration")) return if (openid_only) json(req, .ok, metadata) else json(req, .not_found, "{}");
     if (method == .POST and std.mem.eql(u8, route, "/auth/register")) {
@@ -1181,7 +1188,7 @@ fn authServerImpl(h: *Http, c: Ctx, a: std.mem.Allocator, req: *std.http.Server.
             if (state.len == 0) break :blk "no state";
             if (!std.mem.startsWith(u8, res_uri, base) or !std.mem.startsWith(u8, res_uri[base.len..], "/mcp/signin")) break :blk "not a resource of this server";
             const known = known: {
-                if (std.mem.eql(u8, client, "fixed-client")) break :known std.mem.startsWith(u8, redirect, "http://127.0.0.1:") and std.mem.endsWith(u8, redirect, "/callback");
+                if (std.mem.eql(u8, client, "fixed-client") or std.mem.eql(u8, client, "secret-client")) break :known std.mem.startsWith(u8, redirect, "http://127.0.0.1:") and std.mem.endsWith(u8, redirect, "/callback");
                 h.mutex.lockUncancelable(c.io);
                 defer h.mutex.unlock(c.io);
                 for (h.clients.items) |cl| if (std.mem.eql(u8, cl.id, client)) break :known std.mem.eql(u8, cl.redirect, redirect);
@@ -1211,6 +1218,11 @@ fn authServerImpl(h: *Http, c: Ctx, a: std.mem.Allocator, req: *std.http.Server.
         const until = Io.Clock.awake.now(c.io).nanoseconds + @as(i96, delay) * std.time.ns_per_ms;
         while (Io.Clock.awake.now(c.io).nanoseconds < until and !c.stopping.load(.acquire)) c.io.sleep(.fromMilliseconds(20), .awake) catch {};
         const grant = try param(a, body, "grant_type") orelse "";
+        const secret_said = try param(a, body, "client_secret");
+        if (secret_said) |sv| {
+            if (!std.mem.eql(u8, sv, "fake-client-secret")) return req.respond("{\"error\":\"invalid_client\",\"error_description\":\"the client_secret is wrong\"}", .{ .status = .unauthorized, .extra_headers = &.{.{ .name = "content-type", .value = "application/json" }} });
+            _ = h.secret_ok.fetchAdd(1, .acq_rel);
+        }
         const expires = blk: {
             h.mutex.lockUncancelable(c.io);
             defer h.mutex.unlock(c.io);
@@ -1229,6 +1241,7 @@ fn authServerImpl(h: *Http, c: Ctx, a: std.mem.Allocator, req: *std.http.Server.
                 if (cd.used or !std.mem.eql(u8, cd.code, code)) continue;
                 cd.used = true;
                 if (!std.mem.eql(u8, try param(a, body, "client_id") orelse "", cd.client)) return grantError(req, "client_id is not the code's");
+                if (std.mem.eql(u8, cd.client, "secret-client") and secret_said == null) return grantError(req, "secret-client proves itself with its secret");
                 if (!std.mem.eql(u8, try param(a, body, "redirect_uri") orelse "", cd.redirect)) return grantError(req, "redirect_uri is not the code's");
                 if (!std.mem.eql(u8, try param(a, body, "resource") orelse "", cd.resource)) return grantError(req, "resource is not the code's");
                 if (!std.mem.eql(u8, &want, cd.challenge)) return grantError(req, "PKCE check failed");

@@ -49,6 +49,16 @@ pub const ServerConfig = struct {
     client_id: []const u8 = "",
     /// `scope =`: the scopes asked for; "": the server's metadata's.
     scope: []const u8 = "",
+    /// `client_secret =`: the stored secret holding the secret of the
+    /// client `client_id =` names (Google's clients have one); "": none.
+    client_secret: []const u8 = "",
+    /// `sign_in_params = name=value&name=value`: more for the sign-in link
+    /// (Google gives a refresh token only to access_type=offline).
+    sign_in_params: []const SignInParam = &.{},
+    /// `redirect_port =`: the sign-in comes back to
+    /// http://127.0.0.1:PORT/callback on this port, for a client whose
+    /// service takes only the address registered with it; 0: any free port.
+    redirect_port: u16 = 0,
     /// `secret = ENV:storedname, ENV2:name2`
     secrets: []const EnvSecret,
     /// `money = a, b`: tools that move money.
@@ -67,9 +77,119 @@ pub const ServerConfig = struct {
     budget_per_month: ?u32 = null,
     /// `env = NAME=VALUE` lines: a program's plain variables, in order.
     env: []const EnvVar = &.{},
+    /// `reads =`: the tools that only read, allowed unasked in a run
+    /// someone watches (gate.zig); `.none`: every tool asks.
+    reads: Reads = .none,
 };
 
+/// `reads = hints | none | glob, glob`: which of a server's tools count as
+/// reads. `hints`: those the server itself marks read-only.
+pub const Reads = union(enum) {
+    none,
+    hints,
+    names: []const []const u8,
+};
+
+/// Whether `tool` of a server with `cfg` counts as a read (never a money
+/// tool: agent.zig checks that).
+pub fn isRead(cfg: ServerConfig, tool: Tool) bool {
+    return switch (cfg.reads) {
+        .none => false,
+        .hints => tool.read_only,
+        .names => |globs| for (globs) |g| {
+            if (rules_glob(g, tool.name)) break true;
+        } else false,
+    };
+}
+
+/// The tools each `reads = hints` server marked read-only when the owner
+/// last saw its list (`state/mcp-reads`, a line each: SERVER, a tab, TOOL;
+/// SERVER and a tab alone for a server seen with none). A server's marks
+/// are its own word and can change: a tool that says it only reads and is
+/// not here asks, until `harness mcp list` has shown it.
+pub const ReadsSeen = struct {
+    text: []const u8 = "",
+
+    /// Whether `server` has been seen at all.
+    pub fn knows(s: ReadsSeen, server: []const u8) bool {
+        var it = std.mem.splitScalar(u8, s.text, '\n');
+        while (it.next()) |l| {
+            const tab = std.mem.indexOfScalar(u8, l, '\t') orelse continue;
+            if (std.mem.eql(u8, l[0..tab], server)) return true;
+        }
+        return false;
+    }
+
+    pub fn has(s: ReadsSeen, server: []const u8, tool: []const u8) bool {
+        if (tool.len == 0) return false;
+        var it = std.mem.splitScalar(u8, s.text, '\n');
+        while (it.next()) |l| {
+            const tab = std.mem.indexOfScalar(u8, l, '\t') orelse continue;
+            if (std.mem.eql(u8, l[0..tab], server) and std.mem.eql(u8, l[tab + 1 ..], tool)) return true;
+        }
+        return false;
+    }
+
+    /// The text with `server`'s lines replaced by `tools` (null: taken
+    /// out). A tool whose name could not be a line is left out, so it asks.
+    pub fn with(s: ReadsSeen, a: std.mem.Allocator, server: []const u8, tools: ?[]const []const u8) ![]u8 {
+        var out: std.ArrayList(u8) = .empty;
+        var it = std.mem.splitScalar(u8, s.text, '\n');
+        while (it.next()) |l| {
+            const tab = std.mem.indexOfScalar(u8, l, '\t') orelse continue;
+            if (std.mem.eql(u8, l[0..tab], server)) continue;
+            try out.print(a, "{s}\n", .{l});
+        }
+        const list = tools orelse return out.items;
+        try out.print(a, "{s}\t\n", .{server});
+        for (list) |tl| {
+            if (tl.len == 0 or tl.len > 256) continue;
+            const plain = for (tl) |c| {
+                if (c < 0x21 or c > 0x7e) break false;
+            } else true;
+            if (plain) try out.print(a, "{s}\t{s}\n", .{ server, tl });
+        }
+        return out.items;
+    }
+};
+
+test "the_reads_a_server_was_seen_with_are_kept_a_line_each" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var seen: ReadsSeen = .{};
+    try t.expect(!seen.knows("notion"));
+    seen.text = try seen.with(a, "notion", &.{ "search", "fetch", "bad name", "" });
+    try t.expectEqualStrings("notion\t\nnotion\tsearch\nnotion\tfetch\n", seen.text);
+    try t.expect(seen.knows("notion"));
+    try t.expect(seen.has("notion", "search"));
+    try t.expect(!seen.has("notion", "update_page"));
+    try t.expect(!seen.has("notion", ""));
+    try t.expect(!seen.has("notion-eu", "search"));
+    // a server seen with no reads is known, so a later read of its is new
+    seen.text = try seen.with(a, "deepwiki", &.{});
+    try t.expect(seen.knows("deepwiki"));
+    try t.expect(!seen.has("deepwiki", "ask_question"));
+    // seen again: its lines are replaced, the others stay
+    seen.text = try seen.with(a, "notion", &.{"search"});
+    try t.expect(!seen.has("notion", "fetch"));
+    try t.expect(seen.knows("deepwiki"));
+    seen.text = try seen.with(a, "notion", null);
+    try t.expect(!seen.knows("notion"));
+    try t.expectEqualStrings("deepwiki\t\n", seen.text);
+}
+
+fn rules_glob(pattern: []const u8, s: []const u8) bool {
+    return @import("rules.zig").glob(pattern, s);
+}
+
 pub const EnvSecret = struct { env: []const u8, secret: []const u8 };
+
+/// One `sign_in_params =` pair.
+pub const SignInParam = struct { name: []const u8, value: []const u8 };
+
+/// Most pairs `sign_in_params =` takes.
+pub const max_sign_in_params = 8;
 
 /// A plain variable a program is started with (`env = NAME=VALUE`).
 pub const EnvVar = struct { name: []const u8, value: []const u8 };
@@ -140,12 +260,16 @@ pub fn configReason(e: anyerror) ?[]const u8 {
         error.BadMcpHeader => "header = Name: value, at most 8 a server",
         error.ReservedMcpHeader => "harness sets this header itself: not Authorization (use token = or login = oauth), Host, Content-*, Mcp-*, MCP-Protocol-Version, Accept, Accept-Encoding, Connection, Transfer-Encoding, User-Agent or Last-Event-ID",
         error.SecretWithUrl => "secret = gives a program its variables; a server at a url takes token = (a stored secret) or login = oauth",
-        error.UrlOnlyKey => "token, header, login, client_id and scope are for a server at a url (url =), not a program",
-        error.SignInOnlyKey => "client_id and scope are for a sign-in (login = oauth)",
+        error.UrlOnlyKey => "token, header, login, client_id, client_secret, scope, sign_in_params and redirect_port are for a server at a url (url =), not a program",
+        error.SignInOnlyKey => "client_id, client_secret, scope, sign_in_params and redirect_port are for a sign-in (login = oauth)",
+        error.BadRedirectPort => "redirect_port = the port the sign-in comes back to on 127.0.0.1, 1024 to 65535",
+        error.ClientSecretAlone => "client_secret = the stored secret of the client client_id = names: it needs client_id",
+        error.BadSignInParams => "sign_in_params = name=value&name=value (at most 8; letters, digits, . _ ~ -), none of the names harness sends itself",
         error.BadLoginValue => "login takes oauth (then: harness mcp login NAME)",
         error.BadTokenName => "token = the name of a stored secret (harness secret add NAME): a-z, 0-9, - and _",
         error.SecretEnv => "env = is for plain values; a variable named like a secret (TOKEN, KEY, SECRET, PASSWORD, AUTH) is given with secret = NAME:storedname",
         error.EnvWithUrl => "env = gives a program its plain variables; a server at a url takes none",
+        error.BadReads => "reads = hints (the tools the server marks read-only), none, or tool names, * for any characters (get_*, list_*)",
         else => null,
     };
 }
@@ -163,10 +287,14 @@ pub const ConfigError = error{
     SecretWithUrl,
     UrlOnlyKey,
     SignInOnlyKey,
+    ClientSecretAlone,
+    BadSignInParams,
+    BadRedirectPort,
     BadLoginValue,
     BadTokenName,
     SecretEnv,
     EnvWithUrl,
+    BadReads,
     OutOfMemory,
 };
 
@@ -277,7 +405,7 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
         var cfg: ServerConfig = .{ .name = name, .command = "", .secrets = &.{}, .money = &.{} };
         var headers: std.ArrayList(std.http.Header) = .empty;
         var env_vars: std.ArrayList(EnvVar) = .empty;
-        const keys = [_][]const u8{ "command", "secret", "money", "amount", "max_per_call", "max_per_day", "url", "token", "header", "login", "client_id", "scope", "env", "budget_per_day", "budget_per_month" };
+        const keys = [_][]const u8{ "command", "secret", "money", "amount", "max_per_call", "max_per_day", "url", "token", "header", "login", "client_id", "scope", "env", "budget_per_day", "budget_per_month", "reads", "client_secret", "sign_in_params", "redirect_port" };
         var seen: [keys.len]bool = @splat(false);
         while (i < ls.len and std.mem.eql(u8, ls[i].section, name)) : (i += 1) {
             const l = ls[i];
@@ -288,7 +416,7 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
             if (seen[k] and k != 8 and k != 12) return error.BadConfig;
             seen[k] = true;
             // keys of a server at a url, in a program's section (either way round)
-            const url_keys = seen[7] or seen[8] or seen[9] or seen[10] or seen[11];
+            const url_keys = seen[7] or seen[8] or seen[9] or seen[10] or seen[11] or seen[16] or seen[17] or seen[18];
             switch (k) {
                 0 => {
                     if (seen[6]) return error.CommandAndUrl;
@@ -360,12 +488,29 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
                 5 => cfg.max_per_day = try parseCap(l.value),
                 13 => cfg.budget_per_day = try parseBudget(l.value),
                 14 => cfg.budget_per_month = try parseBudget(l.value),
+                15 => cfg.reads = try parseReads(arena, l.value),
+                16 => {
+                    if (seen[0]) return error.UrlOnlyKey;
+                    if (!validSecretName(l.value)) return error.BadTokenName;
+                    cfg.client_secret = l.value;
+                },
+                17 => {
+                    if (seen[0]) return error.UrlOnlyKey;
+                    cfg.sign_in_params = try parseSignInParams(arena, l.value);
+                },
+                18 => {
+                    if (seen[0]) return error.UrlOnlyKey;
+                    const p = std.fmt.parseInt(u16, l.value, 10) catch return error.BadRedirectPort;
+                    if (p < 1024) return error.BadRedirectPort;
+                    cfg.redirect_port = p;
+                },
                 else => unreachable,
             }
         }
         if (cfg.command.len == 0 and cfg.url.len == 0) return error.BadConfig;
         // a client and scopes are a sign-in's
-        if ((cfg.client_id.len > 0 or cfg.scope.len > 0) and !cfg.login) return error.SignInOnlyKey;
+        if ((cfg.client_id.len > 0 or cfg.scope.len > 0 or cfg.client_secret.len > 0 or cfg.sign_in_params.len > 0 or cfg.redirect_port != 0) and !cfg.login) return error.SignInOnlyKey;
+        if (cfg.client_secret.len > 0 and cfg.client_id.len == 0) return error.ClientSecretAlone;
         cfg.headers = headers.items;
         cfg.env = env_vars.items;
         // caps are for money tools: without them they are a mistake
@@ -383,6 +528,43 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
         try out.append(arena, cfg);
     }
     return out.items;
+}
+
+/// `sign_in_params =`: `name=value` pairs joined by `&`, plain characters
+/// only (sent as they are), none a name the sign-in sets itself.
+fn parseSignInParams(arena: std.mem.Allocator, value: []const u8) ConfigError![]const SignInParam {
+    var out: std.ArrayList(SignInParam) = .empty;
+    var it = std.mem.splitScalar(u8, value, '&');
+    while (it.next()) |pair| {
+        const eq = std.mem.indexOfScalar(u8, pair, '=') orelse return error.BadSignInParams;
+        const name = pair[0..eq];
+        const v = pair[eq + 1 ..];
+        if (name.len == 0 or name.len > 64 or v.len == 0 or v.len > 256) return error.BadSignInParams;
+        for (name) |c| if (!(std.ascii.isLower(c) or c == '_')) return error.BadSignInParams;
+        for (v) |c| if (!(std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "._~-", c) != null)) return error.BadSignInParams;
+        for ([_][]const u8{ "response_type", "client_id", "redirect_uri", "code_challenge", "code_challenge_method", "state", "resource", "scope" }) |own| {
+            if (std.mem.eql(u8, name, own)) return error.BadSignInParams;
+        }
+        for (out.items) |o| if (std.mem.eql(u8, o.name, name)) return error.BadSignInParams;
+        if (out.items.len >= max_sign_in_params) return error.BadSignInParams;
+        try out.append(arena, .{ .name = name, .value = v });
+    }
+    return out.items;
+}
+
+/// `reads =`: `hints`, `none`, or tool names with `*` (each a tool's
+/// characters and `*`).
+fn parseReads(arena: std.mem.Allocator, value: []const u8) ConfigError!Reads {
+    if (std.mem.eql(u8, value, "hints")) return .hints;
+    if (std.mem.eql(u8, value, "none")) return .none;
+    const names = items(arena, value) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.BadReads;
+    for (names) |n| {
+        if (n.len > 128) return error.BadReads;
+        for (n) |c| if (!(std.ascii.isAlphanumeric(c) or c == '_' or c == '-' or c == '.' or c == '*')) return error.BadReads;
+        // a lone * would make every tool a read: said as hints or names
+        if (std.mem.eql(u8, n, "*")) return error.BadReads;
+    }
+    return .{ .names = names };
 }
 
 /// `field` alone, or `tool:field, tool:none, ...` (each tool once). A
@@ -479,7 +661,16 @@ pub fn splitCommand(arena: std.mem.Allocator, cmd: []const u8) error{ BadCommand
 
 // ---- servers ----
 
-pub const Tool = struct { server: []const u8, name: []const u8, description: []const u8, schema_json: []const u8 };
+pub const Tool = struct {
+    server: []const u8,
+    name: []const u8,
+    description: []const u8,
+    schema_json: []const u8,
+    /// The server marks it read-only (`annotations.readOnlyHint`, and not
+    /// `destructiveHint`): the server's own word, used only with `reads =
+    /// hints`.
+    read_only: bool = false,
+};
 pub const Result = struct { text: []const u8, is_error: bool };
 
 /// The end of a server's stderr, for saying why it failed to start.
@@ -747,6 +938,7 @@ pub const Server = struct {
                     .name = try a.dupe(u8, name),
                     .description = try a.dupe(u8, jv.str(jv.get(tv, "description")) orelse ""),
                     .schema_json = schema,
+                    .read_only = (jv.boolean(jv.at(tv, &.{ "annotations", "readOnlyHint" })) orelse false) and !(jv.boolean(jv.at(tv, &.{ "annotations", "destructiveHint" })) orelse false),
                 });
             }
             const next = jv.str(jv.get(result, "nextCursor")) orelse break;
@@ -1387,6 +1579,9 @@ test "parse_config_reads_servers_at_a_url" {
         \\url = https://mcp.corp.example/mcp
         \\login = oauth
         \\client_id = harness-desktop
+        \\client_secret = corp-client
+        \\sign_in_params = access_type=offline&prompt=consent
+        \\redirect_port = 53682
         \\scope = read write
         \\header = X-Team: tools
         \\header = X-Region: eu
@@ -1413,6 +1608,12 @@ test "parse_config_reads_servers_at_a_url" {
     const corp = servers[3];
     try t.expectEqualStrings("harness-desktop", corp.client_id);
     try t.expectEqualStrings("read write", corp.scope);
+    try t.expectEqualStrings("corp-client", corp.client_secret);
+    try t.expectEqual(2, corp.sign_in_params.len);
+    try t.expectEqualStrings("access_type", corp.sign_in_params[0].name);
+    try t.expectEqualStrings("consent", corp.sign_in_params[1].value);
+    try t.expectEqual(53682, corp.redirect_port);
+    try t.expectEqual(0, servers[1].redirect_port);
     try t.expectEqual(2, corp.headers.len);
     try t.expectEqualStrings("X-Region", corp.headers[1].name);
     try t.expectEqualStrings("eu", corp.headers[1].value);
@@ -1444,6 +1645,20 @@ test "parse_config_refuses_bad_remote_lines" {
         .{ "[a]\nurl = https://h.example/mcp\nlogin = yes\n", error.BadLoginValue },
         .{ "[a]\nurl = https://h.example/mcp\nclient_id = c1\n", error.SignInOnlyKey },
         .{ "[a]\nurl = https://h.example/mcp\nscope = read\n", error.SignInOnlyKey },
+        .{ "[a]\nurl = https://h.example/mcp\nsign_in_params = a=b\n", error.SignInOnlyKey },
+        .{ "[a]\ncommand = x\nclient_secret = c\n", error.UrlOnlyKey },
+        .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nclient_secret = c\n", error.ClientSecretAlone },
+        .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nclient_id = c1\nclient_secret = ../x\n", error.BadTokenName },
+        .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nsign_in_params = access_type\n", error.BadSignInParams },
+        .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nsign_in_params = scope=everything\n", error.BadSignInParams },
+        .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nsign_in_params = a=b&a=c\n", error.BadSignInParams },
+        .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nsign_in_params = a=b c\n", error.BadSignInParams },
+        .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nsign_in_params = a=%26\n", error.BadSignInParams },
+        .{ "[a]\nurl = https://h.example/mcp\nredirect_port = 53682\n", error.SignInOnlyKey },
+        .{ "[a]\ncommand = x\nredirect_port = 53682\n", error.UrlOnlyKey },
+        .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nredirect_port = 80\n", error.BadRedirectPort },
+        .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nredirect_port = 70000\n", error.BadRedirectPort },
+        .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nredirect_port = 8080x\n", error.BadRedirectPort },
         .{ "[a]\nurl = https://h.example/mcp\ntoken = Bad Name\n", error.BadTokenName },
         .{ "[a]\nurl = https://h.example/mcp\ntoken = ../config.ini\n", error.BadTokenName },
         .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\ntoken = gh\n", error.TokenAndLogin },
@@ -1568,6 +1783,45 @@ test "start_lists_the_tools_with_their_schemas" {
     try t.expectEqualStrings("fake", ts[0].server);
     try t.expectEqualStrings("Echo text back.", ts[0].description);
     try t.expectEqualStrings("{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}", ts[0].schema_json);
+    // the server's own marks: read-only, unless it also says destructive
+    try t.expect(ts[0].read_only);
+    try t.expect(!ts[1].read_only);
+    try t.expect(!ts[2].read_only);
+}
+
+test "reads_names_the_tools_that_only_read" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cfgs = try parseConfig(a,
+        \\[none]
+        \\url = https://a.example/mcp
+        \\[hinted]
+        \\url = https://b.example/mcp
+        \\reads = hints
+        \\[named]
+        \\command = srv --mcp
+        \\reads = get_*, list_issues
+        \\[off]
+        \\url = https://c.example/mcp
+        \\reads = none
+        \\
+    );
+    const marked: Tool = .{ .server = "x", .name = "create_issue", .description = "", .schema_json = "{}", .read_only = true };
+    const get: Tool = .{ .server = "x", .name = "get_file", .description = "", .schema_json = "{}" };
+    const list: Tool = .{ .server = "x", .name = "list_issues", .description = "", .schema_json = "{}" };
+    try t.expect(!isRead(cfgs[0], marked));
+    try t.expect(isRead(cfgs[1], marked));
+    try t.expect(!isRead(cfgs[1], get));
+    try t.expect(isRead(cfgs[2], get));
+    try t.expect(isRead(cfgs[2], list));
+    try t.expect(!isRead(cfgs[2], marked));
+    try t.expect(!isRead(cfgs[3], marked));
+    for ([_][]const u8{ "reads = *", "reads = a b", "reads = ", "reads = list_*,", "reads = a/b" }) |line| {
+        const text = try std.fmt.allocPrint(a, "[s]\nurl = https://a.example/mcp\n{s}\n", .{line});
+        try t.expect(std.meta.isError(parseConfig(a, text)));
+    }
+    try t.expectError(error.BadReads, parseConfig(a, "[s]\nurl = https://a.example/mcp\nreads = *\n"));
 }
 
 test "call_returns_text_and_errors_and_skips_notifications" {

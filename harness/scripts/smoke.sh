@@ -659,6 +659,47 @@ check "mcp login prints a link and keeps the tokens in the store" 'grep -qF "No 
 check "the tokens are in no file of the data folder and never said" '! grep -rqF "fake-access-" "$HARNESS_HOME" && ! grep -qE "fake-(access|refresh)-" "$T/login.out"'
 check "mcp list says the server is signed in, with its tools" '"$H" mcp list 2>&1 | grep -qxF "cloud (sign-in, signed in): 3 tools"'
 check "mcp logout forgets the tokens" '"$H" mcp logout cloud | grep -qxF "Signed out of cloud." && [ ! -e "$HARNESS_STORE/mcp-cloud" ] && "$H" mcp logout cloud | grep -qxF "cloud was not signed in."'
+# connectors: harness's directory, a service set up and signed in to in one step
+check "connect lists the directory" '"$H" connect >"$T/connect.out" 2>&1 && grep -q "^notion  *Notion: Pages and databases in your Notion workspace[.]$" "$T/connect.out" && grep -q "^github  *GitHub: " "$T/connect.out" && grep -qF "harness connect NAME sets one up and signs in" "$T/connect.out"'
+check "connect refuses a name the directory lacks, and mcp.ini is as it was" 'cp "$HARNESS_HOME/mcp.ini" "$T/mcp.before" && ! "$H" connect nosuch 2>"$T/err" && grep -qF "nosuch is not in harness" "$T/err" && cmp -s "$HARNESS_HOME/mcp.ini" "$T/mcp.before"'
+check "connect sets up a service that needs no sign-in, its reads named" '"$H" connect deepwiki >"$T/c1.out" 2>&1 && grep -qF "DeepWiki is in mcp.ini ([deepwiki], https://mcp.deepwiki.com/mcp)." "$T/c1.out" && grep -qxF "[deepwiki]" "$HARNESS_HOME/mcp.ini" && grep -qxF "reads = hints" "$HARNESS_HOME/mcp.ini" && grep -qxF "[fake]" "$HARNESS_HOME/mcp.ini" && "$H" connect | grep -q "^deepwiki .* \[connected\]$"'
+check "connect refuses a server mcp.ini has already" '! "$H" connect deepwiki 2>"$T/err" && grep -qF "deepwiki is in mcp.ini already" "$T/err"'
+check "connect github says the one command that stores its token" '"$H" connect github >"$T/c2.out" 2>&1 && grep -qF "harness secret add github" "$T/c2.out" && grep -qxF "token = github" "$HARNESS_HOME/mcp.ini"'
+printf 'gh-smoke-token-1\n' | "$H" secret add github --stdin >/dev/null 2>&1
+check "disconnect takes a server out, and keeps a token the owner stored" '"$H" disconnect github >"$T/d1.out" 2>&1 && grep -qF "The token stored as github stays" "$T/d1.out" && ! grep -qF "[github]" "$HARNESS_HOME/mcp.ini" && ! grep -qF "harness connect github" "$HARNESS_HOME/mcp.ini" && grep -qxF "[deepwiki]" "$HARNESS_HOME/mcp.ini" && [ -e "$HARNESS_STORE/github" ]'
+# (the tests reach no service on the internet: deepwiki goes before mcp list)
+"$H" disconnect deepwiki >/dev/null 2>&1
+# a service by its address, signed in at once (harness-fake plays the browser)
+"$H" connect cloud2 --url "$URL/mcp/signin" >"$T/c3.out" 2>&1 &
+LPID=$!
+wait_for "$T/c3.out" "/auth/authorize?" 10
+LINK=$(grep -o 'http://127\.0\.0\.1:[0-9]*/auth/authorize?[^ ]*' "$T/c3.out" | head -n 1)
+"$F" --browse "$LINK" >"$T/browse2.out" 2>&1
+wait_for "$T/c3.out" "A running harness takes it at /reload." 10
+kill "$LPID" 2>/dev/null
+wait "$LPID" 2>/dev/null
+check "connect NAME --url sets a service up and signs in in one step" 'grep -qF "Signed in to cloud2." "$T/c3.out" && grep -qF "Each of its tools asks before it runs" "$T/c3.out" && grep -qxF "login = oauth" "$HARNESS_HOME/mcp.ini" && grep -qF "fake-access-" "$HARNESS_STORE/mcp-cloud2" && "$H" mcp list 2>&1 | grep -qxF "cloud2 (sign-in, signed in): 3 tools"'
+printf '\n[readsome]\ncommand = "%s" --mcp\nreads = hints\n' "$F" >>"$HARNESS_HOME/mcp.ini"
+check "mcp list marks the tools that count as reads" '"$H" mcp list >"$T/mcp-reads.out" 2>&1 && grep -qxF "  readsome/echo (read)  Echo text back." "$T/mcp-reads.out" && grep -qxF "  readsome/fail  Always fails." "$T/mcp-reads.out" && grep -qxF "  cloud2/echo  Echo text back." "$T/mcp-reads.out"'
+check "disconnect forgets the sign-in too" '"$H" disconnect cloud2 >"$T/d2.out" 2>&1 && grep -qxF "cloud2 is out of mcp.ini and its sign-in is forgotten." "$T/d2.out" && [ ! -e "$HARNESS_STORE/mcp-cloud2" ] && ! grep -qF "[cloud2]" "$HARNESS_HOME/mcp.ini" && ! "$H" disconnect cloud2 2>/dev/null'
+# Google's way: no registration, a client of the owner's own
+check "connect gmail without a client says how to make one, and writes nothing" 'cp "$HARNESS_HOME/mcp.ini" "$T/mcp.before" && ! "$H" connect gmail >"$T/g1.out" 2>&1 && grep -qF "Gmail signs in with a client of your own" "$T/g1.out" && grep -qF "harness secret add google-client" "$T/g1.out" && grep -qF "harness connect gmail --client-id ID" "$T/g1.out" && grep -qF "Nothing was written to mcp.ini." "$T/g1.out" && cmp -s "$HARNESS_HOME/mcp.ini" "$T/mcp.before"'
+check "connect refuses a client of yours for a service that registers harness" '! "$H" connect notion --client-id c1 2>"$T/err" && grep -qF "notion registers harness by itself" "$T/err" && cmp -s "$HARNESS_HOME/mcp.ini" "$T/mcp.before"'
+check "connect zoom without a client says its kind needs no secret, and writes nothing" '! "$H" connect zoom >"$T/z1.out" 2>&1 && grep -qF "Zoom signs in with a client of your own" "$T/z1.out" && grep -qF "http://127.0.0.1:47615/callback" "$T/z1.out" && grep -qF "harness connect zoom --client-id ID" "$T/z1.out" && ! grep -qF "secret add" "$T/z1.out" && cmp -s "$HARNESS_HOME/mcp.ini" "$T/mcp.before"'
+# as Google's servers do (harness-fake's signin-open): initialize answered
+# without a sign-in, the client's secret proved at the token endpoint
+printf 'fake-client-secret\n' | "$H" secret add cloudclient --stdin >/dev/null 2>&1
+printf '\n[cloud3]\nurl = %s/mcp/signin-open\nlogin = oauth\nclient_id = secret-client\nclient_secret = cloudclient\nsign_in_params = access_type=offline&prompt=consent\n' "$URL" >>"$HARNESS_HOME/mcp.ini"
+"$H" mcp login cloud3 >"$T/c4.out" 2>&1 &
+LPID=$!
+wait_for "$T/c4.out" "/auth/authorize?" 10
+LINK=$(grep -o 'http://127\.0\.0\.1:[0-9]*/auth/authorize?[^ ]*' "$T/c4.out" | head -n 1)
+"$F" --browse "$LINK" >"$T/browse3.out" 2>&1
+wait_for "$T/c4.out" "Signed in to cloud3." 10
+kill "$LPID" 2>/dev/null
+wait "$LPID" 2>/dev/null
+check "a client of the owner's signs in with its stored secret, which is never said" 'grep -qF "Signed in to cloud3." "$T/c4.out" && grep -qF "access_type=offline&prompt=consent" "$T/c4.out" && ! grep -qF "fake-client-secret" "$T/c4.out" && ! grep -rqF "fake-client-secret" "$HARNESS_HOME" && "$H" mcp list 2>&1 | grep -qxF "cloud3 (sign-in, signed in): 3 tools"'
+check "disconnect keeps the client's secret for the others" '"$H" disconnect cloud3 >"$T/d3.out" 2>&1 && grep -qF "stored as cloudclient, stays" "$T/d3.out" && [ -e "$HARNESS_STORE/cloudclient" ] && [ ! -e "$HARNESS_STORE/mcp-cloud3" ]'
 # the work morning (examples/morning) against the stand-in MCP server
 # playing Slack, Jira and GitHub: the reads, a digest to review, the
 # replies posted once approved

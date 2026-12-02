@@ -185,6 +185,13 @@ pub const Ctx = struct {
     /// An `agent_save` by main of a plain helper it manages itself
     /// (agent.zig checked the rest): allowed by default, no setup call.
     own_helper: bool = false,
+    /// An MCP tool its server's `reads =` counts as a read: allowed by
+    /// default where someone watches; unattended it still needs a rule.
+    mcp_read: bool = false,
+    /// The run has read outside text that did not come from this call's
+    /// own server: a read then asks by default, since what it is asked
+    /// (a search's words) goes to that server.
+    outside_elsewhere: bool = false,
 };
 
 /// What a grant covers: the exact argument, or for `fetch`, `browse` and
@@ -526,6 +533,10 @@ pub const Gate = struct {
         const asked_every_time = (tool == .send and ctx.shared) or (tool == .agent_save and ctx.own_helper);
         if (!asked_every_time and g.grants.covers(tool, ctx.env, grantKey(tool, subject), w, now_s)) return .{ .action = .allow, .why = "a grant covers it (/grants)", .subject = subject };
         var d: Decision = .{ .action = defaultFor(tool, arg, ctx), .why = "default for this tool", .subject = subject };
+        if (tool == .mcp and ctx.mcp_read and !ctx.scheduled) d = if (ctx.outside_elsewhere)
+            .{ .action = .ask, .why = "a read, asked: this run read outside text from elsewhere first, and what a read is asked goes to its server", .subject = subject }
+        else
+            .{ .action = .allow, .why = "a read: its server's reads = in mcp.ini", .subject = subject };
         // programs read these as their settings (.git/config, .npmrc, .env):
         // a file written there can make the next command run something else
         if (tool == .write_file and dotPart(subject)) d = .{ .action = .ask, .why = "a name starting with \".\" asks: programs read those as settings", .subject = subject };
@@ -1159,6 +1170,44 @@ test "mcp_grant_covers_the_tool_with_any_input" {
     try f.grants.add(.mcp, "github/list_issues", 5000);
     try t.expectEqual(.allow, f.act(.mcp, "github/list_issues {\"repo\":\"b\"}", .{}));
     try t.expectEqual(.ask, f.act(.mcp, "github/create_issue {}", .{}));
+}
+
+test "an_mcp_read_is_allowed_where_someone_watches_and_rules_still_decide" {
+    var f: Fixture = undefined;
+    try f.init("ask mcp notion/notion-fetch *\n[schedule:morning]\nallow mcp notion/notion-search *\n");
+    defer f.deinit();
+    const read: Ctx = .{ .mcp_read = true };
+    try t.expectEqual(.allow, f.act(.mcp, "notion/notion-search {}", read));
+    try t.expectEqual(.ask, f.act(.mcp, "notion/notion-search {}", .{}));
+    // the owner's ask line decides first
+    try t.expectEqual(.ask, f.act(.mcp, "notion/notion-fetch {}", read));
+    // unattended a read still needs an allow line
+    const morning: Who = .{ .by = "schedule:morning" };
+    const other: Who = .{ .by = "schedule:other" };
+    try t.expectEqual(.allow, f.act(.mcp, "notion/notion-search {}", .{ .mcp_read = true, .scheduled = true, .who = morning }));
+    try t.expectEqual(.deny, f.act(.mcp, "notion/notion-search {}", .{ .mcp_read = true, .scheduled = true, .who = other }));
+    // a money call is never a read
+    try t.expectEqual(.ask, f.act(.money, "notion/notion-search {}", read));
+    const d = f.gate.decide(f.arena.allocator(), .mcp, "notion/notion-search {}", 1000, read);
+    try t.expectEqualStrings("a read: its server's reads = in mcp.ini", d.why);
+}
+
+test "an_mcp_read_asks_once_the_run_has_read_outside_text_from_elsewhere" {
+    var f: Fixture = undefined;
+    try f.init("allow mcp exa/web_search_exa *\n");
+    defer f.deinit();
+    // a mail was read, then a search on another server: its words leave
+    const after: Ctx = .{ .mcp_read = true, .outside = true, .outside_elsewhere = true };
+    try t.expectEqual(.ask, f.act(.mcp, "notion/notion-search {}", after));
+    const d = f.gate.decide(f.arena.allocator(), .mcp, "notion/notion-search {}", 1000, after);
+    try t.expect(std.mem.indexOf(u8, d.why, "outside text from elsewhere") != null);
+    // only its own server's results were read: still a read
+    try t.expectEqual(.allow, f.act(.mcp, "notion/notion-search {}", .{ .mcp_read = true, .outside = true }));
+    // the owner's allow line decides, as for any default
+    try t.expectEqual(.allow, f.act(.mcp, "exa/web_search_exa {}", after));
+    // a grant the owner gave covers it too
+    // unattended it is refused like any ask
+    try t.expectEqual(.deny, f.act(.mcp, "notion/notion-search {}", .{ .mcp_read = true, .outside = true, .outside_elsewhere = true, .scheduled = true }));
 }
 
 test "money_ignores_grants_and_allow_rules_and_is_refused_unattended" {
