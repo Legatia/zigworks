@@ -98,7 +98,98 @@ pub fn pool(gpa: std.mem.Allocator, a: std.mem.Allocator, io: Io, src: Source, n
     return store.sorted(all.items);
 }
 
+/// A perp market's hourly candles from Pacifica's public API:
+/// `data`, rows of {t (ms), o, h, l, c, v}, the prices as text.
+pub fn parseKlines(a: std.mem.Allocator, body: []const u8) ![]Candle {
+    const root = jv.parse(a, body) orelse return error.BadAnswer;
+    const list = jv.arr(jv.get(root, "data")) orelse return error.BadAnswer;
+    var out: std.ArrayList(Candle) = .empty;
+    for (list) |row| {
+        const t = jv.int(jv.get(row, "t")) orelse continue;
+        var v: [5]f64 = undefined;
+        var ok = true;
+        for ([_][]const u8{ "o", "h", "l", "c", "v" }, 0..) |key, k| {
+            const cell = jv.get(row, key);
+            v[k] = jv.num(cell) orelse (std.fmt.parseFloat(f64, jv.str(cell) orelse "") catch {
+                ok = false;
+                break;
+            });
+        }
+        if (!ok or !(v[0] > 0 and v[3] > 0)) continue;
+        try out.append(a, .{ .ts = @divFloor(t, 1000), .o = v[0], .h = v[1], .l = v[2], .c = v[3], .v = v[4] });
+    }
+    return out.items;
+}
+
+pub const perp_url = "https://api.pacifica.fi";
+/// Hours asked for in one request (the service allows 4,000).
+const perp_span: i64 = 3900;
+
+/// Up to `pages` requests of 3,900 hours each, going back from `now`.
+pub fn perp(gpa: std.mem.Allocator, a: std.mem.Allocator, io: Io, symbol: []const u8, now: i64, pages: u32, failure: *Failure) ![]Candle {
+    const target = http.Target.parse(perp_url) catch return error.BadUrl;
+    var hc: http.Client = .init(gpa, io, target);
+    hc.user_agent = "basket";
+    defer hc.deinit();
+    var all: std.ArrayList(Candle) = .empty;
+    var end = now;
+    var page: u32 = 0;
+    while (page < pages) : (page += 1) {
+        const start = end - perp_span * 3600;
+        const path = try std.fmt.allocPrint(a, "/api/v1/kline?symbol={s}&interval=1h&start_time={d}000&end_time={d}000", .{ symbol, start, end });
+        var tries: u32 = 0;
+        const maybe: ?[]u8 = while (true) : (tries += 1) {
+            const ans = http.fetch(&hc, a, .{ .method = .GET, .path = path, .accept = "application/json", .limits = .{ .idle_ms = 20_000, .total_ms = 60_000 } }) catch |e| {
+                if (e == error.OutOfMemory) return e;
+                if (tries < 3) {
+                    io.sleep(.fromMilliseconds(2000), .awake) catch {};
+                    continue;
+                }
+                failure.why = try std.fmt.allocPrint(a, "the perp venue wasn't reached ({s})", .{@errorName(e)});
+                break null;
+            };
+            if (ans.status == 200) break ans.body;
+            if (ans.status == 429 and tries < 6) {
+                io.sleep(.fromMilliseconds(25_000), .awake) catch {};
+                continue;
+            }
+            failure.why = try std.fmt.allocPrint(a, "the perp venue answered {d}", .{ans.status});
+            break null;
+        };
+        const body = maybe orelse break;
+        const got = parseKlines(a, body) catch |e| {
+            if (e == error.OutOfMemory) return e;
+            failure.why = "the perp venue's answer wasn't candles";
+            break;
+        };
+        try all.appendSlice(a, got);
+        // A page with few candles is where the market's history starts.
+        if (got.len < 100) break;
+        end = start;
+        io.sleep(.fromMilliseconds(5000), .awake) catch {};
+    }
+    if (all.items.len == 0) {
+        if (failure.why.len == 0) failure.why = "the perp venue has no candles for this symbol";
+        return error.NotFetched;
+    }
+    return store.sorted(all.items);
+}
+
 const testing = std.testing;
+
+test "a_perp_venues_candles_are_read" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try parseKlines(a,
+        \\{"success":true,"data":[{"t":1782165600000,"T":1782169200000,"s":"NVDA","i":"1h","o":"208.18","c":"207.93","h":"208.4","l":"207.67","v":"7.832","n":361},{"t":1782169200000,"o":"x","c":"1","h":"1","l":"1","v":"1"},{"t":1782172800000,"o":207.77,"c":208.29,"h":208.66,"l":207.43,"v":0.84}]}
+    );
+    try testing.expectEqual(@as(usize, 2), got.len);
+    try testing.expectEqual(@as(i64, 1782165600), got[0].ts);
+    try testing.expectEqual(@as(f64, 207.93), got[0].c);
+    try testing.expectEqual(@as(f64, 208.29), got[1].c);
+    try testing.expectError(error.BadAnswer, parseKlines(a, "{\"success\":false,\"data\":null}"));
+}
 
 test "a_page_of_candles_is_read_and_a_broken_row_left_out" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);

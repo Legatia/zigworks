@@ -318,11 +318,11 @@ pub fn rows(a: std.mem.Allocator, cfg: *const Config) ![]Row {
     return out.items;
 }
 
-fn signed(a: std.mem.Allocator, x: f64) ![]u8 {
+pub fn signed(a: std.mem.Allocator, x: f64) ![]u8 {
     return std.fmt.allocPrint(a, "{s}{d:.2}%", .{ if (x >= 0) "+" else "-", @abs(x) * 100 });
 }
 
-fn pad(out: *std.ArrayList(u8), a: std.mem.Allocator, s: []const u8, width: usize, left: bool) !void {
+pub fn pad(out: *std.ArrayList(u8), a: std.mem.Allocator, s: []const u8, width: usize, left: bool) !void {
     if (left) try out.appendSlice(a, s);
     if (s.len < width) try out.appendNTimes(a, ' ', width - s.len);
     if (!left) try out.appendSlice(a, s);

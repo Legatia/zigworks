@@ -1,6 +1,6 @@
-//! basket: trading rules for a basket of tokenized stocks, tried on past
-//! prices before they trade anything. This version only reads prices and
-//! reports; it holds no key and signs nothing.
+//! basket: trading rules for tokenized stocks and for perp markets, tried
+//! on past prices before they trade anything. This version only reads
+//! prices and reports; it holds no key and signs nothing.
 const std = @import("std");
 const Io = std.Io;
 const build_options = @import("build_options");
@@ -8,18 +8,20 @@ const config = @import("config.zig");
 const store = @import("store.zig");
 const fetch = @import("fetch.zig");
 const sim = @import("sim.zig");
+const perp = @import("perp.zig");
 
 const usage =
-    \\usage: basket check BASKET.ini               read the basket file and say what it holds
-    \\       basket fetch BASKET.ini [--data DIR]  download each token's hourly candles into DIR
-    \\       basket backtest BASKET.ini [--data DIR]
-    \\                                             run the strategies over the candles in DIR and
+    \\usage: basket check FILE.ini                 read the file and say what it holds
+    \\       basket fetch FILE.ini [--data DIR]    download each market's hourly candles into DIR
+    \\       basket backtest FILE.ini [--data DIR] run the rules over the candles in DIR and
     \\                                             compare each with holding
     \\       basket version
     \\
-    \\DIR is `data` beside the basket file unless given. fetch reads the public
-    \\price service; with COINGECKO_KEY set, CoinGecko's paid one. Nothing here
-    \\trades.
+    \\FILE.ini is a basket of tokens (spot) or, with a [perp] section, a set of
+    \\perp markets (long and short). DIR is `data` beside the file unless given.
+    \\fetch reads the public price service for tokens (with COINGECKO_KEY set,
+    \\CoinGecko's paid one) and the perp venue's for perp markets. Nothing
+    \\here trades.
     \\
 ;
 
@@ -51,6 +53,17 @@ pub fn main(init: std.process.Init) !u8 {
         return fail(io, try std.fmt.allocPrint(a, "basket: {s}{s}: {s}\n", .{ path, where, problem.why }), 1);
     };
 
+    if (eql(word, "check") and cfg.perp) {
+        var o: std.ArrayList(u8) = .empty;
+        for (cfg.tokens) |t| {
+            try o.print(a, "{s}: {d:.1}% of the account{s}{s}\n", .{ t.name, t.weight * 100, if (t.symbol.len == 0) ", no symbol to fetch by" else "", if (t.drift) "" else ", no drift trades" });
+        }
+        try o.print(a, "perp markets: fee {d:.1} bps a trade, funding {d:.1}% a year, at most {d:.1}x the account, {s}\n", .{ cfg.fee_bps, cfg.funding_apr * 100, cfg.max_leverage, if (cfg.weekends) "every day" else "weekdays" });
+        try o.print(a, "trend {s} ({d} days), drift {s}, pair {s} ({d} days)\n", .{ onOff(cfg.trend_on), cfg.trend_days, onOff(cfg.drift_on), onOff(cfg.pair_on), cfg.pair_days });
+        try out(io, o.items);
+        return 0;
+    }
+
     if (eql(word, "check")) {
         var o: std.ArrayList(u8) = .empty;
         var held: f64 = 0;
@@ -70,14 +83,19 @@ pub fn main(init: std.process.Init) !u8 {
         };
         const src = fetch.source(init.environ_map.get("COINGECKO_KEY") orelse "");
         var bad: u8 = 0;
+        const now: i64 = @intCast(@divFloor(Io.Clock.real.now(io).nanoseconds, std.time.ns_per_s));
         for (cfg.tokens) |t| {
-            if (t.pool.len == 0) {
-                try out(io, try std.fmt.allocPrint(a, "{s}: no pool in the basket file, skipped\n", .{t.name}));
+            if ((if (cfg.perp) t.symbol.len else t.pool.len) == 0) {
+                try out(io, try std.fmt.allocPrint(a, "{s}: no {s} in the file, skipped\n", .{ t.name, if (cfg.perp) "symbol" else "pool" }));
                 continue;
             }
             const file = try candleFile(a, data_dir, t.name);
             var failure: fetch.Failure = .{};
-            const got = fetch.pool(init.gpa, a, io, src, cfg.network, t.pool, cfg.pages, &failure) catch |e| {
+            const fetched = if (cfg.perp)
+                fetch.perp(init.gpa, a, io, t.symbol, now, cfg.pages, &failure)
+            else
+                fetch.pool(init.gpa, a, io, src, cfg.network, t.pool, cfg.pages, &failure);
+            const got = fetched catch |e| {
                 if (e == error.OutOfMemory) return e;
                 try out(io, try std.fmt.allocPrint(a, "{s}: not fetched: {s}\n", .{ t.name, if (failure.why.len > 0) failure.why else @errorName(e) }));
                 bad = 1;
@@ -118,7 +136,7 @@ pub fn main(init: std.process.Init) !u8 {
         return fail(io, "basket: the tokens' candles share no hours\n", 1);
     };
     if (g.ts.len < 2) return fail(io, "basket: the tokens' candles share no hours\n", 1);
-    try out(io, try sim.report(a, &cfg, &g));
+    try out(io, if (cfg.perp) try perp.report(a, &cfg, &g) else try sim.report(a, &cfg, &g));
     return 0;
 }
 
@@ -149,6 +167,7 @@ test {
     _ = @import("store.zig");
     _ = @import("fetch.zig");
     _ = @import("sim.zig");
+    _ = @import("perp.zig");
     _ = @import("ini.zig");
     _ = @import("http.zig");
 }

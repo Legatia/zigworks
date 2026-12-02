@@ -127,6 +127,31 @@ return, the drift rule on every night cost more than it earned, and the
 drift rule on weekends only was ahead of the basket over the whole
 history but not in both halves. Nothing is proven yet.
 
+## Perps: long and short (2026-12-02)
+
+The owner's call: trade perps, with rules for both sides. `basket/`
+0.2.0 reads a perp file and runs them on a perp venue's own candles.
+
+- **Venues on Solana** (from CoinGecko's derivatives endpoints): GMX on
+  Solana, Pacifica and Phoenix list stock markets (NVDA, TSLA, QQQ, an
+  S&P 500 market) beside crypto. The stock markets are small: NVDA has
+  about $1.3M of open interest on Phoenix and $0.2M on Pacifica.
+- **History:** Pacifica's public API gives hourly candles back to each
+  market's start (BTC June 2025, NVDA December 2025).
+- **P1. Trend, long and short:** over the average price long, under it
+  short. On BTC, ETH and SOL over 18 months it earned in both halves and
+  at 20, 40 and 80 days, nearly all on the short side of a falling
+  market. On NVDA and TSLA it lost.
+- **P2. Off-hours drift on stock perps:** S2 with a real short. The long
+  side was ahead in both halves, but three trades made almost all of
+  it. The short side lost in the first half.
+- **P3. Strong/weak pair:** long the strongest market, short the
+  weakest, weekly. Mixed; nothing to build on yet.
+
+The tables are in `basket/README.md`. What follows from them: the trend
+rule on crypto perps is the one result that held across halves and
+settings, and it is a result about a falling market.
+
 ## Not checked yet
 
 - The numbers above with costs, on minute data, and on the kept-back
@@ -134,3 +159,6 @@ history but not in both halves. Nothing is proven yet.
 - How far back CoinGecko's minute candles go on the Analyst plan.
 - Jupiter's price impact for these tokens at different sizes and hours.
 - Whether S2 still works when traded at the size of a real wallet.
+- The trend rule in a rising or a sideways market (the history has
+  neither), and with funding as it really was, hour by hour.
+- The perp venues' real fees, and liquidations inside an hour.

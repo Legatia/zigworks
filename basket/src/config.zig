@@ -14,6 +14,8 @@ pub const Token = struct {
     liquidity: f64 = 0,
     /// Whether the off-hours drift rule trades it.
     drift: bool = true,
+    /// In a perp file: the market's symbol at the venue, as in NVDA.
+    symbol: []const u8 = "",
 };
 
 pub const Config = struct {
@@ -43,6 +45,22 @@ pub const Config = struct {
     stop_trail: f64 = 0.12,
     stop_confirm_hours: u32 = 2,
     stop_cooldown_hours: u32 = 72,
+
+    /// A perp file: positions can be short, and holding one pays funding.
+    perp: bool = false,
+    /// What a long pays a year, as a share of its size; a short receives it.
+    funding_apr: f64 = 0.11,
+    /// The most all positions together may be, as a multiple of the account.
+    max_leverage: f64 = 2,
+    /// A position this close to its target (as a share of the account) is left.
+    deadband: f64 = 0.03,
+    /// Markets that trade at weekends too (crypto): rules decide on every day.
+    weekends: bool = false,
+
+    pair_on: bool = true,
+    pair_days: u32 = 20,
+    /// Each side's size, as a share of the account.
+    pair_size: f64 = 0.5,
 
     tokens: []Token = &.{},
 };
@@ -123,6 +141,65 @@ pub fn parse(a: std.mem.Allocator, text: []const u8, problem: *Problem) !Config 
                     ok = true;
                 };
             }
+        } else if (eq(u8, e.section, "perp")) {
+            if (!cfg.perp) {
+                cfg.perp = true;
+                cfg.fee_bps = 5;
+            }
+            if (eq(u8, k, "start")) {
+                if (amount(v)) |x| if (x > 0) {
+                    cfg.start = x;
+                    ok = true;
+                };
+            } else if (eq(u8, k, "fee_bps")) {
+                if (amount(v)) |x| if (x <= 1000) {
+                    cfg.fee_bps = x;
+                    ok = true;
+                };
+            } else if (eq(u8, k, "funding_apr")) {
+                const x = std.fmt.parseFloat(f64, v) catch 9;
+                if (x >= -1 and x <= 1) {
+                    cfg.funding_apr = x;
+                    ok = true;
+                }
+            } else if (eq(u8, k, "max_leverage")) {
+                if (amount(v)) |x| if (x > 0 and x <= 5) {
+                    cfg.max_leverage = x;
+                    ok = true;
+                };
+            } else if (eq(u8, k, "deadband")) {
+                if (share(v)) |x| {
+                    cfg.deadband = x;
+                    ok = true;
+                }
+            } else if (eq(u8, k, "weekends")) {
+                if (yes(v)) |x| {
+                    cfg.weekends = x;
+                    ok = true;
+                }
+            } else if (eq(u8, k, "pages")) {
+                if (count(v)) |x| if (x <= 100) {
+                    cfg.pages = x;
+                    ok = true;
+                };
+            }
+        } else if (eq(u8, e.section, "pair")) {
+            if (eq(u8, k, "on")) {
+                if (yes(v)) |x| {
+                    cfg.pair_on = x;
+                    ok = true;
+                }
+            } else if (eq(u8, k, "days")) {
+                if (count(v)) |x| {
+                    cfg.pair_days = x;
+                    ok = true;
+                }
+            } else if (eq(u8, k, "size")) {
+                if (share(v)) |x| {
+                    cfg.pair_size = x;
+                    ok = true;
+                }
+            }
         } else if (eq(u8, e.section, "drift")) {
             if (eq(u8, k, "on")) {
                 if (yes(v)) |x| {
@@ -184,9 +261,9 @@ pub fn parse(a: std.mem.Allocator, text: []const u8, problem: *Problem) !Config 
                     ok = true;
                 }
             }
-        } else if (eq(u8, e.section, "token")) {
+        } else if (eq(u8, e.section, "token") or eq(u8, e.section, "market")) {
             if (!nameOk(e.name)) {
-                problem.* = .{ .line = e.line, .why = "a token's name is 1 to 16 letters and digits, as in [token NVDAx]" };
+                problem.* = .{ .line = e.line, .why = "a name is 1 to 16 letters and digits, as in [token NVDAx] or [market NVDA]" };
                 return error.BadConfig;
             }
             if (tokens.items.len == 0 or !eq(u8, tokens.items[tokens.items.len - 1].name, e.name)) {
@@ -205,6 +282,11 @@ pub fn parse(a: std.mem.Allocator, text: []const u8, problem: *Problem) !Config 
             } else if (eq(u8, k, "pool")) {
                 if (poolOk(v)) {
                     t.pool = v;
+                    ok = true;
+                }
+            } else if (eq(u8, k, "symbol")) {
+                if (nameOk(v)) {
+                    t.symbol = v;
                     ok = true;
                 }
             } else if (eq(u8, k, "liquidity")) {
@@ -226,7 +308,7 @@ pub fn parse(a: std.mem.Allocator, text: []const u8, problem: *Problem) !Config 
     }
     cfg.tokens = tokens.items;
     if (cfg.tokens.len == 0) {
-        problem.* = .{ .why = "no [token NAME] section" };
+        problem.* = .{ .why = "no [token NAME] or [market NAME] section" };
         return error.BadConfig;
     }
     var sum: f64 = 0;
@@ -277,6 +359,30 @@ test "a_basket_file_is_read" {
     try testing.expectEqualStrings("SPYx", cfg.tokens[1].name);
     try testing.expect(!cfg.tokens[1].drift);
     try testing.expectEqual(@as(f64, 2_500_000), cfg.tokens[0].liquidity);
+}
+
+test "a_perp_file_is_read" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var p: Problem = .{};
+    const cfg = try parse(arena.allocator(),
+        \\[perp]
+        \\funding_apr = 0.08
+        \\weekends = yes
+        \\[pair]
+        \\days = 10
+        \\[market BTC]
+        \\weight = 0.5
+        \\symbol = BTC
+    , &p);
+    try testing.expect(cfg.perp and cfg.weekends);
+    try testing.expectEqual(@as(f64, 5), cfg.fee_bps);
+    try testing.expectEqual(@as(f64, 0.08), cfg.funding_apr);
+    try testing.expectEqual(@as(u32, 10), cfg.pair_days);
+    try testing.expectEqualStrings("BTC", cfg.tokens[0].symbol);
+    p = .{};
+    try testing.expectError(error.BadConfig, parse(arena.allocator(), "[perp]\nmax_leverage = 50\n[market A]\nweight = 1\n", &p));
+    try testing.expectEqual(@as(usize, 2), p.line);
 }
 
 test "a_bad_line_is_named" {
