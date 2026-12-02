@@ -371,9 +371,10 @@ test "a_run_can_end_after_a_time" {
     var r: Rig = undefined;
     try r.init(.{ .token_delay_ms = 5 });
     defer r.deinit();
-    const res = try r.run(.{ .concurrency = 2, .duration_s = 0.15, .max_tokens = 4, .warmup = 0 });
-    try testing.expect(res.requests >= 4);
-    try testing.expect(res.seconds >= 0.15 and res.seconds < 2);
+    // wide bounds: a loaded CI runner made fewer than 4 requests in 0.15 s
+    const res = try r.run(.{ .concurrency = 2, .duration_s = 0.5, .max_tokens = 4, .warmup = 0 });
+    try testing.expect(res.requests >= 2);
+    try testing.expect(res.seconds >= 0.5 and res.seconds < 10);
     try testing.expectEqual(@as(usize, 0), res.errors);
 }
 

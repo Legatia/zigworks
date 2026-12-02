@@ -172,7 +172,7 @@
         <label for="whoAddress">Addresses you as</label>
         <input type="text" id="whoAddress" maxlength="40" autocomplete="off" spellcheck="false" placeholder="No name or title">
         <label for="whoLanguage">Language</label>
-        <input type="text" id="whoLanguage" maxlength="16" autocomplete="off" spellcheck="false" placeholder="As spoken to (or a code: en, pl)">
+        <input type="text" id="whoLanguage" maxlength="16" autocomplete="off" spellcheck="false" placeholder="The one you write in (or a code: en, pl)">
       </div>
       <label class="block" for="whoWords">Your own words</label>
       <textarea id="whoWords" rows="4" maxlength="4096" placeholder="Added to the personality. Up to 4 KB."></textarea>
@@ -304,14 +304,40 @@
 
     <section class="pane" role="tabpanel" id="paneSystem" aria-labelledby="tabSystem" hidden>
     <fieldset>
+      <legend>Models</legend>
+      <div class="form">
+        <label for="sysProvider">Provider</label>
+        <select id="sysProvider"></select>
+        <label for="sysModelIn">Model</label>
+        <input type="text" id="sysModelIn" maxlength="100" autocomplete="off" spellcheck="false">
+        <label for="sysWorker">Helpers' model</label>
+        <input type="text" id="sysWorker" maxlength="100" autocomplete="off" spellcheck="false">
+        <label for="sysMemory">Memory's model</label>
+        <input type="text" id="sysMemory" maxlength="100" autocomplete="off" spellcheck="false">
+      </div>
+      <p class="fact">Your messages, and what is read to answer them, are sent to the provider chosen. A change applies at once.</p>
+      <p class="outcome bad" id="sysNoKey" role="status" hidden></p>
+      <p class="outcome" id="sysOutcome" role="status" hidden></p>
+      <p class="fine">A model of another provider is written <span class="mono">PROVIDER:MODEL</span>. Keys are stored with <span class="mono">harness secret add</span>.</p>
+    </fieldset>
+
+    <fieldset>
+      <legend>Quiet hours</legend>
+      <div class="form">
+        <label for="sysQuietIn">Hours</label>
+        <input type="text" id="sysQuietIn" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Off (like 22:00-07:00)">
+      </div>
+      <p class="fact" id="sysQuiet"></p>
+      <p class="outcome" id="sysQuietOutcome" role="status" hidden></p>
+    </fieldset>
+
+    <fieldset>
       <legend>This install</legend>
       <dl class="facts-list">
         <dt>Version</dt><dd id="sysVersion"></dd>
-        <dt>Model</dt><dd id="sysModel"></dd>
-        <dt>Quiet hours</dt><dd id="sysQuiet"></dd>
         <dt>Data folder</dt><dd class="mono" id="sysHome"></dd>
       </dl>
-      <p class="fine">Models, providers, mail, calendar and quiet hours are set in <span class="mono">config.ini</span> in the data folder, or with <span class="mono">/setup</span> and <span class="mono">/quiet</span> in the chat. Keys are stored with <span class="mono">harness secret add</span>.</p>
+      <p class="fine">Mail, calendar and other providers are set with <span class="mono">/setup</span> in the chat, or in <span class="mono">config.ini</span> in the data folder.</p>
     </fieldset>
     </section>
   </div>
