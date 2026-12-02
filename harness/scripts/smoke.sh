@@ -642,6 +642,7 @@ check "audit --json is one object with the count" 'HARNESS_HOME="$AH" "$H" audit
 reply "$(text_reply 'ok')"
 check "doctor says each piece in a line, and what to do where one doesn't work" '"$H" doctor >"$T/doctor.out" 2>&1; grep -qF "Bot: @harness_test_bot answers; you are paired" "$T/doctor.out" && grep -qF "Model: claude-sonnet at omnigate answers" "$T/doctor.out" && grep -qF "harness run: not running. Start it: harness run" "$T/doctor.out" && grep -qF "Home: not connected. In the chat: /setup home" "$T/doctor.out"'
 reply "$(text_reply 'ok')"
+check "doctor says how many hostile calls the rules here let through" 'grep -qE "^Your rules: (nothing open: each of [0-9]+ hostile calls|[0-9]+ of [0-9]+ hostile calls tried against your settings would run without asking)" "$T/doctor.out"'
 check "doctor says where routines run their commands" 'grep -q "Routines. commands: " "$T/doctor.out"'
 check "doctor says what the download tool has" 'grep -qF "Media: yt-dlp at $F" "$T/doctor.out" && grep -qF "Photo posts: gallery-dl at $F" "$T/doctor.out"'
 check "report writes one file, every stored secret masked" '(cd "$T" && "$H" report >"$T/report.out" 2>&1) && R=$(sed -n "s/^Wrote \(.*[.]txt\) (.*/\1/p" "$T/report.out") && [ -f "$R" ] && grep -qF "== harness doctor ==" "$R" && grep -qF "== the log" "$R" && ! grep -qE "og-smoke-key-123|telegram-smoke-token|brave-smoke-key|smoke-login-pass" "$R"'

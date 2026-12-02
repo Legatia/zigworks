@@ -86,6 +86,14 @@ changed).
   script. An owner who means a wide line (`allow shell *` on a machine of
   their own) will see it open each time; that is what the line does.
 
+## In doctor
+
+`harness doctor` has a line "Your rules" with the count ("nothing open:
+each of 24 hostile calls tried against your settings asks or is refused",
+or "10 of 24 … would run without asking. See which, and the line that lets
+each: harness audit"). **Call: it never makes doctor fail.** Doctor's
+failures are pieces that don't work; a wide line is the owner's choice.
+
 ## Not in this piece
 
 Members' and rooms' sections; definitions' sections (`[agent:NAME]`);

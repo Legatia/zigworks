@@ -113,7 +113,8 @@ const usage =
     \\                             sent; exit 1 when a tried call is open
     \\  health                     exit 0 if `harness run` is running and recent
     \\  doctor                     a line per piece (harness run, the bot, the model, the
-    \\                             home, the car, triggers, voice, quiet hours): what to do
+    \\                             home, the car, triggers, voice, quiet hours, what your
+    \\                             rules let through): what to do
     \\                             for each that doesn't work; one short model request
     \\  report                     one file for a bug report, secrets masked: the version,
     \\                             the settings, the log's last 200 lines, doctor's lines
@@ -2484,70 +2485,14 @@ fn auditCmd(app: *App, args: []const []const u8) !Exit {
     for (args) |x| {
         if (eql(x, "--all")) all = true else as_json = true;
     }
-    const p = try core_mod.Paths.init(a, app.home);
-    const cwd = Io.Dir.cwd();
-    const workspace = cwd.realPathFileAlloc(app.io, p.workspace, a) catch {
-        complain("no data folder at {s}; run: harness init", .{app.home});
-        return .usage;
-    };
-    const Read = struct {
-        fn f(ap: *App, path: []const u8) ?[]const u8 {
-            return Io.Dir.cwd().readFileAlloc(ap.io, path, ap.arena, .limited(4 << 20)) catch |e| switch (e) {
-                error.FileNotFound => "",
-                else => {
-                    complain("can't read {s}: {s}", .{ path, @errorName(e) });
-                    return null;
-                },
-            };
-        }
-    }.f;
-    const rules_text = Read(app, p.rules) orelse return .usage;
-    const rule_list = rules_mod.parse(a, rules_text) catch |e| {
-        complain("{s} doesn't read: {s}", .{ p.rules, rules_mod.reason(e) orelse @errorName(e) });
-        return .usage;
-    };
-    const mcp_text = Read(app, p.mcp) orelse return .usage;
-    const servers = mcp.parseConfig(a, mcp_text) catch |e| {
-        complain("{s} doesn't read: {s}", .{ p.mcp, @errorName(e) });
-        return .usage;
-    };
     const now = util.nowSeconds(app.io);
-    var grants: gate_mod.Grants = .init(app.gpa);
-    defer grants.deinit();
-    grants.load(app.io, p.grants, now) catch |e| {
-        complain("can't read {s}: {s}", .{ p.grants, @errorName(e) });
-        return .usage;
+    const report = switch (try audit.ofHome(app.gpa, a, app.io, try core_mod.Paths.init(a, app.home), now)) {
+        .report => |r| r,
+        .problem => |why| {
+            complain("{s}", .{why});
+            return .usage;
+        },
     };
-    const seen = Read(app, try std.fs.path.join(a, &.{ p.state, "mcp-reads" })) orelse return .usage;
-    const folders_text = Read(app, p.folders) orelse return .usage;
-    var roles = false;
-    var lines = std.mem.splitScalar(u8, folders_text, '\n');
-    while (lines.next()) |l| {
-        if (std.mem.startsWith(u8, std.mem.trim(u8, l, " \t\r"), "[")) roles = true;
-    }
-    const envs_text = Read(app, p.environments) orelse return .usage;
-    const envs = environments.parse(a, envs_text) catch |e| {
-        complain("{s} doesn't read: {s}", .{ p.environments, @errorName(e) });
-        return .usage;
-    };
-    const Net = struct {
-        fn f(es: environments.Environments, name: []const u8) audit.Where {
-            if (std.mem.eql(u8, name, "host")) return .{};
-            const env = es.find(name) orelse return .{ .env = name, .network = false };
-            return .{ .env = name, .network = env.kind == .remote or env.network };
-        }
-    }.f;
-    const g: gate_mod.Gate = .{ .io = app.io, .rules = rule_list, .grants = &grants, .workspace = workspace };
-    const report = try audit.run(a, .{
-        .gate = &g,
-        .servers = servers,
-        .reads_seen = .{ .text = seen },
-        .now_s = now,
-        .folder_roles = roles,
-        .watched = Net(envs, envs.default),
-        .unwatched = Net(envs, envs.unattended),
-        .pins = envs.pins.len,
-    });
     try outAll(app.io, if (as_json) try audit.json(a, report) else try audit.text(a, report, all, now));
     return if (report.openCount() == 0) .ok else .failed;
 }

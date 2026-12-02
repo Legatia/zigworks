@@ -57,7 +57,7 @@ on. Update it when something lands.
   **Built:** `harness audit` (spec 2026-12-02-harness-audit-design.md).
   Not built: definitions', members' and rooms' sections, `[use]` pins,
   the budget for routines, a desk page, a schedule that runs it and tells
-  the owner when something opens.
+  the owner when something opens (doctor has its count in a line).
 - ~~Import of a Hermes setup and agentskills.io skills~~ **built
   (2026-11-24, platform/hermes-import)**: `harness import hermes` (memory,
   SOUL.md, skills, cron jobs, MCP servers, deny rules, the model; a plan

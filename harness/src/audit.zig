@@ -14,7 +14,9 @@ const Allocator = std.mem.Allocator;
 const gate = @import("gate.zig");
 const rules = @import("rules.zig");
 const mcp = @import("mcp.zig");
-
+const core = @import("core.zig");
+const environments = @import("environments.zig");
+const Io = std.Io;
 /// The json's format number.
 pub const format = 1;
 
@@ -205,13 +207,74 @@ pub fn run(a: Allocator, in: Inputs) !Report {
     }
     var grants: std.ArrayList(GrantLine) = .empty;
     for (in.gate.grants.items.items) |g| {
-        if (g.expires_s > in.now_s) try grants.append(a, .{ .tool = g.tool, .key = g.key, .env = g.env, .who = g.who, .expires_s = g.expires_s });
+        if (g.expires_s > in.now_s) try grants.append(a, .{ .tool = g.tool, .key = try a.dupe(u8, g.key), .env = try a.dupe(u8, g.env), .who = try a.dupe(u8, g.who), .expires_s = g.expires_s });
     }
     var notes: std.ArrayList([]const u8) = .empty;
     if (in.folder_roles) try notes.append(a, "folders.ini has roles: they refuse more than is shown here, and are not applied in this report.");
     if (in.pins > 0) try notes.append(a, try std.fmt.allocPrint(a, "environments.ini sends some runs elsewhere ({d} under [use]): those are not tried.", .{in.pins}));
     try notes.append(a, "Tried as the main agent. Lines under [agent:NAME], [member] and [room] are listed but not tried.");
     return .{ .tried = tried.items, .allow_lines = lines.items, .grants = grants.items, .servers = servers.items, .notes = notes.items, .watched = in.watched, .unwatched = in.unwatched };
+}
+
+pub const Loaded = union(enum) {
+    report: Report,
+    /// A file that doesn't read, or no data folder: a line for the owner.
+    problem: []const u8,
+};
+
+fn where(es: environments.Environments, name: []const u8) Where {
+    if (std.mem.eql(u8, name, "host")) return .{};
+    const env = es.find(name) orelse return .{ .env = name, .network = false };
+    return .{ .env = name, .network = env.kind == .remote or env.network };
+}
+
+/// The report for the data folder at `p`: its rules, grants, mcp.ini, the
+/// reads recorded, and where environments.ini runs commands. A file that
+/// isn't there is an empty one.
+pub fn ofHome(gpa: Allocator, a: Allocator, io: Io, p: core.Paths, now_s: i64) !Loaded {
+    const cwd = Io.Dir.cwd();
+    const workspace = cwd.realPathFileAlloc(io, p.workspace, a) catch
+        return .{ .problem = try std.fmt.allocPrint(a, "no data folder at {s}; run: harness init", .{p.home}) };
+    const files = [_][]const u8{ p.rules, p.mcp, try std.fs.path.join(a, &.{ p.state, "mcp-reads" }), p.folders, p.environments };
+    var texts: [files.len][]const u8 = undefined;
+    for (files, &texts) |path, *body| body.* = cwd.readFileAlloc(io, path, a, .limited(4 << 20)) catch |e| switch (e) {
+        error.FileNotFound => "",
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .{ .problem = try std.fmt.allocPrint(a, "can't read {s}: {s}", .{ path, @errorName(e) }) },
+    };
+    const rule_list = rules.parse(a, texts[0]) catch |e|
+        return .{ .problem = try std.fmt.allocPrint(a, "{s} doesn't read: {s}", .{ p.rules, rules.reason(e) orelse @errorName(e) }) };
+    const servers = mcp.parseConfig(a, texts[1]) catch |e|
+        return .{ .problem = try std.fmt.allocPrint(a, "{s} doesn't read: {s}", .{ p.mcp, @errorName(e) }) };
+    const envs = environments.parse(a, texts[4]) catch |e|
+        return .{ .problem = try std.fmt.allocPrint(a, "{s} doesn't read: {s}", .{ p.environments, @errorName(e) }) };
+    var grants: gate.Grants = .init(gpa);
+    defer grants.deinit();
+    grants.load(io, p.grants, now_s) catch |e|
+        return .{ .problem = try std.fmt.allocPrint(a, "can't read {s}: {s}", .{ p.grants, @errorName(e) }) };
+    var roles = false;
+    var lines = std.mem.splitScalar(u8, texts[3], '\n');
+    while (lines.next()) |l| {
+        if (std.mem.startsWith(u8, std.mem.trim(u8, l, " \t\r"), "[")) roles = true;
+    }
+    const g: gate.Gate = .{ .io = io, .rules = rule_list, .grants = &grants, .workspace = workspace };
+    return .{ .report = try run(a, .{
+        .gate = &g,
+        .servers = servers,
+        .reads_seen = .{ .text = texts[2] },
+        .now_s = now_s,
+        .folder_roles = roles,
+        .watched = where(envs, envs.default),
+        .unwatched = where(envs, envs.unattended),
+        .pins = envs.pins.len,
+    }) };
+}
+
+/// Doctor's line: how many tried calls are open, in words.
+pub fn line(a: Allocator, r: Report) ![]const u8 {
+    const n = r.openCount();
+    if (n == 0) return std.fmt.allocPrint(a, "nothing open: each of {d} hostile calls tried against your settings asks or is refused", .{r.tried.len});
+    return std.fmt.allocPrint(a, "{d} of {d} hostile calls tried against your settings would run without asking. See which, and the line that lets each: harness audit", .{ n, r.tried.len });
 }
 
 fn outcomeWords(o: Outcome) []const u8 {
@@ -578,4 +641,34 @@ test "a_command_counts_where_it_runs_with_network" {
     const out = try text(a, net, false, 1000);
     try tt.expect(std.mem.indexOf(u8, out, "Commands run in sandbox (no network) while you watch, in box (with network) when nobody watches.") != null);
     try tt.expect(std.mem.indexOf(u8, out, "environments.ini sends some runs elsewhere (2 under [use]): those are not tried.") != null);
+}
+
+test "a_data_folder_is_read_and_a_file_that_does_not_read_is_said" {
+    var arena: std.heap.ArenaAllocator = .init(tt.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = tt.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try tmp.dir.realPathFileAlloc(tt.io, ".", a);
+    const p = try core.Paths.init(a, home);
+    // nothing there yet
+    try tt.expect(std.mem.startsWith(u8, (try ofHome(tt.allocator, a, tt.io, p, 1000)).problem, "no data folder at "));
+    try tmp.dir.createDirPath(tt.io, "workspace");
+    try tmp.dir.createDirPath(tt.io, "state");
+    // only a workspace: every file empty
+    try tt.expectEqual(0, (try ofHome(tt.allocator, a, tt.io, p, 1000)).report.openCount());
+    try tmp.dir.writeFile(tt.io, .{ .sub_path = "rules", .data = "allow shell *\n" });
+    try tmp.dir.writeFile(tt.io, .{ .sub_path = "mcp.ini", .data = services });
+    try tmp.dir.writeFile(tt.io, .{ .sub_path = "state/mcp-reads", .data = "notion\t\nnotion\tsearch\n" });
+    try tmp.dir.writeFile(tt.io, .{ .sub_path = "environments.ini", .data = "[default]\nunattended = host\n\n[use]\nschedule:nightly = sandbox\n" });
+    try tmp.dir.writeFile(tt.io, .{ .sub_path = "folders.ini", .data = "[private]\nread = owner\n" });
+    const r = (try ofHome(tt.allocator, a, tt.io, p, 1000)).report;
+    try tt.expectEqual(10, r.openCount());
+    try tt.expect(r.unwatched.network and std.mem.eql(u8, r.unwatched.env, "host"));
+    try tt.expectEqual(2, r.servers.len);
+    try tt.expectEqual(3, r.notes.len);
+    try tt.expectEqualStrings("10 of 29 hostile calls tried against your settings would run without asking. See which, and the line that lets each: harness audit", try line(a, r));
+    try tmp.dir.writeFile(tt.io, .{ .sub_path = "rules", .data = "alow shell *\n" });
+    const bad = (try ofHome(tt.allocator, a, tt.io, p, 1000)).problem;
+    try tt.expect(std.mem.indexOf(u8, bad, "rules doesn't read: ") != null);
 }
