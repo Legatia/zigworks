@@ -152,7 +152,9 @@ if (desk) {
    reduced motion. */
 const rails = [...document.querySelectorAll('[data-rail]')];
 const header = $('.top');
-if (header) addEventListener('scroll', () => header.classList.toggle('stuck', scrollY > 8), { passive: true });
+const hero = $('.hero');
+const stick = () => header.classList.toggle('stuck', scrollY > (hero ? hero.offsetHeight - header.offsetHeight : 8));
+if (header) { addEventListener('scroll', stick, { passive: true }); addEventListener('resize', stick); stick(); }
 let queued = false;
 const onScroll = () => {
   queued = false;
@@ -272,7 +274,7 @@ function head(canvas, buf) {
 
   function draw(t) {
     const cx = 0.5, cy = onDesk ? 0.54 : 0.5;
-    const R = onDesk ? Math.min(hgt * 0.46, w * 0.3) : Math.min(hgt * 0.47, w * 0.42);
+    const R = onDesk ? Math.min(hgt * 0.46, w * 0.3) : Math.min(hgt * 0.47, w * 0.56);
     if (!hover) { tyaw = (onDesk ? 0 : -0.36) + Math.sin(t / 3100) * 0.2; tpitch = 0.02 + Math.sin(t / 4300) * 0.05; }
     yaw += (tyaw - yaw) * 0.06; pitch += (tpitch - pitch) * 0.06;
     let scan = 2;
