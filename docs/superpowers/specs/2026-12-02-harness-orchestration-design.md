@@ -11,6 +11,10 @@ The owner's calls so far:
   work is split.
 - harness should be able to use other harnesses (Claude Code, Codex) as
   the ones it delegates to.
+- An outside harness uses its own valid sign-in. harness doesn't lend it
+  a model, a key or a gateway.
+- harness is the one agent above all the others: they work for it, and
+  none of them is talked to directly.
 
 Every other choice below is the builder's and is marked **Call**. Open
 questions for the owner are at the end.
@@ -70,8 +74,6 @@ as an MCP server; its documentation says that command was removed.)
 [claude-code]
 kind = claude-code
 command = claude
-; secret = ANTHROPIC_API_KEY:anthropic   ; without it, the program's own sign-in
-; base_url = http://127.0.0.1:4000       ; a gateway its model calls go through
 
 [codex]
 kind = codex
@@ -98,6 +100,77 @@ what you changed and what you did not check.
 
 The agent delegates as it does now: `{"task": "...", "agent": "coder"}`.
 It doesn't need to know which program does the work.
+
+## The agents the owner named (read 2026-12-02)
+
+From each project's own documentation and repository. None of them was
+run; names of flags and fields are as the pages gave them.
+
+| Named | What it is | Speaks ACP | One task from the command line | A running service to call | Answering its permission questions |
+|---|---|---|---|---|---|
+| Claude Code | Anthropic's coding harness | through an adapter | `claude -p --output-format stream-json`, `--resume ID` | no | a permission tool, or ACP |
+| Codex | OpenAI's coding harness | through an adapter | `codex exec --json`, `codex exec resume ID` | `codex app-server` | not in `exec`; ACP |
+| "grokbot" | **Grok Build** (`grok`), xAI's coding harness. **Grok Bot**, xAI's cloud agent, has no documented way in. | yes: `grok agent stdio` | `grok -p --output-format streaming-json`, `--resume ID` | `grok agent serve` (WebSocket) | ACP |
+| "muse" | **Muse Code** (`muse`), Meta's coding harness | yes, marked experimental: `muse acp` | `muse exec --json`, `--session-id ID` | `muse serve` (its own protocol over stdin and stdout) | its own protocol (`approval/decide`), or ACP |
+| Hermes | Nous Research's personal agent | yes: `hermes acp` | `hermes chat -q ... --format stream-json`, `--resume ID` | an HTTP API (`/v1/runs`, its events, `.../approval`, `.../clarify`) | ACP, or the HTTP API |
+| OpenClaw | a personal agent with its own gateway | yes: `openclaw acp`, but only beside its running gateway, and it refuses MCP servers given for one session | `openclaw agent exec --json` (one answer, no events) | its gateway (WebSocket; an HTTP API when switched on) | the gateway (`exec.approval.resolve`), or ACP |
+| "openbot" | not certain. Most likely **OpenBot** by CopilotKit, a self-hosted workspace of bots; another project of the same name is itself an orchestrator of other harnesses. | not mentioned | none | a REST API, with approvals and questions as endpoints | its REST API |
+
+Three things follow:
+
+- **ACP reaches six of the seven** with one connector, and it is the one
+  way in where the worker asks before each tool call and harness
+  answers. Over ACP the MCP servers of a session are given when the
+  session starts, so the proxy and its token for one attempt go in
+  there, with nothing written into the worker's own settings (OpenClaw
+  is the exception).
+- **They are two kinds of worker.** A coding harness (Claude Code,
+  Codex, Grok Build, Muse Code) is a program harness starts for one
+  task, in a box. A personal agent (Hermes, OpenClaw, OpenBot) is
+  somebody's whole agent: it has its own memory, channels, schedule and
+  gateway, and is already running. harness can start Hermes and
+  OpenClaw for one task too, but then they are only another model loop;
+  what makes them worth calling is what they already hold.
+- **Every one has a folder that holds its sign-in** and can be pointed
+  elsewhere (`GROK_HOME`, `HERMES_HOME`, `OPENCLAW_STATE_DIR`, a `HOME`
+  of its own for Muse Code), so "its own sign-in in its own home" works
+  for all of them. Claude Code's and Codex's are still to be checked.
+
+**Call, replacing the three kinds above:**
+
+| `kind` | For | How harness talks to it |
+|---|---|---|
+| `acp` | the default: Grok Build, Hermes, Muse Code, and Claude Code and Codex through their adapters | starts the program, speaks ACP on its stdin and stdout |
+| `claude-code`, `codex` | the same two without an adapter (the adapters are separate programs that need Node) | their command lines, as described above |
+| `service` | a personal agent that is already running: Hermes's HTTP API, OpenClaw's gateway, OpenBot's REST API | calls its address with a token from a stored secret; a small reader per service |
+
+A `service` worker is not in a box: harness didn't start it and can't
+see what it does. For such a worker:
+
+- harness controls only what it sends (the task, and nothing of the
+  owner's that the task doesn't name);
+- it gets no proxy token, so it reaches none of the owner's servers
+  through harness (it has its own);
+- its answer is outside text, as for every worker;
+- the gate decides the hand-over itself: `delegate` to a `service`
+  worker asks by default, and the question shows the task as it will be
+  sent.
+
+```ini
+[grok]
+kind = acp
+command = grok agent stdio
+
+[hermes]
+kind = acp
+command = hermes acp
+
+[house-hermes]              ; a Hermes that is already running
+kind = service
+speaks = hermes
+url = http://127.0.0.1:8642
+secret = house-hermes       ; its API key, a stored secret
+```
 
 ## Jobs
 
@@ -167,10 +240,20 @@ by one, in general. So the first wall is where the program runs:
   network for its model, so the sandbox has `network = on`; on macOS and
   Windows it then still can't reach this machine, except the proxy (see
   below), which harness opens to it alone.
-- **It gets a home of its own** (`state/env/NAME/home`), where its
-  sign-in or its key lives. The owner signs it in there once (`harness
-  harness login NAME` opens the program in that home), or gives it a
-  key through `secret =`.
+- **It has its own sign-in** (the owner's call). Its home is a folder
+  of its own (`state/env/NAME/home`), and the owner signs the program in
+  there once: `harness worker login NAME` starts the program in that
+  home, in the terminal, and the owner does what the program asks.
+  harness never sees, stores or types that sign-in, and gives the
+  program no key of its own. So "models only through omnigate" holds for
+  harness's own runs; a worker's model calls are the worker's.
+- **A sign-in that isn't valid stops the job before it starts.** `harness
+  worker check NAME` runs the program's own status command (or a
+  one-line task) in its home; `harness doctor` and `/status` show each
+  worker as signed in, not signed in, or not installed. A job for a
+  worker that isn't signed in is refused with one line naming the
+  command above, and a sign-in that runs out mid-job ends the attempt
+  with the same line and an inbox item, never a silent retry.
 
 The second wall, where the harness offers one, is its own permission
 question, answered by the gate:
@@ -254,13 +337,17 @@ without that call being asked.
    the event back to the conversation, `/jobs`, the `job` tool. No
    outside program. This is "helpers that report back later" from the
    README's not-yet list.
-2. **`claude-code` in a copy.** harnesses.ini, the definition's
-   `harness:`, starting and reading the program, resume after a restart,
-   the changes as an Apply/Drop item. No MCP for the worker yet.
-3. **The proxy for workers:** the token per attempt, `ask`, `note`, the
-   definition's servers.
-4. **`codex`, then `acp`,** and the gate answering a worker's permission
-   questions.
+2. **The `acp` connector, in a copy.** harnesses.ini, the definition's
+   `harness:`, `harness worker login` and `check`, starting the program,
+   the gate answering its permission questions, resume after a restart,
+   the changes as an Apply/Drop item. First with one program that speaks
+   ACP itself, then the others.
+3. **The proxy for workers:** the token per attempt given when the
+   session starts, `ask`, `note`, the definition's servers.
+4. **`service` workers:** Hermes's HTTP API first (it has runs, events,
+   approvals and questions as endpoints), then OpenClaw's gateway.
+5. **`claude-code` and `codex` without adapters,** if the adapters turn
+   out to be a burden.
 
 Later, when the first four show the need: workers writing to each other,
 one job moving between harnesses, workers on a remote environment.
@@ -271,20 +358,24 @@ one job moving between harnesses, workers on a remote environment.
   form of messages on its `stream-json` input.
 - Codex's full list of `exec` flags, and how its MCP servers are set for
   one run.
-- The command lines of the ACP adapters for Claude Code and Codex.
+- The command lines of the ACP adapters for Claude Code and Codex, and
+  where those two keep their sign-in.
+- Everything in the table of named agents: read, not run. In
+  particular each program's ACP as it really behaves (Muse Code calls
+  its own experimental), and OpenBot's API, of which only part was read.
 - Whether each program runs inside harness's sandboxes on all three
   systems (an AppContainer on Windows, `sandbox-exec` on macOS,
   bubblewrap on Linux), with a home that is not the owner's.
-- Whether omnigate can serve these programs' model calls (`base_url`).
 
 ## Open questions for the owner
 
-1. **Models only through omnigate?** An outside harness calls its own
-   provider with its own sign-in or key. Either that rule gets an
-   exception for workers, or workers are pointed at omnigate with
-   `base_url` (if it can serve them), or both are allowed per harness.
-2. **Sign-in or key?** A subscription sign-in is cheaper per task than a
-   key, but each provider's terms say what an automated program may do
-   with one. That is the owner's to read and decide; harness supports
-   both.
-3. **Which harness first?** The order above starts with Claude Code.
+1. **Which programs were meant?** "grokbot": Grok Build (the terminal
+   harness, which can be driven) or Grok Bot (the cloud agent, which has
+   no documented way in). "openbot": CopilotKit's OpenBot, or another.
+   "muse": taken as Muse Code.
+2. **Which worker first?** The build order starts with one that speaks
+   ACP itself (Grok Build or Hermes), then Claude Code through its
+   adapter.
+3. **Each provider's terms** say what an automated program may do with a
+   subscription sign-in. That is the owner's to read for each worker
+   they sign in.
