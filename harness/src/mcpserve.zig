@@ -156,6 +156,9 @@ pub const Server = struct {
     used: [slots]std.atomic.Value(bool) = @splat(.init(false)),
     /// Calls going, by client.
     calls: [slots]std.atomic.Value(u32) = @splat(.init(0)),
+    /// How often each slot was given or taken away: a request holds the
+    /// count it was let in under, and is answered only while it stands.
+    gens: [slots]std.atomic.Value(u32) = @splat(.init(0)),
     thread: ?std.Thread = null,
     watcher: ?std.Thread = null,
     stopping: std.atomic.Value(bool) = .init(false),
@@ -387,7 +390,9 @@ pub const Server = struct {
         // a page in a browser says where it is from; no page is the proxy's
         if (foreign) return s.refuse(req, .origin, .forbidden, "a request from a web page (its Origin is not the proxy's own address)");
         // the token, before anything else of the request is looked at
-        const client = s.clientOf(auth) orelse return s.refuse(req, .token, .unauthorized, "a client's token is needed: Authorization: Bearer TOKEN");
+        // who it is, written down now: the slot may be another client's by
+        // the time the body has come
+        const claim = s.claimOf(auth) orelse return s.refuse(req, .token, .unauthorized, "a client's token is needed: Authorization: Bearer TOKEN");
         const target = req.head.target;
         if (!std.mem.eql(u8, target[0 .. std.mem.indexOfScalar(u8, target, '?') orelse target.len], "/mcp"))
             return s.refuse(req, .route, .not_found, "harness serves MCP at POST /mcp only");
@@ -405,7 +410,7 @@ pub const Server = struct {
             },
             else => return false,
         };
-        const answer = try s.message(a, client, conn, body, other_version);
+        const answer = try s.message(a, &claim, conn, body, other_version);
         if (answer.status == .bad_request) s.noteRefusal(answer.why, .bad_request);
         // the answer may have waited for the owner: its writing gets its
         // own time, and a stop meanwhile doesn't cut it
@@ -440,6 +445,37 @@ pub const Server = struct {
         return found;
     }
 
+    /// A client as a request was let in: its slot, the slot's count then,
+    /// and its name copied, so nothing of it is read from the slot later.
+    const Claim = struct {
+        slot: usize,
+        gen: u32,
+        name_buf: [32]u8 = undefined,
+        name_len: u8 = 0,
+
+        fn name(cl: *const Claim) []const u8 {
+            return cl.name_buf[0..cl.name_len];
+        }
+    };
+
+    /// `clientOf`, with the name and the slot's count taken in the same
+    /// hold of the lock that `addClient` and `removeClient` change them in.
+    fn claimOf(s: *Server, auth: ?[]const u8) ?Claim {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        const i = s.clientOf(auth) orelse return null;
+        var cl: Claim = .{ .slot = i, .gen = s.gens[i].load(.acquire) };
+        cl.name_len = s.name_lens[i];
+        @memcpy(cl.name_buf[0..cl.name_len], s.names[i][0..cl.name_len]);
+        return cl;
+    }
+
+    /// Whether the client a request was let in as is still served: its
+    /// slot was neither taken away nor given to another since.
+    fn stands(s: *const Server, cl: *const Claim) bool {
+        return s.used[cl.slot].load(.acquire) and s.gens[cl.slot].load(.acquire) == cl.gen;
+    }
+
     /// Serves one more client from now on: a name no client has and a
     /// token no client has. For a client that lives as long as one piece
     /// of work (a job's worker); `removeClient` ends it.
@@ -467,6 +503,7 @@ pub const Server = struct {
         s.name_lens[i] = @intCast(client.len);
         s.digests[i] = digest;
         s.calls[i].store(0, .release);
+        _ = s.gens[i].fetchAdd(1, .acq_rel);
         s.used[i].store(true, .release);
     }
 
@@ -478,6 +515,7 @@ pub const Server = struct {
         for (s.n..slots) |i| {
             if (s.used[i].load(.acquire) and std.mem.eql(u8, s.name(i), client)) {
                 s.used[i].store(false, .release);
+                _ = s.gens[i].fetchAdd(1, .acq_rel);
                 s.digests[i] = @splat(0);
             }
         }
@@ -527,7 +565,11 @@ pub const Server = struct {
     /// One JSON-RPC message of `client`, answered.
     /// `other_version`: its MCP-Protocol-Version header names a version
     /// harness doesn't speak.
-    fn message(s: *Server, a: std.mem.Allocator, client: usize, conn: sock.Handle, body: []const u8, other_version: bool) !Answer {
+    fn message(s: *Server, a: std.mem.Allocator, claim: *const Claim, conn: sock.Handle, body: []const u8, other_version: bool) !Answer {
+        const client = claim.slot;
+        // let in as a client that is served no more (its job ended while
+        // the body was on its way): nothing is done for it
+        if (!s.stands(claim)) return fail(a, .unauthorized, "null", -32001, "this client is served no more");
         if (tooDeep(body)) return fail(a, .bad_request, "null", -32600, "the message is nested deeper than 64 levels");
         const root = std.json.parseFromSliceLeaky(std.json.Value, a, body, .{}) catch |e| switch (e) {
             error.OutOfMemory => return e,
@@ -571,7 +613,7 @@ pub const Server = struct {
         if (std.mem.eql(u8, method, "tools/list")) {
             var gone: std.atomic.Value(bool) = .init(false);
             s.enter(client, id, conn, &gone);
-            const got = s.backend.list(s.backend.ctx, a, s.name(client), &gone);
+            const got = s.backend.list(s.backend.ctx, a, claim.name(), &gone);
             s.leave(&gone);
             return switch (got) {
                 .tools => |tools| ok(a, id, try std.fmt.allocPrint(a, "{{\"tools\":{s}}}", .{tools})),
@@ -596,7 +638,7 @@ pub const Server = struct {
             }
             var gone: std.atomic.Value(bool) = .init(false);
             s.enter(client, id, conn, &gone);
-            const got = s.backend.call(s.backend.ctx, a, s.name(client), name_v.string, args, &gone);
+            const got = s.backend.call(s.backend.ctx, a, claim.name(), name_v.string, args, &gone);
             // off the books before the answer is on its way: the client's
             // next call may come the moment it has it
             s.leave(&gone);
@@ -1275,8 +1317,22 @@ test "short_same_and_missing_tokens_do_not_start" {
         try t.expectError(error.SameName, s.addClient("job-7-1", "another-token-0123456789abcdef0123456789"));
         try t.expectError(error.SameToken, s.addClient("job-8-1", tok));
         try t.expectError(error.ShortToken, s.addClient("job-8-1", "short"));
+        // a request let in as job 7, held back until job 7 is over and its
+        // place is another job's, is neither job's
+        const held = s.claimOf("Bearer " ++ tok).?;
+        try t.expect(s.stands(&held));
         s.removeClient("job-7-1");
         try t.expect(s.clientOf("Bearer " ++ tok) == null);
+        try t.expect(!s.stands(&held));
+        try s.addClient("job-9-1", "next-jobs-token-0123456789abcdef01234567");
+        try t.expectEqual(held.slot, s.claimOf("Bearer next-jobs-token-0123456789abcdef01234567").?.slot);
+        try t.expect(!s.stands(&held));
+        try t.expectEqualStrings("job-7-1", held.name());
+        var arena: std.heap.ArenaAllocator = .init(t.allocator);
+        defer arena.deinit();
+        const late = try s.message(arena.allocator(), &held, undefined, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"note\",\"arguments\":{}}}", false);
+        try t.expectEqual(std.http.Status.unauthorized, late.status);
+        s.removeClient("job-9-1");
         // its place is free again, and only so many are added
         var names: [max_added + 1][8]u8 = undefined;
         var toks: [max_added + 1][40]u8 = undefined;

@@ -2780,7 +2780,19 @@ run is `job N`, with `parent` the run that gave it.
 The agent has a `job` tool beside `delegate`: `list`, `show N`,
 `answer N` (a worker's question, below), `tell N` (a word to a worker,
 below) and `stop N`. It is offered where jobs are, allowed by default,
-and never to a helper.
+and never to a helper. Two limits:
+
+- **Only this conversation's jobs.** The tool lists, shows, answers,
+  tells and stops the jobs that were started in the conversation the
+  agent is in. Another conversation's jobs are refused by number. A job
+  the agent stops is written down as stopped by the agent (yours, with
+  `/job stop`, as stopped by the owner).
+- **After outside text, `answer` and `tell` ask you.** Their words go to
+  a program that may have a shell, so once the turn has read outside
+  text (a page, a mail, a job's report, a worker's own question) the
+  call is shown to you first, whole, each time, as `remember` is. Nobody
+  is there to ask in a scheduled run: it is refused. `allow job *` in
+  your rules lifts this; `list`, `show` and `stop` never ask.
 
 A job done by harness's own helper is filed like a helper's work when
 it ends: one post in the Work topic, and `/work` shows it under the run
@@ -2867,7 +2879,8 @@ not check.
   `note` leaves a line in the job's journal. `ask` is a question to
   whoever gave the job: the job waits (`input-required`), the agent in
   the job's conversation gets the question as a turn and answers it with
-  its `job` tool, asking you first if only you can know; you can answer
+  its `job` tool. The question is outside text, so you are shown the
+  agent's answer before it goes back (above); you can also answer
   yourself with `/job answer N TEXT`. With no answer in `[jobs]
   ask_seconds` (600) the worker is told to decide itself and say what it
   assumed.
@@ -2920,6 +2933,13 @@ to argue about which worker would do it best.
   compares the size of the changes, the cost and the reports.
 - **Keeping one.** Nothing changes in the workspace until you choose.
   Each job that changed files has an inbox item (Show, Apply, Drop).
+  Apply writes what the item listed or nothing: if a file in the copy
+  changed after the job ended, Apply is refused and Show names the
+  file. Show says how many files it did not show in full (cut short,
+  not text). Files with a name starting with a dot (`.git/hooks/…`,
+  `.npmrc`, `.env`) are held back at Apply and get an item of their own
+  with "Apply these too", because programs read them as settings. All
+  of this holds for every copy, a harness run's own too.
   **Apply on one of them, or `/race keep N JOB`, keeps that job's
   changes and drops the other jobs' copies**; their items are
   withdrawn. `apply = check` never applies a worker's changes by
@@ -2990,7 +3010,21 @@ yet run in a real den.
 on this machine. The copy and the home are then where it is started and
 what it is told, not a wall: a worker that ignores them can read and
 write elsewhere. Give such a worker only what you would give that
-program yourself.
+program yourself. What harness does without a sandbox, and what that is
+worth:
+
+- When the worker asks leave to change, delete or move a file, harness
+  refuses if a file it names is outside its copy. This holds a
+  well-behaved program to the copy. It is no wall either: the worker
+  chooses what it asks about.
+- When the job ends, harness compares the workspace with what it was
+  when the job began and says so in the job's report: either that it is
+  as it was, or how many files there changed, went or came, with the
+  first names, and that without a sandbox harness cannot say it was not
+  the worker. It looks at the workspace only, not at the rest of your
+  files.
+- `/workers` and `/reach` say for each worker whether it is in a
+  sandbox.
 
 With `sandbox = on` the program runs inside the sandbox of its
 definition's environment (README: Environments): it sees its copy of the

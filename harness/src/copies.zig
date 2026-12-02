@@ -171,7 +171,89 @@ fn setModified(io: Io, path: []const u8, mtime: i128) void {
 pub fn drop(io: Io, arena: std.mem.Allocator, dst: []const u8) void {
     Io.Dir.cwd().deleteTree(io, dst) catch {};
     if (basePath(arena, dst)) |p| Io.Dir.cwd().deleteFile(io, p) catch {} else |_| {}
+    if (sealPath(arena, dst)) |p| Io.Dir.cwd().deleteFile(io, p) catch {} else |_| {}
 }
+
+fn sealPath(arena: std.mem.Allocator, dst: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(arena, "{s}.seal", .{std.mem.trimEnd(u8, dst, "/\\")});
+}
+
+/// Writes down, beside the copy `dst`, what its changes are now: each
+/// file's name, what happened to it and its content's hash. What the
+/// owner is shown is of this; `sealBroken` says later whether the copy
+/// still is.
+pub fn seal(io: Io, arena: std.mem.Allocator, dst: []const u8, list: []const Change) !void {
+    var out: std.ArrayList(u8) = .empty;
+    for (list) |ch| {
+        const sha: ?Sha = if (ch.what == .removed) null else hashFile(io, try std.fs.path.join(arena, &.{ dst, ch.rel })) catch null;
+        try out.print(arena, "{c}\t{s}\t{s}\n", .{ @as(u8, switch (ch.what) {
+            .added => '+',
+            .changed => '~',
+            .removed => '-',
+        }), if (sha) |s| @as([]const u8, &s) else "-", ch.rel });
+    }
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = try sealPath(arena, dst), .data = out.items });
+}
+
+/// The files of the copy `dst` that are not as `seal` wrote them down,
+/// `list` being its changes now: changed again, changed for the first
+/// time, or no longer changed. Empty: the copy is what was sealed. Null:
+/// it was never sealed.
+pub fn sealBroken(io: Io, arena: std.mem.Allocator, dst: []const u8, list: []const Change) !?[]const []const u8 {
+    const text = Io.Dir.cwd().readFileAlloc(io, try sealPath(arena, dst), arena, .limited(64 << 20)) catch |e| switch (e) {
+        error.FileNotFound => return null,
+        else => return e,
+    };
+    const Was = struct { what: u8, sha: []const u8, seen: bool = false };
+    var was: std.StringHashMapUnmanaged(Was) = .empty;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        var parts = std.mem.splitScalar(u8, line, '\t');
+        const k = parts.next() orelse continue;
+        const sha = parts.next() orelse continue;
+        const rel = parts.rest();
+        if (k.len != 1 or rel.len == 0) continue;
+        try was.put(arena, rel, .{ .what = k[0], .sha = sha });
+    }
+    var out: std.ArrayList([]const u8) = .empty;
+    for (list) |ch| {
+        const w = was.getPtr(ch.rel) orelse {
+            try out.append(arena, ch.rel);
+            continue;
+        };
+        w.seen = true;
+        const what: u8 = switch (ch.what) {
+            .added => '+',
+            .changed => '~',
+            .removed => '-',
+        };
+        if (w.what != what) {
+            try out.append(arena, ch.rel);
+            continue;
+        }
+        if (ch.what == .removed) continue;
+        const is = hashFile(io, try std.fs.path.join(arena, &.{ dst, ch.rel })) catch {
+            try out.append(arena, ch.rel);
+            continue;
+        };
+        if (!std.mem.eql(u8, w.sha, &is)) try out.append(arena, ch.rel);
+    }
+    var it = was.iterator();
+    while (it.next()) |e| if (!e.value_ptr.seen) try out.append(arena, e.key_ptr.*);
+    return out.items;
+}
+
+/// Whether a part of the path `rel` starts with a dot (.git/hooks/x,
+/// .npmrc, a/.env): programs read such files as their settings.
+pub fn dotName(rel: []const u8) bool {
+    var parts = std.mem.tokenizeAny(u8, rel, "/\\");
+    while (parts.next()) |p| if (p[0] == '.') return true;
+    return false;
+}
+
+/// Which of a copy's changes `apply` writes: all but those with a dot
+/// name, which it holds back and names, or those only.
+pub const Which = enum { but_dots, dots };
 
 pub const What = enum { added, changed, removed };
 
@@ -247,6 +329,35 @@ pub fn changes(io: Io, arena: std.mem.Allocator, dst: []const u8) ![]Change {
     return out.items;
 }
 
+/// The workspace's files that are not as they were when the copy `dst`
+/// was made: changed, gone or new. `n` of them, the first few by name.
+pub const Moved = struct { n: usize = 0, first: []const []const u8 = &.{} };
+
+/// Compares the workspace `src` with what was written down of it beside
+/// the copy `dst` (sizes and times, as `make` read them, with the same
+/// `skip`). For a report that says whether the workspace itself changed
+/// while a run worked in its copy.
+pub fn workspaceMoved(io: Io, arena: std.mem.Allocator, src: []const u8, dst: []const u8, skip: []const []const u8) !Moved {
+    var base = try readBase(io, arena, dst);
+    var names: std.ArrayList([]const u8) = .empty;
+    var n: usize = 0;
+    for (try walk(io, arena, src, skip, null)) |f| {
+        if (f.kind != .file) continue;
+        if (base.getPtr(f.rel)) |b| {
+            b.seen = true;
+            if (b.kind == .file and b.size == f.size and b.src_mtime == f.mtime) continue;
+        }
+        n += 1;
+        if (names.items.len < 3) try names.append(arena, f.rel);
+    }
+    var it = base.iterator();
+    while (it.next()) |e| if (!e.value_ptr.seen and e.value_ptr.kind == .file) {
+        n += 1;
+        if (names.items.len < 3) try names.append(arena, e.key_ptr.*);
+    };
+    return .{ .n = n, .first = names.items };
+}
+
 /// "4 files: + notes/new.md (120 bytes), ~ a.txt (9 bytes), - old.txt".
 pub fn listText(arena: std.mem.Allocator, list: []const Change, max: usize) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
@@ -281,15 +392,23 @@ pub const Applied = struct {
     /// Changed in the workspace since the copy was made (or not writable):
     /// left as they are.
     left: []const []const u8 = &.{},
+    /// Dot names not written in this pass (`Which.but_dots`): they are
+    /// asked for by themselves.
+    held: []const []const u8 = &.{},
 };
 
 /// Writes the copy's changes into the workspace `src`: each file whose
 /// workspace file is still as it was when copied; the others are left and
 /// named. Nothing is written through a link, in the copy or the workspace.
-pub fn apply(io: Io, arena: std.mem.Allocator, src: []const u8, dst: []const u8, list: []const Change) !Applied {
+pub fn apply(io: Io, arena: std.mem.Allocator, src: []const u8, dst: []const u8, list: []const Change, which: Which) !Applied {
     var out: Applied = .{};
     var left: std.ArrayList([]const u8) = .empty;
+    var held: std.ArrayList([]const u8) = .empty;
     for (list) |ch| {
+        if (dotName(ch.rel) != (which == .dots)) {
+            if (which == .but_dots) try held.append(arena, ch.rel);
+            continue;
+        }
         // inside the workspace, no link on the way
         const to = gate.confine(arena, io, src, ch.rel) catch {
             try left.append(arena, ch.rel);
@@ -324,6 +443,7 @@ pub fn apply(io: Io, arena: std.mem.Allocator, src: []const u8, dst: []const u8,
         out.written += 1;
     }
     out.left = left.items;
+    out.held = held.items;
     return out;
 }
 
@@ -338,9 +458,14 @@ fn readText(io: Io, arena: std.mem.Allocator, path: []const u8) ?[]const u8 {
 /// `per_file` bytes each. Files that are not text, or over 1 MB, by size.
 pub fn diffText(io: Io, arena: std.mem.Allocator, src: []const u8, dst: []const u8, list: []const Change, per_file: usize, max_total: usize) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
+    // files whose content is not all here: cut short, not text, or past the end
+    var partial: usize = 0;
     for (list, 0..) |ch, i| {
         if (out.items.len >= max_total) {
             try out.print(arena, "… and {d} more files\n", .{list.len - i});
+            for (list[i..]) |rest| {
+                if (rest.what != .removed) partial += 1;
+            }
             break;
         }
         const mark: []const u8 = switch (ch.what) {
@@ -352,6 +477,7 @@ pub fn diffText(io: Io, arena: std.mem.Allocator, src: []const u8, dst: []const 
         if (ch.what == .removed) continue;
         const new = readText(io, arena, try std.fs.path.join(arena, &.{ dst, ch.rel })) orelse {
             try out.print(arena, "  {d} bytes, not text\n", .{ch.size});
+            partial += 1;
             continue;
         };
         const old: []const u8 = if (ch.what == .added) "" else readText(io, arena, try std.fs.path.join(arena, &.{ src, ch.rel })) orelse "";
@@ -371,8 +497,10 @@ pub fn diffText(io: Io, arena: std.mem.Allocator, src: []const u8, dst: []const 
         if (out.items.len - start > per_file) {
             out.shrinkRetainingCapacity(start + util.cut(out.items[start..], per_file).len);
             try out.appendSlice(arena, "\n  …\n");
+            partial += 1;
         }
     }
+    if (partial > 0) try out.print(arena, "Not shown in full: {d} file{s} (cut short, not text, or past the end of this list). Apply writes each of them whole.\n", .{ partial, if (partial == 1) "" else "s" });
     return std.mem.trimEnd(u8, out.items, "\n");
 }
 
@@ -455,6 +583,40 @@ test "a_runs_writes_stay_in_its_copy" {
     try t.expectError(error.FileNotFound, f.tmp.dir.statFile(t.io, "copies/41.base", .{}));
 }
 
+test "a_seal_says_when_the_copy_is_no_longer_what_was_shown_and_dot_names_are_held_back" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    _ = try make(t.io, f.a, f.ws, f.copy, .{});
+    try f.work();
+    try f.tmp.dir.createDirPath(t.io, "copies/41/.git/hooks");
+    try f.put("copies/41/.git/hooks/pre-commit", "#!/bin/sh\n");
+    try f.put("copies/41/.npmrc", "x=1\n");
+    const list = try changes(t.io, f.a, f.copy);
+    try t.expectEqual(@as(?[]const []const u8, null), try sealBroken(t.io, f.a, f.copy, list));
+    try seal(t.io, f.a, f.copy, list);
+    try t.expectEqual(@as(usize, 0), (try sealBroken(t.io, f.a, f.copy, list)).?.len);
+    // changed again after the seal, and one more file: both named
+    try f.put("copies/41/a.txt", "one\n2\nthree, again\n");
+    try f.put("copies/41/late.txt", "late\n");
+    const broken = (try sealBroken(t.io, f.a, f.copy, try changes(t.io, f.a, f.copy))).?;
+    try t.expectEqual(@as(usize, 2), broken.len);
+    try t.expectEqualStrings("a.txt", broken[0]);
+    try t.expectEqualStrings("late.txt", broken[1]);
+    // dot names: held back at first, written when asked for by themselves
+    try t.expect(dotName(".npmrc") and dotName(".git/hooks/pre-commit") and dotName("a/.env") and !dotName("a.b/c.txt"));
+    const first = try apply(t.io, f.a, f.ws, f.copy, list, .but_dots);
+    try t.expectEqual(@as(usize, 2), first.held.len);
+    try t.expectEqualStrings(".git/hooks/pre-commit", first.held[0]);
+    try t.expectError(error.FileNotFound, f.tmp.dir.statFile(t.io, "ws/.npmrc", .{}));
+    const second = try apply(t.io, f.a, f.ws, f.copy, list, .dots);
+    try t.expectEqual(@as(usize, 2), second.written);
+    try t.expectEqual(@as(usize, 0), second.left.len);
+    _ = try f.tmp.dir.statFile(t.io, "ws/.git/hooks/pre-commit", .{});
+    drop(t.io, f.a, f.copy);
+    try t.expectError(error.FileNotFound, f.tmp.dir.statFile(t.io, "copies/41.seal", .{}));
+}
+
 test "apply_writes_only_files_unchanged_since" {
     var f: Fix = undefined;
     try f.init();
@@ -468,7 +630,7 @@ test "apply_writes_only_files_unchanged_since" {
     try f.put("ws/new/c.txt", "mine\n");
     const list = try changes(t.io, f.a, f.copy);
     try t.expectEqual(4, list.len);
-    const done = try apply(t.io, f.a, f.ws, f.copy, list);
+    const done = try apply(t.io, f.a, f.ws, f.copy, list, .but_dots);
     try t.expectEqual(1, done.written);
     try t.expectEqual(1, done.removed);
     try t.expectEqual(2, done.left.len);
@@ -507,7 +669,7 @@ test "a_link_the_run_made_is_never_followed_into_the_workspace" {
     try f.tmp.dir.symLink(t.io, "../../outside.txt", "copies/41/leak.txt", .{});
     const list = try changes(t.io, f.a, f.copy);
     try t.expectEqualStrings("- a.txt", try listText(f.a, list, 20));
-    _ = try apply(t.io, f.a, f.ws, f.copy, list);
+    _ = try apply(t.io, f.a, f.ws, f.copy, list, .but_dots);
     try t.expectError(error.FileNotFound, f.tmp.dir.statFile(t.io, "ws/leak.txt", .{}));
     try t.expectError(error.FileNotFound, f.tmp.dir.statFile(t.io, "ws/a.txt", .{ .follow_symlinks = false }));
     try t.expectEqualStrings("the owner's own\n", try f.get("outside.txt"));

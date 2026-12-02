@@ -546,6 +546,17 @@ one job moving between harnesses, workers on a remote environment.
   (`Run.giver`, `JobClient.giver`), and a worker's job now keeps to the
   task's `tools` too. `/reach [NAME]` lists each definition with who
   does its runs and what it is offered of each server.
+- **After the Mac session's review of pull request 14 (2026-12-02):**
+  a worker's leave to change files is refused for names outside its
+  copy, and the job's report says whether the workspace itself moved;
+  the proxy answers a request only as the client it was let in as
+  (`mcpserve.Claim`, a count per slot); `job answer` and `job tell` ask
+  after outside text (`gate.keepsText`); the `job` tool reaches only
+  its conversation's jobs; a copy's item is sealed (`copies.seal`) and
+  Apply writes what was listed or nothing, with dot names asked by
+  themselves. Open from that review: a deadline on writing to a worker,
+  ending a worker's children when harness dies on macOS and Linux,
+  limits on a worker's steps, tokens and cost.
 - **Step 5, `claude-code` and `codex` without adapters:** not built, on
   purpose. Both adapters installed from npm and answered harness's
   client on Windows, so the reason for the step (the adapters being a

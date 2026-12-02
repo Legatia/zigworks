@@ -142,7 +142,14 @@ fn defaultFor(tool: Tool, arg: []const u8, ctx: Ctx) rules.Action {
 /// it may repeat: a memory, or a fact noted about a person. Asked by
 /// default once the run has read outside text.
 fn keepsText(tool: Tool, arg: []const u8) bool {
-    return tool == .remember or (tool == .people and std.mem.eql(u8, firstWord(arg), "note"));
+    if (tool == .remember or (tool == .people and std.mem.eql(u8, firstWord(arg), "note"))) return true;
+    // words to a job's worker leave the marked context too, for a program
+    // that may have a shell: `answer` and `tell` (not list, show, stop)
+    if (tool == .job) {
+        const do = firstWord(arg);
+        return std.mem.eql(u8, do, "answer") or std.mem.eql(u8, do, "tell");
+    }
+    return false;
 }
 
 /// Why such a call is asked.
@@ -1526,6 +1533,14 @@ test "outside_text_asks_remember_and_people_note" {
     const n = f.gate.decide(a, .people, "note anna email", 1000, .{ .outside = true });
     try t.expectEqual(.ask, n.action);
     try t.expect(!n.allow_day);
+    // words to a job's worker are asked too; looking at jobs and stopping one are not
+    try t.expectEqual(.allow, f.act(.job, "answer 3: main", .{}));
+    try t.expectEqual(.ask, f.gate.decide(a, .job, "answer 3: main", 1000, .{ .outside = true }).action);
+    try t.expectEqual(.ask, f.gate.decide(a, .job, "tell 3: also the tests", 1000, .{ .outside = true }).action);
+    try t.expectEqual(.deny, f.gate.decide(a, .job, "tell 3: also the tests", 1000, .{ .outside = true, .scheduled = true }).action);
+    try t.expectEqual(.allow, f.act(.job, "list", .{ .outside = true }));
+    try t.expectEqual(.allow, f.act(.job, "show 3", .{ .outside = true }));
+    try t.expectEqual(.allow, f.act(.job, "stop 3", .{ .outside = true }));
     // reading people, and other tools, are not asked for it
     try t.expectEqual(.allow, f.act(.people, "show anna", .{ .outside = true }));
     try t.expectEqual(.allow, f.act(.recall, "tea", .{ .outside = true }));

@@ -4730,12 +4730,12 @@ pub const JobDesk = struct {
     start: *const fn (ctx: *anyopaque, a: std.mem.Allocator, ask: JobAsk) JobBegun,
     /// The `job` tool: `do` is list, show, answer or stop; the words it
     /// answers the model with.
-    act: *const fn (ctx: *anyopaque, a: std.mem.Allocator, do: []const u8, n: u32, text: []const u8) []const u8,
+    act: *const fn (ctx: *anyopaque, a: std.mem.Allocator, conversation: []const u8, do: []const u8, n: u32, text: []const u8) []const u8,
 };
 
 const job_def: model.ToolDef = .{
     .name = "job",
-    .description = "The jobs you started with delegate's `later`: list them, show one, answer a job's question (its worker waits for it), tell a job's worker something more (while it runs, or after it ended: then it goes on as a new job in the same session), or stop one. A job's report and its questions come to you by themselves; you need not look.",
+    .description = "The jobs started in this conversation with delegate's `later`: list them, show one, answer a job's question (its worker waits for it), tell a job's worker something more (while it runs, or after it ended: then it goes on as a new job in the same session), or stop one. A job's report and its questions come to you by themselves; you need not look.",
     .schema_json =
     \\{"type":"object","properties":{"do":{"type":"string","enum":["list","show","answer","tell","stop"]},"job":{"type":"integer","description":"The job's number (not for list)."},"text":{"type":"string","description":"For answer and tell: the words, standing alone."}},"required":["do"]}
     ,
@@ -4757,7 +4757,7 @@ fn jobTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output 
     const do = jv.str(jv.get(v, "do")) orelse return .{ .text = "job needs do: list, show, answer, tell or stop", .is_error = true };
     const n = jv.int(jv.get(v, "job")) orelse 0;
     const which: u32 = if (n > 0 and n <= std.math.maxInt(u32)) @intCast(n) else 0;
-    return .{ .text = desk.act(desk.ctx, a, do, which, jv.str(jv.get(v, "text")) orelse ""), .is_error = false };
+    return .{ .text = desk.act(desk.ctx, a, r.conversation, do, which, jv.str(jv.get(v, "text")) orelse ""), .is_error = false };
 }
 
 const Helper = struct {

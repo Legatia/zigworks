@@ -33,6 +33,8 @@ pub const ToolCall = struct {
     kind: []const u8,
     /// What it would be called with, as JSON ("" when the worker gave none).
     input: []const u8,
+    /// The files it says it touches (`locations`), as the worker names them.
+    paths: []const []const u8 = &.{},
 };
 
 pub const Handler = struct {
@@ -62,7 +64,11 @@ pub const Turn = struct {
     currency: []const u8,
 };
 
-pub const Error = error{ WorkerExited, WorkerRefused, BadAnswer, Stopped, TimedOut, LineTooLong, UnsupportedVersion, AuthRequired, OutOfMemory };
+pub const Error = error{ WorkerExited, WorkerRefused, BadAnswer, Stopped, TimedOut, LineTooLong, TooMuchOutput, UnsupportedVersion, AuthRequired, OutOfMemory };
+
+/// The most a worker may send over the life of its program: each line is
+/// kept until the job ends, so this is the bound on a job's memory for it.
+pub const max_taken = 128 << 20;
 
 pub const Client = struct {
     gpa: Allocator,
@@ -81,6 +87,8 @@ pub const Client = struct {
     next_id: i64 = 1,
     /// Bytes read and not yet taken as a line.
     pending: std.ArrayList(u8) = .empty,
+    /// Bytes of whole lines read so far (`max_taken`).
+    taken: usize = 0,
     /// What `initialize` learned.
     load_session: bool = false,
     mcp_http: bool = false,
@@ -215,6 +223,8 @@ pub const Client = struct {
         var chunk: [65536]u8 = undefined;
         while (true) {
             if (std.mem.indexOfScalar(u8, c.pending.items, '\n')) |nl| {
+                c.taken += nl + 1;
+                if (c.taken > max_taken) return error.TooMuchOutput;
                 const line = try a.dupe(u8, std.mem.trim(u8, c.pending.items[0..nl], " \t\r"));
                 const rest = c.pending.items.len - nl - 1;
                 std.mem.copyForwards(u8, c.pending.items[0..rest], c.pending.items[nl + 1 ..]);
@@ -286,11 +296,16 @@ pub const Client = struct {
         }
         const tc = jv.get(params, "toolCall");
         const input = if (jv.get(tc, "rawInput")) |raw| (std.json.Stringify.valueAlloc(a, raw, .{}) catch return error.OutOfMemory) else "";
+        var paths: std.ArrayList([]const u8) = .empty;
+        for (jv.arr(jv.get(tc, "locations")) orelse &.{}) |loc| {
+            if (jv.str(jv.get(loc, "path"))) |p| paths.append(a, p) catch return error.OutOfMemory;
+        }
         const asked: ToolCall = .{
             .id = jv.str(jv.get(tc, "toolCallId")) orelse "",
             .title = jv.str(jv.get(tc, "title")) orelse "",
             .kind = jv.str(jv.get(tc, "kind")) orelse "other",
             .input = input,
+            .paths = paths.items,
         };
         const allowed = if (handler) |h| h.permit(h.ctx, a, asked) else false;
         if (sink) |s| {

@@ -3345,6 +3345,12 @@ pub const Core = struct {
         const s = c.proxy orelse return;
         c.proxy = null;
         c.proxy_key = @splat(0);
+        {
+            // a job that ends after this must not reach for it
+            c.jobs_mutex.lockUncancelable(c.io);
+            defer c.jobs_mutex.unlock(c.io);
+            for (c.job_clients.items) |jc| jc.proxy = null;
+        }
         s.stop();
     }
 
@@ -5214,7 +5220,7 @@ pub const Core = struct {
         var setup: ?struct { run: []const u8, conv: []const u8 } = null;
         // a run's copy (environment, copy) and where its item is shown:
         // Show, Apply or Drop acts on it
-        var copy: ?struct { env: []const u8, name: []const u8, conv: []const u8 } = null;
+        var copy: ?struct { env: []const u8, name: []const u8, conv: []const u8, dots: bool = false } = null;
         // [Make this payment]: the call a skipped item holds, and where it
         // is shown
         var pay: ?struct { call: []const u8, conv: []const u8 } = null;
@@ -5255,13 +5261,13 @@ pub const Core = struct {
                 it.settling = true;
             }
             if (std.mem.eql(u8, it.kind, "copy")) if (it.skip) |ref| {
-                // "copy\tENV\tCOPY"
+                // "copy\tENV\tCOPY", and "\tdots" for its dot names, asked by themselves
                 var parts = std.mem.splitScalar(u8, ref, '\t');
                 _ = parts.next();
                 const env = parts.next() orelse return .not_offered;
                 const name = parts.next() orelse return .not_offered;
                 if (!rules.envName(env) or name.len == 0 or std.mem.indexOfAny(u8, name, "/\\.") != null) return .not_offered;
-                copy = .{ .env = a.dupe(u8, env) catch return .not_offered, .name = a.dupe(u8, name) catch return .not_offered, .conv = a.dupe(u8, it.conversation) catch return .not_offered };
+                copy = .{ .env = a.dupe(u8, env) catch return .not_offered, .name = a.dupe(u8, name) catch return .not_offered, .conv = a.dupe(u8, it.conversation) catch return .not_offered, .dots = if (parts.next()) |more| std.mem.eql(u8, more, "dots") else false };
                 it.settling = true;
             };
         }
@@ -5274,9 +5280,12 @@ pub const Core = struct {
                 c.sayIn(cp.conv, diff);
                 return .failed;
             } else if (std.mem.eql(u8, key, "apply")) {
-                const said = c.applyCopy(a, cp.env, cp.name, id) catch |e| {
+                const said = c.applyCopy(a, cp.env, cp.name, id, if (cp.dots) .dots else .but_dots, cp.conv) catch |e| {
                     c.unsettle(id);
-                    c.sayIn(cp.conv, std.fmt.allocPrint(a, "Item {d}: not applied ({s}); nothing changed.", .{ id, @errorName(e) }) catch "Not applied; nothing changed.");
+                    c.sayIn(cp.conv, if (e == error.CopyChangedSinceShown)
+                        std.fmt.allocPrint(a, "Item {d}: not applied, and nothing changed. The copy is no longer what this item lists: files in it changed after its run ended. Show says which. Drop it, or have the work done again.", .{id}) catch "Not applied; nothing changed."
+                    else
+                        std.fmt.allocPrint(a, "Item {d}: not applied ({s}); nothing changed.", .{ id, @errorName(e) }) catch "Not applied; nothing changed.");
                     return .failed;
                 };
                 c.sayIn(cp.conv, said);
@@ -10727,25 +10736,27 @@ pub const Core = struct {
             members = c.raceJobs(a, st.race);
             for (members) |m| if (!m.status.final()) return true;
         }
-        const text = (if (st.race != 0) raceEvent(a, st.race, members) else jobEvent(a, st)) catch return false;
+        // from here a failure is not the job's end untold for good: true
+        // keeps it among the live ones, and a later tick tries again
+        const text = (if (st.race != 0) raceEvent(a, st.race, members) else jobEvent(a, st)) catch return true;
         var private = st.private;
         for (members) |m| private = private or m.private;
         var abuf: [agents_name_max]u8 = undefined;
         const who = c.convAgent(&abuf, st.conversation);
-        const conv_owned = c.gpa.dupe(u8, st.conversation) catch return false;
+        const conv_owned = c.gpa.dupe(u8, st.conversation) catch return true;
         const agent_owned = c.gpa.dupe(u8, who) catch {
             c.gpa.free(conv_owned);
-            return false;
+            return true;
         };
         const text_owned = c.gpa.dupe(u8, text) catch {
             c.gpa.free(conv_owned);
             c.gpa.free(agent_owned);
-            return false;
+            return true;
         };
         const item: Queued = .{ .conv = conv_owned, .agent = agent_owned, .text = text_owned, .job = true, .private = private or c.convPrivate(st.conversation) };
         _ = c.enqueue(item) catch {
             item.deinit(c.gpa);
-            return false;
+            return true;
         };
         st.told = true;
         d.save(a, st) catch {};
@@ -10956,7 +10967,30 @@ pub const Core = struct {
         if (st.status != .submitted) return;
         c.runJob(a, &st) catch |e| {
             c.endJob(a, &st, .failed, "", @errorName(e));
+            // it failed before "working" was written down: `endJob` took
+            // nothing, and it would be tried again at every tick
+            c.jobs_mutex.lockUncancelable(c.io);
+            defer c.jobs_mutex.unlock(c.io);
+            const cur: ?jobs_mod.State = d.load(a, n) catch null;
+            if (cur != null and cur.?.status == .submitted) {
+                var failed = cur.?;
+                failed.status = .failed;
+                failed.why = std.fmt.allocPrint(a, "it could not be started ({s})", .{@errorName(e)}) catch "it could not be started";
+                failed.ended = c.now();
+                failed.updated = failed.ended;
+                d.save(a, failed) catch {};
+                d.journal(a, n, failed.ended, failed.attempt, "failed", failed.why) catch {};
+            }
         };
+        // words kept for it (`job tell`) that came after its worker's last
+        // step: a job that completed takes them as a tell after its end
+        // does (a new job in the same session); any other end drops them
+        while (c.takeTell(a, n)) |late| {
+            const done = if (d.load(a, n)) |cur| cur.status == .completed else |_| false;
+            if (done) {
+                _ = c.sayToJob(a, n, late) catch {};
+            } else d.journal(a, n, c.now(), st.attempt, "not told", "the job had ended otherwise before these words could be given") catch {};
+        }
         _ = c.tellJob(n);
     }
 
@@ -11119,12 +11153,20 @@ pub const Core = struct {
     /// The attempt is over: its token names nobody, and its calls that
     /// are still going (a question that waits) end first.
     fn unserveWorker(c: *Core, jc: *JobClient) void {
-        const px = jc.proxy orelse return;
-        px.removeClient(jc.name);
-        jc.proxy = null;
+        // never served: nothing knows it
+        if (jc.name.len == 0) return;
+        {
+            // under the lock `stopProxy` takes the proxy away in: it is
+            // there for as long as `jc.proxy` says so
+            c.jobs_mutex.lockUncancelable(c.io);
+            defer c.jobs_mutex.unlock(c.io);
+            if (jc.proxy) |px| px.removeClient(jc.name);
+            jc.proxy = null;
+        }
         jc.stop.store(true, .release);
-        var waited: u32 = 0;
-        while (jc.active.load(.acquire) > 0 and waited < 10_000) : (waited += 10) c.io.sleep(.fromMilliseconds(10), .awake) catch {};
+        // its calls that are going are told to stop and are waited for, however
+        // long: `jc` is in this job's frame, and none may outlive it
+        while (jc.active.load(.acquire) > 0) c.io.sleep(.fromMilliseconds(10), .awake) catch {};
         c.jobs_mutex.lockUncancelable(c.io);
         defer c.jobs_mutex.unlock(c.io);
         for (c.job_clients.items, 0..) |x, i| if (x == jc) {
@@ -11415,13 +11457,17 @@ pub const Core = struct {
     }
 
     /// The `job` tool's desk: list, show, answer, stop.
-    fn jobDeskAct(ctx: *anyopaque, a: std.mem.Allocator, do: []const u8, n: u32, text: []const u8) []const u8 {
+    /// Only the jobs of the conversation the agent is in: another
+    /// conversation's tasks and reports are not its to read, answer or stop.
+    fn jobDeskAct(ctx: *anyopaque, a: std.mem.Allocator, conv: []const u8, do: []const u8, n: u32, text: []const u8) []const u8 {
         const c: *Core = @ptrCast(@alignCast(ctx));
         const eql = std.mem.eql;
-        if (eql(u8, do, "list")) return c.jobsText(a) catch "could not list the jobs";
+        if (eql(u8, do, "list")) return c.jobsText(a, conv) catch "could not list the jobs";
         if (n == 0) return "name the job by its number (job)";
+        const st = c.jobsDir().load(a, n) catch return std.fmt.allocPrint(a, "No job {d}.", .{n}) catch "No such job.";
+        if (!eql(u8, st.conversation, conv)) return std.fmt.allocPrint(a, "Job {d} is not one of this conversation's: only the jobs started here are shown, answered, told or stopped from here.", .{n}) catch "Not one of this conversation's jobs.";
         if (eql(u8, do, "show")) return c.jobCommand(a, std.fmt.allocPrint(a, "{d}", .{n}) catch return "out of memory") catch "could not show it";
-        if (eql(u8, do, "stop")) return c.jobCommand(a, std.fmt.allocPrint(a, "stop {d}", .{n}) catch return "out of memory") catch "could not stop it";
+        if (eql(u8, do, "stop")) return c.stopJob(a, n, "the agent") catch "could not stop it";
         if (eql(u8, do, "answer")) return c.answerJob(a, n, text) catch "could not pass the answer on";
         if (eql(u8, do, "tell")) return c.sayToJob(a, n, text) catch "could not pass the words on";
         return "do is one of list, show, answer, tell, stop";
@@ -11539,7 +11585,7 @@ pub const Core = struct {
         const tid = try a.dupe(u8, jv.str(jv.at(first, &.{ "task", "id" })) orelse jv.str(jv.get(first, "id")) orelse return c.endJob(a, st, .failed, "", "the den's answer named no task"));
         const seq = jv.int(jv.get(first, "seq")) orelse 0;
         d.journal(a, st.n, c.now(), st.attempt, "given", try std.fmt.allocPrint(a, "task {s} to {s} in #{s}", .{ tid, worker.to, worker.room })) catch {};
-        const cancel_args = try std.fmt.allocPrint(a, "{{\"task\":\"{s}\",\"state\":\"canceled\"}}", .{tid});
+        const cancel_args = try std.fmt.allocPrint(a, "{{\"task\":{s},\"state\":\"canceled\"}}", .{try std.json.Stringify.valueAlloc(a, tid, .{})});
 
         var errors: u32 = 0;
         while (true) {
@@ -11633,13 +11679,41 @@ pub const Core = struct {
         who: who_mod.Who,
         label: []const u8,
         private: bool,
+        /// The job's copy as the worker's program sees it.
+        root: []const u8 = "",
         refused: u32 = 0,
+
+        /// Whether `p`, a file as the worker names it, is in the folder
+        /// `root`: no `..` on the way, and an absolute one under `root`.
+        /// By the name only; a link inside the copy is not followed.
+        fn inRoot(a: std.mem.Allocator, root: []const u8, p: []const u8) bool {
+            const norm = struct {
+                fn f(al: std.mem.Allocator, s: []const u8) ?[]u8 {
+                    const out = al.dupe(u8, s) catch return null;
+                    for (out) |*ch| {
+                        if (ch.* == '\\') ch.* = '/';
+                        if (builtin.os.tag == .windows) ch.* = std.ascii.toLower(ch.*);
+                    }
+                    return out;
+                }
+            }.f;
+            const path = norm(a, p) orelse return false;
+            var parts = std.mem.splitScalar(u8, path, '/');
+            while (parts.next()) |part| if (std.mem.eql(u8, part, "..")) return false;
+            const absolute = path.len > 0 and (path[0] == '/' or (path.len > 1 and path[1] == ':'));
+            if (!absolute) return true;
+            const base = std.mem.trimEnd(u8, norm(a, root) orelse return false, "/");
+            if (base.len == 0) return false;
+            return std.mem.startsWith(u8, path, base) and (path.len == base.len or path[base.len] == '/');
+        }
 
         /// A call the worker asks leave for, decided by the owner's rules
         /// and never asked (nobody watches a job): reading and thinking
-        /// pass; a change to files passes, since it lands in the job's copy
-        /// and waits for Apply or Drop; a command is decided as `shell`,
-        /// a fetch as `fetch`; anything else is refused.
+        /// pass; a change to files passes when every file it names is in
+        /// the job's copy, where it waits for Apply or Drop, and is refused
+        /// when one is not; a command is decided as `shell`, a fetch as
+        /// `fetch`; anything else is refused. This is what the worker asks
+        /// about: only a sandbox holds a program to its copy.
         fn permit(ctx: *anyopaque, a: std.mem.Allocator, call: acp.ToolCall) bool {
             const w: *WorkerAsk = @ptrCast(@alignCast(ctx));
             const c = w.core;
@@ -11650,7 +11724,18 @@ pub const Core = struct {
             if (eql(u8, call.kind, "read") or eql(u8, call.kind, "search") or eql(u8, call.kind, "think")) {
                 why = "it only reads";
             } else if (eql(u8, call.kind, "edit") or eql(u8, call.kind, "delete") or eql(u8, call.kind, "move")) {
-                // as said above
+                // every file it names: the locations, and the usual names in its input
+                var named: std.ArrayList([]const u8) = .empty;
+                named.appendSlice(a, call.paths) catch {};
+                const in = jv.parse(a, call.input);
+                inline for (.{ "path", "file_path", "filePath", "abs_path", "old_path", "new_path", "source", "destination", "target_file" }) |key| {
+                    if (jv.str(jv.get(in, key))) |p| named.append(a, p) catch {};
+                }
+                for (named.items) |p| if (!inRoot(a, w.root, p)) {
+                    decision = "deny";
+                    why = "it names a file outside the job's copy";
+                    break;
+                };
             } else if (eql(u8, call.kind, "execute") or eql(u8, call.kind, "fetch")) {
                 const tool: gate.Tool = if (eql(u8, call.kind, "execute")) .shell else .fetch;
                 const d = blk: {
@@ -11892,7 +11977,7 @@ pub const Core = struct {
 
         const seconds = def.seconds orelse c.cfg.jobs.seconds;
         const deadline = acp.nowNs(c.io) + @as(i128, seconds) * std.time.ns_per_s;
-        var ask: WorkerAsk = .{ .core = c, .who = who, .label = label, .private = private };
+        var ask: WorkerAsk = .{ .core = c, .who = who, .label = label, .private = private, .root = seen };
         var jc: JobClient = .{ .n = st.n, .attempt = st.attempt, .def = def, .by = st.by, .from = st.from, .conversation = st.conversation, .private = private, .stop = &flag, .narrow = st.tools, .giver = c.defs.get(a, st.from) catch null };
         defer c.unserveWorker(&jc);
         const prompt = if (st.follow or std.mem.trim(u8, def.body, " \r\n\t").len == 0) st.task else try std.fmt.allocPrint(a, "{s}\n\nYour task:\n{s}", .{ std.mem.trim(u8, def.body, " \r\n\t"), st.task });
@@ -11985,7 +12070,16 @@ pub const Core = struct {
         var answer: std.ArrayList(u8) = .empty;
         try answer.appendSlice(a, util.cut(try std.fmt.allocPrint(a, "{s}{s}", .{ std.mem.trim(u8, turn.text, " \r\n\t"), more_text.items }), def.answer_bytes orelse c.cfg.jobs.answer_bytes));
         if (changed.len > 0)
-            try answer.print(a, "\n\n(It changed {d} file{s} in its copy of the workspace. Nothing in the workspace changed: the owner has an inbox item to apply or drop them.)", .{ changed.len, if (changed.len == 1) "" else "s" });
+            try answer.print(a, "\n\n(It changed {d} file{s} in its copy of the workspace; the owner has an inbox item to apply or drop them.)", .{ changed.len, if (changed.len == 1) "" else "s" });
+        // the workspace itself, looked at: not said without looking
+        if (copies.workspaceMoved(c.io, a, c.workspace, copy_real, c.copy_skip)) |moved| {
+            if (moved.n == 0) {
+                try answer.appendSlice(a, "\n\n(The workspace itself is as it was when the job began.)");
+            } else {
+                try answer.print(a, "\n\n(The workspace itself is not as it was when the job began: {d} file{s} there changed, went or came ({s}{s}). {s})", .{ moved.n, if (moved.n == 1) "" else "s", try std.mem.join(a, ", ", moved.first), if (moved.n > moved.first.len) ", …" else "", if (worker.sandbox) "The worker ran in a sandbox that cannot write there, so something else did it." else "This worker does not run in a sandbox, so harness cannot say it was not the worker." });
+                c.log.write(.job, private, .{ .job = st.n, .state = "workspace moved", .worker = worker.name, .files = moved.n, .sandbox = worker.sandbox }) catch {};
+            }
+        } else |_| {}
         if (checked) |ck| try answer.print(a, "\n\n(Its environment's check {s}{s}: {s})", .{ if (ck.passed) "passed" else "failed", if (check_tries == 0) "" else if (ck.passed) " at its second try, after it was told what failed" else ", also after it was told what failed and tried again", env.check });
         if (turn.refused > 0) try answer.print(a, "\n\n({d} of its calls {s} refused by the owner's rules.)", .{ turn.refused, if (turn.refused == 1) "was" else "were" });
         // a check that did not pass: the job is not done, whatever the worker says
@@ -12025,13 +12119,26 @@ pub const Core = struct {
     }
 
     /// `/jobs`: the newest twenty, with their state.
-    fn jobsText(c: *Core, a: std.mem.Allocator) ![]const u8 {
+    fn jobsText(c: *Core, a: std.mem.Allocator, only_conv: ?[]const u8) ![]const u8 {
         const d = c.jobsDir();
         const all = try d.numbers(a);
         if (all.len == 0) return "No jobs. The agent starts one when it hands a task on for later.";
         var out: std.ArrayList(u8) = .empty;
         var i = all.len;
         var shown: usize = 0;
+        if (only_conv) |oc| {
+            // the agent's list: this conversation's, newest first
+            while (i > 0 and shown < 20) {
+                i -= 1;
+                const st = d.load(a, all[i]) catch continue;
+                if (!std.mem.eql(u8, st.conversation, oc)) continue;
+                shown += 1;
+                try out.print(a, "{d} {s} [{s}]{s} {s}\n", .{ st.n, @tagName(st.status), st.agent, if (st.race != 0) try std.fmt.allocPrint(a, " (race {d})", .{st.race}) else "", util.cut(std.mem.trim(u8, st.task, " \r\n\t"), 100) });
+            }
+            if (shown == 0) return "No jobs were started in this conversation.";
+            try out.appendSlice(a, "These are this conversation's jobs.");
+            return out.items;
+        }
         while (i > 0 and shown < 20) {
             i -= 1;
             const st = d.load(a, all[i]) catch continue;
@@ -12069,23 +12176,31 @@ pub const Core = struct {
             }
             return out.items;
         }
+        return c.stopJob(a, n, "the owner");
+    }
+
+    /// Stops job `n`, and writes down who did: "the owner" (`/job stop`),
+    /// or "the agent" (its `job` tool).
+    fn stopJob(c: *Core, a: std.mem.Allocator, n: u32, who: []const u8) ![]const u8 {
+        const d = c.jobsDir();
         const now_s = c.now();
+        const why = try std.fmt.allocPrint(a, "stopped by {s}", .{who});
         {
             c.jobs_mutex.lockUncancelable(c.io);
             defer c.jobs_mutex.unlock(c.io);
             var st = d.load(a, n) catch return std.fmt.allocPrint(a, "No job {d}.", .{n});
             if (st.status.final()) return std.fmt.allocPrint(a, "Job {d} is {s} already.", .{ n, @tagName(st.status) });
             st.status = .canceled;
-            st.why = "stopped by the owner";
+            st.why = why;
             st.ended = now_s;
             st.updated = now_s;
-            // the owner did it: no word of it goes to the agent
+            // whoever stopped it knows: no word of it comes back as an event
             st.told = true;
             try d.save(a, st);
             for (c.job_flags.items) |f| if (f.n == n) f.flag.store(true, .release);
         }
-        d.journal(a, n, now_s, 0, "canceled", "stopped by the owner") catch {};
-        c.log.write(.job, false, .{ .job = n, .state = "canceled", .why = "stopped by the owner" }) catch {};
+        d.journal(a, n, now_s, 0, "canceled", why) catch {};
+        c.log.write(.job, false, .{ .job = n, .state = "canceled", .why = why }) catch {};
         return std.fmt.allocPrint(a, "Job {d} stopped.", .{n});
     }
 
@@ -15016,7 +15131,7 @@ pub const Core = struct {
         if (eql(u8, cmd, "/triggers")) return c.triggersText(a);
         if (eql(u8, cmd, "/trigger")) return c.triggerCommand(a, rest);
         if (eql(u8, cmd, "/workflows")) return c.workflowsText(a);
-        if (eql(u8, cmd, "/jobs")) return c.jobsText(a);
+        if (eql(u8, cmd, "/jobs")) return c.jobsText(a, null);
         if (eql(u8, cmd, "/job")) return c.jobCommand(a, rest);
         if (eql(u8, cmd, "/race")) return c.raceCommand(a, rest);
         if (eql(u8, cmd, "/workers")) return c.workersText(a);
@@ -15225,7 +15340,7 @@ pub const Core = struct {
                     if (w.kind == .den)
                         try out.print(a, "{s}: worker {s}, a member of a den. It gets the task's words; what it reaches where it runs is its own.\n", .{ d.name, w.name })
                     else
-                        try out.print(a, "{s}: worker {s}. Its program's own tools (files, commands) are its own: it works in a copy of the workspace (environment {s}){s}, and its changes wait for you.\n", .{ d.name, w.name, d.environment, if (w.sandbox) ", in that environment's sandbox" else ", not in a sandbox" });
+                        try out.print(a, "{s}: worker {s}. Its program's own tools (files, commands) are its own: it works in a copy of the workspace (environment {s}){s}. Its changes there wait for you.\n", .{ d.name, w.name, d.environment, if (w.sandbox) ", in that environment's sandbox, which holds it to the copy" else ", NOT in a sandbox: its program runs as you do and can reach what you can; only the program itself keeps it to the copy" });
                 } else try out.print(a, "{s}: worker {s}, which has no [worker {s}] section in config.ini: its jobs are not taken.\n", .{ d.name, d.worker, d.worker });
                 try out.appendSlice(a, "  through harness: ask, note\n");
             } else {
@@ -15607,9 +15722,11 @@ pub const Core = struct {
         c.pruneCopies(a, std.fs.path.dirname(d.path) orelse return, name);
         const conv = if (d.conversation.len > 0) d.conversation else "main";
         if (d.env.apply == .check) if (d.check) |ck| if (ck.passed) {
-            c.sayIn(conv, try c.applyCopy(a, d.env.name, name, 0));
+            c.sayIn(conv, try c.applyCopy(a, d.env.name, name, 0, .but_dots, conv));
             return;
         };
+        // what the item lists, written down: Apply writes this or nothing
+        copies.seal(c.io, a, d.path, d.changes) catch |e| c.log.write(.env, false, .{ .event = "seal", .name = d.env.name, .why = @errorName(e) }) catch {};
         const n = d.changes.len;
         var body: std.ArrayList(u8) = .empty;
         try body.print(a, "Run {d} ({s}) changed {d} file{s} in its copy\n{s}", .{ d.rid, d.env.name, n, if (n == 1) "" else "s", try copies.listText(a, d.changes, 40) });
@@ -15652,8 +15769,12 @@ pub const Core = struct {
     /// What a copy changed, for Show: 2 KB a file, 12 KB in all.
     fn copyDiff(c: *Core, a: std.mem.Allocator, path: []const u8) ![]const u8 {
         const list = try copies.changes(c.io, a, path);
-        if (list.len == 0) return "The copy has no changes.";
-        return c.masks.scrubAlloc(a, try copies.diffText(c.io, a, c.workspace, path, list, 2048, 12 << 10));
+        var head: []const u8 = "";
+        if (copies.sealBroken(c.io, a, path, list) catch null) |broken| if (broken.len > 0) {
+            head = try std.fmt.allocPrint(a, "This copy changed after its run ended: {d} file{s} ({s}{s}). Apply is refused for it; what follows is the copy as it is now.\n", .{ broken.len, if (broken.len == 1) " is" else "s are", try std.mem.join(a, ", ", broken[0..@min(broken.len, 6)]), if (broken.len > 6) ", …" else "" });
+        };
+        if (list.len == 0) return if (head.len > 0) head else "The copy has no changes.";
+        return c.masks.scrubAlloc(a, try std.fmt.allocPrint(a, "{s}{s}", .{ head, try copies.diffText(c.io, a, c.workspace, path, list, 2048, 12 << 10) }));
     }
 
     /// Writes a copy's changes into the workspace: a snapshot of the
@@ -15661,19 +15782,53 @@ pub const Core = struct {
     /// file whose workspace file is still as it was when copied. Files
     /// changed since are left and named, and the copy is kept (its path
     /// said) for 7 days; otherwise the copy goes. What the owner is told.
-    fn applyCopy(c: *Core, a: std.mem.Allocator, env: []const u8, name: []const u8, item: u64) ![]const u8 {
+    ///
+    /// The copy must still be what its item listed (`copies.seal`), or
+    /// nothing is written. Files with a dot name (.git/hooks, .npmrc) are
+    /// held back at first and get an item of their own (`which = .dots`
+    /// writes those only).
+    fn applyCopy(c: *Core, a: std.mem.Allocator, env: []const u8, name: []const u8, item: u64, which: copies.Which, conv: []const u8) ![]const u8 {
         const path = try std.fs.path.join(a, &.{ c.paths.env_dir, env, "copies", name });
         const list = try copies.changes(c.io, a, path);
+        if (try copies.sealBroken(c.io, a, path, list)) |broken| if (broken.len > 0) {
+            c.log.write(.env, false, .{ .event = "apply refused", .name = env, .copy = name, .why = "the copy changed after it was listed", .files = broken.len, .item = if (item != 0) @as(?u64, item) else null }) catch {};
+            return error.CopyChangedSinceShown;
+        };
         switch (try c.snapSource(a, "/")) {
             .src => |src| {
                 _ = c.snaps.take(a, src, .{ .when = .hand, .label = try std.fmt.allocPrint(a, "before run {s}'s copy is applied", .{name}) }) catch {};
             },
             .say => {},
         }
-        const done = try copies.apply(c.io, a, c.workspace, path, list);
-        c.log.write(.env, false, .{ .event = "applied", .name = env, .copy = name, .written = done.written, .removed = done.removed, .left = done.left.len, .item = if (item != 0) @as(?u64, item) else null }) catch {};
+        const done = try copies.apply(c.io, a, c.workspace, path, list, which);
+        c.log.write(.env, false, .{ .event = "applied", .name = env, .copy = name, .written = done.written, .removed = done.removed, .left = done.left.len, .held = done.held.len, .item = if (item != 0) @as(?u64, item) else null }) catch {};
         var out: std.ArrayList(u8) = .empty;
-        try out.print(a, "Applied run {s}'s copy ({s}): {d} written, {d} removed.", .{ name, env, done.written, done.removed });
+        try out.print(a, "Applied run {s}'s copy ({s}){s}: {d} written, {d} removed.", .{ name, env, if (which == .dots) ", its dot names" else "", done.written, done.removed });
+        if (done.held.len > 0) {
+            // asked by themselves: programs read these as their settings
+            var names: std.ArrayList(u8) = .empty;
+            for (done.held, 0..) |h, i| {
+                if (i == 20) {
+                    try names.print(a, "\n… and {d} more", .{done.held.len - i});
+                    break;
+                }
+                try names.print(a, "{s}{s}", .{ if (i > 0) "\n" else "", h });
+            }
+            const body = util.cut(try std.fmt.allocPrint(a, "Run {s}'s copy ({s}): {d} file{s} with a name starting with a dot {s} not applied\n{s}\nPrograms read such files as their settings (.git/hooks runs at your next commit, .npmrc and .env change what commands do). Show first; Apply writes these too.", .{ name, env, done.held.len, if (done.held.len == 1) "" else "s", if (done.held.len == 1) "was" else "were", names.items }), inbox_mod.max_body);
+            _ = c.addItem(.{
+                .kind = "copy",
+                .by = "owner",
+                .conversation = conv,
+                .waiter = "harness",
+                .title = firstLine(body),
+                .body = body,
+                .choices = &.{ .{ .key = "show", .label = "Show" }, .{ .key = "apply", .label = "Apply these too" }, .{ .key = "drop", .label = "Drop" } },
+                .expires = c.now() + inbox_mod.keep_s,
+                .skip = try std.fmt.allocPrint(a, "copy\t{s}\t{s}\tdots", .{ env, name }),
+            }) catch {};
+            try out.print(a, " {d} file{s} with a dot name {s} held back and wait{s} as an item of {s} own.", .{ done.held.len, if (done.held.len == 1) "" else "s", if (done.held.len == 1) "was" else "were", if (done.held.len == 1) "s" else "", if (done.held.len == 1) "its" else "their" });
+            if (done.left.len == 0) return out.items;
+        }
         if (done.left.len == 0) {
             copies.drop(c.io, a, path);
             return out.items;
@@ -41525,6 +41680,108 @@ test "a_worker_does_a_job_in_a_copy_and_its_changes_wait_for_the_owner" {
     try Io.Dir.cwd().access(t.io, try std.fs.path.join(a, &.{ f.core.paths.state, "workers", "fake", "home" }), .{});
 }
 
+test "a_worker_outside_a_sandbox_that_writes_the_workspace_is_named_in_its_report" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try workerSetup(&f, "");
+    const ws = try a.dupe(u8, f.core.workspace);
+    for (ws) |*ch| {
+        if (ch.* == '\\') ch.* = '/';
+    }
+    try f.e.script(1, try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"delegate\",\"input\":{{\"tasks\":[{{\"task\":\"OUTSIDE {s}/escaped.txt\",\"agent\":\"coder\"}}]}}}}],\"stop_reason\":\"tool_use\"}}", .{ws}));
+    try f.e.script(2, model.textReply("Started."));
+    try f.e.script(3, model.textReply("It wrote outside its copy."));
+    try f.core.startWorker();
+    try f.core.handleText("go");
+    try f.rec.waitFor("Started.");
+    f.core.tick();
+    try f.rec.waitFor("It wrote outside its copy.");
+    const st = try jobState(&f, 1);
+    // not in a sandbox, nothing stopped it: the report says what harness saw, and that it cannot say who
+    try expectHas(st.answer, "; outside: written");
+    try expectHas(st.answer, "(The workspace itself is not as it was when the job began: 1 file there changed, went or came (escaped.txt). This worker does not run in a sandbox, so harness cannot say it was not the worker.)");
+    try expectHas(try logText(&f), "\"state\":\"workspace moved\",\"worker\":\"fake\",\"files\":1,\"sandbox\":false");
+    // what a worker asks leave for is held to the copy by the names it gives
+    const root = if (builtin.os.tag == .windows) "C:\\data\\env\\try\\copies\\job1-1" else "/data/env/try/copies/job1-1";
+    const in = Core.WorkerAsk.inRoot;
+    try t.expect(in(a, root, "src/a.txt") and in(a, root, "a.txt"));
+    try t.expect(!in(a, root, "../a.txt") and !in(a, root, "src/../../a.txt"));
+    if (builtin.os.tag == .windows) {
+        try t.expect(in(a, root, "c:/data/env/try/copies/job1-1/src/a.txt"));
+        try t.expect(!in(a, root, "C:\\data\\env\\try\\copies\\job1-10\\a.txt"));
+        try t.expect(!in(a, root, "C:\\Users\\x\\.ssh\\config"));
+    } else {
+        try t.expect(in(a, root, "/data/env/try/copies/job1-1/src/a.txt"));
+        try t.expect(!in(a, root, "/data/env/try/copies/job1-10/a.txt"));
+        try t.expect(!in(a, root, "/home/x/.ssh/config"));
+    }
+}
+
+test "the_job_tool_reaches_only_the_jobs_of_its_conversation" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const d = f.core.jobsDir();
+    try d.save(a, .{ .n = 1, .status = .working, .attempt = 1, .task = "theirs", .agent = "helper", .conversation = "other", .by = "owner", .from = "main", .created = 5 });
+    try d.save(a, .{ .n = 2, .status = .working, .attempt = 1, .task = "ours", .agent = "helper", .conversation = "main", .by = "owner", .from = "main", .created = 6 });
+    const act = Core.jobDeskAct;
+    const listed = act(f.core, a, "main", "list", 0, "");
+    try expectHas(listed, "2 working [helper] ours");
+    try t.expect(std.mem.indexOf(u8, listed, "theirs") == null);
+    try expectHas(act(f.core, a, "third", "list", 0, ""), "No jobs were started in this conversation.");
+    for ([_][]const u8{ "show", "answer", "tell", "stop" }) |do|
+        try expectHas(act(f.core, a, "main", do, 1, "x"), "Job 1 is not one of this conversation's");
+    try t.expectEqual(jobs_mod.Status.working, (try jobState(&f, 1)).status);
+    // its own: stopped, and the journal and the log say who did it
+    try t.expectEqualStrings("Job 2 stopped.", act(f.core, a, "main", "stop", 2, ""));
+    try t.expectEqualStrings("stopped by the agent", (try jobState(&f, 2)).why);
+    try expectHas(try logText(&f), "\"job\":2,\"state\":\"canceled\",\"why\":\"stopped by the agent\"");
+    try t.expectEqualStrings("Job 1 stopped.", try f.core.command(a, "/job stop 1"));
+    try t.expectEqualStrings("stopped by the owner", (try jobState(&f, 1)).why);
+}
+
+test "apply_writes_what_the_item_listed_or_nothing_and_asks_for_dot_names_by_themselves" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try workerSetup(&f, "");
+    try f.e.script(1, model.toolReply("tu_1", "delegate", "{\"tasks\":[{\"task\":\"WRITE .npmrc\",\"agent\":\"coder\"},{\"task\":\"WRITE out.txt\",\"agent\":\"coder\"}]}"));
+    try f.e.script(2, model.textReply("Started."));
+    try f.e.script(3, model.textReply("One."));
+    try f.e.script(4, model.textReply("Two."));
+    try f.core.startWorker();
+    try f.core.handleText("two jobs");
+    try f.rec.waitFor("Started.");
+    var ticks: u32 = 0;
+    while (ticks < 400 and !((try jobState(&f, 1)).status.final() and (try jobState(&f, 2)).status.final())) : (ticks += 1) {
+        f.core.tick();
+        t.io.sleep(.fromMilliseconds(50), .awake) catch {};
+    }
+    f.core.tick();
+    try f.rec.waitFor("Two.");
+    const copy1 = try std.fs.path.join(a, &.{ f.core.paths.env_dir, "try", "copies", "job1-1" });
+    const copy2 = try std.fs.path.join(a, &.{ f.core.paths.env_dir, "try", "copies", "job2-1" });
+    // job 2's copy changes after its item was made: Apply writes nothing, Show says which file
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ copy2, "out.txt" }), .data = "something else by now\n" });
+    try t.expectError(error.CopyChangedSinceShown, f.core.applyCopy(a, "try", "job2-1", 0, .but_dots, "main"));
+    try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, try std.fs.path.join(a, &.{ f.core.workspace, "out.txt" }), .{}));
+    try expectHas(try f.core.copyDiff(a, copy2), "This copy changed after its run ended: 1 file is (out.txt). Apply is refused for it");
+    // job 1's change has a dot name: held back at Apply, with an item of its own
+    const said = try f.core.applyCopy(a, "try", "job1-1", 0, .but_dots, "main");
+    try expectHas(said, "0 written, 0 removed. 1 file with a dot name was held back and waits as an item of its own.");
+    try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, try std.fs.path.join(a, &.{ f.core.workspace, ".npmrc" }), .{}));
+    try f.rec.waitFor("1 file with a name starting with a dot was not applied\n.npmrc\nPrograms read such files as their settings");
+    try t.expect(f.lastButtons().get("apply") != null);
+    try f.press("apply");
+    try f.rec.waitFor("Applied run job1-1's copy (try), its dot names: 1 written, 0 removed.");
+    _ = try Io.Dir.cwd().statFile(t.io, try std.fs.path.join(a, &.{ f.core.workspace, ".npmrc" }), .{});
+    try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, copy1, .{}));
+}
+
 test "a_workers_command_the_rules_allow_is_let_through" {
     var f: Fix = undefined;
     try f.init("", "", "");
@@ -41711,7 +41968,7 @@ test "reads_only_holds_helpers_and_workers_to_a_servers_reads_and_reach_says_who
 
     // one place that says it
     const one = try f.core.command(a, "/reach reader");
-    try expectHas(one, "reader: worker fake. Its program's own tools (files, commands) are its own: it works in a copy of the workspace (environment try), not in a sandbox, and its changes wait for you.\n  through harness: ask, note\n  fake: reads only, 1 of 3 tools: echo\n");
+    try expectHas(one, "reader: worker fake. Its program's own tools (files, commands) are its own: it works in a copy of the workspace (environment try), NOT in a sandbox: its program runs as you do and can reach what you can; only the program itself keeps it to the copy. Its changes there wait for you.\n  through harness: ask, note\n  fake: reads only, 1 of 3 tools: echo\n");
     const all = try f.core.command(a, "/reach");
     try expectHas(all, "main: harness's own loop, environment the default\n  built-in tools: all\n  fake: all 3 tools\n");
     try expectHas(all, "peek: harness's own loop, environment the default\n  built-in tools: none\n  fake: reads only, 1 of 3 tools\n");
@@ -41772,6 +42029,10 @@ test "a_workers_question_reaches_the_agent_and_its_answer_goes_back" {
     try f.core.handleText("ask if you must");
     try f.rec.waitFor("Started.");
     f.core.tick();
+    // the question is outside text, so the agent's words back to the worker ask the owner first
+    try f.rec.waitFor("BUTTONS Allow this? [1]\njob: answer 1: main");
+    try t.expect(f.lastButtons().get("day") == null);
+    try f.press("once");
     try f.rec.waitFor("I told it: main.");
     try f.rec.waitFor("It went on with main.");
     const asked = try f.e.request(3);
@@ -41785,7 +42046,7 @@ test "a_workers_question_reaches_the_agent_and_its_answer_goes_back" {
     const journal = try f.core.jobsDir().readJournal(a, 1, 8192);
     try expectHas(journal, "\"event\":\"input-required\"");
     try expectHas(journal, "\"event\":\"answered\"");
-    try expectHas(try logText(&f), "\"tool\":\"job\",\"decision\":\"allow\",\"why\":\"default for this tool\",\"arg\":\"answer 1: main\"");
+    try expectHas(try logText(&f), "\"tool\":\"job\",\"decision\":\"allow\",\"why\":\"allowed once by the owner (item 1)\"");
 }
 
 test "a_question_nobody_answers_ends_by_itself_and_the_owner_can_answer_one_too" {
@@ -41913,6 +42174,9 @@ test "a_den_members_question_is_the_agents_to_answer_and_goes_back_as_a_reply" {
     try f.core.handleText("book it");
     try f.rec.waitFor("Given.");
     f.core.tick();
+    // a member's question is outside text: the agent's answer to it asks the owner first
+    try f.rec.waitFor("BUTTONS Allow this? [1]\njob: answer 1: the blue room");
+    try f.press("once");
     try f.rec.waitFor("Told it.");
     try f.rec.waitFor("Booked.");
     try expectHas(try f.e.request(3), "Job 1 (scout) asks a question");
@@ -42079,7 +42343,8 @@ test "a_worker_is_told_more_when_its_step_ends_and_goes_on_in_its_session_after_
     try t.expectEqual(jobs_mod.Status.completed, three.status);
     try t.expect(three.follow);
     // the worker took its session up (the stand-in counts on from there), and got the words alone
-    try t.expectEqualStrings("did: now run the tests (prompt 2)", three.answer);
+    try t.expect(std.mem.startsWith(u8, three.answer, "did: now run the tests (prompt 2)"));
+    try expectHas(three.answer, "(The workspace itself is as it was when the job began.)");
     try t.expectEqual(jobs_mod.Status.completed, (try jobState(&f, 1)).status);
     try expectHas(try f.core.command(a, "/job tell 9 x"), "No job 9.");
 }
