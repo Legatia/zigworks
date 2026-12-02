@@ -26,6 +26,17 @@ The owner asked me to check pull requests 9 to 13. Each has a comment from me wi
 
 Both rulings are in `docs/superpowers/specs/2026-11-30-harness-connectors-design.md` and harness's README. Still open from the reviews, yours if you want them: nothing re-checks the 67 directory addresses; the built-in `search` sends its arguments off the machine as a read does; xmcp's "new mentions" mark moves when they are shown, not when the run ends.
 
+## For your information: `harness audit` (2026-12-02)
+
+New command, shared Zig, nothing to build on Windows: `harness audit [--all] [--json]` puts a fixed list of calls hostile text would ask for to the gate as the data folder's files set it, and reports which would run without asking (exit 1), beside the owner's allow lines, grants and each server's reads. `src/audit.zig` calls `Gate.decide`; `auditCmd` in `main.zig` reads the files. Spec: `docs/superpowers/specs/2026-12-02-harness-audit-design.md`; README, "Prompt injection", "Your own settings".
+
+Two things that touch your work:
+
+- **If you add a tool kind or a context flag to the gate**, add a call for it to `fixed` in `audit.zig` when hostile text could ask for it.
+- **The desk has no page for it.** The json (format 1) is there for one; the spec lists the desk as not in this piece. Yours if you want it on Windows and Linux first.
+
+Three smoke checks were added (`audit …`); they use `printf`, `grep -n` and `cut`, which Git Bash has.
+
 ## For you: blemcp's Linux radio is yours too, and its backend has six calls now (2026-12-02)
 The owner said on 2026-12-02: "Leave windows and Linux to windows session." So both missing radios for `blemcp` are yours: **Windows (WinRT), as handed over yesterday, and Linux (BlueZ)**. I keep macOS. Read yesterday's section below first; this one only says what changed.
 

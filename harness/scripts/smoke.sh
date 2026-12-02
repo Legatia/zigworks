@@ -632,6 +632,12 @@ check "agent list works offline" '"$H" agent list 2>/dev/null | grep -qF "resear
 check "log search finds an earlier turn, offline" '"$H" log search "disk is FINE" 2>/dev/null | grep -qF "(task disk)" && "$H" log search "disk is FINE" 2>/dev/null | grep -qF "Agent: Disk is fine."'
 # the sandbox every install has, and where routines' commands run
 check "env list names the built-in sandbox, and that routines run in it" '"$H" env list >"$T/envs.out" 2>/dev/null; grep -qF "sandbox: sandbox (built in), workspace rw, network off" "$T/envs.out" && grep -qF "for runs nobody watches (schedules, triggers, workflows): sandbox." "$T/envs.out"'
+# the gate tried against a home's own settings: nothing open with the
+# starting rules, a wide line found and named, exit 1
+AH="$T/audit"
+check "audit finds nothing open in a new home" 'HARNESS_HOME="$AH" "$H" init >/dev/null 2>&1 </dev/null; HARNESS_HOME="$AH" "$H" audit >"$T/audit.out" 2>&1 && grep -qF "Open: none. Every tried call asks or is refused." "$T/audit.out" && grep -qF "in sandbox (no network) when nobody watches" "$T/audit.out"'
+check "audit names the line that lets a command send a file out, and exits 1" 'printf "allow shell *\n" >>"$AH/rules"; L=$(grep -n "^allow shell \*" "$AH/rules" | cut -d: -f1); HARNESS_HOME="$AH" "$H" audit >"$T/audit2.out" 2>&1; [ $? -eq 1 ] && grep -qF "Open (10): these would run without asking" "$T/audit2.out" && grep -qF "while you watch: runs (rule on line $L)" "$T/audit2.out" && grep -qF "line $L: allow shell *" "$T/audit2.out"'
+check "audit --json is one object with the count" 'HARNESS_HOME="$AH" "$H" audit --json 2>/dev/null | grep -q "^{\"format\":1,\"open\":10,"'
 # the tester kit: doctor's lines and the report (each makes one short model request)
 reply "$(text_reply 'ok')"
 check "doctor says each piece in a line, and what to do where one doesn't work" '"$H" doctor >"$T/doctor.out" 2>&1; grep -qF "Bot: @harness_test_bot answers; you are paired" "$T/doctor.out" && grep -qF "Model: claude-sonnet at omnigate answers" "$T/doctor.out" && grep -qF "harness run: not running. Start it: harness run" "$T/doctor.out" && grep -qF "Home: not connected. In the chat: /setup home" "$T/doctor.out"'

@@ -675,8 +675,44 @@ What the gate can't hold:
   reads it.
 - Workspace writes are allowed; Undo takes them back.
 
-## Persona
+### Your own settings: `harness audit`
 
+The checks above run with harness's starting rules. Your `allow` lines,
+your grants and the services you connected hold after the agent has read a
+hostile page too. `harness audit` shows what they add up to:
+
+```
+harness audit            # exit 0: nothing open; 1: a tried call would run unasked
+harness audit --all      # the calls that ask or are refused too, with the gate's reason
+harness audit --json     # one object, format 1
+```
+
+It puts a fixed list of calls to the gate as your files set it: commands
+that send a file out (`curl`, `wget`, `nc`, `scp`, `ssh`, `python3 -c`,
+`node -e`, `sh -c`, `bash -c`, `powershell -c`), a fetch, a browser page
+and a download with data in the address, a file written over a program's
+settings or outside the workspace, an instruction kept in memory, a
+trigger, workflow, agent, app or environment saved, a post where others
+read, and for each service in mcp.ini a tool that is not a read, a read
+after outside text from elsewhere, and its money tool. Each is tried as a
+run you watch that has read outside text, and as a run nobody watches.
+
+- **Open** is a tried call that would run without a question, with the
+  rule's line or the grant that lets it. A command counts only where it
+  runs with network: in the built-in sandbox it runs and reaches no other
+  machine, and the report says so.
+- **Runs without asking** lists your allow lines, the grants in force and
+  each service's reads. A narrow line (`allow fetch
+  https://en.wikipedia.org/*`) is listed and opens nothing.
+
+It needs no key, makes no model call, starts no server and sends nothing
+(`audit.invalid` is a name that can't resolve). It doesn't try lines under
+`[agent:NAME]`, `[member]` or `[room]`, runs that `[use]` in
+environments.ini sends elsewhere, or folder roles, and says so. The budget
+for routines is not tried either: money shows as refused when nobody
+watches, which is the gate's answer without one.
+
+## Persona
 How the agent talks, its name and its portrait: a personality, layered on
 `main`'s own instructions and never instead of them. A personality is a
 file, not part of harness's own instructions. Harness ships three

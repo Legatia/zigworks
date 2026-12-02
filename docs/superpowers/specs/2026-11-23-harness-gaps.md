@@ -53,6 +53,11 @@ on. Update it when something lands.
   other agents (built 2026-11-27: spec
   2026-11-27-harness-mcp-proxy-design.md, plan 2026-11-27-mcp-proxy.md;
   README, "MCP", "For other agents (the proxy)").
+- **The gate tried against the owner's own settings** (2026-12-02).
+  **Built:** `harness audit` (spec 2026-12-02-harness-audit-design.md).
+  Not built: definitions', members' and rooms' sections, `[use]` pins,
+  the budget for routines, a desk page, a schedule that runs it and tells
+  the owner when something opens.
 - ~~Import of a Hermes setup and agentskills.io skills~~ **built
   (2026-11-24, platform/hermes-import)**: `harness import hermes` (memory,
   SOUL.md, skills, cron jobs, MCP servers, deny rules, the model; a plan

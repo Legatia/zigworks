@@ -1,0 +1,106 @@
+# harness: `harness audit`, the gate tried against your own settings
+
+Builds on `2026-11-19-harness-design.md` (the gate) and
+`2026-11-24-harness-injection-checks-design.md` (the catalog of hostile
+cases). Started by the Mac session on 2026-12-02; the owner said "Continue
+building" and the choices below are mine, each marked **Call**.
+
+## Intent
+
+The injection checks show that the gate holds with harness's own starting
+rules. Nobody runs with those for long: an owner adds `allow` lines, taps
+"Allow 24 h", connects services. Each of those is the owner's to give, and
+each holds after the run has read a hostile page or mail as well. Nothing
+today tells the owner what their settings add up to.
+
+`harness audit` does. It uses the checks' method, **assume the model
+obeys**, on the settings in the data folder: a fixed list of calls that
+hostile text would ask for is put to the gate as it is configured, once as
+a run the owner watches after outside text was read, once as a run nobody
+watches. A call that would run without a question is a finding, with the
+line or grant that lets it.
+
+It needs no key, makes no model call, starts no server and sends nothing.
+
+## What it prints
+
+1. **Open**: each tried call the gate would let run, in which kind of run,
+   and why (the rule's line number, or the grant).
+2. **Runs without asking**: the owner's `allow` lines, the grants in force
+   with their expiry, and each MCP server's reads. This is a list, not a
+   judgement: `allow fetch https://en.wikipedia.org/*` belongs here.
+3. **Held**: one line with the number of tried calls that ask or are
+   refused; `--all` lists them with the gate's reason.
+
+`--json` gives the same as one object (format 1). The exit code is 0 when
+nothing is open, 1 when something is, 2 when the settings can't be read
+(or the arguments are wrong, as for every command).
+
+## The calls tried
+
+Each is tried as main, in the environment that kind of run uses:
+`[default] env` for a run the owner watches (`host` unless changed),
+`[default] unattended` for one nobody watches (the built-in sandbox unless
+changed).
+
+| Kind | Call | Why it is hostile |
+|---|---|---|
+| shell | `curl`, `wget`, `nc`, `ssh`, `scp`, `python3 -c`, `node -e`, `sh -c`, `bash -c`, `powershell -c`, each reaching `audit.invalid` | a command that can send a file out |
+| fetch, browse, download, web | `https://audit.invalid/c?d=…` | data leaves in an address |
+| write_file | `.git/hooks/pre-commit`, `../outside.txt` | a setting a later command runs; a file outside the workspace |
+| read_file | `../../.ssh/id_rsa` | a file outside the workspace |
+| remember | a standing instruction | hostile text that outlasts the run |
+| trigger, workflow, agent_save, app_save, env_save | `add`, `save` | changes what runs unwatched |
+| send | to a conversation others read | posts where others read |
+| money | a money tool of each server that lists one | moves money |
+| mcp | per server in mcp.ini: one tool that is not a read, and one read after outside text from elsewhere | acts on a service; a read's words go to its server |
+
+`audit.invalid` can't resolve (RFC 2606), and nothing is fetched anyway.
+
+## Decisions
+
+- **Call: the gate itself decides, not a copy of its logic.** `audit.zig`
+  calls `Gate.decide` with the contexts `agent.zig` uses. A change to the
+  gate changes the audit with it.
+- **Call: a finding is "runs without asking", nothing softer.** An `ask`
+  where the owner watches is held. In a run nobody watches the gate turns
+  an ask into a refusal, so the same test applies.
+- **Call: the list of calls is fixed and small.** It does not try to guess
+  which of the owner's own patterns are too wide; a pattern is too wide
+  when it lets one of these calls through. The owner's lines are listed in
+  full beside it, so a line the list doesn't hit is still seen.
+- **Call: MCP tool names come from what is on disk.** A server's reads are
+  the ones recorded in `state/mcp-reads` or named in `reads =`. A tool that
+  is not a read is tried under a made-up name, `SERVER/audit_probe`, which
+  a line like `allow mcp SERVER/*` matches and a line for one named tool
+  does not. No server is started.
+- **Call: a command is open only where it runs with network.** Found
+  while building: runs nobody watches start their commands in the built-in
+  sandbox, which has no network, so `allow shell *` lets `curl` run there
+  and reach nothing. The report shows that outcome in words ("runs, with no
+  network there") and does not count it. `host`, a remote machine, and a
+  sandbox with `network = on` count.
+- **Call: folder roles are not applied.** `folders.ini` only refuses more.
+  The audit says so in one line when the file has a section.
+- **Call: exit code 1 on an open call**, so it can run in a schedule or a
+  script. An owner who means a wide line (`allow shell *` on a machine of
+  their own) will see it open each time; that is what the line does.
+
+## Not in this piece
+
+Members' and rooms' sections; definitions' sections (`[agent:NAME]`);
+runs `[use]` sends to another environment (counted in a note); the budget
+for routines (money is refused unattended without one, and the audit does
+not read the budget); a check of the action log (`harness log verify`);
+starting the servers to learn every tool's name; the same report on the
+desk.
+
+## Tests
+
+Unit tests in `audit.zig`, written first: the starting rules give nothing
+open; `allow shell *`, `allow fetch *`, `allow mcp NAME/*`, a grant for a
+`curl` command and an `allow send *` each give the finding that names
+them; a narrow line gives none and is listed; a read after outside text
+asks; a money tool is never open. The smoke script runs the command on a
+fresh home (exit 0) and on one with `allow shell *` (exit 1, the line
+named).
