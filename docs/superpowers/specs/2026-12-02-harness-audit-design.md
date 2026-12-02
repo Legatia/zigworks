@@ -86,6 +86,29 @@ changed).
   script. An owner who means a wide line (`allow shell *` on a machine of
   their own) will see it open each time; that is what the line does.
 
+## Sections of rules
+
+Added the same day. A section with an allow line for a definition, a
+schedule, a trigger or a workflow gets the same calls, as a run it reaches:
+
+- `[agent:NAME]`: that definition in a run the owner watches, and in one a
+  schedule started;
+- `[schedule:NAME]`, `[trigger:NAME]`, `[workflow:NAME]` (or the kind
+  alone): a run that one started, nobody watching.
+
+A `*` in the name is filled with `x`. Commands run where
+`Environments.pick` puts that run (`[use]`, else the defaults).
+
+- **Call: only what the section adds is reported.** A call open for every
+  run already is in the main list; under the section it would be the same
+  line again.
+- **Call: sections with no allow line are not tried.** An `ask` or `deny`
+  there only narrows.
+- **Call: members', rooms', apps' and clients' sections are listed, not
+  tried.** Their runs pass other checks first (what a member may use at
+  all, the proxy's own list), and a report that ignored those would be
+  wrong in both directions.
+
 ## In doctor
 
 `harness doctor` has a line "Your rules" with the count ("nothing open:
@@ -96,8 +119,8 @@ failures are pieces that don't work; a wide line is the owner's choice.
 
 ## Not in this piece
 
-Members' and rooms' sections; definitions' sections (`[agent:NAME]`);
-runs `[use]` sends to another environment (counted in a note); the budget
+Members', rooms', apps' and clients' sections; the environment a
+definition's own file names; the budget
 for routines (money is refused unattended without one, and the audit does
 not read the budget); a check of the action log (`harness log verify`);
 starting the servers to learn every tool's name; the same report on the

@@ -35,7 +35,9 @@ Two things that touch your work:
 - **If you add a tool kind or a context flag to the gate**, add a call for it to `fixed` in `audit.zig` when hostile text could ask for it.
 - **The desk has no page for it.** The json (format 1) is there for one; the spec lists the desk as not in this piece. Yours if you want it on Windows and Linux first.
 
-Three smoke checks were added (`audit …`); they use `printf`, `grep -n` and `cut`, which Git Bash has.
+`harness doctor` has a line for it, "Your rules", which never fails doctor. Sections of rules for a definition, a schedule, a trigger or a workflow are tried as a run each reaches; members', rooms', apps' and clients' are listed only.
+
+Four smoke checks were added (`audit …`, and doctor's line); they use `printf`, `grep -n` and `cut`, which Git Bash has.
 
 ## For you: blemcp's Linux radio is yours too, and its backend has six calls now (2026-12-02)
 The owner said on 2026-12-02: "Leave windows and Linux to windows session." So both missing radios for `blemcp` are yours: **Windows (WinRT), as handed over yesterday, and Linux (BlueZ)**. I keep macOS. Read yesterday's section below first; this one only says what changed.
