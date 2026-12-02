@@ -468,6 +468,7 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     if (eql(cmd, "snapshot")) return snapshotCmd(app, rest);
     if (eql(cmd, "undo")) return undoCmd(app, rest);
     if (eql(cmd, "env")) return envCmd(app, rest);
+    if (eql(cmd, "worker")) return workerCmd(app, rest);
     if (eql(cmd, "agent")) return agentCmd(app, rest);
     if (eql(cmd, "trigger")) return triggerCmd(app, rest);
     if (eql(cmd, "workflow")) return workflowCmd(app, rest);
@@ -1734,6 +1735,68 @@ fn envKeyCmd(app: *App, name: []const u8) !Exit {
     try c.log.write(.config, false, .{ .event = "env host key kept", .name = name, .fingerprints = hk.fingerprints });
     try outPrint(app.io, "Kept: {s} accepts only these keys. harness env check {s} tries it.\n", .{ name, name });
     return .ok;
+}
+
+const worker_usage = "usage: harness worker list | worker check NAME | worker login NAME";
+
+fn workerArgsOk(rest: []const []const u8) bool {
+    if (rest.len == 1) return eql(rest[0], "list");
+    if (rest.len == 2) return eql(rest[0], "check") or eql(rest[0], "login");
+    return false;
+}
+
+/// `harness worker ...`: the chat's /workers and /worker check; `worker
+/// login` is here alone, since the program asks you in the terminal.
+fn workerCmd(app: *App, args: []const []const u8) !Exit {
+    if (!workerArgsOk(args)) {
+        complain(worker_usage, .{});
+        return .usage;
+    }
+    const c = try app.open(.env);
+    defer c.close();
+    if (!eql(args[0], "login")) {
+        const text = if (eql(args[0], "list")) "/workers" else try std.fmt.allocPrint(app.arena, "/worker check {s}", .{args[1]});
+        try outPrint(app.io, "{s}\n", .{try c.command(app.arena, text)});
+        return .ok;
+    }
+    // the worker's own sign-in, in its own home: harness starts the
+    // program's sign-in command there and stays out of it
+    const name = args[1];
+    const w = config.worker(&c.cfg, name) orelse {
+        complain("no worker {s}: config.ini has no [worker {s}] section (harness worker list)", .{ name, name });
+        return .failed;
+    };
+    const home = try c.workerHome(app.arena, w.name);
+    try Io.Dir.cwd().createDirPath(app.io, home);
+    if (w.login.len == 0) {
+        try outPrint(app.io, "[worker {s}] has no login = line, so harness does not know the command that signs it in.\nAdd one (for example: login = {s} login), or start the program yourself with its home set to:\n{s}\n", .{ name, name, home });
+        return .failed;
+    }
+    const argv = mcp.splitCommand(app.arena, w.login) catch {
+        complain("[worker {s}] login does not read", .{name});
+        return .failed;
+    };
+    var vars = try c.workerVars(app.arena, home);
+    try outPrint(app.io, "Starting `{s}` in {s}'s own home ({s}). What you type goes to that program, not to harness.\n", .{ w.login, name, home });
+    var child = std.process.spawn(app.io, .{
+        .argv = argv,
+        .cwd = .{ .path = home },
+        .environ_map = &vars,
+        .stdin = .inherit,
+        .stdout = .inherit,
+        .stderr = .inherit,
+    }) catch |err| {
+        complain("can't start {s}: {s} (is it installed and on PATH?)", .{ argv[0], @errorName(err) });
+        return .failed;
+    };
+    const term = child.wait(app.io) catch {
+        complain("{s} ended without a result", .{argv[0]});
+        return .failed;
+    };
+    try c.log.write(.config, false, .{ .event = "worker login run", .name = name });
+    const ok = term == .exited and term.exited == 0;
+    try outPrint(app.io, "\n`{s}` ended{s}. `harness worker check {s}` says whether it answers now.\n", .{ w.login, if (ok) "" else " with an error", name });
+    return if (ok) .ok else .failed;
 }
 
 /// `harness avatar check NAME`: the pack in avatars/NAME (avatar.zig).
@@ -3026,6 +3089,7 @@ fn badArgs(args: []const []const u8) ?[]const u8 {
     if (eql(cmd, "avatar")) return if (rest.len == 2 and eql(rest[0], "check") and avatar.validName(rest[1])) null else avatar.usage;
     if (eql(cmd, "undo")) return if (rest.len == 1 and (std.fmt.parseInt(u64, rest[0], 10) catch null) != null) null else undo_usage;
     if (eql(cmd, "env")) return if (envArgsOk(rest)) null else env_usage;
+    if (eql(cmd, "worker")) return if (workerArgsOk(rest)) null else worker_usage;
     if (eql(cmd, "import")) return if (hermes_import.parseArgs(rest) == null) import_usage else null;
     if (eql(cmd, "skill")) return if (skill_cmd.parseArgs(rest) == null) skill_usage else null;
     if (eql(cmd, "login")) {
@@ -3539,6 +3603,8 @@ test {
     _ = @import("copies.zig");
     _ = @import("workflows.zig");
     _ = @import("wstate.zig");
+    _ = @import("jobs.zig");
+    _ = @import("acp.zig");
     _ = @import("voice.zig");
     _ = @import("quiet.zig");
     _ = @import("diary.zig");

@@ -1,0 +1,135 @@
+//! `harness-fake --acp`: a stand-in for an agent harness that speaks the
+//! Agent Client Protocol on stdio, for the tests of acp.zig and of
+//! workers. What it does with a prompt is read from the prompt's words:
+//!
+//!   WRITE name     writes "written by the worker\n" to `name` in its folder
+//!   ASK            asks leave for a command before it goes on, and says
+//!                  what it was told
+//!   HANG           never answers
+//!   CRASH          exits with 3
+//!   REFUSE         answers the prompt with an error
+//!   ENV name       says the value of that variable of its own
+//!
+//! It always says "did: " and the prompt, counts its prompts in the
+//! session, and reports tokens and a cost. With `ACP_FAKE_AUTH` set, a new
+//! session is refused as needing a sign-in; with `ACP_FAKE_VERSION`, it
+//! claims that protocol version. Every request it gets is appended to
+//! `acp-requests.jsonl` in the folder `ACP_FAKE_LOG` names, when set.
+const std = @import("std");
+const util = @import("util.zig");
+const jv = @import("jv.zig");
+const Io = std.Io;
+
+/// `mode`: "" or "auth" (`--acp auth`: as with `ACP_FAKE_AUTH` set).
+pub fn run(io: Io, gpa: std.mem.Allocator, env: *const std.process.Environ.Map, mode: []const u8) u8 {
+    var buf: [1 << 20]u8 = undefined;
+    var r = Io.File.stdin().reader(io, &buf);
+    const out = Io.File.stdout();
+    var prompts: u32 = 0;
+    var next_id: u32 = 100;
+    while (true) {
+        var arena_state = std.heap.ArenaAllocator.init(gpa);
+        defer arena_state.deinit();
+        const a = arena_state.allocator();
+        const raw = (r.interface.takeDelimiter('\n') catch return 1) orelse return 0;
+        const line = std.mem.trim(u8, raw, " \t\r");
+        if (line.len == 0) continue;
+        if (env.get("ACP_FAKE_LOG")) |dir| log(io, a, dir, line);
+        const v = jv.parse(a, line) orelse continue;
+        const method = jv.str(jv.get(v, "method")) orelse continue;
+        const id = jv.int(jv.get(v, "id")) orelse {
+            // a notification: session/cancel ends nothing here (HANG keeps hanging)
+            continue;
+        };
+        const params = jv.get(v, "params");
+        if (std.mem.eql(u8, method, "initialize")) {
+            const version = if (env.get("ACP_FAKE_VERSION")) |x| std.fmt.parseInt(u32, x, 10) catch 1 else 1;
+            say(io, out, a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"protocolVersion\":{d},\"agentCapabilities\":{{\"loadSession\":true,\"mcpCapabilities\":{{\"http\":true,\"sse\":false}}}},\"agentInfo\":{{\"name\":\"fake\",\"version\":\"0\"}},\"authMethods\":[]}}}}", .{ id, version });
+        } else if (std.mem.eql(u8, method, "session/new")) {
+            if (env.get("ACP_FAKE_AUTH") != null or std.mem.eql(u8, mode, "auth")) {
+                say(io, out, a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32000,\"message\":\"Authentication required\"}}}}", .{id});
+                continue;
+            }
+            say(io, out, a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"sessionId\":\"sess-1\"}}}}", .{id});
+        } else if (std.mem.eql(u8, method, "session/load")) {
+            // the earlier conversation, replayed before the answer
+            say(io, out, a, "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"sess-1\",\"update\":{{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{{\"type\":\"text\",\"text\":\"(replayed)\"}}}}}}}}", .{});
+            prompts = 1;
+            say(io, out, a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{}}}}", .{id});
+        } else if (std.mem.eql(u8, method, "session/prompt")) {
+            prompts += 1;
+            var text: []const u8 = "";
+            for (jv.arr(jv.get(params, "prompt")) orelse &.{}) |block| {
+                if (jv.str(jv.get(block, "text"))) |t| text = t;
+            }
+            if (std.mem.indexOf(u8, text, "CRASH") != null) return 3;
+            if (std.mem.indexOf(u8, text, "HANG") != null) continue;
+            if (std.mem.indexOf(u8, text, "REFUSE") != null) {
+                say(io, out, a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32603,\"message\":\"the model is not there today\"}}}}", .{id});
+                continue;
+            }
+            var words: std.ArrayList(u8) = .empty;
+            words.print(a, "did: {s} (prompt {d})", .{ text, prompts }) catch return 1;
+            if (word(text, "WRITE")) |name| {
+                update(io, out, a, "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"c1\",\"title\":\"write a file\",\"kind\":\"edit\",\"status\":\"completed\"}");
+                Io.Dir.cwd().writeFile(io, .{ .sub_path = name, .data = "written by the worker\n" }) catch {
+                    words.appendSlice(a, "; could not write") catch {};
+                };
+            }
+            if (word(text, "ENV")) |name| {
+                words.print(a, "; {s}={s}", .{ name, env.get(name) orelse "(unset)" }) catch {};
+            }
+            if (std.mem.indexOf(u8, text, "ASK") != null) {
+                next_id += 1;
+                say(io, out, a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"session/request_permission\",\"params\":{{\"sessionId\":\"sess-1\",\"toolCall\":{{\"toolCallId\":\"c2\",\"title\":\"rm -rf build\",\"kind\":\"execute\",\"rawInput\":{{\"command\":\"rm -rf build\"}}}},\"options\":[{{\"optionId\":\"yes-always\",\"name\":\"Always\",\"kind\":\"allow_always\"}},{{\"optionId\":\"yes\",\"name\":\"Allow\",\"kind\":\"allow_once\"}},{{\"optionId\":\"no\",\"name\":\"Reject\",\"kind\":\"reject_once\"}}]}}}}", .{next_id});
+                // the client's answer comes next
+                const back_raw = (r.interface.takeDelimiter('\n') catch return 1) orelse return 0;
+                if (env.get("ACP_FAKE_LOG")) |dir| log(io, a, dir, std.mem.trim(u8, back_raw, " \t\r"));
+                const back = jv.parse(a, back_raw);
+                const chosen = jv.str(jv.at(back, &.{ "result", "outcome", "optionId" })) orelse "(none)";
+                words.print(a, "; told: {s}", .{chosen}) catch {};
+                if (std.mem.eql(u8, chosen, "yes")) update(io, out, a, "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"c2\",\"title\":\"rm -rf build\",\"kind\":\"execute\",\"status\":\"completed\"}");
+            }
+            var chunk: std.ArrayList(u8) = .empty;
+            chunk.appendSlice(a, "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":") catch return 1;
+            // in two chunks, as a real worker streams
+            const half = words.items.len / 2;
+            util.jsonString(&chunk, a, words.items[0..half]) catch return 1;
+            chunk.appendSlice(a, "}}") catch return 1;
+            update(io, out, a, chunk.items);
+            chunk.clearRetainingCapacity();
+            chunk.appendSlice(a, "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":") catch return 1;
+            util.jsonString(&chunk, a, words.items[half..]) catch return 1;
+            chunk.appendSlice(a, "}}") catch return 1;
+            update(io, out, a, chunk.items);
+            update(io, out, a, "{\"sessionUpdate\":\"usage_update\",\"used\":1234,\"size\":200000,\"cost\":{\"amount\":0.25,\"currency\":\"USD\"}}");
+            say(io, out, a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"stopReason\":\"end_turn\"}}}}", .{id});
+        } else {
+            say(io, out, a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32601,\"message\":\"Method not found\"}}}}", .{id});
+        }
+    }
+}
+
+/// The word after `key` in `text` ("WRITE notes.txt" gives "notes.txt").
+fn word(text: []const u8, key: []const u8) ?[]const u8 {
+    const at = std.mem.indexOf(u8, text, key) orelse return null;
+    var it = std.mem.tokenizeAny(u8, text[at + key.len ..], " \t\r\n");
+    return it.next();
+}
+
+fn say(io: Io, out: Io.File, a: std.mem.Allocator, comptime fmt: []const u8, args: anytype) void {
+    const line = std.fmt.allocPrint(a, fmt ++ "\n", args) catch return;
+    out.writeStreamingAll(io, line) catch {};
+}
+
+fn update(io: Io, out: Io.File, a: std.mem.Allocator, update_json: []const u8) void {
+    say(io, out, a, "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"sess-1\",\"update\":{s}}}}}", .{update_json});
+}
+
+fn log(io: Io, a: std.mem.Allocator, dir: []const u8, line: []const u8) void {
+    const path = std.fs.path.join(a, &.{ dir, "acp-requests.jsonl" }) catch return;
+    var f = Io.Dir.cwd().createFile(io, path, .{ .truncate = false }) catch return;
+    defer f.close(io);
+    const text = std.mem.concat(a, u8, &.{ line, "\n" }) catch return;
+    f.writePositionalAll(io, text, f.length(io) catch 0) catch {};
+}

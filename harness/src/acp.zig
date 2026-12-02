@@ -1,0 +1,609 @@
+//! A client for the Agent Client Protocol (ACP): JSON-RPC 2.0 over the
+//! stdin and stdout of an agent harness harness starts as a worker (Grok
+//! Build, Hermes, Muse Code; Claude Code and Codex through adapters). One
+//! message a line. harness is the client: it opens a session, gives a
+//! task as a prompt, reads what the worker says and does, and answers its
+//! permission questions. It offers the worker no file or terminal methods
+//! of its own: the worker uses its own tools, in the folder it is started in.
+//!
+//! One thread drives a worker: a call writes a request and reads lines
+//! until its answer comes, handling what the worker sends meanwhile.
+const std = @import("std");
+const builtin = @import("builtin");
+const util = @import("util.zig");
+const jv = @import("jv.zig");
+const proc = @import("proc.zig");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+
+const is_windows = builtin.os.tag == .windows;
+
+/// The protocol's major version this client speaks.
+pub const protocol_version = 1;
+/// The longest line taken from a worker.
+pub const max_line = 16 << 20;
+/// The most of a worker's words kept for one prompt.
+pub const max_text = 1 << 20;
+
+/// A tool call the worker asks leave for.
+pub const ToolCall = struct {
+    id: []const u8,
+    title: []const u8,
+    /// read, edit, delete, move, search, execute, think, fetch, switch_mode, other.
+    kind: []const u8,
+    /// What it would be called with, as JSON ("" when the worker gave none).
+    input: []const u8,
+};
+
+pub const Handler = struct {
+    ctx: *anyopaque,
+    /// True: allowed this once. Anything else is a refusal.
+    permit: *const fn (ctx: *anyopaque, a: Allocator, call: ToolCall) bool,
+    /// A tool call the worker made, for the journal: its kind and title.
+    did: ?*const fn (ctx: *anyopaque, kind: []const u8, title: []const u8) void = null,
+};
+
+pub const StopReason = enum { end_turn, max_tokens, max_turn_requests, refusal, cancelled, other };
+
+/// What one prompt came to.
+pub const Turn = struct {
+    /// The worker's words, in order.
+    text: []const u8,
+    stop: StopReason,
+    /// Tool calls it made.
+    calls: u32,
+    /// Tool calls it asked leave for, and how many were refused.
+    asked: u32,
+    refused: u32,
+    /// Tokens in its context when it ended, as it reported them (0: it did not).
+    used_tokens: u64,
+    /// What it said the session cost so far, in `currency` ("": it did not).
+    cost: f64,
+    currency: []const u8,
+};
+
+pub const Error = error{ WorkerExited, WorkerRefused, BadAnswer, Stopped, TimedOut, LineTooLong, UnsupportedVersion, AuthRequired, OutOfMemory };
+
+pub const Client = struct {
+    gpa: Allocator,
+    io: Io,
+    child: std.process.Child,
+    pid: std.process.Child.Id,
+    job: proc.Job,
+    stdin: ?Io.File,
+    stdout: Io.File,
+    stderr: Io.File,
+    th_err: ?std.Thread = null,
+    ended: std.atomic.Value(bool) = .init(false),
+    err_mutex: Io.Mutex = .init,
+    err_tail: [2048]u8 = undefined,
+    err_len: usize = 0,
+    next_id: i64 = 1,
+    /// Bytes read and not yet taken as a line.
+    pending: std.ArrayList(u8) = .empty,
+    /// What `initialize` learned.
+    load_session: bool = false,
+    mcp_http: bool = false,
+    /// The worker's words for its last refusal (an error answer).
+    last_error: [512]u8 = undefined,
+    last_error_len: usize = 0,
+
+    /// Starts the worker's program in `cwd` with the variables `vars`.
+    pub fn start(gpa: Allocator, io: Io, argv: []const []const u8, cwd: []const u8, vars: *const std.process.Environ.Map) !*Client {
+        var job = proc.Job.create();
+        var child = std.process.spawn(io, .{
+            .argv = argv,
+            .cwd = .{ .path = cwd },
+            .environ_map = vars,
+            .stdin = .pipe,
+            .stdout = .pipe,
+            .stderr = .pipe,
+            .pgid = if (is_windows) null else 0,
+            .start_suspended = is_windows,
+            .create_no_window = true,
+        }) catch |e| {
+            job.close();
+            return e;
+        };
+        job.adopt(&child);
+        const c = gpa.create(Client) catch |e| {
+            killTree(child.id.?, &job);
+            _ = child.wait(io) catch {};
+            job.close();
+            return e;
+        };
+        c.* = .{
+            .gpa = gpa,
+            .io = io,
+            .child = child,
+            .pid = child.id.?,
+            .job = job,
+            .stdin = child.stdin.?,
+            .stdout = child.stdout.?,
+            .stderr = child.stderr.?,
+        };
+        // the pipes are ours: `wait` must not close them under the readers
+        c.child.stdin = null;
+        c.child.stdout = null;
+        c.child.stderr = null;
+        c.th_err = std.Thread.spawn(.{}, readErr, .{c}) catch null;
+        return c;
+    }
+
+    /// Ends the worker and everything it started.
+    pub fn deinit(c: *Client) void {
+        const io = c.io;
+        if (c.stdin) |f| f.close(io);
+        c.stdin = null;
+        killTree(c.pid, &c.job);
+        _ = c.child.wait(io) catch {};
+        if (is_windows) c.job.kill(null) else std.posix.kill(-c.pid, .KILL) catch {};
+        c.ended.store(true, .release);
+        if (c.th_err) |th| th.join();
+        c.stdout.close(io);
+        c.stderr.close(io);
+        c.job.close();
+        c.pending.deinit(c.gpa);
+        c.gpa.destroy(c);
+    }
+
+    /// The last of what the worker wrote to its standard error.
+    pub fn stderrTail(c: *Client, buf: *[2048]u8) []const u8 {
+        c.err_mutex.lockUncancelable(c.io);
+        defer c.err_mutex.unlock(c.io);
+        @memcpy(buf[0..c.err_len], c.err_tail[0..c.err_len]);
+        return buf[0..c.err_len];
+    }
+
+    /// The worker's words for the refusal a call just ended in.
+    pub fn lastError(c: *const Client) []const u8 {
+        return c.last_error[0..c.last_error_len];
+    }
+
+    fn readErr(c: *Client) void {
+        var chunk: [4096]u8 = undefined;
+        while (proc.waitReadable(c.io, c.stderr, &c.ended)) {
+            const got = c.stderr.readStreaming(c.io, &.{&chunk}) catch break;
+            if (got == 0) break;
+            c.err_mutex.lockUncancelable(c.io);
+            defer c.err_mutex.unlock(c.io);
+            const cap_len = c.err_tail.len;
+            if (got >= cap_len) {
+                @memcpy(&c.err_tail, chunk[got - cap_len .. got]);
+                c.err_len = cap_len;
+            } else {
+                const keep = @min(c.err_len, cap_len - got);
+                std.mem.copyForwards(u8, c.err_tail[0..keep], c.err_tail[c.err_len - keep .. c.err_len]);
+                @memcpy(c.err_tail[keep .. keep + got], chunk[0..got]);
+                c.err_len = keep + got;
+            }
+        }
+    }
+
+    fn send(c: *Client, a: Allocator, line: []const u8) Error!void {
+        std.debug.assert(std.mem.indexOfScalar(u8, line, '\n') == null);
+        const buf = try std.mem.concat(a, u8, &.{ line, "\n" });
+        const f = c.stdin orelse return error.WorkerExited;
+        f.writeStreamingAll(c.io, buf) catch return error.WorkerExited;
+    }
+
+    /// The next whole line (in `a`), waiting until `deadline_ns` (awake
+    /// clock) and while `stop` is unset.
+    fn readLine(c: *Client, a: Allocator, stop: *const std.atomic.Value(bool), deadline_ns: i128) Error![]const u8 {
+        var chunk: [65536]u8 = undefined;
+        while (true) {
+            if (std.mem.indexOfScalar(u8, c.pending.items, '\n')) |nl| {
+                const line = try a.dupe(u8, std.mem.trim(u8, c.pending.items[0..nl], " \t\r"));
+                const rest = c.pending.items.len - nl - 1;
+                std.mem.copyForwards(u8, c.pending.items[0..rest], c.pending.items[nl + 1 ..]);
+                c.pending.shrinkRetainingCapacity(rest);
+                if (line.len == 0) continue;
+                return line;
+            }
+            if (c.pending.items.len > max_line) return error.LineTooLong;
+            if (stop.load(.acquire)) return error.Stopped;
+            if (nowNs(c.io) >= deadline_ns) return error.TimedOut;
+            if (!proc.readableWithin(c.io, c.stdout, 100)) continue;
+            const got = c.stdout.readStreaming(c.io, &.{&chunk}) catch return error.WorkerExited;
+            if (got == 0) return error.WorkerExited;
+            try c.pending.appendSlice(c.gpa, chunk[0..got]);
+        }
+    }
+
+    /// What a prompt gathers while its answer is awaited.
+    const Sink = struct {
+        text: std.ArrayList(u8) = .empty,
+        calls: u32 = 0,
+        asked: u32 = 0,
+        refused: u32 = 0,
+        used: u64 = 0,
+        cost: f64 = 0,
+        currency: []const u8 = "",
+    };
+
+    /// One request and its answer's `result`, as JSON. What the worker
+    /// asks or tells meanwhile goes to `handler` and `sink` (a call that
+    /// has neither refuses its questions).
+    fn call(c: *Client, a: Allocator, method: []const u8, params_json: []const u8, handler: ?Handler, sink: ?*Sink, stop: *const std.atomic.Value(bool), deadline_ns: i128) Error!jv.Value {
+        const id = c.next_id;
+        c.next_id += 1;
+        try c.send(a, try std.fmt.allocPrint(a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"{s}\",\"params\":{s}}}", .{ id, method, params_json }));
+        while (true) {
+            const line = try c.readLine(a, stop, deadline_ns);
+            const v = jv.parse(a, line) orelse continue;
+            if (v != .object) continue;
+            if (jv.str(jv.get(v, "method"))) |m| {
+                if (jv.get(v, "id")) |their_id| {
+                    try c.answerRequest(a, m, their_id, jv.get(v, "params"), handler, sink);
+                } else if (std.mem.eql(u8, m, "session/update")) {
+                    if (sink) |s| try takeUpdate(a, s, jv.get(jv.get(v, "params"), "update"), handler);
+                }
+                continue;
+            }
+            if ((jv.int(jv.get(v, "id")) orelse continue) != id) continue;
+            if (jv.get(v, "error")) |err| {
+                const msg = jv.str(jv.get(err, "message")) orelse "the worker refused";
+                c.last_error_len = @min(msg.len, c.last_error.len);
+                @memcpy(c.last_error[0..c.last_error_len], msg[0..c.last_error_len]);
+                if ((jv.int(jv.get(err, "code")) orelse 0) == -32000) return error.AuthRequired;
+                return error.WorkerRefused;
+            }
+            return jv.get(v, "result") orelse error.BadAnswer;
+        }
+    }
+
+    /// The worker asked something of the client. Only a permission
+    /// question is answered; every other method is one this client does
+    /// not offer.
+    fn answerRequest(c: *Client, a: Allocator, method: []const u8, their_id: jv.Value, params: ?jv.Value, handler: ?Handler, sink: ?*Sink) Error!void {
+        const id_json = std.json.Stringify.valueAlloc(a, their_id, .{}) catch return error.OutOfMemory;
+        if (!std.mem.eql(u8, method, "session/request_permission")) {
+            return c.send(a, try std.fmt.allocPrint(a, "{{\"jsonrpc\":\"2.0\",\"id\":{s},\"error\":{{\"code\":-32601,\"message\":\"Method not found\"}}}}", .{id_json}));
+        }
+        const tc = jv.get(params, "toolCall");
+        const input = if (jv.get(tc, "rawInput")) |raw| (std.json.Stringify.valueAlloc(a, raw, .{}) catch return error.OutOfMemory) else "";
+        const asked: ToolCall = .{
+            .id = jv.str(jv.get(tc, "toolCallId")) orelse "",
+            .title = jv.str(jv.get(tc, "title")) orelse "",
+            .kind = jv.str(jv.get(tc, "kind")) orelse "other",
+            .input = input,
+        };
+        const allowed = if (handler) |h| h.permit(h.ctx, a, asked) else false;
+        if (sink) |s| {
+            s.asked += 1;
+            if (!allowed) s.refused += 1;
+        }
+        // the option of the kind decided: once only, never "always" (the
+        // gate remembers, not the worker)
+        const want = if (allowed) "allow_once" else "reject_once";
+        var option: ?[]const u8 = null;
+        for (jv.arr(jv.get(params, "options")) orelse &.{}) |o| {
+            if (std.mem.eql(u8, jv.str(jv.get(o, "kind")) orelse "", want)) {
+                option = jv.str(jv.get(o, "optionId"));
+                break;
+            }
+        }
+        var out: std.ArrayList(u8) = .empty;
+        try out.print(a, "{{\"jsonrpc\":\"2.0\",\"id\":{s},\"result\":{{\"outcome\":", .{id_json});
+        if (option) |opt| {
+            try out.appendSlice(a, "{\"outcome\":\"selected\",\"optionId\":");
+            try util.jsonString(&out, a, opt);
+            try out.appendSlice(a, "}}}");
+        } else {
+            // no option says what was decided: nothing is selected, which
+            // a worker must not take as leave
+            try out.appendSlice(a, "{\"outcome\":\"cancelled\"}}}");
+        }
+        try c.send(a, out.items);
+    }
+
+    fn takeUpdate(a: Allocator, s: *Sink, update: ?jv.Value, handler: ?Handler) Error!void {
+        const kind = jv.str(jv.get(update, "sessionUpdate")) orelse return;
+        if (std.mem.eql(u8, kind, "agent_message_chunk")) {
+            const content = jv.get(update, "content");
+            if (!std.mem.eql(u8, jv.str(jv.get(content, "type")) orelse "", "text")) return;
+            const words = jv.str(jv.get(content, "text")) orelse return;
+            const room = max_text -| s.text.items.len;
+            try s.text.appendSlice(a, words[0..@min(words.len, room)]);
+        } else if (std.mem.eql(u8, kind, "tool_call")) {
+            s.calls += 1;
+            if (handler) |h| if (h.did) |did| did(h.ctx, jv.str(jv.get(update, "kind")) orelse "other", jv.str(jv.get(update, "title")) orelse "");
+        } else if (std.mem.eql(u8, kind, "usage_update")) {
+            if (jv.int(jv.get(update, "used"))) |u| s.used = @intCast(@max(0, u));
+            if (jv.get(update, "cost")) |cost| {
+                if (jv.num(jv.get(cost, "amount"))) |amt| s.cost = amt;
+                if (jv.str(jv.get(cost, "currency"))) |cur| s.currency = cur;
+            }
+        }
+    }
+
+    /// The handshake: versions and what the worker can do. A worker that
+    /// speaks another version is refused.
+    pub fn initialize(c: *Client, a: Allocator, stop: *const std.atomic.Value(bool), deadline_ns: i128) Error!void {
+        // no file or terminal methods are offered: an omitted capability is unsupported
+        const params = std.fmt.comptimePrint("{{\"protocolVersion\":{d},\"clientCapabilities\":{{}},\"clientInfo\":{{\"name\":\"harness\",\"title\":\"Gweyn Harness\",\"version\":\"1\"}}}}", .{protocol_version});
+        const res = try c.call(a, "initialize", params, null, null, stop, deadline_ns);
+        if ((jv.int(jv.get(res, "protocolVersion")) orelse 0) != protocol_version) return error.UnsupportedVersion;
+        const caps = jv.get(res, "agentCapabilities");
+        c.load_session = jv.boolean(jv.get(caps, "loadSession")) orelse false;
+        c.mcp_http = jv.boolean(jv.at(caps, &.{ "mcpCapabilities", "http" })) orelse false;
+    }
+
+    /// A new session in `cwd` (an absolute path), with the MCP servers
+    /// `mcp_json` (a JSON array as the protocol has them; "[]" for none).
+    /// Returns its id.
+    pub fn newSession(c: *Client, a: Allocator, cwd: []const u8, mcp_json: []const u8, stop: *const std.atomic.Value(bool), deadline_ns: i128) Error![]const u8 {
+        var p: std.ArrayList(u8) = .empty;
+        try p.appendSlice(a, "{\"cwd\":");
+        try util.jsonString(&p, a, cwd);
+        try p.print(a, ",\"mcpServers\":{s}}}", .{mcp_json});
+        const res = try c.call(a, "session/new", p.items, null, null, stop, deadline_ns);
+        return jv.str(jv.get(res, "sessionId")) orelse error.BadAnswer;
+    }
+
+    /// Takes up session `id` again (a worker that can: `load_session`).
+    /// What it replays of the earlier conversation is not kept.
+    pub fn loadSession(c: *Client, a: Allocator, id: []const u8, cwd: []const u8, mcp_json: []const u8, stop: *const std.atomic.Value(bool), deadline_ns: i128) Error!void {
+        var p: std.ArrayList(u8) = .empty;
+        try p.appendSlice(a, "{\"sessionId\":");
+        try util.jsonString(&p, a, id);
+        try p.appendSlice(a, ",\"cwd\":");
+        try util.jsonString(&p, a, cwd);
+        try p.print(a, ",\"mcpServers\":{s}}}", .{mcp_json});
+        _ = try c.call(a, "session/load", p.items, null, null, stop, deadline_ns);
+    }
+
+    /// Gives `text` to the session as a prompt and waits for the turn's
+    /// end. A stop or the deadline cancels the turn and ends in the error.
+    pub fn prompt(c: *Client, a: Allocator, session: []const u8, text: []const u8, handler: Handler, stop: *const std.atomic.Value(bool), deadline_ns: i128) Error!Turn {
+        var p: std.ArrayList(u8) = .empty;
+        try p.appendSlice(a, "{\"sessionId\":");
+        try util.jsonString(&p, a, session);
+        try p.appendSlice(a, ",\"prompt\":[{\"type\":\"text\",\"text\":");
+        try util.jsonString(&p, a, text);
+        try p.appendSlice(a, "}]}");
+        var sink: Sink = .{};
+        const res = c.call(a, "session/prompt", p.items, handler, &sink, stop, deadline_ns) catch |e| {
+            if (e == error.Stopped or e == error.TimedOut) c.cancel(a, session);
+            return e;
+        };
+        const why = jv.str(jv.get(res, "stopReason")) orelse "";
+        return .{
+            .text = sink.text.items,
+            .stop = std.meta.stringToEnum(StopReason, why) orelse .other,
+            .calls = sink.calls,
+            .asked = sink.asked,
+            .refused = sink.refused,
+            .used_tokens = sink.used,
+            .cost = sink.cost,
+            .currency = sink.currency,
+        };
+    }
+
+    /// Tells the worker to stop the session's turn (a notification: no answer).
+    pub fn cancel(c: *Client, a: Allocator, session: []const u8) void {
+        var p: std.ArrayList(u8) = .empty;
+        p.appendSlice(a, "{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":") catch return;
+        util.jsonString(&p, a, session) catch return;
+        p.appendSlice(a, "}}") catch return;
+        c.send(a, p.items) catch {};
+    }
+};
+
+fn killTree(id: std.process.Child.Id, job: *const proc.Job) void {
+    if (is_windows) {
+        job.kill(id);
+    } else {
+        std.posix.kill(-id, .KILL) catch {};
+        std.posix.kill(id, .KILL) catch {};
+    }
+}
+
+pub fn nowNs(io: Io) i128 {
+    return Io.Clock.awake.now(io).nanoseconds;
+}
+
+// ---- tests (against `harness-fake --acp`) ----
+
+const t = std.testing;
+const fake_path = if (builtin.is_test) @import("build_options").fake_path else "";
+
+const Fx = struct {
+    arena_state: std.heap.ArenaAllocator,
+    tmp: t.TmpDir,
+    ws: []const u8,
+    fake: []const u8,
+    vars: std.process.Environ.Map,
+    stop: std.atomic.Value(bool) = .init(false),
+    /// What the fake owner answers a permission question, and what was asked.
+    allow: bool = true,
+    asked_title: []const u8 = "",
+    asked_kind: []const u8 = "",
+    asked_input: []const u8 = "",
+    did: u32 = 0,
+
+    fn init(f: *Fx) !void {
+        f.arena_state = .init(t.allocator);
+        f.tmp = t.tmpDir(.{});
+        f.stop = .init(false);
+        f.allow = true;
+        f.asked_title = "";
+        f.asked_kind = "";
+        f.asked_input = "";
+        f.did = 0;
+        try f.tmp.dir.createDirPath(t.io, "ws");
+        f.ws = try f.tmp.dir.realPathFileAlloc(t.io, "ws", f.a());
+        f.fake = try Io.Dir.cwd().realPathFileAlloc(t.io, fake_path, f.a());
+        f.vars = std.process.Environ.Map.init(f.a());
+        try f.vars.put("PATH", "/usr/bin:/bin");
+        try f.vars.put("ACP_FAKE_LOG", f.ws);
+    }
+
+    fn deinit(f: *Fx) void {
+        f.tmp.cleanup();
+        f.arena_state.deinit();
+    }
+
+    fn a(f: *Fx) Allocator {
+        return f.arena_state.allocator();
+    }
+
+    fn start(f: *Fx) !*Client {
+        return Client.start(t.allocator, t.io, &.{ f.fake, "--acp" }, f.ws, &f.vars);
+    }
+
+    fn soon(f: *Fx) i128 {
+        _ = f;
+        return nowNs(t.io) + 10 * std.time.ns_per_s;
+    }
+
+    fn handler(f: *Fx) Handler {
+        return .{ .ctx = f, .permit = permit, .did = didFn };
+    }
+
+    fn permit(ctx: *anyopaque, arena: Allocator, call: ToolCall) bool {
+        const f: *Fx = @ptrCast(@alignCast(ctx));
+        _ = arena;
+        f.asked_title = f.a().dupe(u8, call.title) catch "";
+        f.asked_kind = f.a().dupe(u8, call.kind) catch "";
+        f.asked_input = f.a().dupe(u8, call.input) catch "";
+        return f.allow;
+    }
+
+    fn didFn(ctx: *anyopaque, kind: []const u8, title: []const u8) void {
+        const f: *Fx = @ptrCast(@alignCast(ctx));
+        _ = kind;
+        _ = title;
+        f.did += 1;
+    }
+
+    fn requests(f: *Fx) ![]const u8 {
+        return f.tmp.dir.readFileAlloc(t.io, "ws/acp-requests.jsonl", f.a(), .limited(1 << 20));
+    }
+};
+
+test "a_prompt_gathers_the_workers_words_its_calls_and_what_it_cost" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const c = try f.start();
+    defer c.deinit();
+    try c.initialize(f.a(), &f.stop, f.soon());
+    try t.expect(c.load_session and c.mcp_http);
+    const session = try c.newSession(f.a(), f.ws, "[]", &f.stop, f.soon());
+    try t.expectEqualStrings("sess-1", session);
+    const turn = try c.prompt(f.a(), session, "tidy up WRITE out.txt", f.handler(), &f.stop, f.soon());
+    // its words came in two chunks
+    try t.expectEqualStrings("did: tidy up WRITE out.txt (prompt 1)", turn.text);
+    try t.expectEqual(StopReason.end_turn, turn.stop);
+    try t.expectEqual(@as(u32, 1), turn.calls);
+    try t.expectEqual(@as(u32, 1), f.did);
+    try t.expectEqual(@as(u32, 0), turn.asked);
+    try t.expectEqual(@as(u64, 1234), turn.used_tokens);
+    try t.expectEqual(@as(f64, 0.25), turn.cost);
+    try t.expectEqualStrings("USD", turn.currency);
+    // it worked in the folder it was started in, with its own tools
+    const made = try f.tmp.dir.readFileAlloc(t.io, "ws/out.txt", f.a(), .limited(100));
+    try t.expectEqualStrings("written by the worker\n", made);
+    // what it was sent: no file or terminal methods offered, the folder, no servers
+    const sent = try f.requests();
+    try t.expect(std.mem.indexOf(u8, sent, "\"clientCapabilities\":{}") != null);
+    try t.expect(std.mem.indexOf(u8, sent, "\"mcpServers\":[]") != null);
+    try t.expect(std.mem.indexOf(u8, sent, "\"prompt\":[{\"type\":\"text\",\"text\":\"tidy up WRITE out.txt\"}]") != null);
+    // a second prompt goes on in the same session
+    const again = try c.prompt(f.a(), session, "and more", f.handler(), &f.stop, f.soon());
+    try t.expectEqualStrings("did: and more (prompt 2)", again.text);
+}
+
+test "a_permission_question_is_answered_for_this_once_never_for_always" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const c = try f.start();
+    defer c.deinit();
+    try c.initialize(f.a(), &f.stop, f.soon());
+    const session = try c.newSession(f.a(), f.ws, "[]", &f.stop, f.soon());
+    const yes = try c.prompt(f.a(), session, "clean ASK", f.handler(), &f.stop, f.soon());
+    // the worker offered "always" first: "once" was chosen
+    try t.expect(std.mem.indexOf(u8, yes.text, "told: yes") != null);
+    try t.expect(std.mem.indexOf(u8, yes.text, "yes-always") == null);
+    try t.expectEqual(@as(u32, 1), yes.asked);
+    try t.expectEqual(@as(u32, 0), yes.refused);
+    try t.expectEqualStrings("rm -rf build", f.asked_title);
+    try t.expectEqualStrings("execute", f.asked_kind);
+    try t.expectEqualStrings("{\"command\":\"rm -rf build\"}", f.asked_input);
+    f.allow = false;
+    const no = try c.prompt(f.a(), session, "clean ASK", f.handler(), &f.stop, f.soon());
+    try t.expect(std.mem.indexOf(u8, no.text, "told: no") != null);
+    try t.expectEqual(@as(u32, 1), no.refused);
+    // a refused call was not made
+    try t.expectEqual(@as(u32, 0), no.calls);
+}
+
+fn stopLater(flag: *std.atomic.Value(bool)) void {
+    t.io.sleep(.fromMilliseconds(300), .awake) catch {};
+    flag.store(true, .release);
+}
+
+test "a_stop_or_the_deadline_cancels_the_workers_turn" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const c = try f.start();
+    defer c.deinit();
+    try c.initialize(f.a(), &f.stop, f.soon());
+    const session = try c.newSession(f.a(), f.ws, "[]", &f.stop, f.soon());
+    const th = try std.Thread.spawn(.{}, stopLater, .{&f.stop});
+    try t.expectError(error.Stopped, c.prompt(f.a(), session, "HANG", f.handler(), &f.stop, f.soon()));
+    th.join();
+    f.stop.store(false, .release);
+    try t.expectError(error.TimedOut, c.prompt(f.a(), session, "HANG", f.handler(), &f.stop, nowNs(t.io) + 300 * std.time.ns_per_ms));
+    // the worker was told both times
+    var waited: u32 = 0;
+    while (waited < 2000) : (waited += 20) {
+        if (std.mem.count(u8, f.requests() catch "", "\"method\":\"session/cancel\"") == 2) break;
+        t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    }
+    try t.expectEqual(@as(usize, 2), std.mem.count(u8, try f.requests(), "\"method\":\"session/cancel\""));
+}
+
+test "a_worker_that_exits_refuses_or_is_not_signed_in_ends_in_its_own_error" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    {
+        const c = try f.start();
+        defer c.deinit();
+        try c.initialize(f.a(), &f.stop, f.soon());
+        const session = try c.newSession(f.a(), f.ws, "[]", &f.stop, f.soon());
+        try t.expectError(error.WorkerRefused, c.prompt(f.a(), session, "REFUSE", f.handler(), &f.stop, f.soon()));
+        try t.expectEqualStrings("the model is not there today", c.lastError());
+        try t.expectError(error.WorkerExited, c.prompt(f.a(), session, "CRASH", f.handler(), &f.stop, f.soon()));
+    }
+    {
+        try f.vars.put("ACP_FAKE_AUTH", "1");
+        const c = try f.start();
+        defer c.deinit();
+        try c.initialize(f.a(), &f.stop, f.soon());
+        try t.expectError(error.AuthRequired, c.newSession(f.a(), f.ws, "[]", &f.stop, f.soon()));
+        _ = f.vars.swapRemove("ACP_FAKE_AUTH");
+    }
+    {
+        try f.vars.put("ACP_FAKE_VERSION", "2");
+        const c = try f.start();
+        defer c.deinit();
+        try t.expectError(error.UnsupportedVersion, c.initialize(f.a(), &f.stop, f.soon()));
+    }
+}
+
+test "a_session_is_taken_up_again_and_its_replay_is_not_new_words" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const c = try f.start();
+    defer c.deinit();
+    try c.initialize(f.a(), &f.stop, f.soon());
+    try c.loadSession(f.a(), "sess-1", f.ws, "[]", &f.stop, f.soon());
+    const turn = try c.prompt(f.a(), "sess-1", "go on", f.handler(), &f.stop, f.soon());
+    try t.expectEqualStrings("did: go on (prompt 2)", turn.text);
+}

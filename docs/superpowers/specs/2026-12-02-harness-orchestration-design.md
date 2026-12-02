@@ -463,6 +463,28 @@ one job moving between harnesses, workers on a remote environment.
 6. **In Epeaky:** the protocol as a document and `epeaky-agent work`;
    then harness's native client.
 
+## What is built (2026-12-02, branch `platform/orchestration`)
+
+- **Step 1, jobs:** as designed, except: a job cut off by a restart
+  that does more than read has failed and the agent is told (no
+  `interrupted` item); there is no `job` tool for the agent yet (it gets
+  the job's number, and the end as an event); `/stop` stops running jobs
+  without asking; no Work topic post.
+- **Step 2, workers over ACP, first cut:** `[worker NAME]` sections in
+  config.ini (not a `harnesses.ini`: one settings file fewer), the
+  definition's key is `worker:` (not `harness:`), the CLI is `harness
+  worker list | check | login`. A job of such a definition runs the
+  program in a copy made for the attempt, with a home of its own, and
+  its changes come back as an Apply/Drop item.
+  **Not built:** the OS sandbox around the worker's program (it runs as
+  the owner; the copy and the home are not a wall yet), taking a session
+  up again after a restart, the environment's `check` on a worker's
+  copy.
+- **The worker's permission questions** are decided by the rules for
+  `shell` and `fetch` and never asked; file changes pass because they
+  land in the copy.
+- Steps 3 to 6 are not built.
+
 ## Not checked yet
 
 - Epeaky was read, not run: that the jobs layer can wait on

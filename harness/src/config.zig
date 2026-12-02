@@ -14,7 +14,7 @@ pub const Error = error{ BadConfig, OutOfMemory };
 
 /// What `parse` refuses besides a bad line: the `[provider NAME]`
 /// sections' problems, which `reason` says.
-pub const ParseError = Error || error{ BadProvider, BadHeader, ProviderNeedsApiAndUrl, UnknownProvider, BadVoice, BadVoiceAgent, BadDesk, SpeechOnlyModel, BadPrivateModel, BadProxy, BadClient, BadMedia };
+pub const ParseError = Error || error{ BadProvider, BadHeader, ProviderNeedsApiAndUrl, UnknownProvider, BadVoice, BadVoiceAgent, BadDesk, SpeechOnlyModel, BadPrivateModel, BadProxy, BadClient, BadWorker, BadMedia };
 
 pub const Config = struct {
     model: Model = .{},
@@ -23,6 +23,7 @@ pub const Config = struct {
     limits: Limits = .{},
     memory: Memory = .{},
     agents: Agents = .{},
+    jobs: Jobs = .{},
     browser: Browser = .{},
     media: Media = .{},
     money: Money = .{},
@@ -39,6 +40,9 @@ pub const Config = struct {
     /// The `[client NAME]` sections, in the order their names first
     /// appear (not a section of its own: `parse` reads them apart).
     clients: []const Client = &.{},
+    /// The `[worker NAME]` sections: outside harnesses that do the runs
+    /// of the definitions naming them.
+    workers: []const Worker = &.{},
     /// The `[provider NAME]` sections, in the order their names first
     /// appear (not a section of its own: `parse` reads them apart).
     providers: []const model.Section = &.{},
@@ -107,6 +111,22 @@ pub const Config = struct {
         /// Input tokens one helper may use, summed over its calls.
         tokens: u32 = 150000,
         answer_bytes: u32 = 4000,
+    };
+    /// Jobs: `delegate`'s tasks for later (jobs.zig).
+    pub const Jobs = struct {
+        /// Most jobs running at once (they also take the background slots
+        /// tasks use).
+        at_once: u32 = 3,
+        /// Most jobs waiting or running; past it a new one is refused.
+        waiting: u32 = 20,
+        /// A job's time, model calls and input tokens, unless its
+        /// definition says.
+        seconds: u32 = 3600,
+        steps: u32 = 40,
+        tokens: u32 = 600000,
+        answer_bytes: u32 = 8000,
+        /// Days a finished job is kept.
+        keep_days: u32 = 30,
     };
     pub const Browser = struct {
         /// Chrome or Chromium; empty: look in the usual places.
@@ -232,6 +252,24 @@ pub const Config = struct {
         servers: []const []const u8 = &.{},
         /// Whether it may call tools that move money (asked every time).
         money: bool = false,
+    };
+    /// How harness talks to a worker.
+    pub const WorkerKind = enum {
+        /// The Agent Client Protocol on the program's stdin and stdout.
+        acp,
+    };
+    /// An outside harness harness starts as a worker: a `[worker NAME]`
+    /// section. It signs in itself, in a home of its own
+    /// (`state/workers/NAME/home`); harness gives it no key.
+    pub const Worker = struct {
+        name: []const u8,
+        kind: WorkerKind = .acp,
+        /// The program and its arguments, as for an MCP server.
+        command: []const u8 = "",
+        /// The command that signs the program in (`grok login`), run by
+        /// `harness worker login NAME` in the worker's own home; "": the
+        /// owner starts the program there themselves.
+        login: []const u8 = "",
     };
     /// Home Assistant's conversation agent: speech in the house, answered
     /// by harness (README: Home Assistant's voice).
@@ -398,7 +436,12 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
     var provs: std.ArrayList(ProviderLines) = .empty;
     const all = try lines(arena, text);
     const clients = try clientSections(arena, text);
+    var workers: std.ArrayList(Config.Worker) = .empty;
     for (all) |l| {
+        if (namedSection(l.section, "worker")) |name| {
+            try workerLine(arena, &workers, name, l);
+            continue;
+        }
         if (providerSection(l.section)) |name| {
             try providerLine(arena, &provs, name, l);
             continue;
@@ -426,7 +469,7 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
         }
         var found = false;
         inline for (@typeInfo(Config).@"struct".field_names) |sname| {
-            if (comptime !std.mem.eql(u8, sname, "providers") and !std.mem.eql(u8, sname, "clients") and !std.mem.eql(u8, sname, "utc_auto")) {
+            if (comptime !std.mem.eql(u8, sname, "providers") and !std.mem.eql(u8, sname, "clients") and !std.mem.eql(u8, sname, "workers") and !std.mem.eql(u8, sname, "utc_auto")) {
                 if (std.mem.eql(u8, l.section, sname)) {
                     found = true;
                     try setField(&@field(cfg, sname), l);
@@ -458,6 +501,8 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
         if (colon + 1 == value.len) return error.BadPrivateModel;
     }
     cfg.clients = clients;
+    for (workers.items) |w| if (w.command.len == 0) return error.BadWorker;
+    cfg.workers = workers.items;
     if (!std.mem.eql(u8, cfg.proxy.listen, "off") and parseLoopback(cfg.proxy.listen) == null) return error.BadProxy;
     const va = cfg.voice_agent;
     if (!std.mem.eql(u8, va.listen, "off") and parseListen(va.listen) == null) return error.BadVoiceAgent;
@@ -620,6 +665,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.BadVoice => "[voice] provider = openai or a [provider NAME] section with api = openai (Groq, a whisper.cpp server), model = its transcription model (whisper-large-v3-turbo at Groq, gpt-4o-mini-transcribe at OpenAI), language = a two-letter code (pl) or nothing",
         error.BadVoiceAgent => "[voice_agent] listen = an IP address of this machine and a port, like 127.0.0.1:8765 or 192.168.1.20:8765 (not a name, not 0.0.0.0 or ::), or off; seconds = 5 to 60; token = a stored secret's name (a-z, 0-9, - and _)",
         error.BadProxy => "[proxy] listen = 127.0.0.1 or [::1] and a port, like 127.0.0.1:8766, or off (the proxy answers on this machine only; from another one, use an SSH tunnel)",
+        error.BadWorker => "[worker NAME]: NAME is a-z, 0-9, - and _ (at most 32, at most 16 workers); its keys are kind (acp), command (the program and its arguments, required) and login (the command that signs it in)",
         error.BadClient => "[client NAME]: NAME is a-z, 0-9, - and _ (at most 32, at most 16 clients); its keys are servers (names from mcp.ini, separated by commas), token (a stored secret's name) and money (on or off)",
         error.SpeechOnlyModel => "api = gemini is for speech only for now ([desk] speak); a model needs a provider with api = anthropic or openai",
         error.BadPrivateModel => "[model] private_model = PROVIDER:MODEL, where PROVIDER is a preset or a [provider NAME] section with api = anthropic or openai (the provider's name is required here, so that a mistyped one is never read as a model of the default provider)",
@@ -710,6 +756,38 @@ fn clientLine(arena: std.mem.Allocator, clients: []Config.Client, name: []const 
     } else if (std.mem.eql(u8, l.key, "money")) {
         c.money = parseBool(v) orelse return error.BadClient;
     } else return error.BadClient;
+}
+
+/// The most `[worker NAME]` sections config.ini holds.
+pub const max_workers = 16;
+
+fn workerLine(arena: std.mem.Allocator, workers: *std.ArrayList(Config.Worker), name: []const u8, l: Line) ParseError!void {
+    if (!validClientName(name)) return error.BadWorker;
+    const w = for (workers.items) |*x| {
+        if (std.mem.eql(u8, x.name, name)) break x;
+    } else blk: {
+        if (workers.items.len >= max_workers) return error.BadWorker;
+        try workers.append(arena, .{ .name = name });
+        break :blk &workers.items[workers.items.len - 1];
+    };
+    if (std.mem.eql(u8, l.key, "kind")) {
+        w.kind = std.meta.stringToEnum(Config.WorkerKind, l.value) orelse return error.BadWorker;
+    } else if (std.mem.eql(u8, l.key, "command")) {
+        // read as an MCP server's command is; one that does not split is refused
+        const parts = mcp.splitCommand(arena, l.value) catch return error.BadWorker;
+        if (parts.len == 0) return error.BadWorker;
+        w.command = l.value;
+    } else if (std.mem.eql(u8, l.key, "login")) {
+        const parts = mcp.splitCommand(arena, l.value) catch return error.BadWorker;
+        if (parts.len == 0) return error.BadWorker;
+        w.login = l.value;
+    } else return error.BadWorker;
+}
+
+/// The worker `name`, or null.
+pub fn worker(cfg: *const Config, name: []const u8) ?Config.Worker {
+    for (cfg.workers) |w| if (std.mem.eql(u8, w.name, name)) return w;
+    return null;
 }
 
 fn providerLine(arena: std.mem.Allocator, provs: *std.ArrayList(ProviderLines), name: []const u8, l: Line) ParseError!void {
@@ -1913,6 +1991,12 @@ test "workflow_settings_read" {
     try t.expectEqual(50, d.workflows.instances);
     try t.expectEqual(100, d.workflows.agent_steps_per_day);
     try t.expect(d.money.workflows);
+    const j = try parse(a, "[jobs]\nat_once = 1\nseconds = 120\nkeep_days = 3\n");
+    try t.expectEqual(@as(u32, 1), j.jobs.at_once);
+    try t.expectEqual(@as(u32, 120), j.jobs.seconds);
+    try t.expectEqual(@as(u32, 3), j.jobs.keep_days);
+    try t.expectEqual(@as(u32, 40), j.jobs.steps);
+    try t.expectEqual(@as(u32, 20), (try parse(a, "")).jobs.waiting);
     const c = try parse(a, "[workflows]\ninstances = 5\nagent_steps_per_day = 7\n[money]\nworkflows = off\n");
     try t.expectEqual(5, c.workflows.instances);
     try t.expectEqual(7, c.workflows.agent_steps_per_day);
@@ -2137,6 +2221,28 @@ test "butler_bedtime_and_evening_read" {
         try t.expectError(error.BadConfig, parse(a, try std.fmt.allocPrint(a, "[butler]\nbedtime = {s}\n", .{v})));
         try t.expectError(error.BadConfig, parse(a, try std.fmt.allocPrint(a, "[butler]\nevening = {s}\n", .{v})));
     }
+}
+
+test "workers_parse_and_one_without_a_command_is_refused" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try t.expectEqual(0, (try parse(a, "")).workers.len);
+    const c = try parse(a, "[worker grok]\nkind = acp\ncommand = grok agent stdio\n\n[worker hermes]\ncommand = \"C:/Program Files/hermes/hermes.exe\" acp\n");
+    try t.expectEqual(2, c.workers.len);
+    try t.expectEqualStrings("grok", c.workers[0].name);
+    try t.expectEqualStrings("grok agent stdio", c.workers[0].command);
+    try t.expectEqualStrings("grok login", (try parse(a, "[worker grok]\ncommand = grok agent stdio\nlogin = grok login\n")).workers[0].login);
+    try t.expectEqual(Config.WorkerKind.acp, c.workers[1].kind);
+    try t.expectEqualStrings("hermes", worker(&c, "hermes").?.name);
+    try t.expect(worker(&c, "none") == null);
+    inline for (.{
+        "[worker grok]\nkind = acp\n",
+        "[worker grok]\nkind = telepathy\ncommand = x\n",
+        "[worker Grok!]\ncommand = x\n",
+        "[worker grok]\ncommand = x\nkey = sk-123\n",
+        "[worker grok]\ncommand = \n",
+    }) |text| try t.expectError(error.BadWorker, parse(a, text));
 }
 
 test "the_proxy_and_its_clients_parse" {
