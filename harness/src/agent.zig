@@ -941,9 +941,9 @@ pub const Run = struct {
     }
 };
 
-const delegate_description = "Hand independent tasks to helpers that work at the same time, each with a clean context and its own tools. Each task must include every detail the helper needs. Returns each helper's short answer. A task with `later` becomes a job instead: it returns its number at once and its answer comes to this conversation when it is done.";
+const delegate_description = "Hand independent tasks to helpers that work at the same time, each with a clean context and its own tools. Each task must include every detail the helper needs. Returns each helper's short answer. A task with `later` becomes a job instead: it returns its number at once and its answer comes to this conversation when it is done. A task with `race` is given to each definition it names, as jobs that work apart; when all have ended you get them side by side, and the owner keeps one.";
 const delegate_schema =
-    \\{"type":"object","properties":{"tasks":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"task":{"type":"string","description":"The whole task, standing alone."},"agent":{"type":"string","description":"The definition that does it; default: helper."},"tools":{"type":"array","items":{"type":"string"},"description":"Tools it may use, within its definition's and yours; default for helper: search, fetch, browse, read_file, recall, skill; for another definition, its own."},"strong":{"type":"boolean","description":"Use the stronger, costlier model for this task."},"later":{"type":"boolean","description":"Make it a job: it starts after this turn and may take long; you get its number now and its answer in this conversation when it is done. For work too long to wait for."}},"required":["task"]}}},"required":["tasks"]}
+    \\{"type":"object","properties":{"tasks":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"task":{"type":"string","description":"The whole task, standing alone."},"agent":{"type":"string","description":"The definition that does it; default: helper."},"tools":{"type":"array","items":{"type":"string"},"description":"Tools it may use, within its definition's and yours; default for helper: search, fetch, browse, read_file, recall, skill; for another definition, its own."},"strong":{"type":"boolean","description":"Use the stronger, costlier model for this task."},"later":{"type":"boolean","description":"Make it a job: it starts after this turn and may take long; you get its number now and its answer in this conversation when it is done. For work too long to wait for."},"race":{"type":"array","minItems":2,"maxItems":4,"items":{"type":"string"},"description":"Give this one task to each of these definitions (2 to 4, instead of `agent`), each as a job of its own. You get them compared when all have ended: what each changed, whether its check passed, what it cost. For a task where several workers' results are worth comparing."}},"required":["task"]}}},"required":["tasks"]}
 ;
 
 /// The most the list of definitions adds to `delegate`'s description.
@@ -1031,7 +1031,25 @@ pub const CopyDone = struct {
     label: []const u8,
     conversation: []const u8,
     private: bool,
+    /// A line more for the owner's item ("": none).
+    note: []const u8 = "",
 };
+
+/// Runs environment `e`'s check in the copy at `path` (made of the
+/// workspace `real`), as a run's own copy is checked when it ends: for a
+/// copy another program worked in.
+pub fn checkCopy(r: *Run, a: std.mem.Allocator, e: *const environments.Env, path: []const u8, real: []const u8) CopyCheck {
+    var state: CopyRun = .{ .gpa = r.gpa, .env = e, .real = real };
+    state.path = r.gpa.dupe(u8, path) catch return .{ .passed = false, .text = "out of memory" };
+    defer state.deinit();
+    const before = r.copy_run;
+    r.copy_run = &state;
+    defer r.copy_run = before;
+    var tenv = r.env;
+    tenv.workspace = state.path;
+    const out = runElsewhere(r, a, tenv, e, e.check, "") catch |err| tools.Output{ .text = @errorName(err), .is_error = true };
+    return .{ .passed = !out.is_error, .text = lastLines(out.text, 20) };
+}
 
 pub const CopyKeeper = struct {
     ctx: *anyopaque,
@@ -4581,7 +4599,16 @@ const Task = struct {
     /// A job: started after this turn, its answer handed to the
     /// conversation when it is done (jobs.zig).
     later: bool = false,
+    /// The definitions that each do it, as a race (jobs to compare); none:
+    /// `agent` does it.
+    race: []const []const u8 = &.{},
 };
+
+/// How many definitions one task is raced by, at most.
+const max_race = 4;
+
+/// `JobAsk.race` for a race's first job: its own number is the race's.
+pub const race_new: u32 = std.math.maxInt(u32);
 
 fn parseTasks(a: std.mem.Allocator, input_json: []const u8) ![]Task {
     const v = jv.parse(a, input_json) orelse return error.BadInput;
@@ -4592,18 +4619,29 @@ fn parseTasks(a: std.mem.Allocator, input_json: []const u8) ![]Task {
         const text = jv.str(jv.get(item, "task")) orelse return error.BadInput;
         if (text.len == 0) return error.BadInput;
         const agent_name = jv.str(jv.get(item, "agent")) orelse "helper";
+        var race: []const []const u8 = &.{};
+        if (jv.arr(jv.get(item, "race"))) |names| {
+            var named: std.ArrayList([]const u8) = .empty;
+            for (names) |n| {
+                const name = jv.str(n) orelse return error.BadInput;
+                for (named.items) |x| if (std.mem.eql(u8, x, name)) return error.BadInput;
+                try named.append(a, name);
+            }
+            if (named.items.len < 2 or named.items.len > max_race) return error.BadInput;
+            race = named.items;
+        }
         var tl: ?[]const []const u8 = null;
         if (jv.arr(jv.get(item, "tools"))) |names| {
             var named: std.ArrayList([]const u8) = .empty;
             for (names) |n| if (try toolPattern(a, jv.str(n) orelse continue)) |p| try named.append(a, p);
             tl = named.items;
-        } else if (std.mem.eql(u8, agent_name, "helper")) {
+        } else if (race.len == 0 and std.mem.eql(u8, agent_name, "helper")) {
             // 0.3's helper: a task that names no tools gets these six
             tl = &agents.default_tools;
         }
         const strong = if (jv.get(item, "strong")) |sv| (sv == .bool and sv.bool) else false;
         const later = if (jv.get(item, "later")) |lv| (lv == .bool and lv.bool) else false;
-        out[i] = .{ .text = text, .agent = agent_name, .tools = tl, .strong = strong, .later = later };
+        out[i] = .{ .text = text, .agent = agent_name, .tools = tl, .strong = strong, .later = later or race.len > 0, .race = race };
     }
     return out;
 }
@@ -4627,7 +4665,12 @@ fn toolPattern(a: std.mem.Allocator, name: []const u8) !?[]const u8 {
 fn delegateArg(a: std.mem.Allocator, tasks: []const Task) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.print(a, "{d} task{s}:", .{ tasks.len, if (tasks.len == 1) "" else "s" });
-    for (tasks) |tk| try out.print(a, "\n- [{s}{s}] {s}", .{ tk.agent, if (tk.later) ", later" else "", tk.text });
+    for (tasks) |tk| {
+        if (tk.race.len > 0)
+            try out.print(a, "\n- [race: {s}] {s}", .{ try std.mem.join(a, ", ", tk.race), tk.text })
+        else
+            try out.print(a, "\n- [{s}{s}] {s}", .{ tk.agent, if (tk.later) ", later" else "", tk.text });
+    }
     return out.items;
 }
 
@@ -4662,6 +4705,9 @@ pub const JobAsk = struct {
     parent: u64,
     /// The outside text that run had read when it wrote the task.
     outside: []const []const u8,
+    /// The race it is one of (the number of the race's first job);
+    /// `race_new`: it is a race's first; 0: none.
+    race: u32 = 0,
 };
 
 pub const JobBegun = union(enum) {
@@ -4733,6 +4779,10 @@ fn delegate(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output
     const all_tasks = try parseTasks(a, input_json);
     // a definition an outside harness does the runs of is always a job
     for (all_tasks) |*tk| {
+        if (tk.race.len > 0) {
+            for (tk.race) |name| if ((try findDef(r, a, name)) == null) return .{ .text = try unknownDef(r, a, name), .is_error = true };
+            continue;
+        }
         const d = (try findDef(r, a, tk.agent)) orelse return .{ .text = try unknownDef(r, a, tk.agent), .is_error = true };
         if (d.worker.len > 0) tk.later = true;
     }
@@ -4744,11 +4794,39 @@ fn delegate(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output
             try now_tasks.append(a, tk);
             continue;
         }
-        try out.print(a, "## Job: {s}\n", .{util.cut(tk.text, 120)});
+        try out.print(a, "## {s}: {s}\n", .{ if (tk.race.len > 0) "Race" else "Job", util.cut(tk.text, 120) });
         const desk = r.jdesk orelse {
             try out.appendSlice(a, "(not started: `later` is not offered in this run; give the task without it)\n\n");
             continue;
         };
+        if (tk.race.len > 0) {
+            // one job a definition, all of one race: the first job's number names it
+            var race_n: u32 = race_new;
+            var begun: std.ArrayList(u8) = .empty;
+            var count: usize = 0;
+            for (tk.race) |name| switch (desk.start(desk.ctx, a, .{
+                .task = tk.text,
+                .agent = name,
+                .tools = tk.tools,
+                .strong = tk.strong,
+                .by = r.who.by,
+                .from = r.def.name,
+                .conversation = r.conversation,
+                .private = r.isPrivate(),
+                .parent = r.rid,
+                .outside = try r.outside(a),
+                .race = race_n,
+            })) {
+                .started => |n| {
+                    if (race_n == race_new) race_n = n;
+                    try begun.print(a, "{s}job {d} ({s})", .{ if (count > 0) ", " else "", n, name });
+                    count += 1;
+                },
+                .refused => |why| try out.print(a, "({s} not started: {s})\n", .{ name, why }),
+            };
+            if (count > 0) try out.print(a, "(started as race {d}: {s}. They run after this turn, each apart from the others. When all have ended you get them side by side in this conversation. Do not wait: tell the owner the race is under way.)\n\n", .{ race_n, begun.items }) else try out.appendSlice(a, "\n");
+            continue;
+        }
         switch (desk.start(desk.ctx, a, .{
             .task = tk.text,
             .agent = tk.agent,

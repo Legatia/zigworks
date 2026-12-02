@@ -524,6 +524,15 @@ one job moving between harnesses, workers on a remote environment.
 - **`tell`:** built. While a job runs, words are its worker's next step
   in the same session; after it ended they are a new job that takes the
   session up again.
+- **Races:** built (not in this design; from the owner's word of
+  2026-12-02). `delegate` with `race: [definitions]` gives one task to
+  two to four definitions as jobs of one race (`race` in the job's
+  state: the first job's number). The agent gets one event when all
+  have ended, with the jobs side by side; `/race N` shows them and
+  `/race keep N JOB`, or Apply on one job's item, keeps that job's copy
+  and drops the others'. An environment's `check` now runs in every
+  worker's copy, and its result is in the job, the item and the race's
+  lines. Run with the stand-in worker only.
 - **Step 5, `claude-code` and `codex` without adapters:** not built, on
   purpose. Both adapters installed from npm and answered harness's
   client on Windows, so the reason for the step (the adapters being a

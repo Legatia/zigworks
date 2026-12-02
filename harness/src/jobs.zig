@@ -74,12 +74,24 @@ pub const State = struct {
     /// It goes on in `session` with its task as the next words (a `tell`
     /// after another job ended), without the definition's instructions again.
     follow: bool = false,
+    /// The race it is one of: the number of the race's first job (0: none).
+    /// A race is one task given to several definitions, to be compared.
+    race: u32 = 0,
+    /// What a worker's attempt left in its copy: how many files and bytes,
+    /// the copy ("ENV/NAME") while it is kept, and what its environment's
+    /// check said ("passed", "failed"; "": none ran).
+    changed: u32 = 0,
+    changed_bytes: u64 = 0,
+    copy: []const u8 = "",
+    check: []const u8 = "",
+    /// A worker's count of its own work, in words ("calls 3, tokens 1200").
+    usage: []const u8 = "",
 };
 
 pub fn stateJson(a: Allocator, s: State) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.print(a, "{{\"v\":1,\"n\":{d},\"status\":\"{s}\",\"attempt\":{d}", .{ s.n, @tagName(s.status), s.attempt });
-    inline for (.{ "task", "agent", "by", "from", "conversation", "answer", "why", "session" }) |f| {
+    inline for (.{ "task", "agent", "by", "from", "conversation", "answer", "why", "session", "copy", "check", "usage" }) |f| {
         try out.print(a, ",\"{s}\":", .{f});
         try util.jsonString(&out, a, @field(s, f));
     }
@@ -87,7 +99,7 @@ pub fn stateJson(a: Allocator, s: State) ![]const u8 {
         try out.appendSlice(a, ",\"tools\":");
         try strings(&out, a, list);
     }
-    try out.print(a, ",\"strong\":{},\"private\":{},\"parent\":{d},\"rid\":{d},\"created\":{d},\"updated\":{d},\"ended\":{d},\"steps\":{d},\"told\":{},\"follow\":{},\"outside\":", .{ s.strong, s.private, s.parent, s.rid, s.created, s.updated, s.ended, s.steps, s.told, s.follow });
+    try out.print(a, ",\"strong\":{},\"private\":{},\"parent\":{d},\"rid\":{d},\"created\":{d},\"updated\":{d},\"ended\":{d},\"steps\":{d},\"told\":{},\"follow\":{},\"race\":{d},\"changed\":{d},\"changed_bytes\":{d},\"outside\":", .{ s.strong, s.private, s.parent, s.rid, s.created, s.updated, s.ended, s.steps, s.told, s.follow, s.race, s.changed, s.changed_bytes });
     try strings(&out, a, s.outside);
     try out.appendSlice(a, "}\n");
     return out.items;
@@ -141,6 +153,12 @@ pub fn parseState(a: Allocator, text: []const u8) ?State {
     s.told = jv.boolean(jv.get(v, "told")) orelse false;
     s.session = jv.str(jv.get(v, "session")) orelse "";
     s.follow = jv.boolean(jv.get(v, "follow")) orelse false;
+    s.race = @intCast(@min(nonNegative(jv.get(v, "race")), std.math.maxInt(u32)));
+    s.changed = @intCast(@min(nonNegative(jv.get(v, "changed")), std.math.maxInt(u32)));
+    s.changed_bytes = @intCast(nonNegative(jv.get(v, "changed_bytes")));
+    s.copy = jv.str(jv.get(v, "copy")) orelse "";
+    s.check = jv.str(jv.get(v, "check")) orelse "";
+    s.usage = jv.str(jv.get(v, "usage")) orelse "";
     s.outside = (stringsOf(a, jv.get(v, "outside")) catch return null) orelse &.{};
     return s;
 }

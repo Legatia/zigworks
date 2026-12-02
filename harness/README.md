@@ -2850,6 +2850,46 @@ not check.
   sandboxed worker: in the sandbox of the first definition that names
   it).
 
+### Races: one task, several workers, you keep one
+
+The agent can give one task to two to four definitions at once
+(`delegate` with `race: ["claude", "codex"]`). Each does it as a job of
+its own, in its own copy of the workspace, and none sees the others.
+This is for a task where it is cheaper to compare several results than
+to argue about which worker would do it best.
+
+- **What you get.** When every job of the race has ended, the agent is
+  told once, with the jobs side by side, and tells you how they
+  compare. `/race N` shows the same lines:
+
+      Race 3: one task given to 2 definitions.
+      Task: make the importer read the new export format
+      - job 3 [claude] completed; changed 4 files (9120 bytes); check passed; calls 31, tokens 48210, cost 0.4100 USD; ended 212 s after it was given
+      - job 4 [codex] completed; changed 2 files (3077 bytes); check failed; calls 12, tokens 20114, cost 0.1200 USD; ended 95 s after it was given
+
+  The counts and the cost are the worker's own, as it reports them; a
+  worker that reports none shows zeros.
+- **The check.** If the definitions' environment has a `check` line
+  (environments.ini), harness runs it in each job's copy after the
+  worker ended and the line says passed or failed. This holds for every
+  worker's job now, not only in a race. A race without a check still
+  compares the size of the changes, the cost and the reports.
+- **Keeping one.** Nothing changes in the workspace until you choose.
+  Each job that changed files has an inbox item (Show, Apply, Drop).
+  **Apply on one of them, or `/race keep N JOB`, keeps that job's
+  changes and drops the other jobs' copies**; their items are
+  withdrawn. `apply = check` never applies a worker's changes by
+  itself, in a race or outside one, even when the check passed: what
+  another harness wrote waits for your look. Drop on one item drops
+  only that copy.
+- **Limits.** A race counts as that many jobs: `[jobs] at_once` and
+  each definition's `parallel` hold as for any job, so four workers may
+  not all run at the same moment. `/job stop N` ends one of them; the
+  race is told of when the rest have ended. Definitions of harness's own
+  helpers can be raced too; they change no files, so only their reports
+  are compared. The lines of a race from a private conversation show no
+  task and no reasons.
+
 ### Workers in a den: an agent that is already running
 
 A worker can also be an agent that runs somewhere already, on this
