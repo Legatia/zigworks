@@ -50,8 +50,8 @@
       <div class="figure"><canvas class="head" data-head aria-hidden="true"></canvas></div>
     </div>
     <dl class="evidence">
-      <div><dt>16</dt><dd>open-source projects, 5 with tagged releases</dd></div>
-      <div><dt>1,719</dt><dd>unit tests on harness, and 183 end-to-end checks, on macOS, Linux and Windows</dd></div>
+      <div><dt>17</dt><dd>open-source projects, 5 with tagged releases</dd></div>
+      <div><dt>1,762</dt><dd>unit tests on harness, and 204 end-to-end checks, on macOS, Linux and Windows</dd></div>
       <div><dt>12 to 160 ms</dt><dd>trigrep searching the Linux kernel, against ripgrep's 1.4 s</dd></div>
       <div><dt>8 MB</dt><dd>harness, the whole agent, as one program</dd></div>
     </dl>
@@ -71,7 +71,7 @@
     <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
     <h2>Research programme</h2>
     <p class="intro">Each line is a question and what we have built so far to answer it.</p>
-    <p class="legend"><span class="st rel">released</span> a tagged build <span class="st">source</span> in the repository, built from source</p>
+    <p class="legend"><span class="st rel">released</span> a tagged build <span class="st">source</span> in the repository, built from source <span class="st open">in review</span> built on a branch, not merged yet</p>
     <div class="lines">
       <article class="line" id="r-operation">
         <h3>Machine operation</h3>
@@ -85,10 +85,18 @@
       </article>
       <article class="line" id="r-authority">
         <h3>Delegated authority</h3>
-        <div><p class="q">An agent's power should be exactly what its owner granted, and checkable afterwards.</p><p>Every action through one gate and into one log. Keys the agent uses and never sees. Approval as one tap, and limits on how much and how often.</p></div>
+        <div><p class="q">An agent's power should be exactly what its owner granted, and checkable afterwards.</p><p>Every action through one gate and into one log. Keys the agent uses and never sees. Approval as one tap, and limits on how much and how often. A check tries the calls a hostile page would ask for against your own rules, and names the line that lets one through.</p></div>
         <ul class="arts">
           <li><a href="https://github.com/Legatia/zigworks/tree/main/harness">harness: the gate and the log</a><span class="st rel">released 0.4.1</span></li>
+          <li><a href="https://github.com/Legatia/zigworks/blob/main/harness/README.md#your-own-settings-harness-audit">harness audit: your rules against hostile calls</a><span class="st ">source</span></li>
           <li><a href="https://github.com/Legatia/zigworks/tree/main/keygate">keygate</a><span class="st ">source</span></li>
+        </ul>
+      </article>
+      <article class="line" id="r-orchestration">
+        <h3>Orchestration</h3>
+        <div><p class="q">Other agents should work for yours, under the same gate.</p><p>You talk to one agent. It hands long jobs to helpers and to outside coding agents signed in with their own accounts. Each works in a copy of your files, several can be given the same task and compared, and nothing lands until you apply it.</p></div>
+        <ul class="arts">
+          <li><a href="https://github.com/Legatia/zigworks/pull/14">harness: jobs, workers and races</a><span class="st open">in review</span></li>
         </ul>
       </article>
       <article class="line" id="r-local">
@@ -100,7 +108,7 @@
       </article>
       <article class="line" id="r-world">
         <h3>The physical world</h3>
-        <div><p class="q">Locks, valves, cars and money, within limits a person set.</p><p>Tools that name each device and what may be done to it, ask a person before anything that can't be undone, and read the result back.</p></div>
+        <div><p class="q">Locks, valves, cars, money and accounts, within limits a person set.</p><p>Tools that name each device, account and what may be done to it, ask a person before anything that can't be undone, and read the result back.</p></div>
         <ul class="arts">
           <li><a href="https://github.com/Legatia/zigworks/tree/main/homemcp">homemcp</a><span class="st ">source</span></li>
           <li><a href="https://github.com/Legatia/zigworks/tree/main/carcloud">carcloud</a><span class="st ">source</span></li>
@@ -110,6 +118,7 @@
           <li><a href="https://github.com/Legatia/zigworks/tree/main/paymcp">paymcp</a><span class="st ">source</span></li>
           <li><a href="https://github.com/Legatia/zigworks/tree/main/blemcp">blemcp</a><span class="st ">source</span></li>
           <li><a href="https://github.com/Legatia/zigworks/tree/main/smsmcp">smsmcp</a><span class="st ">source</span></li>
+          <li><a href="https://github.com/Legatia/zigworks/tree/main/xmcp">xmcp</a><span class="st ">source</span></li>
         </ul>
       </article>
       <article class="line" id="r-presence">
@@ -152,7 +161,7 @@
       </tbody>
     </table>
     </div>
-    <p class="fine">Eleven more projects are in the <a href="https://github.com/Legatia/zigworks">repository</a> and build from source. Everything is MIT licensed and written in Zig.</p>
+    <p class="fine">Twelve more projects are in the <a href="https://github.com/Legatia/zigworks">repository</a> and build from source. Everything is MIT licensed and written in Zig.</p>
   </section>
 
   <section class="frame block" id="next">
@@ -221,6 +230,7 @@
       <div><dt>Standing work</dt><dd>Scheduled tasks, triggers on feeds, pages, folders and MCP servers, and workflows that wait for a time, an event or your approval.</dd></div>
       <div><dt>Memory</dt><dd>Remembers what you bring up, keeps summaries by day, week and month, and can search every earlier turn. Quiet hours hold what isn't urgent for a digest.</dd></div>
       <div><dt>Household</dt><dd>People you add can ask it too, in their own chat or a group, within what you allow.</dd></div>
+      <div><dt>Services</dt><dd>Connects by name to 67 services, among them GitHub, Notion, Linear, Gmail and Google Calendar. Their reads run without a question until the agent has read text from elsewhere; everything else asks. <span class="st">source, after 0.4.1</span></dd></div>
       <div><dt>Other agents</dt><dd>Uses MCP servers and saved skills, and is an MCP server itself for agents such as Claude Code and Hermes.</dd></div>
     </dl>
   </section>
@@ -235,6 +245,7 @@
         <li><b>Models</b>Your own key for Anthropic, OpenAI, OpenRouter or OpenCode Zen, any gateway in their formats, or a local server such as Ollama.</li>
         <li><b>Keys</b>Kept in the macOS Keychain, the Windows Credential Manager, or a file only you can read.</li>
         <li><b>What it is</b>The agent and each helper are files you can read and change.</li>
+        <li><b>Your own rules</b><code>harness audit</code> puts the calls a hostile page would ask for to the gate as your rules set it, and lists any that would run without asking. <span class="st">source, after 0.4.1</span></li>
       </ul>
       <p class="warn">Your messages, and what is read to answer them, are sent to the model provider you choose. Voice notes are sent to the transcription provider you set.</p>
     </div>
