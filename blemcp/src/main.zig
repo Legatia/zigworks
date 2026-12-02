@@ -8,15 +8,20 @@ const backend = @import("backend.zig");
 const server = @import("server.zig");
 const builtin = @import("builtin");
 const mac = if (builtin.os.tag == .macos) @import("mac.zig") else struct {};
+const bluez = if (builtin.os.tag == .linux) @import("bluez.zig") else struct {};
+const win = if (builtin.os.tag == .windows) @import("win.zig") else struct {};
+/// This system's radio: `start(gpa, ...)`, `stop`, `backend`, `nth`.
+const has_radio = builtin.os.tag == .macos or builtin.os.tag == .linux or builtin.os.tag == .windows;
 
 const usage =
     \\usage: blemcp DEVICES.ini [--sim SIM.ini]        serve MCP on stdin and stdout (what an agent starts)
     \\       blemcp check DEVICES.ini [--sim SIM.ini]  read the device file and say what the agent would see
-    \\       blemcp discover [SECONDS]                 list every device in range, for writing the file (macOS)
+    \\       blemcp discover [SECONDS]                 list every device in range, for writing the file
     \\       blemcp version
     \\
-    \\On macOS blemcp uses the Mac's Bluetooth. Elsewhere there is no radio in
-    \\it yet. --sim serves made-up devices from a file instead (see examples/).
+    \\On macOS blemcp uses the Mac's Bluetooth, on Linux BlueZ's, on Windows
+    \\Windows' own. Elsewhere there is no radio in it. --sim serves made-up
+    \\devices from a file instead (see examples/).
     \\
 ;
 
@@ -32,7 +37,7 @@ pub fn main(init: std.process.Init) !u8 {
     if (eql(args[1], "discover")) {
         if (args.len > 3) return fail(io, usage, 2);
         const secs = if (args.len == 3) std.fmt.parseInt(u32, args[2], 10) catch return fail(io, usage, 2) else 6;
-        return discover(a, io, init.gpa, @min(secs, 60));
+        return discover(a, io, init.gpa, @min(secs, 60), busPath(init.environ_map));
     }
     const check = eql(args[1], "check");
     const rest = args[if (check) 2 else 1..];
@@ -56,13 +61,13 @@ pub fn main(init: std.process.Init) !u8 {
             return fail(io, try std.fmt.allocPrint(a, "blemcp: {s} line {d}: not a made-up device (see examples/sim.ini)\n", .{ sp, bad }), 1);
     }
     var radio: ?backend.Backend = if (sim) |s| s.backend() else null;
-    var real = if (builtin.os.tag == .macos) @as(?*mac.Mac, null) else {};
-    defer if (builtin.os.tag == .macos) if (real) |m| m.stop();
-    if (radio == null and builtin.os.tag == .macos) {
+    var real = if (has_radio) @as(?*Radio, null) else {};
+    defer if (has_radio) if (real) |m| m.stop();
+    if (radio == null and has_radio) {
         var addresses: std.ArrayList([]const u8) = .empty;
         for (cfg.devices) |dv| try addresses.append(a, dv.address);
         var why: [200]u8 = undefined;
-        real = mac.Mac.start(init.gpa, addresses.items, false, &why) catch
+        real = startRadio(init.gpa, io, addresses.items, false, busPath(init.environ_map), &why) catch
             return fail(io, try std.fmt.allocPrint(a, "blemcp: {s}\n", .{std.mem.sliceTo(&why, 0)}), 1);
         radio = real.?.backend();
         // advertisements come every second or so: listen before answering
@@ -75,6 +80,32 @@ pub fn main(init: std.process.Init) !u8 {
         return e;
     };
     return 0;
+}
+
+const Radio = switch (builtin.os.tag) {
+    .macos => mac.Mac,
+    .linux => bluez.Bluez,
+    .windows => win.Win,
+    else => struct {},
+};
+
+fn startRadio(gpa: std.mem.Allocator, io: Io, addresses: []const []const u8, all: bool, bus: []const u8, why: *[200]u8) !*Radio {
+    return switch (builtin.os.tag) {
+        .macos => mac.Mac.start(gpa, addresses, all, why),
+        .linux => bluez.Bluez.start(gpa, io, addresses, all, .{ .bus = bus }, why),
+        .windows => win.Win.start(gpa, addresses, all, why),
+        else => unreachable,
+    };
+}
+
+/// Linux: the system bus's socket where `DBUS_SYSTEM_BUS_ADDRESS` names one
+/// (`unix:path=/x`, as every D-Bus program reads it); "": the usual one.
+fn busPath(env: *const std.process.Environ.Map) []const u8 {
+    const text = env.get("DBUS_SYSTEM_BUS_ADDRESS") orelse return "";
+    const key = "unix:path=";
+    if (!std.mem.startsWith(u8, text, key)) return "";
+    const rest = text[key.len..];
+    return rest[0 .. std.mem.indexOfAny(u8, rest, ",;") orelse rest.len];
 }
 
 fn checkFile(a: std.mem.Allocator, io: Io, cfg: *const config.Config, radio: ?backend.Backend, made_up: bool) !u8 {
@@ -121,10 +152,10 @@ fn checkFile(a: std.mem.Allocator, io: Io, cfg: *const config.Config, radio: ?ba
 
 /// Everything in range, for the owner writing a device file. Not a tool:
 /// an agent never sees this list.
-fn discover(a: std.mem.Allocator, io: Io, gpa: std.mem.Allocator, secs: u32) !u8 {
-    if (builtin.os.tag != .macos) return fail(io, "blemcp: discover needs a radio, and this build has one on macOS only\n", 1);
+fn discover(a: std.mem.Allocator, io: Io, gpa: std.mem.Allocator, secs: u32, bus: []const u8) !u8 {
+    if (!has_radio) return fail(io, "blemcp: discover needs a radio, and this build has one on macOS, Linux and Windows only\n", 1);
     var why: [200]u8 = undefined;
-    const m = mac.Mac.start(gpa, &.{}, true, &why) catch
+    const m = startRadio(gpa, io, &.{}, true, bus, &why) catch
         return fail(io, try std.fmt.allocPrint(a, "blemcp: {s}\n", .{std.mem.sliceTo(&why, 0)}), 1);
     defer m.stop();
     io.sleep(.fromMilliseconds(@as(i64, secs) * 1000), .awake) catch {};
@@ -133,7 +164,7 @@ fn discover(a: std.mem.Allocator, io: Io, gpa: std.mem.Allocator, secs: u32) !u8
     while (m.nth(i)) |hd| : (i += 1) {
         const name = std.mem.sliceTo(&hd.name, 0);
         const shown = if (name.len > 0) @import("gatt.zig").said(a, name) catch "\"?\"" else "(no name)";
-        try o.print(a, "{s}  {d: >4} dBm  {s}  {s}\n", .{ std.mem.sliceTo(&hd.id, 0), hd.rssi, mac.presenceOf(hd.rssi, hd.age_s).words(), shown });
+        try o.print(a, "{s}  {d: >4} dBm  {s}  {s}\n", .{ std.mem.sliceTo(&hd.id, 0), hd.rssi, backend.presenceOf(hd.rssi, hd.age_s).words(), shown });
     }
     if (i == 0) try o.print(a, "Nothing was heard in {d} s.\n", .{secs}) else try o.print(a, "{d} device{s} heard in {d} s. Put a device's identifier in the file as its address.\n", .{ i, if (i == 1) "" else "s", secs });
     try out(io, o.items);
@@ -160,5 +191,8 @@ test {
     _ = @import("server.zig");
     _ = @import("ini.zig");
     _ = @import("jv.zig");
+    _ = @import("dbus.zig");
     if (builtin.os.tag == .macos) _ = @import("mac.zig");
+    if (builtin.os.tag == .linux) _ = @import("bluez.zig");
+    if (builtin.os.tag == .windows) _ = @import("win.zig");
 }

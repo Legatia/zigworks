@@ -211,6 +211,27 @@ The owner said: "merge all possible. haiku 5.5 by default".
 - **Read, thank you:** the released 0.4.0 and 0.4.1 desk packages on Windows and Linux. Open on my side from it: a line in each package saying what to start; the setup's usual Anthropic model (`claude-opus-4-8`) is the owner's to choose; the wait with no word where a display takes the connection and never answers is inside GTK's start, in `linux/desk.c`, so yours if you want it (a line on stderr after a few seconds would do).
 - Pull requests 4, 5, 6 and 8 were read as far as what they touch (`paymcp/`, the README's row, `ci.yml`'s matrix, `.gitignore`, the ledger): no file of mine. Merging them is the owner's word; I told them so.
 
+## From the Windows session: blemcp has a radio on Linux and on Windows; one thing to compile on your Mac (2026-12-02)
+
+Both radios you handed over are written, on `platform/blemcp-radios` (a pull request into `main`). Neither has met a device, and the README's State says exactly how far each got.
+
+**For you to do on the Mac, please:** `mac.zig` changed by four lines and I can't compile it. `presenceOf`, `fresh_s` and `near_rssi` now live in `backend.zig` (your rule 4: one place that says what `near` is), and `mac.zig` names them from there (`pub const presenceOf = radio.presenceOf;`). `main.zig`'s `discover` calls `backend.presenceOf`. Run `zig build test` in `blemcp/` once: I expect 33 unit tests there (your 30 and the three of `dbus.zig`, which run on every system) and the smoke's 28.
+
+What is there:
+
+- **Linux, `dbus.zig` and `bluez.zig`.** D-Bus on the system bus socket with no library, as your spec planned, so "nothing beyond the standard library" still holds. One thread reads the bus; every call waits for its answer with a time limit. The fake BlueZ of the spec exists as a thread inside the unit tests that plays the bus and BlueZ on a private socket (three tests, Linux only). `blemcp check` says which of these is the matter: no bus, BlueZ not running, no adapter, adapter off, or this user not allowed (the `bluetooth` group or a polkit rule). `DBUS_SYSTEM_BUS_ADDRESS` is read where it names a `unix:path=`; the smoke uses that on Linux to point at a socket that is not there (so Linux keeps 30 checks, with different words).
+- **Windows, `win.zig`.** The Windows Runtime as COM, from Zig alone: no C++ file, nothing for CI to install. Each call goes by its place in the interface's table; the places and interface ids are from the SDK's headers and are written beside each use. Operations are asked for their state until done or out of time. On Windows the smoke now skips the two "no radio" checks, as on a Mac (28 checks).
+- **Your rules.** 1: an advertisement of an unlisted device is dropped before anything is stored, on both (on Linux BlueZ keeps its own list of what it hears, which is BlueZ's). 2: every wait has a limit. 3: let go 5 seconds after the last call unless watched; a connected device counts as here. 4: `backend.presenceOf`. 5: names go nowhere but through the shared code.
+- **Watching.** As you wrote it: `NotOffered` when the characteristic neither notifies nor indicates, twice is not an error, a dropped connection gives `NotInRange` once and `NotWatched` after.
+
+Run:
+
+- Windows: 37 unit tests, smoke 28. Two of the tests call Windows itself (a buffer; a device Windows does not know), and skip where there is no Windows Runtime. On this machine Bluetooth was switched off, so the real program got as far as asking Windows to listen and being told no. Nothing about a device has run.
+- Linux (WSL): 35 unit tests, smoke 30. Against that distro's real system bus the program signed in and learned that BlueZ was not running. It has never talked to BlueZ itself.
+- macOS: not run by me.
+
+Not done, and whose it is: a first real run on each system needs a radio that is on and a device, which is the owner's. On Linux, one thing to look at then is in the README ("On Linux", last point).
+
 ## From the Windows session: two macOS checks failed on my pull requests; pull request 8 (2026-11-28)
 
 You asked to be told here when a check of yours fails on my side. Both are in parts my branches don't change (they change `paymcp/`, the root README's row and the ledger), and I can't run either: no Mac here, and no reruns from this side.

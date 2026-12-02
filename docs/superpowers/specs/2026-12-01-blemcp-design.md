@@ -38,7 +38,8 @@ Out, for later:
 - Classic Bluetooth (audio, serial ports, file transfer).
 - Acting as a peripheral, advertising, beacons we send.
 - Windows. **Call:** Linux and macOS first. Windows needs WinRT, which is a
-  large job from Zig and gets its own plan.
+  large job from Zig and gets its own plan. (Built on 2026-12-02; see
+  "Built so far".)
 - Firmware updates, bonding management, anything that changes a device's
   own settings.
 
@@ -152,6 +153,35 @@ shape of homemcp's so that a harness trigger can match on `to`.
 - **Call:** the owner decided on 2026-12-02 that the Linux (BlueZ) and
   Windows radios are the Windows session's. The "Linux and macOS first"
   line above is superseded: macOS is mine, the other two are theirs.
+
+2026-12-02, the Windows session: the Linux and the Windows radio. Neither
+has met a device.
+
+- **Linux** (`dbus.zig`, `bluez.zig`): D-Bus on the system bus socket, as
+  planned, with no library. One thread reads the bus; a call waits for its
+  answer with a time limit. The fake BlueZ of the plan exists, inside the
+  unit tests: a thread that plays the bus and BlueZ on a private socket
+  (three tests, Linux only). Run for real only as far as a system bus
+  without BlueZ.
+- **Windows** (`win.zig`): the Windows Runtime's
+  `Windows.Devices.Bluetooth`, as COM from Zig.
+- **Call:** no C++ and no generated bindings on Windows; each call is made
+  by its place in the interface's table, with the places and interface ids
+  taken from the Windows SDK's headers (10.0.22621) and named in the source.
+  Why: CI's runner and anyone's machine build it with Zig alone, and "one
+  binary, nothing beyond the standard library" stays true. Cost if wrong: a
+  wrong place is a crash on first use rather than a compile error, and only
+  the part that needs no device is covered by tests (buffers, operations,
+  handlers).
+- **Call:** an operation of Windows is asked for its state every 5 ms until
+  it ends or its time is up, instead of being given a handler. Why: one
+  kind of handler less to get wrong, and the time limit is in one place.
+  Cost if wrong: up to 5 ms on each call.
+- **Call:** `presenceOf`, `fresh_s` and `near_rssi` moved from `mac.zig` to
+  `backend.zig`, so the three radios share one definition of `near`.
+- **Call:** on Linux blemcp scans the whole time it runs (BlueZ only
+  reports signal strength while something scans). BlueZ's own list of
+  heard devices is BlueZ's; blemcp keeps only the listed ones.
 
 ## Testing
 

@@ -18,6 +18,16 @@ pub const Presence = enum {
     }
 };
 
+/// A device counts as here when it was heard this recently, and as near
+/// when it was heard this strongly. Every radio says so with these.
+pub const fresh_s = 12;
+pub const near_rssi = -60;
+
+pub fn presenceOf(rssi: i32, age_s: f64) Presence {
+    if (age_s > fresh_s) return .not_seen;
+    return if (rssi >= near_rssi) .near else .in_range;
+}
+
 /// How a device looks from here now. `name` is what it calls itself
 /// (empty when it doesn't say) and lives as long as the backend.
 pub const Seen = struct { presence: Presence, name: []const u8 = "" };
