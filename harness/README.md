@@ -3134,7 +3134,7 @@ not) signs in with OAuth as MCP's authorization spec says: harness asks
 the server where its sign-in is, registers itself with the authorization
 server (unless `client_id =` names a client registered beforehand) and
 prints a link; it does not open it. Open the link in a browser on this
-machine within 5 minutes: the authorization server sends the browser back
+machine within 15 minutes: the authorization server sends the browser back
 to `http://127.0.0.1:PORT/callback`, where harness takes that one answer
 and exchanges its code (PKCE S256, a state, the server as the resource).
 `scope =` asks for other scopes than the server names.
@@ -3160,6 +3160,57 @@ to list theirs, then stopped).
 
 Not built: client-credential and device sign-ins, signing in from a
 conversation, a stored secret sent in another header than Authorization.
+
+### Connectors: the directory
+
+```
+$ harness connect                  # the directory, and what is set up already
+$ harness connect notion           # into mcp.ini, and signed in at once
+$ harness connect mine --url https://mcp.example.com/mcp [--sign-in oauth|token|none]
+$ harness disconnect notion        # out of mcp.ini, the sign-in forgotten
+```
+
+harness carries a directory of services that run an MCP server of their
+own (`src/connectors.ini`): Atlassian, Airtable, Canva, ClickUp, Dropbox,
+Figma, GitHub, GitLab, Intercom, Linear, monday.com, Netlify, Notion,
+Sentry, Supabase, Todoist, Vercel, Webflow, Wix and Zapier, and five that
+need no sign-in (Cloudflare's docs, Context7, DeepWiki, Exa, Hugging
+Face). Each address and its sign-in were checked on 2026-11-30. `harness
+connect NAME` writes the service's section into mcp.ini (under a comment
+saying where it came from) and signs in as `harness mcp login` does: the
+link is printed, you open it, the tokens go to the secret store. GitHub
+takes a token you make instead (it says where, and the one `harness
+secret add github` to store it). `--url` adds a service the directory
+lacks, as Claude's custom connectors do. A name mcp.ini has already is
+refused, and mcp.ini is left as it was. `harness disconnect NAME` takes
+the section out and forgets its sign-in; a token you stored with `harness
+secret add` stays, and the service may still list harness among the apps
+you allowed (take it off there too). A running harness picks either up
+at `/reload`.
+
+Not in the directory yet: services that move money (harness's money work
+waits), and Slack, Asana, HubSpot and Box, whose sign-in needs an app you
+register with them first.
+
+### Reads that ask no one: `reads =`
+
+```ini
+[notion]
+url = https://mcp.notion.com/mcp
+login = oauth
+reads = hints                       ; the tools the server marks read-only
+; reads = get_*, list_*, search_*   ; or tools named so (* for any characters)
+; reads = none                      ; the default: every tool asks
+```
+
+A tool counted as a read runs without a question **in a run you
+watch**. A run nobody watches (schedules, triggers, workflows) still
+needs an `allow mcp` line, as before; an `ask` or `deny` line in rules
+decides first, and a money tool is never a read. `hints` takes the
+server's own `readOnlyHint` (and not `destructiveHint`) at face value:
+the directory's entries say `reads = hints`, a server you add with
+`--url` gets no `reads =` line. `harness mcp list` marks the tools that
+count as reads with `(read)`.
 
 ### Money
 
@@ -4388,7 +4439,7 @@ CLI: `init [--butler]`, `secret add|rm|list`, `login add|list|rm`, `pair`, `run`
 `task run NAME`, `trigger list|test|run`, `workflow list|check|start|stop`,
 `memory [list|pin|unpin|forget ID]`, `people list|show|import`,
 `snapshot list|take|changes|restore`, `undo RUN`, `env list|check|rm|key`,
-`agent list|show|rm`, `mcp list|login|logout`, `log verify|tail|runs|session|search`, `inbox [--json]`,
+`agent list|show|rm`, `mcp list|login|logout`, `connect [NAME]`, `disconnect NAME`, `log verify|tail|runs|session|search`, `inbox [--json]`,
 `app list|approve|rm|fork|versions|revert`, `import hermes`, `skill add|list|show|update|rm`, `avatar check NAME`,
 `stop`, `open`, `autostart on|off`, `health`, `doctor`, `report`, `version`. `--home DIR` may come anywhere on
 the line; arguments a command does not take are refused. `health` exits 0

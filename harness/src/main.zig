@@ -19,6 +19,7 @@ const folders = @import("folders.zig");
 const inbox_mod = @import("inbox.zig");
 const model = @import("model.zig");
 const oauth = @import("oauth.zig");
+const connectors = @import("connectors.zig");
 const scrub = @import("scrub.zig");
 const undo_mod = @import("undo.zig");
 const doctor = @import("doctor.zig");
@@ -94,6 +95,11 @@ const usage =
     \\  mcp list                   the MCP servers in mcp.ini: kind, sign-in and tools
     \\  mcp login NAME             sign in to a server with login = oauth (prints a link)
     \\  mcp logout NAME            forget a server's sign-in
+    \\  connect [NAME]             the directory of services to connect; one set up in
+    \\                             mcp.ini and signed in to (its reads then ask no one)
+    \\  connect NAME --url URL [--sign-in oauth|token|none]
+    \\                             a service the directory lacks
+    \\  disconnect NAME            take a server out of mcp.ini and forget its sign-in
     \\  inbox [--json]             what waits for you (--json: every item kept, format v1)
     \\  health                     exit 0 if `harness run` is running and recent
     \\  doctor                     a line per piece (harness run, the bot, the model, the
@@ -436,7 +442,7 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     }
     const cmd = args[0];
     const rest = args[1..];
-    inline for (.{ "secret", "login", "run", "chat", "brief", "task", "memory", "people", "snapshot", "undo", "env", "app", "agent", "trigger", "workflow", "mcp", "doctor", "report", "import" }) |c| if (eql(cmd, c)) {
+    inline for (.{ "secret", "login", "run", "chat", "brief", "task", "memory", "people", "snapshot", "undo", "env", "app", "agent", "trigger", "workflow", "mcp", "connect", "disconnect", "doctor", "report", "import" }) |c| if (eql(cmd, c)) {
         app.prepareStore() catch |e| {
             complain("can't tell where the secrets of {s} are kept: {s} (state/store-id)", .{ app.home, @errorName(e) });
             return .failed;
@@ -464,6 +470,8 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     if (eql(cmd, "trigger")) return triggerCmd(app, rest);
     if (eql(cmd, "workflow")) return workflowCmd(app, rest);
     if (eql(cmd, "mcp")) return mcpCmd(app, rest);
+    if (eql(cmd, "connect")) return connectCmd(app, rest);
+    if (eql(cmd, "disconnect")) return disconnectCmd(app, rest[0]);
     if (eql(cmd, "log")) return logCmd(app, rest);
     if (eql(cmd, "app")) return appCmd(app, rest);
     if (eql(cmd, "inbox")) return inboxCmd(app, rest);
@@ -1928,6 +1936,17 @@ fn mcpCmd(app: *App, args: []const []const u8) !Exit {
         complain("{s} does not sign in: set login = oauth in [{s}] in mcp.ini", .{ name, name });
         return .failed;
     }
+    return if (try signIn(app, sc)) .ok else .failed;
+}
+
+/// Signs in to the server of `sc` (login = oauth) as MCP's authorization
+/// spec says, printing the link, and keeps the tokens as `mcp-NAME`;
+/// false when that failed (said).
+fn signIn(app: *App, sc: mcp.ServerConfig) !bool {
+    const s = app.store();
+    const name = sc.name;
+    var nb: [40]u8 = undefined;
+    const secret = mcp.signinSecret(&nb, name);
     var show: LinkShow = .{ .app = app, .name = name };
     var said: []const u8 = "";
     const tokens = oauth.login(app.gpa, app.io, app.arena, .{
@@ -1939,13 +1958,184 @@ fn mcpCmd(app: *App, args: []const []const u8) !Exit {
         .link = .{ .ctx = &show, .f = LinkShow.f },
     }, &said) catch |e| {
         complain("{s}", .{if (said.len > 0) said else @errorName(e)});
-        return .failed;
+        return false;
     };
     oauth.save(app.io, app.gpa, s, secret, tokens) catch |e| {
         complain("could not keep the sign-in in {s}: {s}", .{ s.describe(), @errorName(e) });
-        return .failed;
+        return false;
     };
     try outPrint(app.io, "Signed in to {s}. Its tokens are kept as the secret {s} ({s}).\nA harness that is running takes them at its next request to {s}; /reload starts {s} if it did not start.\n", .{ name, secret, s.describe(), name, name });
+    return true;
+}
+
+const connect_usage = "usage: harness connect | connect NAME | connect NAME --url URL [--sign-in oauth|token|none]";
+
+const ConnectArgs = struct {
+    /// "": the directory's list.
+    name: []const u8 = "",
+    /// A service the directory lacks: its address.
+    url: []const u8 = "",
+    sign_in: connectors.SignIn = .oauth,
+};
+
+fn connectArgs(rest: []const []const u8) ?ConnectArgs {
+    if (rest.len == 0) return .{};
+    // an option is never a name
+    if (!mcp.validName(rest[0]) or rest[0][0] == '-') return null;
+    var out: ConnectArgs = .{ .name = rest[0] };
+    var sign_in_given = false;
+    var i: usize = 1;
+    while (i < rest.len) : (i += 2) {
+        if (i + 1 >= rest.len) return null;
+        if (eql(rest[i], "--url") and out.url.len == 0) {
+            out.url = rest[i + 1];
+        } else if (eql(rest[i], "--sign-in") and !sign_in_given) {
+            out.sign_in = connectors.SignIn.parse(rest[i + 1]) orelse return null;
+            sign_in_given = true;
+        } else return null;
+    }
+    // --sign-in is for a service named by its address
+    if (sign_in_given and out.url.len == 0) return null;
+    return out;
+}
+
+/// `harness connect`: the directory, or one service set up in mcp.ini and
+/// signed in to.
+fn connectCmd(app: *App, rest: []const []const u8) !Exit {
+    const ca = connectArgs(rest).?;
+    const a = app.arena;
+    const s = app.store();
+    const p = try std.fs.path.join(a, &.{ app.home, "mcp.ini" });
+    const current: []const u8 = Io.Dir.cwd().readFileAlloc(app.io, p, a, .limited(1 << 20)) catch |e| switch (e) {
+        error.FileNotFound => "",
+        else => return e,
+    };
+    const cfgs = mcp.parseConfig(a, current) catch {
+        const why = (core_mod.parseProblem(a, "mcp.ini", current, mcp.parseConfig) catch null) orelse "mcp.ini has an error";
+        complain("{s} (fix it first: connect adds to it)", .{why});
+        return .failed;
+    };
+    const entries = try connectors.all(a);
+    if (ca.name.len == 0) {
+        try outAll(app.io, try connectListText(a, app.io, s, entries, cfgs));
+        return .ok;
+    }
+    for (cfgs) |c| if (eql(c.name, ca.name)) {
+        complain("{s} is in mcp.ini already: harness mcp login {s} signs in again, harness disconnect {s} takes it out", .{ ca.name, ca.name, ca.name });
+        return .failed;
+    };
+    const entry: connectors.Entry = if (ca.url.len > 0) .{ .name = ca.name, .title = ca.name, .url = ca.url, .sign_in = ca.sign_in } else connectors.find(entries, ca.name) orelse {
+        complain("{s} is not in harness's directory (harness connect lists it); a service it lacks: harness connect {s} --url URL", .{ ca.name, ca.name });
+        return .failed;
+    };
+    const from = if (ca.url.len > 0)
+        try std.fmt.allocPrint(a, "added with harness connect {s} --url", .{ca.name})
+    else
+        try std.fmt.allocPrint(a, "from harness's directory: harness connect {s}", .{ca.name});
+    const sec = try connectors.section(a, entry.name, entry.url, entry.sign_in, entry.reads, from);
+    // the section is read as harness reads mcp.ini before it is written
+    const cfg = blk: {
+        const got = mcp.parseConfig(a, sec) catch |e| {
+            complain("{s}: {s}", .{ ca.name, mcp.configReason(e) orelse "not a server harness can reach" });
+            return .failed;
+        };
+        break :blk got[0];
+    };
+    const next = try connectors.appended(a, current, sec);
+    _ = mcp.parseConfig(a, next) catch {
+        complain("mcp.ini would not read with {s} in it; it is as it was", .{ca.name});
+        return .failed;
+    };
+    util.writeReplace(app.io, p, next) catch |e| {
+        complain("could not write {s}: {s}", .{ p, @errorName(e) });
+        return .failed;
+    };
+    try outPrint(app.io, "{s} is in mcp.ini ([{s}], {s}).\n", .{ entry.title, ca.name, entry.url });
+    const ok = switch (entry.sign_in) {
+        .oauth => blk: {
+            const signed = try signIn(app, cfg);
+            if (!signed) try outPrint(app.io, "Not signed in: [{s}] stays in mcp.ini. Sign in later with: harness mcp login {s}\n", .{ ca.name, ca.name });
+            break :blk signed;
+        },
+        .token => blk: {
+            const help = if (entry.token_help.len > 0) entry.token_help else "a token from the service";
+            try outPrint(app.io, "It takes a token: make {s}, then store it (it is asked for, not shown):\n  harness secret add {s}\n", .{ help, ca.name });
+            break :blk true;
+        },
+        .none => true,
+    };
+    if (entry.reads.len > 0)
+        try outAll(app.io, "Its tools that only read (as the service marks them) run without a question when you are there; the others ask. harness mcp list shows which.\n")
+    else
+        try outAll(app.io, "Each of its tools asks before it runs (reads = in its section names those that only read).\n");
+    try outAll(app.io, "A running harness takes it at /reload.\n");
+    return if (ok) .ok else .failed;
+}
+
+/// The directory, a line each, with what is set up already.
+fn connectListText(a: std.mem.Allocator, io: Io, s: store_mod.Store, entries: []const connectors.Entry, cfgs: []const mcp.ServerConfig) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var width: usize = 0;
+    for (entries) |e| width = @max(width, e.name.len);
+    for (entries) |e| {
+        try out.print(a, "{s}", .{e.name});
+        for (e.name.len..width + 2) |_| try out.append(a, ' ');
+        try out.print(a, "{s}: {s}", .{ e.title, e.about });
+        const cfg = for (cfgs) |c| {
+            if (eql(c.name, e.name)) break c;
+        } else null;
+        if (cfg) |c| {
+            const state: []const u8 = switch (mcp.kindOf(c)) {
+                .signin => blk: {
+                    var nb: [40]u8 = undefined;
+                    const there = (oauth.load(io, a, s, mcp.signinSecret(&nb, c.name)) catch null) != null;
+                    break :blk if (there) "connected, signed in" else "in mcp.ini, not signed in: harness mcp login NAME";
+                },
+                .token => if ((s.get(io, a, c.token) catch null) != null) "connected, token stored" else "in mcp.ini, token not stored: harness secret add NAME",
+                else => "connected",
+            };
+            const said = try std.mem.replaceOwned(u8, a, state, "NAME", if (mcp.kindOf(c) == .token) c.token else c.name);
+            try out.print(a, " [{s}]", .{said});
+        }
+        try out.append(a, '\n');
+    }
+    try out.appendSlice(a, "\nharness connect NAME sets one up and signs in; harness connect NAME --url URL, a service not listed.\n");
+    return out.items;
+}
+
+/// `harness disconnect NAME`: the section out of mcp.ini, the sign-in out
+/// of the key store. A token the owner stored stays (it is theirs).
+fn disconnectCmd(app: *App, name: []const u8) !Exit {
+    const a = app.arena;
+    const s = app.store();
+    const p = try std.fs.path.join(a, &.{ app.home, "mcp.ini" });
+    const current: []const u8 = Io.Dir.cwd().readFileAlloc(app.io, p, a, .limited(1 << 20)) catch |e| switch (e) {
+        error.FileNotFound => "",
+        else => return e,
+    };
+    const cfgs = mcp.parseConfig(a, current) catch &.{};
+    const cfg: ?mcp.ServerConfig = for (cfgs) |c| {
+        if (eql(c.name, name)) break c;
+    } else null;
+    const next = connectors.without(a, current, name) catch |e| switch (e) {
+        error.NotFound => {
+            complain("mcp.ini has no server {s}", .{name});
+            return .failed;
+        },
+        else => return e,
+    };
+    util.writeReplace(app.io, p, next) catch |e| {
+        complain("could not write {s}: {s}", .{ p, @errorName(e) });
+        return .failed;
+    };
+    var nb: [40]u8 = undefined;
+    const secret = mcp.signinSecret(&nb, name);
+    const gone = s.removeLong(app.io, app.gpa, secret) catch false;
+    try outPrint(app.io, "{s} is out of mcp.ini{s}.\n", .{ name, if (gone) " and its sign-in is forgotten" else "" });
+    if (cfg) |c| if (c.token.len > 0 and (s.get(app.io, a, c.token) catch null) != null)
+        try outPrint(app.io, "The token stored as {s} stays (harness secret rm {s} removes it).\n", .{ c.token, c.token });
+    if (gone) try outAll(app.io, "The service may still list harness among the apps you allowed: take it off there too.\n");
+    try outAll(app.io, "A running harness lets it go at /reload.\n");
     return .ok;
 }
 
@@ -1956,7 +2146,7 @@ const LinkShow = struct {
 
     fn f(ctx: ?*anyopaque, link: []const u8, port: u16) void {
         const ls: *LinkShow = @ptrCast(@alignCast(ctx.?));
-        outPrint(ls.app.io, "To sign in to {s}, open this link in a browser on this machine within 5 minutes:\n\n{s}\n\nNo browser here? Forward the port first (ssh -L {d}:127.0.0.1:{d} to this machine), then open the link where you are.\n", .{ ls.name, link, port, port }) catch {};
+        outPrint(ls.app.io, "To sign in to {s}, open this link in a browser on this machine within 15 minutes:\n\n{s}\n\nNo browser here? Forward the port first (ssh -L {d}:127.0.0.1:{d} to this machine), then open the link where you are.\n", .{ ls.name, link, port, port }) catch {};
     }
 };
 
@@ -2085,7 +2275,11 @@ fn mcpListText(gpa: std.mem.Allocator, a: std.mem.Allocator, io: Io, cfgs: []con
         try out.print(a, "{s} ({s}): {d} tools\n", .{ name, p.label, srv.tools().len });
         for (srv.tools()) |tl| {
             const desc = std.mem.trim(u8, tl.description[0 .. std.mem.indexOfAny(u8, tl.description, "\r\n") orelse tl.description.len], " \t");
-            try out.print(a, "  {s}/{s}{s}{s}\n", .{ name, tl.name, if (desc.len > 0) "  " else "", util.cut(desc, 100) });
+            // a read runs unasked where someone watches: shown, so it can be seen
+            const read = mcp.isRead(p.cfg, tl) and for (p.cfg.money) |m| {
+                if (eql(m, tl.name)) break false;
+            } else true;
+            try out.print(a, "  {s}/{s}{s}{s}{s}\n", .{ name, tl.name, if (read) " (read)" else "", if (desc.len > 0) "  " else "", util.cut(desc, 100) });
         }
     }
     mcp.stopAll(started.items);
@@ -2756,6 +2950,8 @@ fn badArgs(args: []const []const u8) ?[]const u8 {
     if (eql(cmd, "trigger")) return if (triggerArgsOk(rest)) null else trigger_usage;
     if (eql(cmd, "workflow")) return if (workflowArgsOk(rest)) null else workflow_usage;
     if (eql(cmd, "mcp")) return if (mcpArgsOk(rest)) null else mcp_usage;
+    if (eql(cmd, "connect")) return if (connectArgs(rest) != null) null else connect_usage;
+    if (eql(cmd, "disconnect")) return if (rest.len == 1 and mcp.validName(rest[0]) and rest[0][0] != '-') null else "usage: harness disconnect NAME";
     if (eql(cmd, "secret")) return if (secretArgs(rest) == null) secret_usage else null;
     if (eql(cmd, "snapshot")) return if (snapshotArgsOk(rest)) null else snapshot_usage;
     if (eql(cmd, "people")) return if (peopleArgsOk(rest)) null else people_usage;
@@ -3258,6 +3454,7 @@ test {
     _ = @import("mcp.zig");
     _ = @import("mcp_http.zig");
     _ = @import("oauth.zig");
+    _ = @import("connectors.zig");
     _ = @import("page.zig");
     _ = @import("totp.zig");
     _ = @import("logins.zig");
@@ -3588,6 +3785,20 @@ test "mcp_commands_take_their_arguments" {
     for ([_][]const []const u8{ &.{"mcp"}, &.{ "mcp", "list", "x" }, &.{ "mcp", "login" }, &.{ "mcp", "logout" }, &.{ "mcp", "login", "--x" }, &.{ "mcp", "login", "a", "b" }, &.{ "mcp", "login", "Bad" }, &.{ "mcp", "login", "a__b" }, &.{ "mcp", "add", "x" }, &.{ "mcp", "logout", "" } }) |line|
         try std.testing.expect(badArgs(line) != null);
     try std.testing.expect(std.mem.indexOf(u8, usage, "mcp list") != null);
+}
+
+test "connect_and_disconnect_take_their_arguments" {
+    for ([_][]const []const u8{ &.{"connect"}, &.{ "connect", "notion" }, &.{ "connect", "mine", "--url", "https://a.example/mcp" }, &.{ "connect", "mine", "--url", "https://a.example/mcp", "--sign-in", "none" }, &.{ "connect", "mine", "--sign-in", "token", "--url", "https://a.example/mcp" }, &.{ "disconnect", "notion" } }) |line| if (badArgs(line)) |why| {
+        std.debug.print("{s}: {s}\n", .{ line[0], why });
+        return error.TestUnexpectedResult;
+    };
+    for ([_][]const []const u8{ &.{ "connect", "Notion" }, &.{ "connect", "a__b" }, &.{ "connect", "notion", "extra" }, &.{ "connect", "mine", "--url" }, &.{ "connect", "mine", "--sign-in", "none" }, &.{ "connect", "mine", "--url", "u", "--sign-in", "maybe" }, &.{ "connect", "mine", "--url", "u", "--url", "v" }, &.{"disconnect"}, &.{ "disconnect", "a", "b" }, &.{ "disconnect", "--x" } }) |line|
+        try std.testing.expect(badArgs(line) != null);
+    const c = connectArgs(&.{ "mine", "--url", "https://a.example/mcp", "--sign-in", "token" }).?;
+    try std.testing.expectEqualStrings("mine", c.name);
+    try std.testing.expectEqualStrings("https://a.example/mcp", c.url);
+    try std.testing.expectEqual(connectors.SignIn.token, c.sign_in);
+    try std.testing.expect(std.mem.indexOf(u8, usage, "connect [NAME]") != null);
 }
 
 test "mcp_list_says_each_servers_kind_sign_in_and_tools" {

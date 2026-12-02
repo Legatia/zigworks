@@ -11,7 +11,7 @@
 //! 4. the owner opens a link (printed, not opened) carrying PKCE (S256), a
 //!    `state` and the `resource` (RFC 8707); the authorization server sends
 //!    the browser back to `http://127.0.0.1:PORT/callback`, a listener
-//!    that takes one sign-in and ends after 5 minutes;
+//!    that takes one sign-in and ends after 15 minutes;
 //! 5. the code is exchanged for tokens.
 //!
 //! Tokens and the client are kept in the store as secret `mcp-NAME`
@@ -367,7 +367,8 @@ pub const LoginOptions = struct {
     scope: []const u8 = "",
     link: Link,
     /// How long the listener waits for the browser.
-    wait_ms: u32 = 5 * 60 * 1000,
+    // long enough to log in to the service first (5 minutes was not, 2026-11-30)
+    wait_ms: u32 = 15 * 60 * 1000,
     /// Each request's limit.
     request_ms: u32 = 30_000,
     stop: ?*const std.atomic.Value(bool) = null,

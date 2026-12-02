@@ -1,0 +1,146 @@
+# harness: connectors, a directory and one-step connect
+
+The owner, 2026-11-30: "we should build connectors with other apps, like how
+Claude or Codex or Grok does it", then "Yes, directory first".
+
+## What the others do
+
+Claude, ChatGPT/Codex and Grok work the same way underneath:
+
+- A **directory** of services, each a remote MCP server, picked by name.
+- **One step to connect**: an OAuth sign-in in the browser, nothing typed.
+- A **custom connector** by URL for a server the directory lacks.
+- **Reads run, changes are asked** (ChatGPT's default "Important actions").
+
+harness already reaches servers at a URL, signs in with OAuth (MCP's
+authorization spec, dynamic client registration, PKCE) and keeps the
+tokens in the key store (`harness mcp login NAME`). What it lacked: the
+directory, a command that sets a server up and signs in in one go, and
+reads that don't ask.
+
+## What is built
+
+### The directory
+
+`harness/src/connectors.ini`, compiled into harness. One section a
+service:
+
+```ini
+[notion]
+title = Notion
+about = Pages and databases in your Notion workspace.
+url = https://mcp.notion.com/mcp
+sign_in = oauth          ; oauth | token | none
+reads = hints            ; which tools only read (see below)
+```
+
+`sign_in = token` entries name where the token is made (`token_help`).
+Every entry's address and sign-in were checked live on 2026-11-30, by an
+unauthenticated MCP `initialize` and the server's OAuth metadata
+(protected resource, then authorization server): each answered, and each
+`oauth` one offers dynamic client registration, which harness's sign-in
+needs. A test checks that every entry makes a valid `mcp.ini` section.
+
+25 entries: Atlassian, Airtable, Canva, ClickUp, Dropbox, Figma, GitHub,
+GitLab, Intercom, Linear, monday.com, Netlify, Notion, Sentry, Supabase,
+Todoist, Vercel, Webflow, Wix, Zapier, and five with no sign-in
+(Cloudflare's docs, Context7, DeepWiki, Exa, Hugging Face).
+
+Left out for now, because their sign-in needs an app registered with the
+service first (no dynamic registration, and harness has no setting for a
+client secret): Slack, Asana, HubSpot, Box. Left out because they move
+money: Stripe, PayPal, Square (their servers answered and offer dynamic
+registration; their tools' names, needed for `money =`, aren't known
+without signing in). GitHub is in with a token (its MCP server takes a
+personal access token), not a sign-in.
+
+### Commands
+
+- `harness connect`: the directory, each entry with whether it is set up
+  in `mcp.ini` (and signed in, for a sign-in).
+- `harness connect NAME`: appends the entry's section to `mcp.ini`
+  (under a comment saying where it came from), then, for a sign-in, signs
+  in at once as `harness mcp login` does; for a token, says the one
+  command that stores it. A section of that name already in `mcp.ini` is
+  refused, and the file is left as it was.
+- `harness connect NAME --url URL [--sign-in oauth|token|none]`: a
+  service the directory lacks (Claude's custom connector), default
+  `oauth`. Its tools ask, as before: no reads are named for it.
+- `harness disconnect NAME`: removes the section from `mcp.ini` and the
+  sign-in from the key store. A token stored with `harness secret add` is
+  the owner's and stays. The service may still hold the grant: the answer
+  says to revoke it there too.
+
+A running harness picks the change up at `/reload`.
+
+### Reads that don't ask: `reads =` in mcp.ini
+
+```ini
+reads = hints                       ; the tools the server marks read-only
+reads = get_*, list_*, search_*     ; tools named so (globs)
+reads = none                        ; the default: every tool asks
+```
+
+A tool counted as a read is allowed by default **in a run someone
+watches**; a run nobody watches (schedules, triggers, workflows) still
+needs an allow line, as before. An `ask` or `deny` line in `rules` still
+decides first. Money tools are never reads.
+
+`hints` trusts the server's own `readOnlyHint` annotation (and no
+`destructiveHint`). That is the service's word about its own tools: it
+is used only where the owner wrote `reads = hints` or connected from the
+directory, whose entries say so. `harness mcp list` marks the tools that
+count as reads, so what runs unasked can be seen.
+
+Rulings:
+
+- R1: reads are allowed in attended runs only. Why: a run nobody watches
+  reading private data was always the owner's to allow, line by line.
+  Cost if wrong: an owner who wants a schedule to read writes an allow
+  line, as packs do already.
+- R2: `hints` is the directory's default. Why: tool names aren't known
+  without signing in, and the services that publish MCP servers mark
+  their tools. Cost if wrong: a service that marks a changing tool
+  read-only gets it run unasked in a watched run; the gate's log has
+  every call, and `reads = none` turns it off.
+- R3: the four services that need a registered app are left out rather
+  than listed half-working. Cost if wrong: the owner sets them up by hand
+  with `client_id =` as before, where the service takes a public client.
+- R4: `disconnect` removes the sign-in but not a token from `secret add`.
+  Why: that one may be used elsewhere; it was stored by the owner.
+- R5: no service that moves money is in the directory. Why: the owner put
+  money work off (2026-11-26), and a payment service's tools need
+  `money =` by name, which isn't known without signing in. Cost if wrong:
+  the owner adds one with `--url` and its every tool asks, as now.
+- R7: a tool that reaches an address the model picks is not a read, even
+  when its server marks it read-only (Exa's `web_fetch_exa`): the
+  directory names such a server's reads one by one. Why: harness's own
+  `fetch` asks, and such a tool could carry what a run read to any
+  address. Seen 2026-11-30: Context7, Hugging Face, Exa and Cloudflare's
+  docs mark every tool read-only (most also `openWorldHint`, so that hint
+  can't be the line); DeepWiki marks none, so its tools ask. Cost if
+  wrong: one more question for Exa's fetch.
+- R6: a server added with `--url` gets no `reads =`. Why: nothing is
+  known about it; the owner writes the line. Cost if wrong: its reads ask
+  until then.
+
+## For the desk (the Mac session)
+
+The desk has no page for MCP servers. A Connectors page would show the
+directory (`harness connect`'s list), a Connect button that starts the
+sign-in and shows its link (the desk opens it in the browser), a
+Disconnect button, and each connected server's tools with which are
+reads. The pieces it needs are in `connectors.zig` (the directory and
+`status`) and `main.zig`'s `connectCmd`/`disconnectCmd`. Not started
+here: the desk is the Mac session's.
+
+## Not done
+
+- No sign-in was completed against a real service (that needs the
+  owner's accounts); the sign-in itself is the one `harness mcp login`
+  has, tested against harness's fake server.
+- Client ID metadata documents (CIMD), which Anthropic recommends to
+  directory servers: they need a public page for harness's client, so
+  that is the owner's decision. Seven services offer them; all of those
+  also offer dynamic registration.
+- A client secret setting, for the four left out.
