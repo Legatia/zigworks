@@ -20,13 +20,18 @@ const util = @import("util.zig");
 const jv = @import("jv.zig");
 const Io = std.Io;
 
-/// `mode`: "" or "auth" (`--acp auth`: as with `ACP_FAKE_AUTH` set).
+/// `mode`: "", "auth" (`--acp auth`: as with `ACP_FAKE_AUTH` set: no
+/// session before `authenticate` with the method `fake-login`) or
+/// "quiet" (it opens a session and says beside it that it is signed out).
 pub fn run(io: Io, gpa: std.mem.Allocator, env: *const std.process.Environ.Map, mode: []const u8) u8 {
     var buf: [1 << 20]u8 = undefined;
     var r = Io.File.stdin().reader(io, &buf);
     const out = Io.File.stdout();
     var prompts: u32 = 0;
     var next_id: u32 = 100;
+    var authed = false;
+    var session_mode: [32]u8 = undefined;
+    var session_mode_len: usize = 0;
     while (true) {
         var arena_state = std.heap.ArenaAllocator.init(gpa);
         defer arena_state.deinit();
@@ -44,9 +49,20 @@ pub fn run(io: Io, gpa: std.mem.Allocator, env: *const std.process.Environ.Map, 
         const params = jv.get(v, "params");
         if (std.mem.eql(u8, method, "initialize")) {
             const version = if (env.get("ACP_FAKE_VERSION")) |x| std.fmt.parseInt(u32, x, 10) catch 1 else 1;
-            say(io, out, a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"protocolVersion\":{d},\"agentCapabilities\":{{\"loadSession\":true,\"mcpCapabilities\":{{\"http\":true,\"sse\":false}}}},\"agentInfo\":{{\"name\":\"fake\",\"version\":\"0\"}},\"authMethods\":[]}}}}", .{ id, version });
+            say(io, out, a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"protocolVersion\":{d},\"agentCapabilities\":{{\"loadSession\":true,\"mcpCapabilities\":{{\"http\":true,\"sse\":false}}}},\"agentInfo\":{{\"name\":\"fake\",\"version\":\"0\"}},\"authMethods\":[{{\"id\":\"fake-login\",\"name\":\"Fake\"}},{{\"id\":\"fake-terminal\",\"name\":\"In a terminal\",\"type\":\"terminal\",\"args\":[],\"env\":{{}}}},{{\"id\":\"fake-key\",\"name\":\"Key\"}}]}}}}", .{ id, version });
+        } else if (std.mem.eql(u8, method, "authenticate")) {
+            if (std.mem.eql(u8, jv.str(jv.get(params, "methodId")) orelse "", "fake-login")) {
+                authed = true;
+                say(io, out, a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{}}}}", .{id});
+            } else say(io, out, a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32602,\"message\":\"no such sign-in method\"}}}}", .{id});
+        } else if (std.mem.eql(u8, method, "session/set_mode")) {
+            const m = jv.str(jv.get(params, "modeId")) orelse "";
+            session_mode_len = @min(m.len, session_mode.len);
+            @memcpy(session_mode[0..session_mode_len], m[0..session_mode_len]);
+            say(io, out, a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{}}}}", .{id});
         } else if (std.mem.eql(u8, method, "session/new")) {
-            if (env.get("ACP_FAKE_AUTH") != null or std.mem.eql(u8, mode, "auth")) {
+            if (std.mem.eql(u8, mode, "quiet")) say(io, out, a, "{{\"jsonrpc\":\"2.0\",\"method\":\"auth/status_update\",\"params\":{{\"state\":\"unauthenticated\"}}}}", .{});
+            if ((env.get("ACP_FAKE_AUTH") != null or std.mem.eql(u8, mode, "auth")) and !authed) {
                 say(io, out, a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32000,\"message\":\"Authentication required\"}}}}", .{id});
                 continue;
             }
@@ -76,6 +92,7 @@ pub fn run(io: Io, gpa: std.mem.Allocator, env: *const std.process.Environ.Map, 
                     words.appendSlice(a, "; could not write") catch {};
                 };
             }
+            if (session_mode_len > 0) words.print(a, "; mode: {s}", .{session_mode[0..session_mode_len]}) catch {};
             if (word(text, "ENV")) |name| {
                 words.print(a, "; {s}={s}", .{ name, env.get(name) orelse "(unset)" }) catch {};
             }

@@ -84,6 +84,13 @@ pub const Client = struct {
     /// What `initialize` learned.
     load_session: bool = false,
     mcp_http: bool = false,
+    /// The ids of the ways it can be signed in, as it names them, each
+    /// followed by a newline (for the owner's `auth =` line).
+    auth_methods: [512]u8 = undefined,
+    auth_methods_len: usize = 0,
+    /// It said it is not signed in (some workers open a session anyway
+    /// and only say so beside it).
+    signed_out: bool = false,
     /// The worker's words for its last refusal (an error answer).
     last_error: [512]u8 = undefined,
     last_error_len: usize = 0,
@@ -237,6 +244,8 @@ pub const Client = struct {
                     try c.answerRequest(a, m, their_id, jv.get(v, "params"), handler, sink);
                 } else if (std.mem.eql(u8, m, "session/update")) {
                     if (sink) |s| try takeUpdate(a, s, jv.get(jv.get(v, "params"), "update"), handler);
+                } else if (std.mem.eql(u8, m, "auth/status_update")) {
+                    if (jv.str(jv.at(v, &.{ "params", "state" }))) |state| c.signed_out = std.mem.eql(u8, state, "unauthenticated");
                 }
                 continue;
             }
@@ -327,6 +336,50 @@ pub const Client = struct {
         const caps = jv.get(res, "agentCapabilities");
         c.load_session = jv.boolean(jv.get(caps, "loadSession")) orelse false;
         c.mcp_http = jv.boolean(jv.at(caps, &.{ "mcpCapabilities", "http" })) orelse false;
+        c.auth_methods_len = 0;
+        for (jv.arr(jv.get(res, "authMethods")) orelse &.{}) |m| {
+            const id = jv.str(jv.get(m, "id")) orelse continue;
+            // one it runs in a terminal is the owner's to start, never harness's
+            if (std.mem.eql(u8, jv.str(jv.get(m, "type")) orelse "", "terminal")) continue;
+            if (id.len == 0 or std.mem.indexOfScalar(u8, id, '\n') != null or c.auth_methods_len + id.len + 1 > c.auth_methods.len) continue;
+            @memcpy(c.auth_methods[c.auth_methods_len..][0..id.len], id);
+            c.auth_methods[c.auth_methods_len + id.len] = '\n';
+            c.auth_methods_len += id.len + 1;
+        }
+    }
+
+    /// The sign-in methods' ids, ", " between them ("": it named none).
+    pub fn authMethods(c: *const Client, a: Allocator) ![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        var it = std.mem.tokenizeScalar(u8, c.auth_methods[0..c.auth_methods_len], '\n');
+        while (it.next()) |id| {
+            if (out.items.len > 0) try out.appendSlice(a, ", ");
+            try out.appendSlice(a, id);
+        }
+        return out.items;
+    }
+
+    /// Asks the worker to use the sign-in it already has, by the method
+    /// `method_id` (one of `authMethods`). It is the worker that signs in:
+    /// nothing of harness's is sent.
+    pub fn authenticate(c: *Client, a: Allocator, method_id: []const u8, stop: *const std.atomic.Value(bool), deadline_ns: i128) Error!void {
+        var p: std.ArrayList(u8) = .empty;
+        try p.appendSlice(a, "{\"methodId\":");
+        try util.jsonString(&p, a, method_id);
+        try p.appendSlice(a, "}");
+        _ = try c.call(a, "authenticate", p.items, null, null, stop, deadline_ns);
+    }
+
+    /// Puts the session in the worker's mode `mode_id` (one that asks
+    /// before it acts, so the gate decides).
+    pub fn setMode(c: *Client, a: Allocator, session: []const u8, mode_id: []const u8, stop: *const std.atomic.Value(bool), deadline_ns: i128) Error!void {
+        var p: std.ArrayList(u8) = .empty;
+        try p.appendSlice(a, "{\"sessionId\":");
+        try util.jsonString(&p, a, session);
+        try p.appendSlice(a, ",\"modeId\":");
+        try util.jsonString(&p, a, mode_id);
+        try p.appendSlice(a, "}");
+        _ = try c.call(a, "session/set_mode", p.items, null, null, stop, deadline_ns);
     }
 
     /// A new session in `cwd` (an absolute path), with the MCP servers
@@ -490,6 +543,8 @@ test "a_prompt_gathers_the_workers_words_its_calls_and_what_it_cost" {
     defer c.deinit();
     try c.initialize(f.a(), &f.stop, f.soon());
     try t.expect(c.load_session and c.mcp_http);
+    // the ways it can be signed in, but the one it runs in a terminal
+    try t.expectEqualStrings("fake-login, fake-key", try c.authMethods(f.a()));
     const session = try c.newSession(f.a(), f.ws, "[]", &f.stop, f.soon());
     try t.expectEqualStrings("sess-1", session);
     const turn = try c.prompt(f.a(), session, "tidy up WRITE out.txt", f.handler(), &f.stop, f.soon());
@@ -586,6 +641,13 @@ test "a_worker_that_exits_refuses_or_is_not_signed_in_ends_in_its_own_error" {
         defer c.deinit();
         try c.initialize(f.a(), &f.stop, f.soon());
         try t.expectError(error.AuthRequired, c.newSession(f.a(), f.ws, "[]", &f.stop, f.soon()));
+        // a method it does not have is refused; the one it has lets a session open
+        try t.expectError(error.WorkerRefused, c.authenticate(f.a(), "no-such", &f.stop, f.soon()));
+        try c.authenticate(f.a(), "fake-login", &f.stop, f.soon());
+        const session = try c.newSession(f.a(), f.ws, "[]", &f.stop, f.soon());
+        try c.setMode(f.a(), session, "default", &f.stop, f.soon());
+        const turn = try c.prompt(f.a(), session, "hello", f.handler(), &f.stop, f.soon());
+        try t.expect(std.mem.indexOf(u8, turn.text, "; mode: default") != null);
         _ = f.vars.swapRemove("ACP_FAKE_AUTH");
     }
     {
@@ -594,6 +656,18 @@ test "a_worker_that_exits_refuses_or_is_not_signed_in_ends_in_its_own_error" {
         defer c.deinit();
         try t.expectError(error.UnsupportedVersion, c.initialize(f.a(), &f.stop, f.soon()));
     }
+}
+
+test "a_worker_that_opens_a_session_signed_out_is_known_by_what_it_says_beside_it" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const c = try Client.start(t.allocator, t.io, &.{ f.fake, "--acp", "quiet" }, f.ws, &f.vars);
+    defer c.deinit();
+    try c.initialize(f.a(), &f.stop, f.soon());
+    try t.expect(!c.signed_out);
+    _ = try c.newSession(f.a(), f.ws, "[]", &f.stop, f.soon());
+    try t.expect(c.signed_out);
 }
 
 test "a_session_is_taken_up_again_and_its_replay_is_not_new_words" {

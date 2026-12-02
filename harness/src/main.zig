@@ -444,7 +444,7 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     }
     const cmd = args[0];
     const rest = args[1..];
-    inline for (.{ "secret", "login", "run", "chat", "brief", "task", "memory", "people", "snapshot", "undo", "env", "app", "agent", "trigger", "workflow", "mcp", "connect", "disconnect", "doctor", "report", "import" }) |c| if (eql(cmd, c)) {
+    inline for (.{ "secret", "login", "run", "chat", "brief", "task", "memory", "people", "snapshot", "undo", "env", "worker", "app", "agent", "trigger", "workflow", "mcp", "connect", "disconnect", "doctor", "report", "import" }) |c| if (eql(cmd, c)) {
         app.prepareStore() catch |e| {
             complain("can't tell where the secrets of {s} are kept: {s} (state/store-id)", .{ app.home, @errorName(e) });
             return .failed;

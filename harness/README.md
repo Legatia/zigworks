@@ -2758,7 +2758,19 @@ job.
 kind = acp                    ; the Agent Client Protocol on its stdin and stdout
 command = grok agent stdio    ; the program and its arguments
 login = grok login            ; what `harness worker login grok` runs (optional)
+; auth = grok.com             ; its own sign-in method to use, when it wants one named
+; mode = default              ; a mode of its own to put every session in
 ```
+
+| Worker | `command` | Notes |
+|---|---|---|
+| Grok Build | `grok agent stdio` | |
+| Antigravity | `agy acp` (or its `agy_acp_server`) | wants its method named: `auth = oauth-personal`, or `gemini-api-key` |
+| Gemini CLI | `gemini --acp` | |
+| Claude Code | `claude-agent-acp` (the adapter `@agentclientprotocol/claude-agent-acp`) | `mode = default`, or it decides its own permissions |
+| Codex | `codex-acp` (the adapter `@agentclientprotocol/codex-acp`) | |
+| Hermes | `hermes acp` | not tried |
+| Muse Code | `muse acp` | not tried |
 
 ```markdown
 ---
@@ -2810,8 +2822,20 @@ environment's sandbox (planned), give a worker only what you would give
 that program yourself. It gets none of your MCP servers, and a worker
 that is already running elsewhere (in a den) is not reached yet.
 
-Tested against a stand-in that speaks the protocol; not yet run with
-Grok Build, Hermes, Muse Code, Claude Code or Codex.
+- **`auth`.** A worker that is signed in may still want the method
+  named (`/worker check NAME` lists its methods' ids). harness then asks
+  it to use that one; it is still the worker that signs in, with what is
+  in its own home.
+- **`mode`.** Some workers start in a mode where they decide their own
+  permissions. Name one of their modes that asks first, so your rules
+  decide.
+
+Tested against a stand-in that speaks the protocol. On Windows (2
+December 2026), `harness worker check` started Grok Build 1.0.98,
+Antigravity's ACP server 1.5.2, Gemini CLI 0.72.0 and the Claude Code
+(0.114.0) and Codex (2.13.0) adapters, each in its own home, and each
+answered and said it was not signed in. No job has been run by a real
+worker yet: that takes a sign-in.
 
 ### Helpers main manages, and the Work topic
 

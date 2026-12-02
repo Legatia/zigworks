@@ -120,6 +120,7 @@ run; names of flags and fields are as the pages gave them.
 | "muse" | **Muse Code** (`muse`), Meta's coding harness | yes, marked experimental: `muse acp` | `muse exec --json`, `--session-id ID` | `muse serve` (its own protocol over stdin and stdout) | its own protocol (`approval/decide`), or ACP |
 | Hermes | Nous Research's personal agent | yes: `hermes acp` | `hermes chat -q ... --format stream-json`, `--resume ID` | an HTTP API (`/v1/runs`, its events, `.../approval`, `.../clarify`) | ACP, or the HTTP API |
 | OpenClaw | a personal agent with its own gateway | yes: `openclaw acp`, but only beside its running gateway, and it refuses MCP servers given for one session | `openclaw agent exec --json` (one answer, no events) | its gateway (WebSocket; an HTTP API when switched on) | the gateway (`exec.approval.resolve`), or ACP |
+| Antigravity | Google's agent platform (app, IDE, CLI `agy`, SDK); the successor to Gemini CLI | yes: `agy acp`, or the registry's `agy_acp_server` | `agy -p --output-format stream-json`, `--conversation ID` | no | ACP |
 | "openbot" | not certain. Most likely **OpenBot** by CopilotKit, a self-hosted workspace of bots; another project of the same name is itself an orchestrator of other harnesses. | not mentioned | none | a REST API, with approvals and questions as endpoints | its REST API |
 
 Three things follow:
@@ -483,6 +484,15 @@ one job moving between harnesses, workers on a remote environment.
 - **The worker's permission questions** are decided by the rules for
   `shell` and `fetch` and never asked; file changes pass because they
   land in the copy.
+- **Run with real programs (Windows, 2026-12-02):** `harness worker
+  check` against Grok Build, Antigravity's ACP server, Gemini CLI and
+  the Claude Code and Codex adapters, each in its own home. All five
+  answer version 1 and offer MCP servers at a url; four refuse a session
+  until signed in, and the Claude adapter opens one and says beside it
+  that it is signed out. What that showed and is now built: a worker may
+  want its sign-in method named (`auth =`), and may start in a mode
+  where it decides its own permissions (`mode =`). No job was run by a
+  real worker: nobody was there to sign one in.
 - Steps 3 to 6 are not built.
 
 ## Not checked yet

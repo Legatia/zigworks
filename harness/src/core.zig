@@ -10947,10 +10947,17 @@ pub const Core = struct {
             if (e == error.UnsupportedVersion) return std.fmt.allocPrint(a, "{s}: it speaks another version of the Agent Client Protocol than harness (version {d}).", .{ name, acp.protocol_version });
             return std.fmt.allocPrint(a, "{s}: it started but did not answer as an Agent Client Protocol agent ({s}){s}{s}", .{ name, @errorName(e), if (tail.len > 0) "; it wrote: " else ".", try a.dupe(u8, util.cut(tail, 600)) });
         };
-        _ = client.newSession(a, dir_real, "[]", &never, deadline) catch |e| {
-            if (e == error.AuthRequired) return std.fmt.allocPrint(a, "{s}: not signed in. Sign it in once, in its own home: harness worker login {s}", .{ name, name });
+        const methods = try client.authMethods(a);
+        const not_signed_in = try std.fmt.allocPrint(a, "{s}: not signed in. Sign it in once, in its own home: harness worker login {s}{s}{s}{s}", .{ name, name, if (methods.len > 0) "\nIts sign-in methods: " else "", methods, if (methods.len > 0 and w.auth.len == 0) " (if it still asks once signed in, name one: auth = METHOD in its section)" else "" });
+        _ = client.newSession(a, dir_real, "[]", &never, deadline) catch |e| retry: {
+            if (e == error.AuthRequired) {
+                if (w.auth.len == 0) return not_signed_in;
+                client.authenticate(a, w.auth, &never, deadline) catch return not_signed_in;
+                break :retry client.newSession(a, dir_real, "[]", &never, deadline) catch return not_signed_in;
+            }
             return std.fmt.allocPrint(a, "{s}: it answers, but opened no session ({s}{s}{s}).", .{ name, @errorName(e), if (client.lastError().len > 0) ": " else "", try a.dupe(u8, client.lastError()) });
         };
+        if (client.signed_out) return not_signed_in;
         return std.fmt.allocPrint(a, "{s}: it answers and opened a session without asking for a sign-in. Takes up a session again: {s}. MCP servers at a url: {s}.", .{ name, if (client.load_session) "yes" else "no", if (client.mcp_http) "yes" else "no" });
     }
 
@@ -11029,7 +11036,14 @@ pub const Core = struct {
         const turn = blk: {
             client.initialize(a, &flag, deadline) catch |e| break :blk e;
             // no MCP servers of the owner's yet: it has its own tools only
-            const sid = client.newSession(a, copy_real, "[]", &flag, deadline) catch |e| break :blk e;
+            const sid = client.newSession(a, copy_real, "[]", &flag, deadline) catch |e| retry: {
+                // it wants its sign-in method named: the one config.ini gives, if any
+                if (e != error.AuthRequired or worker.auth.len == 0) break :blk e;
+                client.authenticate(a, worker.auth, &flag, deadline) catch break :blk error.AuthRequired;
+                break :retry client.newSession(a, copy_real, "[]", &flag, deadline) catch |e2| break :blk e2;
+            };
+            if (client.signed_out) break :blk error.AuthRequired;
+            if (worker.mode.len > 0) client.setMode(a, sid, worker.mode, &flag, deadline) catch |e| break :blk e;
             break :blk client.prompt(a, sid, prompt, .{ .ctx = &ask, .permit = WorkerAsk.permit }, &flag, deadline);
         } catch |e| {
             var tail_buf: [2048]u8 = undefined;

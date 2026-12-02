@@ -270,6 +270,14 @@ pub const Config = struct {
         /// `harness worker login NAME` in the worker's own home; "": the
         /// owner starts the program there themselves.
         login: []const u8 = "",
+        /// The worker's own sign-in method harness asks it to use when it
+        /// wants one named (an id it lists: `/worker check NAME` shows
+        /// them); "": none is asked for.
+        auth: []const u8 = "",
+        /// The worker's mode every session is put in (one of its own:
+        /// for Claude Code `default`, which asks before it acts); "": as
+        /// the worker starts.
+        mode: []const u8 = "",
     };
     /// Home Assistant's conversation agent: speech in the house, answered
     /// by harness (README: Home Assistant's voice).
@@ -665,7 +673,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.BadVoice => "[voice] provider = openai or a [provider NAME] section with api = openai (Groq, a whisper.cpp server), model = its transcription model (whisper-large-v3-turbo at Groq, gpt-4o-mini-transcribe at OpenAI), language = a two-letter code (pl) or nothing",
         error.BadVoiceAgent => "[voice_agent] listen = an IP address of this machine and a port, like 127.0.0.1:8765 or 192.168.1.20:8765 (not a name, not 0.0.0.0 or ::), or off; seconds = 5 to 60; token = a stored secret's name (a-z, 0-9, - and _)",
         error.BadProxy => "[proxy] listen = 127.0.0.1 or [::1] and a port, like 127.0.0.1:8766, or off (the proxy answers on this machine only; from another one, use an SSH tunnel)",
-        error.BadWorker => "[worker NAME]: NAME is a-z, 0-9, - and _ (at most 32, at most 16 workers); its keys are kind (acp), command (the program and its arguments, required) and login (the command that signs it in)",
+        error.BadWorker => "[worker NAME]: NAME is a-z, 0-9, - and _ (at most 32, at most 16 workers); its keys are kind (acp), command (the program and its arguments, required), login (the command that signs it in), auth (the id of its own sign-in method to use) and mode (the mode of its own to put sessions in)",
         error.BadClient => "[client NAME]: NAME is a-z, 0-9, - and _ (at most 32, at most 16 clients); its keys are servers (names from mcp.ini, separated by commas), token (a stored secret's name) and money (on or off)",
         error.SpeechOnlyModel => "api = gemini is for speech only for now ([desk] speak); a model needs a provider with api = anthropic or openai",
         error.BadPrivateModel => "[model] private_model = PROVIDER:MODEL, where PROVIDER is a preset or a [provider NAME] section with api = anthropic or openai (the provider's name is required here, so that a mistyped one is never read as a model of the default provider)",
@@ -781,6 +789,10 @@ fn workerLine(arena: std.mem.Allocator, workers: *std.ArrayList(Config.Worker), 
         const parts = mcp.splitCommand(arena, l.value) catch return error.BadWorker;
         if (parts.len == 0) return error.BadWorker;
         w.login = l.value;
+    } else if (std.mem.eql(u8, l.key, "auth") or std.mem.eql(u8, l.key, "mode")) {
+        if (l.value.len == 0 or l.value.len > 64) return error.BadWorker;
+        for (l.value) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '-' or ch == '_' or ch == '.')) return error.BadWorker;
+        if (std.mem.eql(u8, l.key, "auth")) w.auth = l.value else w.mode = l.value;
     } else return error.BadWorker;
 }
 
@@ -2233,6 +2245,10 @@ test "workers_parse_and_one_without_a_command_is_refused" {
     try t.expectEqualStrings("grok", c.workers[0].name);
     try t.expectEqualStrings("grok agent stdio", c.workers[0].command);
     try t.expectEqualStrings("grok login", (try parse(a, "[worker grok]\ncommand = grok agent stdio\nlogin = grok login\n")).workers[0].login);
+    const more = try parse(a, "[worker cc]\ncommand = claude-agent-acp\nauth = grok.com\nmode = default\n");
+    try t.expectEqualStrings("grok.com", more.workers[0].auth);
+    try t.expectEqualStrings("default", more.workers[0].mode);
+    try t.expectError(error.BadWorker, parse(a, "[worker cc]\ncommand = x\nmode = two words\n"));
     try t.expectEqual(Config.WorkerKind.acp, c.workers[1].kind);
     try t.expectEqualStrings("hermes", worker(&c, "hermes").?.name);
     try t.expect(worker(&c, "none") == null);
