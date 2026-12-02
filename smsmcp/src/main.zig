@@ -53,6 +53,7 @@ pub fn main(init: std.process.Init) !u8 {
         var bad: usize = 0;
         sim = backend.Sim.init(init.gpa, body, &bad) catch
             return fail(io, try std.fmt.allocPrint(a, "smsmcp: {s} line {d}: not a made-up text (see examples/sim.ini)\n", .{ sp, bad }), 1);
+        sim.?.start(io);
         break :blk sim.?.backend();
     } else if (cfg.messages) blk: {
         if (builtin.os.tag != .macos) return fail(io, "smsmcp: phone = messages is this Mac's Messages app, and this is not a Mac\n", 1);
@@ -71,7 +72,8 @@ pub fn main(init: std.process.Init) !u8 {
         break :blk gateway.?.backend();
     };
     if (check) return checkFile(a, io, &cfg, phone);
-    server.run(init.gpa, io, &cfg, phone) catch |e| {
+    // a made-up phone costs nothing to ask: look often
+    server.run(init.gpa, io, &cfg, phone, if (sim != null) 200 else null) catch |e| {
         if (e == error.LogUnopenable) return 1;
         return e;
     };
@@ -95,6 +97,10 @@ fn checkFile(a: std.mem.Allocator, io: Io, cfg: *const config.Config, phone: bac
             if (cfg.from(m.sender) == c) n += 1;
         }
         // this is the owner's own screen: the number is theirs to see
+        if (cfg.owner) |oi| if (cfg.index(c) == oi) {
+            try o.print(a, "owner ({s}): your own phone. A text from it is answered with a code, at most {d} an hour, and passed on once the code comes back; the agent may text it without asking, at most {d} an hour\n", .{ c.number, cfg.owner_per_hour, c.max_per_hour });
+            continue;
+        };
         try o.print(a, "{s} ({s}): {s}, at most {d} an hour, login codes {s}; {d} of the phone's latest {d} texts\n", .{ c.name, c.number, if (c.ask) "asks a person first" else "no asking", c.max_per_hour, if (c.show_codes) "shown" else "hidden", n, inbox.len });
     }
     try o.print(a, "{d} of the latest {d} are from numbers not in the file; the agent is told how many, nothing else.\n", .{ strangers, inbox.len });

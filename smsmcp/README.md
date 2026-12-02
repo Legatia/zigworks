@@ -25,8 +25,8 @@ Either way nothing goes through a service.
 
 One binary, nothing beyond the Zig standard library (and libc on macOS).
 
-**State: 0.1.0-dev, never run with a real phone or with Messages.** 23
-unit tests and a smoke script of 31 checks, run on macOS:
+**State: 0.1.0-dev, never run with a real phone or with Messages.** 29
+unit tests and a smoke script of 44 checks, run on macOS:
 
 - against a made-up phone from a file;
 - over HTTP against `scripts/phone.py`, a stand-in written from the Android
@@ -78,8 +78,50 @@ group is not shown.
    the environment: `SMS_GATEWAY_USER`, `SMS_GATEWAY_PASSWORD`.
 3. `smsmcp check contacts.ini`, then let an agent start `smsmcp contacts.ini`.
 
-## The contact file
+## Texting the agent from your phone
 
+Add your own number to the file and the agent can be reached by text:
+
+```ini
+[owner]
+number = +386 40 123 456
+commands_per_hour = 6        ; how many texts are answered with a code; default 6
+max_per_hour = 6             ; how many texts the agent may send you; default 6
+```
+
+1. You text the phone smsmcp uses: "Turn the heating on, I am home at 6".
+2. smsmcp texts your number back: `Reply 482913 to confirm: "Turn the
+   heating on, I am home at 6"`.
+3. You reply `482913`. Only then is your text passed on: it appears in
+   `sms_commands` and in the resource `sms://owner/commands`, and a
+   subscribed client is told. In harness that is a trigger on
+   `mcp = sms resource sms://owner/commands`.
+
+**What the code shows, and what it does not.** A sender's number can be
+faked, so a text that claims to be from you shows nothing. The code goes to
+your real number: whoever sends it back can read your texts. That stops
+someone who only fakes your number. It does not stop someone who has your
+phone, has taken over your number at the operator (SIM swap), or can read
+texts in the network. So a confirmed text is passed on as your request, and
+whatever it asks for still needs the approvals it would need if you had
+typed it: smsmcp grants nothing.
+
+- If you get a "Reply … to confirm" text you did not ask for, do not reply.
+  The text quoted in it is what someone tried to send as you.
+- A code is good for 5 minutes and for one text. Three wrong codes drop the
+  text. A new text replaces one that is still waiting.
+- What your phone texts is never shown through `sms_inbox` or `sms_wait`:
+  the agent sees only texts whose code came back.
+- The agent may text you without asking (`sms_send`, contact `owner`), so
+  that it can answer.
+- **This needs a phone with a number other than your own.** With an iPhone
+  through the Mac (`phone = messages`), the phone is your own number and
+  you would be texting yourself; that case is not handled. It is for an
+  Android phone you keep as the agent's.
+- Codes are sent beside the daily limit, not inside it.
+- The phone is asked for new texts every 10 seconds.
+
+## The contact file
 ```ini
 [smsmcp]
 gateway = http://192.168.1.50:8080   ; the address the phone's app shows
@@ -106,6 +148,8 @@ codes = show                         ; its login codes are shown; default hide
 | `sms_contacts` | The contacts by name, which need asking, and how many texts were sent today. |
 | `sms_inbox` | The latest texts from listed contacts, or from one. |
 | `sms_wait` | Waits for a new text from a contact, for at most 600 s. |
+| `sms_status` | What became of the texts sent to a contact in the last day: not sent yet, sent, delivered or failed. |
+| `sms_commands` | With `[owner]`: the last texts you sent from your own phone and confirmed. |
 | `sms_send` | Texts a contact with `ask = false`. |
 | `sms_guarded` | Texts any other contact. Marked so the client shows you the text and asks every time. |
 
@@ -127,7 +171,9 @@ codes = show                         ; its login codes are shown; default hide
   from the log, so restarting smsmcp does not reset them.
 - **The log says who and when, never what.**
 - **A failed send is not counted**, and "the phone took it" is all a
-  successful one claims.
+  successful one claims. `sms_status` asks the phone what happened next;
+  the log keeps the phone's name for each text, so it can be asked after a
+  restart too.
 
 ## Limits
 
@@ -138,8 +184,13 @@ codes = show                         ; its login codes are shown; default hide
   known about its layout, checked only against a database I made up.
 - **On a Mac, sending is as you.** The text leaves from your own number
   and appears in your Messages like any you wrote.
-- **Delivery is not known.** smsmcp does not ask the phone whether a text
-  arrived: how to ask in local mode was not in the documentation read.
+- **Delivery is often not known.** A text message has no delivery receipt
+  unless the network gives one. Through Messages a text message is only
+  ever "sent"; an iMessage can be "delivered". With the Android app smsmcp
+  asks for a delivery report with every text. Where to ask about one text
+  in local mode is written two ways in the app's documentation
+  (`/messages/ID` and `/message/ID`); smsmcp tries both, and neither has
+  been tried against the app.
 - **Texts may be cut.** The app's inbox list gives a field called
   `contentPreview`; if that is shortened for long texts, so is what the
   agent sees.
@@ -152,6 +203,8 @@ codes = show                         ; its login codes are shown; default hide
   texts; the Mac's Messages app is the way in.
 - No calls, no pictures (MMS), no group texts, one phone.
 - Waiting polls the phone every 5 seconds.
+- Texting the agent has not been tried with harness: the trigger is written
+  from how harness reads other servers' resources.
 - Carriers can block numbers that send many automated texts, and the rules
   on automated texting differ by country. That is the owner's to check.
 

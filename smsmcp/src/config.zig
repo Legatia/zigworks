@@ -24,7 +24,11 @@ pub const Config = struct {
     log_path: []const u8 = "",
     max_per_day: u32 = 20,
     contacts: []Contact = &.{},
-
+    /// The contact that is the owner's own phone ([owner]): what it texts
+    /// and confirms is passed on as the owner's word.
+    owner: ?usize = null,
+    /// How many of the owner's texts are answered with a code an hour.
+    owner_per_hour: u32 = 6,
     pub fn contact(c: *const Config, name: []const u8) ?*const Contact {
         for (c.contacts) |*x| if (std.mem.eql(u8, x.name, name)) return x;
         return null;
@@ -73,12 +77,21 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
             } else return fail(diag, e.line, try std.fmt.allocPrint(a, "[smsmcp] has no key called {s}", .{e.key}));
             continue;
         }
-        if (!eql(e.section, "contact")) return fail(diag, e.line, "sections are [smsmcp] and [contact NAME]");
-        if (!word(e.name)) return fail(diag, e.line, "a contact is named in lower-case letters, digits and _: [contact mum]");
+        const is_owner = eql(e.section, "owner") and e.name.len == 0;
+        if (!is_owner and !eql(e.section, "contact")) return fail(diag, e.line, "sections are [smsmcp], [owner] and [contact NAME]");
+        if (!is_owner and eql(e.name, "owner")) return fail(diag, e.line, "the owner's own phone is the section [owner], not a contact");
+        if (!is_owner and !word(e.name)) return fail(diag, e.line, "a contact is named in lower-case letters, digits and _: [contact mum]");
+        const cname: []const u8 = if (is_owner) "owner" else e.name;
+        if (is_owner and eql(e.key, "commands_per_hour")) {
+            cfg.owner_per_hour = count(e.value, 60) orelse return fail(diag, e.line, "commands_per_hour is a number from 1 to 60");
+            continue;
+        }
+        if (is_owner and !eql(e.key, "number") and !eql(e.key, "max_per_hour")) return fail(diag, e.line, try std.fmt.allocPrint(a, "[owner] has number, max_per_hour and commands_per_hour, not {s}", .{e.key}));
         const c = for (contacts.items) |*x| {
-            if (eql(x.name, e.name)) break x;
+            if (eql(x.name, cname)) break x;
         } else blk: {
-            try contacts.append(a, .{ .name = e.name, .number = "" });
+            // the owner's own phone is texted without asking: it is them
+            try contacts.append(a, .{ .name = cname, .number = "", .ask = !is_owner });
             try first_line.append(a, e.line);
             break :blk &contacts.items[contacts.items.len - 1];
         };
@@ -103,6 +116,9 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
         if (c.imessage) return fail(diag, line, try std.fmt.allocPrint(a, "{s} is via = imessage, which needs phone = messages", .{c.name}));
     };
     cfg.contacts = contacts.items;
+    for (contacts.items, 0..) |c, i| {
+        if (eql(c.name, "owner")) cfg.owner = i;
+    }
     return cfg;
 }
 
@@ -192,7 +208,23 @@ test "a_wrong_file_says_where_and_why" {
     try expectBad("[smsmcp]\ngateway = 192.168.1.50\n", 2, "the phone's address");
     try expectBad("[smsmcp]\npassword = x\n", 2, "no key called password");
     try expectBad("[people]\nx = y\n", 2, "sections are");
+    try expectBad("[contact owner]\nnumber = +48600100200\n", 2, "the section [owner]");
+    try expectBad("[owner]\nnumber = +48600100200\nask = true\n", 3, "[owner] has number");
+    try expectBad("[owner]\ncommands_per_hour = 0\n", 2, "1 to 60");
+    try expectBad("[owner]\nnumber = +48600100200\n[contact a]\nnumber = +48600100200\n", 4, "same number");
     try expectBad("[smsmcp]\nphone = iphone\n", 2, "gateway (an Android");
     try expectBad("[contact a]\nnumber = +48600100200\nvia = imessage\n", 2, "needs phone = messages");
     try expectBad("[contact a]\nnumber = +48600100200\nvia = mms\n", 3, "sms or imessage");
+}
+
+test "the_owners_own_phone_is_a_contact_that_is_not_asked_about" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    var d: Diag = .{};
+    const c = try parse(arena_state.allocator(), "[contact mum]\nnumber = +48600100200\n[owner]\nnumber = +386 40 123 456\ncommands_per_hour = 3\n", &d);
+    try testing.expectEqual(@as(?usize, 1), c.owner);
+    try testing.expect(!c.contacts[1].ask);
+    try testing.expectEqualStrings("owner", c.contacts[1].name);
+    try testing.expectEqual(@as(u32, 3), c.owner_per_hour);
+    try testing.expectEqual(@as(?usize, null), (try parse(arena_state.allocator(), example, &d)).owner);
 }
