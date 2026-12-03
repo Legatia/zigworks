@@ -21,12 +21,21 @@ pub const lock_name = "lock";
 
 pub const max_calls = 3;
 pub const window_ms: i64 = 30 * 24 * 3_600_000;
+pub const day_ms: i64 = 24 * 3_600_000;
 
 const blocked_head = "# Numbers that are not called again. callmcp only adds lines to this file.\n# To allow calls to a number again, delete its line by hand.\n";
 
 /// The call that is open, as open.json holds it. `id` is the carrier's name
 /// for it: empty until the carrier has given one.
-pub const Marker = struct { call: []const u8, contact: []const u8, number: []const u8, at_ms: i64, id: []const u8 };
+pub const Marker = struct {
+    call: []const u8,
+    contact: []const u8,
+    number: []const u8,
+    at_ms: i64,
+    id: []const u8,
+    /// The call is to a guest: a number that is not a listed contact.
+    guest: bool = false,
+};
 
 pub const Count = struct { n: u32 = 0, oldest_ms: i64 = 0 };
 
@@ -77,6 +86,37 @@ pub const State = struct {
         return c;
     }
 
+    /// How many calls to guests started in the 24 hours before `now_ms`,
+    /// and when the oldest of them was.
+    pub fn guestCalls(s: State, a: Allocator, now_ms: i64) !Count {
+        const text = try s.read(a, log_name);
+        var c: Count = .{};
+        var it = std.mem.splitScalar(u8, text, '\n');
+        while (it.next()) |line| {
+            if (std.mem.indexOf(u8, line, "\"event\":\"start\"") == null) continue;
+            const v = jv.parse(a, line) orelse continue;
+            if (!(jv.boolean(jv.get(v, "guest")) orelse false)) continue;
+            const at = when.parseMs(jv.str(jv.get(v, "time")) orelse continue) orelse continue;
+            if (now_ms - at >= day_ms) continue;
+            if (c.n == 0 or at < c.oldest_ms) c.oldest_ms = at;
+            c.n += 1;
+        }
+        return c;
+    }
+
+    /// Whether the log has a call to this number as a guest.
+    pub fn wasGuest(s: State, a: Allocator, number: []const u8) !bool {
+        const text = try s.read(a, log_name);
+        var it = std.mem.splitScalar(u8, text, '\n');
+        while (it.next()) |line| {
+            if (std.mem.indexOf(u8, line, "\"event\":\"start\"") == null) continue;
+            const v = jv.parse(a, line) orelse continue;
+            if (!(jv.boolean(jv.get(v, "guest")) orelse false)) continue;
+            if (std.mem.eql(u8, jv.str(jv.get(v, "number")) orelse "", number)) return true;
+        }
+        return false;
+    }
+
     /// Whether the number is on the list of those not called again.
     pub fn isBlocked(s: State, a: Allocator, number: []const u8) !bool {
         const text = try s.read(a, blocked_name);
@@ -111,8 +151,9 @@ pub const State = struct {
 
     pub fn setOpen(s: State, a: Allocator, m: Marker) !void {
         var tbuf: [20]u8 = undefined;
-        try s.dir.writeFile(s.io, .{ .sub_path = open_name, .data = try std.fmt.allocPrint(a, "{{\"call\":{f},\"contact\":{f},\"number\":{f},\"time\":\"{s}\",\"id\":{f}}}\n", .{
+        try s.dir.writeFile(s.io, .{ .sub_path = open_name, .data = try std.fmt.allocPrint(a, "{{\"call\":{f},\"contact\":{f},\"number\":{f},\"time\":\"{s}\",\"id\":{f}{s}}}\n", .{
             std.json.fmt(m.call, .{}), std.json.fmt(m.contact, .{}), std.json.fmt(m.number, .{}), when.isoTime(&tbuf, @divFloor(m.at_ms, 1000)), std.json.fmt(m.id, .{}),
+            if (m.guest) ",\"guest\":true" else "",
         }) });
     }
 
@@ -130,6 +171,7 @@ pub const State = struct {
             .number = jv.str(jv.get(v, "number")) orelse "",
             .at_ms = when.parseMs(jv.str(jv.get(v, "time")) orelse "") orelse 0,
             .id = jv.str(jv.get(v, "id")) orelse "",
+            .guest = jv.boolean(jv.get(v, "guest")) orelse false,
         };
     }
 
@@ -200,4 +242,34 @@ test "one_holder_of_the_lock_and_the_open_call_is_written_down" {
     s.clearOpen();
     try testing.expect((try s.getOpen(a)) == null);
     s.clearOpen();
+}
+
+test "guest_calls_are_counted_over_a_day_from_the_log_and_an_open_one_is_marked" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const s: State = .{ .io = testing.io, .dir = tmp.dir };
+    const now = when.parseMs("2026-12-03T10:00:00Z").?;
+    try testing.expectEqual(@as(u32, 0), (try s.guestCalls(a, now)).n);
+    try s.log("{\"time\":\"2026-12-02T09:00:00Z\",\"event\":\"start\",\"contact\":\"\",\"number\":\"+38610000777\",\"guest\":true,\"said_to_be\":\"a plumber\"}\n");
+    try s.log("{\"time\":\"2026-12-02T11:00:00Z\",\"event\":\"start\",\"contact\":\"\",\"number\":\"+38610000778\",\"guest\":true,\"said_to_be\":\"a plumber\"}\n");
+    try s.log("{\"time\":\"2026-12-03T09:00:00Z\",\"event\":\"start\",\"contact\":\"restaurant\",\"number\":\"+38610000101\"}\n");
+    try s.log("{\"time\":\"2026-12-03T09:30:00Z\",\"event\":\"refused\",\"contact\":\"\",\"why\":\"x\",\"guest\":true,\"number\":\"+38610000779\"}\n");
+    try s.log("{\"time\":\"2026-12-03T09:40:00Z\",\"event\":\"start\",\"contact\":\"\",\"number\":\"+38610000777\",\"guest\":true,\"said_to_be\":\"a plumber\"}\n");
+    const c = try s.guestCalls(a, now);
+    try testing.expectEqual(@as(u32, 2), c.n);
+    try testing.expectEqual(when.parseMs("2026-12-02T11:00:00Z").?, c.oldest_ms);
+    // the count per number is the same one a contact has
+    try testing.expectEqual(@as(u32, 2), (try s.callsTo(a, "+38610000777", now)).n);
+    try testing.expect(try s.wasGuest(a, "+38610000778"));
+    try testing.expect(!try s.wasGuest(a, "+38610000101"));
+    try testing.expect(!try s.wasGuest(a, "+38610000779"));
+    // the open call says that it is a guest's
+    try s.setOpen(a, .{ .call = "c1", .contact = "", .number = "+38610000777", .at_ms = now, .id = "k1", .guest = true });
+    try testing.expect((try s.getOpen(a)).?.guest);
+    try s.setOpen(a, .{ .call = "c2", .contact = "restaurant", .number = "+38610000101", .at_ms = now, .id = "k2" });
+    try testing.expect(!(try s.getOpen(a)).?.guest);
+    try testing.expectEqualStrings("{\"call\":\"c2\",\"contact\":\"restaurant\",\"number\":\"+38610000101\",\"time\":\"2026-12-03T10:00:00Z\",\"id\":\"k2\"}\n", try s.read(a, open_name));
 }

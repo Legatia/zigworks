@@ -98,6 +98,10 @@ pub const Answer = struct {
     register_s: u32 = 300,
 };
 
+/// Whether a number that is not a listed contact may be called: never,
+/// or after the owner was asked, with the number shown. There is no third.
+pub const Guests = enum { off, ask };
+
 pub const Config = struct {
     /// The name said in the opening: "calling on behalf of NAME".
     owner: []const u8 = "",
@@ -108,6 +112,16 @@ pub const Config = struct {
     sip: Sip = .{},
     speech: Speech = .{},
     answer: Answer = .{},
+    /// Guests: numbers that are not listed, called once-off.
+    guests: Guests = .off,
+    /// The most guest calls in 24 hours.
+    guests_per_day: u32 = 3,
+    /// The hours guests are called in, as minutes of the day; the whole
+    /// day when the file gives none.
+    guest_from_min: u16 = 0,
+    guest_to_min: u16 = 24 * 60,
+    /// The clock those hours are read on: minutes ahead of UTC.
+    guest_offset_min: i32 = 0,
     /// The folder for the log, the blocked list and the open call.
     state_path: []const u8 = "callmcp-state",
     contacts: []Contact = &.{},
@@ -123,6 +137,16 @@ pub const Config = struct {
 
     pub fn index(c: *const Config, x: *const Contact) usize {
         return (@intFromPtr(x) - @intFromPtr(c.contacts.ptr)) / @sizeOf(Contact);
+    }
+
+    /// Whether a number is a listed contact's.
+    pub fn listed(c: *const Config, number: []const u8) bool {
+        for (c.contacts) |x| if (std.mem.eql(u8, x.number, number)) return true;
+        return false;
+    }
+
+    pub fn guestHours(c: *const Config) bool {
+        return !(c.guest_from_min == 0 and c.guest_to_min == 24 * 60);
     }
 };
 
@@ -149,6 +173,7 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
     var sip_line: usize = 0;
     var speech_line: usize = 0;
     var answer_line: usize = 0;
+    var guest_line: usize = 0;
     for (entries) |e| {
         // smsmcp has ask = false. Calls do not.
         if (eql(e.key, "ask")) return fail(diag, e.line, "a person is asked before every call; there is no setting for it");
@@ -175,6 +200,26 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
                 cfg.state_path = e.value;
             } else if (eql(e.key, "opening")) {
                 return fail(diag, e.line, "the opening is fixed; there is no setting for it");
+            } else if (eql(e.key, "guests")) {
+                // no word here calls a number that is not listed without asking
+                cfg.guests = std.meta.stringToEnum(Guests, e.value) orelse return fail(diag, e.line, "guests is ask or off: a guest is a number that is not listed, and the owner is asked every time; no setting calls one without asking");
+            } else if (eql(e.key, "guests_per_day")) {
+                if (guest_line == 0) guest_line = e.line;
+                cfg.guests_per_day = count(e.value, 1, 10) orelse return fail(diag, e.line, "guests_per_day is the most guest calls in 24 hours: 1 to 10");
+            } else if (eql(e.key, "guest_hours")) {
+                if (guest_line == 0) guest_line = e.line;
+                const what = "guest_hours is a time of day to a time of day, such as 08:00-20:00 (22:00-06:00 passes midnight)";
+                const dash = std.mem.indexOfScalar(u8, e.value, '-') orelse return fail(diag, e.line, what);
+                cfg.guest_from_min = rules.clockMinutes(std.mem.trim(u8, e.value[0..dash], " ")) orelse return fail(diag, e.line, what);
+                cfg.guest_to_min = rules.clockMinutes(std.mem.trim(u8, e.value[dash + 1 ..], " ")) orelse return fail(diag, e.line, what);
+                if (cfg.guest_from_min == cfg.guest_to_min or cfg.guest_from_min == 24 * 60) return fail(diag, e.line, what);
+            } else if (eql(e.key, "guest_utc_offset")) {
+                if (guest_line == 0) guest_line = e.line;
+                const what = "guest_utc_offset is how far the clock for guest_hours is from UTC, such as +01:00 or -05:30 (at most 14 hours)";
+                if (e.value.len != 6 or (e.value[0] != '+' and e.value[0] != '-')) return fail(diag, e.line, what);
+                const m = rules.clockMinutes(e.value[1..]) orelse return fail(diag, e.line, what);
+                if (m > 14 * 60) return fail(diag, e.line, what);
+                cfg.guest_offset_min = if (e.value[0] == '-') -@as(i32, m) else m;
             } else return fail(diag, e.line, try std.fmt.allocPrint(a, "[callmcp] has no key called {s}", .{e.key}));
             continue;
         }
@@ -305,6 +350,7 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
         // the stand-in places no call and takes none
         return fail(diag, answer_line, "[answer] is read only with [callmcp] carrier = sip");
     }
+    if (cfg.guests == .off and guest_line > 0) return fail(diag, guest_line, "guests_per_day, guest_hours and guest_utc_offset are read only with [callmcp] guests = ask");
     if (cfg.answer.on) {
         if (cfg.answer.anonymous and cfg.answer.who == .contacts) return fail(diag, answer_line, "anonymous = yes needs who = everyone or who = not_blocked: a caller with no number cannot be a contact");
         if (cfg.answer.name and cfg.owner.len == 0) return fail(diag, answer_line, "name = yes needs [callmcp] owner: the opening of an answered call says that name. Or write name = no");
@@ -636,4 +682,47 @@ test "a_wrong_answer_section_says_where_and_why" {
     try expectBad("[callmcp]\ncarrier = sip\n[sip]\nserver = sip.example.net\nuser = u\nsecret = S\ncaller_id = +38610000199\n[speech]\ntts = http://127.0.0.1:1\ntts_model = m\ntts_voice = v\nstt = http://127.0.0.1:1\nstt_model = m\n[contact a]\nnumber = +38610000101\n[answer]\non = yes\n", 17, "name = yes needs [callmcp] owner");
     // only over SIP: the stand-in takes no calls
     try expectBad(example ++ "[answer]\non = yes\n", 17, "[answer] is read only with [callmcp] carrier = sip");
+}
+
+// ---- guests: numbers that are not listed ----
+
+test "guests_are_off_unless_the_file_says_ask_and_no_word_calls_one_unasked" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var d: Diag = .{};
+    const plain = try parse(a, example, &d);
+    try testing.expectEqual(Guests.off, plain.guests);
+    try testing.expectEqual(Guests.off, (try parse(a, sip_example, &d)).guests);
+    try testing.expectEqual(Guests.off, (try parse(a, "[callmcp]\nguests = off\n[contact a]\nnumber = +38610000101\n", &d)).guests);
+    // on, with nothing else said
+    const on = try parse(a, "[callmcp]\nguests = ask\n[contact a]\nnumber = +38610000101\n", &d);
+    try testing.expectEqual(Guests.ask, on.guests);
+    try testing.expectEqual(@as(u32, 3), on.guests_per_day);
+    try testing.expect(!on.guestHours());
+    try testing.expect(on.listed("+38610000101"));
+    try testing.expect(!on.listed("+38610000777"));
+    // every key
+    const all = try parse(a, "[callmcp]\nguests = ask\nguests_per_day = 2\nguest_hours = 08:00-20:00\nguest_utc_offset = -05:30\n[contact a]\nnumber = +38610000101\n", &d);
+    try testing.expectEqual(@as(u32, 2), all.guests_per_day);
+    try testing.expect(all.guestHours());
+    try testing.expectEqual(@as(u16, 480), all.guest_from_min);
+    try testing.expectEqual(@as(u16, 1200), all.guest_to_min);
+    try testing.expectEqual(@as(i32, -330), all.guest_offset_min);
+    // asking cannot be turned off, by any word
+    try expectBad("[callmcp]\nguests = yes\n", 2, "guests is ask or off");
+    try expectBad("[callmcp]\nguests = allow\n", 2, "no setting calls one without asking");
+    try expectBad("[callmcp]\nguests = auto\n", 2, "guests is ask or off");
+    try expectBad("[callmcp]\nguests = \n", 2, "guests is ask or off");
+    try expectBad("[callmcp]\nguests = ask\nask = false\n", 3, "a person is asked before every call");
+    try expectBad("[callmcp]\nguests = ask\nguests_per_day = 0\n", 3, "1 to 10");
+    try expectBad("[callmcp]\nguests = ask\nguests_per_day = 50\n", 3, "1 to 10");
+    try expectBad("[callmcp]\nguests = ask\nguest_hours = 8-20\n", 3, "guest_hours is a time of day");
+    try expectBad("[callmcp]\nguests = ask\nguest_hours = 08:00-08:00\n", 3, "guest_hours is a time of day");
+    try expectBad("[callmcp]\nguests = ask\nguest_utc_offset = 1\n", 3, "guest_utc_offset is");
+    // a guest setting without guests is a mistake, not ignored
+    try expectBad("[callmcp]\nguests_per_day = 2\n[contact a]\nnumber = +38610000101\n", 2, "read only with [callmcp] guests = ask");
+    try expectBad("[callmcp]\nguests = off\nguest_hours = 08:00-20:00\n[contact a]\nnumber = +38610000101\n", 3, "read only with [callmcp] guests = ask");
+    // a guest is not a section
+    try expectBad("[guest plumber]\nnumber = +38610000777\n", 2, "sections are");
 }

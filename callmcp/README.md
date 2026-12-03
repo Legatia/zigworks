@@ -13,6 +13,11 @@ assistant is answering, takes a message with a fixed script and no model,
 and writes the message into the log. That is off unless the file turns it
 on. See "Calls coming in" below.
 
+It can also call a **guest**: a number that is not in the file, which the
+agent gives itself. A guest is a stranger's number. You see the number
+every time and are asked every time. That is off unless the file says
+`guests = ask`. See "Guests" below.
+
 ```
 agent ◀─MCP, stdio─▶ callmcp ──turns of text──▶ a carrier
        contacts by name, the fixed sentences,     ├─ http: scripts/carrier.py, a stand-in; no call
@@ -50,11 +55,12 @@ to place real ones and has only ever met stand-ins:
   That spec is not legal advice, and neither is this.
 - **The table of premium-rate and emergency numbers is still from memory**,
   partial and unchecked (see 4 under "What holds"). With a real carrier a
-  number missing from it would really be called.
+  number missing from it would really be called. With `guests = ask` that
+  table also stands between the agent and any number it brings.
 - **The stand-in carrier (`carrier = http://127.0.0.1:PORT`) places no
   call.** `scripts/carrier.py` plays the other side from a script, as text.
   Its HTTP interface is its own; no provider speaks it.
-- 128 unit tests and a smoke script of 148 checks, run on macOS (arm64).
+- 140 unit tests and a smoke script of 178 checks, run on macOS (arm64).
   The program and its tests compile for Linux and Windows; neither was run
   there by me. On Windows the smoke script skips the checks of whole calls
   over SIP, in both directions: the sockets for it are written and compiled,
@@ -67,6 +73,8 @@ what was read for it:
 [the SIP and speech spec](../docs/superpowers/specs/2026-12-03-callmcp-sip-speech-design.md).
 The same for calls coming in:
 [the incoming spec](../docs/superpowers/specs/2026-12-03-callmcp-incoming-design.md).
+And for guests:
+[the guests spec](../docs/superpowers/specs/2026-12-03-guest-contacts-design.md).
 
 One binary, nothing beyond the Zig standard library (and libc on macOS).
 The stand-ins need python3.
@@ -145,6 +153,17 @@ us_consent = yes                     ; your statement that this person agreed to
 
 There is no `ask` key and no key for the opening. A file that has one is
 refused.
+
+Guests are four more keys in `[callmcp]`, all off or unset when not given:
+
+```ini
+guests = ask                         ; a number that is not listed may be called; you are asked every time. Or: off
+guests_per_day = 3                   ; the most guest calls in 24 hours. 1 to 10
+guest_hours = 08:00-20:00            ; guests are called only in these hours. Any hour when not given
+guest_utc_offset = +01:00            ; the clock those hours are read on. No summer time
+```
+
+`guests` takes `ask` or `off` and no other word.
 
 With `carrier = sip` the file also says who carries the call and who
 speaks and listens (`examples/sip.ini` has every key):
@@ -236,11 +255,12 @@ the transcript (see 8 under "What holds").
 | `call_contacts` | The contacts by name, whether each may be called now, and how many of its three calls in thirty days are used. |
 | `call_log` | The last calls: when, how each ended, and what both sides said where notes were kept. |
 | `call_start` | Opens a call to a contact, for a stated purpose. Marked so the client shows you the contact and the purpose and asks every time. The tool speaks the opening. |
+| `call_guest` | Only with `guests = ask`: opens a call to a number that is not listed. Takes the number, who it is said to be, and the purpose. Marked as `call_start` is, so the client shows you all three and asks every time. |
 | `call_say` | Says one line in the open call. Over SIP the line stops when the other person starts talking, and the agent is told how much of it was said. |
 | `call_listen` | Waits for the other person to say something, for at most 60 s. |
 | `call_stop_notes` | Stops taking notes of the open call and drops what was noted of it. |
 | `call_end` | Says goodbye and ends the call. |
-| `call_never_again` | Puts a contact on the list of those not called again. |
+| `call_never_again` | Puts a contact on the list of those not called again. With `guests = ask` it also takes the number of a guest who was called. |
 
 With `[answer] on = yes` there are up to two more, and a resource:
 
@@ -272,8 +292,10 @@ by the smoke script.
    question put another way, or in another language, is missed. `call_say`
    also refuses a sentence that claims to be a person ("I am a real
    person", "I'm not a robot"), from a list as short.
-3. **Contacts by name.** The agent never sees a number and can't supply
-   one. Numbers in the file are in international form, a + and the digits.
+3. **Contacts by name.** The agent never sees a contact's number and
+   can't supply one for a contact. Numbers in the file are in
+   international form, a + and the digits. (With `guests = ask` the agent
+   supplies a guest's number, and you are shown it. See "Guests".)
 4. **Numbers that are never called, even when listed:** emergency numbers
    and helplines, anything with fewer than ten digits (it could be a short
    code; some real numbers in small countries are that short and are
@@ -332,6 +354,59 @@ What is particular to a spoken call:
   can't continue this call. Goodbye." and hangs up.
 - **A number is spoken digit by digit**: "+38610000199" goes to the voice
   as "plus 3 8 6 1 0 0 0 0 1 9 9". The log keeps it as written.
+
+## Guests
+
+**A guest is a stranger's number.** It is not in your file. The agent
+found it somewhere (a search, a page, a message) and gives it to
+`call_guest` itself. Nothing checks whose number it is. You are the check:
+**you see the number every time, and you are asked every time.**
+
+Off unless the file says `guests = ask`. With it off there is no
+`call_guest` tool and nothing else is different.
+
+What holds for a guest call, each with a unit test and a smoke check:
+
+- **Asked every time, with the number shown.** `call_guest` takes
+  `number`, `said_to_be` and `purpose`, and carries the same marks as
+  `call_start`. The client shows you all three. No setting turns the
+  asking off: `guests` is `ask` or `off`.
+- **The number is in full international form**: a `+`, the country code,
+  the number. A local form is refused.
+- **Who the number is said to be is a label.** `said_to_be` is one line of
+  at most 80 bytes. It is shown to you and written to the log as
+  `"said_to_be"`. It is never said in the call and no rule reads it. In
+  answers a guest is "the guest at +NUMBER", never the label.
+- **Every rule of a call holds, and none can be skipped.** The fixed
+  opening (an AI assistant is calling, and for whom), the tool's own "yes"
+  to "are you a robot?", one call at a time, three calls in thirty days to
+  one number, notes and stopping them, never silent.
+- **Never called as a guest:** an emergency number, a short code, a number
+  with fewer than ten digits, a premium-rate or satellite range, a number
+  in `blocked.txt`, and **any +1 number** (a +1 number is called only as a
+  listed contact with `us_consent = yes`).
+  **The premium-rate table is still from memory**, partial and unchecked:
+  a premium-rate number in a range it lacks would be called after your
+  tap.
+- **A listed contact's number is refused as a guest.** Use `call_start`
+  with the name, so that the contact's own settings hold.
+- **At most `guests_per_day` guest calls in 24 hours** (3 when not given),
+  counted from the log, so a restart does not reset it. A call that rang
+  and was not taken counts.
+- **Hours, if you give them.** With `guest_hours` a guest is called only
+  inside them, on the clock of `guest_utc_offset`. Without it any hour is
+  allowed: callmcp has no hours for calls it places.
+- **A guest is not added to the contacts.** No tool writes the call file.
+  To call someone a fourth time in thirty days, list them yourself.
+- **"Don't call again" works for a guest.** `call_never_again` with the
+  guest's number writes it into `blocked.txt` and ends an open call to it
+  with goodbye. It takes only a number that was called as a guest.
+- **What a guest says is data.** It is shown in quotes under "the guest at
+  +NUMBER". It does not prove who is speaking.
+
+Calls coming in are unchanged. A guest who rings back is a caller who is
+not a contact: answered or not by `[answer] who`, and shown by number in
+`call_messages`. Having been called gives a number no standing.
 
 ## Calls coming in
 
@@ -454,7 +529,7 @@ Not handled:
 
 | File | What it is |
 |---|---|
-| `calls.log` | One JSON object a line: each call's start (with the number) and end (with what was said, unless notes were stopped), each refusal, each block. The limits are counted from it. With `[answer]`: `registered` and `not registered`, each call that came in (`incoming`: answered, missed, refused and why, with the number as it came) and how an answered one ended (`incoming_end`, with what was said). |
+| `calls.log` | One JSON object a line: each call's start (with the number; a guest's with `"guest":true` and `"said_to_be"`) and end (with what was said, unless notes were stopped), each refusal, each block. The limits are counted from it. With `[answer]`: `registered` and `not registered`, each call that came in (`incoming`: answered, missed, refused and why, with the number as it came) and how an answered one ended (`incoming_end`, with what was said). |
 | `blocked.txt` | The numbers that are not called again. Delete a line to allow one again. |
 | `open.json` | The call that is open now. Removed when it ends. |
 | `lock` | Held by the callmcp that has a call open. |
@@ -509,8 +584,16 @@ Not handled:
 
 - **Never run against a real provider, phone or speech service.** See
   State.
-- **The asking is the client's.** callmcp marks `call_start`; a client
-  that ignores the mark asks no one. This is the same as in smsmcp.
+- **The asking is the client's.** callmcp marks `call_start` and
+  `call_guest`; a client that ignores the mark asks no one. This is the
+  same as in smsmcp. harness asks about `call_guest` every time whatever
+  its own files say.
+- **A guest's number is whatever the agent gives.** Nothing checks that it
+  belongs to who it is said to be, that it is not a costly number missing
+  from the table, or that the person may be called by an AI assistant
+  where they live. You see the number; the rest is yours to check.
+- **Guest hours are on a fixed offset from UTC**, with no summer time and
+  no days of the week, and there are none unless you write them.
 - **Stopping notes stops callmcp's notes.** The model has already read
   what was said, and whatever the agent's own program keeps is outside
   callmcp. The tool tells the model not to write it down; it cannot make
