@@ -189,6 +189,9 @@ RFC 3261 sections 13.3.1, 8.2.6, 12.1.1, 9.2, 17.2.1.
 
 Decided by a pure function in `rules.zig`, in this order:
 
+A caller id in a national form counts as a number for rule 2: it is not
+"no number", it is nobody's number.
+
 1. **Hours.** Outside `hours` nothing is answered.
    **Call: hours are read on a fixed offset from UTC, `utc_offset`.** Why:
    callmcp has no time zone data. Cost if wrong: where clocks change for
@@ -218,7 +221,9 @@ Decided by a pure function in `rules.zig`, in this order:
   kept as written and is no contact's. Why: providers differ, and guessing
   a country code would match the wrong person. Cost if wrong: a provider
   that delivers national numbers makes every caller unlisted; under
-  `who = contacts` nobody is answered. The log shows the number as it came.
+  `who = contacts` nobody is answered. One that delivers them without the
+  leading 0 (ten digits in +1) has them read as another country's. The log
+  shows the number as it came.
 - **Call: a caller has no number when** the user part is missing, is not a
   phone number, or is `anonymous`, `unavailable`, `restricted`, `private`
   or `unknown`; when the host is `anonymous.invalid` (RFC 3323 section
@@ -293,8 +298,10 @@ Goodbye."
   to**, `call://incoming`, as `smsmcp` pushes the owner's texts and
   `mailmcp` new mail. `notifications/resources/updated` is sent when a call
   was answered and waits to be taken, and whenever an incoming call was
-  logged (missed, refused, ended). Reading it gives JSON: the call that
-  waits, if any, and the last incoming calls with what the callers said.
+  logged (missed, refused, ended by the tool). A call the agent took and
+  ended itself is not pushed: the tool's answer told it. Reading the
+  resource gives JSON: the call that waits, if any, and the last five
+  incoming calls with what the callers said.
 - **Call: what the agent may do in a taken call is what it may do in any
   call**: `call_listen`, `call_say`, `call_stop_notes`, `call_end`, under
   the existing rules. The tool descriptions and the answer to `call_take`
@@ -318,8 +325,9 @@ Goodbye."
   waits, the tool says "I can't continue this call. Goodbye." and ends
   it**, as for outgoing calls.
 - **Call: an agent that takes a call and then does nothing holds the line
-  until `max_minutes`.** Then callmcp ends the call itself and frees the
-  line. Cost if wrong: up to five minutes of a caller hearing nothing.
+  until `max_minutes`.** Five seconds after it the tool says "I can't
+  continue this call. Goodbye.", ends the call itself and frees the line.
+  Cost if wrong: up to five minutes of a caller hearing nothing.
 
 ## Tools and the log
 
@@ -456,4 +464,82 @@ is built.
 
 ## Built
 
-Filled in at the end of the build: see the bottom of this file.
+2026-12-03, on macOS (arm64), Zig 0.17.1: all of the above. 128 unit tests
+(101 before) and a smoke script of 148 checks (109 before); the 101 and
+the 109 are unchanged and pass. The program and its tests compile for
+x86_64 Linux, arm64 Linux and x86_64 Windows; they were not run there.
+
+Tests first: the tests for the rules, the settings, the messages as text
+and the server's door were written before their code and seen failing (as
+compile errors: the functions did not exist). The loopback test of the door
+in `sip.zig` and the smoke checks were written after the code they check.
+
+New in `callmcp/src`: nothing; the door is in `sip.zig`. Changed:
+`rules.zig` (the openings and the script's sentences, the caller's number,
+hours, the verdict, the two refusals of `call_say`), `config.zig`
+(`[answer]`), `sipmsg.zig` (`Expires` in a request; Record-Route and Allow
+in an answer; `userOf`, `hostOf`, `headerSeconds`, `granted`), `sdp.zig`
+(`answerTo`), `carrier.zig` (the seam's four functions, `Event`, `Ring`,
+`PickUp`; the carrier in memory takes calls when told to), `sip.zig`
+(`Door`: registration, the INVITE at the callee, busy; a call that came in
+runs on the door's socket; answers go to where a request came from on that
+socket; the trace has a lock), `server.zig` (a lock around requests, the
+door's thread, the script, `call_take`, `call_messages`, the resource, the
+log lines, `engaged`), `main.zig` (`check` prints the rules; signing out
+before the state folder closes). `scripts/sipd.py` takes REGISTER and
+places calls; `scripts/smoke.sh` has the checks.
+
+Found while building:
+
+- The state folder was closed before the SIP carrier was torn down. With a
+  trace named, signing out wrote to a closed folder. `main.zig` now signs
+  out first.
+- A subscriber was told of the end of a call the agent itself had ended,
+  between the request and its answer. It is no longer told of that.
+
+## Not verified
+
+- One failed check that was not explained. The first run of the new smoke
+  checks failed "with agent = yes: ten tools…", which also asks that
+  callmcp ended with exit 0 and wrote nothing to stderr. The run's files
+  were not kept. The check passed in the 15 runs after it. The script now
+  prints callmcp's stderr when a check fails. A fault that shows once in
+  sixteen runs may still be there.
+- Anything against a real SIP server, a real caller or a real phone. No
+  registrar other than `sipd.py` has seen the REGISTER, and no proxy other
+  than `sipd.py` has sent the INVITE. `sipd.py` checks the digest with
+  Python's MD5; the rest is my reading against my reading.
+- NAT. Every test ran on 127.0.0.1. That a provider sends calls to where
+  the REGISTER came from, and that 15 s keeps the path open, is untried.
+- That the owner's own phone rings beside callmcp and wins. There was no
+  second phone and no forking proxy.
+- Linux and Windows, beyond compiling. On Windows the smoke script skips
+  every call; the unit test that signs in over 127.0.0.1 would be the
+  door's first run there.
+- A 407 from a proxy, a 423, a registration that fails and is tried again
+  30 s later, a registrar that grants more than was asked, `Min-Expires`:
+  code only. The refresh at half the granted time is checked (the stand-in
+  grants 6 s).
+- An INVITE with an `Expires` header, an offerless INVITE, a re-INVITE in a
+  call that came in, a strict route, a `tel:` caller id from a provider:
+  unit tests of the parsing, or code only.
+- An answer that is never acknowledged (32 s, then BYE): code only. One
+  lost ACK is checked.
+- A callmcp killed in a call that came in: the unit test of the server
+  covers the log; the BYE from `sip.json` is the code that outgoing calls
+  use and was not run for a call that came in.
+- The longest time of an answered call: the unit test moves a clock; no
+  test waits a minute.
+- How the opening sounds in a real voice, and whether 10 s and 4 s suit
+  people leaving a message.
+- The laws. See the calls spec.
+
+## Not in this piece
+
+Days of the week and summer time for the hours; a limit on how often a
+number is answered; a country code for national caller ids; a list of
+blocked callers apart from `blocked.txt`; DTMF menus; forwarding a call to
+the owner; transfer; a callback placed by the agent to a number that is
+not a contact; music or a tone while the agent thinks; STUN and a public
+address in the Contact; RFC 5626; TLS and SRTP; registration without
+answering, for providers that want it for outgoing calls.
