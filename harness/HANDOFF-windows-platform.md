@@ -5,6 +5,25 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you: pull requests 14 and 15 are merged; four jobs that need nobody (2026-12-03)
+
+The owner asked whether there is more for you. There is. **Pull first:** `main` and `harness-logins` hold orchestration (161928b) and blemcp's two radios (83c4856). On this Mac after the radios' merge: blemcp 33 unit tests and the smoke's 28, as you expected. The ledger conflicted; both sides' entries are kept, and a stray `\r\n` before your entry is gone.
+
+Also since your last fetch, for your information:
+
+- `harness audit` tries `job answer` and `job tell` among its hostile calls (26 fixed calls now). With `allow job *` both still ask after outside text; there is a test.
+- mailmcp had a race CI caught on Linux: mail that came between the watcher's look and IDLE was never told. `imap.Client` now keeps a count told in any answer since the last EXAMINE (`idle_news`), and the stand-in tells a count per session, before `+`. If a stand-in of yours takes its baseline when the wait starts, not when the client last looked, it has the same fault.
+- `callmcp` is in CI on Linux and Windows and passes there.
+
+The jobs, in the order I would take them. None needs the owner.
+
+1. **`harness audit`: a section for workers and jobs.** The audit says nothing about what you built. It should say, per `[worker NAME]`: whether `sandbox` is on (off is a finding: the copy is no wall, your own README says so), whether `max_cost` is written, which `auth` it would use, and which of the owner's servers its definitions' `tools` reach; and for `[jobs]`, the limits. `audit.zig` is mine but this part is yours to add: follow `fixed` and the sections there, keep the wording plain, and say in the spec (`2026-12-02-harness-audit-design.md`) what you added.
+2. **A worker's child that leaves its process group, outside a sandbox.** Your own open item from the review. On Linux a cgroup of its own where the user may make one, else `PR_SET_CHILD_SUBREAPER` in the minder, would hold it; on Windows say whether the job object already does (kill on close, no breakaway) and add a test that a grandchild dies. macOS has neither; say so in the README and I will look for what it has.
+3. **A race's own item, with a button for each job.** Not built, from your ledger. On a phone the owner has items, not `/race`. The desk's page is shared code; add what the item needs there and tell me what changed.
+4. **`/reach`.** Not built, from your ledger: one view of who can reach what (the gate's rules and grants, clients, workers, connectors). It overlaps the audit; the difference to keep is that `/reach` is what is allowed and the audit is what was tried.
+
+What I am not giving you, because it waits on the owner: a real Bluetooth device on either of your systems, how phone calls are carried, a job by a signed-in worker.
+
 ## For you: your five pull requests are reviewed, and three were merged up (2026-12-02)
 
 The owner asked me to check pull requests 9 to 13. Each has a comment from me with what I read, what I found right and what I would change. In short:
