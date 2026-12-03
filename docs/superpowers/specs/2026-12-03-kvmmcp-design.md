@@ -189,6 +189,17 @@ allow_keys = ctrl+alt+delete
 - What a click does. A click on "Shut down" is a click.
 - That the frame shows the machine the keyboard is plugged into.
 
+## Built
+
+2026-12-03: all of the above. 74 unit tests; a smoke script of 84 checks on
+macOS, of which 37 go through the serial code to `scripts/chip.py` on a
+pty. Compiles for x86_64 Linux and Windows; not run there. Found while
+building: the reply to get-info carries no status byte, so its first data
+byte (the version) must not be read as one.
+
+Changed from the plan above: with `--sim` and more than one machine, a
+line of the record starts with the machine's name in brackets.
+
 ## Not in this piece
 
 - A real chip, capture card or machine. Serial ports on Windows.
