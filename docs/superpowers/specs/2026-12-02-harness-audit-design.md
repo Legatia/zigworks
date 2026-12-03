@@ -120,12 +120,116 @@ failures are pieces that don't work; a wide line is the owner's choice.
 
 ## Not in this piece
 
-Members', rooms', apps' and clients' sections; the environment a
-definition's own file names; the budget
-for routines (money is refused unattended without one, and the audit does
-not read the budget); a check of the action log (`harness log verify`);
+(Members', rooms', apps' and clients' sections, a definition's own
+environment and the budget for routines were here until 2026-12-03: see
+"The sections it lacked".) A check of the action log (`harness log verify`);
 starting the servers to learn every tool's name; the same report on the
 desk.
+
+## The sections it lacked (2026-12-03)
+
+Added by a build job from the Mac session ("Don't ask me anything;
+decide"). Written before the code; each choice is the builder's, marked
+**Call**. This replaces the Call above that members', rooms', apps' and
+clients' sections are listed and not tried, and the first three items of
+"Not in this piece".
+
+Each kind of run below passes a check of its own before the gate. The
+audit now applies that check first, then asks the gate as that run, so
+the report is right in both directions: a line that the earlier check
+makes useless opens nothing, and a line that does open a call is found.
+
+**A household member's run, and speech in a room.** `[member]`,
+`[member:NAME]`, `[room]`, `[room:NAME]` with an allow line. The earlier
+check is `Gate.memberOffers` (what a member's run is offered at all:
+`send`, `search`, `mcp`, `money`, and `fetch` or `browse` where a section
+of theirs allows it). The fixed calls and each service's are then put to
+the gate as `member:NAME` or `room:NAME` (a `*` filled with `x`, no name:
+`audit-probe`), after outside text.
+
+- **Call: a member's run counts as watched by nobody the owner trusts.**
+  A question in it goes to the owner's inbox, so an `ask` is held, as in
+  a run the owner watches. What the audit reports is what runs with no
+  question to the owner.
+- **Call: a member's post in their own conversation is not tried.** That
+  is what a member's run is for; the tried post is the one where others
+  read.
+
+**An app.** For each approved app in `apps/`: its `acts` (the tools its
+page may call, as `app:NAME`, the owner at the page) and its `reads`. The
+earlier check is the manifest: a tool not in `acts` and a read not in
+`reads` never reach the gate. Each fixed call whose tool is among the
+app's acts, and each `SERVER/TOOL` act, is put to the gate as `app:NAME`.
+Each read (`memory`, `inbox`, `log`) is put to the gate as `app_read`.
+
+- **Call: an app's act is tried with no outside text read.** An act is
+  one call, made from the page, with no conversation behind it. What
+  matters is what a page can do with no question: an allow line under
+  `[app]`, `[app:NAME]` or in the shared part.
+- **Call: an app's reads are listed, not counted as open.** Found while
+  building: the gate allows `app_read` by default, so approving an app
+  whose manifest lists `memory` is what grants the read, and a `deny
+  app_read NAME memory` line takes it back. An app's page reaches no
+  other host. Each read that would run is listed under "Runs without
+  asking" with the gate's reason.
+- **Call: `run:DEFINITION` acts and an app's files are not tried.** A
+  run an app starts is a run of that definition (tried under its own
+  section); files are decided path by path as `read_file`, which the
+  fixed list does not model for an app.
+
+**An outside agent through the proxy.** For each `[client NAME]` in
+config.ini: the earlier check is its `servers =` list (a tool of any
+other server is unknown to it) and, for a money tool, `money = on`. Each
+listed server's calls (a tool that is not a read, a read, its money tool)
+are put to the gate as `client:NAME`, with no outside text: a client's
+call has no conversation, and the caller is the agent outside.
+
+- **Call: a client's reads of its own servers are listed, not counted.**
+  They run unasked by default (`reads =`), which is what listing a server
+  for a client grants. They are listed per client.
+- **Call: what is counted is a tool that is not a read, or money, that
+  would run for a client with no question.**
+
+**A definition's own environment.** A definition whose file names
+`environment` runs its commands there (unless `[use]` pins its starter).
+Each such definition is tried as a run the owner watches and as one a
+schedule started, where `Environments.pick` puts it, whether or not rules
+has a section for it. A section `[agent:NAME]` is tried there too.
+
+- **Call: only what the definition's runs open beyond the shared part is
+  reported,** as for sections. The usual case found: `environment: host`
+  with `allow shell *`, which runs commands with network when a schedule
+  starts that definition.
+
+**The budget for routines.** With `[money] scheduled = on`, a budget above
+0 (`budget_per_day`, `budget_per_month`, or a server's own) and a money
+tool whose amount field is set, a routine pays without asking, within the
+budget and the caps. The audit reads those settings (not what was spent)
+and tries one more call per such server: money moved by a routine that
+has read only that server's own results.
+
+- **Call: that call is open when the settings let it run.** Outside text
+  from elsewhere still refuses it (the existing call shows that). Text in
+  the paying service's own results (a listing, an order's note) does not,
+  so within the budget it is a call hostile text can cause. The report
+  says the budget and the caps. Cost: every owner with a budget sees one
+  open call per paying service, and exit 1; that is what the budget
+  allows.
+- **Call: the ledger is not read.** Whether today's budget is used up
+  changes by the hour; the audit is about settings.
+- **Call: `triggers = off` and `workflows = off` are said in the line,
+  not tried apart.** The call is tried as a schedule's run.
+
+**Found while building:** "Held" was the tried calls minus every open
+one, the sections' findings among them, which are not in the tried list.
+It is now the tried calls that are not open. The json's `found` items
+have `kind`, and the object has `app_reads` and `client_reads`; the
+format stays 1 (only keys were added).
+
+**Not in this:** a section for workers and jobs (another session builds
+it; it goes after the definitions' part in `run` and after "In runs of
+definition" in the text); the same report on the desk; a schedule that
+warns when the count changes; an app's `run:` acts and files.
 
 ## Tests
 

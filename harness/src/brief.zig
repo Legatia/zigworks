@@ -252,7 +252,8 @@ pub fn compose(r: *agent.Run, arena: std.mem.Allocator, b: config.Brief, c: Coll
             // items may be changed or forgotten by the chat meanwhile
             r.lock.lockUncancelable(r.io);
             defer r.lock.unlock(r.io);
-            const known = try r.mem.search(arena, tp.name);
+            // (with a keeper no prompt carries items: memory is asked, not read)
+            const known = if (r.keeper() == null) try r.mem.search(arena, tp.name) else &.{};
             for (known) |it| try items.print(arena, "(the owner: {s})\n", .{it.body});
         }
         for (tp.new) |en| {

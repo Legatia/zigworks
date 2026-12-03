@@ -55,9 +55,11 @@ on. Update it when something lands.
   README, "MCP", "For other agents (the proxy)").
 - **The gate tried against the owner's own settings** (2026-12-02).
   **Built:** `harness audit` (spec 2026-12-02-harness-audit-design.md).
-  Not built: members', rooms', apps' and clients' sections, a
-  definition's own environment, the budget for routines, a desk page, a schedule that runs it and tells
-  the owner when something opens (doctor has its count in a line).
+  Added 2026-12-03: members', rooms', apps' and clients' runs, a
+  definition's own environment, the budget for routines. Not built: a
+  section for workers and jobs (another session's), an app's `run:` acts
+  and files, a desk page, a schedule that runs it and tells the owner
+  when something opens (doctor has its count in a line).
 - **Receipts** (2026-12-03). **Built:** `harness receipt N`, `receipt
   verify FILE [--key HEX]`, `receipt key` and `/receipt [N]` in chat: one
   tool call's log lines, signed with a key the install makes (spec
@@ -70,6 +72,29 @@ on. Update it when something lands.
   first, no key copied) and `harness skill add|list|show|update|rm`
   (folders, GitHub repos, SKILL.md links). Plan
   `docs/superpowers/plans/2026-11-24-hermes-import.md`.
+- **The router** (2026-12-03; the site: "decides, task by task, where the
+  thinking happens"). **Built:** `[route]` in config.ini (places marked
+  `own` or `hosted`, rules by private, outside text, unattended, who
+  asked, a definition's model, size, a place not answering), listed
+  values hidden before a hosted call and put back, `harness route`, the
+  audit's "Where model calls go"
+  (`2026-12-03-harness-router-design.md`). **Not built:** pairing devices
+  with no account and a shared household machine (a place is a provider
+  with an address); routing of calls outside a run (the memory writer,
+  daily summaries, trigger checks, briefs); a tokenizer (size is bytes
+  / 3); `[route]` in `harness config set`, `/status` and the desk's setup
+  screen. Hiding is string matching: an inflected name is not caught.
+  **Not tested in the world:** any real local model or second machine.
+- **Personal memory models** (2026-12-03; the site: "a small model
+  trained on your own devices … larger models ask it questions and never
+  read the data themselves"). **Built:** the asking half: `[memory]
+  keeper`, a model at an own place that reads the memory items and answers
+  a run's questions (`memory_ask`), answers capped and counted
+  (`2026-12-03-harness-memory-keeper-design.md`). **Not built:** training
+  or adapting a model on the owner's data (none of it); a keeper over the
+  log, the summaries or the people files; a limit across runs. A hosted
+  model still learns what the answers say, and reads the pinned items.
+  **Not tested in the world:** any real small model as the keeper.
 - **`utc_offset` didn't follow daylight saving** (found by the Hermes
   import, 2026-11-24). **Built:** `[chat] utc_offset = auto` (the starting
   file's value) is the computer's zone at each use; a fixed `+HH:MM` is

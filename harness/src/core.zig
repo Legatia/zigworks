@@ -61,6 +61,7 @@ const config_cmd = @import("config_cmd.zig");
 const quiet_mod = @import("quiet.zig");
 const household = @import("household.zig");
 const people_mod = @import("people.zig");
+const route_mod = @import("route.zig");
 const speech = @import("speech.zig");
 const voiceagent = @import("voiceagent.zig");
 const mcpserve = @import("mcpserve.zig");
@@ -6062,7 +6063,7 @@ pub const Core = struct {
             // helpers and summaries where the chat's provider can be called,
             // and wherever private conversations have a model of their own
             // (it may need no key, and the turn's model is chosen from this)
-            .model_cfg = if (c.providers.pick(c.cfg.model.model).provider.hasKey() or c.cfg.model.private_model.len > 0) .{
+            .model_cfg = if (c.providers.pick(c.cfg.model.model).provider.hasKey() or c.cfg.model.private_model.len > 0 or c.cfg.route.on()) .{
                 .url = c.cfg.model.url,
                 .key = c.secrets.omnigate orelse "",
                 .main = c.cfg.model.model,
@@ -6071,6 +6072,12 @@ pub const Core = struct {
                 .private = c.cfg.model.private_model,
                 .max_tokens = c.cfg.model.max_tokens,
                 .providers = &c.providers,
+                // the places and their rules, read at each call; the people
+                // file's values where a hosted call hides them
+                .route = if (c.cfg.route.on()) &c.cfg.route else null,
+                .hide_people = if (c.cfg.route.hide_people) .{ .ctx = c, .list = hidePeople } else null,
+                // memory asked, not read
+                .keeper = if (c.cfg.memory.keeper.len > 0) .{ .value = c.cfg.memory.keeper, .bytes = c.cfg.memory.keeper_bytes, .asks = c.cfg.memory.keeper_asks } else null,
             } else null,
             .agents = c.cfg.agents,
             .pool = &c.helper_pool,
@@ -6439,6 +6446,21 @@ pub const Core = struct {
             try out.print(a, "{s}: the sign-in was refused (harness mcp login {s})", .{ srv.name, srv.name });
         };
         return out.items;
+    }
+
+    /// The people file's names, mail addresses and phone numbers, as the
+    /// router hides them from a hosted place.
+    fn hidePeople(ctx: *anyopaque, a: std.mem.Allocator) anyerror![]const route_mod.Item {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        return c.people.hideItems(a);
+    }
+
+    /// Where a private conversation's calls outside a turn go (a brief's):
+    /// `private_model`, else the first place of the owner's own; "": the
+    /// usual model.
+    fn privateValue(c: *Core) []const u8 {
+        if (c.cfg.model.private_model.len > 0) return c.cfg.model.private_model;
+        return c.cfg.route.firstOwn();
     }
 
     /// A client for a model value: "PROVIDER:MODEL", or a model of
@@ -6957,7 +6979,11 @@ pub const Core = struct {
         var nb: [agents_name_max]u8 = undefined;
         const def = try c.defs.get(a, c.convAgent(&nb, conv));
         const usual = if (def != null and def.?.model.len > 0) def.?.model else c.cfg.model.model;
+        // no private model, and places with one of the owner's own: a
+        // private turn is answered there and nowhere else (route.zig)
+        const own_places = private_model.len == 0 and c.cfg.route.hasOwn();
         if (!on) {
+            if (own_places) return "Private is off here. What was said while it was on is left out of what the other places are sent.";
             if (private_model.len == 0) return "Private is off here.";
             return std.fmt.allocPrint(a, "Private is off here. What was said while it was on is left out of what {s} is sent.", .{usual});
         }
@@ -6965,6 +6991,14 @@ pub const Core = struct {
         try out.appendSlice(a, "Private here: nothing from this conversation is written to memory, and the log keeps only sizes and hashes of what is said in it.");
         if (private_model.len > 0) {
             try out.print(a, " From the next message its model is {s}.", .{private_model});
+        } else if (own_places) {
+            try out.appendSlice(a, " From the next message it is answered by your own places only (");
+            var n: usize = 0;
+            for (c.cfg.route.places) |p| if (p.kind == .own) {
+                try out.print(a, "{s}{s}", .{ if (n > 0) ", " else "", p.value });
+                n += 1;
+            };
+            try out.appendSlice(a, "), and by no hosted one.");
         } else {
             try out.print(a, " What is said here is still sent to the model's provider ({s}).", .{c.providers.pick(usual).provider.name});
         }
@@ -7224,7 +7258,9 @@ pub const Core = struct {
             return;
         }
         var msg: std.ArrayList(u8) = .empty;
-        {
+        // with a keeper the writer's model is not shown what is kept: a
+        // repeat is merged when it is saved, on this machine
+        if (c.cfg.memory.keeper.len == 0) {
             c.lock.lockUncancelable(c.io);
             defer c.lock.unlock(c.io);
             const known = try c.mem.levels(a, c.now(), c.cfg.memory.top_size);
@@ -7886,7 +7922,7 @@ pub const Core = struct {
         // a brief for a private conversation is written by that
         // conversation's model (it is sent the owner's memory of its
         // topics); no other is asked when that one fails
-        const private_model = c.cfg.model.private_model;
+        const private_model = c.privateValue();
         const on_private = private_model.len > 0 and c.convPrivate(b.to);
         var client = try c.modelClient(if (on_private) private_model else c.cfg.model.model, c.cfg.model.max_tokens);
         defer client.deinit();
@@ -19887,9 +19923,11 @@ fn wholeFileCheck(e: anyerror) u8 {
         error.UnknownProvider => 2,
         error.SpeechOnlyModel => 3,
         error.BadPrivateModel => 4,
-        error.BadVoiceAgent => 5,
-        error.BadVoice => 6,
-        error.BadDesk => 7,
+        error.BadRoutePlace => 5,
+        error.BadKeeper => 6,
+        error.BadVoiceAgent => 7,
+        error.BadVoice => 8,
+        error.BadDesk => 9,
         else => 0,
     };
 }
@@ -23729,6 +23767,153 @@ test "a_settings_error_above_a_provider_section_is_named_at_its_own_line" {
     try expectHas((try parseProblem(a, "config.ini", "[desk]\nspeak = bogus\n" ++ section, config.parse)).?, "config.ini line 2 has an error: speak = bogus ([desk] avatar =");
     try expectHas((try parseProblem(a, "config.ini", "[voice]\nprovider = openai\nmodel = whisper-1\nlanguage = ENGLISH\n" ++ section, config.parse)).?, "config.ini line 4 has an error: language = ENGLISH ([voice] provider =");
     try expectHas((try parseProblem(a, "config.ini", "[voice_agent]\nseconds = 99\n" ++ section, config.parse)).?, "config.ini line 2 has an error: seconds = 99 ([voice_agent] listen =");
+}
+
+// ---- the router ----
+
+/// config.ini with `[provider local]` (OpenAI format, no key) at the
+/// stand-in and a `[route]` section of `route_lines`; then /reload.
+fn routeFix(f: *Fix, route_lines: []const u8) !void {
+    const a = f.e.arena.allocator();
+    const url = try f.e.url();
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.fmt.allocPrint(a, "[model]\nurl = {s}\n[search]\nurl = {s}\n[provider local]\napi = openai\nurl = {s}/v1\nauth = none\n[route]\n{s}", .{ url, url, url, route_lines }) });
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+}
+
+test "a_routed_private_conversation_is_answered_by_the_own_place_and_private_on_names_it" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try routeFix(&f, "place = omnigate:claude-sonnet hosted\nplace = local:gpt-own own\n");
+    const first = "Private here: nothing from this conversation is written to memory, and the log keeps only sizes and hashes of what is said in it.";
+    try t.expectEqualStrings(first ++ " From the next message it is answered by your own places only (local:gpt-own), and by no hosted one.", try f.core.commandIn(a, "main", "/private on"));
+    try f.e.script(1, model.oaTextReply("kept here"));
+    f.core.chatTurn("my diagnosis is xyzzy");
+    try f.rec.waitFor("kept here");
+    try expectAskedOf(&f, 1, "/v1/chat/completions", "gpt-own");
+    try t.expectEqualStrings("Private is off here. What was said while it was on is left out of what the other places are sent.", try f.core.commandIn(a, "main", "/private off"));
+    try f.e.script(2, model.textReply("fine"));
+    f.core.chatTurn("ok then");
+    try f.rec.waitFor("fine");
+    try expectAskedOf(&f, 2, "/v1/messages", "claude-sonnet");
+    try t.expect(std.mem.indexOf(u8, try f.e.request(2), "xyzzy") == null);
+    try t.expectEqual(1, countOf(try f.e.request(2), agent.private_gap));
+    // only hosted places: as without [route], the words still go out, and it says so
+    try routeFix(&f, "place = omnigate:claude-sonnet hosted\n");
+    try t.expectEqualStrings(first ++ " What is said here is still sent to the model's provider (omnigate).", try f.core.commandIn(a, "main", "/private on"));
+    _ = try f.core.commandIn(a, "main", "/private off");
+}
+
+test "the_people_files_values_are_hidden_from_a_hosted_place" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try routeFix(&f, "place = omnigate:claude-sonnet hosted\nplace = local:gpt-own own\nhide_people = on\n");
+    const dir = try std.fs.path.join(a, &.{ f.core.paths.state, "people" });
+    try Io.Dir.cwd().createDirPath(t.io, dir);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ dir, "ann-lee.txt" }), .data = "name = Ann Lee\ncalled = Annie\nemail = ann@example.org\nphone = +48 600 100 200\n", .flags = .{ .permissions = util.private_file } });
+    try f.core.people.load();
+    try f.e.script(1, model.textReply("I will write to [name-1] at [mail-1]."));
+    f.core.chatTurn("Write to Ann Lee (Annie) at ann@example.org, or call +48600100200.");
+    try f.rec.waitFor("I will write to Ann Lee at ann@example.org.");
+    const req = try f.e.request(1);
+    for ([_][]const u8{ "Ann Lee", "Annie", "ann@example.org", "600100200" }) |v| try t.expect(std.mem.indexOf(u8, req, v) == null);
+    try t.expect(std.mem.indexOf(u8, req, "Write to [name-1] ([name-1]) at [mail-1], or call [phone-1].") != null);
+}
+
+// ---- memory asked, not read: the keeper ----
+
+const keeper_lines = "place = omnigate:claude-sonnet hosted\nplace = local:gpt-own own\n[memory]\nkeeper = local:gpt-keeper\n";
+
+fn ownerRemembers(f: *Fix, text: []const u8) !void {
+    f.core.lock.lockUncancelable(t.io);
+    defer f.core.lock.unlock(t.io);
+    _ = try f.core.mem.add(text, null, f.core.now());
+}
+
+test "with_a_keeper_a_turn_asks_it_and_the_hosted_model_never_reads_the_items" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try ownerRemembers(&f, "The spare key is under the blue pot");
+    try routeFix(&f, keeper_lines);
+    try f.e.script(1, model.toolReply("tu_1", "memory_ask", "{\"question\":\"Where is the spare key?\"}"));
+    try f.e.script(2, model.oaTextReply("Under a pot by the door."));
+    try f.e.script(3, model.textReply("It is under a pot by the door."));
+    f.core.chatTurn("where is my spare key?");
+    try f.rec.waitFor("It is under a pot by the door.");
+    try expectAskedOf(&f, 1, "/v1/messages", "claude-sonnet");
+    try expectAskedOf(&f, 2, "/v1/chat/completions", "gpt-keeper");
+    try expectAskedOf(&f, 3, "/v1/messages", "claude-sonnet");
+    try expectHas(try f.e.request(2), "The spare key is under the blue pot");
+    for ([_]u32{ 1, 3 }) |n| {
+        try t.expect(std.mem.indexOf(u8, try f.e.request(n), "blue pot") == null);
+        try expectHas(try f.e.request(n), "\"name\":\"memory_ask\"");
+        try t.expect(std.mem.indexOf(u8, try f.e.request(n), "\"name\":\"recall\"") == null);
+    }
+    try expectHas(try f.e.request(3), "Under a pot by the door.");
+}
+
+test "with_a_keeper_the_writer_and_a_brief_get_no_items_and_a_member_asks_nothing" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try ownerRemembers(&f, "Zig matters");
+    try routeFix(&f, keeper_lines);
+    // the memory writer is not shown what is kept; a repeat is still merged
+    try f.e.script(1, model.textReply("noted"));
+    f.core.chatTurn("Zig still matters to me");
+    try f.rec.waitFor("noted");
+    try f.e.script(2, model.textReply("- Zig matters"));
+    try f.core.writeMemories();
+    const writer = try f.e.request(2);
+    try expectHas(writer, "Zig still matters to me");
+    try t.expect(std.mem.indexOf(u8, writer, "Already in memory") == null);
+    try t.expect(std.mem.indexOf(u8, writer, "- Zig matters") == null);
+    try t.expectEqual(1, f.core.mem.items.items.len);
+    // a brief on a topic an item matches: the item is not in its prompt
+    try dueBrief(&f, "<item><title>New thing</title><link>https://z.org/1</link></item>");
+    try f.e.script(3, model.textReply("Zig: New thing (https://z.org/1)"));
+    _ = try f.core.runBrief(f.core.briefs[0]);
+    try f.rec.waitFor("[morning] Zig: New thing (https://z.org/1)");
+    try expectHas(try f.e.request(3), "New thing");
+    try t.expect(std.mem.indexOf(u8, try f.e.request(3), "the owner:") == null);
+    // a member: no tool for memory, none of the owner's items, no keeper call
+    try joinMember(&f, "anna", 77);
+    try f.e.script(4, model.textReply("The front door is locked."));
+    try f.core.startWorker();
+    try f.core.handleIncoming(fromAccount(77, "is the front door locked? and what matters to the owner?"));
+    try f.rec.waitIn("anna", "The front door is locked.");
+    const member = try f.e.request(4);
+    for ([_][]const u8{ "Zig matters", "\"name\":\"memory_ask\"", "\"name\":\"recall\"" }) |needle| try t.expect(std.mem.indexOf(u8, member, needle) == null);
+    try t.expectEqual(4, f.e.server.modelRequests());
+}
+
+test "without_a_keeper_a_brief_still_gets_the_items_its_topic_matches" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try ownerRemembers(&f, "Zig matters");
+    try dueBrief(&f, "<item><title>New thing</title><link>https://z.org/1</link></item>");
+    try f.e.script(1, model.textReply("Zig: New thing (https://z.org/1)"));
+    _ = try f.core.runBrief(f.core.briefs[0]);
+    try f.rec.waitFor("[morning] Zig: New thing (https://z.org/1)");
+    try expectHas(try f.e.request(1), "(the owner: Zig matters)");
+}
+
+test "a_brief_for_a_routed_private_conversation_is_written_at_the_own_place" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try routeFix(&f, "place = omnigate:claude-sonnet hosted\nplace = local:gpt-own own\n");
+    try dueBrief(&f, "<item><title>New thing</title><link>https://z.org/1</link></item>");
+    try f.core.handleText("/private on");
+    try f.e.script(1, model.oaTextReply("Zig: New thing (https://z.org/1)"));
+    _ = try f.core.runBrief(f.core.briefs[0]);
+    try f.rec.waitFor("[morning] Zig: New thing (https://z.org/1)");
+    try expectAskedOf(&f, 1, "/v1/chat/completions", "gpt-own");
 }
 
 test "status_lists_the_private_models_provider" {

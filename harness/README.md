@@ -289,6 +289,112 @@ agent fetches, sends or passes to an MCP server from a private
 conversation goes where the gate lets it. Home Assistant's voice keeps its
 own model.
 
+### The router
+
+A `[route]` section in `config.ini` lists places a model call can go to
+and plain rules that pick one for each call of a run. No model is asked
+where to go. Without the section nothing is routed and everything above
+holds as written.
+
+```ini
+[route]
+place = local:llama3.1:8b own context=8000      ; this computer
+place = attic:qwen2.5:32b own context=32000     ; another machine of yours
+place = anthropic:claude-sonnet-4-5 hosted      ; a provider's
+outside = own            ; after the run has read outside text
+unattended = own         ; a schedule's, a trigger's or a workflow's run
+member = own             ; a household member's message
+owner = hosted           ; your own messages
+hide = Jan Kowalski, +48 600 100 200, Lipowa 7
+hide_people = on
+```
+
+A place is `PROVIDER:MODEL own|hosted [context=N]`, at most 8, in the
+order they are tried. The provider is a preset or a `[provider NAME]`
+section. `own` means a machine you run: you mark it, harness does not
+check it. `hosted` is anyone else's. A provider is one or the other.
+`context` is the most input tokens the place takes.
+
+Another computer of yours, or one your household shares, is a provider
+with an address on your network (`[provider attic] url =
+http://192.168.1.20:11434/v1`). Finding devices and pairing them with no
+account is not built.
+
+A rule's value is `listed` (the places in the order written, the
+default), `own` (own places only) or `hosted` (hosted places first).
+Before each model call of a run (each step of a turn, each step of a
+helper, the summary of a long conversation) the place is picked in this
+order:
+
+1. `private_model` is set and the turn is private: that model, as above.
+   `[route]` is not read.
+2. A definition's own `model` is used as written, and no other place is
+   tried. Exception: rule 3.
+3. The conversation is private and the list has an own place: own places
+   only. This is fixed. A private turn is never sent to a hosted place,
+   also when every own place is down; the turn then ends and says so.
+   (With no own place in the list a private turn is routed like any
+   other, and `/private on` says its words still go out.)
+4. Of `outside`, `unattended` and the rule for who asked (`owner`,
+   `member`, `room`), the first that applies and says `own` gives own
+   places only. If none does, the first that says `hosted` puts hosted
+   places first. Otherwise the list's order.
+5. `worker_model` (helpers) and `memory_model` (the summary) keep their
+   value unless the rule in force is own-only and their provider is not
+   one of yours; then the routed place answers instead.
+6. A place whose `context` is under the request's estimated size is
+   skipped. The estimate is the request's bytes divided by 3; there is no
+   tokenizer. If no allowed place is large enough, the largest is tried.
+7. A place that gives no answer (no connection, a timeout, a 5xx, no url,
+   no stored key) is passed and the next allowed one is asked, in the
+   same turn. It is not asked again in that turn. 401, 402, 403, 404, 429
+   and 400 are answers and end the turn as before.
+
+**Private details taken out.** Before a call to a hosted place, the
+values you list are replaced with placeholders, and put back in the
+model's reply and in the arguments of the tools it calls. The
+conversation, the log and the tools keep the real values.
+
+- `hide =` values, separated by commas: `[hidden-1]`, `[hidden-2]`, …
+- `hide_people = on`: each person's `name`, `called`, mail addresses and
+  phone numbers from the people files (People): `[name-N]`, `[mail-N]`,
+  `[phone-N]`. A phone number is matched as written and without spaces,
+  hyphens, dots and brackets.
+
+This is string matching, not understanding. A value is found only as
+written (ASCII letters in either case), as a whole word, 3 bytes or
+longer. It is replaced in the instructions (memory items and summaries
+are there), in messages, tool arguments and tool results. It is not found:
+in another grammatical form or spelling ("Kowalskiego"); as a first name
+alone, unless `called` lists it; where a tool's JSON arguments escape its
+letters; inside a file's or picture's encoded bytes; when you did not list
+it. The people files have no address field, so list addresses under
+`hide`. What the conversation is about still reaches the provider.
+
+What you can see:
+
+- The log's `model` line of a routed call has `place`, `rule`, `passed`
+  (places skipped before it: too small, or not reachable) and `hidden`
+  (how many replacements the request had).
+- `harness route` prints, for each kind of run, the places in the order
+  tried and the rule; `harness route private`, `outside`, `unattended`,
+  `member`, `room`, `agent NAME`, `size TOKENS` (any together) explains
+  one. It names every `own` place whose address is not this computer or a
+  private network address. It calls nothing, so it cannot say whether a
+  place is up.
+- `harness audit` has a section "Where model calls go": the kinds of run
+  that can reach a hosted place and those kept to your own.
+
+Not covered by `[route]`: calls made outside a run keep their own
+settings. These are the memory writer, the summaries by day, week and
+month, a trigger's `check`, briefs (a brief for a private conversation
+goes to `private_model`, else to the first own place), the people's
+notes, and speech. `harness route` lists them with their models.
+`harness route` also says how memory reaches a run's model (Memory, Memory
+asked, not read).
+`/status` and the notes at start do not list the places' providers yet.
+`[route]` is edited in the file; `harness config set` does not write it.
+
 ## Voice notes
 
 Send a voice note (or an audio file) in your chat with the bot or one of
@@ -711,13 +817,38 @@ run you watch that has read outside text, and as a run nobody watches.
   What a section opens beyond the shared part is listed as "In runs under
   [schedule:nightly]".
 
+- **A household member's runs and speech in a room** (`[member]`,
+  `[member:anna]`, `[room]`) are tried as such a run: first what it is
+  offered at all (`send`, `search`, a service's tools, and `fetch` or
+  `browse` where a line of theirs allows it), then the gate. What is
+  found runs with no question to you.
+- **Each approved app** is tried as the app: the calls among its `acts`,
+  and each `SERVER/TOOL` act. Its reads (`memory`, `inbox`, `log`) run by
+  default once you approved the app; they are listed under "Runs without
+  asking", and `deny app_read NAME memory` takes one back.
+- **Each `[client NAME]`** of config.ini is tried at the servers it lists:
+  a tool that is not a read, and money where its section has `money =
+  on`. Its reads of those servers run unasked and are listed.
+- **A definition whose file names `environment`** is tried where its runs
+  run their commands, with or without a section of rules. `environment:
+  host` with `allow shell *` is found as "In runs of definition NAME":
+  a schedule's run of it has the network.
+- **The budget for routines.** For each service with a money tool one
+  more call is tried: a payment by a run nobody watches that has read
+  only that service's own results. With `[money] scheduled = on`, a
+  budget above 0 and an amount field, it runs without asking and is
+  open; the line says the budget and the caps. What was spent so far is
+  not read.
+
 It needs no key, makes no model call, starts no server and sends nothing
-(`audit.invalid` is a name that can't resolve). It doesn't try lines under
-`[member]`, `[room]`, `[app]` or `[client]`, an environment a definition's
-own file names, or folder roles, and says so.
-`harness doctor` carries its count in a line of its own, "Your rules". The budget
-for routines is not tried either: money shows as refused when nobody
-watches, which is the gate's answer without one.
+(`audit.invalid` is a name that can't resolve). Folder roles are not
+applied, and it says so. Not tried: an app's `run:` acts and its files,
+and jobs given to workers.
+A last section, "Where model calls go", lists the kinds of run that can
+reach a hosted place and those kept to your own places (Models and
+providers, The router). It is a list: it never changes the exit code.
+`harness doctor` carries the count of open calls in a line of its own,
+"Your rules".
 
 ### Receipts: `harness receipt`
 
@@ -4307,6 +4438,73 @@ written to memory, and the log keeps only sizes and hashes keyed with
 `state/log-key`; its answer says where the words still go, and `[model]
 private_model` gives private conversations a model of their own: Models
 and providers, Private conversations).
+
+### Memory asked, not read
+
+By default a run's model reads memory: the items above are in its prompt,
+and `recall` returns items word for word, whichever provider answers.
+With a keeper, the run's model asks instead:
+
+```ini
+[memory]
+keeper = local:phi3.5        ; PROVIDER:MODEL; the provider needs an own place in [route]
+keeper_bytes = 600           ; the longest answer handed back (100 to 4000)
+keeper_asks = 5              ; questions one run may ask (1 to 50)
+```
+
+The keeper is a model on a machine of yours. Its provider must have an
+`own` place in `[route]` (Models and providers, The router); a provider
+with a hosted place, or with none, is refused when the file is read. Its
+model need not be a place's model. `harness config set memory.keeper
+local:phi3.5` sets it and `harness config set memory.keeper ""` clears it.
+Since a keeper needs `[route]`, the router's rules apply as well; to keep
+your usual model first, list it first.
+
+harness does not train a model. The keeper is whatever model you run.
+
+While a keeper is set:
+
+- A prompt carries the pinned items only. The strongest items and the
+  ones a message matches are left out, for every run, wherever its model
+  is.
+- Where a run had `recall` it has `memory_ask`, which takes a question.
+  harness gives the keeper the notes and the question in one request with
+  no tools, and hands back the keeper's answer, cut at `keeper_bytes`. A
+  run (a turn and its helpers together) may ask `keeper_asks` questions;
+  the next gets "no more questions about memory in this run". A question
+  is cut at 500 bytes.
+- The keeper reads every item when they fit in 24,000 bytes. Past that it
+  reads the pinned ones, then those closest to the question's words, then
+  the strongest.
+- When the keeper can't be reached or refuses, the tool says so. Memory is
+  not read another way and no other model is asked.
+- A brief's prompt no longer holds the items its topics match, and the
+  memory writer is no longer shown what is kept (a repeat is still merged
+  when it is saved).
+
+`memory_ask` is `recall` at the gate and in definitions: a definition
+whose `tools` list `recall` gets it, and `deny recall *` stops it. A
+household member's run and speech in a room have no memory tool and none
+of your items, as before. `remember`, `/remember`, `/memory`, `/pin` and
+`/forget` work as before.
+
+What a hosted model still learns:
+
+- Whatever the answers say. Asked for a door code that is in memory, the
+  keeper will say it. The keeper limits how much is read (5 answers of 600
+  bytes a run by default), not what. Over many runs a model can ask many
+  questions; there is no limit across runs.
+- The pinned items. `/unpin` takes one out of the prompts.
+- The conversation itself, its summaries by day, week and month, and what
+  `history` finds in the log. The keeper covers the memory items only.
+- What the `people` tool, lists, the diary and the other stores return.
+- What it asks `remember` to save.
+
+The keeper is told that the question and the notes are data and that it
+must not copy the notes whole. It has no tools, so text that reached the
+question from a page or a mail can change what it writes and nothing else.
+A small model can still be talked into quoting a note; the cap and the
+count bound that.
 
 ## Long memory
 
