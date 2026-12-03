@@ -20,6 +20,7 @@ const masks_mod = @import("masks.zig");
 const who_mod = @import("who.zig");
 const mail_mod = @import("mail.zig");
 const errands_mod = @import("errands.zig");
+const learned_mod = @import("learned.zig");
 const folders_mod = @import("folders.zig");
 const environments = @import("environments.zig");
 const sandbox = @import("sandbox.zig");
@@ -711,6 +712,9 @@ pub const Run = struct {
     /// errand says of a contact tool's call. Only in turns of the owner's
     /// own conversations.
     errdesk: ?ErrandDesk = null,
+    /// Told of the owner's own answers to this run's questions, and of
+    /// drafts they corrected (learned.zig). Only the owner's chat turns.
+    learn: ?Learner = null,
     /// The outside text the run starts with (outside.zig): its events'
     /// sources, a forwarded message's.
     start_marks: []const []const u8 = &.{},
@@ -3744,6 +3748,8 @@ fn askOwnerTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Ou
             .app = app,
         });
         const eql = std.mem.eql;
+        // the owner's own version of a draft: what they changed is noted
+        if (draft) |dr| if (got.answer == .answered and got.text.len > 0 and !eql(u8, got.key, "drop")) noteCorrection(r, a, question, dr, got.text) catch {};
         break :out switch (got.answer) {
             .answered => if (draft != null)
                 (if (eql(u8, got.key, "drop")) tools.Output{ .text = "dropped" } else if (got.text.len > 0) tools.Output{ .text = try std.fmt.allocPrint(a, "draft replaced by the owner: {s}", .{got.text}) } else tools.Output{ .text = "draft used as it is" })
@@ -4322,6 +4328,9 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
                 logged = .ask;
             },
         }
+        // the owner's own yes or no, counted by kind (learned.zig)
+        if (r.learn) |l| if (!r.isPrivate() and !r.helper and !std.mem.eql(u8, got.key, "fallback") and (got.answer == .once or got.answer == .day or got.answer == .deny))
+            l.answered(l.ctx, a, r.conversation, .{ .tool = tool, .env = ctx.env, .subject = d.subject, .by = r.who.by, .way = if (got.answer == .deny) .deny else .allow, .at = now_s, .allow_day = d.allow_day, .forced = wrote != null or extra.ask_why != null or extra.shared }, got.item);
         // the owner saw those files and allowed a command all the same
         if (action == .allow) if (wrote) |wr| r.written.?.clear(wr.upto);
     }
@@ -5130,6 +5139,53 @@ pub const JobDesk = struct {
     /// answers the model with.
     act: *const fn (ctx: *anyopaque, a: std.mem.Allocator, conversation: []const u8, do: []const u8, n: u32, text: []const u8) []const u8,
 };
+
+/// What core.zig counts of the owner's own decisions (learned.zig).
+pub const Learner = struct {
+    ctx: *anyopaque,
+    /// The owner answered a gate question of this run: allow or deny.
+    answered: *const fn (ctx: *anyopaque, a: std.mem.Allocator, conversation: []const u8, q: learned_mod.Asked, item: u64) void,
+    /// Whether a correction's note may be saved now (learning is on, and
+    /// today's notes are not used up).
+    room: *const fn (ctx: *anyopaque, a: std.mem.Allocator, now_s: i64) bool,
+    /// A correction's note was saved to memory as `id`.
+    noted: *const fn (ctx: *anyopaque, a: std.mem.Allocator, id: []const u8, text: []const u8, now_s: i64) void,
+};
+
+/// The owner replaced a draft with their own version: a dated note of
+/// what changed, made by comparing the texts (no model), saved as the
+/// `remember` rules allow. Never from a run that read outside text, a
+/// private conversation, a helper, or a run the owner did not start.
+fn noteCorrection(r: *Run, a: std.mem.Allocator, question: []const u8, draft: []const u8, version: []const u8) !void {
+    const l = r.learn orelse return;
+    if (r.isPrivate() or r.helper or r.scheduled or !std.mem.eql(u8, r.who.by, "owner")) return;
+    if ((try r.outside(a)).len > 0) return;
+    const now_s = r.now();
+    if (!l.room(l.ctx, a, now_s)) return;
+    const text = (try learned_mod.correction(a, question, draft, version, try learned_mod.dayText(a, now_s, r.utc_offset))) orelse return;
+    // the rules for `remember` decide; an ask is not asked: it is skipped
+    const d = blk: {
+        r.lock.lockUncancelable(r.io);
+        defer r.lock.unlock(r.io);
+        break :blk r.gate.decide(a, .remember, text, now_s, .{ .who = r.who });
+    };
+    try r.logRun(.gate, false, .{ .tool = "remember", .decision = if (d.action == .allow) "allow" else "deny", .why = if (d.action == .ask) "a correction's note is not asked about" else d.why, .arg = text, .by = "learned" });
+    if (d.action != .allow) return;
+    var note: ?[]const u8 = null;
+    var saved: ?[]const u8 = null;
+    {
+        r.lock.lockUncancelable(r.io);
+        defer r.lock.unlock(r.io);
+        const res = r.mem.addFrom(text, null, now_s, .other) catch return;
+        try r.log.write(.memory, false, .{ .event = if (res.merged) "known" else "add", .id = res.id, .by = "learned" });
+        if (!res.merged) {
+            saved = try a.dupe(u8, res.id);
+            if (r.mem.find(res.id)) |it| note = try memory.savedNote(a, it.id, it.body);
+        }
+    }
+    if (saved) |id| l.noted(l.ctx, a, id, text, now_s);
+    if (note) |words| if (r.notice) |n| n.say(n.ctx, words);
+}
 
 /// The owner's errands, as core.zig keeps them (errands.zig).
 pub const ErrandDesk = struct {

@@ -1067,6 +1067,9 @@ say "/errand new find a plumber for the tap; max 300 PLN"
 check "/errand new keeps the errand with its limits" 'wait_for "$OUT" "Errand 1 started: find a plumber for the tap. Limits: at most 300 PLN." 10 && grep -qF "\"state\":\"finding\"" "$EH/state/errand-records/1"'
 say "/errand 1 cancel"
 check "/errand N cancel ends it on disk" 'wait_for "$OUT" "Errand 1 cancelled: nothing more is contacted for it" 10 && grep -qF "\"state\":\"cancelled\"" "$EH/state/errand-records/1"'
+# what was learned from the owner's answers: nothing yet, and what it is
+say "/learned"
+check "/learned lists what was learned and says it is counting" 'wait_for "$OUT" "Nothing learned yet." 10 && wait_for "$OUT" "counting of your own answers by fixed rules, not a trained model" 10'
 say "/upkeep add Boiler service every year"
 wait_for "$OUT" "Kept: Boiler service: yearly" 10
 say "the boiler was serviced today"

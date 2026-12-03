@@ -4607,6 +4607,101 @@ question from a page or a mail can change what it writes and nothing else.
 A small model can still be talked into quoting a note; the cap and the
 count bound that.
 
+## Learned from your answers
+
+harness counts your own answers and offers what follows from them. It is
+counting by fixed rules, kept in two files you can read. It is not a
+trained model: nothing is adapted, no model is asked what you would say,
+and nothing is taken from what the agent, a page, a mail or another
+person said.
+
+### Repeats
+
+Each time you answer a gate question of a chat turn with Allow once,
+Allow 24 h or Deny, the answer is counted by kind: the tool, what a
+grant for it would cover (a shell command word for word, a scheme and
+host for `fetch`, `browse` and `download`, a host for `web`,
+`server/tool` for an MCP tool whatever its input, a path for a file),
+in runs you start. After `[learned] repeats` (5; 3 at least) same
+answers in a row, with none the other way, you are asked once:
+
+```
+You have allowed this 5 times in a row, in runs you start:
+shell: git status
+Always allow it? harness would add these lines to rules:
+# learned 3: 2026-12-03, from 5 answers; /learned rm 3 removes it
+[owner]
+allow shell git status
+[all]
+Nothing is written unless you say so; /learned rm 3 takes it out again.     [Always allow] [No]
+```
+
+- **Written only on your Yes**, as shown: under `[owner]`, so it holds
+  for runs you start (helpers in them too) and not for schedules,
+  triggers or workflows; `[all]` after it keeps lines you add below
+  shared. Before writing, the file must read and hold exactly one more
+  rule, that one. Five denies in a row offer a `deny` line the same way.
+- **Offered once.** Yes, No, or no answer in 7 days (a No): that kind
+  and direction is not offered again. An answer the other way starts the
+  count again.
+- **Only your own hand.** Counted: questions of chat turns you started,
+  answered by you in Telegram, the terminal or the desk. Not counted: a
+  timeout, a question withdrawn or not sent, an answer harness gave
+  itself, a helper's question, a household member's or a room's call, a
+  client's, an app's, a schedule's, a trigger's, a workflow's, and
+  anything in a private conversation.
+- **Never for what no rule may lift.** Money tools, setup calls
+  (`agent_save`, `app_save`, `env_save`, `trigger add`, `workflow
+  save`), a post others read, calls asked because the turn read outside
+  text (`remember`, `people note`, `job answer`, `errand start`), a
+  command asked because the agent wrote files, a post carrying a dot
+  file: those are the questions that never offer "Allow 24 h", and they
+  are not counted. Only `shell`, `fetch`, `browse`, `download`, `web`,
+  MCP tools that are not money tools, `read_file` and `write_file` are
+  learned at all; a call with `*`, `?` or a line break in it is not.
+- **Undo.** `/learned rm N` takes exactly those lines out of `rules`
+  and reloads; the call is asked again and its count starts over. Lines
+  changed by hand are not touched: harness says so.
+
+### Corrections
+
+When you replace an `ask_owner` draft with your own version (a message,
+a diary time, a list), harness compares the two texts word by word and
+saves one dated note to memory:
+
+```
+Saved to memory: Corrected a draft on 2026-12-03 ("Send this reply to Anna?"): "6." became "7, and bring the keys.". (/forget ID)
+```
+
+It is an item like any other (`/memory`, `/pin`, `/forget`), saved as
+your `remember` rules allow (a `deny remember` line stops it; an `ask`
+line skips it, since harness does not ask about its own note). At most
+`[learned] notes_per_day` (3). Never from a turn that read outside text,
+never in a private conversation, never for a helper or a run you did
+not start. A correction typed as a plain message is not seen here.
+
+### `/learned`
+
+Lists each rule written (the line, from how many answers, when), each
+offer you declined, each note with its memory id, and the kinds being
+counted now with their counts. `/learned rm N` removes one: a rule from
+`rules`, a note from memory, a No from the record (it can then be
+offered again). Only in your own conversations.
+
+```ini
+[learned]
+offers = on        ; off: nothing is counted, offered or noted
+repeats = 5        ; same answers in a row before an offer (3 at least)
+notes_per_day = 3
+```
+
+`state/answers` keeps the counts (a line a kind; the 400 most recent
+kinds), `state/learned` what was offered, written, declined and noted.
+Deleting either loses only counts and the list; `rules` and memory stay.
+Not built: patterns across different calls ("every git command"),
+learning from the log's history, corrections of a workflow's review or
+said in plain chat, rules for members, rooms or schedules.
+
 ## Long memory
 
 Beside the memory items, two ways back to what was said.
