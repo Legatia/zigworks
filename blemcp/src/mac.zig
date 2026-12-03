@@ -16,9 +16,10 @@ extern fn ble_mac_watch(h: *BleMac, id: [*:0]const u8, uuid: [*:0]const u8) c_in
 extern fn ble_mac_latest(h: *BleMac, id: [*:0]const u8, uuid: [*:0]const u8, buf: [*]u8, cap: c_int, len: *c_int, seq: *c_ulonglong) c_int;
 extern fn ble_mac_unwatch(h: *BleMac, id: [*:0]const u8, uuid: [*:0]const u8) void;
 
-/// A device counts as here when it was heard this recently.
-pub const fresh_s = 12;
-pub const near_rssi = -60;
+/// A device counts as here when it was heard this recently (backend.zig
+/// says so for every radio).
+pub const fresh_s = radio.fresh_s;
+pub const near_rssi = radio.near_rssi;
 
 pub const Mac = struct {
     gpa: Allocator,
@@ -142,10 +143,7 @@ pub const Mac = struct {
     }
 };
 
-pub fn presenceOf(rssi: i32, age_s: f64) radio.Presence {
-    if (age_s > fresh_s) return .not_seen;
-    return if (rssi >= near_rssi) .near else .in_range;
-}
+pub const presenceOf = radio.presenceOf;
 
 fn check(code: c_int) !void {
     return switch (code) {

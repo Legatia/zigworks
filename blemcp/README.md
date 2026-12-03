@@ -15,13 +15,25 @@ agent ◀─MCP, stdio─▶ blemcp ──▶ radio ──▶ devices
 One binary, nothing beyond the Zig standard library (and libc on macOS).
 
 **State: 0.1.0-dev. The tools are tested against made-up devices only,
-and the Mac's Bluetooth has never been tried with a real device.** 30 unit
-tests and a smoke script of 28 checks (30 on Linux and Windows) run against
-made-up devices from a file (`--sim`). The macOS backend (CoreBluetooth)
-builds and starts, and stops where macOS has to be told that the program
-may use Bluetooth; past that point nothing has been run: no scan, no
-connection, no read, no write, no notification. There is no radio for Linux (BlueZ) or
-Windows yet. The design is in
+and no system's Bluetooth has been tried with a real device.** The unit
+tests (35 on Linux, 37 on Windows) and a smoke script of 28 checks (30 on
+Linux) run against made-up devices from a file (`--sim`). There is a radio
+for each of the three systems, and none has done a scan, a connection, a
+read, a write or a notification with a device:
+
+- **macOS** (CoreBluetooth) builds and starts, and stops where macOS has to
+  be told that the program may use Bluetooth.
+- **Linux** (BlueZ over D-Bus) passes its tests against a stand-in for the
+  bus and BlueZ that the tests start themselves, and has signed in to a
+  real system bus on which BlueZ was not running. It has never talked to
+  BlueZ itself.
+- **Windows** (the Windows Runtime's Bluetooth) has been run on one machine
+  whose Bluetooth was switched off: it asked Windows to listen, was told
+  no, and said so. Two tests call Windows itself for what needs no radio.
+  Everything about a device (hearing one, connecting, reading, writing,
+  notifications) has never run.
+
+The design is in
 [the spec](../docs/superpowers/specs/2026-12-01-blemcp-design.md).
 
 ## Try it, without a radio
@@ -67,6 +79,39 @@ $ ./zig-out/bin/blemcp check devices.ini # the listed devices, read once
 - A device counts as here when it was heard in the last 12 seconds; `near`
   is a signal of -60 dBm or stronger. blemcp lets go of a device 5 seconds
   after the last call, so that other things can connect to it.
+
+## On Linux
+
+`discover` and `check` work as on a Mac. A device is its hardware address
+(`c4:7c:8d:12:34:56`).
+
+- blemcp talks to BlueZ (the `bluetooth` service) over the system's D-Bus,
+  on the socket itself: no libdbus, nothing to install beside BlueZ. It
+  reads `DBUS_SYSTEM_BUS_ADDRESS` where that names a `unix:path=`.
+- It says so and stops when the bus is not there, when BlueZ is not
+  running, when there is no adapter, when the adapter is off, and when
+  this user may not use Bluetooth (the `bluetooth` group, or a polkit
+  rule).
+- While it runs, the adapter scans for Low Energy devices. BlueZ keeps its
+  own list of every device it hears, as it does for any program that
+  scans; blemcp keeps nothing about a device the file does not list.
+- It was written against BlueZ's documented D-Bus interface and has only
+  met a stand-in. One thing to look at on a first real run: whether
+  `in range` goes back to `not seen` about 12 seconds after a device
+  leaves (blemcp asks BlueZ to pass on every advertisement,
+  `DuplicateData`, and counts from the last one).
+
+## On Windows
+
+`discover` and `check` work as on a Mac. A device is its hardware address.
+Windows 10 or later.
+
+- blemcp uses Windows' own Bluetooth (`Windows.Devices.Bluetooth`) straight
+  from Zig. Nothing to install, and no C++ in the build.
+- It says so and stops when Bluetooth is off, when there is no radio, or
+  when programs may not use radios (Settings, Privacy & security, Radios).
+- A device that needs pairing is paired in Windows' own settings first.
+- See State: on a first real run, expect to find what the tests could not.
 
 ## The device file
 
@@ -177,14 +222,13 @@ say = The front door was unlocked.
 ## Limits
 
 - Never run with a real device. See State.
-- A radio on macOS only.
+- A radio on macOS, Linux and Windows, none of them tried with a device.
 - Low Energy only, connecting out. No audio, no classic Bluetooth, no
   pairing: a device that needs a passkey is paired in the system's own
   settings.
 - Subscriptions are tested against made-up devices and, with harness, not
   at all: the trigger above is written from how harness reads homemcp's
   resources, and has not been run.
-- Linux and Windows radios are the Windows session's to build.
 - The standard decoders are tested against values worked out by hand from
   the Bluetooth specifications, not against recordings of real devices.
 

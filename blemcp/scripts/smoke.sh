@@ -25,14 +25,28 @@ check "check lists the three devices" 'grep -q "^3 devices" "$T/check"'
 check "check reads the strap" 'grep -q "reads heart_rate: 62 bpm" "$T/check"'
 check "check shows the lock as guarded" 'grep -q "front_door (d0:03:df:11:22:33, guarded): near" "$T/check"'
 
-# Without --sim a Mac would use its real Bluetooth, which a test must not.
-if [ "$(uname -s)" != Darwin ]; then
+# Without --sim a Mac or Windows would use its real Bluetooth, which a test
+# must not.
+# Linux reaches BlueZ through the system's D-Bus: pointed at a socket that
+# is not there, it says so and touches no radio.
+case "$(uname -s)" in
+Darwin | MINGW* | MSYS* | CYGWIN*) ;;
+Linux)
+	DBUS_SYSTEM_BUS_ADDRESS="unix:path=$T/no-bus" "$B" check "$T/devices.ini" >"$T/noradio" 2>&1
+	rc=$?
+	check "check without the system's D-Bus says so" '[ $rc -eq 1 ] && grep -q "D-Bus is not there" "$T/noradio"'
+	DBUS_SYSTEM_BUS_ADDRESS="unix:path=$T/no-bus" "$B" "$T/devices.ini" </dev/null >"$T/serve" 2>&1
+	rc=$?
+	check "serving without it is refused" '[ $rc -eq 1 ] && grep -q "D-Bus is not there" "$T/serve"'
+	;;
+*)
 	"$B" check "$T/devices.ini" >"$T/noradio" 2>&1
 	check "check without --sim says there is no radio" 'grep -q "No radio in this build" "$T/noradio"'
 	"$B" "$T/devices.ini" </dev/null >"$T/serve" 2>&1
 	rc=$?
 	check "serving without --sim is refused" '[ $rc -eq 1 ] && grep -q "no radio in this build" "$T/serve"'
-fi
+	;;
+esac
 
 printf '[a]\naddress = x\nreading.r = heartrate\n' >"$T/bad.ini"
 "$B" check "$T/bad.ini" >"$T/bad" 2>&1
