@@ -427,6 +427,8 @@ Not handled:
   `[answer]` in the file, REGISTER and the answers of a callee as text,
   the SDP answer, and the server's door driven by the carrier in memory.
 - **Call: the whole calls stay skipped on Windows**, as before.
+  (Changed 2026-12-03 by the Windows session: the smoke runs whole on
+  Windows, 178 of 178; see "What was not verified".)
 
 ## Sources
 
@@ -516,6 +518,16 @@ Found while building:
 - Linux and Windows, beyond compiling. On Windows the smoke script skips
   every call; the unit test that signs in over 127.0.0.1 would be the
   door's first run there.
+  Since 2026-12-03 (the Windows session): the smoke script runs whole on
+  Windows 11 under Git for Windows, 178 of 178 checks, the calls coming
+  in among them. The skip is gone. The three runs that answer the phone
+  were given their input through a fifo, and a program built for Windows
+  reads one of Git for Windows' fifos as ended at once; the input is now
+  a file fed through a pipe (`feed` in `scripts/smoke.sh`), on every
+  system. On Linux in WSL the checks of calls coming in pass too; five
+  checks that expect a closed port on 127.0.0.1 to refuse at once fail in
+  that distro with and without this change (the connection hangs there),
+  and pass in CI.
 - A 407 from a proxy, a 423, a registration that fails and is tried again
   30 s later, a registrar that grants more than was asked, `Min-Expires`:
   code only. The refresh at half the granted time is checked (the stand-in
