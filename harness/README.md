@@ -2000,6 +2000,107 @@ Butler:  Tracking your DPD parcel 1000123456789U: I'll say when it's out for del
 - `/deliveries` lists them, `/deliveries rm NUMBER` stops one. Delivered
   ones go after 2 days, others after 30. `state/deliveries` keeps them.
 
+### A whole errand
+
+One errand carried from start to finish, with a page you can read at any
+time: "find a plumber for the dripping tap, ring three, book one for next
+week, put it in the diary".
+
+```
+You:     /errand new find a plumber for the dripping tap; by 2026-12-11; max 300 PLN; days mon-fri
+Butler:  Errand 1 started: find a plumber for the dripping tap. Limits: by 2026-12-11; at most 300 PLN; on mon, tue, wed, thu, fri. Calls, texts and mail are set up. /errand 1 shows it.
+Butler:  Errand 1 (find a plumber for the dripping tap): make these contacts?
+         1. Kowalski Hydraulika (call): phone/call_start {"contact":"kowalski","purpose":"a dripping tap, next week"}
+         2. Hydro (mail): mail/mail_send {"subject":"A dripping tap","text":"Could you come next week?","to":"biuro@hydro.example"}
+         Contact them covers exactly these calls, once each. Anything else is asked as always.     [Contact them] [No]
+Butler:  Errand 1 (find a plumber for the dripping tap): which offer? As noted from what they said.
+         1. Hydro: 150 PLN
+         2. Kowalski Hydraulika: 180 PLN, 2026-12-08 10:00     [1. Hydro, 150 PLN] [2. Kowalski Hydraulika, 180 PLN] [None of these]
+```
+
+You can also say it in the chat; the agent then starts the errand with
+its `errand` tool and you are told at once how harness read your limits.
+
+- **What it is.** A record in `state/errand-records/N`, written whole
+  before anything acts on a change, so a restart loses nothing: what is
+  wanted, your limits, the candidates and where each was found, every
+  contact made (who, call, text or mail, when, which of your answers
+  allowed it, the outcome in a line), the offers, what was chosen and by
+  whom, the booking, the diary entry, a payment note, what it waits for.
+  The agent does the work in turns of your conversation and writes the
+  record with the `errand` tool; the errand is not a second agent and
+  does nothing between turns.
+- **It grants nothing.** Every call, text and mail is its server's own
+  tool (`call_start`, `sms_send`, `sms_guarded`, `mail_send`), decided by
+  the gate as before. A deny rule, the money caps and `/dryrun` stand.
+- **Contact them.** The agent may propose up to 4 first contacts, each a
+  whole tool call. harness checks that each goes to that candidate and
+  shows you all of them in one question. **Contact them** covers exactly
+  those calls: when the agent makes a call with the same tool and the
+  same input (as canonical JSON), its question is answered by your tap,
+  once. Another purpose, text or recipient, a second call to the same
+  person, the lines said in a call and every follow-up are asked as
+  always. What you approved ends with the errand, and after 24 hours.
+- **Contacts are counted by harness.** A contact tool's call to a
+  candidate of an open errand, allowed in a turn of that conversation,
+  is written on the page whoever allowed it. At `[errands] contacts` (8)
+  for one errand, or `contacts_per_day` (6) over all of them, the call is
+  refused, not asked. `/errand N contacts K` raises one errand's (to 30).
+- **Only in your conversation.** The `errand` tool exists in turns of
+  your own conversations: not for helpers, jobs, scheduled tasks,
+  triggers, workflows or household members, and not in a private
+  conversation. Nothing is contacted while nobody can hear the answer.
+  Gate kind `errand`, allowed by default (`deny errand *` turns the tool
+  off).
+- **Choosing is yours.** `choose` takes no offer from the agent: harness
+  puts the offers within your limits to you, cheapest first. If you said
+  `book cheapest under 250` at the start, harness picks by that rule (the
+  lowest price at or under it, within `max`, `by` and `days`; a tie goes
+  to the offer noted first) and tells you. `/errand N choose K` chooses
+  by hand. The page says who chose.
+- **What others say is data.** A callee's words, a reply text or a mail
+  can fill an offer (candidate, price, currency, a time, a note of 200
+  bytes on one line) or an outcome (one line). The tool refuses any other
+  field, has no action that changes what is wanted or a limit, and
+  cannot choose. Only `/errand N limit …` changes a limit. Starting
+  an errand after the turn read outside text is asked, whole, as
+  `remember` is. The record holds no payee.
+- **The diary.** After `book` (refused for a time outside your limits)
+  the agent calls the calendar's `cal_create`, asked as always; when that
+  call is made with the booking's start, harness writes it on the page.
+- **Payment.** The errand adds no way to pay. A payment is a money tool's
+  call, asked every time, under the caps. The page shows a payment only
+  as the agent's note, marked as not checked, and never one over `max`.
+- **Waiting.** The agent may set a wait (5 minutes to 14 days: a
+  callback, opening hours). When it is over, one turn starts in the
+  errand's conversation with harness's note and the page, as outside
+  text. An errand whose `by` day passes with nothing booked, or that is
+  open 30 days, is given up and you are told.
+- **Ending.** Done (needs a booking), given up (with why), or cancelled
+  by you. An ended errand holds no approval and no wait.
+- **What is not set up is said.** With no `call_start`, text tool,
+  `mail_send` or `cal_create`, the errand says which and what it can
+  still do. callmcp and smsmcp reach only people in their contact files,
+  by name: a candidate with a number and no such name is listed "for you
+  to ring".
+
+| Command | What it does |
+|---|---|
+| `/errands` | open errands, then ended ones |
+| `/errand new WHAT; by DAY; max AMOUNT CUR; days mon,tue; book cheapest under AMOUNT` | starts one; every part after WHAT is optional |
+| `/errand N` | its page |
+| `/errand N limit by DAY; max AMOUNT; days …; book …` | changes limits (`none` lifts one) |
+| `/errand N contacts K` | how many contacts it may make |
+| `/errand N choose K` | you choose offer K |
+| `/errand N cancel` | stops it |
+| `/errand N rm` | removes an ended one |
+
+Open errands are listed on the Errands topic's card. Not built: work
+between turns; reading a reply by itself (the agent reads it in a turn);
+linking a payment to an errand; ordering from a shop's website with a
+login. Not run: anything against a real phone line, text gateway, mail
+server or calendar; the tests use `harness-fake --mcp --trades`.
+
 ### Upkeep
 
 ```

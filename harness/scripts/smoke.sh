@@ -1062,6 +1062,11 @@ press order
 check "the owner's tap orders it, once, and the list empties" 'wait_for "$OUT" "Ordered from Frisco: 3 items, 15.00 PLN; off shopping." 20 && grep -qF "\"items\":[\"milk\",\"eggs\",\"coffee\"]" "$EH/state/mcp/frisco/orders.jsonl" && [ "$(wc -l <"$EH/state/mcp/frisco/orders.jsonl" | tr -d " ")" = 1 ]'
 say "track my DPD parcel 1000123456789U"
 check "a parcel named in a message is tracked" 'wait_for "$OUT" "Tracking your DPD parcel 1000123456789U" 10 && grep -qF "\"number\":\"1000123456789U\",\"carrier\":\"dpd\"" "$EH/state/deliveries"'
+# a whole errand: stated once, kept on disk, cancelled by the owner
+say "/errand new find a plumber for the tap; max 300 PLN"
+check "/errand new keeps the errand with its limits" 'wait_for "$OUT" "Errand 1 started: find a plumber for the tap. Limits: at most 300 PLN." 10 && grep -qF "\"state\":\"finding\"" "$EH/state/errand-records/1"'
+say "/errand 1 cancel"
+check "/errand N cancel ends it on disk" 'wait_for "$OUT" "Errand 1 cancelled: nothing more is contacted for it" 10 && grep -qF "\"state\":\"cancelled\"" "$EH/state/errand-records/1"'
 say "/upkeep add Boiler service every year"
 wait_for "$OUT" "Kept: Boiler service: yearly" 10
 say "the boiler was serviced today"

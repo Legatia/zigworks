@@ -25,6 +25,7 @@ pub const Config = struct {
     memory: Memory = .{},
     agents: Agents = .{},
     jobs: Jobs = .{},
+    errands: Errands = .{},
     browser: Browser = .{},
     media: Media = .{},
     money: Money = .{},
@@ -124,6 +125,13 @@ pub const Config = struct {
         /// Input tokens one helper may use, summed over its calls.
         tokens: u32 = 150000,
         answer_bytes: u32 = 4000,
+    };
+    /// A whole errand (errands.zig): how many people one may contact.
+    pub const Errands = struct {
+        /// Contacts one errand makes (`/errand N contacts K` raises one's).
+        contacts: u32 = 8,
+        /// Contacts all errands make in a day.
+        contacts_per_day: u32 = 6,
     };
     /// Jobs: `delegate`'s tasks for later (jobs.zig).
     pub const Jobs = struct {
