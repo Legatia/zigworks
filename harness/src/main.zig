@@ -3847,6 +3847,8 @@ test {
     _ = @import("inject.zig");
     _ = @import("lists.zig");
     _ = @import("deliveries.zig");
+    _ = @import("errands.zig");
+    _ = @import("learned.zig");
     _ = @import("upkeep.zig");
     _ = @import("taskfiles.zig");
     _ = @import("yaml.zig");

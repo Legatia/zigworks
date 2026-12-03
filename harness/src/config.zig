@@ -25,6 +25,8 @@ pub const Config = struct {
     memory: Memory = .{},
     agents: Agents = .{},
     jobs: Jobs = .{},
+    errands: Errands = .{},
+    learned: Learned = .{},
     browser: Browser = .{},
     media: Media = .{},
     money: Money = .{},
@@ -124,6 +126,23 @@ pub const Config = struct {
         /// Input tokens one helper may use, summed over its calls.
         tokens: u32 = 150000,
         answer_bytes: u32 = 4000,
+    };
+    /// Learning from the owner's own answers (learned.zig).
+    pub const Learned = struct {
+        /// Whether repeats are counted and offered as rules, and
+        /// corrections noted.
+        offers: bool = true,
+        /// Same answers in a row before a rule is offered (3 at least).
+        repeats: u32 = 5,
+        /// Correction notes saved to memory in a day.
+        notes_per_day: u32 = 3,
+    };
+    /// A whole errand (errands.zig): how many people one may contact.
+    pub const Errands = struct {
+        /// Contacts one errand makes (`/errand N contacts K` raises one's).
+        contacts: u32 = 8,
+        /// Contacts all errands make in a day.
+        contacts_per_day: u32 = 6,
     };
     /// Jobs: `delegate`'s tasks for later (jobs.zig).
     pub const Jobs = struct {

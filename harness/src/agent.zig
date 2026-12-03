@@ -19,6 +19,8 @@ const store_mod = @import("store.zig");
 const masks_mod = @import("masks.zig");
 const who_mod = @import("who.zig");
 const mail_mod = @import("mail.zig");
+const errands_mod = @import("errands.zig");
+const learned_mod = @import("learned.zig");
 const folders_mod = @import("folders.zig");
 const environments = @import("environments.zig");
 const sandbox = @import("sandbox.zig");
@@ -710,6 +712,13 @@ pub const Run = struct {
     conv: ?*Conversation = null,
     /// Where `delegate`'s tasks for later become jobs; null: not offered.
     jdesk: ?JobDesk = null,
+    /// The owner's errands (errands.zig): the `errand` tool, and what an
+    /// errand says of a contact tool's call. Only in turns of the owner's
+    /// own conversations.
+    errdesk: ?ErrandDesk = null,
+    /// Told of the owner's own answers to this run's questions, and of
+    /// drafts they corrected (learned.zig). Only the owner's chat turns.
+    learn: ?Learner = null,
     /// The outside text the run starts with (outside.zig): its events'
     /// sources, a forwarded message's.
     start_marks: []const []const u8 = &.{},
@@ -902,13 +911,15 @@ pub const Run = struct {
         // delegated runs answer the run that started them: they never
         // post, ask, save or move money (helpers since 0.3, the rest since)
         if (r.helper) switch (tool) {
-            .delegate, .job, .remember, .skill_save, .send, .ask_owner, .money, .web, .agent_save, .trigger, .workflow, .app_draft, .app_save, .env_save => return false,
+            .delegate, .job, .errand, .remember, .skill_save, .send, .ask_owner, .money, .web, .agent_save, .trigger, .workflow, .app_draft, .app_save, .env_save => return false,
             else => {},
         };
         switch (tool) {
             .delegate => if (r.model_cfg == null) return false,
             // only where jobs are given: a conversation's turns
             .job => if (r.jdesk == null) return false,
+            // only where the owner can answer, in their own conversation
+            .errand => if (r.errdesk == null or r.scheduled or r.asker == null or !std.mem.eql(u8, r.who.by, "owner")) return false,
             .mcp, .money => if (r.mcp.len == 0) return false,
             .skill, .skill_save => if (r.skills_dir.len == 0) return false,
             // where there is a log to read, in every run, as recall
@@ -1463,6 +1474,7 @@ pub fn toolDefs(r: *const Run, arena: std.mem.Allocator) ![]const model.ToolDef 
     if (r.allows(.web)) try out.append(arena, try web_mod.toolDef(arena, r.logins));
     if (r.allows(.delegate)) try out.append(arena, try delegateDef(r, arena));
     if (r.allows(.job)) try out.append(arena, job_def);
+    if (r.allows(.errand)) try out.append(arena, errand_def);
     for (skill_defs) |d| if (r.allows(gate.Tool.fromName(d.name).?)) try out.append(arena, d);
     if (r.allows(.snapshot)) try out.append(arena, snapshot_def);
     if (r.allows(.agent_save)) try out.append(arena, agent_save_def);
@@ -2833,6 +2845,7 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     if (tool == .app_draft) return appDraft(r, a, input_json);
     if (tool == .app_save) return appSave(r, a, input_json);
     if (tool == .ask_owner) return askOwnerTool(r, a, input_json);
+    if (tool == .errand) return errandTool(r, a, input_json);
     if (tool == .web) {
         // the tool asks the gate itself: for each host and login it uses
         const w = r.web orelse return .{ .text = "this tool is not available here", .is_error = true };
@@ -3748,6 +3761,8 @@ fn askOwnerTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Ou
             .app = app,
         });
         const eql = std.mem.eql;
+        // the owner's own version of a draft: what they changed is noted
+        if (draft) |dr| if (got.answer == .answered and got.text.len > 0 and !eql(u8, got.key, "drop")) noteCorrection(r, a, question, dr, got.text) catch {};
         break :out switch (got.answer) {
             .answered => if (draft != null)
                 (if (eql(u8, got.key, "drop")) tools.Output{ .text = "dropped" } else if (got.text.len > 0) tools.Output{ .text = try std.fmt.allocPrint(a, "draft replaced by the owner: {s}", .{got.text}) } else tools.Output{ .text = "draft used as it is" })
@@ -4233,6 +4248,22 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
             why = w;
         }
     };
+    // an open errand's contact (errands.zig): a cap refuses it, the
+    // owner's "Contact them" for that exact call answers its question;
+    // a deny, the money checks and dry run stand as they are
+    var errand_contact = false;
+    if ((tool == .mcp or tool == .money) and action != .deny and !r.helper) if (r.errdesk) |ed| switch (ed.bind(ed.ctx, a, r.conversation, arg)) {
+        .none => {},
+        .asked => errand_contact = true,
+        .refuse => |w| {
+            action = .deny;
+            why = w;
+        },
+        .permit => |p| if (action == .ask) {
+            action = .allow;
+            why = try std.fmt.allocPrint(a, "the owner's Contact them for errand {d} (item {d})", .{ p.errand, p.item });
+        },
+    };
     // what the gate line says when that is not the action (a question waiting in the inbox)
     var logged: ?@TypeOf(action) = null;
     if (action == .ask) ask: {
@@ -4310,6 +4341,9 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
                 logged = .ask;
             },
         }
+        // the owner's own yes or no, counted by kind (learned.zig)
+        if (r.learn) |l| if (!r.isPrivate() and !r.helper and !std.mem.eql(u8, got.key, "fallback") and (got.answer == .once or got.answer == .day or got.answer == .deny))
+            l.answered(l.ctx, a, r.conversation, .{ .tool = tool, .env = ctx.env, .subject = d.subject, .by = r.who.by, .way = if (got.answer == .deny) .deny else .allow, .at = now_s, .allow_day = d.allow_day, .forced = wrote != null or extra.ask_why != null or extra.shared }, got.item);
         // the owner saw those files and allowed a command all the same
         if (action == .allow) if (wrote) |wr| r.written.?.clear(wr.upto);
     }
@@ -4318,6 +4352,7 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         why = try std.fmt.allocPrint(a, "{s}: {s}", .{ why, note });
     };
     try gateLine(r, name, @tagName(logged orelse action), why, arg, dir, env_logged);
+    if (action == .allow and (tool == .mcp or tool == .money) and !r.helper) if (r.errdesk) |ed| ed.allowed(ed.ctx, a, r.conversation, arg, errand_contact);
     return if (action == .allow) null else why;
 }
 
@@ -5117,6 +5152,119 @@ pub const JobDesk = struct {
     /// answers the model with.
     act: *const fn (ctx: *anyopaque, a: std.mem.Allocator, conversation: []const u8, do: []const u8, n: u32, text: []const u8) []const u8,
 };
+
+/// What core.zig counts of the owner's own decisions (learned.zig).
+pub const Learner = struct {
+    ctx: *anyopaque,
+    /// The owner answered a gate question of this run: allow or deny.
+    answered: *const fn (ctx: *anyopaque, a: std.mem.Allocator, conversation: []const u8, q: learned_mod.Asked, item: u64) void,
+    /// Whether a correction's note may be saved now (learning is on, and
+    /// today's notes are not used up).
+    room: *const fn (ctx: *anyopaque, a: std.mem.Allocator, now_s: i64) bool,
+    /// A correction's note was saved to memory as `id`.
+    noted: *const fn (ctx: *anyopaque, a: std.mem.Allocator, id: []const u8, text: []const u8, now_s: i64) void,
+};
+
+/// The owner replaced a draft with their own version: a dated note of
+/// what changed, made by comparing the texts (no model), saved as the
+/// `remember` rules allow. Never from a run that read outside text, a
+/// private conversation, a helper, or a run the owner did not start.
+fn noteCorrection(r: *Run, a: std.mem.Allocator, question: []const u8, draft: []const u8, version: []const u8) !void {
+    const l = r.learn orelse return;
+    if (r.isPrivate() or r.helper or r.scheduled or !std.mem.eql(u8, r.who.by, "owner")) return;
+    if ((try r.outside(a)).len > 0) return;
+    const now_s = r.now();
+    if (!l.room(l.ctx, a, now_s)) return;
+    const text = (try learned_mod.correction(a, question, draft, version, try learned_mod.dayText(a, now_s, r.utc_offset))) orelse return;
+    // the rules for `remember` decide; an ask is not asked: it is skipped
+    const d = blk: {
+        r.lock.lockUncancelable(r.io);
+        defer r.lock.unlock(r.io);
+        break :blk r.gate.decide(a, .remember, text, now_s, .{ .who = r.who });
+    };
+    try r.logRun(.gate, false, .{ .tool = "remember", .decision = if (d.action == .allow) "allow" else "deny", .why = if (d.action == .ask) "a correction's note is not asked about" else d.why, .arg = text, .by = "learned" });
+    if (d.action != .allow) return;
+    var note: ?[]const u8 = null;
+    var saved: ?[]const u8 = null;
+    {
+        r.lock.lockUncancelable(r.io);
+        defer r.lock.unlock(r.io);
+        const res = r.mem.addFrom(text, null, now_s, .other) catch return;
+        try r.log.write(.memory, false, .{ .event = if (res.merged) "known" else "add", .id = res.id, .by = "learned" });
+        if (!res.merged) {
+            saved = try a.dupe(u8, res.id);
+            if (r.mem.find(res.id)) |it| note = try memory.savedNote(a, it.id, it.body);
+        }
+    }
+    if (saved) |id| l.noted(l.ctx, a, id, text, now_s);
+    if (note) |words| if (r.notice) |n| n.say(n.ctx, words);
+}
+
+/// The owner's errands, as core.zig keeps them (errands.zig).
+pub const ErrandDesk = struct {
+    ctx: *anyopaque,
+    /// One action of the `errand` tool. It may answer with a question for
+    /// the owner; it is then called again with their answer.
+    act: *const fn (ctx: *anyopaque, a: std.mem.Allocator, conversation: []const u8, input_json: []const u8, answer: ?errands_mod.Answer) errands_mod.Said,
+    /// A call the gate does not refuse: whether it is an open errand's
+    /// contact (a cap refuses it; the owner's "Contact them" covers it).
+    bind: *const fn (ctx: *anyopaque, a: std.mem.Allocator, conversation: []const u8, arg: []const u8) errands_mod.Bound,
+    /// An errand's contact the gate allowed without a permit, and any
+    /// allowed call (a `cal_create` at a booking's time is its diary entry).
+    allowed: *const fn (ctx: *anyopaque, a: std.mem.Allocator, conversation: []const u8, arg: []const u8, contact: bool) void,
+};
+
+const errand_def: model.ToolDef = .{
+    .name = "errand",
+    .description = "One errand of the owner's carried from start to finish (find someone, contact a few, get offers, book one, the diary), kept on a page the owner reads with /errand N. do: start (what, and the owner's limits as they said them: by a day, max, currency, days, cheapest_under), candidate (name, and phone, mail, call or text: their name in the call or text tool's contacts; source), propose (contacts: up to 4 of {candidate, tool, input}, each a whole first call of a call, text or mail tool: the owner approves them at once, and you then make exactly those calls), outcome (candidate, outcome: one line after a contact), offer (candidate, price, currency, when as 2026-12-08 10:00, note), choose (the owner picks, or their standing rule does; you never do), wait (minutes or until, for: a turn starts here then), book (when, note), paid (amount, note: a note only), done, give_up (why), show, list. It grants nothing: every call, text, mail, diary entry and payment is its own tool's call, asked as always. What a callee or a page says goes only into an offer's or an outcome's fields.",
+    .schema_json =
+    \\{"type":"object","properties":{"do":{"type":"string","enum":["start","candidate","propose","outcome","offer","choose","wait","book","paid","done","give_up","show","list"]},"errand":{"type":"integer","description":"The errand's number (not for start and list)."},"what":{"type":"string"},"by":{"type":"string","description":"start: the last day, 2026-12-10."},"max":{"type":"number"},"currency":{"type":"string"},"days":{"type":"string","description":"start: mon,tue or mon-fri."},"cheapest_under":{"type":"number","description":"start: only when the owner said to book the cheapest under this without asking."},"name":{"type":"string"},"phone":{"type":"string"},"mail":{"type":"string"},"call":{"type":"string"},"text":{"type":"string"},"source":{"type":"string"},"contacts":{"type":"array","items":{"type":"object","properties":{"candidate":{"type":"integer"},"tool":{"type":"string"},"input":{"type":"object"}},"required":["candidate","tool","input"]}},"candidate":{"type":"integer"},"outcome":{"type":"string"},"price":{"type":"number"},"when":{"type":"string"},"note":{"type":"string"},"minutes":{"type":"integer"},"until":{"type":"string"},"for":{"type":"string"},"amount":{"type":"number"},"why":{"type":"string"}},"required":["do"]}
+    ,
+};
+
+/// The `errand` tool: through the gate (its `start` is asked once the run
+/// read outside text), then the desk; a question the action has for the
+/// owner (Contact them, which offer) is asked here and its answer given
+/// back to the same action.
+fn errandTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output {
+    const desk = r.errdesk orelse return .{ .text = "errands are not offered in this run", .is_error = true };
+    const arg = errands_mod.gateArg(a, input_json) catch return .{ .text = "errand needs do: start, candidate, propose, outcome, offer, choose, wait, book, paid, done, give_up, show or list", .is_error = true };
+    if (r.isPrivate()) return .{ .text = "errands are not kept in a private conversation", .is_error = true };
+    if (try decideAndAsk(r, a, .errand, "errand", arg, "", r.now())) |why|
+        return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
+    var said = desk.act(desk.ctx, a, r.conversation, input_json, null);
+    if (said.ask) |question| ask: {
+        var ans: errands_mod.Answer = .{};
+        const asker = r.asker orelse break :ask;
+        if (question.len > max_question) {
+            said = .{ .text = "too long to ask the owner: propose fewer, or shorter, contacts", .is_error = true };
+            break :ask;
+        }
+        if (!(r.deadline_s > 0 and r.deadline_s * 1000 - util.nowMs(r.io) < 100)) {
+            const line = try outside_mod.line(a, try r.outside(a));
+            const got = asker.ask(asker.ctx, a, .{
+                .kind = .question,
+                .text = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ question, if (line.len > 0) "\n" else "", line }),
+                .outside = line,
+                .choices = said.choices,
+                .deadline_s = r.deadline_s,
+                .who = r.who,
+                .rid = r.rid,
+                .label = r.label,
+                .private = r.isPrivate(),
+                .stop = r.env.stop,
+            });
+            ans.item = got.item;
+            // only the owner's own press of a choice counts
+            if (got.answer == .answered) ans.choice = std.fmt.parseInt(u32, got.key, 10) catch 0;
+        }
+        said = desk.act(desk.ctx, a, r.conversation, input_json, ans);
+        if (said.ask != null) said = .{ .text = "no answer from the owner", .is_error = true };
+    }
+    if (said.notice) |text| if (r.notice) |n| n.say(n.ctx, text);
+    try r.logRun(.tool, false, .{ .tool = "errand", .arg = arg, .is_error = said.is_error, .output = said.text, .bytes = said.text.len });
+    return .{ .text = said.text, .is_error = said.is_error };
+}
 
 const job_def: model.ToolDef = .{
     .name = "job",
