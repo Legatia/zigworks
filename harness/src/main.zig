@@ -812,7 +812,8 @@ fn secretCmd(app: *App, args: []const []const u8) !Exit {
     }
     const name = sa.name;
     if (sa.op == .rm) {
-        const gone = s.remove(app.io, name) catch {
+        // parts and all, if the value was kept in parts (a long token)
+        const gone = s.removeLong(app.io, app.arena, name) catch {
             complain("could not remove {s}", .{name});
             return .failed;
         };

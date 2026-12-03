@@ -2047,7 +2047,8 @@ or Microsoft):
   A renewal the provider refuses is said once: "The sign-in for your
   mailbox ended … Sign in again".
 - **Limits.** On Windows a secret holds 2560 bytes: a longer access
-  token is refused and nothing is kept. A harness on another machine
+  token (Microsoft's can be) is kept in parts, up to 64 of them, and
+  read back whole. A harness on another machine
   needs the link opened there. A mail call in the seconds between a
   token's end and the restart fails once.
 
@@ -5856,7 +5857,10 @@ only while `harness run` holds the folder and has ticked in the last 90 s;
   unit (say USD). They trust the tool to mean what that field says.
 - **The Windows Credential Manager** keeps at most 2560 bytes of a value;
   `secret add` refuses longer ones. A login's passkeys (about 300 bytes
-  each) are kept there in parts once they don't fit in one.
+  each) and a mail sign-in's access token are kept there in parts once
+  they don't fit in one (`NAME` holds `#parts N`, the parts are
+  `NAME.1` … `NAME.N`); whatever reads the secret gets it whole, and
+  `secret rm NAME` removes the parts with it.
 - **One owner, one turn at a time.** Messages sent in any conversation,
   to any definition, while the agent works wait in one queue, household
   members' too. Contexts do not survive a restart.

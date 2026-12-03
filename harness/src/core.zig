@@ -13710,9 +13710,11 @@ pub const Core = struct {
             c.sayIn(job.conv, std.fmt.allocPrint(a, "Signed in, but the secret store did not take the sign-in ({s}). Nothing was kept.", .{@errorName(e)}) catch return);
             return;
         };
-        st.put(c.io, mail_mod.tokenSecret(job.box), tokens.access_token) catch |e| {
+        // in parts where the store keeps short values only (Microsoft's
+        // access tokens pass the Credential Manager's 2560 bytes)
+        st.putLong(c.io, c.gpa, mail_mod.tokenSecret(job.box), tokens.access_token) catch |e| {
             _ = st.removeLong(c.io, c.gpa, mail_mod.signinSecret(job.box)) catch false;
-            const why = if (e == error.ValueTooLong) std.fmt.allocPrint(a, "its access token has {d} bytes, more than this machine's secret store keeps in one secret", .{tokens.access_token.len}) catch return else @errorName(e);
+            const why = if (e == error.ValueTooLong) std.fmt.allocPrint(a, "its access token has {d} bytes, more than this machine's secret store keeps even in parts", .{tokens.access_token.len}) catch return else @errorName(e);
             c.sayIn(job.conv, std.fmt.allocPrint(a, "Signed in, but the token could not be kept: {s}. Nothing was kept.", .{why}) catch return);
             return;
         };
@@ -13777,7 +13779,7 @@ pub const Core = struct {
                 .renewed => {
                     const fresh = k.held(a) catch continue;
                     c.masks.add(mail_mod.tokenSecret(box), fresh) catch {};
-                    st.put(c.io, mail_mod.tokenSecret(box), fresh) catch |e| {
+                    st.putLong(c.io, c.gpa, mail_mod.tokenSecret(box), fresh) catch |e| {
                         c.log.write(.config, false, .{ .event = "mail token not kept", .box = box, .why = @errorName(e) }) catch {};
                         continue;
                     };
