@@ -64,7 +64,7 @@ fn replace(io: Io, path: []const u8, data: []const u8, wait_ms: u32, owner_only:
 
 /// Windows: gives the open file `f` at `path` an access list of its own
 /// with one entry, the user this program runs as, and none inherited.
-fn ownerOnly(f: Io.File, path: []const u8) !void {
+pub fn ownerOnly(f: Io.File, path: []const u8) !void {
     if (@import("builtin").os.tag != .windows) return;
     const w = winacl;
     var flags: u32 = 0;

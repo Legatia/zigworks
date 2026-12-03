@@ -20,7 +20,8 @@ pub fn canonical(arena: std.mem.Allocator, bytes: []const u8) ?[]const u8 {
     return out.items;
 }
 
-fn writeCanonical(out: *std.ArrayList(u8), a: std.mem.Allocator, v: Value) !void {
+/// `v` in the form `canonical` gives.
+pub fn writeCanonical(out: *std.ArrayList(u8), a: std.mem.Allocator, v: Value) !void {
     switch (v) {
         .null => try out.appendSlice(a, "null"),
         .bool => |b| try out.appendSlice(a, if (b) "true" else "false"),

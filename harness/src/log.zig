@@ -13,7 +13,8 @@ pub const Kind = enum { turn, model, tool, gate, memory, brief, task, chat, conf
 /// Longest string stored in a field.
 pub const max_field = 2048;
 
-const zero_hash: [64]u8 = @splat('0');
+/// What the first line carries as `prev`.
+pub const zero_hash: [64]u8 = @splat('0');
 
 pub const Log = struct {
     gpa: std.mem.Allocator,
@@ -271,13 +272,15 @@ fn value(line: *std.ArrayList(u8), gpa: std.mem.Allocator, comptime name: []cons
     return util.jsonString(line, gpa, s);
 }
 
-fn hashLine(line: []const u8) [64]u8 {
+/// A line's hash, as the next line carries it in `prev` (hex).
+pub fn hashLine(line: []const u8) [64]u8 {
     var d: [32]u8 = undefined;
     Sha256.hash(line, &d, .{});
     return std.fmt.bytesToHex(d, .lower);
 }
 
-fn seqOf(line: []const u8) ?u64 {
+/// A line's number, read from its start.
+pub fn seqOf(line: []const u8) ?u64 {
     const key = "{\"seq\":";
     if (!std.mem.startsWith(u8, line, key)) return null;
     const rest = line[key.len..];
@@ -285,7 +288,8 @@ fn seqOf(line: []const u8) ?u64 {
     return std.fmt.parseInt(u64, rest[0..end], 10) catch null;
 }
 
-fn prevOf(line: []const u8) ?[]const u8 {
+/// The hash a line carries of the line before it.
+pub fn prevOf(line: []const u8) ?[]const u8 {
     const key = ",\"prev\":\"";
     if (!std.mem.endsWith(u8, line, "\"}") or line.len < key.len + 64 + 2) return null;
     const start = line.len - 2 - 64;

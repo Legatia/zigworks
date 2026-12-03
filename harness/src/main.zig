@@ -24,6 +24,7 @@ const scrub = @import("scrub.zig");
 const undo_mod = @import("undo.zig");
 const doctor = @import("doctor.zig");
 const audit = @import("audit.zig");
+const receipt = @import("receipt.zig");
 const gate_mod = @import("gate.zig");
 const environments = @import("environments.zig");
 const rules_mod = @import("rules.zig");
@@ -111,6 +112,14 @@ const usage =
     \\                             rules, grants and mcp.ini: which would run without
     \\                             asking, and your own allow lines; nothing is run or
     \\                             sent; exit 1 when a tried call is open
+    \\  receipt N [--out FILE]     a signed record of action N of the log (N: the number
+    \\                             of a tool call's line, as harness log tail shows it):
+    \\                             who asked, the gate's decision and why, the result
+    \\  receipt verify FILE [--key HEX]
+    \\                             check a receipt's signature (with the key you were
+    \\                             given, else the one inside it) and, on the install
+    \\                             that issued it, its lines against the log
+    \\  receipt key                this install's public key, to give with a receipt
     \\  health                     exit 0 if `harness run` is running and recent
     \\  doctor                     a line per piece (harness run, the bot, the model, the
     \\                             home, the car, triggers, voice, quiet hours, what your
@@ -490,6 +499,7 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     if (eql(cmd, "app")) return appCmd(app, rest);
     if (eql(cmd, "inbox")) return inboxCmd(app, rest);
     if (eql(cmd, "audit")) return auditCmd(app, rest);
+    if (eql(cmd, "receipt")) return receiptCmd(app, rest);
     if (eql(cmd, "health")) return healthCmd(app);
     if (eql(cmd, "stop")) return stopCmd(app);
     if (eql(cmd, "open")) return openCmd(app);
@@ -2562,6 +2572,61 @@ fn auditCmd(app: *App, args: []const []const u8) !Exit {
     return if (report.openCount() == 0) .ok else .failed;
 }
 
+const receipt_usage = "usage: harness receipt N [--out FILE] | receipt verify FILE [--key HEX] | receipt key (N: a tool call's line number in the log; HEX: a public key, 64 hex characters)";
+
+fn receiptArgsOk(rest: []const []const u8) bool {
+    if (rest.len == 0) return false;
+    if (eql(rest[0], "key")) return rest.len == 1;
+    if (eql(rest[0], "verify")) {
+        if (rest.len == 2) return rest[1].len > 0;
+        return rest.len == 4 and eql(rest[2], "--key") and receipt.parseKey(rest[3]) != null;
+    }
+    if ((std.fmt.parseInt(u64, rest[0], 10) catch null) == null) return false;
+    return rest.len == 1 or (rest.len == 3 and eql(rest[1], "--out") and rest[2].len > 0);
+}
+
+/// `harness receipt N [--out FILE]`, `receipt verify FILE [--key HEX]`,
+/// `receipt key` (receipt.zig). They read the log and the key file, so they
+/// work while harness runs. Exit 1: nothing issued, or a check failed.
+fn receiptCmd(app: *App, args: []const []const u8) !Exit {
+    const a = app.arena;
+    const p = try core_mod.Paths.init(a, app.home);
+    if (eql(args[0], "key")) {
+        const kp = receipt.keyPair(a, app.io, p.state, true) catch |e| {
+            complain("no key in {s}: {s}{s}", .{ p.state, @errorName(e), if (e == error.FileNotFound) " (harness init makes the data folder)" else "" });
+            return .failed;
+        };
+        try outPrint(app.io, "{s}\n", .{&receipt.keyHex(kp.?)});
+        return .ok;
+    }
+    if (eql(args[0], "verify")) {
+        const text = Io.Dir.cwd().readFileAlloc(app.io, args[1], a, .limited(4 << 20)) catch |e| {
+            complain("can't read {s}: {s}", .{ args[1], @errorName(e) });
+            return .failed;
+        };
+        const checked = try receipt.verify(a, app.io, text, if (args.len == 4) receipt.parseKey(args[3]) else null, .{ .log = p.log, .state = p.state });
+        try outAll(app.io, checked.text);
+        return if (checked.ok) .ok else .failed;
+    }
+    const n = std.fmt.parseInt(u64, args[0], 10) catch return .usage;
+    switch (try receipt.issue(a, app.io, p.log, p.state, n, util.nowSeconds(app.io))) {
+        .problem => |why| {
+            complain("{s}", .{why});
+            return .failed;
+        },
+        .receipt => |r| {
+            if (args.len == 3) {
+                Io.Dir.cwd().writeFile(app.io, .{ .sub_path = args[2], .data = r.text }) catch |e| {
+                    complain("can't write {s}: {s}", .{ args[2], @errorName(e) });
+                    return .failed;
+                };
+                try outPrint(app.io, "Receipt of action {d} written to {s}. Check it: harness receipt verify {s}\n", .{ n, args[2], args[2] });
+            } else try outAll(app.io, r.text);
+            return .ok;
+        },
+    }
+}
+
 /// What `harness inbox` prints: a line per open item (or that nothing
 /// waits); with `json`, every item kept in format v1, a line each.
 fn inboxText(a: std.mem.Allocator, box: *const inbox_mod.Box, json: bool, now_s: i64) ![]const u8 {
@@ -3119,6 +3184,7 @@ fn badArgs(args: []const []const u8) ?[]const u8 {
         }
         return null;
     }
+    if (eql(cmd, "receipt")) return if (receiptArgsOk(rest)) null else receipt_usage;
     if (eql(cmd, "trigger")) return if (triggerArgsOk(rest)) null else trigger_usage;
     if (eql(cmd, "workflow")) return if (workflowArgsOk(rest)) null else workflow_usage;
     if (eql(cmd, "mcp")) return if (mcpArgsOk(rest)) null else mcp_usage;
@@ -3590,6 +3656,7 @@ test {
     _ = @import("rules.zig");
     _ = @import("gate.zig");
     _ = @import("audit.zig");
+    _ = @import("receipt.zig");
     _ = @import("util.zig");
     _ = @import("log.zig");
     _ = @import("memory.zig");
@@ -3908,6 +3975,17 @@ test "harness_inbox_json_prints_v1_without_the_kept_fields" {
     try t.expect(badArgs(&.{ "audit", "--json", "--all" }) == null);
     try t.expect(badArgs(&.{ "audit", "--all", "--all" }) != null);
     try t.expect(badArgs(&.{ "audit", "x" }) != null);
+    try t.expect(badArgs(&.{ "receipt", "12" }) == null);
+    try t.expect(badArgs(&.{ "receipt", "12", "--out", "r.json" }) == null);
+    try t.expect(badArgs(&.{ "receipt", "key" }) == null);
+    try t.expect(badArgs(&.{ "receipt", "verify", "r.json" }) == null);
+    try t.expect(badArgs(&.{ "receipt", "verify", "r.json", "--key", "abababababababababababababababababababababababababababababababab" }) == null);
+    try t.expect(badArgs(&.{"receipt"}) != null);
+    try t.expect(badArgs(&.{ "receipt", "x" }) != null);
+    try t.expect(badArgs(&.{ "receipt", "12", "--out" }) != null);
+    try t.expect(badArgs(&.{ "receipt", "key", "x" }) != null);
+    try t.expect(badArgs(&.{ "receipt", "verify" }) != null);
+    try t.expect(badArgs(&.{ "receipt", "verify", "r.json", "--key", "abc" }) != null);
 }
 
 test "start_notes_name_each_provider_in_use_without_its_key" {
