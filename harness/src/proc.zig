@@ -152,6 +152,9 @@ pub const RawSpawn = struct {
     /// An AppContainer's SECURITY_CAPABILITIES (sandbox.zig); null: it
     /// runs as harness does.
     security_capabilities: ?*const anyopaque = null,
+    /// Its standard input is a pipe the caller writes (`Child.stdin`),
+    /// for a program that is talked to; else NUL.
+    stdin_pipe: bool = false,
 };
 
 /// Windows: `command` for cmd.exe, read as typed: /s takes away the outer
@@ -181,10 +184,16 @@ pub fn spawnRaw(io: Io, arena: std.mem.Allocator, o: RawSpawn) !std.process.Chil
     const nul = win.CreateFileW(std.unicode.utf8ToUtf16LeStringLiteral("NUL"), win.GENERIC_READ, 3, &sa, win.OPEN_EXISTING, 0, null);
     if (nul == windows.INVALID_HANDLE_VALUE) return error.Unexpected;
     defer windows.CloseHandle(nul);
+    // talked to: its input is a pipe whose reading end it inherits
+    const in: ?Pipe = if (o.stdin_pipe) try Pipe.open() else null;
+    errdefer if (in) |p| p.write.close(io);
+    defer if (in) |p| p.read.close(io);
     for ([_]windows.HANDLE{ out.write.handle, err.write.handle }) |h| {
         if (!win.SetHandleInformation(h, win.HANDLE_FLAG_INHERIT, win.HANDLE_FLAG_INHERIT).toBool()) return error.Unexpected;
     }
-    var handles = [3]windows.HANDLE{ nul, out.write.handle, err.write.handle };
+    if (in) |p| if (!win.SetHandleInformation(p.read.handle, win.HANDLE_FLAG_INHERIT, win.HANDLE_FLAG_INHERIT).toBool()) return error.Unexpected;
+    const std_in: windows.HANDLE = if (in) |p| p.read.handle else nul;
+    var handles = [3]windows.HANDLE{ std_in, out.write.handle, err.write.handle };
 
     const count: u32 = if (o.security_capabilities != null) 2 else 1;
     var size: usize = 0;
@@ -200,7 +209,7 @@ pub fn spawnRaw(io: Io, arena: std.mem.Allocator, o: RawSpawn) !std.process.Chil
     var si: win.STARTUPINFOEXW = std.mem.zeroes(win.STARTUPINFOEXW);
     si.si.cb = @sizeOf(win.STARTUPINFOEXW);
     si.si.dwFlags = win.STARTF_USESTDHANDLES;
-    si.si.hStdInput = nul;
+    si.si.hStdInput = std_in;
     si.si.hStdOutput = out.write.handle;
     si.si.hStdError = err.write.handle;
     si.attribute_list = list.ptr;
@@ -216,7 +225,7 @@ pub fn spawnRaw(io: Io, arena: std.mem.Allocator, o: RawSpawn) !std.process.Chil
     return .{
         .id = pi.process,
         .thread_handle = pi.thread,
-        .stdin = null,
+        .stdin = if (in) |p| p.write else null,
         .stdout = out.read,
         .stderr = err.read,
         .request_resource_usage_statistics = false,
@@ -270,6 +279,27 @@ pub fn systemDir(gpa: std.mem.Allocator) ![]u8 {
 
 /// The launcher's argument, for harness itself and for harness-fake.
 pub const launch_arg = "sandbox-launch";
+
+/// `harness mind-group PGID`: the minder of a worker's process group on
+/// macOS and Linux. Harness starts it beside the worker with a pipe as
+/// its input and never writes to it; when the pipe ends (harness is gone,
+/// however it went) the minder kills the group and ends. Harness itself
+/// kills the minder first when it ends a worker in the ordinary way.
+pub const mind_arg = "mind-group";
+
+pub fn mindGroup(io: Io, pgid_text: []const u8) u8 {
+    if (is_windows) return 2;
+    const pgid = std.fmt.parseInt(std.posix.pid_t, pgid_text, 10) catch return 2;
+    if (pgid <= 1) return 2;
+    var buf: [64]u8 = undefined;
+    const in = Io.File.stdin();
+    while (true) {
+        const got = in.readStreaming(io, &.{&buf}) catch break;
+        if (got == 0) break;
+    }
+    std.posix.kill(-pgid, .KILL) catch {};
+    return 0;
+}
 
 /// The drive letters this session has (bit 0 is A).
 pub fn logicalDrives() u32 {
