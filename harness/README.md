@@ -4373,6 +4373,14 @@ the agent is told what would have been sent. It applies at once, to a
 call waiting for your answer too; the money question says whether it is
 on.
 
+A tool its own server marks as needing a person each time
+(`_meta["anthropic/requiresUserInteraction"]`, as callmcp's `call_start`,
+smsmcp's `sms_guarded`, calmcp's `cal_create` and kvmmcp's acting tools
+are) is treated the same way, whether or not mcp.ini lists it: asked
+every time, no "Allow 24 h", never for a helper or a run nobody watches.
+It moves no amount unless `amount =` names a field for it. The mark can
+only make harness ask more; a server cannot use it to be asked less.
+
 `max_per_call` and `max_per_day` are hard caps checked before you are
 asked: the server's own lines in mcp.ini, else `[money]` in config.ini
 (there 0: no cap). In a server's section `none` lifts config.ini's cap

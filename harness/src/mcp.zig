@@ -672,6 +672,10 @@ pub const Tool = struct {
     /// `destructiveHint`): the server's own word, used only with `reads =
     /// hints`.
     read_only: bool = false,
+    /// The server marks it as needing a person each time
+    /// (`_meta["anthropic/requiresUserInteraction"]`): then no grant and
+    /// no allow rule lifts the question, whatever mcp.ini lists.
+    asks: bool = false,
 };
 pub const Result = struct { text: []const u8, is_error: bool };
 
@@ -979,6 +983,7 @@ pub const Server = struct {
                     .description = try a.dupe(u8, jv.str(jv.get(tv, "description")) orelse ""),
                     .schema_json = schema,
                     .read_only = (jv.boolean(jv.at(tv, &.{ "annotations", "readOnlyHint" })) orelse false) and !(jv.boolean(jv.at(tv, &.{ "annotations", "destructiveHint" })) orelse false),
+                    .asks = jv.boolean(jv.at(tv, &.{ "_meta", "anthropic/requiresUserInteraction" })) orelse false,
                 });
             }
             const next = jv.str(jv.get(result, "nextCursor")) orelse break;

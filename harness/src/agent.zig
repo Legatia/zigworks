@@ -1554,6 +1554,9 @@ pub fn mcpTools(arena: std.mem.Allocator, s: *mcp.Server, cfg: mcp.ServerConfig,
         // not mcp.ini lists it: no grant and no allow rule lifts that
         const guest = errands_mod.guestTool(tl.name);
         if (guest) is_money = true;
+        // so is one its own server marks as needing a person each time
+        const marked = tl.asks and !is_money;
+        if (marked) is_money = true;
         const name = try std.fmt.allocPrint(arena, "{s}__{s}", .{ tl.server, tl.name });
         // what model APIs take as a tool name: [A-Za-z0-9_-]{1,64}
         if (name.len > 64) {
@@ -1570,10 +1573,10 @@ pub fn mcpTools(arena: std.mem.Allocator, s: *mcp.Server, cfg: mcp.ServerConfig,
             try notes.print(arena, "{s}: {s} left out: another tool already has the name {s}\n", .{ tl.server, tl.name, name });
             continue;
         }
-        const desc = if (guest) try std.fmt.allocPrint(arena, "{s} (A guest: the owner approves every call, with the number shown.)", .{tl.description}) else if (is_money) try std.fmt.allocPrint(arena, "{s} (Moves money: the owner approves every call.)", .{tl.description}) else tl.description;
+        const desc = if (guest) try std.fmt.allocPrint(arena, "{s} (A guest: the owner approves every call, with the number shown.)", .{tl.description}) else if (marked) try std.fmt.allocPrint(arena, "{s} (The owner approves every call.)", .{tl.description}) else if (is_money) try std.fmt.allocPrint(arena, "{s} (Moves money: the owner approves every call.)", .{tl.description}) else tl.description;
         var field: mcp.Field = if (is_money) cfg.amount.of(tl.name) else .unset;
         // it moves no amount, unless mcp.ini says otherwise
-        if (guest and field == .unset) field = .none;
+        if ((guest or marked) and field == .unset) field = .none;
         if (is_money and field == .unset and capped)
             try notes.print(arena, "{s}: {s} has no amount field in mcp.ini (amount =), so its calls are refused while a money cap is set\n", .{ tl.server, tl.name });
         try out.append(arena, .{ .def = .{ .name = name, .description = desc, .schema_json = tl.schema_json }, .server = s, .tool = tl.name, .money = is_money, .read = !is_money and mcp.isRead(cfg, tl), .amount = field, .max_per_call = cfg.max_per_call, .max_per_day = cfg.max_per_day, .budget_per_day = cfg.budget_per_day, .budget_per_month = cfg.budget_per_month });
@@ -7287,6 +7290,26 @@ test "mcp_tool_names_never_collide" {
     try t.expectEqualStrings("a__c", second.tools[0].def.name);
     try t.expect(std.mem.indexOf(u8, second.notes, "a: _b left out: another tool already has the name a___b") != null);
     try t.expect(std.mem.indexOf(u8, second.notes, "is longer than 64 characters") != null);
+}
+
+test "a_tool_its_server_marks_as_needing_a_person_is_asked_every_time" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // only the tool list is read
+    var srv: mcp.Server = undefined;
+    srv.name = "calls";
+    srv.tool_list = try a.dupe(mcp.Tool, &.{
+        .{ .server = "calls", .name = "call_start", .description = "Phones a contact.", .schema_json = "{}", .asks = true },
+        .{ .server = "calls", .name = "call_log", .description = "The calls made.", .schema_json = "{}" },
+    });
+    // mcp.ini does not list call_start under money =
+    const offer = try mcpTools(a, &srv, .{ .name = "calls", .command = "x", .secrets = &.{}, .money = &.{} }, .{}, &.{});
+    try t.expectEqual(2, offer.tools.len);
+    try t.expect(offer.tools[0].money);
+    try t.expectEqual(mcp.Field.none, offer.tools[0].amount);
+    try t.expect(std.mem.indexOf(u8, offer.tools[0].def.description, "The owner approves every call.") != null);
+    try t.expect(!offer.tools[1].money);
 }
 
 test "a_server_can_have_its_own_money_caps" {
