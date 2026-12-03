@@ -5229,6 +5229,8 @@ pub const Core = struct {
         // [Make this payment]: the call a skipped item holds, and where it
         // is shown
         var pay: ?struct { call: []const u8, conv: []const u8 } = null;
+        // a race's own item: Keep job N, or Drop all
+        var race_of: ?struct { n: u32, conv: []const u8 } = null;
         {
             c.inbox.mutex.lockUncancelable(c.io);
             defer c.inbox.mutex.unlock(c.io);
@@ -5275,6 +5277,30 @@ pub const Core = struct {
                 copy = .{ .env = a.dupe(u8, env) catch return .not_offered, .name = a.dupe(u8, name) catch return .not_offered, .conv = a.dupe(u8, it.conversation) catch return .not_offered, .dots = if (parts.next()) |more| std.mem.eql(u8, more, "dots") else false };
                 it.settling = true;
             };
+            if (std.mem.eql(u8, it.kind, "race")) if (it.skip) |ref| {
+                // "race\tN"
+                if (!std.mem.startsWith(u8, ref, "race\t")) return .not_offered;
+                const n = std.fmt.parseInt(u32, ref["race\t".len..], 10) catch return .not_offered;
+                race_of = .{ .n = n, .conv = a.dupe(u8, it.conversation) catch return .not_offered };
+                it.settling = true;
+            };
+        }
+        if (race_of) |rc| {
+            if (std.mem.eql(u8, key, "drop")) {
+                c.sayIn(rc.conv, c.raceDropAll(a, rc.n));
+            } else {
+                const job_n = std.fmt.parseInt(u32, if (std.mem.startsWith(u8, key, "keep")) key["keep".len..] else "", 10) catch {
+                    c.unsettle(id);
+                    return .not_offered;
+                };
+                // the job's own item is answered with Apply, as its button would
+                const kept = c.raceKeep(a, rc.n, job_n, via);
+                if (!kept.ok) {
+                    c.unsettle(id);
+                    c.sayIn(rc.conv, std.fmt.allocPrint(a, "Item {d}: {s}", .{ id, kept.text }) catch kept.text);
+                    return .failed;
+                }
+            }
         }
         if (copy) |cp| {
             const path = std.fs.path.join(a, &.{ c.paths.env_dir, cp.env, "copies", cp.name }) catch return .not_offered;
@@ -5300,6 +5326,8 @@ pub const Core = struct {
             } else if (std.mem.eql(u8, key, "drop")) {
                 copies.drop(c.io, a, path);
                 c.log.write(.env, false, .{ .event = "dropped", .name = cp.env, .copy = cp.name, .item = id }) catch {};
+                // a race's job: with no copy of the race left, its item goes
+                c.raceCopyDropped(a, cp.env, cp.name);
             }
         }
         // the owner's words hold no stored secret either
@@ -10784,6 +10812,8 @@ pub const Core = struct {
         // from here a failure is not the job's end untold for good: true
         // keeps it among the live ones, and a later tick tries again
         const text = (if (st.race != 0) raceEvent(a, st.race, members) else jobEvent(a, st)) catch return true;
+        // the race's own item: a button a job that left changes
+        if (st.race != 0) c.raceItem(a, st.race, members);
         var private = st.private;
         for (members) |m| private = private or m.private;
         var abuf: [agents_name_max]u8 = undefined;
@@ -10877,8 +10907,151 @@ pub const Core = struct {
             if (m.copy.len > 0) kept += 1;
         }
         try out.appendSlice(a, "\nTell the owner how they compare, in your own words, and which you would keep and why.");
-        if (kept > 0) try out.print(a, " Nothing in the workspace changed. The owner keeps one with Apply on its inbox item or with /race keep {d} JOB; the other copies are dropped then.", .{race});
+        if (kept > 0) try out.print(a, " Nothing in the workspace changed. The owner keeps one with its button on the race's inbox item, with Apply on the job's own item or with /race keep {d} JOB; the other copies are dropped then.", .{race});
         return out.items;
+    }
+
+    /// The inbox item of race `race` that is open and not being answered;
+    /// null: none.
+    fn raceItemOf(c: *Core, a: std.mem.Allocator, race: u32) ?u64 {
+        const want = std.fmt.allocPrint(a, "race\t{d}", .{race}) catch return null;
+        c.inbox.mutex.lockUncancelable(c.io);
+        defer c.inbox.mutex.unlock(c.io);
+        for (c.inbox.items.items) |it| {
+            if (it.status != .open or it.settling or !std.mem.eql(u8, it.kind, "race")) continue;
+            if (it.skip) |ref| if (std.mem.eql(u8, ref, want)) return it.id;
+        }
+        return null;
+    }
+
+    /// A race's own inbox item, kind `race`, made once when all its jobs
+    /// have ended and at least one left changes: the jobs side by side,
+    /// and a button for each job whose copy waits, so the owner keeps one
+    /// with one press where there is no `/race` to type.
+    fn raceItem(c: *Core, a: std.mem.Allocator, race: u32, members: []const jobs_mod.State) void {
+        if (members.len == 0) return;
+        var choices: std.ArrayList(inbox_mod.Choice) = .empty;
+        var private = false;
+        for (members) |m| {
+            private = private or m.private;
+            if (m.copy.len == 0) continue;
+            choices.append(a, .{
+                .key = std.fmt.allocPrint(a, "keep{d}", .{m.n}) catch return,
+                .label = std.fmt.allocPrint(a, "Keep job {d} ({s})", .{ m.n, m.agent }) catch return,
+            }) catch return;
+        }
+        if (choices.items.len == 0) return;
+        choices.append(a, .{ .key = "drop", .label = if (choices.items.len == 1) "Drop it" else "Drop all" }) catch return;
+        const ref = std.fmt.allocPrint(a, "race\t{d}", .{race}) catch return;
+        {
+            // made once, whatever became of it since
+            c.inbox.mutex.lockUncancelable(c.io);
+            defer c.inbox.mutex.unlock(c.io);
+            for (c.inbox.items.items) |it| {
+                if (!std.mem.eql(u8, it.kind, "race")) continue;
+                if (it.skip) |r| if (std.mem.eql(u8, r, ref)) return;
+            }
+        }
+        const table = raceTable(a, race, members) catch return;
+        // (the table's own first line says what the title does)
+        const rows = if (std.mem.indexOfScalar(u8, table, '\n')) |nl| table[nl + 1 ..] else "";
+        const body = util.cut(std.fmt.allocPrint(a, "Race {d}: its {d} jobs are over. Keep one.\n{s}Keep applies that job's changes to the workspace and drops the other jobs' copies. Nothing in the workspace has changed yet. Show on a job's own item shows what it changed.", .{ race, members.len, rows }) catch return, inbox_mod.max_body);
+        _ = c.addItem(.{
+            .kind = "race",
+            .by = members[0].by,
+            .conversation = members[0].conversation,
+            .waiter = "harness",
+            .title = firstLine(body),
+            .body = body,
+            .choices = choices.items,
+            .expires = c.now() + inbox_mod.keep_s,
+            .skip = ref,
+            .private = private,
+        }) catch {};
+    }
+
+    const RaceKeep = struct { ok: bool, text: []const u8 };
+
+    /// Keeps job `job_n` of race `race`: its copy's own item is answered
+    /// with Apply, which applies it and drops the others (`raceKept`).
+    fn raceKeep(c: *Core, a: std.mem.Allocator, race: u32, job_n: u32, via: inbox_mod.Via) RaceKeep {
+        const no = struct {
+            fn said(al: std.mem.Allocator, comptime fmt: []const u8, args: anytype) RaceKeep {
+                return .{ .ok = false, .text = std.fmt.allocPrint(al, fmt, args) catch "Not kept." };
+            }
+        }.said;
+        // each state file is written whole or not at all: read without the lock
+        const members = c.raceJobs(a, race);
+        if (race == 0 or members.len == 0) return no(a, "No race {d}.", .{race});
+        const mine = for (members) |m| {
+            if (m.n == job_n) break m;
+        } else return no(a, "Job {d} is not one of race {d}.", .{ job_n, race });
+        for (members) |m| if (!m.status.final()) return no(a, "Job {d} of race {d} has not ended: keep one when all have (/job stop {d} ends it).", .{ m.n, race, m.n });
+        if (mine.copy.len == 0) return no(a, "Job {d} left no changes that wait: nothing to keep.", .{job_n});
+        const slash = std.mem.indexOfScalar(u8, mine.copy, '/') orelse return .{ .ok = false, .text = "Its copy does not read." };
+        const item = c.copyItemOf(a, mine.copy[0..slash], mine.copy[slash + 1 ..]) orelse return no(a, "The inbox item of job {d}'s copy is closed: nothing to keep.", .{job_n});
+        return switch (c.answerItem(item, "apply", null, via)) {
+            .taken => .{ .ok = true, .text = std.fmt.allocPrint(a, "Race {d}: job {d} kept.", .{ race, job_n }) catch "Kept." },
+            else => no(a, "Job {d}'s changes were not applied (item {d}); nothing was dropped.", .{ job_n, item }),
+        };
+    }
+
+    /// Drops every copy of race `race` that still waits, and withdraws
+    /// their items. What to tell the owner.
+    fn raceDropAll(c: *Core, a: std.mem.Allocator, race: u32) []const u8 {
+        const d = c.jobsDir();
+        var said: std.ArrayList(u8) = .empty;
+        var n_dropped: usize = 0;
+        for (c.raceJobs(a, race)) |seen| {
+            if (seen.copy.len == 0) continue;
+            // read again under the lock, by itself, and changed as it is then
+            const m = blk: {
+                c.jobs_mutex.lockUncancelable(c.io);
+                defer c.jobs_mutex.unlock(c.io);
+                const cur = d.load(a, seen.n) catch continue;
+                if (cur.race != race or cur.copy.len == 0) continue;
+                var gone = cur;
+                gone.copy = "";
+                d.save(a, gone) catch {};
+                break :blk cur;
+            };
+            const slash = std.mem.indexOfScalar(u8, m.copy, '/') orelse continue;
+            const m_env = m.copy[0..slash];
+            const m_name = m.copy[slash + 1 ..];
+            if (c.copyItemOf(a, m_env, m_name)) |item| _ = c.settle(item, .withdrawn, .{ .text = std.fmt.allocPrint(a, "every copy of race {d} was dropped", .{race}) catch "its race's copies were dropped", .at = c.now(), .via = .harness });
+            const path = std.fs.path.join(a, &.{ c.paths.env_dir, m_env, "copies", m_name }) catch continue;
+            copies.drop(c.io, a, path);
+            c.log.write(.env, false, .{ .event = "dropped", .name = m_env, .copy = m_name, .why = "the owner dropped every copy of its race" }) catch {};
+            d.journal(a, m.n, c.now(), 0, "dropped", std.fmt.allocPrint(a, "its copy went: the owner dropped every copy of race {d}", .{race}) catch "") catch {};
+            said.print(a, "{s}{d}", .{ if (n_dropped == 0) "" else ", ", m.n }) catch {};
+            n_dropped += 1;
+        }
+        if (n_dropped == 0) return std.fmt.allocPrint(a, "Race {d}: no copy of it waited. Nothing in the workspace changed.", .{race}) catch "";
+        return std.fmt.allocPrint(a, "Race {d}: dropped the cop{s} of job {s}. Nothing in the workspace changed.", .{ race, if (n_dropped == 1) "y" else "ies", said.items }) catch "";
+    }
+
+    /// The copy `name` of `env` was dropped by its own item. Where it was
+    /// a race's job's, the job has none any more; and with no copy of the
+    /// race left, the race's item is withdrawn.
+    fn raceCopyDropped(c: *Core, a: std.mem.Allocator, env: []const u8, name: []const u8) void {
+        if (!std.mem.startsWith(u8, name, "job")) return;
+        const dash = std.mem.indexOfScalar(u8, name, '-') orelse return;
+        const n = std.fmt.parseInt(u32, name[3..dash], 10) catch return;
+        const d = c.jobsDir();
+        const ref = std.fmt.allocPrint(a, "{s}/{s}", .{ env, name }) catch return;
+        var race: u32 = 0;
+        {
+            c.jobs_mutex.lockUncancelable(c.io);
+            defer c.jobs_mutex.unlock(c.io);
+            var st = d.load(a, n) catch return;
+            if (st.race == 0 or !std.mem.eql(u8, st.copy, ref)) return;
+            race = st.race;
+            st.copy = "";
+            d.save(a, st) catch {};
+        }
+        d.journal(a, n, c.now(), 0, "dropped", "its copy went: the owner dropped it") catch {};
+        for (c.raceJobs(a, race)) |m| if (m.copy.len > 0) return;
+        if (c.raceItemOf(a, race)) |item| _ = c.settle(item, .withdrawn, .{ .text = "no copy of it is left", .at = c.now(), .via = .harness });
     }
 
     /// `/race N`, `/race keep N JOB`.
@@ -10904,17 +11077,7 @@ pub const Core = struct {
             return std.fmt.allocPrint(a, "{s}/race keep {d} JOB applies one job's changes to the workspace and drops the others' copies. Show on a job's inbox item shows what it changed.", .{ table, race });
         }
         const job_n = std.fmt.parseInt(u32, words.next() orelse return usage, 10) catch return usage;
-        const mine = for (members) |m| {
-            if (m.n == job_n) break m;
-        } else return std.fmt.allocPrint(a, "Job {d} is not one of race {d}.", .{ job_n, race });
-        for (members) |m| if (!m.status.final()) return std.fmt.allocPrint(a, "Job {d} of race {d} has not ended: keep one when all have (/job stop {d} ends it).", .{ m.n, race, m.n });
-        if (mine.copy.len == 0) return std.fmt.allocPrint(a, "Job {d} left no changes that wait: nothing to keep.", .{job_n});
-        const slash = std.mem.indexOfScalar(u8, mine.copy, '/') orelse return "Its copy does not read.";
-        const item = c.copyItemOf(a, mine.copy[0..slash], mine.copy[slash + 1 ..]) orelse return std.fmt.allocPrint(a, "The inbox item of job {d}'s copy is closed: nothing to keep.", .{job_n});
-        return switch (c.answerItem(item, "apply", null, .terminal)) {
-            .taken => std.fmt.allocPrint(a, "Race {d}: job {d} kept.", .{ race, job_n }),
-            else => std.fmt.allocPrint(a, "Job {d}'s changes were not applied (item {d}); nothing was dropped.", .{ job_n, item }),
-        };
+        return c.raceKeep(a, race, job_n, .terminal).text;
     }
 
     /// The open inbox item of a kept copy; null: none.
@@ -10979,6 +11142,9 @@ pub const Core = struct {
             said.print(a, "{s}{d}", .{ if (i == 0) " Dropped the copies of job " else ", ", m.n }) catch {};
         }
         if (others.items.len > 0) said.append(a, '.') catch {};
+        // kept by the job's own item or by /race keep: the race's item is over
+        // (one being answered with this job's button closes as answered)
+        if (c.raceItemOf(a, race)) |item| _ = c.settle(item, .withdrawn, .{ .text = std.fmt.allocPrint(a, "job {d} was kept", .{n}) catch "one of its jobs was kept", .at = c.now(), .via = .harness });
         return said.items;
     }
 
@@ -42556,6 +42722,105 @@ test "a_race_gives_one_task_to_several_workers_and_the_owner_keeps_one" {
     try expectHas(try f.core.command(a, "/race 1"), "No copy of it waits: nothing to keep.");
     try expectHas(try f.core.command(a, "/race keep 1 2"), "Job 2 left no changes that wait");
     try expectHas(try f.core.command(a, "/inbox"), "Nothing is waiting for you.");
+}
+
+/// A race of `good` and `poor` run to its end; the id of its inbox item.
+fn raceToItsItem(f: *Fix) !u64 {
+    try raceSetup(f);
+    try f.e.script(1, "{\"content\":[{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"delegate\",\"input\":{\"tasks\":[{\"task\":\"add the file the check wants\",\"race\":[\"good\",\"poor\"]}]}}],\"stop_reason\":\"tool_use\"}");
+    try f.e.script(2, model.textReply("The race is under way."));
+    try f.e.script(3, model.textReply("Job 1 passed its check; I would keep it."));
+    try f.core.startWorker();
+    try f.core.handleText("try it with both");
+    try f.rec.waitFor("The race is under way.");
+    var ticks: u32 = 0;
+    while (ticks < 400 and !((try jobState(f, 1)).status.final() and (try jobState(f, 2)).status.final())) : (ticks += 1) {
+        f.core.tick();
+        t.io.sleep(.fromMilliseconds(50), .awake) catch {};
+    }
+    f.core.tick();
+    try f.rec.waitFor("Job 1 passed its check; I would keep it.");
+    f.core.inbox.mutex.lockUncancelable(t.io);
+    defer f.core.inbox.mutex.unlock(t.io);
+    for (f.core.inbox.items.items) |it| {
+        if (it.status == .open and std.mem.eql(u8, it.kind, "race")) return it.id;
+    }
+    return error.TestUnexpectedResult;
+}
+
+test "a_races_own_item_has_a_button_for_each_job_and_one_press_keeps_that_job" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    if (try sandbox.unavailable(t.io, a)) |_| return error.SkipZigTest;
+    const id = try raceToItsItem(&f);
+    {
+        f.core.inbox.mutex.lockUncancelable(t.io);
+        defer f.core.inbox.mutex.unlock(t.io);
+        const it = f.core.inbox.find(id).?;
+        try t.expectEqualStrings("Race 1: its 2 jobs are over. Keep one.", it.title);
+        try expectHas(it.body, "Task: add the file the check wants\n- job 1 [good] completed; changed 1 file (22 bytes); check passed");
+        try expectHas(it.body, "- job 2 [poor] failed");
+        try expectHas(it.body, "Nothing in the workspace has changed yet.");
+        try t.expectEqual(3, it.choices.len);
+        try t.expectEqualStrings("keep1", it.choices[0].key);
+        try t.expectEqualStrings("Keep job 1 (good)", it.choices[0].label);
+        try t.expectEqualStrings("keep2", it.choices[1].key);
+        try t.expectEqualStrings("Keep job 2 (poor)", it.choices[1].label);
+        try t.expectEqualStrings("drop", it.choices[2].key);
+        try t.expectEqualStrings("Drop all", it.choices[2].label);
+        try t.expectEqualStrings("main", it.conversation);
+    }
+    // a second telling of the race makes no second item
+    f.core.raceItem(a, 1, f.core.raceJobs(a, 1));
+    var n_race: usize = 0;
+    {
+        f.core.inbox.mutex.lockUncancelable(t.io);
+        defer f.core.inbox.mutex.unlock(t.io);
+        for (f.core.inbox.items.items) |it| {
+            if (std.mem.eql(u8, it.kind, "race")) n_race += 1;
+        }
+    }
+    try t.expectEqual(1, n_race);
+    // a button that is not one of its: nothing happens
+    try t.expectEqual(.not_offered, f.core.answerItem(id, "keep7", null, .bar));
+    // job 1's own item is dropped: the race's stays, for job 2
+    const one = f.core.copyItemOf(a, "try", "job1-1").?;
+    try t.expectEqual(.taken, f.core.answerItem(one, "drop", null, .bar));
+    try t.expectEqualStrings("", (try jobState(&f, 1)).copy);
+    try t.expectEqual(inbox_mod.Status.open, itemStatus(&f, id));
+    // its button now has nothing to keep, and says so; the item stays open
+    try t.expectEqual(.failed, f.core.answerItem(id, "keep1", null, .bar));
+    try f.rec.waitFor("Job 1 left no changes that wait: nothing to keep.");
+    try t.expectEqual(inbox_mod.Status.open, itemStatus(&f, id));
+    // one press keeps job 2: its changes are in the workspace, both items closed
+    try t.expectEqual(.taken, f.core.answerItem(id, "keep2", null, .bar));
+    try f.rec.waitFor("Race 1: job 2 is the one kept.");
+    _ = try Io.Dir.cwd().statFile(t.io, try std.fs.path.join(a, &.{ f.core.workspace, "other.txt" }), .{});
+    try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, try std.fs.path.join(a, &.{ f.core.workspace, "ok.txt" }), .{}));
+    try t.expectEqual(inbox_mod.Status.answered, itemStatus(&f, id));
+    try expectHas(try f.core.command(a, "/inbox"), "Nothing is waiting for you.");
+    try t.expectEqual(.closed, f.core.answerItem(id, "keep2", null, .bar));
+}
+
+test "a_races_item_drops_every_copy_with_one_press_and_the_workspace_is_as_it_was" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    if (try sandbox.unavailable(t.io, a)) |_| return error.SkipZigTest;
+    const id = try raceToItsItem(&f);
+    try t.expectEqual(.taken, f.core.answerItem(id, "drop", null, .bar));
+    try f.rec.waitFor("Race 1: dropped the copies of job 1, 2. Nothing in the workspace changed.");
+    try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, try std.fs.path.join(a, &.{ f.core.workspace, "ok.txt" }), .{}));
+    try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, try std.fs.path.join(a, &.{ f.core.workspace, "other.txt" }), .{}));
+    try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, try std.fs.path.join(a, &.{ f.core.paths.env_dir, "try", "copies", "job1-1" }), .{}));
+    try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, try std.fs.path.join(a, &.{ f.core.paths.env_dir, "try", "copies", "job2-1" }), .{}));
+    try t.expectEqualStrings("", (try jobState(&f, 1)).copy);
+    try t.expectEqualStrings("", (try jobState(&f, 2)).copy);
+    try expectHas(try f.core.command(a, "/inbox"), "Nothing is waiting for you.");
+    try expectHas(try f.core.command(a, "/race keep 1 1"), "Job 1 left no changes that wait");
 }
 
 test "a_worker_whose_changes_fail_the_check_is_told_once_and_the_job_is_done_when_it_passes" {
