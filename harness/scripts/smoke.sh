@@ -1048,6 +1048,9 @@ api = $URL
 EOF
 chmod 600 "$EH/config.ini"
 printf '[frisco]\ncommand = "%s" --mcp --shop\nmoney = shop_order\namount = shop_order:total\n' "$F" >"$EH/mcp.ini"
+# the stand-in for callmcp and smsmcp with guests = ask: call_guest and sms_guest,
+# which mcp.ini does not list under money =
+printf '\n[trades]\ncommand = "%s" --mcp --trades guests\n' "$F" >>"$EH/mcp.ini"
 HARNESS_HOME="$EH" "$H" run >"$T/erun.out" 2>&1 &
 RPID=$!
 wait_for "$T/erun.out" "running on" 15
@@ -1075,6 +1078,8 @@ check "a parcel named in a message is tracked" 'wait_for "$OUT" "Tracking your D
 # a whole errand: stated once, kept on disk, cancelled by the owner
 say "/errand new find a plumber for the tap; max 300 PLN"
 check "/errand new keeps the errand with its limits" 'wait_for "$OUT" "Errand 1 started: find a plumber for the tap. Limits: at most 300 PLN." 10 && grep -qF "\"state\":\"finding\"" "$EH/state/errand-records/1"'
+check "an errand says that a number in no contact file is a guest, asked every time, when the servers list the guest tools" 'wait_for "$OUT" "A number that is in no contact file can be rung or texted as a guest (call_guest, sms_guest): you are asked every time, with the number." 10'
+check "the stand-in lists the guest tools with the asked mark only when started with guests" 'printf "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n" | "$F" --mcp --trades guests | grep -q "\"name\":\"call_guest\".*requiresUserInteraction\":true.*\"name\":\"sms_guest\".*requiresUserInteraction\":true" && ! printf "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n" | "$F" --mcp --trades | grep -q "guest"'
 say "/errand 1 cancel"
 check "/errand N cancel ends it on disk" 'wait_for "$OUT" "Errand 1 cancelled: nothing more is contacted for it" 10 && grep -qF "\"state\":\"cancelled\"" "$EH/state/errand-records/1"'
 # what was learned from the owner's answers: nothing yet, and what it is

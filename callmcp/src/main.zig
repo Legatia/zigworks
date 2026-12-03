@@ -36,6 +36,11 @@ const usage =
     \\answering, takes a message with a fixed script and no model, and writes it into
     \\the log. Off unless the file says so.
     \\
+    \\With [callmcp] guests = ask the agent may also phone a number that is not
+    \\listed (call_guest): a stranger's number, which it gives itself. You are shown
+    \\the number and asked every time, every rule of a call holds, and the number
+    \\is not added to the contacts. Off unless the file says so.
+    \\
 ;
 
 pub fn main(init: std.process.Init) !u8 {
@@ -150,6 +155,10 @@ fn checkFile(a: std.mem.Allocator, io: Io, cfg: *const config.Config, carrier: ?
                 try o.print(a, "may be called, after a person was asked; {d} of {d} calls in the last 30 days{s}\n", .{ n, state_mod.max_calls, if (rules.plusOne(c.number)) "; us_consent = yes is your statement that this person agreed" else "" });
             },
         }
+    }
+    if (cfg.guests == .ask) {
+        const n: u32 = if (dir) |x| (try (state_mod.State{ .io = io, .dir = x }).guestCalls(a, now)).n else 0;
+        try o.print(a, "Guests: a number that is not listed may be called (call_guest). It is a stranger's number, given by the agent: you are shown it and asked every time. Never a +1, emergency, short, premium-rate or blocked number; at most {d} guest calls in 24 hours ({d} used); not added to the contacts.\n", .{ cfg.guests_per_day, n });
     }
     try o.print(a, "State: {s} ({s}, {s})\n", .{ cfg.state_path, state_mod.log_name, state_mod.blocked_name });
     if (cfg.answer.on) {

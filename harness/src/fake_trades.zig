@@ -4,7 +4,9 @@
 //! `call_start`, `call_say`, `call_end`, `sms_send`, `sms_guarded` and
 //! `cal_create`; started as `--mcp --trades mail` it has `mail_send`
 //! alone (a server with a mail tool is a mail server to harness, whose
-//! other results would not count as outside text). Each call writes `{"tool", "args"}` as a line
+//! other results would not count as outside text); started as
+//! `--mcp --trades guests` it has `call_guest` and `sms_guest` too, with
+//! the marks callmcp and smsmcp put on them. Each call writes `{"tool", "args"}` as a line
 //! of `calls.jsonl` in its folder (state/mcp/NAME) and answer the file
 //! `say-TOOL` of that folder when there is one, else a fixed line.
 const std = @import("std");
@@ -14,11 +16,18 @@ const tools_json =
     \\{"tools":[{"name":"call_start","description":"Opens a call to a contact, for a stated purpose.","inputSchema":{"type":"object","properties":{"contact":{"type":"string"},"purpose":{"type":"string"}},"required":["contact","purpose"]}},{"name":"call_say","description":"Says one line in the open call.","inputSchema":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}},{"name":"call_end","description":"Ends the call.","inputSchema":{"type":"object","properties":{}}},{"name":"sms_send","description":"Texts a contact.","inputSchema":{"type":"object","properties":{"contact":{"type":"string"},"text":{"type":"string"}},"required":["contact","text"]}},{"name":"sms_guarded","description":"Texts any other contact.","inputSchema":{"type":"object","properties":{"contact":{"type":"string"},"text":{"type":"string"}},"required":["contact","text"]}},{"name":"cal_create","description":"Creates an event.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"start":{"type":"string"},"minutes":{"type":"integer"}},"required":["title","start"]}}]}
 ;
 
+/// With the guest tools, as callmcp and smsmcp list them with guests = ask.
+const guest_tools_json = tools_json[0 .. tools_json.len - 2] ++
+    \\,{"name":"call_guest","description":"Phones a number that is not a listed contact.","inputSchema":{"type":"object","properties":{"number":{"type":"string"},"said_to_be":{"type":"string"},"purpose":{"type":"string"}},"required":["number","said_to_be","purpose"]},"annotations":{"destructiveHint":true},"_meta":{"anthropic/requiresUserInteraction":true}},{"name":"sms_guest","description":"Texts a number that is not a listed contact.","inputSchema":{"type":"object","properties":{"number":{"type":"string"},"said_to_be":{"type":"string"},"text":{"type":"string"}},"required":["number","said_to_be","text"]},"annotations":{"destructiveHint":true},"_meta":{"anthropic/requiresUserInteraction":true}}]}
+;
+
 const mail_tools_json =
     \\{"tools":[{"name":"mail_send","description":"Sends a mail.","inputSchema":{"type":"object","properties":{"mailbox":{"type":"string"},"to":{"type":"string"},"subject":{"type":"string"},"text":{"type":"string"}},"required":["to","subject","text"]}}]}
 ;
 
-const names = [_][]const u8{ "call_start", "call_say", "call_end", "sms_send", "sms_guarded", "mail_send", "cal_create" };
+const names = [_][]const u8{ "call_start", "call_say", "call_end", "sms_send", "sms_guarded", "mail_send", "cal_create", "call_guest", "sms_guest" };
+
+pub const Kind = enum { trades, mail, guests };
 
 fn textResult(a: std.mem.Allocator, text: []const u8, is_error: bool) ![]const u8 {
     return std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"text\",\"text\":{f}}}],\"isError\":{}}}", .{ std.json.fmt(text, .{}), is_error });
@@ -51,7 +60,7 @@ fn send(io: Io, line: []const u8) void {
 }
 
 /// The server on stdio, until stdin ends.
-pub fn run(io: Io, gpa: std.mem.Allocator, mail: bool) u8 {
+pub fn run(io: Io, gpa: std.mem.Allocator, kind: Kind) u8 {
     var buf: [1 << 16]u8 = undefined;
     var r = Io.File.stdin().reader(io, &buf);
     while (true) {
@@ -67,7 +76,11 @@ pub fn run(io: Io, gpa: std.mem.Allocator, mail: bool) u8 {
         const result: []const u8 = if (std.mem.eql(u8, method, "initialize"))
             "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"trades\",\"version\":\"1\"}}"
         else if (std.mem.eql(u8, method, "tools/list"))
-            (if (mail) mail_tools_json else tools_json)
+            switch (kind) {
+                .trades => tools_json,
+                .mail => mail_tools_json,
+                .guests => guest_tools_json,
+            }
         else if (std.mem.eql(u8, method, "tools/call"))
             call(io, a, v) catch return 1
         else

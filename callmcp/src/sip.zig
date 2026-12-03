@@ -1242,16 +1242,22 @@ pub const Sip = struct {
         const aor = try std.fmt.allocPrint(da, "<sip:{s}@{s}>", .{ x.s.user, x.s.server });
         const local = w.via[0 .. std.mem.indexOfScalar(u8, w.via, ':') orelse w.via.len];
         const now = sock.nowNs(x.io);
+        // everything the arena holds is made before the arena is copied into
+        // the door: memory it took after that copy would never be given back
+        const contact = try std.fmt.allocPrint(da, "<{s}>", .{contact_uri});
+        const from = try std.fmt.allocPrint(da, "{s};tag={s}", .{ aor, try x.token(da, 6) });
+        const call_id = try std.fmt.allocPrint(da, "{s}@{s}", .{ try x.token(da, 12), local });
+        const reg_uri = try std.fmt.allocPrint(da, "sip:{s}", .{x.s.server});
         x.door = .{
             .x = x,
             .arena = arena,
             .w = w,
             .contact_uri = contact_uri,
-            .contact = try std.fmt.allocPrint(da, "<{s}>", .{contact_uri}),
+            .contact = contact,
             .aor = aor,
-            .from = try std.fmt.allocPrint(da, "{s};tag={s}", .{ aor, try x.token(da, 6) }),
-            .call_id = try std.fmt.allocPrint(da, "{s}@{s}", .{ try x.token(da, 12), local }),
-            .reg_uri = try std.fmt.allocPrint(da, "sip:{s}", .{x.s.server}),
+            .from = from,
+            .call_id = call_id,
+            .reg_uri = reg_uri,
             .asked_s = expires_s,
             .next_ns = now,
             .last_keep_ns = now,

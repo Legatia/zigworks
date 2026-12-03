@@ -155,13 +155,29 @@ one of `done`, `given up`, `cancelled`. The last three are final.
     page name the channels: whether a `call_start`, a text tool, a
     `mail_send` and a `cal_create` exist. callmcp and smsmcp reach only
     people in their contact files, by name; a candidate with a number
-    but no such name is listed "for you to ring".
+    but no such name is listed "for you to ring". (Changed the same
+    day: with the servers' guest tools such a candidate is "a guest",
+    reached by number and asked every time; see
+    [the guests spec](2026-12-03-guest-contacts-design.md).)
 
 15. **Call: only in the owner's own conversations, never private ones.**
     As `/money`. The record is plain text on disk.
 
 16. **Call: the Errands topic card lists open errands** under Pending
     ("Errand 3: find a plumber (waiting)").
+
+## Guests (added 2026-12-03)
+
+[The guests spec](2026-12-03-guest-contacts-design.md) closes the gap
+Call 14 names. `call_guest` and `sms_guest` are contact tools: their
+target is the number, matched against the candidate's `phone`. A
+guest's call is counted like any contact and refused at a cap. The
+owner's "Contact them" never covers it (Call 3 does not apply to it):
+it is asked on its own at the call, every time, whatever mcp.ini,
+grants and rules say. Limits that remain: a candidate whose number is
+not in full international form is still "for you to ring"; a `+1`
+number is never a guest; a guest's reply is read by the agent only in
+a turn, with `sms_guest_replies`, for 48 hours.
 
 ## Not built
 
