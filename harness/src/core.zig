@@ -16514,8 +16514,10 @@ pub const Core = struct {
                     try out.print(a, "  {s}: all {d} tools", .{ s, total })
                 else
                     try out.print(a, "  {s}: {d} of {d} tools", .{ s, got, total });
-                if (money_kept > 0) try out.print(a, " ({d} move{s} money)", .{ money_kept, if (money_kept == 1) "s" else "" });
-                if (money_left > 0) try out.print(a, " ({d} that move{s} money {s} never offered to a worker)", .{ money_left, if (money_left == 1) "s" else "", if (money_left == 1) "is" else "are" });
+                // the money class holds a guest's tools and those a service
+                // marks as needing a person too: what they share is the asking
+                if (money_kept > 0) try out.print(a, " ({d} asked every time)", .{money_kept});
+                if (money_left > 0) try out.print(a, " ({d} asked every time, never offered to a worker)", .{money_left});
                 if (names.items.len > 0) try out.print(a, ": {s}", .{util.cut(names.items, 1200)});
                 try out.append(a, '\n');
             }
@@ -16539,7 +16541,7 @@ pub const Core = struct {
     }
 
     /// The rest of `/reach`: each service's tools (how many count as reads
-    /// and how many move money), the programs that use harness as an MCP
+    /// and how many are asked every time), the programs that use harness as an MCP
     /// server, the lines of rules that let a call run without a question,
     /// and the grants in force.
     fn reachRest(c: *Core, a: std.mem.Allocator, out: *std.ArrayList(u8), servers: []const []const u8) !void {
