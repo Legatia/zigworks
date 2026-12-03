@@ -145,7 +145,8 @@ harness's README, Mail.
   Polish, dates and amounts by pattern; the agent reads the mail for the
   rest.
 - No OAuth sign-in or token refresh: `auth = xoauth2` takes a token from
-  the environment as it is.
+  the environment as it is. harness does both for
+  it since 2026-12-03 (`/setup mail signin`, harness's README, "Mail").
 - Sent mail isn't copied to a Sent folder.
 
 ## Building

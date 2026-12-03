@@ -277,14 +277,74 @@ pub fn plainHostPort(s: []const u8) bool {
     return true;
 }
 
-pub const Box = struct { address: []const u8, imap: []const u8, smtp: []const u8 = "" };
+pub const Box = struct {
+    address: []const u8,
+    imap: []const u8,
+    smtp: []const u8 = "",
+    /// Signed in with OAuth (`/setup mail signin`): the stored secret is an
+    /// access token, and mailmcp logs in with XOAUTH2.
+    xoauth2: bool = false,
+};
+
+/// The secret that keeps a mailbox's OAuth sign-in (`oauth-mail-mine`,
+/// `oauth-mail-butler`); its access token alone is `mail-mine` or
+/// `mail-butler`, the secret mcp.ini hands mailmcp.
+pub fn signinSecret(box: []const u8) []const u8 {
+    return if (std.mem.eql(u8, box, "butler")) "oauth-mail-butler" else "oauth-mail-mine";
+}
+
+pub fn tokenSecret(box: []const u8) []const u8 {
+    return if (std.mem.eql(u8, box, "butler")) "mail-butler" else "mail-mine";
+}
+
+/// A mail provider's sign-in: where the browser goes, where tokens come
+/// from, what is asked for (the setup-by-chat design, Call 7).
+pub const Provider = struct {
+    title: []const u8,
+    authorization_endpoint: []const u8,
+    token_endpoint: []const u8,
+    scope: []const u8,
+    /// Added to the link (`name=value`).
+    params: []const [2][]const u8 = &.{},
+};
+
+/// `google` or `microsoft`; null for another word.
+/// Google: developers.google.com/identity/protocols/oauth2/native-app and
+/// developers.google.com/workspace/gmail/imap/xoauth2-protocol. Microsoft:
+/// learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow
+/// and learn.microsoft.com/en-us/exchange/client-developer/legacy-protocols/
+/// how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth.
+pub fn provider(word: []const u8) ?Provider {
+    if (std.ascii.eqlIgnoreCase(word, "google") or std.ascii.eqlIgnoreCase(word, "gmail")) return .{
+        .title = "Google",
+        .authorization_endpoint = "https://accounts.google.com/o/oauth2/v2/auth",
+        .token_endpoint = "https://oauth2.googleapis.com/token",
+        .scope = "https://mail.google.com/",
+        .params = &.{ .{ "access_type", "offline" }, .{ "prompt", "consent" } },
+    };
+    if (std.ascii.eqlIgnoreCase(word, "microsoft") or std.ascii.eqlIgnoreCase(word, "outlook")) return .{
+        .title = "Microsoft",
+        .authorization_endpoint = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+        .token_endpoint = "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+        .scope = "https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send offline_access",
+    };
+    return null;
+}
+
+pub const signin_help =
+    \\To sign in to a Gmail or Outlook mailbox without an app password: /setup mail signin mine|butler google|microsoft CLIENT_ID.
+    \\The client id is one you make yourself: there is no Gweyn-registered app at Google or Microsoft, so the sign-in runs through an OAuth client of your own, and nobody else stands between the mailbox and this machine.
+    \\Google: Google Cloud console, Google Auth Platform, Clients, Create client, Desktop app; enable the Gmail API. If it shows a client secret: harness secret add mail-oauth-client (in a terminal; never send it here).
+    \\Microsoft: Entra admin center, App registrations, New registration, a public client with the delegated permissions IMAP.AccessAsUser.All and SMTP.Send; the sign-in comes back to http://127.0.0.1:PORT/callback (not yet tried against Microsoft).
+    \\I answer with a link. Open it in a browser on the machine where harness runs and sign in; the tokens are kept with harness's secrets and renewed by harness.
+;
 
 /// The mail file: the butler's own mailbox, and the owner's when on.
 pub fn mailFile(a: Allocator, date: []const u8, utc_offset: []const u8, own: ?Box, mine: ?Box) ![]const u8 {
     var o: std.ArrayList(u8) = .empty;
     try o.print(a, "; Written by harness /setup mail ({s}). mailmcp reads it; its passwords are\n; harness's stored secrets mail-butler and mail-mine, never in this file.\nutc_offset = {s}\n", .{ date, utc_offset });
-    if (own) |b| try o.print(a, "\n; the butler's own mailbox: it reads, drafts and sends from this address\n[butler]\naddress = {s}\nfrom_name = Butler\nimap = {s}\nsmtp = {s}\nlogin = {s}\nsecret = MAIL_BUTLER\nrole = own\n", .{ b.address, b.imap, b.smtp, b.address });
-    if (mine) |m| try o.print(a, "\n; yours: read without marking anything, and drafts; never sent from\n[mine]\naddress = {s}\nimap = {s}\nlogin = {s}\nsecret = MAIL_MINE\nrole = mine\nfolders = INBOX\n", .{ m.address, m.imap, m.address });
+    if (own) |b| try o.print(a, "\n; the butler's own mailbox: it reads, drafts and sends from this address\n[butler]\naddress = {s}\nfrom_name = Butler\nimap = {s}\nsmtp = {s}\nlogin = {s}\nsecret = MAIL_BUTLER\n{s}role = own\n", .{ b.address, b.imap, b.smtp, b.address, if (b.xoauth2) "auth = xoauth2\n" else "" });
+    if (mine) |m| try o.print(a, "\n; yours: read without marking anything, and drafts; never sent from\n[mine]\naddress = {s}\nimap = {s}\nlogin = {s}\nsecret = MAIL_MINE\n{s}role = mine\nfolders = INBOX\n", .{ m.address, m.imap, m.address, if (m.xoauth2) "auth = xoauth2\n" else "" });
     return o.items;
 }
 
@@ -594,4 +654,26 @@ test "unset_key_removes_only_that_key" {
     try t.expectEqualStrings("[desk]\nspeak = off\n", try unsetKey(a, "[desk]\nspeak = off\n", "desk", "speak_voice"));
     // the section twice: from both; CRLF kept
     try t.expectEqualStrings("[desk]\r\nspeak = off\r\n[desk]\r\necho = on\r\n", try unsetKey(a, "[desk]\r\nspeak = off\r\nspeak_voice = alloy\r\n[desk]\r\necho = on\r\nspeak_voice = onyx\r\n", "desk", "speak_voice"));
+}
+
+test "a_signed_in_mailbox_logs_in_with_xoauth2" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text = try mailFile(a, "2026-12-03", "+01:00", .{ .address = "butler@gmail.com", .imap = "imap.gmail.com:993", .smtp = "smtp.gmail.com:465" }, .{ .address = "me@gmail.com", .imap = "imap.gmail.com:993", .xoauth2 = true });
+    try t.expect(std.mem.indexOf(u8, text, "secret = MAIL_MINE\nauth = xoauth2\nrole = mine\n") != null);
+    try t.expect(std.mem.indexOf(u8, text, "secret = MAIL_BUTLER\nrole = own\n") != null);
+    try t.expectEqualStrings("xoauth2", fileValue(text, "mine", "auth"));
+    try t.expectEqualStrings("", fileValue(text, "butler", "auth"));
+    try t.expectEqualStrings("oauth-mail-mine", signinSecret("mine"));
+    try t.expectEqualStrings("mail-butler", tokenSecret("butler"));
+    const g = provider("google").?;
+    try t.expectEqualStrings("https://accounts.google.com/o/oauth2/v2/auth", g.authorization_endpoint);
+    try t.expectEqualStrings("https://oauth2.googleapis.com/token", g.token_endpoint);
+    try t.expectEqualStrings("https://mail.google.com/", g.scope);
+    const m = provider("Microsoft").?;
+    try t.expect(std.mem.indexOf(u8, m.scope, "https://outlook.office.com/IMAP.AccessAsUser.All") != null and std.mem.indexOf(u8, m.scope, "offline_access") != null);
+    try t.expect(std.mem.startsWith(u8, m.token_endpoint, "https://login.microsoftonline.com/common/oauth2/v2.0/"));
+    try t.expect(provider("yahoo") == null);
+    try t.expect(std.mem.indexOf(u8, signin_help, "no Gweyn-registered app") != null);
 }

@@ -1577,7 +1577,11 @@ is, `/setup`. Where homemcp and carcloud are: `[butler] homemcp =` and
 `carcloud =` in config.ini, else next to harness, else on PATH. After the
 routines setup offers the evening message, the butler's manner (how
 to address you, asked once; Health, habits and the evening, below) and
-topics (Topics, above).
+topics (Topics, above). `/setup` alone says where each part is: the
+home, the car, the calendar, mail, the routines, and a line each for
+emergencies (who an unanswered urgent alert goes to; `/setup escalate`),
+the evening message (on, and when) and the manner (the butler's and how
+you are addressed, or plain).
 
 ### The diary
 
@@ -1798,6 +1802,16 @@ escalate = 5m anna, 15m piotr      ; members (Household, above), each told when 
        Butler, to you:   Anna is on it: Water leak: Sink leak, Kitchen.
 ```
 
+- **Setting it in the chat.** `/setup escalate 5m anna, 15m piotr` shows
+  the line and asks once, [Turn on] [Not now]; Turn on writes it to
+  config.ini (as `harness config set` writes a setting) and reloads.
+  Only members can be named: a name `/members` doesn't list is refused,
+  and one whose code still waits is taken with a note that they are told
+  once they joined. `/setup escalate off` asks the same way; `/setup
+  escalate` alone says who is told now. It works in the desk's chat too.
+  `/setup` alone has a line for it: "Emergencies: an urgent alert you
+  don't answer goes to Anna after 5 minutes, then Piotr after 15
+  minutes."
 - **Who.** `[butler] escalate` is for every urgent trigger and workflow; a
   trigger's `escalate = …` or a workflow's head line `escalate …` replaces
   it, and `escalate = no` keeps that one to you. Only urgent ones escalate
@@ -1909,10 +1923,58 @@ refuses them.
   in`, `mail reply` and `mail from others` lines (kind `chat`) with sizes,
   never the text.
 
+**Signing in to Gmail or Outlook without an app password** (built
+2026-12-03; tried only against harness's stand-in, never against Google
+or Microsoft):
+
+```
+/setup mail signin mine google 1234-abc.apps.googleusercontent.com
+/setup mail signin butler microsoft 00001111-aaaa-2222-bbbb-3333cccc4444
+```
+
+- **The client id is yours.** There is no Gweyn-registered app at Google
+  or Microsoft, so the sign-in runs through an OAuth client you make
+  once, and nobody else stands between the mailbox and this machine.
+  Google: Google Cloud console, Google Auth Platform, Clients, a
+  "Desktop app" client, with the Gmail API enabled; when it shows a
+  client secret, `harness secret add mail-oauth-client` in a terminal.
+  While the client's audience is "Testing", Google ends its refresh
+  tokens after a week. Microsoft: Entra admin center, App
+  registrations, a public client with the delegated permissions
+  `IMAP.AccessAsUser.All` and `SMTP.Send`; harness's redirect is
+  `http://127.0.0.1:PORT/callback`, and whether Microsoft takes that
+  address as registered is not tried. `/setup mail signin` alone says
+  all this in the chat.
+- **The browser step is yours.** harness answers with a link. Open it in
+  a browser on the machine where harness runs and sign in; the browser
+  comes back to `127.0.0.1`, where harness waits 15 minutes. The flow is
+  the one MCP servers sign in with (PKCE with S256, a state), with the
+  provider's endpoints fixed in the code: Google's
+  `accounts.google.com/o/oauth2/v2/auth` and `oauth2.googleapis.com/token`
+  with the scope `https://mail.google.com/`; Microsoft's
+  `login.microsoftonline.com/common/oauth2/v2.0` with
+  `https://outlook.office.com/IMAP.AccessAsUser.All`, `SMTP.Send` and
+  `offline_access`.
+- **Where the tokens are.** With harness's secrets: the sign-in as
+  `oauth-mail-mine` (or `oauth-mail-butler`), its access token as
+  `mail-mine` (or `mail-butler`), the secret mcp.ini already hands
+  mailmcp. Never in a file, the chat or the log. After a sign-in,
+  `/setup mail mine ADDRESS` (or `/setup mail BUTLER YOURS`) writes
+  mail.ini with `auth = xoauth2` for that mailbox.
+- **Renewal.** Each minute harness looks at the sign-ins; one within five
+  minutes of its end is renewed with its refresh token, and the MCP
+  servers start again with the new token (mailmcp reads it at start).
+  A renewal the provider refuses is said once: "The sign-in for your
+  mailbox ended … Sign in again".
+- **Limits.** On Windows a secret holds 2560 bytes: a longer access
+  token is refused and nothing is kept. A harness on another machine
+  needs the link opened there. A mail call in the seconds between a
+  token's end and the restart fails once.
+
 Not yet: an `email` entry in `/conversations` (it is a place of its own,
-not a Telegram topic); files in the butler's answers; OAuth sign-in for
-Gmail and Outlook (mailmcp takes an access token from the environment, as
-`auth = xoauth2`); away mode beyond the Leaving routine.
+not a Telegram topic); files in the butler's answers; a device-code
+sign-in for a harness on another machine; away mode beyond the Leaving
+routine.
 
 ## Errands and upkeep
 
@@ -5388,7 +5450,7 @@ check|rm NAME`, `/quiet [on|off|HH:MM-HH:MM]`, `/dryrun on|off`,
 `/triggers`, `/trigger NAME`, `/trigger add|rm|pause|resume|run|test`,
 `/apps`, `/app approve|rm|versions NAME`, `/app fork NAME NEW`, `/app revert NAME N`, `/workflows`, `/workflow NAME|NAME#N`,
 `/workflow start|stop|resume|rm`, `/members`, `/member add|rm NAME`,
-`/setup [home|car|calendar|mail|routines|upkeep|reorder|butler|topics]`, `/med add|rm|tell`, `/meds`,
+`/setup [home|car|calendar|mail|routines|upkeep|reorder|butler|topics|escalate]`, `/med add|rm|tell`, `/meds`,
 `/bedtime [HH:MM|off]`, `/evening [HH:MM|off|now]`, `/persona [NAME|name|address|language|write|reset]`,
 `/overview`, `/focus WORDS`, `/card`, `/work`, `/help`. `/new`, `/private`, `/agent`, `/focus`, `/card` and `/work`
 act on the conversation they are sent in; `/stop`, `/dryrun` and
