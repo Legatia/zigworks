@@ -246,6 +246,23 @@ lacks for it: findings with amounts and a page for them, file readers,
 connectors for billing, accounting and cloud bills, and any run against a
 real model or provider. Five questions for the owner are at its end.
 
+## Business use (2026-12-03): three directions named, nothing built for them
+
+The owner: "we should setup a potential about business use, not building
+real features yet". The site has a "Business use" section that says these
+are directions being weighed, not products:
+
+- **A front office for one person** (a tradesperson, a small practice, a
+  freelancer): calls placed, texts, mail, the diary, and what customers still
+  owe (`paymcp`). The product as it stands. Lacks one real run of calls
+  and texts, and answering calls that come in (not built).
+- **Money checks**: `paymcp` (the money-jobs design, built). Lacks a run on
+  a real business's accounts.
+- **Proof of what agents did**: the gate, `harness audit`, `harness
+  receipt`. Lacks several people with roles and sign-in.
+
+Not decided: which of the three comes first, a price, who is asked first.
+
 ## Parked: AI avatar livestreams (owner, 2026-11-24: "not top priority")
 
 Use case: a 24-hour AI avatar livestream that sells or chats.

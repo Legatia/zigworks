@@ -28,6 +28,7 @@
     <a href="#research">Research</a>
     <a href="#releases">Releases</a>
     <a href="#next">Next</a>
+    <a href="#business">Business</a>
     <a href="#harness">Harness</a>
     <a href="#install">Install</a>
     <a class="gh" href="https://github.com/Legatia/zigworks">GitHub</a>
@@ -174,6 +175,17 @@
       <li><h3>Personal memory models</h3><p>A small model trained on your own devices, on your own data. Larger models ask it questions and never read the data themselves. The asking half exists: a model on your machine reads your memory and answers, and a hosted model sees only the answers. Training a model is not built.</p><p class="on">The memory keeper in <a href="https://github.com/Legatia/zigworks/tree/main/harness">harness</a>, as source.</p></li>
       <li><h3>Control from outside</h3><p>Operating a computer through its video output and USB, with nothing installed on it, so an agent can work on any machine a person can. The first version types and clicks through a USB keyboard-and-mouse chip and sees the screen one frame at a time. It has not met real hardware yet.</p><p class="on"><a href="https://github.com/Legatia/zigworks/tree/main/kvmmcp">kvmmcp</a>, as source. Builds on <a href="https://github.com/Legatia/zigworks/tree/main/headterm">headterm</a>, <a href="https://github.com/Legatia/zigworks/tree/main/headdesk">headdesk</a> and <a href="https://github.com/Legatia/zigworks/tree/main/headsight">headsight</a>.</p></li>
       <li><h3>Reach</h3><p>An agent that reaches what is not on the internet, and that you can reach from any phone. Bluetooth devices, texts through a phone you already own and phone calls over an internet phone line exist as source, tested against stand-ins only. A call opens with a sentence that says an AI is calling and for whom. No real device has been reached, no text sent and no call placed.</p><p class="on"><a href="https://github.com/Legatia/zigworks/tree/main/blemcp">blemcp</a>, <a href="https://github.com/Legatia/zigworks/tree/main/smsmcp">smsmcp</a> and <a href="https://github.com/Legatia/zigworks/tree/main/callmcp">callmcp</a>, as source.</p></li>
+    </ul>
+  </section>
+
+  <section class="frame block" id="business">
+    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
+    <h2>Business use</h2>
+    <p class="intro">The harness is built for one person and their household. The same parts fit a business. These are directions we are weighing, not products: nothing here is offered or supported yet.</p>
+    <ul class="next three">
+      <li><h3>A front office for one person</h3><p>For a tradesperson, a small practice or a freelancer: the agent places calls, texts customers, keeps the mail and the diary, and finds what customers still owe, within limits the owner wrote. It is the product as it stands, pointed at work.</p><p class="on">Needs: one real run of calls and texts, and answering calls that come in, which is not built.</p></li>
+      <li><h3>Money checks</h3><p>What customers should be paying and are not, invoices that are late, card payments being taken back, a supplier payment about to be made twice, cloud and model bills that moved. Found by fixed rules, read-only, each finding a question for a person.</p><p class="on"><a href="https://github.com/Legatia/zigworks/tree/main/paymcp">paymcp</a>, as source. Needs: a run on a real business’s accounts.</p></li>
+      <li><h3>Proof of what agents did</h3><p>For a company that must show which agent did what, and who allowed it: every action passes one gate, the settings are tried against hostile calls, and an action can be handed over as a signed receipt.</p><p class="on">The gate, the audit and receipts in <a href="https://github.com/Legatia/zigworks/tree/main/harness">harness</a>. Needs: several people with roles and sign-in, which do not exist.</p></li>
     </ul>
   </section>
 
