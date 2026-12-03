@@ -1,4 +1,21 @@
-//! The call file: on whose behalf calls are made, and who may be called.
+//! The call file: on whose behalf calls are made, who may be called, and
+//! what carries a call.
+//!
+//!   [callmcp]
+//!   carrier = sip                  ; or the stand-in's address, http://127.0.0.1:PORT
+//!
+//!   [sip]
+//!   server = sip.example.net       ; the provider's trunk
+//!   user = 1000042
+//!   secret = CALLMCP_SIP_SECRET    ; the NAME of the environment variable that holds the password
+//!   caller_id = +386 1 000 01 99
+//!
+//!   [speech]
+//!   tts = http://127.0.0.1:8880    ; text to speech; https for any other machine
+//!   tts_model = ...
+//!   tts_voice = ...
+//!   stt = http://127.0.0.1:8881    ; speech to text
+//!   stt_model = ...
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -15,16 +32,57 @@ pub const Contact = struct {
     us_consent: bool = false,
 };
 
+/// How a call is carried over SIP.
+pub const Sip = struct {
+    /// The provider's host, a name or an IPv4 address.
+    server: []const u8 = "",
+    port: u16 = 5060,
+    /// The account that signs in.
+    user: []const u8 = "",
+    /// The NAME of the environment variable with the password.
+    secret: []const u8 = "",
+    /// The number shown to the person called, as +38610000199.
+    caller_id: []const u8 = "",
+    /// How long the other side may ring.
+    ring_s: u32 = 45,
+    /// The longest a call may last.
+    max_minutes: u32 = 10,
+    /// A file in the state folder for every SIP message; "" for none.
+    trace: []const u8 = "",
+};
+
+/// The speech services, and how what is heard is cut into turns.
+pub const Speech = struct {
+    tts: []const u8 = "",
+    tts_model: []const u8 = "",
+    tts_voice: []const u8 = "",
+    /// The NAME of an environment variable; "" for a service without a key.
+    tts_key: []const u8 = "",
+    stt: []const u8 = "",
+    stt_model: []const u8 = "",
+    stt_key: []const u8 = "",
+    language: []const u8 = "",
+    level: u32 = 500,
+    pause_ms: u32 = 700,
+    longest_s: u32 = 30,
+};
+
 pub const Config = struct {
     /// The name said in the opening: "calling on behalf of NAME".
     owner: []const u8 = "",
     /// The number given in the opening for calling the owner back.
     callback: []const u8 = "",
-    /// Where the carrier is: http://127.0.0.1:PORT.
+    /// "sip", or where the stand-in is: http://127.0.0.1:PORT.
     carrier: []const u8 = "",
+    sip: Sip = .{},
+    speech: Speech = .{},
     /// The folder for the log, the blocked list and the open call.
     state_path: []const u8 = "callmcp-state",
     contacts: []Contact = &.{},
+
+    pub fn overSip(c: *const Config) bool {
+        return std.mem.eql(u8, c.carrier, "sip");
+    }
 
     pub fn contact(c: *const Config, name: []const u8) ?*const Contact {
         for (c.contacts) |*x| if (std.mem.eql(u8, x.name, name)) return x;
@@ -55,6 +113,9 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
     var cfg: Config = .{};
     var contacts: std.ArrayList(Contact) = .empty;
     var first_line: std.ArrayList(usize) = .empty;
+    var carrier_line: usize = 0;
+    var sip_line: usize = 0;
+    var speech_line: usize = 0;
     for (entries) |e| {
         // smsmcp has ask = false. Calls do not.
         if (eql(e.key, "ask")) return fail(diag, e.line, "a person is asked before every call; there is no setting for it");
@@ -65,11 +126,16 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
             } else if (eql(e.key, "callback")) {
                 cfg.callback = (try rules.number(a, e.value)) orelse return fail(diag, e.line, "callback is a number in international form: +386 1 000 01 99");
             } else if (eql(e.key, "carrier")) {
-                const where = "carrier is the stand-in's address, such as http://127.0.0.1:8377";
+                carrier_line = e.line;
+                if (eql(e.value, "sip")) {
+                    cfg.carrier = e.value;
+                    continue;
+                }
+                const where = "carrier is sip, or the stand-in's address, such as http://127.0.0.1:8377";
                 if (!std.mem.startsWith(u8, e.value, "http://")) return fail(diag, e.line, where);
                 const t = http.Target.parse(e.value) catch return fail(diag, e.line, where);
-                // The only carrier is the stand-in, and its interface has no password and no encryption.
-                if (!eql(t.host, "127.0.0.1") and !eql(t.host, "localhost") and !eql(t.host, "::1")) return fail(diag, e.line, "carrier has to be on this machine (127.0.0.1): the only carrier in this version is the stand-in");
+                // Over http the carrier is the stand-in, and its interface has no password and no encryption.
+                if (!onThisMachine(t.host)) return fail(diag, e.line, "carrier has to be on this machine (127.0.0.1): over http the only carrier is the stand-in");
                 cfg.carrier = e.value;
             } else if (eql(e.key, "state")) {
                 if (e.value.len == 0) return fail(diag, e.line, "state is a folder");
@@ -79,7 +145,65 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
             } else return fail(diag, e.line, try std.fmt.allocPrint(a, "[callmcp] has no key called {s}", .{e.key}));
             continue;
         }
-        if (!eql(e.section, "contact")) return fail(diag, e.line, "sections are [callmcp] and [contact NAME]");
+        if (eql(e.section, "sip") and e.name.len == 0) {
+            if (sip_line == 0) sip_line = e.line;
+            const k = e.key;
+            const v = e.value;
+            if (eql(k, "server")) {
+                if (!hostName(v)) return fail(diag, e.line, "server is the provider's host: a name such as sip.example.net, or an IPv4 address");
+                cfg.sip.server = v;
+            } else if (eql(k, "port")) {
+                cfg.sip.port = @intCast(count(v, 1, 65535) orelse return fail(diag, e.line, "port is a number from 1 to 65535"));
+            } else if (eql(k, "transport")) {
+                if (!eql(v, "udp")) return fail(diag, e.line, "transport is udp: TCP and TLS are not built");
+            } else if (eql(k, "user")) {
+                if (!account(v)) return fail(diag, e.line, "user is the account's name at the provider: letters, digits and . _ - +");
+                cfg.sip.user = v;
+            } else if (eql(k, "secret")) {
+                if (!envName(v)) return fail(diag, e.line, "secret: the name of an environment variable (A-Z, 0-9, _), never the password itself");
+                cfg.sip.secret = v;
+            } else if (eql(k, "caller_id")) {
+                cfg.sip.caller_id = (try rules.number(a, v)) orelse return fail(diag, e.line, "caller_id is your number in international form: +386 1 000 01 99");
+            } else if (eql(k, "ring_s")) {
+                cfg.sip.ring_s = count(v, 5, 120) orelse return fail(diag, e.line, "ring_s is how long the other side may ring: 5 to 120 seconds");
+            } else if (eql(k, "max_minutes")) {
+                cfg.sip.max_minutes = count(v, 1, 60) orelse return fail(diag, e.line, "max_minutes is the longest a call may last: 1 to 60");
+            } else if (eql(k, "trace")) {
+                if (!fileName(v)) return fail(diag, e.line, "trace is the name of a file in the state folder, such as sip-trace.txt");
+                cfg.sip.trace = v;
+            } else return fail(diag, e.line, try std.fmt.allocPrint(a, "[sip] has no key called {s}", .{k}));
+            continue;
+        }
+        if (eql(e.section, "speech") and e.name.len == 0) {
+            if (speech_line == 0) speech_line = e.line;
+            const k = e.key;
+            const v = e.value;
+            if (eql(k, "tts") or eql(k, "stt")) {
+                const where = "the address of a speech service: http://127.0.0.1:PORT on this machine, https:// anywhere else";
+                if (!std.mem.startsWith(u8, v, "http://") and !std.mem.startsWith(u8, v, "https://")) return fail(diag, e.line, where);
+                const t = http.Target.parse(v) catch return fail(diag, e.line, where);
+                // it carries what is said in the call, and for a hosted service a key
+                if (!t.https and !onThisMachine(t.host)) return fail(diag, e.line, "a speech service on another machine has to be reached over https: it is sent what is said in the call");
+                if (eql(k, "tts")) cfg.speech.tts = v else cfg.speech.stt = v;
+            } else if (eql(k, "tts_model") or eql(k, "tts_voice") or eql(k, "stt_model")) {
+                if (!label(v)) return fail(diag, e.line, try std.fmt.allocPrint(a, "{s} is the name the speech service has for it: one word of at most 100 bytes", .{k}));
+                if (eql(k, "tts_model")) cfg.speech.tts_model = v else if (eql(k, "tts_voice")) cfg.speech.tts_voice = v else cfg.speech.stt_model = v;
+            } else if (eql(k, "tts_key") or eql(k, "stt_key")) {
+                if (!envName(v)) return fail(diag, e.line, try std.fmt.allocPrint(a, "{s}: the name of an environment variable (A-Z, 0-9, _), never the key itself", .{k}));
+                if (eql(k, "tts_key")) cfg.speech.tts_key = v else cfg.speech.stt_key = v;
+            } else if (eql(k, "language")) {
+                if (v.len < 2 or v.len > 8 or !label(v)) return fail(diag, e.line, "language is a code such as en, given to speech-to-text");
+                cfg.speech.language = v;
+            } else if (eql(k, "level")) {
+                cfg.speech.level = count(v, 50, 20000) orelse return fail(diag, e.line, "level is how loud counts as speech: 50 to 20000 (of 32767), 500 when not given");
+            } else if (eql(k, "pause_ms")) {
+                cfg.speech.pause_ms = count(v, 200, 5000) orelse return fail(diag, e.line, "pause_ms is how much quiet ends a turn: 200 to 5000");
+            } else if (eql(k, "longest_s")) {
+                cfg.speech.longest_s = count(v, 5, 120) orelse return fail(diag, e.line, "longest_s is the longest turn: 5 to 120 seconds");
+            } else return fail(diag, e.line, try std.fmt.allocPrint(a, "[speech] has no key called {s}", .{k}));
+            continue;
+        }
+        if (!eql(e.section, "contact")) return fail(diag, e.line, "sections are [callmcp], [sip], [speech] and [contact NAME]");
         if (!word(e.name)) return fail(diag, e.line, "a contact is named in lower-case letters, digits and _: [contact plumber]");
         const c = for (contacts.items) |*x| {
             if (eql(x.name, e.name)) break x;
@@ -100,7 +224,59 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
     }
     if (contacts.items.len == 0) return fail(diag, 0, "the file lists no contact");
     cfg.contacts = contacts.items;
+    if (cfg.overSip()) {
+        const x = cfg.sip;
+        const missing: ?[]const u8 = if (x.server.len == 0) "server" else if (x.user.len == 0) "user" else if (x.secret.len == 0) "secret (the environment variable with the password)" else if (x.caller_id.len == 0) "caller_id (your number, shown to the person called)" else null;
+        if (missing) |what| return fail(diag, if (sip_line > 0) sip_line else carrier_line, try std.fmt.allocPrint(a, "carrier = sip needs [sip] {s}", .{what}));
+        const y = cfg.speech;
+        const lacking: ?[]const u8 = if (y.tts.len == 0) "tts" else if (y.tts_model.len == 0) "tts_model" else if (y.tts_voice.len == 0) "tts_voice" else if (y.stt.len == 0) "stt" else if (y.stt_model.len == 0) "stt_model" else null;
+        if (lacking) |what| return fail(diag, if (speech_line > 0) speech_line else carrier_line, try std.fmt.allocPrint(a, "carrier = sip needs [speech] {s}: a call is spoken and heard through two speech services", .{what}));
+    } else if (sip_line > 0 or speech_line > 0) {
+        return fail(diag, if (sip_line > 0) sip_line else speech_line, "[sip] and [speech] are read only with [callmcp] carrier = sip");
+    }
     return cfg;
+}
+
+pub fn onThisMachine(host: []const u8) bool {
+    return eql(host, "127.0.0.1") or eql(host, "localhost") or eql(host, "::1");
+}
+
+/// A whole number from `least` to `most`.
+fn count(v: []const u8, least: u32, most: u32) ?u32 {
+    const n = std.fmt.parseInt(u32, v, 10) catch return null;
+    return if (n >= least and n <= most) n else null;
+}
+
+/// The name of an environment variable, as mailmcp's `secret` is.
+fn envName(v: []const u8) bool {
+    if (v.len == 0 or v.len > 64 or std.ascii.isDigit(v[0])) return false;
+    for (v) |c| if (!(std.ascii.isUpper(c) or std.ascii.isDigit(c) or c == '_')) return false;
+    return true;
+}
+
+fn hostName(v: []const u8) bool {
+    if (v.len == 0 or v.len > 253 or v[0] == '.' or v[0] == '-') return false;
+    for (v) |c| if (!(std.ascii.isAlphanumeric(c) or c == '.' or c == '-')) return false;
+    return true;
+}
+
+fn account(v: []const u8) bool {
+    if (v.len == 0 or v.len > 64) return false;
+    for (v) |c| if (!(std.ascii.isAlphanumeric(c) or c == '.' or c == '_' or c == '-' or c == '+')) return false;
+    return true;
+}
+
+fn fileName(v: []const u8) bool {
+    if (v.len == 0 or v.len > 64 or v[0] == '.') return false;
+    for (v) |c| if (!(std.ascii.isAlphanumeric(c) or c == '.' or c == '_' or c == '-')) return false;
+    return !eql(v, "calls.log") and !eql(v, "blocked.txt") and !eql(v, "open.json") and !eql(v, "lock") and !eql(v, "sip.json");
+}
+
+/// A model, a voice, a language: what a service calls it.
+fn label(v: []const u8) bool {
+    if (v.len == 0 or v.len > 100) return false;
+    for (v) |c| if (c <= ' ' or c >= 0x7f or c == '"' or c == '\\') return false;
+    return true;
 }
 
 fn word(s: []const u8) bool {
@@ -205,4 +381,117 @@ test "a_wrong_file_says_where_and_why" {
     try expectBad("[callmcp]\npassword = x\n", 2, "no key called password");
     try expectBad("[people]\nx = y\n", 2, "sections are");
     try expectBad("[callmcp]\nno equals\n", 2, "not a section or key = value");
+}
+
+pub const sip_example =
+    \\[callmcp]
+    \\owner = Example Owner
+    \\callback = +386 1 000 01 99
+    \\carrier = sip
+    \\
+    \\[sip]
+    \\server = sip.example.net
+    \\user = 1000042
+    \\secret = CALLMCP_SIP_SECRET
+    \\caller_id = +386 1 000 01 99
+    \\
+    \\[speech]
+    \\tts = http://127.0.0.1:8880
+    \\tts_model = model-a
+    \\tts_voice = voice-b
+    \\stt = https://speech.example.com/v1
+    \\stt_model = model-c
+    \\stt_key = STT_KEY
+    \\
+    \\[contact restaurant]
+    \\number = +386 1 000 01 01
+    \\
+;
+
+test "a_file_for_sip_names_the_trunk_and_the_two_speech_services" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    var d: Diag = .{};
+    const c = try parse(arena_state.allocator(), sip_example, &d);
+    try testing.expect(c.overSip());
+    try testing.expectEqualStrings("sip.example.net", c.sip.server);
+    try testing.expectEqual(@as(u16, 5060), c.sip.port);
+    try testing.expectEqualStrings("1000042", c.sip.user);
+    try testing.expectEqualStrings("CALLMCP_SIP_SECRET", c.sip.secret);
+    try testing.expectEqualStrings("+38610000199", c.sip.caller_id);
+    try testing.expectEqual(@as(u32, 45), c.sip.ring_s);
+    try testing.expectEqual(@as(u32, 10), c.sip.max_minutes);
+    try testing.expectEqualStrings("", c.sip.trace);
+    try testing.expectEqualStrings("http://127.0.0.1:8880", c.speech.tts);
+    try testing.expectEqualStrings("https://speech.example.com/v1", c.speech.stt);
+    try testing.expectEqualStrings("", c.speech.tts_key);
+    try testing.expectEqualStrings("STT_KEY", c.speech.stt_key);
+    try testing.expectEqual(@as(u32, 500), c.speech.level);
+    try testing.expectEqual(@as(u32, 700), c.speech.pause_ms);
+    try testing.expectEqual(@as(u32, 30), c.speech.longest_s);
+    // the stand-in's file is not one for sip
+    const plain = try parse(arena_state.allocator(), example, &d);
+    try testing.expect(!plain.overSip());
+}
+
+fn withSip(comptime more: []const u8) []const u8 {
+    return "[callmcp]\ncarrier = sip\n[contact a]\nnumber = +38610000101\n" ++ more;
+}
+
+test "a_secret_is_named_never_written" {
+    try expectBad(withSip("[sip]\nsecret = hunter2\n"), 6, "never the password itself");
+    try expectBad(withSip("[sip]\nsecret = s3cr3t-Pa55\n"), 6, "never the password itself");
+    try expectBad(withSip("[sip]\npassword = x\n"), 6, "[sip] has no key called password");
+    try expectBad(withSip("[speech]\ntts_key = sk-abc123\n"), 6, "never the key itself");
+    try expectBad(withSip("[speech]\nstt_key = sk-abc123\n"), 6, "never the key itself");
+}
+
+test "speech_on_another_machine_goes_over_https" {
+    try expectBad(withSip("[speech]\ntts = http://speech.example.com\n"), 6, "has to be reached over https");
+    try expectBad(withSip("[speech]\nstt = http://192.0.2.7:9000\n"), 6, "has to be reached over https");
+    try expectBad(withSip("[speech]\ntts = speech.example.com\n"), 6, "the address of a speech service");
+    try expectBad(withSip("[speech]\ntts = ftp://127.0.0.1\n"), 6, "the address of a speech service");
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    var d: Diag = .{};
+    const body = "[callmcp]\ncarrier = sip\n[sip]\nserver = 192.0.2.1\nuser = u\nsecret = S\ncaller_id = +38610000199\n[speech]\ntts = http://localhost:8880\ntts_model = m\ntts_voice = v\nstt = https://speech.example.com\nstt_model = m\n[contact a]\nnumber = +38610000101\n";
+    _ = try parse(arena_state.allocator(), body, &d);
+}
+
+test "the_existing_carrier_stays_on_this_machine" {
+    // sip is the one word that is not an address; nothing else gets past
+    try expectBad("[callmcp]\ncarrier = sips\n", 2, "http://127.0.0.1");
+    try expectBad("[callmcp]\ncarrier = sip:sip.example.net\n", 2, "http://127.0.0.1");
+    try expectBad("[callmcp]\ncarrier = http://sip.example.net:5060\n", 2, "this machine");
+    try expectBad("[callmcp]\ncarrier = http://127.0.0.1.example.com\n", 2, "this machine");
+}
+
+test "a_file_for_sip_that_lacks_something_says_what" {
+    try expectBad(withSip(""), 2, "carrier = sip needs [sip] server");
+    try expectBad(withSip("[sip]\nserver = sip.example.net\n"), 6, "needs [sip] user");
+    try expectBad(withSip("[sip]\nserver = sip.example.net\nuser = u\n"), 6, "needs [sip] secret");
+    try expectBad(withSip("[sip]\nserver = sip.example.net\nuser = u\nsecret = S\n"), 6, "needs [sip] caller_id");
+    const sip = "[sip]\nserver = sip.example.net\nuser = u\nsecret = S\ncaller_id = +38610000199\n";
+    try expectBad(withSip(sip), 2, "needs [speech] tts");
+    try expectBad(withSip(sip ++ "[speech]\ntts = http://127.0.0.1:1\n"), 11, "needs [speech] tts_model");
+    try expectBad(withSip(sip ++ "[speech]\ntts = http://127.0.0.1:1\ntts_model = m\ntts_voice = v\n"), 11, "needs [speech] stt");
+    try expectBad(withSip("[sip]\nserver = sip.example.net:5060\n"), 6, "server is the provider's host");
+    try expectBad(withSip("[sip]\nserver = sip example\n"), 6, "server is the provider's host");
+    try expectBad(withSip("[sip]\ntransport = tls\n"), 6, "TCP and TLS are not built");
+    try expectBad(withSip("[sip]\nport = 0\n"), 6, "1 to 65535");
+    try expectBad(withSip("[sip]\nuser = a b\n"), 6, "user is the account");
+    try expectBad(withSip("[sip]\nuser = a\"b\n"), 6, "user is the account");
+    try expectBad(withSip("[sip]\ncaller_id = 010000199\n"), 6, "international form");
+    try expectBad(withSip("[sip]\nring_s = 600\n"), 6, "5 to 120");
+    try expectBad(withSip("[sip]\nmax_minutes = 0\n"), 6, "1 to 60");
+    try expectBad(withSip("[sip]\ntrace = ../trace.txt\n"), 6, "a file in the state folder");
+    try expectBad(withSip("[sip]\ntrace = calls.log\n"), 6, "a file in the state folder");
+    try expectBad(withSip("[speech]\npause_ms = 10\n"), 6, "200 to 5000");
+    try expectBad(withSip("[speech]\nlevel = loud\n"), 6, "50 to 20000");
+    try expectBad(withSip("[speech]\nlongest_s = 1\n"), 6, "5 to 120");
+    try expectBad(withSip("[speech]\ntts_voice = a voice\n"), 6, "one word");
+    try expectBad(withSip("[speech]\nopening = Hi\n"), 6, "[speech] has no key called opening");
+    // and without carrier = sip the two sections are a mistake, not ignored
+    try expectBad("[contact a]\nnumber = +38610000101\n[sip]\nserver = sip.example.net\n", 4, "read only with [callmcp] carrier = sip");
+    try expectBad("[callmcp]\ncarrier = http://127.0.0.1:1\n[contact a]\nnumber = +38610000101\n[speech]\ntts = http://127.0.0.1:2\n", 6, "read only with [callmcp] carrier = sip");
 }

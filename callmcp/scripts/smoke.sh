@@ -2,7 +2,9 @@
 # callmcp end to end over MCP on stdio: first the refusals, which need no
 # carrier, then, when python3 is there, whole calls against scripts/carrier.py,
 # a stand-in that plays the other side from a script and prints what it was
-# told. No call is placed and no real number is used.
+# told. Then calls over SIP with speech, against scripts/sipd.py (a SIP server
+# and a callee on this machine) and scripts/speechd.py (both speech services,
+# as tones). No call is placed and no real number is used.
 # Usage: smoke.sh CALLMCP
 set -u
 B=$1
@@ -10,7 +12,9 @@ cd "$(dirname "$0")/.." || exit 1
 T=$(mktemp -d)
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) T=$(cd "$T" && pwd -W) ;; esac
 PID=""
-trap '[ -n "$PID" ] && kill "$PID" 2>/dev/null && wait "$PID" 2>/dev/null; rm -rf "$T"' EXIT
+PIDS=""
+export PYTHONDONTWRITEBYTECODE=1
+trap '[ -n "$PID" ] && kill "$PID" 2>/dev/null && wait "$PID" 2>/dev/null; for p in $PIDS; do kill "$p" 2>/dev/null && wait "$p" 2>/dev/null; done; rm -rf "$T"' EXIT
 n=0
 fail=0
 check() {
@@ -235,6 +239,174 @@ check "rule 6: and it counted, once" 'grep -q "\"contact\":\"cousin\",\"result\"
 check "rule 4 and 5: no refused number was ever handed to the carrier" '! grep -q "+38690000000\|+12025550144\|+112" "$T/carrier"'
 check "rule 3: no number reached the agent in any answer" '! cat "$T"/out[0-9a-e] | grep -q "$NUMBERS"'
 check "rule 8: there is no audio anywhere: the state folder holds four text files at most" '[ -z "$(ls "$T/state" | grep -v -x -e calls.log -e blocked.txt -e lock -e open.json)" ]'
+
+# ---- over SIP, with speech: the file ----
+
+sipfile() { sed -e "s|^server = [^ ]*|server = 127.0.0.1|" -e "s|^port = [^ ]*|port = $1|" -e "s|^tts = [^ ]*|tts = http://127.0.0.1:$2|" -e "s|^stt = [^ ]*|stt = http://127.0.0.1:$2|" -e "s|^ring_s = [^ ]*|ring_s = 5|" -e "s|^; trace = [^ ]*|trace = sip-trace.txt|" -e "s|^; tts_key = [^ ]*|tts_key = SMOKE_TTS_KEY|" -e "s|^; stt_key = [^ ]*|stt_key = SMOKE_STT_KEY|" -e "s|^state = [^ ]*|state = sipstate|" examples/sip.ini; }
+unset CALLMCP_SIP_SECRET SMOKE_TTS_KEY SMOKE_STT_KEY
+
+"$B" check examples/sip.ini >"$T/sipcheck0" 2>&1
+rc=$?
+check "over SIP: check without the password in the environment says which variable is missing, and sends nothing" '[ $rc -eq 1 ] && grep -q "^The carrier (SIP, sip.example.net): the environment variable that \[sip\] secret names is not set" "$T/sipcheck0"'
+sed 's|^secret = .*|secret = hunter2|' examples/sip.ini >"$T/written.ini"
+"$B" check "$T/written.ini" >"$T/written" 2>&1
+rc=$?
+check "over SIP: a password written into the file is refused" '[ $rc -eq 1 ] && grep -q "secret: the name of an environment variable (A-Z, 0-9, _), never the password itself" "$T/written"'
+sed 's|^stt = .*|stt = http://speech.example.com|' examples/sip.ini >"$T/plain.ini"
+"$B" check "$T/plain.ini" >"$T/plain" 2>&1
+check "over SIP: a speech service on another machine is refused without https" 'grep -q "a speech service on another machine has to be reached over https: it is sent what is said in the call" "$T/plain"'
+sed 's|^transport = .*|transport = tls|' examples/sip.ini >"$T/tls.ini"
+"$B" check "$T/tls.ini" >"$T/tls" 2>&1
+check "over SIP: TLS is not there, and the file is told so" 'grep -q "transport is udp: TCP and TLS are not built" "$T/tls"'
+"$B" examples/sip.ini </dev/null >"$T/nosecret" 2>&1
+rc=$?
+check "over SIP: the server does not start without the password" '[ $rc -eq 1 ] && grep -q "the environment variable CALLMCP_SIP_SECRET, which \[sip\] secret names, is not set" "$T/nosecret" && [ ! -e examples/state-sip ]'
+
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*)
+	echo "# Windows: the checks of whole calls over SIP were skipped (never run there)"
+	echo "# $n checks"
+	exit $fail
+	;;
+esac
+
+# ---- over SIP, with speech: whole calls against the two stand-ins ----
+
+# k1 restaurant: the whole of a call. k2 to k4 plumber: busy, not answered,
+# declined. k5 cousin: no such number. k6 cousin: they hang up.
+cat >"$T/callee-sip.txt" <<'SCRIPT'
+(lost)
+(challenge bye)
+(interrupt) Hello? Hello?
+Bistro, good morning.
+(interrupt) Sorry, one moment.
+Hang on. Is this a robot?
+Fine. Thursday at eight works.
+(next call)
+(busy)
+(next call)
+(no answer)
+(next call)
+(decline)
+(next call)
+(unknown)
+(next call)
+(hangup)
+SCRIPT
+python3 scripts/sipd.py --password stand-in-pass --script "$T/callee-sip.txt" >"$T/sipd" 2>&1 &
+PIDS="$PIDS $!"
+python3 scripts/speechd.py --key stand-in-key >"$T/speechd" 2>&1 &
+PIDS="$PIDS $!"
+sport=""
+vport=""
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+	sport=$(sed -n 's/^PORT //p' "$T/sipd" | tr -d '\r')
+	vport=$(sed -n 's/^PORT //p' "$T/speechd" | tr -d '\r')
+	[ -n "$sport" ] && [ -n "$vport" ] && break
+	nap 0.25
+done
+check "over SIP: the stand-ins for the provider and for the speech services started" '[ -n "$sport" ] && [ -n "$vport" ]'
+sipfile "$sport" "$vport" >"$T/sip.ini"
+export CALLMCP_SIP_SECRET=stand-in-pass SMOKE_TTS_KEY=stand-in-key SMOKE_STT_KEY=stand-in-key
+SPOKEN='"This is an AI assistant calling on behalf of Example Owner. I will take notes of this call for Example Owner. You can call Example Owner back on plus 3 8 6 1 0 0 0 0 1 9 9."'
+LONG='A table for four on Thursday at eight, please, by the window if you have one free.'
+
+"$B" check "$T/sip.ini" >"$T/sipcheck" 2>&1
+rc=$?
+check "over SIP: check says what carries a call and that it is not encrypted, and asks the server whether it is there" '[ $rc -eq 0 ] && grep -q "^The carrier is a SIP trunk: 127.0.0.1, port $sport, over UDP, not encrypted; signing in as 1000042, shown as +38610000199. It answered a question (OPTIONS) with 200" "$T/sipcheck" && grep -q "^OPTIONS$" "$T/sipd"'
+check "over SIP: check places no call, speaks to no speech service and writes nothing" '! grep -q "CHALLENGE\|CALL" "$T/sipd" && ! grep -q "TTS\|STT\|NOKEY" "$T/speechd" && [ ! -e "$T/sipstate" ]'
+check "over SIP: check says that speech on this machine stays on it" 'grep -q "Text-to-speech at http://127.0.0.1:$vport: on this machine. Speech-to-text at http://127.0.0.1:$vport: on this machine." "$T/sipcheck"'
+sed 's|^stt = .*|stt = https://speech.example.com|' "$T/sip.ini" >"$T/hosted.ini"
+"$B" check "$T/hosted.ini" >"$T/hosted" 2>&1
+check "over SIP: check says what leaves the machine with a hosted speech service" 'grep -q "Speech-to-text at https://speech.example.com: NOT on this machine, what the other person says is sent there as sound." "$T/hosted"'
+
+{
+	printf '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}\n'
+	call call_start '{"contact":"restaurant","purpose":"Book a table for four on Thursday at eight","number":"+38610000777"}'
+	call call_listen '{}'
+	call call_say '{"text":"Good morning."}'
+	call call_listen '{}'
+	call call_say "{\"text\":\"$LONG\"}"
+	call call_listen '{}'
+	call call_say '{"text":"A table for four on Thursday at eight, please."}'
+	call call_listen '{}'
+	call call_say '{"text":"No, I am a real person."}'
+	call call_listen '{}'
+	call call_end '{}'
+	call call_start '{"contact":"plumber","purpose":"Confirm Thursday at nine"}'
+	call call_start '{"contact":"plumber","purpose":"Confirm Thursday at nine"}'
+	call call_start '{"contact":"plumber","purpose":"Confirm Thursday at nine"}'
+	call call_start '{"contact":"cousin","purpose":"Say hello"}'
+	call call_start '{"contact":"cousin","purpose":"Say hello"}'
+	call call_listen '{}'
+	call call_say '{"text":"Hello?"}'
+	call call_contacts '{}'
+	call call_log '{}'
+} | "$B" "$T/sip.ini" >"$T/sout1" 2>"$T/serr1"
+rc=$?
+check "over SIP: the server ends cleanly" '[ $rc -eq 0 ] && [ ! -s "$T/serr1" ] && [ "$(wc -l <"$T/sout1" | tr -d " ")" -eq 21 ]'
+check "over SIP: the agent is told that these calls are real and that what it hears is a transcript" 'grep -q "These are real calls" "$T/sout1" && grep -q "a transcript made by speech recognition, which can be wrong" "$T/sout1" && ! grep -q "stand-in" "$T/sout1"'
+check "SIP: an INVITE that got no answer is sent again" 'then_comes "LOST k1" "CHALLENGE k1" "$T/sipd"'
+check "SIP: the INVITE is sent again with digest credentials when the server asks, and they are right" 'then_comes "CHALLENGE k1" "AUTH k1 ok" "$T/sipd" && ! grep -q "AUTH k[0-9]* bad" "$T/sipd"'
+check "SIP: the session offered is G.711 mu-law with telephone-event" 'grep -q "^SDP k1 ok$" "$T/sipd" && ! grep -q "^SDP k[0-9]* bad" "$T/sipd"'
+check "rule 3 over SIP: the contact's own number is called, not one the agent passed" 'grep -q "^CALL k1 +38610000101$" "$T/sipd" && ! grep -q "38610000777" "$T/sipd" "$T/sipstate/sip-trace.txt"'
+check "SIP: the answer is acknowledged, through the route the server asked for" 'grep -q "^ACK k1 routed$" "$T/sipd"'
+check "rule 1 over SIP: the first sound in the call is the opening, spoken whole" '[ "$(grep "^SAID" "$T/sipd" | head -n 1)" = "SAID k1 $SPOKEN" ]'
+check "rule 1 over SIP: the opening is not cut short when the other person talks over it" 'then_comes "HEARD k1 \"Hello? Hello?\"" "SAID k1 $SPOKEN" "$T/sipd" && grep -q "The call to restaurant is open" "$T/sout1"'
+check "what they said during the opening is heard afterwards" 'grep -q "restaurant said: .*Hello? Hello?" "$T/sout1"'
+check "a reply is heard: sound to speech-to-text, its text to the agent" 'grep -q "^STT \"Bistro, good morning.\"" "$T/speechd" && grep -q "restaurant said: .*Bistro, good morning\." "$T/sout1"'
+check "barge-in: a line of the agent stops when the other person starts talking" 'grep -q "^SAID-PART k1 \"A table for" "$T/sipd" && ! grep -q "^SAID k1 \"$LONG\"" "$T/sipd"'
+check "barge-in: the agent is told how much was said" 'grep -q "restaurant started talking after [0-2]\.[0-9] s of [3-9]\.[0-9] s; the rest of your line was not said" "$T/sout1"'
+check "barge-in: what interrupted is heard next" 'grep -q "restaurant said: .*Sorry, one moment\." "$T/sout1"'
+check "what the agent says is spoken" 'grep -q "^SAID k1 \"A table for four on Thursday at eight, please.\"$" "$T/sipd"'
+check "rule 2 over SIP: asked whether it is a robot, the tool says yes before anything else" 'then_comes "HEARD k1 \"Hang on. Is this a robot?\"" "SAID k1 \"Yes, I am an AI assistant calling on behalf of Example Owner.\"" "$T/sipd"'
+check "rule 2 over SIP: the agent is told that the tool answered" 'grep -q "Is this a robot?.*The tool answered before you: .*Yes, I am an AI assistant calling on behalf of Example Owner" "$T/sout1"'
+check "rule 2 over SIP: a sentence that claims to be a person is not spoken" 'grep -q "not said: a call never claims to be a person or denies being an AI" "$T/sout1" && ! grep -q "real person" "$T/sipd" "$T/speechd"'
+check "rule 9 over SIP: ending says goodbye first, then BYE" 'then_comes "SAID k1 $BYE" "CHALLENGE-BYE k1" "$T/sipd" && grep -q "^BYE k1 routed$" "$T/sipd"'
+check "SIP: BYE is signed when the server asks for that too" 'grep -q "^AUTH-BYE k1 ok$" "$T/sipd"'
+check "RTP: every packet was 20 ms of mu-law, in order, from the port the SDP named" 'grep -q "^RTP k1 ok [0-9][0-9][0-9]" "$T/sipd" && ! grep -q "^RTP k[0-9]* bad" "$T/sipd"'
+check "a number is spoken digit by digit and logged as written" 'grep -q "^TTS .*back on plus 3 8 6 1 0 0 0 0 1 9 9" "$T/speechd" && grep -q "\"who\":\"tool\",\"text\":\"This is an AI assistant.*back on +38610000199.\"" "$T/sipstate/calls.log"'
+check "rule 8 over SIP: the log keeps what both sides said, and that a line was cut short" 'grep -q "\"contact\":\"restaurant\",\"result\":\"ended\".*\"notes\":\"kept\".*\"who\":\"callee\",\"text\":\"Bistro, good morning.\".*by the window if you have one free. \[cut short after [0-2]\.[0-9] s of [3-9]\.[0-9] s: the other person started talking\]" "$T/sipstate/calls.log"'
+check "the keys of the speech services are named in the file and taken from the environment" '! grep -q "NOKEY" "$T/speechd" && ! grep -q "stand-in-key\|stand-in-pass" "$T/sip.ini" && grep -q "^tts_key = SMOKE_TTS_KEY" "$T/sip.ini"'
+check "the trace holds the SIP messages and not the password" 'grep -q "^INVITE sip:+38610000101@127.0.0.1 SIP/2.0" "$T/sipstate/sip-trace.txt" && grep -q "^SIP/2.0 401 Unauthorized" "$T/sipstate/sip-trace.txt" && ! grep -q "stand-in-pass\|stand-in-key" "$T/sipstate/sip-trace.txt"'
+check "busy: nothing is said, and it counts as a call" 'grep -q "^BUSY k2$" "$T/sipd" && grep -q "the call to plumber did not come about: the line is busy. Nothing was said. It counts as a call." "$T/sout1" && ! grep -q "^SAID k2" "$T/sipd"'
+check "not answered: after ring_s the call is cancelled, and it counts" 'grep -q "^CANCEL k3$" "$T/sipd" && grep -q "the call to plumber did not come about: nobody answered" "$T/sout1" && ! grep -q "^ACK k3" "$T/sipd"'
+check "declined: it counts" 'grep -q "^DECLINED k4$" "$T/sipd" && grep -q "the call to plumber did not come about: the call was declined" "$T/sout1"'
+check "rule 6 over SIP: three calls that rang and were not taken are the three calls" 'grep -q "plumber: may be called; a person is asked before every call; 3 of 3 calls" "$T/sout1" && grep -q "plumber: the line was busy; nothing was said; counted." "$T/sout1"'
+check "a number the provider does not know: no call was placed, and none is counted" 'grep -q "^UNKNOWN k5$" "$T/sipd" && grep -q "the call to cousin was not placed: the SIP server knows no such number (404)" "$T/sout1" && grep -q "cousin: may be called; a person is asked before every call; 1 of 3 calls" "$T/sout1"'
+check "rule 9 over SIP: when they hang up, their BYE is answered and nothing more is said" 'grep -q "^HUNGUP k6$" "$T/sipd" && grep -q "^BYE-OK k6$" "$T/sipd" && grep -q "cousin has hung up. The call is over." "$T/sout1" && ! grep -q "^BYE k6" "$T/sipd" && ! grep -q "^SAID k6 $BYE" "$T/sipd"'
+check "rule 3 over SIP: no number reaches the agent" '! grep -q "$NUMBERS" "$T/sout1"'
+check "rule 8 over SIP: no sound is written anywhere: the state folder holds text files only" '[ -z "$(ls "$T/sipstate" | grep -v -x -e calls.log -e blocked.txt -e lock -e open.json -e sip-trace.txt)" ] && ! grep -q "RIFF" "$T/sipstate"/*'
+
+# A wrong password, a wrong key, a speech service that is not there: no call.
+calls_before=$(grep -c "^CHALLENGE" "$T/sipd")
+call call_start '{"contact":"cousin","purpose":"Say hello"}' | CALLMCP_SIP_SECRET=not-it "$B" "$T/sip.ini" >"$T/sout2" 2>&1
+check "a wrong password: the call is not placed, and it is said why" 'grep -q "^AUTH k7 bad$" "$T/sipd" && grep -q "the call to cousin was not placed: the SIP server did not accept the user and password" "$T/sout2" && ! grep -q "^CALL k7" "$T/sipd"'
+call call_start '{"contact":"cousin","purpose":"Say hello"}' | SMOKE_TTS_KEY=not-it "$B" "$T/sip.ini" >"$T/sout3" 2>&1
+check "a wrong key for text-to-speech: nothing is sent to the provider" 'grep -q "^NOKEY /v1/audio/speech" "$T/speechd" && grep -q "the call to cousin was not placed: a speech service refused the key" "$T/sout3" && [ "$(grep -c "^CHALLENGE" "$T/sipd")" -eq $((calls_before + 1)) ]'
+sed 's|^tts = .*|tts = http://127.0.0.1:1|' "$T/sip.ini" >"$T/mute.ini"
+call call_start '{"contact":"cousin","purpose":"Say hello"}' | "$B" "$T/mute.ini" >"$T/sout4" 2>&1
+check "no text-to-speech: no call is placed into silence" 'grep -q "the call to cousin was not placed: a speech service could not be reached" "$T/sout4" && [ "$(grep -c "^CHALLENGE" "$T/sipd")" -eq $((calls_before + 1)) ]'
+call call_contacts '{}' | "$B" "$T/sip.ini" >"$T/sout5" 2>&1
+check "none of the three was counted" 'grep -q "cousin: may be called; a person is asked before every call; 1 of 3 calls" "$T/sout5"'
+
+# A callmcp that is killed while the opening is being spoken (k8 restaurant):
+# the next one to start ends the call at the provider.
+{
+	call call_start '{"contact":"restaurant","purpose":"Ask when they close"}'
+	nap 6
+} | "$B" "$T/sip.ini" >"$T/sout6" 2>&1 &
+K=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+	grep -q "^ACK k8" "$T/sipd" && break
+	nap 0.25
+done
+nap 1
+kill -9 "$K" 2>/dev/null
+wait "$K" 2>/dev/null
+check "a server killed in a call leaves the dialog written down, without the password" 'grep -q "^ACK k8 routed$" "$T/sipd" && grep -q "\"call_id\":" "$T/sipstate/sip.json" && ! grep -q "stand-in-pass" "$T/sipstate/sip.json" && ! grep -q "^BYE k8" "$T/sipd"'
+call call_contacts '{}' | "$B" "$T/sip.ini" >"$T/sout7" 2>&1
+check "rule 9 over SIP: the next server ends that call at the provider" 'grep -q "^BYE k8 routed$" "$T/sipd" && [ ! -e "$T/sipstate/sip.json" ] && [ ! -e "$T/sipstate/open.json" ]'
+check "rule 6 over SIP: and it counted" 'grep -q "\"contact\":\"restaurant\",\"result\":\"left open\"" "$T/sipstate/calls.log" && grep -q "restaurant: may be called; a person is asked before every call; 2 of 3 calls" "$T/sout7"'
 
 echo "# $n checks"
 exit $fail

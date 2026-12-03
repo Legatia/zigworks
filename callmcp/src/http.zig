@@ -80,8 +80,9 @@ pub const Request = struct {
     method: enum { GET, POST } = .POST,
     /// Path after the target's prefix, as "/v1/models".
     path: []const u8,
-    /// JSON to send.
+    /// What to send: JSON, unless `content_type` says otherwise.
     body: ?[]const u8 = null,
+    content_type: []const u8 = "application/json",
     /// Sent as "Authorization: Bearer ...".
     key: ?[]const u8 = null,
     /// More headers, sent after the defaults.
@@ -334,7 +335,7 @@ fn writeHead(w: *Io.Writer, t: Target, req: Request, user_agent: []const u8) !vo
     try w.print("\r\nUser-Agent: {s}\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n", .{user_agent});
     if (req.key) |k| try w.print("Authorization: Bearer {s}\r\n", .{k});
     for (req.headers) |h| try w.print("{s}: {s}\r\n", .{ h.name, h.value });
-    if (req.body) |b| try w.print("Content-Type: application/json\r\nContent-Length: {d}\r\n", .{b.len});
+    if (req.body) |b| try w.print("Content-Type: {s}\r\nContent-Length: {d}\r\n", .{ req.content_type, b.len });
     try w.writeAll("\r\n");
 }
 
