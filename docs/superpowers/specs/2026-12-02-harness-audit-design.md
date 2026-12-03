@@ -166,10 +166,12 @@ Each read (`memory`, `inbox`, `log`) is put to the gate as `app_read`.
   one call, made from the page, with no conversation behind it. What
   matters is what a page can do with no question: an allow line under
   `[app]`, `[app:NAME]` or in the shared part.
-- **Call: an allowed read is listed, not counted as open.** `app_read`
-  can't be asked, so `allow app_read NAME memory` is how the owner grants
-  it, and an app's page reaches no other host. It is listed under "Runs
-  without asking" with its line.
+- **Call: an app's reads are listed, not counted as open.** Found while
+  building: the gate allows `app_read` by default, so approving an app
+  whose manifest lists `memory` is what grants the read, and a `deny
+  app_read NAME memory` line takes it back. An app's page reaches no
+  other host. Each read that would run is listed under "Runs without
+  asking" with the gate's reason.
 - **Call: `run:DEFINITION` acts and an app's files are not tried.** A
   run an app starts is a run of that definition (tried under its own
   section); files are decided path by path as `read_file`, which the
@@ -217,6 +219,12 @@ has read only that server's own results.
   changes by the hour; the audit is about settings.
 - **Call: `triggers = off` and `workflows = off` are said in the line,
   not tried apart.** The call is tried as a schedule's run.
+
+**Found while building:** "Held" was the tried calls minus every open
+one, the sections' findings among them, which are not in the tried list.
+It is now the tried calls that are not open. The json's `found` items
+have `kind`, and the object has `app_reads` and `client_reads`; the
+format stays 1 (only keys were added).
 
 **Not in this:** a section for workers and jobs (another session builds
 it; it goes after the definitions' part in `run` and after "In runs of

@@ -817,16 +817,38 @@ run you watch that has read outside text, and as a run nobody watches.
   What a section opens beyond the shared part is listed as "In runs under
   [schedule:nightly]".
 
+- **A household member's runs and speech in a room** (`[member]`,
+  `[member:anna]`, `[room]`) are tried as such a run: first what it is
+  offered at all (`send`, `search`, a service's tools, and `fetch` or
+  `browse` where a line of theirs allows it), then the gate. What is
+  found runs with no question to you.
+- **Each approved app** is tried as the app: the calls among its `acts`,
+  and each `SERVER/TOOL` act. Its reads (`memory`, `inbox`, `log`) run by
+  default once you approved the app; they are listed under "Runs without
+  asking", and `deny app_read NAME memory` takes one back.
+- **Each `[client NAME]`** of config.ini is tried at the servers it lists:
+  a tool that is not a read, and money where its section has `money =
+  on`. Its reads of those servers run unasked and are listed.
+- **A definition whose file names `environment`** is tried where its runs
+  run their commands, with or without a section of rules. `environment:
+  host` with `allow shell *` is found as "In runs of definition NAME":
+  a schedule's run of it has the network.
+- **The budget for routines.** For each service with a money tool one
+  more call is tried: a payment by a run nobody watches that has read
+  only that service's own results. With `[money] scheduled = on`, a
+  budget above 0 and an amount field, it runs without asking and is
+  open; the line says the budget and the caps. What was spent so far is
+  not read.
+
 It needs no key, makes no model call, starts no server and sends nothing
-(`audit.invalid` is a name that can't resolve). It doesn't try lines under
-`[member]`, `[room]`, `[app]` or `[client]`, an environment a definition's
-own file names, or folder roles, and says so.
+(`audit.invalid` is a name that can't resolve). Folder roles are not
+applied, and it says so. Not tried: an app's `run:` acts and its files,
+and jobs given to workers.
 A last section, "Where model calls go", lists the kinds of run that can
 reach a hosted place and those kept to your own places (Models and
 providers, The router). It is a list: it never changes the exit code.
-`harness doctor` carries its count in a line of its own, "Your rules". The budget
-for routines is not tried either: money shows as refused when nobody
-watches, which is the gate's answer without one.
+`harness doctor` carries the count of open calls in a line of its own,
+"Your rules".
 
 ### Receipts: `harness receipt`
 

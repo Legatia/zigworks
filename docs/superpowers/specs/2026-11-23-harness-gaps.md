@@ -55,9 +55,11 @@ on. Update it when something lands.
   README, "MCP", "For other agents (the proxy)").
 - **The gate tried against the owner's own settings** (2026-12-02).
   **Built:** `harness audit` (spec 2026-12-02-harness-audit-design.md).
-  Not built: members', rooms', apps' and clients' sections, a
-  definition's own environment, the budget for routines, a desk page, a schedule that runs it and tells
-  the owner when something opens (doctor has its count in a line).
+  Added 2026-12-03: members', rooms', apps' and clients' runs, a
+  definition's own environment, the budget for routines. Not built: a
+  section for workers and jobs (another session's), an app's `run:` acts
+  and files, a desk page, a schedule that runs it and tells the owner
+  when something opens (doctor has its count in a line).
 - **Receipts** (2026-12-03). **Built:** `harness receipt N`, `receipt
   verify FILE [--key HEX]`, `receipt key` and `/receipt [N]` in chat: one
   tool call's log lines, signed with a key the install makes (spec
