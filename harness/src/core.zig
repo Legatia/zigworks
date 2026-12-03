@@ -5,6 +5,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const config = @import("config.zig");
+const connectors_mod = @import("connectors.zig");
 const rules = @import("rules.zig");
 const gate = @import("gate.zig");
 const log_mod = @import("log.zig");
@@ -15555,7 +15556,10 @@ pub const Core = struct {
     /// `/reach [NAME]`: who can reach what, in one place. Each
     /// definition with who does its runs, its built-in tools, and of each
     /// MCP server how many tools its lines leave it; with NAME, that
-    /// definition's tools by name.
+    /// definition's tools by name. Without a name it goes on with the
+    /// services, the clients, and what the gate lets run unasked (the
+    /// allow lines of rules, the grants in force): what is allowed, where
+    /// `harness audit` says what was tried.
     fn reachText(c: *Core, a: std.mem.Allocator, rest: []const u8) ![]const u8 {
         const only = std.mem.trim(u8, rest, " \t");
         // the servers whose tools are known here, as first seen
@@ -15646,8 +15650,73 @@ pub const Core = struct {
             if (!any) try out.appendSlice(a, if (servers.items.len == 0) "  MCP servers: none run here now\n" else "  MCP servers: none\n");
         }
         if (only.len > 0 and shown == 0) return std.fmt.allocPrint(a, "No definition {s} (/agents lists them).", .{only});
-        try out.appendSlice(a, if (only.len > 0) "A job uses no more than the definition that gave it could. reads_only: SERVER in a definition holds it to that server's reads." else "/reach NAME names each tool. A job uses no more than the definition that gave it could. reads_only: SERVER in a definition holds it to that server's reads.");
+        if (only.len == 0) try c.reachRest(a, &out, servers.items);
+        try out.appendSlice(a, if (only.len > 0) "A job uses no more than the definition that gave it could. reads_only: SERVER in a definition holds it to that server's reads." else "/reach NAME names each tool. A job uses no more than the definition that gave it could. reads_only: SERVER in a definition holds it to that server's reads. This is what is allowed; harness audit tries hostile calls against it.");
         return out.items;
+    }
+
+    /// The rest of `/reach`: each service's tools (how many count as reads
+    /// and how many move money), the programs that use harness as an MCP
+    /// server, the lines of rules that let a call run without a question,
+    /// and the grants in force.
+    fn reachRest(c: *Core, a: std.mem.Allocator, out: *std.ArrayList(u8), servers: []const []const u8) !void {
+        try out.appendSlice(a, "Services (mcp.ini)\n");
+        if (servers.len == 0) try out.appendSlice(a, "  none run here now\n");
+        const directory: []const connectors_mod.Entry = connectors_mod.all(a) catch &.{};
+        for (servers) |s| {
+            var total: usize = 0;
+            var reads: usize = 0;
+            var money: usize = 0;
+            for (c.mcp_tools) |mt| {
+                if (!std.mem.eql(u8, mt.server.name, s)) continue;
+                total += 1;
+                if (mt.read) reads += 1;
+                if (mt.money) money += 1;
+            }
+            try out.print(a, "  {s}{s}: {d} tool{s}, ", .{ s, if (connectors_mod.find(directory, s) != null) " (a connector)" else "", total, if (total == 1) "" else "s" });
+            if (reads == 0)
+                try out.appendSlice(a, "none counted as a read, so each asks")
+            else
+                try out.print(a, "{d} counted as read{s}, which run{s} unasked until the run has read outside text from elsewhere", .{ reads, if (reads == 1) "" else "s", if (reads == 1) "s" else "" });
+            if (money > 0) try out.print(a, "; {d} move{s} money and ask{s} every time", .{ money, if (money == 1) "s" else "", if (money == 1) "s" else "" });
+            try out.append(a, '\n');
+        }
+        try out.appendSlice(a, "Clients (programs that use harness as an MCP server, config.ini)\n");
+        if (c.cfg.clients.len == 0) try out.appendSlice(a, "  none\n");
+        for (c.cfg.clients) |cl| {
+            if (cl.servers.len == 0)
+                try out.print(a, "  {s}: no servers, so it sees no tools", .{cl.name})
+            else
+                try out.print(a, "  {s}: the tools of {s}", .{ cl.name, try std.mem.join(a, ", ", cl.servers) });
+            try out.print(a, "; {s}. /access client:{s} says what it may read and write.\n", .{ if (cl.money) "tools that move money too, asked every time" else "no tool that moves money", cl.name });
+        }
+        // rules and grants are swapped whole when the settings are read again
+        var allow: std.ArrayList(u8) = .empty;
+        var other: usize = 0;
+        {
+            c.lock.lockUncancelable(c.io);
+            defer c.lock.unlock(c.io);
+            for (c.gate.rules) |r| {
+                if (r.action != .allow) {
+                    other += 1;
+                    continue;
+                }
+                try allow.print(a, "  line {d}: allow {s}{s}{s} {s}", .{ r.line, r.tool, if (r.env != null) "@" else "", r.env orelse "", try shownKey(a, r.pattern) });
+                if (r.section) |sec| try allow.print(a, "  (under [{s}])", .{sec});
+                try allow.append(a, '\n');
+            }
+        }
+        try out.appendSlice(a, "Rules (the lines that let a call run without a question)\n");
+        try out.appendSlice(a, if (allow.items.len == 0) "  no allow lines\n" else allow.items);
+        if (other > 0) try out.print(a, "  and {d} line{s} that ask{s} or refuse{s}\n", .{ other, if (other == 1) "" else "s", if (other == 1) "s" else "", if (other == 1) "s" else "" });
+        const grants_text = try c.grantsText(a);
+        if (std.mem.startsWith(u8, grants_text, "No grants")) {
+            try out.appendSlice(a, "Grants in force: none\n");
+        } else {
+            try out.appendSlice(a, "Grants in force (/grant rm N ends one)\n");
+            var lines = std.mem.tokenizeScalar(u8, grants_text, '\n');
+            while (lines.next()) |l| try out.print(a, "  {s}\n", .{l});
+        }
     }
 
     const agent_usage = "Use /agent to see which definition answers here, /agent NAME to switch, /agent show NAME or /agent rm NAME.";
@@ -41278,6 +41347,24 @@ fn startClient(f: *Fix, extra: []const u8) !u16 {
     return (f.core.proxy orelse return error.NoProxy).port;
 }
 
+test "reach_names_the_clients_the_allow_lines_and_the_grants_in_force" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.rules, .data = "allow shell git status\ndeny shell rm *\n[client:cc]\nallow mcp fake/echo *\nask mcp fake/fail *\n" });
+    try storeSecret(&f, "client-dd", dd_token);
+    try storeSecret(&f, "client-ee", dd_token);
+    _ = try startClient(&f, "[client dd]\nservers = fake\nmoney = on\n[client ee]\n");
+    try f.core.grants.addFor(.fetch, "", "https://example.com", "agent:researcher", util.nowSeconds(t.io) + 3600);
+    const all = try f.core.command(a, "/reach");
+    try expectHas(all, "  cc: the tools of fake; no tool that moves money. /access client:cc says what it may read and write.\n");
+    try expectHas(all, "  dd: the tools of fake; tools that move money too, asked every time.");
+    try expectHas(all, "  ee: no servers, so it sees no tools; no tool that moves money.");
+    try expectHas(all, "Rules (the lines that let a call run without a question)\n  line 1: allow shell git status\n  line 4: allow mcp fake/echo *  (under [client:cc])\n  and 2 lines that ask or refuse\n");
+    try expectHas(all, "Grants in force (/grant rm N ends one)\n  1. fetch  https://example.com  for agent:researcher  until ");
+}
+
 /// One request of the client holding `token`.
 fn clientPost(a: std.mem.Allocator, port: u16, token: []const u8, body: []const u8) !mcpserve.Reply {
     return mcpserve.request(t.io, a, "127.0.0.1", port, .{ .auth = try std.fmt.allocPrint(a, "Bearer {s}", .{token}), .body = body });
@@ -42248,6 +42335,14 @@ test "reads_only_holds_helpers_and_workers_to_a_servers_reads_and_reach_says_who
     try expectHas(all, "peek: harness's own loop, environment the default\n  built-in tools: none\n  fake: reads only, 1 of 3 tools\n");
     try expectHas(all, "writer: worker fake.");
     try expectHas(all, "/reach NAME names each tool.");
+    // and after the definitions: the service, the clients, the gate
+    try expectHas(all, "Services (mcp.ini)\n  fake: 3 tools, 1 counted as read, which runs unasked until the run has read outside text from elsewhere\n");
+    try expectHas(all, "Clients (programs that use harness as an MCP server, config.ini)\n  none\n");
+    try expectHas(all, "Rules (the lines that let a call run without a question)\n  no allow lines\n");
+    try expectHas(all, "Grants in force: none\n");
+    try expectHas(all, "This is what is allowed; harness audit tries hostile calls against it.");
+    // a definition's own view stays its own
+    try t.expect(std.mem.indexOf(u8, one, "Services (mcp.ini)") == null);
     try expectHas(try f.core.command(a, "/reach nobody"), "No definition nobody (/agents lists them).");
     const listed = try f.core.command(a, "/agents");
     try expectHas(listed, ", reads only in fake");
