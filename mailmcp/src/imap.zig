@@ -83,6 +83,10 @@ pub const Client = struct {
     /// The text of the last NO or BAD (gpa).
     last: std.ArrayList(u8) = .empty,
     idling: ?[8]u8 = null,
+    /// A new message count came in some command's answer since the
+    /// last EXAMINE (a server tells it once, with whatever is next):
+    /// `idleWait` reports it first.
+    idle_news: bool = false,
 
     /// Connects, reads the greeting and the capabilities, logs in.
     pub fn connect(gpa: Allocator, io: Io, host: []const u8, port: u16, trust: *tlsconn.Trust, login: Login, idle_ms: u32) !*Client {
@@ -262,6 +266,8 @@ pub const Client = struct {
             if (codeNumber(r.code, "UIDVALIDITY")) |v| s.uidvalidity = v;
             if (codeNumber(r.code, "UIDNEXT")) |v| s.uidnext = v;
         }
+        // the count just read is the one the caller goes by
+        c.idle_news = false;
         return s;
     }
 
@@ -380,9 +386,16 @@ pub const Client = struct {
     /// Waits up to `ms` for what the server says while idling: a new
     /// message count (`exists`), something else, or nothing.
     pub fn idleWait(c: *Client, a: Allocator, ms: u32) Error!Change {
+        if (c.idle_news) {
+            c.idle_news = false;
+            return .exists;
+        }
         if (!(c.conn.readable(ms) catch return c.fault())) return .nothing;
         const r = try c.read(a);
-        if (r.number != null and eqlI(r.kind, "EXISTS")) return .exists;
+        if (c.idle_news) {
+            c.idle_news = false;
+            return .exists;
+        }
         if (eqlI(r.status, "BYE")) return error.ConnectionClosed;
         return .other;
     }
@@ -403,11 +416,13 @@ pub const Client = struct {
     /// Reads one response.
     pub fn read(c: *Client, a: Allocator) Error!Response {
         var p: Parser = .{ .r = c.conn.in(), .a = a };
-        return p.response() catch |e| switch (e) {
+        const r = p.response() catch |e| return switch (e) {
             error.OutOfMemory => error.OutOfMemory,
             error.EndOfStream, error.ReadFailed => c.fault(),
             else => error.BadResponse,
         };
+        if (r.number != null and eqlI(r.kind, "EXISTS")) c.idle_news = true;
+        return r;
     }
 };
 

@@ -475,6 +475,8 @@ fn imapSession(c: *Conn) !void {
     const s = c.sim;
     var who: ?*Account = null;
     var sel: ?*Folder = null;
+    // how many messages this session has been told the folder holds
+    var seen: usize = 0;
     var read_only = true;
     try c.say("* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN AUTH=XOAUTH2 SASL-IR UIDPLUS SPECIAL-USE{s}] mailmcp-sim ready", .{if (s.idle.load(.acquire)) " IDLE" else ""});
     while (true) {
@@ -568,6 +570,7 @@ fn imapSession(c: *Conn) !void {
             const f = who.?.folder(name);
             if (f) |x| {
                 try c.out().print("* FLAGS (\\Seen \\Answered \\Flagged \\Deleted \\Draft)\r\n* {d} EXISTS\r\n* OK [UIDVALIDITY {d}] UIDs valid\r\n* OK [UIDNEXT {d}] next\r\n", .{ x.msgs.items.len, x.uidvalidity, x.uidnext });
+                seen = x.msgs.items.len;
             }
             s.mutex.unlock(s.io);
             if (f == null) {
@@ -600,12 +603,22 @@ fn imapSession(c: *Conn) !void {
                 try c.say("{s} BAD select first", .{tag});
                 continue;
             };
+            // what came since this session last heard a count is said
+            // first, before "+", as a server may
+            {
+                const n = blk: {
+                    s.mutex.lockUncancelable(s.io);
+                    defer s.mutex.unlock(s.io);
+                    break :blk f.msgs.items.len;
+                };
+                if (n != seen) {
+                    seen = n;
+                    try c.say("* {d} EXISTS", .{n});
+                }
+            }
             try c.say("+ idling", .{});
-            var known = blk: {
-                s.mutex.lockUncancelable(s.io);
-                defer s.mutex.unlock(s.io);
-                break :blk f.msgs.items.len;
-            };
+            var known = seen;
+            defer seen = known;
             while (true) {
                 if (s.stopping.load(.acquire)) return;
                 const now_n = blk: {
@@ -1062,4 +1075,23 @@ test "idle_tells_of_new_mail" {
     try tst.expectEqual(imap.Client.Change.exists, got);
     try c.idleDone(a);
     try tst.expectEqual(2, (try c.search(a, "ALL")).len);
+}
+
+test "idle_tells_of_mail_that_came_just_before_it_started" {
+    const sim = try Sim.start(std.heap.page_allocator, tst.io, .{ 0, 0, 0 });
+    defer sim.stop();
+    var tr = try trustOf(sim);
+    defer tr.deinit(tst.allocator);
+    var arena = std.heap.ArenaAllocator.init(tst.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const c = try imap.Client.connect(tst.allocator, tst.io, "localhost", sim.imap.port, &tr, .{ .user = "butler@sim.test", .secret = "butler-pass" }, 5000);
+    defer c.close();
+    _ = try c.examine(a, "INBOX");
+    // between the last look and IDLE: the server says so before "+"
+    try tst.expect(try sim.deliver("butler@sim.test", "From: me@sim.test\r\nSubject: x\r\n\r\nhi\r\n"));
+    try c.idleStart(a);
+    try tst.expectEqual(imap.Client.Change.exists, try c.idleWait(a, 3000));
+    try tst.expectEqual(imap.Client.Change.nothing, try c.idleWait(a, 300));
+    try c.idleDone(a);
 }
