@@ -67,6 +67,37 @@ pub const Speech = struct {
     longest_s: u32 = 30,
 };
 
+/// Calls coming in: whether they are answered, whose, when and how.
+/// Read only with `carrier = sip`.
+pub const Answer = struct {
+    /// Off unless the file says on = yes: nothing is answered and the
+    /// server is not signed in to.
+    on: bool = false,
+    who: rules.Who = .contacts,
+    /// The hours calls are answered in, as minutes of the day.
+    from_min: u16 = 0,
+    to_min: u16 = 24 * 60,
+    /// The clock those hours are read on: minutes ahead of UTC.
+    offset_min: i32 = 0,
+    /// How long it rings before callmcp answers, so that the owner's own
+    /// phone can pick up first.
+    after_s: u32 = 15,
+    /// A caller with no number is answered too.
+    anonymous: bool = false,
+    /// The opening says the owner's name.
+    name: bool = true,
+    /// What the caller says is written down, and the opening says so.
+    notes: bool = true,
+    /// The MCP client may take an answered call.
+    agent: bool = false,
+    /// How long it has for that after the opening.
+    agent_s: u32 = 4,
+    /// The longest an answered call may last.
+    max_minutes: u32 = 5,
+    /// How long a registration is asked for.
+    register_s: u32 = 300,
+};
+
 pub const Config = struct {
     /// The name said in the opening: "calling on behalf of NAME".
     owner: []const u8 = "",
@@ -76,6 +107,7 @@ pub const Config = struct {
     carrier: []const u8 = "",
     sip: Sip = .{},
     speech: Speech = .{},
+    answer: Answer = .{},
     /// The folder for the log, the blocked list and the open call.
     state_path: []const u8 = "callmcp-state",
     contacts: []Contact = &.{},
@@ -116,6 +148,7 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
     var carrier_line: usize = 0;
     var sip_line: usize = 0;
     var speech_line: usize = 0;
+    var answer_line: usize = 0;
     for (entries) |e| {
         // smsmcp has ask = false. Calls do not.
         if (eql(e.key, "ask")) return fail(diag, e.line, "a person is asked before every call; there is no setting for it");
@@ -203,7 +236,42 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
             } else return fail(diag, e.line, try std.fmt.allocPrint(a, "[speech] has no key called {s}", .{k}));
             continue;
         }
-        if (!eql(e.section, "contact")) return fail(diag, e.line, "sections are [callmcp], [sip], [speech] and [contact NAME]");
+        if (eql(e.section, "answer") and e.name.len == 0) {
+            if (answer_line == 0) answer_line = e.line;
+            const k = e.key;
+            const v = e.value;
+            const x = &cfg.answer;
+            if (eql(k, "on") or eql(k, "anonymous") or eql(k, "name") or eql(k, "notes") or eql(k, "agent")) {
+                const yes = if (eql(v, "yes")) true else if (eql(v, "no")) false else return fail(diag, e.line, try std.fmt.allocPrint(a, "{s} is yes or no", .{k}));
+                if (eql(k, "on")) x.on = yes else if (eql(k, "anonymous")) x.anonymous = yes else if (eql(k, "name")) x.name = yes else if (eql(k, "notes")) x.notes = yes else x.agent = yes;
+            } else if (eql(k, "who")) {
+                x.who = std.meta.stringToEnum(rules.Who, v) orelse return fail(diag, e.line, "who is everyone, contacts or not_blocked");
+            } else if (eql(k, "hours")) {
+                const what = "hours is a time of day to a time of day, such as 08:00-20:00 (22:00-06:00 passes midnight; 00:00-24:00 is the whole day)";
+                const dash = std.mem.indexOfScalar(u8, v, '-') orelse return fail(diag, e.line, what);
+                x.from_min = rules.clockMinutes(std.mem.trim(u8, v[0..dash], " ")) orelse return fail(diag, e.line, what);
+                x.to_min = rules.clockMinutes(std.mem.trim(u8, v[dash + 1 ..], " ")) orelse return fail(diag, e.line, what);
+                if (x.from_min == x.to_min or x.from_min == 24 * 60) return fail(diag, e.line, what);
+            } else if (eql(k, "utc_offset")) {
+                const what = "utc_offset is how far your clock is from UTC, such as +01:00 or -05:30 (at most 14 hours)";
+                if (v.len != 6 or (v[0] != '+' and v[0] != '-')) return fail(diag, e.line, what);
+                const m = rules.clockMinutes(v[1..]) orelse return fail(diag, e.line, what);
+                if (m > 14 * 60) return fail(diag, e.line, what);
+                x.offset_min = if (v[0] == '-') -@as(i32, m) else m;
+            } else if (eql(k, "after_s")) {
+                x.after_s = count(v, 0, 60) orelse return fail(diag, e.line, "after_s is how long it rings before callmcp answers: 0 to 60 seconds");
+            } else if (eql(k, "agent_s")) {
+                x.agent_s = count(v, 2, 30) orelse return fail(diag, e.line, "agent_s is how long the client has to take an answered call: 2 to 30 seconds");
+            } else if (eql(k, "max_minutes")) {
+                x.max_minutes = count(v, 1, 60) orelse return fail(diag, e.line, "max_minutes is the longest an answered call may last: 1 to 60");
+            } else if (eql(k, "register_s")) {
+                x.register_s = count(v, 60, 3600) orelse return fail(diag, e.line, "register_s is how long a registration is asked for: 60 to 3600 seconds");
+            } else if (eql(k, "opening")) {
+                return fail(diag, e.line, "the opening is fixed; there is no setting for it");
+            } else return fail(diag, e.line, try std.fmt.allocPrint(a, "[answer] has no key called {s}", .{k}));
+            continue;
+        }
+        if (!eql(e.section, "contact")) return fail(diag, e.line, "sections are [callmcp], [sip], [speech], [answer] and [contact NAME]");
         if (!word(e.name)) return fail(diag, e.line, "a contact is named in lower-case letters, digits and _: [contact plumber]");
         const c = for (contacts.items) |*x| {
             if (eql(x.name, e.name)) break x;
@@ -233,6 +301,13 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
         if (lacking) |what| return fail(diag, if (speech_line > 0) speech_line else carrier_line, try std.fmt.allocPrint(a, "carrier = sip needs [speech] {s}: a call is spoken and heard through two speech services", .{what}));
     } else if (sip_line > 0 or speech_line > 0) {
         return fail(diag, if (sip_line > 0) sip_line else speech_line, "[sip] and [speech] are read only with [callmcp] carrier = sip");
+    } else if (answer_line > 0) {
+        // the stand-in places no call and takes none
+        return fail(diag, answer_line, "[answer] is read only with [callmcp] carrier = sip");
+    }
+    if (cfg.answer.on) {
+        if (cfg.answer.anonymous and cfg.answer.who == .contacts) return fail(diag, answer_line, "anonymous = yes needs who = everyone or who = not_blocked: a caller with no number cannot be a contact");
+        if (cfg.answer.name and cfg.owner.len == 0) return fail(diag, answer_line, "name = yes needs [callmcp] owner: the opening of an answered call says that name. Or write name = no");
     }
     return cfg;
 }
@@ -494,4 +569,71 @@ test "a_file_for_sip_that_lacks_something_says_what" {
     // and without carrier = sip the two sections are a mistake, not ignored
     try expectBad("[contact a]\nnumber = +38610000101\n[sip]\nserver = sip.example.net\n", 4, "read only with [callmcp] carrier = sip");
     try expectBad("[callmcp]\ncarrier = http://127.0.0.1:1\n[contact a]\nnumber = +38610000101\n[speech]\ntts = http://127.0.0.1:2\n", 6, "read only with [callmcp] carrier = sip");
+}
+
+// ---- [answer]: calls coming in ----
+
+fn withAnswer(comptime more: []const u8) []const u8 {
+    return sip_example ++ "[answer]\n" ++ more;
+}
+
+test "answering_is_off_unless_the_file_turns_it_on" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var d: Diag = .{};
+    try testing.expect(!(try parse(a, sip_example, &d)).answer.on);
+    try testing.expect(!(try parse(a, example, &d)).answer.on);
+    try testing.expect(!(try parse(a, withAnswer("on = no\nwho = everyone\n"), &d)).answer.on);
+    // on, with nothing else said: the careful defaults
+    const c = (try parse(a, withAnswer("on = yes\n"), &d)).answer;
+    try testing.expect(c.on);
+    try testing.expectEqual(rules.Who.contacts, c.who);
+    try testing.expectEqual(@as(u16, 0), c.from_min);
+    try testing.expectEqual(@as(u16, 1440), c.to_min);
+    try testing.expectEqual(@as(i32, 0), c.offset_min);
+    try testing.expectEqual(@as(u32, 15), c.after_s);
+    try testing.expect(!c.anonymous);
+    try testing.expect(c.name);
+    try testing.expect(c.notes);
+    try testing.expect(!c.agent);
+    try testing.expectEqual(@as(u32, 4), c.agent_s);
+    try testing.expectEqual(@as(u32, 5), c.max_minutes);
+    try testing.expectEqual(@as(u32, 300), c.register_s);
+    // every key
+    const all = (try parse(a, withAnswer("on = yes\nwho = not_blocked\nhours = 22:00-06:30\nutc_offset = -05:30\nafter_s = 0\nanonymous = yes\nname = no\nnotes = no\nagent = yes\nagent_s = 8\nmax_minutes = 2\nregister_s = 120\n"), &d)).answer;
+    try testing.expectEqual(rules.Who.not_blocked, all.who);
+    try testing.expectEqual(@as(u16, 1320), all.from_min);
+    try testing.expectEqual(@as(u16, 390), all.to_min);
+    try testing.expectEqual(@as(i32, -330), all.offset_min);
+    try testing.expectEqual(@as(u32, 0), all.after_s);
+    try testing.expect(all.anonymous and !all.name and !all.notes and all.agent);
+    try testing.expectEqual(@as(u32, 8), all.agent_s);
+    try testing.expectEqual(@as(u32, 2), all.max_minutes);
+    try testing.expectEqual(@as(u32, 120), all.register_s);
+    try testing.expectEqual(@as(i32, 60), (try parse(a, withAnswer("on = yes\nutc_offset = +01:00\n"), &d)).answer.offset_min);
+}
+
+test "a_wrong_answer_section_says_where_and_why" {
+    // sip_example has 21 lines; [answer] is line 22
+    try expectBad(withAnswer("on = perhaps\n"), 23, "on is yes or no");
+    try expectBad(withAnswer("on = yes\nwho = friends\n"), 24, "who is everyone, contacts or not_blocked");
+    try expectBad(withAnswer("on = yes\nhours = 8-20\n"), 24, "hours is a time of day to a time of day");
+    try expectBad(withAnswer("on = yes\nhours = 08:00-08:00\n"), 24, "hours is a time of day to a time of day");
+    try expectBad(withAnswer("on = yes\nhours = 08:00-25:00\n"), 24, "hours is a time of day to a time of day");
+    try expectBad(withAnswer("on = yes\nutc_offset = 1\n"), 24, "utc_offset is");
+    try expectBad(withAnswer("on = yes\nutc_offset = +15:00\n"), 24, "utc_offset is");
+    try expectBad(withAnswer("on = yes\nafter_s = 600\n"), 24, "0 to 60");
+    try expectBad(withAnswer("on = yes\nagent_s = 0\n"), 24, "2 to 30");
+    try expectBad(withAnswer("on = yes\nmax_minutes = 0\n"), 24, "1 to 60");
+    try expectBad(withAnswer("on = yes\nregister_s = 5\n"), 24, "60 to 3600");
+    try expectBad(withAnswer("on = yes\nanonymous = maybe\n"), 24, "anonymous is yes or no");
+    try expectBad(withAnswer("on = yes\nopening = Hi\n"), 24, "the opening is fixed");
+    try expectBad(withAnswer("on = yes\ngreeting = Hi\n"), 24, "[answer] has no key called greeting");
+    // a caller with no number cannot be a contact
+    try expectBad(withAnswer("on = yes\nanonymous = yes\n"), 23, "anonymous = yes needs who = everyone or who = not_blocked");
+    // the opening needs a name to say, or name = no
+    try expectBad("[callmcp]\ncarrier = sip\n[sip]\nserver = sip.example.net\nuser = u\nsecret = S\ncaller_id = +38610000199\n[speech]\ntts = http://127.0.0.1:1\ntts_model = m\ntts_voice = v\nstt = http://127.0.0.1:1\nstt_model = m\n[contact a]\nnumber = +38610000101\n[answer]\non = yes\n", 17, "name = yes needs [callmcp] owner");
+    // only over SIP: the stand-in takes no calls
+    try expectBad(example ++ "[answer]\non = yes\n", 17, "[answer] is read only with [callmcp] carrier = sip");
 }

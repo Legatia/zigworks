@@ -30,6 +30,36 @@ pub const Cut = struct {
     of_ms: u32,
 };
 
+/// The caller id of a call that is ringing, as the provider sent it.
+/// What it means is decided above the seam (rules.caller).
+pub const Ring = struct {
+    user: []const u8 = "",
+    host: []const u8 = "",
+    /// The caller asked for the number not to be shown.
+    private: bool = false,
+};
+
+/// What a carrier that takes calls has to tell.
+pub const Event = union(enum) {
+    /// A call is ringing and waits for `pickUp` or `turnAway`.
+    ring: Ring,
+    /// A caller the carrier itself turned away as busy: a call was up.
+    busy: Ring,
+    /// Signed in at the provider, for this many seconds.
+    registered: u32,
+    /// Not signed in, and why: no call arrives.
+    lost: []const u8,
+};
+
+pub const PickUp = struct {
+    /// How long it rings first, counted from when the call arrived.
+    delay_ms: u32,
+    /// Said whole as the first thing in the call.
+    opening: []const u8,
+    /// The longest the call may last.
+    max_ms: u32,
+};
+
 pub const Carrier = struct {
     ctx: *anyopaque,
     startFn: *const fn (*anyopaque, Allocator, []const u8, []const u8) anyerror![]const u8,
@@ -49,6 +79,44 @@ pub const Carrier = struct {
     /// The carrier speaks with a voice and hears through speech
     /// recognition; without this a call is turns of text.
     spoken: bool = false,
+    // For a carrier that takes calls too. All four or none.
+    listenFn: ?*const fn (*anyopaque, Allocator, u32) anyerror!void = null,
+    ringFn: ?*const fn (*anyopaque, Allocator, u32) ?Event = null,
+    pickUpFn: ?*const fn (*anyopaque, Allocator, PickUp) anyerror![]const u8 = null,
+    turnAwayFn: ?*const fn (*anyopaque, Allocator, u16) void = null,
+
+    /// Whether this carrier can take calls at all.
+    pub fn answers(c: Carrier) bool {
+        return c.listenFn != null and c.ringFn != null and c.pickUpFn != null and c.turnAwayFn != null;
+    }
+
+    /// Starts being reachable for calls: signs in at the provider, asking
+    /// for `expires_s` seconds at a time. Signing in goes on inside `ring`.
+    pub fn listen(c: Carrier, a: Allocator, expires_s: u32) !void {
+        return (c.listenFn orelse return error.CarrierRefused)(c.ctx, a, expires_s);
+    }
+
+    /// Waits at most `wait_ms` for something to tell. Only one thread
+    /// calls this, and not while a call that came in is up.
+    pub fn ring(c: Carrier, a: Allocator, wait_ms: u32) ?Event {
+        return (c.ringFn orelse return null)(c.ctx, a, wait_ms);
+    }
+
+    /// Answers the call that is ringing: lets it ring for the delay, then
+    /// takes it and says the opening to its end. Gives back the carrier's
+    /// name for the call, which `say`, `hear` and `end` then take.
+    /// error.CallerGaveUp when the caller did not wait; after a Speech
+    /// error or error.NoAudio the call was refused, not answered.
+    pub fn pickUp(c: Carrier, a: Allocator, how: PickUp) ![]const u8 {
+        return (c.pickUpFn orelse return error.CarrierRefused)(c.ctx, a, how);
+    }
+
+    /// Refuses the call that is ringing with a SIP status: 486 for busy,
+    /// 480 for everything else. Never a 6xx: that would stop the owner's
+    /// other phones ringing.
+    pub fn turnAway(c: Carrier, a: Allocator, status: u16) void {
+        if (c.turnAwayFn) |f| f(c.ctx, a, status);
+    }
 
     /// Places a call to `number` (+E.164) and has `opening` said as the
     /// first thing in it. Gives back the carrier's name for the call.
@@ -232,6 +300,9 @@ pub fn problem(e: anyerror) []const u8 {
         error.Busy => "the line is busy",
         error.Declined => "the call was declined",
         error.NoAnswer => "nobody answered",
+        error.CallerGaveUp => "the caller gave up, or another phone answered first",
+        error.NoAck => "the answer was never acknowledged; the call was ended",
+        error.NoOffer => "the call came with no audio that callmcp can use (it speaks G.711 µ-law to an IPv4 address)",
         error.NoAudio => "the call was answered, but with no audio that callmcp can use (it speaks G.711 µ-law to an IPv4 address); it was ended at once",
         error.SipNoSecret => "the environment variable that [sip] secret names is not set",
         error.SipAuthFailed => "the SIP server did not accept the user and password",
@@ -288,6 +359,18 @@ pub const Fake = struct {
     /// How many sentences were said through `sayWhole`.
     whole: usize = 0,
     interruptible: bool = false,
+    /// With this set the carrier takes calls too.
+    answering: bool = false,
+    /// What `ring` tells, in order; after the last one nothing.
+    rings: []const Event = &.{},
+    ring_next: usize = 0,
+    /// The calls that were picked up, and the statuses others were turned away with.
+    picked: std.ArrayList(PickUp) = .empty,
+    turned: std.ArrayList(u16) = .empty,
+    /// The next pickUp fails with this.
+    fail_pick: ?anyerror = null,
+    /// What `listen` was asked for.
+    listening: ?u32 = null,
 
     pub const Step = union(enum) { says: []const u8, silence, hangs_up, fails };
     pub const Said = struct { id: []const u8, text: []const u8 };
@@ -301,8 +384,51 @@ pub const Fake = struct {
     }
 
     pub fn carrier(f: *Fake) Carrier {
-        if (f.interruptible) return .{ .ctx = f, .startFn = startFn, .sayFn = sayFn, .hearFn = hearFn, .endFn = endFn, .aboutFn = aboutFn, .sayWholeFn = sayWholeFn, .cutFn = cutFn, .spoken = true };
-        return .{ .ctx = f, .startFn = startFn, .sayFn = sayFn, .hearFn = hearFn, .endFn = endFn, .aboutFn = aboutFn };
+        var c: Carrier = .{ .ctx = f, .startFn = startFn, .sayFn = sayFn, .hearFn = hearFn, .endFn = endFn, .aboutFn = aboutFn };
+        if (f.interruptible) {
+            c.sayWholeFn = sayWholeFn;
+            c.cutFn = cutFn;
+            c.spoken = true;
+        }
+        if (f.answering) {
+            c.listenFn = listenFn;
+            c.ringFn = ringFn;
+            c.pickUpFn = pickUpFn;
+            c.turnAwayFn = turnAwayFn;
+        }
+        return c;
+    }
+
+    fn listenFn(ctx: *anyopaque, _: Allocator, expires_s: u32) anyerror!void {
+        const f: *Fake = @ptrCast(@alignCast(ctx));
+        f.listening = expires_s;
+    }
+
+    fn ringFn(ctx: *anyopaque, _: Allocator, _: u32) ?Event {
+        const f: *Fake = @ptrCast(@alignCast(ctx));
+        if (f.ring_next >= f.rings.len) return null;
+        f.ring_next += 1;
+        return f.rings[f.ring_next - 1];
+    }
+
+    fn pickUpFn(ctx: *anyopaque, _: Allocator, how: PickUp) anyerror![]const u8 {
+        const f: *Fake = @ptrCast(@alignCast(ctx));
+        if (f.fail_pick) |e| {
+            f.fail_pick = null;
+            return e;
+        }
+        const a = f.arena.allocator();
+        const opening = try a.dupe(u8, how.opening);
+        try f.picked.append(a, .{ .delay_ms = how.delay_ms, .opening = opening, .max_ms = how.max_ms });
+        const id = try std.fmt.allocPrint(a, "n{d}", .{f.picked.items.len});
+        try f.said.append(a, .{ .id = id, .text = opening });
+        f.hung_up = false;
+        return id;
+    }
+
+    fn turnAwayFn(ctx: *anyopaque, _: Allocator, status: u16) void {
+        const f: *Fake = @ptrCast(@alignCast(ctx));
+        f.turned.append(f.arena.allocator(), status) catch {};
     }
 
     fn sayWholeFn(ctx: *anyopaque, a: Allocator, id: []const u8, text: []const u8) anyerror!void {
@@ -467,4 +593,32 @@ test "a_carrier_that_can_be_interrupted_says_how_far_it_got" {
     try c.say(a, id, "A table for four.");
     try testing.expect(c.cutShort() == null);
     try testing.expectEqual(@as(usize, 1), f.whole);
+}
+
+test "the_carrier_in_memory_takes_calls_only_when_asked_to" {
+    var f = Fake.init(testing.allocator);
+    defer f.deinit();
+    const a = testing.allocator;
+    // as the stand-in: no door at all
+    try testing.expect(!f.carrier().answers());
+    try testing.expect(f.carrier().ring(a, 10) == null);
+    try testing.expectError(error.CarrierRefused, f.carrier().pickUp(a, .{ .delay_ms = 0, .opening = "x", .max_ms = 1 }));
+    f.answering = true;
+    const c = f.carrier();
+    try testing.expect(c.answers());
+    try c.listen(a, 300);
+    try testing.expectEqual(@as(?u32, 300), f.listening);
+    f.rings = &.{ .{ .ring = .{ .user = "+38610000101" } }, .{ .registered = 300 } };
+    try testing.expectEqualStrings("+38610000101", c.ring(a, 10).?.ring.user);
+    const id = try c.pickUp(a, .{ .delay_ms = 2000, .opening = "The opening.", .max_ms = 60_000 });
+    try testing.expectEqualStrings("The opening.", f.lastSaid());
+    try c.sayWhole(a, id, "Goodbye.");
+    try c.end(a, id);
+    try testing.expectEqual(@as(u32, 300), c.ring(a, 10).?.registered);
+    try testing.expect(c.ring(a, 10) == null);
+    c.turnAway(a, 486);
+    try testing.expectEqualSlices(u16, &.{486}, f.turned.items);
+    // nothing that came in counts as a call placed
+    try testing.expectEqual(@as(usize, 0), f.calls.items.len);
+    try testing.expectEqualStrings("the caller gave up, or another phone answered first", problem(error.CallerGaveUp));
 }

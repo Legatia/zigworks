@@ -465,6 +465,10 @@ the agent whether calls are real), `config.zig` (`carrier = sip`, `[sip]`,
 
 ## Not in this piece
 
+Later the same day REGISTER and calls coming in were built:
+[the incoming spec](2026-12-03-callmcp-incoming-design.md). The list below
+is as it stood before that.
+
 TCP, TLS, SRTP, REGISTER, IPv6, STUN, ICE, DNS SRV, RTCP, DTMF, A-law or
 any other codec, a jitter buffer, early media, hold and transfer, calls
 coming in, comfort sound while the model thinks, recognising objections in

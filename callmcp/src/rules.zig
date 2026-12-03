@@ -276,6 +276,176 @@ pub fn shown(a: Allocator, s: []const u8) ![]const u8 {
     return o.items;
 }
 
+// ---- calls coming in ----
+
+/// Said by the fixed script after the opening, when notes are taken.
+pub const ask_message = "Please say who is calling and what it is about.";
+/// The script's goodbye after it wrote something down.
+pub const message_taken = "Thank you. I have written that down. Goodbye.";
+/// The script's goodbye when nothing was heard.
+pub const no_message = "I did not hear a message. Goodbye.";
+/// Said when nothing is written down and no agent took the call.
+pub const nobody_now = "Nobody can take your call right now. Please call again later. Goodbye.";
+
+/// The first thing said in every call that is answered. The tool says it,
+/// whole. `name` is the owner's, or null when the file says name = no.
+/// That notes are taken is said exactly when they are.
+pub fn answering(a: Allocator, name: ?[]const u8, notes: bool) ![]const u8 {
+    const tail = if (notes) " I can take a message, and I will write down what you say." else "";
+    if (name) |n| return std.fmt.allocPrint(a, "This is an AI assistant answering the phone for {s}.{s}", .{ n, tail });
+    return std.fmt.allocPrint(a, "This is an AI assistant answering this phone.{s}", .{tail});
+}
+
+/// The tool's own answer to "are you a robot?" in a call that came in.
+pub fn yesAiAnswering(a: Allocator, name: ?[]const u8) ![]const u8 {
+    if (name) |n| return std.fmt.allocPrint(a, "Yes, I am an AI assistant answering the phone for {s}.", .{n});
+    return "Yes, I am an AI assistant.";
+}
+
+/// Who is calling, as far as the caller id says. It can be forged.
+pub const Caller = union(enum) {
+    /// In international form, as +38610000101.
+    number: []const u8,
+    /// Digits in a national form (a leading 0): nobody's number here.
+    local: []const u8,
+    /// No number: withheld, or not a phone number at all.
+    withheld,
+};
+
+const no_number_names = [_][]const u8{ "anonymous", "unavailable", "restricted", "private", "unknown" };
+
+/// `user` and `host` are those of the address the provider named as the
+/// caller's; `private` is whether the caller asked for privacy.
+pub fn caller(a: Allocator, user: []const u8, host: []const u8, private: bool) !Caller {
+    if (private or std.ascii.eqlIgnoreCase(host, "anonymous.invalid")) return .withheld;
+    const end = std.mem.indexOfScalar(u8, user, ';') orelse user.len;
+    const raw = std.mem.trim(u8, user[0..end], " \t");
+    if (raw.len == 0 or raw.len > 40) return .withheld;
+    for (no_number_names) |n| if (std.ascii.eqlIgnoreCase(raw, n)) return .withheld;
+    var o: std.ArrayList(u8) = .empty;
+    var plus = false;
+    for (raw, 0..) |c, i| switch (c) {
+        ' ', '-', '(', ')', '.' => {},
+        '+' => if (i == 0) {
+            plus = true;
+        } else return .withheld,
+        '0'...'9' => try o.append(a, c),
+        else => return .withheld,
+    };
+    var digits: []const u8 = o.items;
+    var international = plus;
+    if (!plus and std.mem.startsWith(u8, digits, "00")) {
+        digits = digits[2..];
+        international = true;
+    }
+    if (digits.len == 0 or digits.len > 15) return .withheld;
+    if (digits[0] == '0') return if (international) .withheld else .{ .local = digits };
+    return .{ .number = try std.fmt.allocPrint(a, "+{s}", .{digits}) };
+}
+
+/// Whether a Privacy header asks that the caller not be named (RFC 3323:
+/// user, header; RFC 3325: id).
+pub fn privacyAsked(value: []const u8) bool {
+    var it = std.mem.tokenizeAny(u8, value, "; \t,");
+    while (it.next()) |t| {
+        if (std.ascii.eqlIgnoreCase(t, "id") or std.ascii.eqlIgnoreCase(t, "user") or std.ascii.eqlIgnoreCase(t, "header")) return true;
+    }
+    return false;
+}
+
+/// "08:00" as 480, "24:00" as 1440; null for anything else.
+pub fn clockMinutes(s: []const u8) ?u16 {
+    if (s.len != 5 or s[2] != ':') return null;
+    const h = std.fmt.parseInt(u16, s[0..2], 10) catch return null;
+    const m = std.fmt.parseInt(u16, s[3..5], 10) catch return null;
+    if (m > 59 or h > 24 or (h == 24 and m != 0)) return null;
+    return h * 60 + m;
+}
+
+/// Whether `now_ms` is within the hours `from_min` to `to_min` (minutes
+/// of the day) on a clock `offset_min` ahead of UTC. Hours that end
+/// before they start pass midnight.
+pub fn withinHours(now_ms: i64, from_min: u16, to_min: u16, offset_min: i32) bool {
+    const m: i64 = @mod(@divFloor(now_ms, 60_000) + offset_min, 24 * 60);
+    if (from_min <= to_min) return m >= from_min and m < to_min;
+    return m >= from_min or m < to_min;
+}
+
+/// Whose calls are answered.
+pub const Who = enum { everyone, contacts, not_blocked };
+
+/// Why a call was not answered. For the log; the caller is told nothing.
+pub const Why = enum {
+    hours,
+    no_number,
+    not_contact,
+    blocked,
+
+    pub fn text(w: Why) []const u8 {
+        return switch (w) {
+            .hours => "outside the hours",
+            .no_number => "no caller id",
+            .not_contact => "not a contact",
+            .blocked => "blocked",
+        };
+    }
+};
+
+pub const Verdict = union(enum) { answer, refuse: Why };
+
+pub const Question = struct {
+    in_hours: bool,
+    who: Who,
+    /// The file's `anonymous`: a caller with no number is answered too.
+    anonymous: bool,
+    /// The caller id is a number, in whatever form.
+    has_number: bool,
+    /// That number is a listed contact's.
+    listed: bool,
+    /// That number is on the blocked list.
+    blocked: bool,
+};
+
+/// The owner's rules for a call that is ringing: the hours first, then
+/// the number, then the list.
+pub fn verdict(q: Question) Verdict {
+    if (!q.in_hours) return .{ .refuse = .hours };
+    if (!q.has_number) {
+        // nobody without a number is a contact
+        if (!q.anonymous or q.who == .contacts) return .{ .refuse = .no_number };
+        return .answer;
+    }
+    return switch (q.who) {
+        .everyone => .answer,
+        .contacts => if (!q.listed) .{ .refuse = .not_contact } else if (q.blocked) .{ .refuse = .blocked } else .answer,
+        .not_blocked => if (q.blocked) .{ .refuse = .blocked } else .answer,
+    };
+}
+
+/// Why a line may not be said in a call that came in, or null: it has one
+/// of the owner's numbers in it (as digits, however they are spaced), or
+/// the owner's name when `hidden_name` is given.
+pub fn leaks(said: []const u8, hidden_name: ?[]const u8, numbers: []const []const u8) ?[]const u8 {
+    var buf: [max_say_bytes]u8 = undefined;
+    var n: usize = 0;
+    for (said) |c| if (std.ascii.isDigit(c) and n < buf.len) {
+        buf[n] = c;
+        n += 1;
+    };
+    for (numbers) |num| {
+        // the last eight digits: the number without its country code, more or less
+        const digits = std.mem.trimStart(u8, num, "+");
+        if (digits.len < 6) continue;
+        const tail = digits[digits.len - @min(digits.len, 8) ..];
+        if (std.mem.indexOf(u8, buf[0..n], tail) != null) return "it has the owner's number in it, and a caller is not given that";
+    }
+    if (hidden_name) |name| {
+        if (name.len > 0 and std.ascii.findIgnoreCase(said, name) != null) return "it has the owner's name in it, and the file says callers are not given that";
+    }
+    return null;
+}
+
+
 const testing = std.testing;
 
 test "rule_1_the_opening_is_one_fixed_text_with_the_owners_name_and_number" {
@@ -422,4 +592,146 @@ test "what_may_be_said_and_how_what_was_heard_is_shown" {
     const long = try shown(a, &@as([3000]u8, @splat('x')));
     try testing.expect(long.len < 1010 and std.mem.endsWith(u8, long, "…\""));
     try testing.expectEqualStrings("\"(not text)\"", try shown(a, &.{ 0xff, 0xfe }));
+}
+
+// ---- calls coming in ----
+
+test "the_opening_of_an_answered_call_is_fixed_and_says_an_ai_is_answering" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    try testing.expectEqualStrings("This is an AI assistant answering the phone for Example Owner. I can take a message, and I will write down what you say.", try answering(a, "Example Owner", true));
+    try testing.expectEqualStrings("This is an AI assistant answering the phone for Example Owner.", try answering(a, "Example Owner", false));
+    // the name is a setting: without it nothing of the owner's is said
+    try testing.expectEqualStrings("This is an AI assistant answering this phone. I can take a message, and I will write down what you say.", try answering(a, null, true));
+    try testing.expectEqualStrings("This is an AI assistant answering this phone.", try answering(a, null, false));
+    // the answer to "are you a robot?" does not say "calling", and not the name when it is off
+    try testing.expectEqualStrings("Yes, I am an AI assistant answering the phone for Example Owner.", try yesAiAnswering(a, "Example Owner"));
+    try testing.expectEqualStrings("Yes, I am an AI assistant.", try yesAiAnswering(a, null));
+    // none of the tool's own sentences claims to be a person
+    for ([_][]const u8{ try answering(a, "Example Owner", true), try answering(a, null, false), ask_message, message_taken, no_message, nobody_now, try yesAiAnswering(a, null) }) |s| {
+        try testing.expect(!deniesAi(s));
+        try testing.expect(unsayable(s) == null);
+    }
+}
+
+fn expectCaller(user: []const u8, host: []const u8, private: bool, want: Caller) !void {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const got = try caller(arena_state.allocator(), user, host, private);
+    const same = switch (want) {
+        .number => |n| got == .number and std.mem.eql(u8, got.number, n),
+        .local => |n| got == .local and std.mem.eql(u8, got.local, n),
+        .withheld => got == .withheld,
+    };
+    if (!same) {
+        std.debug.print("{s}@{s}: got {any}\n", .{ user, host, got });
+        return error.TestUnexpectedResult;
+    }
+}
+
+test "the_callers_number_is_read_from_what_the_provider_sent" {
+    const h = "sip.example.net";
+    try expectCaller("+38610000101", h, false, .{ .number = "+38610000101" });
+    try expectCaller("+386 1 000-01-01", h, false, .{ .number = "+38610000101" });
+    try expectCaller("0038610000101", h, false, .{ .number = "+38610000101" });
+    try expectCaller("38610000101", h, false, .{ .number = "+38610000101" });
+    try expectCaller("+38610000101;npdi", h, false, .{ .number = "+38610000101" });
+    // national form: kept as written, nobody's number
+    try expectCaller("010000101", h, false, .{ .local = "010000101" });
+    try expectCaller("0410 000 101", h, false, .{ .local = "0410000101" });
+    // no number
+    try expectCaller("", h, false, .withheld);
+    try expectCaller("anonymous", h, false, .withheld);
+    try expectCaller("Anonymous", "anonymous.invalid", false, .withheld);
+    try expectCaller("+38610000101", "anonymous.invalid", false, .withheld);
+    try expectCaller("unavailable", h, false, .withheld);
+    try expectCaller("Restricted", h, false, .withheld);
+    try expectCaller("alice", h, false, .withheld);
+    try expectCaller("+3861000010100000", h, false, .withheld);
+    try expectCaller("+0386", h, false, .withheld);
+    try expectCaller("00", h, false, .withheld);
+    try expectCaller("+38610000101\r\nX: y", h, false, .withheld);
+    // the caller asked for privacy: the number is not used though it came
+    try expectCaller("+38610000101", h, true, .withheld);
+    try testing.expect(privacyAsked("id"));
+    try testing.expect(privacyAsked("user; critical"));
+    try testing.expect(privacyAsked("header;id"));
+    try testing.expect(!privacyAsked("none"));
+    try testing.expect(!privacyAsked(""));
+}
+
+test "hours_are_read_on_a_fixed_offset_and_may_pass_midnight" {
+    const at = struct {
+        fn ms(comptime hh: i64, comptime mm: i64) i64 {
+            // 2026-12-03 is day 20790 since 1970
+            return (20790 * 24 * 60 + hh * 60 + mm) * 60_000;
+        }
+    };
+    // 08:00 to 20:00 UTC
+    try testing.expect(withinHours(at.ms(8, 0), 480, 1200, 0));
+    try testing.expect(withinHours(at.ms(19, 59), 480, 1200, 0));
+    try testing.expect(!withinHours(at.ms(20, 0), 480, 1200, 0));
+    try testing.expect(!withinHours(at.ms(7, 59), 480, 1200, 0));
+    // the same hours on a clock one hour ahead of UTC
+    try testing.expect(withinHours(at.ms(7, 0), 480, 1200, 60));
+    try testing.expect(!withinHours(at.ms(19, 0), 480, 1200, 60));
+    // and one five and a half hours behind
+    try testing.expect(withinHours(at.ms(13, 30), 480, 1200, -330));
+    try testing.expect(!withinHours(at.ms(13, 29), 480, 1200, -330));
+    // past midnight: 22:00 to 06:00
+    try testing.expect(withinHours(at.ms(23, 0), 1320, 360, 0));
+    try testing.expect(withinHours(at.ms(5, 59), 1320, 360, 0));
+    try testing.expect(!withinHours(at.ms(6, 0), 1320, 360, 0));
+    try testing.expect(!withinHours(at.ms(12, 0), 1320, 360, 0));
+    // the whole day
+    try testing.expect(withinHours(at.ms(0, 0), 0, 1440, 0));
+    try testing.expect(withinHours(at.ms(23, 59), 0, 1440, 120));
+    try testing.expectEqual(@as(?u16, 480), clockMinutes("08:00"));
+    try testing.expectEqual(@as(?u16, 1440), clockMinutes("24:00"));
+    try testing.expectEqual(@as(?u16, 1439), clockMinutes("23:59"));
+    try testing.expect(clockMinutes("24:01") == null);
+    try testing.expect(clockMinutes("8:00") == null);
+    try testing.expect(clockMinutes("08:60") == null);
+    try testing.expect(clockMinutes("0800") == null);
+}
+
+test "who_is_answered_hours_first_then_the_number_then_the_list" {
+    const V = Verdict;
+    const yes: V = .answer;
+    const Q = Question;
+    // outside the hours nobody is answered, whoever it is
+    try testing.expectEqual(V{ .refuse = .hours }, verdict(Q{ .in_hours = false, .who = .everyone, .anonymous = true, .has_number = true, .listed = true, .blocked = false }));
+    // no number: only with anonymous = yes
+    try testing.expectEqual(V{ .refuse = .no_number }, verdict(Q{ .in_hours = true, .who = .everyone, .anonymous = false, .has_number = false, .listed = false, .blocked = false }));
+    try testing.expectEqual(yes, verdict(Q{ .in_hours = true, .who = .everyone, .anonymous = true, .has_number = false, .listed = false, .blocked = false }));
+    try testing.expectEqual(yes, verdict(Q{ .in_hours = true, .who = .not_blocked, .anonymous = true, .has_number = false, .listed = false, .blocked = false }));
+    try testing.expectEqual(V{ .refuse = .no_number }, verdict(Q{ .in_hours = true, .who = .contacts, .anonymous = true, .has_number = false, .listed = false, .blocked = false }));
+    // everyone: the blocked list is not looked at
+    try testing.expectEqual(yes, verdict(Q{ .in_hours = true, .who = .everyone, .anonymous = false, .has_number = true, .listed = false, .blocked = true }));
+    // contacts: listed, and not on the blocked list
+    try testing.expectEqual(yes, verdict(Q{ .in_hours = true, .who = .contacts, .anonymous = false, .has_number = true, .listed = true, .blocked = false }));
+    try testing.expectEqual(V{ .refuse = .not_contact }, verdict(Q{ .in_hours = true, .who = .contacts, .anonymous = false, .has_number = true, .listed = false, .blocked = false }));
+    try testing.expectEqual(V{ .refuse = .blocked }, verdict(Q{ .in_hours = true, .who = .contacts, .anonymous = false, .has_number = true, .listed = true, .blocked = true }));
+    // everyone but the blocked list
+    try testing.expectEqual(yes, verdict(Q{ .in_hours = true, .who = .not_blocked, .anonymous = false, .has_number = true, .listed = false, .blocked = false }));
+    try testing.expectEqual(V{ .refuse = .blocked }, verdict(Q{ .in_hours = true, .who = .not_blocked, .anonymous = false, .has_number = true, .listed = false, .blocked = true }));
+    // the reason is for the log, not for the caller
+    try testing.expectEqualStrings("outside the hours", Why.hours.text());
+    try testing.expectEqualStrings("no caller id", Why.no_number.text());
+    try testing.expectEqualStrings("not a contact", Why.not_contact.text());
+    try testing.expectEqualStrings("blocked", Why.blocked.text());
+}
+
+test "a_line_in_a_call_that_came_in_may_not_give_the_owners_number_or_a_name_that_is_off" {
+    const numbers = [_][]const u8{ "+38610000199", "+38610000198" };
+    try testing.expect(leaks("I will tell them you called.", null, &numbers) == null);
+    try testing.expect(leaks("You can reach them on +38610000199.", null, &numbers) != null);
+    try testing.expect(leaks("Try 386 1 000 01 99 later.", null, &numbers) != null);
+    try testing.expect(leaks("Try 01 000-01-98 later.", null, &numbers) != null);
+    try testing.expect(leaks("Table for 4 at 8, on the 12th.", null, &numbers) == null);
+    // the name: only when the owner turned it off
+    try testing.expect(leaks("I will tell Example Owner.", null, &numbers) == null);
+    try testing.expect(leaks("I will tell example owner.", "Example Owner", &numbers) != null);
+    try testing.expect(leaks("I will pass it on.", "Example Owner", &numbers) == null);
 }

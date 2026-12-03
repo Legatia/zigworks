@@ -10,9 +10,15 @@
 //! that serves the agent places and ends the call and talks to the speech
 //! services.
 //!
-//! Not here: TCP, TLS, SRTP, REGISTER, IPv6, STUN or ICE, RTCP, DTMF, a
-//! jitter buffer. See the spec (docs/superpowers/specs,
-//! 2026-12-03-callmcp-sip-speech-design.md) for what each costs.
+//! It can also take calls: `Door` signs in at the server (REGISTER, RFC
+//! 3261 section 10) on one socket that stays open, and answers an INVITE
+//! that arrives there as section 13.3.1 says. The call then runs as one
+//! that was placed, on that socket.
+//!
+//! Not here: TCP, TLS, SRTP, IPv6, STUN or ICE, RTCP, DTMF, a jitter
+//! buffer. See the specs (docs/superpowers/specs,
+//! 2026-12-03-callmcp-sip-speech-design.md and
+//! 2026-12-03-callmcp-incoming-design.md) for what each costs.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -50,6 +56,9 @@ pub const dialog_name = "sip.json";
 
 /// T1 of RFC 3261 section 17.1.1.1.
 const t1_ms = 500;
+/// T2: the longest gap between repeats of a request that is not an INVITE,
+/// and of an answer.
+const t2_ms = 4000;
 /// After a CANCEL: how long the answer to the INVITE is waited for.
 const cancel_wait_ms = 10_000;
 /// A call that nothing ended is ended this long after its longest time.
@@ -153,15 +162,27 @@ const Wire = struct {
     via: []const u8 = "",
     trace_dir: ?Io.Dir = null,
     trace_name: []const u8 = "",
+    /// Two sockets may write the trace at once.
+    trace_lock: ?*Io.Mutex = null,
+    /// The door's socket: answers go back to where the request came from
+    /// (behind a NAT that is the one open path), and what others than
+    /// the server send is named in the trace.
+    door: bool = false,
+    /// Where the last message came from.
+    last_from: sock.Ip4 = .{ .ip = .{ 0, 0, 0, 0 }, .port = 0 },
 
     fn send(w: *const Wire, bytes: []const u8) void {
-        w.udp.sendTo(w.server, bytes) catch {};
+        w.sendTo(w.server, bytes);
+    }
+
+    fn sendTo(w: *const Wire, to: sock.Ip4, bytes: []const u8) void {
+        w.udp.sendTo(to, bytes) catch {};
         w.trace("sent", bytes);
     }
 
     /// The next SIP message from the server, within `wait_ms`. What comes
     /// from anyone else is dropped. The message points into memory of `a`.
-    fn recv(w: *const Wire, a: Allocator, wait_ms: u32) ?sipmsg.Msg {
+    fn recv(w: *Wire, a: Allocator, wait_ms: u32) ?sipmsg.Msg {
         const until = sock.nowNs(w.io) + wait_ms * ms;
         const buf = a.alloc(u8, max_datagram) catch return null;
         while (true) {
@@ -172,21 +193,35 @@ const Wire = struct {
                 _ = w.udp.wait(@intCast(left));
                 continue;
             };
-            if (!from.eqlIp(w.server)) continue;
+            if (!from.eqlIp(w.server)) {
+                if (w.door) {
+                    var note: [64]u8 = undefined;
+                    w.trace("dropped, not from the server:", std.fmt.bufPrint(&note, "{d} bytes from {d}.{d}.{d}.{d}:{d}\n", .{ n, from.ip[0], from.ip[1], from.ip[2], from.ip[3], from.port }) catch "");
+                }
+                continue;
+            }
             // an empty line or two: the other side keeping the path open
             if (std.mem.trim(u8, buf[0..n], "\r\n").len == 0) continue;
+            w.last_from = from;
             w.trace("received", buf[0..n]);
             return sipmsg.parse(a, buf[0..n]) catch continue;
         }
     }
 
     fn reply(w: *const Wire, a: Allocator, req: *const sipmsg.Msg, status: u16, reason: []const u8) void {
-        w.send(sipmsg.response(a, req, .{ .status = status, .reason = reason, .to_tag = "callmcp" }) catch return);
+        w.answer(sipmsg.response(a, req, .{ .status = status, .reason = reason, .to_tag = "callmcp" }) catch return);
+    }
+
+    /// Sends an answer to the request that was read last.
+    fn answer(w: *const Wire, bytes: []const u8) void {
+        w.sendTo(if (w.door) w.last_from else w.server, bytes);
     }
 
     fn trace(w: *const Wire, way: []const u8, bytes: []const u8) void {
         const dir = w.trace_dir orelse return;
         if (w.trace_name.len == 0) return;
+        if (w.trace_lock) |l| l.lockUncancelable(w.io);
+        defer if (w.trace_lock) |l| l.unlock(w.io);
         const f = dir.createFile(w.io, w.trace_name, .{ .truncate = false }) catch return;
         defer f.close(w.io);
         var at = f.length(w.io) catch return;
@@ -223,6 +258,13 @@ const Call = struct {
     done: std.atomic.Value(bool) = .init(false),
     in_turn: std.atomic.Value(bool) = .init(false),
     started_ns: i128 = 0,
+    /// The longest this call may last.
+    max_ms: u32 = 0,
+    /// A call that came in: it runs on the door's socket, which is not
+    /// this call's to close, and its thread keeps the door too.
+    incoming: bool = false,
+    /// This side's tag in a call that came in.
+    local_tag: []const u8 = "",
 
     mu: Io.Mutex = .init,
     // under `mu`:
@@ -236,7 +278,7 @@ const Call = struct {
 
     fn destroy(c: *Call) void {
         const gpa = c.x.gpa;
-        c.w.udp.close();
+        if (!c.incoming) c.w.udp.close();
         c.rtp_sock.close();
         for (c.queue[0..c.queued]) |t| {
             @memset(t, 0);
@@ -247,7 +289,7 @@ const Call = struct {
     }
 
     fn tooLong(c: *const Call) bool {
-        return sock.nowNs(c.x.io) - c.started_ns > c.x.s.max_ms * ms;
+        return sock.nowNs(c.x.io) - c.started_ns > c.max_ms * ms;
     }
 
     fn enqueue(c: *Call, turn: []i16) void {
@@ -318,6 +360,12 @@ const Call = struct {
 
     fn onSip(c: *Call, a: Allocator, m: *const sipmsg.Msg) void {
         const ours = std.mem.eql(u8, m.get("Call-ID") orelse "", c.d.call_id);
+        // on the door's socket, what is not this call's is the door's:
+        // answers to REGISTER, and callers who get busy
+        if (c.incoming and !ours) if (c.x.door) |*d| {
+            _ = d.service(a, &c.w, m, true);
+            return;
+        };
         if (!m.isRequest()) {
             // the answer to the INVITE again: the ACK did not arrive
             const cs = m.cseq() orelse return;
@@ -337,7 +385,7 @@ const Call = struct {
             if (sdp.parse(m.body)) |ans| {
                 c.remote = .{ .ip = ans.ip, .port = ans.port };
             } else |_| {}
-            c.w.send(sipmsg.response(a, m, .{ .status = 200, .reason = "OK", .contact = c.contact, .content_type = "application/sdp", .body = c.offer }) catch return);
+            c.w.answer(sipmsg.response(a, m, .{ .status = 200, .reason = "OK", .to_tag = if (c.incoming) c.local_tag else null, .contact = c.contact, .content_type = "application/sdp", .body = c.offer }) catch return);
             return;
         }
         if (eql(m.method, "CANCEL")) return c.w.reply(a, m, 481, "Call/Transaction Does Not Exist");
@@ -428,13 +476,15 @@ const Call = struct {
                 const m = c.w.recv(a, 0) orelse break;
                 c.onSip(a, &m);
             }
+            // the door stays signed in while its socket carries this call
+            if (c.incoming) if (x.door) |*d| d.tick(false);
             now = sock.nowNs(io);
             if (now - last_keep > keep_alive_ms * ms) {
                 // an empty line: keeps the path for signalling open through a NAT
                 c.w.udp.sendTo(c.w.server, "\r\n\r\n") catch {};
                 last_keep = now;
             }
-            if (now - c.started_ns > (@as(i128, x.s.max_ms) + grace_ms) * ms) {
+            if (now - c.started_ns > (@as(i128, c.max_ms) + grace_ms) * ms) {
                 // nothing ended a call that is past its longest time: it is ended here
                 _ = arena_state.reset(.retain_capacity);
                 bye(x, a, &c.w, &c.d);
@@ -451,6 +501,422 @@ const Call = struct {
 
 fn eql(x: []const u8, y: []const u8) bool {
     return std.mem.eql(u8, x, y);
+}
+
+// ---- calls coming in ----
+
+const Reg = enum { idle, trying, registered };
+
+/// What the door did with a message.
+const Did = enum {
+    nothing,
+    /// A new INVITE: a call is ringing.
+    ring,
+    /// The caller gave the ringing call up (CANCEL).
+    cancelled,
+};
+
+/// The INVITE that is ringing, or was just answered or refused.
+const Pending = struct {
+    /// The INVITE as it came.
+    raw: []const u8,
+    /// Where it came from: every answer goes there.
+    src: sock.Ip4,
+    branch: []const u8,
+    call_id: []const u8,
+    /// This side's tag, the same in every answer (section 8.2.6.2).
+    tag: []const u8,
+    arrived_ns: i128,
+    /// The last answer sent, for a repeated INVITE.
+    last: []const u8 = "",
+    /// A 2xx went out: a CANCEL has no effect any more (section 9.2).
+    answered: bool = false,
+    /// A refusal went out: sent again until it is acknowledged, for 32 s
+    /// at most (section 17.2.1, timers G and H).
+    refused: bool = false,
+    refused_ns: i128 = 0,
+    resend_ns: i128 = 0,
+    interval_ns: i128 = 0,
+};
+
+const Queued = struct {
+    kind: enum { busy, registered, lost },
+    seconds: u32 = 0,
+    private: bool = false,
+    user: [48]u8 = undefined,
+    user_len: usize = 0,
+    host: [64]u8 = undefined,
+    host_len: usize = 0,
+    why: [120]u8 = undefined,
+    why_len: usize = 0,
+};
+
+/// Where calls come in: one UDP socket that stays open, signed in at the
+/// server. Used by one thread at a time: the one that calls `ring`, or,
+/// while a call that came in is up, that call's own.
+const Door = struct {
+    x: *Sip,
+    /// The door's own strings.
+    arena: std.heap.ArenaAllocator,
+    w: Wire,
+    /// sip:USER@ADDRESS:PORT, and the same between < and >.
+    contact_uri: []const u8,
+    contact: []const u8,
+    /// <sip:USER@SERVER>: the account.
+    aor: []const u8,
+    from: []const u8,
+    /// One Call-ID for every REGISTER of this process (section 10.2).
+    call_id: []const u8,
+    reg_uri: []const u8,
+    cseq: u32 = 0,
+    /// The time asked for; raised when the server names a minimum.
+    asked_s: u32,
+    reg: Reg = .idle,
+    /// idle: when to try; registered: when to refresh.
+    next_ns: i128,
+    signed_in: bool = false,
+    told: enum { nothing, in, out } = .nothing,
+    /// The REGISTER on its way.
+    req_arena: std.heap.ArenaAllocator,
+    req: []const u8 = "",
+    with_auth: bool = false,
+    raised: bool = false,
+    began_ns: i128 = 0,
+    resend_ns: i128 = 0,
+    interval_ns: i128 = 0,
+    backoff_ms: u32 = retry_first_ms,
+    last_keep_ns: i128 = 0,
+    pending_arena: std.heap.ArenaAllocator,
+    pending: ?Pending = null,
+    /// The Call-IDs of the last callers turned away busy: a repeated
+    /// INVITE is one caller, not two.
+    turned: [4][64]u8 = undefined,
+    turned_len: [4]usize = @splat(0),
+    turned_next: usize = 0,
+    queue_lock: Io.Mutex = .init,
+    queue: [8]Queued = undefined,
+    queued: usize = 0,
+
+    const retry_first_ms = 30_000;
+    const retry_most_ms = 300_000;
+
+    fn deinit(d: *Door) void {
+        d.w.udp.close();
+        d.pending_arena.deinit();
+        d.req_arena.deinit();
+        d.arena.deinit();
+    }
+
+    fn push(d: *Door, q: Queued) void {
+        const io = d.x.io;
+        d.queue_lock.lockUncancelable(io);
+        defer d.queue_lock.unlock(io);
+        if (d.queued == d.queue.len) return;
+        d.queue[d.queued] = q;
+        d.queued += 1;
+    }
+
+    fn pop(d: *Door, a: Allocator) ?carrier_mod.Event {
+        const io = d.x.io;
+        d.queue_lock.lockUncancelable(io);
+        defer d.queue_lock.unlock(io);
+        if (d.queued == 0) return null;
+        const q = d.queue[0];
+        std.mem.copyForwards(Queued, d.queue[0 .. d.queue.len - 1], d.queue[1..]);
+        d.queued -= 1;
+        return switch (q.kind) {
+            .registered => .{ .registered = q.seconds },
+            .lost => .{ .lost = a.dupe(u8, q.why[0..q.why_len]) catch "" },
+            .busy => .{ .busy = .{ .user = a.dupe(u8, q.user[0..q.user_len]) catch "", .host = a.dupe(u8, q.host[0..q.host_len]) catch "", .private = q.private } },
+        };
+    }
+
+    // -- signing in --
+
+    /// Sends a REGISTER for our one Contact, to be kept `expires` seconds
+    /// (0 removes it), and waits for the answer in `tick` and `service`.
+    fn register(d: *Door, expires: u32, auth: ?sipmsg.Header) void {
+        _ = d.req_arena.reset(.retain_capacity);
+        const ra = d.req_arena.allocator();
+        d.cseq += 1;
+        d.req = sipmsg.request(ra, .{ .method = "REGISTER", .uri = d.reg_uri, .via = d.w.via, .branch = d.x.token(ra, 8) catch return, .from = d.from, .to = d.aor, .call_id = d.call_id, .cseq = d.cseq, .contact = d.contact, .expires = expires, .auth = auth, .agent = d.x.s.agent }) catch return;
+        d.w.send(d.req);
+        d.reg = .trying;
+        d.with_auth = auth != null;
+        d.began_ns = sock.nowNs(d.x.io);
+        d.interval_ns = t1_ms * ms;
+        d.resend_ns = d.began_ns + d.interval_ns;
+    }
+
+    fn failed(d: *Door, why: []const u8) void {
+        d.reg = .idle;
+        d.signed_in = false;
+        // section 10.2.7: not again at once
+        d.next_ns = sock.nowNs(d.x.io) + d.backoff_ms * ms;
+        d.backoff_ms = @min(2 * d.backoff_ms, retry_most_ms);
+        if (d.told == .out) return;
+        d.told = .out;
+        var q: Queued = .{ .kind = .lost };
+        q.why_len = @min(why.len, q.why.len);
+        @memcpy(q.why[0..q.why_len], why[0..q.why_len]);
+        d.push(q);
+    }
+
+    /// The answer to our REGISTER.
+    fn registered(d: *Door, a: Allocator, m: *const sipmsg.Msg) void {
+        const cs = m.cseq() orelse return;
+        if (d.reg != .trying or cs.n != d.cseq or !eql(cs.method, "REGISTER") or !eql(m.get("Call-ID") orelse "", d.call_id) or m.status < 200) return;
+        switch (m.status) {
+            200...299 => {
+                // sections 10.2.4 and 10.3: the time is the server's to choose
+                const got = (sipmsg.granted(a, m, d.contact_uri) catch null) orelse d.asked_s;
+                if (got == 0) return d.failed("the SIP server did not keep the registration");
+                d.reg = .registered;
+                d.signed_in = true;
+                d.backoff_ms = retry_first_ms;
+                // refreshed at half the time, so that one lost refresh costs nothing
+                d.next_ns = sock.nowNs(d.x.io) + @as(i128, got) * 500 * ms;
+                if (d.told == .in) return;
+                d.told = .in;
+                d.push(.{ .kind = .registered, .seconds = got });
+            },
+            401, 407 => {
+                if (d.with_auth) return d.failed(carrier_mod.problem(error.SipAuthFailed));
+                const got = (credentials(d.x, a, m, "REGISTER", d.reg_uri) catch null) orelse return d.failed(carrier_mod.problem(error.SipAuthUnsupported));
+                d.register(d.asked_s, got);
+            },
+            423 => {
+                // section 10.2.8: once more, with the least time the server takes
+                const least = sipmsg.headerSeconds(m, "Min-Expires") orelse return d.failed("the SIP server refused the registration (423)");
+                if (d.raised or least <= d.asked_s) return d.failed("the SIP server refused the registration (423)");
+                d.raised = true;
+                d.asked_s = @min(least, 7200);
+                d.register(d.asked_s, null);
+            },
+            403 => d.failed("the SIP server refused to sign callmcp in (403)"),
+            404 => d.failed("the SIP server does not know the account (404)"),
+            else => d.failed("the SIP server refused to sign callmcp in"),
+        }
+    }
+
+    /// What time does by itself: the registration is sent, repeated and
+    /// refreshed; a refusal is repeated until it is acknowledged; and,
+    /// with `keep`, an empty line keeps a NAT's path open.
+    fn tick(d: *Door, keep: bool) void {
+        const now = sock.nowNs(d.x.io);
+        switch (d.reg) {
+            .idle, .registered => if (now >= d.next_ns) {
+                d.raised = false;
+                d.register(d.asked_s, null);
+            },
+            .trying => if (now - d.began_ns >= 64 * t1_ms * ms) {
+                d.failed("the SIP server did not answer");
+            } else if (now >= d.resend_ns) {
+                // section 17.1.2.2: 0.5 s, 1 s, 2 s, 4 s, 4 s ...
+                d.w.send(d.req);
+                d.interval_ns = @min(2 * d.interval_ns, t2_ms * ms);
+                d.resend_ns = now + d.interval_ns;
+            },
+        }
+        if (d.pending) |*p| if (p.refused) {
+            if (now - p.refused_ns >= 64 * t1_ms * ms) {
+                d.pending = null;
+            } else if (now >= p.resend_ns) {
+                d.w.sendTo(p.src, p.last);
+                p.interval_ns = @min(2 * p.interval_ns, t2_ms * ms);
+                p.resend_ns = now + p.interval_ns;
+            }
+        };
+        if (keep and now - d.last_keep_ns > keep_alive_ms * ms) {
+            d.w.udp.sendTo(d.w.server, "\r\n\r\n") catch {};
+            d.last_keep_ns = now;
+        }
+    }
+
+    /// Takes our Contact off the server (Expires: 0, section 10.2.2) and
+    /// waits about three seconds for that. Never `Contact: *`: that would
+    /// sign the owner's own phone out too.
+    fn signOut(d: *Door, a: Allocator) void {
+        if (!d.signed_in and d.reg != .trying) return;
+        var auth: ?sipmsg.Header = null;
+        var round: usize = 0;
+        while (round < 2) : (round += 1) {
+            d.register(0, auth);
+            const got: sipmsg.Msg = sent: for ([_]u32{ t1_ms, 2 * t1_ms }, 0..) |wait, n| {
+                if (n > 0) d.w.send(d.req);
+                const until = sock.nowNs(d.x.io) + wait * ms;
+                while (true) {
+                    const left = @divFloor(until - sock.nowNs(d.x.io), ms);
+                    if (left <= 0) break;
+                    const m = d.w.recv(a, @intCast(left)) orelse break;
+                    if (m.isRequest()) {
+                        // a call that arrives as callmcp goes away is not taken
+                        if (!eql(m.method, "ACK")) d.w.reply(a, &m, if (eql(m.method, "OPTIONS")) 200 else 480, if (eql(m.method, "OPTIONS")) "OK" else "Temporarily Unavailable");
+                        continue;
+                    }
+                    const cs = m.cseq() orelse continue;
+                    if (cs.n == d.cseq and eql(cs.method, "REGISTER") and m.status >= 200) break :sent m;
+                }
+            } else break;
+            if ((got.status != 401 and got.status != 407) or round > 0) break;
+            auth = (credentials(d.x, a, &got, "REGISTER", d.reg_uri) catch null) orelse break;
+        }
+        d.reg = .idle;
+        d.signed_in = false;
+        d.next_ns = std.math.maxInt(i64);
+    }
+
+    // -- an INVITE --
+
+    fn reason(status: u16) []const u8 {
+        return switch (status) {
+            180 => "Ringing",
+            200 => "OK",
+            486 => "Busy Here",
+            487 => "Request Terminated",
+            488 => "Not Acceptable Here",
+            else => "Temporarily Unavailable",
+        };
+    }
+
+    /// Refuses the INVITE that is ringing. The refusal is kept and sent
+    /// again until its ACK comes.
+    fn refuse(d: *Door, status: u16) void {
+        const p = &(d.pending orelse return);
+        if (p.answered or p.refused) return;
+        const pa = d.pending_arena.allocator();
+        const inv = sipmsg.parse(pa, p.raw) catch return;
+        p.last = sipmsg.response(pa, &inv, .{ .status = status, .reason = reason(status), .to_tag = p.tag }) catch return;
+        d.w.sendTo(p.src, p.last);
+        p.refused = true;
+        p.refused_ns = sock.nowNs(d.x.io);
+        p.interval_ns = t1_ms * ms;
+        p.resend_ns = p.refused_ns + p.interval_ns;
+    }
+
+    /// The caller id of the INVITE that is ringing: P-Asserted-Identity
+    /// when the provider gave one (RFC 3325), else From.
+    fn caller(d: *Door, a: Allocator, m: *const sipmsg.Msg) carrier_mod.Ring {
+        _ = d;
+        const named = m.get("P-Asserted-Identity") orelse m.get("From") orelse "";
+        const first = named[0 .. firstComma(named) orelse named.len];
+        const uri = sipmsg.uriOf(first);
+        return .{
+            .user = a.dupe(u8, sipmsg.userOf(uri)) catch "",
+            .host = a.dupe(u8, sipmsg.hostOf(uri)) catch "",
+            .private = if (m.get("Privacy")) |v| @import("rules.zig").privacyAsked(v) else false,
+        };
+    }
+
+    fn firstComma(v: []const u8) ?usize {
+        var angle = false;
+        var quote = false;
+        for (v, 0..) |c, i| {
+            if (c == '"') quote = !quote else if (!quote and c == '<') angle = true else if (!quote and c == '>') angle = false else if (c == ',' and !quote and !angle) return i;
+        }
+        return null;
+    }
+
+    fn turnedBefore(d: *Door, call_id: []const u8) bool {
+        for (d.turned, d.turned_len) |t, n| if (n > 0 and eql(t[0..n], call_id)) return true;
+        const n = @min(call_id.len, 64);
+        @memcpy(d.turned[d.turned_next][0..n], call_id[0..n]);
+        d.turned_len[d.turned_next] = n;
+        d.turned_next = (d.turned_next + 1) % d.turned.len;
+        return false;
+    }
+
+    /// One message that arrived on the door's socket through `w` and is
+    /// not part of a call that is up. With `busy`, a new caller is turned
+    /// away with 486.
+    fn service(d: *Door, a: Allocator, w: *Wire, m: *const sipmsg.Msg, busy: bool) Did {
+        if (!m.isRequest()) {
+            d.registered(a, m);
+            return .nothing;
+        }
+        const call_id = m.get("Call-ID") orelse "";
+        const branch = sipmsg.param(m.get("Via") orelse "", "branch") orelse "";
+        const same_call = if (d.pending) |p| eql(p.call_id, call_id) else false;
+        const same = same_call and eql(d.pending.?.branch, branch);
+        if (eql(m.method, "OPTIONS")) {
+            w.reply(a, m, 200, "OK");
+        } else if (eql(m.method, "ACK")) {
+            // the refusal arrived: it need not be said again
+            if (same_call and d.pending.?.refused) d.pending = null;
+        } else if (eql(m.method, "CANCEL")) {
+            if (!same) {
+                w.reply(a, m, 481, "Call/Transaction Does Not Exist");
+            } else {
+                // section 9.2: 200 for the CANCEL, with the INVITE's tag, and 487 for the INVITE
+                const p = &d.pending.?;
+                w.answer(sipmsg.response(a, m, .{ .status = 200, .reason = "OK", .to_tag = p.tag }) catch return .nothing);
+                if (p.answered or p.refused) return .nothing;
+                d.refuse(487);
+                return .cancelled;
+            }
+        } else if (eql(m.method, "INVITE")) {
+            if (same) {
+                // the same INVITE again: the same answer again
+                if (d.pending.?.last.len > 0) w.sendTo(d.pending.?.src, d.pending.?.last);
+            } else if (sipmsg.param(m.get("To") orelse "", "tag") != null) {
+                w.reply(a, m, 481, "Call/Transaction Does Not Exist");
+            } else if (busy or (d.pending != null and !d.pending.?.refused)) {
+                // one call at a time (section 13.3.1.3)
+                w.answer(sipmsg.response(a, m, .{ .status = 486, .reason = "Busy Here", .to_tag = d.x.token(a, 6) catch "callmcp" }) catch return .nothing);
+                if (d.turnedBefore(call_id)) return .nothing;
+                const r = d.caller(a, m);
+                var q: Queued = .{ .kind = .busy, .private = r.private };
+                q.user_len = @min(r.user.len, q.user.len);
+                @memcpy(q.user[0..q.user_len], r.user[0..q.user_len]);
+                q.host_len = @min(r.host.len, q.host.len);
+                @memcpy(q.host[0..q.host_len], r.host[0..q.host_len]);
+                d.push(q);
+            } else {
+                if (call_id.len == 0 or branch.len == 0 or !sipmsg.clean(call_id)) {
+                    w.reply(a, m, 400, "Bad Request");
+                    return .nothing;
+                }
+                return .ring;
+            }
+        } else if (eql(m.method, "BYE")) {
+            w.reply(a, m, 481, "Call/Transaction Does Not Exist");
+        } else {
+            w.reply(a, m, 501, "Not Implemented");
+        }
+        return .nothing;
+    }
+
+    /// Keeps the INVITE in `raw` as the one that is ringing.
+    fn hold(d: *Door, raw: []const u8, src: sock.Ip4) !*Pending {
+        d.pending = null;
+        _ = d.pending_arena.reset(.retain_capacity);
+        const pa = d.pending_arena.allocator();
+        const own = try pa.dupe(u8, raw);
+        const m = sipmsg.parse(pa, own) catch return error.NotSip;
+        d.pending = .{
+            .raw = own,
+            .src = src,
+            .branch = try pa.dupe(u8, sipmsg.param(m.get("Via") orelse "", "branch") orelse ""),
+            .call_id = try pa.dupe(u8, m.get("Call-ID") orelse ""),
+            .tag = try d.x.token(pa, 6),
+            .arrived_ns = sock.nowNs(d.x.io),
+        };
+        return &d.pending.?;
+    }
+};
+
+/// A SIP message as text again, to keep it: a message is read in place,
+/// and its place is gone with the next one.
+fn rawOf(a: Allocator, m: *const sipmsg.Msg) ![]u8 {
+    var o: std.ArrayList(u8) = .empty;
+    try o.print(a, "{s} {s} SIP/2.0\r\n", .{ m.method, m.uri });
+    for (m.headers) |h| {
+        if (std.ascii.eqlIgnoreCase(h.name, "Content-Length")) continue;
+        try o.print(a, "{s}: {s}\r\n", .{ h.name, h.value });
+    }
+    try o.print(a, "Content-Length: {d}\r\n\r\n", .{m.body.len});
+    try o.appendSlice(a, m.body);
+    return o.toOwnedSlice(a);
 }
 
 /// The credentials for `method` to `uri`, from the challenge in a 401 or
@@ -475,7 +941,7 @@ fn credentials(x: *Sip, a: Allocator, m: *const sipmsg.Msg, method: []const u8, 
 
 /// Ends the dialog: BYE, sent again after 0.5, 1 and 2 s without an
 /// answer, and once more with credentials when the server asks for them.
-fn bye(x: *Sip, a: Allocator, w: *const Wire, d: *Dialog) void {
+fn bye(x: *Sip, a: Allocator, w: *Wire, d: *Dialog) void {
     var auth: ?sipmsg.Header = null;
     var round: usize = 0;
     while (round < 2) : (round += 1) {
@@ -514,6 +980,11 @@ pub const Sip = struct {
     last_cut: ?carrier_mod.Cut = null,
     /// What the file says about the speech services, for `about`.
     speech_note: []const u8 = "",
+    /// Where calls come in, once `listen` was asked for.
+    door: ?Door = null,
+    /// A call that came in is up: its thread has the door's socket.
+    line_busy: std.atomic.Value(bool) = .init(false),
+    trace_lock: Io.Mutex = .init,
 
     pub fn init(gpa: Allocator, io: Io, s: Settings, speech: *speech_mod.Speech, dir: ?Io.Dir) Sip {
         return .{ .gpa = gpa, .io = io, .s = s, .speech = speech, .dir = dir };
@@ -525,10 +996,24 @@ pub const Sip = struct {
         var arena_state = std.heap.ArenaAllocator.init(x.gpa);
         defer arena_state.deinit();
         x.hangUp(arena_state.allocator());
+        x.leave();
+    }
+
+    /// Signs out, so that the server stops sending calls here, and
+    /// closes the door. Nothing is written into the state folder after it.
+    pub fn leave(x: *Sip) void {
+        if (x.door) |*d| {
+            var arena_state = std.heap.ArenaAllocator.init(x.gpa);
+            defer arena_state.deinit();
+            d.signOut(arena_state.allocator());
+            d.deinit();
+            x.door = null;
+        }
+        x.dir = null;
     }
 
     pub fn carrier(x: *Sip) carrier_mod.Carrier {
-        return .{ .ctx = x, .startFn = startFn, .sayFn = sayFn, .hearFn = hearFn, .endFn = endFn, .aboutFn = aboutFn, .sayWholeFn = sayWholeFn, .cutFn = cutFn, .sweepFn = sweepFn, .spoken = true };
+        return .{ .ctx = x, .startFn = startFn, .sayFn = sayFn, .hearFn = hearFn, .endFn = endFn, .aboutFn = aboutFn, .sayWholeFn = sayWholeFn, .cutFn = cutFn, .sweepFn = sweepFn, .spoken = true, .listenFn = listenFn, .ringFn = ringFn, .pickUpFn = pickUpFn, .turnAwayFn = turnAwayFn };
     }
 
     /// `n` random bytes as hex.
@@ -544,7 +1029,7 @@ pub const Sip = struct {
         errdefer udp.close();
         const ip = sock.localIpTo(server) catch return error.ConnectFailed;
         const port = udp.port() catch return error.ConnectFailed;
-        return .{ .io = x.io, .udp = udp, .server = server, .via = try std.fmt.allocPrint(a, "{d}.{d}.{d}.{d}:{d}", .{ ip[0], ip[1], ip[2], ip[3], port }), .trace_dir = x.dir, .trace_name = x.s.trace };
+        return .{ .io = x.io, .udp = udp, .server = server, .via = try std.fmt.allocPrint(a, "{d}.{d}.{d}.{d}:{d}", .{ ip[0], ip[1], ip[2], ip[3], port }), .trace_dir = x.dir, .trace_name = x.s.trace, .trace_lock = &x.trace_lock };
     }
 
     fn live(x: *Sip, id: []const u8) ?*Call {
@@ -571,7 +1056,7 @@ pub const Sip = struct {
         const audio = try x.voice(a, opening);
 
         const c = try x.gpa.create(Call);
-        c.* = .{ .x = x, .arena = std.heap.ArenaAllocator.init(x.gpa), .w = undefined, .rtp_sock = undefined };
+        c.* = .{ .x = x, .arena = std.heap.ArenaAllocator.init(x.gpa), .w = undefined, .rtp_sock = undefined, .max_ms = x.s.max_ms };
         const ca = c.arena.allocator();
         c.w = x.wire(ca) catch |e| {
             c.arena.deinit();
@@ -739,6 +1224,215 @@ pub const Sip = struct {
         }
     }
 
+    // ---- calls coming in ----
+
+    /// Opens the door: one socket, and the first REGISTER goes out with
+    /// the next `ring`.
+    fn listenFn(ctx: *anyopaque, _: Allocator, expires_s: u32) anyerror!void {
+        const x: *Sip = @ptrCast(@alignCast(ctx));
+        if (x.door != null) return;
+        if (x.s.password.len == 0) return error.SipNoSecret;
+        var arena = std.heap.ArenaAllocator.init(x.gpa);
+        errdefer arena.deinit();
+        const da = arena.allocator();
+        var w = try x.wire(da);
+        errdefer w.udp.close();
+        w.door = true;
+        const contact_uri = try std.fmt.allocPrint(da, "sip:{s}@{s}", .{ x.s.user, w.via });
+        const aor = try std.fmt.allocPrint(da, "<sip:{s}@{s}>", .{ x.s.user, x.s.server });
+        const local = w.via[0 .. std.mem.indexOfScalar(u8, w.via, ':') orelse w.via.len];
+        const now = sock.nowNs(x.io);
+        x.door = .{
+            .x = x,
+            .arena = arena,
+            .w = w,
+            .contact_uri = contact_uri,
+            .contact = try std.fmt.allocPrint(da, "<{s}>", .{contact_uri}),
+            .aor = aor,
+            .from = try std.fmt.allocPrint(da, "{s};tag={s}", .{ aor, try x.token(da, 6) }),
+            .call_id = try std.fmt.allocPrint(da, "{s}@{s}", .{ try x.token(da, 12), local }),
+            .reg_uri = try std.fmt.allocPrint(da, "sip:{s}", .{x.s.server}),
+            .asked_s = expires_s,
+            .next_ns = now,
+            .last_keep_ns = now,
+            .req_arena = std.heap.ArenaAllocator.init(x.gpa),
+            .pending_arena = std.heap.ArenaAllocator.init(x.gpa),
+        };
+    }
+
+    /// Waits at most `wait_ms` for a call or for news of the
+    /// registration, which is also kept up here.
+    fn ringFn(ctx: *anyopaque, a: Allocator, wait_ms: u32) ?carrier_mod.Event {
+        const x: *Sip = @ptrCast(@alignCast(ctx));
+        const d = &(x.door orelse return null);
+        if (x.line_busy.load(.acquire)) {
+            // a call that came in is up: its thread has the socket
+            x.io.sleep(.fromMilliseconds(@min(wait_ms, 100)), .awake) catch {};
+            return d.pop(a);
+        }
+        const until = sock.nowNs(x.io) + wait_ms * ms;
+        while (true) {
+            d.tick(true);
+            if (d.pop(a)) |e| return e;
+            const left = @divFloor(until - sock.nowNs(x.io), ms);
+            if (left <= 0) return null;
+            const m = d.w.recv(a, @intCast(@min(left, 100))) orelse continue;
+            if (d.service(a, &d.w, &m, false) != .ring) continue;
+            _ = d.hold(rawOf(a, &m) catch continue, d.w.last_from) catch continue;
+            return .{ .ring = d.caller(a, &m) };
+        }
+    }
+
+    fn turnAwayFn(ctx: *anyopaque, _: Allocator, status: u16) void {
+        const x: *Sip = @ptrCast(@alignCast(ctx));
+        if (x.door) |*d| d.refuse(status);
+    }
+
+    /// Answers the INVITE that is ringing (RFC 3261 section 13.3.1): 180,
+    /// the delay, 200 with the session, the ACK, then the opening.
+    fn pickUpFn(ctx: *anyopaque, a: Allocator, how: carrier_mod.PickUp) anyerror![]const u8 {
+        const x: *Sip = @ptrCast(@alignCast(ctx));
+        const d = &(x.door orelse return error.CarrierRefused);
+        const p = &(d.pending orelse return error.CallerGaveUp);
+        if (p.refused or p.answered) return error.CallerGaveUp;
+        if (x.call != null) {
+            d.refuse(486);
+            return error.CarrierRefused;
+        }
+        const pa = d.pending_arena.allocator();
+        const inv = sipmsg.parse(pa, p.raw) catch return error.CallerGaveUp;
+        // ringing: with our tag and Contact, and no session yet
+        p.last = try sipmsg.response(pa, &inv, .{ .status = 180, .reason = "Ringing", .to_tag = p.tag, .contact = d.contact });
+        d.w.sendTo(p.src, p.last);
+        // The opening's sound first: a call is not answered into silence.
+        const audio = x.voice(a, how.opening) catch |e| {
+            d.refuse(480);
+            return e;
+        };
+        const theirs = sdp.parse(inv.body) catch {
+            // no session offered, or none this side can use (13.3.1.3)
+            d.refuse(488);
+            return error.NoOffer;
+        };
+
+        var scratch = std.heap.ArenaAllocator.init(x.gpa);
+        defer scratch.deinit();
+        const sa = scratch.allocator();
+        // it rings, so that the owner's own phone can be picked up first
+        const answer_ns = p.arrived_ns + how.delay_ms * ms;
+        // section 13.3.1 step 1: an INVITE may say how long it is good for
+        const expire_ns: ?i128 = if (sipmsg.headerSeconds(&inv, "Expires")) |n| p.arrived_ns + @as(i128, n) * 1000 * ms else null;
+        while (true) {
+            _ = scratch.reset(.retain_capacity);
+            const now = sock.nowNs(x.io);
+            if (expire_ns) |at| if (now >= at and at <= answer_ns) {
+                d.refuse(487);
+                return error.CallerGaveUp;
+            };
+            if (now >= answer_ns) break;
+            d.tick(true);
+            const m = d.w.recv(sa, @intCast(@min(100, @max(1, @divFloor(answer_ns - now, ms))))) orelse continue;
+            if (d.service(sa, &d.w, &m, true) == .cancelled) return error.CallerGaveUp;
+        }
+
+        const c = try x.gpa.create(Call);
+        c.* = .{ .x = x, .arena = std.heap.ArenaAllocator.init(x.gpa), .w = d.w, .rtp_sock = undefined, .incoming = true, .max_ms = how.max_ms };
+        const ca = c.arena.allocator();
+        c.rtp_sock = sock.Udp.open() catch {
+            c.arena.deinit();
+            x.gpa.destroy(c);
+            d.refuse(480);
+            return error.ConnectFailed;
+        };
+        errdefer c.destroy();
+        c.id = try std.fmt.allocPrint(ca, "i{s}", .{try x.token(ca, 6)});
+        c.contact = d.contact;
+        c.local_tag = try ca.dupe(u8, p.tag);
+        const local = d.w.via[0 .. std.mem.indexOfScalar(u8, d.w.via, ':') orelse d.w.via.len];
+        var session: [6]u8 = undefined;
+        x.io.random(&session);
+        // RFC 3264 section 6: PCMU only, and the offer's own time
+        c.offer = try sdp.answerTo(ca, inv.body, sdp.ip4(local) orelse return error.ConnectFailed, c.rtp_sock.port() catch return error.ConnectFailed, std.mem.readInt(u48, &session, .big));
+        // The dialog as section 12.1.1 says for the side that answers.
+        const to = inv.get("To") orelse "";
+        const their_from = inv.get("From") orelse "";
+        if (!oneLine(to) or !oneLine(their_from)) {
+            d.refuse(480);
+            return error.CallerGaveUp;
+        }
+        var target = sipmsg.uriOf(inv.get("Contact") orelse their_from);
+        if (!sipmsg.clean(target)) target = sipmsg.uriOf(their_from);
+        var routes: std.ArrayList([]const u8) = .empty;
+        for (try inv.list(sa, "Record-Route")) |r| {
+            const uri = sipmsg.uriOf(r);
+            if (sipmsg.clean(uri)) try routes.append(ca, try ca.dupe(u8, uri));
+        }
+        c.d = .{
+            .call_id = try ca.dupe(u8, p.call_id),
+            .from = if (sipmsg.param(to, "tag") == null) try std.fmt.allocPrint(ca, "{s};tag={s}", .{ to, p.tag }) else try ca.dupe(u8, to),
+            .to = try ca.dupe(u8, their_from),
+            .target = try ca.dupe(u8, if (sipmsg.clean(target)) target else "sip:invalid"),
+            .routes = routes.items,
+            .cseq = 0,
+        };
+        const invite_n = (inv.cseq() orelse sipmsg.CSeq{ .n = 0, .method = "INVITE" }).n;
+
+        // Section 13.3.1.4: the 2xx, again and again until the ACK.
+        p.last = try sipmsg.response(pa, &inv, .{ .status = 200, .reason = "OK", .to_tag = p.tag, .contact = d.contact, .record_route = true, .allow = true, .content_type = "application/sdp", .body = c.offer });
+        p.answered = true;
+        d.w.sendTo(p.src, p.last);
+        const began = sock.nowNs(x.io);
+        var interval: i128 = t1_ms * ms;
+        var resend_at = began + interval;
+        while (true) {
+            _ = scratch.reset(.retain_capacity);
+            const now = sock.nowNs(x.io);
+            if (now - began >= 64 * t1_ms * ms) {
+                // never acknowledged: the dialog stands, and is ended
+                d.pending = null;
+                bye(x, sa, &c.w, &c.d);
+                return error.NoAck;
+            }
+            if (now >= resend_at) {
+                d.w.sendTo(p.src, p.last);
+                interval = @min(2 * interval, t2_ms * ms);
+                resend_at = now + interval;
+            }
+            d.tick(true);
+            const m = d.w.recv(sa, @intCast(@min(100, @max(1, @divFloor(resend_at - now, ms))))) orelse continue;
+            const ours = m.isRequest() and eql(m.get("Call-ID") orelse "", c.d.call_id);
+            if (ours and eql(m.method, "ACK")) {
+                const cs = m.cseq() orelse continue;
+                if (cs.n == invite_n) break;
+                continue;
+            }
+            if (ours and eql(m.method, "BYE")) {
+                // answered and hung up at once
+                d.w.reply(sa, &m, 200, "OK");
+                d.pending = null;
+                return error.CallerGaveUp;
+            }
+            _ = d.service(sa, &d.w, &m, true);
+        }
+        c.remote = .{ .ip = theirs.ip, .port = theirs.port };
+        d.pending = null;
+
+        c.started_ns = sock.nowNs(x.io);
+        x.saveDialog(a, c);
+        // from here the call's own thread reads the door's socket
+        c.w.last_from = d.w.last_from;
+        x.line_busy.store(true, .release);
+        c.thread = std.Thread.spawn(.{}, Call.media, .{c}) catch {
+            x.line_busy.store(false, .release);
+            bye(x, sa, &c.w, &c.d);
+            x.forget();
+            return error.NoAudio;
+        };
+        x.call = c;
+        _ = c.say(audio, true);
+        return a.dupe(u8, c.id);
+    }
+
     fn sayFn(ctx: *anyopaque, a: Allocator, id: []const u8, text: []const u8) anyerror!void {
         const x: *Sip = @ptrCast(@alignCast(ctx));
         return x.say(a, id, text, false);
@@ -818,8 +1512,11 @@ pub const Sip = struct {
         if (c.thread) |t| t.join();
         if (c.state.load(.acquire) == up) bye(x, a, &c.w, &c.d);
         x.forget();
+        const came_in = c.incoming;
         c.destroy();
         x.call = null;
+        // the door's socket is the door's again
+        if (came_in) x.line_busy.store(false, .release);
     }
 
     fn saveDialog(x: *Sip, a: Allocator, c: *const Call) void {
@@ -839,7 +1536,7 @@ pub const Sip = struct {
         var d = (parseDialog(a, text, id) catch return) orelse return;
         defer x.forget();
         if (x.s.password.len == 0) return;
-        const w = x.wire(a) catch return;
+        var w = x.wire(a) catch return;
         defer w.udp.close();
         bye(x, a, &w, &d);
     }
@@ -849,7 +1546,7 @@ pub const Sip = struct {
     fn aboutFn(ctx: *anyopaque, a: Allocator) anyerror![]const u8 {
         const x: *Sip = @ptrCast(@alignCast(ctx));
         if (x.s.password.len == 0) return error.SipNoSecret;
-        const w = try x.wire(a);
+        var w = try x.wire(a);
         defer w.udp.close();
         const uri = try std.fmt.allocPrint(a, "sip:{s}", .{x.s.server});
         const call_id = try std.fmt.allocPrint(a, "{s}@check", .{try x.token(a, 12)});
@@ -925,4 +1622,137 @@ test "the_open_dialog_is_written_down_and_read_back" {
     try testing.expect((try parseDialog(a, "{\"id\":\"s1\",\"call_id\":\"c\",\"from\":\"f\\nX: y\",\"to\":\"t\",\"target\":\"sip:x@h\",\"cseq\":1,\"routes\":[]}", "s1")) == null);
     try testing.expect((try parseDialog(a, "{\"id\":\"s1\",\"call_id\":\"c\",\"from\":\"f\",\"to\":\"t\",\"target\":\"sip:x@h\",\"cseq\":-1,\"routes\":[]}", "s1")) == null);
     try testing.expect((try parseDialog(a, "{\"id\":\"s1\",\"call_id\":\"c\",\"from\":\"f\",\"to\":\"t\",\"target\":\"sip:x@h\",\"cseq\":1,\"routes\":[\"a b\"]}", "s1")) == null);
+}
+
+// ---- the door, against a server played by the test on 127.0.0.1 ----
+
+const Played = struct {
+    udp: sock.Udp,
+    arena: std.heap.ArenaAllocator,
+    from: sock.Ip4 = undefined,
+    events: std.ArrayList(carrier_mod.Event) = .empty,
+
+    /// The next message callmcp sent, waited for while `x` is given turns
+    /// (null: something else drives it).
+    fn next(p: *Played, x: ?*Sip) !sipmsg.Msg {
+        const a = p.arena.allocator();
+        const buf = try a.alloc(u8, 4096);
+        var tries: usize = 0;
+        while (tries < 200) : (tries += 1) {
+            if (try p.udp.recvFrom(buf, &p.from)) |n| {
+                if (std.mem.trim(u8, buf[0..n], "\r\n").len == 0) continue;
+                return sipmsg.parse(a, buf[0..n]);
+            }
+            if (x) |sip| {
+                if (sip.carrier().ring(a, 20)) |ev| p.events.append(a, ev) catch {};
+            } else _ = p.udp.wait(20);
+        }
+        return error.TestUnexpectedResult;
+    }
+
+    fn send(p: *Played, text: []const u8) !void {
+        try p.udp.sendTo(p.from, text);
+    }
+
+    fn answer(p: *Played, req: *const sipmsg.Msg, status: u16, extra: []const u8) !void {
+        const a = p.arena.allocator();
+        try p.send(try std.fmt.allocPrint(a, "SIP/2.0 {d} X\r\nVia: {s}\r\nFrom: {s}\r\nTo: {s};tag=srv\r\nCall-ID: {s}\r\nCSeq: {s}\r\n{s}Content-Length: 0\r\n\r\n", .{ status, req.get("Via").?, req.get("From").?, req.get("To").?, req.get("Call-ID").?, req.get("CSeq").?, extra }));
+    }
+};
+
+test "the_door_signs_in_with_digest_turns_a_caller_away_and_signs_out_its_own_contact" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var played: Played = .{ .udp = try sock.Udp.open(), .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer played.arena.deinit();
+    defer played.udp.close();
+    var x = Sip.init(testing.allocator, testing.io, .{ .server = "127.0.0.1", .port = try played.udp.port(), .user = "1000042", .password = "pw", .caller_id = "+38610000199" }, undefined, null);
+    defer x.deinit();
+    const c = x.carrier();
+    try testing.expect(c.answers());
+    // nothing is sent before anyone asks to be reachable
+    try testing.expect(c.ring(a, 30) == null);
+    var from: sock.Ip4 = undefined;
+    var buf: [64]u8 = undefined;
+    try testing.expect((try played.udp.recvFrom(&buf, &from)) == null);
+
+    try c.listen(a, 300);
+    // section 10.2: the server alone in the Request-URI, the account in To and From
+    const first = try played.next(&x);
+    try testing.expectEqualStrings("REGISTER", first.method);
+    try testing.expectEqualStrings("sip:127.0.0.1", first.uri);
+    try testing.expectEqualStrings("<sip:1000042@127.0.0.1>", first.get("To").?);
+    try testing.expect(std.mem.startsWith(u8, first.get("From").?, "<sip:1000042@127.0.0.1>;tag="));
+    try testing.expectEqualStrings("300", first.get("Expires").?);
+    try testing.expectEqual(@as(u32, 1), first.cseq().?.n);
+    try testing.expect(first.get("Authorization") == null);
+    const contact = first.get("Contact").?;
+    try testing.expect(std.mem.startsWith(u8, contact, "<sip:1000042@127.0.0.1:") and contact[contact.len - 1] == '>');
+    // challenged: the same Call-ID, CSeq one higher, and the right answer
+    try played.answer(&first, 401, "WWW-Authenticate: Digest realm=\"r\", nonce=\"n1\", qop=\"auth\", algorithm=MD5\r\n");
+    const second = try played.next(&x);
+    try testing.expectEqualStrings(first.get("Call-ID").?, second.get("Call-ID").?);
+    try testing.expectEqual(@as(u32, 2), second.cseq().?.n);
+    const auth = second.get("Authorization").?;
+    const cnonce_at = std.mem.indexOf(u8, auth, "cnonce=\"").? + 8;
+    const cnonce = auth[cnonce_at .. cnonce_at + std.mem.indexOfScalar(u8, auth[cnonce_at..], '"').?];
+    const want = digest.response(.{ .realm = "r", .nonce = "n1", .qop = true }, .{ .user = "1000042", .password = "pw", .method = "REGISTER", .uri = "sip:127.0.0.1", .cnonce = cnonce });
+    try testing.expect(std.mem.indexOf(u8, auth, &want) != null);
+    // granted less than was asked: that is what holds
+    try played.answer(&second, 200, try std.fmt.allocPrint(a, "Contact: <sip:someone@198.51.100.9>;expires=3600, {s};expires=120\r\n", .{contact}));
+    var told: ?u32 = null;
+    for (0..50) |_| {
+        if (c.ring(a, 20)) |ev| {
+            told = ev.registered;
+            break;
+        }
+    }
+    try testing.expectEqual(@as(?u32, 120), told);
+    try testing.expect(x.door.?.signed_in);
+    // refreshed at half the granted time
+    const until = x.door.?.next_ns - sock.nowNs(testing.io);
+    try testing.expect(until > 55_000 * ms and until <= 60_000 * ms);
+
+    // a caller: nothing is said back until the rules above have decided
+    const invite = try std.fmt.allocPrint(a, "INVITE {s} SIP/2.0\r\nVia: SIP/2.0/UDP 127.0.0.1:5060;branch=z9hG4bKin1\r\nFrom: \"Someone\" <sip:+38610000555@127.0.0.1>;tag=c7\r\nTo: <sip:1000042@127.0.0.1>\r\nCall-ID: in1@srv\r\nCSeq: 1 INVITE\r\nContact: <sip:caller@127.0.0.1>\r\nP-Asserted-Identity: <sip:+38610000556@127.0.0.1>\r\nContent-Length: 0\r\n\r\n", .{contact[1 .. contact.len - 1]});
+    try played.send(invite);
+    var rang: ?carrier_mod.Ring = null;
+    for (0..50) |_| {
+        if (c.ring(a, 20)) |ev| {
+            rang = ev.ring;
+            break;
+        }
+    }
+    // the number the provider vouches for, not the one the caller wrote
+    try testing.expectEqualStrings("+38610000556", rang.?.user);
+    try testing.expect(!rang.?.private);
+    c.turnAway(a, 480);
+    const refusal = try played.next(&x);
+    try testing.expectEqual(@as(u16, 480), refusal.status);
+    try testing.expectEqualStrings("in1@srv", refusal.get("Call-ID").?);
+    const tag = sipmsg.param(refusal.get("To").?, "tag").?;
+    // the INVITE again: the same answer again, with the same tag
+    try played.send(invite);
+    const again = try played.next(&x);
+    try testing.expectEqual(@as(u16, 480), again.status);
+    try testing.expectEqualStrings(tag, sipmsg.param(again.get("To").?, "tag").?);
+    try played.send("ACK sip:x SIP/2.0\r\nVia: SIP/2.0/UDP 127.0.0.1:5060;branch=z9hG4bKin1\r\nFrom: <sip:+38610000555@127.0.0.1>;tag=c7\r\nTo: <sip:1000042@127.0.0.1>\r\nCall-ID: in1@srv\r\nCSeq: 1 ACK\r\n\r\n");
+    for (0..10) |_| _ = c.ring(a, 10);
+    try testing.expect(x.door.?.pending == null);
+
+    // going away: our own Contact with no time left, never the star
+    const T = struct {
+        fn leave(sip: *Sip) void {
+            sip.leave();
+        }
+    };
+    const t = try std.Thread.spawn(.{}, T.leave, .{&x});
+    const out = try played.next(null);
+    try testing.expectEqualStrings("REGISTER", out.method);
+    try testing.expectEqualStrings("0", out.get("Expires").?);
+    try testing.expectEqualStrings(contact, out.get("Contact").?);
+    try played.answer(&out, 200, "");
+    t.join();
+    try testing.expect(x.door == null);
 }

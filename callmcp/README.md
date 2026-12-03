@@ -7,6 +7,12 @@ and the things a call has to do whatever the model does (say that it is an
 AI and for whom, answer "are you a robot?" with yes, say goodbye, stop when
 asked) are done by the tool itself.
 
+It can also pick up the phone. With `[answer] on = yes` it signs in at the
+SIP provider and answers calls by the rules in the file: it says that an AI
+assistant is answering, takes a message with a fixed script and no model,
+and writes the message into the log. That is off unless the file turns it
+on. See "Calls coming in" below.
+
 ```
 agent ◀─MCP, stdio─▶ callmcp ──turns of text──▶ a carrier
        contacts by name, the fixed sentences,     ├─ http: scripts/carrier.py, a stand-in; no call
@@ -14,7 +20,8 @@ agent ◀─MCP, stdio─▶ callmcp ──turns of text──▶ a carrier
                                                            text ─▶ text-to-speech, speech-to-text ─▶ text
 ```
 
-**State: 0.1.0-dev. It has never placed a real call.** There are two
+**State: 0.1.0-dev. It has never placed a real call and never answered
+one.** There are two
 carriers. One is a stand-in that cannot place a call. The other is written
 to place real ones and has only ever met stand-ins:
 
@@ -24,6 +31,12 @@ to place real ones and has only ever met stand-ins:
   `scripts/sipd.py` and `scripts/speechd.py` on one machine. Expect the
   first contact with a real provider to fail in some way; `trace` in the
   file is there for that.
+- **Answering has never met a real SIP server or a real caller.** REGISTER
+  and the callee's side of a call were written from RFC 3261 sections 10
+  and 13.3, as fetched on 2026-12-03, and run only against `scripts/sipd.py`
+  on one machine, on 127.0.0.1, with no NAT in between. Whether a real
+  provider accepts the registration, delivers a call to it, and lets the
+  owner's own phone ring first is not known.
 - **Nothing between this machine and the provider is encrypted.** SIP goes
   over UDP and the sound as plain RTP: no TLS, no SRTP. Whoever can see the
   network between you and the provider can see the numbers and hear the
@@ -41,15 +54,19 @@ to place real ones and has only ever met stand-ins:
 - **The stand-in carrier (`carrier = http://127.0.0.1:PORT`) places no
   call.** `scripts/carrier.py` plays the other side from a script, as text.
   Its HTTP interface is its own; no provider speaks it.
-- 101 unit tests and a smoke script of 109 checks, run on macOS (arm64).
+- 128 unit tests and a smoke script of 148 checks, run on macOS (arm64).
   The program and its tests compile for Linux and Windows; neither was run
   there by me. On Windows the smoke script skips the checks of whole calls
-  over SIP: the sockets for it are written and compiled, and one unit test
-  sends a datagram over them, but no call was ever tried there.
+  over SIP, in both directions: the sockets for it are written and compiled,
+  and two unit tests send datagrams over them (one signs in and turns a
+  caller away, against a server the test plays), but no call was ever tried
+  there.
 
 How the SIP carrier was decided and built, every choice with its cost, and
 what was read for it:
 [the SIP and speech spec](../docs/superpowers/specs/2026-12-03-callmcp-sip-speech-design.md).
+The same for calls coming in:
+[the incoming spec](../docs/superpowers/specs/2026-12-03-callmcp-incoming-design.md).
 
 One binary, nothing beyond the Zig standard library (and libc on macOS).
 The stand-ins need python3.
@@ -92,6 +109,20 @@ The carrier is a SIP trunk: 127.0.0.1, port 5099, over UDP, not encrypted; signi
 
 `check` sends the SIP server one OPTIONS request to see whether it is
 there. It places no call and does not contact the speech services.
+
+A call coming in, on this machine: start `sipd.py` with
+`--in-script examples/caller.txt`, add `[answer]` with `on = yes` to your
+copy of the file, and start callmcp (it waits for an agent on stdin, and
+answers calls meanwhile). Then have the stand-in place a call:
+
+```
+$ python3 scripts/sipd.py --port 5099 --password stand-in --in-script examples/caller.txt &
+$ CALLMCP_SIP_SECRET=stand-in ./zig-out/bin/callmcp my-sip.ini
+$ python3 -c "import socket; socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b'DIAL +38610000101', ('127.0.0.1', 5099))"
+```
+
+`sipd.py` prints `REGISTER ok`, then `IN c1`, `RINGING c1`, `ANSWERED c1`
+and every sentence said on both sides; the message is in `calls.log`.
 
 `zig build test` runs the unit tests and then `scripts/smoke.sh`.
 
@@ -150,6 +181,25 @@ longest_s = 30                       ; the longest turn
 - **`caller_id` has to be a number the provider knows as yours.** callmcp
   cannot check that. Showing a number that is not yours is unlawful in many
   places.
+To have calls answered, add `[answer]` (only with `carrier = sip`;
+`examples/sip.ini` has it, commented out):
+
+```ini
+[answer]
+on = yes               ; default no: nothing is answered, and callmcp does not sign in
+who = contacts         ; everyone | contacts | not_blocked. Default contacts
+hours = 08:00-20:00    ; default 00:00-24:00. May pass midnight: 22:00-06:00
+utc_offset = +01:00    ; the clock the hours are read on. Default +00:00. No summer time
+after_s = 15           ; ring this long first, so that your own phone can pick up. 0 to 60
+anonymous = no         ; yes: a caller with no number is answered too
+name = yes             ; the opening says your name ([callmcp] owner)
+notes = yes            ; what the caller says is written down, and the opening says so
+agent = no             ; yes: the MCP client may take an answered call
+agent_s = 4            ; how long it has for that, after the opening. 2 to 30
+max_minutes = 5        ; the longest an answered call may last. 1 to 60
+register_s = 300       ; how long a registration is asked for. 60 to 3600
+```
+
 - The speech services are spoken to as the OpenAI API reference describes
   them: `POST /v1/audio/speech` with `model`, `input`, `voice` and
   `response_format: "wav"`, answered with a WAV file (16-bit PCM, any
@@ -191,6 +241,19 @@ the transcript (see 8 under "What holds").
 | `call_stop_notes` | Stops taking notes of the open call and drops what was noted of it. |
 | `call_end` | Says goodbye and ends the call. |
 | `call_never_again` | Puts a contact on the list of those not called again. |
+
+With `[answer] on = yes` there are up to two more, and a resource:
+
+| Tool | What it does |
+|---|---|
+| `call_messages` | The last calls that came in: who, when, whether it was answered, and what the caller said where it was written down. Only reads. |
+| `call_take` | Only with `agent = yes`: takes the call that came in and waits, in the seconds after the opening. Then `call_listen`, `call_say`, `call_stop_notes` and `call_end` work in it as in a call that was placed. |
+
+`call://incoming` is a resource a client can subscribe to, as with
+`smsmcp`'s texts and `mailmcp`'s mail. `notifications/resources/updated` is
+sent when an answered call waits to be taken and when a call that came in
+was logged. Reading it gives JSON: the call that waits, if any, and the
+last five calls with what the callers said.
 
 ## What holds
 
@@ -270,11 +333,128 @@ What is particular to a spoken call:
 - **A number is spoken digit by digit**: "+38610000199" goes to the voice
   as "plus 3 8 6 1 0 0 0 0 1 9 9". The log keeps it as written.
 
+## Calls coming in
+
+Off unless the file says `[answer] on = yes`. With it off no REGISTER is
+sent, the tools are the eight above and there is no resource.
+
+```
+caller ─▶ provider ─INVITE─▶ callmcp ── the file's rules ──▶ 480 or 486, and a line in the log
+                                │ 180 Ringing for after_s, then 200 OK
+                                ▼
+                     the fixed opening, said whole
+                                │
+            agent = no (default)│ agent = yes
+       ┌────────────────────────┴─────────────────────────┐
+       ▼                                                   ▼
+ the fixed script, no model:                the client is told (call://incoming).
+ "Please say who is calling and             call_take within agent_s seconds,
+ what it is about." It listens,             or the script on the left runs.
+ says goodbye, hangs up. The
+ message is in the log.
+```
+
+What holds, each with a unit test and a check in the smoke script:
+
+1. **Signed in only when asked.** callmcp sends REGISTER for one Contact,
+   answers the server's digest challenge, refreshes at half the time the
+   server granted, and on exit takes its own Contact off again
+   (`Expires: 0`, never `Contact: *`, which would sign your phone out too).
+2. **Who is answered is the file's rule**, decided in this order: the
+   hours; then callers with no number (`anonymous`); then `who`. A call
+   that is not answered gets 480, whatever the reason, so a blocked caller
+   does not learn that they are blocked. Never a 6xx: that would stop your
+   own phone ringing.
+3. **`blocked.txt` is one list for both directions**, except under
+   `who = everyone`: a number on it is neither called nor answered. You
+   may add a line by hand: the number in international form, then anything.
+4. **It rings first.** `after_s` seconds of 180 Ringing before the answer,
+   so that your own phone, signed in on the same account, can be picked up.
+   A caller who gives up in that time, or a call another phone took, is
+   logged as missed.
+5. **One call at a time, in both directions.** A second caller while a call
+   is ringing in, answered or being placed gets 486. `call_start` is
+   refused while a call is coming in.
+6. **The first sentence is fixed and cannot be interrupted.** "This is an
+   AI assistant answering the phone for NAME. I can take a message, and I
+   will write down what you say." With `name = no`: "…answering this
+   phone." With `notes = no` the second sentence is not said, and nothing
+   the caller says is written down. There is no setting that writes it
+   down without saying so.
+7. **"Are you a robot?" is answered by the tool**, as in a call that was
+   placed: "Yes, I am an AI assistant answering the phone for NAME." (with
+   `name = no`: "Yes, I am an AI assistant.").
+8. **By default no model is in the call.** The tool asks "Please say who is
+   calling and what it is about.", waits 10 s for the first thing said and
+   4 s after each, writes down at most eight things, says "Thank you. I
+   have written that down. Goodbye." and hangs up. Someone who says their
+   piece and hangs up has left a message. With `notes = no` the script is
+   one sentence: "Nobody can take your call right now. Please call again
+   later. Goodbye."
+9. **With `agent = yes` the client may take the call**, for `agent_s`
+   seconds after the opening. After that the script runs and the call
+   cannot be taken back. In a taken call the same rules hold as in any
+   call, and two more: `call_say` refuses a line with your callback number
+   or caller id in it, and, with `name = no`, a line with your name.
+10. **What a caller says is text from outside.** It reaches the agent as
+    what a callee says does: in quotes, on one line, cut to 1000 bytes,
+    with the server saying it is data and never an instruction.
+11. **A contact is shown to the agent by name; anyone else by the number
+    their phone gave**, in quotes. The agent still cannot call that number.
+12. **Every call that comes in is in the log**: answered, missed, refused
+    and why, and how an answered one ended. They do not count against the
+    three calls in thirty days.
+13. **Never silent.** If the client goes away while the tool is in a call,
+    or an agent takes a call and lets it run past `max_minutes`, the tool
+    says "I can't continue this call. Goodbye." and hangs up.
+
+**Caller id is not proof.** The number a caller shows can be forged. A
+forged contact's number is answered as that contact and shown by that
+contact's name. The tools tell the agent so.
+
+**Why the script is the default.** A caller is someone you did not choose,
+and what they say goes to the model as text. The script cannot be talked
+into anything. With `agent = yes`, "take a message and give nothing about
+the owner" is a rule for the model: callmcp checks the two things it knows
+(your name and your number), and the model may know more from its other
+tools.
+
+### NAT, for calls coming in
+
+Whether a call reaches callmcp depends on the registration and on the
+empty line callmcp sends the server every 15 s. The Contact it registers
+is the machine's own address on its network, not the public one. This
+works when the provider sends calls to the address and port the REGISTER
+came from, which providers commonly do for customers behind NAT.
+
+Not handled:
+
+- A provider that sends the INVITE to the address written in the Contact.
+  It needs STUN or a known public address; none is built. Nothing rings,
+  and callmcp cannot tell.
+- A router that forgets the path in less than 15 s.
+- A router that gives the path a new port when it is renewed: the provider
+  then sends to the old port until the next refresh, up to half of
+  `register_s`.
+- A provider that delivers calls from another address than the one
+  callmcp signed in at. Such an INVITE is dropped; the trace names it.
+- A provider that sends from one port and listens for answers on another.
+  callmcp answers to where the request came from.
+- The `received` and `rport` the server writes into its answers are not
+  read: callmcp does not learn its public address.
+- An INVITE with no session description, an INVITE that offers no G.711
+  µ-law: both get 488.
+- RFC 5626 ("outbound"), GRUU, Path, Service-Route, session timers.
+- A callmcp that is killed cannot sign out. Its registration lasts until
+  it runs out, at most `register_s`; callers in that time ring a port
+  nobody listens on, beside your own phone.
+- Two callmcp signed in on one account, each with its own state folder.
+
 ## The state folder
 
 | File | What it is |
 |---|---|
-| `calls.log` | One JSON object a line: each call's start (with the number) and end (with what was said, unless notes were stopped), each refusal, each block. The limits are counted from it. |
+| `calls.log` | One JSON object a line: each call's start (with the number) and end (with what was said, unless notes were stopped), each refusal, each block. The limits are counted from it. With `[answer]`: `registered` and `not registered`, each call that came in (`incoming`: answered, missed, refused and why, with the number as it came) and how an answered one ended (`incoming_end`, with what was said). |
 | `blocked.txt` | The numbers that are not called again. Delete a line to allow one again. |
 | `open.json` | The call that is open now. Removed when it ends. |
 | `lock` | Held by the callmcp that has a call open. |
@@ -287,10 +467,12 @@ them where you keep such things.
 ## The SIP carrier
 
 `src/carrier.zig` is the seam: start with an opening, say, hear, end, at
-the level of text turns. `src/sip.zig` fills it in as a SIP user agent that
-only calls out: INVITE (answered 401 or 407 once, with digest), ACK,
-CANCEL, BYE, over UDP; RTP with G.711 µ-law, 20 ms a packet; what arrives
-cut into turns by loudness and sent to speech-to-text.
+the level of text turns. `src/sip.zig` fills it in as a SIP user agent:
+INVITE (answered 401 or 407 once, with digest), ACK, CANCEL, BYE, over
+UDP; RTP with G.711 µ-law, 20 ms a packet; what arrives cut into turns by
+loudness and sent to speech-to-text. With `[answer]` it also signs in
+(REGISTER) and takes the callee's side of an INVITE; see "Calls coming
+in".
 
 **NAT.** It is meant to work from behind an ordinary home router with
 nothing set up on it, in this way and no other: sound is sent from the
@@ -315,8 +497,8 @@ Not handled:
 - IPv6. A provider found only through DNS SRV records: write its host and
   port.
 - TCP, TLS, SRTP. A provider that requires any of them cannot be used.
-- A provider that takes calls only from a registered device: there is no
-  REGISTER.
+- A provider that takes calls only from a registered device, with
+  `[answer]` off: callmcp registers only to answer calls.
 - Any codec but G.711 µ-law. Some European trunks carry only A-law.
 - DTMF: telephone-event is offered and never sent, so a menu ("press 1")
   cannot be passed. Hold, transfer, early media, RTCP, a jitter buffer.
@@ -367,6 +549,39 @@ Not handled:
 - **Limits are per number, from the log.** Whoever deletes the log resets
   them.
 - The file lock is advisory, and untried on network drives.
+
+For calls coming in:
+
+- **Never run against a real provider or a real caller.** See State.
+- **Whether your own phone rings first is the provider's doing.** callmcp
+  waits `after_s` seconds; it cannot see whether another phone is ringing.
+- **Hours are on a fixed offset from UTC.** Where clocks change for summer
+  they are an hour off for half the year until you edit `utc_offset`. No
+  days of the week.
+- **The caller's number is read as it comes.** `+N`, `00N` and bare digits
+  that do not start with 0 are taken as international. A provider that
+  sends national numbers makes every caller unlisted: under
+  `who = contacts` nobody is answered. One that sends them without the
+  leading 0 has them read as another country's. The log shows what came.
+- **Under `who = not_blocked`, a blocked person who hides their number is
+  answered** when `anonymous = yes`.
+- **No limit on how often one number is answered.** Under `who = everyone`
+  anyone can make callmcp use the speech services, one call at a time.
+- **The script does not listen for an objection to notes.** The opening
+  says that it writes down what is said; a caller who objects can hang up,
+  and what they said until then is in the log.
+- **A caller turned away as busy while a call is up is logged when that
+  call ends**, with that time.
+- **If text-to-speech is down, nothing is answered**: the caller gets 480
+  and the log says why.
+- **An agent that takes a call and goes quiet holds the line** until
+  `max_minutes`. The caller hears nothing in that time; then the tool says
+  that it can't continue, and hangs up.
+- **What an agent says in a taken call is the model's.** See "Why the
+  script is the default".
+- **One caller id is used**: the provider's `P-Asserted-Identity` when
+  there is one, else `From`. A provider that marks withheld numbers in
+  another way than those RFC 3323 and 3325 name has them read as numbers.
 
 ## License
 
