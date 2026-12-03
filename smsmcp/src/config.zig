@@ -15,6 +15,19 @@ pub const Contact = struct {
     max_per_hour: u32 = 6,
     /// Sent as an iMessage, not a text message (Messages on a Mac only).
     imessage: bool = false,
+    /// Reached on Signal, through signal-cli, and read there only.
+    signal: bool = false,
+    /// Messages from a chat with a disappearing-message timer are shown.
+    show_disappearing: bool = false,
+};
+
+/// Where signal-cli's daemon is, on this machine: a port on 127.0.0.1 or
+/// a socket file.
+pub const SignalAt = struct {
+    port: u16 = 0,
+    socket: []const u8 = "",
+    /// The account, for a daemon that serves several; empty otherwise.
+    account: []const u8 = "",
 };
 
 pub const Config = struct {
@@ -29,14 +42,31 @@ pub const Config = struct {
     owner: ?usize = null,
     /// How many of the owner's texts are answered with a code an hour.
     owner_per_hour: u32 = 6,
+    /// signal-cli's daemon, when the file has [signal].
+    signal: ?SignalAt = null,
     pub fn contact(c: *const Config, name: []const u8) ?*const Contact {
         for (c.contacts) |*x| if (std.mem.eql(u8, x.name, name)) return x;
         return null;
     }
 
+    /// Whose text message this is. A contact on Signal is not read here:
+    /// a text message's sender can be faked.
     pub fn from(c: *const Config, sender: []const u8) ?*const Contact {
-        for (c.contacts) |*x| if (text.sameNumber(x.number, sender)) return x;
+        for (c.contacts) |*x| if (!x.signal and text.sameNumber(x.number, sender)) return x;
         return null;
+    }
+
+    /// Whose Signal message this is: the whole number as signal-cli
+    /// reports it, or nobody's.
+    pub fn fromSignal(c: *const Config, sender: []const u8) ?*const Contact {
+        for (c.contacts) |*x| if (x.signal and std.mem.eql(u8, x.number, sender)) return x;
+        return null;
+    }
+
+    /// Whether any contact is reached by text message.
+    pub fn needsPhone(c: *const Config) bool {
+        for (c.contacts) |x| if (!x.signal) return true;
+        return false;
     }
 
     pub fn index(c: *const Config, x: *const Contact) usize {
@@ -63,7 +93,24 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
     var cfg: Config = .{};
     var contacts: std.ArrayList(Contact) = .empty;
     var first_line: std.ArrayList(usize) = .empty;
+    var disappearing_line: std.ArrayList(usize) = .empty;
+    var signal_line: usize = 0;
     for (entries) |e| {
+        if (eql(e.section, "signal") and e.name.len == 0) {
+            if (signal_line == 0) signal_line = e.line;
+            if (cfg.signal == null) cfg.signal = .{};
+            const sg = &cfg.signal.?;
+            if (eql(e.key, "daemon")) {
+                sg.port = thisMachine(e.value) orelse return fail(diag, e.line, "daemon is signal-cli's daemon on this machine, written 127.0.0.1:PORT; no other host is taken");
+            } else if (eql(e.key, "socket")) {
+                if (e.value.len < 2 or e.value[0] != '/' or e.value.len > 100) return fail(diag, e.line, "socket is the daemon's socket file, by its whole path: /run/user/1000/signal-cli/socket");
+                sg.socket = e.value;
+            } else if (eql(e.key, "account")) {
+                sg.account = (try text.number(a, e.value)) orelse return fail(diag, e.line, "account is your Signal number with its country code: +48 600 100 200");
+            } else return fail(diag, e.line, try std.fmt.allocPrint(a, "[signal] has no key called {s}", .{e.key}));
+            if (sg.port != 0 and sg.socket.len > 0) return fail(diag, e.line, "[signal] has daemon and socket: one of the two");
+            continue;
+        }
         if (eql(e.section, "smsmcp") and e.name.len == 0) {
             if (eql(e.key, "gateway")) {
                 if (!std.mem.startsWith(u8, e.value, "http://") and !std.mem.startsWith(u8, e.value, "https://")) return fail(diag, e.line, "gateway is the phone's address, such as http://192.168.1.50:8080");
@@ -78,7 +125,7 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
             continue;
         }
         const is_owner = eql(e.section, "owner") and e.name.len == 0;
-        if (!is_owner and !eql(e.section, "contact")) return fail(diag, e.line, "sections are [smsmcp], [owner] and [contact NAME]");
+        if (!is_owner and !eql(e.section, "contact")) return fail(diag, e.line, "sections are [smsmcp], [signal], [owner] and [contact NAME]");
         if (!is_owner and eql(e.name, "owner")) return fail(diag, e.line, "the owner's own phone is the section [owner], not a contact");
         if (!is_owner and !word(e.name)) return fail(diag, e.line, "a contact is named in lower-case letters, digits and _: [contact mum]");
         const cname: []const u8 = if (is_owner) "owner" else e.name;
@@ -93,6 +140,7 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
             // the owner's own phone is texted without asking: it is them
             try contacts.append(a, .{ .name = cname, .number = "", .ask = !is_owner });
             try first_line.append(a, e.line);
+            try disappearing_line.append(a, 0);
             break :blk &contacts.items[contacts.items.len - 1];
         };
         if (eql(e.key, "number")) {
@@ -102,16 +150,29 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
         } else if (eql(e.key, "codes")) {
             c.show_codes = if (eql(e.value, "show")) true else if (eql(e.value, "hide")) false else return fail(diag, e.line, "codes is show or hide");
         } else if (eql(e.key, "via")) {
-            c.imessage = if (eql(e.value, "imessage")) true else if (eql(e.value, "sms")) false else return fail(diag, e.line, "via is sms or imessage");
+            if (!eql(e.value, "imessage") and !eql(e.value, "sms") and !eql(e.value, "signal")) return fail(diag, e.line, "via is sms or imessage, or signal");
+            c.imessage = eql(e.value, "imessage");
+            c.signal = eql(e.value, "signal");
+        } else if (eql(e.key, "disappearing")) {
+            c.show_disappearing = if (eql(e.value, "show")) true else if (eql(e.value, "hide")) false else return fail(diag, e.line, "disappearing is show or hide");
+            disappearing_line.items[@divExact(@intFromPtr(c) - @intFromPtr(contacts.items.ptr), @sizeOf(Contact))] = e.line;
         } else if (eql(e.key, "max_per_hour")) {
             c.max_per_hour = count(e.value, 60) orelse return fail(diag, e.line, "max_per_hour is a number from 1 to 60");
         } else return fail(diag, e.line, try std.fmt.allocPrint(a, "a contact has no key called {s}", .{e.key}));
     }
     for (contacts.items, first_line.items, 0..) |c, line, i| {
         if (c.number.len == 0) return fail(diag, line, try std.fmt.allocPrint(a, "{s} has no number", .{c.name}));
-        for (contacts.items[0..i]) |o| if (eql(o.number, c.number)) return fail(diag, line, try std.fmt.allocPrint(a, "{s} and {s} have the same number", .{ o.name, c.name }));
+        // the same person may be listed once for each channel
+        for (contacts.items[0..i]) |o| if (eql(o.number, c.number) and o.signal == c.signal) return fail(diag, line, try std.fmt.allocPrint(a, "{s} and {s} have the same number", .{ o.name, c.name }));
     }
     if (contacts.items.len == 0) return fail(diag, 0, "the file lists no contact");
+    if (cfg.signal) |sg| {
+        if (sg.port == 0 and sg.socket.len == 0) return fail(diag, signal_line, "[signal] needs daemon = 127.0.0.1:PORT or socket = PATH: where signal-cli's daemon is, on this machine");
+    }
+    for (contacts.items, first_line.items, disappearing_line.items) |c, line, dline| {
+        if (c.signal and cfg.signal == null) return fail(diag, line, try std.fmt.allocPrint(a, "{s} is via = signal, which needs a [signal] section", .{c.name}));
+        if (dline != 0 and !c.signal) return fail(diag, line, "disappearing is for a contact with via = signal");
+    }
     if (!cfg.messages) for (contacts.items, first_line.items) |c, line| {
         if (c.imessage) return fail(diag, line, try std.fmt.allocPrint(a, "{s} is via = imessage, which needs phone = messages", .{c.name}));
     };
@@ -125,6 +186,18 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
 fn fail(diag: *Diag, line: usize, what: []const u8) error{BadConfig} {
     diag.* = .{ .line = line, .what = what };
     return error.BadConfig;
+}
+
+/// The port of "127.0.0.1:PORT"; null for anything else, another
+/// spelling of this machine included.
+fn thisMachine(s: []const u8) ?u16 {
+    const host = "127.0.0.1:";
+    if (!std.mem.startsWith(u8, s, host)) return null;
+    const digits = s[host.len..];
+    if (digits.len == 0 or digits.len > 5) return null;
+    for (digits) |ch| if (!std.ascii.isDigit(ch)) return null;
+    const port = std.fmt.parseInt(u16, digits, 10) catch return null;
+    return if (port == 0) null else port;
 }
 
 fn word(s: []const u8) bool {
@@ -227,4 +300,74 @@ test "the_owners_own_phone_is_a_contact_that_is_not_asked_about" {
     try testing.expectEqualStrings("owner", c.contacts[1].name);
     try testing.expectEqual(@as(u32, 3), c.owner_per_hour);
     try testing.expectEqual(@as(?usize, null), (try parse(arena_state.allocator(), example, &d)).owner);
+}
+
+const signal_example =
+    \\[signal]
+    \\daemon = 127.0.0.1:7583
+    \\account = +48 603 444 555
+    \\
+    \\[contact anna]
+    \\number = +48 604 555 666
+    \\via = signal
+    \\disappearing = show
+    \\
+    \\[contact anna_sms]
+    \\number = +48 604 555 666
+    \\
+    \\[contact piotr]
+    \\number = +48 605 666 777
+    \\via = signal
+    \\ask = false
+    \\
+;
+
+test "a_contact_is_on_one_channel_and_is_matched_on_that_channel_only" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    var d: Diag = .{};
+    const c = try parse(arena_state.allocator(), signal_example, &d);
+    try testing.expectEqual(@as(u16, 7583), c.signal.?.port);
+    try testing.expectEqualStrings("", c.signal.?.socket);
+    try testing.expectEqualStrings("+48603444555", c.signal.?.account);
+    try testing.expect(c.contact("anna").?.signal);
+    try testing.expect(c.contact("anna").?.show_disappearing);
+    try testing.expect(!c.contact("piotr").?.show_disappearing);
+    try testing.expect(!c.contact("anna_sms").?.signal);
+    try testing.expect(c.needsPhone());
+    // the same number, once per channel: each is read on its own
+    try testing.expectEqualStrings("anna_sms", c.from("+48604555666").?.name);
+    try testing.expectEqualStrings("anna", c.fromSignal("+48604555666").?.name);
+    try testing.expect(c.from("+48605666777") == null);
+    // on Signal the whole number or nothing
+    try testing.expect(c.fromSignal("605 666 777") == null);
+    try testing.expect(c.fromSignal("") == null);
+    // a file without [signal] has no Signal line
+    const plain = try parse(arena_state.allocator(), example, &d);
+    try testing.expect(plain.signal == null);
+    try testing.expect(!plain.contact("mum").?.signal);
+    // every contact on Signal: no phone is needed
+    const only = try parse(arena_state.allocator(), "[signal]\nsocket = /run/user/1000/signal-cli/socket\n[contact anna]\nnumber = +48604555666\nvia = signal\n", &d);
+    try testing.expect(!only.needsPhone());
+    try testing.expectEqualStrings("/run/user/1000/signal-cli/socket", only.signal.?.socket);
+}
+
+test "signal_cli_is_on_this_machine_or_the_file_is_refused" {
+    const anna = "[contact anna]\nnumber = +48604555666\nvia = signal\n";
+    try expectBad("[signal]\ndaemon = 192.168.1.50:7583\n" ++ anna, 2, "no other host");
+    try expectBad("[signal]\ndaemon = localhost:7583\n" ++ anna, 2, "127.0.0.1:PORT");
+    try expectBad("[signal]\ndaemon = 0.0.0.0:7583\n" ++ anna, 2, "no other host");
+    try expectBad("[signal]\ndaemon = 127.0.0.1\n" ++ anna, 2, "127.0.0.1:PORT");
+    try expectBad("[signal]\ndaemon = 127.0.0.1:0\n" ++ anna, 2, "127.0.0.1:PORT");
+    try expectBad("[signal]\ndaemon = 127.0.0.1:7583@example\n" ++ anna, 2, "127.0.0.1:PORT");
+    try expectBad("[signal]\nsocket = signal-cli/socket\n" ++ anna, 2, "whole path");
+    try expectBad("[signal]\ndaemon = 127.0.0.1:7583\nsocket = /tmp/s\n" ++ anna, 3, "one of the two");
+    try expectBad("[signal]\naccount = +48603444555\n" ++ anna, 2, "[signal] needs daemon");
+    try expectBad("[signal]\ndaemon = 127.0.0.1:7583\naccount = me\n" ++ anna, 3, "country code");
+    try expectBad("[signal]\ndaemon = 127.0.0.1:7583\nhost = x\n" ++ anna, 3, "[signal] has no key called host");
+    try expectBad(anna, 2, "anna is via = signal, which needs a [signal] section");
+    try expectBad("[signal]\ndaemon = 127.0.0.1:7583\n" ++ anna ++ "[contact b]\nnumber = +48 604 555 666\nvia = signal\n", 7, "same number");
+    try expectBad("[signal]\ndaemon = 127.0.0.1:7583\n[contact a]\nnumber = +48604555666\ndisappearing = show\n", 4, "disappearing is for a contact with via = signal");
+    try expectBad("[signal]\ndaemon = 127.0.0.1:7583\n" ++ anna ++ "disappearing = keep\n", 6, "show or hide");
+    try expectBad("[signal]\ndaemon = 127.0.0.1:7583\n" ++ anna ++ "[owner]\nnumber = +48603444555\nvia = signal\n", 8, "[owner] has number");
 }

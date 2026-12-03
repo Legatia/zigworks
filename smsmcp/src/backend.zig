@@ -10,13 +10,28 @@ const http = @import("http.zig");
 
 /// A text that came in. `at` is the phone's time for it, as the phone
 /// writes it.
-pub const Message = struct { id: []const u8, sender: []const u8, text: []const u8, at: []const u8 };
+pub const Message = struct {
+    id: []const u8,
+    sender: []const u8,
+    text: []const u8,
+    at: []const u8,
+    /// smsmcp's own words about it ("[a picture]"); shown outside the quotes.
+    note: []const u8 = "",
+    /// Seconds after which the sender's chat deletes it; 0: never.
+    expires_s: u32 = 0,
+    /// It came over Signal, not as a text message.
+    signal: bool = false,
+    /// It was written to a group: counted, never shown. It has no words.
+    group: bool = false,
+};
 
 /// How far a text that was handed to the phone has got.
 pub const Status = enum {
     pending,
     sent,
     delivered,
+    /// Signal only: the recipient's app said it was read.
+    read,
     failed,
     unknown,
 
@@ -25,6 +40,7 @@ pub const Status = enum {
             .pending => "the phone has it and has not sent it yet",
             .sent => "sent; the network took it, and whether it arrived is not known",
             .delivered => "delivered",
+            .read => "read",
             .failed => "it failed: it was not sent",
             .unknown => "the phone no longer says",
         };
@@ -180,6 +196,26 @@ pub const Gateway = struct {
     }
 };
 
+// ---- no phone ----
+
+/// The line of a file whose contacts are all on Signal: nothing comes in
+/// on it and nothing goes out.
+const no_ctx: u8 = 0;
+pub const none: Backend = .{ .ctx = @constCast(&no_ctx), .sendFn = noSend, .inboxFn = noInbox, .aboutFn = noAbout, .statusFn = noStatus };
+
+fn noSend(_: *anyopaque, _: Allocator, _: []const u8, _: []const u8, _: bool) anyerror![]const u8 {
+    return error.NoPhone;
+}
+fn noInbox(_: *anyopaque, _: Allocator) anyerror![]Message {
+    return &.{};
+}
+fn noAbout(_: *anyopaque) []const u8 {
+    return "none; every contact is on Signal";
+}
+fn noStatus(_: *anyopaque, _: Allocator, _: []const u8) anyerror!Status {
+    return .unknown;
+}
+
 // ---- a phone from a file ----
 
 /// Made-up texts. Each section is one that came in, newest first:
@@ -212,6 +248,8 @@ pub const Sim = struct {
     started_ms: i64 = 0,
     /// tests: the next send fails
     fail_next: bool = false,
+    /// tests: its texts can't be read
+    fail_inbox: bool = false,
     /// tests: a text that arrives when the inbox has been read this many more times
     later: ?Message = null,
     later_reads: usize = 0,
@@ -307,6 +345,7 @@ pub const Sim = struct {
 
     fn inboxFn(ctx: *anyopaque, a: Allocator) anyerror![]Message {
         const s: *Sim = @ptrCast(@alignCast(ctx));
+        if (s.fail_inbox) return error.GatewayRefused;
         if (s.io) |io| {
             const now: i64 = @intCast(Io.Clock.awake.now(io).toMilliseconds());
             while (s.late.items.len > 0 and now - s.started_ms >= s.late.items[0].after_ms)

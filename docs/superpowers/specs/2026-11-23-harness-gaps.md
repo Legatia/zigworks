@@ -18,7 +18,7 @@ on. Update it when something lands.
 | Default environment for unattended runs | Q3 answered 2026-11-24: "Sandbox on priority" | **built (Part 2)**: a built-in `sandbox`; `[default] unattended`; refused, never the host, where no sandbox can be made |
 | Apps opened from the phone | Q4: a TLS front (tailscale serve) or loopback only | loopback only |
 | Hosted version | five questions in the hosted design (VMs, EU, one balance, support access, home connector) | design only |
-| Messages to other people (WhatsApp, Signal, SMS) | Q5: which channel (WhatsApp has no personal API; Signal through signal-cli; SMS through a provider) | email only |
+| Messages to other people (WhatsApp, Signal, SMS) | Q5 answered 2026-12-03: Signal built; WhatsApp not (a personal account has no API, the business API needs a business account and a public server, unofficial clients break its terms and get accounts banned) | **built, against stand-ins only**: smsmcp. Text messages through the owner's own phone (2026-12-01) and Signal through signal-cli's daemon on the same machine (2026-12-03): contacts by name, asked per contact, limits, one contact on one channel, no fallback from Signal to a text message, groups and attachments not read. Never run with a phone, signal-cli or a Signal account |
 | Releases | tag one | release.yml for harness, homemcp, carcloud; nothing tagged |
 
 ## The butler, against a real one (Alfred)
@@ -28,7 +28,7 @@ on. Update it when something lands.
 | Acting when the owner can't be reached | **built 2026-11-23** | — (escalation, the opt-in safe-direction fallback, smoke and CO watched) |
 | Diary | **built 2026-11-23** | — (calmcp; agenda, leave-by, meeting preparation with what harness knows of the people, busy means quiet, changes asked) |
 | People and occasions | **built 2026-11-23** | — (state/people, the people tool, occasions, keeping in touch, vCard import, calendar attendees) |
-| Post and messages | email built (A and C) | messages to others on the owner's behalf through other channels (asked every time) |
+| Post and messages | email built (A and C); text messages and Signal built in smsmcp (asked per contact), against stand-ins only | a first run with a real phone and a real Signal account; WhatsApp (not built: no API for a personal account); groups and pictures |
 | The door | **built 2026-11-24** | — (homemcp's doorbells, the Doorbell routine: who is there, the parcel the deliveries expect, urgent while away, [Unlock the door] only for a lock you let unlock) |
 | Away and travel | **built 2026-11-24** | — (away mode: lived-in lights, doors urgent, the 20:00 line, the heating; trips from the calendar and travel mail, check-in, the airport's leave-by, the evening before, flight status only from a source) |
 | Errands | **built 2026-11-24** | pay-per-call services (pay.sh, x402); a shop's website with a login (lists, reorders on the owner's tap, deliveries built) |

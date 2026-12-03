@@ -109,6 +109,12 @@ number proves nothing. What is built:
 - Not tried with harness. The trigger line is from how harness reads
   homemcp's resources.
 
+## Added 2026-12-03: Signal as a second line
+
+Its own spec: [2026-12-03-smsmcp-signal-design.md](2026-12-03-smsmcp-signal-design.md).
+A contact with `via = signal` is reached through signal-cli's daemon on
+this machine. WhatsApp is not built, and that spec says why.
+
 ## Not built, not decided
 
 - Calls: their own spec, `2026-12-02-calls-design.md`. The rules are
