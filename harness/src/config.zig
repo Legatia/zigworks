@@ -267,6 +267,14 @@ pub const Config = struct {
         /// The language spoken, as its ISO 639-1 code; "": the service
         /// finds it.
         language: []const u8 = "",
+        /// A speaker on this computer (`here`): lines are said on the
+        /// system's current sound output, in `[desk] speak`'s voice
+        /// (here.zig).
+        here: bool = false,
+        /// The program that plays the audio file, its words split as
+        /// mcp.ini's `command`, the file added last; "": the system's own
+        /// (afplay; pw-play, paplay or aplay; PowerShell).
+        player: []const u8 = "",
     };
     /// MCP for other agents on this machine, through the gate (README:
     /// MCP, "For other agents").
@@ -606,6 +614,17 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
             for (l) |ch| if (!std.ascii.isLower(ch)) return error.BadVoice;
         }
     }
+    // the player is started, never read by a shell: its words must split,
+    // and the first is no option
+    if (cfg.voice.player.len > 0) {
+        var bad = cfg.voice.player[0] == '-';
+        var quotes: usize = 0;
+        for (cfg.voice.player) |ch| {
+            if (ch == '"') quotes += 1;
+            if (ch < 0x20) bad = true;
+        }
+        if (bad or quotes % 2 == 1) return error.BadVoice;
+    }
     const md = cfg.media;
     if (md.max_mb < 1 or md.max_mb > 4096 or md.max_height < 144 or md.max_height > 4320 or md.seconds < 10 or md.seconds > 7200) return error.BadMedia;
     if (md.max_items < 1 or md.max_items > 100) return error.BadMedia;
@@ -792,7 +811,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.BadHeader => "header = Name: value, at most 8 a provider; not Authorization, x-api-key or x-goog-api-key (the key is the stored secret key = names), nor Host, Connection, Content-Length, Content-Type, Transfer-Encoding or anthropic-version",
         error.ProviderNeedsApiAndUrl => "a provider that is not a preset needs api = (anthropic, openai or gemini) and url =",
         error.UnknownProvider => "no provider has that name: use a preset (omnigate, anthropic, openrouter, opencode, openai) or a [provider NAME] section with api and url",
-        error.BadVoice => "[voice] provider = openai or a [provider NAME] section with api = openai (Groq, a whisper.cpp server), model = its transcription model (whisper-large-v3-turbo at Groq, gpt-4o-mini-transcribe at OpenAI), language = a two-letter code (pl) or nothing",
+        error.BadVoice => "[voice] provider = openai or a [provider NAME] section with api = openai (Groq, a whisper.cpp server), model = its transcription model (whisper-large-v3-turbo at Groq, gpt-4o-mini-transcribe at OpenAI), language = a two-letter code (pl) or nothing; here = on or off; player = a program and its words (\"double quotes\" group), not starting with -",
         error.BadVoiceAgent => "[voice_agent] listen = an IP address of this machine and a port, like 127.0.0.1:8765 or 192.168.1.20:8765 (not a name, not 0.0.0.0 or ::), or off; seconds = 5 to 60; ask_seconds = 5 to 120, or 0; token = a stored secret's name (a-z, 0-9, - and _)",
         error.BadProxy => "[proxy] listen = 127.0.0.1 or [::1] and a port, like 127.0.0.1:8766, or off (the proxy answers on this machine only; from another one, use an SSH tunnel)",
         error.BadWorker => "[worker NAME]: NAME is a-z, 0-9, - and _ (at most 32, at most 16 workers); its keys are kind (acp or den); for acp: command (the program and its arguments, required), login (the command that signs it in), auth (the id of its own sign-in method to use) , mode (the mode of its own to put sessions in) and sandbox (on or off); for den: server (mcp.ini's server that is harness's membership of the den), room and to (the member tasks are for), all three required",
@@ -1373,6 +1392,8 @@ pub const defaults_ini =
     \\; provider = groq                    ; openai, or a [provider NAME] with api = openai (Groq, a local whisper.cpp)
     \\; model = whisper-large-v3-turbo
     \\; language = pl                      ; the language you speak; empty: found by the service
+    \\here = off                           ; on: lines are said on this computer's sound output, in [desk] speak's voice (README: A voice on this computer)
+    \\; player = aplay -q                  ; the program that plays the audio file (the file is added last); default: the system's own
     \\
     \\[desk]                              ; the desk, harness's own window (README: Desk)
     \\echo = on                           ; Telegram gets a quiet echo of what you type on the desk
@@ -2186,6 +2207,15 @@ test "voice_settings_read_and_checked" {
         "[voice]\nprovider = openai\nmodel = m\nlanguage = Polish\n",
     }) |text| try t.expectError(error.BadVoice, parse(a, text));
     try t.expect(reason(error.BadVoice) != null);
+    // the speaker on this computer: off until set; a player of the owner's
+    try t.expect(!d.voice.here);
+    try t.expectEqualStrings("", d.voice.player);
+    const h = try parse(a, "[voice]\nhere = on\nplayer = \"/opt/my player/play\" -q\n");
+    try t.expect(h.voice.here);
+    try t.expectEqualStrings("\"/opt/my player/play\" -q", h.voice.player);
+    try t.expectError(error.BadVoice, parse(a, "[voice]\nplayer = -rf\n"));
+    try t.expectError(error.BadVoice, parse(a, "[voice]\nplayer = \"unclosed\n"));
+    try t.expectError(error.BadConfig, parse(a, "[voice]\nhere = loud\n"));
     // named at its line, with why
     const why = (try @import("core.zig").parseProblem(a, "config.ini", "[voice]\nprovider = anthropic\nmodel = m\n", parse)).?;
     if (!std.mem.startsWith(u8, why, "config.ini line 2 has an error: provider = anthropic ([voice] provider = ")) {

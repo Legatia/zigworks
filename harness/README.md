@@ -1489,6 +1489,73 @@ room: no money amounts") and the log has the line. These are fixed
 patterns: an amount written in words is not caught, so the speech
 instructions also say to tell nothing private.
 
+### A voice on this computer
+
+harness can say a line on this computer's own sound output, with no
+Home Assistant. A Bluetooth speaker paired with the computer and
+selected as its output is that output, so the line comes out of it.
+
+```ini
+[desk]
+speak = openai          ; the voice: a provider that can speak (see Desk)
+
+[voice]
+here = on               ; off by default
+```
+
+Then `/reload`, and try it in the chat: `/say here Dinner is ready.`
+
+- **The speaker is called `here`.** The model sees the tool
+  `here__announce`; rules match `mcp here/announce *`; a trigger or a
+  schedule names it with `speakers = here`. With no Home Assistant
+  speaker it is the only one, so a trigger's or schedule's `announce`,
+  the routines' lines (doorbell, smoke alarm) and an urgent alert's
+  repeated line are said on it with nothing more to set up. With a
+  home's speakers too, those keep the lines; `speakers = here` on a
+  trigger moves one to this computer. A `room` is nothing to it: it is
+  one speaker.
+- **The voice is `[desk] speak`'s**, with its `speak_model` and
+  `speak_voice`. With `speak = off` or `browser` there is no audio to
+  play (the browser's voice plays only in the desk's window): `/setup`
+  says so and a line is refused. An OpenAI-format provider is asked for
+  WAV (`response_format: wav`); a Gemini-format one answers WAV. MP3
+  that comes back anyway is played by `afplay` or your own player and
+  refused by the others.
+- **The player** is a program the system has, started without a shell
+  and ended after 60 s: macOS `afplay`; Linux the first found of
+  `pw-play`, `paplay`, `aplay -q`; Windows PowerShell's
+  `System.Media.SoundPlayer`. For another one: `[voice] player = aplay
+  -D plughw:1 -q` (its words, "double quotes" group; the file is added
+  as the last word).
+- **One line at a time.** A line that comes while another plays waits
+  its turn; four may wait, a fifth is refused. An urgent trigger's line
+  and an urgent alert's line go first and cut short a line that is not
+  urgent.
+- **The rules are the house's speakers' rules**, unchanged: nothing
+  private (above), one line of at most 300 bytes, quiet hours and
+  `/quiet` (only urgent triggers and workflows speak then; `/say` is a
+  command by hand and speaks whenever), the gate (a trigger's own line
+  needs no rule and a `deny mcp here/announce *` stops it; a run's call
+  needs `allow mcp here/announce *` or your tap).
+- **The log says what the player did**, not what anyone heard: `played
+  on this computer (afplay ended well; harness can't tell whether anyone
+  heard it)`, or why not (the player's exit code, the provider's
+  refusal, "cut short by an urgent line"). A speaker that is switched
+  off still "plays".
+- **The audio file** is written to `state/here/`, readable by you alone,
+  and removed when the player ends.
+
+`/setup` and `harness doctor` have a line `Voice here:` that says what is
+missing: the setting, a voice, the provider's key, a player.
+
+Not built: choosing an output device by name (the line plays on
+whatever output the system has selected; pairing and selecting a
+Bluetooth speaker is done in the system's own settings); any microphone
+or listening; several speakers at once (this computer together with the
+home's); volume. On Windows the player is written and compiles and has
+not been run. No real player and no real provider's WAV has been tried
+by the tests: they use stand-ins and make no sound.
+
 ## Home butler
 
 harness can look after a home run by Home Assistant (or Zigbee2MQTT),
@@ -1828,7 +1895,8 @@ escalate = 5m anna, 15m piotr      ; members (Household, above), each told when 
 - **The speakers.** When the alert's trigger has `announce` (or the trigger
   that started its workflow does), the house says it again at each step.
   `speakers = all` on a trigger says its `announce` on every speaker, not
-  only in the event's room.
+  only in the event's room; `speakers = here` says it on this computer,
+  where an urgent line goes before any other.
 - **The fallback.** An urgent workflow's `approve` step with `yes` may say
   `fallback 5m`: nobody on it by then, harness taps its yes itself, once.
   The next step must be homemcp's `home_guarded` locking, closing or
@@ -5124,7 +5192,8 @@ only after a 3% move. A section's keys give its kind:
   through quiet hours (see Quiet hours and the digest). `announce = TEXT`
   (beside any action, not on schedules) says a line aloud on the house's
   speakers for each event, filled like `say` (see Home Assistant's voice),
-  in the event's room, or on every speaker with `speakers = all`; a
+  in the event's room, or on every speaker with `speakers = all`, or on
+  this computer with `speakers = here` (A voice on this computer); a
   trigger never polls `announce` itself. `escalate = 5m anna` (urgent
   only) says who is told when you don't answer (see Emergencies).
   `while = away` (an event kind) counts its events only while away mode
@@ -5636,7 +5705,7 @@ desk's assets are installed.
 `/forget`, `/private on|off`, `/skills`, `/skill rm`, `/logins`,
 `/folders`, `/access WHO`, `/snapshots [FOLDER]`, `/snapshot FOLDER
 [LABEL]`, `/changes FOLDER ID`, `/restore FOLDER ID`, `/undo [RUN]`, `/envs`, `/env
-check|rm NAME`, `/quiet [on|off|HH:MM-HH:MM]`, `/dryrun on|off`,
+check|rm NAME`, `/quiet [on|off|HH:MM-HH:MM]`, `/say here TEXT`, `/dryrun on|off`,
 `/money [budget N a day|a month|pause|resume]`,
 `/reload`, `/conversations`, `/conversation new|rename|rm|add`,
 `/session [N]`, `/receipt [N]`, `/history WORDS`, `/people`, `/person NAME`, `/list [NAME]

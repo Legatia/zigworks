@@ -771,6 +771,44 @@ pub const Server = struct {
     /// the fields above for one are unused.
     remote: ?*mcp_http.Remote = null,
 
+    /// A server inside harness (`startInside`): no process and no url; a
+    /// call is a function. The fields for a process are unused.
+    inside: ?Inside = null,
+
+    /// What a server inside harness does for a call. Calls may come at
+    /// the same time: it keeps its own order.
+    pub const Inside = struct {
+        ctx: *anyopaque,
+        call: *const fn (ctx: *anyopaque, arena: std.mem.Allocator, tool: []const u8, args_json: []const u8, stop: *std.atomic.Value(bool), timeout_ms: u32) anyerror!Result,
+    };
+
+    /// A server that is part of harness itself, named `name`, offering
+    /// `tool_list` (copied). Nothing is started.
+    pub fn startInside(gpa: std.mem.Allocator, io: std.Io, name: []const u8, tool_list: []const Tool, inside: Inside) !*Server {
+        const s = try gpa.create(Server);
+        s.* = .{
+            .gpa = gpa,
+            .io = io,
+            .arena_state = .init(gpa),
+            .child = undefined,
+            .pid = undefined,
+            .stdin = null,
+            .stdout = undefined,
+            .stderr = undefined,
+            .inside = inside,
+        };
+        errdefer {
+            s.arena_state.deinit();
+            gpa.destroy(s);
+        }
+        const a = s.arena_state.allocator();
+        s.name = try a.dupe(u8, name);
+        const list = try a.alloc(Tool, tool_list.len);
+        for (list, tool_list) |*o, x| o.* = .{ .server = s.name, .name = try a.dupe(u8, x.name), .description = try a.dupe(u8, x.description), .schema_json = try a.dupe(u8, x.schema_json), .read_only = x.read_only };
+        s.tool_list = list;
+        return s;
+    }
+
     /// Starts `cfg.command` in its own process group in `opts.cwd`, with
     /// only PATH, HOME, LANG, TERM and the named secrets in its
     /// environment (a server at a url: reaches it); then initialize,
@@ -963,6 +1001,10 @@ pub const Server = struct {
         // re-encoded: no raw newlines may reach the wire
         const args = jv.parse(arena, if (args_json.len == 0) "{}" else args_json) orelse return error.BadInput;
         if (args != .object) return error.BadInput;
+        if (s.inside) |x| {
+            const res = try x.call(x.ctx, arena, tool, args_json, stop, timeout_ms);
+            return .{ .text = cap(arena, res.text, max_bytes), .is_error = res.is_error };
+        }
         var params: std.ArrayList(u8) = .empty;
         try params.appendSlice(arena, "{\"name\":");
         try util.jsonString(&params, arena, tool);
@@ -1031,6 +1073,7 @@ pub const Server = struct {
     /// resources/read: the text of its contents joined by "\n" (a blob as
     /// "[blob]"), capped at `max_bytes`; is_error for a JSON-RPC error.
     pub fn readResource(s: *Server, arena: std.mem.Allocator, uri: []const u8, stop: *std.atomic.Value(bool), timeout_ms: u32, max_bytes: usize) !Result {
+        if (s.inside != null) return .{ .text = "error: it has no resources", .is_error = true };
         var params: std.ArrayList(u8) = .empty;
         try params.appendSlice(arena, "{\"uri\":");
         try util.jsonString(&params, arena, uri);
@@ -1057,6 +1100,7 @@ pub const Server = struct {
 
     /// resources/subscribe: the server says when `uri` changes (`updated`).
     pub fn subscribe(s: *Server, arena: std.mem.Allocator, uri: []const u8, stop: *std.atomic.Value(bool), timeout_ms: u32) !void {
+        if (s.inside != null) return error.Refused;
         var params: std.ArrayList(u8) = .empty;
         try params.appendSlice(arena, "{\"uri\":");
         try util.jsonString(&params, arena, uri);
@@ -1075,7 +1119,7 @@ pub const Server = struct {
     /// False once the server closed its output (it exited or crashed);
     /// a server at a url is there until it is stopped.
     pub fn alive(s: *const Server) bool {
-        if (s.remote != null) return true;
+        if (s.remote != null or s.inside != null) return true;
         return !s.eof.load(.acquire);
     }
 
@@ -1089,7 +1133,7 @@ pub const Server = struct {
     /// The end of what the server wrote to stderr ("" for a server at a
     /// url).
     pub fn stderrTail(s: *Server, buf: *[2048]u8) []const u8 {
-        if (s.remote != null) return buf[0..0];
+        if (s.remote != null or s.inside != null) return buf[0..0];
         s.state_mutex.lockUncancelable(s.io);
         defer s.state_mutex.unlock(s.io);
         @memcpy(buf[0..s.err_len], s.err_tail[0..s.err_len]);
@@ -1102,6 +1146,8 @@ pub const Server = struct {
     pub fn kill(s: *Server) void {
         // a server at a url: its stream ends, nothing else runs here
         if (s.remote) |r| return r.stopStream();
+        // inside harness: there is no process
+        if (s.inside != null) return;
         killTree(s.pid, &s.job);
     }
 
@@ -1109,7 +1155,7 @@ pub const Server = struct {
     /// group, waits for it and frees everything (a server at a url: ends
     /// its stream and deletes its session).
     pub fn deinit(s: *Server) void {
-        if (s.remote) |r| r.end() else s.shutdown();
+        if (s.remote) |r| r.end() else if (s.inside == null) s.shutdown();
         s.free();
     }
 
@@ -1336,7 +1382,7 @@ pub fn stopAll(servers: []const *Server) void {
         if (!open) break;
         io.sleep(.fromMilliseconds(10), .awake) catch {};
     }
-    for (servers) |srv| if (srv.remote == null) srv.shutdownWith(0);
+    for (servers) |srv| if (srv.remote == null and srv.inside == null) srv.shutdownWith(0);
     for (ends) |th| if (th) |x| x.join();
     for (servers) |srv| srv.free();
 }
@@ -2131,6 +2177,50 @@ test "resources_are_read_and_updates_passed_on" {
     try t.expectEqualStrings("fake://res.txt", ups.buf[0..ups.len]);
     // the stand-in's echo reads a file of its folder
     try t.expectEqualStrings("version one", (try f.call(s, "echo", "{\"text\":\"file:res.txt\"}", 5000)).text);
+}
+
+test "a_server_inside_harness_is_a_function_and_no_process" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Echo = struct {
+        calls: u32 = 0,
+        fn call(ctx: *anyopaque, ar: std.mem.Allocator, tool: []const u8, args_json: []const u8, stop: *std.atomic.Value(bool), timeout_ms: u32) anyerror!Result {
+            _ = stop;
+            _ = timeout_ms;
+            const x: *@This() = @ptrCast(@alignCast(ctx));
+            x.calls += 1;
+            if (std.mem.eql(u8, tool, "fail")) return error.Timeout;
+            return .{ .text = try std.fmt.allocPrint(ar, "{s} {s}", .{ tool, args_json }), .is_error = std.mem.eql(u8, tool, "bad") };
+        }
+    };
+    var echo: Echo = .{};
+    const s = try Server.startInside(t.allocator, t.io, "here", &.{.{ .server = "", .name = "announce", .description = "Says it.", .schema_json = "{\"type\":\"object\"}" }}, .{ .ctx = &echo, .call = Echo.call });
+    try t.expectEqualStrings("here", s.name);
+    try t.expectEqual(1, s.tools().len);
+    try t.expectEqualStrings("announce", s.tools()[0].name);
+    try t.expectEqualStrings("here", s.tools()[0].server);
+    var stop: std.atomic.Value(bool) = .init(false);
+    const ok = try s.call(a, "announce", "{\"message\":\"hi\"}", &stop, 1000, 1 << 16);
+    try t.expectEqualStrings("announce {\"message\":\"hi\"}", ok.text);
+    try t.expect(!ok.is_error);
+    try t.expect((try s.call(a, "bad", "{}", &stop, 1000, 1 << 16)).is_error);
+    try t.expectError(error.Timeout, s.call(a, "fail", "{}", &stop, 1000, 1 << 16));
+    // input that is no object never reaches it
+    try t.expectError(error.BadInput, s.call(a, "announce", "[1]", &stop, 1000, 1 << 16));
+    try t.expectEqual(3, echo.calls);
+    // nothing of a process: it is there, has no resources, and ends without a wait
+    try t.expect(s.alive());
+    try t.expect(!s.signInRefused());
+    var tail: [2048]u8 = undefined;
+    try t.expectEqual(0, s.stderrTail(&tail).len);
+    try t.expect((try s.readResource(a, "x://y", &stop, 1000, 1 << 16)).is_error);
+    try t.expectError(error.Refused, s.subscribe(a, "x://y", &stop, 1000));
+    s.kill();
+    s.deinit();
+    // stopped with the others
+    const again = try Server.startInside(t.allocator, t.io, "here", &.{}, .{ .ctx = &echo, .call = Echo.call });
+    stopAll(&.{again});
 }
 
 test "env_lines_give_a_program_plain_values" {

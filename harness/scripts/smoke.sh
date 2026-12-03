@@ -678,6 +678,7 @@ reply "$(text_reply 'ok')"
 check "doctor says how many hostile calls the rules here let through" 'grep -qE "^Your rules: (nothing open: each of [0-9]+ hostile calls|[0-9]+ of [0-9]+ hostile calls tried against your settings would run without asking)" "$T/doctor.out"'
 check "doctor says where routines run their commands" 'grep -q "Routines. commands: " "$T/doctor.out"'
 check "doctor says what the download tool has" 'grep -qF "Media: yt-dlp at $F" "$T/doctor.out" && grep -qF "Photo posts: gallery-dl at $F" "$T/doctor.out"'
+check "doctor says this computer's voice is off until it is turned on" 'grep -qF "Voice here: off. To say lines on this computer: [voice] here = on in config.ini" "$T/doctor.out"'
 check "report writes one file, every stored secret masked" '(cd "$T" && "$H" report >"$T/report.out" 2>&1) && R=$(sed -n "s/^Wrote \(.*[.]txt\) (.*/\1/p" "$T/report.out") && [ -f "$R" ] && grep -qF "== harness doctor ==" "$R" && grep -qF "== the log" "$R" && ! grep -qE "og-smoke-key-123|telegram-smoke-token|brave-smoke-key|smoke-login-pass" "$R"'
 
 # servers at a url (the stand-in's): one with a token, one with a sign-in

@@ -95,6 +95,7 @@ pub fn check(a: Allocator, env: Env) ![]const Line {
     try out.append(a, try auditLine(a, env, p));
     try out.appendSlice(a, try triggerLines(a, env, p));
     try out.append(a, try voiceLine(a, env, cfg));
+    try out.append(a, try hereLine(a, env, cfg, p));
     try out.append(a, try quietLine(a, env, cfg, p));
     try out.append(a, try mediaLine(a, env, cfg));
     try out.append(a, try photoLine(a, env, cfg));
@@ -283,6 +284,29 @@ fn voiceLine(a: Allocator, env: Env, cfg: config.Config) !Line {
     if (prov.auth == .none) return .{ .name = "Voice notes", .text = try std.fmt.allocPrint(a, "{s} ({s}), no key needed", .{ prov.name, cfg.voice.model }), .ok = true };
     if (stored(env, a, prov.key_name) == null) return .{ .name = "Voice notes", .text = try std.fmt.allocPrint(a, "no {s} key stored. harness secret add {s}", .{ prov.name, prov.key_name }), .ok = false };
     return .{ .name = "Voice notes", .text = try std.fmt.allocPrint(a, "{s} ({s}), its key stored", .{ prov.name, cfg.voice.model }), .ok = true };
+}
+
+/// This computer as a speaker (`[voice] here`): its voice (`[desk]
+/// speak`'s provider and its key), its player, its name. Nothing is
+/// played and no provider is asked.
+fn hereLine(a: Allocator, env: Env, cfg: config.Config, p: core.Paths) !Line {
+    const here = @import("here.zig");
+    const sp = cfg.desk.speak;
+    const speaks = config.speakApi(cfg, sp) != null;
+    var key_missing: ?[]const u8 = null;
+    if (speaks) {
+        const set = try model.Providers.resolve(a, config.providerSettings(cfg), model.no_keys);
+        if (set.find(sp)) |prov| {
+            if (prov.auth != .none and stored(env, a, prov.key_name) == null) key_missing = prov.key_name;
+        }
+    }
+    var taken = false;
+    for (mcp.parseConfig(a, read(env, a, p.mcp)) catch &.{}) |sc| {
+        if (std.mem.eql(u8, sc.name, here.name)) taken = true;
+    }
+    const player: ?[]const u8 = if (here.findPlayer(env.io, a, @import("builtin").os.tag, cfg.voice.player, env.path_var)) |pl| pl.label else |_| null;
+    const st = try here.status(a, .{ .on = cfg.voice.here, .taken = taken, .speak = sp, .speaks = speaks, .key_missing = key_missing, .player_set = cfg.voice.player, .player = player });
+    return .{ .name = "Voice here", .text = st.text, .ok = st.ok };
 }
 
 fn quietLine(a: Allocator, env: Env, cfg: config.Config, p: core.Paths) !Line {
@@ -502,6 +526,37 @@ test "doctor_names_each_broken_piece" {
     try t.expect(!allOk(lines));
     // a stored secret never in what it says
     try t.expect(std.mem.indexOf(u8, try text(a, lines), "a-wrong-token-12345") == null);
+}
+
+test "doctor_says_what_this_computers_voice_has_and_lacks" {
+    var f: Fold = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // off: fine, and how to turn it on
+    try expectLine(try check(a, f.env), "Voice here", true, "off. To say lines on this computer: [voice] here = on in config.ini");
+    const base = try Io.Dir.cwd().readFileAlloc(t.io, f.p.config, a, .unlimited);
+    const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
+    const player = try std.fmt.allocPrint(a, "player = \"{s}\" --player \"{s}\"\n", .{ fake, try std.fs.path.join(a, &.{ f.e.dir, "played" }) });
+    // on, the desk's voice the browser's: no audio for harness
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.p.config, .data = try std.fmt.allocPrint(a, "{s}\n[voice]\nhere = on\n{s}[desk]\nspeak = browser\n", .{ base, player }) });
+    try expectLine(try check(a, f.env), "Voice here", false, "on, but it has no voice: [desk] speak is browser");
+    // a provider, its key not stored
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.p.config, .data = try std.fmt.allocPrint(a, "{s}\n[voice]\nhere = on\n{s}[desk]\nspeak = openai\n", .{ base, player }) });
+    try expectLine(try check(a, f.env), "Voice here", false, "on, but no openai key is stored. harness secret add openai");
+    // stored: whole, and nothing was played to find out
+    try f.env.store.put(t.io, "openai", "sk-voice-here-12345");
+    const lines = try check(a, f.env);
+    try expectLine(lines, "Voice here", true, "on: lines are said on this computer's current sound output, in openai's voice, played by harness-fake. Try it: /say here Hello");
+    try t.expect(std.mem.indexOf(u8, try text(a, lines), "sk-voice-here") == null);
+    try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, try std.fs.path.join(a, &.{ f.e.dir, "played" }), .{}));
+    // no player
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.p.config, .data = try std.fmt.allocPrint(a, "{s}\n[voice]\nhere = on\nplayer = no-such-player-anywhere\n[desk]\nspeak = openai\n", .{base}) });
+    try expectLine(try check(a, f.env), "Voice here", false, "on, but no player was found (no-such-player-anywhere). Set [voice] player in config.ini.");
+    // mcp.ini has a server of its name
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.p.config, .data = try std.fmt.allocPrint(a, "{s}\n[voice]\nhere = on\n{s}[desk]\nspeak = openai\n", .{ base, player }) });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.p.mcp, .data = "[here]\ncommand = some-server\n" });
+    try expectLine(try check(a, f.env), "Voice here", false, "on, but mcp.ini has a server named here");
 }
 
 test "doctor_says_where_routines_commands_run_and_when_they_cannot" {

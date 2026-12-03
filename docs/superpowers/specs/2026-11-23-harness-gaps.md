@@ -118,7 +118,14 @@ digest; ~~announcing on Echo or Nest; asking back in a room~~ (**built
 2026-12-03**, spec 2026-12-03-harness-house-voice-design.md: an Echo as
 homemcp's `kind = notify`, a Nest as a media player; nothing private said
 aloud; a schedule's `announce`; one question back with a time limit;
-against stand-ins only); sign-in from
+against stand-ins only); ~~a voice in the house without Home
+Assistant~~ (**built 2026-12-03**, spec
+2026-12-03-harness-local-speaker-design.md: `[voice] here = on` says a
+line on this computer's current sound output, so on a Bluetooth speaker
+the system has selected, in `[desk] speak`'s voice, played by `afplay`,
+`pw-play`, `paplay`, `aplay` or PowerShell; left out: choosing an output
+device by name, a microphone, several speakers at once, volume; no real
+player or provider was run, and nothing on Windows or Linux); sign-in from
 chat and OAuth device or client-credential flows; OpenAI's Responses API,
 Bedrock, Vertex, streaming, images; embeddings or an index for memory and
 the log; trigger webhooks and websockets; snapshots around workflow tool

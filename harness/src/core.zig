@@ -65,6 +65,7 @@ const route_mod = @import("route.zig");
 const speech = @import("speech.zig");
 const voiceagent = @import("voiceagent.zig");
 const aloud = @import("aloud.zig");
+const here_mod = @import("here.zig");
 const oauth_mod = @import("oauth.zig");
 const mcpserve = @import("mcpserve.zig");
 const butler = @import("butler.zig");
@@ -895,6 +896,14 @@ pub const Core = struct {
     /// /reload is restarting the MCP servers: no run starts meanwhile.
     restarting: std.atomic.Value(bool) = .init(false),
     mcp_servers: std.ArrayList(*mcp.Server) = .empty,
+    /// This computer as a speaker (here.zig): its turn-taking, shared by
+    /// every line; its server among `mcp_servers` while `[voice] here` is
+    /// on; whether mcp.ini has a server of its name.
+    here_queue: here_mod.Queue = .{},
+    here_srv: ?*mcp.Server = null,
+    here_taken: bool = false,
+    /// How a player finds the session's sound server (Linux; set by main).
+    audio_vars: []const util.Var = &.{},
     mcp_tools: []const agent.McpTool = &.{},
     /// What started and what did not, for /status.
     mcp_note: []const u8 = "",
@@ -1408,6 +1417,10 @@ pub const Core = struct {
         c.path_var = "/usr/local/bin:/usr/bin:/bin";
         c.home_var = "";
         c.system_vars = &.{};
+        c.audio_vars = &.{};
+        c.here_queue = .{};
+        c.here_srv = null;
+        c.here_taken = false;
         c.told_settings_changed = false;
         c.pending_warning = null;
         c.exe_dir = "";
@@ -1449,6 +1462,8 @@ pub const Core = struct {
         c.inbox.load(c.paths.approvals) catch |e| c.log.write(.inbox, false, .{ .event = "not read", .why = @errorName(e) }) catch {};
         // what quiet hours held, kept across a restart
         c.quiet = .init(gpa, io, try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "quiet" }));
+        // audio left by a harness that ended while it played a line
+        here_mod.cleanDir(io, try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "here" }));
         errdefer c.quiet.deinit();
         c.quiet.load() catch |e| c.log.write(.chat, false, .{ .event = "quiet not read", .why = @errorName(e) }) catch {};
         // urgent alerts and their escalation, kept across a restart
@@ -6329,6 +6344,8 @@ pub const Core = struct {
         }
         // the resources triggers read, once the servers are up
         defer c.subscribeResources();
+        // this computer's own speaker, after mcp.ini's
+        defer c.addHere();
         c.mcp_arena = .init(c.gpa);
         c.mcp_tools = &.{};
         c.mcp_note = "";
@@ -6475,6 +6492,174 @@ pub const Core = struct {
         offer.notes = notes.items;
     }
 
+    // ---- a voice on this computer (here.zig, the local-speaker design) ----
+
+    /// With `[voice] here = on`: this computer as an MCP server inside
+    /// harness, named `here`, whose one tool `announce` plays a spoken
+    /// line on the system's sound output. Added after mcp.ini's servers,
+    /// so a home's speakers stay first; a server of that name in mcp.ini
+    /// keeps it.
+    fn addHere(c: *Core) void {
+        c.here_srv = null;
+        c.here_taken = false;
+        if (!c.cfg.voice.here) return;
+        const a = c.mcp_arena.allocator();
+        if (c.hasMcpName(here_mod.name)) {
+            c.here_taken = true;
+            c.mcp_note = std.fmt.allocPrint(a, "{s}this computer's voice: off, {s}\n", .{ c.mcp_note, here_mod.taken_why }) catch c.mcp_note;
+            c.log.write(.config, false, .{ .event = "mcp refused", .server = here_mod.name, .why = here_mod.taken_why }) catch {};
+            return;
+        }
+        const srv = mcp.Server.startInside(c.gpa, c.io, here_mod.name, &.{.{ .server = "", .name = "announce", .description = here_mod.tool_description, .schema_json = here_mod.tool_schema }}, .{ .ctx = c, .call = hereCall }) catch return;
+        const offer = agent.mcpTools(a, srv, .{ .name = here_mod.name, .command = "", .secrets = &.{}, .money = &.{} }, c.cfg.money, c.mcp_tools) catch agent.Offer{ .tools = &.{}, .refused = "out of memory" };
+        const all = a.alloc(agent.McpTool, c.mcp_tools.len + offer.tools.len) catch null;
+        if (offer.refused != null or all == null) {
+            srv.deinit();
+            return;
+        }
+        {
+            c.mcp_mutex.lockUncancelable(c.io);
+            defer c.mcp_mutex.unlock(c.io);
+            c.mcp_servers.append(c.gpa, srv) catch {
+                srv.deinit();
+                return;
+            };
+        }
+        @memcpy(all.?[0..c.mcp_tools.len], c.mcp_tools);
+        @memcpy(all.?[c.mcp_tools.len..], offer.tools);
+        c.mcp_tools = all.?;
+        c.mcp_note = std.fmt.allocPrint(a, "{s}{s} ({d} tools)\n", .{ c.mcp_note, here_mod.name, offer.tools.len }) catch c.mcp_note;
+        c.here_srv = srv;
+        c.log.write(.config, false, .{ .event = "mcp started", .server = here_mod.name, .tools = offer.tools.len, .notes = "this computer's sound output" }) catch {};
+    }
+
+    /// Whether `srv` is this computer's speaker.
+    fn isHere(c: *const Core, srv: *const mcp.Server) bool {
+        return if (c.here_srv) |h| h == srv else false;
+    }
+
+    /// This computer's `announce` tool, when its voice is on.
+    fn hereTool(c: *Core) ?*const agent.McpTool {
+        const srv = c.here_srv orelse return null;
+        for (c.mcp_tools) |*m| if (m.server == srv and std.mem.eql(u8, m.tool, "announce")) return m;
+        return null;
+    }
+
+    /// `here/announce` as a run calls it: what may be said was decided
+    /// before (agent.zig: nothing private, quiet hours, the gate). A run's
+    /// line is not urgent in the queue.
+    fn hereCall(ctx: *anyopaque, a: std.mem.Allocator, tool: []const u8, args_json: []const u8, stop: *std.atomic.Value(bool), timeout_ms: u32) anyerror!mcp.Result {
+        _ = timeout_ms;
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        if (!std.mem.eql(u8, tool, "announce")) return .{ .text = "it has one tool: announce", .is_error = true };
+        const said = c.hereSay(a, aloud.messageOf(a, args_json), false, stop);
+        return .{ .text = said.text, .is_error = !said.ok };
+    }
+
+    /// Says `text` on this computer's sound output and waits for its end
+    /// (here.zig): one line at a time, an urgent one first.
+    fn hereSay(c: *Core, a: std.mem.Allocator, text: []const u8, urgent: bool, stop: ?*const std.atomic.Value(bool)) here_mod.Said {
+        const failed: here_mod.Said = .{ .text = "not said on " ++ here_mod.shown ++ ": out of memory", .ok = false };
+        var vars: std.ArrayList(util.Var) = .empty;
+        vars.appendSlice(a, c.system_vars) catch return failed;
+        vars.appendSlice(a, c.audio_vars) catch return failed;
+        var fetch: HereFetch = .{ .core = c };
+        var v: here_mod.Voice = .{
+            .io = c.io,
+            .dir = std.fs.path.join(a, &.{ c.paths.state, "here" }) catch return failed,
+            .fetch = .{ .ctx = &fetch, .f = HereFetch.get },
+            // a copy: a /reload meanwhile frees the settings
+            .player = a.dupe(u8, c.cfg.voice.player) catch return failed,
+            .path_var = c.path_var,
+            .home_var = c.home_var,
+            .vars = vars.items,
+            .queue = &c.here_queue,
+        };
+        return v.say(a, text, urgent, stop);
+    }
+
+    /// The line's audio from `[desk] speak`'s provider, as WAV, fetched
+    /// here with its key (20 s at most).
+    const HereFetch = struct {
+        core: *Core,
+
+        fn get(ctx: *anyopaque, a: std.mem.Allocator, text: []const u8, stop: ?*const std.atomic.Value(bool)) here_mod.Fetched {
+            const x: *HereFetch = @ptrCast(@alignCast(ctx));
+            return x.fetch(a, text, stop) catch |e| .{ .refused = @errorName(e) };
+        }
+
+        fn fetch(x: *HereFetch, a: std.mem.Allocator, text: []const u8, stop: ?*const std.atomic.Value(bool)) !here_mod.Fetched {
+            const c = x.core;
+            const sp = try a.dupe(u8, c.cfg.desk.speak);
+            if (std.mem.eql(u8, sp, "off") or std.mem.eql(u8, sp, "browser")) return .{ .refused = try here_mod.noVoice(a, sp) };
+            const prov_ref = c.providers.find(sp) orelse return .{ .refused = try std.fmt.allocPrint(a, "the provider {s} isn't set up", .{sp}) };
+            const prov = try ownProvider(a, prov_ref.*);
+            const def = voice_mod.speakDefaults(prov.api) orelse return .{ .refused = try std.fmt.allocPrint(a, "the provider {s} can't speak", .{sp}) };
+            const d = c.cfg.desk;
+            var speaker: voice_mod.Speaker = .{ .gpa = c.gpa, .io = c.io, .provider = prov, .model = try a.dupe(u8, if (d.speak_model.len > 0) d.speak_model else def.model), .voice = try a.dupe(u8, if (d.speak_voice.len > 0) d.speak_voice else def.voice), .format = .wav, .call_ms = 20_000 };
+            const audio = speaker.speak(a, text, stop) catch |e| {
+                const why = speaker.failure(a, e);
+                c.log.write(.chat, false, .{ .event = "speech failed", .provider = prov.name, .why = why }) catch {};
+                // said inside a sentence: its full stop is the sentence's
+                return .{ .refused = std.mem.trimEnd(u8, why, ".") };
+            };
+            return .{ .audio = try a.dupe(u8, audio.bytes) };
+        }
+    };
+
+    /// The parts of this computer's voice, for its status line.
+    fn hereStatus(c: *Core, a: std.mem.Allocator) !here_mod.Status {
+        const sp = c.cfg.desk.speak;
+        const prov = c.providers.find(sp);
+        const speaks = config.speakApi(c.cfg, sp) != null and prov != null;
+        const player: ?[]const u8 = if (here_mod.findPlayer(c.io, a, builtin.os.tag, c.cfg.voice.player, c.path_var)) |p| p.label else |_| null;
+        return here_mod.status(a, .{
+            .on = c.cfg.voice.here,
+            .taken = c.here_taken,
+            .speak = sp,
+            .speaks = speaks,
+            .key_missing = if (speaks and !prov.?.hasKey()) prov.?.key_name else null,
+            .player_set = c.cfg.voice.player,
+            .player = player,
+        });
+    }
+
+    /// `/say here TEXT`: TEXT said on this computer, by hand (so in quiet
+    /// hours too). The line's own rules hold, a deny rule stops it, and
+    /// the log has the gate's line and what happened.
+    fn sayCommand(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8) ![]const u8 {
+        var words = std.mem.tokenizeAny(u8, rest, " \t");
+        const where = words.next() orelse "";
+        const text = std.mem.trim(u8, words.rest(), " \t");
+        if (!std.mem.eql(u8, where, here_mod.name) or text.len == 0)
+            return std.fmt.allocPrint(a, "Use /say here TEXT: TEXT is said on this computer's current sound output.\nVoice here: {s}", .{(try c.hereStatus(a)).text});
+        if (!c.cfg.voice.here) return "This computer's voice is off ([voice] here = on in config.ini).";
+        if (c.here_taken) return "Not said: " ++ here_mod.taken_why ++ ".";
+        const m = c.hereTool() orelse return "Not said: this computer's voice did not start; /reload starts it.";
+        if (aloud.refusal(text, .{ .private = c.convPrivate(conv), .email = std.mem.eql(u8, conv, "email") })) |why| return std.fmt.allocPrint(a, "Not said: {s}.", .{why});
+        const arg = try std.fmt.allocPrint(a, "{s}/announce {{\"message\":{f}}}", .{ here_mod.name, std.json.fmt(text, .{}) });
+        const d = blk: {
+            c.lock.lockUncancelable(c.io);
+            defer c.lock.unlock(c.io);
+            break :blk c.gate.decide(a, .mcp, arg, c.now(), .{});
+        };
+        if (d.action == .deny) {
+            try c.log.write(.gate, false, .{ .tool = "mcp", .decision = "deny", .why = d.why, .arg = arg });
+            return std.fmt.allocPrint(a, "Not said: {s}.", .{d.why});
+        }
+        // the owner typed it: there is nobody else to ask
+        try c.log.write(.gate, false, .{ .tool = "mcp", .decision = "allow", .why = if (d.action == .allow) d.why else "your own command (/say)", .arg = arg });
+        var flag: std.atomic.Value(bool) = .init(false);
+        c.register(&flag, "");
+        defer c.unregister(&flag);
+        const said = c.hereSay(a, text, false, &flag);
+        try c.log.write(.tool, false, .{ .tool = m.def.name, .arg = arg, .is_error = !said.ok, .output = said.text, .bytes = said.text.len });
+        if (said.text.len == 0) return "Not said.";
+        const out = try std.fmt.allocPrint(a, "{s}.", .{said.text});
+        out[0] = std.ascii.toUpper(out[0]);
+        return out;
+    }
+
     /// What /status says of the MCP servers: what started, and the
     /// servers at a url whose sign-in was refused since.
     fn mcpStatus(c: *Core, a: std.mem.Allocator) ![]const u8 {
@@ -6567,6 +6752,8 @@ pub const Core = struct {
         c.mcp_names = &.{};
         c.mcp_note = "";
         c.mcp_warn = "";
+        c.here_srv = null;
+        c.here_taken = false;
         c.mcp_arena.deinit();
     }
 
@@ -9811,7 +9998,10 @@ pub const Core = struct {
         const by = try std.fmt.allocPrint(a, "trigger:{s}", .{tr.name});
         const own = if (tr.mcp) |m| m.server else "";
         var mt: ?*const agent.McpTool = null;
-        for (c.mcp_tools) |*m| if (std.mem.eql(u8, m.tool, "announce") and !m.money) {
+        // `speakers = here`: this computer and no other
+        if (tr.speakers == .here) {
+            mt = c.hereTool();
+        } else for (c.mcp_tools) |*m| if (std.mem.eql(u8, m.tool, "announce") and !m.money) {
             if (mt == null or std.mem.eql(u8, m.server.name, own)) mt = m;
         };
         // a run needs a client; this one makes no model call
@@ -9822,9 +10012,11 @@ pub const Core = struct {
         defer c.unregister(&flag);
         var run = c.runIn(&client, try std.fmt.allocPrint(a, "trigger {s}", .{tr.name}), .{ .by = by, .agent = "" }, tr.to, &flag);
         const m = mt orelse {
-            try run.logRun(.trigger, false, .{ .name = tr.name, .event = "not announced", .why = "no MCP server offers announce" });
+            try run.logRun(.trigger, false, .{ .name = tr.name, .event = "not announced", .why = if (tr.speakers == .here) here_mod.off_why else "no MCP server offers announce" });
             return;
         };
+        // this computer is one speaker: a room is nothing to it
+        const local = c.isHere(m.server);
         if (!by_hand and c.quietHoursEnd(by) != null) {
             try run.logRun(.gate, false, .{ .tool = "announce", .decision = "deny", .why = quiet_speakers });
             return;
@@ -9842,7 +10034,7 @@ pub const Core = struct {
             }
             var input: std.ArrayList(u8) = .empty;
             try input.print(a, "{{\"message\":{f}", .{std.json.fmt(util.cut(text, 300), .{})});
-            if (tr.speakers != .all) if (eventRoom(a, ev.fields)) |room| try input.print(a, ",\"room\":{f}", .{std.json.fmt(room, .{})});
+            if (tr.speakers == .room and !local) if (eventRoom(a, ev.fields)) |room| try input.print(a, ",\"room\":{f}", .{std.json.fmt(room, .{})});
             try input.append(a, '}');
             const arg = try std.fmt.allocPrint(a, "{s}/announce {s}", .{ m.server.name, input.items });
             const d = blk: {
@@ -9852,6 +10044,12 @@ pub const Core = struct {
             };
             try run.logRun(.gate, false, .{ .tool = "mcp", .decision = @tagName(d.action), .why = d.why, .arg = arg });
             if (d.action != .allow) continue;
+            if (local) {
+                // its own time limits; an urgent trigger's line goes first
+                const said = c.hereSay(a, util.cut(text, 300), tr.urgent, &flag);
+                try run.logRun(.tool, false, .{ .tool = m.def.name, .arg = arg, .is_error = !said.ok, .output = said.text, .bytes = said.text.len });
+                continue;
+            }
             const res = m.server.call(a, "announce", input.items, &flag, 30_000, 64 * 1024) catch |e| {
                 try run.logRun(.tool, false, .{ .tool = m.def.name, .arg = arg, .is_error = true, .output = @errorName(e) });
                 continue;
@@ -15053,6 +15251,7 @@ pub const Core = struct {
             break :blk try mannerLine(a, on, if (on) c.persona.p.address else "");
         };
         try o.appendSlice(a, manner);
+        try o.print(a, "\nVoice here: {s}", .{(try c.hereStatus(a)).text});
         return o.items;
     }
 
@@ -15462,7 +15661,7 @@ pub const Core = struct {
             calendar = sc.name;
             break;
         };
-        return butler.pick(a, h, .{
+        var picked = try butler.pick(a, h, .{
             .car = c.carOn(a),
             .search = c.secrets.search != null,
             .calendar = calendar,
@@ -15476,6 +15675,9 @@ pub const Core = struct {
             .away_temp = c.cfg.butler.away_temp,
             .home_temp = c.cfg.butler.home_temp,
         });
+        // no speaker in the home: this computer, when its voice is whole
+        if (!picked.speakers and c.here_srv != null and (try c.hereStatus(a)).ok) picked.speakers = true;
+        return picked;
     }
 
     /// The routines to offer from now, one at a time: those the home has
@@ -15639,6 +15841,7 @@ pub const Core = struct {
         \\/env check NAME: what a sandbox can read, write and reach
         \\/env rm NAME: remove an environment's home, snapshots and access
         \\/quiet [on|off|22:00-07:00]: quiet hours, and what they hold for the digest
+        \\/say here TEXT: say TEXT on this computer's sound output ([voice] here = on)
         \\/dryrun on|off: money tools are not called while on
         \\/money: the caps, the budget for routines and what was spent; /money budget N a day (or a month); /money pause, /money resume
         \\/reload: apply changed settings files
@@ -15879,6 +16082,7 @@ pub const Core = struct {
         if (eql(u8, cmd, "/restore")) return c.restoreCommand(a, rest);
         if (eql(u8, cmd, "/undo")) return c.undoCommand(a, conv, rest);
         if (eql(u8, cmd, "/quiet")) return c.quietCommand(a, rest);
+        if (eql(u8, cmd, "/say")) return c.sayCommand(a, conv, rest);
         if (eql(u8, cmd, "/envs")) return c.envsText(a);
         if (eql(u8, cmd, "/env")) return c.envCommand(a, rest);
         if (eql(u8, cmd, "/agents")) return c.agentsText(a);
@@ -20860,6 +21064,7 @@ const t = std.testing;
 test {
     _ = @import("speech.zig");
     _ = @import("aloud.zig");
+    _ = @import("here.zig");
     _ = @import("voiceagent.zig");
     _ = @import("mcpserve.zig");
 }
@@ -30553,6 +30758,347 @@ test "a_schedule_says_a_line_aloud" {
     try expectHas(lt, "\"tool\":\"announce\",\"decision\":\"deny\",\"why\":\"quiet hours: only urgent triggers and workflows speak on the house's speakers\"");
 }
 
+// ---- a voice on this computer (the local-speaker design) ----
+
+/// Where the stand-in player notes what it was given.
+fn herePlayedDir(f: *Fix) ![]const u8 {
+    return std.fs.path.join(f.e.arena.allocator(), &.{ f.e.dir, "here-played" });
+}
+
+/// What the stand-in player was given, a line an event ("begin wav TEXT",
+/// "end wav TEXT"): nothing sounds.
+fn herePlayed(f: *Fix) ![]const u8 {
+    return here_mod.testPlayed(f.e.arena.allocator(), try herePlayedDir(f));
+}
+
+/// Waits until the stand-in player noted `want` lines.
+fn waitHerePlayed(f: *Fix, want: usize) !void {
+    var waited: u32 = 0;
+    while (waited < 10_000) : (waited += 10) {
+        if (std.mem.count(u8, try herePlayed(f), "\n") >= want) return;
+        t.io.sleep(.fromMilliseconds(10), .awake) catch {};
+    }
+    return error.TestUnexpectedResult;
+}
+
+/// This computer as a speaker: `[voice] here = on`, a voice from the
+/// stand-in provider, and the stand-in player (it takes `ms` to "play").
+/// `extra` is added to config.ini after it.
+fn withHere(f: *Fix, ms: u32, extra: []const u8) !void {
+    const a = f.e.arena.allocator();
+    const p = f.core.paths;
+    const player = try here_mod.testPlayer(a, try herePlayedDir(f), ms, 0);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.config, .data = try std.fmt.allocPrint(a, "{s}\n[provider tts]\napi = openai\nurl = {s}/v1\nauth = none\n[desk]\nspeak = tts\n[voice]\nhere = on\nplayer = {s}\n{s}", .{ f.core.readOr(a, p.config), try f.e.url(), player, extra }) });
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+}
+
+const here_played_well = "played on this computer (harness-fake ended well; harness can't tell whether anyone heard it)";
+
+test "this_computer_says_a_schedules_line_with_no_home_set_up" {
+    var f: Fix = undefined;
+    try f.init("[butler]\nquiet = 22:00-07:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try withHere(&f, 0, "");
+    try setTriggers(&f, "[bed]\nat = 20:50\nsay = Bedtime in ten minutes.\nannounce = Bedtime in ten minutes.\nroom = Kids room\n\n[late]\nat = 23:30\nsay = It is late.\nannounce = It is late.\n\n[rent]\nat = 12:00\nsay = The rent is due.\nannounce = The rent is 2400 zł.\n\n[alarm]\nat = 23:40\nurgent = yes\nsay = Wake up.\nannounce = Wake up.\n");
+    // no Home Assistant, no rule: the owner's own line is said here
+    f.core.fixed_now = quietDay() + 20 * 3600 + 50 * 60;
+    _ = try f.core.runTask(try taskNamed(f.core, "bed"));
+    waitIdle(f.core);
+    try f.rec.waitFor("[bed] Bedtime in ten minutes.");
+    try t.expectEqualStrings("begin wav Bedtime in ten minutes.\nend wav Bedtime in ten minutes.\n", try herePlayed(&f));
+    // the provider was asked for WAV, in [desk] speak's voice
+    const req = try f.e.tmp.dir.readFileAlloc(t.io, "speech-requests/001.json", a, .unlimited);
+    try expectHas(req, "\\\"response_format\\\":\\\"wav\\\"");
+    try expectHas(req, "\\\"input\\\":\\\"Bedtime in ten minutes.\\\"");
+    // an amount in the owner's own line is not said
+    _ = try f.core.runTask(try taskNamed(f.core, "rent"));
+    waitIdle(f.core);
+    // in quiet hours a schedule that is not urgent says nothing; an urgent one does
+    f.core.fixed_now = quietDay() + 23 * 3600 + 30 * 60;
+    _ = try f.core.runTask(try taskNamed(f.core, "late"));
+    waitIdle(f.core);
+    try t.expectEqualStrings("begin wav Bedtime in ten minutes.\nend wav Bedtime in ten minutes.\n", try herePlayed(&f));
+    f.core.fixed_now = quietDay() + 23 * 3600 + 40 * 60;
+    _ = try f.core.runTask(try taskNamed(f.core, "alarm"));
+    waitIdle(f.core);
+    try t.expectEqualStrings("begin wav Bedtime in ten minutes.\nend wav Bedtime in ten minutes.\nbegin wav Wake up.\nend wav Wake up.\n", try herePlayed(&f));
+    var lt = try logText(&f);
+    try expectHas(lt, "\"decision\":\"allow\",\"why\":\"listed in triggers.ini\",\"arg\":\"here/announce {\\\"message\\\":\\\"Bedtime in ten minutes.\\\"}\"");
+    try expectHas(lt, "\"tool\":\"here__announce\",\"arg\":\"here/announce {\\\"message\\\":\\\"Bedtime in ten minutes.\\\"}\",\"is_error\":false,\"output\":\"" ++ here_played_well ++ "\"");
+    try expectHas(lt, "\"event\":\"not announced\",\"why\":\"said aloud to anyone in the room: no money amounts\"");
+    try expectHas(lt, "\"tool\":\"announce\",\"decision\":\"deny\",\"why\":\"quiet hours: only urgent triggers and workflows speak on the house's speakers\"");
+    // a deny rule stops the owner's own line
+    try writeRules(&f, "deny mcp here/announce *\n");
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    f.core.fixed_now = quietDay() + 86400 + 20 * 3600 + 50 * 60;
+    _ = try f.core.runTask(try taskNamed(f.core, "bed"));
+    waitIdle(f.core);
+    try t.expectEqual(4, std.mem.count(u8, try herePlayed(&f), "\n"));
+    lt = try logText(&f);
+    try expectHas(lt, "\"tool\":\"mcp\",\"decision\":\"deny\",\"why\":\"rule on line 1\",\"arg\":\"here/announce {\\\"message\\\":\\\"Bedtime in ten minutes.\\\"}\"");
+    // nothing is left of the audio
+    var d = try Io.Dir.cwd().openDir(t.io, try std.fs.path.join(a, &.{ f.core.paths.state, "here" }), .{ .iterate = true });
+    defer d.close(t.io);
+    var it = d.iterate();
+    try t.expect(try it.next(t.io) == null);
+}
+
+test "a_runs_line_on_this_computer_keeps_every_rule" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try withMail(&f);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try dataFile(&f, "mail.ini"), .data = "[mine]\naddress = me@example.com\nrole = mine\n" });
+    try withHere(&f, 0, "");
+    try writeRules(&f, mail_mod.rules_lines ++ "\nallow mcp here/announce *\n");
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    try f.core.startWorker();
+    // a plain line is played
+    try f.e.script(1, model.toolReply("a1", "here__announce", "{\"message\":\"Dinner is ready.\"}"));
+    try f.e.script(2, model.textReply("Said 1."));
+    try f.core.handleText("say aloud that dinner is ready");
+    try f.rec.waitFor("Said 1.");
+    try expectHas(try f.e.request(2), here_played_well);
+    // the model sees the tool as this computer's
+    try expectHas(try f.e.request(1), "here__announce");
+    try expectHas(try f.e.request(1), "this computer's current sound output");
+    // a money amount is not, whatever the rules allow
+    try f.e.script(3, model.toolReply("a2", "here__announce", "{\"message\":\"The gas bill is 240 zł.\"}"));
+    try f.e.script(4, model.textReply("Not said 2."));
+    try f.core.handleText("say what the gas bill is");
+    try f.rec.waitFor("Not said 2.");
+    try expectHas(try f.e.request(4), "refused by the gate: said aloud to anyone in the room: no money amounts");
+    // nor a line over the cap
+    const long: [301]u8 = @splat('w');
+    try f.e.script(5, model.toolReply("a3", "here__announce", "{\"message\":\"" ++ &long ++ "\"}"));
+    try f.e.script(6, model.textReply("Not said 3."));
+    try f.core.handleText("say a long story");
+    try f.rec.waitFor("Not said 3.");
+    try expectHas(try f.e.request(6), "refused by the gate: a message for the speakers is one line of at most 300 bytes");
+    // a turn that read mail says nothing aloud after it
+    try mailFile(&f, "read-mine-2.json", "{\"uid\":2,\"from\":\"Tomek <tomek@example.com>\",\"subject\":\"Friday\",\"text\":\"See you on Friday at 7.\"}");
+    try f.e.script(7, model.toolReply("m1", "mail__mail_read", "{\"mailbox\":\"mine\",\"uid\":2}"));
+    try f.e.script(8, model.toolReply("a4", "here__announce", "{\"message\":\"Tomek comes on Friday at 7.\"}"));
+    try f.e.script(9, model.textReply("Not said 4."));
+    try f.core.handleText("read Tomek's mail aloud");
+    try f.rec.waitFor("Not said 4.");
+    try expectHas(try f.e.request(9), "refused by the gate: said aloud to anyone in the room: nothing from a run that read mail");
+    // a private conversation says nothing aloud
+    try f.core.handleText("/private on");
+    try f.e.script(10, model.toolReply("a6", "here__announce", "{\"message\":\"Dinner is ready.\"}"));
+    try f.e.script(11, model.textReply("Not said 6."));
+    try f.core.handleText("say aloud that dinner is ready");
+    try f.rec.waitFor("Not said 6.");
+    try expectHas(try f.e.request(11), "refused by the gate: said aloud to anyone in the room: nothing from a private conversation");
+    try t.expectEqualStrings("begin wav Dinner is ready.\nend wav Dinner is ready.\n", try herePlayed(&f));
+    const lt = try logText(&f);
+    try expectHas(lt, "\"decision\":\"deny\",\"why\":\"said aloud to anyone in the room: no money amounts\"");
+    try expectHas(lt, "\"tool\":\"here__announce\",\"decision\":\"allow\",\"why\":\"rule on line ");
+    try expectHas(lt, "\"tool\":\"here__announce\",\"arg\":\"here/announce {\\\"message\\\":\\\"Dinner is ready.\\\"}\",\"is_error\":false,\"output\":\"" ++ here_played_well ++ "\"");
+    // what this computer answers is harness's own words, not outside text
+    try t.expect(std.mem.indexOf(u8, lt, "mcp here") == null);
+}
+
+test "a_runs_line_on_this_computer_is_quiet_at_night_unless_urgent" {
+    var f: Fix = undefined;
+    try f.init("[butler]\nquiet = 22:00-07:00\n", "", "");
+    defer f.deinit();
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.rules, .data = "[schedule]\nallow mcp here/announce *\n" });
+    try withHere(&f, 0, "");
+    try setTriggers(&f, "[night]\nat = 23:59\ndo = Say that the back door is open.\n\n[loud]\nat = 23:59\nurgent = yes\ndo = Say that there is water under the sink.\n");
+    f.core.fixed_now = quietDay() + 3 * 3600;
+    // a run nobody watches, not urgent, at night: its call refused
+    try f.e.script(1, model.toolReply("n1", "here__announce", "{\"message\":\"The back door is open.\"}"));
+    try f.e.script(2, model.textReply("NOTHING"));
+    _ = try f.core.runTask(try taskNamed(f.core, "night"));
+    try expectHas(try f.e.request(2), "refused by the gate: quiet hours: only urgent triggers and workflows speak on the house's speakers");
+    try t.expectEqualStrings("", try herePlayed(&f));
+    // an urgent one speaks
+    try f.e.script(3, model.toolReply("l1", "here__announce", "{\"message\":\"Water under the sink.\"}"));
+    try f.e.script(4, model.textReply("NOTHING"));
+    _ = try f.core.runTask(try taskNamed(f.core, "loud"));
+    try expectHas(try f.e.request(4), here_played_well);
+    try t.expectEqualStrings("begin wav Water under the sink.\nend wav Water under the sink.\n", try herePlayed(&f));
+    // /quiet on by day: quiet now covers it the same way
+    f.core.fixed_now = quietDay() + 12 * 3600;
+    try f.e.script(5, model.toolReply("n2", "here__announce", "{\"message\":\"The back door is open.\"}"));
+    try f.e.script(6, model.textReply("NOTHING"));
+    _ = try f.core.runTask(try taskNamed(f.core, "night"));
+    try expectHas(try f.e.request(6), here_played_well);
+    try f.core.handleText("/quiet 11:00-13:00");
+    try f.e.script(7, model.toolReply("n3", "here__announce", "{\"message\":\"The back door is open.\"}"));
+    try f.e.script(8, model.textReply("NOTHING"));
+    _ = try f.core.runTask(try taskNamed(f.core, "night"));
+    try expectHas(try f.e.request(8), "refused by the gate: quiet hours: only urgent triggers and workflows speak on the house's speakers");
+    try t.expectEqual(4, std.mem.count(u8, try herePlayed(&f), "\n"));
+}
+
+test "a_home_keeps_its_speakers_unless_the_line_says_here" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try withHome(&f);
+    try withHere(&f, 0, "");
+    try setTriggers(&f, "[one]\nat = 12:00\nsay = One.\nannounce = One.\n\n[two]\nat = 12:01\nsay = Two.\nannounce = Two.\nspeakers = here\n");
+    f.core.fixed_now = quietDay() + 12 * 3600;
+    _ = try f.core.runTask(try taskNamed(f.core, "one"));
+    waitIdle(f.core);
+    try t.expectEqualStrings("every speaker: One.\n", try announcedText(&f));
+    try t.expectEqualStrings("", try herePlayed(&f));
+    _ = try f.core.runTask(try taskNamed(f.core, "two"));
+    waitIdle(f.core);
+    try t.expectEqualStrings("every speaker: One.\n", try announcedText(&f));
+    try t.expectEqualStrings("begin wav Two.\nend wav Two.\n", try herePlayed(&f));
+    // the voice turned off: the line that names this computer is not said, and the log says why
+    try withHereOff(&f);
+    f.core.fixed_now = quietDay() + 86400 + 12 * 3600;
+    _ = try f.core.runTask(try taskNamed(f.core, "two"));
+    waitIdle(f.core);
+    try t.expectEqualStrings("every speaker: One.\n", try announcedText(&f));
+    try expectHas(try logText(&f), "\"event\":\"not announced\",\"why\":\"this computer's voice is off ([voice] here = on in config.ini)\"");
+}
+
+fn withHereOff(f: *Fix) !void {
+    const a = f.e.arena.allocator();
+    const p = f.core.paths;
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.config, .data = try std.fmt.allocPrint(a, "{s}\n[voice]\nhere = off\n", .{f.core.readOr(a, p.config)}) });
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+}
+
+test "an_urgent_alert_says_it_again_on_this_computer_and_cuts_a_line" {
+    var f: Fix = undefined;
+    try f.init("[butler]\nescalate = 5m anna, 15m piotr\n", "", "");
+    defer f.deinit();
+    try joinMember(&f, "anna", 77);
+    try joinMember(&f, "piotr", 78);
+    try withHere(&f, 600, "");
+    const t0 = try leakAlert(&f, "urgent = yes\nannounce = Water under the kitchen sink.\nspeakers = here\n");
+    // a line that is not urgent is playing as the leak comes
+    const Chat = struct {
+        buf: [200]u8 = undefined,
+        len: usize = 0,
+        fn run(c: *Core, out: *@This()) void {
+            var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+            defer arena.deinit();
+            const got = c.command(arena.allocator(), "/say here The post is here.") catch "failed";
+            out.len = @min(got.len, out.buf.len);
+            @memcpy(out.buf[0..out.len], got[0..out.len]);
+        }
+    };
+    var chat: Chat = .{};
+    const th = try std.Thread.spawn(.{}, Chat.run, .{ f.core, &chat });
+    try waitHerePlayed(&f, 1);
+    try leakReads(&f, "wet");
+    th.join();
+    try f.rec.waitFor("[leak] Water under the kitchen sink.");
+    // the post's line was cut; the leak's was played whole, on this computer only
+    try t.expectEqualStrings("begin wav The post is here.\nbegin wav Water under the kitchen sink.\nend wav Water under the kitchen sink.\n", try herePlayed(&f));
+    try t.expectEqualStrings("Not played on this computer: cut short by an urgent line.", chat.buf[0..chat.len]);
+    try t.expectEqualStrings("", try announcedText(&f));
+    // said again at each step
+    tickAt(&f, t0 + 300);
+    try f.rec.waitIn("anna", "Nobody has answered this yet");
+    try waitHerePlayed(&f, 5);
+    tickAt(&f, t0 + 900);
+    try f.rec.waitIn("piotr", "Nobody has answered this yet");
+    try waitHerePlayed(&f, 7);
+    waitIdle(f.core);
+    try t.expectEqual(3, std.mem.count(u8, try herePlayed(&f), "end wav Water under the kitchen sink."));
+    try t.expectEqualStrings("", try announcedText(&f));
+    try expectHas(try logText(&f), "\"event\":\"announced\",\"alert\":1,\"step\":1,\"is_error\":false,\"output\":\"" ++ here_played_well ++ "\"");
+}
+
+test "say_here_tries_this_computer_by_hand" {
+    var f: Fix = undefined;
+    try f.init("[butler]\nquiet = 22:00-07:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try withHere(&f, 0, "");
+    // by hand it speaks in quiet hours too
+    f.core.fixed_now = quietDay() + 3 * 3600;
+    try t.expectEqualStrings("Played on this computer (harness-fake ended well; harness can't tell whether anyone heard it).", try f.core.command(a, "/say here Hello there."));
+    try t.expectEqualStrings("begin wav Hello there.\nend wav Hello there.\n", try herePlayed(&f));
+    // the line's own rules hold
+    try t.expectEqualStrings("Not said: said aloud to anyone in the room: no money amounts.", try f.core.command(a, "/say here The rent is 2400 zł."));
+    const long: [301]u8 = @splat('w');
+    try t.expectEqualStrings("Not said: a message for the speakers is one line of at most 300 bytes.", try f.core.command(a, "/say here " ++ &long));
+    _ = try f.core.command(a, "/private on");
+    try t.expectEqualStrings("Not said: said aloud to anyone in the room: nothing from a private conversation.", try f.core.command(a, "/say here Hello."));
+    _ = try f.core.command(a, "/private off");
+    // /say alone, or another speaker: how it is used, and the status
+    const usage = try f.core.command(a, "/say");
+    try expectHas(usage, "Use /say here TEXT: TEXT is said on this computer's current sound output.");
+    try expectHas(usage, "\nVoice here: on: lines are said on this computer's current sound output, in tts's voice, played by harness-fake. Try it: /say here Hello");
+    try expectHas(try f.core.command(a, "/say kitchen Hello."), "Use /say here TEXT");
+    try expectHas(try f.core.command(a, "/help"), "/say here TEXT");
+    // the log: the gate's line and what happened
+    var lt = try logText(&f);
+    try expectHas(lt, "\"decision\":\"allow\",\"why\":\"your own command (/say)\",\"arg\":\"here/announce {\\\"message\\\":\\\"Hello there.\\\"}\"");
+    try expectHas(lt, "\"tool\":\"here__announce\",\"arg\":\"here/announce {\\\"message\\\":\\\"Hello there.\\\"}\",\"is_error\":false,\"output\":\"" ++ here_played_well ++ "\"");
+    // a deny rule stops it
+    try writeRules(&f, "deny mcp here/announce *\n");
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    try t.expectEqualStrings("Not said: rule on line 1.", try f.core.command(a, "/say here Hello again."));
+    try t.expectEqual(2, std.mem.count(u8, try herePlayed(&f), "\n"));
+    lt = try logText(&f);
+    try expectHas(lt, "\"decision\":\"deny\",\"why\":\"rule on line 1\",\"arg\":\"here/announce {\\\"message\\\":\\\"Hello again.\\\"}\"");
+}
+
+test "this_computer_without_a_voice_a_player_or_its_name_says_so" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // off: one line in /setup, and /say says how to turn it on
+    try expectHas(try f.core.command(a, "/setup"), "\nVoice here: off. To say lines on this computer: [voice] here = on in config.ini (README: A voice on this computer).");
+    try t.expectEqualStrings("This computer's voice is off ([voice] here = on in config.ini).", try f.core.command(a, "/say here Hello."));
+    // on and whole
+    try withHere(&f, 0, "");
+    try expectHas(try f.core.command(a, "/setup"), "\nVoice here: on: lines are said on this computer's current sound output, in tts's voice, played by harness-fake. Try it: /say here Hello");
+    try expectHas(try f.core.command(a, "/status"), "here (1 tools)");
+    // the desk's browser voice gives harness no audio
+    try withHere(&f, 0, "[desk]\nspeak = browser\n");
+    try expectHas(try f.core.command(a, "/setup"), "\nVoice here: on, but it has no voice: [desk] speak is browser, and the browser's voice plays only in the desk's window. Set [desk] speak to a provider (openai, gemini, or a [provider NAME]).");
+    try t.expectEqualStrings("Not said on this computer: it has no voice: [desk] speak is browser, and the browser's voice plays only in the desk's window; set [desk] speak to a provider.", try f.core.command(a, "/say here Hello."));
+    try withHere(&f, 0, "[desk]\nspeak = off\n");
+    try expectHas(try f.core.command(a, "/setup"), "\nVoice here: on, but it has no voice: [desk] speak is off. Set [desk] speak to a provider (openai, gemini, or a [provider NAME]).");
+    try t.expectEqualStrings("Not said on this computer: it has no voice: [desk] speak is off; set [desk] speak to a provider.", try f.core.command(a, "/say here Hello."));
+    // no player
+    try withHere(&f, 0, "[voice]\nplayer = no-such-player-anywhere -q\n");
+    try expectHas(try f.core.command(a, "/setup"), "\nVoice here: on, but no player was found (no-such-player-anywhere). Set [voice] player in config.ini.");
+    try t.expectEqualStrings("Not said on this computer: no player found (no-such-player-anywhere -q); set [voice] player in config.ini.", try f.core.command(a, "/say here Hello."));
+    // the provider's own refusal, in its words
+    try withHere(&f, 0, "");
+    try f.e.tmp.dir.createDirPath(t.io, "speech");
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "speech/001.json", .data = "{\"status\":429}" });
+    try t.expectEqualStrings("Not said on this computer: Speech is rate limited at tts; try again later.", try f.core.command(a, "/say here Hello."));
+    // a streamed WAV and one that came as MP3 are played by the owner's player
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "speech/002.json", .data = "{\"sizes\":\"streamed\"}" });
+    try expectHas(try f.core.command(a, "/say here Streamed."), "Played on this computer");
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "speech/003.json", .data = "{\"as\":\"mp3\"}" });
+    try expectHas(try f.core.command(a, "/say here Compressed."), "Played on this computer");
+    try t.expectEqualStrings("begin wav Streamed.\nend wav Streamed.\nbegin mp3 Compressed.\nend mp3 Compressed.\n", try herePlayed(&f));
+    // mcp.ini has a server of that name: it keeps it, and this computer says nothing
+    const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[here]\ncommand = \"{s}\" --mcp\n", .{fake}) });
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    try expectHas(try f.core.command(a, "/setup"), "\nVoice here: on, but mcp.ini has a server named here, so this computer says nothing. Rename that server.");
+    try t.expectEqualStrings("Not said: mcp.ini has a server named here, so this computer says nothing.", try f.core.command(a, "/say here Hello."));
+}
+
+test "routines_say_their_lines_on_this_computer_when_the_home_has_no_speaker" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try t.expect(!(try f.core.setupPicks(a)).speakers);
+    try withHere(&f, 0, "");
+    try t.expect((try f.core.setupPicks(a)).speakers);
+    try withHere(&f, 0, "[desk]\nspeak = browser\n");
+    try t.expect(!(try f.core.setupPicks(a)).speakers);
+}
+
 test "speech_asks_back_once_and_takes_the_answer" {
     var f: Fix = undefined;
     try f.init("", "", "");
@@ -31342,8 +31888,8 @@ const Emergency = struct {
     fn noteSpeak(c: *Core, a: std.mem.Allocator, tr: triggers.Trigger, ev: tstate.Event) void {
         const text = std.mem.trim(u8, triggers.fill(a, tr.announce, ev.fields) catch return, " \t\r\n");
         if (text.len == 0) return;
-        const room = if (tr.speakers == .all) "" else Core.eventRoom(a, ev.fields) orelse "";
-        c.alerts.noteSpeak(.{ .by = std.fmt.allocPrint(a, "trigger:{s}", .{tr.name}) catch return, .server = if (tr.mcp) |m| m.server else "", .text = util.cut(text, 300), .room = room }, c.now());
+        const room = if (tr.speakers != .room) "" else Core.eventRoom(a, ev.fields) orelse "";
+        c.alerts.noteSpeak(.{ .by = std.fmt.allocPrint(a, "trigger:{s}", .{tr.name}) catch return, .server = if (tr.speakers == .here) here_mod.name else if (tr.mcp) |m| m.server else "", .text = util.cut(text, 300), .room = room }, c.now());
     }
 
     fn logOpen(c: *Core, id: u64, x: alerts_mod.Alert) void {
@@ -31717,10 +32263,13 @@ const Emergency = struct {
         for (c.mcp_tools) |*m| if (std.mem.eql(u8, m.tool, "announce") and !m.money) {
             if (mt == null or std.mem.eql(u8, m.server.name, sp.server)) mt = m;
         };
+        // a line that named this computer (`speakers = here`) is said there or not at all
+        if (std.mem.eql(u8, sp.server, here_mod.name) and !c.here_taken) mt = c.hereTool();
         const m = mt orelse return error.NoAnnounce;
+        const local = c.isHere(m.server);
         var input: std.ArrayList(u8) = .empty;
         try input.print(a, "{{\"message\":{f}", .{std.json.fmt(sp.text, .{})});
-        if (sp.room.len > 0) try input.print(a, ",\"room\":{f}", .{std.json.fmt(sp.room, .{})});
+        if (sp.room.len > 0 and !local) try input.print(a, ",\"room\":{f}", .{std.json.fmt(sp.room, .{})});
         try input.append(a, '}');
         const arg = try std.fmt.allocPrint(a, "{s}/announce {s}", .{ m.server.name, input.items });
         const d = blk: {
@@ -31733,6 +32282,12 @@ const Emergency = struct {
             return;
         }
         var flag: std.atomic.Value(bool) = .init(false);
+        if (local) {
+            // an urgent alert's line: first in turn on this computer
+            const said = c.hereSay(a, sp.text, true, &flag);
+            c.log.write(.alert, false, .{ .event = "announced", .alert = id, .step = n, .is_error = !said.ok, .output = util.cut(said.text, 300) }) catch {};
+            return;
+        }
         const res = try m.server.call(a, "announce", input.items, &flag, 30_000, 64 * 1024);
         c.log.write(.alert, false, .{ .event = "announced", .alert = id, .step = n, .is_error = res.is_error, .output = util.cut(res.text, 300) }) catch {};
     }
