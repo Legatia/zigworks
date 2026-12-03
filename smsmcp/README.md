@@ -7,6 +7,11 @@ agent names a contact, never a number; it sees texts from listed contacts
 only; login codes are hidden from it; and a person is asked before every
 text unless you say otherwise for a contact.
 
+It can also text a **guest**: a number that is not in the file, which the
+agent gives itself. A guest is a stranger's number. You see the number and
+the whole text every time and are asked every time. That is off unless the
+file says `guests = ask`. See [Guests](#guests).
+
 ```
 agent ◀─MCP, stdio─▶ smsmcp ──HTTP, your network──▶ an Android phone ──▶ texts
        contacts by name,   └──a socket, this machine──▶ signal-cli ──▶ Signal
@@ -34,8 +39,8 @@ you install and link to your own Signal account. See
 One binary, nothing beyond the Zig standard library (and libc on macOS).
 
 **State: 0.1.0-dev, never run with a real phone, with Messages, with
-signal-cli or with a Signal account.** 47 unit tests and a smoke script of
-69 checks, run on macOS:
+signal-cli or with a Signal account.** 58 unit tests and a smoke script of
+92 checks, run on macOS:
 
 - against a made-up phone from a file;
 - over HTTP against `scripts/phone.py`, a stand-in written from the Android
@@ -297,6 +302,17 @@ number = +48 604 555 666
 via = signal                         ; sms (default), imessage, or signal
 ```
 
+Guests are four more keys in `[smsmcp]`, all off or unset when not given:
+
+```ini
+guests = ask                         ; a number that is not listed may be texted; you are asked every time. Or: off
+guests_per_day = 3                   ; the most guest texts in 24 hours. 1 to 10
+guest_reply_hours = 48               ; a guest's replies are read for this long after a text. 1 to 168
+blocked = blocked.txt                ; numbers never texted as guests, one a line. smsmcp only reads it
+```
+
+`guests` takes `ask` or `off` and no other word, and needs `log`.
+
 ## Tools
 
 | Tool | What it does |
@@ -308,11 +324,15 @@ via = signal                         ; sms (default), imessage, or signal
 | `sms_commands` | With `[owner]`: the last texts you sent from your own phone and confirmed. |
 | `sms_send` | Texts a contact with `ask = false`. |
 | `sms_guarded` | Texts any other contact. Marked so the client shows you the text and asks every time. |
+| `sms_guest` | Only with `guests = ask`: texts a number that is not listed, once. Takes the number, who it is said to be, and the text. Marked as `sms_guarded` is, so the client shows you all three and asks every time. |
+| `sms_guest_replies` | Only with `guests = ask`: what became of the texts to guests, and what those numbers wrote back, for 48 hours after each text. Only reads. |
 
 ## What holds
 
-- **Contacts by name.** The agent never sees a number and can't supply one:
-  something that isn't a contact's name is refused.
+- **Contacts by name.** The agent never sees a contact's number and can't
+  supply one for a contact: something that isn't a contact's name is
+  refused. (With `guests = ask` the agent supplies a guest's number, and
+  you are shown it. See [Guests](#guests).)
 - **Strangers are counted, not shown.** A text from a number that isn't in
   the file never reaches the agent; it learns only how many there were.
 - **One text goes out on one channel.** A contact is reached by text
@@ -334,8 +354,68 @@ via = signal                         ; sms (default), imessage, or signal
   the log keeps the phone's name for each text, so it can be asked after a
   restart too.
 
+## Guests
+
+**A guest is a stranger's number.** It is not in your file. The agent
+found it somewhere (a search, a page, a message) and gives it to
+`sms_guest` itself. Nothing checks whose number it is. You are the check:
+**you see the number and the whole text every time, and you are asked
+every time.**
+
+Off unless the file says `guests = ask`. With it off there are no guest
+tools and nothing else is different.
+
+- **Asked every time, with the number and the text shown.** `sms_guest`
+  takes `number`, `said_to_be` and `text`, and carries the same marks as
+  `sms_guarded`. No setting sends a guest text unasked: `guests` is `ask`
+  or `off`, and `ask = false` exists for listed contacts only.
+- **The number is in full international form**: a `+`, the country code,
+  the number.
+- **Who the number is said to be is a label**: one line of at most 80
+  bytes, shown to you and written to the log as `"said_to_be"`. No rule
+  reads it. In answers a guest is "the guest at +NUMBER".
+- **A text message only.** Never Signal, never an iMessage. A Signal
+  message would go out from your Signal account and show a stranger your
+  profile, and the number may not be on Signal at all.
+- **At most 480 bytes**, as every text, and it counts toward
+  `max_per_day`.
+- **Never texted as a guest:** an emergency number, a short code, a number
+  with fewer than ten digits, a premium-rate or satellite range, **any +1
+  number**, and a number in the file `blocked` names (it may be callmcp's
+  `blocked.txt`). The number rules are a copy of callmcp's.
+  **The premium-rate table is still from memory**, partial and unchecked:
+  a premium-rate number in a range it lacks would be texted after your
+  tap.
+- **A listed contact's number is refused as a guest.** Use the contact's
+  own tool, so that its settings hold.
+- **At most `guests_per_day` guest texts in 24 hours** (3 when not given),
+  and at most 3 texts to one guest number in 30 days. Both are counted
+  from the log, so a restart does not reset them.
+- **A guest is not added to the contacts.** No tool writes the contact
+  file.
+- **Replies are read for a bounded time.** `sms_guest_replies` shows a
+  text from a guest's number when it was written at or after the guest
+  text and within 48 hours of it (`guest_reply_hours`), and only while
+  those 48 hours are still running. It is shown as outside text: in
+  quotes, on one line, under "the guest at +NUMBER (said to be "…")".
+  **Login codes are always hidden for a guest.** After the time is over
+  the number is a stranger's again: counted, never shown. `sms_inbox` and
+  `sms_wait` never show a guest.
+- **The log** has a guest's number and label, and still never the text.
+
 ## Limits
 
+- **A guest's number is whatever the agent gives.** Nothing checks that it
+  belongs to who it is said to be, or that it is not a costly number
+  missing from the table. A reply proves nothing about who wrote it. A
+  phone whose clock is more than two minutes behind this machine's has its
+  quick replies read as older than the guest text, and not shown.
+- **No tool puts a number on the `blocked` file.** A guest who writes
+  "stop" is stopped by your own No at the next question, by the three
+  texts in thirty days, or by your hand in that file.
+- **The asking is the client's.** smsmcp marks `sms_guarded` and
+  `sms_guest`; a client that ignores the mark asks no one. harness asks
+  about `sms_guest` every time whatever its own files say.
 - Never run with the real app, a real phone, Messages, signal-cli or a
   Signal account. See State.
 - **signal-cli's interface is read from its documentation and source.**

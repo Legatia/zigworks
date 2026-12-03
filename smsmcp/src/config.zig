@@ -30,6 +30,10 @@ pub const SignalAt = struct {
     account: []const u8 = "",
 };
 
+/// Whether a number that is not a listed contact may be texted: never,
+/// or after the owner was asked, with the number and the text shown.
+pub const Guests = enum { off, ask };
+
 pub const Config = struct {
     gateway: []const u8 = "",
     /// The phone is this Mac's Messages app.
@@ -44,6 +48,15 @@ pub const Config = struct {
     owner_per_hour: u32 = 6,
     /// signal-cli's daemon, when the file has [signal].
     signal: ?SignalAt = null,
+    /// Guests: numbers that are not listed, texted once-off.
+    guests: Guests = .off,
+    /// The most guest texts in 24 hours.
+    guests_per_day: u32 = 3,
+    /// For how long after a guest text that number's replies are read.
+    guest_reply_hours: u32 = 48,
+    /// A file of numbers that are never texted as guests; "" for none.
+    /// smsmcp only reads it.
+    blocked_path: []const u8 = "",
     pub fn contact(c: *const Config, name: []const u8) ?*const Contact {
         for (c.contacts) |*x| if (std.mem.eql(u8, x.name, name)) return x;
         return null;
@@ -63,9 +76,16 @@ pub const Config = struct {
         return null;
     }
 
-    /// Whether any contact is reached by text message.
+    /// Whether any contact is reached by text message. A guest always is.
     pub fn needsPhone(c: *const Config) bool {
+        if (c.guests == .ask) return true;
         for (c.contacts) |x| if (!x.signal) return true;
+        return false;
+    }
+
+    /// Whether a number is a listed contact's, on either line.
+    pub fn listed(c: *const Config, number: []const u8) bool {
+        for (c.contacts) |x| if (std.mem.eql(u8, x.number, number)) return true;
         return false;
     }
 
@@ -84,6 +104,8 @@ pub fn load(a: Allocator, io: Io, path: []const u8, diag: *Diag) !Config {
     var c = try parse(a, body, diag);
     if (c.log_path.len > 0 and !std.fs.path.isAbsolute(c.log_path))
         c.log_path = try std.fs.path.join(a, &.{ std.fs.path.dirname(path) orelse ".", c.log_path });
+    if (c.blocked_path.len > 0 and !std.fs.path.isAbsolute(c.blocked_path))
+        c.blocked_path = try std.fs.path.join(a, &.{ std.fs.path.dirname(path) orelse ".", c.blocked_path });
     return c;
 }
 
@@ -95,6 +117,8 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
     var first_line: std.ArrayList(usize) = .empty;
     var disappearing_line: std.ArrayList(usize) = .empty;
     var signal_line: usize = 0;
+    var guests_line: usize = 0;
+    var guest_key_line: usize = 0;
     for (entries) |e| {
         if (eql(e.section, "signal") and e.name.len == 0) {
             if (signal_line == 0) signal_line = e.line;
@@ -121,6 +145,20 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
                 cfg.log_path = e.value;
             } else if (eql(e.key, "max_per_day")) {
                 cfg.max_per_day = count(e.value, 1000) orelse return fail(diag, e.line, "max_per_day is a number from 1 to 1000");
+            } else if (eql(e.key, "guests")) {
+                // no word here texts a number that is not listed without asking
+                cfg.guests = std.meta.stringToEnum(Guests, e.value) orelse return fail(diag, e.line, "guests is ask or off: a guest is a number that is not listed, and the owner is asked every time; no setting texts one without asking");
+                guests_line = e.line;
+            } else if (eql(e.key, "guests_per_day")) {
+                if (guest_key_line == 0) guest_key_line = e.line;
+                cfg.guests_per_day = count(e.value, 10) orelse return fail(diag, e.line, "guests_per_day is the most guest texts in 24 hours: 1 to 10");
+            } else if (eql(e.key, "guest_reply_hours")) {
+                if (guest_key_line == 0) guest_key_line = e.line;
+                cfg.guest_reply_hours = count(e.value, 168) orelse return fail(diag, e.line, "guest_reply_hours is how long a guest's replies are read after a text to them: 1 to 168");
+            } else if (eql(e.key, "blocked")) {
+                if (guest_key_line == 0) guest_key_line = e.line;
+                if (e.value.len == 0) return fail(diag, e.line, "blocked is a file of numbers that are never texted as guests, one a line");
+                cfg.blocked_path = e.value;
             } else return fail(diag, e.line, try std.fmt.allocPrint(a, "[smsmcp] has no key called {s}", .{e.key}));
             continue;
         }
@@ -166,6 +204,9 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
         for (contacts.items[0..i]) |o| if (eql(o.number, c.number) and o.signal == c.signal) return fail(diag, line, try std.fmt.allocPrint(a, "{s} and {s} have the same number", .{ o.name, c.name }));
     }
     if (contacts.items.len == 0) return fail(diag, 0, "the file lists no contact");
+    if (cfg.guests == .off and guest_key_line > 0) return fail(diag, guest_key_line, "guests_per_day, guest_reply_hours and blocked are read only with [smsmcp] guests = ask");
+    // the caps and the time replies are read for are counted from the log
+    if (cfg.guests == .ask and cfg.log_path.len == 0) return fail(diag, guests_line, "guests = ask needs [smsmcp] log: how many guests were texted, and when, is read from it after a restart");
     if (cfg.signal) |sg| {
         if (sg.port == 0 and sg.socket.len == 0) return fail(diag, signal_line, "[signal] needs daemon = 127.0.0.1:PORT or socket = PATH: where signal-cli's daemon is, on this machine");
     }
@@ -370,4 +411,47 @@ test "signal_cli_is_on_this_machine_or_the_file_is_refused" {
     try expectBad("[signal]\ndaemon = 127.0.0.1:7583\n[contact a]\nnumber = +48604555666\ndisappearing = show\n", 4, "disappearing is for a contact with via = signal");
     try expectBad("[signal]\ndaemon = 127.0.0.1:7583\n" ++ anna ++ "disappearing = keep\n", 6, "show or hide");
     try expectBad("[signal]\ndaemon = 127.0.0.1:7583\n" ++ anna ++ "[owner]\nnumber = +48603444555\nvia = signal\n", 8, "[owner] has number");
+}
+
+// ---- guests: numbers that are not listed ----
+
+test "guests_are_off_unless_the_file_says_ask_and_no_word_texts_one_unasked" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var d: Diag = .{};
+    const mum = "[contact mum]\nnumber = +48600100200\n";
+    try testing.expectEqual(Guests.off, (try parse(a, example, &d)).guests);
+    try testing.expectEqual(Guests.off, (try parse(a, "[smsmcp]\nguests = off\n" ++ mum, &d)).guests);
+    const on = try parse(a, "[smsmcp]\nlog = sms.log\nguests = ask\n" ++ mum, &d);
+    try testing.expectEqual(Guests.ask, on.guests);
+    try testing.expectEqual(@as(u32, 3), on.guests_per_day);
+    try testing.expectEqual(@as(u32, 48), on.guest_reply_hours);
+    try testing.expectEqualStrings("", on.blocked_path);
+    try testing.expect(on.listed("+48600100200"));
+    try testing.expect(!on.listed("+48999000222"));
+    const all = try parse(a, "[smsmcp]\nlog = sms.log\nguests = ask\nguests_per_day = 2\nguest_reply_hours = 24\nblocked = blocked.txt\n" ++ mum, &d);
+    try testing.expectEqual(@as(u32, 2), all.guests_per_day);
+    try testing.expectEqual(@as(u32, 24), all.guest_reply_hours);
+    try testing.expectEqualStrings("blocked.txt", all.blocked_path);
+    // a guest is texted by text message: a file with Signal contacts only still needs the phone
+    const sig = "[signal]\ndaemon = 127.0.0.1:7583\n[contact anna]\nnumber = +48604555666\nvia = signal\n";
+    try testing.expect(!(try parse(a, sig, &d)).needsPhone());
+    try testing.expect((try parse(a, "[smsmcp]\nlog = sms.log\nguests = ask\n" ++ sig, &d)).needsPhone());
+    // asking cannot be turned off, by any word
+    try expectBad("[smsmcp]\nlog = sms.log\nguests = yes\n" ++ mum, 3, "guests is ask or off");
+    try expectBad("[smsmcp]\nlog = sms.log\nguests = send\n" ++ mum, 3, "no setting texts one without asking");
+    try expectBad("[smsmcp]\nlog = sms.log\nguests = false\n" ++ mum, 3, "guests is ask or off");
+    try expectBad("[smsmcp]\nlog = sms.log\nguests = ask\nguests_per_day = 0\n" ++ mum, 4, "1 to 10");
+    try expectBad("[smsmcp]\nlog = sms.log\nguests = ask\nguests_per_day = 11\n" ++ mum, 4, "1 to 10");
+    try expectBad("[smsmcp]\nlog = sms.log\nguests = ask\nguest_reply_hours = 0\n" ++ mum, 4, "1 to 168");
+    try expectBad("[smsmcp]\nlog = sms.log\nguests = ask\nguest_reply_hours = 1000\n" ++ mum, 4, "1 to 168");
+    // the caps are counted from the log: no guests without one
+    try expectBad("[smsmcp]\nguests = ask\n" ++ mum, 2, "guests = ask needs [smsmcp] log");
+    // a guest setting without guests is a mistake, not ignored
+    try expectBad("[smsmcp]\nguests_per_day = 2\n" ++ mum, 2, "read only with [smsmcp] guests = ask");
+    try expectBad("[smsmcp]\nblocked = blocked.txt\n" ++ mum, 2, "read only with [smsmcp] guests = ask");
+    // a guest is not a section and not a contact's setting
+    try expectBad("[guest plumber]\nnumber = +48999000222\n", 2, "sections are");
+    try expectBad(mum ++ "guest = yes\n", 3, "a contact has no key called guest");
 }

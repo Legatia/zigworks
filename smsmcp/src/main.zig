@@ -25,6 +25,11 @@ const usage =
     \\Signal through signal-cli's daemon, which you start yourself on this
     \\machine (see the README, "With Signal").
     \\
+    \\With [smsmcp] guests = ask the agent may also text a number that is not
+    \\listed (sms_guest): a stranger's number, which it gives itself. You are
+    \\shown the number and the whole text and asked every time, and the number
+    \\is not added to the contacts. Off unless the file says so.
+    \\
 ;
 
 pub fn main(init: std.process.Init) !u8 {
@@ -119,6 +124,7 @@ fn checkFile(a: std.mem.Allocator, io: Io, cfg: *const config.Config, phone: bac
         try o.print(a, "{s} ({s}): {s}, at most {d} an hour, login codes {s}; {d} of the phone's latest {d} texts\n", .{ c.name, c.number, if (c.ask) "asks a person first" else "no asking", c.max_per_hour, if (c.show_codes) "shown" else "hidden", n, inbox.len });
     }
     if (cfg.needsPhone() or inbox.len > 0) try o.print(a, "{d} of the latest {d} are from numbers not in the file; the agent is told how many, nothing else.\n", .{ strangers, inbox.len });
+    if (cfg.guests == .ask) try o.print(a, "Guests: a number that is not listed may be texted (sms_guest). It is a stranger's number, given by the agent: you are shown it and the whole text and asked every time. A text message only, never Signal; never a +1, emergency, short or premium-rate number{s}; at most {d} guest texts in 24 hours and 3 to one number in 30 days; replies are read for {d} hours; not added to the contacts.\n", .{ if (cfg.blocked_path.len > 0) ", nor one in your blocked file" else "", cfg.guests_per_day, cfg.guest_reply_hours });
     if (cfg.log_path.len > 0) try o.print(a, "Log: {s}\n", .{cfg.log_path});
     try out(io, o.items);
     if (signal) |s| {
@@ -145,6 +151,7 @@ fn fail(io: Io, msg: []const u8, code: u8) u8 {
 
 test {
     _ = @import("text.zig");
+    _ = @import("numbers.zig");
     _ = @import("config.zig");
     _ = @import("backend.zig");
     _ = @import("server.zig");
