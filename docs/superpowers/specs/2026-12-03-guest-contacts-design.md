@@ -194,6 +194,8 @@ every time. Nothing here widens a contact list.
     time cannot be read is counted, not shown. After the window the
     number is a stranger's again: counted in `sms_inbox`, never shown.
     `sms_inbox` and `sms_wait` are unchanged and never show a guest.
+    A reply may be up to two minutes older than the guest text by the
+    phone's clock and still count as after it: the two clocks differ.
     Why 48 hours: a tradesperson answers the same day or the next;
     longer and a recycled or spoofed number has a longer way in. Cost:
     a reply on day three is not read by the agent; the owner sees it on
@@ -217,13 +219,16 @@ every time. Nothing here widens a contact list.
 25. **Call: a guest call may be proposed, and "Contact them" does not
     cover it.** `errand propose` takes a guest call for a candidate with
     a full number, checks it, counts it toward the caps, and writes it
-    out in the question, marked "asked again at the call". No permit is
-    kept for it. When the agent makes the call the gate asks, with the
-    whole input. `bind` never answers a guest call with a permit, also
-    when a record on disk holds one. Why: the decision above; the
-    approval of first contacts is one tap for several calls, and a
-    stranger's number needs its own. Cost: a guest contact takes two
-    taps (the proposal, then the call).
+    out in the question, marked "a guest", with a line that says it is
+    asked again when it is made. No permit is kept for it. When the
+    agent makes the call the gate asks, with the whole input. `bind`
+    never answers a guest call with a permit, also when a record on disk
+    holds one. A proposal of guest calls alone is refused with what to
+    do instead (make the call; the owner is asked then): the tap would
+    cover nothing. Why: the decision above; the approval of first
+    contacts is one tap for several calls, and a stranger's number needs
+    its own. Cost: in a mixed proposal a guest contact takes two taps
+    (the proposal, then the call).
 
 26. **Call: harness asks about a guest tool every time, whatever
     mcp.ini says.** harness does not read
@@ -249,6 +254,30 @@ every time. Nothing here widens a contact list.
     It can fill an offer's fixed fields and an outcome's line, and
     nothing else. Nothing new is built for this: the errand's rules
     already hold; one test goes through the guest path.
+
+## Built
+
+2026-12-03, all of the above, against stand-ins only.
+
+- callmcp: `guests`, `guests_per_day`, `guest_hours`,
+  `guest_utc_offset`; `call_guest`; `call_never_again` by number; the
+  log's `guest` and `said_to_be`; `check` and `--help`. One code path
+  places a contact's call and a guest's (`place`).
+- smsmcp: `guests`, `guests_per_day`, `guest_reply_hours`, `blocked`;
+  `sms_guest`, `sms_guest_replies`; `src/numbers.zig`, the copy of
+  callmcp's number rules.
+- harness: `errands.guestTool`, `fullNumber`, the guest tools in
+  `contactCall`, `propose`, `bind`, the page and the channels line;
+  `agent.mcpTools` makes a guest tool a tool that is asked every time;
+  the stand-in `harness-fake --mcp --trades guests`.
+- Found while building: the door of callmcp's SIP carrier copied its
+  arena into the door before the arena's last four allocations
+  (`sip.zig`, `listenFn`). When one of them needed a new block, that
+  block was never given back, and callmcp ended with a leak report on
+  stderr. This is the smoke check "with agent = yes: ten tools…" that
+  the incoming build's ledger entry called unexplained. It failed in
+  five runs of five here, with and without the guest code. The strings
+  are now made before the copy.
 
 ## What the tools cannot enforce
 
