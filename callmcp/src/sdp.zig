@@ -23,6 +23,35 @@ pub fn offer(a: Allocator, ip: [4]u8, port: u16, session: u64) ![]u8 {
         "a=sendrecv\r\n", .{ session, session, ip[0], ip[1], ip[2], ip[3], ip[0], ip[1], ip[2], ip[3], port, dtmf_type, dtmf_type, dtmf_type });
 }
 
+/// The answer to a caller's offer `theirs` (RFC 3264 section 6): one audio
+/// stream, PCMU only, and the offer's own t= line.
+pub fn answerTo(a: Allocator, theirs: []const u8, ip: [4]u8, port: u16, session: u64) ![]u8 {
+    var time: []const u8 = "0 0";
+    var lines = std.mem.splitScalar(u8, theirs, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        if (!std.mem.startsWith(u8, line, "t=")) continue;
+        // two numbers and nothing else, or the usual line
+        var it = std.mem.tokenizeScalar(u8, line[2..], ' ');
+        const from = it.next() orelse break;
+        const to = it.next() orelse break;
+        if (it.next() != null) break;
+        _ = std.fmt.parseInt(u64, from, 10) catch break;
+        _ = std.fmt.parseInt(u64, to, 10) catch break;
+        time = line[2..];
+        break;
+    }
+    return std.fmt.allocPrint(a, "v=0\r\n" ++
+        "o=- {d} {d} IN IP4 {d}.{d}.{d}.{d}\r\n" ++
+        "s=-\r\n" ++
+        "c=IN IP4 {d}.{d}.{d}.{d}\r\n" ++
+        "t={s}\r\n" ++
+        "m=audio {d} RTP/AVP 0\r\n" ++
+        "a=rtpmap:0 PCMU/8000\r\n" ++
+        "a=ptime:20\r\n" ++
+        "a=sendrecv\r\n", .{ session, session, ip[0], ip[1], ip[2], ip[3], ip[0], ip[1], ip[2], ip[3], time, port });
+}
+
 pub const Answer = struct { ip: [4]u8, port: u16 };
 
 pub const Error = error{
@@ -143,5 +172,31 @@ test "an_answer_that_cannot_be_used_says_why" {
     try testing.expectError(error.NoAddress, parse("c=IN IP6 2001:db8::1\r\nm=audio 4000 RTP/AVP 0\r\n"));
     try testing.expectError(error.NoAddress, parse("c=IN IP4 media.example.net\r\nm=audio 4000 RTP/AVP 0\r\n"));
     try testing.expectError(error.NoAddress, parse("c=IN IP4 0.0.0.0\r\nm=audio 4000 RTP/AVP 0\r\n"));
+    try testing.expectError(error.NoAudio, parse(""));
+}
+
+test "the_answer_to_a_callers_offer_keeps_pcmu_only_and_the_offers_time" {
+    const a = testing.allocator;
+    const theirs = "v=0\r\no=x 1 1 IN IP4 198.51.100.7\r\ns=call\r\nc=IN IP4 198.51.100.7\r\nt=3034423619 3042462419\r\nm=audio 18000 RTP/AVP 8 0 101\r\na=rtpmap:101 telephone-event/8000\r\n";
+    const text = try answerTo(a, theirs, .{ 192, 0, 2, 10 }, 40002, 78);
+    defer a.free(text);
+    try testing.expectEqualStrings("v=0\r\n" ++
+        "o=- 78 78 IN IP4 192.0.2.10\r\n" ++
+        "s=-\r\n" ++
+        "c=IN IP4 192.0.2.10\r\n" ++
+        "t=3034423619 3042462419\r\n" ++
+        "m=audio 40002 RTP/AVP 0\r\n" ++
+        "a=rtpmap:0 PCMU/8000\r\n" ++
+        "a=ptime:20\r\n" ++
+        "a=sendrecv\r\n", text);
+    // an offer with no time line, or one that would break a line, gets the usual one
+    const plain = try answerTo(a, "v=0\nc=IN IP4 198.51.100.7\nm=audio 18000 RTP/AVP 0\n", .{ 192, 0, 2, 10 }, 40002, 78);
+    defer a.free(plain);
+    try testing.expect(std.mem.indexOf(u8, plain, "\r\nt=0 0\r\n") != null);
+    const odd = try answerTo(a, "v=0\nt=0 0 extra words here\nm=audio 18000 RTP/AVP 0\n", .{ 192, 0, 2, 10 }, 40002, 78);
+    defer a.free(odd);
+    try testing.expect(std.mem.indexOf(u8, odd, "\r\nt=0 0\r\n") != null);
+    // what a caller offers is read by the same rules as an answer
+    try testing.expectError(error.NoPcmu, parse("c=IN IP4 198.51.100.7\r\nm=audio 4000 RTP/AVP 8 18\r\n"));
     try testing.expectError(error.NoAudio, parse(""));
 }

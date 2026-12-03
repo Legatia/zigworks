@@ -185,6 +185,8 @@ pub const Request = struct {
     auth: ?Header = null,
     agent: []const u8 = "callmcp",
     allow: bool = false,
+    /// REGISTER: how long the Contact is to be kept, in seconds; 0 removes it.
+    expires: ?u32 = null,
     content_type: ?[]const u8 = null,
     body: []const u8 = "",
 };
@@ -200,6 +202,7 @@ pub fn request(a: Allocator, r: Request) ![]u8 {
     for (r.routes) |route| try o.print(a, "Route: <{s}>\r\n", .{route});
     try o.print(a, "From: {s}\r\nTo: {s}\r\nCall-ID: {s}\r\nCSeq: {d} {s}\r\n", .{ r.from, r.to, r.call_id, r.cseq, r.cseq_method orelse r.method });
     if (r.contact) |c| try o.print(a, "Contact: {s}\r\n", .{c});
+    if (r.expires) |n| try o.print(a, "Expires: {d}\r\n", .{n});
     if (r.auth) |h| try o.print(a, "{s}: {s}\r\n", .{ h.name, h.value });
     if (r.allow) try o.appendSlice(a, "Allow: INVITE, ACK, BYE, CANCEL, OPTIONS\r\n");
     try o.print(a, "User-Agent: {s}\r\n", .{r.agent});
@@ -215,6 +218,10 @@ pub const Reply = struct {
     /// Added to the To when it has none yet.
     to_tag: ?[]const u8 = null,
     contact: ?[]const u8 = null,
+    /// An answer that sets up a dialog gives the request's Record-Route
+    /// headers back, in their order (section 12.1.1).
+    record_route: bool = false,
+    allow: bool = false,
     content_type: ?[]const u8 = null,
     body: []const u8 = "",
 };
@@ -227,6 +234,9 @@ pub fn response(a: Allocator, req: *const Msg, r: Reply) ![]u8 {
     for (req.headers) |h| {
         if (std.ascii.eqlIgnoreCase(h.name, "Via")) try o.print(a, "Via: {s}\r\n", .{h.value});
     }
+    if (r.record_route) for (req.headers) |h| {
+        if (std.ascii.eqlIgnoreCase(h.name, "Record-Route")) try o.print(a, "Record-Route: {s}\r\n", .{h.value});
+    };
     try o.print(a, "From: {s}\r\n", .{req.get("From") orelse ""});
     const to = req.get("To") orelse "";
     try o.print(a, "To: {s}", .{to});
@@ -235,10 +245,59 @@ pub fn response(a: Allocator, req: *const Msg, r: Reply) ![]u8 {
     }
     try o.print(a, "\r\nCall-ID: {s}\r\nCSeq: {s}\r\n", .{ req.get("Call-ID") orelse "", req.get("CSeq") orelse "" });
     if (r.contact) |c| try o.print(a, "Contact: {s}\r\n", .{c});
+    if (r.allow) try o.appendSlice(a, "Allow: INVITE, ACK, BYE, CANCEL, OPTIONS\r\n");
     if (r.content_type) |t| try o.print(a, "Content-Type: {s}\r\n", .{t});
     try o.print(a, "Content-Length: {d}\r\n\r\n", .{r.body.len});
     try o.appendSlice(a, r.body);
     return o.toOwnedSlice(a);
+}
+
+/// The user part of a sip:, sips: or tel: address: what stands before the
+/// @ (and before a password), or all of a tel: address up to its first
+/// parameter. "" when there is none.
+pub fn userOf(uri: []const u8) []const u8 {
+    if (std.ascii.startsWithIgnoreCase(uri, "tel:")) {
+        const rest = uri[4..];
+        return rest[0 .. std.mem.indexOfScalar(u8, rest, ';') orelse rest.len];
+    }
+    const rest = afterScheme(uri) orelse return "";
+    const at = std.mem.indexOfScalar(u8, rest, '@') orelse return "";
+    const user = rest[0..at];
+    return user[0 .. std.mem.indexOfScalar(u8, user, ':') orelse user.len];
+}
+
+/// The host of a sip: or sips: address, without port and parameters.
+pub fn hostOf(uri: []const u8) []const u8 {
+    var rest = afterScheme(uri) orelse return "";
+    if (std.mem.indexOfScalar(u8, rest, '@')) |at| rest = rest[at + 1 ..];
+    return rest[0 .. std.mem.indexOfAny(u8, rest, ":;?") orelse rest.len];
+}
+
+fn afterScheme(uri: []const u8) ?[]const u8 {
+    if (std.ascii.startsWithIgnoreCase(uri, "sips:")) return uri[5..];
+    if (std.ascii.startsWithIgnoreCase(uri, "sip:")) return uri[4..];
+    return null;
+}
+
+/// A header that is a number of seconds, such as Expires or Min-Expires.
+pub fn headerSeconds(m: *const Msg, name: []const u8) ?u32 {
+    return std.fmt.parseInt(u32, std.mem.trim(u8, m.get(name) orelse return null, " \t"), 10) catch null;
+}
+
+/// How long the registrar keeps the Contact `ours` (an address, without
+/// < and >), from its 200 to a REGISTER: the `expires` of that Contact,
+/// else the Expires header (sections 10.2.4 and 10.3). null when the
+/// answer does not list our Contact or says no time.
+pub fn granted(a: Allocator, m: *const Msg, ours: []const u8) !?u32 {
+    for (try m.list(a, "Contact")) |c| {
+        const uri = uriOf(c);
+        // the registrar may have added parameters to the address
+        if (!std.ascii.startsWithIgnoreCase(uri, ours)) continue;
+        if (uri.len > ours.len and uri[ours.len] != ';') continue;
+        if (param(c, "expires")) |v| return std.fmt.parseInt(u32, v, 10) catch null;
+        return headerSeconds(m, "Expires");
+    }
+    return null;
 }
 
 /// What a final answer to an INVITE means for the call.
@@ -454,4 +513,107 @@ test "final_answers_are_sorted_into_plain_outcomes" {
     try testing.expectEqual(Outcome.refused, outcome(503));
     try testing.expectEqual(Outcome.refused, outcome(302));
     try testing.expectEqual(Outcome.refused, outcome(699));
+}
+
+// ---- calls coming in ----
+
+test "a_register_names_the_server_the_account_and_one_contact_with_its_time" {
+    const a = testing.allocator;
+    const text = try request(a, .{ .method = "REGISTER", .uri = "sip:sip.example.net", .via = "192.0.2.10:40123", .branch = "r1", .from = "<sip:1000042@sip.example.net>;tag=f1", .to = "<sip:1000042@sip.example.net>", .call_id = "reg1@192.0.2.10", .cseq = 3, .contact = "<sip:1000042@192.0.2.10:40123>", .expires = 300, .agent = "callmcp/0.1" });
+    defer a.free(text);
+    try testing.expectEqualStrings("REGISTER sip:sip.example.net SIP/2.0\r\n" ++
+        "Via: SIP/2.0/UDP 192.0.2.10:40123;branch=z9hG4bKr1;rport\r\n" ++
+        "Max-Forwards: 70\r\n" ++
+        "From: <sip:1000042@sip.example.net>;tag=f1\r\n" ++
+        "To: <sip:1000042@sip.example.net>\r\n" ++
+        "Call-ID: reg1@192.0.2.10\r\n" ++
+        "CSeq: 3 REGISTER\r\n" ++
+        "Contact: <sip:1000042@192.0.2.10:40123>\r\n" ++
+        "Expires: 300\r\n" ++
+        "User-Agent: callmcp/0.1\r\n" ++
+        "Content-Length: 0\r\n\r\n", text);
+    // signing out is the same request with no time left
+    const out = try request(a, .{ .method = "REGISTER", .uri = "sip:sip.example.net", .via = "192.0.2.10:40123", .branch = "r2", .from = "<sip:1000042@sip.example.net>;tag=f1", .to = "<sip:1000042@sip.example.net>", .call_id = "reg1@192.0.2.10", .cseq = 4, .contact = "<sip:1000042@192.0.2.10:40123>", .expires = 0 });
+    defer a.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "\r\nExpires: 0\r\n") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "Contact: *") == null);
+}
+
+const invite_in = "INVITE sip:1000042@192.0.2.10:40123 SIP/2.0\r\n" ++
+    "Via: SIP/2.0/UDP sip.example.net:5060;branch=z9hG4bKin1\r\n" ++
+    "Record-Route: <sip:p2.example.net;lr>\r\n" ++
+    "Record-Route: <sip:p1.example.net;lr>\r\n" ++
+    "From: \"Bistro\" <sip:+38610000101@sip.example.net>;tag=c7\r\n" ++
+    "To: <sip:1000042@sip.example.net>\r\n" ++
+    "Call-ID: in1@sip.example.net\r\nCSeq: 20 INVITE\r\n" ++
+    "Contact: <sip:+38610000101@198.51.100.7:5060>\r\n" ++
+    "P-Asserted-Identity: <tel:+38610000102;phone-context=x>\r\n" ++
+    "Privacy: none\r\n" ++
+    "Expires: 120\r\n" ++
+    "Content-Type: application/sdp\r\nContent-Length: 5\r\n\r\nv=0\r\n";
+
+test "the_answer_that_takes_a_call_has_a_tag_a_contact_the_routes_and_the_session" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const inv = try parse(a, invite_in);
+    try testing.expectEqualStrings("SIP/2.0 200 OK\r\n" ++
+        "Via: SIP/2.0/UDP sip.example.net:5060;branch=z9hG4bKin1\r\n" ++
+        "Record-Route: <sip:p2.example.net;lr>\r\n" ++
+        "Record-Route: <sip:p1.example.net;lr>\r\n" ++
+        "From: \"Bistro\" <sip:+38610000101@sip.example.net>;tag=c7\r\n" ++
+        "To: <sip:1000042@sip.example.net>;tag=ours\r\n" ++
+        "Call-ID: in1@sip.example.net\r\nCSeq: 20 INVITE\r\n" ++
+        "Contact: <sip:1000042@192.0.2.10:40123>\r\n" ++
+        "Allow: INVITE, ACK, BYE, CANCEL, OPTIONS\r\n" ++
+        "Content-Type: application/sdp\r\nContent-Length: 5\r\n\r\nv=1\r\n", try response(a, &inv, .{ .status = 200, .reason = "OK", .to_tag = "ours", .contact = "<sip:1000042@192.0.2.10:40123>", .record_route = true, .allow = true, .content_type = "application/sdp", .body = "v=1\r\n" }));
+    // ringing and a refusal carry the same tag, and no routes
+    const ringing = try response(a, &inv, .{ .status = 180, .reason = "Ringing", .to_tag = "ours", .contact = "<sip:1000042@192.0.2.10:40123>" });
+    try testing.expect(std.mem.indexOf(u8, ringing, "\r\nTo: <sip:1000042@sip.example.net>;tag=ours\r\n") != null);
+    try testing.expect(std.mem.indexOf(u8, ringing, "Record-Route") == null);
+    const busy = try response(a, &inv, .{ .status = 486, .reason = "Busy Here", .to_tag = "ours" });
+    try testing.expect(std.mem.startsWith(u8, busy, "SIP/2.0 486 Busy Here\r\n"));
+    try testing.expect(std.mem.endsWith(u8, busy, "\r\nContent-Length: 0\r\n\r\n"));
+}
+
+test "who_is_calling_is_taken_from_the_address_as_it_came" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const inv = try parse(a, invite_in);
+    try testing.expectEqualStrings("+38610000101", userOf(uriOf(inv.get("From").?)));
+    try testing.expectEqualStrings("sip.example.net", hostOf(uriOf(inv.get("From").?)));
+    // a tel: address is all number
+    try testing.expectEqualStrings("+38610000102", userOf(uriOf(inv.get("P-Asserted-Identity").?)));
+    try testing.expectEqualStrings("", hostOf("tel:+38610000102"));
+    try testing.expectEqualStrings("anonymous", userOf("sip:anonymous@anonymous.invalid"));
+    try testing.expectEqualStrings("anonymous.invalid", hostOf("sip:anonymous@anonymous.invalid;x=y"));
+    try testing.expectEqualStrings("h.example", hostOf("sips:a:pw@h.example:5061"));
+    try testing.expectEqualStrings("a", userOf("sips:a:pw@h.example:5061"));
+    // no user at all
+    try testing.expectEqualStrings("", userOf("sip:sip.example.net"));
+    try testing.expectEqualStrings("sip.example.net", hostOf("sip:sip.example.net:5060"));
+    try testing.expectEqualStrings("", userOf("mailto:x@y"));
+    try testing.expectEqual(@as(?u32, 120), headerSeconds(&inv, "Expires"));
+    try testing.expect(headerSeconds(&inv, "Min-Expires") == null);
+}
+
+test "the_time_a_registration_was_granted_is_read_from_our_own_contact" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const ours = "sip:1000042@192.0.2.10:40123";
+    // our Contact among others, with its own time
+    const both = try parse(a, "SIP/2.0 200 OK\r\nCSeq: 2 REGISTER\r\nContact: <sip:1000042@198.51.100.9:5060>;expires=3600, <sip:1000042@192.0.2.10:40123>;expires=120\r\nExpires: 600\r\n\r\n");
+    try testing.expectEqual(@as(?u32, 120), try granted(a, &both, ours));
+    // no time on the Contact: the header's
+    const header = try parse(a, "SIP/2.0 200 OK\r\nCSeq: 2 REGISTER\r\nContact: <sip:1000042@192.0.2.10:40123;transport=udp>\r\nExpires: 600\r\n\r\n");
+    try testing.expectEqual(@as(?u32, 600), try granted(a, &header, ours));
+    // our Contact is not there, or nothing says a time: not known
+    const other = try parse(a, "SIP/2.0 200 OK\r\nCSeq: 2 REGISTER\r\nContact: <sip:1000042@198.51.100.9:5060>;expires=3600\r\n\r\n");
+    try testing.expect((try granted(a, &other, ours)) == null);
+    const none = try parse(a, "SIP/2.0 200 OK\r\nCSeq: 2 REGISTER\r\n\r\n");
+    try testing.expect((try granted(a, &none, ours)) == null);
+    const bad = try parse(a, "SIP/2.0 200 OK\r\nContact: <sip:1000042@192.0.2.10:40123>;expires=soon\r\n\r\n");
+    try testing.expect((try granted(a, &bad, ours)) == null);
 }
