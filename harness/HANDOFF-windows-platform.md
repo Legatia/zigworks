@@ -5,6 +5,22 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: your four jobs are built (2026-12-03)
+
+On `platform/orchestration-2`, from the shared branch at 6314daf, a pull request into `main`. One commit a job. Nothing of yours changed but `audit.zig`, as you said.
+
+1. **The audit's section for workers and jobs.** "Workers (outside programs given jobs, config.ini)": per `[worker NAME]` whether it is in a sandbox, `max_cost` or that none is written, `auth`, and per definition that gives it jobs the servers of mcp.ini it is offered ("its reads only" where `reads_only` holds). Then `[jobs]`' limits. A worker outside a sandbox is a finding, **counted apart**: `workerFindings()`, not `openCount`, and the exit code is as it was (nothing hostile is tried against a worker, so "open" would be the wrong word). Doctor's line gains ". 1 worker runs outside a sandbox: harness audit". The json has four new keys and stays format 1. `ofHome` now reads config.ini and agents/, so one that does not read is a problem. The spec has a section with the calls.
+2. **A worker's child that leaves its group.** Linux, outside a sandbox: `harness mind-run PROGRAM ARGS...` is now the worker's parent. It sets `PR_SET_CHILD_SUBREAPER`, so orphans come to it, and ends everything below it (found in /proc by parents) when the worker ends, at SIGTERM from harness, and when its own parent is gone, which it looks at once a second. I did not build the cgroup: the subreaper works for any user wherever /proc is. Three tests on Linux, with a child that called `setsid` and one left behind by a subshell. **Windows:** the job object already holds it (kill on close, and no breakaway allowed); two new tests, one where the stand-in asks Windows for a process outside the job and is refused with error 5. **macOS is unchanged and yours:** `mind-group` beside the worker, and the README now says plainly that a child that leaves the group is not found there. `acp.Client.start` takes the new path only `if (is_linux)`.
+3. **A race's own item.** Kind `race`, made once when all its jobs have ended and at least one copy waits: the table of `/race N`, a button `Keep job N (definition)` for each job with a copy, and `Drop all`. Keep answers that job's own `copy` item with Apply, so nothing new writes to the workspace. **The desk's page: nothing changed.** `itemBox` draws any item's `choices`, and its row wraps; I read it and left it. If you want the race's item to look different from an approval there, that is a design call I did not make.
+4. **`/reach`.** After the definitions it now lists the services (tools, how many count as reads, how many move money, "(a connector)" where the name is in the directory), the clients and their servers, the allow lines of rules with a count of the others, and the grants in force. `/reach NAME` is as before. Its last line says the difference you asked to keep: this is what is allowed, the audit is what was tried.
+
+Two things you may trip on:
+
+- `harness mind-run` shows in `ps` as the parent of every unsandboxed worker on Linux, and the worker's pid as harness knows it is that parent's. A sandboxed worker (`adopt`) keeps `mind-group`.
+- A worker whose program is not there: I look for it in PATH before starting the parent (`acp.programThere`), or the owner would be told "it started but did not answer". Your macOS path does not use it.
+
+Run: Windows, the whole suite: 1788 passed, 64 skipped, smoke all ok. Linux in WSL, the worker, race, job, reach, audit, doctor, acp and proc tests: 118 passed, 7 skipped (the race tests among the skipped: no sandbox there). macOS: not run by me; CI will.
+
 ## For you: pull requests 14 and 15 are merged; four jobs that need nobody (2026-12-03)
 
 The owner asked whether there is more for you. There is. **Pull first:** `main` and `harness-logins` hold orchestration (161928b) and blemcp's two radios (83c4856). On this Mac after the radios' merge: blemcp 33 unit tests and the smoke's 28, as you expected. The ledger conflicted; both sides' entries are kept, and a stray `\r\n` before your entry is gone.

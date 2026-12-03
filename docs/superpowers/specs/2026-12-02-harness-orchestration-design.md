@@ -561,8 +561,33 @@ one job moving between harnesses, workers on a remote environment.
   (`proc.mindGroup`); a definition's `steps` and `tokens` and a
   section's `max_cost` cancel a worker's turn (`acp.Limits`); a cut-off
   attempt's copy goes at the next start; Apply hashes each file as it
-  copies it (`copies.apply`). Still open: a worker's child that leaves
-  its process group outside a sandbox.
+  copies it (`copies.apply`). Still open then: a worker's child that
+  leaves its process group outside a sandbox.
+- **The Mac session's four jobs (2026-12-03, branch
+  `platform/orchestration-2`):**
+  - *A worker's child that leaves its group.* Linux, outside a sandbox:
+    the worker's program is started by `harness mind-run`
+    (`proc.mindRun`), which is its parent, asks to be given orphans
+    (`PR_SET_CHILD_SUBREAPER`) and ends everything below it, found in
+    /proc by parents, when the worker ends, at SIGTERM, and when its own
+    parent is gone (looked at once a second). `acp.Client.minded`.
+    **Call: the subreaper alone, no cgroup.** Why: it works wherever
+    /proc is, for any user, with one way to test; a cgroup needs a
+    delegated tree, which a service or a plain login may not have.
+    Cost if wrong: a child that forks faster than it is found is ended
+    over several rounds (up to two seconds), not at one stroke.
+    Windows: the job object already holds every descendant and refuses
+    a breakaway; two tests say so. macOS: unchanged, and the README
+    says a child that leaves the group is not found there.
+  - *The race's own item.* Kind `race`, made in `tellJob` when all
+    have ended and a copy waits; `keepN` for each such job and `drop`.
+    Keep answers the job's own item with Apply (`raceKeep`), so there
+    is one path that writes to the workspace. `raceKept` withdraws it
+    when one is kept another way; `raceCopyDropped` when the last copy
+    goes. The desk's page needed nothing: it draws any item's choices.
+  - *`/reach`.* After the definitions: services, clients, the allow
+    lines of rules and the grants in force (`reachRest`).
+  - *The audit's section for workers* is in the audit's own spec.
 - **Step 5, `claude-code` and `codex` without adapters:** not built, on
   purpose. Both adapters installed from npm and answered harness's
   client on Windows, so the reason for the step (the adapters being a

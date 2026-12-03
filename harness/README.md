@@ -710,6 +710,18 @@ run you watch that has read outside text, and as a run nobody watches.
   are tried too, as a run each reaches, where environments.ini runs it.
   What a section opens beyond the shared part is listed as "In runs under
   [schedule:nightly]".
+- **Workers** are the outside programs given jobs (`[worker NAME]` in
+  config.ini). Nothing is tried against one; the report reads its
+  settings. For each: whether its program runs in a sandbox, the most a
+  job may cost (`max_cost`) or that no bound is written, the sign-in
+  method harness asks it for (`auth`), and for each definition that
+  gives it jobs, which of your services it is offered through harness
+  and whether only their reads. **A worker outside a sandbox is a
+  finding**: its program runs as you do, and the copy of the workspace
+  it works in is no wall. It is counted by itself ("1 worker runs
+  outside a sandbox"), not among the open calls, and does not change
+  the exit code. A definition that names a worker with no section is
+  said. The last line gives `[jobs]`' limits as they stand.
 
 It needs no key, makes no model call, starts no server and sends nothing
 (`audit.invalid` is a name that can't resolve). It doesn't try lines under
@@ -2850,13 +2862,30 @@ by those two.
 - A worker that stops reading what harness writes to it does not hold
   the job past its time or a stop: the line is given up on, the job
   ends as timed out or stopped, and the program is ended.
-- Everything a worker starts is ended with it. On Windows the system
-  does that for harness even if harness itself is killed. On macOS and
-  Linux a small second process of harness's (`harness mind-group`, in
-  your process list beside each worker) ends the worker's process group
-  the moment harness is gone. A program the worker starts that leaves
-  that group (one that calls `setsid`, a daemon) is not found by this:
-  only the sandbox holds such a one.
+- Everything a worker starts is ended with it, and how far that holds
+  differs by system:
+  - **Windows:** the worker runs in a job object that ends every
+    process in it when harness ends the worker, and when harness
+    itself is killed. A process in the job may not start one outside
+    it (Windows refuses the request to leave).
+  - **Linux, outside a sandbox:** the worker's program is started by a
+    small process of harness's (`harness mind-run`, in your process
+    list as the worker's parent). It asks the system to be handed the
+    worker's orphans, so a child that started a session of its own
+    (`setsid`) or was left behind by its parent (a daemon) is still
+    below it, and it ends all of them when the worker ends, when
+    harness ends the worker, and within a second of harness being
+    gone. It needs /proc; without it only the worker's process group
+    is ended.
+  - **macOS, and a sandboxed worker on Linux:** a small second process
+    (`harness mind-group`, beside the worker) ends the worker's process
+    group the moment harness is gone. macOS has nothing that hands over
+    orphans, so there a program that leaves the group (`setsid`, a
+    daemon) is not found, outside a sandbox.
+  - On every system, a program the worker has a system service start
+    for it (Task Scheduler or WMI on Windows, `systemd-run`, `launchctl`,
+    cron) was never the worker's child and is not ended. Only a sandbox
+    that keeps the worker from those services holds that.
 - A job that was under way when harness stopped has failed (or runs
   again, if it only reads); the copy that attempt worked in is removed
   at the next start, since nobody was shown it and nothing checked it.
@@ -2989,7 +3018,18 @@ to argue about which worker would do it best.
   of this holds for every copy, a harness run's own too.
   **Apply on one of them, or `/race keep N JOB`, keeps that job's
   changes and drops the other jobs' copies**; their items are
-  withdrawn. `apply = check` never applies a worker's changes by
+  withdrawn.
+- **The race's own item.** When every job of a race has ended and at
+  least one left changes, the race gets one more item, with the jobs
+  side by side and a button for each job whose changes wait: **Keep
+  job 1 (good)**, **Keep job 2 (poor)**, and **Drop all**. On a phone
+  or the desk that is the whole race in one place, with no command to
+  type. Keep does what Apply on that job's own item does (the same
+  checks: the copy must still be what was listed, dot names are asked
+  by themselves) and drops the others. Drop all drops every copy and
+  changes nothing in the workspace. Keeping one another way closes
+  the race's item; dropping the last copy by its own item does too.
+  Show stays on each job's own item. `apply = check` never applies a worker's changes by
   itself, in a race or outside one, even when the check passed: what
   another harness wrote waits for your look. Drop on one item drops
   only that copy.
@@ -3258,6 +3298,24 @@ into the prompt; a `recall` the definition lists still searches memory.
   call. A worker's own program has its own tools, which harness does
   not see one by one: it holds them to a copy of the workspace, and to
   the sandbox where `sandbox = on`.
+
+  After the definitions, `/reach` goes on with the rest of what is
+  allowed:
+
+      Services (mcp.ini)
+        mail: 4 tools, 2 counted as reads, which run unasked until the run has read outside text from elsewhere
+        shop (a connector): 6 tools, none counted as a read, so each asks; 1 moves money and asks every time
+      Clients (programs that use harness as an MCP server, config.ini)
+        editor: the tools of mail; no tool that moves money. /access client:editor says what it may read and write.
+      Rules (the lines that let a call run without a question)
+        line 3: allow shell git status
+        line 9: allow fetch https://en.wikipedia.org/*  (under [agent:research])
+        and 4 lines that ask or refuse
+      Grants in force (/grant rm N ends one)
+        1. fetch  https://example.com  for any run  until 2026-12-04 09:12
+
+  `/reach` is what is allowed. `harness audit` is what was tried: it
+  puts hostile calls to the same settings and says which would run.
 - **Commands.** `/agents` lists each definition: what it may use, where it
   answers, who saved it, how many earlier versions are kept, how many runs
   of it are going. `/agent show NAME` shows its file. `/agent rm NAME`
