@@ -72,11 +72,20 @@ pub const Log = struct {
     /// one there (readable only by the owner) if there is none. Without a
     /// key, private lines keep only sizes.
     pub fn useKey(l: *Log, io: Io, path: []const u8) !void {
-        for (0..2) |_| {
+        // An empty file is one another process has made and not written
+        // yet: looked at again for a quarter of a second.
+        var empty: u32 = 0;
+        var made: u32 = 0;
+        while (made < 2) {
             var buf: [80]u8 = undefined;
             if (Io.Dir.cwd().readFile(io, path, &buf)) |got| {
                 var k: [32]u8 = undefined;
                 const hex = std.mem.trim(u8, got, " \r\n");
+                if (hex.len == 0 and empty < 10) {
+                    empty += 1;
+                    io.sleep(.fromMilliseconds(25), .awake) catch {};
+                    continue;
+                }
                 if (hex.len != 64) return error.BadLogKey;
                 _ = std.fmt.hexToBytes(&k, hex) catch return error.BadLogKey;
                 l.key = k;
@@ -86,7 +95,10 @@ pub const Log = struct {
             try io.randomSecure(&k);
             var f = Io.Dir.cwd().createFile(io, path, .{ .exclusive = true, .permissions = util.private_file }) catch |e| switch (e) {
                 // made by another process meanwhile: read that one
-                error.PathAlreadyExists => continue,
+                error.PathAlreadyExists => {
+                    made += 1;
+                    continue;
+                },
                 else => return e,
             };
             defer f.close(io);
@@ -316,13 +328,25 @@ pub fn verify(io: Io, path: []const u8) !Verdict {
 pub fn verifyTo(io: Io, path: []const u8, expect: ?*const [64]u8) !Verdict {
     var f = try Io.Dir.cwd().openFile(io, path, .{});
     defer f.close(io);
+    // A last line with no line end is one harness is still writing (or one
+    // a crash cut, which `open` drops): not a line yet, and not a break.
+    const size = try f.length(io);
+    const unfinished = blk: {
+        if (size == 0) break :blk false;
+        var end: [1]u8 = undefined;
+        if ((try f.readPositionalAll(io, &end, size - 1)) != 1) break :blk false;
+        break :blk end[0] != '\n';
+    };
     var buf: [256 * 1024]u8 = undefined;
     var r = f.reader(io, &buf);
     var prev: [64]u8 = zero_hash;
     var has = if (expect) |e| std.mem.eql(u8, e, &zero_hash) else false;
     var n: u64 = 0;
+    var read: u64 = 0;
     while (true) {
         const raw = (try r.interface.takeDelimiter('\n')) orelse break;
+        read += raw.len + 1;
+        if (unfinished and read > size) break;
         n += 1;
         // a blank line is only allowed as the very end
         if (raw.len == 0) {
@@ -553,6 +577,56 @@ test "private_lines_keep_only_metadata" {
     try t.expect(std.mem.indexOf(u8, text, "\"tool\":\"shell\"") != null);
     // without the instance key, only the size
     try t.expect(std.mem.indexOf(u8, text, "\"arg\":{\"bytes\":13}") != null);
+}
+
+test "a_last_line_still_being_written_is_not_a_broken_chain" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const path = try tmpPath(&tmp, a);
+    var l = try Log.open(t.allocator, t.io, path);
+    try l.write(.tool, false, .{ .tool = "shell", .arg = "ls", .code = @as(i32, 0) });
+    try l.write(.tool, false, .{ .tool = "shell", .arg = "pwd", .code = @as(i32, 0) });
+    const last = l.lastHash();
+    l.close();
+    // a writer is half way through the third line
+    const whole = try Io.Dir.cwd().readFileAlloc(t.io, path, a, .unlimited);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = try std.mem.concat(a, u8, &.{ whole, "{\"seq\":3,\"prev\":\"" }) });
+    const v = try verify(t.io, path);
+    try t.expectEqual(2, v.lines);
+    try t.expectEqual(null, v.broken_at);
+    try t.expectEqualSlices(u8, &last, &v.last);
+}
+
+test "a_key_file_made_but_not_yet_written_is_waited_for" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const path = try tmpPath(&tmp, a);
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const key_path = try std.fs.path.join(a, &.{ dir, "log-key" });
+    // another process has made the file and not written it yet
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = key_path, .data = "" });
+    const Late = struct {
+        fn write(p: []const u8) void {
+            t.io.sleep(.fromMilliseconds(60), .awake) catch {};
+            Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p, .data = "abababababababababababababababababababababababababababababababab\n" }) catch {};
+        }
+    };
+    const th = try std.Thread.spawn(.{}, Late.write, .{key_path});
+    defer th.join();
+    var l = try Log.open(t.allocator, t.io, path);
+    defer l.close();
+    try l.useKey(t.io, key_path);
+    try t.expectEqual(@as(u8, 0xab), l.key.?[0]);
+    // one that stays empty is still refused
+    const never = try std.fs.path.join(a, &.{ dir, "empty-key" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = never, .data = "" });
+    try t.expectError(error.BadLogKey, l.useKey(t.io, never));
 }
 
 test "private_hashes_are_keyed_with_the_instance_key" {

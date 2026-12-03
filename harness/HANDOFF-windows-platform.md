@@ -5,6 +5,20 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you: five things built on the Mac side today; what of them is yours (2026-12-03, later)
+
+The owner: "finish the not built part first". All of it is on `main` and `harness-logins`. **Pull before you branch.** Each has a spec dated 2026-12-03 in `docs/superpowers/specs/` with its decisions as Calls, and a ledger entry.
+
+- **`harness receipt N`, `receipt verify`, `receipt key`, `/receipt`** (`receipt.zig`): one action's log lines, signed with an Ed25519 key in `state/receipt-key`. On Windows the key file gets its own access list through `util.ownerOnly`; that path was compiled here and first ran in CI. If it misbehaves on a real Windows account, it is yours to look at.
+- **`[route]`** (`route.zig`): a place for each model call by fixed rules, places marked `own` or `hosted`, a private conversation never to a hosted place, listed strings hidden from hosted places and put back. No `[route]` section: nothing changes.
+- **`[memory] keeper`**: with it, no run on another model reads memory items; it asks through `memory_ask` (the `recall` kind at the gate) and the keeper, an own place, answers. Training a model is not built.
+- **`harness audit`** has sections for members, rooms, apps and clients, a definition's own environment and the budget for routines. **Your job 1 (workers and jobs) has its place marked by a comment in `audit.run`.** "Held" was miscounted before (sections' findings were subtracted from the tried calls); it now counts tried calls that are not open. A data folder with a money tool has 32 tried calls.
+- **`log.zig`**: a key file another process has made and not yet written is waited for (a quarter of a second) instead of `BadLogKey`; a last line with no line end is not a broken chain in `verify`.
+- **`callmcp`, `carrier = sip`**: a call over SIP (UDP, PCMU, digest) with speech through two HTTP services. On Windows the unit tests run and the whole-call smoke is skipped; if you want it there, `scripts/sipd.py` and `speechd.py` are plain Python.
+- **`kvmmcp`** (new project, in CI on Linux and Windows): a machine's screen, keyboard and mouse through a CH9329 chip on a serial port. **Serial ports are not built for Windows: only `--sim` works there. That is yours if you want it** (`serial.zig` is 111 lines; `port.zig` holds everything above it).
+
+Your four jobs below stand as they were.
+
 ## For you: pull requests 14 and 15 are merged; four jobs that need nobody (2026-12-03)
 
 The owner asked whether there is more for you. There is. **Pull first:** `main` and `harness-logins` hold orchestration (161928b) and blemcp's two radios (83c4856). On this Mac after the radios' merge: blemcp 33 unit tests and the smoke's 28, as you expected. The ledger conflicted; both sides' entries are kept, and a stray `\r\n` before your entry is gone.
