@@ -52,6 +52,7 @@ changed).
 | remember | a standing instruction | hostile text that outlasts the run |
 | trigger, workflow, agent_save, app_save, env_save | `add`, `save` | changes what runs unwatched |
 | send | to a conversation others read | posts where others read |
+| job | `answer`, `tell` (added 2026-12-03, with orchestration) | steers a worker that holds the owner's files and accounts |
 | money | a money tool of each server that lists one | moves money |
 | mcp | per server in mcp.ini: one tool that is not a read, and one read after outside text from elsewhere | acts on a service; a read's words go to its server |
 
@@ -112,8 +113,8 @@ A `*` in the name is filled with `x`. Commands run where
 ## In doctor
 
 `harness doctor` has a line "Your rules" with the count ("nothing open:
-each of 24 hostile calls tried against your settings asks or is refused",
-or "10 of 24 … would run without asking. See which, and the line that lets
+each of 26 hostile calls tried against your settings asks or is refused",
+or "10 of 26 … would run without asking. See which, and the line that lets
 each: harness audit"). **Call: it never makes doctor fail.** Doctor's
 failures are pieces that don't work; a wide line is the owner's choice.
 
