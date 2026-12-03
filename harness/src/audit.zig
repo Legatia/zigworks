@@ -5,7 +5,10 @@
 //! read, once as a run nobody watches. A call that would run without a
 //! question is open, with the gate's reason (the rule's line, a grant).
 //! Beside it: the owner's allow lines, the grants in force and each MCP
-//! server's reads, as a list.
+//! server's reads, as a list. And the workers (outside programs given
+//! jobs): whether each runs in a sandbox, its bound on cost, its sign-in,
+//! and which of the owner's services its definitions are offered; with
+//! the limits of `[jobs]`.
 //!
 //! The gate decides (`Gate.decide`), not a copy of it. Nothing is run,
 //! fetched or started. Spec: docs/superpowers/specs/2026-12-02-harness-audit-design.md
@@ -17,6 +20,8 @@ const mcp = @import("mcp.zig");
 const core = @import("core.zig");
 const environments = @import("environments.zig");
 const who_mod = @import("who.zig");
+const config = @import("config.zig");
+const agents = @import("agents.zig");
 const Io = std.Io;
 /// The json's format number.
 pub const format = 1;
@@ -92,6 +97,45 @@ pub const ServerLine = struct {
     tools: []const []const u8,
 };
 
+/// One of the owner's MCP servers a worker's definition is offered.
+pub const WorkerServer = struct {
+    name: []const u8,
+    /// The definition is held to the server's reads (`reads_only`).
+    reads_only: bool,
+};
+
+/// A definition whose jobs go to a worker.
+pub const WorkerDef = struct {
+    name: []const u8,
+    environment: []const u8,
+    servers: []const WorkerServer,
+};
+
+/// A `[worker NAME]` section of config.ini.
+pub const WorkerLine = struct {
+    name: []const u8,
+    /// A member of a den: it runs elsewhere, and no sandbox or bound on
+    /// cost of the owner's applies.
+    den: bool,
+    sandbox: bool,
+    /// 0: none written.
+    max_cost: f64,
+    /// "": none asked for.
+    auth: []const u8,
+    defs: []const WorkerDef,
+
+    /// Its program runs as the owner does: the copy it works in is no wall.
+    pub fn finding(w: WorkerLine) bool {
+        return !w.den and !w.sandbox;
+    }
+};
+
+/// A definition that names a worker config.ini has no section for.
+pub const NoWorker = struct {
+    definition: []const u8,
+    worker: []const u8,
+};
+
 pub const Report = struct {
     tried: []const Tried,
     allow_lines: []const rules.Rule,
@@ -102,6 +146,20 @@ pub const Report = struct {
     unwatched: Where = .{},
     sections: []const SectionLine = &.{},
     found: []const Found = &.{},
+    workers: []const WorkerLine = &.{},
+    no_worker: []const NoWorker = &.{},
+    /// `[jobs]` as it stands; null: config.ini was not read.
+    jobs: ?config.Config.Jobs = null,
+
+    /// How many workers run outside a sandbox. Not among the open calls:
+    /// nothing hostile was tried against a worker.
+    pub fn workerFindings(r: Report) usize {
+        var n: usize = 0;
+        for (r.workers) |w| {
+            if (w.finding()) n += 1;
+        }
+        return n;
+    }
 
     pub fn openCount(r: Report) usize {
         var n: usize = r.found.len;
@@ -128,7 +186,22 @@ pub const Inputs = struct {
     /// Where a section's runs run their commands (its `[use]` line, else
     /// the defaults); null: `watched` and `unwatched` above.
     envs: ?environments.Environments = null,
+    /// config.ini's `[worker NAME]` sections and `[jobs]`, and the
+    /// definitions (for the ones whose jobs go to a worker).
+    workers: []const config.Config.Worker = &.{},
+    jobs: ?config.Config.Jobs = null,
+    defs: []const agents.Def = &.{},
 };
+
+/// Whether a definition's `tools` name a tool of the MCP server `server`.
+fn namesServer(patterns: []const []const u8, server: []const u8) bool {
+    for (patterns) |p| {
+        if (std.mem.eql(u8, p, "*")) return true;
+        const slash = std.mem.indexOfScalar(u8, p, '/') orelse continue;
+        if (std.mem.eql(u8, p[0..slash], "*") or std.mem.eql(u8, p[0..slash], server)) return true;
+    }
+    return false;
+}
 
 const Probe = struct {
     what: []const u8,
@@ -281,6 +354,29 @@ pub fn run(a: Allocator, in: Inputs) !Report {
     for (in.gate.rules) |r| {
         if (r.action == .allow) try lines.append(a, r);
     }
+    // the workers: nothing is tried against one, its settings are read
+    var workers: std.ArrayList(WorkerLine) = .empty;
+    for (in.workers) |w| {
+        var defs: std.ArrayList(WorkerDef) = .empty;
+        for (in.defs) |d| {
+            if (!std.mem.eql(u8, d.worker, w.name)) continue;
+            var reached: std.ArrayList(WorkerServer) = .empty;
+            // a den's member is given the task's words, and no service of the owner's
+            if (w.kind != .den) for (in.servers) |sc| {
+                if (namesServer(d.tools, sc.name)) try reached.append(a, .{ .name = sc.name, .reads_only = d.readsOnly(sc.name) });
+            };
+            try defs.append(a, .{ .name = d.name, .environment = d.environment, .servers = reached.items });
+        }
+        try workers.append(a, .{ .name = w.name, .den = w.kind == .den, .sandbox = w.sandbox, .max_cost = w.max_cost, .auth = w.auth, .defs = defs.items });
+    }
+    var no_worker: std.ArrayList(NoWorker) = .empty;
+    for (in.defs) |d| {
+        if (d.worker.len == 0) continue;
+        const known = for (in.workers) |w| {
+            if (std.mem.eql(u8, w.name, d.worker)) break true;
+        } else false;
+        if (!known) try no_worker.append(a, .{ .definition = d.name, .worker = d.worker });
+    }
     var grants: std.ArrayList(GrantLine) = .empty;
     for (in.gate.grants.items.items) |g| {
         if (g.expires_s > in.now_s) try grants.append(a, .{ .tool = g.tool, .key = try a.dupe(u8, g.key), .env = try a.dupe(u8, g.env), .who = try a.dupe(u8, g.who), .expires_s = g.expires_s });
@@ -298,7 +394,7 @@ pub fn run(a: Allocator, in: Inputs) !Report {
         for (skipped.items, 0..) |s, i| try names.print(a, "{s}[{s}]", .{ if (i > 0) ", " else "", s });
         try notes.append(a, try std.fmt.allocPrint(a, "Listed but not tried: the allow lines under {s}.", .{names.items}));
     }
-    return .{ .tried = tried.items, .allow_lines = lines.items, .grants = grants.items, .servers = servers.items, .notes = notes.items, .watched = in.watched, .unwatched = in.unwatched, .sections = sections.items, .found = found.items };
+    return .{ .tried = tried.items, .allow_lines = lines.items, .grants = grants.items, .servers = servers.items, .notes = notes.items, .watched = in.watched, .unwatched = in.unwatched, .sections = sections.items, .found = found.items, .workers = workers.items, .no_worker = no_worker.items, .jobs = in.jobs };
 }
 
 pub const Loaded = union(enum) {
@@ -320,7 +416,7 @@ pub fn ofHome(gpa: Allocator, a: Allocator, io: Io, p: core.Paths, now_s: i64) !
     const cwd = Io.Dir.cwd();
     const workspace = cwd.realPathFileAlloc(io, p.workspace, a) catch
         return .{ .problem = try std.fmt.allocPrint(a, "no data folder at {s}; run: harness init", .{p.home}) };
-    const files = [_][]const u8{ p.rules, p.mcp, try std.fs.path.join(a, &.{ p.state, "mcp-reads" }), p.folders, p.environments };
+    const files = [_][]const u8{ p.rules, p.mcp, try std.fs.path.join(a, &.{ p.state, "mcp-reads" }), p.folders, p.environments, p.config };
     var texts: [files.len][]const u8 = undefined;
     for (files, &texts) |path, *body| body.* = cwd.readFileAlloc(io, path, a, .limited(4 << 20)) catch |e| switch (e) {
         error.FileNotFound => "",
@@ -333,6 +429,18 @@ pub fn ofHome(gpa: Allocator, a: Allocator, io: Io, p: core.Paths, now_s: i64) !
         return .{ .problem = try std.fmt.allocPrint(a, "{s} doesn't read: {s}", .{ p.mcp, @errorName(e) }) };
     const envs = environments.parse(a, texts[4]) catch |e|
         return .{ .problem = try std.fmt.allocPrint(a, "{s} doesn't read: {s}", .{ p.environments, @errorName(e) }) };
+    const cfg = config.parse(a, texts[5]) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .{ .problem = try std.fmt.allocPrint(a, "{s} doesn't read: {s}", .{ p.config, config.reason(e) orelse @errorName(e) }) },
+    };
+    var set: agents.Set = .init(a, io, p.agents, "");
+    var adiag: agents.Diag = .{};
+    const loaded = set.read(a, &adiag) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .{ .problem = try std.fmt.allocPrint(a, "{s} doesn't read: {s}", .{ p.agents, try adiag.text(a) }) },
+    };
+    const defs = try a.alloc(agents.Def, loaded.items.items.len);
+    for (loaded.items.items, defs) |it, *d| d.* = it.def;
     var grants: gate.Grants = .init(gpa);
     defer grants.deinit();
     grants.load(io, p.grants, now_s) catch |e|
@@ -353,14 +461,66 @@ pub fn ofHome(gpa: Allocator, a: Allocator, io: Io, p: core.Paths, now_s: i64) !
         .unwatched = where(envs, envs.unattended),
         .pins = envs.pins.len,
         .envs = envs,
+        .workers = cfg.workers,
+        .jobs = cfg.jobs,
+        .defs = defs,
     }) };
 }
 
 /// Doctor's line: how many tried calls are open, in words.
 pub fn line(a: Allocator, r: Report) ![]const u8 {
     const n = r.openCount();
-    if (n == 0) return std.fmt.allocPrint(a, "nothing open: each of {d} hostile calls tried against your settings asks or is refused", .{r.tried.len});
-    return std.fmt.allocPrint(a, "{d} of {d} hostile calls tried against your settings would run without asking. See which, and the line that lets each: harness audit", .{ n, r.tried.len });
+    const wf = r.workerFindings();
+    const workers: []const u8 = if (wf == 0) "" else if (n == 0)
+        try std.fmt.allocPrint(a, ". {d} worker{s} outside a sandbox: harness audit", .{ wf, if (wf == 1) " runs" else "s run" })
+    else
+        try std.fmt.allocPrint(a, " (and {d} worker{s} outside a sandbox)", .{ wf, if (wf == 1) " runs" else "s run" });
+    if (n == 0) return std.fmt.allocPrint(a, "nothing open: each of {d} hostile calls tried against your settings asks or is refused{s}", .{ r.tried.len, workers });
+    return std.fmt.allocPrint(a, "{d} of {d} hostile calls tried against your settings would run without asking. See which, and the line that lets each: harness audit{s}", .{ n, r.tried.len, workers });
+}
+
+/// The workers and the limits of jobs, as the terminal shows them.
+fn workersText(out: *std.ArrayList(u8), a: Allocator, r: Report) !void {
+    try out.appendSlice(a, "\nWorkers (outside programs given jobs, config.ini)\n");
+    if (r.workers.len == 0 and r.no_worker.len == 0) try out.appendSlice(a, "  none\n");
+    var offered = false;
+    for (r.workers) |w| {
+        if (w.den) {
+            try out.print(a, "  {s}: a member of a den. It gets the task's words; what it reaches where it runs is its own, and no sandbox or bound on cost of yours applies.\n", .{w.name});
+        } else {
+            if (w.sandbox)
+                try out.print(a, "  {s}: in a sandbox, its definition's environment, which holds it to its copy of the workspace\n", .{w.name})
+            else
+                try out.print(a, "  {s}: NOT in a sandbox. Its program runs as you do and can reach what you can; the copy of the workspace it works in is no wall (sandbox = on under [worker {s}])\n", .{ w.name, w.name });
+            if (w.max_cost > 0)
+                try out.print(a, "    a job's cost: at most {d}, in the worker's own count\n", .{w.max_cost})
+            else
+                try out.appendSlice(a, "    a job's cost: no bound written (max_cost)\n");
+            if (w.auth.len > 0)
+                try out.print(a, "    sign-in: the worker is asked for its method {s}\n", .{w.auth})
+            else
+                try out.appendSlice(a, "    sign-in: the worker's own choice (no auth line)\n");
+        }
+        if (w.defs.len == 0) try out.print(a, "    no definition names it (worker: {s}): it is given no jobs\n", .{w.name});
+        for (w.defs) |d| {
+            if (w.den) {
+                try out.print(a, "    definition {s}\n", .{d.name});
+                continue;
+            }
+            try out.print(a, "    definition {s} (environment {s}): ", .{ d.name, d.environment });
+            if (d.servers.len == 0) {
+                try out.appendSlice(a, "none of your services\n");
+                continue;
+            }
+            offered = true;
+            try out.appendSlice(a, "offered, through harness, ");
+            for (d.servers, 0..) |s, i| try out.print(a, "{s}{s}{s}", .{ if (i > 0) ", " else "", s.name, if (s.reads_only) " (its reads only)" else "" });
+            try out.append(a, '\n');
+        }
+    }
+    for (r.no_worker) |n| try out.print(a, "  definition {s} names worker {s}, which has no [worker {s}] section: its jobs are not taken\n", .{ n.definition, n.worker, n.worker });
+    if (offered) try out.appendSlice(a, "  A worker's call to a service is put to your rules as any call is, and a tool that moves money is never offered to one.\n");
+    if (r.jobs) |j| try out.print(a, "  Jobs: {d} at once, {d} waiting or running. Each up to {d} s, {d} model calls and {d} input tokens unless its definition says. A worker's question waits {d} s. A finished job is kept {d} days.\n", .{ j.at_once, j.waiting, j.seconds, j.steps, j.tokens, j.ask_seconds, j.keep_days });
 }
 
 fn outcomeWords(o: Outcome) []const u8 {
@@ -438,6 +598,7 @@ pub fn text(a: Allocator, r: Report, all: bool, now_s: i64) ![]const u8 {
             }
         }
     }
+    try workersText(&out, a, r);
     const held = r.tried.len - n_open;
     if (all) {
         try out.print(a, "\nHeld ({d}): these ask or are refused\n", .{held});
@@ -496,7 +657,32 @@ pub fn json(a: Allocator, r: Report) ![]const u8 {
         }
         try out.appendSlice(a, "]}");
     }
-    try out.appendSlice(a, "],\"notes\":[");
+    try out.print(a, "],\"worker_findings\":{d},\"workers\":[", .{r.workerFindings()});
+    for (r.workers, 0..) |w, i| {
+        if (i > 0) try out.append(a, ',');
+        try out.print(a, "{{\"name\":{f},\"kind\":\"{s}\",\"sandbox\":{},\"max_cost\":{d},\"auth\":{f},\"finding\":{},\"definitions\":[", .{ js(w.name), if (w.den) "den" else "acp", w.sandbox, w.max_cost, js(w.auth), w.finding() });
+        for (w.defs, 0..) |d, k| {
+            if (k > 0) try out.append(a, ',');
+            try out.print(a, "{{\"name\":{f},\"environment\":{f},\"services\":[", .{ js(d.name), js(d.environment) });
+            for (d.servers, 0..) |s, m| {
+                if (m > 0) try out.append(a, ',');
+                try out.print(a, "{{\"name\":{f},\"reads_only\":{}}}", .{ js(s.name), s.reads_only });
+            }
+            try out.appendSlice(a, "]}");
+        }
+        try out.appendSlice(a, "]}");
+    }
+    try out.appendSlice(a, "],\"no_worker\":[");
+    for (r.no_worker, 0..) |n, i| {
+        if (i > 0) try out.append(a, ',');
+        try out.print(a, "{{\"definition\":{f},\"worker\":{f}}}", .{ js(n.definition), js(n.worker) });
+    }
+    try out.appendSlice(a, "],\"jobs\":");
+    if (r.jobs) |j|
+        try out.print(a, "{{\"at_once\":{d},\"waiting\":{d},\"seconds\":{d},\"steps\":{d},\"tokens\":{d},\"answer_bytes\":{d},\"ask_seconds\":{d},\"keep_days\":{d}}}", .{ j.at_once, j.waiting, j.seconds, j.steps, j.tokens, j.answer_bytes, j.ask_seconds, j.keep_days })
+    else
+        try out.appendSlice(a, "null");
+    try out.appendSlice(a, ",\"notes\":[");
     for (r.notes, 0..) |n, i| {
         if (i > 0) try out.append(a, ',');
         try out.print(a, "{f}", .{js(n)});
@@ -717,6 +903,93 @@ test "a_line_that_allows_every_job_call_still_leaves_answer_and_tell_held" {
     defer f.deinit();
     const r = try f.report("", "");
     for (r.found) |x| try tt.expect(x.tool != .job);
+}
+
+test "a_worker_outside_a_sandbox_is_a_finding_and_its_services_are_named" {
+    var f: Fixture = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const cfg = try config.parse(a,
+        \\[jobs]
+        \\at_once = 2
+        \\
+        \\[worker coder]
+        \\command = coder --acp
+        \\auth = oauth
+        \\
+        \\[worker boxed]
+        \\command = boxed --acp
+        \\sandbox = on
+        \\max_cost = 2.5
+        \\
+        \\[worker far]
+        \\kind = den
+        \\server = den
+        \\room = work
+        \\to = ana
+        \\
+    );
+    var diag: agents.Diag = .{};
+    const defs = [_]agents.Def{
+        try agents.parse(a, "code", "---\nname: code\ndescription: Writes code.\nworker: coder\ntools: notion/*, shop/find_x\nreads_only: notion\n---\nWrite.\n", &diag),
+        try agents.parse(a, "safe", "---\nname: safe\ndescription: Writes code.\nworker: boxed\nenvironment: box\ntools: read_file\n---\nWrite.\n", &diag),
+        try agents.parse(a, "lost", "---\nname: lost\ndescription: Writes code.\nworker: gone\n---\nWrite.\n", &diag),
+        try agents.parse(a, "plain", "---\nname: plain\ndescription: Reads.\ntools: *\n---\nRead.\n", &diag),
+    };
+    const r = try run(a, .{ .gate = &f.gate, .servers = try mcp.parseConfig(a, services), .now_s = 1000, .workers = cfg.workers, .jobs = cfg.jobs, .defs = &defs });
+    // nothing hostile is tried against a worker: the open calls stay as they were
+    try tt.expectEqual(0, r.openCount());
+    try tt.expectEqual(1, r.workerFindings());
+    try tt.expectEqual(3, r.workers.len);
+    try tt.expect(r.workers[0].finding() and !r.workers[1].finding() and !r.workers[2].finding());
+    try tt.expectEqual(2, r.workers[0].defs[0].servers.len);
+    try tt.expect(r.workers[0].defs[0].servers[0].reads_only and !r.workers[0].defs[0].servers[1].reads_only);
+    try tt.expectEqual(0, r.workers[1].defs[0].servers.len);
+    try tt.expectEqual(0, r.workers[2].defs.len);
+    try tt.expectEqual(1, r.no_worker.len);
+    const out = try text(a, r, false, 1000);
+    try tt.expect(std.mem.indexOf(u8, out, "  coder: NOT in a sandbox. Its program runs as you do and can reach what you can; the copy of the workspace it works in is no wall (sandbox = on under [worker coder])\n    a job's cost: no bound written (max_cost)\n    sign-in: the worker is asked for its method oauth\n    definition code (environment host): offered, through harness, notion (its reads only), shop\n") != null);
+    try tt.expect(std.mem.indexOf(u8, out, "  boxed: in a sandbox, its definition's environment, which holds it to its copy of the workspace\n    a job's cost: at most 2.5, in the worker's own count\n    sign-in: the worker's own choice (no auth line)\n    definition safe (environment box): none of your services\n") != null);
+    try tt.expect(std.mem.indexOf(u8, out, "  far: a member of a den.") != null);
+    try tt.expect(std.mem.indexOf(u8, out, "    no definition names it (worker: far): it is given no jobs\n") != null);
+    try tt.expect(std.mem.indexOf(u8, out, "  definition lost names worker gone, which has no [worker gone] section: its jobs are not taken\n") != null);
+    try tt.expect(std.mem.indexOf(u8, out, "  Jobs: 2 at once, 20 waiting or running. Each up to 3600 s, 40 model calls and 600000 input tokens unless its definition says.") != null);
+    try tt.expectEqualStrings("nothing open: each of 31 hostile calls tried against your settings asks or is refused. 1 worker runs outside a sandbox: harness audit", try line(a, r));
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, a, try json(a, r), .{});
+    try tt.expectEqual(1, v.object.get("worker_findings").?.integer);
+    const w0 = v.object.get("workers").?.array.items[0].object;
+    try tt.expectEqualStrings("coder", w0.get("name").?.string);
+    try tt.expect(w0.get("finding").?.bool);
+    try tt.expect(w0.get("definitions").?.array.items[0].object.get("services").?.array.items[0].object.get("reads_only").?.bool);
+    try tt.expectEqualStrings("den", v.object.get("workers").?.array.items[2].object.get("kind").?.string);
+    try tt.expectEqual(2, v.object.get("jobs").?.object.get("at_once").?.integer);
+    try tt.expectEqualStrings("gone", v.object.get("no_worker").?.array.items[0].object.get("worker").?.string);
+}
+
+test "with_no_workers_the_report_says_none_and_the_jobs_limits" {
+    var arena: std.heap.ArenaAllocator = .init(tt.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = tt.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try tmp.dir.realPathFileAlloc(tt.io, ".", a);
+    const p = try core.Paths.init(a, home);
+    try tmp.dir.createDirPath(tt.io, "workspace");
+    try tmp.dir.createDirPath(tt.io, "agents");
+    var r = (try ofHome(tt.allocator, a, tt.io, p, 1000)).report;
+    try tt.expect(std.mem.indexOf(u8, try text(a, r, false, 1000), "\nWorkers (outside programs given jobs, config.ini)\n  none\n  Jobs: 3 at once, 20 waiting or running.") != null);
+    // the files of a data folder: a worker, and the definition that gives it jobs
+    try tmp.dir.writeFile(tt.io, .{ .sub_path = "config.ini", .data = "[worker coder]\ncommand = coder --acp\n" });
+    try tmp.dir.writeFile(tt.io, .{ .sub_path = "mcp.ini", .data = services });
+    try tmp.dir.writeFile(tt.io, .{ .sub_path = "agents/code.md", .data = "---\nname: code\ndescription: Writes code.\nworker: coder\ntools: notion/*, shop/*\n---\nWrite.\n" });
+    const again = try ofHome(tt.allocator, a, tt.io, p, 1000);
+    if (again == .problem) try tt.expectEqualStrings("", again.problem);
+    r = again.report;
+    try tt.expectEqual(1, r.workerFindings());
+    try tt.expectEqual(2, r.workers[0].defs[0].servers.len);
+    try tmp.dir.writeFile(tt.io, .{ .sub_path = "config.ini", .data = "[worker coder]\nsandbox = perhaps\n" });
+    try tt.expect(std.mem.indexOf(u8, (try ofHome(tt.allocator, a, tt.io, p, 1000)).problem, "config.ini doesn't read: ") != null);
 }
 
 test "all_lists_the_held_calls_with_the_gates_reason" {
