@@ -55,6 +55,16 @@ fn plain(c: u21) bool {
         !(c >= 0x2028 and c <= 0x202e) and !(c >= 0x2066 and c <= 0x2069) and c != 0xfeff;
 }
 
+/// Whether `s` is a short printable mark, such as an emoji: valid UTF-8,
+/// at most `max` bytes, nothing invisible, no brackets or quotes.
+pub fn mark(s: []const u8, max: usize) bool {
+    if (s.len == 0 or s.len > max) return false;
+    const view = std.unicode.Utf8View.init(s) catch return false;
+    var it = view.iterator();
+    while (it.nextCodepoint()) |c| if (!plain(c) or c == '[' or c == ']' or c == '"' or c == ' ') return false;
+    return true;
+}
+
 /// A message that came in, as text about the message: in quotes, on one
 /// line, at most 1000 bytes, with nothing that isn't plainly printable.
 pub fn shown(a: Allocator, s: []const u8) ![]const u8 {
@@ -136,6 +146,17 @@ test "what_came_in_is_quoted_on_one_line_and_cut" {
     const long = try shown(a, &@as([3000]u8, @splat('x')));
     try testing.expect(long.len < 1010 and std.mem.endsWith(u8, long, "…\""));
     try testing.expectEqualStrings("\"(not text)\"", try shown(a, &.{ 0xff, 0xfe }));
+}
+
+test "a_mark_is_short_and_printable" {
+    try testing.expect(mark("👍", 32));
+    try testing.expect(mark("❤️", 32));
+    try testing.expect(!mark("", 32));
+    try testing.expect(!mark("a]", 32));
+    try testing.expect(!mark("two words", 32));
+    try testing.expect(!mark("x\ny", 32));
+    try testing.expect(!mark(&@as([33]u8, @splat('a')), 32));
+    try testing.expect(!mark(&.{ 0xff, 0xfe }, 32));
 }
 
 test "login_codes_are_recognised_and_ordinary_numbers_are_not" {
