@@ -345,4 +345,35 @@ and nothing on disk.
 
 ## Built
 
-(filled in after the code)
+2026-12-03, all of the above, on macOS, against the stand-in only.
+
+- `smsmcp/src/signal.zig`: the request lines, `parseLine` for every
+  envelope above, `sendOutcome`, what is held (`take`, `held`), receipts,
+  and the connection. `sock.zig` gained `connectUnix`. `backend.zig`:
+  `Message` gained `note`, `expires_s`, `signal`, `group`; `Status` gained
+  `read`; `none` is the line of a file with no phone. `config.zig`:
+  `[signal]`, `via = signal`, `disappearing`, `from` and `fromSignal`.
+  `server.zig`: the Signal line beside the phone, `said` for how a message
+  is shown, Signal's words for `sms_status`. `main.zig`: `check` asks the
+  daemon its version.
+- `smsmcp/scripts/signald.py`, the stand-in, and 25 more smoke checks (24
+  on Windows, where there is no socket file).
+- 17 more unit tests; the runner reports 47 passed where it reported 29
+  (it now also reaches one older test, which I did not track down). The
+  new ones were written before the code and seen to fail as a whole (the
+  names they use did not exist); they were not seen failing one by one.
+
+Changed while building:
+
+- A send to one recipient that fails comes back from signal-cli as error
+  -1 with no reason (its source throws when no recipient succeeded). So
+  "not on Signal" cannot be told from other refusals in that case, and
+  the agent is told "signal-cli could not send it and does not say why
+  here". The per-recipient results are still read, for the case where
+  they are given.
+- `check` does not read messages from Signal: it would have none to count
+  a moment after connecting.
+
+Not verified: anything against signal-cli or a Signal account; Linux and
+Windows (compiled for both, not run); the three things listed under
+Sources as not found.
