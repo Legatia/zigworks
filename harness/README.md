@@ -2152,8 +2152,9 @@ its `errand` tool and you are told at once how harness read your limits.
   record with the `errand` tool; the errand is not a second agent and
   does nothing between turns.
 - **It grants nothing.** Every call, text and mail is its server's own
-  tool (`call_start`, `sms_send`, `sms_guarded`, `mail_send`), decided by
-  the gate as before. A deny rule, the money caps and `/dryrun` stand.
+  tool (`call_start`, `sms_send`, `sms_guarded`, `mail_send`, and for a
+  guest `call_guest`, `sms_guest`), decided by the gate as before. A deny
+  rule, the money caps and `/dryrun` stand.
 - **Contact them.** The agent may propose up to 4 first contacts, each a
   whole tool call. harness checks that each goes to that candidate and
   shows you all of them in one question. **Contact them** covers exactly
@@ -2199,11 +2200,39 @@ its `errand` tool and you are told at once how harness read your limits.
   open 30 days, is given up and you are told.
 - **Ending.** Done (needs a booking), given up (with why), or cancelled
   by you. An ended errand holds no approval and no wait.
+- **A guest is a stranger's number.** A tradesperson found by search is
+  in no contact file. Where callmcp and smsmcp list their guest tools
+  (`guests = ask` in their files), the agent may ring or text such a
+  candidate by number with `call_guest` or `sms_guest`, when the
+  candidate's number is in full international form (`+`, the country
+  code, the number). **You are asked at every such call, and the
+  question shows the number**, who it is said to be, and the purpose or
+  the whole text.
+  - **Contact them never covers a guest.** A proposal may list a guest's
+    call beside calls to listed contacts; the question marks it "a
+    guest", and your tap covers the others only. When the agent makes
+    the guest's call, it is asked again, on its own. A proposal of
+    guests alone is refused: there is nothing your tap would cover.
+  - **harness asks every time, whatever mcp.ini says.** A tool named
+    `call_guest` or `sms_guest` is treated as mcp.ini's `money =` tools
+    are, with no amount: no "Allow 24 h", no grant, no allow rule and
+    nothing learned from your answers lifts the question; runs nobody
+    watches do not make the call; a deny rule and `/dryrun` still
+    decide.
+  - **Counted like any contact**, under the errand's cap and the day's.
+  - **What a guest says is data**, as a contact's words are: it fills an
+    offer's fields or an outcome's line and nothing else.
+  - The number rules are the servers': callmcp and smsmcp refuse
+    emergency numbers, short codes, premium-rate ranges, `+1` numbers,
+    blocked numbers and listed contacts' numbers as guests, and cap
+    guests per day. **Their premium-rate table is written from memory
+    and is not checked.** A guest is never added to a contact file.
 - **What is not set up is said.** With no `call_start`, text tool,
   `mail_send` or `cal_create`, the errand says which and what it can
-  still do. callmcp and smsmcp reach only people in their contact files,
-  by name: a candidate with a number and no such name is listed "for you
-  to ring".
+  still do. callmcp and smsmcp reach people in their contact files by
+  name. A candidate with a number and no such name is "a guest" on the
+  page when a guest tool runs and the number is in full international
+  form, and "for you to ring" otherwise.
 
 | Command | What it does |
 |---|---|

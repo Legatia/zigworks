@@ -303,7 +303,35 @@ pub fn mailAddress(a: Allocator, to: []const u8) ?[]const u8 {
     return std.ascii.allocLowerString(a, s) catch null;
 }
 
-pub const ContactCall = struct { channel: Channel, target: []const u8 };
+pub const ContactCall = struct {
+    channel: Channel,
+    target: []const u8,
+    /// A guest tool's call: the target is a number, and the owner's
+    /// "Contact them" never covers it.
+    guest: bool = false,
+};
+
+/// Whether an MCP tool, by its own name, is one that reaches a number that
+/// is not a listed contact (callmcp's `call_guest`, smsmcp's `sms_guest`).
+/// harness asks about such a tool every time, whatever mcp.ini says.
+pub fn guestTool(tool: []const u8) bool {
+    return std.mem.eql(u8, tool, "call_guest") or std.mem.eql(u8, tool, "sms_guest");
+}
+
+/// "+44 7700 900155" as "+447700900155"; null when it is not a number in
+/// full international form: a +, then 8 to 15 digits that do not start
+/// with 0. (Which numbers are never rung is the call server's rule.)
+pub fn fullNumber(a: Allocator, raw: []const u8) ?[]const u8 {
+    var o: std.ArrayList(u8) = .empty;
+    for (std.mem.trim(u8, raw, " \t")) |c| switch (c) {
+        ' ', '-', '(', ')', '.' => {},
+        '+' => if (o.items.len == 0) o.append(a, c) catch return null else return null,
+        '0'...'9' => o.append(a, c) catch return null,
+        else => return null,
+    };
+    if (o.items.len < 9 or o.items.len > 16 or o.items[0] != '+' or o.items[1] == '0') return null;
+    return o.items;
+}
 
 /// What a call (`server/tool {json}`, the gate's form) contacts, when its
 /// tool is one of the sibling servers' contact tools; null: not one.
@@ -314,6 +342,7 @@ pub fn contactCall(a: Allocator, arg: []const u8) ?ContactCall {
     if (std.mem.eql(u8, tool, "call_start")) return .{ .channel = .call, .target = jv.str(jv.get(v, "contact")) orelse return null };
     if (std.mem.eql(u8, tool, "sms_send") or std.mem.eql(u8, tool, "sms_guarded")) return .{ .channel = .text, .target = jv.str(jv.get(v, "contact")) orelse return null };
     if (std.mem.eql(u8, tool, "mail_send")) return .{ .channel = .mail, .target = mailAddress(a, jv.str(jv.get(v, "to")) orelse return null) orelse return null };
+    if (guestTool(tool)) return .{ .channel = if (std.mem.eql(u8, tool, "call_guest")) .call else .text, .target = fullNumber(a, jv.str(jv.get(v, "number")) orelse return null) orelse return null, .guest = true };
     return null;
 }
 
@@ -327,6 +356,14 @@ fn targetOf(c: Candidate, ch: Channel) []const u8 {
         .text => c.text,
         .mail => c.mail,
     };
+}
+
+/// What a contact tool's call has to name to be this candidate's: their
+/// name in the contact file, their address, or, for a guest tool, their
+/// number in full ("": they have none).
+fn wanted(a: Allocator, c: Candidate, cc: ContactCall) []const u8 {
+    if (!cc.guest) return targetOf(c, cc.channel);
+    return fullNumber(a, c.phone) orelse "";
 }
 
 // ---- the limits ----
@@ -729,8 +766,9 @@ pub fn line(a: Allocator, e: Errand) ![]const u8 {
 
 /// Which channels exist, and what the errand can't do without them.
 pub fn channelsLine(a: Allocator, env: Env) ![]const u8 {
-    const call = env.has("call_start");
-    const txt = env.has("sms_send") or env.has("sms_guarded");
+    const guests = env.has("call_guest") or env.has("sms_guest");
+    const call = env.has("call_start") or env.has("call_guest");
+    const txt = env.has("sms_send") or env.has("sms_guarded") or env.has("sms_guest");
     const mail = env.has("mail_send");
     const cal = env.has("cal_create");
     var o: std.ArrayList(u8) = .empty;
@@ -745,6 +783,7 @@ pub fn channelsLine(a: Allocator, env: Env) ![]const u8 {
         try o.print(a, "I can't {s}.", .{cannot.items});
         if (can.items.len > 0) try o.print(a, " I can {s}.", .{can.items}) else try o.appendSlice(a, " I can find candidates and list their numbers for you to ring.");
     }
+    if (guests) try o.print(a, " A number that is in no contact file can be rung or texted as a guest ({s}{s}{s}): you are asked every time, with the number.", .{ if (env.has("call_guest")) "call_guest" else "", if (env.has("call_guest") and env.has("sms_guest")) ", " else "", if (env.has("sms_guest")) "sms_guest" else "" });
     if (!cal) try o.appendSlice(a, " No calendar tool (cal_create): a booking is written on the errand's page only.");
     return o.items;
 }
@@ -762,7 +801,10 @@ pub fn page(a: Allocator, e: Errand, env: Env) ![]const u8 {
         if (c.phone.len > 0) try o.print(a, ", {s}", .{c.phone});
         if (c.mail.len > 0) try o.print(a, ", {s}", .{c.mail});
         if (c.source.len > 0) try o.print(a, " (from {s})", .{c.source});
-        if (c.call.len == 0 and c.text.len == 0 and c.phone.len > 0) try o.appendSlice(a, "; not in your call or text contacts: for you to ring");
+        if (c.call.len == 0 and c.text.len == 0 and c.phone.len > 0) {
+            const guests = env.has("call_guest") or env.has("sms_guest");
+            try o.appendSlice(a, if (!guests) "; not in your call or text contacts: for you to ring" else if (fullNumber(a, c.phone) == null) "; not in your call or text contacts: for you to ring (a guest needs the number in full international form)" else "; not in your call or text contacts: a guest (call_guest or sms_guest, asked every time with the number)");
+        }
         try o.append(a, '\n');
     }
     if (e.contacts.len > 0) try o.appendSlice(a, "Contacts made:\n");
@@ -1002,7 +1044,15 @@ fn actInner(s: *Store, a: Allocator, env: Env, conv: []const u8, input_json: []c
         if (c.phone.len == 0 and c.mail.len == 0 and c.call.len == 0 and c.text.len == 0) return refuse(a, "a candidate needs a way to reach them: phone, mail, call or text", .{});
         e.cands = try std.mem.concat(a, Candidate, &.{ e.cands, &.{c} });
         try s.save(a, e);
-        const hint: []const u8 = if (c.call.len == 0 and c.text.len == 0 and c.mail.len == 0) " They are in no contact file and have no mail address: only the owner can ring them." else "";
+        const guests = env.has("call_guest") or env.has("sms_guest");
+        const hint: []const u8 = if (c.call.len > 0 or c.text.len > 0 or (c.mail.len > 0 and !guests) or c.phone.len == 0)
+            ""
+        else if (!guests)
+            " They are in no contact file and have no mail address: only the owner can ring them."
+        else if (fullNumber(a, c.phone) == null)
+            " They are in no contact file, and the number is not in full international form (+ and the country code): only the owner can ring them."
+        else
+            " They are in no contact file: they can be rung or texted as a guest (call_guest, sms_guest with their number), and the owner is asked every time.";
         return .{ .text = try std.fmt.allocPrint(a, "candidate {d} noted: {s}.{s}", .{ e.cands.len, c.name, hint }) };
     }
 
@@ -1014,6 +1064,8 @@ fn actInner(s: *Store, a: Allocator, env: Env, conv: []const u8, input_json: []c
         if (e.contacts.len + openPermits(e, env.now) + list.len > e.cap) return refuse(a, "errand {d} may make {d} contacts in all and has made or holds {d}: the owner raises it with /errand {d} contacts K", .{ id, e.cap, e.contacts.len + openPermits(e, env.now), id });
         if (madeToday(everyone, env) + permitsOpen(everyone, env.now) + list.len > env.per_day) return refuse(a, "errands make at most {d} contacts a day: try tomorrow, or propose fewer", .{env.per_day});
         var permits: std.ArrayList(Permit) = .empty;
+        // calls and texts to guests: shown and counted, never covered
+        var guests: std.ArrayList([]const u8) = .empty;
         var q: std.ArrayList(u8) = .empty;
         try q.print(a, "Errand {d} ({s}): make {s}?", .{ id, short(e.what), if (list.len == 1) "this contact" else "these contacts" });
         for (list, 1..) |cv, i| {
@@ -1029,14 +1081,18 @@ fn actInner(s: *Store, a: Allocator, env: Env, conv: []const u8, input_json: []c
             var raw: std.ArrayList(u8) = .empty;
             try jv.writeCanonical(&raw, a, iv);
             const arg = try std.fmt.allocPrint(a, "{s}/{s} {s}", .{ tl.server, tl.tool, raw.items });
-            const cc = contactCall(a, arg) orelse return refuse(a, "contact {d}: {s} is not a call, a text or a mail to one person (call_start, sms_send, sms_guarded, mail_send)", .{ i, tname });
-            const want = targetOf(e.cands[n - 1], cc.channel);
+            const cc = contactCall(a, arg) orelse return refuse(a, "contact {d}: {s} is not a call, a text or a mail to one person (call_start, sms_send, sms_guarded, mail_send; call_guest or sms_guest with a number in full international form)", .{ i, tname });
+            const want = wanted(a, e.cands[n - 1], cc);
             if (want.len == 0 or !eql(u8, want, cc.target)) return refuse(a, "contact {d}: its {s} goes to {s}, which is not candidate {d}'s", .{ i, @tagName(cc.channel), cc.target, n });
             for (permits.items) |p| if (eql(u8, p.arg, arg)) return refuse(a, "contact {d} is the same call as another", .{i});
-            try permits.append(a, .{ .cand = n, .channel = cc.channel, .arg = arg, .at = env.now });
-            try q.print(a, "\n{d}. {s} ({s}): {s}", .{ i, e.cands[n - 1].name, @tagName(cc.channel), arg });
+            for (guests.items) |g| if (eql(u8, g, arg)) return refuse(a, "contact {d} is the same call as another", .{i});
+            // a guest's call gets no permit: its own question is asked when it is made
+            if (cc.guest) try guests.append(a, arg) else try permits.append(a, .{ .cand = n, .channel = cc.channel, .arg = arg, .at = env.now });
+            try q.print(a, "\n{d}. {s} ({s}{s}): {s}", .{ i, e.cands[n - 1].name, @tagName(cc.channel), if (cc.guest) ", a guest" else "", arg });
         }
+        if (permits.items.len == 0) return refuse(a, "Contact them covers no call or text to a guest: make the call itself, and the owner is asked then, with the number", .{});
         try q.appendSlice(a, "\nContact them covers exactly these calls, once each. Anything else is asked as always.");
+        if (guests.items.len > 0) try q.print(a, "\nA call or a text to a guest ({d} of these) is not covered: you are asked again when it is made, with the number.", .{guests.items.len});
         const ans = answer orelse return .{ .ask = q.items, .choices = &.{ "Contact them", "No" } };
         if (ans.choice != 1) return .{ .text = "the owner did not approve these contacts: none is covered. Each call is asked as always." };
         for (permits.items) |*p| p.item = ans.item;
@@ -1044,7 +1100,8 @@ fn actInner(s: *Store, a: Allocator, env: Env, conv: []const u8, input_json: []c
         e.permits = permits.items;
         if (e.state == .finding) e.state = .contacting;
         try s.save(a, e);
-        return .{ .text = try std.fmt.allocPrint(a, "the owner approved these {d} contacts (item {d}). Make each call now with exactly the tool and input you proposed: a changed call is asked again. Note each outcome with do=outcome.", .{ permits.items.len, ans.item }) };
+        const and_guests = if (guests.items.len == 0) "" else try std.fmt.allocPrint(a, " {d} of them {s} to a guest: that call is not covered and is asked again when you make it.", .{ guests.items.len, if (guests.items.len == 1) "is" else "are" });
+        return .{ .text = try std.fmt.allocPrint(a, "the owner approved these {d} contacts (item {d}).{s} Make each call now with exactly the tool and input you proposed: a changed call is asked again. Note each outcome with do=outcome.", .{ list.len, ans.item, and_guests }) };
     }
 
     if (eql(u8, do, "outcome")) {
@@ -1227,15 +1284,15 @@ pub const Bound = union(enum) {
     permit: struct { errand: u32, item: u64 },
 };
 
-const Match = struct { e: Errand, cand: u32, channel: Channel };
+const Match = struct { e: Errand, cand: u32, channel: Channel, guest: bool = false };
 
 fn matchLocked(s: *Store, a: Allocator, arg: []const u8, conv: []const u8) ?Match {
     const cc = contactCall(a, arg) orelse return null;
     for (s.all(a)) |e| {
         if (e.state.final() or !std.mem.eql(u8, e.conversation, conv)) continue;
         for (e.cands, 1..) |c, n| {
-            const tgt = targetOf(c, cc.channel);
-            if (tgt.len > 0 and std.mem.eql(u8, tgt, cc.target)) return .{ .e = e, .cand = @intCast(n), .channel = cc.channel };
+            const tgt = wanted(a, c, cc);
+            if (tgt.len > 0 and std.mem.eql(u8, tgt, cc.target)) return .{ .e = e, .cand = @intCast(n), .channel = cc.channel, .guest = cc.guest };
         }
     }
     return null;
@@ -1250,6 +1307,9 @@ pub fn bind(s: *Store, a: Allocator, env: Env, conv: []const u8, arg: []const u8
     var e = m.e;
     if (e.contacts.len >= e.cap) return .{ .refuse = std.fmt.allocPrint(a, "errand {d} has made its {d} contacts: /errand {d} contacts K raises that", .{ e.id, e.cap, e.id }) catch "the errand's contacts are used up" };
     if (madeToday(s.all(a), env) >= env.per_day) return .{ .refuse = std.fmt.allocPrint(a, "errands have made their {d} contacts for today ([errands] contacts_per_day)", .{env.per_day}) catch "today's contacts are used up" };
+    // a guest's call is never covered, whatever the record holds: the
+    // owner is asked at the call, with the number
+    if (m.guest) return .{ .asked = e.id };
     for (e.permits, 0..) |p, i| {
         if (!std.mem.eql(u8, p.arg, arg) or env.now - p.at >= permit_seconds) continue;
         var kept: std.ArrayList(Permit) = .empty;
@@ -1727,4 +1787,129 @@ test "the_agent_starts_one_from_the_owners_message_and_only_in_its_conversation"
     try has(act(&b.store, a, b.env, "family", "{\"do\":\"show\",\"errand\":1}", null).text, "belongs to another conversation");
     try t.expectEqualStrings("start {\"do\":\"start\",\"what\":\"x\"}", try gateArg(a, "{\"do\":\"start\",\"what\":\"x\"}"));
     try t.expectEqualStrings("offer 3", try gateArg(a, "{\"do\":\"offer\",\"errand\":3,\"price\":1}"));
+}
+
+// ---- guests: a candidate with a number and no name in a contact file ----
+
+const guest_tools = test_tools ++ [_]ToolName{
+    .{ .def = "phone__call_guest", .server = "phone", .tool = "call_guest" },
+    .{ .def = "sms__sms_guest", .server = "sms", .tool = "sms_guest" },
+};
+
+const guest_arg = "phone/call_guest {\"number\":\"+447700900155\",\"purpose\":\"a dripping tap\",\"said_to_be\":\"Novak, from a search\"}";
+
+test "a_guest_tools_call_names_the_number_it_reaches" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const call = contactCall(a, "phone/call_guest {\"number\":\"+44 7700 900155\",\"said_to_be\":\"x\",\"purpose\":\"y\"}").?;
+    try t.expectEqual(Channel.call, call.channel);
+    try t.expectEqualStrings("+447700900155", call.target);
+    try t.expect(call.guest);
+    const text = contactCall(a, "sms/sms_guest {\"number\":\"+44 (7700) 900-155\",\"said_to_be\":\"x\",\"text\":\"y\"}").?;
+    try t.expectEqual(Channel.text, text.channel);
+    try t.expectEqualStrings("+447700900155", text.target);
+    try t.expect(text.guest);
+    // a number that is not in full international form reaches no candidate
+    try t.expect(contactCall(a, "phone/call_guest {\"number\":\"07700 900155\",\"said_to_be\":\"x\",\"purpose\":\"y\"}") == null);
+    try t.expect(contactCall(a, "phone/call_guest {\"contact\":\"kowalski\",\"purpose\":\"y\"}") == null);
+    try t.expect(!contactCall(a, "phone/call_start {\"contact\":\"kowalski\",\"purpose\":\"x\"}").?.guest);
+    try t.expect(guestTool("call_guest") and guestTool("sms_guest"));
+    try t.expect(!guestTool("call_start") and !guestTool("sms_guarded") and !guestTool("mail_send") and !guestTool("guest"));
+    try t.expectEqualStrings("+447700900155", fullNumber(a, "+44 7700 900155").?);
+    try t.expect(fullNumber(a, "+00 000 000 001") == null);
+    try t.expect(fullNumber(a, "000 000 002") == null);
+    try t.expect(fullNumber(a, "+44 7700") == null);
+}
+
+fn guestCandidates(b: *TestBook) !void {
+    b.env.tools = &guest_tools;
+    _ = b.cmd("new find a plumber; max 300 PLN");
+    try has(b.do("{\"do\":\"candidate\",\"errand\":1,\"name\":\"Kowalski Hydraulika\",\"call\":\"kowalski\"}").text, "candidate 1 noted");
+    // found by search: a full number, and no name in a contact file
+    try has(b.do("{\"do\":\"candidate\",\"errand\":1,\"name\":\"Novak\",\"phone\":\"+44 7700 900155\",\"source\":\"search\"}").text, "candidate 2 noted: Novak. They are in no contact file: they can be rung or texted as a guest (call_guest, sms_guest with their number), and the owner is asked every time.");
+    try has(b.do("{\"do\":\"candidate\",\"errand\":1,\"name\":\"Zed\",\"phone\":\"000 000 002\"}").text, "candidate 3 noted: Zed. They are in no contact file, and the number is not in full international form (+ and the country code): only the owner can ring them.");
+}
+
+test "contact_them_never_covers_a_guest_call" {
+    var b: TestBook = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.arena.allocator();
+    try guestCandidates(&b);
+    const both =
+        \\{"do":"propose","errand":1,"contacts":[{"candidate":1,"tool":"phone__call_start","input":{"contact":"kowalski","purpose":"a dripping tap"}},{"candidate":2,"tool":"phone__call_guest","input":{"said_to_be":"Novak, from a search","number":"+447700900155","purpose":"a dripping tap"}}]}
+    ;
+    const call = "phone/call_start {\"contact\":\"kowalski\",\"purpose\":\"a dripping tap\"}";
+    // the question writes the guest's call out, with the number, and says that it is asked again
+    const q = b.do(both);
+    try has(q.ask.?, "2. Novak (call, a guest): " ++ guest_arg);
+    try has(q.ask.?, "Contact them covers exactly these calls, once each. Anything else is asked as always.\nA call or a text to a guest (1 of these) is not covered: you are asked again when it is made, with the number.");
+    // Contact them: one permit, for the listed contact's call
+    try has(b.answer(both, 1).text, "the owner approved these 2 contacts (item 7). 1 of them is to a guest: that call is not covered and is asked again when you make it.");
+    try t.expectEqual(1, b.get(1).permits.len);
+    try t.expectEqualStrings(call, b.get(1).permits[0].arg);
+    // the guest's call, exactly as proposed: asked, every time
+    try t.expectEqual(Bound{ .asked = 1 }, bind(&b.store, a, b.env, "main", guest_arg));
+    try t.expectEqual(Bound{ .asked = 1 }, bind(&b.store, a, b.env, "main", guest_arg));
+    try t.expectEqual(0, b.get(1).contacts.len);
+    // the contact's call is covered as before
+    try t.expectEqual(@as(u64, 7), bind(&b.store, a, b.env, "main", call).permit.item);
+    // a record that holds a permit for a guest's call (written by hand) is not honoured
+    var e = b.get(1);
+    e.permits = &.{.{ .cand = 2, .channel = .call, .arg = guest_arg, .item = 9, .at = b.env.now }};
+    try b.store.save(a, e);
+    try t.expectEqual(1, b.get(1).permits.len);
+    try t.expectEqual(Bound{ .asked = 1 }, bind(&b.store, a, b.env, "main", guest_arg));
+    try t.expectEqual(1, b.get(1).permits.len);
+    // allowed by the owner at the call: counted as a contact like any other
+    made(&b.store, a, b.env, "main", guest_arg);
+    const after = b.get(1);
+    try t.expectEqual(2, after.contacts.len);
+    try t.expectEqual(@as(u32, 2), after.contacts[1].cand);
+    try t.expectEqual(Channel.call, after.contacts[1].channel);
+    try t.expect(!after.contacts[1].permit);
+    try has(b.cmd("1"), ", call, Novak: no outcome noted");
+    // a proposal of guests alone asks nothing: there is nothing Contact them would cover
+    const alone = b.do("{\"do\":\"propose\",\"errand\":1,\"contacts\":[{\"candidate\":2,\"tool\":\"sms__sms_guest\",\"input\":{\"number\":\"+44 7700 900155\",\"said_to_be\":\"Novak\",\"text\":\"Can you come next week?\"}}]}");
+    try t.expect(alone.ask == null);
+    try has(alone.text, "Contact them covers no call or text to a guest: make the call itself, and the owner is asked then, with the number");
+}
+
+test "a_guests_call_is_a_candidates_by_the_full_number_and_counts_toward_the_caps" {
+    var b: TestBook = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.arena.allocator();
+    try guestCandidates(&b);
+    const text = "sms/sms_guest {\"number\":\"+44 7700 900155\",\"said_to_be\":\"Novak\",\"text\":\"Can you come next week?\"}";
+    try t.expectEqual(Bound{ .asked = 1 }, bind(&b.store, a, b.env, "main", text));
+    // another number is nobody's in this errand
+    try t.expectEqual(Bound.none, bind(&b.store, a, b.env, "main", "phone/call_guest {\"number\":\"+447700900156\",\"said_to_be\":\"Novak\",\"purpose\":\"x\"}"));
+    try has(b.do("{\"do\":\"propose\",\"errand\":1,\"contacts\":[{\"candidate\":1,\"tool\":\"phone__call_start\",\"input\":{\"contact\":\"kowalski\",\"purpose\":\"x\"}},{\"candidate\":2,\"tool\":\"phone__call_guest\",\"input\":{\"number\":\"+447700900156\",\"said_to_be\":\"Novak\",\"purpose\":\"x\"}}]}").text, "contact 2: its call goes to +447700900156, which is not candidate 2's");
+    // a candidate whose number is not full has no guest's call
+    try has(b.do("{\"do\":\"propose\",\"errand\":1,\"contacts\":[{\"candidate\":1,\"tool\":\"phone__call_start\",\"input\":{\"contact\":\"kowalski\",\"purpose\":\"x\"}},{\"candidate\":3,\"tool\":\"phone__call_guest\",\"input\":{\"number\":\"+447700900157\",\"said_to_be\":\"Zed\",\"purpose\":\"x\"}}]}").text, "which is not candidate 3's");
+    // the page says which it is
+    const pg = b.cmd("1");
+    try has(pg, "2. Novak, +44 7700 900155 (from search); not in your call or text contacts: a guest (call_guest or sms_guest, asked every time with the number)");
+    try has(pg, "3. Zed, 000 000 002; not in your call or text contacts: for you to ring (a guest needs the number in full international form)");
+    // the caps: a guest's contact is one of the errand's
+    try has(b.cmd("1 contacts 1"), "Errand 1 may make 1 contacts in all (0 made).");
+    made(&b.store, a, b.env, "main", text);
+    try t.expectEqual(Channel.text, b.get(1).contacts[0].channel);
+    try has(bind(&b.store, a, b.env, "main", guest_arg).refuse, "errand 1 has made its 1 contacts");
+    try has(b.do("{\"do\":\"propose\",\"errand\":1,\"contacts\":[{\"candidate\":1,\"tool\":\"phone__call_start\",\"input\":{\"contact\":\"kowalski\",\"purpose\":\"x\"}},{\"candidate\":2,\"tool\":\"phone__call_guest\",\"input\":{\"number\":\"+447700900155\",\"said_to_be\":\"Novak\",\"purpose\":\"x\"}}]}").text, "errand 1 may make 1 contacts in all");
+    // and of the day's
+    _ = b.cmd("1 contacts 30");
+    b.env.per_day = 1;
+    try has(bind(&b.store, a, b.env, "main", guest_arg).refuse, "errands have made their 1 contacts for today");
+    // without the guest tools the number is the owner's to ring, as before
+    b.env.tools = &test_tools;
+    try has(b.cmd("1"), "2. Novak, +44 7700 900155 (from search); not in your call or text contacts: for you to ring\n");
+    try has(b.do("{\"do\":\"candidate\",\"errand\":1,\"name\":\"Maj\",\"phone\":\"+44 7700 900158\"}").text, "They are in no contact file and have no mail address: only the owner can ring them.");
+    // the channels line names the guest tools only where they run
+    try has(try channelsLine(a, b.env), "Calls, texts and mail are set up.");
+    try t.expect(std.mem.indexOf(u8, try channelsLine(a, b.env), "guest") == null);
+    try has(try channelsLine(a, .{ .now = 0, .tools = &guest_tools }), "Calls, texts and mail are set up. A number that is in no contact file can be rung or texted as a guest (call_guest, sms_guest): you are asked every time, with the number.");
+    try has(try channelsLine(a, .{ .now = 0, .tools = &.{.{ .def = "p__call_guest", .server = "p", .tool = "call_guest" }} }), "I can't text (no sms tool: smsmcp), send mail (no mail_send tool: mailmcp). I can ring.");
 }
