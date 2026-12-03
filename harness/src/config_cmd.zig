@@ -72,7 +72,7 @@ fn known(k: Key) bool {
     }
     const ci = @typeInfo(config.Config).@"struct";
     inline for (ci.field_names, ci.field_types) |sname, ST| {
-        if (comptime @typeInfo(ST) == .@"struct") if (std.mem.eql(u8, k.section, sname)) {
+        if (comptime @typeInfo(ST) == .@"struct" and !std.mem.eql(u8, sname, "route")) if (std.mem.eql(u8, k.section, sname)) {
             inline for (@typeInfo(ST).@"struct".field_names) |fname| if (std.mem.eql(u8, k.key, fname)) return true;
             return false;
         };
@@ -238,7 +238,7 @@ pub fn getValue(a: std.mem.Allocator, text: []const u8, k: Key) !Result {
     const d: config.Config = .{};
     const ci = @typeInfo(config.Config).@"struct";
     inline for (ci.field_names, ci.field_types) |sname, ST| {
-        if (comptime @typeInfo(ST) == .@"struct") if (std.mem.eql(u8, k.section, sname)) {
+        if (comptime @typeInfo(ST) == .@"struct" and !std.mem.eql(u8, sname, "route")) if (std.mem.eql(u8, k.section, sname)) {
             inline for (@typeInfo(ST).@"struct".field_names) |fname| if (std.mem.eql(u8, k.key, fname))
                 return .{ .value = try shown(a, fname, @field(@field(d, sname), fname)) };
         };

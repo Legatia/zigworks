@@ -161,7 +161,8 @@ What is listed:
   `[phone-N]`, N by the people's ids in order.
 
 How it matches: byte for byte, ASCII letters in either case, and only at
-word edges (the byte before and after is not an ASCII letter or digit).
+word edges (the byte before and after is not an ASCII letter or digit,
+nor a byte of a non-ASCII character, so "Jan" is not found in "Janów").
 Values shorter than 3 bytes are not hidden. The longest value wins where
 two start at the same place.
 
@@ -191,10 +192,11 @@ without places harness can't tell a hosted provider from an own one.
 
 ## What the owner sees
 
-- **The log.** A routed call's `model` line carries `place` (PROVIDER:MODEL)
-  and `rule`, and `passed` when places before it were skipped (too small,
-  or not reachable in this turn). A failed attempt that falls through has
-  its own line. `hidden` counts the replacements made in the request.
+- **The log.** A routed call's `model` line carries `place` (PROVIDER:MODEL),
+  `rule`, `passed` (the places before it that were skipped: too small, or
+  not reachable in this turn; "" when none) and `hidden` (the replacements
+  made in the request). A failed attempt that falls through has its own
+  line.
 - **`harness route [WORDS]`.** Words: `private`, `outside`, `unattended`,
   `member`, `room`, `agent NAME`, `size N`. It prints the places in the
   order such a run would try them, the rule, and what is hidden. With no
@@ -269,3 +271,21 @@ place; `/private on` names it.
 Smoke: `harness route` on a fresh home says there is no `[route]`; with a
 section it prints the places and, for `private`, no hosted one;
 `harness audit` prints the section.
+
+## Found while building
+
+- The summary of a long conversation never holds a private turn's words
+  (it writes "(a private part of the conversation, left out)" in their
+  place), with or without this piece. It is still sent to an own place in
+  a private turn.
+- **Call: `[route]` is not a `harness config set` key.** Repeated `place`
+  lines do not fit `SECTION.KEY VALUE`. Cost if wrong: the desk's setup
+  screen and scripts must write the file.
+- **Call: hosted reach is a list in the audit, not a finding.** The exit
+  code is unchanged. A hosted place is the owner's choice, like a narrow
+  allow line.
+- **Call: the summary's call is tried once.** No next place is asked when
+  it fails; the conversation is cut, as before this piece.
+- **Call: `/status` and the notes at start do not list the places'
+  providers.** `harness route` does. Cost if wrong: a missing key for a
+  place shows only as "passed" in the log.

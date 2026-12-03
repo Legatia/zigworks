@@ -5,6 +5,7 @@ const model = @import("model.zig");
 const gate = @import("gate.zig");
 const tools = @import("tools.zig");
 const memory = @import("memory.zig");
+const route_mod = @import("route.zig");
 const log_mod = @import("log.zig");
 const config = @import("config.zig");
 const util = @import("util.zig");
@@ -555,6 +556,9 @@ pub const Run = struct {
     /// set where a turn starts, for the turn; its helpers and its summary
     /// are on that model too.
     on_private: bool = false,
+    /// The running turn's places (config.ini's `[route]`): set where a
+    /// turn starts, for the turn; null: nothing is routed.
+    routing: ?*Routing = null,
     /// Its conversation is one others read: no mail tool is offered.
     no_mail: bool = false,
     /// What the per-turn context block says of the conversations
@@ -805,12 +809,15 @@ pub const Run = struct {
     /// client is that model's.
     pub fn modelClient(r: *const Run, value: []const u8, max_tokens: u32) !model.Client {
         const cfg = r.model_cfg orelse return error.NoModelSettings;
-        const v = if (r.on_private) cfg.private else value;
+        // (a private turn with no private model is on the router's own
+        // places: the turn picks the place for each call)
+        const private = r.on_private and cfg.private.len > 0;
+        const v = if (private) cfg.private else value;
         var c = if (cfg.providers) |set|
             try set.client(r.gpa, r.io, v, max_tokens)
         else
             try model.Client.init(r.gpa, r.io, cfg.url, cfg.key, v, max_tokens);
-        if (r.on_private) c.named_by = "model.private_model";
+        if (private) c.named_by = "model.private_model";
         return c;
     }
 
@@ -818,7 +825,7 @@ pub const Run = struct {
     fn providerOf(r: *const Run, value: []const u8) []const u8 {
         const cfg = r.model_cfg orelse return "";
         const set = cfg.providers orelse return "omnigate";
-        return set.pick(if (r.on_private) cfg.private else value).provider.name;
+        return set.pick(if (r.on_private and cfg.private.len > 0) cfg.private else value).provider.name;
     }
 
     /// Who takes a snapshot in this run: the run, its conversation, and a
@@ -1797,6 +1804,164 @@ pub const MoneyLedger = struct {
 /// asked; `auto`: automation's too.
 const Reservation = struct { day: i64 = 0, month: i64 = 0, amount: f64 = 0, auto: bool = false };
 
+/// One turn's places: a client for each place asked so far, the places
+/// that gave no answer in this turn, and the values hidden from hosted
+/// ones (made at the first hosted call).
+pub const Routing = struct {
+    table: *const route_mod.Table,
+    cfg: ModelCfg,
+    gpa: std.mem.Allocator,
+    io: Io,
+    /// The client the run came with: `[model] model`'s, its definition's,
+    /// or a helper's.
+    usual: *model.Client,
+    clients: [route_mod.max_places]?model.Client = @splat(null),
+    failed: [route_mod.max_places]bool = @splat(false),
+    hide: ?route_mod.Hide = null,
+    hide_arena: std.heap.ArenaAllocator,
+
+    pub const Call = struct {
+        /// PROVIDER:MODEL, as the log says it.
+        place: []const u8,
+        rule: []const u8,
+        /// The places before it that were not asked, and why; "": none.
+        passed: []const u8,
+        /// Its place in the list; null: a named model, kept.
+        index: ?u8,
+        hosted: bool,
+    };
+
+    pub const Chosen = union(enum) {
+        call: Call,
+        /// No allowed place is left: what the owner is told.
+        none: []const u8,
+    };
+
+    /// A model named for the call instead of the run's own client.
+    pub const Asked = union(enum) {
+        none,
+        /// `memory_model` for the summary.
+        setting: []const u8,
+    };
+
+    fn deinit(ro: *Routing) void {
+        for (&ro.clients) |*c| if (c.*) |*x| x.deinit();
+        ro.hide_arena.deinit();
+    }
+
+    fn clientAt(ro: *Routing, pi: u8) !*model.Client {
+        if (ro.clients[pi] == null) {
+            var c = try ro.cfg.providers.?.client(ro.gpa, ro.io, ro.table.places[pi].value, ro.usual.max_tokens);
+            c.max_retry_wait = ro.usual.max_retry_wait;
+            ro.clients[pi] = c;
+        }
+        return &ro.clients[pi].?;
+    }
+
+    /// The listed values and, with `hide_people`, the people file's.
+    fn hideFor(ro: *Routing) !*const route_mod.Hide {
+        if (ro.hide == null) {
+            const ha = ro.hide_arena.allocator();
+            var items: std.ArrayList(route_mod.Item) = .empty;
+            try items.appendSlice(ha, try route_mod.listedItems(ha, ro.table));
+            if (ro.table.hide_people) if (ro.cfg.hide_people) |hp| try items.appendSlice(ha, try hp.list(hp.ctx, ha));
+            ro.hide = try route_mod.Hide.init(ha, items.items);
+        }
+        return &ro.hide.?;
+    }
+
+    /// The place for the run's next model call of `bytes`, and `r.client`
+    /// set to it. `asked`: a model setting the call has of its own.
+    fn choose(ro: *Routing, r: *Run, a: std.mem.Allocator, asked: Asked, bytes: usize) !Chosen {
+        const set = ro.cfg.providers.?;
+        var named: route_mod.Named = .none;
+        var named_provider: []const u8 = ro.usual.provider;
+        var named_value: []const u8 = "";
+        switch (asked) {
+            .setting => |v| {
+                named = .setting;
+                named_provider = set.pick(v).provider.name;
+                named_value = v;
+            },
+            .none => {
+                const main = set.pick(ro.cfg.main);
+                const is = struct {
+                    fn same(c: *const model.Client, ch: model.Choice) bool {
+                        return std.mem.eql(u8, c.provider, ch.provider.name) and std.mem.eql(u8, c.model, ch.model);
+                    }
+                };
+                if (!is.same(ro.usual, main)) {
+                    named = if (r.def.model.len > 0 and is.same(ro.usual, set.pick(r.def.model))) .definition else .setting;
+                    named_value = try std.fmt.allocPrint(a, "{s}:{s}", .{ ro.usual.provider, ro.usual.model });
+                }
+            },
+        }
+        const d = route_mod.decide(ro.table, .{
+            .private = r.on_private,
+            .outside = (try r.outside(a)).len > 0,
+            .unattended = r.scheduled or r.who.unattended(),
+            .who = route_mod.whoOf(r.who.by),
+            .named = named,
+            .named_provider = named_provider,
+            .tokens = route_mod.estimate(bytes),
+        });
+        if (d.keep) {
+            r.client = ro.usual;
+            return .{ .call = .{ .place = named_value, .rule = d.rule, .passed = "", .index = null, .hosted = !ro.table.ownProvider(named_provider) } };
+        }
+        var passed: std.ArrayList(u8) = .empty;
+        for (d.tooSmall()) |pi| try passed.print(a, "{s}{s} too small", .{ if (passed.items.len > 0) "; " else "", ro.table.places[pi].value });
+        var names: std.ArrayList(u8) = .empty;
+        for (d.list()) |pi| {
+            const p = ro.table.places[pi];
+            if (ro.failed[pi]) {
+                try passed.print(a, "{s}{s} not reachable", .{ if (passed.items.len > 0) "; " else "", p.value });
+                try names.print(a, "{s}{s}", .{ if (names.items.len > 0) ", " else "", p.value });
+                continue;
+            }
+            r.client = try ro.clientAt(pi);
+            return .{ .call = .{ .place = p.value, .rule = d.rule, .passed = passed.items, .index = pi, .hosted = p.kind == .hosted } };
+        }
+        if (names.items.len == 0) return .{ .none = try std.fmt.allocPrint(a, "No place of your own is listed in [route], and the rule for this run ({s} = own) allows no other.", .{d.rule}) };
+        if (std.mem.eql(u8, d.rule, "private")) return .{ .none = try std.fmt.allocPrint(a, "No place of your own could be reached ({s}), and a private conversation is never sent to a hosted one.", .{names.items}) };
+        if (d.own_only) return .{ .none = try std.fmt.allocPrint(a, "No place of your own could be reached ({s}), and the rule for this run ({s} = own) allows no other.", .{ names.items, d.rule }) };
+        return .{ .none = try std.fmt.allocPrint(a, "No place could be reached ({s}).", .{names.items}) };
+    }
+};
+
+/// A request's size, as the router estimates it: its instructions, its
+/// messages and its tool definitions.
+fn requestBytes(stable: []const u8, msgs: []const model.Message, defs: []const model.ToolDef) usize {
+    var n: usize = stable.len;
+    for (msgs) |m| for (m.blocks) |b| {
+        n += switch (b) {
+            .text => |x| x.len,
+            .tool_use => |u| u.name.len + u.input_json.len,
+            .tool_result => |x| x.content.len,
+            .thinking => |x| x.len,
+        };
+    };
+    for (defs) |d| n += d.name.len + d.description.len + d.schema_json.len;
+    return n;
+}
+
+/// `msgs` with the listed values replaced in every text, tool argument
+/// and tool result (the model's thinking goes back as it came).
+fn hideMessages(a: std.mem.Allocator, h: *const route_mod.Hide, msgs: []const model.Message, hits: *usize) ![]const model.Message {
+    const out = try a.alloc(model.Message, msgs.len);
+    for (msgs, out) |m, *o| {
+        const blocks = try a.alloc(model.Block, m.blocks.len);
+        for (m.blocks, blocks) |b, *nb| nb.* = switch (b) {
+            .text => |x| .{ .text = try h.hide(a, x, hits) },
+            .tool_use => |u| .{ .tool_use = .{ .id = u.id, .name = u.name, .input_json = try h.hide(a, u.input_json, hits) } },
+            .tool_result => |x| .{ .tool_result = .{ .id = x.id, .content = try h.hide(a, x.content, hits), .is_error = x.is_error } },
+            .thinking => b,
+        };
+        o.* = .{ .role = m.role, .blocks = blocks };
+    }
+    return out;
+}
+
 pub const ModelCfg = struct {
     /// omnigate's address and key, used only without `providers` (tests).
     url: []const u8,
@@ -1811,6 +1976,19 @@ pub const ModelCfg = struct {
     /// The model of private conversations, as "PROVIDER:MODEL"; "": the
     /// same models as elsewhere.
     private: []const u8 = "",
+    /// config.ini's `[route]`: the places and the rules that pick one for
+    /// each model call of a run; null: nothing is routed.
+    route: ?*const route_mod.Table = null,
+    /// The people file's values to hide before a hosted call (`[route]
+    /// hide_people = on`); null: none.
+    hide_people: ?HidePeople = null,
+};
+
+/// Where the people file's names, mail addresses and phone numbers come
+/// from when a hosted call hides them: allocated in `a`.
+pub const HidePeople = struct {
+    ctx: *anyopaque,
+    list: *const fn (ctx: *anyopaque, a: std.mem.Allocator) anyerror![]const route_mod.Item,
 };
 
 /// A counting limit on helpers running at once, across the process, and
@@ -2166,18 +2344,41 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8, from_owner: bool
     const usual_client = r.client;
     var private_client: model.Client = undefined;
     // a helper is on the model its parent's turn started with
-    const own_private = !r.helper and private_now and private_model.len > 0;
+    // with places and no private model, a private turn is kept to the
+    // own places, when the list has one (route.zig)
+    const table: ?*const route_mod.Table = if (r.model_cfg) |cfg| (if (cfg.providers != null) cfg.route else null) else null;
+    const route_private = private_model.len == 0 and table != null and table.?.hasOwn();
+    const own_private = !r.helper and private_now and (private_model.len > 0 or route_private);
     if (own_private) {
         r.on_private = true;
         errdefer r.on_private = false;
-        private_client = try r.modelClient(private_model, usual_client.max_tokens);
-        r.client = &private_client;
+        if (private_model.len > 0) {
+            private_client = try r.modelClient(private_model, usual_client.max_tokens);
+            r.client = &private_client;
+        }
     }
     defer if (own_private) {
         r.client = usual_client;
         r.on_private = false;
-        private_client.deinit();
+        if (private_model.len > 0) private_client.deinit();
     };
+    // the places of this turn's calls: not where the model of private
+    // conversations answers, which asks no other
+    var routing_state: Routing = undefined;
+    const routed = table != null and !(r.on_private and private_model.len > 0);
+    const outer_routing = r.routing;
+    r.routing = null;
+    if (routed) {
+        routing_state = .{ .table = table.?, .cfg = r.model_cfg.?, .gpa = r.gpa, .io = r.io, .usual = usual_client, .hide_arena = .init(r.gpa) };
+        r.routing = &routing_state;
+    }
+    defer {
+        if (routed) {
+            r.client = usual_client;
+            routing_state.deinit();
+        }
+        r.routing = outer_routing;
+    }
     // what the private model was asked stays with it, also when the
     // setting is taken away later
     const leave_private = !r.helper and !r.on_private;
@@ -2287,12 +2488,42 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8, from_owner: bool
         }
         result.steps += 1;
         const msgs = try conv.messagesFor(a, leave_private);
-        const reply = r.client.sendParts(a, system.stable, "", msgs, defs, .{ .stop = r.env.stop, .deadline_s = deadline }) catch |e| {
+        // the place for this call, and what is hidden from a hosted one
+        var placed: ?Routing.Call = null;
+        var hide: ?*const route_mod.Hide = null;
+        var hidden: usize = 0;
+        var sent_stable = system.stable;
+        var sent_msgs: []const model.Message = msgs;
+        if (r.routing) |ro| {
+            switch (try ro.choose(r, a, .none, requestBytes(system.stable, msgs, defs))) {
+                .none => |why| {
+                    result.steps -= 1;
+                    try r.logRun(.model, false, .{ .result = "NoPlace", .detail = why });
+                    result.ended_by = try r.gpa.dupe(u8, why);
+                    break;
+                },
+                .call => |c| placed = c,
+            }
+            if (placed.?.hosted and ro.table.hides()) {
+                hide = try ro.hideFor();
+                sent_stable = try hide.?.hide(a, system.stable, &hidden);
+                sent_msgs = try hideMessages(a, hide.?, msgs, &hidden);
+            }
+        }
+        var reply = r.client.sendParts(a, sent_stable, "", sent_msgs, defs, .{ .stop = r.env.stop, .deadline_s = deadline }) catch |e| {
             if (e == error.Stopped) {
                 result.stopped = true;
                 result.ended_by = try r.gpa.dupe(u8, "Stopped.");
                 break;
             }
+            // no answer came from the place: the next allowed one is
+            // asked, and this one not again in this turn
+            if (placed) |c| if (c.index) |pi| if (route_mod.passes(e, r.client.last_status)) {
+                try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .detail = r.client.lastError(), .place = c.place, .rule = c.rule, .event = "passed to the next place" });
+                r.routing.?.failed[pi] = true;
+                result.steps -= 1;
+                continue;
+            };
             // refused with the model's thinking in it (a gateway that
             // does not take it back, or one made after other requests):
             // once more without, which the API always takes; if that goes
@@ -2322,7 +2553,17 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8, from_owner: bool
         };
         without_thinking = false;
         used_tokens += reply.input_tokens + reply.cache_read_tokens + reply.cache_write_tokens;
-        try r.logRun(.model, false, .{ .result = "ok", .provider = r.client.provider, .stop_reason = reply.stop_reason, .input_tokens = reply.input_tokens, .output_tokens = reply.output_tokens, .cache_read = reply.cache_read_tokens, .cache_write = reply.cache_write_tokens });
+        if (placed) |c|
+            try r.logRun(.model, false, .{ .result = "ok", .provider = r.client.provider, .stop_reason = reply.stop_reason, .input_tokens = reply.input_tokens, .output_tokens = reply.output_tokens, .cache_read = reply.cache_read_tokens, .cache_write = reply.cache_write_tokens, .place = c.place, .rule = c.rule, .passed = c.passed, .hidden = hidden })
+        else
+            try r.logRun(.model, false, .{ .result = "ok", .provider = r.client.provider, .stop_reason = reply.stop_reason, .input_tokens = reply.input_tokens, .output_tokens = reply.output_tokens, .cache_read = reply.cache_read_tokens, .cache_write = reply.cache_write_tokens });
+        // what was hidden is put back in what the model wrote and in the
+        // calls it makes: the conversation and the tools get the real values
+        if (hide) |h| for (reply.blocks) |*b| switch (b.*) {
+            .text => |x| b.* = .{ .text = try h.restore(a, x, false) },
+            .tool_use => |u| b.* = .{ .tool_use = .{ .id = u.id, .name = u.name, .input_json = try h.restore(a, u.input_json, true) } },
+            else => {},
+        };
         // stopped while the model was answering: its answer is dropped
         if (r.env.stop.load(.acquire)) {
             result.stopped = true;
@@ -5087,6 +5328,32 @@ fn summarise(r: *Run, conv: *Conversation, n: usize) !Summary {
         try text.appendSlice(a, util.cut(parts[n - 1], summary_input_max -| text.items.len));
     } else for (parts[first..]) |part| try text.appendSlice(a, part);
     const cfg = r.model_cfg orelse return error.NoModelSettings;
+    // with places: memory_model where the rule in force lets it answer,
+    // else the place the rule picks (one try: a summary that fails leaves
+    // the conversation cut, as before)
+    if (r.routing) |ro| {
+        const kept = r.client;
+        defer r.client = kept;
+        const c = switch (try ro.choose(r, a, .{ .setting = cfg.memory }, summary_prompt.len + text.items.len)) {
+            .none => return error.NoPlace,
+            .call => |x| x,
+        };
+        var own_client: ?model.Client = if (c.index == null) try r.modelClient(cfg.memory, 1024) else null;
+        defer if (own_client) |*oc| oc.deinit();
+        const client: *model.Client = if (own_client) |*oc| oc else r.client;
+        var hidden: usize = 0;
+        const hide: ?*const route_mod.Hide = if (c.hosted and ro.table.hides()) try ro.hideFor() else null;
+        const sent = if (hide) |h| try h.hide(a, text.items, &hidden) else text.items;
+        const tokens_before = client.max_tokens;
+        client.max_tokens = 1024;
+        defer client.max_tokens = tokens_before;
+        const reply = try client.send(a, summary_prompt, &.{.{ .role = .user, .blocks = &.{.{ .text = sent }} }}, &.{});
+        try r.logRun(.model, false, .{ .result = "ok", .provider = client.provider, .purpose = "summary", .input_tokens = reply.input_tokens, .output_tokens = reply.output_tokens, .place = c.place, .rule = c.rule, .passed = c.passed, .hidden = hidden });
+        var out = try reply.text(a);
+        if (hide) |h| out = try h.restore(a, out, false);
+        if (out.len == 0) return error.EmptySummary;
+        return .{ .text = try r.gpa.dupe(u8, out), .left_out = left_out };
+    }
     var client = try r.modelClient(cfg.memory, 1024);
     defer client.deinit();
     const reply = try client.send(a, summary_prompt, &.{.{ .role = .user, .blocks = &.{.{ .text = text.items }} }}, &.{});
@@ -9995,4 +10262,263 @@ test "helpers_get_no_persona" {
     freeResult(&f.run, r);
     try t.expect(std.mem.indexOf(u8, try systemOf(&f, 1), "PERSONA: call the owner Tobias.") != null);
     try t.expect(std.mem.indexOf(u8, try systemOf(&f, 2), "PERSONA") == null);
+}
+
+// ---- the router: a place for each model call ----
+
+/// omnigate (Anthropic format) is the hosted provider; `local` and
+/// `attic` (OpenAI format) are the owner's, all three at the stand-in;
+/// `down` is the owner's too and answers nothing. A request's path and
+/// its model say where it went.
+fn withRoute(f: *Fix, lines: []const [2][]const u8) !*route_mod.Table {
+    try withHelpers(f);
+    const a = f.e.arena.allocator();
+    const v1 = try std.fmt.allocPrint(a, "{s}/v1", .{try f.e.url()});
+    const set = try a.create(model.Providers);
+    set.* = try model.Providers.resolve(a, .{
+        .omnigate_url = try f.e.url(),
+        .sections = &.{
+            .{ .name = "local", .api = .openai, .url = v1 },
+            .{ .name = "attic", .api = .openai, .url = v1, .auth = .none },
+            .{ .name = "down", .api = .openai, .url = "http://127.0.0.1:9/v1", .auth = .none },
+        },
+    }, .{ .get = helperKeys });
+    f.run.model_cfg.?.providers = set;
+    var b: route_mod.Lines = .{};
+    for (lines) |l| try b.line(a, l[0], l[1]);
+    const tb = try a.create(route_mod.Table);
+    tb.* = try b.finish();
+    f.run.model_cfg.?.route = tb;
+    return tb;
+}
+
+fn expectLog(f: *Fix, part: []const u8) !void {
+    const text = try f.logText();
+    if (std.mem.indexOf(u8, text, part) == null) {
+        std.debug.print("the log has no {s}:\n{s}\n", .{ part, text });
+        return error.TestUnexpectedResult;
+    }
+}
+
+test "a_routed_turn_goes_to_the_first_place_and_the_log_names_it_and_the_rule" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const tb = try withRoute(&f, &.{ .{ "place", "local:gpt-small own" }, .{ "place", "omnigate:claude-big hosted" } });
+    try f.e.script(1, model.oaTextReply("From here."));
+    try f.e.script(2, model.textReply("From there."));
+    try sayAs(&f, false, "hello");
+    try t.expectEqualStrings(at_private, try targetOf(&f, 1));
+    try t.expectEqualStrings("gpt-small", try modelOf(&f, 1));
+    try expectLog(&f, "\"provider\":\"local\"");
+    try expectLog(&f, "\"place\":\"local:gpt-small\",\"rule\":\"order\"");
+    // the run's own client is back when the turn ends
+    try t.expect(f.run.client == &f.client);
+    // hosted first for the owner's messages
+    tb.owner = .hosted;
+    try sayAs(&f, false, "and again");
+    try t.expectEqualStrings(at_usual, try targetOf(&f, 2));
+    try t.expectEqualStrings("claude-big", try modelOf(&f, 2));
+    try expectLog(&f, "\"place\":\"omnigate:claude-big\",\"rule\":\"owner\"");
+    try t.expectEqual(2, f.e.server.modelRequests());
+}
+
+test "a_routed_private_turn_stays_on_own_places_and_ends_when_none_answers" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const tb = try withRoute(&f, &.{ .{ "place", "omnigate:claude-big hosted" }, .{ "place", "down:gone own" }, .{ "place", "local:gpt-small own" } });
+    try f.e.script(1, model.oaTextReply("Kept here."));
+    f.run.private = true;
+    const r = try f.say("the door code is 4471");
+    defer freeResult(&f.run, r);
+    try t.expectEqualStrings("Kept here.", r.text);
+    try t.expectEqual(1, f.e.server.modelRequests());
+    try t.expectEqualStrings(at_private, try targetOf(&f, 1));
+    try t.expectEqualStrings("gpt-small", try modelOf(&f, 1));
+    try expectLog(&f, "\"place\":\"local:gpt-small\",\"rule\":\"private\",\"passed\":\"down:gone not reachable\"");
+    try t.expect(!f.run.on_private);
+    // what was said stays with the own places: left out for the hosted one
+    try f.e.script(2, model.textReply("Back."));
+    try sayAs(&f, false, "and the weather?");
+    try t.expectEqualStrings(at_usual, try targetOf(&f, 2));
+    try t.expect(std.mem.indexOf(u8, try f.e.request(2), "4471") == null);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(2), private_gap) != null);
+    // every own place down: the turn ends, and nothing is sent to the hosted one
+    tb.places = tb.places[0..2];
+    f.run.private = true;
+    const r2 = try f.say("the alarm code is 9902");
+    defer freeResult(&f.run, r2);
+    try t.expectEqualStrings("No place of your own could be reached (down:gone), and a private conversation is never sent to a hosted one.", r2.ended_by.?);
+    try t.expectEqual(2, f.e.server.modelRequests());
+}
+
+test "a_place_that_fails_is_passed_and_not_tried_again_in_the_turn" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    _ = try withRoute(&f, &.{ .{ "place", "local:gpt-a own" }, .{ "place", "attic:gpt-b own" } });
+    const a = f.e.arena.allocator();
+    try f.e.script(1, "{\"status\":503}");
+    try f.e.script(2, try model.oaToolReply(a, "call_1", "recall", "{\"query\":\"tea\"}"));
+    try f.e.script(3, model.oaTextReply("Nothing on tea."));
+    try sayAs(&f, false, "what do I drink?");
+    try t.expectEqual(3, f.e.server.modelRequests());
+    try t.expectEqualStrings("gpt-a", try modelOf(&f, 1));
+    try t.expectEqualStrings("gpt-b", try modelOf(&f, 2));
+    try t.expectEqualStrings("gpt-b", try modelOf(&f, 3));
+    try expectLog(&f, "\"result\":\"Upstream\",\"provider\":\"local\"");
+    try expectLog(&f, "\"event\":\"passed to the next place\"");
+    try expectLog(&f, "\"place\":\"attic:gpt-b\",\"rule\":\"order\",\"passed\":\"local:gpt-a not reachable\"");
+    // the next turn starts at the first place again
+    try f.e.script(4, model.oaTextReply("Back on a."));
+    try sayAs(&f, false, "and now?");
+    try t.expectEqualStrings("gpt-a", try modelOf(&f, 4));
+    // an answer about the request or the account is not passed on
+    try f.e.script(5, "{\"status\":402}");
+    const r = try f.say("once more");
+    defer freeResult(&f.run, r);
+    try t.expectEqualStrings("Model budget used up at local.", r.ended_by.?);
+    try t.expectEqual(5, f.e.server.modelRequests());
+}
+
+test "after_outside_text_the_next_step_goes_where_the_rule_says" {
+    var f: Fix = undefined;
+    try f.init("allow fetch *\n");
+    defer f.deinit();
+    _ = try withRoute(&f, &.{ .{ "place", "omnigate:claude-big hosted" }, .{ "place", "local:gpt-small own" }, .{ "outside", "own" } });
+    try f.e.script(1, try fetchOf(&f, "tu_1", "127.0.0.1", "p.html", "<p>words from outside</p>"));
+    try f.e.script(2, model.oaTextReply("Read it."));
+    try sayAs(&f, false, "read the page");
+    try t.expectEqualStrings(at_usual, try targetOf(&f, 1));
+    try t.expectEqualStrings(at_private, try targetOf(&f, 2));
+    try t.expect(std.mem.indexOf(u8, try f.e.request(2), "words from outside") != null);
+    try expectLog(&f, "\"place\":\"omnigate:claude-big\",\"rule\":\"order\"");
+    try expectLog(&f, "\"place\":\"local:gpt-small\",\"rule\":\"outside\"");
+}
+
+test "a_request_too_large_for_a_place_goes_to_the_next" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    _ = try withRoute(&f, &.{ .{ "place", "local:gpt-small own context=50" }, .{ "place", "attic:gpt-big own" } });
+    try f.e.script(1, model.oaTextReply("Fits here."));
+    try sayAs(&f, false, "hello");
+    try t.expectEqualStrings("gpt-big", try modelOf(&f, 1));
+    try expectLog(&f, "\"place\":\"attic:gpt-big\",\"rule\":\"order\",\"passed\":\"local:gpt-small too small\"");
+}
+
+fn testPeople(_: *anyopaque, a: std.mem.Allocator) anyerror![]const route_mod.Item {
+    return a.dupe(route_mod.Item, &.{.{ .value = "Ann Lee", .label = "[name-1]" }});
+}
+
+test "listed_values_are_hidden_from_a_hosted_place_and_put_back_in_what_it_answers" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const tb = try withRoute(&f, &.{ .{ "place", "omnigate:claude-big hosted" }, .{ "place", "local:gpt-small own" }, .{ "hide", "Jan Kowalski, Lipowa 7" } });
+    tb.hide_people = true;
+    var ctx: u8 = 0;
+    f.run.model_cfg.?.hide_people = .{ .ctx = &ctx, .list = testPeople };
+    try f.e.script(1, model.toolReply("tu_1", "remember", "{\"text\":\"[hidden-1] lives at [hidden-2], next to [name-1]\"}"));
+    try f.e.script(2, model.textReply("Noted for [hidden-1] and [name-1]."));
+    const r = try f.say("Remember that Jan Kowalski lives at Lipowa 7, next to Ann Lee.");
+    defer freeResult(&f.run, r);
+    try t.expectEqualStrings("Noted for Jan Kowalski and Ann Lee.", r.text);
+    // the hosted place never saw the values, in the message or in what came back from the tool
+    for (1..3) |n| {
+        const req = try f.e.request(@intCast(n));
+        try t.expectEqualStrings(at_usual, try targetOf(&f, @intCast(n)));
+        for ([_][]const u8{ "Kowalski", "Lipowa", "Ann Lee" }) |v| try t.expect(std.mem.indexOf(u8, req, v) == null);
+        try t.expect(std.mem.indexOf(u8, req, "Remember that [hidden-1] lives at [hidden-2], next to [name-1].") != null);
+    }
+    // the tool ran with the values back
+    try t.expectEqual(1, f.mem.items.items.len);
+    try t.expectEqualStrings("Jan Kowalski lives at Lipowa 7, next to Ann Lee", f.mem.items.items[0].body);
+    try expectLog(&f, "\"hidden\":3");
+    try expectLog(&f, "\"hidden\":6");
+    // the conversation keeps the real words: an own place gets them
+    try f.e.script(3, model.oaTextReply("Yes."));
+    tb.owner = .own;
+    try sayAs(&f, false, "Do you know where Jan Kowalski lives?");
+    try t.expectEqualStrings(at_private, try targetOf(&f, 3));
+    const own = try f.e.request(3);
+    try t.expect(std.mem.indexOf(u8, own, "Remember that Jan Kowalski lives at Lipowa 7, next to Ann Lee.") != null);
+    try t.expect(std.mem.indexOf(u8, own, "Noted for Jan Kowalski and Ann Lee.") != null);
+    try t.expect(std.mem.indexOf(u8, own, "[hidden-1]") == null);
+}
+
+test "a_routed_private_turns_helpers_and_summary_stay_on_own_places" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    _ = try withRoute(&f, &.{ .{ "place", "local:gpt-small own" }, .{ "place", "omnigate:claude-big hosted" } });
+    const a = f.e.arena.allocator();
+    var defs = try defsWith(&f, &.{.{ "researcher", "---\nname: researcher\ndescription: Research across sources.\nmodel: omnigate:claude-research\ntools: recall\n---\nResearch with two sources.\n" }});
+    defer defs.deinit();
+    f.run.defs = &defs;
+    // not private: the definition's model and worker_model answer their helpers
+    try f.e.script(1, try model.oaToolReply(a, "call_1", "delegate", "{\"tasks\":[{\"task\":\"find b\",\"agent\":\"researcher\"}]}"));
+    try f.e.script(2, model.textReply("helper answer"));
+    try f.e.script(3, try model.oaToolReply(a, "call_2", "delegate", "{\"tasks\":[{\"task\":\"find c\"}]}"));
+    try f.e.script(4, model.textReply("helper answer"));
+    try f.e.script(5, model.oaTextReply("Combined."));
+    try sayAs(&f, false, "research the weather");
+    try t.expectEqualStrings("claude-research", try modelOf(&f, 2));
+    try t.expectEqualStrings("claude-worker", try modelOf(&f, 4));
+    try t.expectEqualStrings(at_usual, try targetOf(&f, 4));
+    try expectLog(&f, "\"rule\":\"definition\"");
+    try expectLog(&f, "\"rule\":\"setting\"");
+    // private: both are moved to the own place, and so is the summary
+    try f.e.script(6, try model.oaToolReply(a, "call_3", "delegate", "{\"tasks\":[{\"task\":\"find b\",\"agent\":\"researcher\"}]}"));
+    try f.e.script(7, model.oaTextReply("helper answer"));
+    try f.e.script(8, try model.oaToolReply(a, "call_4", "delegate", "{\"tasks\":[{\"task\":\"find c\"}]}"));
+    try f.e.script(9, model.oaTextReply("helper answer"));
+    try f.e.script(10, model.oaTextReply("Combined."));
+    try sayAs(&f, true, "research the door code");
+    try t.expectEqual(10, f.e.server.modelRequests());
+    for (6..11) |n| {
+        try t.expectEqualStrings(at_private, try targetOf(&f, @intCast(n)));
+        try t.expectEqualStrings("gpt-small", try modelOf(&f, @intCast(n)));
+    }
+}
+
+test "a_routed_summary_is_on_memory_model_unless_the_turn_is_private" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    _ = try withRoute(&f, &.{ .{ "place", "local:gpt-small own" }, .{ "place", "omnigate:claude-big hosted" }, .{ "hide", "the mountains" } });
+    f.run.limits.conversation_bytes = 1000;
+    // private: six turn calls and the summary, all at the own place
+    for (1..8) |n| try f.e.script(@intCast(n), model.oaTextReply("It will be sunny and mild with light wind in the afternoon."));
+    for (0..6) |_| try sayAs(&f, true, "tell me about the weather in the mountains this weekend please");
+    try t.expectEqual(7, f.e.server.modelRequests());
+    try t.expect(f.conv.summary != null);
+    for (1..8) |n| {
+        try t.expectEqualStrings(at_private, try targetOf(&f, @intCast(n)));
+        try t.expectEqualStrings("gpt-small", try modelOf(&f, @intCast(n)));
+    }
+    try t.expect(std.mem.indexOf(u8, try f.e.request(7), "Summarise this conversation") != null);
+    // (a private turn's words are never in a summary's input, as before)
+    try t.expect(std.mem.indexOf(u8, try f.e.request(7), "the mountains") == null);
+    try expectLog(&f, "\"purpose\":\"summary\"");
+    try expectLog(&f, "\"rule\":\"private\"");
+}
+
+test "a_routed_summary_at_a_hosted_provider_has_the_listed_values_hidden" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    _ = try withRoute(&f, &.{ .{ "place", "local:gpt-small own" }, .{ "place", "omnigate:claude-big hosted" }, .{ "hide", "the mountains" } });
+    f.run.limits.conversation_bytes = 1000;
+    for (1..7) |n| try f.e.script(@intCast(n), model.oaTextReply("It will be sunny and mild with light wind in the afternoon."));
+    try f.e.script(7, model.textReply("The owner asked about [hidden-1]."));
+    for (0..6) |_| try sayAs(&f, false, "tell me about the weather in the mountains this weekend please");
+    try t.expectEqual(7, f.e.server.modelRequests());
+    // memory_model is at omnigate, hosted: kept, with the value hidden
+    try t.expectEqualStrings(at_usual, try targetOf(&f, 7));
+    try t.expectEqualStrings("claude-mem", try modelOf(&f, 7));
+    try t.expect(std.mem.indexOf(u8, try f.e.request(7), "the mountains") == null);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(7), "[hidden-1]") != null);
+    try t.expectEqualStrings("The owner asked about the mountains.", f.conv.summary.?);
 }

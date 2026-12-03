@@ -70,6 +70,19 @@ on. Update it when something lands.
   first, no key copied) and `harness skill add|list|show|update|rm`
   (folders, GitHub repos, SKILL.md links). Plan
   `docs/superpowers/plans/2026-11-24-hermes-import.md`.
+- **The router** (2026-12-03; the site: "decides, task by task, where the
+  thinking happens"). **Built:** `[route]` in config.ini (places marked
+  `own` or `hosted`, rules by private, outside text, unattended, who
+  asked, a definition's model, size, a place not answering), listed
+  values hidden before a hosted call and put back, `harness route`, the
+  audit's "Where model calls go"
+  (`2026-12-03-harness-router-design.md`). **Not built:** pairing devices
+  with no account and a shared household machine (a place is a provider
+  with an address); routing of calls outside a run (the memory writer,
+  daily summaries, trigger checks, briefs); a tokenizer (size is bytes
+  / 3); `[route]` in `harness config set`, `/status` and the desk's setup
+  screen. Hiding is string matching: an inflected name is not caught.
+  **Not tested in the world:** any real local model or second machine.
 - **`utc_offset` didn't follow daylight saving** (found by the Hermes
   import, 2026-11-24). **Built:** `[chat] utc_offset = auto` (the starting
   file's value) is the computer's zone at each use; a fixed `+HH:MM` is

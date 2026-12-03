@@ -6,6 +6,7 @@
 //! here; harness posts it (core.zig). Who may see any of it is harness's
 //! to decide: this file never posts, logs or calls a model.
 const std = @import("std");
+const route = @import("route.zig");
 const util = @import("util.zig");
 const jv = @import("jv.zig");
 const model = @import("model.zig");
@@ -1151,6 +1152,36 @@ pub const Book = struct {
         }
         if (out.items.len == 0) return "";
         return std.fmt.allocPrint(a, "People known:\n{s}", .{out.items});
+    }
+
+    /// What the router hides from a hosted place (`[route] hide_people`):
+    /// each person's name and what they are called (`[name-N]`), mail
+    /// addresses (`[mail-N]`) and phone numbers as written and without
+    /// spaces, hyphens, dots and brackets (`[phone-N]`); N counts the
+    /// people in the order of their ids.
+    pub fn hideItems(b: *Book, a: std.mem.Allocator) ![]const route.Item {
+        b.mutex.lockUncancelable(b.io);
+        defer b.mutex.unlock(b.io);
+        const sorted = try a.dupe(*Entry, b.entries.items);
+        std.mem.sort(*Entry, sorted, {}, struct {
+            fn lt(_: void, x: *Entry, y: *Entry) bool {
+                return std.mem.order(u8, x.p.id, y.p.id) == .lt;
+            }
+        }.lt);
+        var out: std.ArrayList(route.Item) = .empty;
+        for (sorted, 1..) |e, n| {
+            const name = try std.fmt.allocPrint(a, "[name-{d}]", .{n});
+            const mail = try std.fmt.allocPrint(a, "[mail-{d}]", .{n});
+            const phone = try std.fmt.allocPrint(a, "[phone-{d}]", .{n});
+            try out.append(a, .{ .value = try a.dupe(u8, e.p.name), .label = name });
+            for (e.p.called.items) |v| try out.append(a, .{ .value = try a.dupe(u8, v), .label = name });
+            for (e.p.emails.items) |v| try out.append(a, .{ .value = try a.dupe(u8, v), .label = mail });
+            for (e.p.phones.items) |v| {
+                try out.append(a, .{ .value = try a.dupe(u8, v), .label = phone });
+                if (try route.phoneBare(a, v)) |bare| try out.append(a, .{ .value = bare, .label = phone });
+            }
+        }
+        return out.items;
     }
 
     /// The memory writer's facts (an owner's own conversation's), on day

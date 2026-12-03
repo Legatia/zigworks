@@ -17,6 +17,9 @@ const mcp = @import("mcp.zig");
 const core = @import("core.zig");
 const environments = @import("environments.zig");
 const who_mod = @import("who.zig");
+const route = @import("route.zig");
+const config = @import("config.zig");
+const agents = @import("agents.zig");
 const Io = std.Io;
 /// The json's format number.
 pub const format = 1;
@@ -102,6 +105,8 @@ pub const Report = struct {
     unwatched: Where = .{},
     sections: []const SectionLine = &.{},
     found: []const Found = &.{},
+    /// Where model calls go (config.ini's `[route]`); null: not looked at.
+    model_calls: ?ModelCalls = null,
 
     pub fn openCount(r: Report) usize {
         var n: usize = r.found.len;
@@ -110,6 +115,16 @@ pub const Report = struct {
         }
         return n;
     }
+};
+
+/// The kinds of run that can reach a hosted place, and those kept to the
+/// owner's own. A list, not a finding: it never changes the exit code.
+pub const ModelCalls = struct {
+    /// config.ini has places.
+    routed: bool,
+    reach: route.Reach,
+    /// The section as the terminal shows it.
+    text: []const u8,
 };
 
 pub const Inputs = struct {
@@ -128,6 +143,9 @@ pub const Inputs = struct {
     /// Where a section's runs run their commands (its `[use]` line, else
     /// the defaults); null: `watched` and `unwatched` above.
     envs: ?environments.Environments = null,
+    /// config.ini's places and the models named outside them; null: the
+    /// section "Where model calls go" is left out.
+    model_calls: ?route.View = null,
 };
 
 const Probe = struct {
@@ -298,7 +316,8 @@ pub fn run(a: Allocator, in: Inputs) !Report {
         for (skipped.items, 0..) |s, i| try names.print(a, "{s}[{s}]", .{ if (i > 0) ", " else "", s });
         try notes.append(a, try std.fmt.allocPrint(a, "Listed but not tried: the allow lines under {s}.", .{names.items}));
     }
-    return .{ .tried = tried.items, .allow_lines = lines.items, .grants = grants.items, .servers = servers.items, .notes = notes.items, .watched = in.watched, .unwatched = in.unwatched, .sections = sections.items, .found = found.items };
+    const model_calls: ?ModelCalls = if (in.model_calls) |v| .{ .routed = v.table.on(), .reach = try route.reach(a, v), .text = try route.auditText(a, v) } else null;
+    return .{ .tried = tried.items, .allow_lines = lines.items, .grants = grants.items, .servers = servers.items, .notes = notes.items, .watched = in.watched, .unwatched = in.unwatched, .sections = sections.items, .found = found.items, .model_calls = model_calls };
 }
 
 pub const Loaded = union(enum) {
@@ -342,8 +361,30 @@ pub fn ofHome(gpa: Allocator, a: Allocator, io: Io, p: core.Paths, now_s: i64) !
     while (lines.next()) |l| {
         if (std.mem.startsWith(u8, std.mem.trim(u8, l, " \t\r"), "[")) roles = true;
     }
+    // config.ini's places, and the definitions that name a model
+    const cfg_text = cwd.readFileAlloc(io, p.config, a, .limited(4 << 20)) catch |e| switch (e) {
+        error.FileNotFound => "",
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .{ .problem = try std.fmt.allocPrint(a, "can't read {s}: {s}", .{ p.config, @errorName(e) }) },
+    };
+    const cfg = try a.create(config.Config);
+    cfg.* = config.parse(a, cfg_text) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .{ .problem = (try core.parseProblem(a, p.config, cfg_text, config.parse)) orelse try std.fmt.allocPrint(a, "{s} doesn't read: {s}", .{ p.config, @errorName(e) }) },
+    };
+    var def_models: std.ArrayList(config.DefModel) = .empty;
+    {
+        var set: agents.Set = .init(a, io, p.agents, "");
+        var adiag: agents.Diag = .{};
+        if (set.read(a, &adiag)) |loaded_const| {
+            var loaded = loaded_const;
+            defer loaded.deinit();
+            for (loaded.items.items) |it| if (it.def.model.len > 0) try def_models.append(a, .{ .name = try a.dupe(u8, it.def.name), .model = try a.dupe(u8, it.def.model) });
+        } else |_| {}
+    }
     const g: gate.Gate = .{ .io = io, .rules = rule_list, .grants = &grants, .workspace = workspace };
     return .{ .report = try run(a, .{
+        .model_calls = try config.routeView(a, cfg, def_models.items),
         .gate = &g,
         .servers = servers,
         .reads_seen = .{ .text = texts[2] },
@@ -445,6 +486,7 @@ pub fn text(a: Allocator, r: Report, all: bool, now_s: i64) ![]const u8 {
             if (!t.open()) try triedText(&out, a, t);
         }
     } else try out.print(a, "\nHeld: {d} tried calls ask or are refused (harness audit --all lists them).\n", .{held});
+    if (r.model_calls) |m| try out.print(a, "\n{s}", .{m.text});
     if (r.notes.len > 0) try out.append(a, '\n');
     for (r.notes) |n| try out.print(a, "{s}\n", .{n});
     return out.items;
@@ -501,7 +543,15 @@ pub fn json(a: Allocator, r: Report) ![]const u8 {
         if (i > 0) try out.append(a, ',');
         try out.print(a, "{f}", .{js(n)});
     }
-    try out.appendSlice(a, "]}\n");
+    try out.append(a, ']');
+    if (r.model_calls) |m| {
+        try out.print(a, ",\"model_calls\":{{\"routed\":{},\"hosted\":[", .{m.routed});
+        for (m.reach.hosted, 0..) |x, i| try out.print(a, "{s}{f}", .{ if (i > 0) "," else "", js(x) });
+        try out.appendSlice(a, "],\"own\":[");
+        for (m.reach.own, 0..) |x, i| try out.print(a, "{s}{f}", .{ if (i > 0) "," else "", js(x) });
+        try out.appendSlice(a, "]}");
+    }
+    try out.appendSlice(a, "}\n");
     return out.items;
 }
 
@@ -839,4 +889,47 @@ test "a_section_adds_nothing_where_the_shared_part_is_open_already" {
     try tt.expectEqualStrings("workflow:deploy", r.found[0].section);
     try tt.expectEqual(.send, r.found[0].tool);
     try tt.expectEqual(11, r.openCount());
+}
+
+test "the_places_are_read_and_the_runs_that_reach_a_hosted_one_are_listed" {
+    var arena: std.heap.ArenaAllocator = .init(tt.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = tt.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try tmp.dir.realPathFileAlloc(tt.io, ".", a);
+    const p = try core.Paths.init(a, home);
+    try tmp.dir.createDirPath(tt.io, "workspace");
+    try tmp.dir.createDirPath(tt.io, "state");
+    try tmp.dir.createDirPath(tt.io, "agents");
+    // no config.ini, or one without places: said, and nothing is open for it
+    var r = (try ofHome(tt.allocator, a, tt.io, p, 1000)).report;
+    try tt.expect(!r.model_calls.?.routed);
+    try tt.expect(std.mem.indexOf(u8, try text(a, r, false, 1000), "Where model calls go\n  no [route] section") != null);
+    try tt.expectEqual(0, r.openCount());
+    try tmp.dir.writeFile(tt.io, .{ .sub_path = "config.ini", .data = "[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\nauth = none\n[provider attic]\napi = openai\nurl = https://attic.example.com/v1\n[route]\nplace = local:small own\nplace = attic:big own\nplace = anthropic:claude hosted\nunattended = own\nhide = Jan Kowalski\n" });
+    try tmp.dir.writeFile(tt.io, .{ .sub_path = "agents/coder.md", .data = "---\nname: coder\ndescription: Writes code.\nmodel: openrouter:x/y\ntools: recall\n---\nWrite code.\n" });
+    r = (try ofHome(tt.allocator, a, tt.io, p, 1000)).report;
+    const m = r.model_calls.?;
+    try tt.expect(m.routed);
+    const out = try text(a, r, false, 1000);
+    for ([_][]const u8{
+        "Where model calls go\n  can reach a hosted place\n    your messages\n",
+        "    definition coder (openrouter:x/y), outside private conversations\n",
+        "  kept to your own places\n    a private conversation\n    a run nobody watches (a schedule, a trigger, a workflow)\n",
+        "  hidden before a hosted call: 1 listed value. Matched as written, not understood\n",
+        "  marked own, at an address that is not this computer or a private network: attic:big (https://attic.example.com/v1)\n",
+    }) |part| if (std.mem.indexOf(u8, out, part) == null) {
+        std.debug.print("no {s} in:\n{s}\n", .{ part, out });
+        return error.TestUnexpectedResult;
+    };
+    // a list, not a finding
+    try tt.expectEqual(0, r.openCount());
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, try json(a, r), .{});
+    try tt.expect(parsed.object.get("model_calls").?.object.get("routed").?.bool);
+    try tt.expectEqualStrings("your messages", parsed.object.get("model_calls").?.object.get("hosted").?.array.items[0].string);
+    // a config.ini that doesn't read is said
+    try tmp.dir.writeFile(tt.io, .{ .sub_path = "config.ini", .data = "[route]\nplace = nowhere:x own\n" });
+    const bad = (try ofHome(tt.allocator, a, tt.io, p, 1000)).problem;
+    try tt.expect(std.mem.indexOf(u8, bad, "line 2 has an error: place = nowhere:x own") != null);
 }

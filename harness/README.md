@@ -289,6 +289,110 @@ agent fetches, sends or passes to an MCP server from a private
 conversation goes where the gate lets it. Home Assistant's voice keeps its
 own model.
 
+### The router
+
+A `[route]` section in `config.ini` lists places a model call can go to
+and plain rules that pick one for each call of a run. No model is asked
+where to go. Without the section nothing is routed and everything above
+holds as written.
+
+```ini
+[route]
+place = local:llama3.1:8b own context=8000      ; this computer
+place = attic:qwen2.5:32b own context=32000     ; another machine of yours
+place = anthropic:claude-sonnet-4-5 hosted      ; a provider's
+outside = own            ; after the run has read outside text
+unattended = own         ; a schedule's, a trigger's or a workflow's run
+member = own             ; a household member's message
+owner = hosted           ; your own messages
+hide = Jan Kowalski, +48 600 100 200, Lipowa 7
+hide_people = on
+```
+
+A place is `PROVIDER:MODEL own|hosted [context=N]`, at most 8, in the
+order they are tried. The provider is a preset or a `[provider NAME]`
+section. `own` means a machine you run: you mark it, harness does not
+check it. `hosted` is anyone else's. A provider is one or the other.
+`context` is the most input tokens the place takes.
+
+Another computer of yours, or one your household shares, is a provider
+with an address on your network (`[provider attic] url =
+http://192.168.1.20:11434/v1`). Finding devices and pairing them with no
+account is not built.
+
+A rule's value is `listed` (the places in the order written, the
+default), `own` (own places only) or `hosted` (hosted places first).
+Before each model call of a run (each step of a turn, each step of a
+helper, the summary of a long conversation) the place is picked in this
+order:
+
+1. `private_model` is set and the turn is private: that model, as above.
+   `[route]` is not read.
+2. A definition's own `model` is used as written, and no other place is
+   tried. Exception: rule 3.
+3. The conversation is private and the list has an own place: own places
+   only. This is fixed. A private turn is never sent to a hosted place,
+   also when every own place is down; the turn then ends and says so.
+   (With no own place in the list a private turn is routed like any
+   other, and `/private on` says its words still go out.)
+4. Of `outside`, `unattended` and the rule for who asked (`owner`,
+   `member`, `room`), the first that applies and says `own` gives own
+   places only. If none does, the first that says `hosted` puts hosted
+   places first. Otherwise the list's order.
+5. `worker_model` (helpers) and `memory_model` (the summary) keep their
+   value unless the rule in force is own-only and their provider is not
+   one of yours; then the routed place answers instead.
+6. A place whose `context` is under the request's estimated size is
+   skipped. The estimate is the request's bytes divided by 3; there is no
+   tokenizer. If no allowed place is large enough, the largest is tried.
+7. A place that gives no answer (no connection, a timeout, a 5xx, no url,
+   no stored key) is passed and the next allowed one is asked, in the
+   same turn. It is not asked again in that turn. 401, 402, 403, 404, 429
+   and 400 are answers and end the turn as before.
+
+**Private details taken out.** Before a call to a hosted place, the
+values you list are replaced with placeholders, and put back in the
+model's reply and in the arguments of the tools it calls. The
+conversation, the log and the tools keep the real values.
+
+- `hide =` values, separated by commas: `[hidden-1]`, `[hidden-2]`, …
+- `hide_people = on`: each person's `name`, `called`, mail addresses and
+  phone numbers from the people files (People): `[name-N]`, `[mail-N]`,
+  `[phone-N]`. A phone number is matched as written and without spaces,
+  hyphens, dots and brackets.
+
+This is string matching, not understanding. A value is found only as
+written (ASCII letters in either case), as a whole word, 3 bytes or
+longer. It is replaced in the instructions (memory items and summaries
+are there), in messages, tool arguments and tool results. It is not found:
+in another grammatical form or spelling ("Kowalskiego"); as a first name
+alone, unless `called` lists it; where a tool's JSON arguments escape its
+letters; inside a file's or picture's encoded bytes; when you did not list
+it. The people files have no address field, so list addresses under
+`hide`. What the conversation is about still reaches the provider.
+
+What you can see:
+
+- The log's `model` line of a routed call has `place`, `rule`, `passed`
+  (places skipped before it: too small, or not reachable) and `hidden`
+  (how many replacements the request had).
+- `harness route` prints, for each kind of run, the places in the order
+  tried and the rule; `harness route private`, `outside`, `unattended`,
+  `member`, `room`, `agent NAME`, `size TOKENS` (any together) explains
+  one. It names every `own` place whose address is not this computer or a
+  private network address. It calls nothing, so it cannot say whether a
+  place is up.
+- `harness audit` has a section "Where model calls go": the kinds of run
+  that can reach a hosted place and those kept to your own.
+
+Not covered by `[route]`: calls made outside a run keep their own
+settings. These are the memory writer, the summaries by day, week and
+month, a trigger's `check`, briefs (a brief for a private conversation
+goes to `private_model`, else to the first own place), the people's
+notes, and speech. `harness route` lists them with their models.
+`/status` and the notes at start do not list the places' providers yet.
+`[route]` is edited in the file; `harness config set` does not write it.
+
 ## Voice notes
 
 Send a voice note (or an audio file) in your chat with the bot or one of
@@ -715,6 +819,9 @@ It needs no key, makes no model call, starts no server and sends nothing
 (`audit.invalid` is a name that can't resolve). It doesn't try lines under
 `[member]`, `[room]`, `[app]` or `[client]`, an environment a definition's
 own file names, or folder roles, and says so.
+A last section, "Where model calls go", lists the kinds of run that can
+reach a hosted place and those kept to your own places (Models and
+providers, The router). It is a list: it never changes the exit code.
 `harness doctor` carries its count in a line of its own, "Your rules". The budget
 for routines is not tried either: money shows as refused when nobody
 watches, which is the gate's answer without one.

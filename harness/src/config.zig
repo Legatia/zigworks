@@ -9,12 +9,13 @@ const model = @import("model.zig");
 const mcp = @import("mcp.zig");
 const triggers = @import("triggers.zig");
 const alerts = @import("alerts.zig");
+const route = @import("route.zig");
 
 pub const Error = error{ BadConfig, OutOfMemory };
 
 /// What `parse` refuses besides a bad line: the `[provider NAME]`
 /// sections' problems, which `reason` says.
-pub const ParseError = Error || error{ BadProvider, BadHeader, ProviderNeedsApiAndUrl, UnknownProvider, BadVoice, BadVoiceAgent, BadDesk, SpeechOnlyModel, BadPrivateModel, BadProxy, BadClient, BadWorker, BadMedia };
+pub const ParseError = Error || error{ BadProvider, BadHeader, ProviderNeedsApiAndUrl, UnknownProvider, BadVoice, BadVoiceAgent, BadDesk, SpeechOnlyModel, BadPrivateModel, BadProxy, BadClient, BadWorker, BadMedia, BadRoute, BadRoutePlace };
 
 pub const Config = struct {
     model: Model = .{},
@@ -46,6 +47,10 @@ pub const Config = struct {
     /// The `[provider NAME]` sections, in the order their names first
     /// appear (not a section of its own: `parse` reads them apart).
     providers: []const model.Section = &.{},
+    /// The `[route]` section: the places model calls go to and the rules
+    /// that pick one (route.zig). No place: nothing is routed. Read apart
+    /// by `parse`; edited in the file, not with `harness config set`.
+    route: route.Table = .{},
     /// `[chat] utc_offset = auto`: the computer's zone at each use (the
     /// core sets `chat.utc_offset` from it: Core.refreshLocalTime). Not a
     /// section of its own.
@@ -463,7 +468,12 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
     const all = try lines(arena, text);
     const clients = try clientSections(arena, text);
     var workers: std.ArrayList(Config.Worker) = .empty;
+    var route_lines: route.Lines = .{};
     for (all) |l| {
+        if (std.mem.eql(u8, l.section, "route")) {
+            try route_lines.line(arena, l.key, l.value);
+            continue;
+        }
         if (namedSection(l.section, "worker")) |name| {
             try workerLine(arena, &workers, name, l);
             continue;
@@ -495,7 +505,7 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
         }
         var found = false;
         inline for (@typeInfo(Config).@"struct".field_names) |sname| {
-            if (comptime !std.mem.eql(u8, sname, "providers") and !std.mem.eql(u8, sname, "clients") and !std.mem.eql(u8, sname, "workers") and !std.mem.eql(u8, sname, "utc_auto")) {
+            if (comptime !std.mem.eql(u8, sname, "providers") and !std.mem.eql(u8, sname, "clients") and !std.mem.eql(u8, sname, "workers") and !std.mem.eql(u8, sname, "utc_auto") and !std.mem.eql(u8, sname, "route")) {
                 if (std.mem.eql(u8, l.section, sname)) {
                     found = true;
                     try setField(&@field(cfg, sname), l);
@@ -525,6 +535,16 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
         const api = providerApi(cfg, value[0..colon]) orelse return error.BadPrivateModel;
         if (api == .gemini) return error.SpeechOnlyModel;
         if (colon + 1 == value.len) return error.BadPrivateModel;
+    }
+    // the places: each at a provider that exists and answers chat calls;
+    // rules and hiding need a place
+    cfg.route = route_lines.finish() catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.BadRoute => error.BadRoutePlace,
+    };
+    for (cfg.route.places) |p| {
+        const api = providerApi(cfg, p.provider) orelse return error.BadRoutePlace;
+        if (api == .gemini) return error.SpeechOnlyModel;
     }
     cfg.clients = clients;
     for (workers.items) |w| switch (w.kind) {
@@ -684,6 +704,45 @@ pub fn providerSettings(cfg: Config) model.Settings {
     return .{ .default = cfg.model.provider, .omnigate_url = cfg.model.url, .omnigate_key = cfg.model.key, .sections = cfg.providers };
 }
 
+/// A definition that names a model, for `routeView`.
+pub const DefModel = struct { name: []const u8, model: []const u8 };
+
+/// What `harness route` and the audit describe: the places, the models
+/// named outside them, and the calls the places do not cover.
+pub fn routeView(arena: std.mem.Allocator, cfg: *const Config, defs: []const DefModel) !route.View {
+    const provs = try model.Providers.resolve(arena, providerSettings(cfg.*), model.no_keys);
+    const named = struct {
+        fn of(a: std.mem.Allocator, p: *const model.Providers, what: []const u8, value: []const u8) !route.NamedModel {
+            return .{ .what = what, .value = value, .provider = try a.dupe(u8, p.pick(value).provider.name) };
+        }
+    };
+    const main = provs.pick(cfg.model.model);
+    var def_list: std.ArrayList(route.NamedModel) = .empty;
+    for (defs) |d| if (d.model.len > 0) try def_list.append(arena, try named.of(arena, &provs, try std.fmt.allocPrint(arena, "definition {s}", .{d.name}), d.model));
+    var settings: std.ArrayList(route.NamedModel) = .empty;
+    try settings.append(arena, try named.of(arena, &provs, "worker_model, for helpers", cfg.model.worker_model));
+    try settings.append(arena, try named.of(arena, &provs, "memory_model, for the summary of a long conversation", cfg.model.memory_model));
+    var apart: std.ArrayList(route.NamedModel) = .empty;
+    try apart.append(arena, try named.of(arena, &provs, "the memory writer and the people's notes", cfg.model.memory_model));
+    if (cfg.memory.summaries) try apart.append(arena, try named.of(arena, &provs, "the summaries by day, week and month", if (cfg.memory.summary_model.len > 0) cfg.memory.summary_model else cfg.model.memory_model));
+    try apart.append(arena, try named.of(arena, &provs, "a trigger's check", if (cfg.triggers.check_model.len > 0) cfg.triggers.check_model else cfg.model.worker_model));
+    try apart.append(arena, try named.of(arena, &provs, "briefs, outside private conversations", cfg.model.model));
+    var not_private: std.ArrayList([]const u8) = .empty;
+    for (cfg.route.places) |p| if (p.kind == .own) {
+        const url = if (provs.find(p.provider)) |x| x.url else "";
+        if (!route.privateAddress(url)) try not_private.append(arena, try std.fmt.allocPrint(arena, "{s} ({s})", .{ p.value, if (url.len > 0) url else "no url set" }));
+    };
+    return .{
+        .table = &cfg.route,
+        .main = try std.fmt.allocPrint(arena, "{s}:{s}", .{ main.provider.name, main.model }),
+        .private_model = cfg.model.private_model,
+        .defs = def_list.items,
+        .settings = settings.items,
+        .apart = apart.items,
+        .not_private = not_private.items,
+    };
+}
+
 /// What config.ini's errors beyond a bad line mean.
 pub fn reason(e: anyerror) ?[]const u8 {
     return switch (e) {
@@ -698,6 +757,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.BadClient => "[client NAME]: NAME is a-z, 0-9, - and _ (at most 32, at most 16 clients); its keys are servers (names from mcp.ini, separated by commas), token (a stored secret's name) and money (on or off)",
         error.SpeechOnlyModel => "api = gemini is for speech only for now ([desk] speak); a model needs a provider with api = anthropic or openai",
         error.BadPrivateModel => "[model] private_model = PROVIDER:MODEL, where PROVIDER is a preset or a [provider NAME] section with api = anthropic or openai (the provider's name is required here, so that a mistyped one is never read as a model of the default provider)",
+        error.BadRoute, error.BadRoutePlace => route.reason,
         error.BadMedia => "[media] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 4096; max_height = 144 to 4320; seconds = 10 to 7200; max_items = 1 to 100; cookies_from_browser = brave, chrome, chromium, edge, firefox, opera, safari, vivaldi or whale; ytdlp, gallerydl, ffmpeg and cookies are paths (not starting with -)",
         error.BadDesk => "[desk] avatar = a folder name in avatars/ (a-z, 0-9, -); speak = off, browser, openai, gemini, or a [provider NAME] with api = openai or gemini; speak_model and speak_voice are that provider's (unset: its default)",
         else => null,
@@ -1183,6 +1243,7 @@ pub const defaults_ini =
     \\max_tokens = 4096
     \\; Other gateways: a [provider NAME] section each (README: Models and providers),
     \\; their keys stored with harness secret add NAME.
+    \\; Where each model call goes, by rules: a [route] section (README: The router).
     \\
     \\[search]
     \\url = https://api.search.brave.com
@@ -2443,4 +2504,38 @@ test "butler_away_and_travel_read" {
     for ([_][]const u8{ "away_after = soon", "away_temp = 40", "home_temp = 3", "airport = 0m", "flight_status = status" }) |v| {
         try t.expectError(error.BadConfig, parse(a, try std.fmt.allocPrint(a, "[butler]\n{s}\n", .{v})));
     }
+}
+
+test "the_route_section_reads_and_its_mistakes_are_refused_with_the_reason" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const local = "[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\nauth = none\n";
+    // no section: nothing is routed
+    try t.expect(!(try parse(a, defaults_ini)).route.on());
+    const c = try parse(a, local ++ "[route]\nplace = local:llama3.1:8b own context=8000\nplace = anthropic:claude-x hosted\nunattended = own\nowner = hosted\nhide = Jan Kowalski, Lipowa 7\nhide_people = on\n");
+    try t.expectEqual(2, c.route.places.len);
+    try t.expectEqualStrings("llama3.1:8b", c.route.places[0].model);
+    try t.expectEqual(route.Kind.hosted, c.route.places[1].kind);
+    try t.expectEqual(route.Pick.own, c.route.unattended);
+    try t.expectEqual(route.Pick.hosted, c.route.owner);
+    try t.expectEqual(route.Pick.listed, c.route.outside);
+    try t.expectEqual(2, c.route.hide.len);
+    try t.expect(c.route.hide_people);
+    // the section may come before the provider's
+    _ = try parse(a, "[route]\nplace = local:x own\n" ++ local);
+    // a provider no one has; a speech-only one; hiding or a rule with no place
+    try t.expectError(error.BadRoutePlace, parse(a, "[route]\nplace = nowhere:x own\n"));
+    try t.expectError(error.SpeechOnlyModel, parse(a, "[route]\nplace = gemini:x hosted\n"));
+    try t.expectError(error.BadRoutePlace, parse(a, "[route]\nhide = Jan Kowalski\n"));
+    try t.expectError(error.BadRoutePlace, parse(a, "[route]\nmember = own\n"));
+    // a line that doesn't read
+    try t.expectError(error.BadRoute, parse(a, local ++ "[route]\nplace = local:x mine\n"));
+    try t.expectError(error.BadRoute, parse(a, local ++ "[route]\nplace = local:x own\nprivate = hosted\n"));
+    const why = (try @import("core.zig").parseProblem(a, "config.ini", local ++ "[route]\nplace = local:x own\nplace = local:y hosted\n", parse)).?;
+    try t.expect(std.mem.startsWith(u8, why, "config.ini line 7 has an error: place = local:y hosted ([route]: place = PROVIDER:MODEL own|hosted"));
+    const why2 = (try @import("core.zig").parseProblem(a, "config.ini", "[route]\nplace = nowhere:x own\n", parse)).?;
+    try t.expect(std.mem.startsWith(u8, why2, "config.ini line 2 has an error: place = nowhere:x own ([route]"));
+    // config.ini as init writes it points at the section
+    try t.expect(std.mem.indexOf(u8, defaults_ini, "a [route] section") != null);
 }
