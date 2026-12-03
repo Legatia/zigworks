@@ -390,6 +390,8 @@ settings. These are the memory writer, the summaries by day, week and
 month, a trigger's `check`, briefs (a brief for a private conversation
 goes to `private_model`, else to the first own place), the people's
 notes, and speech. `harness route` lists them with their models.
+`harness route` also says how memory reaches a run's model (Memory, Memory
+asked, not read).
 `/status` and the notes at start do not list the places' providers yet.
 `[route]` is edited in the file; `harness config set` does not write it.
 
@@ -4414,6 +4416,73 @@ written to memory, and the log keeps only sizes and hashes keyed with
 `state/log-key`; its answer says where the words still go, and `[model]
 private_model` gives private conversations a model of their own: Models
 and providers, Private conversations).
+
+### Memory asked, not read
+
+By default a run's model reads memory: the items above are in its prompt,
+and `recall` returns items word for word, whichever provider answers.
+With a keeper, the run's model asks instead:
+
+```ini
+[memory]
+keeper = local:phi3.5        ; PROVIDER:MODEL; the provider needs an own place in [route]
+keeper_bytes = 600           ; the longest answer handed back (100 to 4000)
+keeper_asks = 5              ; questions one run may ask (1 to 50)
+```
+
+The keeper is a model on a machine of yours. Its provider must have an
+`own` place in `[route]` (Models and providers, The router); a provider
+with a hosted place, or with none, is refused when the file is read. Its
+model need not be a place's model. `harness config set memory.keeper
+local:phi3.5` sets it and `harness config set memory.keeper ""` clears it.
+Since a keeper needs `[route]`, the router's rules apply as well; to keep
+your usual model first, list it first.
+
+harness does not train a model. The keeper is whatever model you run.
+
+While a keeper is set:
+
+- A prompt carries the pinned items only. The strongest items and the
+  ones a message matches are left out, for every run, wherever its model
+  is.
+- Where a run had `recall` it has `memory_ask`, which takes a question.
+  harness gives the keeper the notes and the question in one request with
+  no tools, and hands back the keeper's answer, cut at `keeper_bytes`. A
+  run (a turn and its helpers together) may ask `keeper_asks` questions;
+  the next gets "no more questions about memory in this run". A question
+  is cut at 500 bytes.
+- The keeper reads every item when they fit in 24,000 bytes. Past that it
+  reads the pinned ones, then those closest to the question's words, then
+  the strongest.
+- When the keeper can't be reached or refuses, the tool says so. Memory is
+  not read another way and no other model is asked.
+- A brief's prompt no longer holds the items its topics match, and the
+  memory writer is no longer shown what is kept (a repeat is still merged
+  when it is saved).
+
+`memory_ask` is `recall` at the gate and in definitions: a definition
+whose `tools` list `recall` gets it, and `deny recall *` stops it. A
+household member's run and speech in a room have no memory tool and none
+of your items, as before. `remember`, `/remember`, `/memory`, `/pin` and
+`/forget` work as before.
+
+What a hosted model still learns:
+
+- Whatever the answers say. Asked for a door code that is in memory, the
+  keeper will say it. The keeper limits how much is read (5 answers of 600
+  bytes a run by default), not what. Over many runs a model can ask many
+  questions; there is no limit across runs.
+- The pinned items. `/unpin` takes one out of the prompts.
+- The conversation itself, its summaries by day, week and month, and what
+  `history` finds in the log. The keeper covers the memory items only.
+- What the `people` tool, lists, the diary and the other stores return.
+- What it asks `remember` to save.
+
+The keeper is told that the question and the notes are data and that it
+must not copy the notes whole. It has no tools, so text that reached the
+question from a page or a mail can change what it writes and nothing else.
+A small model can still be talked into quoting a note; the cap and the
+count bound that.
 
 ## Long memory
 

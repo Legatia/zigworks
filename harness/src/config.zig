@@ -15,7 +15,7 @@ pub const Error = error{ BadConfig, OutOfMemory };
 
 /// What `parse` refuses besides a bad line: the `[provider NAME]`
 /// sections' problems, which `reason` says.
-pub const ParseError = Error || error{ BadProvider, BadHeader, ProviderNeedsApiAndUrl, UnknownProvider, BadVoice, BadVoiceAgent, BadDesk, SpeechOnlyModel, BadPrivateModel, BadProxy, BadClient, BadWorker, BadMedia, BadRoute, BadRoutePlace };
+pub const ParseError = Error || error{ BadProvider, BadHeader, ProviderNeedsApiAndUrl, UnknownProvider, BadVoice, BadVoiceAgent, BadDesk, SpeechOnlyModel, BadPrivateModel, BadProxy, BadClient, BadWorker, BadMedia, BadRoute, BadRoutePlace, BadKeeper };
 
 pub const Config = struct {
     model: Model = .{},
@@ -107,6 +107,14 @@ pub const Config = struct {
         summaries: bool = true,
         /// Their model; "": `[model] memory_model`.
         summary_model: []const u8 = "",
+        /// The model that reads memory and answers questions about it, as
+        /// PROVIDER:MODEL at a provider with an own place in `[route]`;
+        /// "": runs read memory themselves.
+        keeper: []const u8 = "",
+        /// The longest answer of the keeper's handed to a run's model.
+        keeper_bytes: u32 = 600,
+        /// Questions one run may put to the keeper.
+        keeper_asks: u32 = 5,
     };
     /// Helpers started with `delegate`.
     pub const Agents = struct {
@@ -546,6 +554,16 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
         const api = providerApi(cfg, p.provider) orelse return error.BadRoutePlace;
         if (api == .gemini) return error.SpeechOnlyModel;
     }
+    // the keeper reads all of memory: its provider is named, and is one
+    // the owner marked as their own
+    if (cfg.memory.keeper.len > 0) {
+        const value = cfg.memory.keeper;
+        const colon = std.mem.indexOfScalar(u8, value, ':') orelse return error.BadKeeper;
+        const api = providerApi(cfg, value[0..colon]) orelse return error.BadKeeper;
+        if (api == .gemini) return error.SpeechOnlyModel;
+        if (colon + 1 == value.len or !cfg.route.ownProvider(value[0..colon])) return error.BadKeeper;
+    }
+    if (cfg.memory.keeper_bytes < 100 or cfg.memory.keeper_bytes > 4000 or cfg.memory.keeper_asks < 1 or cfg.memory.keeper_asks > 50) return error.BadKeeper;
     cfg.clients = clients;
     for (workers.items) |w| switch (w.kind) {
         .acp => if (w.command.len == 0 or w.server.len > 0 or w.room.len > 0 or w.to.len > 0) return error.BadWorker,
@@ -740,6 +758,7 @@ pub fn routeView(arena: std.mem.Allocator, cfg: *const Config, defs: []const Def
         .settings = settings.items,
         .apart = apart.items,
         .not_private = not_private.items,
+        .keeper = cfg.memory.keeper,
     };
 }
 
@@ -758,6 +777,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.SpeechOnlyModel => "api = gemini is for speech only for now ([desk] speak); a model needs a provider with api = anthropic or openai",
         error.BadPrivateModel => "[model] private_model = PROVIDER:MODEL, where PROVIDER is a preset or a [provider NAME] section with api = anthropic or openai (the provider's name is required here, so that a mistyped one is never read as a model of the default provider)",
         error.BadRoute, error.BadRoutePlace => route.reason,
+        error.BadKeeper => "[memory] keeper = PROVIDER:MODEL, where PROVIDER has an own place in [route]: the keeper reads all of memory, so a provider with a hosted place, or with no place, is refused (the provider's name is required); keeper_bytes = 100 to 4000; keeper_asks = 1 to 50",
         error.BadMedia => "[media] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 4096; max_height = 144 to 4320; seconds = 10 to 7200; max_items = 1 to 100; cookies_from_browser = brave, chrome, chromium, edge, firefox, opera, safari, vivaldi or whale; ytdlp, gallerydl, ffmpeg and cookies are paths (not starting with -)",
         error.BadDesk => "[desk] avatar = a folder name in avatars/ (a-z, 0-9, -); speak = off, browser, openai, gemini, or a [provider NAME] with api = openai or gemini; speak_model and speak_voice are that provider's (unset: its default)",
         else => null,
@@ -999,7 +1019,7 @@ fn setField(sec: anytype, l: Line) Error!void {
                 []const u8 => {
                     // only omnigate's address (not set yet) and the model of
                     // private conversations (switched off again) may be left empty
-                    const may_be_empty = comptime (T == Config.Model and (std.mem.eql(u8, fname, "url") or std.mem.eql(u8, fname, "private_model")));
+                    const may_be_empty = comptime ((T == Config.Model and (std.mem.eql(u8, fname, "url") or std.mem.eql(u8, fname, "private_model"))) or (T == Config.Memory and std.mem.eql(u8, fname, "keeper")));
                     if (l.value.len == 0 and !may_be_empty) return error.BadConfig;
                     @field(sec.*, fname) = l.value;
                 },
@@ -1271,6 +1291,7 @@ pub const defaults_ini =
     \\top_size = 20
     \\summaries = on                      ; by day, week and month, in the prompt: a small model call per active conversation a day
     \\; summary_model = claude-haiku       ; their model; default memory_model
+    \\; keeper = local:phi3.5             ; memory asked, not read: a model at an own place of [route] answers questions about memory (README: Memory)
     \\
     \\[agents]                            ; helpers started with delegate
     \\parallel = 4                        ; most running at once
@@ -2538,4 +2559,38 @@ test "the_route_section_reads_and_its_mistakes_are_refused_with_the_reason" {
     try t.expect(std.mem.startsWith(u8, why2, "config.ini line 2 has an error: place = nowhere:x own ([route]"));
     // config.ini as init writes it points at the section
     try t.expect(std.mem.indexOf(u8, defaults_ini, "a [route] section") != null);
+}
+
+test "a_keeper_is_at_a_provider_of_the_owners_own" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const base = "[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\nauth = none\n[route]\nplace = anthropic:claude-x hosted\nplace = local:llama3.1:8b own\n";
+    try t.expectEqualStrings("", (try parse(a, base)).memory.keeper);
+    // another model than the place's, at the same provider
+    const c = try parse(a, base ++ "[memory]\nkeeper = local:phi3.5\nkeeper_bytes = 300\nkeeper_asks = 3\n");
+    try t.expectEqualStrings("local:phi3.5", c.memory.keeper);
+    try t.expectEqual(300, c.memory.keeper_bytes);
+    try t.expectEqual(3, c.memory.keeper_asks);
+    try t.expectEqual(600, (try parse(a, base)).memory.keeper_bytes);
+    // set and cleared again
+    try t.expectEqualStrings("", (try parse(a, base ++ "[memory]\nkeeper =\n")).memory.keeper);
+    for ([_][]const u8{
+        // a hosted provider; one with no place; no [route] at all; no provider's name
+        base ++ "[memory]\nkeeper = anthropic:claude-haiku\n",
+        base ++ "[memory]\nkeeper = openrouter:x/y\n",
+        "[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\n[memory]\nkeeper = local:phi3.5\n",
+        base ++ "[memory]\nkeeper = phi3.5\n",
+        base ++ "[memory]\nkeeper = local:\n",
+        base ++ "[memory]\nkeeper = nowhere:x\n",
+        base ++ "[memory]\nkeeper_bytes = 50\n",
+        base ++ "[memory]\nkeeper_asks = 0\n",
+    }) |text| try t.expectError(error.BadKeeper, parse(a, text));
+    const why = (try @import("core.zig").parseProblem(a, "config.ini", base ++ "[memory]\nkeeper = anthropic:claude-haiku\n", parse)).?;
+    if (!std.mem.startsWith(u8, why, "config.ini line 9 has an error: keeper = anthropic:claude-haiku ([memory] keeper = PROVIDER:MODEL, where PROVIDER has an own place in [route]: the keeper reads all of memory")) {
+        std.debug.print("got: {s}\n", .{why});
+        return error.TestUnexpectedResult;
+    }
+    // the section may come before [route]
+    _ = try parse(a, "[memory]\nkeeper = local:phi3.5\n" ++ base);
 }

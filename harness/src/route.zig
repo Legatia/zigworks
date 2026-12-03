@@ -593,7 +593,18 @@ pub const View = struct {
     /// Own places whose address is not this computer or a private
     /// network's: "attic:big (https://attic.example.com/v1)".
     not_private: []const []const u8 = &.{},
+    /// `[memory] keeper`: the model that answers questions about memory;
+    /// "": runs read memory themselves.
+    keeper: []const u8 = "",
 };
+
+/// How memory reaches a run's model, in a line.
+pub fn memoryLine(v: View) []const u8 {
+    return if (v.keeper.len > 0)
+        "asked, not read: runs put questions to the keeper and get its short answers; pinned items are still in every prompt"
+    else
+        "read: the pinned items, the strongest and those a message matches are in the prompt, whichever place answers ([memory] keeper is not set)";
+}
 
 /// The kinds of run the overview and the audit go through.
 pub const kinds = [_]struct { label: []const u8, facts: Facts }{
@@ -661,6 +672,7 @@ pub fn overview(arena: Allocator, v: View) ![]const u8 {
     for (v.defs) |d| try out.print(arena, "  {s}: {s} ({s}), used as written; in a private conversation {s}\n", .{ d.what, d.value, kindWord(v, d.provider), if (v.private_model.len > 0) "private_model answers" else if (t.ownProvider(d.provider) or !t.hasOwn()) "too" else "an own place answers instead" });
     for (v.settings) |d| try out.print(arena, "  {s}: {s} ({s}){s}\n", .{ d.what, d.value, kindWord(v, d.provider), if (t.ownProvider(d.provider)) "" else "; an own place answers instead where the rule says own only" });
     try out.print(arena, "\nHidden before a hosted call: {s}.\n", .{try hiddenLine(arena, t)});
+    try out.print(arena, "\nMemory{s}{s}: {s}.\n", .{ if (v.keeper.len > 0) ", keeper " else "", v.keeper, memoryLine(v) });
     if (v.not_private.len > 0) {
         try out.appendSlice(arena, "\nMarked own, at an address that is not this computer or a private network:\n");
         for (v.not_private) |x| try out.print(arena, "  {s}\n", .{x});
@@ -725,6 +737,7 @@ pub fn auditText(arena: Allocator, v: View) ![]const u8 {
     }
     try out.print(arena, "  hidden before a hosted call: {s}\n", .{try hiddenLine(arena, t)});
     for (v.not_private) |x| try out.print(arena, "  marked own, at an address that is not this computer or a private network: {s}\n", .{x});
+    try out.print(arena, "  memory{s}{s}: {s}\n", .{ if (v.keeper.len > 0) ", keeper " else "", v.keeper, memoryLine(v) });
     try out.appendSlice(arena, "  harness route shows the places each kind of run tries, in order.\n");
     return out.items;
 }
@@ -1026,6 +1039,11 @@ test "the_overview_and_the_audit_say_which_runs_can_reach_a_hosted_place" {
         return error.TestUnexpectedResult;
     };
     const r = try reach(a, v);
+    try tt.expect(std.mem.indexOf(u8, text, "\nMemory: read: the pinned items, the strongest") != null);
+    var with_keeper = v;
+    with_keeper.keeper = "local:phi";
+    try tt.expect(std.mem.indexOf(u8, try overview(a, with_keeper), "\nMemory, keeper local:phi: asked, not read: runs put questions to the keeper") != null);
+    try tt.expect(std.mem.indexOf(u8, try auditText(a, with_keeper), "  memory, keeper local:phi: asked, not read") != null);
     try tt.expectEqualStrings("your messages", r.hosted[0]);
     try tt.expectEqualStrings("a private conversation", r.own[0]);
     try tt.expectEqual(3, r.own.len);

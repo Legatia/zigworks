@@ -83,6 +83,16 @@ on. Update it when something lands.
   / 3); `[route]` in `harness config set`, `/status` and the desk's setup
   screen. Hiding is string matching: an inflected name is not caught.
   **Not tested in the world:** any real local model or second machine.
+- **Personal memory models** (2026-12-03; the site: "a small model
+  trained on your own devices … larger models ask it questions and never
+  read the data themselves"). **Built:** the asking half: `[memory]
+  keeper`, a model at an own place that reads the memory items and answers
+  a run's questions (`memory_ask`), answers capped and counted
+  (`2026-12-03-harness-memory-keeper-design.md`). **Not built:** training
+  or adapting a model on the owner's data (none of it); a keeper over the
+  log, the summaries or the people files; a limit across runs. A hosted
+  model still learns what the answers say, and reads the pinned items.
+  **Not tested in the world:** any real small model as the keeper.
 - **`utc_offset` didn't follow daylight saving** (found by the Hermes
   import, 2026-11-24). **Built:** `[chat] utc_offset = auto` (the starting
   file's value) is the computer's zone at each use; a fixed `+HH:MM` is
