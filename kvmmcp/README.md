@@ -36,9 +36,10 @@ machine.**
   reported as such. Nothing on Windows plays a chip on a serial line the
   way `scripts/chip.py` does on a pty, so there the smoke script runs
   only its `--sim` half.
-- 77 unit tests and a smoke script of 84 checks, run on macOS. On
-  Windows 11: the 77 tests and the 46 checks of the `--sim` half. On
-  Linux (WSL): 76 tests, one skipped, and all 84 checks.
+- 74 unit tests and a smoke script of 84 checks, run on macOS by the
+  Mac session; the Windows port added three tests. With them, on
+  Windows 11: 77 tests and the 46 checks of the `--sim` half. On Linux
+  (WSL): 76 tests, one skipped, and all 84 checks.
 - The ffmpeg lines below are examples and were not run.
 
 One binary, nothing beyond the Zig standard library (and libc on macOS).

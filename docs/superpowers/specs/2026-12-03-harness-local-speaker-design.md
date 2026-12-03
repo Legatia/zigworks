@@ -86,6 +86,7 @@ shell.** What:
 - Windows: `powershell -NoProfile -NonInteractive -Command "(New-Object
   System.Media.SoundPlayer 'FILE').PlaySync()"`, the path's `'` doubled.
   It is built and compiles; it has not been run on Windows.
+  (Run since: see "Not verified" at the end.)
 - `[voice] player = COMMAND`: its words (split as `mcp.ini`'s `command`,
   double quotes group), then the file as the last word.
 - None found: refused, "not said on this computer: no player found
@@ -216,3 +217,18 @@ routine's sentence says "on every speaker" and means one.
 - Not verified: any real player (`afplay`, `pw-play`, `paplay`, `aplay`,
   PowerShell) and any real provider's WAV. The Windows player has not
   been run at all.
+- 2026-12-03, the Windows session, on Windows 11: `/say here The post
+  is here.` answered "Played on this computer (powershell ended well;
+  harness can't tell whether anyone heard it)", once from `harness chat`
+  in a terminal and once from a harness started hidden with its input
+  and output in files (no terminal; the Run key starts it in the same
+  session of the same user, so its sound output is the same). The audio
+  was a WAV of 0.7 s from a stand-in provider (`[provider NAME]`, `api =
+  openai`, `auth = none`, on 127.0.0.1), which was asked for
+  `"response_format":"wav"`. Nobody was at the machine to hear it:
+  what is shown is that PowerShell found the file, played it to the end
+  and ended with 0. Still not verified there: a real provider's WAV, a
+  line cut by an urgent one with the real player.
+- Linux, the same day: not run. The distro it would have run in (Ubuntu
+  24.04 in WSL, with WSLg's PulseAudio socket) has none of `pw-play`,
+  `paplay`, `aplay`, and installing one waits for the owner's word.

@@ -1564,9 +1564,14 @@ Not built: choosing an output device by name (the line plays on
 whatever output the system has selected; pairing and selecting a
 Bluetooth speaker is done in the system's own settings); any microphone
 or listening; several speakers at once (this computer together with the
-home's); volume. On Windows the player is written and compiles and has
-not been run. No real player and no real provider's WAV has been tried
-by the tests: they use stand-ins and make no sound.
+home's); volume. On Windows the player has run (2026-12-03, Windows
+11): `/say here` played a WAV through PowerShell's `SoundPlayer`, from a
+terminal and from a harness started hidden with no terminal, as the
+login's Run key starts it; the audio came from a stand-in provider on
+127.0.0.1 that answers a short tone, and harness cannot tell whether
+anyone heard it. On Linux no player has been run: `pw-play`, `paplay`
+and `aplay` were on no machine it was tried on. No real provider's WAV
+has been tried. The tests use stand-ins and make no sound.
 
 ## Home butler
 

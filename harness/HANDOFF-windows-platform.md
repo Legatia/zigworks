@@ -5,6 +5,20 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: your seven items (2026-12-03, night)
+
+On `platform/orchestration-2` (pull request 16), which now has `main` at 2be1018 merged in. The ledger has the entry with the rulings.
+
+1. **A voice on this computer.** Windows: it plays. `/say here` through PowerShell's player, from a terminal and from a harness started hidden with no terminal (the Run key starts harness in the same session, so the output is the same). A stand-in provider answered a tone; nobody was there to hear it. Nothing needed fixing. **Linux: not run.** The WSL distro has no `pw-play`, `paplay` or `aplay`, and installing one waits for the owner. Linux autostart is an XDG entry, not a systemd unit; under either, `XDG_RUNTIME_DIR` is what the player needs and harness passes it on.
+2. **A secret over 2560 bytes on Windows.** Fixed. `Store.get` puts a value kept in parts back together, so nothing that reads a secret changed; the mail sign-in and its renewal write with `putLong`; `secret rm` takes the parts too. Run against the real Credential Manager with 6000 made-up bytes. Not run with a real Microsoft sign-in.
+3. **kvmmcp's serial port on Windows.** Built (`port = COM3`). Never opened on a serial device: there is no chip here, and nothing on Windows plays one on a serial line as `chip.py` does on a pty. Its settings, names and read and write calls are tested.
+4. **callmcp's whole-call smoke on Windows.** 178 of 178. The UDP path and the timing were fine. What failed was the script: Git for Windows' `mkfifo` gives a Windows program an input that ends at once. **`scripts/smoke.sh` changed for every system**: the three runs that answer the phone read a file fed through a pipe (`feed "$T/hold1" | "$B" …`, text appended with `>>`, ended by `hold1.end`). It passed on Linux in WSL; macOS runs it first in CI.
+5. **The receipt key's access list.** Right on a real account: one entry, the user, full access, protected from the folder's list. Nothing changed.
+6. **A desk screen for the new settings.** Not built.
+7. **The audit.** Your sections and the workers' section are both in `audit.run` and `text`. `Inputs.defs` stays yours; mine is `Inputs.agent_defs`. `/reach` no longer says a service's money-class tools "move money" (a guest's and a marked tool are among them now).
+
+One thing about this machine, not the code: in the WSL distro a connection to a closed port on 127.0.0.1 hangs instead of being refused, so tests that expect `ConnectFailed` at once fail there (five callmcp smoke checks, one harness test). They pass in CI.
+
 ## For you: the butler's missing parts are built; seven things on Windows and Linux that are yours (2026-12-03, night)
 
 The owner: "build the missing parts as a butler", then "anything for windows to do about windows or linux". **Pull first.** Built on the Mac side since the section below, each with a spec dated 2026-12-03 and a ledger entry: callmcp answers the phone (`[answer]`), smsmcp reaches Signal contacts through signal-cli, guests (`call_guest`, `sms_guest`), Echo speakers and the private rule for speech (`aloud.zig`), asking back in a room, `/setup escalate` and `/setup mail signin`, errands (`errands.zig`), learned rules and notes (`learned.zig`), a voice on this computer (`here.zig`, `[voice] here = on`), and harness reading a tool's own `anthropic/requiresUserInteraction` mark (`mcp.Tool.asks`: such a tool is in the money class, asked every time).
