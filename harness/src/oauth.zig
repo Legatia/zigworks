@@ -357,6 +357,14 @@ pub const Link = struct {
     f: *const fn (ctx: ?*anyopaque, link: []const u8, port: u16) void,
 };
 
+/// An authorization server named by its endpoints.
+pub const Fixed = struct {
+    authorization_endpoint: []const u8,
+    token_endpoint: []const u8,
+    /// Its issuer, when the provider's answer names one ("": not checked).
+    issuer: []const u8 = "",
+};
+
 pub const LoginOptions = struct {
     /// The server's name in mcp.ini (said in failures and on the page).
     name: []const u8,
@@ -375,6 +383,11 @@ pub const LoginOptions = struct {
     params: []const mcp.SignInParam = &.{},
     /// `redirect_port =`: the port the browser comes back to; 0: a free one.
     redirect_port: u16 = 0,
+    /// The authorization server's endpoints, given (a mail provider's,
+    /// which no MCP server names): no request for metadata is made, no
+    /// client is registered (`client_id` must be set) and no `resource`
+    /// is sent. null: found through the server at `url`.
+    fixed: ?Fixed = null,
     link: Link,
     /// How long the listener waits for the browser.
     // long enough to log in to the service first (5 minutes was not, 2026-11-30)
@@ -429,11 +442,14 @@ const Login = struct {
     fn run(s: *Login) Error!Tokens {
         const a = s.a;
         const name = s.o.name;
+        if (s.o.fixed != null and s.o.client_id.len == 0) return s.fail(error.NoRegistration, "{s}'s sign-in needs a client id", .{name});
         // 1. the server says where its sign-in is
-        const first = try s.probe();
+        const first: Probe = if (s.o.fixed != null) .{} else try s.probe();
         var prm_v: ?jv.Value = null;
         var prm_url: []const u8 = "";
-        for (try s.prmPlaces(first.resource_metadata)) |place| {
+        if (s.o.fixed) |fx| {
+            prm_v = jv.parse(a, try std.fmt.allocPrint(a, "{{\"authorization_servers\":[{f}]}}", .{std.json.fmt(if (fx.issuer.len > 0) fx.issuer else fx.authorization_endpoint, .{})}));
+        } else for (try s.prmPlaces(first.resource_metadata)) |place| {
             const got = (try s.getJson(place)) orelse continue;
             if (jv.arr(jv.get(got, "authorization_servers")) == null) continue;
             prm_v = got;
@@ -445,8 +461,8 @@ const Login = struct {
             return s.fail(error.BadMetadata, "{s} did not say where to sign in (no protected resource metadata)", .{name});
         };
         // the resource the tokens are for: the metadata's, on the server's own address
-        const server = url_mod.parse(a, s.o.url) catch return s.fail(error.BadMetadata, "{s}'s url is not usable", .{name});
-        var resource = server.href;
+        const server = url_mod.parse(a, if (s.o.fixed) |fx| fx.token_endpoint else s.o.url) catch return s.fail(error.BadMetadata, "{s}'s url is not usable", .{name});
+        var resource = if (s.o.fixed != null) "" else server.href;
         if (jv.str(jv.get(prm, "resource"))) |r| {
             const ru = url_mod.parse(a, r) catch return s.fail(error.BadMetadata, "{s}'s metadata names a resource that is not an address", .{name});
             if (!std.mem.eql(u8, ru.host_port, server.host_port) or ru.https != server.https) return s.fail(error.BadMetadata, "{s}'s metadata is for another server ({s})", .{ name, util.cut(r, 120) });
@@ -458,6 +474,8 @@ const Login = struct {
         const iu = try s.endpoint(issuer, "authorization server");
         // 2. the authorization server's metadata
         const asm_v = blk: {
+            // given: the provider's endpoints, the client's secret in the form
+            if (s.o.fixed) |fx| break :blk jv.parse(a, try std.fmt.allocPrint(a, "{{\"authorization_endpoint\":{f},\"token_endpoint\":{f},\"token_endpoint_auth_methods_supported\":[\"client_secret_post\"]}}", .{ std.json.fmt(fx.authorization_endpoint, .{}), std.json.fmt(fx.token_endpoint, .{}) })) orelse return s.fail(error.BadMetadata, "{s}'s endpoints are not usable", .{name});
             for (try asPlaces(a, iu)) |place| {
                 const got = (try s.getJson(place)) orelse continue;
                 if (jv.str(jv.get(got, "issuer"))) |said_issuer| {
@@ -527,20 +545,22 @@ const Login = struct {
         try q.add("code_challenge", &challenge);
         try q.add("code_challenge_method", "S256");
         try q.add("state", &state);
-        try q.add("resource", resource);
+        if (resource.len > 0) try q.add("resource", resource);
         if (scope.len > 0) try q.add("scope", scope);
         for (s.o.params) |p| try q.add(p.name, p.value);
         const link = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ auth_ep, if (std.mem.indexOfScalar(u8, auth_ep, '?') != null) "&" else "?", q.text() });
         s.o.link.f(s.o.link.ctx, link, listener.port);
         // 6. the browser comes back
-        const back = try s.wait(&listener, &state, issuer, struct {
+        // a given server with no issuer named: the answer's `iss` is not checked
+        const checked_issuer = if (s.o.fixed) |fx| fx.issuer else issuer;
+        const back = try s.wait(&listener, &state, checked_issuer, struct {
             fn exchange(l: *Login, code: []const u8, ep: []const u8, id: []const u8, secret: []const u8, method: []const u8, redir: []const u8, v: []const u8, res: []const u8) Error!Answer {
                 var form: Form = .{ .a = l.a };
                 try form.add("grant_type", "authorization_code");
                 try form.add("code", code);
                 try form.add("redirect_uri", redir);
                 try form.add("code_verifier", v);
-                try form.add("resource", res);
+                if (res.len > 0) try form.add("resource", res);
                 var said_buf: []const u8 = "";
                 return tokenRequest(l.gpa, l.io, l.a, ep, &form, id, secret, method, l.o.request_ms, l.o.stop, &said_buf) catch |e| {
                     l.said.* = if (said_buf.len > 0) said_buf else std.fmt.allocPrint(l.a, "the code was not exchanged for tokens ({s})", .{@errorName(e)}) catch "the code was not exchanged for tokens";
@@ -557,7 +577,7 @@ const Login = struct {
             .client_secret = client_secret,
             .auth_method = auth_method,
             .token_endpoint = token_ep,
-            .issuer = issuer,
+            .issuer = if (s.o.fixed) |fx| fx.issuer else issuer,
             .resource = resource,
         };
     }
@@ -682,7 +702,7 @@ const Login = struct {
                     s.note("{s}'s authorization server said {s}{s}{s}; nothing was stored", .{ s.o.name, util.cut(e, 80), if (d.len > 0) ": " else "", util.cut(d, 200) });
                     break :blk error.Refused;
                 }
-                if (q.get("iss")) |iss| if (!sameIssuer(iss, issuer)) {
+                if (q.get("iss")) |iss| if (issuer.len > 0 and !sameIssuer(iss, issuer)) {
                     s.note("the sign-in's answer came from another issuer ({s}); nothing was stored", .{util.cut(iss, 120)});
                     break :blk error.Refused;
                 };
@@ -1393,4 +1413,52 @@ test "a_renewal_kept_only_in_memory_is_not_undone" {
     try t.expect(!std.mem.eql(u8, second, first));
     try t.expectEqual(2, h.refreshes.load(.acquire));
     try t.expect(!k.refused());
+}
+
+test "a_sign_in_with_given_endpoints_asks_for_no_metadata" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    const a = e.arena.allocator();
+    const h = &e.server.mcp;
+    const base = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{e.server.port});
+    var b: fake.Browser = .{ .io = t.io };
+    var said: []const u8 = "";
+    const tokens = login(t.allocator, t.io, a, .{
+        .name = "mail",
+        .url = "",
+        .client_id = "mail-client",
+        .scope = "https://mail.google.com/",
+        .params = &.{.{ .name = "access_type", .value = "offline" }},
+        .fixed = .{ .authorization_endpoint = try std.fmt.allocPrint(a, "{s}/auth/authorize", .{base}), .token_endpoint = try std.fmt.allocPrint(a, "{s}/auth/token", .{base}) },
+        .link = .{ .ctx = &b, .f = fake.Browser.opened },
+    }, &said) catch |err| {
+        std.debug.print("said: {s}\n", .{said});
+        return err;
+    };
+    b.join();
+    try t.expect(tokens.access_token.len > 0 and tokens.refresh_token.len > 0);
+    try t.expectEqualStrings("mail-client", tokens.client_id);
+    try t.expectEqualStrings("", tokens.resource);
+    try t.expectEqualStrings("https://mail.google.com/", tokens.scope);
+    try t.expect(std.mem.endsWith(u8, tokens.token_endpoint, "/auth/token"));
+    // the link: PKCE, the scope, the provider's own parameter, no resource
+    const q = try h.lastAuthorize(a);
+    for ([_][]const u8{ "code_challenge_method=S256", "client_id=mail-client", "access_type=offline", "scope=https%3A%2F%2Fmail.google.com%2F" }) |needle| {
+        if (std.mem.indexOf(u8, q, needle) == null) {
+            std.debug.print("the link lacks {s}: {s}\n", .{ needle, q });
+            return error.TestUnexpectedResult;
+        }
+    }
+    try t.expect(std.mem.indexOf(u8, q, "resource=") == null);
+    // no client id: nothing is asked of anyone
+    try t.expectError(error.NoRegistration, login(t.allocator, t.io, a, .{ .name = "mail", .url = "", .fixed = .{ .authorization_endpoint = "http://127.0.0.1:1/a", .token_endpoint = "http://127.0.0.1:1/t" }, .link = .{ .f = nobody } }, &said));
+    // renewed like any sign-in, with no resource in the request
+    const st: store_mod.Store = .{ .dir = try std.fs.path.join(a, &.{ e.dir, "secrets" }) };
+    try save(t.io, t.allocator, st, "oauth-mail-mine", tokens);
+    const k = try Keeper.open(t.allocator, t.io, st, "mail", "oauth-mail-mine", null);
+    defer k.destroy();
+    try t.expectEqual(Renewal.renewed, k.renew(a, tokens.access_token, null, 5000));
+    const again = (try load(t.io, a, st, "oauth-mail-mine")).?;
+    try t.expect(!std.mem.eql(u8, again.access_token, tokens.access_token));
 }

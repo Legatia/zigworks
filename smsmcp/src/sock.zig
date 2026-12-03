@@ -192,6 +192,13 @@ pub fn connect(io: Io, host: []const u8, port: u16, timeout_ms: u32) !Handle {
     return last;
 }
 
+/// Opens a connection to a socket file on this machine. The socket
+/// returned is non-blocking. Not on Windows.
+pub fn connectUnix(path: []const u8, timeout_ms: u32) !Handle {
+    if (is_windows) return error.AccessDenied;
+    return unix.connectUnix(path, timeout_ms);
+}
+
 fn connectOne(h: Handle, addr: *const Addr, timeout_ms: u32) !void {
     sys.connect(h, addr) catch |e| switch (e) {
         error.WouldBlock => {
@@ -359,6 +366,34 @@ const unix = struct {
 
     fn close(fd: Handle) void {
         _ = if (is_linux) linux.close(fd) else c.close(fd);
+    }
+
+    fn connectUnix(path: []const u8, timeout_ms: u32) Err!Handle {
+        var addr: posix.sockaddr.un = .{ .path = undefined };
+        if (path.len == 0 or path.len >= addr.path.len) return error.Unexpected;
+        @memset(&addr.path, 0);
+        @memcpy(addr.path[0..path.len], path);
+        const fd: Handle = if (is_linux)
+            @intCast(try result(linux.socket(posix.AF.UNIX, posix.SOCK.STREAM | posix.SOCK.CLOEXEC | posix.SOCK.NONBLOCK, 0)))
+        else blk: {
+            const got: Handle = @intCast(try result(c.socket(posix.AF.UNIX, posix.SOCK.STREAM, 0)));
+            errdefer close(got);
+            try prepare(got);
+            const flags = try result(c.fcntl(got, posix.F.GETFL, @as(c_int, 0)));
+            const with: c_int = @intCast(flags | (1 << @bitOffsetOf(posix.O, "NONBLOCK")));
+            _ = try result(c.fcntl(got, posix.F.SETFL, with));
+            break :blk got;
+        };
+        errdefer close(fd);
+        const rc = if (is_linux) linux.connect(fd, &addr, @sizeOf(posix.sockaddr.un)) else c.connect(fd, @ptrCast(&addr), @sizeOf(posix.sockaddr.un));
+        _ = result(rc) catch |e| switch (e) {
+            error.WouldBlock, error.Interrupted => {
+                if (!try poll(fd, .out, @intCast(@max(timeout_ms, 1)))) return error.ConnectionTimedOut;
+                try pendingError(fd);
+            },
+            else => |other| return other,
+        };
+        return fd;
     }
 
     fn shutdown(fd: Handle) void {

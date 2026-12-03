@@ -114,7 +114,7 @@ pub fn mainArg(arena: std.mem.Allocator, tool: gate.Tool, input_json: []const u8
         .skill, .skill_save => "name",
         .snapshot => "folder",
         // the agent builds these arguments itself
-        .delegate, .job, .mcp, .money, .web, .login => return error.NotHere,
+        .delegate, .job, .errand, .mcp, .money, .web, .login => return error.NotHere,
         // the platform's kinds: their tools are not here (yet)
         .send, .ask_owner, .mail, .trigger, .workflow, .agent_save, .app_read, .app_draft, .app_save, .env_save => return error.NotHere,
     };
@@ -162,7 +162,7 @@ fn runRaw(env: Env, arena: std.mem.Allocator, tool: gate.Tool, input_json: []con
         .download => download(env, arena, arg, input_json),
         // the agent reads the log itself
         .history => error.NotHere,
-        .recall, .remember, .delegate, .job, .skill, .skill_save, .mcp, .money, .web, .login => error.NotHere,
+        .recall, .remember, .delegate, .job, .errand, .skill, .skill_save, .mcp, .money, .web, .login => error.NotHere,
         .send, .ask_owner, .mail, .trigger, .workflow, .agent_save, .app_read, .app_draft, .app_save, .env_save, .snapshot, .people => error.NotHere,
     };
 }

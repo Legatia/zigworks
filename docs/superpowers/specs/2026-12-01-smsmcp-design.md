@@ -109,6 +109,20 @@ number proves nothing. What is built:
 - Not tried with harness. The trigger line is from how harness reads
   homemcp's resources.
 
+## Added 2026-12-03: Signal as a second line
+
+Its own spec: [2026-12-03-smsmcp-signal-design.md](2026-12-03-smsmcp-signal-design.md).
+A contact with `via = signal` is reached through signal-cli's daemon on
+this machine. WhatsApp is not built, and that spec says why.
+
+## Added 2026-12-03: guests
+
+Its own spec: [2026-12-03-guest-contacts-design.md](2026-12-03-guest-contacts-design.md).
+With `guests = ask` a number that is not listed may be texted with
+`sms_guest`, asked every time with the number and the text shown; its
+replies are read for 48 hours with `sms_guest_replies`. "The agent names a
+contact, never a number" holds for contacts.
+
 ## Not built, not decided
 
 - Calls: their own spec, `2026-12-02-calls-design.md`. The rules are

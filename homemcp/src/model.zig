@@ -23,6 +23,9 @@ pub const Kind = enum {
     /// A Home Assistant Assist satellite (a voice speaker): it may only be
     /// given a message to say (the announce tool).
     satellite,
+    /// A Home Assistant notify entity that speaks (an Echo's, from the
+    /// Alexa Devices integration): it may only be sent a message to say.
+    notify,
     /// A smoke, CO or gas alarm: only watched; nothing ever acts on it.
     smoke,
     /// A doorbell (Home Assistant's doorbell event or binary sensor, a
@@ -47,7 +50,7 @@ pub const Kind = enum {
             .fan => &.{ .on, .off, .speed },
             .scene => &.{.activate},
             .media => &.{ .play, .pause, .volume, .announce },
-            .satellite => &.{.announce},
+            .satellite, .notify => &.{.announce},
             .smoke, .doorbell => &.{},
         };
     }
@@ -64,6 +67,7 @@ pub const Kind = enum {
             .scene => "scenes",
             .media => "media players",
             .satellite => "voice satellites",
+            .notify => "notify speakers",
             else => null,
         };
     }
@@ -303,6 +307,8 @@ pub fn fromHa(kind: Kind, v: jv.Value) Props {
         },
         // idle, listening, processing, responding
         .satellite => p.media = word(st),
+        // its state is when a message was last sent: nothing to show
+        .notify => {},
         // a smoke, CO or gas binary sensor: on is an alarm
         .smoke => p.smoke = eql(st, "on"),
         // a doorbell event: its state is when it last rang ("unknown"
@@ -401,6 +407,7 @@ fn body(a: Allocator, kind: Kind, p: Props, with_battery: bool) ![]u8 {
             if (p.volume) |v| try o.print(a, "{s}volume {s}%", .{ sep(&o), num(v) });
         },
         .satellite => if (p.media) |m| try o.appendSlice(a, m),
+        .notify => {},
         .smoke => if (p.smoke) |x| try o.appendSlice(a, if (x) "ALARM" else "clear"),
         .doorbell => if (p.rang) |ms| {
             var tb: [20]u8 = undefined;
@@ -447,6 +454,7 @@ pub fn headline(a: Allocator, kind: Kind, p: Props) !?[]const u8 {
         .lock => p.lock,
         .alarm => p.alarm,
         .media, .satellite => p.media,
+        .notify => null,
         .smoke => if (p.smoke) |x| (if (x) "ALARM" else "clear") else null,
         .doorbell => if (p.ring) |x| (if (x) "ring" else "idle") else null,
         .scene => if (p.activated) |ms| blk: {

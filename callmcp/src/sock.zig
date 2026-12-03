@@ -1,6 +1,7 @@
 //! A TCP connection on which opening, every read and every write has a time
 //! limit. The socket is non-blocking; each operation waits with poll, so a
 //! server that stops answering is noticed instead of waited on forever.
+//! And UDP sockets, for SIP and RTP.
 //!
 //! The sockets are the system's own, reached directly: std's network layer
 //! can't yet open a connection with a time limit, nor read with one on
@@ -264,6 +265,106 @@ pub const Listener = struct {
     }
 };
 
+/// An IPv4 address and a port.
+pub const Ip4 = struct {
+    ip: [4]u8,
+    port: u16,
+
+    fn addr(x: Ip4) Addr {
+        return .{ .in = .{ .port = std.mem.nativeToBig(u16, x.port), .addr = @bitCast(x.ip) } };
+    }
+
+    fn of(a: *const Addr) Ip4 {
+        return .{ .ip = @bitCast(a.in.addr), .port = std.mem.bigToNative(u16, a.in.port) };
+    }
+
+    pub fn eqlIp(x: Ip4, y: Ip4) bool {
+        return std.mem.eql(u8, &x.ip, &y.ip);
+    }
+};
+
+/// A UDP socket (IPv4) on a free port of this machine, any of its
+/// addresses. Non-blocking: `recvFrom` gives null when nothing waits, and
+/// `wait` waits for something.
+pub const Udp = struct {
+    handle: Handle,
+
+    pub fn open() !Udp {
+        const h = try sys.datagram();
+        errdefer sys.close(h);
+        var any: Addr = (Ip4{ .ip = .{ 0, 0, 0, 0 }, .port = 0 }).addr();
+        try sys.bind(h, &any);
+        return .{ .handle = h };
+    }
+
+    pub fn close(u: Udp) void {
+        sys.close(u.handle);
+    }
+
+    /// The port the system gave it.
+    pub fn port(u: Udp) !u16 {
+        var a: Addr = undefined;
+        try sys.localAddress(u.handle, &a);
+        return std.mem.bigToNative(u16, a.in.port);
+    }
+
+    /// Sends one datagram. One that the system has no room for is dropped,
+    /// as the network may drop any.
+    pub fn sendTo(u: Udp, to: Ip4, bytes: []const u8) !void {
+        const a = to.addr();
+        _ = sys.sendTo(u.handle, bytes, &a) catch |e| switch (e) {
+            error.WouldBlock => {},
+            else => |other| return other,
+        };
+    }
+
+    /// The next datagram waiting, cut to `buf`, and who sent it; null when
+    /// none waits.
+    pub fn recvFrom(u: Udp, buf: []u8, from: *Ip4) !?usize {
+        var a: Addr = undefined;
+        const n = sys.recvFrom(u.handle, buf, &a) catch |e| switch (e) {
+            error.WouldBlock => return null,
+            // Windows reports here that an earlier datagram of ours found
+            // no listener. That is not about the socket.
+            error.ConnectionResetByPeer, error.ConnectionRefused => return null,
+            else => |other| return other,
+        };
+        from.* = .of(&a);
+        return n;
+    }
+
+    /// Whether a datagram came within `timeout_ms`.
+    pub fn wait(u: Udp, timeout_ms: u32) bool {
+        return sys.poll(u.handle, .in, @intCast(@min(timeout_ms, std.math.maxInt(i32)))) catch true;
+    }
+};
+
+/// The first IPv4 address of `host`.
+pub fn resolve4(io: Io, host: []const u8, port: u16) !Ip4 {
+    var addrs: [16]net.IpAddress = undefined;
+    const n = try resolve(io, host, port, &addrs);
+    for (addrs[0..n]) |ip| switch (ip) {
+        .ip4 => |a| return .{ .ip = a.bytes, .port = port },
+        .ip6 => {},
+    };
+    return error.UnknownHostName;
+}
+
+/// Which of this machine's addresses the system would send from to reach
+/// `to`. Nothing is sent: a UDP socket is pointed there and asked.
+pub fn localIpTo(to: Ip4) ![4]u8 {
+    const h = try sys.datagram();
+    defer sys.close(h);
+    const a = to.addr();
+    sys.connect(h, &a) catch |e| switch (e) {
+        error.WouldBlock => {},
+        else => |other| return other,
+    };
+    var mine: Addr = undefined;
+    try sys.localAddress(h, &mine);
+    return @bitCast(mine.in.addr);
+}
+
 const Ready = enum { in, out };
 
 /// An address the way the system calls take it.
@@ -485,6 +586,42 @@ const unix = struct {
         }
     }
 
+    /// A non-blocking UDP socket for IPv4.
+    fn datagram() Err!Handle {
+        if (is_linux) {
+            const kind: u32 = posix.SOCK.DGRAM | posix.SOCK.CLOEXEC | posix.SOCK.NONBLOCK;
+            return @intCast(try result(linux.socket(posix.AF.INET, kind, posix.IPPROTO.UDP)));
+        }
+        const fd: Handle = @intCast(try result(c.socket(posix.AF.INET, posix.SOCK.DGRAM, posix.IPPROTO.UDP)));
+        errdefer close(fd);
+        _ = try result(c.fcntl(fd, posix.F.SETFD, @as(c_int, posix.FD_CLOEXEC)));
+        const flags = try result(c.fcntl(fd, posix.F.GETFL, @as(c_int, 0)));
+        const with: c_int = @intCast(flags | (1 << @bitOffsetOf(posix.O, "NONBLOCK")));
+        _ = try result(c.fcntl(fd, posix.F.SETFL, with));
+        return fd;
+    }
+
+    fn sendTo(fd: Handle, bytes: []const u8, addr: *const Addr) Err!usize {
+        while (true) {
+            const rc = if (is_linux) linux.sendto(fd, bytes.ptr, bytes.len, send_flags, @ptrCast(addr), @sizeOf(In)) else c.sendto(fd, bytes.ptr, bytes.len, send_flags, @ptrCast(addr), @sizeOf(In));
+            return result(rc) catch |e| switch (e) {
+                error.Interrupted => continue,
+                else => |other| return other,
+            };
+        }
+    }
+
+    fn recvFrom(fd: Handle, dest: []u8, addr: *Addr) Err!usize {
+        while (true) {
+            var size: posix.socklen_t = @sizeOf(Addr);
+            const rc = if (is_linux) linux.recvfrom(fd, dest.ptr, dest.len, 0, @ptrCast(addr), &size) else c.recvfrom(fd, dest.ptr, dest.len, 0, @ptrCast(addr), &size);
+            return result(rc) catch |e| switch (e) {
+                error.Interrupted => continue,
+                else => |other| return other,
+            };
+        }
+    }
+
     const Err = Error || error{Interrupted};
 };
 
@@ -527,6 +664,8 @@ const winsock = struct {
         extern "ws2_32" fn accept(s: usize, addr: ?*anyopaque, addrlen: ?*c_int) callconv(.winapi) usize;
         extern "ws2_32" fn getsockname(s: usize, name: *anyopaque, namelen: *c_int) callconv(.winapi) c_int;
         extern "ws2_32" fn shutdown(s: usize, how: c_int) callconv(.winapi) c_int;
+        extern "ws2_32" fn sendto(s: usize, buf: [*]const u8, len: c_int, flags: c_int, to: *const anyopaque, tolen: c_int) callconv(.winapi) c_int;
+        extern "ws2_32" fn recvfrom(s: usize, buf: [*]u8, len: c_int, flags: c_int, from: *anyopaque, fromlen: *c_int) callconv(.winapi) c_int;
     };
 
     var started: std.atomic.Value(bool) = .init(false);
@@ -639,6 +778,34 @@ const winsock = struct {
         try check(ws.getsockname(s, addr, &size));
     }
 
+    /// A non-blocking UDP socket for IPv4.
+    fn datagram() Error!Handle {
+        startup();
+        const s = ws.socket(2, 2, 17); // AF_INET, SOCK_DGRAM, IPPROTO_UDP
+        if (s == INVALID_SOCKET) return lastError();
+        errdefer close(s);
+        var on: u32 = 1;
+        try check(ioctlsocket(s, FIONBIO, &on));
+        return s;
+    }
+
+    fn sendTo(s: Handle, bytes: []const u8, addr: *const Addr) Error!usize {
+        const rc = ws.sendto(s, bytes.ptr, @intCast(@min(bytes.len, std.math.maxInt(i32))), 0, addr, @sizeOf(In));
+        if (rc < 0) return lastError();
+        return @intCast(rc);
+    }
+
+    fn recvFrom(s: Handle, dest: []u8, addr: *Addr) Error!usize {
+        var size: c_int = @sizeOf(Addr);
+        const rc = ws.recvfrom(s, dest.ptr, @intCast(@min(dest.len, std.math.maxInt(i32))), 0, addr, &size);
+        if (rc < 0) return switch (WSAGetLastError()) {
+            // WSAEMSGSIZE: the datagram was longer than `dest` and was cut to it
+            10040 => dest.len,
+            else => lastError(),
+        };
+        return @intCast(rc);
+    }
+
     fn accept(s: Handle) Error!Handle {
         const got = ws.accept(s, null, null);
         if (got == INVALID_SOCKET) return lastError();
@@ -657,4 +824,37 @@ test "an_accepted_connection_sends_small_writes_at_once" {
     defer closeHandle(here);
     try std.testing.expect(try sys.getOption(here, sys.IPPROTO_TCP, sys.TCP_NODELAY) != 0);
     try std.testing.expect(try sys.getOption(there, sys.IPPROTO_TCP, sys.TCP_NODELAY) != 0);
+}
+
+test "a_datagram_goes_from_one_udp_socket_to_another_on_this_machine" {
+    const one = try Udp.open();
+    defer one.close();
+    const two = try Udp.open();
+    defer two.close();
+    const here: [4]u8 = .{ 127, 0, 0, 1 };
+    const port_two = try two.port();
+    try std.testing.expect(port_two != 0 and port_two != try one.port());
+    var buf: [64]u8 = undefined;
+    var from: Ip4 = undefined;
+    try std.testing.expect((try two.recvFrom(&buf, &from)) == null);
+    try std.testing.expect(!two.wait(1));
+    try one.sendTo(.{ .ip = here, .port = port_two }, "ping");
+    try std.testing.expect(two.wait(2000));
+    const n = (try two.recvFrom(&buf, &from)).?;
+    try std.testing.expectEqualStrings("ping", buf[0..n]);
+    try std.testing.expectEqualSlices(u8, &here, &from.ip);
+    try std.testing.expectEqual(try one.port(), from.port);
+    // and back to where it came from, as an answer goes
+    try two.sendTo(from, "pong");
+    try std.testing.expect(one.wait(2000));
+    const m = (try one.recvFrom(&buf, &from)).?;
+    try std.testing.expectEqualStrings("pong", buf[0..m]);
+    try std.testing.expectEqual(port_two, from.port);
+}
+
+test "the_address_this_machine_would_send_from" {
+    try std.testing.expectEqualSlices(u8, &.{ 127, 0, 0, 1 }, &(try localIpTo(.{ .ip = .{ 127, 0, 0, 1 }, .port = 5060 })));
+    const got = try resolve4(std.testing.io, "127.0.0.1", 5060);
+    try std.testing.expectEqualSlices(u8, &.{ 127, 0, 0, 1 }, &got.ip);
+    try std.testing.expectEqual(@as(u16, 5060), got.port);
 }

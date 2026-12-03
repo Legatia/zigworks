@@ -18,12 +18,15 @@ const remote = @import("remote.zig");
 const folders = @import("folders.zig");
 const inbox_mod = @import("inbox.zig");
 const model = @import("model.zig");
+const route_mod = @import("route.zig");
+const agents = @import("agents.zig");
 const oauth = @import("oauth.zig");
 const connectors = @import("connectors.zig");
 const scrub = @import("scrub.zig");
 const undo_mod = @import("undo.zig");
 const doctor = @import("doctor.zig");
 const audit = @import("audit.zig");
+const receipt = @import("receipt.zig");
 const gate_mod = @import("gate.zig");
 const environments = @import("environments.zig");
 const rules_mod = @import("rules.zig");
@@ -111,6 +114,18 @@ const usage =
     \\                             rules, grants and mcp.ini: which would run without
     \\                             asking, and your own allow lines; nothing is run or
     \\                             sent; exit 1 when a tried call is open
+    \\  route [WORDS]              where a kind of run's model calls go, by [route] in
+    \\                             config.ini; words: private, outside, unattended,
+    \\                             member, room, agent NAME, size TOKENS; no words:
+    \\                             every kind of run; nothing is called
+    \\  receipt N [--out FILE]     a signed record of action N of the log (N: the number
+    \\                             of a tool call's line, as harness log tail shows it):
+    \\                             who asked, the gate's decision and why, the result
+    \\  receipt verify FILE [--key HEX]
+    \\                             check a receipt's signature (with the key you were
+    \\                             given, else the one inside it) and, on the install
+    \\                             that issued it, its lines against the log
+    \\  receipt key                this install's public key, to give with a receipt
     \\  health                     exit 0 if `harness run` is running and recent
     \\  doctor                     a line per piece (harness run, the bot, the model, the
     \\                             home, the car, triggers, voice, quiet hours, what your
@@ -355,6 +370,8 @@ const App = struct {
         c.path_var = app.env.get("PATH") orelse c.path_var;
         c.home_var = app.env.get(if (builtin.os.tag == .windows) "USERPROFILE" else "HOME") orelse "";
         c.system_vars = util.pickVars(app.arena, app.env, util.system_var_names) catch &.{};
+        // how a player finds the session's sound server ([voice] here)
+        c.audio_vars = util.pickVars(app.arena, app.env, @import("here.zig").audio_var_names) catch &.{};
         c.store = app.store();
         c.role = @tagName(role);
         // homemcp and carcloud come with harness: /setup looks beside it
@@ -492,6 +509,8 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     if (eql(cmd, "app")) return appCmd(app, rest);
     if (eql(cmd, "inbox")) return inboxCmd(app, rest);
     if (eql(cmd, "audit")) return auditCmd(app, rest);
+    if (eql(cmd, "route")) return routeCmd(app, rest);
+    if (eql(cmd, "receipt")) return receiptCmd(app, rest);
     if (eql(cmd, "health")) return healthCmd(app);
     if (eql(cmd, "stop")) return stopCmd(app);
     if (eql(cmd, "open")) return openCmd(app);
@@ -2564,6 +2583,171 @@ fn auditCmd(app: *App, args: []const []const u8) !Exit {
     return if (report.openCount() == 0) .ok else .failed;
 }
 
+const route_usage = "usage: harness route [private] [outside] [unattended] [member | room] [agent NAME] [size TOKENS]";
+
+/// The run `harness route`'s words describe.
+const RouteAsk = struct {
+    facts: route_mod.Facts = .{},
+    agent: []const u8 = "",
+    any: bool = false,
+};
+
+/// The words of `harness route`, each once; null: not understood.
+fn routeFacts(rest: []const []const u8) ?RouteAsk {
+    var ask: RouteAsk = .{};
+    var who_set = false;
+    var size_set = false;
+    var i: usize = 0;
+    while (i < rest.len) : (i += 1) {
+        const w = rest[i];
+        ask.any = true;
+        if (eql(w, "private") and !ask.facts.private) {
+            ask.facts.private = true;
+        } else if (eql(w, "outside") and !ask.facts.outside) {
+            ask.facts.outside = true;
+        } else if (eql(w, "unattended") and !ask.facts.unattended and !who_set) {
+            ask.facts.unattended = true;
+            ask.facts.who = .other;
+            who_set = true;
+        } else if ((eql(w, "member") or eql(w, "room")) and !who_set) {
+            ask.facts.who = if (eql(w, "member")) .member else .room;
+            who_set = true;
+        } else if (eql(w, "agent") and ask.agent.len == 0 and i + 1 < rest.len and agents.validName(rest[i + 1])) {
+            i += 1;
+            ask.agent = rest[i];
+        } else if (eql(w, "size") and !size_set and i + 1 < rest.len) {
+            i += 1;
+            ask.facts.tokens = std.fmt.parseInt(u32, rest[i], 10) catch return null;
+            size_set = true;
+        } else return null;
+    }
+    return ask;
+}
+
+/// `harness route [WORDS]`: where a kind of run's model calls would go,
+/// by config.ini's `[route]` (route.zig). It reads config.ini and the
+/// definitions and calls nothing, so it works while harness runs.
+fn routeCmd(app: *App, args: []const []const u8) !Exit {
+    const a = app.arena;
+    const ask = routeFacts(args).?;
+    const p = try core_mod.Paths.init(a, app.home);
+    const text = Io.Dir.cwd().readFileAlloc(app.io, p.config, a, .limited(4 << 20)) catch |e| {
+        complain("can't read {s}: {s}{s}", .{ p.config, @errorName(e), if (e == error.FileNotFound) " (run: harness init)" else "" });
+        return .usage;
+    };
+    const cfg = try a.create(config.Config);
+    cfg.* = config.parse(a, text) catch |e| switch (e) {
+        error.OutOfMemory => return e,
+        else => {
+            complain("{s}", .{(try core_mod.parseProblem(a, "config.ini", text, config.parse)) orelse @errorName(e)});
+            return .usage;
+        },
+    };
+    var def_models: std.ArrayList(config.DefModel) = .empty;
+    {
+        var set: agents.Set = .init(a, app.io, p.agents, "");
+        var adiag: agents.Diag = .{};
+        if (set.read(a, &adiag)) |loaded_const| {
+            var loaded = loaded_const;
+            defer loaded.deinit();
+            for (loaded.items.items) |it| if (it.def.model.len > 0) try def_models.append(a, .{ .name = try a.dupe(u8, it.def.name), .model = try a.dupe(u8, it.def.model) });
+        } else |_| {}
+    }
+    const view = try config.routeView(a, cfg, def_models.items);
+    if (!ask.any or !cfg.route.on()) {
+        try outAll(app.io, try route_mod.overview(a, view));
+        return .ok;
+    }
+    var facts = ask.facts;
+    var named_value: []const u8 = "";
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(a, "A run");
+    if (ask.agent.len > 0) {
+        try out.print(a, " of definition {s}", .{ask.agent});
+        for (view.defs) |d| if (std.mem.eql(u8, d.what["definition ".len..], ask.agent)) {
+            facts.named = .definition;
+            facts.named_provider = d.provider;
+            named_value = d.value;
+        };
+    }
+    try out.appendSlice(a, switch (facts.who) {
+        .owner => ", started by you",
+        .member => ", started by a household member's message",
+        .room => ", started by speech in a room",
+        .other => ", started by a schedule, a trigger or a workflow (nobody watching)",
+    });
+    if (facts.private) try out.appendSlice(a, ", in a private conversation");
+    if (facts.outside) try out.appendSlice(a, ", after it has read outside text");
+    if (facts.tokens > 0) try out.print(a, ", with a request of about {d} tokens", .{facts.tokens});
+    try out.appendSlice(a, ":\n");
+    if (facts.private and cfg.model.private_model.len > 0) {
+        try out.print(a, "  rule: private_model\n  1. {s}  (no other place is tried)\n", .{cfg.model.private_model});
+    } else {
+        try out.appendSlice(a, try route_mod.explain(a, &cfg.route, facts, named_value));
+        if (route_mod.reachesHosted(&cfg.route, facts)) {
+            if (cfg.route.hides()) try out.appendSlice(a, "  Before a hosted call the listed values are replaced with placeholders (harness route, with no words, says which lists).\n");
+        } else try out.appendSlice(a, "  No hosted place is tried for this run.\n");
+    }
+    try out.appendSlice(a, "Nothing was called: whether a place is up shows in the log's model lines.\n");
+    try outAll(app.io, out.items);
+    return .ok;
+}
+
+const receipt_usage = "usage: harness receipt N [--out FILE] | receipt verify FILE [--key HEX] | receipt key (N: a tool call's line number in the log; HEX: a public key, 64 hex characters)";
+
+fn receiptArgsOk(rest: []const []const u8) bool {
+    if (rest.len == 0) return false;
+    if (eql(rest[0], "key")) return rest.len == 1;
+    if (eql(rest[0], "verify")) {
+        if (rest.len == 2) return rest[1].len > 0;
+        return rest.len == 4 and eql(rest[2], "--key") and receipt.parseKey(rest[3]) != null;
+    }
+    if ((std.fmt.parseInt(u64, rest[0], 10) catch null) == null) return false;
+    return rest.len == 1 or (rest.len == 3 and eql(rest[1], "--out") and rest[2].len > 0);
+}
+
+/// `harness receipt N [--out FILE]`, `receipt verify FILE [--key HEX]`,
+/// `receipt key` (receipt.zig). They read the log and the key file, so they
+/// work while harness runs. Exit 1: nothing issued, or a check failed.
+fn receiptCmd(app: *App, args: []const []const u8) !Exit {
+    const a = app.arena;
+    const p = try core_mod.Paths.init(a, app.home);
+    if (eql(args[0], "key")) {
+        const kp = receipt.keyPair(a, app.io, p.state, true) catch |e| {
+            complain("no key in {s}: {s}{s}", .{ p.state, @errorName(e), if (e == error.FileNotFound) " (harness init makes the data folder)" else "" });
+            return .failed;
+        };
+        try outPrint(app.io, "{s}\n", .{&receipt.keyHex(kp.?)});
+        return .ok;
+    }
+    if (eql(args[0], "verify")) {
+        const text = Io.Dir.cwd().readFileAlloc(app.io, args[1], a, .limited(4 << 20)) catch |e| {
+            complain("can't read {s}: {s}", .{ args[1], @errorName(e) });
+            return .failed;
+        };
+        const checked = try receipt.verify(a, app.io, text, if (args.len == 4) receipt.parseKey(args[3]) else null, .{ .log = p.log, .state = p.state });
+        try outAll(app.io, checked.text);
+        return if (checked.ok) .ok else .failed;
+    }
+    const n = std.fmt.parseInt(u64, args[0], 10) catch return .usage;
+    switch (try receipt.issue(a, app.io, p.log, p.state, n, util.nowSeconds(app.io))) {
+        .problem => |why| {
+            complain("{s}", .{why});
+            return .failed;
+        },
+        .receipt => |r| {
+            if (args.len == 3) {
+                Io.Dir.cwd().writeFile(app.io, .{ .sub_path = args[2], .data = r.text }) catch |e| {
+                    complain("can't write {s}: {s}", .{ args[2], @errorName(e) });
+                    return .failed;
+                };
+                try outPrint(app.io, "Receipt of action {d} written to {s}. Check it: harness receipt verify {s}\n", .{ n, args[2], args[2] });
+            } else try outAll(app.io, r.text);
+            return .ok;
+        },
+    }
+}
+
 /// What `harness inbox` prints: a line per open item (or that nothing
 /// waits); with `json`, every item kept in format v1, a line each.
 fn inboxText(a: std.mem.Allocator, box: *const inbox_mod.Box, json: bool, now_s: i64) ![]const u8 {
@@ -3121,6 +3305,8 @@ fn badArgs(args: []const []const u8) ?[]const u8 {
         }
         return null;
     }
+    if (eql(cmd, "route")) return if (routeFacts(rest) != null) null else route_usage;
+    if (eql(cmd, "receipt")) return if (receiptArgsOk(rest)) null else receipt_usage;
     if (eql(cmd, "trigger")) return if (triggerArgsOk(rest)) null else trigger_usage;
     if (eql(cmd, "workflow")) return if (workflowArgsOk(rest)) null else workflow_usage;
     if (eql(cmd, "mcp")) return if (mcpArgsOk(rest)) null else mcp_usage;
@@ -3592,6 +3778,8 @@ test {
     _ = @import("rules.zig");
     _ = @import("gate.zig");
     _ = @import("audit.zig");
+    _ = @import("route.zig");
+    _ = @import("receipt.zig");
     _ = @import("util.zig");
     _ = @import("log.zig");
     _ = @import("memory.zig");
@@ -3663,6 +3851,8 @@ test {
     _ = @import("inject.zig");
     _ = @import("lists.zig");
     _ = @import("deliveries.zig");
+    _ = @import("errands.zig");
+    _ = @import("learned.zig");
     _ = @import("upkeep.zig");
     _ = @import("taskfiles.zig");
     _ = @import("yaml.zig");
@@ -3910,6 +4100,22 @@ test "harness_inbox_json_prints_v1_without_the_kept_fields" {
     try t.expect(badArgs(&.{ "audit", "--json", "--all" }) == null);
     try t.expect(badArgs(&.{ "audit", "--all", "--all" }) != null);
     try t.expect(badArgs(&.{ "audit", "x" }) != null);
+    try t.expect(badArgs(&.{"route"}) == null);
+    try t.expect(badArgs(&.{ "route", "private", "outside", "member", "agent", "coder", "size", "9000" }) == null);
+    try t.expect(badArgs(&.{ "route", "unattended" }) == null);
+    for ([_][]const []const u8{ &.{ "route", "private", "private" }, &.{ "route", "member", "room" }, &.{ "route", "unattended", "member" }, &.{ "route", "size", "big" }, &.{ "route", "agent" }, &.{ "route", "nonsense" } }) |bad|
+        try t.expect(badArgs(bad) != null);
+    try t.expect(badArgs(&.{ "receipt", "12" }) == null);
+    try t.expect(badArgs(&.{ "receipt", "12", "--out", "r.json" }) == null);
+    try t.expect(badArgs(&.{ "receipt", "key" }) == null);
+    try t.expect(badArgs(&.{ "receipt", "verify", "r.json" }) == null);
+    try t.expect(badArgs(&.{ "receipt", "verify", "r.json", "--key", "abababababababababababababababababababababababababababababababab" }) == null);
+    try t.expect(badArgs(&.{"receipt"}) != null);
+    try t.expect(badArgs(&.{ "receipt", "x" }) != null);
+    try t.expect(badArgs(&.{ "receipt", "12", "--out" }) != null);
+    try t.expect(badArgs(&.{ "receipt", "key", "x" }) != null);
+    try t.expect(badArgs(&.{ "receipt", "verify" }) != null);
+    try t.expect(badArgs(&.{ "receipt", "verify", "r.json", "--key", "abc" }) != null);
 }
 
 test "start_notes_name_each_provider_in_use_without_its_key" {

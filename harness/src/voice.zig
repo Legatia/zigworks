@@ -291,6 +291,12 @@ pub const Speaker = struct {
     last_error: [256]u8 = undefined,
     last_error_len: usize = 0,
     call_ms: u32 = 60_000,
+    /// What an OpenAI-format provider is asked for: MP3 for the desk's
+    /// page, WAV for a player on this computer (here.zig). A Gemini-format
+    /// one answers WAV whatever is asked.
+    format: Format = .mp3,
+
+    pub const Format = enum { mp3, wav };
 
     /// The most audio taken back.
     pub const max_audio = 10 << 20;
@@ -316,7 +322,7 @@ pub const Speaker = struct {
                 try util.jsonString(&body, a, text);
                 try body.appendSlice(a, ",\"voice\":");
                 try util.jsonString(&body, a, sp.voice);
-                try body.appendSlice(a, ",\"response_format\":\"mp3\"}");
+                try body.appendSlice(a, if (sp.format == .wav) ",\"response_format\":\"wav\"}" else ",\"response_format\":\"mp3\"}");
                 break :blk "/audio/speech";
             },
             .gemini => blk: {
@@ -346,7 +352,7 @@ pub const Speaker = struct {
             .path = path,
             .body = body.items,
             .content_type = "application/json",
-            .accept = if (p.api == .gemini) "application/json" else "audio/mpeg",
+            .accept = if (p.api == .gemini) "application/json" else if (sp.format == .wav) "audio/wav" else "audio/mpeg",
             .key = if (p.auth == .bearer) p.key else null,
             .headers = hs[0..n],
             .resend = false,
@@ -357,7 +363,8 @@ pub const Speaker = struct {
         if (Transcriber.stopped(stop)) return error.Stopped;
         if (resp.status != 200) return sp.statusError(resp.status, got);
         if (p.api == .gemini) return sp.geminiAudio(a, got);
-        return .{ .bytes = got, .content_type = "audio/mpeg" };
+        // what it is, not what was asked for
+        return .{ .bytes = got, .content_type = if (isWav(got)) "audio/wav" else "audio/mpeg" };
     }
 
     /// An error status as every kind says it.
@@ -631,6 +638,18 @@ test "speaker_posts_json_and_returns_audio" {
     try t.expectEqualStrings("Three flats match.", jv.str(jv.get(body, "input")).?);
     try t.expectEqualStrings("onyx", jv.str(jv.get(body, "voice")).?);
     try t.expectEqualStrings("mp3", jv.str(jv.get(body, "response_format")).?);
+    // asked for WAV (a player on this computer): a WAV file back
+    var wv: Speaker = .{ .gpa = t.allocator, .io = t.io, .provider = try e.provider("tts", .openai, .bearer, "sk-speech-key-1"), .model = "tts-1", .voice = "onyx", .format = .wav };
+    const w = try wv.speak(a, "Three flats match.", null);
+    try t.expectEqualStrings("audio/wav", w.content_type);
+    try t.expect(isWav(w.bytes));
+    try t.expectEqualStrings("Three flats match.", w.bytes[44..]);
+    const wreq = jv.parse(a, try e.tmp.dir.readFileAlloc(t.io, "speech-requests/002.json", a, .unlimited)).?;
+    try t.expectEqualStrings("wav", jv.str(jv.get(jv.parse(a, jv.str(jv.get(wreq, "body")).?).?, "response_format")).?);
+    // a server that sends MP3 all the same: said as what it is
+    try e.tmp.dir.createDirPath(t.io, "speech");
+    try e.tmp.dir.writeFile(t.io, .{ .sub_path = "speech/003.json", .data = "{\"as\":\"mp3\"}" });
+    try t.expectEqualStrings("audio/mpeg", (try wv.speak(a, "x", null)).content_type);
     // no key: nothing sent
     var none: Speaker = .{ .gpa = t.allocator, .io = t.io, .provider = try e.provider("tts", .openai, .bearer, ""), .model = "tts-1", .voice = "onyx" };
     try t.expectError(error.NoKey, none.speak(a, "x", null));

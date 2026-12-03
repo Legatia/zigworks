@@ -692,6 +692,8 @@ pub const Ha = struct {
         const path, const body = switch (dev.kind) {
             .satellite => .{ "/api/services/assist_satellite/announce", try std.fmt.allocPrint(a, "{{\"entity_id\":{s},\"message\":{s},\"preannounce\":true}}", .{ id, msg }) },
             .media => .{ "/api/services/tts/speak", try std.fmt.allocPrint(a, "{{\"entity_id\":{f},\"media_player_entity_id\":{s},\"message\":{s}}}", .{ std.json.fmt(h.cfg.tts, .{}), id, msg }) },
+            // an Echo (the Alexa Devices integration): its notify entity
+            .notify => .{ "/api/services/notify/send_message", try std.fmt.allocPrint(a, "{{\"entity_id\":{s},\"message\":{s}}}", .{ id, msg }) },
             else => return error.NotASpeaker,
         };
         const ans = http.fetch(&h.client, a, .{

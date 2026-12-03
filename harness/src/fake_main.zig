@@ -14,7 +14,8 @@
 //! inject DIR ORIGIN STORE` writes the prompt-injection demo's pages and
 //! calls into DIR from the catalog (inject.zig). `harness-fake
 //! --ignore-config ... -P DIR ... -- URL` is yt-dlp's stand-in for the
-//! `download` tool (see `ytdlp` below).
+//! `download` tool (see `ytdlp` below). `harness-fake --player DIR FILE` is
+//! a sound player that makes no sound (see `player` below).
 const std = @import("std");
 const fake = @import("fake.zig");
 const fake_mcp = @import("fake_mcp.zig");
@@ -22,6 +23,7 @@ const fake_acp = @import("fake_acp.zig");
 const fake_den = @import("fake_den.zig");
 const fake_cal = @import("fake_cal.zig");
 const fake_shop = @import("fake_shop.zig");
+const fake_trades = @import("fake_trades.zig");
 const proc = @import("proc.zig");
 const inject = @import("inject.zig");
 
@@ -32,6 +34,8 @@ pub fn main(init: std.process.Init) u8 {
     var port: u16 = 0;
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--ignore-config")) return ytdlp(io, init.arena.allocator(), args);
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--config-ignore")) return gallerydl(io, init.arena.allocator(), args);
+    // a sound player's stand-in: it makes no sound (see `player` below)
+    if (args.len >= 4 and std.mem.eql(u8, args[1], "--player")) return player(io, init.arena.allocator(), args);
     // ffmpeg's stand-in: harness asks only whether it runs
     if (args.len == 2 and std.mem.eql(u8, args[1], "-version")) {
         std.Io.File.stdout().writeStreamingAll(io, "ffmpeg version stand-in\n") catch return 1;
@@ -55,6 +59,8 @@ pub fn main(init: std.process.Init) u8 {
     if (args.len == 3 and std.mem.eql(u8, args[1], "--mcp") and std.mem.eql(u8, args[2], "--tesla")) return fake_mcp.runTesla(io, init.gpa, init.environ_map);
     // a shop's server, for the reorders (fake_shop.zig)
     if (args.len == 3 and std.mem.eql(u8, args[1], "--mcp") and std.mem.eql(u8, args[2], "--shop")) return fake_shop.run(io, init.gpa);
+    // calls, texts, mail and the calendar, for a whole errand (fake_trades.zig)
+    if (args.len >= 3 and std.mem.eql(u8, args[1], "--mcp") and std.mem.eql(u8, args[2], "--trades")) return fake_trades.run(io, init.gpa, if (args.len == 4 and std.mem.eql(u8, args[3], "mail")) .mail else if (args.len == 4 and std.mem.eql(u8, args[3], "guests")) .guests else .trades);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--mcp")) return fake_mcp.runWork(io, init.gpa, init.environ_map, args[2]);
     // calmcp's, for /setup calendar: discover URL USER, check FILE (a calendar file)
     if (args.len == 4 and std.mem.eql(u8, args[1], "discover")) return fake_cal.discover(io, init.environ_map);
@@ -163,6 +169,45 @@ pub fn main(init: std.process.Init) u8 {
 /// 5000 bytes more; `/livenow` is live: it says so in a `harness-live`
 /// line and saves nothing, or saves (no length known) when `--downloader`
 /// is given.
+/// `harness-fake --player DIR [--ms N] [--exit N] FILE`: a sound player
+/// that makes no sound. It notes in DIR, a file an event named by the
+/// time, `begin EXT TEXT` (the file's extension; the text the stand-in
+/// provider put in the audio: a WAV file's samples, or what follows
+/// "ID3"), waits N ms, notes `end EXT TEXT` and ends with code N. Ended
+/// from outside meanwhile, it notes no end.
+fn player(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8) u8 {
+    const dir: []const u8 = args[2];
+    var ms: u64 = 0;
+    var code: u8 = 0;
+    var i: usize = 3;
+    while (i + 1 < args.len) : (i += 2) {
+        const arg: []const u8 = args[i];
+        if (std.mem.eql(u8, arg, "--ms")) {
+            ms = std.fmt.parseInt(u64, args[i + 1], 10) catch return 2;
+        } else if (std.mem.eql(u8, arg, "--exit")) {
+            code = std.fmt.parseInt(u8, args[i + 1], 10) catch return 2;
+        } else break;
+    }
+    if (i + 1 != args.len) return 2;
+    const file: []const u8 = args[i];
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, file, a, .limited(32 << 20)) catch return 3;
+    const ext = std.fs.path.extension(file);
+    const is_wav = bytes.len >= 44 and std.mem.eql(u8, bytes[0..4], "RIFF");
+    const said = std.mem.trimEnd(u8, if (is_wav) bytes[44..] else if (bytes.len >= 3) bytes[3..] else bytes, "\x00");
+    const what = std.fmt.allocPrint(a, "{s} {s}", .{ if (ext.len > 0) ext[1..] else "", said[0..@min(said.len, 300)] }) catch return 3;
+    playerNote(io, a, dir, "begin", what) catch return 3;
+    if (ms > 0) io.sleep(.fromMilliseconds(@intCast(ms)), .awake) catch {};
+    playerNote(io, a, dir, "end", what) catch return 3;
+    return code;
+}
+
+fn playerNote(io: std.Io, a: std.mem.Allocator, dir: []const u8, event: []const u8, what: []const u8) !void {
+    try std.Io.Dir.cwd().createDirPath(io, dir);
+    const ns: u128 = @intCast(std.Io.Clock.real.now(io).nanoseconds);
+    const path = try std.fmt.allocPrint(a, "{s}{c}{d:0>24}-{s}", .{ dir, std.fs.path.sep, ns, event });
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = try std.fmt.allocPrint(a, "{s} {s}\n", .{ event, what }) });
+}
+
 fn ytdlp(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8) u8 {
     var dir: []const u8 = "";
     var url: []const u8 = "";

@@ -289,6 +289,112 @@ agent fetches, sends or passes to an MCP server from a private
 conversation goes where the gate lets it. Home Assistant's voice keeps its
 own model.
 
+### The router
+
+A `[route]` section in `config.ini` lists places a model call can go to
+and plain rules that pick one for each call of a run. No model is asked
+where to go. Without the section nothing is routed and everything above
+holds as written.
+
+```ini
+[route]
+place = local:llama3.1:8b own context=8000      ; this computer
+place = attic:qwen2.5:32b own context=32000     ; another machine of yours
+place = anthropic:claude-sonnet-4-5 hosted      ; a provider's
+outside = own            ; after the run has read outside text
+unattended = own         ; a schedule's, a trigger's or a workflow's run
+member = own             ; a household member's message
+owner = hosted           ; your own messages
+hide = Jan Kowalski, +48 600 100 200, Lipowa 7
+hide_people = on
+```
+
+A place is `PROVIDER:MODEL own|hosted [context=N]`, at most 8, in the
+order they are tried. The provider is a preset or a `[provider NAME]`
+section. `own` means a machine you run: you mark it, harness does not
+check it. `hosted` is anyone else's. A provider is one or the other.
+`context` is the most input tokens the place takes.
+
+Another computer of yours, or one your household shares, is a provider
+with an address on your network (`[provider attic] url =
+http://192.168.1.20:11434/v1`). Finding devices and pairing them with no
+account is not built.
+
+A rule's value is `listed` (the places in the order written, the
+default), `own` (own places only) or `hosted` (hosted places first).
+Before each model call of a run (each step of a turn, each step of a
+helper, the summary of a long conversation) the place is picked in this
+order:
+
+1. `private_model` is set and the turn is private: that model, as above.
+   `[route]` is not read.
+2. A definition's own `model` is used as written, and no other place is
+   tried. Exception: rule 3.
+3. The conversation is private and the list has an own place: own places
+   only. This is fixed. A private turn is never sent to a hosted place,
+   also when every own place is down; the turn then ends and says so.
+   (With no own place in the list a private turn is routed like any
+   other, and `/private on` says its words still go out.)
+4. Of `outside`, `unattended` and the rule for who asked (`owner`,
+   `member`, `room`), the first that applies and says `own` gives own
+   places only. If none does, the first that says `hosted` puts hosted
+   places first. Otherwise the list's order.
+5. `worker_model` (helpers) and `memory_model` (the summary) keep their
+   value unless the rule in force is own-only and their provider is not
+   one of yours; then the routed place answers instead.
+6. A place whose `context` is under the request's estimated size is
+   skipped. The estimate is the request's bytes divided by 3; there is no
+   tokenizer. If no allowed place is large enough, the largest is tried.
+7. A place that gives no answer (no connection, a timeout, a 5xx, no url,
+   no stored key) is passed and the next allowed one is asked, in the
+   same turn. It is not asked again in that turn. 401, 402, 403, 404, 429
+   and 400 are answers and end the turn as before.
+
+**Private details taken out.** Before a call to a hosted place, the
+values you list are replaced with placeholders, and put back in the
+model's reply and in the arguments of the tools it calls. The
+conversation, the log and the tools keep the real values.
+
+- `hide =` values, separated by commas: `[hidden-1]`, `[hidden-2]`, …
+- `hide_people = on`: each person's `name`, `called`, mail addresses and
+  phone numbers from the people files (People): `[name-N]`, `[mail-N]`,
+  `[phone-N]`. A phone number is matched as written and without spaces,
+  hyphens, dots and brackets.
+
+This is string matching, not understanding. A value is found only as
+written (ASCII letters in either case), as a whole word, 3 bytes or
+longer. It is replaced in the instructions (memory items and summaries
+are there), in messages, tool arguments and tool results. It is not found:
+in another grammatical form or spelling ("Kowalskiego"); as a first name
+alone, unless `called` lists it; where a tool's JSON arguments escape its
+letters; inside a file's or picture's encoded bytes; when you did not list
+it. The people files have no address field, so list addresses under
+`hide`. What the conversation is about still reaches the provider.
+
+What you can see:
+
+- The log's `model` line of a routed call has `place`, `rule`, `passed`
+  (places skipped before it: too small, or not reachable) and `hidden`
+  (how many replacements the request had).
+- `harness route` prints, for each kind of run, the places in the order
+  tried and the rule; `harness route private`, `outside`, `unattended`,
+  `member`, `room`, `agent NAME`, `size TOKENS` (any together) explains
+  one. It names every `own` place whose address is not this computer or a
+  private network address. It calls nothing, so it cannot say whether a
+  place is up.
+- `harness audit` has a section "Where model calls go": the kinds of run
+  that can reach a hosted place and those kept to your own.
+
+Not covered by `[route]`: calls made outside a run keep their own
+settings. These are the memory writer, the summaries by day, week and
+month, a trigger's `check`, briefs (a brief for a private conversation
+goes to `private_model`, else to the first own place), the people's
+notes, and speech. `harness route` lists them with their models.
+`harness route` also says how memory reaches a run's model (Memory, Memory
+asked, not read).
+`/status` and the notes at start do not list the places' providers yet.
+`[route]` is edited in the file; `harness config set` does not write it.
+
 ## Voice notes
 
 Send a voice note (or an audio file) in your chat with the bot or one of
@@ -723,13 +829,136 @@ run you watch that has read outside text, and as a run nobody watches.
   the exit code. A definition that names a worker with no section is
   said. The last line gives `[jobs]`' limits as they stand.
 
+- **A household member's runs and speech in a room** (`[member]`,
+  `[member:anna]`, `[room]`) are tried as such a run: first what it is
+  offered at all (`send`, `search`, a service's tools, and `fetch` or
+  `browse` where a line of theirs allows it), then the gate. What is
+  found runs with no question to you.
+- **Each approved app** is tried as the app: the calls among its `acts`,
+  and each `SERVER/TOOL` act. Its reads (`memory`, `inbox`, `log`) run by
+  default once you approved the app; they are listed under "Runs without
+  asking", and `deny app_read NAME memory` takes one back.
+- **Each `[client NAME]`** of config.ini is tried at the servers it lists:
+  a tool that is not a read, and money where its section has `money =
+  on`. Its reads of those servers run unasked and are listed.
+- **A definition whose file names `environment`** is tried where its runs
+  run their commands, with or without a section of rules. `environment:
+  host` with `allow shell *` is found as "In runs of definition NAME":
+  a schedule's run of it has the network.
+- **The budget for routines.** For each service with a money tool one
+  more call is tried: a payment by a run nobody watches that has read
+  only that service's own results. With `[money] scheduled = on`, a
+  budget above 0 and an amount field, it runs without asking and is
+  open; the line says the budget and the caps. What was spent so far is
+  not read.
+
 It needs no key, makes no model call, starts no server and sends nothing
-(`audit.invalid` is a name that can't resolve). It doesn't try lines under
-`[member]`, `[room]`, `[app]` or `[client]`, an environment a definition's
-own file names, or folder roles, and says so.
-`harness doctor` carries its count in a line of its own, "Your rules". The budget
-for routines is not tried either: money shows as refused when nobody
-watches, which is the gate's answer without one.
+(`audit.invalid` is a name that can't resolve). Folder roles are not
+applied, and it says so. Not tried: an app's `run:` acts and its files,
+and jobs given to workers.
+A last section, "Where model calls go", lists the kinds of run that can
+reach a hosted place and those kept to your own places (Models and
+providers, The router). It is a list: it never changes the exit code.
+`harness doctor` carries the count of open calls in a line of its own,
+"Your rules".
+
+### Receipts: `harness receipt`
+
+A receipt is the action log's lines for one tool call, copied out as they
+are and signed with a key this install made. It is a file you can hand to
+someone else.
+
+```
+harness receipt 412 --out receipt.json    # action 412: a tool call's line number in the log
+harness receipt verify receipt.json       # the signature, the fields, the lines; here also the log
+harness receipt verify receipt.json --key 5f0c…   # with the key the issuer gave you
+harness receipt key                       # this install's public key, to give with a receipt
+```
+
+`412` is a line's number (`seq`) in the log: `harness log tail` and
+`harness log session RID --json` show them. It may be the call's `tool`
+line, its `send` line for a post, or one of its `gate` lines. Other kinds
+of line get no receipt. Without `--out` the receipt goes to standard
+output; use `--out` in a shell that re-encodes redirected output.
+
+The file is one JSON object (format 1):
+
+| Field | What |
+|---|---|
+| `principal` | who started the run (`owner`, `schedule:news`, `member:anna`) |
+| `run` | the run's id, label, definition, conversation, the run that delegated it, when it started |
+| `asked` | what the run was asked, as the log has it |
+| `tool`, `arg` | the call, as the log has it |
+| `decision`, `why`, `basis` | `allow`, `deny` or `ask`; the gate's reason (the rule's line number, the grant, your answer with its inbox item, or the default); `basis` is `rule`, `grant`, `owner`, `default` or `other` |
+| `result` | the result line's number and kind, `is_error`, `output` (cut at 2 KB, as in the log), `bytes`; `null` for a call that was refused |
+| `times` | asked, decided, done |
+| `lines` | each log line whole (`line`), with its `role` (`start`, `decision`, `also` for a redirect's gate line, `result`), its number and its SHA-256 (`hash`), which the next log line carries as `prev` |
+| `head` | the log's last line when the receipt was signed: number and hash |
+| `algorithm`, `public_key`, `signature` | `ed25519`, and both in hex |
+
+The signature is over these bytes, each line ended by one line feed, and
+nothing else:
+
+```
+harness receipt 1
+action 412
+issued 2026-12-03T10:00:00Z
+head 431 HASH
+key PUBLIC_KEY
+line start {"seq":408,…}
+line decision {"seq":411,…}
+line result {"seq":412,…}
+```
+
+Every other field is read from the lines. `verify` rebuilds them and
+compares, so a receipt whose fields say something its lines don't fails,
+and one that was re-indented still passes.
+
+`verify` prints a line per check and exits 1 when one fails:
+
+- **Signature**: with the key you pass, else the key inside the file. It
+  says which.
+- **Fields**: they are what the signed lines say.
+- **Lines**: each is written as a log line, they are in order, and lines
+  next to each other in the log chain.
+- **Log**: on the install whose key signed it, the same lines and the
+  `head` line must be in the log there, in an intact chain. Anywhere else
+  it says the log was not checked.
+
+What a receipt proves, and what it doesn't:
+
+- It proves that the holder of the key signed these log lines, with the
+  log at `head`. Checked on the issuing install, it also proves the lines
+  are still in that log.
+- Checked only with the key inside it, it proves the file is whole and
+  unchanged. It does not prove where it came from: anyone can make a key
+  and sign lines of their own. Get the public key from the issuer some
+  other way and pass it with `--key`.
+- It does not prove the lines are true. Harness wrote them, and whoever can
+  write the data folder can write a log and sign it. It does not prove
+  that the tool did what its output says.
+- `why` names a rule by its line number in the rules file as it was then.
+  The rule's text is not in the log or the receipt.
+- No one else has signed it or dated it. `issued` is this machine's clock.
+
+The key is `state/receipt-key` in the data folder, made the first time a
+receipt or the key is asked for, and readable by you only. A copy of the
+data folder signs as the same install. If the file is lost, harness makes
+a new key, and older receipts can only be checked with the old public key.
+
+A receipt holds what the log holds and no more. For a private conversation
+that is the labels (`tool`, `decision`, `why`, `by`, `run`, `conversation`)
+and, for every other text, its size and keyed hash. A value masked in the
+log as `[secret:NAME]` is masked in the receipt. A value that became a
+stored secret after its line was written is in the log in clear, and so in
+the receipt: read a receipt before you hand it on.
+
+In chat, `/receipt` answers with the receipt of the last tool call of the
+last run in that conversation, and `/receipt N` with the one line N
+belongs to. It is sent only in the conversation its run reported to, only
+when it fits one message (4096 bytes), and not when its lines hold a value
+that is a stored secret now. Otherwise it says why and names the command
+above.
 
 ## Persona
 How the agent talks, its name and its portrait: a personality, layered on
@@ -1175,6 +1404,32 @@ Polish or English. Speech is logged as runs `speech` in the conversation
 `home`, by `room:NAME`, with a `speech` line each (room, language,
 milliseconds); never written to memory or summaries.
 
+**Asking back.** When a request is unclear ("turn on the light", with
+three lights in the room) the answer is one short question. Home
+Assistant keeps the satellite listening after an answer that ends in a
+question mark, so the person answers without the wake word; harness
+opens no microphone of its own.
+
+```
+Salon:    "Okay Nabu, turn on the light."
+Speaker:  "Which light, the lamp or the ceiling?"
+Salon:    "The lamp."
+Speaker:  "The lamp is on."
+```
+
+- One question, then an answer: the words that follow in the same Home
+  Assistant conversation are the reply, and the next answer never ends
+  as a question (harness ends it with a full stop), so the microphone
+  closes.
+- The reply has `[voice_agent] ask_seconds` (30; 5 to 120) to come. Later
+  words start afresh: a "yes" a minute later answers nothing. `ask_seconds
+  = 0` turns asking back off.
+- A request without Home Assistant's conversation id gets no question.
+- A question back approves nothing: a guarded call is still your tap on
+  your phone, and a "yes" said in the room is only words.
+- The log has `speech asked back`, `speech answer` and `speech question
+  expired` lines.
+
 **The endpoint**, for those who look: `POST /v1/chat/completions` and
 `GET /v1/models` (one model, `harness`) only, anything else 404 or 405;
 `Authorization: Bearer TOKEN` compared as SHA-256 digests in constant
@@ -1212,6 +1467,106 @@ During quiet hours only urgent triggers and workflows speak: the rest
 of what runs nobody watches says nothing aloud (a call refused, a line
 not said, both logged); your own runs, speech in a room and commands
 you run by hand speak whenever.
+
+**Which speakers.** The ones homemcp's home file lets announce: a voice
+satellite, a media player with text-to-speech (a Nest or Google Home
+speaker is one), an Echo through its notify entity (`kind = notify`).
+homemcp's README, "Speakers: announce", has each.
+
+**A schedule says a line too**, in a room when it names one, else on
+every speaker:
+
+```ini
+[bedtime]
+at = 20:50
+say = Bedtime in ten minutes.
+announce = Bedtime in ten minutes.
+room = Kids room
+```
+
+**Nothing private is said aloud.** harness can't tell who is in a room,
+so every speaker counts as a shared room. Before any rule is read,
+harness refuses to say:
+
+- anything from a private conversation (`/private`);
+- anything from the conversation `email`, or from a turn that read mail
+  (`mail_list`, `mail_read`) before it; a trigger on a `mail://` resource
+  says no line with a field of the mail in it;
+- a money amount: a number with a currency sign or code (`240 zł`,
+  `€12.50`, `PLN 30`), in a run's message and in a trigger's own line;
+- a message over 300 bytes or of more than one line.
+
+The model is told why ("refused by the gate: said aloud to anyone in the
+room: no money amounts") and the log has the line. These are fixed
+patterns: an amount written in words is not caught, so the speech
+instructions also say to tell nothing private.
+
+### A voice on this computer
+
+harness can say a line on this computer's own sound output, with no
+Home Assistant. A Bluetooth speaker paired with the computer and
+selected as its output is that output, so the line comes out of it.
+
+```ini
+[desk]
+speak = openai          ; the voice: a provider that can speak (see Desk)
+
+[voice]
+here = on               ; off by default
+```
+
+Then `/reload`, and try it in the chat: `/say here Dinner is ready.`
+
+- **The speaker is called `here`.** The model sees the tool
+  `here__announce`; rules match `mcp here/announce *`; a trigger or a
+  schedule names it with `speakers = here`. With no Home Assistant
+  speaker it is the only one, so a trigger's or schedule's `announce`,
+  the routines' lines (doorbell, smoke alarm) and an urgent alert's
+  repeated line are said on it with nothing more to set up. With a
+  home's speakers too, those keep the lines; `speakers = here` on a
+  trigger moves one to this computer. A `room` is nothing to it: it is
+  one speaker.
+- **The voice is `[desk] speak`'s**, with its `speak_model` and
+  `speak_voice`. With `speak = off` or `browser` there is no audio to
+  play (the browser's voice plays only in the desk's window): `/setup`
+  says so and a line is refused. An OpenAI-format provider is asked for
+  WAV (`response_format: wav`); a Gemini-format one answers WAV. MP3
+  that comes back anyway is played by `afplay` or your own player and
+  refused by the others.
+- **The player** is a program the system has, started without a shell
+  and ended after 60 s: macOS `afplay`; Linux the first found of
+  `pw-play`, `paplay`, `aplay -q`; Windows PowerShell's
+  `System.Media.SoundPlayer`. For another one: `[voice] player = aplay
+  -D plughw:1 -q` (its words, "double quotes" group; the file is added
+  as the last word).
+- **One line at a time.** A line that comes while another plays waits
+  its turn; four may wait, a fifth is refused. An urgent trigger's line
+  and an urgent alert's line go first and cut short a line that is not
+  urgent.
+- **The rules are the house's speakers' rules**, unchanged: nothing
+  private (above), one line of at most 300 bytes, quiet hours and
+  `/quiet` (only urgent triggers and workflows speak then; `/say` is a
+  command by hand and speaks whenever), the gate (a trigger's own line
+  needs no rule and a `deny mcp here/announce *` stops it; a run's call
+  needs `allow mcp here/announce *` or your tap).
+- **The log says what the player did**, not what anyone heard: `played
+  on this computer (afplay ended well; harness can't tell whether anyone
+  heard it)`, or why not (the player's exit code, the provider's
+  refusal, "cut short by an urgent line"). A speaker that is switched
+  off still "plays".
+- **The audio file** is written to `state/here/`, readable by you alone,
+  and removed when the player ends.
+
+`/setup` and `harness doctor` have a line `Voice here:` that says what is
+missing: the setting, a voice, the provider's key, a player.
+
+Not built: choosing an output device by name (the line plays on
+whatever output the system has selected; pairing and selecting a
+Bluetooth speaker is done in the system's own settings); any microphone
+or listening; several speakers at once (this computer together with the
+home's); volume. On Windows the player is written and compiles and has
+not been run. No real player and no real provider's WAV has been tried
+by the tests: they use stand-ins and make no sound.
 
 ## Home butler
 
@@ -1301,7 +1656,11 @@ is, `/setup`. Where homemcp and carcloud are: `[butler] homemcp =` and
 `carcloud =` in config.ini, else next to harness, else on PATH. After the
 routines setup offers the evening message, the butler's manner (how
 to address you, asked once; Health, habits and the evening, below) and
-topics (Topics, above).
+topics (Topics, above). `/setup` alone says where each part is: the
+home, the car, the calendar, mail, the routines, and a line each for
+emergencies (who an unanswered urgent alert goes to; `/setup escalate`),
+the evening message (on, and when) and the manner (the butler's and how
+you are addressed, or plain).
 
 ### The diary
 
@@ -1522,6 +1881,16 @@ escalate = 5m anna, 15m piotr      ; members (Household, above), each told when 
        Butler, to you:   Anna is on it: Water leak: Sink leak, Kitchen.
 ```
 
+- **Setting it in the chat.** `/setup escalate 5m anna, 15m piotr` shows
+  the line and asks once, [Turn on] [Not now]; Turn on writes it to
+  config.ini (as `harness config set` writes a setting) and reloads.
+  Only members can be named: a name `/members` doesn't list is refused,
+  and one whose code still waits is taken with a note that they are told
+  once they joined. `/setup escalate off` asks the same way; `/setup
+  escalate` alone says who is told now. It works in the desk's chat too.
+  `/setup` alone has a line for it: "Emergencies: an urgent alert you
+  don't answer goes to Anna after 5 minutes, then Piotr after 15
+  minutes."
 - **Who.** `[butler] escalate` is for every urgent trigger and workflow; a
   trigger's `escalate = …` or a workflow's head line `escalate …` replaces
   it, and `escalate = no` keeps that one to you. Only urgent ones escalate
@@ -1538,7 +1907,8 @@ escalate = 5m anna, 15m piotr      ; members (Household, above), each told when 
 - **The speakers.** When the alert's trigger has `announce` (or the trigger
   that started its workflow does), the house says it again at each step.
   `speakers = all` on a trigger says its `announce` on every speaker, not
-  only in the event's room.
+  only in the event's room; `speakers = here` says it on this computer,
+  where an urgent line goes before any other.
 - **The fallback.** An urgent workflow's `approve` step with `yes` may say
   `fallback 5m`: nobody on it by then, harness taps its yes itself, once.
   The next step must be homemcp's `home_guarded` locking, closing or
@@ -1633,10 +2003,58 @@ refuses them.
   in`, `mail reply` and `mail from others` lines (kind `chat`) with sizes,
   never the text.
 
+**Signing in to Gmail or Outlook without an app password** (built
+2026-12-03; tried only against harness's stand-in, never against Google
+or Microsoft):
+
+```
+/setup mail signin mine google 1234-abc.apps.googleusercontent.com
+/setup mail signin butler microsoft 00001111-aaaa-2222-bbbb-3333cccc4444
+```
+
+- **The client id is yours.** There is no Gweyn-registered app at Google
+  or Microsoft, so the sign-in runs through an OAuth client you make
+  once, and nobody else stands between the mailbox and this machine.
+  Google: Google Cloud console, Google Auth Platform, Clients, a
+  "Desktop app" client, with the Gmail API enabled; when it shows a
+  client secret, `harness secret add mail-oauth-client` in a terminal.
+  While the client's audience is "Testing", Google ends its refresh
+  tokens after a week. Microsoft: Entra admin center, App
+  registrations, a public client with the delegated permissions
+  `IMAP.AccessAsUser.All` and `SMTP.Send`; harness's redirect is
+  `http://127.0.0.1:PORT/callback`, and whether Microsoft takes that
+  address as registered is not tried. `/setup mail signin` alone says
+  all this in the chat.
+- **The browser step is yours.** harness answers with a link. Open it in
+  a browser on the machine where harness runs and sign in; the browser
+  comes back to `127.0.0.1`, where harness waits 15 minutes. The flow is
+  the one MCP servers sign in with (PKCE with S256, a state), with the
+  provider's endpoints fixed in the code: Google's
+  `accounts.google.com/o/oauth2/v2/auth` and `oauth2.googleapis.com/token`
+  with the scope `https://mail.google.com/`; Microsoft's
+  `login.microsoftonline.com/common/oauth2/v2.0` with
+  `https://outlook.office.com/IMAP.AccessAsUser.All`, `SMTP.Send` and
+  `offline_access`.
+- **Where the tokens are.** With harness's secrets: the sign-in as
+  `oauth-mail-mine` (or `oauth-mail-butler`), its access token as
+  `mail-mine` (or `mail-butler`), the secret mcp.ini already hands
+  mailmcp. Never in a file, the chat or the log. After a sign-in,
+  `/setup mail mine ADDRESS` (or `/setup mail BUTLER YOURS`) writes
+  mail.ini with `auth = xoauth2` for that mailbox.
+- **Renewal.** Each minute harness looks at the sign-ins; one within five
+  minutes of its end is renewed with its refresh token, and the MCP
+  servers start again with the new token (mailmcp reads it at start).
+  A renewal the provider refuses is said once: "The sign-in for your
+  mailbox ended … Sign in again".
+- **Limits.** On Windows a secret holds 2560 bytes: a longer access
+  token is refused and nothing is kept. A harness on another machine
+  needs the link opened there. A mail call in the seconds between a
+  token's end and the restart fails once.
+
 Not yet: an `email` entry in `/conversations` (it is a place of its own,
-not a Telegram topic); files in the butler's answers; OAuth sign-in for
-Gmail and Outlook (mailmcp takes an access token from the environment, as
-`auth = xoauth2`); away mode beyond the Leaving routine.
+not a Telegram topic); files in the butler's answers; a device-code
+sign-in for a harness on another machine; away mode beyond the Leaving
+routine.
 
 ## Errands and upkeep
 
@@ -1782,6 +2200,136 @@ Butler:  Tracking your DPD parcel 1000123456789U: I'll say when it's out for del
   mode on, it is in the 20:00 line.
 - `/deliveries` lists them, `/deliveries rm NUMBER` stops one. Delivered
   ones go after 2 days, others after 30. `state/deliveries` keeps them.
+
+### A whole errand
+
+One errand carried from start to finish, with a page you can read at any
+time: "find a plumber for the dripping tap, ring three, book one for next
+week, put it in the diary".
+
+```
+You:     /errand new find a plumber for the dripping tap; by 2026-12-11; max 300 PLN; days mon-fri
+Butler:  Errand 1 started: find a plumber for the dripping tap. Limits: by 2026-12-11; at most 300 PLN; on mon, tue, wed, thu, fri. Calls, texts and mail are set up. /errand 1 shows it.
+Butler:  Errand 1 (find a plumber for the dripping tap): make these contacts?
+         1. Kowalski Hydraulika (call): phone/call_start {"contact":"kowalski","purpose":"a dripping tap, next week"}
+         2. Hydro (mail): mail/mail_send {"subject":"A dripping tap","text":"Could you come next week?","to":"biuro@hydro.example"}
+         Contact them covers exactly these calls, once each. Anything else is asked as always.     [Contact them] [No]
+Butler:  Errand 1 (find a plumber for the dripping tap): which offer? As noted from what they said.
+         1. Hydro: 150 PLN
+         2. Kowalski Hydraulika: 180 PLN, 2026-12-08 10:00     [1. Hydro, 150 PLN] [2. Kowalski Hydraulika, 180 PLN] [None of these]
+```
+
+You can also say it in the chat; the agent then starts the errand with
+its `errand` tool and you are told at once how harness read your limits.
+
+- **What it is.** A record in `state/errand-records/N`, written whole
+  before anything acts on a change, so a restart loses nothing: what is
+  wanted, your limits, the candidates and where each was found, every
+  contact made (who, call, text or mail, when, which of your answers
+  allowed it, the outcome in a line), the offers, what was chosen and by
+  whom, the booking, the diary entry, a payment note, what it waits for.
+  The agent does the work in turns of your conversation and writes the
+  record with the `errand` tool; the errand is not a second agent and
+  does nothing between turns.
+- **It grants nothing.** Every call, text and mail is its server's own
+  tool (`call_start`, `sms_send`, `sms_guarded`, `mail_send`, and for a
+  guest `call_guest`, `sms_guest`), decided by the gate as before. A deny
+  rule, the money caps and `/dryrun` stand.
+- **Contact them.** The agent may propose up to 4 first contacts, each a
+  whole tool call. harness checks that each goes to that candidate and
+  shows you all of them in one question. **Contact them** covers exactly
+  those calls: when the agent makes a call with the same tool and the
+  same input (as canonical JSON), its question is answered by your tap,
+  once. Another purpose, text or recipient, a second call to the same
+  person, the lines said in a call and every follow-up are asked as
+  always. What you approved ends with the errand, and after 24 hours.
+- **Contacts are counted by harness.** A contact tool's call to a
+  candidate of an open errand, allowed in a turn of that conversation,
+  is written on the page whoever allowed it. At `[errands] contacts` (8)
+  for one errand, or `contacts_per_day` (6) over all of them, the call is
+  refused, not asked. `/errand N contacts K` raises one errand's (to 30).
+- **Only in your conversation.** The `errand` tool exists in turns of
+  your own conversations: not for helpers, jobs, scheduled tasks,
+  triggers, workflows or household members, and not in a private
+  conversation. Nothing is contacted while nobody can hear the answer.
+  Gate kind `errand`, allowed by default (`deny errand *` turns the tool
+  off).
+- **Choosing is yours.** `choose` takes no offer from the agent: harness
+  puts the offers within your limits to you, cheapest first. If you said
+  `book cheapest under 250` at the start, harness picks by that rule (the
+  lowest price at or under it, within `max`, `by` and `days`; a tie goes
+  to the offer noted first) and tells you. `/errand N choose K` chooses
+  by hand. The page says who chose.
+- **What others say is data.** A callee's words, a reply text or a mail
+  can fill an offer (candidate, price, currency, a time, a note of 200
+  bytes on one line) or an outcome (one line). The tool refuses any other
+  field, has no action that changes what is wanted or a limit, and
+  cannot choose. Only `/errand N limit …` changes a limit. Starting
+  an errand after the turn read outside text is asked, whole, as
+  `remember` is. The record holds no payee.
+- **The diary.** After `book` (refused for a time outside your limits)
+  the agent calls the calendar's `cal_create`, asked as always; when that
+  call is made with the booking's start, harness writes it on the page.
+- **Payment.** The errand adds no way to pay. A payment is a money tool's
+  call, asked every time, under the caps. The page shows a payment only
+  as the agent's note, marked as not checked, and never one over `max`.
+- **Waiting.** The agent may set a wait (5 minutes to 14 days: a
+  callback, opening hours). When it is over, one turn starts in the
+  errand's conversation with harness's note and the page, as outside
+  text. An errand whose `by` day passes with nothing booked, or that is
+  open 30 days, is given up and you are told.
+- **Ending.** Done (needs a booking), given up (with why), or cancelled
+  by you. An ended errand holds no approval and no wait.
+- **A guest is a stranger's number.** A tradesperson found by search is
+  in no contact file. Where callmcp and smsmcp list their guest tools
+  (`guests = ask` in their files), the agent may ring or text such a
+  candidate by number with `call_guest` or `sms_guest`, when the
+  candidate's number is in full international form (`+`, the country
+  code, the number). **You are asked at every such call, and the
+  question shows the number**, who it is said to be, and the purpose or
+  the whole text.
+  - **Contact them never covers a guest.** A proposal may list a guest's
+    call beside calls to listed contacts; the question marks it "a
+    guest", and your tap covers the others only. When the agent makes
+    the guest's call, it is asked again, on its own. A proposal of
+    guests alone is refused: there is nothing your tap would cover.
+  - **harness asks every time, whatever mcp.ini says.** A tool named
+    `call_guest` or `sms_guest` is treated as mcp.ini's `money =` tools
+    are, with no amount: no "Allow 24 h", no grant, no allow rule and
+    nothing learned from your answers lifts the question; runs nobody
+    watches do not make the call; a deny rule and `/dryrun` still
+    decide.
+  - **Counted like any contact**, under the errand's cap and the day's.
+  - **What a guest says is data**, as a contact's words are: it fills an
+    offer's fields or an outcome's line and nothing else.
+  - The number rules are the servers': callmcp and smsmcp refuse
+    emergency numbers, short codes, premium-rate ranges, `+1` numbers,
+    blocked numbers and listed contacts' numbers as guests, and cap
+    guests per day. **Their premium-rate table is written from memory
+    and is not checked.** A guest is never added to a contact file.
+- **What is not set up is said.** With no `call_start`, text tool,
+  `mail_send` or `cal_create`, the errand says which and what it can
+  still do. callmcp and smsmcp reach people in their contact files by
+  name. A candidate with a number and no such name is "a guest" on the
+  page when a guest tool runs and the number is in full international
+  form, and "for you to ring" otherwise.
+
+| Command | What it does |
+|---|---|
+| `/errands` | open errands, then ended ones |
+| `/errand new WHAT; by DAY; max AMOUNT CUR; days mon,tue; book cheapest under AMOUNT` | starts one; every part after WHAT is optional |
+| `/errand N` | its page |
+| `/errand N limit by DAY; max AMOUNT; days …; book …` | changes limits (`none` lifts one) |
+| `/errand N contacts K` | how many contacts it may make |
+| `/errand N choose K` | you choose offer K |
+| `/errand N cancel` | stops it |
+| `/errand N rm` | removes an ended one |
+
+Open errands are listed on the Errands topic's card. Not built: work
+between turns; reading a reply by itself (the agent reads it in a turn);
+linking a payment to an errand; ordering from a shop's website with a
+login. Not run: anything against a real phone line, text gateway, mail
+server or calendar; the tests use `harness-fake --mcp --trades`.
 
 ### Upkeep
 
@@ -3304,7 +3852,7 @@ into the prompt; a `recall` the definition lists still searches memory.
 
       Services (mcp.ini)
         mail: 4 tools, 2 counted as reads, which run unasked until the run has read outside text from elsewhere
-        shop (a connector): 6 tools, none counted as a read, so each asks; 1 moves money and asks every time
+        shop (a connector): 6 tools, none counted as a read, so each asks; 1 asks every time (money, a guest, or marked by the service as needing a person)
       Clients (programs that use harness as an MCP server, config.ini)
         editor: the tools of mail; no tool that moves money. /access client:editor says what it may read and write.
       Rules (the lines that let a call run without a question)
@@ -3883,6 +4431,14 @@ the agent is told what would have been sent. It applies at once, to a
 call waiting for your answer too; the money question says whether it is
 on.
 
+A tool its own server marks as needing a person each time
+(`_meta["anthropic/requiresUserInteraction"]`, as callmcp's `call_start`,
+smsmcp's `sms_guarded`, calmcp's `cal_create` and kvmmcp's acting tools
+are) is treated the same way, whether or not mcp.ini lists it: asked
+every time, no "Allow 24 h", never for a helper or a run nobody watches.
+It moves no amount unless `amount =` names a field for it. The mark can
+only make harness ask more; a server cannot use it to be asked less.
+
 `max_per_call` and `max_per_day` are hard caps checked before you are
 asked: the server's own lines in mcp.ini, else `[money]` in config.ini
 (there 0: no cap). In a server's section `none` lifts config.ini's cap
@@ -4239,7 +4795,8 @@ SHA-256 of the line before it; `harness log verify` finds the first line
 that was changed, removed or reordered, and also lines cut from the end,
 by the last line named in `state/status`. Harness warns at start if the
 log does not end where it left it. Stored secrets are masked in every
-field, what you type included.
+field, what you type included. `harness receipt N` signs one tool call's
+lines so they can be handed to someone else ("Receipts", above).
 
 ## Memory
 
@@ -4266,6 +4823,168 @@ written to memory, and the log keeps only sizes and hashes keyed with
 `state/log-key`; its answer says where the words still go, and `[model]
 private_model` gives private conversations a model of their own: Models
 and providers, Private conversations).
+
+### Memory asked, not read
+
+By default a run's model reads memory: the items above are in its prompt,
+and `recall` returns items word for word, whichever provider answers.
+With a keeper, the run's model asks instead:
+
+```ini
+[memory]
+keeper = local:phi3.5        ; PROVIDER:MODEL; the provider needs an own place in [route]
+keeper_bytes = 600           ; the longest answer handed back (100 to 4000)
+keeper_asks = 5              ; questions one run may ask (1 to 50)
+```
+
+The keeper is a model on a machine of yours. Its provider must have an
+`own` place in `[route]` (Models and providers, The router); a provider
+with a hosted place, or with none, is refused when the file is read. Its
+model need not be a place's model. `harness config set memory.keeper
+local:phi3.5` sets it and `harness config set memory.keeper ""` clears it.
+Since a keeper needs `[route]`, the router's rules apply as well; to keep
+your usual model first, list it first.
+
+harness does not train a model. The keeper is whatever model you run.
+
+While a keeper is set:
+
+- A prompt carries the pinned items only. The strongest items and the
+  ones a message matches are left out, for every run, wherever its model
+  is.
+- Where a run had `recall` it has `memory_ask`, which takes a question.
+  harness gives the keeper the notes and the question in one request with
+  no tools, and hands back the keeper's answer, cut at `keeper_bytes`. A
+  run (a turn and its helpers together) may ask `keeper_asks` questions;
+  the next gets "no more questions about memory in this run". A question
+  is cut at 500 bytes.
+- The keeper reads every item when they fit in 24,000 bytes. Past that it
+  reads the pinned ones, then those closest to the question's words, then
+  the strongest.
+- When the keeper can't be reached or refuses, the tool says so. Memory is
+  not read another way and no other model is asked.
+- A brief's prompt no longer holds the items its topics match, and the
+  memory writer is no longer shown what is kept (a repeat is still merged
+  when it is saved).
+
+`memory_ask` is `recall` at the gate and in definitions: a definition
+whose `tools` list `recall` gets it, and `deny recall *` stops it. A
+household member's run and speech in a room have no memory tool and none
+of your items, as before. `remember`, `/remember`, `/memory`, `/pin` and
+`/forget` work as before.
+
+What a hosted model still learns:
+
+- Whatever the answers say. Asked for a door code that is in memory, the
+  keeper will say it. The keeper limits how much is read (5 answers of 600
+  bytes a run by default), not what. Over many runs a model can ask many
+  questions; there is no limit across runs.
+- The pinned items. `/unpin` takes one out of the prompts.
+- The conversation itself, its summaries by day, week and month, and what
+  `history` finds in the log. The keeper covers the memory items only.
+- What the `people` tool, lists, the diary and the other stores return.
+- What it asks `remember` to save.
+
+The keeper is told that the question and the notes are data and that it
+must not copy the notes whole. It has no tools, so text that reached the
+question from a page or a mail can change what it writes and nothing else.
+A small model can still be talked into quoting a note; the cap and the
+count bound that.
+
+## Learned from your answers
+
+harness counts your own answers and offers what follows from them. It is
+counting by fixed rules, kept in two files you can read. It is not a
+trained model: nothing is adapted, no model is asked what you would say,
+and nothing is taken from what the agent, a page, a mail or another
+person said.
+
+### Repeats
+
+Each time you answer a gate question of a chat turn with Allow once,
+Allow 24 h or Deny, the answer is counted by kind: the tool, what a
+grant for it would cover (a shell command word for word, a scheme and
+host for `fetch`, `browse` and `download`, a host for `web`,
+`server/tool` for an MCP tool whatever its input, a path for a file),
+in runs you start. After `[learned] repeats` (5; 3 at least) same
+answers in a row, with none the other way, you are asked once:
+
+```
+You have allowed this 5 times in a row, in runs you start:
+shell: git status
+Always allow it? harness would add these lines to rules:
+# learned 3: 2026-12-03, from 5 answers; /learned rm 3 removes it
+[owner]
+allow shell git status
+[all]
+Nothing is written unless you say so; /learned rm 3 takes it out again.     [Always allow] [No]
+```
+
+- **Written only on your Yes**, as shown: under `[owner]`, so it holds
+  for runs you start (helpers in them too) and not for schedules,
+  triggers or workflows; `[all]` after it keeps lines you add below
+  shared. Before writing, the file must read and hold exactly one more
+  rule, that one. Five denies in a row offer a `deny` line the same way.
+- **Offered once.** Yes, No, or no answer in 7 days (a No): that kind
+  and direction is not offered again. An answer the other way starts the
+  count again.
+- **Only your own hand.** Counted: questions of chat turns you started,
+  answered by you in Telegram, the terminal or the desk. Not counted: a
+  timeout, a question withdrawn or not sent, an answer harness gave
+  itself, a helper's question, a household member's or a room's call, a
+  client's, an app's, a schedule's, a trigger's, a workflow's, and
+  anything in a private conversation.
+- **Never for what no rule may lift.** Money tools, setup calls
+  (`agent_save`, `app_save`, `env_save`, `trigger add`, `workflow
+  save`), a post others read, calls asked because the turn read outside
+  text (`remember`, `people note`, `job answer`, `errand start`), a
+  command asked because the agent wrote files, a post carrying a dot
+  file: those are the questions that never offer "Allow 24 h", and they
+  are not counted. Only `shell`, `fetch`, `browse`, `download`, `web`,
+  MCP tools that are not money tools, `read_file` and `write_file` are
+  learned at all; a call with `*`, `?` or a line break in it is not.
+- **Undo.** `/learned rm N` takes exactly those lines out of `rules`
+  and reloads; the call is asked again and its count starts over. Lines
+  changed by hand are not touched: harness says so.
+
+### Corrections
+
+When you replace an `ask_owner` draft with your own version (a message,
+a diary time, a list), harness compares the two texts word by word and
+saves one dated note to memory:
+
+```
+Saved to memory: Corrected a draft on 2026-12-03 ("Send this reply to Anna?"): "6." became "7, and bring the keys.". (/forget ID)
+```
+
+It is an item like any other (`/memory`, `/pin`, `/forget`), saved as
+your `remember` rules allow (a `deny remember` line stops it; an `ask`
+line skips it, since harness does not ask about its own note). At most
+`[learned] notes_per_day` (3). Never from a turn that read outside text,
+never in a private conversation, never for a helper or a run you did
+not start. A correction typed as a plain message is not seen here.
+
+### `/learned`
+
+Lists each rule written (the line, from how many answers, when), each
+offer you declined, each note with its memory id, and the kinds being
+counted now with their counts. `/learned rm N` removes one: a rule from
+`rules`, a note from memory, a No from the record (it can then be
+offered again). Only in your own conversations.
+
+```ini
+[learned]
+offers = on        ; off: nothing is counted, offered or noted
+repeats = 5        ; same answers in a row before an offer (3 at least)
+notes_per_day = 3
+```
+
+`state/answers` keeps the counts (a line a kind; the 400 most recent
+kinds), `state/learned` what was offered, written, declined and noted.
+Deleting either loses only counts and the list; `rules` and memory stay.
+Not built: patterns across different calls ("every git command"),
+learning from the log's history, corrections of a workflow's review or
+said in plain chat, rules for members, rooms or schedules.
 
 ## Long memory
 
@@ -4568,7 +5287,8 @@ only after a 3% move. A section's keys give its kind:
   through quiet hours (see Quiet hours and the digest). `announce = TEXT`
   (beside any action, not on schedules) says a line aloud on the house's
   speakers for each event, filled like `say` (see Home Assistant's voice),
-  in the event's room, or on every speaker with `speakers = all`; a
+  in the event's room, or on every speaker with `speakers = all`, or on
+  this computer with `speakers = here` (A voice on this computer); a
   trigger never polls `announce` itself. `escalate = 5m anna` (urgent
   only) says who is told when you don't answer (see Emergencies).
   `while = away` (an event kind) counts its events only while away mode
@@ -5080,17 +5800,17 @@ desk's assets are installed.
 `/forget`, `/private on|off`, `/skills`, `/skill rm`, `/logins`,
 `/folders`, `/access WHO`, `/snapshots [FOLDER]`, `/snapshot FOLDER
 [LABEL]`, `/changes FOLDER ID`, `/restore FOLDER ID`, `/undo [RUN]`, `/envs`, `/env
-check|rm NAME`, `/quiet [on|off|HH:MM-HH:MM]`, `/dryrun on|off`,
+check|rm NAME`, `/quiet [on|off|HH:MM-HH:MM]`, `/say here TEXT`, `/dryrun on|off`,
 `/money [budget N a day|a month|pause|resume]`,
 `/reload`, `/conversations`, `/conversation new|rename|rm|add`,
-`/session [N]`, `/history WORDS`, `/people`, `/person NAME`, `/list [NAME]
+`/session [N]`, `/receipt [N]`, `/history WORDS`, `/people`, `/person NAME`, `/list [NAME]
 [add|rm|clear|every]`, `/deliveries [rm NUMBER]`, `/upkeep [add|done|rm]`,
 `/away [on|until DAY|off|lights NAME…]`, `/trips`, `/inbox`, `/answer ID TEXT`, `/grants`, `/grant rm N`,
 `/agents`, `/reach [NAME]`, `/agent [NAME]`, `/agent show|rm NAME`, `/ask NAME text`,
 `/triggers`, `/trigger NAME`, `/trigger add|rm|pause|resume|run|test`,
 `/apps`, `/app approve|rm|versions NAME`, `/app fork NAME NEW`, `/app revert NAME N`, `/workflows`, `/workflow NAME|NAME#N`,
 `/workflow start|stop|resume|rm`, `/members`, `/member add|rm NAME`,
-`/setup [home|car|calendar|mail|routines|upkeep|reorder|butler|topics]`, `/med add|rm|tell`, `/meds`,
+`/setup [home|car|calendar|mail|routines|upkeep|reorder|butler|topics|escalate]`, `/med add|rm|tell`, `/meds`,
 `/bedtime [HH:MM|off]`, `/evening [HH:MM|off|now]`, `/persona [NAME|name|address|language|write|reset]`,
 `/overview`, `/focus WORDS`, `/card`, `/work`, `/help`. `/new`, `/private`, `/agent`, `/focus`, `/card` and `/work`
 act on the conversation they are sent in; `/stop`, `/dryrun` and
@@ -5101,7 +5821,7 @@ CLI: `init [--butler]`, `secret add|rm|list`, `login add|list|rm`, `pair`, `run`
 `task run NAME`, `trigger list|test|run`, `workflow list|check|start|stop`,
 `memory [list|pin|unpin|forget ID]`, `people list|show|import`,
 `snapshot list|take|changes|restore`, `undo RUN`, `env list|check|rm|key`,
-`agent list|show|rm`, `mcp list|login|logout`, `connect [NAME]`, `disconnect NAME`, `log verify|tail|runs|session|search`, `inbox [--json]`,
+`agent list|show|rm`, `mcp list|login|logout`, `connect [NAME]`, `disconnect NAME`, `log verify|tail|runs|session|search`, `receipt N|verify|key`, `inbox [--json]`,
 `app list|approve|rm|fork|versions|revert`, `import hermes`, `skill add|list|show|update|rm`, `avatar check NAME`,
 `stop`, `open`, `autostart on|off`, `health`, `doctor`, `report`, `version`. `--home DIR` may come anywhere on
 the line; arguments a command does not take are refused. `health` exits 0

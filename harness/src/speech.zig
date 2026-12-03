@@ -372,8 +372,56 @@ pub const instructions =
     \\You are the home's voice assistant. What you answer is spoken by a speaker in a room of the house to whoever is there: someone of the household, a guest or a child; you can't tell who. You can read the home's devices and switch lights, plugs, heating and blinds when asked, and search the web.
     \\Answer in one or two short sentences, plain words for the ear: no lists, no markdown, no symbols, numbers with their units ("21 degrees"). After a change, say what the device reports.
     \\Some actions (locks, the garage, the alarm, valves, anything that costs money, anything else the owner keeps) need the owner: when a call waits for the owner, they got a question on their phone. Then say so in one short sentence and don't try another way around it. A yes said in the room approves nothing.
+    \\When you can't tell what is meant (which device, which room), ask one short question and end your answer with it: the person's next words are the answer. Ask once; never answer an answer with another question.
     \\You can't see the owner's files, memory or conversations, and you can't change harness's settings. Tell nothing private of the owner's.
 ;
+
+/// The marks a spoken answer ends with when it is a question: Home
+/// Assistant keeps the satellite listening after one (`?`, the Greek
+/// question mark and `;`, the full-width `？`).
+const question_marks = [_][]const u8{ "?", "？", "\u{37e}", ";" };
+
+fn questionMark(s: []const u8) ?[]const u8 {
+    for (question_marks) |m| if (std.mem.endsWith(u8, s, m)) return m;
+    return null;
+}
+
+/// Whether what is spoken ends as a question.
+pub fn endsAsQuestion(words: []const u8) bool {
+    return questionMark(std.mem.trimEnd(u8, words, " \t\r\n\"')")) != null;
+}
+
+/// `words` ending as a statement: its closing question marks replaced by a
+/// full stop, so nothing keeps listening after it.
+pub fn closed(a: std.mem.Allocator, words: []const u8) ![]const u8 {
+    var s = std.mem.trimEnd(u8, words, " \t\r\n\"')");
+    var wide = false;
+    var cut = false;
+    while (questionMark(s)) |m| {
+        wide = wide or m.len == 3;
+        s = std.mem.trimEnd(u8, s[0 .. s.len - m.len], " ");
+        cut = true;
+    }
+    if (!cut) return a.dupe(u8, std.mem.trimEnd(u8, words, " \t\r\n"));
+    return std.fmt.allocPrint(a, "{s}{s}", .{ s, if (wide) "。" else "." });
+}
+
+/// The last sentence of `words` (what was asked), at most 160 bytes.
+pub fn lastQuestion(words: []const u8) []const u8 {
+    const s = std.mem.trim(u8, words, " \t\r\n");
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i + 2 < s.len) : (i += 1) {
+        if ((s[i] == '.' or s[i] == '!' or s[i] == '?') and s[i + 1] == ' ') start = i + 2;
+    }
+    var q = s[start..];
+    if (q.len > 160) {
+        var from = q.len - 160;
+        while (from < q.len and (q[from] & 0xC0) == 0x80) from += 1;
+        q = q[from..];
+    }
+    return q;
+}
 
 /// What the context block says of where speech comes from.
 pub fn contextNote(a: std.mem.Allocator, room: []const u8, language: []const u8) ![]const u8 {
@@ -400,7 +448,54 @@ pub const Contexts = struct {
     gpa: std.mem.Allocator,
     items: std.ArrayList(*Entry) = .empty,
 
-    pub const Entry = struct { id: []u8, conv: agent.Conversation, used_s: i64 };
+    pub const Entry = struct {
+        id: []u8,
+        conv: agent.Conversation,
+        used_s: i64,
+        /// The question harness asked back last (owned); "": none waits.
+        asked: []u8 = &.{},
+        asked_s: i64 = 0,
+    };
+
+    /// What the words now said are to a question asked back.
+    pub const Asked = union(enum) {
+        /// No question waits in this conversation.
+        none,
+        /// The question's time is over: the context was dropped.
+        late,
+        /// The answer to this question (in the caller's allocator).
+        answer: []const u8,
+    };
+
+    /// Notes that `asked` was asked back in conversation `id` at `now_s`.
+    pub fn noteAsked(c: *Contexts, id: []const u8, asked: []const u8, now_s: i64) void {
+        const e = c.find(id) orelse return;
+        const owned = c.gpa.dupe(u8, asked) catch return;
+        c.gpa.free(e.asked);
+        e.asked = owned;
+        e.asked_s = now_s;
+    }
+
+    /// The question that waits in `id`, taken (it waits no longer): the
+    /// words now said answer it when they come within `limit_s`; later,
+    /// the conversation's context is dropped and they start afresh.
+    pub fn takeAsked(c: *Contexts, a: std.mem.Allocator, id: []const u8, now_s: i64, limit_s: i64) Asked {
+        const e = c.find(id) orelse return .none;
+        if (e.asked.len == 0) return .none;
+        if (now_s - e.asked_s > limit_s) {
+            for (c.items.items, 0..) |x, i| if (x == e) {
+                _ = c.items.orderedRemove(i);
+                break;
+            };
+            c.free(e);
+            return .late;
+        }
+        const q = a.dupe(u8, e.asked) catch "";
+        c.gpa.free(e.asked);
+        e.asked = &.{};
+        if (q.len == 0) return .none;
+        return .{ .answer = q };
+    }
 
     pub fn init(gpa: std.mem.Allocator) Contexts {
         return .{ .gpa = gpa };
@@ -413,6 +508,7 @@ pub const Contexts = struct {
 
     fn free(c: *Contexts, e: *Entry) void {
         e.conv.deinit();
+        c.gpa.free(e.asked);
         c.gpa.free(e.id);
         c.gpa.destroy(e);
     }
@@ -604,4 +700,35 @@ test "a_long_answer_without_spaces_is_cut_between_letters" {
     try t.expect(long.len > max_spoken / 2 and long.len <= max_spoken);
     try t.expect(std.mem.endsWith(u8, long, "…"));
     try t.expect(std.unicode.utf8ValidateSlice(long));
+}
+
+test "a_question_back_is_one_and_in_time" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try t.expect(endsAsQuestion("Which light?"));
+    try t.expect(endsAsQuestion("Która lampa? "));
+    try t.expect(endsAsQuestion("どの部屋ですか？"));
+    try t.expect(!endsAsQuestion("The lamp is on."));
+    try t.expect(!endsAsQuestion("Did you mean the lamp? I turned it on."));
+    try t.expectEqualStrings("Which light.", try closed(a, "Which light?"));
+    try t.expectEqualStrings("The lamp is on. Anything else.", try closed(a, "The lamp is on. Anything else?? "));
+    try t.expectEqualStrings("どの部屋ですか。", try closed(a, "どの部屋ですか？"));
+    try t.expectEqualStrings("Done.", try closed(a, "Done."));
+    try t.expectEqualStrings("Which light?", lastQuestion("I can do that. Which light?"));
+    var c: Contexts = .init(t.allocator);
+    defer c.deinit();
+    _ = try c.get("k1", 1000);
+    try t.expectEqual(Contexts.Asked.none, c.takeAsked(a, "k1", 1005, 30));
+    c.noteAsked("k1", "Which light?", 1010);
+    // in time: the question, once
+    try t.expectEqualStrings("Which light?", c.takeAsked(a, "k1", 1040, 30).answer);
+    try t.expectEqual(Contexts.Asked.none, c.takeAsked(a, "k1", 1041, 30));
+    // late: the context starts fresh
+    c.noteAsked("k1", "Which room?", 1050);
+    try t.expectEqual(Contexts.Asked.late, c.takeAsked(a, "k1", 1081, 30));
+    try t.expect(c.find("k1") == null);
+    // a conversation nobody asked in
+    try t.expectEqual(Contexts.Asked.none, c.takeAsked(a, "k9", 1081, 30));
+    try t.expect(std.mem.indexOf(u8, instructions, "ask one short question") != null);
 }

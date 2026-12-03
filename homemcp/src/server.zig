@@ -343,7 +343,7 @@ pub const Server = struct {
     fn announceTool(s: *Server, a: Allocator, id: []const u8, args: ?jv.Value) !void {
         var buf: [64]usize = undefined;
         const all = s.cfg.speakers(&buf);
-        if (all.len == 0) return s.text(a, id, "no speaker may announce: allow = announce on a satellite or a media player in the home file", true);
+        if (all.len == 0) return s.text(a, id, "no speaker may announce: allow = announce on a satellite, a media player or a notify speaker in the home file", true);
         const message = std.mem.trim(u8, jv.str(jv.get(args, "message")) orelse "", " \t");
         var chosen: std.ArrayList(usize) = .empty;
         var lead: []const u8 = "";
@@ -419,6 +419,12 @@ pub const Server = struct {
                 const line = if (took) try std.fmt.allocPrint(a, "done: said on {s}; it is playing", .{where}) else try std.fmt.allocPrint(a, "sent to {s}, but it has not confirmed within {d} s: it says {s}", .{ where, confirm_ms / 1000, last });
                 try parts.appendSlice(a, line);
                 s.writeLog(a, "announce", d, "announce", null, message, if (took) "done" else "unconfirmed", line) catch {};
+            } else if (d.kind == .notify) {
+                // a notify entity's state is when a message was last sent,
+                // not what the speaker did
+                const line = try std.fmt.allocPrint(a, "sent to {s}: Home Assistant can't tell whether it spoke", .{where});
+                try parts.appendSlice(a, line);
+                s.writeLog(a, "announce", d, "announce", null, message, "unconfirmed", line) catch {};
             } else {
                 const line = try std.fmt.allocPrint(a, "done: said on {s}", .{where});
                 try parts.appendSlice(a, line);
@@ -1165,4 +1171,52 @@ test "smoke_and_co_are_watched_only" {
     try waitWrote(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/updated\",\"params\":{\"uri\":\"home://device/kitchen_smoke_alarm\"}}", 1, 5000);
     try s.handleLine("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"resources/read\",\"params\":{\"uri\":\"home://device/kitchen_smoke_alarm\"}}");
     try waitWrote(&s, "\\\"kind\\\":\\\"smoke\\\",\\\"from\\\":\\\"clear\\\",\\\"to\\\":\\\"ALARM\\\"", 1, 1000);
+}
+
+test "an_echo_is_sent_a_message_through_its_notify_entity" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const sim = try @import("sim.zig").HaSim.start(std.heap.page_allocator, io, 0, "sim-token");
+    defer sim.stop();
+    sim.addEcho();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const log_path = try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(io, ".", a), "actions.jsonl" });
+    var d: config.Diag = .{};
+    const cfg = try config.parse(a, try std.fmt.allocPrint(a,
+        \\[home]
+        \\hub = homeassistant
+        \\url = http://127.0.0.1:{d}
+        \\log = {s}
+        \\[device study_echo]
+        \\id = notify.study_echo_announce
+        \\kind = notify
+        \\room = Study
+        \\allow = announce
+    , .{ sim.port, log_path }), &d);
+    const hub = try hub_mod.Hub.start(gpa, io, &cfg, .{ .ha_token = "sim-token" });
+    defer hub.stop();
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    var s = try Server.init(gpa, io, &cfg, hub);
+    defer s.deinit();
+    s.captured = &out;
+    s.clock_ms = 1_000_000;
+    // Home Assistant's notify.send_message; what the Echo did can't be read back
+    try s.handleLine(try callLine(a, 2, "announce", "{\"speaker\":\"study_echo\",\"message\":\"Dinner is ready.\"}"));
+    try std.testing.expectEqualStrings("sent to study_echo (Study): Home Assistant can't tell whether it spoke", try answerOf(&s, a, 2));
+    try std.testing.expect(std.mem.indexOf(u8, try sim.announced(a), "notify.study_echo_announce: Dinner is ready.") != null);
+    // the same rules as every speaker: text only, the rate limit
+    try s.handleLine(try callLine(a, 3, "announce", "{\"speaker\":\"study_echo\",\"message\":\"<speak>hi</speak>\"}"));
+    try std.testing.expectEqualStrings("text only: no < or > (no markup, no sound files)", try answerOf(&s, a, 3));
+    try s.handleLine(try callLine(a, 4, "announce", "{\"room\":\"study\",\"message\":\"Again.\"}"));
+    try std.testing.expectEqualStrings("nothing was said: study_echo spoke less than 10 s ago", try answerOf(&s, a, 4));
+    // it only speaks
+    try s.handleLine(try callLine(a, 5, "home_set", "{\"device\":\"study_echo\",\"action\":\"on\"}"));
+    try std.testing.expect(std.mem.indexOf(u8, try answerOf(&s, a, 5), "study_echo") != null);
+    const log = try std.Io.Dir.cwd().readFileAlloc(io, log_path, a, .unlimited);
+    try std.testing.expect(std.mem.indexOf(u8, log, "\"tool\":\"announce\",\"device\":\"study_echo\",\"id\":\"notify.study_echo_announce\",\"action\":\"announce\",\"value\":\"Dinner is ready.\",\"result\":\"unconfirmed\"") != null);
 }

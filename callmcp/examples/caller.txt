@@ -1,0 +1,5 @@
+# What a caller does, for scripts/sipd.py --in-script: one line for each
+# thing callmcp says. See the top of that script for the words in brackets.
+(silence)
+This is the bistro. Your table on Thursday is confirmed.
+(silence)

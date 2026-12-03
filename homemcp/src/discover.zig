@@ -27,6 +27,9 @@ pub const Reason = enum {
     setting,
     hidden,
     unsupported,
+    /// A notify entity (an Echo's Announce or Speak): never written as a
+    /// speaker; the owner adds it by hand.
+    notify,
     unknown,
 
     fn header(r: Reason) []const u8 {
@@ -36,6 +39,7 @@ pub const Reason = enum {
             .setting => "settings and diagnostics of devices (a child lock, a LED, a firmware update): not things to switch",
             .hidden => "hidden in Home Assistant",
             .unsupported => "not supported by Zigbee2MQTT",
+            .notify => "notify entities (an Echo's Announce): to let one speak, add it by hand as kind = notify with allow = announce",
             .unknown => "kinds homemcp doesn't know (a light, switch or sensor among them can be added by hand)",
         };
     }
@@ -47,6 +51,7 @@ pub const Reason = enum {
             .setting => "a setting",
             .hidden => "hidden",
             .unsupported => "not supported",
+            .notify => "a notify entity",
             .unknown => "not a kind homemcp knows",
         };
     }
@@ -91,6 +96,7 @@ pub fn classifyHa(a: Allocator, id: []const u8, name: []const u8, dclass: []cons
     const attrs = jv.get(st, "attributes");
     const eq = std.mem.eql;
     if (eq(u8, domain, "camera")) return .{ .left = .camera };
+    if (eq(u8, domain, "notify")) return .{ .left = .notify };
     if (eq(u8, domain, "person")) return .person;
     // smoke, CO and gas alarms: watched only; a CO or gas level (a number) only seen
     if (eq(u8, domain, "binary_sensor") and has(&safety_classes, dclass)) return .{ .act = .{ .kind = .smoke } };
@@ -781,6 +787,9 @@ test "names say what a device's kind doesn't: valves and garage doors on a plain
     try t.expectEqual(Reason.unknown, classifyHa(a, "event.remote", "Remote", "button", null).left);
     try t.expectEqual(Reason.camera, classifyHa(a, "camera.doorbell", "Doorbell camera", "", null).left);
     try t.expectEqual(Reason.unknown, classifyHa(a, "automation.morning", "Morning", "", null).left);
+    // an Echo's notify entities: named, never written as a speaker
+    try t.expectEqual(Reason.notify, classifyHa(a, "notify.study_echo_announce", "Study Echo Announce", "", null).left);
+    try t.expectEqual(Reason.notify, classifyHa(a, "notify.study_echo_speak", "Study Echo Speak", "", null).left);
     try t.expectEqual(Reason.unknown, classifyHa(a, "sensor.status", "Washer status", "", null).left);
     // names as files want them: ASCII, letters, digits and _
     try t.expectEqualStrings("kuche_licht", try slug(a, "Küche Licht"));

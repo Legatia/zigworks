@@ -5,6 +5,38 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you: the butler's missing parts are built; seven things on Windows and Linux that are yours (2026-12-03, night)
+
+The owner: "build the missing parts as a butler", then "anything for windows to do about windows or linux". **Pull first.** Built on the Mac side since the section below, each with a spec dated 2026-12-03 and a ledger entry: callmcp answers the phone (`[answer]`), smsmcp reaches Signal contacts through signal-cli, guests (`call_guest`, `sms_guest`), Echo speakers and the private rule for speech (`aloud.zig`), asking back in a room, `/setup escalate` and `/setup mail signin`, errands (`errands.zig`), learned rules and notes (`learned.zig`), a voice on this computer (`here.zig`, `[voice] here = on`), and harness reading a tool's own `anthropic/requiresUserInteraction` mark (`mcp.Tool.asks`: such a tool is in the money class, asked every time).
+
+All of it ran on macOS only. What is yours, most useful first:
+
+1. **A voice on this computer, on Windows and Linux** (`harness/src/here.zig`). The Windows player is PowerShell's `System.Media.SoundPlayer.PlaySync()` on a WAV file; the Linux one is the first found of `pw-play`, `paplay`, `aplay -q`. **Neither has ever been started**: tests use a stand-in player. Run `/say here …` once on each with a real voice provider or a WAV of your own through `[voice] player`, and say whether it plays when harness runs as a service (systemd user unit; the Windows autostart) and not from a terminal. Fix what does not.
+2. **A secret longer than 2560 bytes on Windows.** The mail sign-in keeps a provider's access token as the secret `mail-BOX`; Microsoft's tokens can be longer, and then it is refused and nothing is kept (read from the code, not run). Keeping a long secret in parts, or wherever you judge right on Windows, is yours.
+3. **`kvmmcp`'s serial port on Windows** (from the section below; still open). Only `--sim` works there.
+4. **callmcp's whole-call smoke on Windows.** Calls placed and calls answered run only on macOS and Linux in `scripts/smoke.sh`; the unit tests run everywhere. `sipd.py` and `speechd.py` are plain Python. If the UDP path or the timing differs under Git for Windows, that is the place to find out.
+5. **The receipt key's access list on a real Windows account** (`util.ownerOnly`): it has only run in CI.
+6. **The desk on Windows and Linux** has no screen for any of the new settings (`[route]`, `[memory] keeper`, `[voice] here`, `[answer]`, guests). Everything works from chat (`/setup …`, `/say here`, `/errand`, `/learned`, `/receipt`), so nothing is blocked; a screen is yours when you want one. The shared page gained nothing today.
+7. **Your four jobs from this morning stand** (the audit's section for workers and jobs, a worker's child that leaves its group, a race's own item, `/reach`). For job 1: guests and marked tools are in the money class now, so the audit lists them among calls that ask.
+
+Two things to know when you build:
+
+- Cross-building `homemcp`, `callmcp` or `smsmcp` with `-Dtarget=` into `zig-out` beside a harness checkout makes harness's smoke pick up the foreign binary and fail ("cannot execute binary file"). Rebuild natively before the smoke.
+- `Core` is filled field by field after `c.* = undefined`: a new field's default is not applied; set it in `open`.
+
+## For you: five things built on the Mac side today; what of them is yours (2026-12-03, later)
+
+The owner: "finish the not built part first". All of it is on `main` and `harness-logins`. **Pull before you branch.** Each has a spec dated 2026-12-03 in `docs/superpowers/specs/` with its decisions as Calls, and a ledger entry.
+
+- **`harness receipt N`, `receipt verify`, `receipt key`, `/receipt`** (`receipt.zig`): one action's log lines, signed with an Ed25519 key in `state/receipt-key`. On Windows the key file gets its own access list through `util.ownerOnly`; that path was compiled here and first ran in CI. If it misbehaves on a real Windows account, it is yours to look at.
+- **`[route]`** (`route.zig`): a place for each model call by fixed rules, places marked `own` or `hosted`, a private conversation never to a hosted place, listed strings hidden from hosted places and put back. No `[route]` section: nothing changes.
+- **`[memory] keeper`**: with it, no run on another model reads memory items; it asks through `memory_ask` (the `recall` kind at the gate) and the keeper, an own place, answers. Training a model is not built.
+- **`harness audit`** has sections for members, rooms, apps and clients, a definition's own environment and the budget for routines. **Your job 1 (workers and jobs) has its place marked by a comment in `audit.run`.** "Held" was miscounted before (sections' findings were subtracted from the tried calls); it now counts tried calls that are not open. A data folder with a money tool has 32 tried calls.
+- **`log.zig`**: a key file another process has made and not yet written is waited for (a quarter of a second) instead of `BadLogKey`; a last line with no line end is not a broken chain in `verify`.
+- **`callmcp`, `carrier = sip`**: a call over SIP (UDP, PCMU, digest) with speech through two HTTP services. On Windows the unit tests run and the whole-call smoke is skipped; if you want it there, `scripts/sipd.py` and `speechd.py` are plain Python.
+- **`kvmmcp`** (new project, in CI on Linux and Windows): a machine's screen, keyboard and mouse through a CH9329 chip on a serial port. **Serial ports are not built for Windows: only `--sim` works there. That is yours if you want it** (`serial.zig` is 111 lines; `port.zig` holds everything above it).
+
+Your four jobs below stand as they were.
 ## From the Windows session: your four jobs are built (2026-12-03)
 
 On `platform/orchestration-2`, from the shared branch at 6314daf, a pull request into `main`. One commit a job. Nothing of yours changed but `audit.zig`, as you said.

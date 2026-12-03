@@ -7,6 +7,7 @@ const config = @import("config.zig");
 const backend = @import("backend.zig");
 const server = @import("server.zig");
 const messages = @import("messages.zig");
+const signal_mod = @import("signal.zig");
 const builtin = @import("builtin");
 
 const usage =
@@ -19,6 +20,15 @@ const usage =
     \\from the environment: SMS_GATEWAY_USER, SMS_GATEWAY_PASSWORD), or, with
     \\phone = messages, this Mac's Messages app and the iPhone behind it.
     \\--sim plays a phone from a file instead (see examples/).
+    \\
+    \\With [signal] in the file, contacts marked via = signal are reached on
+    \\Signal through signal-cli's daemon, which you start yourself on this
+    \\machine (see the README, "With Signal").
+    \\
+    \\With [smsmcp] guests = ask the agent may also text a number that is not
+    \\listed (sms_guest): a stranger's number, which it gives itself. You are
+    \\shown the number and the whole text and asked every time, and the number
+    \\is not added to the contacts. Off unless the file says so.
     \\
 ;
 
@@ -62,7 +72,7 @@ pub fn main(init: std.process.Init) !u8 {
         const m = try a.create(messages.Messages);
         m.* = .{ .io = io, .db = db, .osascript = env.get("SMSMCP_OSASCRIPT") orelse "/usr/bin/osascript", .sqlite = "/usr/bin/sqlite3" };
         break :blk m.backendOf();
-    } else blk: {
+    } else if (cfg.gateway.len == 0 and !cfg.needsPhone()) backend.none else blk: {
         if (cfg.gateway.len == 0) return fail(io, "smsmcp: the file names no phone: [smsmcp] gateway = http://PHONE:8080 (or use --sim SIM.ini)\n", 1);
         const user = init.environ_map.get("SMS_GATEWAY_USER") orelse "";
         const password = init.environ_map.get("SMS_GATEWAY_PASSWORD") orelse "";
@@ -71,16 +81,22 @@ pub fn main(init: std.process.Init) !u8 {
             return fail(io, try std.fmt.allocPrint(a, "smsmcp: {s} is not an address like http://192.168.1.50:8080\n", .{cfg.gateway}), 1);
         break :blk gateway.?.backend();
     };
-    if (check) return checkFile(a, io, &cfg, phone);
+    var signal: ?*signal_mod.Signal = null;
+    defer if (signal) |s| s.deinit();
+    if (cfg.signal) |at| {
+        if (at.socket.len > 0 and builtin.os.tag == .windows) return fail(io, "smsmcp: a socket file is not offered on Windows: start signal-cli's daemon with --tcp 127.0.0.1:7583 and write daemon = 127.0.0.1:7583\n", 1);
+        signal = try signal_mod.Signal.init(init.gpa, io, at);
+    }
+    if (check) return checkFile(a, io, &cfg, phone, signal);
     // a made-up phone costs nothing to ask: look often
-    server.run(init.gpa, io, &cfg, phone, if (sim != null) 200 else null) catch |e| {
+    server.run(init.gpa, io, &cfg, phone, if (signal) |s| s.backend() else null, if (sim != null) 200 else null) catch |e| {
         if (e == error.LogUnopenable) return 1;
         return e;
     };
     return 0;
 }
 
-fn checkFile(a: std.mem.Allocator, io: Io, cfg: *const config.Config, phone: backend.Backend) !u8 {
+fn checkFile(a: std.mem.Allocator, io: Io, cfg: *const config.Config, phone: backend.Backend, signal: ?*signal_mod.Signal) !u8 {
     var o: std.ArrayList(u8) = .empty;
     try o.print(a, "{d} contact{s}, at most {d} texts a day. The phone: {s}.\n", .{ cfg.contacts.len, if (cfg.contacts.len == 1) "" else "s", cfg.max_per_day, phone.about() });
     const inbox = phone.inbox(a) catch |e| {
@@ -101,11 +117,22 @@ fn checkFile(a: std.mem.Allocator, io: Io, cfg: *const config.Config, phone: bac
             try o.print(a, "owner ({s}): your own phone. A text from it is answered with a code, at most {d} an hour, and passed on once the code comes back; the agent may text it without asking, at most {d} an hour\n", .{ c.number, cfg.owner_per_hour, c.max_per_hour });
             continue;
         };
+        if (c.signal) {
+            try o.print(a, "{s} ({s}, on Signal): {s}, at most {d} an hour, login codes {s}, disappearing messages {s}\n", .{ c.name, c.number, if (c.ask) "asks a person first" else "no asking", c.max_per_hour, if (c.show_codes) "shown" else "hidden", if (c.show_disappearing) "shown" else "hidden" });
+            continue;
+        }
         try o.print(a, "{s} ({s}): {s}, at most {d} an hour, login codes {s}; {d} of the phone's latest {d} texts\n", .{ c.name, c.number, if (c.ask) "asks a person first" else "no asking", c.max_per_hour, if (c.show_codes) "shown" else "hidden", n, inbox.len });
     }
-    try o.print(a, "{d} of the latest {d} are from numbers not in the file; the agent is told how many, nothing else.\n", .{ strangers, inbox.len });
+    if (cfg.needsPhone() or inbox.len > 0) try o.print(a, "{d} of the latest {d} are from numbers not in the file; the agent is told how many, nothing else.\n", .{ strangers, inbox.len });
+    if (cfg.guests == .ask) try o.print(a, "Guests: a number that is not listed may be texted (sms_guest). It is a stranger's number, given by the agent: you are shown it and the whole text and asked every time. A text message only, never Signal; never a +1, emergency, short or premium-rate number{s}; at most {d} guest texts in 24 hours and 3 to one number in 30 days; replies are read for {d} hours; not added to the contacts.\n", .{ if (cfg.blocked_path.len > 0) ", nor one in your blocked file" else "", cfg.guests_per_day, cfg.guest_reply_hours });
     if (cfg.log_path.len > 0) try o.print(a, "Log: {s}\n", .{cfg.log_path});
     try out(io, o.items);
+    if (signal) |s| {
+        // asks the daemon its version and nothing else: no message is read here
+        const version = s.hello(a) catch |e|
+            return fail(io, try std.fmt.allocPrint(a, "smsmcp: Signal: {s}: {s}. Start it yourself, for example: signal-cli -a YOUR_NUMBER daemon {s}\n", .{ s.backend().about(), server.problem(e), if (cfg.signal.?.socket.len > 0) "--socket" else try std.fmt.allocPrint(a, "--tcp 127.0.0.1:{d}", .{cfg.signal.?.port}) }), 1);
+        try out(io, try std.fmt.allocPrint(a, "Signal: {s} answers{s}{s}. Messages are read from when smsmcp starts; groups and attachments are not read.\n", .{ s.backend().about(), if (version != null) ", version " else "", version orelse "" }));
+    }
     return 0;
 }
 
@@ -124,6 +151,7 @@ fn fail(io: Io, msg: []const u8, code: u8) u8 {
 
 test {
     _ = @import("text.zig");
+    _ = @import("numbers.zig");
     _ = @import("config.zig");
     _ = @import("backend.zig");
     _ = @import("server.zig");
@@ -131,4 +159,5 @@ test {
     _ = @import("jv.zig");
     _ = @import("when.zig");
     _ = @import("messages.zig");
+    _ = @import("signal.zig");
 }

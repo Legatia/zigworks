@@ -113,6 +113,12 @@ run there.
 
 ## Not in this piece
 
+Later the same day a carrier over SIP and speech were added:
+[the SIP and speech spec](2026-12-03-callmcp-sip-speech-design.md), and
+then calls coming in:
+[the incoming spec](2026-12-03-callmcp-incoming-design.md). The list below
+is as it stood before both.
+
 - A real carrier, either route. Speech in either direction. A voice.
 - A limit on a call's length or on the agent's silence in it, and anything
   that ends a call when callmcp is killed, short of the next start.
@@ -120,3 +126,9 @@ run there.
 - Other languages for the two word lists.
 - A checked premium-rate table, or line-type lookup for +1.
 - Calls coming in.
+
+Later still the same day: a guest, a number that is not a listed contact,
+called once-off and asked every time
+([the guests spec](2026-12-03-guest-contacts-design.md)). Rule 3 above
+("the agent sees names") holds for contacts; a guest's number is the
+agent's own argument and is shown to the owner.
