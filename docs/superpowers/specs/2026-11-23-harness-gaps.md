@@ -110,8 +110,13 @@ on. Update it when something lands.
 
 ## Left out by builders (small)
 
-Spoken replies; members' voice notes; the morning summary inside the
-digest; announcing on Echo or Nest; asking back in a room; sign-in from
+Spoken replies (not built: Telegram's voice messages need Opus, and there
+is no encoder in the tree); members' voice notes; the morning summary inside the
+digest; ~~announcing on Echo or Nest; asking back in a room~~ (**built
+2026-12-03**, spec 2026-12-03-harness-house-voice-design.md: an Echo as
+homemcp's `kind = notify`, a Nest as a media player; nothing private said
+aloud; a schedule's `announce`; one question back with a time limit;
+against stand-ins only); sign-in from
 chat and OAuth device or client-credential flows; OpenAI's Responses API,
 Bedrock, Vertex, streaming, images; embeddings or an index for memory and
 the log; trigger webhooks and websockets; snapshots around workflow tool
@@ -119,21 +124,26 @@ steps; `say` with files; Smartcar Connect in chat; routine times following
 a later `/quiet`; listing the Keychain for `harness report`; a custom
 Home Assistant integration; MCP sessions resumed after a dropped stream.
 
-Emergencies: `/setup` offering escalation (`[butler] escalate` is written
-by hand); a member reached in a group; members told what the fallback
+Emergencies: ~~`/setup` offering escalation (`[butler] escalate` is written
+by hand)~~ (**built 2026-12-03**: `/setup escalate`, members only, asked
+once; spec 2026-12-03-harness-setup-by-chat-design.md); a member reached in a group; members told what the fallback
 did; a typed message without a reply as an acknowledgement; [I'm on it]
 beside Undo; the fallback for a valve on a plain switch; `/alerts`.
 
 Mail: `email` in `/conversations` and its own `/private`; files in the
-email answer; OAuth sign-in and token refresh for Gmail and Outlook (a
-token from the environment); a doctor line and report entry for mail.ini;
+email answer; ~~OAuth sign-in and token refresh for Gmail and Outlook (a
+token from the environment)~~ (**built 2026-12-03**: `/setup mail signin`
+with the owner's own OAuth client, tokens with the secrets, renewed by
+harness; against the stand-in authorization server only, never Google or
+Microsoft); a doctor line and report entry for mail.ini;
 a harness smoke check against the real mailmcp; away mode beyond the
 Leaving routine; a flight's times go to the calendar as the owner's (an
 arrival in another zone is off by the difference); real servers' quirks
 (Gmail labels as folders, no SPECIAL-USE or IDLE) untested.
 
 Calendar: Microsoft 365 (no CalDAV); a Google refresh token through
-setup (by hand); new recurring events, moving a whole series, adding
+setup (by hand; not shared with the mail sign-in of 2026-12-03: calmcp
+renews its own token); new recurring events, moving a whole series, adding
 attendees; past years' zone rules; the gate's question as a sentence; a
 real maps server (a stand-in's travel time only).
 
@@ -162,13 +172,16 @@ Health, habits and the evening: reminders in the terminal's chat (main
 only); a medication's history (by design); habits from tools other than
 homemcp's `home_set`, across midnight, or of Home Assistant's own voice;
 a weather MCP server (search and one model call instead); the evening's
-leave-by from a maps server (`[butler] travel` only); `/setup` status
-lines for the evening and the manner; the preset in topics (main only).
+leave-by from a maps server (`[butler] travel` only); ~~`/setup` status
+lines for the evening and the manner~~ (**built 2026-12-03**); the preset in topics (main only).
 
 The car's heating: signing Tesla's commands in Zig (tesla-http-proxy
 does it); Tesla over BLE, Fleet Telemetry, `vehicle_data_cached`,
 scheduled departure; `/setup car` for a Tesla (the car file and
-`carcloud login` by hand); a harness smoke check of warm-car against the
+`carcloud login` by hand; looked at 2026-12-03 and left: Tesla's sign-in
+needs a client secret, a partner domain with a public key and the car
+paired with it, none of which can be made or tried without the owner's
+account); a harness smoke check of warm-car against the
 real carcloud (unit tests with harness-fake's Tesla stand-in).
 
 ## The owner's direction on the app and hosting (2026-11-24)

@@ -109,6 +109,9 @@ pub const Trigger = struct {
     announce: []const u8 = "",
     /// `speakers = all`: `announce` on every speaker, not the event's room.
     speakers: Speakers = .room,
+    /// `room = NAME` (a schedule's `announce`): the room whose speakers
+    /// say it; "": every speaker.
+    room: []const u8 = "",
     /// `escalate = 5m anna, …` (urgent only): who is told when the owner
     /// doesn't acknowledge; empty: no one (`escalate = no`); null:
     /// `[butler] escalate`.
@@ -128,7 +131,7 @@ pub const Trigger = struct {
     /// A copy whose every slice is in `a`.
     pub fn clone(tr: Trigger, a: Allocator) !Trigger {
         var o = tr;
-        inline for (.{ "name", "json", "key", "check", "agent", "to", "subject", "added", "announce", "start_input", "do_file" }) |f| @field(o, f) = try a.dupe(u8, @field(tr, f));
+        inline for (.{ "name", "json", "key", "check", "agent", "to", "subject", "added", "announce", "room", "start_input", "do_file" }) |f| @field(o, f) = try a.dupe(u8, @field(tr, f));
         o.sources = try dupeList(a, tr.sources);
         if (tr.mcp) |m| o.mcp = .{ .server = try a.dupe(u8, m.server), .uri = try a.dupe(u8, m.uri), .tool = try a.dupe(u8, m.tool), .input = try a.dupe(u8, m.input) };
         const topics = try a.alloc(config.Topic, tr.topics.len);
@@ -387,7 +390,7 @@ fn briefSection(a: Allocator, g: Group, diag: *Diag) Error!Trigger {
 }
 
 const source_keys = [_][]const u8{ "topic", "feed", "search", "page", "file", "mcp" };
-const other_keys = [_][]const u8{ "every", "at", "days", "on", "match", "skip", "check", "do", "say", "start", "agent", "tools", "to", "subject", "max_runs", "max_events", "checks_per_day", "json", "key", "urgent", "announce", "speakers", "escalate", "while", "tag" };
+const other_keys = [_][]const u8{ "every", "at", "days", "on", "match", "skip", "check", "do", "say", "start", "agent", "tools", "to", "subject", "max_runs", "max_events", "checks_per_day", "json", "key", "urgent", "announce", "speakers", "room", "escalate", "while", "tag" };
 
 fn kindOfKey(key: []const u8) ?Kind {
     if (std.mem.eql(u8, key, "topic")) return .brief;
@@ -407,7 +410,7 @@ fn oneOf(word: []const u8, words: []const []const u8) bool {
 /// Whether a key goes with a trigger of `kind`.
 fn keyFits(kind: Kind, key: []const u8) bool {
     return switch (kind) {
-        .schedule => oneOf(key, &.{ "every", "at", "days", "on", "do", "say", "start", "to", "subject", "agent", "urgent", "escalate", "tag" }),
+        .schedule => oneOf(key, &.{ "every", "at", "days", "on", "do", "say", "start", "to", "subject", "agent", "urgent", "escalate", "tag", "announce", "speakers", "room" }),
         .brief => oneOf(key, &.{ "topic", "at", "to" }),
         else => blk: {
             if (oneOf(key, &.{ "every", "at", "days", "match", "skip", "check", "do", "say", "start", "agent", "tools", "to", "subject", "max_runs", "max_events", "checks_per_day", "urgent", "announce", "speakers", "escalate", "while", "tag" })) break :blk true;
@@ -442,6 +445,7 @@ fn triggerSection(a: Allocator, g: Group, diag: *Diag) Error!Trigger {
     var at_line: usize = 0;
     var tools_line: usize = 0;
     var speakers_line: usize = 0;
+    var room_line: usize = 0;
     var escalate_line: usize = 0;
     var tag_line: usize = 0;
     var days_line: usize = 0;
@@ -528,6 +532,10 @@ fn triggerSection(a: Allocator, g: Group, diag: *Diag) Error!Trigger {
             if (v.len == 0) return bad(diag, l.n, "announce needs its text: what the house's speakers say");
             if (try unknownPlaceholder(a, v, k)) |why| return bad(diag, l.n, why);
             tr.announce = v;
+        } else if (std.mem.eql(u8, l.key, "room")) {
+            if (v.len == 0 or v.len > 48 or std.mem.indexOfAny(u8, v, "\"\\{}") != null) return bad(diag, l.n, "room = the room whose speakers say the line, as the home names it (up to 48 bytes)");
+            room_line = l.n;
+            tr.room = v;
         } else if (std.mem.eql(u8, l.key, "speakers")) {
             speakers_line = l.n;
             tr.speakers = std.meta.stringToEnum(Speakers, v) orelse return bad(diag, l.n, "speakers = all (every speaker) or room (the event's room, the default)");
@@ -586,6 +594,8 @@ fn triggerSection(a: Allocator, g: Group, diag: *Diag) Error!Trigger {
     }
     if (tools_line != 0 and tr.action != .do) return bad(diag, tools_line, "tools go with do");
     if (speakers_line != 0 and tr.announce.len == 0) return bad(diag, speakers_line, "speakers goes with announce: where it is said");
+    if (room_line != 0 and tr.announce.len == 0) return bad(diag, room_line, "room goes with announce: where it is said");
+    if (room_line != 0 and tr.speakers == .all) return bad(diag, @max(room_line, speakers_line), "room or speakers = all, not both");
     if (tag_line != 0 and tr.action != .say) return bad(diag, tag_line, "tag goes with say: a workflow's head says its own");
     if (escalate_line != 0) {
         if (!tr.urgent) return bad(diag, escalate_line, "escalate goes with urgent = yes: only urgent alerts go to the household");
@@ -1053,7 +1063,9 @@ pub fn reading(a: Allocator, tr: Trigger, check_model: []const u8) ![]const u8 {
         },
         .none => try out.appendSlice(a, " is kept for workflows that wait on it"),
     }
-    if (tr.announce.len > 0) try out.print(a, "; says it on {s}: {s}", .{ if (tr.speakers == .all) "every speaker" else "the house's speakers", tr.announce });
+    if (tr.announce.len > 0 and tr.room.len > 0) {
+        try out.print(a, "; says it on the speakers in {s}: {s}", .{ tr.room, tr.announce });
+    } else if (tr.announce.len > 0) try out.print(a, "; says it on {s}: {s}", .{ if (tr.speakers == .all) "every speaker" else "the house's speakers", tr.announce });
     if (!std.mem.eql(u8, tr.to, "main")) try out.print(a, "; posts to {s}", .{tr.to});
     if (tr.urgent) try out.appendSlice(a, urgent_words);
     try out.appendSlice(a, try alerts.readingWords(a, tr.escalate));
@@ -1416,7 +1428,14 @@ test "announce_is_said_on_the_house_speakers" {
     // a field the kind has not, an empty one, a schedule's or a brief's: refused
     try refused(a, "[door]\nfeed = https://home.example.com/door.xml\nannounce = {price}\n", 3, "{price} is no field");
     try refused(a, "[door]\nfeed = https://home.example.com/door.xml\nannounce =\n", 3, "announce needs its text");
-    try refused(a, "[bed]\nat = 21:00\nannounce = Time for bed.\n", 3, "not a key of a schedule trigger");
+    // a schedule says a line too, in a room when it names one
+    const bed = try parseOne(a, "[bed]\nat = 21:00\nsay = Time for bed.\nannounce = Time for bed.\nroom = Kids room\n");
+    try t.expectEqualStrings("Time for bed.", bed.announce);
+    try t.expectEqualStrings("Kids room", bed.room);
+    try t.expectEqualStrings("Kids room", (try bed.clone(a)).room);
+    try refused(a, "[bed]\nat = 21:00\nsay = Time for bed.\nroom = Kids room\n", 4, "room goes with announce");
+    try refused(a, "[bed]\nat = 21:00\nsay = x\nannounce = y\nroom = Kids room\nspeakers = all\n", 6, "room or speakers = all, not both");
+    try refused(a, "[door]\nfeed = https://home.example.com/door.xml\nannounce = x\nroom = Hall\n", 4, "not a key of a feed trigger");
     try refused(a, "[m]\ntopic = Zig | https://z.org/f\nannounce = x\n", 3, "not a key of a brief trigger");
     // the reading says it
     try t.expect(std.mem.indexOf(u8, try reading(a, leak, "claude-haiku"), "; says it on the house's speakers: Water under the kitchen sink. Close the water main.") != null);

@@ -1186,9 +1186,12 @@ fn authServerImpl(h: *Http, c: Ctx, a: std.mem.Allocator, req: *std.http.Server.
             if (!std.mem.eql(u8, try param(a, query, "response_type") orelse "", "code")) break :blk "response_type is not code";
             if (!std.mem.eql(u8, try param(a, query, "code_challenge_method") orelse "", "S256") or challenge.len != 43) break :blk "no S256 code challenge";
             if (state.len == 0) break :blk "no state";
-            if (!std.mem.startsWith(u8, res_uri, base) or !std.mem.startsWith(u8, res_uri[base.len..], "/mcp/signin")) break :blk "not a resource of this server";
+            // a mail provider's client (mail-client) names no resource
+            const mail_client = std.mem.eql(u8, client, "mail-client");
+            if (mail_client and res_uri.len > 0) break :blk "a mail sign-in names no resource";
+            if (!mail_client and (!std.mem.startsWith(u8, res_uri, base) or !std.mem.startsWith(u8, res_uri[base.len..], "/mcp/signin"))) break :blk "not a resource of this server";
             const known = known: {
-                if (std.mem.eql(u8, client, "fixed-client") or std.mem.eql(u8, client, "secret-client")) break :known std.mem.startsWith(u8, redirect, "http://127.0.0.1:") and std.mem.endsWith(u8, redirect, "/callback");
+                if (mail_client or std.mem.eql(u8, client, "fixed-client") or std.mem.eql(u8, client, "secret-client")) break :known std.mem.startsWith(u8, redirect, "http://127.0.0.1:") and std.mem.endsWith(u8, redirect, "/callback");
                 h.mutex.lockUncancelable(c.io);
                 defer h.mutex.unlock(c.io);
                 for (h.clients.items) |cl| if (std.mem.eql(u8, cl.id, client)) break :known std.mem.eql(u8, cl.redirect, redirect);

@@ -21,9 +21,10 @@ library (and libc on macOS). Secrets come from the environment, never from
 the home file.
 
 **State: 0.2.0, `announce`, smoke and CO alarms watched (kind `smoke`) and
-doorbells (kind `doorbell`), tested against its own stand-in,
-`homemcp-sim`, and never with a real hub, device, speaker or doorbell: 44
-unit tests and a smoke script of 69 checks on macOS (the Zigbee2MQTT ones
+doorbells (kind `doorbell`), an Echo as a speaker (kind `notify`,
+2026-12-03), tested against its own stand-in,
+`homemcp-sim`, and never with a real hub, device, speaker or doorbell: 46
+unit tests and a smoke script of 72 checks on macOS (the Zigbee2MQTT ones
 skipped without Mosquitto; a Zigbee2MQTT doorbell is covered by the unit
 tests only).** The tests
 cover Home Assistant's REST and WebSocket APIs (`announce` against the
@@ -181,6 +182,32 @@ may be given a message to say: a satellite through Home Assistant's
 through `tts.speak` and the text-to-speech entity `[home] tts` names
 (`tts.piper`, `tts.home_assistant_cloud`). Home Assistant only.
 
+**A Nest or Google Home speaker** is a media player in Home Assistant (its
+Google Cast integration): `kind = media`, `allow = announce` and `[home]
+tts`. Home Assistant's text-to-speech page says of Cast devices that they
+reject self-signed certificates and look names up through Google's DNS,
+so Home Assistant needs an address they can reach.
+
+**An Echo** has no satellite and no media player in Home Assistant's own
+Alexa Devices integration; it has two notify entities, Announce (with the
+chime) and Speak. Add one by hand as `kind = notify`:
+
+```ini
+[device study_echo]
+id = notify.study_echo_announce
+kind = notify
+room = Study
+allow = announce
+```
+
+homemcp calls `notify.send_message` on it. Home Assistant can't tell
+whether an Echo spoke (a notify entity's state is only when a message was
+last sent), so the answer is `sent to study_echo (Study): Home Assistant
+can't tell whether it spoke`, logged `unconfirmed`. `discover` names notify
+entities in the file's comments and writes none as a speaker. The custom
+Alexa Media Player integration (a `notify.alexa_media_*` service) is not
+supported.
+
 ```
 > announce {"speaker":"hall_voice","message":"Dinner is ready."}
 done: said on hall_voice (Hall)
@@ -310,6 +337,7 @@ anna = person.anna
 | `scene` (Home Assistant) | `activate` |
 | `media` (Home Assistant) | `play`, `pause`, `volume`, `announce` (with `[home] tts`) |
 | `satellite` (Home Assistant, an `assist_satellite`) | `announce` |
+| `notify` (Home Assistant, a notify entity that speaks: an Echo's) | `announce` |
 | `lock` (always guarded) | `lock`, `unlock` |
 | `alarm` (always guarded, Home Assistant) | `arm_home`, `arm_away`, `disarm` |
 | `valve` (always guarded) | `open`, `close` |

@@ -64,6 +64,8 @@ const people_mod = @import("people.zig");
 const route_mod = @import("route.zig");
 const speech = @import("speech.zig");
 const voiceagent = @import("voiceagent.zig");
+const aloud = @import("aloud.zig");
+const oauth_mod = @import("oauth.zig");
 const mcpserve = @import("mcpserve.zig");
 const butler = @import("butler.zig");
 const alerts_mod = @import("alerts.zig");
@@ -1141,6 +1143,11 @@ pub const Core = struct {
     /// whether one is being written, on a thread of its own (see Evening).
     evening_said: std.atomic.Value(i64),
     evening_running: std.atomic.Value(bool),
+    /// A mail sign-in waits for its browser (`/setup mail signin`).
+    mail_signin_running: std.atomic.Value(bool),
+    /// The look at the mail sign-ins' tokens: running, and when next (s).
+    mail_tokens_running: std.atomic.Value(bool),
+    mail_tokens_next: std.atomic.Value(i64),
     /// Away mode: state/away (on or off, why, what happened meanwhile).
     away: away_mod.Store,
     /// Trips: state/trips/ (a file a trip), what was said of them.
@@ -1412,6 +1419,9 @@ pub const Core = struct {
         c.habits_running = .init(false);
         c.evening_said = .init(evening_mod.readDay(c.readOr(c.paths_arena.allocator(), try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "evening" }))) orelse 0);
         c.evening_running = .init(false);
+        c.mail_signin_running = .init(false);
+        c.mail_tokens_running = .init(false);
+        c.mail_tokens_next = .init(0);
         c.away = .init(gpa, io, try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "away" }));
         errdefer c.away.deinit();
         c.away.load() catch |e| c.log.write(.config, false, .{ .event = "away not read", .why = @errorName(e) }) catch {};
@@ -1509,7 +1519,7 @@ pub const Core = struct {
         // no call of an app from now on; those going end (their runs stopped)
         if (c.app_server) |s| s.stop();
         c.app_server = null;
-        while (c.bg_active.load(.acquire) > 0 or c.app_active.load(.acquire) > 0 or c.proxy_active.load(.acquire) > 0 or c.polling.load(.acquire) or c.summary_job.running.load(.acquire) or c.people_running.load(.acquire) or c.mail_job.running.load(.acquire) or c.diary.reading.load(.acquire) or c.errands.running.load(.acquire) or c.habits_running.load(.acquire) or c.evening_running.load(.acquire) or c.away.job.load(.acquire) or c.trips.job.load(.acquire)) c.io.sleep(.fromMilliseconds(20), .awake) catch {};
+        while (c.bg_active.load(.acquire) > 0 or c.app_active.load(.acquire) > 0 or c.proxy_active.load(.acquire) > 0 or c.polling.load(.acquire) or c.summary_job.running.load(.acquire) or c.people_running.load(.acquire) or c.mail_job.running.load(.acquire) or c.diary.reading.load(.acquire) or c.errands.running.load(.acquire) or c.habits_running.load(.acquire) or c.evening_running.load(.acquire) or c.away.job.load(.acquire) or c.trips.job.load(.acquire) or c.mail_signin_running.load(.acquire) or c.mail_tokens_running.load(.acquire)) c.io.sleep(.fromMilliseconds(20), .awake) catch {};
         for (c.app_jobs.items) |j| {
             j.arena.deinit();
             c.gpa.destroy(j);
@@ -3596,7 +3606,19 @@ pub const Core = struct {
         var none: memory.Store = .{ .gpa = c.gpa, .io = c.io, .dir = &.{} };
         run.mem = &none;
         run.history = null;
-        run.context_note = try speech.contextNote(a, said.room, said.language);
+        // a question asked back a moment ago: these words are its answer,
+        // or, past its time, a fresh start (the house-voice design)
+        var answering: ?[]const u8 = null;
+        if (said.conversation.len > 0) switch (c.speech_contexts.takeAsked(a, said.conversation, c.now(), va.ask_seconds)) {
+            .none => {},
+            .late => c.log.write(.chat, false, .{ .event = "speech question expired", .by = by }) catch {},
+            .answer => |q| {
+                answering = q;
+                c.log.write(.chat, false, .{ .event = "speech answer", .by = by }) catch {};
+            },
+        };
+        const note = try speech.contextNote(a, said.room, said.language);
+        run.context_note = if (answering) |q| try std.fmt.allocPrint(a, "{s} You asked: \"{s}\" What was said now is the answer. Don't ask another question.", .{ note, q }) else note;
         var ask: RoomAsk = .{ .core = c, .room = by["room:".len..], .shown = said.room };
         run.asker = .{ .ctx = &ask, .ask = RoomAsk.ask };
         var fresh: agent.Conversation = .init(c.gpa);
@@ -3614,8 +3636,14 @@ pub const Core = struct {
         // only the model's last message is the answer: its working text
         // before a call ("Let me check.") is never spoken
         const words = try speech.forTheEar(a, try finalText(a, conv));
-        if (words.len > 0) return words;
-        return speech.own(lang, if (ask.asked) .asked else .nothing);
+        if (words.len == 0) return speech.own(lang, if (ask.asked) .asked else .nothing);
+        if (!speech.endsAsQuestion(words)) return words;
+        // one question back, when its answer can be matched and timed;
+        // else it ends as a statement, and nothing keeps listening
+        if (va.ask_seconds == 0 or said.conversation.len == 0 or answering != null or ask.asked) return speech.closed(a, words);
+        c.speech_contexts.noteAsked(said.conversation, speech.lastQuestion(words), c.now());
+        c.log.write(.chat, false, .{ .event = "speech asked back", .by = by }) catch {};
+        return words;
     }
 
     /// The text of a turn's last message when it is the model's (its
@@ -7508,6 +7536,8 @@ pub const Core = struct {
         if (c.poller_on) Habits.due(c, now_s);
         // the evening message (Evening)
         if (c.poller_on) Evening.due(c, now_s);
+        // the mail sign-ins' tokens, renewed before they expire
+        if (c.poller_on) c.mailTokensDue();
         c.settings_mutex.lockUncancelable(c.io);
         defer c.settings_mutex.unlock(c.io);
         // the computer's zone, read again each minute (the clocks change)
@@ -7984,9 +8014,26 @@ pub const Core = struct {
         return c.runTaskKeeping(tk, null);
     }
 
+    /// A schedule's `announce` line, said beside its action as it runs
+    /// (in its `room`, else on every speaker), once a minute at most: a
+    /// run that comes back later for a free place says nothing twice.
+    fn scheduleAnnounce(c: *Core, tk: config.Task) void {
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const tr = (c.triggerCopy(a, tk.name) catch return) orelse return;
+        if (tr.kind != .schedule or tr.announce.len == 0) return;
+        const id = std.fmt.allocPrint(a, "at {d}", .{@divFloor(c.now(), 60)}) catch return;
+        const fields: []const triggers.Field = if (tr.room.len > 0) &.{.{ .name = "room", .value = tr.room }} else &.{};
+        const ev: tstate.Event = .{ .id = id, .at = c.now(), .fields = fields };
+        if (tr.urgent) Emergency.noteSpeak(c, a, tr, ev);
+        c.startAnnounce(tr, &.{ev}, c.byHand());
+    }
+
     /// runTask; an answer that did not get through is kept in `keep` (when
     /// given), to be sent again as it is: the task does not run again for it.
     fn runTaskKeeping(c: *Core, tk: config.Task, keep: ?Keep) !Outcome {
+        c.scheduleAnnounce(tk);
         // a schedule of triggers.ini: a fixed line, or a workflow
         if (tk.say.len > 0) return c.scheduleSay(tk, keep);
         if (tk.start.len > 0) return c.scheduleStart(tk);
@@ -9768,6 +9815,12 @@ pub const Core = struct {
             if (!c.firstAnnounce(tr.name, ev.id)) continue;
             const text = std.mem.trim(u8, try triggers.fill(a, tr.announce, ev.fields), " \t\r\n");
             if (text.len == 0) continue;
+            // nothing private aloud: no amount, and none of a mail's words
+            const private_why: ?[]const u8 = if (tr.mcp != null and std.mem.startsWith(u8, tr.mcp.?.uri, "mail://") and std.mem.indexOfScalar(u8, tr.announce, '{') != null) aloud.why_mail else aloud.lineRefusal(util.cut(text, 300));
+            if (private_why) |why| {
+                try run.logRun(.trigger, false, .{ .name = tr.name, .event = "not announced", .why = why });
+                continue;
+            }
             var input: std.ArrayList(u8) = .empty;
             try input.print(a, "{{\"message\":{f}", .{std.json.fmt(util.cut(text, 300), .{})});
             if (tr.speakers != .all) if (eventRoom(a, ev.fields)) |room| try input.print(a, ",\"room\":{f}", .{std.json.fmt(room, .{})});
@@ -12895,6 +12948,7 @@ pub const Core = struct {
     fn setupMail(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8) ![]const u8 {
         var words = std.mem.tokenizeAny(u8, rest, " \t,");
         const first = words.next() orelse return mail_mod.butler_help;
+        if (std.mem.eql(u8, first, "signin")) return c.mailSignin(a, conv, words.rest());
         if (std.mem.eql(u8, first, "mine")) return c.setupMine(a, conv, words.rest());
         var imap: []const u8 = "";
         var smtp: []const u8 = "";
@@ -12914,7 +12968,7 @@ pub const Core = struct {
         if (!mail_mod.plainHostPort(imap) or !mail_mod.plainHostPort(smtp)) return "imap= and smtp= take HOST:PORT, like imap.example.com:993.";
         const secret = c.secretValue(a, "mail-butler") orelse return "The butler's app password isn't stored yet. In a terminal where harness runs: harness secret add mail-butler. Then send /setup mail again. Never send it here.";
         const prog = c.findProgram(a, "mailmcp", c.cfg.mail.mailmcp) orelse return mailmcp_missing;
-        const own: mail_mod.Box = .{ .address = try std.ascii.allocLowerString(a, first), .imap = imap, .smtp = smtp };
+        const own: mail_mod.Box = .{ .address = try std.ascii.allocLowerString(a, first), .imap = imap, .smtp = smtp, .xoauth2 = c.mailSignedIn(a, "butler") };
         const check_path = try c.setupPath(a, "mail-check.ini");
         try util.writeReplace(c.io, check_path, try mail_mod.mailFile(a, try c.setupDate(a), try offsetText(a, c.cfg.chat.utc_offset), own, null));
         const checked = c.runProgram(a, &.{ prog, "check", check_path }, .{ "MAIL_BUTLER", secret }, 120);
@@ -12925,6 +12979,185 @@ pub const Core = struct {
         c.withdrawSetupItems(a, "mail setup");
         _ = try c.addItem(.{ .kind = "setup", .run = "mail setup", .conversation = conv, .title = "The butler's mailbox answers", .body = try std.fmt.allocPrint(a, "{s} answers. Mail to it from {s} is a message to me, answered in the same thread from {s}; mail from anyone else is never a command, only one line a day.", .{ own.address, joined, own.address }), .choices = &.{ .{ .key = "yes", .label = "Looks right" }, .{ .key = "change", .label = "Change it" } }, .expires = c.now() + 7 * 86400 });
         return "";
+    }
+
+    // ---- mail sign-in (the setup-by-chat design, Calls 5 to 9) ----
+
+    /// Whether mailbox `box` (`mine`, `butler`) has an OAuth sign-in kept.
+    fn mailSignedIn(c: *Core, a: std.mem.Allocator, box: []const u8) bool {
+        const st = c.store orelse return false;
+        return (oauth_mod.load(c.io, a, st, mail_mod.signinSecret(box)) catch null) != null;
+    }
+
+    const mail_signin_usage = "/setup mail signin mine|butler google|microsoft CLIENT_ID.";
+
+    const MailSignin = struct {
+        arena: std.heap.ArenaAllocator,
+        core: *Core,
+        conv: []const u8,
+        box: []const u8,
+        title: []const u8,
+        o: oauth_mod.LoginOptions,
+    };
+
+    /// `/setup mail signin BOX PROVIDER CLIENT_ID [ADDRESS]`: the link said
+    /// in the chat, the browser's return waited for on a thread of its
+    /// own, the tokens kept as secrets. ADDRESS (http://127.0.0.1:PORT)
+    /// is harness's stand-in, for trying.
+    fn mailSignin(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8) ![]const u8 {
+        var words = std.mem.tokenizeAny(u8, rest, " \t");
+        const box_word = words.next() orelse return mail_mod.signin_help;
+        const eql = std.mem.eql;
+        if (!eql(u8, box_word, "mine") and !eql(u8, box_word, "butler")) return "Which mailbox: " ++ mail_signin_usage;
+        const prov = mail_mod.provider(words.next() orelse return mail_mod.signin_help) orelse return "The provider is google or microsoft: " ++ mail_signin_usage;
+        const client = words.next() orelse return "The client id is missing: " ++ mail_signin_usage ++ " /setup mail signin alone says how to make one.";
+        const try_at = words.next() orelse "";
+        if (words.next() != null) return "Use " ++ mail_signin_usage;
+        if (client.len > 200) return "That isn't a client id: " ++ mail_signin_usage;
+        for (client) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '-' or ch == '_' or ch == '.')) return "That isn't a client id (letters, digits, - _ and .): " ++ mail_signin_usage;
+        if (try_at.len > 0 and !std.mem.startsWith(u8, try_at, "http://127.0.0.1:")) return "The fourth word is the address of harness's stand-in, for trying: http://127.0.0.1:PORT.";
+        if (c.store == null) return "harness has no secret store here, so a sign-in could not be kept.";
+        if (c.mail_signin_running.swap(true, .acq_rel)) return "A sign-in waits for its browser already (15 minutes at most).";
+        errdefer c.mail_signin_running.store(false, .release);
+        const job = try c.gpa.create(MailSignin);
+        errdefer c.gpa.destroy(job);
+        job.arena = .init(c.gpa);
+        errdefer job.arena.deinit();
+        const ja = job.arena.allocator();
+        const params = try ja.alloc(mcp.SignInParam, prov.params.len);
+        for (params, prov.params) |*o, p| o.* = .{ .name = p[0], .value = p[1] };
+        job.core = c;
+        job.conv = try ja.dupe(u8, conv);
+        job.box = if (eql(u8, box_word, "mine")) "mine" else "butler";
+        job.title = prov.title;
+        job.o = .{
+            .name = "mail",
+            .url = "",
+            .client_id = try ja.dupe(u8, client),
+            // a client's secret, when the provider gave one: to the token endpoint only
+            .client_secret = if (c.secretValue(a, "mail-oauth-client")) |v| try ja.dupe(u8, v) else "",
+            .scope = prov.scope,
+            .params = params,
+            .fixed = .{
+                .authorization_endpoint = if (try_at.len > 0) try std.fmt.allocPrint(ja, "{s}/auth/authorize", .{std.mem.trimEnd(u8, try_at, "/")}) else prov.authorization_endpoint,
+                .token_endpoint = if (try_at.len > 0) try std.fmt.allocPrint(ja, "{s}/auth/token", .{std.mem.trimEnd(u8, try_at, "/")}) else prov.token_endpoint,
+            },
+            .link = .{ .ctx = job, .f = mailSigninLink },
+            .stop = &c.quitting,
+        };
+        const th = try std.Thread.spawn(.{}, mailSigninJob, .{job});
+        th.detach();
+        return "";
+    }
+
+    fn mailSigninLink(ctx: ?*anyopaque, link: []const u8, port: u16) void {
+        const job: *MailSignin = @ptrCast(@alignCast(ctx.?));
+        const c = job.core;
+        const text = std.fmt.allocPrint(job.arena.allocator(), "Open this link in a browser on the machine where harness runs, and sign in to {s}. I wait 15 minutes; the browser comes back to 127.0.0.1:{d}.\n\n{s}", .{ job.title, port, link }) catch return;
+        c.sayIn(job.conv, text);
+    }
+
+    fn mailSigninJob(job: *MailSignin) void {
+        const c = job.core;
+        defer {
+            job.arena.deinit();
+            c.gpa.destroy(job);
+            c.mail_signin_running.store(false, .release);
+        }
+        const a = job.arena.allocator();
+        const whose = if (std.mem.eql(u8, job.box, "mine")) "your mailbox" else "the butler's mailbox";
+        var said: []const u8 = "";
+        const tokens = oauth_mod.login(c.gpa, c.io, a, job.o, &said) catch |e| {
+            if (c.quitting.load(.acquire)) return;
+            c.log.write(.config, false, .{ .event = "mail signin failed", .box = job.box, .provider = job.title, .why = @errorName(e) }) catch {};
+            c.sayIn(job.conv, std.fmt.allocPrint(a, "The sign-in to {s} did not finish: {s}. Nothing was kept; /setup mail signin again.", .{ job.title, if (said.len > 0) c.masks.scrubAlloc(a, said) catch @errorName(e) else @errorName(e) }) catch return);
+            return;
+        };
+        const st = c.store orelse return;
+        c.masks.add(mail_mod.tokenSecret(job.box), tokens.access_token) catch {};
+        c.masks.add(mail_mod.signinSecret(job.box), tokens.refresh_token) catch {};
+        oauth_mod.save(c.io, c.gpa, st, mail_mod.signinSecret(job.box), tokens) catch |e| {
+            c.sayIn(job.conv, std.fmt.allocPrint(a, "Signed in, but the secret store did not take the sign-in ({s}). Nothing was kept.", .{@errorName(e)}) catch return);
+            return;
+        };
+        st.put(c.io, mail_mod.tokenSecret(job.box), tokens.access_token) catch |e| {
+            _ = st.removeLong(c.io, c.gpa, mail_mod.signinSecret(job.box)) catch false;
+            const why = if (e == error.ValueTooLong) std.fmt.allocPrint(a, "its access token has {d} bytes, more than this machine's secret store keeps in one secret", .{tokens.access_token.len}) catch return else @errorName(e);
+            c.sayIn(job.conv, std.fmt.allocPrint(a, "Signed in, but the token could not be kept: {s}. Nothing was kept.", .{why}) catch return);
+            return;
+        };
+        Io.Dir.cwd().deleteFile(c.io, c.mailEndedPath(a, job.box) catch return) catch {};
+        c.log.write(.config, false, .{ .event = "mail signin", .box = job.box, .provider = job.title, .scope = tokens.scope, .renews = tokens.refresh_token.len > 0 }) catch {};
+        const next = if (std.mem.eql(u8, job.box, "mine")) "/setup mail mine YOUR_ADDRESS" else "/setup mail BUTLER_ADDRESS YOUR_ADDRESS";
+        c.sayIn(job.conv, std.fmt.allocPrint(a, "Signed in to {s} for {s}. The tokens are kept with harness's secrets, not in a file; {s} Now {s}: it writes mail.ini to log in with them (send it again if the mailbox was set up with an app password).", .{ job.title, whose, if (tokens.refresh_token.len > 0) "I renew them before they expire." else "the provider gave no refresh token, so this sign-in lasts until the token expires.", next }) catch return);
+    }
+
+    /// state/mail/signin-ended-BOX: the owner was told its renewal was refused.
+    fn mailEndedPath(c: *Core, a: std.mem.Allocator, box: []const u8) ![]const u8 {
+        return std.fs.path.join(a, &.{ c.paths.state, "mail", try std.fmt.allocPrint(a, "signin-ended-{s}", .{box}) });
+    }
+
+    /// Tick: once a minute, on a thread of its own, a look at the mail
+    /// sign-ins (mailTokens).
+    fn mailTokensDue(c: *Core) void {
+        if (c.store == null or c.restarting.load(.acquire)) return;
+        const now_s = util.nowSeconds(c.io);
+        if (now_s < c.mail_tokens_next.load(.acquire)) return;
+        if (c.mail_tokens_running.swap(true, .acq_rel)) return;
+        c.mail_tokens_next.store(now_s + 60, .release);
+        const th = std.Thread.spawn(.{}, mailTokensThread, .{c}) catch {
+            c.mail_tokens_running.store(false, .release);
+            return;
+        };
+        th.detach();
+    }
+
+    fn mailTokensThread(c: *Core) void {
+        defer c.mail_tokens_running.store(false, .release);
+        c.mailTokens();
+    }
+
+    /// Each mail sign-in that expires within five minutes is renewed with
+    /// its refresh token; the new access token becomes the mailbox's
+    /// secret, and the MCP servers start again with it (mailmcp reads its
+    /// token at start). A renewal the provider refuses is said once.
+    fn mailTokens(c: *Core) void {
+        const st = c.store orelse return;
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var changed = false;
+        for ([_][]const u8{ "mine", "butler" }) |box| {
+            const secret = mail_mod.signinSecret(box);
+            const tk = (oauth_mod.load(c.io, a, st, secret) catch null) orelse continue;
+            if (tk.expires_at == 0 or util.nowSeconds(c.io) < tk.expires_at - 300) continue;
+            const ended = c.mailEndedPath(a, box) catch continue;
+            const told = if (Io.Dir.cwd().statFile(c.io, ended, .{})) |_| true else |_| false;
+            if (told) continue;
+            const k = oauth_mod.Keeper.open(c.gpa, c.io, st, "mail", secret, &c.masks) catch continue;
+            defer k.destroy();
+            switch (k.renew(a, tk.access_token, &c.quitting, 20_000)) {
+                .failed => c.log.write(.config, false, .{ .event = "mail token not renewed", .box = box, .why = "the provider was not reached" }) catch {},
+                .refused => {
+                    if (std.fs.path.dirname(ended)) |d| Io.Dir.cwd().createDirPath(c.io, d) catch {};
+                    util.writeReplace(c.io, ended, "told\n") catch {};
+                    c.log.write(.config, false, .{ .event = "mail signin ended", .box = box }) catch {};
+                    c.say(std.fmt.allocPrint(a, "The sign-in for {s} ended: the provider refused to renew it. Sign in again: /setup mail signin {s} google|microsoft CLIENT_ID.", .{ if (std.mem.eql(u8, box, "mine")) "your mailbox" else "the butler's mailbox", box }) catch continue);
+                },
+                .renewed => {
+                    const fresh = k.held(a) catch continue;
+                    c.masks.add(mail_mod.tokenSecret(box), fresh) catch {};
+                    st.put(c.io, mail_mod.tokenSecret(box), fresh) catch |e| {
+                        c.log.write(.config, false, .{ .event = "mail token not kept", .box = box, .why = @errorName(e) }) catch {};
+                        continue;
+                    };
+                    c.log.write(.config, false, .{ .event = "mail token renewed", .box = box }) catch {};
+                    changed = true;
+                },
+            }
+        }
+        // mailmcp reads its token when it starts
+        if (changed and c.mcpHas(a, "mail")) if (c.applySetup()) |why| c.log.write(.config, false, .{ .event = "mail token waits for a reload", .why = why }) catch {};
     }
 
     const mail_token_pasted = "That looks like a password, not an address: I kept nothing of it. Delete that message, and store passwords in a terminal where harness runs: harness secret add mail-butler (or mail-mine).";
@@ -12947,7 +13180,7 @@ pub const Core = struct {
         if (!mail_mod.plainHostPort(imap)) return "imap= takes HOST:PORT, like imap.example.com:993.";
         const secret = c.secretValue(a, "mail-mine") orelse return "Your mailbox's app password isn't stored yet. In a terminal where harness runs: harness secret add mail-mine. Then send /setup mail mine again. Never send it here.";
         const prog = c.findProgram(a, "mailmcp", c.cfg.mail.mailmcp) orelse return mailmcp_missing;
-        const mine: mail_mod.Box = .{ .address = try std.ascii.allocLowerString(a, addr), .imap = imap };
+        const mine: mail_mod.Box = .{ .address = try std.ascii.allocLowerString(a, addr), .imap = imap, .xoauth2 = c.mailSignedIn(a, "mine") };
         const check_path = try c.setupPath(a, "mail-check.ini");
         try util.writeReplace(c.io, check_path, try mail_mod.mailFile(a, try c.setupDate(a), try offsetText(a, c.cfg.chat.utc_offset), null, mine));
         const checked = c.runProgram(a, &.{ prog, "check", check_path }, .{ "MAIL_MINE", secret }, 120);
@@ -12986,8 +13219,8 @@ pub const Core = struct {
         const eql = std.mem.eql;
         if (eql(u8, run, "mail others")) return .{ .said = try mail_mod.othersList(a, try mail_mod.parseItems(a, c.readOr(a, try c.mailPath(a, "others-said.json")))) };
         const old = c.readOr(a, try c.dataPath(a, "mail.ini"));
-        var own: ?mail_mod.Box = if (mail_mod.fileValue(old, "butler", "address").len > 0) .{ .address = mail_mod.fileValue(old, "butler", "address"), .imap = mail_mod.fileValue(old, "butler", "imap"), .smtp = mail_mod.fileValue(old, "butler", "smtp") } else null;
-        var mine: ?mail_mod.Box = if (mail_mod.fileValue(old, "mine", "address").len > 0) .{ .address = mail_mod.fileValue(old, "mine", "address"), .imap = mail_mod.fileValue(old, "mine", "imap") } else null;
+        var own: ?mail_mod.Box = if (mail_mod.fileValue(old, "butler", "address").len > 0) .{ .address = mail_mod.fileValue(old, "butler", "address"), .imap = mail_mod.fileValue(old, "butler", "imap"), .smtp = mail_mod.fileValue(old, "butler", "smtp"), .xoauth2 = c.mailSignedIn(a, "butler") } else null;
+        var mine: ?mail_mod.Box = if (mail_mod.fileValue(old, "mine", "address").len > 0) .{ .address = mail_mod.fileValue(old, "mine", "address"), .imap = mail_mod.fileValue(old, "mine", "imap"), .xoauth2 = c.mailSignedIn(a, "mine") } else null;
         var owner_line = c.cfg.mail.owner;
         if (eql(u8, run, "mail setup")) {
             if (eql(u8, key, "change")) return .{ .said = "Send /setup mail again with the right addresses: BUTLER_ADDRESS YOUR_ADDRESS." };
@@ -14490,6 +14723,7 @@ pub const Core = struct {
             return c.startOffers(a, conv, null);
         }
         if (eql(u8, what, "mail")) return c.setupMail(a, conv, words.rest());
+        if (eql(u8, what, "escalate")) return c.setupEscalate(a, conv, words.rest());
         if (eql(u8, what, "butler")) {
             try Manner.offer(c, a, conv, "manner alone");
             return "";
@@ -14503,7 +14737,7 @@ pub const Core = struct {
         if (eql(u8, what, "calendar")) return c.setupCalendar(a, conv, std.mem.trim(u8, words.rest(), " \t"));
         if (eql(u8, what, "reorder")) return Errands.setupReorder(c, a, words.rest());
         if (eql(u8, what, "upkeep")) return Errands.setupUpkeep(c, a, conv);
-        return "Use /setup home, /setup car, /setup calendar, /setup mail or /setup routines; /setup alone says where setup is.";
+        return "Use /setup home, /setup car, /setup calendar, /setup mail, /setup routines or /setup escalate; /setup alone says where setup is.";
     }
 
     const car_help =
@@ -14532,7 +14766,114 @@ pub const Core = struct {
         for (butler.all) |r| if (c.workflowText(a, r.name()) != null) try on.append(a, r.title());
         if (on.items.len > 0) try o.print(a, "\nRoutines on: {s}. /setup routines offers the others.", .{try std.mem.join(a, ", ", on.items)}) else try o.appendSlice(a, "\nRoutines: none on yet. /setup routines offers them, once the home is connected.");
         try o.appendSlice(a, try Errands.setupLine(c, a));
+        try o.appendSlice(a, try c.setupMore(a));
         return o.items;
+    }
+
+    /// The status lines for emergencies, the evening and the manner (the
+    /// setup-by-chat design, Call 4).
+    fn setupMore(c: *Core, a: std.mem.Allocator) ![]const u8 {
+        var o: std.ArrayList(u8) = .empty;
+        const steps = c.cfg.butler.escalate;
+        if (steps.len > 0) {
+            try o.print(a, "\nEmergencies: an urgent alert you don't answer goes to {s}. /setup escalate changes it.", .{try escalateWords(a, steps)});
+        } else try o.appendSlice(a, "\nEmergencies: an urgent alert you don't answer stays with you. /setup escalate 5m NAME tells a member too.");
+        if (c.cfg.butler.evening) |at| {
+            try o.print(a, "\nEvening: one message about tomorrow at {d:0>2}:{d:0>2} ([butler] evening in config.ini).", .{ at / 60, at % 60 });
+        } else try o.appendSlice(a, "\nEvening: off. /setup routines offers the evening message.");
+        const manner = blk: {
+            c.persona_mutex.lockUncancelable(c.io);
+            defer c.persona_mutex.unlock(c.io);
+            const on = c.persona.present and std.mem.eql(u8, c.persona.p.personality, "alfie");
+            break :blk try mannerLine(a, on, if (on) c.persona.p.address else "");
+        };
+        try o.appendSlice(a, manner);
+        return o.items;
+    }
+
+    fn mannerLine(a: std.mem.Allocator, butlers: bool, address: []const u8) ![]const u8 {
+        if (!butlers) return "\nManner: plain. /setup butler asks how to address you.";
+        if (address.len == 0) return "\nManner: the butler's, addressing you plainly. /setup butler changes it.";
+        return std.fmt.allocPrint(a, "\nManner: the butler's, addressing you as {s}. /setup butler changes it.", .{address});
+    }
+
+    /// "5 minutes", "1 hour", "90 minutes".
+    fn spanWords(a: std.mem.Allocator, secs: u32) ![]const u8 {
+        if (secs % 3600 == 0) return std.fmt.allocPrint(a, "{d} hour{s}", .{ secs / 3600, if (secs == 3600) "" else "s" });
+        return std.fmt.allocPrint(a, "{d} minute{s}", .{ secs / 60, if (secs / 60 == 1) "" else "s" });
+    }
+
+    /// "Anna after 5 minutes, then Piotr after 15 minutes".
+    fn escalateWords(a: std.mem.Allocator, steps: []const alerts_mod.Step) ![]const u8 {
+        var o: std.ArrayList(u8) = .empty;
+        for (steps, 0..) |st, i| try o.print(a, "{s}{s} after {s}", .{ if (i > 0) ", then " else "", try butler.capital(a, st.member), try spanWords(a, @intCast(st.after_s)) });
+        return o.items;
+    }
+
+    /// `/setup escalate [5m NAME, 15m NAME | off]`: who is told when an
+    /// urgent alert is not answered. Members only; the line shown, then
+    /// one question; nothing is written before its answer.
+    fn setupEscalate(c: *Core, a: std.mem.Allocator, conv: []const u8, rest_in: []const u8) ![]const u8 {
+        const rest = std.mem.trim(u8, rest_in, " \t");
+        if (rest.len == 0) {
+            var o: std.ArrayList(u8) = .empty;
+            const steps = c.cfg.butler.escalate;
+            if (steps.len > 0) {
+                try o.print(a, "An urgent alert you don't answer goes to {s}. /setup escalate 5m NAME, 15m NAME changes it; /setup escalate off keeps alerts with you.", .{try escalateWords(a, steps)});
+            } else try o.appendSlice(a, "An urgent alert you don't answer stays with you. /setup escalate 5m NAME tells a member of your household after 5 minutes (up to 5 steps: /setup escalate 5m anna, 15m piotr).");
+            c.members.mutex.lockUncancelable(c.io);
+            defer c.members.mutex.unlock(c.io);
+            if (c.members.items.items.len == 0) {
+                try o.appendSlice(a, " No members yet: /member add NAME gives someone a code to join.");
+            } else {
+                try o.appendSlice(a, " Members: ");
+                for (c.members.items.items, 0..) |mb, i| try o.print(a, "{s}{s}{s}", .{ if (i > 0) ", " else "", mb.name, if (mb.user == 0) " (not joined yet)" else "" });
+                try o.append(a, '.');
+            }
+            return o.items;
+        }
+        var why: []const u8 = "";
+        const steps = alerts_mod.parseEscalate(a, rest, &why) catch |e| switch (e) {
+            error.BadEscalate => return std.fmt.allocPrint(a, "That doesn't read: {s}. Use /setup escalate 5m anna, 15m piotr, or /setup escalate off.", .{why}),
+            else => return e,
+        };
+        var waiting: std.ArrayList(u8) = .empty;
+        {
+            c.members.mutex.lockUncancelable(c.io);
+            defer c.members.mutex.unlock(c.io);
+            for (steps) |st| {
+                const mb = c.members.find(st.member) orelse return std.fmt.allocPrint(a, "No member called {s}: /member add {s} first (/members lists them).", .{ st.member, st.member });
+                if (mb.user == 0) try waiting.print(a, " {s} hasn't joined yet: they are told once they have.", .{try butler.capital(a, st.member)});
+            }
+        }
+        // the value as the file gets it: the steps, read back
+        var value: std.ArrayList(u8) = .empty;
+        for (steps, 0..) |st, i| try value.print(a, "{s}{d}{s} {s}", .{ if (i > 0) ", " else "", if (st.after_s % 60 == 0) st.after_s / 60 else st.after_s, if (st.after_s % 60 == 0) "m" else "s", st.member });
+        if (steps.len == 0) try value.appendSlice(a, "no");
+        c.sayIn(conv, try std.fmt.allocPrint(a, "config.ini gets, under [butler]:\n\nescalate = {s}", .{value.items}));
+        c.withdrawSetupItems(a, "escalate");
+        const body = if (steps.len == 0) "An urgent alert you don't answer will stay with you: nobody else is told." else try std.fmt.allocPrint(a, "An urgent alert you don't answer goes to {s}.{s}", .{ try escalateWords(a, steps), waiting.items });
+        try util.writeReplace(c.io, try c.setupPath(a, "escalate"), value.items);
+        _ = try c.addItem(.{ .kind = "routine", .run = "escalate", .conversation = conv, .title = "Escalation", .body = body, .choices = &.{ .{ .key = "on", .label = if (steps.len == 0) "Turn off" else "Turn on" }, .{ .key = "later", .label = "Not now" } }, .expires = c.now() + 7 * 86400 });
+        return "";
+    }
+
+    /// The answer to `/setup escalate`'s question: the line kept in
+    /// state/setup/escalate goes into config.ini as `harness config set`
+    /// writes one (parsed before it is kept), then the settings reload.
+    fn escalateAnswer(c: *Core, a: std.mem.Allocator, key: []const u8) !SetupDone {
+        if (!std.mem.eql(u8, key, "on")) return .{ .said = "Escalation is unchanged." };
+        const value = std.mem.trim(u8, c.readOr(a, try c.setupPath(a, "escalate")), " \t\r\n");
+        if (value.len == 0) return .{ .said = "That question is old: /setup escalate again." };
+        var why: []const u8 = "";
+        const steps = alerts_mod.parseEscalate(a, value, &why) catch return .{ .said = "That question is old: /setup escalate again." };
+        const got = try config_cmd.setAll(a, c.readOr(a, c.paths.config), &.{.{ .key = .{ .section = "butler", .key = "escalate" }, .value = value }});
+        if (got.refused) |line| return .{ .said = line };
+        try c.writeSetting(c.paths.config, got.text.?);
+        c.log.write(.config, false, .{ .event = "escalate", .value = value, .via = "setup" }) catch {};
+        const said = if (steps.len == 0) "Escalation is off: an urgent alert stays with you." else try std.fmt.allocPrint(a, "Escalation is on: {s}.", .{try escalateWords(a, steps)});
+        if (c.applySetup()) |w| return .{ .said = try std.fmt.allocPrint(a, "{s} {s}", .{ said, w }) };
+        return .{ .said = said };
     }
 
     /// Whether mcp.ini has the section `[NAME]`.
@@ -14751,6 +15092,7 @@ pub const Core = struct {
         const eql = std.mem.eql;
         if (std.mem.startsWith(u8, run, "mail ")) return c.mailAnswer(a, run, conv, key);
         if (std.mem.startsWith(u8, run, "habit ")) return Habits.answer(c, a, run["habit ".len..], conv, key);
+        if (eql(u8, run, "escalate")) return c.escalateAnswer(a, key);
         if (eql(u8, run, "evening")) return Evening.answer(c, a, key);
         if (eql(u8, run, "manner") or eql(u8, run, "manner alone")) return Manner.answer(c, a, run, conv, key, words);
         if (eql(u8, run, "topics")) return Topics.answer(c, a, conv, key);
@@ -20248,6 +20590,7 @@ const t = std.testing;
 // speech in the house (Home Assistant's voice agent): their own tests
 test {
     _ = @import("speech.zig");
+    _ = @import("aloud.zig");
     _ = @import("voiceagent.zig");
     _ = @import("mcpserve.zig");
 }
@@ -29865,6 +30208,118 @@ test "announce_is_quiet_at_night_unless_urgent" {
     try expectHas(try f.e.request(6), "done: said on every speaker");
 }
 
+test "nothing_private_is_said_on_the_speakers" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try withHomeAndMail(&f);
+    try writeRules(&f, mail_mod.rules_lines ++ "\nallow mcp home/announce *\n");
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    try f.core.startWorker();
+    // a plain line is said
+    try f.e.script(1, model.toolReply("a1", "home__announce", "{\"message\":\"Dinner is ready.\"}"));
+    try f.e.script(2, model.textReply("Said 1."));
+    try f.core.handleText("tell the house dinner is ready");
+    try f.rec.waitFor("Said 1.");
+    try expectHas(try f.e.request(2), "done: said on every speaker");
+    // a money amount is not, whatever the rules allow
+    try f.e.script(3, model.toolReply("a2", "home__announce", "{\"message\":\"The gas bill is 240 zł.\"}"));
+    try f.e.script(4, model.textReply("Not said 2."));
+    try f.core.handleText("tell the house what the gas bill is");
+    try f.rec.waitFor("Not said 2.");
+    try expectHas(try f.e.request(4), "refused by the gate: said aloud to anyone in the room: no money amounts");
+    // nor a line over the cap
+    const long: [301]u8 = @splat('w');
+    try f.e.script(5, model.toolReply("a3", "home__announce", "{\"message\":\"" ++ &long ++ "\"}"));
+    try f.e.script(6, model.textReply("Not said 3."));
+    try f.core.handleText("tell the house a long story");
+    try f.rec.waitFor("Not said 3.");
+    try expectHas(try f.e.request(6), "refused by the gate: a message for the speakers is one line of at most 300 bytes");
+    // a turn that read mail says nothing aloud after it
+    try mailFile(&f, "read-mine-2.json", "{\"uid\":2,\"from\":\"Tomek <tomek@example.com>\",\"subject\":\"Friday\",\"text\":\"See you on Friday at 7.\"}");
+    try f.e.script(7, model.toolReply("m1", "mail__mail_read", "{\"mailbox\":\"mine\",\"uid\":2}"));
+    try f.e.script(8, model.toolReply("a4", "home__announce", "{\"message\":\"Tomek comes on Friday at 7.\"}"));
+    try f.e.script(9, model.textReply("Not said 4."));
+    try f.core.handleText("read Tomek's mail to the house");
+    try f.rec.waitFor("Not said 4.");
+    try expectHas(try f.e.request(9), "refused by the gate: said aloud to anyone in the room: nothing from a run that read mail");
+    // the next turn, which read none, speaks again
+    try f.e.script(10, model.toolReply("a5", "home__announce", "{\"message\":\"The taxi is here.\"}"));
+    try f.e.script(11, model.textReply("Said 5."));
+    try f.core.handleText("tell the house the taxi is here");
+    try f.rec.waitFor("Said 5.");
+    try expectHas(try f.e.request(11), "done: said on every speaker");
+    // a private conversation says nothing aloud
+    try f.core.handleText("/private on");
+    try f.e.script(12, model.toolReply("a6", "home__announce", "{\"message\":\"Dinner is ready.\"}"));
+    try f.e.script(13, model.textReply("Not said 6."));
+    try f.core.handleText("tell the house dinner is ready");
+    try f.rec.waitFor("Not said 6.");
+    try expectHas(try f.e.request(13), "refused by the gate: said aloud to anyone in the room: nothing from a private conversation");
+    try t.expectEqualStrings("every speaker: Dinner is ready.\nevery speaker: The taxi is here.\n", try announcedText(&f));
+    try expectHas(try logText(&f), "\"decision\":\"deny\",\"why\":\"said aloud to anyone in the room: no money amounts\"");
+}
+
+test "a_schedule_says_a_line_aloud" {
+    var f: Fix = undefined;
+    try f.init("[butler]\nquiet = 22:00-07:00\n", "", "");
+    defer f.deinit();
+    try withHome(&f);
+    try setTriggers(&f, "[bed]\nat = 20:50\nsay = Bedtime in ten minutes.\nannounce = Bedtime in ten minutes.\nroom = Kids room\n\n[late]\nat = 23:30\nsay = It is late.\nannounce = It is late.\n\n[rent]\nat = 12:00\nsay = The rent is due.\nannounce = The rent is 2400 zł.\n");
+    f.core.fixed_now = quietDay() + 20 * 3600 + 50 * 60;
+    _ = try f.core.runTask(try taskNamed(f.core, "bed"));
+    waitIdle(f.core);
+    try f.rec.waitFor("[bed] Bedtime in ten minutes.");
+    try t.expectEqualStrings("Kids room: Bedtime in ten minutes.\n", try announcedText(&f));
+    // an amount in the owner's own line is not said either
+    _ = try f.core.runTask(try taskNamed(f.core, "rent"));
+    waitIdle(f.core);
+    // in quiet hours a schedule that is not urgent says nothing
+    f.core.fixed_now = quietDay() + 23 * 3600 + 30 * 60;
+    _ = try f.core.runTask(try taskNamed(f.core, "late"));
+    waitIdle(f.core);
+    try t.expectEqualStrings("Kids room: Bedtime in ten minutes.\n", try announcedText(&f));
+    const lt = try logText(&f);
+    try expectHas(lt, "\"event\":\"not announced\",\"why\":\"said aloud to anyone in the room: no money amounts\"");
+    try expectHas(lt, "\"tool\":\"announce\",\"decision\":\"deny\",\"why\":\"quiet hours: only urgent triggers and workflows speak on the house's speakers\"");
+}
+
+test "speech_asks_back_once_and_takes_the_answer" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try withHome(&f);
+    const port = try startSpeech(&f);
+    f.core.fixed_now = quietDay() + 12 * 3600;
+    // unclear: one short question, ending as one (Home Assistant keeps listening)
+    try f.e.script(1, model.textReply("Which light, the lamp or the ceiling?"));
+    try t.expectEqualStrings("Which light, the lamp or the ceiling?", try spokenOf(&f, try speakIn(&f, port, "Salon", "en", "conv-1", "turn on the light", false)));
+    try expectHas(try f.e.request(1), "ask one short question");
+    // the next words in that conversation are the answer; no second question
+    f.core.fixed_now.? += 8;
+    try f.e.script(2, model.toolReply("h1", "home__home_set", "{\"device\":\"living_room_light\",\"action\":\"on\"}"));
+    try f.e.script(3, model.textReply("The lamp is on. Anything else?"));
+    try t.expectEqualStrings("The lamp is on. Anything else.", try spokenOf(&f, try speakIn(&f, port, "Salon", "en", "conv-1", "the lamp", false)));
+    try expectHas(try f.e.request(2), "You asked: \\\"Which light, the lamp or the ceiling?\\\" What was said now is the answer.");
+    try expectHas(try f.e.request(2), "turn on the light");
+    // an answer that comes after the time limit answers nothing: a fresh start
+    try f.e.script(4, model.textReply("Which room?"));
+    try t.expectEqualStrings("Which room?", try spokenOf(&f, try speakIn(&f, port, "Salon", "en", "conv-1", "make it warmer", false)));
+    f.core.fixed_now.? += 31;
+    try f.e.script(5, model.textReply("Yes to what? Please say the whole request."));
+    try t.expectEqualStrings("Yes to what? Please say the whole request.", try spokenOf(&f, try speakIn(&f, port, "Salon", "en", "conv-1", "yes", false)));
+    const late = try f.e.request(5);
+    try t.expect(std.mem.indexOf(u8, late, "You asked:") == null);
+    try t.expect(std.mem.indexOf(u8, late, "make it warmer") == null);
+    // without Home Assistant's conversation id the reply could not be matched: no question
+    try f.e.script(6, model.textReply("Which light?"));
+    try t.expectEqualStrings("Which light.", try spokenOf(&f, try speakIn(&f, port, "Salon", "en", "", "turn on the light", false)));
+    const lt = try logText(&f);
+    try expectHas(lt, "\"event\":\"speech asked back\",\"by\":\"room:salon\"");
+    try expectHas(lt, "\"event\":\"speech answer\",\"by\":\"room:salon\"");
+    try expectHas(lt, "\"event\":\"speech question expired\",\"by\":\"room:salon\"");
+}
+
 test "a_triggers_post_never_waits_for_the_speakers" {
     var f: Fix = undefined;
     try f.init("", "", "");
@@ -31419,6 +31874,117 @@ test "setup_offers_the_leaks_fallback" {
     try t.expect(f.core.workflowText(a, "leak") != null);
     // then the next routine
     try f.rec.waitFor("BUTTONS Doors left open: when the back door stays open for 10 minutes, I tell you. [");
+}
+
+test "setup_offers_escalation_to_members" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try joinMember(&f, "anna", 77);
+    _ = try memberCode(&f, "piotr");
+    // alone: where it is, and who could be told
+    try t.expectEqualStrings("An urgent alert you don't answer stays with you. /setup escalate 5m NAME tells a member of your household after 5 minutes (up to 5 steps: /setup escalate 5m anna, 15m piotr). Members: anna, piotr (not joined yet).", try f.core.command(a, "/setup escalate"));
+    // someone who is no member; a line that doesn't read
+    try t.expectEqualStrings("No member called ola: /member add ola first (/members lists them).", try f.core.command(a, "/setup escalate 5m ola"));
+    try expectHas(try f.core.command(a, "/setup escalate anna 5m"), "each step is a duration like 5m or 1h, then a member's name");
+    // shown, then one tap; nothing written before it
+    try t.expectEqualStrings("", try f.core.command(a, "/setup escalate 5m anna, 15m piotr"));
+    try f.rec.waitFor("config.ini gets, under [butler]:\n\nescalate = 5m anna, 15m piotr");
+    try f.rec.waitFor("BUTTONS An urgent alert you don't answer goes to Anna after 5 minutes, then Piotr after 15 minutes. Piotr hasn't joined yet: they are told once they have. [");
+    try t.expectEqual(0, f.core.cfg.butler.escalate.len);
+    try t.expect(std.mem.indexOf(u8, fileText(&f, f.core.paths.config), "escalate") == null);
+    try f.press("on");
+    try f.rec.waitFor("Escalation is on: Anna after 5 minutes, then Piotr after 15 minutes.");
+    try expectHas(fileText(&f, f.core.paths.config), "escalate = 5m anna, 15m piotr");
+    try t.expectEqual(2, f.core.cfg.butler.escalate.len);
+    try expectHas(try f.core.command(a, "/setup"), "\nEmergencies: an urgent alert you don't answer goes to Anna after 5 minutes, then Piotr after 15 minutes. /setup escalate changes it.");
+    // off is asked first too
+    try t.expectEqualStrings("", try f.core.command(a, "/setup escalate off"));
+    try f.rec.waitFor("BUTTONS An urgent alert you don't answer will stay with you: nobody else is told. [");
+    try f.press("on");
+    try f.rec.waitFor("Escalation is off: an urgent alert stays with you.");
+    try t.expectEqual(0, f.core.cfg.butler.escalate.len);
+    try expectHas(try f.core.command(a, "/setup"), "\nEmergencies: an urgent alert you don't answer stays with you. /setup escalate 5m NAME tells a member too.");
+}
+
+test "setup_says_the_evening_and_the_manner" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const off = try f.core.command(a, "/setup");
+    try expectHas(off, "\nEvening: off. /setup routines offers the evening message.");
+    try expectHas(off, "\nManner: plain. /setup butler asks how to address you.");
+    var g: Fix = undefined;
+    try g.init("[butler]\nevening = 21:15\n", "", "");
+    defer g.deinit();
+    try expectHas(try g.core.command(g.e.arena.allocator(), "/setup"), "\nEvening: one message about tomorrow at 21:15 ([butler] evening in config.ini).");
+    try t.expectEqualStrings("\nManner: the butler's, addressing you as Sir. /setup butler changes it.", try Core.mannerLine(a, true, "Sir"));
+    try t.expectEqualStrings("\nManner: the butler's, addressing you plainly. /setup butler changes it.", try Core.mannerLine(a, true, ""));
+}
+
+test "setup_mail_signs_in_with_the_owners_own_client_and_renews" {
+    const oauth = @import("oauth.zig");
+    const fake = @import("fake.zig");
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const st: store_mod.Store = .{ .dir = try std.fs.path.join(a, &.{ f.e.dir, "secrets" }) };
+    f.core.store = st;
+    const h = &f.e.server.mcp;
+    h.setExpiresIn(3600);
+    const base = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{f.e.server.port});
+    // alone: how, and why the client is the owner's own
+    try expectHas(try f.core.command(a, "/setup mail signin"), "there is no Gweyn-registered app at Google or Microsoft");
+    try t.expectEqualStrings("Which mailbox: /setup mail signin mine|butler google|microsoft CLIENT_ID.", try f.core.command(a, "/setup mail signin theirs google x"));
+    try t.expectEqualStrings("The provider is google or microsoft: /setup mail signin mine|butler google|microsoft CLIENT_ID.", try f.core.command(a, "/setup mail signin mine yahoo x"));
+    try expectHas(try f.core.command(a, "/setup mail signin mine google mail-client https://elsewhere.example"), "for trying: http://127.0.0.1:PORT");
+    // the link comes in the chat; the browser step is the owner's
+    try t.expectEqualStrings("", try f.core.command(a, try std.fmt.allocPrint(a, "/setup mail signin mine google mail-client {s}", .{base})));
+    try f.rec.waitFor("Open this link in a browser on the machine where harness runs, and sign in to Google");
+    const said = try lineWith(&f, "/auth/authorize?");
+    const link = said[std.mem.indexOf(u8, said, "http://127.0.0.1").?..];
+    const pg = try fake.browse(t.io, a, std.mem.trim(u8, link[0 .. std.mem.indexOfAny(u8, link, " \n") orelse link.len], " \n"), .{});
+    try t.expectEqual(200, pg.status);
+    try f.rec.waitFor("Signed in to Google for your mailbox.");
+    // Google's scope and what makes it give a refresh token; PKCE; no resource
+    const q = try h.lastAuthorize(a);
+    for ([_][]const u8{ "client_id=mail-client", "scope=https%3A%2F%2Fmail.google.com%2F", "access_type=offline", "prompt=consent", "code_challenge_method=S256" }) |needle| try expectHas(q, needle);
+    // kept where secrets are kept: the sign-in, and its access token as mailmcp's secret
+    const tk = (try oauth.load(t.io, a, st, "oauth-mail-mine")).?;
+    try t.expect(tk.refresh_token.len > 0);
+    try t.expectEqualStrings(tk.access_token, (try st.get(t.io, a, "mail-mine")).?);
+    // never said, never logged
+    try t.expectEqual(0, f.rec.count(tk.access_token));
+    try t.expectEqual(0, f.rec.count(tk.refresh_token));
+    const lt = try logText(&f);
+    try t.expect(std.mem.indexOf(u8, lt, tk.access_token) == null and std.mem.indexOf(u8, lt, tk.refresh_token) == null);
+    try expectHas(lt, "\"event\":\"mail signin\",\"box\":\"mine\",\"provider\":\"Google\"");
+    // far from its end: left alone
+    f.core.mailTokens();
+    try t.expectEqualStrings(tk.access_token, (try oauth.load(t.io, a, st, "oauth-mail-mine")).?.access_token);
+    // within five minutes of its end: renewed, and mailmcp's secret with it
+    var soon = tk;
+    soon.expires_at = util.nowSeconds(t.io) + 120;
+    try oauth.save(t.io, t.allocator, st, "oauth-mail-mine", soon);
+    f.core.mailTokens();
+    const tk2 = (try oauth.load(t.io, a, st, "oauth-mail-mine")).?;
+    try t.expect(!std.mem.eql(u8, tk2.access_token, tk.access_token));
+    try t.expectEqualStrings(tk2.access_token, (try st.get(t.io, a, "mail-mine")).?);
+    try expectHas(try logText(&f), "\"event\":\"mail token renewed\",\"box\":\"mine\"");
+    // the provider refuses the renewal: said once, with what to do
+    var dead = tk2;
+    dead.refresh_token = "no-such-refresh-token";
+    dead.expires_at = util.nowSeconds(t.io) + 120;
+    try oauth.save(t.io, t.allocator, st, "oauth-mail-mine", dead);
+    f.core.mailTokens();
+    try f.rec.waitFor("The sign-in for your mailbox ended: the provider refused to renew it. Sign in again: /setup mail signin mine google|microsoft CLIENT_ID.");
+    f.core.mailTokens();
+    try t.expectEqual(1, f.rec.count("The sign-in for your mailbox ended"));
+    // the mail file a setup writes after a sign-in logs in with the token
+    try t.expect(f.core.mailSignedIn(a, "mine") and !f.core.mailSignedIn(a, "butler"));
 }
 
 /// The stand-ins' home with a smoke alarm and a speaker that may announce.

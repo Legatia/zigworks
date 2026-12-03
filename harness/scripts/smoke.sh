@@ -330,6 +330,15 @@ say "/persona butler"
 check "persona butler writes persona.md" 'wait_for "$OUT" "Persona: alfie, from your next message." && grep -qF "personality: alfie" "$HARNESS_HOME/persona.md"'
 say "/persona"
 check "persona shows the personality and the personalities" 'wait_for "$OUT" "Persona: alfie. Name: Alfie. Address: plainly." && wait_for "$OUT" "Personalities: alfie, plain, friend."'
+# setup by chat: escalation names members only; the status says the emergencies, the evening and the manner; mail sign-in says why the client is the owner's
+say "/setup escalate"
+check "/setup escalate says where escalation is" 'wait_for "$OUT" "An urgent alert you don'"'"'t answer stays with you. /setup escalate 5m NAME tells a member of your household after 5 minutes"'
+say "/setup escalate 5m nobody"
+check "/setup escalate takes only members" 'wait_for "$OUT" "No member called nobody: /member add nobody first (/members lists them)."'
+say "/setup"
+check "/setup says the emergencies, the evening and the manner" 'wait_for "$OUT" "Emergencies: an urgent alert you don'"'"'t answer stays with you." && wait_for "$OUT" "Evening: off. /setup routines offers the evening message." && wait_for "$OUT" "Manner: the butler'"'"'s, addressing you plainly. /setup butler changes it."'
+say "/setup mail signin"
+check "/setup mail signin says the client is the owner's own, and why" 'wait_for "$OUT" "there is no Gweyn-registered app at Google or Microsoft"'
 say "/overview"
 check "overview without topics says how to make them" 'wait_for "$OUT" "No topics yet. /setup topics makes the butler'"'"'s"'
 say "/persona assistant"

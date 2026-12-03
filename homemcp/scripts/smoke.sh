@@ -310,6 +310,13 @@ check "a home file line that would act on a smoke alarm is refused" '! HA_TOKEN=
 check "discover without HA_TOKEN says so" '! env -u HA_TOKEN "$B" discover "http://127.0.0.1:$HA_PORT" >/dev/null 2>"$T/err" && grep -q HA_TOKEN "$T/err"'
 check "discover with a wrong token says so" '! HA_TOKEN=wrong "$B" discover "http://127.0.0.1:$HA_PORT" >/dev/null 2>"$T/err" && grep -qF "the token was refused (HA_TOKEN)" "$T/err"'
 check "check: a wrong token is named" '! HA_TOKEN=wrong "$B" check "$T/ha.ini" 2>"$T/err" && grep -q "token was refused" "$T/err"'
+# an Echo (Home Assistant's Alexa Devices integration): a notify entity, added to the stand-in last so the counts above stay
+python3 -I -c 'import sys,urllib.request; urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%s/homesim/echo" % sys.argv[1], data=b"{}", method="POST", headers={"Authorization": "Bearer smoke-token"}), timeout=5).read()' "$HA_PORT"
+printf '[home]\nhub = homeassistant\nurl = http://127.0.0.1:%s\n[device study_echo]\nid = notify.study_echo_announce\nkind = notify\nroom = Study\nallow = announce\n' "$HA_PORT" >"$T/echo.ini"
+check "check: an Echo is a speaker that may announce" 'HA_TOKEN=smoke-token "$B" check "$T/echo.ini" >"$T/c4" && grep -qxF "Speakers that may announce: study_echo (Study)." "$T/c4"'
+printf '%s\n' '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}}' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"announce","arguments":{"speaker":"study_echo","message":"Dinner is ready."}}}' >"$T/echo.in"
+check "announce on an Echo goes through notify.send_message, and says it can't be confirmed" 'HA_TOKEN=smoke-token "$B" "$T/echo.ini" <"$T/echo.in" >"$T/echo.out" && grep -qF "sent to study_echo (Study): Home Assistant can'"'"'t tell whether it spoke" "$T/echo.out" && python3 -I -c '"'"'import sys,urllib.request; sys.exit(0 if b"notify.study_echo_announce: Dinner is ready." in urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%s/homesim/announcements" % sys.argv[1], headers={"Authorization": "Bearer smoke-token"}), timeout=5).read() else 1)'"'"' "$HA_PORT"'
+check "discover names an Echo and leaves it out of the file" 'HA_TOKEN=smoke-token "$B" discover "http://127.0.0.1:$HA_PORT" >"$T/found-echo.ini" 2>"$T/found-echo.txt" && grep -qF "notify.study_echo_announce" "$T/found-echo.ini" && ! grep -q "^id = notify" "$T/found-echo.ini"'
 sed -e "s|^log = .*|log = nowhere/actions.jsonl|" "$T/ha.ini" >"$T/badlog.ini"
 check "a log that can't be opened is named" '! HA_TOKEN=smoke-token "$B" "$T/badlog.ini" </dev/null 2>"$T/err" && grep -q "can.t open the log .*nowhere" "$T/err"'
 HA_TOKEN=smoke-token python3 -I "$T/mcp.py" ha "$B" "$T/ha.ini" "$HA_PORT" || fail=1

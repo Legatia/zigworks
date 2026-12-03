@@ -20,7 +20,7 @@
 //!
 //!   [device hall_light]
 //!   id = Hall light                ; zigbee2mqtt friendly name, or Home Assistant entity id
-//!   kind = light                   ; light switch plug climate cover lock alarm valve sensor fan scene media satellite smoke doorbell
+//!   kind = light                   ; light switch plug climate cover lock alarm valve sensor fan scene media satellite notify smoke doorbell
 //!   room = Hall
 //!   alias = the stairs light       ; what people call it (more lines, or commas, for more)
 //!   allow = on, off, brightness    ; what the agent may do (seeing it is always allowed)
@@ -276,7 +276,7 @@ pub fn parse(a: Allocator, text: []const u8, diag: *Diag) !Config {
     var devs: std.ArrayList(Device) = .empty;
     for (pend.items) |*d| {
         if (d.id.len == 0) return fail(diag, d.line, try std.fmt.allocPrint(a, "[device {s}] has no id", .{d.name}));
-        const kind = model.Kind.parse(d.kind) orelse return fail(diag, d.line, try std.fmt.allocPrint(a, "[device {s}]: kind is one of light, switch, plug, climate, cover, lock, alarm, valve, sensor, fan, scene, media, satellite, smoke, doorbell", .{d.name}));
+        const kind = model.Kind.parse(d.kind) orelse return fail(diag, d.line, try std.fmt.allocPrint(a, "[device {s}]: kind is one of light, switch, plug, climate, cover, lock, alarm, valve, sensor, fan, scene, media, satellite, notify, smoke, doorbell", .{d.name}));
         // a smoke or CO alarm is only watched: no line may let anything act on it
         if (kind == .smoke and std.mem.trim(u8, d.allow, " \t").len > 0)
             return fail(diag, d.line, try std.fmt.allocPrint(a, "[device {s}]: a smoke or CO alarm is only watched: nothing may act on it (no allow line)", .{d.name}));
@@ -293,6 +293,8 @@ pub fn parse(a: Allocator, text: []const u8, diag: *Diag) !Config {
             return fail(diag, d.line, try std.fmt.allocPrint(a, "[device {s}]: {s} need hub = homeassistant", .{ d.name, what }));
         if (kind == .satellite and !std.mem.startsWith(u8, d.id, "assist_satellite."))
             return fail(diag, d.line, try std.fmt.allocPrint(a, "[device {s}]: a satellite is an assist_satellite entity, such as assist_satellite.hall", .{d.name}));
+        if (kind == .notify and !std.mem.startsWith(u8, d.id, "notify."))
+            return fail(diag, d.line, try std.fmt.allocPrint(a, "[device {s}]: a notify speaker is a notify entity, such as notify.study_echo_announce (an Echo's, from Home Assistant's Alexa Devices integration)", .{d.name}));
         var allow: std.ArrayList(model.Action) = .empty;
         var it = std.mem.tokenizeAny(u8, d.allow, ", \t");
         while (it.next()) |w| {
@@ -573,4 +575,20 @@ test "a_doorbell_takes_no_action" {
     // Zigbee2MQTT: a button's friendly name
     const z = try parse(a, "[home]\nhub = zigbee2mqtt\nmqtt = 127.0.0.1:1883\n[device bell]\nid = Front door bell\nkind = doorbell\n", &d);
     try std.testing.expectEqual(model.Kind.doorbell, z.devices[0].kind);
+}
+
+test "an echo is a notify entity that only announces" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d: Diag = .{};
+    const c = try parse(a, "[home]\nhub = homeassistant\nurl = http://h\n[device study_echo]\nid = notify.study_echo_announce\nkind = notify\nroom = Study\nallow = announce\n", &d);
+    try t.expectEqual(model.Kind.notify, c.devices[0].kind);
+    try t.expect(c.devices[0].allows(.announce));
+    try t.expectError(error.BadConfig, parse(a, "[home]\nhub = homeassistant\nurl = http://h\n[device e]\nid = media_player.echo\nkind = notify\nallow = announce\n", &d));
+    try t.expectEqualStrings("[device e]: a notify speaker is a notify entity, such as notify.study_echo_announce (an Echo's, from Home Assistant's Alexa Devices integration)", d.what);
+    try t.expectError(error.BadConfig, parse(a, "[home]\nhub = homeassistant\nurl = http://h\n[device e]\nid = notify.e_announce\nkind = notify\nallow = play\n", &d));
+    try t.expectEqualStrings("[device e]: a notify can't play", d.what);
+    try t.expectError(error.BadConfig, parse(a, "[device e]\nid = Echo\nkind = notify\nallow = announce\n", &d));
+    try t.expectEqualStrings("[device e]: notify speakers need hub = homeassistant", d.what);
 }

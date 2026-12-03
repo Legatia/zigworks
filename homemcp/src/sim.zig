@@ -103,6 +103,10 @@ pub const Home = struct {
     },
     /// What it was asked to say, oldest first.
     announced: std.ArrayList(u8) = .empty,
+    /// An Echo was added (`POST /homesim/echo`, `HaSim.addEcho`): the
+    /// notify entity `echo_entity` is among the states and takes
+    /// `notify.send_message`. Off at first, so the flat's counts stay.
+    echo: bool = false,
 
     fn init(io: Io) Home {
         var h: Home = .{ .io = io };
@@ -635,6 +639,13 @@ pub const HaSim = struct {
         for (sim.clients.items) |c| sock.shutdown(c.handle);
     }
 
+    /// Adds the Echo's notify entity (`echo_entity`) to the home.
+    pub fn addEcho(sim: *HaSim) void {
+        sim.home.lock.lockUncancelable(sim.io);
+        defer sim.home.lock.unlock(sim.io);
+        sim.home.echo = true;
+    }
+
     /// What it was asked to say, a line each ("ENTITY: MESSAGE", or
     /// "ENTITY (TTS): MESSAGE" for a media player), in `a`.
     pub fn announced(sim: *HaSim, a: Allocator) ![]const u8 {
@@ -783,6 +794,15 @@ pub const HaSim = struct {
                 _ = try json(req, .ok, "[]");
                 return true;
             }
+            // an Echo's notify entity (the Alexa Devices integration), once added
+            if (std.mem.eql(u8, rest, "notify/send_message")) {
+                const ent = jv.str(jv.get(v, "entity_id")) orelse "";
+                const msg = jv.str(jv.get(v, "message")) orelse return json(req, .bad_request, "{\"message\":\"message is required\"}");
+                if (!home.echo or !std.mem.eql(u8, ent, echo_entity)) return json(req, .bad_request, "{\"message\":\"Entity not found.\"}");
+                home.announced.print(std.heap.page_allocator, "{s}: {s}\n", .{ ent, msg }) catch {};
+                _ = try json(req, .ok, "[]");
+                return true;
+            }
             const d = home.find(true, jv.str(jv.get(v, "entity_id")) orelse "") orelse return json(req, .bad_request, "{\"message\":\"Entity not found.\"}");
             if (!d.available) {
                 _ = try json(req, .ok, "[]");
@@ -790,6 +810,11 @@ pub const HaSim = struct {
             }
             if (!haService(home, d, rest[0..slash], rest[slash + 1 ..], v)) return json(req, .bad_request, "{\"message\":\"Service not found.\"}");
             _ = try json(req, .ok, try std.fmt.allocPrint(a, "[{s}]", .{try haState(a, d)}));
+            return true;
+        }
+        if (method == .POST and std.mem.eql(u8, route, "/homesim/echo")) {
+            home.echo = true;
+            _ = try json(req, .ok, "{}");
             return true;
         }
         if (method == .POST and std.mem.startsWith(u8, route, "/homesim/")) {
@@ -942,9 +967,15 @@ fn allStates(a: Allocator, home: *Home) ![]u8 {
         if (i > 0) try o.append(a, ',');
         try o.appendSlice(a, try haState(a, d));
     }
+    // a notify entity's state: when a message was last sent
+    if (home.echo) try o.print(a, ",{{\"entity_id\":\"{s}\",\"state\":\"unknown\",\"attributes\":{{\"friendly_name\":\"Study Echo Announce\"}}}}", .{echo_entity});
     try o.append(a, ']');
     return o.items;
 }
+
+/// The Echo `addEcho` adds: its Announce entity, as Home Assistant's Alexa
+/// Devices integration names one.
+pub const echo_entity = "notify.study_echo_announce";
 
 fn result(a: Allocator, id: i64, body: []const u8) ![]const u8 {
     return std.fmt.allocPrint(a, "{{\"id\":{d},\"type\":\"result\",\"success\":true,\"result\":{s}}}", .{ id, body });
