@@ -322,6 +322,9 @@ pub const Config = struct {
         seconds: u32 = 20,
         /// Its model (PROVIDER:MODEL as anywhere); "": the chat's.
         model: []const u8 = "",
+        /// After a question asked back in a room, the answer's time, 5 to
+        /// 120 s; 0: no question is asked back.
+        ask_seconds: u32 = 30,
     };
     /// Mail (the email spec): the butler's own address is conversation
     /// `email`; `owner` says whose mail there is a message.
@@ -574,6 +577,7 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
     const va = cfg.voice_agent;
     if (!std.mem.eql(u8, va.listen, "off") and parseListen(va.listen) == null) return error.BadVoiceAgent;
     if (va.seconds < 5 or va.seconds > 60 or !secretName(va.token)) return error.BadVoiceAgent;
+    if (va.ask_seconds != 0 and (va.ask_seconds < 5 or va.ask_seconds > 120)) return error.BadVoiceAgent;
     if (cfg.voice.provider.len > 0) {
         if (providerApi(cfg, cfg.voice.provider) != .openai) return error.BadVoice;
         if (cfg.voice.model.len == 0) return error.BadVoice;
@@ -770,7 +774,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.ProviderNeedsApiAndUrl => "a provider that is not a preset needs api = (anthropic, openai or gemini) and url =",
         error.UnknownProvider => "no provider has that name: use a preset (omnigate, anthropic, openrouter, opencode, openai) or a [provider NAME] section with api and url",
         error.BadVoice => "[voice] provider = openai or a [provider NAME] section with api = openai (Groq, a whisper.cpp server), model = its transcription model (whisper-large-v3-turbo at Groq, gpt-4o-mini-transcribe at OpenAI), language = a two-letter code (pl) or nothing",
-        error.BadVoiceAgent => "[voice_agent] listen = an IP address of this machine and a port, like 127.0.0.1:8765 or 192.168.1.20:8765 (not a name, not 0.0.0.0 or ::), or off; seconds = 5 to 60; token = a stored secret's name (a-z, 0-9, - and _)",
+        error.BadVoiceAgent => "[voice_agent] listen = an IP address of this machine and a port, like 127.0.0.1:8765 or 192.168.1.20:8765 (not a name, not 0.0.0.0 or ::), or off; seconds = 5 to 60; ask_seconds = 5 to 120, or 0; token = a stored secret's name (a-z, 0-9, - and _)",
         error.BadProxy => "[proxy] listen = 127.0.0.1 or [::1] and a port, like 127.0.0.1:8766, or off (the proxy answers on this machine only; from another one, use an SSH tunnel)",
         error.BadWorker => "[worker NAME]: NAME is a-z, 0-9, - and _ (at most 32, at most 16 workers); its keys are kind (acp or den); for acp: command (the program and its arguments, required), login (the command that signs it in), auth (the id of its own sign-in method to use) , mode (the mode of its own to put sessions in) and sandbox (on or off); for den: server (mcp.ini's server that is harness's membership of the den), room and to (the member tasks are for), all three required",
         error.BadClient => "[client NAME]: NAME is a-z, 0-9, - and _ (at most 32, at most 16 clients); its keys are servers (names from mcp.ini, separated by commas), token (a stored secret's name) and money (on or off)",
@@ -1381,6 +1385,7 @@ pub const defaults_ini =
     \\; listen = 192.168.1.20:8765         ; for Home Assistant on another machine: this one's LAN address (default: this machine only)
     \\; token = ha-agent                   ; the secret Home Assistant's API key must be: harness secret add ha-agent
     \\; seconds = 20                       ; a spoken answer's time
+    \\; ask_seconds = 30                   ; after a question asked back in a room, how long the answer may take (0: never ask back)
     \\
     \\[proxy]                             ; MCP for other agents on this machine, through the gate (README: MCP)
     \\; listen = off                       ; no proxy (default: this machine only, port 8766, while a client's token is stored)
@@ -2477,6 +2482,9 @@ test "voice_agent_settings_read_and_checked" {
     try t.expectEqualStrings("127.0.0.1:8765", d.voice_agent.listen);
     try t.expectEqualStrings("ha-agent", d.voice_agent.token);
     try t.expectEqual(20, d.voice_agent.seconds);
+    try t.expectEqual(30, d.voice_agent.ask_seconds);
+    try t.expectEqual(0, (try parse(a, "[voice_agent]\nask_seconds = 0\n")).voice_agent.ask_seconds);
+    try t.expectEqual(120, (try parse(a, "[voice_agent]\nask_seconds = 120\n")).voice_agent.ask_seconds);
     try t.expectEqualStrings("", d.voice_agent.model);
     try t.expectEqualDeep(d.voice_agent, (try parse(a, defaults_ini)).voice_agent);
     const lan = try parse(a, "[voice_agent]\nlisten = 192.168.1.20:8765\nseconds = 30\nmodel = anthropic:claude-haiku-4-5\n");
@@ -2490,6 +2498,7 @@ test "voice_agent_settings_read_and_checked" {
         "listen = homeassistant.local:8765", "listen = 0.0.0.0:8765", "listen = [::]:8765",
         "listen = 192.168.1.20",             "listen = ::1:8765",     "listen = 192.168.1.20:99999",
         "seconds = 3",                       "seconds = 90",          "token = Bad Name",
+        "ask_seconds = 3",                   "ask_seconds = 121",
         // an IPv4 address in IPv6's clothes: every IPv4 address, maybe
         "listen = [::ffff:0.0.0.0]:8765",    "listen = [::ffff:192.168.1.20]:8765",
     }) |line| {

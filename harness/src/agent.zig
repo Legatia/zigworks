@@ -31,6 +31,7 @@ const history_mod = @import("history.zig");
 const people_mod = @import("people.zig");
 const summaries_mod = @import("summaries.zig");
 const outside_mod = @import("outside.zig");
+const aloud = @import("aloud.zig");
 const url_mod = @import("url.zig");
 const topics_mod = @import("topics.zig");
 const money_mod = @import("money.zig");
@@ -666,6 +667,9 @@ pub const Run = struct {
     work: ?WorkSink = null,
     /// The run holds a place of its definition (its `parallel`).
     holds_place: bool = false,
+    /// This turn read mail (`mail_list`, `mail_read`): nothing of it is
+    /// said on the house's speakers (aloud.zig).
+    read_mail: bool = false,
     /// Where a delegated run registers its own stop flag (so `/stop NAME`
     /// reaches it alone); null: helpers share their parent's flag.
     registry: ?Registry = null,
@@ -2429,6 +2433,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8, from_owner: bool
     const started = r.now();
     // a turn is one run: its first line gives it a new id
     r.rid = 0;
+    r.read_mail = false;
     // a turn gets at least turn_seconds: deadlines are whole seconds, so
     // its end is rounded up (rounded down, a turn begun late in a second
     // lost up to a second of it, and a 1 s turn could get nothing)
@@ -2880,6 +2885,13 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
         try r.logRun(.gate, r.isPrivate(), .{ .tool = name, .decision = "deny", .why = why, .arg = arg });
         return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
     }
+    // the house's speakers: nothing private is said aloud (aloud.zig)
+    if (mt) |m| if (std.mem.eql(u8, m.tool, "announce")) {
+        if (aloud.refusal(aloud.messageOf(a, input_json), .{ .private = r.isPrivate(), .email = std.mem.eql(u8, r.conversation, "email"), .read_mail = r.read_mail })) |why| {
+            try r.logRun(.gate, r.isPrivate(), .{ .tool = name, .decision = "deny", .why = why, .arg = arg });
+            return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
+        }
+    };
     // the house's speakers: at night only urgent triggers and workflows
     if (mt) |m| if (std.mem.eql(u8, m.tool, "announce")) {
         var from: ?*const Run = r;
@@ -3125,6 +3137,7 @@ fn markCall(r: *Run, a: std.mem.Allocator, tool: gate.Tool, mt: ?*const McpTool,
             var names: std.ArrayList([]const u8) = .empty;
             for (m.server.tools()) |tl| try names.append(a, tl.name);
             const role = outside_mod.roleOf(m.server.name, names.items);
+            if (role == .mail and (std.mem.eql(u8, m.tool, "mail_list") or std.mem.eql(u8, m.tool, "mail_read"))) r.read_mail = true;
             for (try outside_mod.ofMcp(a, m.server.name, role, m.tool, out.text)) |n| r.mark(n);
         },
         else => {},

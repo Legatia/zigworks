@@ -110,8 +110,13 @@ on. Update it when something lands.
 
 ## Left out by builders (small)
 
-Spoken replies; members' voice notes; the morning summary inside the
-digest; announcing on Echo or Nest; asking back in a room; sign-in from
+Spoken replies (not built: Telegram's voice messages need Opus, and there
+is no encoder in the tree); members' voice notes; the morning summary inside the
+digest; ~~announcing on Echo or Nest; asking back in a room~~ (**built
+2026-12-03**, spec 2026-12-03-harness-house-voice-design.md: an Echo as
+homemcp's `kind = notify`, a Nest as a media player; nothing private said
+aloud; a schedule's `announce`; one question back with a time limit;
+against stand-ins only); sign-in from
 chat and OAuth device or client-credential flows; OpenAI's Responses API,
 Bedrock, Vertex, streaming, images; embeddings or an index for memory and
 the log; trigger webhooks and websockets; snapshots around workflow tool

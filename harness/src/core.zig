@@ -64,6 +64,7 @@ const people_mod = @import("people.zig");
 const route_mod = @import("route.zig");
 const speech = @import("speech.zig");
 const voiceagent = @import("voiceagent.zig");
+const aloud = @import("aloud.zig");
 const mcpserve = @import("mcpserve.zig");
 const butler = @import("butler.zig");
 const alerts_mod = @import("alerts.zig");
@@ -3596,7 +3597,19 @@ pub const Core = struct {
         var none: memory.Store = .{ .gpa = c.gpa, .io = c.io, .dir = &.{} };
         run.mem = &none;
         run.history = null;
-        run.context_note = try speech.contextNote(a, said.room, said.language);
+        // a question asked back a moment ago: these words are its answer,
+        // or, past its time, a fresh start (the house-voice design)
+        var answering: ?[]const u8 = null;
+        if (said.conversation.len > 0) switch (c.speech_contexts.takeAsked(a, said.conversation, c.now(), va.ask_seconds)) {
+            .none => {},
+            .late => c.log.write(.chat, false, .{ .event = "speech question expired", .by = by }) catch {},
+            .answer => |q| {
+                answering = q;
+                c.log.write(.chat, false, .{ .event = "speech answer", .by = by }) catch {};
+            },
+        };
+        const note = try speech.contextNote(a, said.room, said.language);
+        run.context_note = if (answering) |q| try std.fmt.allocPrint(a, "{s} You asked: \"{s}\" What was said now is the answer. Don't ask another question.", .{ note, q }) else note;
         var ask: RoomAsk = .{ .core = c, .room = by["room:".len..], .shown = said.room };
         run.asker = .{ .ctx = &ask, .ask = RoomAsk.ask };
         var fresh: agent.Conversation = .init(c.gpa);
@@ -3614,8 +3627,14 @@ pub const Core = struct {
         // only the model's last message is the answer: its working text
         // before a call ("Let me check.") is never spoken
         const words = try speech.forTheEar(a, try finalText(a, conv));
-        if (words.len > 0) return words;
-        return speech.own(lang, if (ask.asked) .asked else .nothing);
+        if (words.len == 0) return speech.own(lang, if (ask.asked) .asked else .nothing);
+        if (!speech.endsAsQuestion(words)) return words;
+        // one question back, when its answer can be matched and timed;
+        // else it ends as a statement, and nothing keeps listening
+        if (va.ask_seconds == 0 or said.conversation.len == 0 or answering != null or ask.asked) return speech.closed(a, words);
+        c.speech_contexts.noteAsked(said.conversation, speech.lastQuestion(words), c.now());
+        c.log.write(.chat, false, .{ .event = "speech asked back", .by = by }) catch {};
+        return words;
     }
 
     /// The text of a turn's last message when it is the model's (its
@@ -7984,9 +8003,26 @@ pub const Core = struct {
         return c.runTaskKeeping(tk, null);
     }
 
+    /// A schedule's `announce` line, said beside its action as it runs
+    /// (in its `room`, else on every speaker), once a minute at most: a
+    /// run that comes back later for a free place says nothing twice.
+    fn scheduleAnnounce(c: *Core, tk: config.Task) void {
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const tr = (c.triggerCopy(a, tk.name) catch return) orelse return;
+        if (tr.kind != .schedule or tr.announce.len == 0) return;
+        const id = std.fmt.allocPrint(a, "at {d}", .{@divFloor(c.now(), 60)}) catch return;
+        const fields: []const triggers.Field = if (tr.room.len > 0) &.{.{ .name = "room", .value = tr.room }} else &.{};
+        const ev: tstate.Event = .{ .id = id, .at = c.now(), .fields = fields };
+        if (tr.urgent) Emergency.noteSpeak(c, a, tr, ev);
+        c.startAnnounce(tr, &.{ev}, c.byHand());
+    }
+
     /// runTask; an answer that did not get through is kept in `keep` (when
     /// given), to be sent again as it is: the task does not run again for it.
     fn runTaskKeeping(c: *Core, tk: config.Task, keep: ?Keep) !Outcome {
+        c.scheduleAnnounce(tk);
         // a schedule of triggers.ini: a fixed line, or a workflow
         if (tk.say.len > 0) return c.scheduleSay(tk, keep);
         if (tk.start.len > 0) return c.scheduleStart(tk);
@@ -9768,6 +9804,12 @@ pub const Core = struct {
             if (!c.firstAnnounce(tr.name, ev.id)) continue;
             const text = std.mem.trim(u8, try triggers.fill(a, tr.announce, ev.fields), " \t\r\n");
             if (text.len == 0) continue;
+            // nothing private aloud: no amount, and none of a mail's words
+            const private_why: ?[]const u8 = if (tr.mcp != null and std.mem.startsWith(u8, tr.mcp.?.uri, "mail://") and std.mem.indexOfScalar(u8, tr.announce, '{') != null) aloud.why_mail else aloud.lineRefusal(util.cut(text, 300));
+            if (private_why) |why| {
+                try run.logRun(.trigger, false, .{ .name = tr.name, .event = "not announced", .why = why });
+                continue;
+            }
             var input: std.ArrayList(u8) = .empty;
             try input.print(a, "{{\"message\":{f}", .{std.json.fmt(util.cut(text, 300), .{})});
             if (tr.speakers != .all) if (eventRoom(a, ev.fields)) |room| try input.print(a, ",\"room\":{f}", .{std.json.fmt(room, .{})});
@@ -20248,6 +20290,7 @@ const t = std.testing;
 // speech in the house (Home Assistant's voice agent): their own tests
 test {
     _ = @import("speech.zig");
+    _ = @import("aloud.zig");
     _ = @import("voiceagent.zig");
     _ = @import("mcpserve.zig");
 }
@@ -29863,6 +29906,118 @@ test "announce_is_quiet_at_night_unless_urgent" {
     try f.e.script(6, model.textReply("NOTHING"));
     _ = try f.core.runTask(try taskNamed(f.core, "night"));
     try expectHas(try f.e.request(6), "done: said on every speaker");
+}
+
+test "nothing_private_is_said_on_the_speakers" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try withHomeAndMail(&f);
+    try writeRules(&f, mail_mod.rules_lines ++ "\nallow mcp home/announce *\n");
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    try f.core.startWorker();
+    // a plain line is said
+    try f.e.script(1, model.toolReply("a1", "home__announce", "{\"message\":\"Dinner is ready.\"}"));
+    try f.e.script(2, model.textReply("Said 1."));
+    try f.core.handleText("tell the house dinner is ready");
+    try f.rec.waitFor("Said 1.");
+    try expectHas(try f.e.request(2), "done: said on every speaker");
+    // a money amount is not, whatever the rules allow
+    try f.e.script(3, model.toolReply("a2", "home__announce", "{\"message\":\"The gas bill is 240 zł.\"}"));
+    try f.e.script(4, model.textReply("Not said 2."));
+    try f.core.handleText("tell the house what the gas bill is");
+    try f.rec.waitFor("Not said 2.");
+    try expectHas(try f.e.request(4), "refused by the gate: said aloud to anyone in the room: no money amounts");
+    // nor a line over the cap
+    const long: [301]u8 = @splat('w');
+    try f.e.script(5, model.toolReply("a3", "home__announce", "{\"message\":\"" ++ &long ++ "\"}"));
+    try f.e.script(6, model.textReply("Not said 3."));
+    try f.core.handleText("tell the house a long story");
+    try f.rec.waitFor("Not said 3.");
+    try expectHas(try f.e.request(6), "refused by the gate: a message for the speakers is one line of at most 300 bytes");
+    // a turn that read mail says nothing aloud after it
+    try mailFile(&f, "read-mine-2.json", "{\"uid\":2,\"from\":\"Tomek <tomek@example.com>\",\"subject\":\"Friday\",\"text\":\"See you on Friday at 7.\"}");
+    try f.e.script(7, model.toolReply("m1", "mail__mail_read", "{\"mailbox\":\"mine\",\"uid\":2}"));
+    try f.e.script(8, model.toolReply("a4", "home__announce", "{\"message\":\"Tomek comes on Friday at 7.\"}"));
+    try f.e.script(9, model.textReply("Not said 4."));
+    try f.core.handleText("read Tomek's mail to the house");
+    try f.rec.waitFor("Not said 4.");
+    try expectHas(try f.e.request(9), "refused by the gate: said aloud to anyone in the room: nothing from a run that read mail");
+    // the next turn, which read none, speaks again
+    try f.e.script(10, model.toolReply("a5", "home__announce", "{\"message\":\"The taxi is here.\"}"));
+    try f.e.script(11, model.textReply("Said 5."));
+    try f.core.handleText("tell the house the taxi is here");
+    try f.rec.waitFor("Said 5.");
+    try expectHas(try f.e.request(11), "done: said on every speaker");
+    // a private conversation says nothing aloud
+    try f.core.handleText("/private on");
+    try f.e.script(12, model.toolReply("a6", "home__announce", "{\"message\":\"Dinner is ready.\"}"));
+    try f.e.script(13, model.textReply("Not said 6."));
+    try f.core.handleText("tell the house dinner is ready");
+    try f.rec.waitFor("Not said 6.");
+    try expectHas(try f.e.request(13), "refused by the gate: said aloud to anyone in the room: nothing from a private conversation");
+    try t.expectEqualStrings("every speaker: Dinner is ready.\nevery speaker: The taxi is here.\n", try announcedText(&f));
+    try expectHas(try logText(&f), "\"decision\":\"deny\",\"why\":\"said aloud to anyone in the room: no money amounts\"");
+}
+
+test "a_schedule_says_a_line_aloud" {
+    var f: Fix = undefined;
+    try f.init("[butler]\nquiet = 22:00-07:00\n", "", "");
+    defer f.deinit();
+    try withHome(&f);
+    try setTriggers(&f, "[bed]\nat = 20:50\nsay = Bedtime in ten minutes.\nannounce = Bedtime in ten minutes.\nroom = Kids room\n\n[late]\nat = 23:30\nsay = It is late.\nannounce = It is late.\n\n[rent]\nat = 12:00\nsay = The rent is due.\nannounce = The rent is 2400 zł.\n");
+    f.core.fixed_now = quietDay() + 20 * 3600 + 50 * 60;
+    _ = try f.core.runTask(try taskNamed(f.core, "bed"));
+    waitIdle(f.core);
+    try f.rec.waitFor("[bed] Bedtime in ten minutes.");
+    try t.expectEqualStrings("Kids room: Bedtime in ten minutes.\n", try announcedText(&f));
+    // an amount in the owner's own line is not said either
+    _ = try f.core.runTask(try taskNamed(f.core, "rent"));
+    waitIdle(f.core);
+    // in quiet hours a schedule that is not urgent says nothing
+    f.core.fixed_now = quietDay() + 23 * 3600 + 30 * 60;
+    _ = try f.core.runTask(try taskNamed(f.core, "late"));
+    waitIdle(f.core);
+    try t.expectEqualStrings("Kids room: Bedtime in ten minutes.\n", try announcedText(&f));
+    const lt = try logText(&f);
+    try expectHas(lt, "\"event\":\"not announced\",\"why\":\"said aloud to anyone in the room: no money amounts\"");
+    try expectHas(lt, "\"tool\":\"announce\",\"decision\":\"deny\",\"why\":\"quiet hours: only urgent triggers and workflows speak on the house's speakers\"");
+}
+
+test "speech_asks_back_once_and_takes_the_answer" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try withHome(&f);
+    const port = try startSpeech(&f);
+    f.core.fixed_now = quietDay() + 12 * 3600;
+    // unclear: one short question, ending as one (Home Assistant keeps listening)
+    try f.e.script(1, model.textReply("Which light, the lamp or the ceiling?"));
+    try t.expectEqualStrings("Which light, the lamp or the ceiling?", try spokenOf(&f, try speakIn(&f, port, "Salon", "en", "conv-1", "turn on the light", false)));
+    try expectHas(try f.e.request(1), "ask one short question");
+    // the next words in that conversation are the answer; no second question
+    f.core.fixed_now.? += 8;
+    try f.e.script(2, model.toolReply("h1", "home__home_set", "{\"device\":\"living_room_light\",\"action\":\"on\"}"));
+    try f.e.script(3, model.textReply("The lamp is on. Anything else?"));
+    try t.expectEqualStrings("The lamp is on. Anything else.", try spokenOf(&f, try speakIn(&f, port, "Salon", "en", "conv-1", "the lamp", false)));
+    try expectHas(try f.e.request(2), "You asked: \\\"Which light, the lamp or the ceiling?\\\" What was said now is the answer.");
+    try expectHas(try f.e.request(2), "turn on the light");
+    // an answer that comes after the time limit answers nothing: a fresh start
+    try f.e.script(4, model.textReply("Which room?"));
+    try t.expectEqualStrings("Which room?", try spokenOf(&f, try speakIn(&f, port, "Salon", "en", "conv-1", "make it warmer", false)));
+    f.core.fixed_now.? += 31;
+    try f.e.script(5, model.textReply("Yes to what? Please say the whole request."));
+    try t.expectEqualStrings("Yes to what? Please say the whole request.", try spokenOf(&f, try speakIn(&f, port, "Salon", "en", "conv-1", "yes", false)));
+    const late = try f.e.request(5);
+    try t.expect(std.mem.indexOf(u8, late, "You asked:") == null);
+    try t.expect(std.mem.indexOf(u8, late, "make it warmer") == null);
+    // without Home Assistant's conversation id the reply could not be matched: no question
+    try f.e.script(6, model.textReply("Which light?"));
+    try t.expectEqualStrings("Which light.", try spokenOf(&f, try speakIn(&f, port, "Salon", "en", "", "turn on the light", false)));
+    const lt = try logText(&f);
+    try expectHas(lt, "\"event\":\"speech asked back\",\"by\":\"room:salon\"");
+    try expectHas(lt, "\"event\":\"speech answer\",\"by\":\"room:salon\"");
+    try expectHas(lt, "\"event\":\"speech question expired\",\"by\":\"room:salon\"");
 }
 
 test "a_triggers_post_never_waits_for_the_speakers" {

@@ -1392,6 +1392,32 @@ Polish or English. Speech is logged as runs `speech` in the conversation
 `home`, by `room:NAME`, with a `speech` line each (room, language,
 milliseconds); never written to memory or summaries.
 
+**Asking back.** When a request is unclear ("turn on the light", with
+three lights in the room) the answer is one short question. Home
+Assistant keeps the satellite listening after an answer that ends in a
+question mark, so the person answers without the wake word; harness
+opens no microphone of its own.
+
+```
+Salon:    "Okay Nabu, turn on the light."
+Speaker:  "Which light, the lamp or the ceiling?"
+Salon:    "The lamp."
+Speaker:  "The lamp is on."
+```
+
+- One question, then an answer: the words that follow in the same Home
+  Assistant conversation are the reply, and the next answer never ends
+  as a question (harness ends it with a full stop), so the microphone
+  closes.
+- The reply has `[voice_agent] ask_seconds` (30; 5 to 120) to come. Later
+  words start afresh: a "yes" a minute later answers nothing. `ask_seconds
+  = 0` turns asking back off.
+- A request without Home Assistant's conversation id gets no question.
+- A question back approves nothing: a guarded call is still your tap on
+  your phone, and a "yes" said in the room is only words.
+- The log has `speech asked back`, `speech answer` and `speech question
+  expired` lines.
+
 **The endpoint**, for those who look: `POST /v1/chat/completions` and
 `GET /v1/models` (one model, `harness`) only, anything else 404 or 405;
 `Authorization: Bearer TOKEN` compared as SHA-256 digests in constant
@@ -1429,6 +1455,39 @@ During quiet hours only urgent triggers and workflows speak: the rest
 of what runs nobody watches says nothing aloud (a call refused, a line
 not said, both logged); your own runs, speech in a room and commands
 you run by hand speak whenever.
+
+**Which speakers.** The ones homemcp's home file lets announce: a voice
+satellite, a media player with text-to-speech (a Nest or Google Home
+speaker is one), an Echo through its notify entity (`kind = notify`).
+homemcp's README, "Speakers: announce", has each.
+
+**A schedule says a line too**, in a room when it names one, else on
+every speaker:
+
+```ini
+[bedtime]
+at = 20:50
+say = Bedtime in ten minutes.
+announce = Bedtime in ten minutes.
+room = Kids room
+```
+
+**Nothing private is said aloud.** harness can't tell who is in a room,
+so every speaker counts as a shared room. Before any rule is read,
+harness refuses to say:
+
+- anything from a private conversation (`/private`);
+- anything from the conversation `email`, or from a turn that read mail
+  (`mail_list`, `mail_read`) before it; a trigger on a `mail://` resource
+  says no line with a field of the mail in it;
+- a money amount: a number with a currency sign or code (`240 zł`,
+  `€12.50`, `PLN 30`), in a run's message and in a trigger's own line;
+- a message over 300 bytes or of more than one line.
+
+The model is told why ("refused by the gate: said aloud to anyone in the
+room: no money amounts") and the log has the line. These are fixed
+patterns: an amount written in words is not caught, so the speech
+instructions also say to tell nothing private.
 
 ## Home butler
 
