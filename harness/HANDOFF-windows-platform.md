@@ -83,7 +83,7 @@ Two additions, both shared Zig that already builds for Windows: `sms_status` (wh
 
 ### Calls
 
-`docs/superpowers/specs/2026-12-02-calls-design.md` has the rules I checked for an agent placing a phone call. Nothing is built and nothing is asked of you.
+`docs/superpowers/specs/2026-12-02-calls-design.md` has the rules I checked for an agent placing a phone call. Since 2026-12-03 `callmcp/` enforces them (spec: `2026-12-03-callmcp-design.md`): contacts, fixed sentences, never-called numbers, limits, log, against a stand-in carrier that passes turns of text. No speech and no real carrier; which carrier is the owner's decision. It is in the Linux and Windows CI lists; it was compile-checked for Windows only before the push, so if its smoke script fails there (it uses `kill -9`, a file lock and two servers on one folder) that is mine to fix, not yours. Nothing is asked of you.
 
 ## For you: Bluetooth on Windows for blemcp, and two new tools to know about (2026-12-01)
 The owner wants agents to reach what is not on the internet ("telecommunication, cellular or bluetooth should also be available for the agents"), on devices people already own, and asked me to "prepare handoff for windows". Two new projects are on `main`, both standalone like homemcp, neither part of harness:

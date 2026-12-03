@@ -1,0 +1,15 @@
+.{
+    .name = .callmcp,
+    .version = "0.1.0-dev",
+    .fingerprint = 0x97729625e691cbf8,
+    .minimum_zig_version = "0.17.1",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "scripts",
+        "examples",
+        "README.md",
+        "LICENSE",
+    },
+}

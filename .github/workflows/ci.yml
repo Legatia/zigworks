@@ -27,7 +27,7 @@ jobs:
         # macOS: one job for all of these, test-macos below (xmcp is not in
         # it: not yet run on a Mac; its macOS code is the libc link, as paymcp)
         os: [ubuntu-latest]
-        project: [trigrep, headterm, headsight, headsound, llmcheck, keygate, harness, homemcp, carcloud, mailmcp, calmcp, paymcp, blemcp, smsmcp, xmcp]
+        project: [trigrep, headterm, headsight, headsound, llmcheck, keygate, harness, homemcp, carcloud, mailmcp, calmcp, paymcp, blemcp, smsmcp, xmcp, callmcp]
         include:
           # Windows: everything but headsight (headsound's file commands, for
           # GoldWave users; headterm on ConPTY)
@@ -48,6 +48,7 @@ jobs:
           - { os: windows-latest, project: blemcp }
           - { os: windows-latest, project: smsmcp }
           - { os: windows-latest, project: xmcp }
+          - { os: windows-latest, project: callmcp }
           # Linux only: SocketCAN
           - { os: ubuntu-latest, project: canmcp }
     runs-on: ${{ matrix.os }}

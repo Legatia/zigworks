@@ -37,7 +37,7 @@ on. Update it when something lands.
 | Health | **built 2026-11-24** | wearable data (medication reminders with Taken, bedtime built) |
 | Manner | **built 2026-11-24** | — (the butler preset, the evening message) |
 | The car | partly | BMW CarData; an in-car box (research only); warming a Tesla built (carcloud through tesla-http-proxy, the warm-car routine) |
-| Phone calls | not specced | calling on the owner's behalf |
+| Phone calls | rules built 2026-12-03 (`callmcp`), against a stand-in | how a call is carried (the owner's decision: the iPhone on a Mac, or a provider), speech, a real call |
 
 ## Platform pieces not finished
 

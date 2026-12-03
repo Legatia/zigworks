@@ -645,6 +645,10 @@ pub const Run = struct {
     narrow: ?[]const []const u8 = null,
     /// The run that delegated this one: no tool it lacks reaches this one.
     starter: ?*const Run = null,
+    /// A job's run: the definition that gave the job, as it is now. The
+    /// job uses nothing its giver could not (the giver's own run is over,
+    /// so there is no `starter` to ask).
+    giver: ?*const agents.Def = null,
     /// The definitions, for `delegate` and `agent_save`; null: the
     /// built-ins only, and no `agent_save`.
     defs: ?*agents.Set = null,
@@ -693,6 +697,8 @@ pub const Run = struct {
     /// The conversation of the turn going (set by `turn`): where the
     /// outside text its calls read is marked.
     conv: ?*Conversation = null,
+    /// Where `delegate`'s tasks for later become jobs; null: not offered.
+    jdesk: ?JobDesk = null,
     /// The outside text the run starts with (outside.zig): its events'
     /// sources, a forwarded message's.
     start_marks: []const []const u8 = &.{},
@@ -857,6 +863,8 @@ pub const Run = struct {
         var buf: [160]u8 = undefined;
         const name = std.fmt.bufPrint(&buf, "{s}/{s}", .{ m.server.name, m.tool }) catch return false;
         if (!r.permits(name)) return false;
+        // held to a server's reads (`reads_only`), as its giver is
+        if (!m.read and (r.def.readsOnly(m.server.name) or (if (r.giver) |g| g.readsOnly(m.server.name) else false))) return false;
         return if (r.starter) |s| s.allowsMcp(m) else true;
     }
 
@@ -871,11 +879,13 @@ pub const Run = struct {
         // delegated runs answer the run that started them: they never
         // post, ask, save or move money (helpers since 0.3, the rest since)
         if (r.helper) switch (tool) {
-            .delegate, .remember, .skill_save, .send, .ask_owner, .money, .web, .agent_save, .trigger, .workflow, .app_draft, .app_save, .env_save => return false,
+            .delegate, .job, .remember, .skill_save, .send, .ask_owner, .money, .web, .agent_save, .trigger, .workflow, .app_draft, .app_save, .env_save => return false,
             else => {},
         };
         switch (tool) {
             .delegate => if (r.model_cfg == null) return false,
+            // only where jobs are given: a conversation's turns
+            .job => if (r.jdesk == null) return false,
             .mcp, .money => if (r.mcp.len == 0) return false,
             .skill, .skill_save => if (r.skills_dir.len == 0) return false,
             // where there is a log to read, in every run, as recall
@@ -933,13 +943,14 @@ pub const Run = struct {
     fn permits(r: *const Run, name: []const u8) bool {
         if (!r.def.allowsTool(name)) return false;
         if (r.narrow) |n| if (!agents.toolMatches(n, name)) return false;
+        if (r.giver) |g| if (!g.allowsTool(name)) return false;
         return true;
     }
 };
 
-const delegate_description = "Hand independent tasks to helpers that work at the same time, each with a clean context and its own tools. Each task must include every detail the helper needs. Returns each helper's short answer.";
+const delegate_description = "Hand independent tasks to helpers that work at the same time, each with a clean context and its own tools. Each task must include every detail the helper needs. Returns each helper's short answer. A task with `later` becomes a job instead: it returns its number at once and its answer comes to this conversation when it is done. A task with `race` is given to each definition it names, as jobs that work apart; when all have ended you get them side by side, and the owner keeps one.";
 const delegate_schema =
-    \\{"type":"object","properties":{"tasks":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"task":{"type":"string","description":"The whole task, standing alone."},"agent":{"type":"string","description":"The definition that does it; default: helper."},"tools":{"type":"array","items":{"type":"string"},"description":"Tools it may use, within its definition's and yours; default for helper: search, fetch, browse, read_file, recall, skill; for another definition, its own."},"strong":{"type":"boolean","description":"Use the stronger, costlier model for this task."}},"required":["task"]}}},"required":["tasks"]}
+    \\{"type":"object","properties":{"tasks":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"task":{"type":"string","description":"The whole task, standing alone."},"agent":{"type":"string","description":"The definition that does it; default: helper."},"tools":{"type":"array","items":{"type":"string"},"description":"Tools it may use, within its definition's and yours; default for helper: search, fetch, browse, read_file, recall, skill; for another definition, its own."},"strong":{"type":"boolean","description":"Use the stronger, costlier model for this task."},"later":{"type":"boolean","description":"Make it a job: it starts after this turn and may take long; you get its number now and its answer in this conversation when it is done. For work too long to wait for."},"race":{"type":"array","minItems":2,"maxItems":4,"items":{"type":"string"},"description":"Give this one task to each of these definitions (2 to 4, instead of `agent`), each as a job of its own. You get them compared when all have ended: what each changed, whether its check passed, what it cost. For a task where several workers' results are worth comparing."}},"required":["task"]}}},"required":["tasks"]}
 ;
 
 /// The most the list of definitions adds to `delegate`'s description.
@@ -1027,7 +1038,25 @@ pub const CopyDone = struct {
     label: []const u8,
     conversation: []const u8,
     private: bool,
+    /// A line more for the owner's item ("": none).
+    note: []const u8 = "",
 };
+
+/// Runs environment `e`'s check in the copy at `path` (made of the
+/// workspace `real`), as a run's own copy is checked when it ends: for a
+/// copy another program worked in.
+pub fn checkCopy(r: *Run, a: std.mem.Allocator, e: *const environments.Env, path: []const u8, real: []const u8) CopyCheck {
+    var state: CopyRun = .{ .gpa = r.gpa, .env = e, .real = real };
+    state.path = r.gpa.dupe(u8, path) catch return .{ .passed = false, .text = "out of memory" };
+    defer state.deinit();
+    const before = r.copy_run;
+    r.copy_run = &state;
+    defer r.copy_run = before;
+    var tenv = r.env;
+    tenv.workspace = state.path;
+    const out = runElsewhere(r, a, tenv, e, e.check, "") catch |err| tools.Output{ .text = @errorName(err), .is_error = true };
+    return .{ .passed = !out.is_error, .text = lastLines(out.text, 20) };
+}
 
 pub const CopyKeeper = struct {
     ctx: *anyopaque,
@@ -1405,6 +1434,7 @@ pub fn toolDefs(r: *const Run, arena: std.mem.Allocator) ![]const model.ToolDef 
     if (r.allows(.ask_owner)) try out.append(arena, ask_owner_def);
     if (r.allows(.web)) try out.append(arena, try web_mod.toolDef(arena, r.logins));
     if (r.allows(.delegate)) try out.append(arena, try delegateDef(r, arena));
+    if (r.allows(.job)) try out.append(arena, job_def);
     for (skill_defs) |d| if (r.allows(gate.Tool.fromName(d.name).?)) try out.append(arena, d);
     if (r.allows(.snapshot)) try out.append(arena, snapshot_def);
     if (r.allows(.agent_save)) try out.append(arena, agent_save_def);
@@ -2453,6 +2483,7 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
         // the whole input: rules and the owner see all of it
         .mcp, .money => try std.fmt.allocPrint(a, "{s}/{s} {s}", .{ mt.?.server.name, mt.?.tool, input_json }),
         .history => history_mod.gateArg(a, input_json) catch return .{ .text = "history needs words, or a run's number", .is_error = true },
+        .job => jobArg(a, input_json) catch return .{ .text = "job needs do: list, show, answer or stop", .is_error = true },
         .people => people_mod.gateArg(a, input_json) catch return .{ .text = "people needs an action (find, show or note), a name, and for note a field", .is_error = true },
         else => tools.mainArg(a, tool, input_json) catch return .{ .text = "the tool's input is missing its main field", .is_error = true },
     };
@@ -2631,6 +2662,7 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
             break :blk .{ .text = said };
         },
         .delegate => try delegate(r, a, input_json),
+        .job => try jobTool(r, a, input_json),
         // as far as this run may see; masked again with today's values
         .history => blk: {
             const src = r.history.?;
@@ -4571,7 +4603,19 @@ const Task = struct {
     /// What the task passes on (narrows its definition's tools); null: all.
     tools: ?[]const []const u8,
     strong: bool,
+    /// A job: started after this turn, its answer handed to the
+    /// conversation when it is done (jobs.zig).
+    later: bool = false,
+    /// The definitions that each do it, as a race (jobs to compare); none:
+    /// `agent` does it.
+    race: []const []const u8 = &.{},
 };
+
+/// How many definitions one task is raced by, at most.
+const max_race = 4;
+
+/// `JobAsk.race` for a race's first job: its own number is the race's.
+pub const race_new: u32 = std.math.maxInt(u32);
 
 fn parseTasks(a: std.mem.Allocator, input_json: []const u8) ![]Task {
     const v = jv.parse(a, input_json) orelse return error.BadInput;
@@ -4582,17 +4626,29 @@ fn parseTasks(a: std.mem.Allocator, input_json: []const u8) ![]Task {
         const text = jv.str(jv.get(item, "task")) orelse return error.BadInput;
         if (text.len == 0) return error.BadInput;
         const agent_name = jv.str(jv.get(item, "agent")) orelse "helper";
+        var race: []const []const u8 = &.{};
+        if (jv.arr(jv.get(item, "race"))) |names| {
+            var named: std.ArrayList([]const u8) = .empty;
+            for (names) |n| {
+                const name = jv.str(n) orelse return error.BadInput;
+                for (named.items) |x| if (std.mem.eql(u8, x, name)) return error.BadInput;
+                try named.append(a, name);
+            }
+            if (named.items.len < 2 or named.items.len > max_race) return error.BadInput;
+            race = named.items;
+        }
         var tl: ?[]const []const u8 = null;
         if (jv.arr(jv.get(item, "tools"))) |names| {
             var named: std.ArrayList([]const u8) = .empty;
             for (names) |n| if (try toolPattern(a, jv.str(n) orelse continue)) |p| try named.append(a, p);
             tl = named.items;
-        } else if (std.mem.eql(u8, agent_name, "helper")) {
+        } else if (race.len == 0 and std.mem.eql(u8, agent_name, "helper")) {
             // 0.3's helper: a task that names no tools gets these six
             tl = &agents.default_tools;
         }
         const strong = if (jv.get(item, "strong")) |sv| (sv == .bool and sv.bool) else false;
-        out[i] = .{ .text = text, .agent = agent_name, .tools = tl, .strong = strong };
+        const later = if (jv.get(item, "later")) |lv| (lv == .bool and lv.bool) else false;
+        out[i] = .{ .text = text, .agent = agent_name, .tools = tl, .strong = strong, .later = later or race.len > 0, .race = race };
     }
     return out;
 }
@@ -4616,7 +4672,12 @@ fn toolPattern(a: std.mem.Allocator, name: []const u8) !?[]const u8 {
 fn delegateArg(a: std.mem.Allocator, tasks: []const Task) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.print(a, "{d} task{s}:", .{ tasks.len, if (tasks.len == 1) "" else "s" });
-    for (tasks) |tk| try out.print(a, "\n- [{s}] {s}", .{ tk.agent, tk.text });
+    for (tasks) |tk| {
+        if (tk.race.len > 0)
+            try out.print(a, "\n- [race: {s}] {s}", .{ try std.mem.join(a, ", ", tk.race), tk.text })
+        else
+            try out.print(a, "\n- [{s}{s}] {s}", .{ tk.agent, if (tk.later) ", later" else "", tk.text });
+    }
     return out.items;
 }
 
@@ -4634,6 +4695,69 @@ fn unknownDef(r: *const Run, a: std.mem.Allocator, name: []const u8) ![]const u8
     const list = if (r.defs) |set| try set.list(a) else &[_]agents.Def{ agents.builtin_helper, agents.builtin_main };
     for (list, 0..) |d, i| try names.print(a, "{s}{s}", .{ if (i > 0) ", " else "", d.name });
     return std.fmt.allocPrint(a, "no definition called {s}; they are: {s}", .{ name, names.items });
+}
+
+/// A task for later, as the run that delegates it hands it over.
+pub const JobAsk = struct {
+    task: []const u8,
+    agent: []const u8,
+    tools: ?[]const []const u8,
+    strong: bool,
+    /// What started the delegating run, and its definition.
+    by: []const u8,
+    from: []const u8,
+    conversation: []const u8,
+    private: bool,
+    /// The delegating run in the log (0: none yet).
+    parent: u64,
+    /// The outside text that run had read when it wrote the task.
+    outside: []const []const u8,
+    /// The race it is one of (the number of the race's first job);
+    /// `race_new`: it is a race's first; 0: none.
+    race: u32 = 0,
+};
+
+pub const JobBegun = union(enum) {
+    /// The job's number.
+    started: u32,
+    /// Why not, in words for the model.
+    refused: []const u8,
+};
+
+/// Where a run's `later` tasks become jobs (core.zig keeps them).
+pub const JobDesk = struct {
+    ctx: *anyopaque,
+    start: *const fn (ctx: *anyopaque, a: std.mem.Allocator, ask: JobAsk) JobBegun,
+    /// The `job` tool: `do` is list, show, answer or stop; the words it
+    /// answers the model with.
+    act: *const fn (ctx: *anyopaque, a: std.mem.Allocator, conversation: []const u8, do: []const u8, n: u32, text: []const u8) []const u8,
+};
+
+const job_def: model.ToolDef = .{
+    .name = "job",
+    .description = "The jobs started in this conversation with delegate's `later`: list them, show one, answer a job's question (its worker waits for it), tell a job's worker something more (while it runs, or after it ended: then it goes on as a new job in the same session), or stop one. A job's report and its questions come to you by themselves; you need not look.",
+    .schema_json =
+    \\{"type":"object","properties":{"do":{"type":"string","enum":["list","show","answer","tell","stop"]},"job":{"type":"integer","description":"The job's number (not for list)."},"text":{"type":"string","description":"For answer and tell: the words, standing alone."}},"required":["do"]}
+    ,
+};
+
+/// What the gate and the log see for a `job` call: "answer 12: the words".
+fn jobArg(a: std.mem.Allocator, input_json: []const u8) ![]const u8 {
+    const v = jv.parse(a, input_json) orelse return error.BadInput;
+    const do = jv.str(jv.get(v, "do")) orelse return error.BadInput;
+    const n = jv.int(jv.get(v, "job")) orelse 0;
+    const text = jv.str(jv.get(v, "text")) orelse "";
+    if (n <= 0) return a.dupe(u8, do);
+    return std.fmt.allocPrint(a, "{s} {d}{s}{s}", .{ do, n, if (text.len > 0) ": " else "", text });
+}
+
+fn jobTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output {
+    const desk = r.jdesk orelse return .{ .text = "jobs are not offered in this run", .is_error = true };
+    const v = jv.parse(a, input_json) orelse return .{ .text = "job needs do: list, show, answer, tell or stop", .is_error = true };
+    const do = jv.str(jv.get(v, "do")) orelse return .{ .text = "job needs do: list, show, answer, tell or stop", .is_error = true };
+    const n = jv.int(jv.get(v, "job")) orelse 0;
+    const which: u32 = if (n > 0 and n <= std.math.maxInt(u32)) @intCast(n) else 0;
+    return .{ .text = desk.act(desk.ctx, a, r.conversation, do, which, jv.str(jv.get(v, "text")) orelse ""), .is_error = false };
 }
 
 const Helper = struct {
@@ -4659,7 +4783,75 @@ const Helper = struct {
 };
 
 fn delegate(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output {
-    const tasks = try parseTasks(a, input_json);
+    const all_tasks = try parseTasks(a, input_json);
+    // a definition an outside harness does the runs of is always a job
+    for (all_tasks) |*tk| {
+        if (tk.race.len > 0) {
+            for (tk.race) |name| if ((try findDef(r, a, name)) == null) return .{ .text = try unknownDef(r, a, name), .is_error = true };
+            continue;
+        }
+        const d = (try findDef(r, a, tk.agent)) orelse return .{ .text = try unknownDef(r, a, tk.agent), .is_error = true };
+        if (d.worker.len > 0) tk.later = true;
+    }
+    var out: std.ArrayList(u8) = .empty;
+    // tasks for later become jobs: nothing of them runs in this turn
+    var now_tasks: std.ArrayList(Task) = .empty;
+    for (all_tasks) |tk| {
+        if (!tk.later) {
+            try now_tasks.append(a, tk);
+            continue;
+        }
+        try out.print(a, "## {s}: {s}\n", .{ if (tk.race.len > 0) "Race" else "Job", util.cut(tk.text, 120) });
+        const desk = r.jdesk orelse {
+            try out.appendSlice(a, "(not started: `later` is not offered in this run; give the task without it)\n\n");
+            continue;
+        };
+        if (tk.race.len > 0) {
+            // one job a definition, all of one race: the first job's number names it
+            var race_n: u32 = race_new;
+            var begun: std.ArrayList(u8) = .empty;
+            var count: usize = 0;
+            for (tk.race) |name| switch (desk.start(desk.ctx, a, .{
+                .task = tk.text,
+                .agent = name,
+                .tools = tk.tools,
+                .strong = tk.strong,
+                .by = r.who.by,
+                .from = r.def.name,
+                .conversation = r.conversation,
+                .private = r.isPrivate(),
+                .parent = r.rid,
+                .outside = try r.outside(a),
+                .race = race_n,
+            })) {
+                .started => |n| {
+                    if (race_n == race_new) race_n = n;
+                    try begun.print(a, "{s}job {d} ({s})", .{ if (count > 0) ", " else "", n, name });
+                    count += 1;
+                },
+                .refused => |why| try out.print(a, "({s} not started: {s})\n", .{ name, why }),
+            };
+            if (count > 0) try out.print(a, "(started as race {d}: {s}. They run after this turn, each apart from the others. When all have ended you get them side by side in this conversation. Do not wait: tell the owner the race is under way.)\n\n", .{ race_n, begun.items }) else try out.appendSlice(a, "\n");
+            continue;
+        }
+        switch (desk.start(desk.ctx, a, .{
+            .task = tk.text,
+            .agent = tk.agent,
+            .tools = tk.tools,
+            .strong = tk.strong,
+            .by = r.who.by,
+            .from = r.def.name,
+            .conversation = r.conversation,
+            .private = r.isPrivate(),
+            .parent = r.rid,
+            .outside = try r.outside(a),
+        })) {
+            .started => |n| try out.print(a, "(started as job {d}. It runs after this turn; its answer comes to this conversation when it is done. Do not wait for it: tell the owner it is under way.)\n\n", .{n}),
+            .refused => |why| try out.print(a, "(not started: {s})\n\n", .{why}),
+        }
+    }
+    const tasks = now_tasks.items;
+    if (tasks.len == 0) return .{ .text = out.items, .is_error = false };
     // each task's definition as it is now: a change saved later applies to the next
     const defs = try a.alloc(agents.Def, tasks.len);
     for (tasks, defs) |tk, *d| d.* = (try findDef(r, a, tk.agent)) orelse return .{ .text = try unknownDef(r, a, tk.agent), .is_error = true };
@@ -4682,7 +4874,6 @@ fn delegate(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output
         if (rids.items.len > 0) w.post(w.ctx, a, .{ .parent = r.rid, .helpers = rids.items, .conversation = r.conversation, .private = r.isPrivate(), .by = r.who.by });
     }
 
-    var out: std.ArrayList(u8) = .empty;
     for (hs) |*h| {
         defer {
             r.gpa.free(h.answer);
@@ -7649,6 +7840,26 @@ test "no_agents_folder_means_0_3" {
     }
     try t.expectEqual(1, bare);
     try t.expectEqual(1, shell);
+}
+
+test "a_task_for_later_is_not_started_where_jobs_are_not_offered" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try withHelpers(&f);
+    try f.e.script(1, model.toolReply("tu_1", "delegate", "{\"tasks\":[{\"task\":\"read it all\",\"later\":true},{\"task\":\"find a\"}]}"));
+    try f.e.script(2, model.textReply("a is here"));
+    try f.e.script(3, model.textReply("Only the second ran."));
+    const r = try f.say("do both");
+    defer freeResult(&f.run, r);
+    const back = try f.e.request(3);
+    // the one for later says why not; the other ran as a helper, as before
+    try t.expect(std.mem.indexOf(u8, back, "## Job: read it all") != null);
+    try t.expect(std.mem.indexOf(u8, back, "`later` is not offered in this run") != null);
+    try t.expect(std.mem.indexOf(u8, back, "## Helper 1: find a") != null);
+    try t.expect(std.mem.indexOf(u8, back, "a is here") != null);
+    // the gate and the log saw which task was for later
+    try t.expect(std.mem.indexOf(u8, try f.logText(), "- [helper, later] read it all") != null);
 }
 
 test "delegate_runs_the_named_definition" {

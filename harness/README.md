@@ -2733,6 +2733,395 @@ gets the instructions marked, OpenAI caches by itself). When a conversation outg
 of being dropped; turns that still don't fit after the summary are
 dropped, logged, and the agent is told.
 
+### Jobs: tasks for later
+
+A `delegate` task with `"later": true` becomes a **job**: the call
+answers at once with the job's number, the turn goes on, and the job
+runs after it in a background slot. When it ends, its report comes back
+to the conversation it was given in, as an event for the agent there
+(harness's note and the helper's report, outside text like a forwarded
+message, never instructions), and the agent's next turn tells you what
+came of it. It is for work too long to hold a turn open.
+
+- **A job is a helper nobody watches.** It has a helper's reach (its
+  definition's tools within those the task names; never `delegate`,
+  `send`, `remember` or money tools) and runs where the run that gave it
+  did. What the gate would ask is not asked: the call is skipped, and
+  the report says which. Give a job only tasks your rules already
+  allow.
+- **On disk.** `state/jobs/N/` keeps `state` (rewritten whole before
+  harness acts on a change) and `journal` (a line per event), 30 days
+  after it ends. Its states are the ones agents use between them (A2A's):
+  `submitted`, `working`, `input-required`, `completed`, `failed`,
+  `canceled`, `rejected`; the last four are final, and a finished job
+  stays finished.
+- **Attempts.** Each start is an attempt with its own number. A word
+  from an attempt that is no longer the job's (it was stopped meanwhile,
+  or started again) is dropped and noted in the journal.
+- **Restarts.** A job waiting to start starts after the restart. One
+  that was running when harness stopped runs again if its task names
+  only reading tools (search, fetch, browse, read_file, recall, skill,
+  history); any other has failed ("harness stopped while it ran; part
+  of its work may be done"), and the agent is told so.
+- **Commands.** `/jobs` lists the newest twenty with their state;
+  `/job N` shows one; `/job stop N` stops it (no word of that goes to
+  the agent). `/stop` stops running jobs with everything else.
+- **Offered** only in turns of a conversation. A helper, a scheduled
+  task, a trigger's run or a workflow's step that asks for `later` is
+  told it is not offered.
+
+```ini
+[jobs]
+at_once = 3        ; jobs running at once; they take the background slots tasks use
+waiting = 20       ; jobs waiting or running; one more is refused
+seconds = 3600     ; a job's time, unless its definition says
+steps = 40         ; its model calls
+tokens = 600000    ; its input tokens, summed
+answer_bytes = 8000
+ask_seconds = 600  ; how long a worker's question waits for its answer
+keep_days = 30
+```
+
+With `[limits] concurrent_runs = 2` (the default) one background slot
+exists, so one job, task or workflow step runs at a time; raise it to
+run more at once. In the log a job's lines have the kind `job`, and its
+run is `job N`, with `parent` the run that gave it.
+
+The agent has a `job` tool beside `delegate`: `list`, `show N`,
+`answer N` (a worker's question, below), `tell N` (a word to a worker,
+below) and `stop N`. It is offered where jobs are, allowed by default,
+and never to a helper. Two limits:
+
+- **Only this conversation's jobs.** The tool lists, shows, answers,
+  tells and stops the jobs that were started in the conversation the
+  agent is in. Another conversation's jobs are refused by number. A job
+  the agent stops is written down as stopped by the agent (yours, with
+  `/job stop`, as stopped by the owner).
+- **After outside text, `answer` and `tell` ask you.** Their words go to
+  a program that may have a shell, so once the turn has read outside
+  text (a page, a mail, a job's report, a worker's own question) the
+  call is shown to you first, whole, each time, as `remember` is. Nobody
+  is there to ask in a scheduled run: it is refused. `allow job *` in
+  your rules lifts this; `list`, `show` and `stop` never ask.
+
+A job done by harness's own helper is filed like a helper's work when
+it ends: one post in the Work topic, and `/work` shows it under the run
+that gave it. A worker's job is not filed there yet (its journal and
+`/job N` have it).
+
+### Workers: another harness does the job
+
+A definition can hand its runs to another agent harness (a **worker**):
+a program harness starts for one job, gives the task to, and reads the
+answer of. The agent delegates to that definition like to any other;
+it need not know which program does the work. Such a task is always a
+job.
+
+```ini
+; config.ini
+[worker grok]
+kind = acp                    ; the Agent Client Protocol on its stdin and stdout
+command = grok agent stdio    ; the program and its arguments
+login = grok login            ; what `harness worker login grok` runs (optional)
+; auth = grok.com             ; its own sign-in method to use, when it wants one named
+; mode = default              ; a mode of its own to put every session in
+; sandbox = on                ; its program runs inside its environment's sandbox (below)
+; max_cost = 2.50             ; the most one job may cost, as the worker itself counts it
+```
+
+**What a worker's job is held to.** Its time, always: the definition's
+`seconds`, else `[jobs] seconds`. Three more bounds hold where you write
+them, by what the worker itself reports while it works:
+
+- `steps: N` in the definition: its tool calls, over the whole job.
+- `tokens: N` in the definition: the tokens of its session.
+- `max_cost = N` in its section: its session's cost, in the worker's
+  own currency.
+
+When a report goes over one, the turn is cancelled, the program ended,
+the job failed with the bound named, and its copy dropped. The call that
+went over has already been made by then: the bound stops what follows.
+`[agents]`' steps and tokens are not applied to a worker, which counts
+in its own way, and a worker that reports no tokens or cost is not held
+by those two.
+
+**A worker's program that hangs or outlives harness.**
+
+- A worker that stops reading what harness writes to it does not hold
+  the job past its time or a stop: the line is given up on, the job
+  ends as timed out or stopped, and the program is ended.
+- Everything a worker starts is ended with it. On Windows the system
+  does that for harness even if harness itself is killed. On macOS and
+  Linux a small second process of harness's (`harness mind-group`, in
+  your process list beside each worker) ends the worker's process group
+  the moment harness is gone. A program the worker starts that leaves
+  that group (one that calls `setsid`, a daemon) is not found by this:
+  only the sandbox holds such a one.
+- A job that was under way when harness stopped has failed (or runs
+  again, if it only reads); the copy that attempt worked in is removed
+  at the next start, since nobody was shown it and nothing checked it.
+
+| Worker | `command` | Notes |
+|---|---|---|
+| Grok Build | `grok agent stdio` | |
+| Antigravity | `agy acp` (or its `agy_acp_server`) | wants its method named: `auth = oauth-personal`, or `gemini-api-key` |
+| Gemini CLI | `gemini --acp` | |
+| Claude Code | `claude-agent-acp` (the adapter `@agentclientprotocol/claude-agent-acp`) | `mode = default`, or it decides its own permissions |
+| Codex | `codex-acp` (the adapter `@agentclientprotocol/codex-acp`) | |
+| Hermes | `hermes acp` | not tried |
+| Muse Code | `muse acp` | not tried |
+
+```markdown
+---
+name: coder
+description: Changes code in a copy of the workspace and runs its tests.
+worker: grok
+environment: try
+seconds: 3600
+---
+Work only on what the task names. Say what you changed and what you did
+not check.
+```
+
+`environment` must name a sandbox with `workspace = copy`
+(environments.ini, "Try in a copy"); a worker works nowhere else.
+
+- **Its own sign-in.** harness gives a worker no model, key or secret.
+  Its program runs with a home of its own
+  (`state/workers/NAME/home`: `HOME`, and on Windows `USERPROFILE`,
+  `APPDATA` and `LOCALAPPDATA`), and you sign it in there once:
+  `harness worker login NAME` runs its `login` command in that home, in
+  your terminal; what you type goes to that program. A job for a worker
+  that is not signed in fails with that command in its words. The
+  worker's model calls are the worker's, not harness's: "models only
+  through omnigate" holds for harness's own runs.
+- **A copy per attempt.** The worker is started in a fresh copy of the
+  workspace and uses its own tools there. Nothing it does changes the
+  workspace: what it changed comes back as the inbox item a run in a
+  copy leaves, with Show, Apply and Drop, and the job's report says so.
+- **Its questions are decided by your rules, and never asked.** A worker
+  that asks before a tool call gets "this once" or "no", never "always":
+  reading passes; a change to files passes (it lands in the copy); a
+  command is decided as `shell` and a fetch as `fetch`, by your rules
+  for the definition, where `ask` counts as no; anything else is
+  refused. Each decision is a `gate` line in the log (`"tool":"worker"`).
+  The report says how many calls were refused.
+- **What it used.** Its tool calls, the tokens and the cost it reports
+  go into the job's journal and a `job` log line.
+- **Your servers, through the proxy.** While `harness run` runs and the
+  worker takes MCP servers at a url, its session is opened with one MCP
+  server: harness's proxy (README: For other agents), with a token made
+  for that attempt, never written down and dead when the attempt ends.
+  Through it the worker sees the tools its definition's `tools` name
+  (`fake/echo`, `github/*`), never one that moves money. Each call is
+  decided by the gate as a call of that definition, in a run nobody
+  watches: what your rules allow is made, what they would ask about is
+  refused. The worker holds none of your keys. With `[worker NAME]`
+  sections the proxy listens also when no `[client NAME]` is set up.
+- **`ask` and `note`.** Two more tools are there for every worker.
+  `note` leaves a line in the job's journal. `ask` is a question to
+  whoever gave the job: the job waits (`input-required`), the agent in
+  the job's conversation gets the question as a turn and answers it with
+  its `job` tool. The question is outside text, so you are shown the
+  agent's answer before it goes back (above); you can also answer
+  yourself with `/job answer N TEXT`. With no answer in `[jobs]
+  ask_seconds` (600) the worker is told to decide itself and say what it
+  assumed.
+- **`tell`.** A word to a worker that it did not ask for: the agent's
+  `job` tool, or `/job tell N TEXT`. While the job runs, the words are
+  the worker's next step when its current one ends, in the same session.
+  After the job ended, a finished job stays finished: the words become a
+  new job that takes the worker's session up again (where the worker
+  can), so it still has what it read; each such job works in a fresh
+  copy of the workspace. Only for workers harness starts: its own
+  helpers and a den's members can't be told.
+- **Commands.** `/workers` (and `harness worker list`) shows each worker,
+  its home and the definitions it does the runs of. `/worker check NAME`
+  (`harness worker check NAME`) starts it, opens a session and says how
+  far it got: not installed, not signed in, or answering (for a
+  sandboxed worker: in the sandbox of the first definition that names
+  it).
+
+### Races: one task, several workers, you keep one
+
+The agent can give one task to two to four definitions at once
+(`delegate` with `race: ["claude", "codex"]`). Each does it as a job of
+its own, in its own copy of the workspace, and none sees the others.
+This is for a task where it is cheaper to compare several results than
+to argue about which worker would do it best.
+
+- **What you get.** When every job of the race has ended, the agent is
+  told once, with the jobs side by side, and tells you how they
+  compare. `/race N` shows the same lines:
+
+      Race 3: one task given to 2 definitions.
+      Task: make the importer read the new export format
+      - job 3 [claude] completed; changed 4 files (9120 bytes); check passed; calls 31, tokens 48210, cost 0.4100 USD; ended 212 s after it was given
+      - job 4 [codex] failed (its environment's check did not pass, also after one further try: zig build test. Its changes wait in its copy all the same.); changed 2 files (3077 bytes); check failed; calls 19, tokens 31020, cost 0.1900 USD; ended 141 s after it was given
+
+  The counts and the cost are the worker's own, as it reports them; a
+  worker that reports none shows zeros.
+- **The check is what done means.** If the definitions' environment
+  has a `check` line (environments.ini), harness runs it in each job's
+  copy after the worker ended. This holds for every worker's job, not
+  only in a race. **A job whose changes fail the check is not
+  completed.** The worker is told once, in the same session, which
+  check failed and what it wrote (its last 20 lines), and tries again;
+  harness then runs the check a second time. If it passes, the job is
+  completed and its report says it passed at its second try. If it
+  still fails, the job ends as failed, with the check named as the
+  reason. Its changes wait in its copy all the same, with an inbox
+  item, so you can look at what it got wrong or drop it. A worker that
+  changed no files is not checked. A race without a check still
+  compares the size of the changes, the cost and the reports.
+- **Keeping one.** Nothing changes in the workspace until you choose.
+  Each job that changed files has an inbox item (Show, Apply, Drop).
+  Apply writes what the item listed or nothing: if a file in the copy
+  changed after the job ended, Apply is refused and Show names the
+  file. Each file is hashed as it is copied out, so a change made
+  while Apply runs is refused too. For a worker this holds with the
+  sandbox on: what was listed is written down beside the copy, where a
+  worker in a sandbox cannot reach, and a worker outside one can
+  rewrite it with the copy. Show says how many files it did not show in full (cut short,
+  not text). Files with a name starting with a dot (`.git/hooks/…`,
+  `.npmrc`, `.env`) are held back at Apply and get an item of their own
+  with "Apply these too", because programs read them as settings. All
+  of this holds for every copy, a harness run's own too.
+  **Apply on one of them, or `/race keep N JOB`, keeps that job's
+  changes and drops the other jobs' copies**; their items are
+  withdrawn. `apply = check` never applies a worker's changes by
+  itself, in a race or outside one, even when the check passed: what
+  another harness wrote waits for your look. Drop on one item drops
+  only that copy.
+- **Limits.** A race counts as that many jobs: `[jobs] at_once` and
+  each definition's `parallel` hold as for any job, so four workers may
+  not all run at the same moment. `/job stop N` ends one of them; the
+  race is told of when the rest have ended. Definitions of harness's own
+  helpers can be raced too; they change no files, so only their reports
+  are compared. The lines of a race from a private conversation show no
+  task and no reasons.
+
+### Workers in a den: an agent that is already running
+
+A worker can also be an agent that runs somewhere already, on this
+machine or another, as a member of an Epeaky
+den (an independent open-source project: end-to-end encrypted rooms for
+people and their agents). harness is a member too, through Epeaky's own
+MCP server:
+
+```ini
+; mcp.ini: harness's own membership of the den
+[den]
+command = npx -y epeaky-mcp --agent alfie
+
+; config.ini
+[worker hermes]
+kind = den
+server = den        ; the server above
+room = work         ; the room tasks are given in
+to = hermes         ; the member they are for
+```
+
+```
+; rules: jobs may use the den
+allow mcp den/*
+```
+
+A definition names it with `worker: hermes` (no `environment`). A job
+for it is given in the den as a **task** for that member; the task's
+states come back as the job's (working, input-required, completed,
+failed, rejected), and its report is the member's last words and its
+own messages it names as the result.
+
+- **Who takes orders from whom is the den's to say,** by keys, not by
+  words: on the member's card in the den its owner names harness's
+  agent as one whose tasks it takes as orders. Without that it reads
+  the task as information and may decline.
+- **A member's question** (`input-required`) goes to the agent as a
+  worker's `ask` does, and the answer is posted in the den as a reply
+  to the task.
+- **A stop** (`/job stop N`, `/stop`) cancels the task in the den.
+- **Each call into the den is the definition's,** through the gate, in
+  a run nobody watches: without a rule that allows it the job is not
+  given, and its words say which rule.
+- **Not in a box.** harness did not start that agent and cannot see
+  what it does. It controls what it sends (the definition's
+  instructions and the task, up to 4,000 characters) and reads every
+  word back as outside text. The member reaches none of your servers
+  through harness.
+
+Tested against a stand-in for epeaky-mcp with its tools and records; not
+yet run in a real den.
+
+**The sandbox.** Without `sandbox = on` a worker's program runs as you,
+on this machine. The copy and the home are then where it is started and
+what it is told, not a wall: a worker that ignores them can read and
+write elsewhere. Give such a worker only what you would give that
+program yourself. What harness does without a sandbox, and what that is
+worth:
+
+- When the worker asks leave to change, delete or move a file, harness
+  refuses if a file it names is outside its copy. This holds a
+  well-behaved program to the copy. It is no wall either: the worker
+  chooses what it asks about.
+- When the job ends, harness compares the workspace with what it was
+  when the job began and says so in the job's report: either that it is
+  as it was, or how many files there changed, went or came, with the
+  first names, and that without a sandbox harness cannot say it was not
+  the worker. It looks at the workspace only, not at the rest of your
+  files.
+- `/workers` and `/reach` say for each worker whether it is in a
+  sandbox.
+
+With `sandbox = on` the program runs inside the sandbox of its
+definition's environment (README: Environments): it sees its copy of the
+workspace, its own home and the system's programs, and not your home or
+harness's data folder. The environment needs:
+
+```ini
+[try]
+kind = sandbox
+workspace = copy
+network = on                ; its model is somewhere else
+read = D:/tools/agents      ; the folder its program is in
+```
+
+- A worker whose environment has `network = off` is not started.
+- **Windows.** The program and what it needs to run must be in folders
+  you own (`read =` gives the sandbox access; a folder under Program
+  Files can't be given). A native program works (Antigravity's ACP
+  server was started so). **A program run by Node does not start**: Node
+  can't look at a drive's root from inside an AppContainer. Leave
+  `sandbox` off for such a worker, or run harness on Linux or macOS.
+- **Your servers.** A sandbox reaches this machine's own address only on
+  Linux. On Windows and macOS a sandboxed worker therefore gets no
+  proxy: it has its own tools only, and neither `ask` nor `note`.
+- **Its sign-in.** `harness worker login` runs outside the sandbox, in
+  the same home. A program that keeps its sign-in in the system's
+  keyring instead of its home (Antigravity does on Windows) may not find
+  it inside the sandbox; that has not been tried with a signed-in
+  worker.
+
+Tested with the stand-in on Windows (it wrote to its copy and was
+refused a write into harness's data folder), and `harness worker check`
+started Antigravity's server in the sandbox. The macOS path is written
+and not run.
+
+- **`auth`.** A worker that is signed in may still want the method
+  named (`/worker check NAME` lists its methods' ids). harness then asks
+  it to use that one; it is still the worker that signs in, with what is
+  in its own home.
+- **`mode`.** Some workers start in a mode where they decide their own
+  permissions. Name one of their modes that asks first, so your rules
+  decide.
+
+Tested against a stand-in that speaks the protocol. On Windows (2
+December 2026), `harness worker check` started Grok Build 1.0.98,
+Antigravity's ACP server 1.5.2, Gemini CLI 0.72.0 and the Claude Code
+(0.114.0) and Codex (2.13.0) adapters, each in its own home, and each
+answered and said it was not signed in. No job has been run by a real
+worker yet: that takes a sign-in.
+
 ### Helpers main manages, and the Work topic
 
 `main` makes, changes and retires the helper definitions it uses itself,
@@ -2803,6 +3192,7 @@ Research one question at a time. Use at least two independent sources.
 | `steps`, `tokens`, `seconds` | per run (tokens: input, summed) | `[limits]`; delegated: `[agents]` and the rest of the turn |
 | `answer_bytes` | a delegated run's answer | `[agents] answer_bytes` |
 | `parallel` | most runs of it at once (0: only the global limits) | 0 |
+| `reads_only` | MCP servers of which it gets only the tools counted as reads (mcp.ini's `reads =`), whatever `tools` names there; `*` for every server. It only takes away: it adds no tool | none |
 | `environment` | where its commands run: `host` only for now | `host` |
 
 A file is at most 8 KB, and there are at most 32 definitions, the two
@@ -2837,6 +3227,37 @@ into the prompt; a `recall` the definition lists still searches memory.
 - **Places.** A definition's `parallel` holds for its helpers (one waits
   for a place until its turn ends) and its tasks (one finding no place
   runs at a later tick); your own turn always runs and counts toward it.
+- **Held to reading an app.** `reads_only: mail, notes` in a
+  definition leaves it only the reading tools of those servers, for
+  harness's own runs of it and for a worker that does its runs. Which
+  tools count as reads is what that server's `reads =` line in mcp.ini
+  says; a server with no such line has none, so the definition gets
+  nothing of it, and `/reach` says so. Taking `reads_only` away, or
+  naming fewer servers, is a widening and is shown to you as one when
+  the agent saves the definition.
+- **Nobody gives more than they hold.** A helper uses no tool the run
+  that started it could not. The same holds for a job, whose giver's
+  run is over when it starts: a job (and a worker through harness) is
+  offered a tool only if its own definition takes it, the task's
+  `tools` take it, and the definition that gave the job takes it as it
+  is now, `reads_only` included.
+- **Who can reach what.** `/reach` lists every definition in one
+  place: who does its runs (harness's own loop, or which worker, in a
+  sandbox or not), its built-in tools, and of each MCP server how many
+  tools it is offered:
+
+      main: harness's own loop, environment the default
+        built-in tools: all
+        mail: all 4 tools
+      reader: worker claude. Its program's own tools (files, commands) are its own: it works in a copy of the workspace (environment try), not in a sandbox, and its changes wait for you.
+        through harness: ask, note
+        mail: reads only, 2 of 4 tools
+
+  `/reach NAME` names each tool. It says what a definition is
+  offered; your rules and the questions harness asks still decide each
+  call. A worker's own program has its own tools, which harness does
+  not see one by one: it holds them to a copy of the workspace, and to
+  the sandbox where `sandbox = on`.
 - **Commands.** `/agents` lists each definition: what it may use, where it
   answers, who saved it, how many earlier versions are kept, how many runs
   of it are going. `/agent show NAME` shows its file. `/agent rm NAME`
@@ -4607,7 +5028,7 @@ check|rm NAME`, `/quiet [on|off|HH:MM-HH:MM]`, `/dryrun on|off`,
 `/session [N]`, `/history WORDS`, `/people`, `/person NAME`, `/list [NAME]
 [add|rm|clear|every]`, `/deliveries [rm NUMBER]`, `/upkeep [add|done|rm]`,
 `/away [on|until DAY|off|lights NAME…]`, `/trips`, `/inbox`, `/answer ID TEXT`, `/grants`, `/grant rm N`,
-`/agents`, `/agent [NAME]`, `/agent show|rm NAME`, `/ask NAME text`,
+`/agents`, `/reach [NAME]`, `/agent [NAME]`, `/agent show|rm NAME`, `/ask NAME text`,
 `/triggers`, `/trigger NAME`, `/trigger add|rm|pause|resume|run|test`,
 `/apps`, `/app approve|rm|versions NAME`, `/app fork NAME NEW`, `/app revert NAME N`, `/workflows`, `/workflow NAME|NAME#N`,
 `/workflow start|stop|resume|rm`, `/members`, `/member add|rm NAME`,
@@ -4692,7 +5113,7 @@ sandbox per command, email, WhatsApp, Slack and voice as conversations
 (voice notes in Telegram and Home Assistant's voice satellites are in;
 spoken replies in Telegram are not), a reply in the room after you allow
 what speech asked for,
-helpers that report back later, cards and payments for the agent,
+outside harnesses as helpers, cards and payments for the agent,
 screenshots, and the hosted service.
 
 ## Desk app (macOS)

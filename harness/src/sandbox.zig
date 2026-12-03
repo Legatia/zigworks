@@ -51,6 +51,9 @@ pub const Request = struct {
     profile: []const u8 = "",
     /// Tests: a job of the caller's, left open to look into afterwards.
     job: ?*proc.Job = null,
+    /// A program that is talked to (`spawnChild`): its standard input is a
+    /// pipe, not nothing.
+    interactive: bool = false,
 };
 
 /// Tests: where bwrap is, instead of looking for it.
@@ -152,6 +155,24 @@ pub fn run(tenv: tools.Env, arena: std.mem.Allocator, req: Request) !tools.Outpu
     return tools.runChild(tenv, arena, &child, job);
 }
 
+/// Starts `req.command` in the sandbox and hands back the process, for a
+/// program the caller talks to over its pipes (`req.interactive`: its
+/// input is one too) and ends itself. On Windows it is started suspended:
+/// the caller puts it in a job (`proc.Job.adopt`), which lets it run. Its
+/// home is `home` in `req.dir`.
+pub fn spawnChild(io: Io, arena: std.mem.Allocator, req: Request) !std.process.Child {
+    std.debug.assert(req.env.kind == .sandbox);
+    if (try unavailable(io, arena) != null) return error.NoSandbox;
+    const home = try std.fs.path.join(arena, &.{ req.dir, "home" });
+    try Io.Dir.cwd().createDirPath(io, home);
+    return switch (builtin.os.tag) {
+        .linux => try spawnBwrap(io, arena, req, home),
+        .windows => try spawnAppContainer(io, arena, req, home),
+        .macos => try spawnSandboxExec(io, arena, req, home),
+        else => error.NoSandbox,
+    };
+}
+
 /// Takes back what an environment was given: on Windows its ACEs and its
 /// AppContainer profile; everywhere its folder (home and all).
 pub fn remove(io: Io, arena: std.mem.Allocator, dir: []const u8, profile: []const u8) !void {
@@ -196,7 +217,7 @@ fn spawnBwrap(io: Io, arena: std.mem.Allocator, req: Request, home: []const u8) 
         .argv = argv,
         .cwd = .{ .path = "/" },
         .environ_map = &vars,
-        .stdin = .ignore,
+        .stdin = if (req.interactive) .pipe else .ignore,
         .stdout = .pipe,
         .stderr = .pipe,
         // its own group: a stop kills bwrap, and with it (--die-with-parent)
@@ -502,7 +523,7 @@ fn spawnSandboxExec(io: Io, arena: std.mem.Allocator, req: Request, home: []cons
         .argv = &.{ sandboxExec(), "-p", profile, "/bin/sh", "-c", req.command },
         .cwd = .{ .path = if (req.env.workspace == .none) p.home else if (req.cwd.len > 0) req.cwd else p.workspace },
         .environ_map = &vars,
-        .stdin = .ignore,
+        .stdin = if (req.interactive) .pipe else .ignore,
         .stdout = .pipe,
         .stderr = .pipe,
         // its own group: a stop, the time limit and its end end it and
@@ -757,7 +778,9 @@ fn spawnAppContainer(io: Io, arena: std.mem.Allocator, req: Request, home: []con
     // where it doesn't see the workspace) and the home's, whose folders
     // its variables then name. The launcher starts in the home by its real
     // path; the command changes to its drive, and is not run if it can't.
-    if (drive_letters and !no_session.load(.acquire)) if (freeLetters(proc.logicalDrives())) |letters| {
+    // (a program that is talked to runs by its real paths: the launcher
+    // of a session of its own hands on no pipe for its input)
+    if (drive_letters and !req.interactive and !no_session.load(.acquire)) if (freeLetters(proc.logicalDrives())) |letters| {
         var on = try vars.clone(arena);
         for ([_][]const u8{ "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "HOME" }) |k|
             try on.put(k, try onDrive(arena, letters[1], home, vars.get(k).?));
@@ -798,6 +821,7 @@ fn spawnAppContainer(io: Io, arena: std.mem.Allocator, req: Request, home: []con
         .env = &vars,
         .cwd = if (!sees) home else if (req.cwd.len > 0) req.cwd else req.workspace,
         .security_capabilities = &sc,
+        .stdin_pipe = req.interactive,
     });
 }
 

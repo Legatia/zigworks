@@ -49,8 +49,8 @@
       <div class="figure"><canvas class="head" data-head aria-hidden="true"></canvas></div>
     </div>
     <dl class="evidence">
-      <div><dt>17</dt><dd>open-source projects, 5 with tagged releases</dd></div>
-      <div><dt>1,762</dt><dd>unit tests on harness, and 204 end-to-end checks, on macOS, Linux and Windows</dd></div>
+      <div><dt>18</dt><dd>open-source projects, 5 with tagged releases</dd></div>
+      <div><dt>1,840</dt><dd>unit tests on harness, and 204 end-to-end checks, on macOS, Linux and Windows</dd></div>
       <div><dt>12 to 160 ms</dt><dd>trigrep searching the Linux kernel, against ripgrep’s 1.4 s</dd></div>
       <div><dt>8 MB</dt><dd>harness, the whole agent, as one program</dd></div>
     </dl>
@@ -70,7 +70,7 @@
     <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
     <h2>Research programme</h2>
     <p class="intro">Each line is a question and what we have built so far to answer it.</p>
-    <p class="legend"><span class="st rel">released</span> a tagged build <span class="st">source</span> in the repository, built from source <span class="st open">in review</span> built on a branch, not merged yet</p>
+    <p class="legend"><span class="st rel">released</span> a tagged build <span class="st">source</span> in the repository, built from source</p>
     <div class="lines">
       <article class="line" id="r-operation">
         <h3>Machine operation</h3>
@@ -95,7 +95,7 @@
         <h3>Orchestration</h3>
         <div><p class="q">Other agents should work for yours, under the same gate.</p><p>You talk to one agent. It hands long jobs to helpers and to outside coding agents signed in with their own accounts. Each works in a copy of your files, several can be given the same task and compared, and nothing lands until you apply it.</p></div>
         <ul class="arts">
-          <li><a href="https://github.com/Legatia/zigworks/pull/14">harness: jobs, workers and races</a><span class="st open">in review</span></li>
+          <li><a href="https://github.com/Legatia/zigworks/tree/main/harness">harness: jobs, workers and races</a><span class="st ">source</span></li>
         </ul>
       </article>
       <article class="line" id="r-local">
@@ -118,6 +118,7 @@
           <li><a href="https://github.com/Legatia/zigworks/tree/main/blemcp">blemcp</a><span class="st ">source</span></li>
           <li><a href="https://github.com/Legatia/zigworks/tree/main/smsmcp">smsmcp</a><span class="st ">source</span></li>
           <li><a href="https://github.com/Legatia/zigworks/tree/main/xmcp">xmcp</a><span class="st ">source</span></li>
+          <li><a href="https://github.com/Legatia/zigworks/tree/main/callmcp">callmcp</a><span class="st ">source</span></li>
         </ul>
       </article>
       <article class="line" id="r-presence">
@@ -160,7 +161,7 @@
       </tbody>
     </table>
     </div>
-    <p class="fine">Twelve more projects are in the <a href="https://github.com/Legatia/zigworks">repository</a> and build from source. Everything is MIT licensed and written in Zig.</p>
+    <p class="fine">Thirteen more projects are in the <a href="https://github.com/Legatia/zigworks">repository</a> and build from source. Everything is MIT licensed and written in Zig.</p>
   </section>
 
   <section class="frame block" id="next">
@@ -172,7 +173,7 @@
       <li><h3>The router</h3><p>Decides, task by task, where the thinking happens: on this device, on another you own, on one your household shares, or on a hosted model with private details taken out first.</p><p class="on">Builds on <a href="https://github.com/Legatia/zigworks/tree/main/harness">harness</a>, one program on three systems.</p></li>
       <li><h3>Personal memory models</h3><p>A small model trained on your own devices, on your own data. Larger models ask it questions and never read the data themselves.</p><p class="on">Builds on memory in <a href="https://github.com/Legatia/zigworks/tree/main/harness">harness</a>.</p></li>
       <li><h3>Control from outside</h3><p>Operating a computer through its video output and USB, with nothing installed on it, so an agent can work on any machine a person can.</p><p class="on">Builds on <a href="https://github.com/Legatia/zigworks/tree/main/headterm">headterm</a>, <a href="https://github.com/Legatia/zigworks/tree/main/headdesk">headdesk</a> and <a href="https://github.com/Legatia/zigworks/tree/main/headsight">headsight</a>.</p></li>
-      <li><h3>Reach</h3><p>An agent that reaches what is not on the internet, and that you can reach from any phone. Bluetooth devices and texts through a phone you already own exist as source, tested against stand-ins only. Real devices are next, then phone calls that say in their first sentence that an AI is calling and for whom.</p><p class="on">Builds on <a href="https://github.com/Legatia/zigworks/tree/main/blemcp">blemcp</a> and <a href="https://github.com/Legatia/zigworks/tree/main/smsmcp">smsmcp</a>.</p></li>
+      <li><h3>Reach</h3><p>An agent that reaches what is not on the internet, and that you can reach from any phone. Bluetooth devices and texts through a phone you already own exist as source, tested against stand-ins only. The rules for phone calls exist too: a first sentence that says an AI is calling and for whom, and numbers that are never called. No call has been placed. Real devices are next, then a real carrier and a voice.</p><p class="on">Builds on <a href="https://github.com/Legatia/zigworks/tree/main/blemcp">blemcp</a>, <a href="https://github.com/Legatia/zigworks/tree/main/smsmcp">smsmcp</a> and <a href="https://github.com/Legatia/zigworks/tree/main/callmcp">callmcp</a>.</p></li>
     </ul>
   </section>
 
