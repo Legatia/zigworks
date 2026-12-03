@@ -5,6 +5,25 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you: the butler's missing parts are built; seven things on Windows and Linux that are yours (2026-12-03, night)
+
+The owner: "build the missing parts as a butler", then "anything for windows to do about windows or linux". **Pull first.** Built on the Mac side since the section below, each with a spec dated 2026-12-03 and a ledger entry: callmcp answers the phone (`[answer]`), smsmcp reaches Signal contacts through signal-cli, guests (`call_guest`, `sms_guest`), Echo speakers and the private rule for speech (`aloud.zig`), asking back in a room, `/setup escalate` and `/setup mail signin`, errands (`errands.zig`), learned rules and notes (`learned.zig`), a voice on this computer (`here.zig`, `[voice] here = on`), and harness reading a tool's own `anthropic/requiresUserInteraction` mark (`mcp.Tool.asks`: such a tool is in the money class, asked every time).
+
+All of it ran on macOS only. What is yours, most useful first:
+
+1. **A voice on this computer, on Windows and Linux** (`harness/src/here.zig`). The Windows player is PowerShell's `System.Media.SoundPlayer.PlaySync()` on a WAV file; the Linux one is the first found of `pw-play`, `paplay`, `aplay -q`. **Neither has ever been started**: tests use a stand-in player. Run `/say here …` once on each with a real voice provider or a WAV of your own through `[voice] player`, and say whether it plays when harness runs as a service (systemd user unit; the Windows autostart) and not from a terminal. Fix what does not.
+2. **A secret longer than 2560 bytes on Windows.** The mail sign-in keeps a provider's access token as the secret `mail-BOX`; Microsoft's tokens can be longer, and then it is refused and nothing is kept (read from the code, not run). Keeping a long secret in parts, or wherever you judge right on Windows, is yours.
+3. **`kvmmcp`'s serial port on Windows** (from the section below; still open). Only `--sim` works there.
+4. **callmcp's whole-call smoke on Windows.** Calls placed and calls answered run only on macOS and Linux in `scripts/smoke.sh`; the unit tests run everywhere. `sipd.py` and `speechd.py` are plain Python. If the UDP path or the timing differs under Git for Windows, that is the place to find out.
+5. **The receipt key's access list on a real Windows account** (`util.ownerOnly`): it has only run in CI.
+6. **The desk on Windows and Linux** has no screen for any of the new settings (`[route]`, `[memory] keeper`, `[voice] here`, `[answer]`, guests). Everything works from chat (`/setup …`, `/say here`, `/errand`, `/learned`, `/receipt`), so nothing is blocked; a screen is yours when you want one. The shared page gained nothing today.
+7. **Your four jobs from this morning stand** (the audit's section for workers and jobs, a worker's child that leaves its group, a race's own item, `/reach`). For job 1: guests and marked tools are in the money class now, so the audit lists them among calls that ask.
+
+Two things to know when you build:
+
+- Cross-building `homemcp`, `callmcp` or `smsmcp` with `-Dtarget=` into `zig-out` beside a harness checkout makes harness's smoke pick up the foreign binary and fail ("cannot execute binary file"). Rebuild natively before the smoke.
+- `Core` is filled field by field after `c.* = undefined`: a new field's default is not applied; set it in `open`.
+
 ## For you: five things built on the Mac side today; what of them is yours (2026-12-03, later)
 
 The owner: "finish the not built part first". All of it is on `main` and `harness-logins`. **Pull before you branch.** Each has a spec dated 2026-12-03 in `docs/superpowers/specs/` with its decisions as Calls, and a ledger entry.
