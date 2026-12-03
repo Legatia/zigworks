@@ -58,6 +58,12 @@ on. Update it when something lands.
   Not built: members', rooms', apps' and clients' sections, a
   definition's own environment, the budget for routines, a desk page, a schedule that runs it and tells
   the owner when something opens (doctor has its count in a line).
+- **Receipts** (2026-12-03). **Built:** `harness receipt N`, `receipt
+  verify FILE [--key HEX]`, `receipt key` and `/receipt [N]` in chat: one
+  tool call's log lines, signed with a key the install makes (spec
+  2026-12-03-harness-receipts-design.md). Not built: a signature or date
+  from anyone else, rotation of the key, a receipt for a whole run, the
+  rule's or grant's text, a page on the desk, a verifier outside harness.
 - ~~Import of a Hermes setup and agentskills.io skills~~ **built
   (2026-11-24, platform/hermes-import)**: `harness import hermes` (memory,
   SOUL.md, skills, cron jobs, MCP servers, deny rules, the model; a plan

@@ -33,6 +33,7 @@ const who_mod = @import("who.zig");
 const conversations = @import("conversations.zig");
 const jv = @import("jv.zig");
 const session = @import("session.zig");
+const receipt_mod = @import("receipt.zig");
 const history_mod = @import("history.zig");
 const summaries_mod = @import("summaries.zig");
 const folders_mod = @import("folders.zig");
@@ -15003,6 +15004,7 @@ pub const Core = struct {
         \\/conversation rename OLD NEW, /conversation rm NAME
         \\/conversation add NAME: sent in a group, the agent may post there
         \\/session [N]: the steps behind the last answer here (N runs back)
+        \\/receipt [N]: a signed record of the last tool call here (or of log line N)
         \\/history WORDS: earlier turns with every word, newest first
         \\/people: the people you deal with; /person NAME: what is known of one
         \\/list [NAME]: the shopping list (or another); /list clear, /list add ITEM; or write "add milk"
@@ -15213,6 +15215,7 @@ pub const Core = struct {
         if (eql(u8, cmd, "/logins")) return c.loginsText(a);
         if (eql(u8, cmd, "/conversations")) return c.conversationsText(a);
         if (eql(u8, cmd, "/session")) return c.sessionText(a, conv, rest);
+        if (eql(u8, cmd, "/receipt")) return c.receiptText(a, conv, rest);
         if (eql(u8, cmd, "/history")) return c.historyText(a, conv, rest);
         if (eql(u8, cmd, "/inbox")) return c.inboxCommand(a, conv);
         if (eql(u8, cmd, "/answer")) return c.answerCommand(a, conv, rest);
@@ -15263,6 +15266,33 @@ pub const Core = struct {
         const text = session.tail(c.io, a, c.paths.log, 4 << 20) catch |e| return std.fmt.allocPrint(a, "The log can't be read: {s}", .{@errorName(e)});
         const rid = (try session.lastRunIn(a, text, conv, back)) orelse return "No run here in the log's last 4 MB.";
         return (try session.render(a, text, rid, 3500)) orelse "No run here in the log's last 4 MB.";
+    }
+
+    /// `/receipt [N]`: the signed record of a tool call (receipt.zig), as
+    /// text: the last one of the last run in `conv`, or the one log line N
+    /// belongs to. Only where its run reported, only when it fits one
+    /// message (a split one can't be put back together byte for byte), and
+    /// not when a value stored as a secret since is in its lines.
+    fn receiptText(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8) ![]const u8 {
+        const n: u64 = if (rest.len > 0)
+            std.fmt.parseInt(u64, rest, 10) catch return "Use /receipt N (N: the number of a tool call's line in the log), or /receipt for the last tool call here."
+        else blk: {
+            const text = session.tail(c.io, a, c.paths.log, 4 << 20) catch |e| return std.fmt.allocPrint(a, "The log can't be read: {s}", .{@errorName(e)});
+            const rid = (try session.lastRunIn(a, text, conv, 1)) orelse return "No run here in the log's last 4 MB.";
+            break :blk receipt_mod.lastCall(a, text, rid) orelse return "The last run here made no tool call.";
+        };
+        const got = switch (try receipt_mod.issue(a, c.io, c.paths.log, c.paths.state, n, util.nowSeconds(c.io))) {
+            .problem => |why| return why,
+            .receipt => |r| r,
+        };
+        if (!std.mem.eql(u8, if (got.conversation.len > 0) got.conversation else "main", conv))
+            return std.fmt.allocPrint(a, "Action {d} belongs to another conversation. A receipt is sent only where its run reported. On the machine: harness receipt {d} --out FILE", .{ n, n });
+        const masked = try c.masks.scrubAlloc(a, got.text);
+        if (!std.mem.eql(u8, masked, got.text))
+            return std.fmt.allocPrint(a, "The log's lines of action {d} hold a value that is a stored secret now (it was not one when they were written), so its receipt is not sent here. On the machine: harness receipt {d} --out FILE", .{ n, n });
+        if (got.text.len > message_max)
+            return std.fmt.allocPrint(a, "The receipt of action {d} is {d} bytes, more than one message holds ({d}). On the machine: harness receipt {d} --out FILE", .{ n, got.text.len, message_max, n });
+        return got.text;
     }
 
     /// `/history WORDS`: the turns that have every word (or a phrase in
@@ -21406,6 +21436,78 @@ test "a_quick_reply_counts_once_and_not_after_a_restart" {
     try f.e.script(4, model.textReply("ok"));
     f.core.chatTurn("ask the family");
     try t.expect(std.mem.indexOf(u8, try f.e.request(4), "refused: quick replies are only for conversations only you read") != null);
+}
+
+test "receipt_in_chat_is_the_last_call_here_signed_and_only_where_its_run_reported" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.rules, .data = "allow shell echo *\n" });
+    _ = try f.core.reload();
+    try addTopic(&f, "house-search", 5012);
+    // nothing to give one for yet
+    try f.core.handleTextIn("house-search", "/receipt");
+    try f.rec.waitIn("house-search", "No run here");
+    try f.e.script(1, model.toolReply("tu_1", "shell", "{\"command\":\"echo found-it\"}"));
+    try f.e.script(2, model.textReply("Three flats."));
+    f.core.chatTurnIn("house-search", "find flats");
+    try f.core.handleTextIn("house-search", "/receipt");
+    try f.rec.waitIn("house-search", "\"what\":\"harness receipt\"");
+    const sent = blk: {
+        f.rec.mutex.lockUncancelable(t.io);
+        defer f.rec.mutex.unlock(t.io);
+        for (f.rec.lines.items) |l| if (std.mem.indexOf(u8, l, "\"what\":\"harness receipt\"")) |at| break :blk try a.dupe(u8, l[at - 12 ..]);
+        unreachable;
+    };
+    const local: receipt_mod.Local = .{ .log = f.core.paths.log, .state = f.core.paths.state };
+    const checked = try receipt_mod.verify(a, t.io, sent, null, local);
+    if (!checked.ok) std.debug.print("{s}\n{s}\n", .{ sent, checked.text });
+    try t.expect(checked.ok);
+    try t.expect(std.mem.indexOf(u8, checked.text, "shell, allow (rule on line 1), by owner.") != null);
+    try t.expect(std.mem.indexOf(u8, checked.text, "are in the log here") != null);
+    const v = jv.parse(a, sent).?;
+    try t.expectEqualStrings("find flats", jv.str(jv.get(v, "asked")).?);
+    try t.expectEqualStrings("echo found-it", jv.str(jv.get(v, "arg")).?);
+    try t.expectEqualStrings("house-search", jv.str(jv.at(v, &.{ "run", "conversation" })).?);
+    const n = jv.int(jv.get(v, "action")).?;
+    // by its number: the same call
+    try f.core.handleTextIn("house-search", try std.fmt.allocPrint(a, "/receipt {d}", .{n}));
+    try waitCount(&f.rec, "\"what\":\"harness receipt\"", 2);
+    // another conversation gets none of it
+    try f.core.handleText(try std.fmt.allocPrint(a, "/receipt {d}", .{n}));
+    try f.rec.waitIn("main", "belongs to another conversation");
+    try t.expectEqual(0, f.rec.countIn("main", "found-it"));
+    try f.core.handleText("/receipt x");
+    try f.rec.waitIn("main", "Use /receipt N");
+    try f.core.handleText("/receipt 1");
+    try f.rec.waitIn("main", "Line 1 is a config line");
+    // a private conversation: what the log has, no more
+    try addTopic(&f, "diary", 5014);
+    try f.core.handleTextIn("diary", "/private on");
+    try f.e.script(3, model.toolReply("tu_2", "shell", "{\"command\":\"echo secret-diary\"}"));
+    try f.e.script(4, model.textReply("kept quiet"));
+    f.core.chatTurnIn("diary", "my secret plans");
+    try f.core.handleTextIn("diary", "/receipt");
+    try f.rec.waitIn("diary", "\"what\":\"harness receipt\"");
+    for ([_][]const u8{ "secret-diary", "my secret plans" }) |said| try t.expectEqual(0, f.rec.count(said));
+    try t.expectEqual(1, f.rec.countIn("diary", "\"asked\":{\"bytes\":15,\"hmac\":\""));
+    // a value stored as a secret after its line was written: not sent
+    try f.e.script(5, model.toolReply("tu_3", "shell", "{\"command\":\"echo hunter2-is-the-word\"}"));
+    try f.e.script(6, model.textReply("done"));
+    f.core.chatTurnIn("house-search", "say the word");
+    try f.core.masks.add("word", "hunter2-is-the-word");
+    try f.core.handleTextIn("house-search", "/receipt");
+    try f.rec.waitIn("house-search", "hold a value that is a stored secret now");
+    try t.expectEqual(0, f.rec.count("\"arg\":\"echo hunter2-is-the-word\""));
+    // one that does not fit a message
+    f.core.cfg.limits.steps_per_turn = 5;
+    const long: [2500]u8 = @splat('x');
+    try f.e.script(7, model.toolReply("tu_4", "shell", "{\"command\":\"echo " ++ long ++ "\"}"));
+    try f.e.script(8, model.textReply("done"));
+    f.core.chatTurnIn("house-search", "say a lot");
+    try f.core.handleTextIn("house-search", "/receipt");
+    try f.rec.waitIn("house-search", "more than one message holds");
 }
 
 test "session_shows_the_last_run_here_and_only_labels_for_a_private_one" {

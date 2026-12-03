@@ -719,6 +719,104 @@ own file names, or folder roles, and says so.
 for routines is not tried either: money shows as refused when nobody
 watches, which is the gate's answer without one.
 
+### Receipts: `harness receipt`
+
+A receipt is the action log's lines for one tool call, copied out as they
+are and signed with a key this install made. It is a file you can hand to
+someone else.
+
+```
+harness receipt 412 --out receipt.json    # action 412: a tool call's line number in the log
+harness receipt verify receipt.json       # the signature, the fields, the lines; here also the log
+harness receipt verify receipt.json --key 5f0c…   # with the key the issuer gave you
+harness receipt key                       # this install's public key, to give with a receipt
+```
+
+`412` is a line's number (`seq`) in the log: `harness log tail` and
+`harness log session RID --json` show them. It may be the call's `tool`
+line, its `send` line for a post, or one of its `gate` lines. Other kinds
+of line get no receipt. Without `--out` the receipt goes to standard
+output; use `--out` in a shell that re-encodes redirected output.
+
+The file is one JSON object (format 1):
+
+| Field | What |
+|---|---|
+| `principal` | who started the run (`owner`, `schedule:news`, `member:anna`) |
+| `run` | the run's id, label, definition, conversation, the run that delegated it, when it started |
+| `asked` | what the run was asked, as the log has it |
+| `tool`, `arg` | the call, as the log has it |
+| `decision`, `why`, `basis` | `allow`, `deny` or `ask`; the gate's reason (the rule's line number, the grant, your answer with its inbox item, or the default); `basis` is `rule`, `grant`, `owner`, `default` or `other` |
+| `result` | the result line's number and kind, `is_error`, `output` (cut at 2 KB, as in the log), `bytes`; `null` for a call that was refused |
+| `times` | asked, decided, done |
+| `lines` | each log line whole (`line`), with its `role` (`start`, `decision`, `also` for a redirect's gate line, `result`), its number and its SHA-256 (`hash`), which the next log line carries as `prev` |
+| `head` | the log's last line when the receipt was signed: number and hash |
+| `algorithm`, `public_key`, `signature` | `ed25519`, and both in hex |
+
+The signature is over these bytes, each line ended by one line feed, and
+nothing else:
+
+```
+harness receipt 1
+action 412
+issued 2026-12-03T10:00:00Z
+head 431 HASH
+key PUBLIC_KEY
+line start {"seq":408,…}
+line decision {"seq":411,…}
+line result {"seq":412,…}
+```
+
+Every other field is read from the lines. `verify` rebuilds them and
+compares, so a receipt whose fields say something its lines don't fails,
+and one that was re-indented still passes.
+
+`verify` prints a line per check and exits 1 when one fails:
+
+- **Signature**: with the key you pass, else the key inside the file. It
+  says which.
+- **Fields**: they are what the signed lines say.
+- **Lines**: each is written as a log line, they are in order, and lines
+  next to each other in the log chain.
+- **Log**: on the install whose key signed it, the same lines and the
+  `head` line must be in the log there, in an intact chain. Anywhere else
+  it says the log was not checked.
+
+What a receipt proves, and what it doesn't:
+
+- It proves that the holder of the key signed these log lines, with the
+  log at `head`. Checked on the issuing install, it also proves the lines
+  are still in that log.
+- Checked only with the key inside it, it proves the file is whole and
+  unchanged. It does not prove where it came from: anyone can make a key
+  and sign lines of their own. Get the public key from the issuer some
+  other way and pass it with `--key`.
+- It does not prove the lines are true. Harness wrote them, and whoever can
+  write the data folder can write a log and sign it. It does not prove
+  that the tool did what its output says.
+- `why` names a rule by its line number in the rules file as it was then.
+  The rule's text is not in the log or the receipt.
+- No one else has signed it or dated it. `issued` is this machine's clock.
+
+The key is `state/receipt-key` in the data folder, made the first time a
+receipt or the key is asked for, and readable by you only. A copy of the
+data folder signs as the same install. If the file is lost, harness makes
+a new key, and older receipts can only be checked with the old public key.
+
+A receipt holds what the log holds and no more. For a private conversation
+that is the labels (`tool`, `decision`, `why`, `by`, `run`, `conversation`)
+and, for every other text, its size and keyed hash. A value masked in the
+log as `[secret:NAME]` is masked in the receipt. A value that became a
+stored secret after its line was written is in the log in clear, and so in
+the receipt: read a receipt before you hand it on.
+
+In chat, `/receipt` answers with the receipt of the last tool call of the
+last run in that conversation, and `/receipt N` with the one line N
+belongs to. It is sent only in the conversation its run reported to, only
+when it fits one message (4096 bytes), and not when its lines hold a value
+that is a stored secret now. Otherwise it says why and names the command
+above.
+
 ## Persona
 How the agent talks, its name and its portrait: a personality, layered on
 `main`'s own instructions and never instead of them. A personality is a
@@ -4181,7 +4279,8 @@ SHA-256 of the line before it; `harness log verify` finds the first line
 that was changed, removed or reordered, and also lines cut from the end,
 by the last line named in `state/status`. Harness warns at start if the
 log does not end where it left it. Stored secrets are masked in every
-field, what you type included.
+field, what you type included. `harness receipt N` signs one tool call's
+lines so they can be handed to someone else ("Receipts", above).
 
 ## Memory
 
@@ -5025,7 +5124,7 @@ desk's assets are installed.
 check|rm NAME`, `/quiet [on|off|HH:MM-HH:MM]`, `/dryrun on|off`,
 `/money [budget N a day|a month|pause|resume]`,
 `/reload`, `/conversations`, `/conversation new|rename|rm|add`,
-`/session [N]`, `/history WORDS`, `/people`, `/person NAME`, `/list [NAME]
+`/session [N]`, `/receipt [N]`, `/history WORDS`, `/people`, `/person NAME`, `/list [NAME]
 [add|rm|clear|every]`, `/deliveries [rm NUMBER]`, `/upkeep [add|done|rm]`,
 `/away [on|until DAY|off|lights NAME…]`, `/trips`, `/inbox`, `/answer ID TEXT`, `/grants`, `/grant rm N`,
 `/agents`, `/reach [NAME]`, `/agent [NAME]`, `/agent show|rm NAME`, `/ask NAME text`,
@@ -5043,7 +5142,7 @@ CLI: `init [--butler]`, `secret add|rm|list`, `login add|list|rm`, `pair`, `run`
 `task run NAME`, `trigger list|test|run`, `workflow list|check|start|stop`,
 `memory [list|pin|unpin|forget ID]`, `people list|show|import`,
 `snapshot list|take|changes|restore`, `undo RUN`, `env list|check|rm|key`,
-`agent list|show|rm`, `mcp list|login|logout`, `connect [NAME]`, `disconnect NAME`, `log verify|tail|runs|session|search`, `inbox [--json]`,
+`agent list|show|rm`, `mcp list|login|logout`, `connect [NAME]`, `disconnect NAME`, `log verify|tail|runs|session|search`, `receipt N|verify|key`, `inbox [--json]`,
 `app list|approve|rm|fork|versions|revert`, `import hermes`, `skill add|list|show|update|rm`, `avatar check NAME`,
 `stop`, `open`, `autostart on|off`, `health`, `doctor`, `report`, `version`. `--home DIR` may come anywhere on
 the line; arguments a command does not take are refused. `health` exits 0
