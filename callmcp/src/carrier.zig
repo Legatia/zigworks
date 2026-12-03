@@ -1,11 +1,11 @@
 //! What callmcp needs from whatever carries a call, at the level of text
 //! turns: start a call with an opening sentence, say something, hear what
-//! the other person said, end it. Speech is a later piece and sits behind
-//! this seam, with the carrier.
+//! the other person said, end it. Speech sits behind this seam, with the
+//! carrier.
 //!
-//! One backend is built: `Http`, which speaks to scripts/carrier.py, a
-//! stand-in that places no call. A real one fills in the same five
-//! functions.
+//! Two backends: `Http` here, which speaks to scripts/carrier.py, a
+//! stand-in that places no call; and `Sip` in sip.zig, which carries a
+//! call over SIP and speaks through two speech services.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -22,6 +22,14 @@ pub const Heard = union(enum) {
     hung_up,
 };
 
+/// A line that was cut short because the other person started to talk.
+pub const Cut = struct {
+    /// How much of it was played.
+    said_ms: u32,
+    /// How long it was.
+    of_ms: u32,
+};
+
 pub const Carrier = struct {
     ctx: *anyopaque,
     startFn: *const fn (*anyopaque, Allocator, []const u8, []const u8) anyerror![]const u8,
@@ -29,6 +37,18 @@ pub const Carrier = struct {
     hearFn: *const fn (*anyopaque, Allocator, []const u8, u32) anyerror!Heard,
     endFn: *const fn (*anyopaque, Allocator, []const u8) anyerror!void,
     aboutFn: *const fn (*anyopaque, Allocator) anyerror![]const u8,
+    /// For a carrier that can be interrupted: says `text` to its end
+    /// whatever the other person does. Without it `sayFn` is used.
+    sayWholeFn: ?*const fn (*anyopaque, Allocator, []const u8, []const u8) anyerror!void = null,
+    /// For a carrier that can be interrupted: whether the last `say` was.
+    cutFn: ?*const fn (*anyopaque) ?Cut = null,
+    /// For a carrier that keeps a call up by itself: ends whatever call an
+    /// earlier process of this carrier left open, whether or not anyone
+    /// still knows its name.
+    sweepFn: ?*const fn (*anyopaque, Allocator) void = null,
+    /// The carrier speaks with a voice and hears through speech
+    /// recognition; without this a call is turns of text.
+    spoken: bool = false,
 
     /// Places a call to `number` (+E.164) and has `opening` said as the
     /// first thing in it. Gives back the carrier's name for the call.
@@ -38,9 +58,29 @@ pub const Carrier = struct {
         return c.startFn(c.ctx, a, number, opening);
     }
 
-    /// Has `text` said in the call. error.HungUp when the other side is gone.
+    /// Has `text` said in the call. error.HungUp when the other side is
+    /// gone. A carrier with a voice stops when the other person starts to
+    /// talk; `cutShort` then says how far it got.
     pub fn say(c: Carrier, a: Allocator, id: []const u8, text: []const u8) !void {
         return c.sayFn(c.ctx, a, id, text);
+    }
+
+    /// Has `text` said to its end, whatever the other person does: for the
+    /// sentences the tool itself has to say.
+    pub fn sayWhole(c: Carrier, a: Allocator, id: []const u8, text: []const u8) !void {
+        return (c.sayWholeFn orelse c.sayFn)(c.ctx, a, id, text);
+    }
+
+    /// Ends a call that a process which is gone left open at the carrier.
+    /// Only for whoever holds the state folder's lock: no call of a live
+    /// callmcp is open then.
+    pub fn sweep(c: Carrier, a: Allocator) void {
+        if (c.sweepFn) |f| f(c.ctx, a);
+    }
+
+    /// Whether the last `say` was cut short, and how much of it was said.
+    pub fn cutShort(c: Carrier) ?Cut {
+        return if (c.cutFn) |f| f(c.ctx) else null;
     }
 
     /// Waits at most `wait_ms` for the other person to say something.
@@ -164,8 +204,50 @@ pub const Http = struct {
     }
 };
 
+/// Whether a failed start means that no call was placed: nothing rang,
+/// and it is not counted.
+pub fn notPlaced(e: anyerror) bool {
+    return switch (e) {
+        error.ConnectFailed, error.CarrierRefused => true,
+        error.SipNoSecret, error.SipAuthFailed, error.SipAuthUnsupported, error.SipForbidden, error.SipNoSuchNumber, error.SipUnavailable, error.SipNoCommonAudio, error.SipRefused => true,
+        error.SpeechUnreachable, error.SpeechTimeout, error.SpeechKeyRefused, error.SpeechFailed, error.SpeechNotAudio => true,
+        else => false,
+    };
+}
+
+/// For a start that failed after the other side's phone was reached: how
+/// the log names it. Such a call counts.
+pub fn unanswered(e: anyerror) ?[]const u8 {
+    return switch (e) {
+        error.Busy => "busy",
+        error.Declined => "declined",
+        error.NoAnswer => "no answer",
+        error.NoAudio => "no audio",
+        else => null,
+    };
+}
+
 pub fn problem(e: anyerror) []const u8 {
     return switch (e) {
+        error.Busy => "the line is busy",
+        error.Declined => "the call was declined",
+        error.NoAnswer => "nobody answered",
+        error.NoAudio => "the call was answered, but with no audio that callmcp can use (it speaks G.711 µ-law to an IPv4 address); it was ended at once",
+        error.SipNoSecret => "the environment variable that [sip] secret names is not set",
+        error.SipAuthFailed => "the SIP server did not accept the user and password",
+        error.SipAuthUnsupported => "the SIP server asks for a way of signing in that callmcp does not have (it has digest with MD5)",
+        error.SipForbidden => "the SIP server refused the call (403): the account may not call this number, or does not accept the caller_id",
+        error.SipNoSuchNumber => "the SIP server knows no such number (404)",
+        error.SipUnavailable => "the SIP server says the number can't be reached now",
+        error.SipNoCommonAudio => "the SIP server does not take G.711 µ-law audio (488)",
+        error.SipRefused => "the SIP server refused the call",
+        error.CallTooLong => "the call reached the longest time the file allows ([sip] max_minutes)",
+        error.SpeechUnreachable => "a speech service could not be reached",
+        error.SpeechTimeout => "a speech service did not answer in time",
+        error.SpeechKeyRefused => "a speech service refused the key",
+        error.SpeechFailed => "a speech service answered with an error",
+        error.SpeechNotAudio => "text-to-speech answered with something that is not 16-bit PCM WAV",
+        error.SpeechNotText => "speech-to-text answered with something that has no text",
         error.ConnectFailed => "the carrier could not be reached",
         error.Timeout => "the carrier did not answer in time",
         error.ConnectionClosed => "the carrier closed the connection",
@@ -199,6 +281,13 @@ pub const Fake = struct {
     fail_say: bool = false,
     /// From now on every say, hear and end fails.
     dead: bool = false,
+    /// With this set the carrier is one that can be interrupted: the next
+    /// say is cut short like this.
+    cut_next: ?Cut = null,
+    last_cut: ?Cut = null,
+    /// How many sentences were said through `sayWhole`.
+    whole: usize = 0,
+    interruptible: bool = false,
 
     pub const Step = union(enum) { says: []const u8, silence, hangs_up, fails };
     pub const Said = struct { id: []const u8, text: []const u8 };
@@ -212,7 +301,22 @@ pub const Fake = struct {
     }
 
     pub fn carrier(f: *Fake) Carrier {
+        if (f.interruptible) return .{ .ctx = f, .startFn = startFn, .sayFn = sayFn, .hearFn = hearFn, .endFn = endFn, .aboutFn = aboutFn, .sayWholeFn = sayWholeFn, .cutFn = cutFn, .spoken = true };
         return .{ .ctx = f, .startFn = startFn, .sayFn = sayFn, .hearFn = hearFn, .endFn = endFn, .aboutFn = aboutFn };
+    }
+
+    fn sayWholeFn(ctx: *anyopaque, a: Allocator, id: []const u8, text: []const u8) anyerror!void {
+        const f: *Fake = @ptrCast(@alignCast(ctx));
+        const keep = f.cut_next;
+        f.cut_next = null;
+        defer f.cut_next = keep;
+        try sayFn(ctx, a, id, text);
+        f.whole += 1;
+    }
+
+    fn cutFn(ctx: *anyopaque) ?Cut {
+        const f: *Fake = @ptrCast(@alignCast(ctx));
+        return f.last_cut;
     }
 
     pub fn lastSaid(f: *const Fake) []const u8 {
@@ -247,6 +351,8 @@ pub const Fake = struct {
         if (f.hung_up) return error.HungUp;
         const a = f.arena.allocator();
         try f.said.append(a, .{ .id = try a.dupe(u8, id), .text = try a.dupe(u8, text) });
+        f.last_cut = f.cut_next;
+        f.cut_next = null;
     }
 
     fn hearFn(ctx: *anyopaque, _: Allocator, _: []const u8, wait_ms: u32) anyerror!Heard {
@@ -313,4 +419,52 @@ test "the_carrier_in_memory_keeps_what_it_was_told" {
     try testing.expectEqualStrings("The opening.", f.said.items[0].text);
     try testing.expectEqualStrings("A table for four.", f.lastSaid());
     try testing.expectEqual(@as(usize, 1), f.ended.items.len);
+}
+
+test "failed_starts_are_sorted_into_not_placed_counted_and_unknown" {
+    // nothing rang
+    for ([_]anyerror{ error.ConnectFailed, error.CarrierRefused, error.SipAuthFailed, error.SipForbidden, error.SipNoSuchNumber, error.SipRefused, error.SipNoSecret, error.SpeechUnreachable, error.SpeechNotAudio }) |e| {
+        try testing.expect(notPlaced(e));
+        try testing.expect(unanswered(e) == null);
+    }
+    // their phone was reached: it counts
+    try testing.expectEqualStrings("busy", unanswered(error.Busy).?);
+    try testing.expectEqualStrings("declined", unanswered(error.Declined).?);
+    try testing.expectEqualStrings("no answer", unanswered(error.NoAnswer).?);
+    try testing.expectEqualStrings("no audio", unanswered(error.NoAudio).?);
+    for ([_]anyerror{ error.Busy, error.Declined, error.NoAnswer, error.NoAudio }) |e| try testing.expect(!notPlaced(e));
+    // anything else is not known, and counts
+    try testing.expect(!notPlaced(error.Timeout) and unanswered(error.Timeout) == null);
+    try testing.expect(!notPlaced(error.NotAnAnswer) and unanswered(error.NotAnAnswer) == null);
+}
+
+test "a_carrier_that_cannot_be_interrupted_says_whole_sentences_as_any_other" {
+    var f = Fake.init(testing.allocator);
+    defer f.deinit();
+    const c = f.carrier();
+    const a = testing.allocator;
+    const id = try c.start(a, "+38610000101", "The opening.");
+    try c.sayWhole(a, id, "Goodbye.");
+    try testing.expectEqualStrings("Goodbye.", f.lastSaid());
+    try testing.expect(c.cutShort() == null);
+    try testing.expect(!c.spoken);
+}
+
+test "a_carrier_that_can_be_interrupted_says_how_far_it_got" {
+    var f = Fake.init(testing.allocator);
+    defer f.deinit();
+    f.interruptible = true;
+    const c = f.carrier();
+    const a = testing.allocator;
+    const id = try c.start(a, "+38610000101", "The opening.");
+    f.cut_next = .{ .said_ms = 1200, .of_ms = 3400 };
+    // a whole sentence is not cut, and leaves the cut for the line it was meant for
+    try c.sayWhole(a, id, "Yes, I am an AI assistant.");
+    try testing.expect(c.cutShort() == null);
+    try c.say(a, id, "A table for four on Thursday at eight, please.");
+    try testing.expectEqual(@as(u32, 1200), c.cutShort().?.said_ms);
+    try testing.expectEqual(@as(u32, 3400), c.cutShort().?.of_ms);
+    try c.say(a, id, "A table for four.");
+    try testing.expect(c.cutShort() == null);
+    try testing.expectEqual(@as(usize, 1), f.whole);
 }

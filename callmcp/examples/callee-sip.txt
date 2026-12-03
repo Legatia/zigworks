@@ -1,0 +1,8 @@
+# What the other side does, for scripts/sipd.py: one line for each thing
+# callmcp says. See the top of that script for the words in brackets.
+Bistro, good morning.
+Hang on. Is this a robot?
+Fine. Thursday at eight works. What name?
+(hangup)
+(next call)
+(busy)
