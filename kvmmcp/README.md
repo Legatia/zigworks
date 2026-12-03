@@ -27,10 +27,18 @@ machine.**
   expected, kvmmcp refuses to act and says so; it does not act blind.
 - Key codes are written from memory of the USB HID usage tables. The
   stand-ins were written from the same memory.
-- Serial ports are built for Linux and macOS. **On Windows only `--sim`
-  works**; a real port there is refused with a message.
-- 74 unit tests and a smoke script of 84 checks, run on macOS. Compiled for
-  Linux and Windows; not run there by me.
+- Serial ports are built for Linux and macOS (a device's path, such as
+  `/dev/ttyUSB0`) and, since 2026-12-03, for Windows (a port's name:
+  `port = COM3`). **The Windows port was never opened on a serial
+  device**: its settings (8 data bits, no parity, one stop bit, the
+  bauds the chip takes), its names and the calls that read and write
+  are tested, the last over a pipe, and a port that is not there is
+  reported as such. Nothing on Windows plays a chip on a serial line the
+  way `scripts/chip.py` does on a pty, so there the smoke script runs
+  only its `--sim` half.
+- 77 unit tests and a smoke script of 84 checks, run on macOS. On
+  Windows 11: the 77 tests and the 46 checks of the `--sim` half. On
+  Linux (WSL): 76 tests, one skipped, and all 84 checks.
 - The ffmpeg lines below are examples and were not run.
 
 One binary, nothing beyond the Zig standard library (and libc on macOS).
@@ -96,7 +104,7 @@ they land beside the mark.
 log = kvm.log        ; optional, beside this file
 
 [machine desk]
-port = /dev/ttyUSB0  ; the CH9329's serial side; on macOS a /dev/cu.* name
+port = /dev/ttyUSB0  ; the CH9329's serial side; on macOS a /dev/cu.* name, on Windows COM3
 baud = 9600
 screen = ffmpeg -loglevel error -f v4l2 -i /dev/video0 -frames:v 1 -f image2pipe -c:v mjpeg -
 screen_timeout_s = 10
