@@ -31,6 +31,11 @@ const usage =
     \\two services that [speech] names. The password and keys come from environment
     \\variables the file names. It has never met a real provider or a real phone.
     \\
+    \\With [answer] on = yes (and carrier = sip) callmcp also signs in at the provider
+    \\and answers calls by the file's rules: it says that an AI assistant is
+    \\answering, takes a message with a fixed script and no model, and writes it into
+    \\the log. Off unless the file says so.
+    \\
 ;
 
 pub fn main(init: std.process.Init) !u8 {
@@ -100,6 +105,8 @@ pub fn main(init: std.process.Init) !u8 {
         return fail(io, try std.fmt.allocPrint(a, "callmcp: can't open the state folder {s}: {s}\n", .{ cfg.state_path, @errorName(e) }), 1);
     defer dir.close(io);
     if (sip) |*x| x.dir = dir;
+    // before the state folder is closed: signing out is written to the trace
+    defer if (sip) |*x| x.leave();
     try server.run(init.gpa, io, &cfg, c, dir);
     return 0;
 }
@@ -145,6 +152,10 @@ fn checkFile(a: std.mem.Allocator, io: Io, cfg: *const config.Config, carrier: ?
         }
     }
     try o.print(a, "State: {s} ({s}, {s})\n", .{ cfg.state_path, state_mod.log_name, state_mod.blocked_name });
+    if (cfg.answer.on) {
+        // check does not sign in: it changes nothing at the provider
+        try o.print(a, "Calls coming in are answered: {s}. Every answered call opens with: \"{s}\"\n", .{ try server.answerRules(a, &cfg.answer), try rules.answering(a, if (cfg.answer.name) cfg.owner else null, cfg.answer.notes) });
+    }
     if (carrier) |c| {
         if (c.about(a)) |what| {
             if (cfg.overSip()) try o.print(a, "The carrier is {s}\n", .{what}) else try o.print(a, "The carrier at {s} says it is: {s}\n", .{ cfg.carrier, what });

@@ -398,7 +398,7 @@ pub const Question = struct {
     who: Who,
     /// The file's `anonymous`: a caller with no number is answered too.
     anonymous: bool,
-    /// The caller id is a number in international form.
+    /// The caller id is a number, in whatever form.
     has_number: bool,
     /// That number is a listed contact's.
     listed: bool,

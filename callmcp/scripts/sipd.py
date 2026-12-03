@@ -4,6 +4,7 @@ side of the call from a script, as sound over RTP. The sound is the tone code
 of tonecode.py, not a voice, so that a test knows what was said.
 
   python3 sipd.py [--port N] [--user U] [--password P] [--script FILE] [--say TEXT ...]
+                  [--grant SECONDS] [--in-script FILE]
 
 Binds 127.0.0.1 only (UDP) and prints "PORT N" first. Every INVITE is
 challenged with digest (401) and the answer is checked with Python's own MD5.
@@ -39,6 +40,32 @@ After that, one line for each thing callmcp says:
   (next call)               what follows is for the next call
 
 --say gives the lines of the first call without a file.
+
+Calls TO callmcp. A REGISTER is challenged like an INVITE, and the Contact it
+names is kept:
+
+  CHALLENGE-REGISTER      a REGISTER without credentials, answered 401
+  REGISTER ok N           signed in for N seconds (--grant N gives less than was asked)
+  REGISTER bad            wrong credentials
+  UNREGISTER ok           the Contact was taken off (Expires: 0)
+  UNREGISTER all          "Contact: *": every phone of the account would be signed out
+
+A datagram "DIAL +38610000101" (or "DIAL anonymous") sent to this port makes
+sipd place a call to that Contact, as that caller, with its names c1, c2, ...
+and the script of --in-script (calls parted by "(next call)" as above):
+
+  IN c1 +38610000101      the INVITE went out (IN c1 nobody: nothing is signed in)
+  RINGING c1 ok|bad ...   180 came, with a tag and a Contact, or what is missing
+  ANSWERED c1 2.1         200 came, so many seconds after the INVITE
+  SDP c1 ok|bad ...       the session it answered with
+  REFUSED c1 486          another final answer
+  SAID c1, HEARD c1, SILENCE c1, HUNGUP c1, BYE c1 routed|unrouted, RTP c1: as above
+
+Lines in brackets at the start of such a call:
+
+  (cancel 1.0)            the caller gives up after that many seconds of ringing
+  (lose ack)              the first 200 is not acknowledged, as if the ACK was lost
+  (private)               the caller asks for privacy: "Privacy: id"
 """
 import argparse, hashlib, json, os, re, select, socket, struct, sys, time
 import tonecode
@@ -49,6 +76,8 @@ ap.add_argument("--user", default="1000042")
 ap.add_argument("--password", default="stand-in")
 ap.add_argument("--script")
 ap.add_argument("--say", action="append", default=[])
+ap.add_argument("--grant", type=int, default=0)
+ap.add_argument("--in-script")
 args = ap.parse_args()
 
 REALM = "sipd"
@@ -65,6 +94,18 @@ for l in lines:
     else:
         SCRIPTS[-1].append(l)
 HOW = ("(busy)", "(decline)", "(unknown)", "(no answer)", "(lost)", "(challenge bye)")
+IN_SCRIPTS = [[]]
+if args.in_script:
+    with open(args.in_script, encoding="utf-8") as f:
+        for l in (x.strip() for x in f):
+            if not l or l.startswith("#"):
+                continue
+            if l == "(next call)":
+                IN_SCRIPTS.append([])
+            else:
+                IN_SCRIPTS[-1].append(l)
+BINDING = None  # (the Contact callmcp registered, where its REGISTER came from)
+COUNT = {"out": 0, "in": 0}
 
 sip = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 sip.bind(("127.0.0.1", args.port))
@@ -145,12 +186,16 @@ def signed(msg, method, uri):
 
 class Call:
     def __init__(self, msg, addr):
-        self.name = "k%d" % (len(CALLS) + 1)
-        self.script = list(SCRIPTS[len(CALLS)]) if len(CALLS) < len(SCRIPTS) else []
+        COUNT["out"] += 1
+        self.name = "k%d" % COUNT["out"]
+        self.script = list(SCRIPTS[COUNT["out"] - 1]) if COUNT["out"] <= len(SCRIPTS) else []
         self.how = set()
         while self.script and self.script[0] in HOW:
             self.how.add(self.script.pop(0))
         self.peer = addr
+        self.fields()
+
+    def fields(self):
         self.tag = token()
         self.state = "new"  # ringing, answered, over
         self.invite = None
@@ -198,17 +243,23 @@ class Call:
         say("HEARD", self.name, json.dumps(line))
         self.out = tonecode.to_ulaw(tonecode.encode(line))
 
-    def answer(self):
-        self.answer_at = None
+    def open_rtp(self):
         self.rtp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.rtp.bind(("127.0.0.1", 0))
         self.rtp.setblocking(False)
-        port = self.rtp.getsockname()[1]
+        return self.rtp.getsockname()[1]
+
+    def answer(self):
+        self.answer_at = None
+        port = self.open_rtp()
         sdp = "v=0\r\no=sipd 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio %d RTP/AVP 0 101\r\na=rtpmap:0 PCMU/8000\r\na=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-15\r\na=ptime:20\r\n" % port
         self.ok = respond(self.invite, self.peer, 200, "OK", ["Record-Route: <%s>" % ROUTE, "Contact: <sip:callee@127.0.0.1:%d>" % PORT], sdp.encode(), self.tag)
         self.answers[self.invite.branch()] = self.ok
-        self.state = "answered"
         self.resend_at = time.monotonic() + 0.5
+        self.talk()
+
+    def talk(self):
+        self.state = "answered"
         self.next_send = time.monotonic()
         self.seq, self.stamp, self.ssrc = struct.unpack(">HII", os.urandom(10))
         self.arm()
@@ -309,6 +360,148 @@ class Call:
         self.state = "over"
 
 
+class InCall(Call):
+    """A call sipd places to callmcp, as the caller."""
+
+    def __init__(self, number):
+        COUNT["in"] += 1
+        self.name = "c%d" % COUNT["in"]
+        self.script = list(IN_SCRIPTS[COUNT["in"] - 1]) if COUNT["in"] <= len(IN_SCRIPTS) else []
+        self.how = set()
+        self.cancel_at = None
+        while self.script and (self.script[0] in ("(lose ack)", "(private)") or self.script[0].startswith("(cancel ")):
+            how = self.script.pop(0)
+            if how.startswith("(cancel "):
+                self.cancel_at = time.monotonic() + float(how[8:-1])
+            else:
+                self.how.add(how)
+        self.contact, self.peer = BINDING
+        self.fields()
+        self.acked = True  # nothing of ours waits for an ACK
+        self.call_id = "in-%s@sipd" % token()
+        self.branch_id = "z9hG4bK" + token()
+        self.to = "<sip:%s@127.0.0.1>" % args.user
+        self.their_to = None
+        self.rang = False
+        self.began = time.monotonic()
+        if number == "anonymous":
+            self.frm = '"Anonymous" <sip:anonymous@anonymous.invalid>;tag=%s' % self.tag
+        else:
+            self.frm = '"Caller" <sip:%s@127.0.0.1>;tag=%s' % (number, self.tag)
+        port = self.open_rtp()
+        sdp = "v=0\r\no=sipd 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio %d RTP/AVP 8 0 101\r\na=rtpmap:8 PCMA/8000\r\na=rtpmap:0 PCMU/8000\r\na=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-15\r\na=ptime:20\r\n" % port
+        extra = ["Record-Route: <%s>" % ROUTE, "Contact: <sip:caller@127.0.0.1:%d>" % PORT, "Content-Type: application/sdp"]
+        if "(private)" in self.how:
+            extra.append("Privacy: id")
+        self.state = "calling"
+        self.send("INVITE", self.contact, self.branch_id, 1, self.to, extra, sdp.encode())
+        say("IN", self.name, number)
+
+    def send(self, method, uri, branch, cseq, to, extra=(), body=b"", cseq_method=None):
+        out = ["%s %s SIP/2.0" % (method, uri), "Via: SIP/2.0/UDP 127.0.0.1:%d;branch=%s" % (PORT, branch), "Max-Forwards: 70",
+               "From: " + self.frm, "To: " + to, "Call-ID: " + self.call_id, "CSeq: %d %s" % (cseq, cseq_method or method)]
+        out += list(extra)
+        out.append("Content-Length: %d" % len(body))
+        sip.sendto(("\r\n".join(out) + "\r\n\r\n").encode() + body, self.peer)
+
+    def cancel(self):
+        self.cancel_at = None
+        if self.state == "calling":
+            say("CANCEL", self.name)
+            self.send("CANCEL", self.contact, self.branch_id, 1, self.to)
+
+    def on_answer(self, msg):
+        code = int(msg.start.split(" ")[1])
+        what = (msg.get("CSeq") or "").split(" ")[-1]
+        if what != "INVITE":
+            return
+        to = msg.get("To") or ""
+        if code == 180:
+            if not self.rang:
+                self.rang = True
+                wrong = "no tag in To" if "tag=" not in to else "no Contact" if not msg.get("Contact") else None
+                say("RINGING", self.name, "bad: " + wrong if wrong else "ok")
+            return
+        if code < 200:
+            return
+        if code >= 300:
+            # the ACK for a refusal has the INVITE's own branch
+            self.send("ACK", self.contact, self.branch_id, 1, to)
+            if self.state == "calling":
+                say("REFUSED", self.name, code)
+                self.state = "over"
+                self.rtp.close()
+            return
+        m = re.search(r"<([^>]*)>", msg.get("Contact") or "")
+        target = m.group(1) if m else self.contact
+        if self.state == "calling":
+            self.their_to, self.target = to, target
+            if "(lose ack)" in self.how:
+                self.how.discard("(lose ack)")
+                return say("ACK-LOST", self.name)
+            text = msg.body.decode("utf-8", "replace")
+            a = re.search(r"^m=audio (\d+) RTP/AVP ([\d ]+)\r?$", text, re.M)
+            c = re.search(r"^c=IN IP4 (\d+\.\d+\.\d+\.\d+)\r?$", text, re.M)
+            wrong = None
+            if not a or not c:
+                wrong = "no audio line or no address"
+            elif a.group(2).split() != ["0"]:
+                wrong = "it answers with %s, and only PCMU (0) was wanted" % a.group(2)
+            elif "t=0 0" not in text or "a=rtpmap:0 PCMU/8000" not in text:
+                wrong = "no t=0 0 or no rtpmap"
+            elif "tag=" not in to or "Record-Route" not in [n for n, _ in msg.headers] or not msg.get("Allow"):
+                wrong = "the 200 lacks a tag, the Record-Route or Allow"
+            say("ANSWERED", self.name, "%.1f" % (time.monotonic() - self.began))
+            say("SDP", self.name, "bad: " + wrong if wrong else "ok")
+            if a and c:
+                self.remote = (c.group(1), int(a.group(1)))
+                self.talk()
+        # the ACK for a 200 has a branch of its own, and is sent for every 200
+        if self.their_to:
+            self.send("ACK", self.target, "z9hG4bK" + token(), 1, self.their_to)
+
+    def hangup(self):
+        self.send("BYE", self.target, "z9hG4bK" + token(), 2, self.their_to)
+        say("HUNGUP", self.name)
+        self.finish()
+
+
+def dial(text):
+    if BINDING is None:
+        COUNT["in"] += 1
+        return say("IN", "c%d" % COUNT["in"], "nobody")
+    call = InCall(text.split()[1] if len(text.split()) > 1 else "anonymous")
+    CALLS[call.call_id] = call
+
+
+def on_register(msg, addr, uri):
+    global BINDING
+    if msg.get("Authorization") is None:
+        say("CHALLENGE-REGISTER")
+        return respond(msg, addr, 401, "Unauthorized", [challenge()], tag=token())
+    if not signed(msg, "REGISTER", uri) or "@" in uri:
+        say("REGISTER bad")
+        return respond(msg, addr, 401, "Unauthorized", [challenge()], tag=token())
+    contact = msg.get("Contact") or ""
+    asked = re.search(r";expires=(\d+)", contact) or re.match(r"(\d+)$", msg.get("Expires") or "")
+    asked = int(asked.group(1)) if asked else 3600
+    m = re.search(r"<([^>]*)>", contact)
+    if contact.strip() == "*":
+        BINDING = None
+        say("UNREGISTER all")
+        return respond(msg, addr, 200, "OK", tag=token())
+    if not m:
+        return respond(msg, addr, 400, "Bad Request", tag=token())
+    if asked == 0:
+        BINDING = None
+        say("UNREGISTER ok")
+        return respond(msg, addr, 200, "OK", tag=token())
+    granted = min(asked, args.grant) if args.grant else asked
+    BINDING = (m.group(1), addr)
+    say("REGISTER ok", granted)
+    respond(msg, addr, 200, "OK", ["Contact: <%s>;expires=%d" % (m.group(1), granted)], tag=token())
+
+
 def offered(body):
     """(ip, port) of the audio an INVITE offers, and what is wrong with the offer."""
     text = body.decode("utf-8", "replace")
@@ -370,16 +563,22 @@ def on_invite(msg, addr, uri):
 def on_sip(data, addr):
     if not data.strip():
         return  # an empty line: callmcp keeping the path open
+    if data.startswith(b"DIAL"):
+        return dial(data.decode("utf-8", "replace"))
     msg = Msg(data)
     call = CALLS.get(msg.get("Call-ID"))
     if msg.start.startswith("SIP/2.0"):
         if call and "BYE" in (msg.get("CSeq") or ""):
             say("BYE-OK", call.name)
+        elif isinstance(call, InCall):
+            call.on_answer(msg)
         return
     method, uri = msg.start.split(" ")[:2]
     if method == "OPTIONS":
         say("OPTIONS")
         return respond(msg, addr, 200, "OK", tag=token())
+    if method == "REGISTER":
+        return on_register(msg, addr, uri)
     if method == "INVITE":
         return on_invite(msg, addr, uri)
     if call is None:
@@ -423,6 +622,8 @@ try:
         for c in CALLS.values():
             if c.answer_at is not None:
                 wait = min(wait, max(0.0, c.answer_at - now))
+            if getattr(c, "cancel_at", None) is not None:
+                wait = min(wait, max(0.0, c.cancel_at - now))
         ready, _, _ = select.select([sip] + [c.rtp for c in up], [], [], wait)
         if sip in ready:
             try:
@@ -434,6 +635,8 @@ try:
         for c in list(CALLS.values()):
             if c.answer_at is not None and now >= c.answer_at:
                 c.answer()
+            if getattr(c, "cancel_at", None) is not None and now >= c.cancel_at:
+                c.cancel()
             if c.state == "answered":
                 if not c.acked and now >= c.resend_at:
                     # no ACK yet: the answer again
