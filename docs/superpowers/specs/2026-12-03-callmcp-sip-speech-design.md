@@ -191,6 +191,25 @@ Written from RFC 3261. One call at a time, as a user agent client.
   the carrier sends BYE by itself. Why: a real call costs money by the
   minute, and the first piece had no limit. Cost if wrong: a long call the
   owner wanted is cut; the setting goes to 60.
+- **Call: the dialog file is acted on whether or not the server knows the
+  call's name.** The seam gains `sweep`: the server, holding the state
+  folder's lock, asks the carrier to end whatever an earlier process left
+  open. Why: a callmcp killed while the opening is being spoken has not yet
+  written the carrier's name for the call into `open.json`, and the call is
+  up. Cost if wrong: none seen; the lock means no live callmcp has a call.
+  Not covered: a callmcp killed while the phone still rings. Nothing is
+  written before the answer; the provider gives the attempt up when its
+  answer is never acknowledged (some 32 s).
+- **Call: BYE is sent 300 ms after the last sound.** Why: the other side
+  plays sound a little after it arrives, and a BYE that overtakes the end
+  of "Goodbye." would cut it. Cost: every `call_end` takes 300 ms longer.
+- **Call: `callmcp check` sends the server one OPTIONS request** and says
+  what status came back, or that nothing did. Nothing came back is not an
+  error: some providers do not answer OPTIONS from an account. Why: it is
+  the one question that costs nothing and shows whether the address is
+  right. It places no call and does not contact the speech services, where
+  a hosted one would bill for the question. Cost if wrong: `check` is not a
+  proof that a call will work; the README says so.
 - **Call: `trace` writes every SIP message sent and received to a file in
   the state folder.** Why: the first contact with a real provider will go
   wrong in some way, and this is how one sees which. Cost if wrong: the
@@ -201,8 +220,9 @@ Written from RFC 3261. One call at a time, as a user agent client.
 - **Call: symmetric RTP (RFC 4961) and `rport` (RFC 3581), nothing more.**
   Audio is sent from the port it is received on, and the Via asks for
   answers to come back to the port the request came from. A little is sent
-  on both sockets all the time (silence as RTP every 20 ms, an empty line
-  on the SIP socket every 15 s) so that the NAT's bindings stay.
+  on both sockets all the time (silence as RTP every 20 ms; an empty line
+  on the SIP socket every 15 s, while it rings too) so that the NAT's
+  bindings stay.
   This works when the provider sends its audio back to wherever ours came
   from ("comedia", "far-end NAT traversal"), which trunk providers
   commonly do. The address in our SDP and Contact is the machine's own
@@ -239,6 +259,8 @@ Written from RFC 3261. One call at a time, as a user agent client.
   says more than the file holds is read to the end of the file (streamed
   WAV). Cost if wrong: a server that ignores `response_format` and sends
   mp3 is refused as "not audio callmcp reads".
+- A sentence that comes back from text-to-speech as no sound at all is a
+  failure, not a sentence said.
 - **Call: resampling to 8 kHz is a windowed sinc** (Hann window, cutoff at
   0.45 of the lower rate, 16 zero crossings each side), computed directly
   for each output sample. Why: dropping samples would fold everything above
@@ -294,6 +316,14 @@ Written from RFC 3261. One call at a time, as a user agent client.
   (which needs text-to-speech, so it may not be said) and hangs up. Why: a
   call must not go on deaf or mute. Cost if wrong: one bad answer from a
   speech server ends a call that could have gone on.
+- **Call: `call_stop_notes` does not stop speech-to-text.** It stops the
+  log, as before. Why: without recognition the call cannot go on at all.
+  Cost if wrong: this is the weak point against the calls spec's rule that
+  an objection stops the notes. Someone who objects to being transcribed,
+  and not only to notes being kept, is still transcribed until the call
+  ends; with a hosted service, by a third party. The README says so under
+  Limits. The honest answer to such an objection is to end the call, which
+  the tool descriptions already offer.
 - No audio is written to disk anywhere. A turn's samples are zeroed after
   they were sent to speech-to-text.
 
@@ -315,7 +345,8 @@ Python 3, standard library only, in `callmcp/scripts`:
 - `tonecode.py`: text as sound. Each byte is two tones of 20 ms, one of
   sixteen between 600 and 2850 Hz for each half byte, between marker tones
   at 3100 Hz. It survives µ-law, resampling and being cut by silence, and
-  is decoded with the Goertzel algorithm.
+  is decoded with the Goertzel algorithm. It also holds its own µ-law,
+  written apart from the Zig one, so each checks the other.
 - `speechd.py`: both speech endpoints. Text-to-speech answers a 24 kHz WAV
   of the tone code (so the resampler is in the loop); speech-to-text
   decodes one. It can demand a key.
@@ -324,18 +355,23 @@ Python 3, standard library only, in `callmcp/scripts`:
   100, 180 and 200, plays its lines as RTP, decodes what it is sent, and
   prints one line for everything that happens.
 
-`scripts/smoke.sh` gains a SIP part: a whole call (the opening first, a
-reply heard, a barge-in, the robot question, goodbye, BYE, the log), busy,
-declined, not answered, a wrong password, a call left open by a killed
-callmcp. Unit tests: SIP messages, digest (the examples of RFC 2617 and
+`scripts/smoke.sh` gains a SIP part: a whole call (a lost INVITE sent
+again, the opening first and not cut by someone talking over it, a reply
+heard, a barge-in, the robot question, goodbye, a BYE that is challenged,
+the log), busy, not answered, declined, an unknown number, the other side
+hanging up, a wrong password, a wrong key, no text-to-speech, a call left
+open by a killed callmcp. Unit tests: SIP messages, digest (the examples of RFC 2617 and
 RFC 7616), SDP, RTP, µ-law, the cutter, WAV, resampling, the speech
 requests, the settings.
 
-- **Call: the SIP part of the smoke script is skipped on Windows.** The
-  code compiles there and the unit tests run, one of them a UDP round trip
-  on 127.0.0.1. Why: I had no Windows machine, and a first run of forty
-  timing-dependent checks should not be CI. Cost if wrong: a fault in the
-  Windows socket calls that the one round trip does not show.
+- **Call: the whole calls over SIP in the smoke script are skipped on
+  Windows.** The code compiles there and the unit tests run, one of them a
+  UDP round trip on 127.0.0.1; the five checks of the file run too. Why: I
+  had no Windows machine, and a first run of forty checks that depend on
+  timing should not happen in CI. Cost if wrong: a fault in the Windows
+  socket calls that the one round trip does not show. On Linux the smoke
+  script runs whole; I had no Linux machine either, so its first run there
+  is CI's.
 
 ## Sources
 
@@ -394,4 +430,43 @@ Everything in the first piece's list, and:
 
 ## Built
 
-See the end of this file once the work is done.
+2026-12-03, on macOS (arm64), Zig 0.17.1: all of the above. 101 unit tests
+(41 before) and a smoke script of 109 checks (59 before); the 59 and the 41
+are unchanged and pass. The smoke script was run five times in a row
+without a failed check. The program and its tests compile for x86_64 Linux,
+arm64 Linux and x86_64 Windows; they were not run there.
+
+Changed outside the new files: `carrier.zig` (the seam gained `sayWhole`,
+`cutShort`, `sweep` and the mark `spoken`, all optional, so the stand-in
+carrier and the carrier in memory are as they were; failed starts are
+sorted into not placed, counted, unknown), `server.zig` (uses them; says
+when a line was cut short; logs busy, declined, no answer, no audio; tells
+the agent whether calls are real), `config.zig` (`carrier = sip`, `[sip]`,
+`[speech]`), `main.zig`, `http.zig` (a request can name its content type),
+`sock.zig` (UDP).
+
+## Not verified
+
+- Anything against a real SIP server, a real phone, a real speech service,
+  or a real voice. Not one of the wire formats has been accepted by
+  software other than my own stand-ins. `sipd.py` checks the digest answer
+  with Python's MD5 and the two RFC examples are unit tests; everything
+  else about SIP is my reading against my reading.
+- NAT. Every test ran on 127.0.0.1.
+- Linux and Windows, beyond compiling.
+- The longest time of a call (`max_minutes`): the code is there, the least
+  setting is one minute, and no test waits that long.
+- A re-INVITE, a 407 from a proxy, MD5-sess in a real exchange, a strict
+  route, packet loss, packets out of order, a stereo or 44.1 kHz voice in
+  a call: unit tests or code only.
+- How a real voice reads "plus 3 8 6 …", and whether 240 ms, 700 ms and a
+  level of 500 suit a real line.
+- The laws. See the calls spec.
+
+## Not in this piece
+
+TCP, TLS, SRTP, REGISTER, IPv6, STUN, ICE, DNS SRV, RTCP, DTMF, A-law or
+any other codec, a jitter buffer, early media, hold and transfer, calls
+coming in, comfort sound while the model thinks, recognising objections in
+what was heard, other languages for the fixed sentences and the word
+lists, a checked premium-rate table.

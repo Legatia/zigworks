@@ -113,6 +113,10 @@ run there.
 
 ## Not in this piece
 
+Later the same day a carrier over SIP and speech were added:
+[the SIP and speech spec](2026-12-03-callmcp-sip-speech-design.md). The
+list below is as it stood before that.
+
 - A real carrier, either route. Speech in either direction. A voice.
 - A limit on a call's length or on the agent's silence in it, and anything
   that ends a call when callmcp is killed, short of the next start.

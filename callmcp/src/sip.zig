@@ -555,6 +555,8 @@ pub const Sip = struct {
     /// `text` as µ-law for the line.
     fn voice(x: *Sip, a: Allocator, text: []const u8) ![]u8 {
         const pcm = try x.speech.speak(a, text);
+        // a sentence that came back as no sound at all was not said
+        if (pcm.len == 0) return error.SpeechNotAudio;
         const out = try a.alloc(u8, pcm.len);
         ulaw.encodeAll(out, pcm);
         return out;
@@ -630,10 +632,16 @@ pub const Sip = struct {
             var ring_until: i128 = 0;
             var cancelled = false;
             var cancel_until: i128 = 0;
+            var last_keep = began;
             w.send(req);
             while (true) {
                 const now = sock.nowNs(x.io);
                 var next: i128 = now + 100 * ms;
+                if (provisional and now - last_keep > keep_alive_ms * ms) {
+                    // it may ring for longer than a NAT remembers where the answer has to go
+                    w.udp.sendTo(w.server, "\r\n\r\n") catch {};
+                    last_keep = now;
+                }
                 if (!provisional) {
                     // Timer B: nobody there. Timer A: say it again, at twice the interval.
                     if (now - began >= 64 * t1_ms * ms) return error.ConnectFailed;
