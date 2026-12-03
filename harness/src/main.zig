@@ -370,6 +370,8 @@ const App = struct {
         c.path_var = app.env.get("PATH") orelse c.path_var;
         c.home_var = app.env.get(if (builtin.os.tag == .windows) "USERPROFILE" else "HOME") orelse "";
         c.system_vars = util.pickVars(app.arena, app.env, util.system_var_names) catch &.{};
+        // how a player finds the session's sound server ([voice] here)
+        c.audio_vars = util.pickVars(app.arena, app.env, @import("here.zig").audio_var_names) catch &.{};
         c.store = app.store();
         c.role = @tagName(role);
         // homemcp and carcloud come with harness: /setup looks beside it

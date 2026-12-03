@@ -45,7 +45,7 @@ pub const Mcp = struct { server: []const u8, uri: []const u8 = "", tool: []const
 
 /// Where `announce` is said: the event's room (its speakers, else every
 /// one), or every speaker (`speakers = all`).
-pub const Speakers = enum { room, all };
+pub const Speakers = enum { room, all, here };
 
 /// What a match does: a run (`do`), a message without the model (`say`),
 /// a workflow (`start`, its name), or nothing but feed waiting workflows.
@@ -538,7 +538,7 @@ fn triggerSection(a: Allocator, g: Group, diag: *Diag) Error!Trigger {
             tr.room = v;
         } else if (std.mem.eql(u8, l.key, "speakers")) {
             speakers_line = l.n;
-            tr.speakers = std.meta.stringToEnum(Speakers, v) orelse return bad(diag, l.n, "speakers = all (every speaker) or room (the event's room, the default)");
+            tr.speakers = std.meta.stringToEnum(Speakers, v) orelse return bad(diag, l.n, "speakers = all (every speaker), room (the event's room, the default) or here (this computer, with [voice] here = on)");
         } else if (std.mem.eql(u8, l.key, "escalate")) {
             escalate_line = l.n;
             var why: []const u8 = "";
@@ -595,7 +595,7 @@ fn triggerSection(a: Allocator, g: Group, diag: *Diag) Error!Trigger {
     if (tools_line != 0 and tr.action != .do) return bad(diag, tools_line, "tools go with do");
     if (speakers_line != 0 and tr.announce.len == 0) return bad(diag, speakers_line, "speakers goes with announce: where it is said");
     if (room_line != 0 and tr.announce.len == 0) return bad(diag, room_line, "room goes with announce: where it is said");
-    if (room_line != 0 and tr.speakers == .all) return bad(diag, @max(room_line, speakers_line), "room or speakers = all, not both");
+    if (room_line != 0 and tr.speakers != .room) return bad(diag, @max(room_line, speakers_line), "room or speakers = all, not both");
     if (tag_line != 0 and tr.action != .say) return bad(diag, tag_line, "tag goes with say: a workflow's head says its own");
     if (escalate_line != 0) {
         if (!tr.urgent) return bad(diag, escalate_line, "escalate goes with urgent = yes: only urgent alerts go to the household");
@@ -1065,7 +1065,11 @@ pub fn reading(a: Allocator, tr: Trigger, check_model: []const u8) ![]const u8 {
     }
     if (tr.announce.len > 0 and tr.room.len > 0) {
         try out.print(a, "; says it on the speakers in {s}: {s}", .{ tr.room, tr.announce });
-    } else if (tr.announce.len > 0) try out.print(a, "; says it on {s}: {s}", .{ if (tr.speakers == .all) "every speaker" else "the house's speakers", tr.announce });
+    } else if (tr.announce.len > 0) try out.print(a, "; says it on {s}: {s}", .{ switch (tr.speakers) {
+        .all => "every speaker",
+        .here => "this computer",
+        .room => "the house's speakers",
+    }, tr.announce });
     if (!std.mem.eql(u8, tr.to, "main")) try out.print(a, "; posts to {s}", .{tr.to});
     if (tr.urgent) try out.appendSlice(a, urgent_words);
     try out.appendSlice(a, try alerts.readingWords(a, tr.escalate));
@@ -1468,6 +1472,13 @@ test "escalate_and_speakers_are_read" {
     try t.expectEqual(Speakers.room, (try parseOne(a, "[smoke]\nmcp = home resource home://device/kitchen_smoke\nsay = x\nannounce = y\nspeakers = room\n")).speakers);
     try refused(a, "[smoke]\nmcp = home resource home://device/kitchen_smoke\nsay = x\nspeakers = all\n", 4, "speakers goes with announce");
     try refused(a, "[smoke]\nmcp = home resource home://device/kitchen_smoke\nsay = x\nannounce = y\nspeakers = kitchen\n", 5, "speakers = all");
+    // this computer: a trigger's line, and a schedule's
+    const here = try parseOne(a, "[bell]\nmcp = home resource home://device/front_door_bell\nsay = Someone's at the door.\nannounce = Someone's at the door.\nspeakers = here\n");
+    try t.expectEqual(Speakers.here, here.speakers);
+    try t.expectEqual(Speakers.here, (try here.clone(a)).speakers);
+    try t.expect(std.mem.indexOf(u8, try reading(a, here, "claude-haiku"), "; says it on this computer: Someone's at the door.") != null);
+    try t.expectEqual(Speakers.here, (try parseOne(a, "[bed]\nat = 21:00\nsay = Time for bed.\nannounce = Time for bed.\nspeakers = here\n")).speakers);
+    try refused(a, "[bed]\nat = 21:00\nsay = x\nannounce = y\nroom = Kids room\nspeakers = here\n", 6, "room or speakers");
 }
 
 test "a_trigger_never_polls_what_speaks" {

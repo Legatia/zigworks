@@ -3147,6 +3147,8 @@ fn markCall(r: *Run, a: std.mem.Allocator, tool: gate.Tool, mt: ?*const McpTool,
         .search => r.mark("search"),
         .mcp, .money => {
             const m = mt orelse return;
+            // a server inside harness answers in harness's own words
+            if (m.server.inside != null) return;
             var names: std.ArrayList([]const u8) = .empty;
             for (m.server.tools()) |tl| try names.append(a, tl.name);
             const role = outside_mod.roleOf(m.server.name, names.items);

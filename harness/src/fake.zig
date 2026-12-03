@@ -19,9 +19,11 @@
 //!   waits first). Each request is saved as `transcribe-requests/001.json`,
 //!   … with its target, headers and body (a string).
 //! - speech (OpenAI-compatible): `POST …/audio/speech` answers
-//!   `audio/mpeg` bytes, "ID3" and the request's `input`; each request is
-//!   saved as `speech-requests/001.json`, … with its target, headers and
-//!   body.
+//!   `audio/mpeg` bytes, "ID3" and the request's `input` (asked for
+//!   `response_format: "wav"`: a WAV file whose samples are the input;
+//!   `speech/001.json`, … steer it: `{"as":"mp3"}`, `{"sizes":"streamed"}`,
+//!   `{"status":N}`); each request is saved as `speech-requests/001.json`,
+//!   … with its target, headers and body.
 //! - speech (Gemini's format): `POST …/models/MODEL:generateContent`
 //!   answers one inline part of raw PCM (`audio/L16;codec=pcm;rate=24000`)
 //!   whose bytes are the request's text (a 0 added to make it even), or
@@ -452,6 +454,25 @@ pub const Server = struct {
         const saved = try std.fmt.allocPrint(a, "{{\"target\":{f},\"headers\":{{{s}\"\":\"\"}},\"body\":{f}}}", .{ std.json.fmt(target, .{}), headers, std.json.fmt(body, .{}) });
         try s.writeRecord(a, try s.path(a, &.{ "speech-requests", name }), saved);
         const input = jv.str(jv.get(jv.parse(a, body), "input")) orelse return json(req, .bad_request, try errorBody(a, .openai, 400, "no input"));
+        // `response_format: "wav"`: a WAV file whose samples are the input
+        // (a 0 added to make it even); `speech/NNN.json` `{"as":"mp3"}`
+        // answers MP3 all the same, `{"sizes":"streamed"}` a WAV header
+        // whose sizes are 0xFFFFFFFF, `{"status":N}` that error
+        const v: ?jv.Value = if (s.readScript(a, &.{ "speech", name })) |x| jv.parse(a, x) else null;
+        if (jv.int(jv.get(v, "status"))) |st| return json(req, @fromBackingInt(@as(u10, @intCast(st))), try errorBody(a, .openai, @intCast(st), "scripted error"));
+        const wants_wav = std.mem.eql(u8, jv.str(jv.get(jv.parse(a, body), "response_format")) orelse "", "wav");
+        if (wants_wav and !std.mem.eql(u8, jv.str(jv.get(v, "as")) orelse "", "mp3")) {
+            const streamed = std.mem.eql(u8, jv.str(jv.get(v, "sizes")) orelse "", "streamed");
+            var audio: std.ArrayList(u8) = .empty;
+            const len: u32 = @intCast(input.len + input.len % 2);
+            try audio.appendSlice(a, "RIFF");
+            try audio.appendSlice(a, &std.mem.toBytes(std.mem.nativeToLittle(u32, if (streamed) 0xFFFFFFFF else 36 + len)));
+            try audio.appendSlice(a, "WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\xc0\x5d\x00\x00\x80\xbb\x00\x00\x02\x00\x10\x00data");
+            try audio.appendSlice(a, &std.mem.toBytes(std.mem.nativeToLittle(u32, if (streamed) 0xFFFFFFFF else len)));
+            try audio.appendSlice(a, input);
+            if (input.len % 2 == 1) try audio.append(a, 0);
+            return req.respond(audio.items, .{ .extra_headers = &.{.{ .name = "content-type", .value = "audio/wav" }} });
+        }
         try req.respond(try std.fmt.allocPrint(a, "ID3{s}", .{input}), .{ .extra_headers = &.{.{ .name = "content-type", .value = "audio/mpeg" }} });
     }
 
