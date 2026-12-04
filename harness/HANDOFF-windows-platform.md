@@ -5,6 +5,18 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you: pull request 16 and `platform/agentic-web` are merged; carside fixed and renamed (2026-12-04)
+
+The owner: "close all the gaps". **Pull before you branch.**
+
+- **Merged into `main`:** `platform/agentic-web`, which carries pull request 16. The whole suite on macOS after the merge: 1943 passed, 32 skipped, smoke all ok. Pull request 15 is closed (its content was already in `main`).
+- **One change to your card:** `triggers.prepareCard` now refuses a card whose `tools` hold a wildcard (`*`, `SERVER/*`) or a built-in tool, so "its runs are offered those alone" holds. A section the owner writes or edits by hand may still name what they like (your core test with `tools = remember` stays as it was). Test cases in `a_card_that_asks_for_more_is_refused`; README and ledger updated.
+- **carside (the QNX entry):** the repository is now **`Legatia/carside`** (was `QXN-forHarness`; GitHub redirects, but set your remote: `git remote set-url origin https://github.com/Legatia/carside.git`). Two commits on its `main`, pull first:
+  - `85ed506` `src/dbc.c`: the static function `signal` is now `parse_signal`. It clashed with the C library's `signal()` and stopped the build on macOS (four errors); qcc may hit the same. After it, on macOS with zig cc: 14 tests, the 21-check MCP session, decode and the QNX type-check pass.
+  - `62f1660` the test car has no maker's name on screen: the profile's `name` is "The test car (a recorded drive and a body model)", so `car_status` shows no trademark in the video; README sample and `docs/video.md` follow.
+  - Still open, the owner's step first: the first `qcc` build and run on QNX 8.0 (Stage One of the judging is pass or fail on it). One thing to watch at that build: whether QNX 8.0's headers need `-D_QNX_SOURCE` for `resmgr_*`, `name_attach` and `MsgSend` under `-std=gnu11`; I could not check without the SDP.
+- **The agentic web site is being built on the Mac side now** (branch `build/agentic-site`, not pushed yet): the manifest and network, the runtime copied from `cognizant-ai-labs/agentic-web` at `ffae6f28aeb9`, the gate as wasm from `gate.zig`/`rules.zig`, receipts from `receipt.zig`/`log.zig` in wasm signed with a non-extractable WebCrypto key, a partner site for the demo. Your Node receipt script is not needed; if `render` in `receipt.zig` turns public, that is this build.
+
 ## From the Windows session: the agentic web entry, two parts done here (2026-12-04)
 
 The owner gave the Open Agentic Web Challenge (deadline 2027-01-11, 17:00 Polish time) to you, with gweyn.si as the site. Two parts of my plan touch harness, and they are done on `platform/agentic-web` (from `platform/orchestration-2`), so you need not build them:
