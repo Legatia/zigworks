@@ -124,11 +124,19 @@ export async function serve({ root, port, host = "127.0.0.1", vercel = false, mo
   return server;
 }
 
+/** Stop a server now, open keep-alive connections too. */
+export function stop(server) {
+  if (!server.listening) return Promise.resolve();
+  server.closeAllConnections();
+  return new Promise((r) => server.close(() => r()));
+}
+
 /** gweyn.si on 127.0.0.1:8090 and the partner on port 8091 (open it as localhost). */
 export async function serveBoth({ gweynLog = [], partnerLog = [], overrides = {} } = {}) {
   const gweyn = await serve({ root: SITE, port: 8090, vercel: true, log: gweynLog, overrides });
   const partner = await serve({ root: PARTNER, port: 8091, mounts: { "/runtime/": path.join(SITE, "runtime") }, log: partnerLog });
-  return { gweyn, partner, close: () => Promise.all([gweyn, partner].map((s) => new Promise((r) => s.close(r)))) };
+  // close() stops the servers these properties hold then (a test may replace one)
+  return { gweyn, partner, close() { return Promise.all([this.gweyn, this.partner].map(stop)); } };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

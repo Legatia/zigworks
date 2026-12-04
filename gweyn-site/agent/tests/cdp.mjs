@@ -65,10 +65,16 @@ export class Chrome {
       this.ws = new WebSocket(this.wsUrl);
       this.ws.onopen = () => resolve();
       this.ws.onerror = (e) => reject(new Error(`CDP: ${e.message || "socket error"}`));
+      // a closed socket fails every call still waiting, so nothing hangs
+      this.ws.onclose = () => {
+        for (const { reject: bad } of this.calls.values()) bad(new Error("CDP: Chrome closed the connection"));
+        this.calls.clear();
+      };
       this.ws.onmessage = ({ data }) => {
         const msg = JSON.parse(data);
         if (msg.id && this.calls.has(msg.id)) {
-          const { resolve: ok, reject: bad } = this.calls.get(msg.id);
+          const { resolve: ok, reject: bad, timer } = this.calls.get(msg.id);
+          clearTimeout(timer);
           this.calls.delete(msg.id);
           if (msg.error) bad(new Error(`${msg.error.message} ${msg.error.data || ""}`));
           else ok(msg.result);
@@ -81,8 +87,15 @@ export class Chrome {
 
   send(method, params = {}, sessionId) {
     const id = ++this.id;
+    if (this.ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error(`CDP: not connected (${method})`));
     this.ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
-    return new Promise((resolve, reject) => this.calls.set(id, { resolve, reject }));
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.calls.delete(id);
+        reject(new Error(`CDP: no answer to ${method} in 30 s`));
+      }, 30_000);
+      this.calls.set(id, { resolve, reject, timer });
+    });
   }
 
   /**
@@ -108,7 +121,7 @@ export class Chrome {
   }
 
   async close() {
-    try { await this.send("Browser.close"); } catch {}
+    try { await Promise.race([this.send("Browser.close"), wait(2000)]); } catch {}
     await wait(300);
     try { this.ws.close(); } catch {}
     try { this.proc.kill("SIGKILL"); } catch {}
@@ -175,6 +188,14 @@ export class Page {
 
   async screenshot(file) {
     const { data } = await this.send("Page.captureScreenshot", { format: "png" });
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(file, Buffer.from(data, "base64"));
+  }
+
+  /** A screenshot of one element, whole, beyond the viewport if need be. */
+  async screenshotOf(selector, file) {
+    const box = await this.evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height }; })()`);
+    const { data } = await this.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { ...box, scale: 1 } });
     const { writeFile } = await import("node:fs/promises");
     await writeFile(file, Buffer.from(data, "base64"));
   }

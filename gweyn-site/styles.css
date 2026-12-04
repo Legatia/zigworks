@@ -275,7 +275,7 @@ h3 { font-family: var(--display); font-weight: 600; font-size: 1.15rem; letter-s
 /* Ask about our work: the assistant (site.js), its chat (the runtime's, styled
    through its --ns-* variables), the install plan, the card and the receipts. */
 .head-i { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
-.block .head-i > h2 { margin: 0; }
+.block .head-i > h2 { margin: 0; font-family: var(--display); font-weight: 600; font-size: clamp(1.7rem, 1.2rem + 1.6vw, 2.5rem); line-height: 1.1; letter-spacing: -0.02em; }
 .ask-panel .head-i { margin-bottom: 8px; }
 .ask-panel .head-i h3 { margin: 0; }
 .info { flex: none; width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--line-hi); background: var(--panel); color: var(--soft); font: italic 600 13px/1 var(--mono); cursor: pointer; padding: 0; }
@@ -299,9 +299,9 @@ h3 { font-family: var(--display); font-weight: 600; font-size: 1.15rem; letter-s
 }
 #agent-app.ns-composed-app [data-ns-slot="chat"] { height: 560px; }
 @media (max-width: 759px) { #agent-app.ns-composed-app [data-ns-slot="chat"] { height: 480px; } }
-#agent-app .ns-chat { background: var(--ns-bg); }
+#agent-app .ns-chat { background: var(--ns-bg); border: 0; border-radius: 0; }
 #agent-app p { max-width: none; color: inherit; }
-#agent-app .ns-header { flex-wrap: wrap; }
+#agent-app .ns-header { flex-wrap: wrap; gap: 6px 10px; padding: 10px 14px; }
 #agent-app h3 { font-family: var(--display); }
 #agent-app .ns-msg ul, #agent-app .ns-msg ol { padding-left: 20px; margin: 4px 0; }
 #agent-app .ns-msg ul { list-style: disc; }

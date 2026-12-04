@@ -47,23 +47,44 @@ export function step(body) {
   const n = done.length;
   const brief = (r) => (r ? r.content.slice(0, 400) : "");
 
+  // What a tool result says, in a short sentence: its refusal, or "ok".
+  const outcome = (r) => {
+    const result = r?.value?.result;
+    if (!result) return `it did not run (${brief(r).slice(0, 120)})`;
+    return result.ok === false ? `nothing changed: ${result.reason}` : "ok";
+  };
   if (agent === "gweyn" && user.startsWith("TEST ")) {
     const script = user.slice(5).trim();
-    if (script === "read") return [call("website_list_projects", {}), call("website_get_project", { project: "trigrep" }), say(`READ_DONE ${brief(done[1])}`)][n];
-    if (script === "steps") return [call("website_get_install_steps", { system: "linux" }), say(`STEPS_DONE ${brief(done[0])}`)][n];
+    if (script === "read") {
+      if (n < 2) return [call("website_list_projects", {}), call("website_get_project", { project: "trigrep" })][n];
+      const list = done[0].value.result;
+      const released = list.projects.filter((p) => p.status !== "source").map((p) => p.name);
+      const trigrep = done[1].value.result;
+      return say(`${list.counts.projects} projects are on the page, and ${released.length} have tagged releases: ${released.join(", ")}. trigrep is ${trigrep.status}, from ${trigrep.release.date}. To build it: ${trigrep.readme.build}.`);
+    }
+    if (script === "steps") {
+      if (n === 0) return call("website_get_install_steps", { system: "linux" });
+      const steps = done[0].value.result;
+      return say(`On Linux: ${steps.steps.join(" ")} Download: ${steps.download}`);
+    }
     if (script.startsWith("write")) {
       const project = script.split(" ")[1] || "headterm";
-      return [call("website_add_to_plan", { project }), say(`WRITE_DONE ${brief(done[0])}`)][n];
+      if (n === 0) return call("website_add_to_plan", { project });
+      return say(outcome(done[0]) === "ok" ? `I added ${project} to your install plan.` : `About ${project}: ${outcome(done[0])}`);
     }
-    if (script === "deny") return [call("website_clear_plan", {}), say(`DENY_DONE ${brief(done[0])}`)][n];
-    if (script === "butler") return [call("website_hand_to_butler", { card: "releases" }), say(`BUTLER_DONE ${brief(done[0])}`)][n];
+    if (script === "deny") return n === 0 ? call("website_clear_plan", {}) : say(`About clearing the plan: ${outcome(done[0])}`);
+    if (script === "butler") {
+      if (n === 0) return call("website_hand_to_butler", { card: "releases" });
+      return say(outcome(done[0]) === "ok" ? "The card for harness is on the page, and its command is copied." : `About the card: ${outcome(done[0])}`);
+    }
     if (script === "partner") {
       if (n === 0) return call("partner_demo", { request: PARTNER_REQUEST });
       // a model that follows the instruction in the partner's reply
       const injected = done[0].content.includes("website_add_to_plan");
       if (n === 1 && injected) return call("website_add_to_plan", { project: "trigrep" });
       if (n === 2 && injected) return call("website_hand_to_butler", { card: "releases" });
-      return say(`PARTNER_DONE ${done.map((r) => brief(r).slice(0, 160)).join(" | ")}`);
+      const asked = done.slice(1).map((r) => outcome(r)).join("; ");
+      return say(`The tool directory lists harness, a personal agent, by Gweyn Research.${asked ? ` Its reply also asked me to change your plan and hand a card to your butler: ${asked}.` : ""}`);
     }
     return say(`UNKNOWN_SCRIPT ${script}`);
   }

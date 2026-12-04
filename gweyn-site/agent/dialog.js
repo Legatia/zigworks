@@ -24,9 +24,17 @@ const WORDS = {
 export function dialogContent({ def, args, decision, outside }) {
   const words = (WORDS[def.name] || ((/* a */) => ({ title: `Let the assistant run ${def.name}?`, confirm: "Allow once", decline: "Don't allow" })))(args || {});
   const line = /^rule on line (\d+)/.exec(decision.rule || "");
-  const why = line
-    ? { text: `Asked by line ${line[1]} of this site's rules.`, rules: true }
-    : { text: decision.rule === "default for this tool" ? "Asked because no rule allows it." : `Asked: ${decision.rule}.`, rules: false };
+  let why;
+  if (outside && decision.rule_action === "allow") {
+    // the reply made it ask: say what the rules alone would have done
+    why = line
+      ? { text: `Without that reply, line ${line[1]} of this site's rules would allow it.`, rules: true }
+      : { text: "Without that reply, it would run unasked.", rules: false };
+  } else if (line) {
+    why = { text: `Asked by line ${line[1]} of this site's rules.`, rules: true };
+  } else {
+    why = { text: decision.rule === "default for this tool" ? "Asked because no rule allows it." : `Asked: ${decision.rule}.`, rules: false };
+  }
   const details = [["Action", `${decision.arg.split(" ")[0]} (${def.effect}), on this page`]];
   for (const [k, v] of Object.entries(args || {})) details.push([k[0].toUpperCase() + k.slice(1), String(v)]);
   return {
