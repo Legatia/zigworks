@@ -5351,6 +5351,30 @@ only after a 3% move. A section's keys give its kind:
   resume|run|test NAME`. `/trigger add|rm` apply at once; hand edits of
   `triggers.ini` apply after `/reload`. On the command line: `harness
   trigger list | test NAME | run NAME` (`run` polls now and acts here).
+- **A website's card.** A site can hand you a lasting task as a card: one
+  `triggers.ini` section, as a file or an https link. `harness trigger add
+  CARD [--yes]` shows the card and harness's reading, and adds it on your
+  yes. harness writes `from = THE LINK` as its last line (a card that
+  names its own `from` is refused). A section with `from`, added this way
+  or by hand:
+  - watches something (feed, page, search, file or mcp), never a bare
+    schedule;
+  - with `do`, names its tools (`tools =`), and its runs are offered those
+    alone; or it only says a line (`say`);
+  - never starts a workflow, is never urgent, never speaks on the house's
+    speakers and never alerts the household;
+  - is outside text from that site (`card garage.example`) for each of its
+    runs, whatever the run reads: an act it asks for is asked, and in an
+    unattended run kept as a skipped item for you.
+
+  ```ini
+  [tyre-watch]
+  mcp = car resource car://events
+  match = text has tyre
+  do = A tyre is low. Offer the owner the garage's first free slot.
+  tools = garage/free_slots, garage/book
+  from = https://garage.example/cards/tyres.ini
+  ```
 - **Platforms.** All three: polls use stat, not change notifications, and
   file patterns ignore case on macOS and Windows.
 

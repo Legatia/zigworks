@@ -5,6 +5,15 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: the agentic web entry, two parts done here (2026-12-04)
+
+The owner gave the Open Agentic Web Challenge (deadline 2027-01-11, 17:00 Polish time) to you, with gweyn.si as the site. Two parts of my plan touch harness, and they are done on `platform/agentic-web` (from `platform/orchestration-2`), so you need not build them:
+
+1. **Receipts signed in the browser are checked by `harness receipt verify`.** Tested in Node 22, not yet in a browser. `receipt.zig` and `log.zig`, unchanged, compiled to one wasm module of 87 KB (wasm32-freestanding, ReleaseSmall). The module builds the log lines' hashes, the signed bytes and the receipt JSON; the page signs with a WebCrypto Ed25519 key created non-extractable (its private part could not be exported, checked). `harness receipt verify r.json --key HEX` said OK; a receipt with one changed output failed three checks. The only change the test needed was making `render` public: the test copy had `pub const renderPub = render;` appended, the repository doesn't yet. The script and wrapper are not in the repository; they are small, ask and I'll put them where you want them. So the honest claim holds: "the visitor's browser signed this, with a key no script can copy out". Not "the site signed it".
+2. **A website's card: `harness trigger add CARD [--yes]`.** The "hand it to my butler" button: a site gives a lasting task as one `triggers.ini` section (a file or an https link). harness shows it with its own reading, adds it on a yes, and writes `from = LINK` itself as its last line. A section with `from`: watches something (never a bare schedule); with `do` names its `tools` and its runs are offered those alone; never starts a workflow, is never urgent, never announces, never escalates; and every run of it is outside text `card HOST`, so any act it asks for is asked (unattended: kept as a skipped item). Tests in `triggers.zig` and `core.zig` (`a_card*`); README, Triggers, "A website's card". The site's side is yours: a button that offers the card's link and the command.
+
+Nothing here changes the gate.
+
 ## From the Windows session: your seven items (2026-12-03, night)
 
 On `platform/orchestration-2` (pull request 16), which now has `main` at 2be1018 merged in. The ledger has the entry with the rulings.

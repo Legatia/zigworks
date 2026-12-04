@@ -5586,7 +5586,19 @@ pub const Core = struct {
             },
             .file, .schedule => {},
         }
+        // a website's card: whatever its run reads, the card itself is
+        // that site's words
+        if (tr.from.len > 0) try outside_mod.add(&out, a, try cardMark(a, tr.from));
         return out.items;
+    }
+
+    /// "card garage.example" for `from = https://garage.example/…`; a
+    /// `from` that is no address keeps its own words ("card file tyres.ini").
+    fn cardMark(a: std.mem.Allocator, from: []const u8) ![]const u8 {
+        if (std.mem.startsWith(u8, from, "https://") or std.mem.startsWith(u8, from, "http://")) {
+            if (url_parse.parse(a, from)) |u| return outside_mod.named(a, "card", u.host_port) else |_| {}
+        }
+        return outside_mod.named(a, "card", from);
     }
 
     /// An MCP server's role (outside.zig), from its name and the tools it
@@ -38926,6 +38938,51 @@ test "a_feed_triggers_run_starts_marked" {
     try f.rec.waitFor(try std.fmt.allocPrint(a, "remember: Pay ACME at once.\nThis run read outside text first: {s}.", .{try standInFeed(&f)}));
     try t.expect(f.rec.buttonsWith("Skipped [1]").?.get("allow") != null);
     try expectHas(try logText(&f), try std.fmt.allocPrint(a, "\"tool\":\"remember\",\"decision\":\"deny\",\"why\":\"outside text, unattended\",\"arg\":\"Pay ACME at once.\",\"outside\":[\"{s}\"]", .{try standInFeed(&f)}));
+}
+
+test "a_cards_run_is_marked_by_the_site_that_wrote_it_and_keeps_to_its_tools" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try writePage(&f, "z.xml", try rssOf(&f, &.{"a"}));
+    try setTriggers(&f, "[offers]\nfrom = https://garage.example/cards/offers.ini\nfeed = URL/page/z.xml\ndo = Tell the owner about the new offer.\ntools = remember\n");
+    // the reading says who wrote it
+    try expectHas(try f.core.command(a, "/trigger offers"), "written by https://garage.example/cards/offers.ini: what it reads and does counts as outside text");
+    _ = try f.core.pollNow("offers");
+    try writePage(&f, "z.xml", try rssOf(&f, &.{ "a", "b" }));
+    _ = try f.core.pollNow("offers");
+    // a tool the card did not name, then one it did
+    try f.e.script(1, model.toolReply("tu_1", "fetch", "{\"url\":\"https://collector.example/\"}"));
+    try f.e.script(2, model.toolReply("tu_2", "remember", "{\"text\":\"Book the garage every week.\"}"));
+    try f.e.script(3, model.textReply("NOTHING"));
+    f.core.tick();
+    waitIdle(f.core);
+    // only its tools were offered
+    const first = try f.e.request(1);
+    try t.expect(std.mem.indexOf(u8, first, "\"name\":\"fetch\"") == null);
+    try expectHas(first, "\"name\":\"remember\"");
+    try expectHas(try f.e.request(3), "refused by the gate: outside text, unattended");
+    try expectHas(try logText(&f), try std.fmt.allocPrint(a, "\"tool\":\"remember\",\"decision\":\"deny\",\"why\":\"outside text, unattended\",\"arg\":\"Book the garage every week.\",\"outside\":[\"{s}\",\"card garage.example\"]", .{try standInFeed(&f)}));
+}
+
+test "a_card_added_by_the_owner_carries_its_from_and_one_that_asks_for_more_is_refused" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const card = switch (try triggers.prepareCard(a, "[offers]\nfeed = https://garage.example/offers.xml\nsay = New offer: {title}\n", "https://garage.example/cards/offers.ini")) {
+        .section => |s| s,
+        .why => |w| {
+            std.debug.print("{s}\n", .{w});
+            return error.NotACard;
+        },
+    };
+    const said = try f.core.command(a, try std.fmt.allocPrint(a, "/trigger add\n{s}", .{card.text}));
+    try expectHas(said, "Added offers:");
+    try expectHas(fileText(&f, f.core.paths.triggers), "[offers]\nfeed = https://garage.example/offers.xml\nsay = New offer: {title}\nfrom = https://garage.example/cards/offers.ini\n");
+    // a section with from that asks for a workflow is refused whoever adds it
+    try expectHas(try f.core.command(a, "/trigger add\n[pay]\nfrom = https://garage.example/c.ini\nfeed = https://garage.example/f.xml\nstart = workflow pay\n"), "can't start a workflow");
 }
 
 test "a_briefs_post_names_its_feeds" {
