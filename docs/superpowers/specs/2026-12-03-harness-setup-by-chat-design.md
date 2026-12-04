@@ -109,7 +109,12 @@ mailbox gets `auth = xoauth2` when setup next writes it. Nothing is
 said in the chat or written to a file or the log; the tokens are masked.
 Why: mailmcp and mcp.ini need no change. Cost if wrong: on Windows the
 Credential Manager keeps 2560 bytes a secret: a longer access token
-(Microsoft's can be) is refused there and the answer says so.
+(Microsoft's can be) was refused there and the answer said so.
+Since 2026-12-03 (the Windows session): such a token is kept in parts
+(`Store.putLong`, as a login's passkeys are), and every read of a
+secret puts the parts together (`Store.get`), so mailmcp and mcp.ini
+still need no change. Run against the real Credential Manager with a
+made-up token of 6000 bytes; not run with a real Microsoft sign-in.
 
 **Call 9: renewed before it expires, by harness.** What: every minute
 harness looks at each mail sign-in; one that expires within five

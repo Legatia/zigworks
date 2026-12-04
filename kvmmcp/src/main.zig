@@ -24,7 +24,8 @@ const usage =
     \\                 appends what a target would have received to RECORD
     \\
     \\This version has never been run with a real chip, capture card or machine.
-    \\Serial ports are built for Linux and macOS; on Windows only --sim works.
+    \\Serial ports: a device's path on Linux and macOS (/dev/ttyUSB0), a
+    \\port's name on Windows (COM3).
     \\Text is typed for a US keyboard layout.
     \\
 ;

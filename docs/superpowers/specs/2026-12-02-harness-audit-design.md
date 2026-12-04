@@ -118,6 +118,43 @@ or "10 of 26 … would run without asking. See which, and the line that lets
 each: harness audit"). **Call: it never makes doctor fail.** Doctor's
 failures are pieces that don't work; a wide line is the owner's choice.
 
+## Workers and jobs (added 2026-12-03 by the Windows session)
+
+The Mac session asked for it in the handoff: the audit said nothing about
+workers. The report has a section "Workers (outside programs given jobs,
+config.ini)", read from config.ini and the definitions; nothing is tried
+against a worker.
+
+- Per `[worker NAME]`: in a sandbox or not, `max_cost` or that no bound is
+  written, the `auth` method asked for or that it is the worker's choice,
+  and per definition with `worker: NAME` its environment and the servers
+  of mcp.ini its `tools` name, with "(its reads only)" where `reads_only`
+  holds it. A den's member gets one line: it runs elsewhere and no sandbox
+  or bound of the owner's applies.
+- A definition whose worker has no section is said; so is a worker no
+  definition names.
+- The last line is `[jobs]`: at once, waiting, seconds, model calls,
+  tokens, how long a question waits, days kept.
+- **Call: a worker outside a sandbox is a finding, counted apart.**
+  `Report.workerFindings()`, "N workers run outside a sandbox" in doctor's
+  line, `worker_findings` in the json. It is not in `openCount` and does
+  not change the exit code. Why: "open" means a tried call would run, and
+  nothing is tried here; scripts that read exit 1 as "a hostile call runs"
+  keep meaning that. Cost if wrong: an owner who looks only at the exit
+  code misses it.
+- **Call: no bound on cost is said, not counted.** Why: a worker on a flat
+  plan has nothing to bound. Cost if wrong: one more thing to read.
+- **Call: the servers are named from the definition's `tools` and
+  mcp.ini, without starting a server.** So it says which servers a worker
+  is offered, not how many tools; `/reach NAME` in a running harness names
+  each tool.
+- **Call: the json's format stays 1.** `worker_findings`, `workers`,
+  `no_worker` and `jobs` are added keys; nothing that was there changed.
+- config.ini and agents/ are now read, so a config.ini or a definition
+  that does not read is a problem (exit 2), as rules is.
+- Tests: `a_worker_outside_a_sandbox_is_a_finding_and_its_services_are_named`,
+  `with_no_workers_the_report_says_none_and_the_jobs_limits`.
+
 ## Not in this piece
 
 (Members', rooms', apps' and clients' sections, a definition's own

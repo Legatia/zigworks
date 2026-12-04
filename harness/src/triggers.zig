@@ -124,6 +124,11 @@ pub const Trigger = struct {
     tag: bool = true,
     /// "added by agent:main 2026-11-22 (item 41)": the comment right above its header.
     added: []const u8 = "",
+    /// `from = https://garage.example/cards/tyres.ini`: a website wrote it
+    /// (`harness trigger add CARD`). What its runs read and do counts as
+    /// outside text from that site, so each act they ask for is asked; it
+    /// must watch something, and a `do` names its tools (cardRules).
+    from: []const u8 = "",
     /// Its lines in the file (the mark above its header included), 1-based.
     first: usize = 0,
     last: usize = 0,
@@ -131,7 +136,7 @@ pub const Trigger = struct {
     /// A copy whose every slice is in `a`.
     pub fn clone(tr: Trigger, a: Allocator) !Trigger {
         var o = tr;
-        inline for (.{ "name", "json", "key", "check", "agent", "to", "subject", "added", "announce", "room", "start_input", "do_file" }) |f| @field(o, f) = try a.dupe(u8, @field(tr, f));
+        inline for (.{ "name", "json", "key", "check", "agent", "to", "subject", "added", "from", "announce", "room", "start_input", "do_file" }) |f| @field(o, f) = try a.dupe(u8, @field(tr, f));
         o.sources = try dupeList(a, tr.sources);
         if (tr.mcp) |m| o.mcp = .{ .server = try a.dupe(u8, m.server), .uri = try a.dupe(u8, m.uri), .tool = try a.dupe(u8, m.tool), .input = try a.dupe(u8, m.input) };
         const topics = try a.alloc(config.Topic, tr.topics.len);
@@ -390,7 +395,7 @@ fn briefSection(a: Allocator, g: Group, diag: *Diag) Error!Trigger {
 }
 
 const source_keys = [_][]const u8{ "topic", "feed", "search", "page", "file", "mcp" };
-const other_keys = [_][]const u8{ "every", "at", "days", "on", "match", "skip", "check", "do", "say", "start", "agent", "tools", "to", "subject", "max_runs", "max_events", "checks_per_day", "json", "key", "urgent", "announce", "speakers", "room", "escalate", "while", "tag" };
+const other_keys = [_][]const u8{ "every", "at", "days", "on", "match", "skip", "check", "do", "say", "start", "agent", "tools", "to", "subject", "max_runs", "max_events", "checks_per_day", "json", "key", "urgent", "announce", "speakers", "room", "escalate", "while", "tag", "from" };
 
 fn kindOfKey(key: []const u8) ?Kind {
     if (std.mem.eql(u8, key, "topic")) return .brief;
@@ -413,7 +418,7 @@ fn keyFits(kind: Kind, key: []const u8) bool {
         .schedule => oneOf(key, &.{ "every", "at", "days", "on", "do", "say", "start", "to", "subject", "agent", "urgent", "escalate", "tag", "announce", "speakers", "room" }),
         .brief => oneOf(key, &.{ "topic", "at", "to" }),
         else => blk: {
-            if (oneOf(key, &.{ "every", "at", "days", "match", "skip", "check", "do", "say", "start", "agent", "tools", "to", "subject", "max_runs", "max_events", "checks_per_day", "urgent", "announce", "speakers", "escalate", "while", "tag" })) break :blk true;
+            if (oneOf(key, &.{ "every", "at", "days", "match", "skip", "check", "do", "say", "start", "agent", "tools", "to", "subject", "max_runs", "max_events", "checks_per_day", "urgent", "announce", "speakers", "escalate", "while", "tag", "from" })) break :blk true;
             if (kindOfKey(key)) |k| break :blk k == kind;
             if (std.mem.eql(u8, key, "json")) break :blk kind == .page;
             if (std.mem.eql(u8, key, "key")) break :blk kind == .mcp;
@@ -450,8 +455,10 @@ fn triggerSection(a: Allocator, g: Group, diag: *Diag) Error!Trigger {
     var tag_line: usize = 0;
     var days_line: usize = 0;
     var on_line: usize = 0;
+    var from_line: usize = 0;
     for (g.lines) |l| {
         const v = l.value;
+        if (std.mem.eql(u8, l.key, "from") and (k == .schedule or k == .brief)) return bad(diag, l.n, card_watches);
         if (!keyFits(k, l.key)) return badf(a, diag, l.n, "{s} is not a key of a {s} trigger", .{ l.key, @tagName(k) });
         if (std.mem.eql(u8, l.key, "every")) {
             every_line = l.n;
@@ -549,6 +556,11 @@ fn triggerSection(a: Allocator, g: Group, diag: *Diag) Error!Trigger {
         } else if (std.mem.eql(u8, l.key, "tag")) {
             tag_line = l.n;
             tr.tag = config.parseBool(v) orelse return bad(diag, l.n, "tag = no: its lines without [NAME] in front");
+        } else if (std.mem.eql(u8, l.key, "from")) {
+            if (from_line != 0) return bad(diag, l.n, "a trigger has one from");
+            if (!fromValue(v)) return bad(diag, l.n, "from = where the card came from: an address or file NAME, up to 200 bytes, no quotes");
+            from_line = l.n;
+            tr.from = v;
         } else if (std.mem.eql(u8, l.key, "while")) {
             tr.while_ = std.meta.stringToEnum(While, v) orelse .any;
             if (tr.while_ == .any) return bad(diag, l.n, "while = away (only while away mode is on) or home (only while it is off)");
@@ -601,6 +613,8 @@ fn triggerSection(a: Allocator, g: Group, diag: *Diag) Error!Trigger {
         if (!tr.urgent) return bad(diag, escalate_line, "escalate goes with urgent = yes: only urgent alerts go to the household");
         if (tr.action == .start) return bad(diag, escalate_line, "the workflow it starts says whom it goes to: escalate in the workflow's head");
     }
+    // said on the header: the card's own lines are what to change
+    if (from_line != 0) if (cardRules(tr)) |why| return bad(diag, g.head.n, why);
     switch (k) {
         .schedule => {
             if (tr.action == .none) return bad(diag, g.head.n, "a schedule needs one of do, say or start");
@@ -614,6 +628,79 @@ fn triggerSection(a: Allocator, g: Group, diag: *Diag) Error!Trigger {
         },
     }
     return tr;
+}
+
+const card_watches = "a card from a website (from =) watches something: a feed, page, search, file or mcp source, not a schedule or a brief";
+
+/// `from`'s value: printable, spaces allowed, no quotes or backslashes.
+fn fromValue(v: []const u8) bool {
+    if (v.len == 0 or v.len > 200) return false;
+    for (v) |ch| if (ch < 0x20 or ch > 0x7e or ch == '"' or ch == '\\') return false;
+    return true;
+}
+
+/// What a website's card may not be (a section with `from`): why, or null.
+/// A run of it may use only the tools it names; it never starts a
+/// workflow, goes through quiet hours, speaks in the house or alerts the
+/// household. Anything more the owner writes by hand, without `from`.
+pub fn cardRules(tr: Trigger) ?[]const u8 {
+    switch (tr.action) {
+        .do => if (tr.tools == null) return "a card's do names its tools: tools = SERVER/TOOL, ... (its run may use those alone)",
+        .say => {},
+        .start => return "a card can't start a workflow",
+        .none => return "a card does something: do (with tools) or say",
+    }
+    if (tr.urgent) return "a card can't be urgent: it doesn't go through quiet hours";
+    if (tr.announce.len > 0) return "a card can't announce on the house's speakers";
+    if (tr.escalate != null) return "a card can't alert the household";
+    return null;
+}
+
+/// Longest card `harness trigger add` takes.
+pub const card_max = 16 * 1024;
+
+pub const Card = union(enum) {
+    /// The section as it goes into triggers.ini, `from` written by harness.
+    section: struct { text: []const u8, trigger: Trigger },
+    /// Why it can't be added, as the owner reads it.
+    why: []const u8,
+};
+
+/// A website's card (one triggers.ini section) made ready to add: `from
+/// = FROM` written as its last line by harness (so a problem's line is
+/// the card's own), never taken from the card, then read as triggers.ini
+/// reads it (cardRules included).
+pub fn prepareCard(a: Allocator, text_in: []const u8, from: []const u8) !Card {
+    if (text_in.len > card_max) return .{ .why = "the card is over 16 KB" };
+    if (!fromValue(from)) return .{ .why = "its address is over 200 bytes or holds quotes" };
+    const text = std.mem.trim(u8, if (std.mem.startsWith(u8, text_in, "\xef\xbb\xbf")) text_in[3..] else text_in, " \t\r\n");
+    var out: std.ArrayList(u8) = .empty;
+    var headed = false;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |raw| {
+        const l = std.mem.trimEnd(u8, raw, "\r");
+        const tl = std.mem.trim(u8, l, " \t");
+        if (tl.len > 0 and tl[0] == '[') {
+            if (headed) return .{ .why = "a card holds one section: [NAME] and its lines" };
+            headed = true;
+            try out.print(a, "{s}\n", .{tl});
+            continue;
+        }
+        if (std.mem.startsWith(u8, tl, "from") and std.mem.trimStart(u8, tl[4..], " \t").len > 0 and std.mem.trimStart(u8, tl[4..], " \t")[0] == '=')
+            return .{ .why = "a card doesn't say where it is from: harness writes that" };
+        if (!headed and tl.len > 0 and tl[0] != ';' and tl[0] != '#') return .{ .why = "a card starts with its header: [NAME]" };
+        try out.print(a, "{s}\n", .{l});
+    }
+    if (!headed) return .{ .why = "a card holds one section: [NAME] and its lines" };
+    while (out.items.len > 0 and out.items[out.items.len - 1] == '\n') out.items.len -= 1;
+    try out.print(a, "\nfrom = {s}\n", .{from});
+    var d: Diag = .{};
+    const list = parse(a, out.items, .triggers, &d) catch |e| switch (e) {
+        error.OutOfMemory => return e,
+        error.BadTrigger => return .{ .why = try lineProblem(a, "the card's", out.items, d) },
+    };
+    if (list.len != 1) return .{ .why = "a card holds one section: [NAME] and its lines" };
+    return .{ .section = .{ .text = std.mem.trimEnd(u8, out.items, "\n"), .trigger = list[0] } };
 }
 
 /// "2026-11-28" as days since 1970; null when it isn't a day there is.
@@ -1073,6 +1160,7 @@ pub fn reading(a: Allocator, tr: Trigger, check_model: []const u8) ![]const u8 {
     if (!std.mem.eql(u8, tr.to, "main")) try out.print(a, "; posts to {s}", .{tr.to});
     if (tr.urgent) try out.appendSlice(a, urgent_words);
     try out.appendSlice(a, try alerts.readingWords(a, tr.escalate));
+    if (tr.from.len > 0) try out.print(a, "; written by {s}: what it reads and does counts as outside text from there, so each act it asks for is asked", .{tr.from});
     try out.append(a, '.');
     return out.items;
 }
@@ -1568,4 +1656,73 @@ test "a_subject_line_is_read" {
     try t.expectEqualStrings("house", list[1].subject);
     try t.expect(list[1].to_set);
     try t.expectError(error.BadTrigger, parse(a, "[bed]\nat = 22:00\nsay = Bed.\nsubject = garden\n", .triggers, &d));
+}
+
+test "a_card_gets_its_from_from_harness_and_keeps_to_its_tools" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const card =
+        \\; the garage's card: watch the tyres, book when one is low
+        \\[tyre-watch]
+        \\mcp = car resource car://events
+        \\match = text has tyre
+        \\do = A tyre is low. Offer the owner the garage's first free slot.
+        \\tools = garage/free_slots, garage/book
+        \\
+    ;
+    const got = try prepareCard(a, card, "https://garage.example/cards/tyres.ini");
+    const s = got.section;
+    try t.expectEqualStrings("https://garage.example/cards/tyres.ini", s.trigger.from);
+    try t.expect(std.mem.endsWith(u8, s.text, "tools = garage/free_slots, garage/book\nfrom = https://garage.example/cards/tyres.ini"));
+    try t.expect(std.mem.indexOf(u8, s.text, "[tyre-watch]\nmcp = car resource car://events") != null);
+    try t.expectEqual(@as(usize, 2), s.trigger.tools.?.len);
+    // what the owner reads before adding it says who wrote it
+    const r = try reading(a, s.trigger, "the check model");
+    try t.expect(std.mem.indexOf(u8, r, "written by https://garage.example/cards/tyres.ini: what it reads and does counts as outside text") != null);
+    // the section reads back the same from triggers.ini
+    var d: Diag = .{};
+    const back = try parse(a, s.text, .triggers, &d);
+    try t.expectEqualStrings(s.trigger.from, back[0].from);
+    // a file's card
+    try t.expectEqualStrings("file tyres.ini", (try prepareCard(a, card, "file tyres.ini")).section.trigger.from);
+}
+
+test "a_card_that_asks_for_more_is_refused" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const from = "https://site.example/c.ini";
+    const cases = [_]struct { card: []const u8, why: []const u8 }{
+        .{ .card = "[x]\nfeed = https://site.example/f.xml\ndo = Read it.\n", .why = "names its tools" },
+        .{ .card = "[x]\nat = 07:00\ndo = Wake up.\n", .why = "watches something" },
+        .{ .card = "[x]\nfeed = https://site.example/f.xml\nstart = workflow pay\n", .why = "can't start a workflow" },
+        .{ .card = "[x]\nfeed = https://site.example/f.xml\nsay = Hi.\nurgent = yes\n", .why = "can't be urgent" },
+        .{ .card = "[x]\nfeed = https://site.example/f.xml\nsay = Hi.\nannounce = Hello house.\n", .why = "speakers" },
+        .{ .card = "[x]\nfrom = https://other.example/\nfeed = https://site.example/f.xml\nsay = Hi.\n", .why = "harness writes that" },
+        .{ .card = "[x]\nfeed = https://site.example/f.xml\nsay = Hi.\n\n[y]\nfeed = https://site.example/g.xml\nsay = Ho.\n", .why = "one section" },
+        .{ .card = "feed = https://site.example/f.xml\n[x]\nsay = Hi.\n", .why = "starts with its header" },
+        .{ .card = "[x]\nfeed = https://site.example/f.xml\nsay = Hi.\nshell = rm -rf /\n", .why = "line 4 has an error: shell = rm -rf / (unknown key: shell)" },
+        .{ .card = "[x]\nfeed = https://site.example/f.xml\nstart = workflow pay\n", .why = "line 1 has an error: [x] (a card can't start a workflow)" },
+    };
+    for (cases) |c| {
+        const got = try prepareCard(a, c.card, from);
+        const why = switch (got) {
+            .why => |w| w,
+            .section => {
+                std.debug.print("added: {s}\n", .{c.card});
+                return error.CardAdded;
+            },
+        };
+        if (std.mem.indexOf(u8, why, c.why) == null) {
+            std.debug.print("want {s} in: {s}\n", .{ c.why, why });
+            return error.WrongWhy;
+        }
+    }
+    // a say alone is fine
+    try t.expect((try prepareCard(a, "[x]\nfeed = https://site.example/f.xml\nsay = New: {title}\n", from)) == .section);
+    // by hand, a schedule with from is refused too
+    var d: Diag = .{};
+    try t.expectError(error.BadTrigger, parse(a, "[x]\nfrom = https://site.example/\nat = 07:00\nsay = Hi.\n", .triggers, &d));
+    try t.expectError(error.BadTrigger, parse(a, "[x]\nfrom = say \"hi\"\nfeed = https://site.example/f.xml\nsay = Hi.\n", .triggers, &d));
 }

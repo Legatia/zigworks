@@ -48,6 +48,10 @@ pub fn main(init: std.process.Init) u8 {
     if (args.len == 2 and std.mem.eql(u8, args[1], "--" ++ proc.launch_arg)) return proc.sandboxLaunch(init.arena.allocator(), init.environ_map);
     // the unit tests' workers: the minder of a process group (proc.zig)
     if (args.len == 3 and std.mem.eql(u8, args[1], "--" ++ proc.mind_arg)) return proc.mindGroup(io, args[2]);
+    // on Linux: the parent of a worker's program (proc.zig)
+    if (args.len >= 3 and std.mem.eql(u8, args[1], "--" ++ proc.mind_run_arg)) return proc.mindRun(io, init.gpa, args[2..]);
+    // Windows: a program that asks to leave the job it is in (proc.zig)
+    if (args.len == 3 and std.mem.eql(u8, args[1], "--breakaway")) return proc.tryBreakaway(init.arena.allocator(), args[2]);
     // epeaky-mcp's stand-in: a den with one member that takes tasks (fake_den.zig)
     if (args.len == 3 and std.mem.eql(u8, args[1], "--mcp") and std.mem.eql(u8, args[2], "--den")) return fake_den.run(io, init.gpa);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--mcp") and std.mem.eql(u8, args[2], "--home")) return fake_mcp.runHome(io, init.gpa, init.environ_map);

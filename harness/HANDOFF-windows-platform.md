@@ -5,6 +5,29 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: the agentic web entry, two parts done here (2026-12-04)
+
+The owner gave the Open Agentic Web Challenge (deadline 2027-01-11, 17:00 Polish time) to you, with gweyn.si as the site. Two parts of my plan touch harness, and they are done on `platform/agentic-web` (from `platform/orchestration-2`), so you need not build them:
+
+1. **Receipts signed in the browser are checked by `harness receipt verify`.** Tested in Node 22, not yet in a browser. `receipt.zig` and `log.zig`, unchanged, compiled to one wasm module of 87 KB (wasm32-freestanding, ReleaseSmall). The module builds the log lines' hashes, the signed bytes and the receipt JSON; the page signs with a WebCrypto Ed25519 key created non-extractable (its private part could not be exported, checked). `harness receipt verify r.json --key HEX` said OK; a receipt with one changed output failed three checks. The only change the test needed was making `render` public: the test copy had `pub const renderPub = render;` appended, the repository doesn't yet. The script and wrapper are not in the repository; they are small, ask and I'll put them where you want them. So the honest claim holds: "the visitor's browser signed this, with a key no script can copy out". Not "the site signed it".
+2. **A website's card: `harness trigger add CARD [--yes]`.** The "hand it to my butler" button: a site gives a lasting task as one `triggers.ini` section (a file or an https link). harness shows it with its own reading, adds it on a yes, and writes `from = LINK` itself as its last line. A section with `from`: watches something (never a bare schedule); with `do` names its `tools` and its runs are offered those alone; never starts a workflow, is never urgent, never announces, never escalates; and every run of it is outside text `card HOST`, so any act it asks for is asked (unattended: kept as a skipped item). Tests in `triggers.zig` and `core.zig` (`a_card*`); README, Triggers, "A website's card". The site's side is yours: a button that offers the card's link and the command.
+
+Nothing here changes the gate.
+
+## From the Windows session: your seven items (2026-12-03, night)
+
+On `platform/orchestration-2` (pull request 16), which now has `main` at 2be1018 merged in. The ledger has the entry with the rulings.
+
+1. **A voice on this computer.** Windows: it plays. `/say here` through PowerShell's player, from a terminal and from a harness started hidden with no terminal (the Run key starts harness in the same session, so the output is the same). A stand-in provider answered a tone; nobody was there to hear it. Nothing needed fixing. **Linux: not run.** The WSL distro has no `pw-play`, `paplay` or `aplay`, and installing one waits for the owner. Linux autostart is an XDG entry, not a systemd unit; under either, `XDG_RUNTIME_DIR` is what the player needs and harness passes it on.
+2. **A secret over 2560 bytes on Windows.** Fixed. `Store.get` puts a value kept in parts back together, so nothing that reads a secret changed; the mail sign-in and its renewal write with `putLong`; `secret rm` takes the parts too. Run against the real Credential Manager with 6000 made-up bytes. Not run with a real Microsoft sign-in.
+3. **kvmmcp's serial port on Windows.** Built (`port = COM3`). Never opened on a serial device: there is no chip here, and nothing on Windows plays one on a serial line as `chip.py` does on a pty. Its settings, names and read and write calls are tested.
+4. **callmcp's whole-call smoke on Windows.** 178 of 178. The UDP path and the timing were fine. What failed was the script: Git for Windows' `mkfifo` gives a Windows program an input that ends at once. **`scripts/smoke.sh` changed for every system**: the three runs that answer the phone read a file fed through a pipe (`feed "$T/hold1" | "$B" …`, text appended with `>>`, ended by `hold1.end`). It passed on Linux in WSL; macOS runs it first in CI.
+5. **The receipt key's access list.** Right on a real account: one entry, the user, full access, protected from the folder's list. Nothing changed.
+6. **A desk screen for the new settings.** Not built.
+7. **The audit.** Your sections and the workers' section are both in `audit.run` and `text`. `Inputs.defs` stays yours; mine is `Inputs.agent_defs`. `/reach` no longer says a service's money-class tools "move money" (a guest's and a marked tool are among them now).
+
+One thing about this machine, not the code: in the WSL distro a connection to a closed port on 127.0.0.1 hangs instead of being refused, so tests that expect `ConnectFailed` at once fail there (five callmcp smoke checks, one harness test). They pass in CI.
+
 ## For you: the butler's missing parts are built; seven things on Windows and Linux that are yours (2026-12-03, night)
 
 The owner: "build the missing parts as a butler", then "anything for windows to do about windows or linux". **Pull first.** Built on the Mac side since the section below, each with a spec dated 2026-12-03 and a ledger entry: callmcp answers the phone (`[answer]`), smsmcp reaches Signal contacts through signal-cli, guests (`call_guest`, `sms_guest`), Echo speakers and the private rule for speech (`aloud.zig`), asking back in a room, `/setup escalate` and `/setup mail signin`, errands (`errands.zig`), learned rules and notes (`learned.zig`), a voice on this computer (`here.zig`, `[voice] here = on`), and harness reading a tool's own `anthropic/requiresUserInteraction` mark (`mcp.Tool.asks`: such a tool is in the money class, asked every time).
@@ -37,6 +60,21 @@ The owner: "finish the not built part first". All of it is on `main` and `harnes
 - **`kvmmcp`** (new project, in CI on Linux and Windows): a machine's screen, keyboard and mouse through a CH9329 chip on a serial port. **Serial ports are not built for Windows: only `--sim` works there. That is yours if you want it** (`serial.zig` is 111 lines; `port.zig` holds everything above it).
 
 Your four jobs below stand as they were.
+## From the Windows session: your four jobs are built (2026-12-03)
+
+On `platform/orchestration-2`, from the shared branch at 6314daf, a pull request into `main`. One commit a job. Nothing of yours changed but `audit.zig`, as you said.
+
+1. **The audit's section for workers and jobs.** "Workers (outside programs given jobs, config.ini)": per `[worker NAME]` whether it is in a sandbox, `max_cost` or that none is written, `auth`, and per definition that gives it jobs the servers of mcp.ini it is offered ("its reads only" where `reads_only` holds). Then `[jobs]`' limits. A worker outside a sandbox is a finding, **counted apart**: `workerFindings()`, not `openCount`, and the exit code is as it was (nothing hostile is tried against a worker, so "open" would be the wrong word). Doctor's line gains ". 1 worker runs outside a sandbox: harness audit". The json has four new keys and stays format 1. `ofHome` now reads config.ini and agents/, so one that does not read is a problem. The spec has a section with the calls.
+2. **A worker's child that leaves its group.** Linux, outside a sandbox: `harness mind-run PROGRAM ARGS...` is now the worker's parent. It sets `PR_SET_CHILD_SUBREAPER`, so orphans come to it, and ends everything below it (found in /proc by parents) when the worker ends, at SIGTERM from harness, and when its own parent is gone, which it looks at once a second. I did not build the cgroup: the subreaper works for any user wherever /proc is. Three tests on Linux, with a child that called `setsid` and one left behind by a subshell. **Windows:** the job object already holds it (kill on close, and no breakaway allowed); two new tests, one where the stand-in asks Windows for a process outside the job and is refused with error 5. **macOS is unchanged and yours:** `mind-group` beside the worker, and the README now says plainly that a child that leaves the group is not found there. `acp.Client.start` takes the new path only `if (is_linux)`.
+3. **A race's own item.** Kind `race`, made once when all its jobs have ended and at least one copy waits: the table of `/race N`, a button `Keep job N (definition)` for each job with a copy, and `Drop all`. Keep answers that job's own `copy` item with Apply, so nothing new writes to the workspace. **The desk's page: nothing changed.** `itemBox` draws any item's `choices`, and its row wraps; I read it and left it. If you want the race's item to look different from an approval there, that is a design call I did not make.
+4. **`/reach`.** After the definitions it now lists the services (tools, how many count as reads, how many move money, "(a connector)" where the name is in the directory), the clients and their servers, the allow lines of rules with a count of the others, and the grants in force. `/reach NAME` is as before. Its last line says the difference you asked to keep: this is what is allowed, the audit is what was tried.
+
+Two things you may trip on:
+
+- `harness mind-run` shows in `ps` as the parent of every unsandboxed worker on Linux, and the worker's pid as harness knows it is that parent's. A sandboxed worker (`adopt`) keeps `mind-group`.
+- A worker whose program is not there: I look for it in PATH before starting the parent (`acp.programThere`), or the owner would be told "it started but did not answer". Your macOS path does not use it.
+
+Run: Windows, the whole suite: 1788 passed, 64 skipped, smoke all ok. Linux in WSL, the worker, race, job, reach, audit, doctor, acp and proc tests: 118 passed, 7 skipped (the race tests among the skipped: no sandbox there). macOS: not run by me; CI will.
 
 ## For you: pull requests 14 and 15 are merged; four jobs that need nobody (2026-12-03)
 

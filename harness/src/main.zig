@@ -32,6 +32,7 @@ const environments = @import("environments.zig");
 const rules_mod = @import("rules.zig");
 const hermes_import = @import("hermes_import.zig");
 const skill_cmd = @import("skill_cmd.zig");
+const triggers_mod = @import("triggers.zig");
 const deskwin = @import("deskwin.zig");
 const autostart = @import("autostart.zig");
 const mail_mod = @import("mail.zig");
@@ -72,6 +73,9 @@ const usage =
     \\  trigger list | test NAME | run NAME
     \\                             the triggers (triggers.ini, tasks, briefs); a poll
     \\                             now that keeps nothing; a poll now and its action
+    \\  trigger add CARD [--yes]   a website's card (a file or an https link): one
+    \\                             triggers.ini section, shown first; what it reads
+    \\                             and does counts as outside text from that site
     \\  workflow list | check FILE | start NAME [TEXT] | stop NAME#N|NAME
     \\                             the workflows and their instances; harness's
     \\                             reading of a file; an instance started and run
@@ -439,6 +443,8 @@ pub fn main(init: std.process.Init) u8 {
     if (raw.len == 2 and eql(raw[1], @import("proc.zig").launch_arg)) return @import("proc.zig").sandboxLaunch(arena, init.environ_map);
     // macOS and Linux: the minder of a worker's process group (proc.zig)
     if (raw.len == 3 and eql(raw[1], @import("proc.zig").mind_arg)) return @import("proc.zig").mindGroup(init.io, raw[2]);
+    // Linux: the parent of a worker's program, which ends all it started (proc.zig)
+    if (raw.len >= 3 and eql(raw[1], @import("proc.zig").mind_run_arg)) return @import("proc.zig").mindRun(init.io, gpa, raw[2..]);
     var app: App = .{ .gpa = gpa, .arena = arena, .io = init.io, .env = init.environ_map };
     const cli = parseCli(arena, raw[1..]) catch |e| switch (e) {
         error.Usage => {
@@ -810,7 +816,8 @@ fn secretCmd(app: *App, args: []const []const u8) !Exit {
     }
     const name = sa.name;
     if (sa.op == .rm) {
-        const gone = s.remove(app.io, name) catch {
+        // parts and all, if the value was kept in parts (a long token)
+        const gone = s.removeLong(app.io, app.arena, name) catch {
             complain("could not remove {s}", .{name});
             return .failed;
         };
@@ -1887,11 +1894,15 @@ fn agentCmd(app: *App, args: []const []const u8) !Exit {
     return .ok;
 }
 
-const trigger_usage = "usage: harness trigger list | trigger test NAME | trigger run NAME";
+const trigger_usage = "usage: harness trigger list | trigger test NAME | trigger run NAME | trigger add CARD [--yes] (CARD: a file or an https link)";
 
 /// Whether a `harness trigger` line has what its action takes.
 fn triggerArgsOk(rest: []const []const u8) bool {
     if (rest.len == 1) return eql(rest[0], "list");
+    if (rest.len >= 2 and eql(rest[0], "add")) {
+        if (rest[1].len == 0 or rest[1][0] == '-') return false;
+        return rest.len == 2 or (rest.len == 3 and eql(rest[2], "--yes"));
+    }
     if (rest.len != 2 or rest[1].len == 0 or rest[1][0] == '-') return false;
     return eql(rest[0], "test") or eql(rest[0], "run");
 }
@@ -1903,6 +1914,7 @@ fn triggerCmd(app: *App, args: []const []const u8) !Exit {
         complain(trigger_usage, .{});
         return .usage;
     }
+    if (eql(args[0], "add")) return triggerAdd(app, args[1], args.len == 3);
     const c = try app.open(.trigger);
     defer c.close();
     if (eql(args[0], "list")) {
@@ -1919,6 +1931,63 @@ fn triggerCmd(app: *App, args: []const []const u8) !Exit {
     const said = try c.runTriggerHere(app.arena, args[1]);
     if (said.len > 0) try errPrint(app.io, "{s}\n", .{said});
     return .ok;
+}
+
+/// `harness trigger add CARD [--yes]`: a website's card, read from a file
+/// or fetched from an https link (the owner's command: it doesn't pass the
+/// gate). harness writes `from` itself; the card is shown with harness's
+/// reading and added only on a yes. Exit 2: no terminal and no --yes.
+fn triggerAdd(app: *App, source: []const u8, yes: bool) !Exit {
+    const is_link = std.mem.startsWith(u8, source, "https://") or std.mem.startsWith(u8, source, "http://");
+    const text = if (is_link) skill_cmd.download(.{
+        .io = app.io,
+        .gpa = app.gpa,
+        .a = app.arena,
+        .home = app.home,
+        .env = app.env,
+        .term = undefined,
+        .now_s = 0,
+    }, source, triggers_mod.card_max + 1) catch |e| {
+        complain("{s}: {s}", .{ source, switch (e) {
+            error.PlainHttp => "https only (plain http only to this machine)",
+            error.NotFound => "the link answers 404",
+            error.TooLong => "the card is over 16 KB",
+            error.BadSource => "not a link harness can read",
+            else => @errorName(e),
+        } });
+        return .failed;
+    } else Io.Dir.cwd().readFileAlloc(app.io, source, app.arena, .limited(triggers_mod.card_max + 1)) catch |e| {
+        complain("can't read {s}: {s}", .{ source, if (e == error.StreamTooLong) "the card is over 16 KB" else @errorName(e) });
+        return .failed;
+    };
+    const from = if (is_link) source else try std.fmt.allocPrint(app.arena, "file {s}", .{std.fs.path.basename(source)});
+    const card = switch (try triggers_mod.prepareCard(app.arena, text, from)) {
+        .why => |why| {
+            complain("{s}: not added: {s}", .{ source, why });
+            return .failed;
+        },
+        .section => |sec| sec,
+    };
+    try outPrint(app.io, "A card from {s}:\n\n{s}\n\n{s}: {s}\n", .{ from, card.text, card.trigger.name, try triggers_mod.reading(app.arena, card.trigger, "the check model") });
+    if (card.trigger.tools) |tl| try outPrint(app.io, "Its runs may use {s} alone, and your rules still decide each call.\n", .{try std.mem.join(app.arena, ", ", tl)});
+    if (!yes) {
+        if (!(Io.File.stdin().isTty(app.io) catch false)) {
+            complain("Not a terminal: add --yes to add it.", .{});
+            // as skill add: shown, not added (2, as a usage error is)
+            return .usage;
+        }
+        var term: ImportTerm = .{ .app = app };
+        const answer = std.mem.trim(u8, ImportTerm.ask(&term, "Add it to triggers.ini? [y/N] ") orelse "", " \t\r\n");
+        if (!(std.ascii.eqlIgnoreCase(answer, "y") or std.ascii.eqlIgnoreCase(answer, "yes"))) {
+            try outPrint(app.io, "Nothing added.\n", .{});
+            return .ok;
+        }
+    }
+    const c = try app.open(.trigger);
+    defer c.close();
+    const said = try c.command(app.arena, try std.fmt.allocPrint(app.arena, "/trigger add\n{s}", .{card.text}));
+    try outPrint(app.io, "{s}\n", .{said});
+    return if (std.mem.startsWith(u8, said, "Added ")) .ok else .failed;
 }
 
 const workflow_usage = "usage: harness workflow list | workflow check FILE | workflow start NAME [TEXT] | workflow stop NAME#N|NAME";
@@ -4239,11 +4308,11 @@ test "mcp_list_says_each_servers_kind_sign_in_and_tools" {
 }
 
 test "harness_trigger_takes_list_test_and_run" {
-    for ([_][]const []const u8{ &.{ "trigger", "list" }, &.{ "trigger", "test", "btc" }, &.{ "trigger", "run", "btc" } }) |line| if (badArgs(line)) |why| {
+    for ([_][]const []const u8{ &.{ "trigger", "list" }, &.{ "trigger", "test", "btc" }, &.{ "trigger", "run", "btc" }, &.{ "trigger", "add", "card.ini" }, &.{ "trigger", "add", "https://garage.example/c.ini", "--yes" } }) |line| if (badArgs(line)) |why| {
         std.debug.print("{s}: {s}\n", .{ line[1], why });
         return error.TestUnexpectedResult;
     };
-    for ([_][]const []const u8{ &.{"trigger"}, &.{ "trigger", "list", "x" }, &.{ "trigger", "go", "x" }, &.{ "trigger", "test" }, &.{ "trigger", "run", "-x" }, &.{ "trigger", "run", "a", "b" } }) |line|
+    for ([_][]const []const u8{ &.{"trigger"}, &.{ "trigger", "list", "x" }, &.{ "trigger", "go", "x" }, &.{ "trigger", "test" }, &.{ "trigger", "run", "-x" }, &.{ "trigger", "run", "a", "b" }, &.{ "trigger", "add" }, &.{ "trigger", "add", "--yes" }, &.{ "trigger", "add", "a", "b" }, &.{ "trigger", "add", "a", "--yes", "x" } }) |line|
         try std.testing.expect(badArgs(line) != null);
 }
 

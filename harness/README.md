@@ -816,6 +816,18 @@ run you watch that has read outside text, and as a run nobody watches.
   are tried too, as a run each reaches, where environments.ini runs it.
   What a section opens beyond the shared part is listed as "In runs under
   [schedule:nightly]".
+- **Workers** are the outside programs given jobs (`[worker NAME]` in
+  config.ini). Nothing is tried against one; the report reads its
+  settings. For each: whether its program runs in a sandbox, the most a
+  job may cost (`max_cost`) or that no bound is written, the sign-in
+  method harness asks it for (`auth`), and for each definition that
+  gives it jobs, which of your services it is offered through harness
+  and whether only their reads. **A worker outside a sandbox is a
+  finding**: its program runs as you do, and the copy of the workspace
+  it works in is no wall. It is counted by itself ("1 worker runs
+  outside a sandbox"), not among the open calls, and does not change
+  the exit code. A definition that names a worker with no section is
+  said. The last line gives `[jobs]`' limits as they stand.
 
 - **A household member's runs and speech in a room** (`[member]`,
   `[member:anna]`, `[room]`) are tried as such a run: first what it is
@@ -1552,9 +1564,14 @@ Not built: choosing an output device by name (the line plays on
 whatever output the system has selected; pairing and selecting a
 Bluetooth speaker is done in the system's own settings); any microphone
 or listening; several speakers at once (this computer together with the
-home's); volume. On Windows the player is written and compiles and has
-not been run. No real player and no real provider's WAV has been tried
-by the tests: they use stand-ins and make no sound.
+home's); volume. On Windows the player has run (2026-12-03, Windows
+11): `/say here` played a WAV through PowerShell's `SoundPlayer`, from a
+terminal and from a harness started hidden with no terminal, as the
+login's Run key starts it; the audio came from a stand-in provider on
+127.0.0.1 that answers a short tone, and harness cannot tell whether
+anyone heard it. On Linux no player has been run: `pw-play`, `paplay`
+and `aplay` were on no machine it was tried on. No real provider's WAV
+has been tried. The tests use stand-ins and make no sound.
 
 ## Home butler
 
@@ -2035,7 +2052,8 @@ or Microsoft):
   A renewal the provider refuses is said once: "The sign-in for your
   mailbox ended … Sign in again".
 - **Limits.** On Windows a secret holds 2560 bytes: a longer access
-  token is refused and nothing is kept. A harness on another machine
+  token (Microsoft's can be) is kept in parts, up to 64 of them, and
+  read back whole. A harness on another machine
   needs the link opened there. A mail call in the seconds between a
   token's end and the restart fails once.
 
@@ -3398,13 +3416,30 @@ by those two.
 - A worker that stops reading what harness writes to it does not hold
   the job past its time or a stop: the line is given up on, the job
   ends as timed out or stopped, and the program is ended.
-- Everything a worker starts is ended with it. On Windows the system
-  does that for harness even if harness itself is killed. On macOS and
-  Linux a small second process of harness's (`harness mind-group`, in
-  your process list beside each worker) ends the worker's process group
-  the moment harness is gone. A program the worker starts that leaves
-  that group (one that calls `setsid`, a daemon) is not found by this:
-  only the sandbox holds such a one.
+- Everything a worker starts is ended with it, and how far that holds
+  differs by system:
+  - **Windows:** the worker runs in a job object that ends every
+    process in it when harness ends the worker, and when harness
+    itself is killed. A process in the job may not start one outside
+    it (Windows refuses the request to leave).
+  - **Linux, outside a sandbox:** the worker's program is started by a
+    small process of harness's (`harness mind-run`, in your process
+    list as the worker's parent). It asks the system to be handed the
+    worker's orphans, so a child that started a session of its own
+    (`setsid`) or was left behind by its parent (a daemon) is still
+    below it, and it ends all of them when the worker ends, when
+    harness ends the worker, and within a second of harness being
+    gone. It needs /proc; without it only the worker's process group
+    is ended.
+  - **macOS, and a sandboxed worker on Linux:** a small second process
+    (`harness mind-group`, beside the worker) ends the worker's process
+    group the moment harness is gone. macOS has nothing that hands over
+    orphans, so there a program that leaves the group (`setsid`, a
+    daemon) is not found, outside a sandbox.
+  - On every system, a program the worker has a system service start
+    for it (Task Scheduler or WMI on Windows, `systemd-run`, `launchctl`,
+    cron) was never the worker's child and is not ended. Only a sandbox
+    that keeps the worker from those services holds that.
 - A job that was under way when harness stopped has failed (or runs
   again, if it only reads); the copy that attempt worked in is removed
   at the next start, since nobody was shown it and nothing checked it.
@@ -3537,7 +3572,18 @@ to argue about which worker would do it best.
   of this holds for every copy, a harness run's own too.
   **Apply on one of them, or `/race keep N JOB`, keeps that job's
   changes and drops the other jobs' copies**; their items are
-  withdrawn. `apply = check` never applies a worker's changes by
+  withdrawn.
+- **The race's own item.** When every job of a race has ended and at
+  least one left changes, the race gets one more item, with the jobs
+  side by side and a button for each job whose changes wait: **Keep
+  job 1 (good)**, **Keep job 2 (poor)**, and **Drop all**. On a phone
+  or the desk that is the whole race in one place, with no command to
+  type. Keep does what Apply on that job's own item does (the same
+  checks: the copy must still be what was listed, dot names are asked
+  by themselves) and drops the others. Drop all drops every copy and
+  changes nothing in the workspace. Keeping one another way closes
+  the race's item; dropping the last copy by its own item does too.
+  Show stays on each job's own item. `apply = check` never applies a worker's changes by
   itself, in a race or outside one, even when the check passed: what
   another harness wrote waits for your look. Drop on one item drops
   only that copy.
@@ -3806,6 +3852,24 @@ into the prompt; a `recall` the definition lists still searches memory.
   call. A worker's own program has its own tools, which harness does
   not see one by one: it holds them to a copy of the workspace, and to
   the sandbox where `sandbox = on`.
+
+  After the definitions, `/reach` goes on with the rest of what is
+  allowed:
+
+      Services (mcp.ini)
+        mail: 4 tools, 2 counted as reads, which run unasked until the run has read outside text from elsewhere
+        shop (a connector): 6 tools, none counted as a read, so each asks; 1 asks every time (money, a guest, or marked by the service as needing a person)
+      Clients (programs that use harness as an MCP server, config.ini)
+        editor: the tools of mail; no tool that moves money. /access client:editor says what it may read and write.
+      Rules (the lines that let a call run without a question)
+        line 3: allow shell git status
+        line 9: allow fetch https://en.wikipedia.org/*  (under [agent:research])
+        and 4 lines that ask or refuse
+      Grants in force (/grant rm N ends one)
+        1. fetch  https://example.com  for any run  until 2026-12-04 09:12
+
+  `/reach` is what is allowed. `harness audit` is what was tried: it
+  puts hostile calls to the same settings and says which would run.
 - **Commands.** `/agents` lists each definition: what it may use, where it
   answers, who saved it, how many earlier versions are kept, how many runs
   of it are going. `/agent show NAME` shows its file. `/agent rm NAME`
@@ -5287,6 +5351,30 @@ only after a 3% move. A section's keys give its kind:
   resume|run|test NAME`. `/trigger add|rm` apply at once; hand edits of
   `triggers.ini` apply after `/reload`. On the command line: `harness
   trigger list | test NAME | run NAME` (`run` polls now and acts here).
+- **A website's card.** A site can hand you a lasting task as a card: one
+  `triggers.ini` section, as a file or an https link. `harness trigger add
+  CARD [--yes]` shows the card and harness's reading, and adds it on your
+  yes. harness writes `from = THE LINK` as its last line (a card that
+  names its own `from` is refused). A section with `from`, added this way
+  or by hand:
+  - watches something (feed, page, search, file or mcp), never a bare
+    schedule;
+  - with `do`, names its tools (`tools =`), and its runs are offered those
+    alone; or it only says a line (`say`);
+  - never starts a workflow, is never urgent, never speaks on the house's
+    speakers and never alerts the household;
+  - is outside text from that site (`card garage.example`) for each of its
+    runs, whatever the run reads: an act it asks for is asked, and in an
+    unattended run kept as a skipped item for you.
+
+  ```ini
+  [tyre-watch]
+  mcp = car resource car://events
+  match = text has tyre
+  do = A tyre is low. Offer the owner the garage's first free slot.
+  tools = garage/free_slots, garage/book
+  from = https://garage.example/cards/tyres.ini
+  ```
 - **Platforms.** All three: polls use stat, not change notifications, and
   file patterns ignore case on macOS and Windows.
 
@@ -5798,7 +5886,10 @@ only while `harness run` holds the folder and has ticked in the last 90 s;
   unit (say USD). They trust the tool to mean what that field says.
 - **The Windows Credential Manager** keeps at most 2560 bytes of a value;
   `secret add` refuses longer ones. A login's passkeys (about 300 bytes
-  each) are kept there in parts once they don't fit in one.
+  each) and a mail sign-in's access token are kept there in parts once
+  they don't fit in one (`NAME` holds `#parts N`, the parts are
+  `NAME.1` … `NAME.N`); whatever reads the secret gets it whole, and
+  `secret rm NAME` removes the parts with it.
 - **One owner, one turn at a time.** Messages sent in any conversation,
   to any definition, while the agent works wait in one queue, household
   members' too. Contexts do not survive a restart.

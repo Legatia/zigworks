@@ -107,7 +107,15 @@ pub const Store = union(enum) {
 
     /// The value putLong kept, whole, or null. Caller frees.
     pub fn getLong(s: Store, io: Io, gpa: std.mem.Allocator, name: []const u8) Error!?[]u8 {
-        const raw = (try s.get(io, gpa, name)) orelse return null;
+        return s.get(io, gpa, name);
+    }
+
+    /// The value, or null if none is stored; one that putLong cut into
+    /// parts comes back whole, so whoever reads a secret (a server's
+    /// variable, a key, a token) need not know how it was kept. Caller
+    /// frees.
+    pub fn get(s: Store, io: Io, gpa: std.mem.Allocator, name: []const u8) Error!?[]u8 {
+        const raw = (try s.getOne(io, gpa, name)) orelse return null;
         const n = partsIn(raw) orelse return raw;
         gpa.free(raw);
         var pieces: [max_parts][]u8 = undefined;
@@ -120,7 +128,7 @@ pub const Store = union(enum) {
         for (1..n + 1) |i| {
             var nb: [part_name_len]u8 = undefined;
             // a part that is not there: the value can't be put together
-            pieces[got] = (try s.get(io, gpa, try partName(&nb, name, i))) orelse return error.StoreFailed;
+            pieces[got] = (try s.getOne(io, gpa, try partName(&nb, name, i))) orelse return error.StoreFailed;
             total += pieces[got].len;
             got += 1;
         }
@@ -146,7 +154,7 @@ pub const Store = union(enum) {
 
     /// How many parts the value under `name` has; 0: none, or one secret.
     fn partCount(s: Store, io: Io, gpa: std.mem.Allocator, name: []const u8) Error!usize {
-        const raw = (try s.get(io, gpa, name)) orelse return 0;
+        const raw = (try s.getOne(io, gpa, name)) orelse return 0;
         defer {
             std.crypto.secureZero(u8, raw);
             gpa.free(raw);
@@ -154,8 +162,9 @@ pub const Store = union(enum) {
         return partsIn(raw) orelse 0;
     }
 
-    /// The value, or null if none is stored. Caller frees.
-    pub fn get(s: Store, io: Io, gpa: std.mem.Allocator, name: []const u8) Error!?[]u8 {
+    /// What is kept under `name` alone (a long value's header, not the
+    /// value), or null. Caller frees.
+    fn getOne(s: Store, io: Io, gpa: std.mem.Allocator, name: []const u8) Error!?[]u8 {
         return switch (s) {
             .dir => |d| dirGet(io, gpa, d, name),
             .keychain => |ns| if (is_mac) mac.get(gpa, ns, name) else unreachable,
@@ -467,6 +476,36 @@ test "credential_manager_targets_are_bounded_and_values_capped" {
     try t.expectError(error.ValueTooLong, wc.put(t.io, "big", &big));
 }
 
+test "the_credential_manager_keeps_a_value_longer_than_one_credential_in_parts" {
+    if (!is_windows) return error.SkipZigTest;
+    const io = t.io;
+    const a = t.allocator;
+    // a namespace no data folder has; what is written is removed below
+    const s: Store = .{ .wincred = "harness-test-parts" };
+    defer _ = s.removeLong(io, a, "mail-test") catch false;
+    // a made-up token of 6000 bytes: three credentials and a header
+    var long: [6000]u8 = undefined;
+    for (&long, 0..) |*b, i| b.* = "abcdefghijklmnopqrstuvwxyz0123456789-._~"[i % 40];
+    try t.expectError(error.ValueTooLong, s.put(io, "mail-test", &long));
+    try s.putLong(io, a, "mail-test", &long);
+    const header = (try s.getOne(io, a, "mail-test")).?;
+    defer a.free(header);
+    try t.expectEqualStrings("#parts 3", header);
+    const whole = (try s.get(io, a, "mail-test")).?;
+    defer a.free(whole);
+    try t.expectEqualStrings(&long, whole);
+    // a short value after it: one credential, the parts gone
+    try s.putLong(io, a, "mail-test", "a-short-token");
+    const short = (try s.get(io, a, "mail-test")).?;
+    defer a.free(short);
+    try t.expectEqualStrings("a-short-token", short);
+    try t.expectEqual(null, try s.getOne(io, a, "mail-test.1"));
+    // removed with its parts
+    try s.putLong(io, a, "mail-test", &long);
+    try t.expect(try s.removeLong(io, a, "mail-test"));
+    for ([_][]const u8{ "mail-test", "mail-test.1", "mail-test.2", "mail-test.3" }) |n| try t.expectEqual(null, try s.getOne(io, a, n));
+}
+
 test "the directory store keeps, replaces and removes values" {
     const io = t.io;
     var tmp = t.tmpDir(.{});
@@ -523,9 +562,13 @@ test "a_value_longer_than_the_store_keeps_goes_into_parts_and_comes_back_whole" 
     // 25 bytes in parts of at most 10: three parts and a header
     const long = "[\"aaaaaaaa\",\"bbbbbbbbbb\"]";
     try s.putParts(io, a, "rec", long, 10);
-    const header = (try s.get(io, a, "rec")).?;
+    const header = (try s.getOne(io, a, "rec")).?;
     defer a.free(header);
     try t.expectEqualStrings("#parts 3", header);
+    // whoever reads the secret gets the value, not the header
+    const read = (try s.get(io, a, "rec")).?;
+    defer a.free(read);
+    try t.expectEqualStrings(long, read);
     for ([_][]const u8{ "rec.1", "rec.2", "rec.3" }) |p| try t.expect(try exists(s, p));
     const whole = (try s.getLong(io, a, "rec")).?;
     defer a.free(whole);

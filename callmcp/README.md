@@ -62,11 +62,14 @@ to place real ones and has only ever met stand-ins:
   Its HTTP interface is its own; no provider speaks it.
 - 140 unit tests and a smoke script of 178 checks, run on macOS (arm64).
   The program and its tests compile for Linux and Windows; neither was run
-  there by me. On Windows the smoke script skips the checks of whole calls
-  over SIP, in both directions: the sockets for it are written and compiled,
-  and two unit tests send datagrams over them (one signs in and turns a
-  caller away, against a server the test plays), but no call was ever tried
-  there.
+  there by me. Since 2026-12-03 the Windows session runs the whole smoke
+  script on Windows 11 under Git for Windows, all 178 checks: calls
+  placed and calls answered over SIP on 127.0.0.1, against the two
+  stand-ins. The script no longer skips anything there. What it changed
+  for that: callmcp's input in the three runs that answer the phone is a
+  file fed through a pipe, not a fifo (a program built for Windows reads
+  one of Git for Windows' fifos as ended at once, and left before it
+  signed in). Against a real provider no call was tried on Windows either.
 
 How the SIP carrier was decided and built, every choice with its cost, and
 what was read for it:

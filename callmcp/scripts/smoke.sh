@@ -352,13 +352,6 @@ check "over SIP: TLS is not there, and the file is told so" 'grep -q "transport 
 rc=$?
 check "over SIP: the server does not start without the password" '[ $rc -eq 1 ] && grep -q "the environment variable CALLMCP_SIP_SECRET, which \[sip\] secret names, is not set" "$T/nosecret" && [ ! -e examples/state-sip ]'
 
-case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*)
-	echo "# Windows: the checks of whole calls over SIP were skipped (never run there)"
-	echo "# $n checks"
-	exit $fail
-	;;
-esac
-
 # ---- over SIP, with speech: whole calls against the two stand-ins ----
 
 # k1 restaurant: the whole of a call. k2 to k4 plumber: busy, not answered,
@@ -513,6 +506,24 @@ await() {
 	done
 	return 1
 }
+# callmcp's input, held open: what is appended to the file $1 goes to its
+# stdin, and the input ends once $1.end is there. Not a fifo: under Git for
+# Windows a program built for Windows reads one as ended at once.
+feed() {
+	python3 -c '
+import os, sys, time
+f = open(sys.argv[1], "rb")
+while True:
+    d = f.read()
+    if d:
+        sys.stdout.buffer.write(d)
+        sys.stdout.buffer.flush()
+    elif os.path.exists(sys.argv[1] + ".end"):
+        break
+    else:
+        time.sleep(0.05)
+' "$1"
+}
 # has the stand-in provider place a call to callmcp, as the caller $1
 dial() { python3 -c "import socket, sys; socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(('DIAL ' + sys.argv[1]).encode(), ('127.0.0.1', int(sys.argv[2])))" "$1" "$iport"; }
 # what sipd printed, without the registration's refreshes, which come at any time
@@ -568,10 +579,9 @@ printf '+38610000555 a number the owner wrote in by hand\n' >"$T/instate/blocked
 rc=$?
 check "check shows the owner who is answered and the fixed opening, and signs in nowhere" '[ $rc -eq 0 ] && grep -q "^Calls coming in are answered: everyone but the blocked list, at any hour, after 2 s of ringing; the tool takes a message itself. Every answered call opens with: $INOPEN$" "$T/incheck" && ! grep -q "REGISTER" "$T/sipd2"'
 
-mkfifo "$T/hold1"
-"$B" "$T/in.ini" <"$T/hold1" >"$T/iout1" 2>"$T/ierr1" &
+: >"$T/hold1"
+feed "$T/hold1" | "$B" "$T/in.ini" >"$T/iout1" 2>"$T/ierr1" &
 W=$!
-exec 9>"$T/hold1"
 await "^REGISTER ok" "$T/sipd2" 40
 dial +38610000101
 await "^BYE c1" "$T/sipd2" 240
@@ -586,7 +596,7 @@ await "^REFUSED c5" "$T/sipd2" 40
 dial anonymous
 await "^REFUSED c6" "$T/sipd2" 40
 await "\"why\":\"a call is open\"" "$T/instate/calls.log" 20
-exec 9>&-
+: >"$T/hold1.end"
 wait "$W"
 rc=$?
 calls_only
@@ -618,15 +628,14 @@ check "the trace holds the REGISTER and the answers to the INVITE, and not the p
 	sipfile "$iport" "$vport" | sed "s|^state = .*|state = agstate|"
 	printf '\n[answer]\non = yes\nafter_s = 1\nname = no\nagent = yes\nagent_s = 10\n'
 } >"$T/agent.ini"
-mkfifo "$T/hold2"
-"$B" "$T/agent.ini" <"$T/hold2" >"$T/aout" 2>"$T/aerr" &
+: >"$T/hold2"
+feed "$T/hold2" | "$B" "$T/agent.ini" >"$T/aout" 2>"$T/aerr" &
 W=$!
-exec 9>"$T/hold2"
 {
 	printf '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}\n'
 	printf '{"jsonrpc":"2.0","id":9,"method":"tools/list"}\n'
 	printf '{"jsonrpc":"2.0","id":8,"method":"resources/subscribe","params":{"uri":"call://incoming"}}\n'
-} >&9
+} >>"$T/hold2"
 await "\"event\":\"registered\"" "$T/agstate/calls.log" 40
 dial +38610000101
 await "notifications/resources/updated" "$T/aout" 120
@@ -639,17 +648,17 @@ await "notifications/resources/updated" "$T/aout" 120
 	call call_say '{"text":"This is the phone of Example Owner."}'
 	call call_say '{"text":"I will pass that on."}'
 	call call_end '{}'
-} >&9
+} >>"$T/hold2"
 await "^BYE c7" "$T/sipd2" 240
 dial +447700900123
 await "^BYE c8" "$T/sipd2" 240
 {
 	call call_take '{}'
 	call call_messages '{}'
-} >&9
+} >>"$T/hold2"
 await "No call is waiting\|no call is waiting" "$T/aout" 20
 await "message taken by the tool" "$T/aout" 20
-exec 9>&-
+: >"$T/hold2.end"
 wait "$W"
 rc=$?
 calls_only
@@ -676,14 +685,13 @@ hours=$(python3 -c "import time; h = (time.gmtime().tm_hour + 3) % 24; print('%0
 	sipfile "$iport" "$vport" | sed "s|^state = .*|state = hrstate|"
 	printf '\n[answer]\non = yes\nwho = everyone\nafter_s = 0\nhours = %s\n' "$hours"
 } >"$T/hours.ini"
-mkfifo "$T/hold3"
-"$B" "$T/hours.ini" <"$T/hold3" >"$T/hout" 2>"$T/herr" &
+: >"$T/hold3"
+feed "$T/hold3" | "$B" "$T/hours.ini" >"$T/hout" 2>"$T/herr" &
 W=$!
-exec 9>"$T/hold3"
 await "\"event\":\"registered\"" "$T/hrstate/calls.log" 40
 dial +38610000101
 await "^REFUSED c9" "$T/sipd2" 40
-exec 9>&-
+: >"$T/hold3.end"
 wait "$W"
 calls_only
 check "outside the hours nothing is answered, whoever calls" 'grep -q "^REFUSED c9 480$" "$T/sipd2c" && ! grep -q "^SAID c9\|^ANSWERED c9" "$T/sipd2c" && grep -q "\"from\":\"+38610000101\",\"contact\":\"restaurant\",\"result\":\"refused\",\"why\":\"outside the hours\"" "$T/hrstate/calls.log"'

@@ -397,7 +397,7 @@ fn thousands(a: std.mem.Allocator, n: u64) ![]const u8 {
 
 /// GETs `link` (https, or http to this machine), following up to three
 /// redirects; at most `max` bytes (error.TooLong past them).
-fn download(r: Run, link: []const u8, max: usize) ![]u8 {
+pub fn download(r: Run, link: []const u8, max: usize) ![]u8 {
     var current = link;
     var hops: u8 = 0;
     while (true) : (hops += 1) {
