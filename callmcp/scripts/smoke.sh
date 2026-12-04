@@ -508,21 +508,41 @@ await() {
 }
 # callmcp's input, held open: what is appended to the file $1 goes to its
 # stdin, and the input ends once $1.end is there. Not a fifo: under Git for
-# Windows a program built for Windows reads one as ended at once.
+# Windows a program built for Windows reads one as ended at once. It also
+# ends when $1 is gone (the script ended early and its folder was removed)
+# or after 15 minutes, so a failed run can't leave it holding the build's
+# output open.
 feed() {
 	python3 -c '
 import os, sys, time
 f = open(sys.argv[1], "rb")
+until = time.monotonic() + 900
 while True:
     d = f.read()
     if d:
         sys.stdout.buffer.write(d)
         sys.stdout.buffer.flush()
-    elif os.path.exists(sys.argv[1] + ".end"):
+    elif os.path.exists(sys.argv[1] + ".end") or not os.path.exists(sys.argv[1]) or time.monotonic() > until:
         break
     else:
         time.sleep(0.05)
 ' "$1"
+}
+# waits for the background process $1 to end, at most $2 seconds; then it
+# is killed and the status is 124, so a callmcp that does not end makes a
+# check fail instead of holding the run forever
+wait_for() {
+	i=0
+	while kill -0 "$1" 2>/dev/null; do
+		if [ "$i" -ge $(($2 * 4)) ]; then
+			kill -9 "$1" 2>/dev/null
+			wait "$1" 2>/dev/null
+			return 124
+		fi
+		nap 0.25
+		i=$((i + 1))
+	done
+	wait "$1"
 }
 # has the stand-in provider place a call to callmcp, as the caller $1
 dial() { python3 -c "import socket, sys; socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(('DIAL ' + sys.argv[1]).encode(), ('127.0.0.1', int(sys.argv[2])))" "$1" "$iport"; }
@@ -597,7 +617,7 @@ dial anonymous
 await "^REFUSED c6" "$T/sipd2" 40
 await "\"why\":\"a call is open\"" "$T/instate/calls.log" 20
 : >"$T/hold1.end"
-wait "$W"
+wait_for "$W" 60
 rc=$?
 calls_only
 L="$T/instate/calls.log"
@@ -659,7 +679,7 @@ await "^BYE c8" "$T/sipd2" 240
 await "No call is waiting\|no call is waiting" "$T/aout" 20
 await "message taken by the tool" "$T/aout" 20
 : >"$T/hold2.end"
-wait "$W"
+wait_for "$W" 60
 rc=$?
 calls_only
 L="$T/agstate/calls.log"
@@ -692,7 +712,7 @@ await "\"event\":\"registered\"" "$T/hrstate/calls.log" 40
 dial +38610000101
 await "^REFUSED c9" "$T/sipd2" 40
 : >"$T/hold3.end"
-wait "$W"
+wait_for "$W" 60
 calls_only
 check "outside the hours nothing is answered, whoever calls" 'grep -q "^REFUSED c9 480$" "$T/sipd2c" && ! grep -q "^SAID c9\|^ANSWERED c9" "$T/sipd2c" && grep -q "\"from\":\"+38610000101\",\"contact\":\"restaurant\",\"result\":\"refused\",\"why\":\"outside the hours\"" "$T/hrstate/calls.log"'
 check "every run signed out when it ended" '[ "$(grep -c "^UNREGISTER ok$" "$T/sipd2")" -eq 3 ]'
