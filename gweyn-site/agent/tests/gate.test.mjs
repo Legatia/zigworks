@@ -1,12 +1,12 @@
 // gate.wasm, the action log, receipts and the guard, in Node. The receipts are
 // checked by harness itself: `harness receipt verify FILE --key HEX`.
 //   node --test "gweyn-site/agent/tests/*.test.mjs"
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { SITE, RULES, loadGate, harness, harnessHome, firstRule, withBuildLock } from "./helpers.mjs";
@@ -20,7 +20,10 @@ const NAMES = Object.keys(JSON.parse(readFileSync(path.join(SITE, "agent/project
 const ACTIONS = pageActions({ facts: () => null, names: NAMES, plan: null, butler: null });
 const sample = (def) => (def.inputSchema.required || []).reduce((o, k) => ({ ...o, [k]: def.inputSchema.properties[k].enum[0] }), {});
 const sha = (s) => createHash("sha256").update(s).digest("hex");
-const tmp = () => mkdtemp(path.join(os.tmpdir(), "gweyn-test-"));
+// temporary folders, removed when the tests end
+const made = [];
+const tmp = async () => { const d = await mkdtemp(path.join(os.tmpdir(), "gweyn-test-")); made.push(d); return d; };
+after(() => Promise.all(made.map((d) => rm(d, { recursive: true, force: true }))));
 
 test("every action's decision is its rule's in agent-rules.ini, by line", async () => {
   const gate = await loadGate();
@@ -172,6 +175,27 @@ test("the guard: a partner request loses its email and phone before the card; th
   assert.throws(() => strict.guard.partnerRequest(null, "hi", { url: "http://localhost:8091/partner_demo", host: "localhost:8091" }), /rules refuse contact with localhost:8091 \(rule on line 1\)/);
 });
 
+test("the guard follows the runtime's trace: a message starts a run; a partner's files, reply, MCP or REST call mark outside text", async () => {
+  const { guard, log } = await guarded();
+  const trace = new EventTarget();
+  guard.watch(trace);
+  const emit = (ev) => trace.dispatchEvent(new CustomEvent("event", { detail: ev }));
+  emit({ kind: "run", phase: "start", parent: null, input: "hello" });
+  assert.equal(JSON.parse(log.lines.at(-1)).text, "hello");
+  emit({ kind: "remote_fetch", phase: "start", peerOrigin: "a.example:1" });
+  assert.equal(guard.outsideHost(), "", "nothing came back yet");
+  // a partner whose files fail validation: the error can quote them
+  emit({ kind: "remote_fetch", phase: "end", status: "error", peerOrigin: "a.example:1" });
+  assert.equal(guard.outsideHost(), "a.example:1");
+  emit({ kind: "remote_call", phase: "end", status: "ok", peerOrigin: "b.example" });
+  emit({ kind: "mcp_call", phase: "end", status: "ok", peerOrigin: "c.example" });
+  emit({ kind: "rest_call", phase: "end", status: "ok", url: "https://d.example/api" });
+  assert.deepEqual(guard.outside, ["a.example:1", "b.example", "c.example", "d.example"]);
+  // the visitor's own message is not outside text
+  emit({ kind: "run", phase: "start", parent: null, input: "again" });
+  assert.equal(guard.outside.length, 4);
+});
+
 test("the privacy pattern: emails and phone numbers out, dates and versions kept", () => {
   const cases = [
     ["write to a.b-c+d@mail.example.org today", "write to [email removed] today", 1, 0],
@@ -236,6 +260,7 @@ test("harness reads the published card: one feed, a line per release, no tools",
   const home = await harnessHome();
   const init = await harness(["init"], home);
   assert.equal(init.code, 0, init.out);
+  made.push(home);
   const added = await harness(["trigger", "add", path.join(SITE, "cards/releases.ini"), "--yes"], home);
   assert.equal(added.code, 0, added.out);
   assert.match(added.out, /Added gweyn-releases: Polls 1 feed every 6 h, no model call; a new item says: New Gweyn Research release: \{title\} \{link\}/);

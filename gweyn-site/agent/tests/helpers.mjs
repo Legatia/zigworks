@@ -2,7 +2,7 @@
 // decides a call, worked out here in JavaScript to hold gate.wasm against.
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, rmdir, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, rmdir, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,12 +34,15 @@ export function harnessHome() {
  */
 export async function harness(args, home = null) {
   if (!existsSync(HARNESS)) throw new Error(`harness is not built at ${HARNESS}: run zig build in harness/ (take the build lock), or set HARNESS_BIN`);
+  const own = !home;
   home ||= await harnessHome();
-  return new Promise((resolve) => {
+  const result = await new Promise((resolve) => {
     execFile(HARNESS, args, { env: { PATH: process.env.PATH, HOME: home, HARNESS_HOME: path.join(home, "harness") }, cwd: home }, (error, stdout, stderr) => {
       resolve({ code: error ? (error.code ?? 1) : 0, out: `${stdout}${stderr}` });
     });
   });
+  if (own) await rm(home, { recursive: true, force: true });
+  return result;
 }
 
 /**

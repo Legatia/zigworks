@@ -63,17 +63,26 @@ export class Guard {
   }
 
   /**
-   * Follow the runtime's trace: a run's start is a visitor's message; a remote call's
-   * end (whatever its status) is a partner's reply in the conversation.
+   * Follow the runtime's trace: a run's start is a visitor's message. Text from
+   * elsewhere is in the conversation once one of these ends, whatever its status:
+   * a partner's files fetched (an error can quote them), a partner's network run, an
+   * MCP call or a REST call (this network makes neither; a partner's may).
    *
    * @param {EventTarget} trace The runtime's TraceBus.
    */
   watch(trace) {
     trace.addEventListener("event", ({ detail: ev }) => {
       if (ev.kind === "run" && ev.phase === "start" && !ev.parent) this.startTurn(String(ev.input ?? ""));
-      else if (ev.kind === "remote_call" && ev.phase === "end") this.markOutside(ev.peerOrigin);
-      else if (ev.kind === "tool" && ev.phase === "end" && ev.toolKind === "remote network") this.partnerEnded(ev);
+      else if (ev.phase === "end" && Guard.OUTSIDE.includes(ev.kind)) this.markOutside(ev.peerOrigin || Guard.hostOf(ev.url));
+      if (ev.kind === "tool" && ev.phase === "end" && ev.toolKind === "remote network") this.partnerEnded(ev);
     });
+  }
+
+  /** The trace spans whose end means text from elsewhere may be in the conversation. */
+  static OUTSIDE = ["remote_fetch", "remote_call", "mcp_call", "rest_call"];
+
+  static hostOf(url) {
+    try { return new URL(url).host; } catch { return "another site"; }
   }
 
   // ---- site actions ----

@@ -224,7 +224,8 @@ test("a receipt downloads, harness receipt verify accepts it with the page's key
 
 test("a partner's reply: the request loses its email and phone, and a write the rules allow is asked; reads are not", async () => {
   // rules that allow add_to_plan, served in place of the public ones for this test
-  const rulesFile = path.join(await mkdtemp(path.join(os.tmpdir(), "gweyn-rules-")), "agent-rules.ini");
+  const rulesDir = await mkdtemp(path.join(os.tmpdir(), "gweyn-rules-"));
+  const rulesFile = path.join(rulesDir, "agent-rules.ini");
   await writeFile(rulesFile, RULES.replace("ask mcp site/add_to_plan *", "allow mcp site/add_to_plan *"));
   await stop(servers.gweyn);
   servers.gweyn = await serve({ root: SITE, port: 8090, vercel: true, log: gweynLog, overrides: { "/agent-rules.ini": rulesFile } });
@@ -296,6 +297,7 @@ test("a partner's reply: the request loses its email and phone, and a write the 
   } finally {
     await stop(servers.gweyn);
     servers.gweyn = await serve({ root: SITE, port: 8090, vercel: true, log: gweynLog });
+    await rm(rulesDir, { recursive: true, force: true });
   }
 });
 

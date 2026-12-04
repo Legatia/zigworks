@@ -152,12 +152,14 @@ asks again.
 
 ### Outside text
 
-**Call: a partner's reply is detected from the runtime's trace bus
-(`remote_call` span end, whatever its status), with no runtime change.**
-Why: `trace.js` emits it synchronously before the reply goes back to the
-model, so the mark is set before the next tool call. Cost if wrong: a reply
-that reached the model by another path (none exists: MCP is not used) would
-go unmarked.
+**Call: a partner's reply is detected from the runtime's trace bus, with no
+runtime change: the end of a `remote_fetch` (a partner's files; an error can
+quote them), `remote_call` (its network's answer), `mcp_call` or `rest_call`
+span, whatever its status.** Why: `trace.js` emits each synchronously before
+the result goes back to the model, so the mark is set before the next tool
+call. This network makes no MCP or REST call; a partner's may. Cost if wrong:
+text that reached the model by a path with no span would go unmarked; none is
+known.
 
 **Call: once marked, every write and irreversible action is asked, whatever
 the rules say; reads stay as the rules say; a deny stays a deny.** The
@@ -359,3 +361,18 @@ skill-only convention is not enforced by the repository's tests.
   plan across devices.
 - The partner demo on a public origin.
 - Trusted signing time: `issued` is the visitor's clock, as in harness.
+
+## Changed during the build
+
+- The wrapper does not export `receipt.verify`: it reaches harness's key file
+  code, whose file permissions do not exist on `wasm32-wasi`. Verifying is the
+  native `harness receipt verify`'s job; the tests run it.
+- Outside text: first only a `remote_call` end; widened to `remote_fetch`,
+  `mcp_call` and `rest_call` ends after a review found that a partner whose
+  files fail validation can reach the model through the runtime's error text
+  with no `remote_call` span.
+- The gate's dialog, when a partner's reply is what made a write ask, says
+  what the rules alone would do ("Without that reply, line N of this site's
+  rules would allow it.") instead of naming the rule as the reason.
+- `gate.wasm` has no WASI imports at all (the stubs in `gate.js` stay for a
+  later build that has some). It is 145 KB, and the build is reproducible.

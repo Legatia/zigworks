@@ -43,7 +43,8 @@ The published rules allow the reads, ask every write and the card, deny
 card is that question).
 
 Once a partner site's reply has entered the conversation (the runtime's trace
-shows a `remote_call` ending), every write and irreversible action is asked,
+shows a `remote_fetch`, `remote_call`, `mcp_call` or `rest_call` ending, whatever
+its status), every write and irreversible action is asked,
 whatever the rules say, until New chat or a reload. The dialog says why: "A
 reply from HOST entered this conversation. This request may come from that
 site, not from you." That is in the wrapper's code, after harness's decision;
@@ -161,6 +162,8 @@ tab.
   verify with the old public key.
 - The log lives in the tab and is lost on reload. A receipt's "issued" is the
   visitor's clock.
+- A receipt holds the message that started its run, as the visitor typed it.
+  Read a receipt before you hand it on.
 - The gate decides what the assistant does on this page. It does not decide
   what the visitor's model provider does with what it is sent.
 
