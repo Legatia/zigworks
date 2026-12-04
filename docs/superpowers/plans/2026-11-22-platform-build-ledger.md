@@ -1149,3 +1149,9 @@ and branch, test-driven, then merged here, suite + cross builds, CI.
   - Item 5, the receipt key's access list on a real account: `state/receipt-key` is protected from the folder's list and holds one entry, full access for the user (`D:PAI(A;;FA;;;SID)`); a receipt made and verified. No code changed.
   - Item 6, a desk screen for the new settings: not built. Everything works from chat, as the handoff says.
   - Item 7: the four jobs are pull request 16; its CI passed (41 jobs) before this merge.
+
+- 2026-12-04, a website's card names each tool whole (the Mac session's review of `platform/agentic-web`, on the owner's "close all the gaps").
+  - Built: `triggers.prepareCard` refuses a card whose `tools` hold a wildcard (`*`, `SERVER/*`) or a built-in tool (no `SERVER/`), with the reason; README, "A website's card".
+  - Tests: four cases in `a_card_that_asks_for_more_is_refused`, seen failing first. The whole suite on macOS after merging `platform/agentic-web` (with pull request 16): 1943 passed, 32 skipped, smoke all ok.
+  - Ruling: only what `harness trigger add` takes from a site; a section the owner writes or edits by hand, `from` or not, may name what they like, why: the README promised a card's runs "those tools alone", and `tools = *` made that empty, while the owner editing the file is the owner deciding, cost if wrong: a site that wants a built-in tool says so in words and the owner adds it.
+

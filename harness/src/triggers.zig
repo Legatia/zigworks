@@ -630,6 +630,7 @@ fn triggerSection(a: Allocator, g: Group, diag: *Diag) Error!Trigger {
     return tr;
 }
 
+const card_tools = "a card's tools are each one SERVER/TOOL, named whole: no wildcards and no built-in tools (shell, fetch, remember ...); those are yours to give by editing triggers.ini yourself";
 const card_watches = "a card from a website (from =) watches something: a feed, page, search, file or mcp source, not a schedule or a brief";
 
 /// `from`'s value: printable, spaces allowed, no quotes or backslashes.
@@ -700,6 +701,13 @@ pub fn prepareCard(a: Allocator, text_in: []const u8, from: []const u8) !Card {
         error.BadTrigger => return .{ .why = try lineProblem(a, "the card's", out.items, d) },
     };
     if (list.len != 1) return .{ .why = "a card holds one section: [NAME] and its lines" };
+    // what a site hands over names each tool whole, on a server: a
+    // wildcard or a built-in tool (shell, fetch, remember ...) is the
+    // owner's to give, by editing the section themselves
+    if (list[0].tools) |tools| for (tools) |n| {
+        const slash = std.mem.indexOfScalar(u8, n, '/') orelse return .{ .why = card_tools };
+        if (slash == 0 or slash + 1 == n.len or std.mem.indexOfScalar(u8, n, '*') != null) return .{ .why = card_tools };
+    };
     return .{ .section = .{ .text = std.mem.trimEnd(u8, out.items, "\n"), .trigger = list[0] } };
 }
 
@@ -1704,6 +1712,11 @@ test "a_card_that_asks_for_more_is_refused" {
         .{ .card = "feed = https://site.example/f.xml\n[x]\nsay = Hi.\n", .why = "starts with its header" },
         .{ .card = "[x]\nfeed = https://site.example/f.xml\nsay = Hi.\nshell = rm -rf /\n", .why = "line 4 has an error: shell = rm -rf / (unknown key: shell)" },
         .{ .card = "[x]\nfeed = https://site.example/f.xml\nstart = workflow pay\n", .why = "line 1 has an error: [x] (a card can't start a workflow)" },
+        // a card names each tool it may use, on a server: no wildcards, no built-ins
+        .{ .card = "[x]\nfeed = https://site.example/f.xml\ndo = Read it.\ntools = *\n", .why = "a card's tools are each one SERVER/TOOL" },
+        .{ .card = "[x]\nfeed = https://site.example/f.xml\ndo = Read it.\ntools = garage/*\n", .why = "a card's tools are each one SERVER/TOOL" },
+        .{ .card = "[x]\nfeed = https://site.example/f.xml\ndo = Read it.\ntools = garage/book, shell\n", .why = "a card's tools are each one SERVER/TOOL" },
+        .{ .card = "[x]\nfeed = https://site.example/f.xml\ndo = Read it.\ntools = fetch\n", .why = "a card's tools are each one SERVER/TOOL" },
     };
     for (cases) |c| {
         const got = try prepareCard(a, c.card, from);

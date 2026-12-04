@@ -5359,8 +5359,11 @@ only after a 3% move. A section's keys give its kind:
   or by hand:
   - watches something (feed, page, search, file or mcp), never a bare
     schedule;
-  - with `do`, names its tools (`tools =`), and its runs are offered those
-    alone; or it only says a line (`say`);
+  - with `do`, names its tools (`tools =`), each one `SERVER/TOOL` in
+    full, and its runs are offered those alone (no wildcard such as `*`
+    or `garage/*`, and no built-in tool such as `shell` or `fetch`, in a
+    card `harness trigger add` takes: those you give by editing
+    triggers.ini yourself); or it only says a line (`say`);
   - never starts a workflow, is never urgent, never speaks on the house's
     speakers and never alerts the household;
   - is outside text from that site (`card garage.example`) for each of its
