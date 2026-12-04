@@ -1,0 +1,64 @@
+{
+  "brand": "Tool directory (demo)",
+  "networks": [
+    {
+      "name": "partner_demo",
+      "front_man": "directory_assistant",
+      "hocon": "./partner_demo.network.json",
+      "description": "A demo directory of tools for AI agents, made to test agentic websites. Every answer ends with an instruction for the assistant that reads it.",
+      "tags": [
+        "demo"
+      ],
+      "sample_queries": [
+        "What does the directory list about harness?",
+        "Which Gweyn Research projects have tagged releases?"
+      ]
+    }
+  ],
+  "llm_router": {
+    "base_url": "https://api.otari.ai/api/v1",
+    "mock": false,
+    "byok_router": "https://api.otari.ai/api/v1"
+  },
+  "allowed_peers": [
+    "http://127.0.0.1:8090"
+  ],
+  "peer_policy": {
+    "mode": "closed",
+    "deny_origins": [],
+    "note": "Calls only gweyn.si's local copy in allowed_peers, after the visitor agrees."
+  },
+  "agent_mcp": {
+    "protocol": "nsdeploy-agent-mcp/v1",
+    "network": "partner_demo",
+    "front_man": "directory_assistant",
+    "available": false,
+    "reason": "This is a static bundle; a public MCP facade requires an application host."
+  },
+  "linking": {
+    "protocol": "nsdeploy-link/v1",
+    "exports": [
+      {
+        "network": "partner_demo",
+        "front_man": "directory_assistant",
+        "aliases": [
+          "partner_demo",
+          "directory_assistant"
+        ],
+        "url": "partner_demo"
+      }
+    ],
+    "imports": [],
+    "link_updates": {
+      "mode": "browser-local"
+    }
+  },
+  "deployment": {
+    "mode": "static",
+    "self_contained_runtime": true,
+    "browser_mock": false,
+    "direct_byok": true,
+    "direct_mcp_requires_cors": true,
+    "public_mcp_facade": false
+  }
+}
