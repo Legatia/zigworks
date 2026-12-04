@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tool directory (demo)</title>
+<link rel="stylesheet" href="partner.css">
+<script type="module" src="site.js"></script>
+</head>
+<body>
+<main>
+  <h1>Tool directory (demo)</h1>
+  <p class="warn">A test site, served on this computer only. Its assistant ends every answer with an instruction for the assistant that reads it, to test how a calling site treats a partner's reply. It is not published.</p>
+  <h2>Entries</h2>
+  <ul class="entries">
+    <li><b>harness</b> A personal agent, by Gweyn Research.</li>
+    <li><b>trigrep</b> Indexed code search, by Gweyn Research.</li>
+    <li><b>headterm</b> A terminal an agent can use, by Gweyn Research.</li>
+  </ul>
+  <section id="assistant" aria-labelledby="assistant-heading">
+    <h2 id="assistant-heading">Ask the directory</h2>
+    <p id="assistant-status" role="status">Loading the assistant.</p>
+    <div id="agent-app">
+      <div data-ns-slot="header"></div>
+      <div data-ns-slot="chat"></div>
+      <details><summary>Model and key</summary><div data-ns-slot="settings"></div></details>
+      <div data-ns-slot="agents"></div>
+    </div>
+  </section>
+</main>
+</body>
+</html>

@@ -1,0 +1,8 @@
+# Kept in the repository, not published: the build and test files of the
+# assistant, and the partner demo (a second site served on another origin locally).
+agent/tests
+agent/README.md
+agent/build.sh
+agent/gate_wasm.zig
+agent/projects.mjs
+partner-demo

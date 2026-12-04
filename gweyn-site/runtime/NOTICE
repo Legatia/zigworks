@@ -1,0 +1,21 @@
+The browser runtime in this folder
+
+Source: https://github.com/cognizant-ai-labs/agentic-web, folder
+skills/agentify-website/runtime/, at commit
+ffae6f28aeb936b8ed05708c0b88a411736d1f34 (2026-12). That folder is itself a
+changed copy of the nsdeploy runtime (https://github.com/cognizant-ai-lab/nsdeploy,
+commit 53a787c); its README.md lists those changes. License: Apache License 2.0,
+in LICENSE.txt.
+
+Changed by gweyn.si on 2026-12-04 (Apache License 2.0, section 4(b)). Each changed
+file says so in a line near its top:
+
+- runner.js: in dispatchToolCall, before a call to a partner site, the page's
+  hook ctx.peerHooks.request gets the request text and may rewrite it, or refuse
+  the call by throwing, before the consent card shows it and before the partner's
+  network gets it; after the call, ctx.peerHooks.reply gets the partner's answer.
+  gweyn.si uses them to take email addresses and phone numbers out of requests,
+  to put partner calls through its gate, and to give each one a receipt.
+- engine.js: _makeCtx passes engine.peerHooks to runner.js as ctx.peerHooks.
+
+Every other file is as it is at the commit above.

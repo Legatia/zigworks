@@ -18,6 +18,7 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="styles.css">
 <script defer src="main.js"></script>
+<script type="module" src="site.js"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -31,6 +32,7 @@
     <a href="#business">Business</a>
     <a href="#harness">Harness</a>
     <a href="#install">Install</a>
+    <a href="#assistant">Ask</a>
     <a class="gh" href="https://github.com/Legatia/zigworks">GitHub</a>
     <button type="button" class="theme" data-theme-toggle hidden>Dark</button>
   </nav>
@@ -45,6 +47,7 @@
         <p class="actions">
           <a class="button primary" href="#work">What we work on</a>
           <a class="button" href="#releases">Releases</a>
+          <a class="button" href="#assistant">Ask about our work</a>
         </p>
       </div>
       <div class="figure"><canvas class="head" data-head aria-hidden="true"></canvas></div>
@@ -357,6 +360,65 @@ harness run</code></pre><button type="button" class="copy" data-copy="c-cli">Cop
       <p><a href="https://github.com/Legatia/zigworks/blob/main/harness/README.md">The README says what is and isn’t tested</a></p>
     </div>
   </section>
+
+  <section class="frame block" id="assistant" aria-labelledby="assistant-heading">
+    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
+    <div class="head-i">
+      <h2 id="assistant-heading">Ask about our work</h2>
+      <button type="button" class="info" popovertarget="i-assistant" aria-label="About the assistant">i</button>
+    </div>
+    <div id="i-assistant" class="bubble" popover>
+      <p>The assistant runs in your browser, on the model you choose. It reads this page and our READMEs, keeps an install plan here, and can show a card for harness.</p>
+      <p>Before any action runs, harness’s own gate, compiled to WebAssembly, checks it against this site’s public rules: reads run, changes are shown to you first, and clearing the plan is refused. Once another site’s reply is in the conversation, every change is shown to you first, whatever the rules say.</p>
+      <p>Other agentic sites can call this one at <code>https://gweyn.si/gweyn</code>. They get the three reads, never a change.</p>
+      <p><a href="agent-manifest.json">agent-manifest.json</a> · <a href="gweyn.network.json">gweyn.network.json</a> · <a href="agent-rules.ini">agent-rules.ini</a></p>
+    </div>
+    <p class="intro">Answers from this page and our READMEs. It keeps an install plan here, and can hand harness a card that follows our releases.</p>
+    <p class="warn" id="assistant-privacy">Your key stays in this browser and goes only to the provider you choose. That provider receives what you type and what the assistant reads from this page. A partner site gets only the request shown on its card, with email addresses and phone numbers removed.</p>
+    <p class="status-line" id="assistant-status" role="status">Loading the assistant.</p>
+    <noscript><p class="status-line">The assistant needs JavaScript. The rest of this page works without it.</p></noscript>
+    <div class="ask">
+      <div id="agent-app" class="ask-chat">
+        <div data-ns-slot="header"></div>
+        <div data-ns-slot="chat"></div>
+        <details class="ask-more"><summary>Model and key</summary><div data-ns-slot="settings"></div></details>
+        <details class="ask-more ask-calls"><summary>Agents and calls</summary><div data-ns-slot="agents"></div></details>
+      </div>
+      <div class="ask-side">
+        <section class="ask-panel" id="plan" aria-labelledby="plan-title">
+          <h3 id="plan-title">Install plan</h3>
+          <ol class="plan-list" data-plan-list></ol>
+          <p class="empty" data-plan-empty>Nothing on the plan yet.</p>
+          <div class="plan-controls">
+            <label class="sr-only" for="plan-pick">Project</label>
+            <select id="plan-pick" data-plan-pick></select>
+            <button type="button" class="chip" data-plan-add>Add</button>
+            <button type="button" class="chip quiet" data-plan-clear>Clear</button>
+          </div>
+        </section>
+        <section class="ask-panel" id="butler" aria-labelledby="butler-title" hidden>
+          <h3 id="butler-title">Card for harness</h3>
+          <p>Run this where harness is installed. harness shows the card and asks before it adds it.</p>
+          <div class="cmd"><pre><code id="c-card">harness trigger add https://gweyn.si/cards/releases.ini</code></pre><button type="button" class="copy" data-copy="c-card">Copy</button></div>
+          <pre class="card-text" data-card></pre>
+        </section>
+        <section class="ask-panel" id="receipts" aria-labelledby="receipts-title">
+          <div class="head-i">
+            <h3 id="receipts-title">Receipts</h3>
+            <button type="button" class="info" popovertarget="i-receipts" aria-label="About receipts">i</button>
+          </div>
+          <div id="i-receipts" class="bubble" popover>
+            <p>Each action the gate decided, run or refused, gets a receipt: its lines from this tab’s action log, in harness’s format, signed with an Ed25519 key this browser made for this site. The browser keeps the key and lets no script copy it out, this page’s included.</p>
+            <p>Check one with harness: <code>harness receipt verify FILE --key KEY</code>. It proves which key signed the lines, not that what they say is true.</p>
+          </div>
+          <p class="claim">Each receipt says: this browser signed this, with a key no script can copy out.</p>
+          <p class="key">Key <code data-key>not made yet</code></p>
+          <ol class="receipt-list" data-receipts></ol>
+          <p class="empty" data-receipts-empty>No actions yet.</p>
+        </section>
+      </div>
+    </div>
+  </section>
 </main>
 
 <footer class="frame foot">
@@ -367,6 +429,8 @@ harness run</code></pre><button type="button" class="copy" data-copy="c-cli">Cop
     <a href="https://github.com/Legatia/zigworks/issues">Issues</a>
     <a href="https://github.com/Legatia/zigworks/blob/main/harness/LICENSE">MIT licence</a>
     <a href="head-NOTICE.txt">The head: ICT-FaceKit, MIT</a>
+    <a href="agent-manifest.json">Agent manifest</a>
+    <a href="runtime/NOTICE">Agent runtime: Apache 2.0</a>
   </nav>
 </footer>
 </body>

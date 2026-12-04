@@ -1,0 +1,10 @@
+body { margin: 0; background: #FBF7F0; color: #2A2118; font: 16px/1.55 Georgia, "Times New Roman", serif; }
+main { max-width: 860px; margin: 0 auto; padding: 32px 16px 64px; }
+h1 { font-size: 2rem; margin: 0 0 12px; }
+h2 { font-size: 1.25rem; margin: 28px 0 10px; }
+.warn { padding: 10px 12px; background: #FFF1D6; border: 1px solid #E8C98B; border-radius: 8px; }
+.entries { padding-left: 20px; }
+.entries b { margin-right: 6px; }
+#agent-app { --ns-primary: #7A3E12; --ns-accent: #7A3E12; --ns-bg: #FFFFFF; --ns-msgbg: #F3ECE1; --ns-border: #E2D6C4; border: 1px solid #E2D6C4; border-radius: 10px; background: #FFFFFF; overflow: hidden; }
+#agent-app.ns-composed-app [data-ns-slot="chat"] { height: 460px; }
+#agent-app details > summary { padding: 8px 12px; cursor: pointer; }

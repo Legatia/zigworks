@@ -1,0 +1,119 @@
+{
+  "about": "Written by agent/projects.mjs from each project's README.md in the repository. Do not edit by hand.",
+  "projects": {
+    "headterm": {
+      "readme": "https://github.com/Legatia/zigworks/blob/main/headterm/README.md",
+      "summary": "A headless terminal for AI agents, as a CLI and an MCP server. headterm runs a program in a pseudo-terminal, keeps an emulated screen, and lets an agent read the screen as text, see which rows changed, send keys and mouse events, and wait for text or for output to go quiet. It drives full-screen programs (vim, less, top, curses UIs, REPLs, git add -p) without tmux scripting.",
+      "build": "zig build -Doptimize=ReleaseSafe",
+      "zig": "0.17.1"
+    },
+    "headdesk": {
+      "readme": "https://github.com/Legatia/zigworks/blob/main/headdesk/README.md",
+      "summary": "A headless desktop for AI agents on Linux. headdesk is its own Wayland display server: graphical apps run inside it with no monitor and no GPU, and an agent lists their windows, takes pictures of them, clicks, types, waits until they have stopped drawing, and can freeze them and let single frames through. \"headterm, but for graphical apps.\" With --sandbox the apps run in a box: they read the system but write only into the box, their home is empty, and what they changed can be listed, kept as a snapshot or thrown away.",
+      "build": "zig build -Doptimize=ReleaseSafe",
+      "zig": "0.17.1"
+    },
+    "headsight": {
+      "readme": "https://github.com/Legatia/zigworks/blob/main/headsight/README.md",
+      "summary": "Sight for AI agents without a stream of screenshots. headsight waits until a region of the screen, a window or the camera changes, goes still, or shows some text, and then prints one line and the path of a small crop of just that region. It also reads text on the device, and compares a region with a reference taken earlier.",
+      "build": "zig build",
+      "zig": "0.17.1"
+    },
+    "headsound": {
+      "readme": "https://github.com/Legatia/zigworks/blob/main/headsound/README.md",
+      "summary": "Audio checks and repairs as one line of text per answer, for AI agents and for anyone editing audio. headsound measures a recording (loudness, loudness range, true peak, clipping, background level), finds what an editor would fix and where (clicks, clipping, dropouts, mains hum, \"p\" pops, harsh s, DC offset, phase), says what is heard when (speech, music, laughter...",
+      "build": "zig build -Doptimize=ReleaseFast",
+      "zig": "0.17.1"
+    },
+    "harness": {
+      "readme": "https://github.com/Legatia/zigworks/blob/main/harness/README.md",
+      "summary": "By Gweyn Research. The command, its settings and its folders are named harness, and the text below calls it that. A personal agent you talk to in Telegram (or the terminal), in your chat with the bot or in a topic of it per subject, in writing or with voice notes.",
+      "build": "zig build",
+      "zig": "0.17.1"
+    },
+    "keygate": {
+      "readme": "https://github.com/Legatia/zigworks/blob/main/keygate/README.md",
+      "summary": "Lets an agent use API keys it never sees. The agent gets a placeholder and a local URL; keygate holds the real key, checks each request against your rules, adds the key on the way out, and masks it in what comes back.",
+      "build": "zig build",
+      "zig": "0.17.1"
+    },
+    "homemcp": {
+      "readme": "https://github.com/Legatia/zigworks/blob/main/homemcp/README.md",
+      "summary": "A smart home as a few named, allowlisted tools for an AI agent, over MCP on stdio, through Zigbee2MQTT or Home Assistant. A home file lists the devices the agent may see and, for each one, what it may do. Locks, alarms and valves go through a separate tool that the client asks a person about every time. After every action homemcp reads the device back and says whether it took. Changes in the home are pushed to the client as MCP resource updates. announce says a short message aloud on the speakers the home file allows. Smoke and CO alarms are watched only: their state is read and pushed, and nothing acts on them. A doorbell pushes ring at each press.",
+      "build": "zig build -Doptimize=ReleaseSafe",
+      "zig": "0.17.1"
+    },
+    "carcloud": {
+      "readme": "https://github.com/Legatia/zigworks/blob/main/carcloud/README.md",
+      "summary": "A car, through the carmaker's cloud, as a few named tools for an AI agent, over MCP on stdio. It reads battery, range, charging and locks through Smartcar's API, which covers many brands, Tesla and VW Group included, or a Tesla straight through Tesla's Fleet API, which also warms it (climate and seat heating). It sends only the commands the owner allows (charging, charge limit, lock; with a Tesla, climate and seat heating), within limits on how many and how often. Unlocking is a tool of its own, and only if the owner turns it on.",
+      "build": "zig build -Doptimize=ReleaseSafe",
+      "zig": "0.17.1"
+    },
+    "canmcp": {
+      "readme": "https://github.com/Legatia/zigworks/blob/main/canmcp/README.md",
+      "summary": "A car's CAN bus as a few named, read-only tools for an AI agent, over MCP on stdio. A profile says which SocketCAN interfaces to read, which DBC files say what the bytes mean, and which signals the agent sees under which names. The agent asks for car_readings and gets \"speed: 44.8 km/h, gear: DI_GEAR_D\". It never sees raw frames and has no tool that sends any.",
+      "build": "zig build -Doptimize=ReleaseSafe",
+      "zig": "0.17.1"
+    },
+    "paymcp": {
+      "readme": "https://github.com/Legatia/zigworks/blob/main/paymcp/README.md",
+      "summary": "What your customers should be paying and are not, what they owe you that is late, and which card payments their banks are taking back, found in your billing account by fixed rules, as tools for an AI agent over MCP on stdio or as a report on the command line. It reads Stripe with a key that can only read. It changes nothing there unless you turn that on, give it a second key, and say so for each change.",
+      "build": "zig build -Doptimize=ReleaseSafe",
+      "zig": "0.17.1"
+    },
+    "blemcp": {
+      "readme": "https://github.com/Legatia/zigworks/blob/main/blemcp/README.md",
+      "summary": "Nearby Bluetooth Low Energy devices as a few named, allowlisted tools for an AI agent, over MCP on stdio. A device file lists the devices the agent may see and, for each, which readings it gets under which names and what it may write. The agent asks for ble_read strap and gets \"heart_rate: 62 bpm\". It never scans the room and never sees raw bytes unless the file says so.",
+      "build": "zig build -Doptimize=ReleaseSafe",
+      "zig": null
+    },
+    "mailmcp": {
+      "readme": "https://github.com/Legatia/zigworks/blob/main/mailmcp/README.md",
+      "summary": "Mailboxes as a few named tools for an AI agent, over MCP on stdio, through IMAP and SMTP over TLS. Each mailbox has a role. own is a mailbox made for the agent (the butler's address): it is read, gets drafts, and sends from its own address. mine is the owner's: it is read without marking anything, and gets drafts the owner sends; nothing sends from it, and nothing deletes, moves, flags or marks its mail.",
+      "build": "zig build -Doptimize=ReleaseSafe",
+      "zig": "0.17.1"
+    },
+    "calmcp": {
+      "readme": "https://github.com/Legatia/zigworks/blob/main/calmcp/README.md",
+      "summary": "Your calendars as a few named tools for an AI agent, over MCP on stdio. It reads CalDAV calendars (iCloud, Fastmail, Nextcloud, and Google with an OAuth token) and, only in the calendars its file allows, creates, moves and cancels events and answers invitations. Each change has to name the event as the calendar has it, is sent only if the event hasn't changed meanwhile, and is read back.",
+      "build": "zig build -Doptimize=ReleaseSafe",
+      "zig": "0.17.1"
+    },
+    "smsmcp": {
+      "readme": "https://github.com/Legatia/zigworks/blob/main/smsmcp/README.md",
+      "summary": "Text messages through your own phone, and Signal messages through your own Signal account, as a few named, allowlisted tools for an AI agent, over MCP on stdio. A contact file lists who the agent may text and read. The agent names a contact, never a number; it sees texts from listed contacts only; login codes are hidden from it; and a person is asked before every text unless you say otherwise for a contact.",
+      "build": "zig build -Doptimize=ReleaseSafe",
+      "zig": null
+    },
+    "callmcp": {
+      "readme": "https://github.com/Legatia/zigworks/blob/main/callmcp/README.md",
+      "summary": "Phone calls for the owner as a few named, allowlisted tools for an AI agent, over MCP on stdio. A call file lists who the agent may call. The agent names a contact, never a number; a person is asked before every call; and the things a call has to do whatever the model does (say that it is an AI and for whom, answer \"are you a robot?\" with yes, say goodbye, stop when asked) are done by the tool itself.",
+      "build": "zig build -Doptimize=ReleaseSafe",
+      "zig": null
+    },
+    "xmcp": {
+      "readme": "https://github.com/Legatia/zigworks/blob/main/xmcp/README.md",
+      "summary": "X (Twitter) for an AI agent, read and draft only: an account's mentions, its posts, search, one post with what it answers, and profiles, as tools over MCP on stdio or on the command line. Replies are drafted and kept, each with a link that opens X's own compose box with the reply filled in; a person reads it, changes it if they like, and posts it. xmcp can't post, like, follow or send messages: it reads with the app's bearer token, which X lets read public posts and nothing else, and it sends only GETs.",
+      "build": "zig build",
+      "zig": null
+    },
+    "llmcheck": {
+      "readme": "https://github.com/Legatia/zigworks/blob/main/llmcheck/README.md",
+      "summary": "Checks a served language model through its OpenAI-style API (vLLM, llama.cpp's llama-server, Ollama, TGI, LiteLLM and other gateways). Four commands in one binary:",
+      "build": "zig build -Doptimize=ReleaseSafe",
+      "zig": "0.17.1"
+    },
+    "trigrep": {
+      "readme": "https://github.com/Legatia/zigworks/blob/main/trigrep/README.md",
+      "summary": "Indexed code search for large repositories and coding agents. ripgrep-compatible output, a trigram index so a search only reads files that can match, and a freshness check so edits since indexing are never missed.",
+      "build": "zig build -Doptimize=ReleaseFast",
+      "zig": "0.17.1"
+    },
+    "kvmmcp": {
+      "readme": "https://github.com/Legatia/zigworks/blob/main/kvmmcp/README.md",
+      "summary": "A machine's screen, keyboard and mouse as a few tools for an AI agent, over MCP on stdio. Nothing is installed on the machine that is operated. It sees a USB keyboard and mouse, and its video output goes to a capture device. The owner's file lists the machines and says what may be done on each.",
+      "build": "zig build -Doptimize=ReleaseSafe",
+      "zig": null
+    }
+  }
+}
