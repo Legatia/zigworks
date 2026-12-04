@@ -153,7 +153,7 @@ fn putField(out: *std.ArrayList(u8), a: std.mem.Allocator, l: ?Line, name: []con
 /// The receipt's JSON from what is signed and the signature: every field
 /// but `action`, `issued`, `head`, the key and the signature is read from
 /// the lines. `error.BadLine`: a line that is no log line.
-fn render(a: std.mem.Allocator, m: Meta, entries: []const Entry, sig_hex: []const u8) ![]const u8 {
+pub fn render(a: std.mem.Allocator, m: Meta, entries: []const Entry, sig_hex: []const u8) ![]const u8 {
     var start: ?Line = null;
     var decision: ?Line = null;
     var result: ?Line = null;
