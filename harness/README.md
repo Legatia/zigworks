@@ -5620,10 +5620,10 @@ CLI: `init [--butler]`, `secret add|rm|list`, `login add|list|rm`, `pair`, `run`
 `snapshot list|take|changes|restore`, `undo RUN`, `env list|check|rm|key`,
 `agent list|show|rm`, `mcp list|login|logout|add|import`, `connect [NAME]`, `disconnect NAME`, `log verify|tail|runs|session|search`, `receipt N|verify|key`, `inbox [--json]`,
 `app list|approve|rm|fork|versions|revert`, `import hermes`, `skill add|list|show|update|rm`, `avatar check NAME`,
-`stop`, `open`, `autostart on|off`, `health`, `doctor`, `report`, `version`. `--home DIR` may come anywhere on
-the line; arguments a command does not take are refused. `health` exits 0
-only while `harness run` holds the folder and has ticked in the last 90 s;
-`doctor` exits 0 when every piece works (Home butler).
+`stop`, `open`, `autostart on|off`, `doctor` (or `health`), `report`, `version`. `--home DIR` may come anywhere on
+the line; arguments a command does not take are refused. `doctor` exits 0
+when every piece works, `harness run` among them: it holds the folder and
+has ticked in the last 90 s (Home butler).
 
 ## Limits
 

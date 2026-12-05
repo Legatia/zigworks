@@ -21025,7 +21025,7 @@ pub fn lockHeld(io: Io, p: Paths) bool {
 
 pub const Health = struct { ok: bool, text: []const u8 };
 
-/// What `harness health` says: ok only while `harness run` holds the
+/// Doctor's `harness run` line: ok only while `harness run` holds the
 /// folder (its lock, not just a lock file left behind) and has ticked in
 /// the last 90 s.
 pub fn health(io: Io, p: Paths, now_s: i64, buf: []u8) Health {

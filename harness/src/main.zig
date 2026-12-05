@@ -135,8 +135,7 @@ const usage =
     \\                             given, else the one inside it) and, on the install
     \\                             that issued it, its lines against the log
     \\  receipt key                this install's public key, to give with a receipt
-    \\  health                     exit 0 if `harness run` is running and recent
-    \\  doctor                     a line per piece (harness run, the bot, the model, the
+    \\  doctor (or health)         a line per piece (harness run, the bot, the model, the
     \\                             home, the car, triggers, voice, quiet hours, what your
     \\                             rules let through): what to do
     \\                             for each that doesn't work; one short model request
@@ -349,7 +348,7 @@ const App = struct {
     }
 
     /// What a command opens the instance for (in the status file; only
-    /// `run` counts for `harness health`).
+    /// `run` counts for `harness doctor`).
     const Role = enum {
         run,
         chat,
@@ -502,7 +501,7 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     }
     const cmd = args[0];
     const rest = args[1..];
-    inline for (.{ "secret", "login", "run", "chat", "brief", "task", "memory", "people", "snapshot", "undo", "env", "worker", "app", "agent", "trigger", "workflow", "mcp", "connect", "disconnect", "doctor", "report", "import" }) |c| if (eql(cmd, c)) {
+    inline for (.{ "secret", "login", "run", "chat", "brief", "task", "memory", "people", "snapshot", "undo", "env", "worker", "app", "agent", "trigger", "workflow", "mcp", "connect", "disconnect", "doctor", "health", "report", "import" }) |c| if (eql(cmd, c)) {
         app.prepareStore() catch |e| {
             complain("can't tell where the secrets of {s} are kept: {s} (state/store-id)", .{ app.home, @errorName(e) });
             return .failed;
@@ -538,11 +537,11 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     if (eql(cmd, "inbox")) return inboxCmd(app, rest);
     if (eql(cmd, "audit")) return auditCmd(app, rest);
     if (eql(cmd, "receipt")) return receiptCmd(app, rest);
-    if (eql(cmd, "health")) return healthCmd(app);
     if (eql(cmd, "stop")) return stopCmd(app);
     if (eql(cmd, "open")) return openCmd(app);
     if (eql(cmd, "autostart")) return autostartCmd(app, if (rest.len == 0) "" else rest[0]);
-    if (eql(cmd, "doctor")) return doctorCmd(app);
+    // health: its old name
+    if (eql(cmd, "doctor") or eql(cmd, "health")) return doctorCmd(app);
     if (eql(cmd, "report")) return reportCmd(app);
     if (eql(cmd, "import")) return importCmd(app, rest);
     if (eql(cmd, "skill")) return skillCmd(app, rest);
@@ -3295,14 +3294,6 @@ fn openCmd(app: *App) !Exit {
     // its own: one window, brought to the front by the app itself
     _ = try std.process.spawn(app.io, .{ .argv = argv, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore, .pgid = if (os == .windows) null else 0 });
     return .ok;
-}
-
-fn healthCmd(app: *App) !Exit {
-    const p = try core_mod.Paths.init(app.arena, app.home);
-    var buf: [256]u8 = undefined;
-    const h = core_mod.health(app.io, p, util.nowSeconds(app.io), &buf);
-    try outPrint(app.io, "{s}\n", .{h.text});
-    return if (h.ok) .ok else .failed;
 }
 
 // ---- ending on a signal ----
