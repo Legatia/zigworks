@@ -1,7 +1,7 @@
 //! The instance's settings: config.ini (models and providers, chat,
-//! limits, memory, voice notes, quiet hours), briefs.ini (topics and their sources) and tasks.ini
-//! (scheduled instructions). All three are small INI files: `[section]`,
-//! `key = value`, comments after `;` or `#`.
+//! limits, memory, voice notes, quiet hours), and the old briefs.ini and
+//! tasks.ini, read once to be moved into triggers.ini. Small INI files:
+//! `[section]`, `key = value`, comments after `;` or `#`.
 const std = @import("std");
 const conversations = @import("conversations.zig");
 const agents = @import("agents.zig");
@@ -1176,8 +1176,8 @@ fn dupeList(a: std.mem.Allocator, list: []const []const u8) ![]const []const u8 
     return out;
 }
 
-/// briefs.ini, read by the one parser of tasks.ini, briefs.ini and
-/// triggers.ini (triggers.zig): at, to, topic lines.
+/// An old briefs.ini (read to be moved into triggers.ini), by the one
+/// parser of triggers.zig: at, to, topic lines.
 pub fn parseBriefs(arena: std.mem.Allocator, text: []const u8) Error![]Brief {
     var d: triggers.Diag = .{};
     const list = triggers.parse(arena, text, .briefs, &d) catch |e| return switch (e) {
@@ -1239,8 +1239,6 @@ pub const Task = struct {
     start: []const u8 = "",
     /// The text a schedule's workflow starts with (`start = workflow NAME TEXT`).
     start_input: []const u8 = "",
-    /// It is a schedule of triggers.ini, not a task of tasks.ini.
-    in_triggers: bool = false,
     /// `do_file = NAME.md`: `do` is read from tasks/NAME.md (taskfiles.zig).
     do_file: []const u8 = "",
 
@@ -1254,8 +1252,8 @@ pub const Task = struct {
 
 pub const day_names = [_][]const u8{ "mon", "tue", "wed", "thu", "fri", "sat", "sun" };
 
-/// tasks.ini, read by the one parser of tasks.ini, briefs.ini and
-/// triggers.ini (triggers.zig): at, every, days, do, to, agent.
+/// An old tasks.ini (read to be moved into triggers.ini), by the one
+/// parser of triggers.zig: at, every, days, do, to, agent.
 pub fn parseTasks(arena: std.mem.Allocator, text: []const u8) Error![]Task {
     var d: triggers.Diag = .{};
     const list = triggers.parse(arena, text, .tasks, &d) catch |e| return switch (e) {
@@ -1479,29 +1477,21 @@ pub const rules_example =
     \\
 ;
 
-pub const briefs_example =
-    \\; Briefs: when to send, and topics with their sources.
-    \\; topic = Name | feed URL | search: words
-    \\; to = NAME posts it to that conversation (default main, the private chat).
-    \\;
-    \\; [morning]
-    \\; at = 07:00
-    \\; topic = Zig | https://ziglang.org/news/index.xml | search: zig release
-    \\
-;
-
 pub const triggers_example =
-    \\; Triggers: an event source with a filter; a match starts a run (do),
-    \\; says a line without the model (say), or starts a workflow (start).
+    \\; Triggers: what runs at a time or when something happens. An event
+    \\; source with a filter: a match starts a run (do), says a line
+    \\; without the model (say), or starts a workflow (start).
     \\; A section's keys give its kind: feed = URL, search = WORDS,
     \\; page = URL (json = PATH for a value), file = FOLDER/PATTERN,
     \\; mcp = SERVER resource URI or SERVER/TOOL {"json": "input"} (key = FIELD);
     \\; every or at alone is a schedule (at with days, or with
-    \\; on = 2026-11-28 for that one day, once), topic lines a brief.
+    \\; on = 2026-11-28 for that one day, once), topic lines a brief
+    \\; (topic = Name | feed URL | search: words, at = 07:00).
     \\; Then: every (feed 1h, search 6h, page 1h, file 1m, mcp 15m) or at
     \\; (+ days); match = FIELD OP VALUE (each must hold), skip = FIELD OP
     \\; VALUE; check = a yes/no question for the model; one of do, say
-    \\; ({field} filled in) and start = workflow NAME; agent, tools, to,
+    \\; ({field} filled in) and start = workflow NAME (a schedule: do_file =
+    \\; NAME.md, the instructions in tasks/NAME.md); agent, tools, to,
     \\; max_runs (6 an hour), max_events (20 a run), checks_per_day (50).
     \\; A first poll only marks what is there. README: Triggers.
     \\;
@@ -1511,26 +1501,20 @@ pub const triggers_example =
     \\; every = 5m
     \\; match = move > 3
     \\; say = BTC {value} ({change}% since the last message)
-    \\
-;
-
-pub const tasks_example =
-    \\; Scheduled tasks: the agent runs `do` at a time (`at`, optional `days`)
-    \\; or every N minutes (`every = 15m`, at least 5m). Its answer is sent to
-    \\; you unless it is NOTHING; to = NAME posts it to that conversation
-    \\; (default main, the private chat; a new name opens that topic);
-    \\; agent = NAME runs it as that definition (default main, agents/).
-    \\; do_file = NAME.md instead of do: the instructions are the file
-    \\; tasks/NAME.md, read whole (several lines, ; and # kept).
     \\;
     \\; [weekly-review]
     \\; at = 18:00
     \\; days = fri
     \\; do = Summarise what you did for me this week.
+    \\;
+    \\; [morning]
+    \\; at = 07:00
+    \\; topic = Zig | https://ziglang.org/news/index.xml | search: zig release
     \\
 ;
 
 const t = std.testing;
+
 
 test "config_defaults_when_empty" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);

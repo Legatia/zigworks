@@ -454,7 +454,7 @@ const Ctx = struct {
     fn planRest(c: *Ctx) !void {
         const cfg = c.s.config;
         if (c.s.jobs_problem) |why| try c.line(.not, "scheduled jobs: {s}", .{why});
-        if (c.s.jobs > 0) try c.line(.not, "{d} scheduled job{s} (cron/jobs.json): not imported; add them as tasks yourself (README: Scheduled tasks)", .{ c.s.jobs, plural(c.s.jobs) });
+        if (c.s.jobs > 0) try c.line(.not, "{d} scheduled job{s} (cron/jobs.json): not imported; add them as schedules of triggers.ini yourself (README: Triggers)", .{ c.s.jobs, plural(c.s.jobs) });
         if (c.s.soul) |soul| if (std.mem.trim(u8, soul, " \t\r\n").len > 0)
             try c.line(.not, "SOUL.md: not imported; to keep its words, put them in persona.md yourself (README: Persona)", .{});
         if (cfg.model.name.len > 0 or cfg.model.provider.len > 0 or cfg.providers.len > 0)
@@ -1270,7 +1270,7 @@ test "what_isnt_imported_is_a_checklist" {
     try tf.init(false);
     defer tf.deinit();
     var p = try tf.plan(.{}, false);
-    try t.expect(p.has(.not, "3 scheduled jobs (cron/jobs.json): not imported; add them as tasks yourself (README: Scheduled tasks)"));
+    try t.expect(p.has(.not, "3 scheduled jobs (cron/jobs.json): not imported; add them as schedules of triggers.ini yourself (README: Triggers)"));
     try t.expect(p.has(.not, "SOUL.md: not imported; to keep its words, put them in persona.md yourself (README: Persona)"));
     try t.expect(p.has(.not, "the model and providers (config.yaml): not imported; set [model] and [provider NAME] in config.ini yourself (README: Models and providers)"));
     try t.expect(p.has(.not, "4 deny patterns (approvals.deny): not imported; add them to rules as deny shell lines yourself (README: The gate)"));
@@ -1403,11 +1403,11 @@ test "import_writes_what_maps_and_leaves_a_report" {
     defer rx.deinit();
     // the rest is a checklist: these stay as they are
     var before: [3][]const u8 = undefined;
-    for ([_][]const u8{ "tasks.ini", "rules", "config.ini" }, 0..) |n, i| before[i] = try rx.file(n);
+    for ([_][]const u8{ "triggers.ini", "rules", "config.ini" }, 0..) |n, i| before[i] = try rx.file(n);
     try t.expectEqual(0, try rx.run(.{ .yes = true }));
     try t.expect(contains(rx.talk.out.items, "Will import"));
     try t.expect(contains(try rx.file("mcp.ini"), "[linear]\n"));
-    for ([_][]const u8{ "tasks.ini", "rules", "config.ini" }, 0..) |n, i| try t.expectEqualStrings(before[i], try rx.file(n));
+    for ([_][]const u8{ "triggers.ini", "rules", "config.ini" }, 0..) |n, i| try t.expectEqualStrings(before[i], try rx.file(n));
     try t.expect(!rx.exists("persona.md"));
     try t.expect(contains(try rx.file("skills" ++ std.fs.path.sep_str ++ "deploy-helper-v2" ++ std.fs.path.sep_str ++ "SKILL.md"), "name: deploy-helper-v2\n"));
     try t.expect(rx.exists("skills" ++ std.fs.path.sep_str ++ "deploy-helper-v2" ++ std.fs.path.sep_str ++ "scripts" ++ std.fs.path.sep_str ++ "run.sh"));

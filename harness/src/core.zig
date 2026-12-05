@@ -97,8 +97,11 @@ pub const Paths = struct {
     home: []const u8,
     config: []const u8,
     rules: []const u8,
+    /// briefs.ini and tasks.ini of before: read once, moved into
+    /// triggers.ini (`migrateOld`), kept as NAME.migrated.
     briefs: []const u8,
     tasks: []const u8,
+
     memory: []const u8,
     workspace: []const u8,
     state: []const u8,
@@ -229,8 +232,6 @@ pub fn initHome(io: Io, a: std.mem.Allocator, home: []const u8) !void {
     const files = [_][2][]const u8{
         .{ p.config, config.defaults_ini },
         .{ p.rules, config.rules_example },
-        .{ p.briefs, config.briefs_example },
-        .{ p.tasks, config.tasks_example },
         .{ p.triggers, config.triggers_example },
         .{ p.folders, folders_mod.example },
         .{ p.environments, environments_mod.example },
@@ -798,18 +799,19 @@ pub const Core = struct {
     /// environments.ini: read and checked; runs use `host` until the gate
     /// knows environments.
     env_list: environments_mod.Environments = .{},
-    briefs: []const config.Brief,
-    tasks: []const config.Task,
     /// Each settings file's hash as last applied (`settingsFiles` order):
     /// a change to one is noticed.
-    settings_hashes: [9][32]u8,
-    /// triggers.ini: every section (`trig_list`), its schedules and briefs
-    /// as the task and brief code runs them. Replaced by /reload (in the
-    /// settings arena) and at once by /trigger add|rm (in `trig_arena`),
-    /// always under settings_mutex; whoever keeps one copies it.
+    settings_hashes: [7][32]u8,
+    /// triggers.ini: every section (`trig_list`), its schedules (`tasks`)
+    /// and briefs as the task and brief code runs them. Replaced by
+    /// /reload (in the settings arena) and at once by /trigger add|rm (in
+    /// `trig_arena`), always under settings_mutex; whoever keeps one copies it.
     trig_list: []const triggers.Trigger,
-    trig_tasks: []const config.Task,
-    trig_briefs: []const config.Brief,
+    tasks: []const config.Task,
+    briefs: []const config.Brief,
+    /// What moving the old briefs.ini and tasks.ini into triggers.ini did
+    /// at start (`migrateOld`), said once; "": nothing.
+    migrated: []const u8,
     trig_arena: std.heap.ArenaAllocator,
     /// Guards `trig_info` and the files in state/triggers.
     trig_mutex: Io.Mutex = .init,
@@ -1261,8 +1263,8 @@ pub const Core = struct {
         upgradeMainFile(io, c.paths);
         c.trig_arena = .init(gpa);
         c.trig_list = &.{};
-        c.trig_tasks = &.{};
-        c.trig_briefs = &.{};
+        c.tasks = &.{};
+        c.briefs = &.{};
         c.trig_mutex = .init;
         c.trig_write_mutex = .init;
         c.env_arena = .init(gpa);
@@ -1303,6 +1305,8 @@ pub const Core = struct {
         // main sets the store after open (the settings read below look at
         // the keys read at start until then)
         c.store = null;
+        // briefs.ini and tasks.ini of before: into triggers.ini, once
+        c.migrated = try migrateOld(io, sa, c.paths);
         try c.loadSettings(sa, c.secret_list);
         c.masks = .init(gpa, io);
         errdefer c.masks.deinit();
@@ -1382,8 +1386,8 @@ pub const Core = struct {
         c.convs_ready = true;
         // routines' subjects: their topics are known now
         c.trig_list = try c.routedTriggers(sa, c.trig_list);
-        c.trig_tasks = try triggers.tasksOf(sa, c.trig_list);
-        c.trig_briefs = try triggers.briefsOf(sa, c.trig_list);
+        c.tasks = try c.tasksIn(sa, c.trig_list);
+        c.briefs = try triggers.briefsOf(sa, c.trig_list);
         c.members = .init(gpa, io, try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "members" }));
         errdefer c.members.deinit();
         c.members.load() catch |e| c.log.write(.config, false, .{ .event = "members not read", .why = @errorName(e) }) catch {};
@@ -1722,12 +1726,12 @@ pub const Core = struct {
     // ---- settings ----
 
     /// The settings files, in this order; a change to any of them is noticed.
-    fn settingsFiles(c: *const Core) [9][]const u8 {
-        return .{ c.paths.config, c.paths.rules, c.paths.briefs, c.paths.tasks, c.paths.logins, c.paths.mcp, c.paths.folders, c.paths.triggers, c.paths.environments };
+    fn settingsFiles(c: *const Core) [7][]const u8 {
+        return .{ c.paths.config, c.paths.rules, c.paths.logins, c.paths.mcp, c.paths.folders, c.paths.triggers, c.paths.environments };
     }
 
-    fn readSettingsFiles(c: *Core, a: std.mem.Allocator) ![9][]const u8 {
-        var out: [9][]const u8 = undefined;
+    fn readSettingsFiles(c: *Core, a: std.mem.Allocator) ![7][]const u8 {
+        var out: [7][]const u8 = undefined;
         for (c.settingsFiles(), 0..) |p, i| {
             out[i] = Io.Dir.cwd().readFileAlloc(c.io, p, a, .limited(1 << 20)) catch |e| switch (e) {
                 error.FileNotFound => "",
@@ -1738,8 +1742,8 @@ pub const Core = struct {
     }
 
     /// Each settings file's hash.
-    fn hashSettings(texts: [9][]const u8) [9][32]u8 {
-        var out: [9][32]u8 = undefined;
+    fn hashSettings(texts: [7][]const u8) [7][32]u8 {
+        var out: [7][32]u8 = undefined;
         for (texts, &out) |tx, *h| std.crypto.hash.sha2.Sha256.hash(tx, h, .{});
         return out;
     }
@@ -1758,34 +1762,26 @@ pub const Core = struct {
         _ = config.autoProvider(&c.cfg, .{ .anthropic = c.keyAt(a, "anthropic"), .openai = c.keyAt(a, "openai") });
         c.refreshLocalTime(util.nowSeconds(c.io));
         c.rule_list = rules.parse(a, texts[1]) catch return error.BadSettings;
-        c.briefs = config.parseBriefs(a, texts[2]) catch return error.BadSettings;
-        const tasks = config.parseTasks(a, texts[3]) catch return error.BadSettings;
-        if (try taskfiles.resolve(c.io, a, c.paths.tasks_dir, tasks) != null) return error.BadSettings;
-        c.tasks = tasks;
-        c.login_list = logins.parse(a, texts[4]) catch return error.BadSettings;
-        c.folder_list = folders_mod.parse(a, texts[6]) catch return error.BadSettings;
-        c.env_list = environments_mod.parse(a, texts[8]) catch return error.BadSettings;
+        c.login_list = logins.parse(a, texts[2]) catch return error.BadSettings;
+        c.folder_list = folders_mod.parse(a, texts[4]) catch return error.BadSettings;
+        c.env_list = environments_mod.parse(a, texts[6]) catch return error.BadSettings;
         c.env_list.sandbox_here = c.sandboxHere();
         c.copy_skip = blk: {
             var list: std.ArrayList([]const u8) = .empty;
             for (c.folder_list.sections) |sec| for (sec.skip) |pat| list.append(a, pat) catch {};
             break :blk list.items;
         };
-        // the definitions, read whole; every task's among them; then in place
+        // the definitions, read whole; then in place
         var diag: agents.Diag = .{};
         var loaded = c.defs.read(a, &diag) catch return error.BadSettings;
-        for (c.tasks) |tk| if (!loaded.has(tk.agent)) {
-            loaded.deinit();
-            return error.BadSettings;
-        };
-        // triggers.ini: its names none of the others' (R1), its runs'
-        // definitions defined
+        // triggers.ini: its runs' definitions defined, a schedule's
+        // instructions file read
         var tdiag: triggers.Diag = .{};
-        const tlist = triggers.parse(a, texts[7], .triggers, &tdiag) catch |e| {
+        const tlist = triggers.parse(a, texts[5], .triggers, &tdiag) catch |e| {
             loaded.deinit();
             return if (e == error.OutOfMemory) e else error.BadSettings;
         };
-        const bad = (nameClash(a, tlist, c.tasks, c.briefs) catch null) != null or for (tlist) |tr| {
+        const bad = for (tlist) |tr| {
             if (tr.action == .do and !loaded.has(tr.agent)) break true;
         } else false;
         if (bad) {
@@ -1803,12 +1799,24 @@ pub const Core = struct {
             return error.BadSettings;
         }
         c.trig_list = try c.routedTriggers(a, tlist);
-        c.trig_tasks = try triggers.tasksOf(a, c.trig_list);
-        c.trig_briefs = try triggers.briefsOf(a, c.trig_list);
+        c.tasks = c.tasksIn(a, c.trig_list) catch |e| {
+            loaded.deinit();
+            return if (e == error.OutOfMemory) e else error.BadSettings;
+        };
+        c.briefs = try triggers.briefsOf(a, c.trig_list);
         c.wf_defs = wr.list;
         c.wf_hash = wr.hash;
         c.defs.install(loaded);
         c.settings_hashes = hashSettings(texts);
+    }
+
+    /// The schedules of `list`, as the task code runs them, each
+    /// `do_file`'s instructions read (error.BadSettings when one can't be:
+    /// `settingsProblem` says why).
+    fn tasksIn(c: *Core, a: std.mem.Allocator, list: []const triggers.Trigger) ![]const config.Task {
+        const tasks = try triggers.tasksOf(a, list);
+        if (try taskfiles.resolve(c.io, a, c.paths.tasks_dir, tasks) != null) return error.BadSettings;
+        return tasks;
     }
 
     /// folders.ini for the gate: without a section, the whole workspace
@@ -1868,6 +1876,16 @@ pub const Core = struct {
 
     /// Re-reads the settings files; refused while anything runs.
     pub fn reload(c: *Core) ![]const u8 {
+        // briefs.ini and tasks.ini of before (one written since, or one
+        // fixed): into triggers.ini first, as no trigger is written then
+        var moved_arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer moved_arena.deinit();
+        const moved = blk: {
+            c.trig_write_mutex.lockUncancelable(c.io);
+            defer c.trig_write_mutex.unlock(c.io);
+            break :blk migrateOld(c.io, moved_arena.allocator(), c.paths) catch |e| std.fmt.allocPrint(moved_arena.allocator(), "briefs.ini and tasks.ini were not moved into triggers.ini ({s}).", .{@errorName(e)}) catch "briefs.ini and tasks.ini were not moved into triggers.ini.";
+        };
+        if (moved.len > 0) c.log.write(.config, false, .{ .event = "moved into triggers.ini", .why = moved }) catch {};
         // nothing may start while the settings are replaced: the scheduler
         // waits on settings_mutex, the chat worker on queue_mutex
         c.settings_mutex.lockUncancelable(c.io);
@@ -1880,14 +1898,12 @@ pub const Core = struct {
         var fresh: std.heap.ArenaAllocator = .init(c.gpa);
         const saved_cfg = c.cfg;
         const saved_rules = c.rule_list;
-        const saved_briefs = c.briefs;
-        const saved_tasks = c.tasks;
         const saved_logins = c.login_list;
         const saved_folders = c.folder_list;
         const saved_envs = c.env_list;
         const saved_skip = c.copy_skip;
         const saved_hashes = c.settings_hashes;
-        const saved_trig = .{ c.trig_list, c.trig_tasks, c.trig_briefs };
+        const saved_trig = .{ c.trig_list, c.tasks, c.briefs };
         const saved_wf = .{ c.wf_defs, c.wf_hash };
         // the values masked now, a secret stored since start too
         const secrets = c.masks.snapshot(fresh.allocator()) catch c.secret_list;
@@ -1895,14 +1911,12 @@ pub const Core = struct {
             fresh.deinit();
             c.cfg = saved_cfg;
             c.rule_list = saved_rules;
-            c.briefs = saved_briefs;
-            c.tasks = saved_tasks;
             c.login_list = saved_logins;
             c.folder_list = saved_folders;
             c.env_list = saved_envs;
             c.copy_skip = saved_skip;
             c.settings_hashes = saved_hashes;
-            c.trig_list, c.trig_tasks, c.trig_briefs = saved_trig;
+            c.trig_list, c.tasks, c.briefs = saved_trig;
             c.wf_defs, c.wf_hash = saved_wf;
             return c.settingsErrorReply();
         };
@@ -1914,14 +1928,12 @@ pub const Core = struct {
             fresh.deinit();
             c.cfg = saved_cfg;
             c.rule_list = saved_rules;
-            c.briefs = saved_briefs;
-            c.tasks = saved_tasks;
             c.login_list = saved_logins;
             c.folder_list = saved_folders;
             c.env_list = saved_envs;
             c.copy_skip = saved_skip;
             c.settings_hashes = saved_hashes;
-            c.trig_list, c.trig_tasks, c.trig_briefs = saved_trig;
+            c.trig_list, c.tasks, c.briefs = saved_trig;
             c.wf_defs, c.wf_hash = saved_wf;
             return "The model url in config.ini is not valid; nothing changed.";
         }
@@ -1964,7 +1976,7 @@ pub const Core = struct {
         // the voice agent's address or token changed: it starts again
         if (std.mem.eql(u8, c.role, "run")) c.startVoiceAgent();
         const note = c.settingsNote();
-        if (note.len > 0) return std.fmt.bufPrint(&c.reload_buf, "{s} {s}", .{ said, note }) catch said;
+        if (note.len > 0 or moved.len > 0) return std.fmt.bufPrint(&c.reload_buf, "{s}{s}{s}{s}{s}", .{ said, if (moved.len > 0) " " else "", moved, if (note.len > 0) " " else "", note }) catch said;
         return said;
     }
 
@@ -1986,7 +1998,7 @@ pub const Core = struct {
     /// The answer to a /reload the settings files refused, naming the file
     /// and line (in `problem_buf`).
     fn settingsErrorReply(c: *Core) []const u8 {
-        const generic = "The settings files have an error; nothing changed. Check config.ini, rules, briefs.ini, tasks.ini, triggers.ini, logins.ini, mcp.ini, folders.ini, environments.ini, agents/ and workflows/.";
+        const generic = "The settings files have an error; nothing changed. Check config.ini, rules, triggers.ini, logins.ini, mcp.ini, folders.ini, environments.ini, agents/ and workflows/.";
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         const secrets = c.masks.snapshot(arena.allocator()) catch c.secret_list;
@@ -2418,7 +2430,7 @@ pub const Core = struct {
     /// Said at every start where an install has routines and their
     /// sandbox can't be made (`harness doctor` says the same).
     fn sandboxMissingLine(c: *Core) void {
-        if (c.tasks.len == 0 and c.trig_list.len == 0 and c.wf_list.items.len == 0) return;
+        if (c.trig_list.len == 0 and c.wf_list.items.len == 0) return;
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         const line = (sandboxMissing(c.io, arena.allocator(), c.env_list) catch return) orelse return;
@@ -7892,11 +7904,9 @@ pub const Core = struct {
         c.noteUrgent();
         // posts that did not get through go again when their wait is over
         c.resendDue(now_s);
-        for (c.briefs) |b| c.briefIfDue(b, now_s, false);
-        // a brief of triggers.ini can be paused (/trigger pause)
-        for (c.trig_briefs) |b| c.briefIfDue(b, now_s, true);
+        // triggers.ini's briefs and schedules (/trigger pause holds one)
+        for (c.briefs) |b| c.briefIfDue(b, now_s);
         for (c.tasks) |tk| c.taskIfDue(tk, now_s);
-        for (c.trig_tasks) |tk| c.taskIfDue(tk, now_s);
         // a trigger's queued events: its action, in a background slot
         for (c.trig_list) |tr| if (tr.isEvent()) c.triggerIfReady(tr, now_s);
         // workflow instances due: their steps, in background slots
@@ -7906,16 +7916,16 @@ pub const Core = struct {
     }
 
     /// Starts brief `b` if it is due at `now_s` and has not run today.
-    fn briefIfDue(c: *Core, b: config.Brief, now_s: i64, pausable: bool) void {
+    fn briefIfDue(c: *Core, b: config.Brief, now_s: i64) void {
         if (c.localMinutes(now_s) < b.at_minutes) return;
-        if (pausable and c.isPaused(b.name)) return;
+        if (c.isPaused(b.name)) return;
         const key = keyFor("brief", b.name);
         if ((c.getRan(key.slice()) orelse -1) >= c.localDay(now_s)) return;
         if (c.waitsToBeSent(key.slice())) return;
         _ = c.startBackground(.{ .brief = b }, key.slice(), now_s);
     }
 
-    /// Starts task `tk` (or a schedule of triggers.ini) if it is due at `now_s`.
+    /// Starts schedule `tk` if it is due at `now_s`.
     fn taskIfDue(c: *Core, tk: config.Task, now_s: i64) void {
         const today = c.localDay(now_s);
         const key = keyFor("task", tk.name);
@@ -8187,7 +8197,7 @@ pub const Core = struct {
         // a schedule for one day has run: its section goes (it would only
         // sit in triggers.ini, never due again)
         // (its own run, by the scheduler: /trigger run tries it and keeps it)
-        if (job == .task and job.task.on_day != null and job.task.in_triggers and std.mem.startsWith(u8, key, "task:")) c.oneDayRan(job.task.name);
+        if (job == .task and job.task.on_day != null and std.mem.startsWith(u8, key, "task:")) c.oneDayRan(job.task.name);
     }
 
     /// Takes the section of schedule `name` out of triggers.ini when it is
@@ -8614,8 +8624,8 @@ pub const Core = struct {
     }
 
     /// Applies `text` as triggers.ini at once (the file was written with
-    /// it): read, checked beside tasks.ini, briefs.ini and the definitions,
-    /// then swapped in under settings_mutex (R5). Null when it applied;
+    /// it): read, checked beside the definitions and tasks/, then swapped
+    /// in under settings_mutex (R5). Null when it applied;
     /// else why not (in `a`), and nothing changed.
     fn applyTriggers(c: *Core, a: std.mem.Allocator, text: []const u8) !?[]const u8 {
         var fresh: std.heap.ArenaAllocator = .init(c.gpa);
@@ -8631,19 +8641,19 @@ pub const Core = struct {
         };
         c.settings_mutex.lockUncancelable(c.io);
         defer c.settings_mutex.unlock(c.io);
-        if (try nameClash(a, list, c.tasks, c.briefs)) |why| return why;
         for (list) |tr| if (tr.action == .do and !c.defs.has(tr.agent)) return try undefinedAgent(a, tr);
         const routed = try c.routedTriggers(fa, list);
         const tasks = try triggers.tasksOf(fa, routed);
+        if (try taskfiles.resolve(c.io, a, c.paths.tasks_dir, tasks)) |why| return why;
         const briefs = try triggers.briefsOf(fa, routed);
         c.trig_arena.deinit();
         c.trig_arena = fresh;
         kept = true;
         c.trig_list = routed;
-        c.trig_tasks = tasks;
-        c.trig_briefs = briefs;
+        c.tasks = tasks;
+        c.briefs = briefs;
         // the watcher takes triggers.ini as it is now
-        std.crypto.hash.sha2.Sha256.hash(text, &c.settings_hashes[7], .{});
+        std.crypto.hash.sha2.Sha256.hash(text, &c.settings_hashes[5], .{});
         c.syncTrigInfo();
         c.noteUrgent();
         return null;
@@ -8751,16 +8761,11 @@ pub const Core = struct {
         return .{ .name = tr.name, .reading = try triggers.reading(a, tr, c.checkModel()), .section = std.mem.trim(u8, text, " \t\r\n") };
     }
 
-    /// Where a name is used already, across the three files; null: free.
+    /// Where a name is used already; null: free.
     fn nameTaken(c: *Core, name: []const u8) ?[]const u8 {
-        {
-            c.settings_mutex.lockUncancelable(c.io);
-            defer c.settings_mutex.unlock(c.io);
-            if (c.findTrigger(name) != null) return "a trigger in triggers.ini";
-        }
-        for (c.tasks) |tk| if (std.mem.eql(u8, tk.name, name)) return "a task in tasks.ini";
-        for (c.briefs) |b| if (std.mem.eql(u8, b.name, name)) return "a brief in briefs.ini";
-        return null;
+        c.settings_mutex.lockUncancelable(c.io);
+        defer c.settings_mutex.unlock(c.io);
+        return if (c.findTrigger(name) != null) "a trigger in triggers.ini" else null;
     }
 
     /// Whether `server/tool` is a money tool of a server that runs.
@@ -8832,6 +8837,7 @@ pub const Core = struct {
     }
 
     fn actionText(a: std.mem.Allocator, tr: triggers.Trigger) ![]const u8 {
+        if (tr.kind == .brief) return std.fmt.allocPrint(a, "a brief of {d} topic{s}", .{ tr.topics.len, if (tr.topics.len == 1) "" else "s" });
         return switch (tr.action) {
             .do => std.fmt.allocPrint(a, "a run of {s}", .{tr.agent}),
             .say => "says a line",
@@ -8840,9 +8846,7 @@ pub const Core = struct {
         };
     }
 
-    /// `/triggers`: a line each, triggers.ini's first, then tasks.ini's
-    /// tasks and briefs.ini's briefs (an old name the rule can't hold
-    /// marked, R1).
+    /// `/triggers`: a line each.
     fn triggersText(c: *Core, a: std.mem.Allocator) ![]const u8 {
         var out: std.ArrayList(u8) = .empty;
         {
@@ -8863,17 +8867,7 @@ pub const Core = struct {
                 try out.append(a, '\n');
             }
         }
-        const rename = "; rename it to name it in rules and grants";
-        for (c.tasks) |tk| {
-            try out.print(a, "{s} (schedule, tasks.ini): {s}, a run of {s}", .{ tk.name, try whenText(a, if (tk.every_minutes) |m| m * 60 else null, tk.at_minutes, tk.days), tk.agent });
-            if (c.isPaused(tk.name)) try out.appendSlice(a, "; paused");
-            if (!triggers.validName(tk.name)) try out.appendSlice(a, rename);
-            try out.append(a, '\n');
-        }
-        for (c.briefs) |b| {
-            try out.print(a, "{s} (brief, briefs.ini): at {d:0>2}:{d:0>2}{s}\n", .{ b.name, b.at_minutes / 60, b.at_minutes % 60, if (triggers.validName(b.name)) "" else rename });
-        }
-        if (out.items.len == 0) return "No triggers, tasks or briefs. Add a trigger with /trigger add and its section on the next lines (README: Triggers).";
+        if (out.items.len == 0) return "No triggers. Add one with /trigger add and its section on the next lines (README: Triggers).";
         return out.items;
     }
 
@@ -8968,13 +8962,13 @@ pub const Core = struct {
         defer c.settings_mutex.unlock(c.io);
         const started = switch (tr.kind) {
             .schedule => blk: {
-                const tk = for (c.trig_tasks) |x| {
+                const tk = for (c.tasks) |x| {
                     if (eql(u8, x.name, name)) break x;
                 } else return "It is gone.";
                 break :blk c.startBackground(.{ .task = tk }, keyFor("task-now", name).slice(), now_s);
             },
             .brief => blk: {
-                const b = for (c.trig_briefs) |x| {
+                const b = for (c.briefs) |x| {
                     if (eql(u8, x.name, name)) break x;
                 } else return "It is gone.";
                 break :blk c.startBackground(.{ .brief = b }, keyFor("brief-now", name).slice(), now_s);
@@ -9095,16 +9089,13 @@ pub const Core = struct {
     /// queued, here; a schedule or brief of triggers.ini runs now. A line
     /// for the terminal.
     pub fn runTriggerHere(c: *Core, a: std.mem.Allocator, name: []const u8) ![]const u8 {
-        const tr = (try c.triggerCopy(a, name)) orelse {
-            for (c.tasks) |tk| if (std.mem.eql(u8, tk.name, name)) return std.fmt.allocPrint(a, "{s} is a task of tasks.ini: harness task run {s}", .{ name, name });
-            return std.fmt.allocPrint(a, "No trigger called {s} in triggers.ini.", .{name});
-        };
+        const tr = (try c.triggerCopy(a, name)) orelse return std.fmt.allocPrint(a, "No trigger called {s} in triggers.ini.", .{name});
         switch (tr.kind) {
-            .schedule => for (c.trig_tasks) |tk| if (std.mem.eql(u8, tk.name, name)) {
+            .schedule => for (c.tasks) |tk| if (std.mem.eql(u8, tk.name, name)) {
                 _ = try c.runTask(try tk.clone(a));
                 return "";
             },
-            .brief => for (c.trig_briefs) |b| if (std.mem.eql(u8, b.name, name)) {
+            .brief => for (c.briefs) |b| if (std.mem.eql(u8, b.name, name)) {
                 _ = try c.runBrief(try b.clone(a));
                 return "";
             },
@@ -9710,11 +9701,7 @@ pub const Core = struct {
         const list = triggers.parse(a, text, .triggers, &d) catch return try triggers.lineProblem(a, "triggers.ini", text, d);
         const tr = for (list) |x| {
             if (std.mem.eql(u8, x.name, name)) break x;
-        } else {
-            for (c.tasks) |tk| if (std.mem.eql(u8, tk.name, name)) return try std.fmt.allocPrint(a, "{s} is a task of tasks.ini: /task rm {s}", .{ name, name });
-            for (c.briefs) |b| if (std.mem.eql(u8, b.name, name)) return try std.fmt.allocPrint(a, "{s} is a brief of briefs.ini: change briefs.ini, then /reload", .{name});
-            return try std.fmt.allocPrint(a, "No trigger called {s} in triggers.ini.", .{name});
-        };
+        } else return try std.fmt.allocPrint(a, "No trigger called {s} in triggers.ini.", .{name});
         const new = try withoutLines(a, text, tr.first, tr.last);
         try util.writeReplace(c.io, c.paths.triggers, new);
         if (try c.applyTriggers(a, new)) |why| {
@@ -15808,6 +15795,8 @@ pub const Core = struct {
         }
         if (eql(u8, cmd, "/topics")) {
             var out: std.ArrayList(u8) = .empty;
+            c.settings_mutex.lockUncancelable(c.io);
+            defer c.settings_mutex.unlock(c.io);
             for (c.briefs) |b| {
                 try out.print(a, "{s} at {d:0>2}:{d:0>2}\n", .{ b.name, b.at_minutes / 60, b.at_minutes % 60 });
                 for (b.topics) |tp| try out.print(a, "  {s}\n", .{try config.formatTopic(a, tp)});
@@ -15816,13 +15805,13 @@ pub const Core = struct {
         }
         if (eql(u8, cmd, "/topic")) return c.topicCommand(a, rest);
         if (eql(u8, cmd, "/brief")) {
+            c.settings_mutex.lockUncancelable(c.io);
+            defer c.settings_mutex.unlock(c.io);
             if (c.briefs.len == 0) return "No briefs set up.";
             const b = for (c.briefs) |b| {
                 if (rest.len == 0 or eql(u8, b.name, rest)) break b;
             } else return "No brief with that name.";
             const key = keyFor("brief-now", b.name);
-            c.settings_mutex.lockUncancelable(c.io);
-            defer c.settings_mutex.unlock(c.io);
             return switch (c.startBackground(.{ .brief = b }, key.slice(), c.now())) {
                 .started => "Collecting.",
                 .already_running => "That brief is being collected already.",
@@ -15833,9 +15822,12 @@ pub const Core = struct {
         }
         if (eql(u8, cmd, "/tasks")) {
             var out: std.ArrayList(u8) = .empty;
+            c.settings_mutex.lockUncancelable(c.io);
+            defer c.settings_mutex.unlock(c.io);
             for (c.tasks) |tk| {
                 if (tk.every_minutes) |e| try out.print(a, "{s}: every {d}m", .{ tk.name, e }) else try out.print(a, "{s}: at {d:0>2}:{d:0>2}", .{ tk.name, tk.at_minutes.? / 60, tk.at_minutes.? % 60 });
-                try out.print(a, "{s}\n  {s}\n", .{ if (c.isPaused(tk.name)) " (paused)" else "", tk.do });
+                const what = if (tk.say.len > 0) tk.say else if (tk.start.len > 0) try std.fmt.allocPrint(a, "starts workflow {s}", .{tk.start}) else tk.do;
+                try out.print(a, "{s}\n  {s}\n", .{ if (c.isPaused(tk.name)) " (paused)" else "", util.cut(what, 200) });
             }
             return if (out.items.len > 0) out.items else "No scheduled tasks. Add one with /task add NAME | every 15m | instruction";
         }
@@ -16041,7 +16033,7 @@ pub const Core = struct {
                 defer c.convs.mutex.unlock(c.io);
                 for (c.convs.items.items) |e| if (std.mem.eql(u8, e.agent, d.name)) try used.append(a, try a.dupe(u8, e.name));
             }
-            for (c.tasks) |tk| if (std.mem.eql(u8, tk.agent, d.name)) try used.append(a, try std.fmt.allocPrint(a, "task {s}", .{tk.name}));
+            for (c.tasks) |tk| if (std.mem.eql(u8, tk.agent, d.name)) try used.append(a, try std.fmt.allocPrint(a, "schedule {s}", .{tk.name}));
             if (used.items.len > 0) try out.print(a, "answers in {s}", .{try std.mem.join(a, ", ", used.items)}) else try out.appendSlice(a, "not picked anywhere");
             if (d.saved.len > 0)
                 try out.print(a, "; saved by {s}", .{d.saved})
@@ -16383,7 +16375,7 @@ pub const Core = struct {
         for (agents.builtins) |b| if (std.mem.eql(u8, b.name, name)) return "main and helper are harness's own: edit agents/main.md or agents/helper.md to change one.";
         if (!c.defs.has(name)) return std.fmt.allocPrint(a, "No definition called {s}.", .{name});
         for (c.tasks) |tk| if (std.mem.eql(u8, tk.agent, name))
-            return std.fmt.allocPrint(a, "Task {s} uses {s}; change its agent = line in tasks.ini first.", .{ tk.name, name });
+            return std.fmt.allocPrint(a, "Schedule {s} uses {s}; change its agent = line in triggers.ini first.", .{ tk.name, name });
         c.defs.remove(name) catch |e| return std.fmt.allocPrint(a, "Not removed: {s}.", .{@errorName(e)});
         try c.log.write(.agent, false, .{ .event = "removed", .name = name, .by = "owner" });
         const back = blk: {
@@ -16853,7 +16845,7 @@ pub const Core = struct {
             c.env_list = list;
             c.env_list.sandbox_here = c.sandboxHere();
             // the watcher takes environments.ini as it is now
-            std.crypto.hash.sha2.Sha256.hash(new, &c.settings_hashes[8], .{});
+            std.crypto.hash.sha2.Sha256.hash(new, &c.settings_hashes[6], .{});
         }
         const e = list.find(name).?;
         try c.log.write(.env, false, .{
@@ -19170,28 +19162,61 @@ pub const Core = struct {
         return "";
     }
 
+    /// `/topic add|rm`: a topic line of triggers.ini's first brief (a
+    /// `[morning]` brief made for the first), applied at once.
     fn topicCommand(c: *Core, a: std.mem.Allocator, rest: []const u8) ![]const u8 {
-        const old = Io.Dir.cwd().readFileAlloc(c.io, c.paths.briefs, a, .limited(1 << 20)) catch "";
+        // the briefs as they are now, by their sections' lines
+        const Brief = struct { name: []const u8, last: usize, topics: []const config.Topic };
         if (std.mem.startsWith(u8, rest, "add ")) {
             const topic = config.parseTopic(a, rest[4..]) catch return "Use /topic add NAME | feed URL | search: words";
             const line = try config.formatTopic(a, topic);
-            const text = if (c.briefs.len == 0)
-                try std.fmt.allocPrint(a, "{s}\n[morning]\nat = 07:00\n{s}\n", .{ old, line })
+            c.trig_write_mutex.lockUncancelable(c.io);
+            defer c.trig_write_mutex.unlock(c.io);
+            const old = Io.Dir.cwd().readFileAlloc(c.io, c.paths.triggers, a, .limited(1 << 20)) catch "";
+            const first: ?Brief = blk: {
+                c.settings_mutex.lockUncancelable(c.io);
+                defer c.settings_mutex.unlock(c.io);
+                for (c.trig_list) |tr| if (tr.kind == .brief) break :blk .{ .name = try a.dupe(u8, tr.name), .last = tr.last, .topics = &.{} };
+                break :blk null;
+            };
+            const text = if (first) |b|
+                try insertAfterLine(a, old, b.last, line)
             else
-                try insertInSection(a, old, c.briefs[0].name, line);
-            const r = try c.rewriteSettings(c.paths.briefs, text);
+                try std.fmt.allocPrint(a, "{s}{s}[morning]\nat = 07:00\n{s}\n", .{ std.mem.trimEnd(u8, old, " \t\r\n"), if (std.mem.trim(u8, old, " \t\r\n").len > 0) "\n\n" else "", line });
+            try util.writeReplace(c.io, c.paths.triggers, text);
+            if (try c.applyTriggers(a, text)) |why| {
+                util.writeReplace(c.io, c.paths.triggers, old) catch {};
+                return why;
+            }
             try c.log.write(.config, false, .{ .event = "topic added", .line = line });
-            return if (r.len > 0) r else std.fmt.allocPrint(a, "Added to the {s} brief: {s}", .{ if (c.briefs.len > 0) c.briefs[0].name else "morning", topic.name });
+            return std.fmt.allocPrint(a, "Added to the {s} brief: {s}", .{ if (first) |b| b.name else "morning", topic.name });
         }
         if (std.mem.startsWith(u8, rest, "rm ")) {
             const name = std.mem.trim(u8, rest[3..], " ");
+            const owner: ?Brief = blk: {
+                c.settings_mutex.lockUncancelable(c.io);
+                defer c.settings_mutex.unlock(c.io);
+                for (c.trig_list) |tr| if (tr.kind == .brief) for (tr.topics) |tp| if (std.mem.eql(u8, tp.name, name))
+                    break :blk .{ .name = try a.dupe(u8, tr.name), .last = tr.last, .topics = (try tr.clone(a)).topics };
+                break :blk null;
+            };
+            const b = owner orelse return "No topic with that name.";
+            // its brief's only topic: the brief goes with it
+            if (b.topics.len == 1) {
+                if (try c.removeTrigger(a, b.name, "owner")) |why| return why;
+                try c.log.write(.config, false, .{ .event = "topic removed", .name = name });
+                return std.fmt.allocPrint(a, "Removed, and the brief {s} with it (it had no other topic).", .{b.name});
+            }
+            c.trig_write_mutex.lockUncancelable(c.io);
+            defer c.trig_write_mutex.unlock(c.io);
+            const old = Io.Dir.cwd().readFileAlloc(c.io, c.paths.triggers, a, .limited(1 << 20)) catch "";
             var out: std.ArrayList(u8) = .empty;
             var found = false;
             var it = std.mem.splitScalar(u8, old, '\n');
             var first = true;
             while (it.next()) |line| {
-                const tl = std.mem.trim(u8, line, " \t");
-                if (std.mem.startsWith(u8, tl, "topic")) {
+                const tl = std.mem.trim(u8, line, " \t\r");
+                if (!found and std.mem.startsWith(u8, tl, "topic")) {
                     if (std.mem.indexOfScalar(u8, tl, '=')) |eq| {
                         const tp = config.parseTopic(a, tl[eq + 1 ..]) catch null;
                         if (tp != null and std.mem.eql(u8, tp.?.name, name)) {
@@ -19205,15 +19230,20 @@ pub const Core = struct {
                 try out.appendSlice(a, line);
             }
             if (!found) return "No topic with that name.";
-            const r = try c.rewriteSettings(c.paths.briefs, out.items);
+            try util.writeReplace(c.io, c.paths.triggers, out.items);
+            if (try c.applyTriggers(a, out.items)) |why| {
+                util.writeReplace(c.io, c.paths.triggers, old) catch {};
+                return why;
+            }
             try c.log.write(.config, false, .{ .event = "topic removed", .name = name });
-            return if (r.len > 0) r else "Removed.";
+            return "Removed.";
         }
         return "Use /topic add NAME | feed URL | search: words, or /topic rm NAME.";
     }
 
+    /// `/task add|rm|resume`: a schedule of triggers.ini, as /trigger
+    /// add and rm would write it.
     fn taskCommand(c: *Core, a: std.mem.Allocator, rest: []const u8) ![]const u8 {
-        const old = Io.Dir.cwd().readFileAlloc(c.io, c.paths.tasks, a, .limited(1 << 20)) catch "";
         if (std.mem.startsWith(u8, rest, "add ")) {
             var parts = std.mem.splitScalar(u8, rest[4..], '|');
             const name = std.mem.trim(u8, parts.next() orelse "", " ");
@@ -19226,19 +19256,20 @@ pub const Core = struct {
                 try std.fmt.allocPrint(a, "at = {s}", .{std.mem.trim(u8, when[3..], " ")})
             else
                 return "Say when: every 15m, or at 07:00.";
-            for (c.tasks) |tk| if (std.mem.eql(u8, tk.name, name)) return "A task with that name exists.";
-            const text = try std.fmt.allocPrint(a, "{s}\n[{s}]\n{s}\ndo = {s}\n", .{ old, name, when_line, std.mem.replaceOwned(u8, a, do, "\n", " ") catch do });
-            _ = config.parseTasks(a, text) catch return "That task is not valid (every is at least 5m; at is HH:MM).";
-            const r = try c.rewriteSettings(c.paths.tasks, text);
+            const section = try std.fmt.allocPrint(a, "[{s}]\n{s}\ndo = {s}", .{ name, when_line, std.mem.replaceOwned(u8, a, do, "\n", " ") catch do });
+            const checked = try c.checkSection(a, section);
+            if (checked.why) |why| return why;
+            if (try c.addTrigger(a, checked.section, .{ .mark = "", .by = "owner", .agent = "", .item = 0 })) |why| return why;
             try c.log.write(.config, false, .{ .event = "task added", .name = name });
-            return if (r.len > 0) r else "Added.";
+            return std.fmt.allocPrint(a, "Added {s} to triggers.ini: {s}", .{ checked.name, checked.reading });
         }
         if (std.mem.startsWith(u8, rest, "rm ")) {
             const name = std.mem.trim(u8, rest[3..], " ");
-            const text = removeSection(a, old, name) catch return "No task with that name.";
-            const r = try c.rewriteSettings(c.paths.tasks, text);
+            const tr = (try c.triggerCopy(a, name)) orelse return "No task with that name.";
+            if (tr.kind != .schedule) return std.fmt.allocPrint(a, "{s} is a {s} trigger: /trigger rm {s}", .{ name, @tagName(tr.kind), name });
+            if (try c.removeTrigger(a, name, "owner")) |why| return why;
             try c.log.write(.config, false, .{ .event = "task removed", .name = name });
-            return if (r.len > 0) r else "Removed.";
+            return "Removed.";
         }
         if (std.mem.startsWith(u8, rest, "resume ")) {
             const name = std.mem.trim(u8, rest[7..], " ");
@@ -20447,33 +20478,20 @@ fn firstLine(s: []const u8) []const u8 {
     return s[0 .. std.mem.indexOfScalar(u8, s, '\n') orelse s.len];
 }
 
-/// Adds `line` at the end of section `name` in INI `text`.
-fn insertInSection(a: std.mem.Allocator, text: []const u8, name: []const u8, line: []const u8) ![]u8 {
+/// `text` with `line` after its line `n` (1-based).
+fn insertAfterLine(a: std.mem.Allocator, text: []const u8, n: usize, line: []const u8) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     var it = std.mem.splitScalar(u8, text, '\n');
-    var in_section = false;
-    var done = false;
-    var first = true;
+    var i: usize = 0;
     while (it.next()) |l| {
-        const tl = std.mem.trim(u8, l, " \t\r");
-        if (tl.len > 0 and tl[0] == '[') {
-            if (in_section and !done) {
-                try out.print(a, "{s}{s}", .{ if (first) "" else "\n", line });
-                first = false;
-                done = true;
-            }
-            in_section = std.mem.eql(u8, std.mem.trim(u8, tl[1 .. tl.len - 1], " "), name);
-        }
-        if (!first) try out.append(a, '\n');
-        first = false;
+        i += 1;
+        if (i > 1) try out.append(a, '\n');
         try out.appendSlice(a, l);
-    }
-    if (!done) {
-        while (out.items.len > 0 and out.items[out.items.len - 1] == '\n') out.items.len -= 1;
-        try out.print(a, "\n{s}\n", .{line});
+        if (i == n) try out.print(a, "\n{s}", .{line});
     }
     return out.items;
 }
+
 
 /// `s` as one word for a POSIX shell: in single quotes, a quote as '\''.
 fn shQuote(a: std.mem.Allocator, s: []const u8) ![]const u8 {
@@ -20496,6 +20514,83 @@ fn upgradeMainFile(io: Io, p: Paths) void {
     const text = Io.Dir.cwd().readFile(io, path, &tb) catch return;
     const now = agents.upgradeMain(text) orelse return;
     util.writeReplace(io, path, now) catch {};
+}
+
+/// briefs.ini and tasks.ini of before, read once: their sections are
+/// appended to triggers.ini and each file is kept as NAME.migrated (a
+/// free name: .migrated-2 …). A file that doesn't read stays as it is and
+/// runs nothing until it is fixed; the next start or /reload moves it.
+/// What was done or not, for the owner ("": nothing to do). Not while
+/// triggers.ini doesn't read (its error is said as the settings' error).
+pub fn migrateOld(io: Io, a: std.mem.Allocator, p: Paths) ![]const u8 {
+    var said: std.ArrayList(u8) = .empty;
+    const olds = [_]struct { path: []const u8, file: triggers.File }{ .{ .path = p.briefs, .file = .briefs }, .{ .path = p.tasks, .file = .tasks } };
+    for (olds) |o| {
+        const name = o.file.fileName();
+        const old = Io.Dir.cwd().readFileAlloc(io, o.path, a, .limited(1 << 20)) catch |e| switch (e) {
+            error.FileNotFound => continue,
+            else => {
+                try said.print(a, "{s} can't be read ({s}): it was not moved into triggers.ini, and runs nothing. ", .{ name, @errorName(e) });
+                continue;
+            },
+        };
+        const trig = Io.Dir.cwd().readFileAlloc(io, p.triggers, a, .limited(1 << 20)) catch |e| switch (e) {
+            error.FileNotFound => "",
+            else => return e,
+        };
+        var d: triggers.Diag = .{};
+        const have = triggers.parse(a, trig, .triggers, &d) catch |e| switch (e) {
+            error.OutOfMemory => return e,
+            error.BadTrigger => return said.items,
+        };
+        var taken: std.ArrayList([]const u8) = .empty;
+        for (have) |tr| try taken.append(a, tr.name);
+        d = .{};
+        const m = triggers.migrate(a, old, o.file, taken.items, &d) catch |e| switch (e) {
+            error.OutOfMemory => return e,
+            error.BadTrigger => {
+                try said.print(a, "{s}: it was not moved into triggers.ini, and runs nothing until that line is fixed (then /reload). ", .{try triggers.lineProblem(a, name, old, d)});
+                continue;
+            },
+        };
+        const kept = try freeKeep(io, a, o.path);
+        var new: std.ArrayList(u8) = .empty;
+        if (m.text.len > 0) {
+            try new.appendSlice(a, std.mem.trimEnd(u8, trig, " \t\r\n"));
+            if (new.items.len > 0) try new.append(a, '\n');
+            try new.print(a, "\n; from {s} (kept as {s})\n", .{ name, std.fs.path.basename(kept) });
+
+            try new.appendSlice(a, m.text);
+            // what was written reads, or nothing is changed
+            d = .{};
+            _ = triggers.parse(a, new.items, .triggers, &d) catch |e| switch (e) {
+                error.OutOfMemory => return e,
+                error.BadTrigger => {
+                    try said.print(a, "{s} was not moved into triggers.ini ({s}), and runs nothing. ", .{ name, d.why });
+                    continue;
+                },
+            };
+            try util.writeReplace(io, p.triggers, new.items);
+        }
+        Io.Dir.cwd().rename(o.path, Io.Dir.cwd(), kept, io) catch |e| {
+            // as it was: the next start moves it again
+            if (m.text.len > 0) util.writeReplace(io, p.triggers, trig) catch {};
+            try said.print(a, "{s} could not be renamed ({s}): it was not moved into triggers.ini, and runs nothing. ", .{ name, @errorName(e) });
+            continue;
+        };
+        if (m.text.len > 0) try said.print(a, "{s} is in triggers.ini now (the old file kept as {s}). ", .{ name, std.fs.path.basename(kept) });
+        for (m.renamed) |r| try said.print(a, "{s}. ", .{r});
+    }
+    return std.mem.trimEnd(u8, said.items, " ");
+}
+
+/// `path`.migrated, or the first of .migrated-2 … that is not there.
+fn freeKeep(io: Io, a: std.mem.Allocator, path: []const u8) ![]const u8 {
+    var n: u32 = 1;
+    while (true) : (n += 1) {
+        const p = if (n == 1) try std.fmt.allocPrint(a, "{s}.migrated", .{path}) else try std.fmt.allocPrint(a, "{s}.migrated-{d}", .{ path, n });
+        Io.Dir.cwd().access(io, p, .{}) catch return p;
+    }
 }
 
 pub fn guardedFiles(p: Paths) [7][]const u8 {
@@ -20521,8 +20616,6 @@ pub fn settingsProblemWith(io: Io, a: std.mem.Allocator, p: Paths, secrets: []co
     inline for (.{
         .{ p.config, config.parse },
         .{ p.rules, rules.parse },
-        .{ p.briefs, config.parseBriefs },
-        .{ p.tasks, config.parseTasks },
         .{ p.logins, logins.parse },
         .{ p.folders, folders_mod.parse },
         .{ p.environments, environments_mod.parse },
@@ -20534,27 +20627,29 @@ pub fn settingsProblemWith(io: Io, a: std.mem.Allocator, p: Paths, secrets: []co
         if (try parseProblem(a, std.fs.path.basename(item[0]), text, item[1])) |why| return why;
     }
     if (try agents.problem(io, a, p.agents)) |why| return why;
-    // every task's agent is a definition
     var set: agents.Set = .init(a, io, p.agents, "");
     var diag: agents.Diag = .{};
     var loaded = set.read(a, &diag) catch return null;
     defer loaded.deinit();
-    const tasks_text = Io.Dir.cwd().readFileAlloc(io, p.tasks, a, .limited(1 << 20)) catch "";
-    var no_tasks: [0]config.Task = .{};
-    const tasks = config.parseTasks(a, tasks_text) catch no_tasks[0..];
-    if (try taskfiles.resolve(io, a, p.tasks_dir, tasks)) |why| return why;
-    for (tasks) |tk| if (!loaded.has(tk.agent))
-        return try std.fmt.allocPrint(a, "tasks.ini: task {s} names agent {s}, which is not defined (no agents/{s}.md)", .{ tk.name, tk.agent, tk.agent });
-    // triggers.ini: a line that does not read, a name taken, a definition missing
+    // triggers.ini: a line that does not read, a definition missing, a
+    // schedule's instructions file that can't be read
     const trig_text = Io.Dir.cwd().readFileAlloc(io, p.triggers, a, .limited(1 << 20)) catch "";
     if (try triggers.problem(a, trig_text)) |why| return why;
     var tdiag: triggers.Diag = .{};
     const tlist = triggers.parse(a, trig_text, .triggers, &tdiag) catch return null;
-    const briefs_text = Io.Dir.cwd().readFileAlloc(io, p.briefs, a, .limited(1 << 20)) catch "";
-    if (try nameClash(a, tlist, tasks, config.parseBriefs(a, briefs_text) catch &.{})) |why| return why;
     for (tlist) |tr| if (tr.action == .do and !loaded.has(tr.agent)) return try undefinedAgent(a, tr);
+    if (try taskfiles.resolve(io, a, p.tasks_dir, try triggers.tasksOf(a, tlist))) |why| return why;
     const wr = try readWorkflows(io, a, p.workflows, .{ .triggers = tlist, .agent = loadedHas, .agent_ctx = &loaded }, secrets);
     if (wr.why) |why| return why;
+    // an old briefs.ini or tasks.ini that was not moved (it doesn't read)
+    for ([_][]const u8{ p.briefs, p.tasks }, [_]triggers.File{ .briefs, .tasks }) |path, file| {
+        const old = Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 20)) catch continue;
+        var od: triggers.Diag = .{};
+        _ = triggers.parse(a, old, file, &od) catch |e| switch (e) {
+            error.OutOfMemory => return e,
+            error.BadTrigger => return try std.fmt.allocPrint(a, "{s}: it was not moved into triggers.ini, and runs nothing until that line is fixed", .{try triggers.lineProblem(a, file.fileName(), old, od)}),
+        };
+    }
     return null;
 }
 
@@ -20674,16 +20769,6 @@ fn hashWorkflows(io: Io, a: std.mem.Allocator, dir: []const u8) [32]u8 {
         h.update("\x00");
     }
     return h.finalResult();
-}
-
-/// Why triggers.ini's sections can't stand beside tasks.ini and
-/// briefs.ini: a name of theirs (R1); null when none is.
-fn nameClash(a: std.mem.Allocator, list: []const triggers.Trigger, tasks: []const config.Task, briefs: []const config.Brief) !?[]const u8 {
-    for (list) |tr| {
-        for (tasks) |tk| if (!tk.in_triggers and std.mem.eql(u8, tk.name, tr.name)) return try std.fmt.allocPrint(a, "triggers.ini: the name {s} is a task in tasks.ini", .{tr.name});
-        for (briefs) |b| if (std.mem.eql(u8, b.name, tr.name)) return try std.fmt.allocPrint(a, "triggers.ini: the name {s} is a brief in briefs.ini", .{tr.name});
-    }
-    return null;
 }
 
 /// "triggers.ini: trigger NAME names agent X, which is not defined".
@@ -22338,8 +22423,10 @@ test "a_task_posts_to_its_conversation_with_its_name_in_front" {
     // a brief with `to` posts there the same way
     try addTopic(&f, "news", 5020);
     try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/z.xml", .data = "<rss><channel><item><title>New thing</title><link>https://z.org/1</link></item></channel></rss>" });
+    // (an old briefs.ini, written now: /reload moves it beside the task)
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.briefs, .data = try std.fmt.allocPrint(a, "[morning]\nat = 00:00\nto = news\ntopic = Zig | {s}/page/z.xml\n", .{try f.e.url()}) });
-    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    try t.expectEqualStrings("Settings reloaded. briefs.ini is in triggers.ini now (the old file kept as briefs.ini.migrated-2).", try f.core.reload());
+    try t.expectEqual(1, f.core.tasks.len);
     try f.e.script(2, model.textReply("Zig: New thing (https://z.org/1)"));
     f.core.tick();
     try f.rec.waitIn("news", "[morning] Zig: New thing (https://z.org/1)");
@@ -22536,8 +22623,8 @@ test "a_task_with_do_file_runs_its_file" {
     defer f.deinit();
     const a = f.e.arena.allocator();
     // a task whose instructions are their own file: a missing one is a settings problem
-    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.tasks, .data = "[brief]\nat = 23:59\ndo_file = brief.md\n" });
-    try t.expect(std.mem.indexOf(u8, try f.core.reload(), "task brief names tasks/brief.md, which can't be read") != null);
+    try writeTriggers(&f, "[brief]\nat = 23:59\ndo_file = brief.md\n");
+    try t.expect(std.mem.indexOf(u8, try f.core.reload(), "triggers.ini: schedule brief names tasks/brief.md, which can't be read") != null);
     try Io.Dir.cwd().createDirPath(t.io, f.core.paths.tasks_dir);
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.core.paths.tasks_dir, "brief.md" }), .data = "Check the feeds ; then the inbox #now\n\nSecond paragraph, whole." });
     _ = try f.core.reload();
@@ -23758,7 +23845,7 @@ test "missed_brief_runs_once_on_start" {
     try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/z.xml", .data = "<rss><channel><item><title>New thing</title><link>https://z.org/1</link></item></channel></rss>" });
     // due at midnight: already past whenever the test runs
     const bt = try std.fmt.allocPrint(f.e.arena.allocator(), "[morning]\nat = 00:00\ntopic = Zig | {s}/page/z.xml\n", .{try f.e.url()});
-    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.briefs, .data = bt });
+    try writeTriggers(&f, bt);
     _ = try f.core.reload();
     try f.e.script(1, model.textReply("Zig: New thing (https://z.org/1)"));
     f.core.tick();
@@ -23787,7 +23874,7 @@ test "config_change_needs_reload" {
     try t.expectEqual(99, f.core.cfg.limits.steps_per_turn);
 }
 
-test "topic_add_writes_briefs_ini_and_logs" {
+test "topic_add_writes_triggers_ini_and_logs" {
     var f: Fix = undefined;
     try f.init("", "", "");
     defer f.deinit();
@@ -24021,9 +24108,10 @@ fn waitLog(f: *Fix, needle: []const u8) !void {
 fn dueBrief(f: *Fix, items: []const u8) !void {
     const a = f.e.arena.allocator();
     try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/z.xml", .data = try std.fmt.allocPrint(a, "<rss><channel>{s}</channel></rss>", .{items}) });
-    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.briefs, .data = try std.fmt.allocPrint(a, "[morning]\nat = 00:00\ntopic = Zig | {s}/page/z.xml\n", .{try f.e.url()}) });
+    try writeTriggers(f, try std.fmt.allocPrint(a, "[morning]\nat = 00:00\ntopic = Zig | {s}/page/z.xml\n", .{try f.e.url()}));
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
 }
+
 
 /// How many page and feed requests the stand-in has answered.
 fn pageRequests(f: *Fix) usize {
@@ -24192,7 +24280,7 @@ test "brief_command_says_when_it_could_not_start" {
     const a = f.e.arena.allocator();
     try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/z.xml", .data = "<rss><channel><item><title>New thing</title><link>https://z.org/1</link></item></channel></rss>" });
     const url = try f.e.url();
-    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.briefs, .data = try std.fmt.allocPrint(a, "[morning]\nat = 07:00\ntopic = Zig | {s}/page/z.xml\n[evening]\nat = 19:00\ntopic = Zig | {s}/page/z.xml\n", .{ url, url }) });
+    try writeTriggers(&f, try std.fmt.allocPrint(a, "[morning]\nat = 07:00\ntopic = Zig | {s}/page/z.xml\n[evening]\nat = 19:00\ntopic = Zig | {s}/page/z.xml\n", .{ url, url }));
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
     const slow = comptime "{\"delay_ms\":1000," ++ model.textReply("Zig: New thing (https://z.org/1)")[1..];
     try f.e.script(1, slow);
@@ -26120,9 +26208,10 @@ fn addDefinition(f: *Fix, name: []const u8, text: []const u8) !void {
     try t.expectEqualStrings("Settings reloaded.", said);
 }
 
-/// Writes tasks.ini and reloads; returns what /reload said.
+/// Writes triggers.ini (schedules, as tasks.ini held them) and reloads;
+/// returns what /reload said.
 fn setTasks(f: *Fix, text: []const u8) ![]const u8 {
-    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.tasks, .data = text });
+    try writeTriggers(f, text);
     return f.core.reload();
 }
 
@@ -26242,7 +26331,7 @@ test "a_task_runs_its_definition" {
     try t.expect(std.mem.indexOf(u8, try logText(&f), "\"run\":\"task watch\",\"by\":\"schedule:watch\",\"agent\":\"researcher\"") != null);
     // a task that names no definition: the settings are refused, saying which
     const said = try setTasks(&f, "[watch]\nevery = 5m\nagent = nobody\ndo = Look.\n");
-    try t.expect(std.mem.indexOf(u8, said, "tasks.ini: task watch names agent nobody, which is not defined") != null);
+    try t.expect(std.mem.indexOf(u8, said, "triggers.ini: trigger watch names agent nobody, which is not defined") != null);
 }
 
 test "agents_lists_and_rm_keeps_a_version" {
@@ -26265,7 +26354,7 @@ test "agents_lists_and_rm_keeps_a_version" {
     try f.rec.waitFor("main and helper are harness's own");
     try t.expectEqualStrings("Settings reloaded.", try setTasks(&f, "[watch]\nevery = 5m\nagent = researcher\ndo = Look.\n"));
     try f.core.handleText("/agent rm researcher");
-    try f.rec.waitFor("Task watch uses researcher");
+    try f.rec.waitFor("Schedule watch uses researcher");
     try t.expectEqualStrings("Settings reloaded.", try setTasks(&f, ""));
     try f.core.handleText("/agent researcher");
     try f.core.handleText("/agent rm researcher");
@@ -26798,27 +26887,53 @@ test "a_bad_triggers_ini_line_is_named_and_nothing_changes" {
     try t.expectEqualStrings("zig", f.core.trig_list[0].name);
 }
 
-test "names_are_unique_across_the_three_files" {
+test "old_briefs_and_tasks_ini_move_into_triggers_ini_once" {
     var f: Fix = undefined;
-    try f.init("", "[morning]\ntopic = Zig | https://z.org/f\n", "[check]\nevery = 5m\ndo = Check.\n[morning]\nat = 07:00\ndo = Wake up.\n");
+    // a task and a brief of one name, as 0.3 allowed; a name the rule
+    // can't hold; a comment after a space
+    try f.init("", "[morning]\ntopic = Zig | https://z.org/f\n[Evening News]\nat = 19:00\ntopic = Zag | https://z.org/g\n", "[check]\nevery = 5m\ndo = Check. ; quickly\n[morning]\nat = 07:00\ndo = Wake up.\n");
     defer f.deinit();
-    // a task and a brief of one name, as 0.3 allowed, still load
-    try t.expectEqual(2, f.core.tasks.len);
-    try t.expectEqual(1, f.core.briefs.len);
-    try writeTriggers(&f, "[check]\nsearch = zig\n");
-    const said = try f.core.reload();
-    if (std.mem.indexOf(u8, said, "triggers.ini: the name check is a task in tasks.ini") == null) {
-        std.debug.print("got: {s}\n", .{said});
-        return error.TestUnexpectedResult;
-    }
-    try t.expectEqual(0, f.core.trig_list.len);
-    try writeTriggers(&f, "[zig]\nsearch = zig\nagent = nobody\ndo = Look.\n");
-    try t.expect(std.mem.indexOf(u8, try f.core.reload(), "triggers.ini: trigger zig names agent nobody, which is not defined (no agents/nobody.md)") != null);
-    try t.expectEqual(0, f.core.trig_list.len);
-    // at once too
     const a = f.e.arena.allocator();
-    try t.expect(std.mem.indexOf(u8, (try f.core.applyTriggers(a, "[morning]\nsearch = zig\n")).?, "the name morning is a task in tasks.ini") != null);
-    try t.expectEqual(0, f.core.trig_list.len);
+    try t.expectEqualStrings("briefs.ini is in triggers.ini now (the old file kept as briefs.ini.migrated). [Evening News] of briefs.ini is [evening-news] now. tasks.ini is in triggers.ini now (the old file kept as tasks.ini.migrated). [morning] of tasks.ini is [morning-2] now.", f.core.migrated);
+    try t.expectEqual(2, f.core.tasks.len);
+    try t.expectEqual(2, f.core.briefs.len);
+    try t.expectEqual(4, f.core.trig_list.len);
+    try t.expectEqualStrings("Check.", f.core.tasks[0].do);
+    try t.expectEqualStrings("morning-2", f.core.tasks[1].name);
+    try t.expectEqualStrings("evening-news", f.core.briefs[1].name);
+    try t.expectEqual(19 * 60, f.core.briefs[1].at_minutes);
+    // the old files kept whole, beside; the init's comments left in triggers.ini
+    try expectHas(try Io.Dir.cwd().readFileAlloc(t.io, try std.fmt.allocPrint(a, "{s}.migrated", .{f.core.paths.tasks}), a, .unlimited), "do = Check. ; quickly");
+    try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, f.core.paths.tasks, .{}));
+    const text = try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.triggers, a, .unlimited);
+    try t.expect(std.mem.startsWith(u8, text, "; Triggers"));
+    try expectHas(text, "; from tasks.ini (kept as tasks.ini.migrated)\n\n[check]\nevery = 5m\ndo = Check.\n");
+    // once: a reload moves nothing again
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    try t.expectEqual(4, f.core.trig_list.len);
+    // one that doesn't read stays, runs nothing, and is named until fixed
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.tasks, .data = "[x]\nevery = 1m\ndo = y\n" });
+    const said = try f.core.reload();
+    try expectHas(said, "Settings reloaded. tasks.ini line 2 has an error: every = 1m");
+    try expectHas(said, "it was not moved into triggers.ini, and runs nothing until that line is fixed (then /reload).");
+    try t.expectEqual(4, f.core.trig_list.len);
+    try expectHas((try settingsProblem(t.io, a, f.core.paths)).?, "tasks.ini line 2 has an error");
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.tasks, .data = "[x]\nevery = 10m\ndo = y\n" });
+    try t.expectEqualStrings("Settings reloaded. tasks.ini is in triggers.ini now (the old file kept as tasks.ini.migrated-2).", try f.core.reload());
+    try t.expectEqual(3, f.core.tasks.len);
+    try t.expectEqual(null, try settingsProblem(t.io, a, f.core.paths));
+    // the short commands write triggers.ini too
+    try t.expectEqualStrings("Removed.", try f.core.command(a, "/task rm x"));
+    try t.expectEqual(2, f.core.tasks.len);
+    try expectHas(try f.core.command(a, "/task add Bad Name | every 15m | y"), "a name takes 1 to 64 of a-z");
+    try expectHas(try f.core.command(a, "/task add disk | every 15m | Check the disk."), "Added disk to triggers.ini: ");
+    try t.expectEqual(3, f.core.tasks.len);
+    try expectHas(try f.core.command(a, "/task rm zig"), "No task with that name.");
+    try t.expectEqualStrings("Added to the morning brief: Rust", try f.core.command(a, "/topic add Rust | https://r.org/f"));
+    try t.expectEqual(2, f.core.briefs[0].topics.len);
+    try t.expectEqualStrings("Removed.", try f.core.command(a, "/topic rm Rust"));
+    try t.expectEqualStrings("Removed, and the brief morning with it (it had no other topic).", try f.core.command(a, "/topic rm Zig"));
+    try t.expectEqual(1, f.core.briefs.len);
 }
 
 test "triggers_ini_is_guarded_watched_and_applied_on_reload" {
@@ -26889,15 +27004,15 @@ test "triggers_ini_and_environments_ini_are_read_and_watched_side_by_side" {
     try t.expect(std.mem.indexOf(u8, try f.core.command(a, "/envs"), "workspace ro") != null);
 }
 
-test "old_task_and_brief_files_run_as_before_beside_triggers" {
+test "an_old_task_runs_as_before_beside_a_schedule" {
     var f: Fix = undefined;
     try f.init("", "", "[check]\nevery = 5m\ndo = Check the price.\n");
     defer f.deinit();
-    // a schedule of triggers.ini that says a fixed line: no model call
-    try writeTriggers(&f, "[water]\nevery = 5m\nsay = Drink water.\n");
+    // a schedule that says a fixed line: no model call
+    try writeTriggers(&f, "[check]\nevery = 5m\ndo = Check the price.\n[water]\nevery = 5m\nsay = Drink water.\n");
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
-    try t.expectEqual(1, f.core.tasks.len);
-    try t.expectEqual(1, f.core.trig_tasks.len);
+    try t.expectEqual(2, f.core.tasks.len);
+
     try f.e.script(1, model.textReply("Price is flat."));
     const t0 = util.nowSeconds(t.io);
     f.core.fixed_now = t0;
@@ -27479,7 +27594,7 @@ test "trigger_commands_list_show_add_pause_resume_rm" {
     }
     try t.expectEqual(0, f.rec.count("BUTTONS"));
     const list = try f.core.command(a, "/triggers");
-    for ([_][]const u8{ "zig (search, triggers.ini): every 6 h, says a line; 0 queued", "check (schedule, tasks.ini): every 5 min, a run of main", "Morning News (brief, briefs.ini): at 07:00; rename it to name it in rules and grants" }) |needle|
+    for ([_][]const u8{ "zig (search, triggers.ini): every 6 h, says a line; 0 queued", "check (schedule, triggers.ini): every 5 min, a run of main", "morning-news (brief, triggers.ini): at 07:00, a brief of 1 topic" }) |needle|
         if (std.mem.indexOf(u8, list, needle) == null) {
             std.debug.print("no {s} in:\n{s}\n", .{ needle, list });
             return error.TestUnexpectedResult;
@@ -27491,10 +27606,10 @@ test "trigger_commands_list_show_add_pause_resume_rm" {
     try t.expectEqualStrings("paused by the owner", stateOf(&f, "zig").paused);
     try t.expectEqualStrings("Resumed zig.", try f.core.command(a, "/trigger resume zig"));
     try t.expectEqualStrings("", stateOf(&f, "zig").paused);
-    try t.expect(std.mem.indexOf(u8, try f.core.command(a, "/trigger rm check"), "/task rm check") != null);
+    try t.expectEqualStrings("Removed check.", try f.core.command(a, "/trigger rm check"));
     try t.expect(std.mem.indexOf(u8, try f.core.command(a, "/trigger add\n[x]\nfeed = ftp://x\n"), "line 2 has an error: feed = ftp://x") != null);
     try t.expectEqualStrings("Removed zig.", try f.core.command(a, "/trigger rm zig"));
-    try t.expectEqual(0, f.core.trig_list.len);
+    try t.expectEqual(1, f.core.trig_list.len);
     try t.expectEqualStrings("No trigger called zig.", try f.core.command(a, "/trigger zig"));
 }
 
@@ -29680,12 +29795,12 @@ fn quietDay() i64 {
     return (@divFloor(util.nowSeconds(t.io), 86400) + 1) * 86400;
 }
 
-/// The schedule of triggers.ini or task called `name`.
+/// The schedule of triggers.ini called `name`.
 fn taskNamed(c: *Core, name: []const u8) !config.Task {
     for (c.tasks) |tk| if (std.mem.eql(u8, tk.name, name)) return tk;
-    for (c.trig_tasks) |tk| if (std.mem.eql(u8, tk.name, name)) return tk;
     return error.TestUnexpectedResult;
 }
+
 
 const quiet_tasks = "[nightly]\nat = 23:59\ndo = Check the backups.\n[broken]\nat = 23:59\ndo = Check the router.\n";
 
@@ -39182,8 +39297,7 @@ const Helpers = struct {
         {
             c.settings_mutex.lockUncancelable(c.io);
             defer c.settings_mutex.unlock(c.io);
-            for (c.tasks) |tk| if (eql(u8, tk.agent, name)) return "a task names it";
-            for (c.trig_tasks) |tk| if (eql(u8, tk.agent, name)) return "a trigger names it";
+            for (c.tasks) |tk| if (eql(u8, tk.agent, name)) return "a trigger names it";
             for (c.trig_list) |tr| if (eql(u8, tr.agent, name)) return "a trigger names it";
             for (c.wf_defs) |w| {
                 if (eql(u8, w.agent, name)) return "a workflow names it";
@@ -40521,8 +40635,7 @@ test "each_of_these_asks" {
         switch (case) {
             .marked, .tool, .mcp, .model, .shared, .environment, .limits, .main_itself => {},
             .task => {
-                try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.tasks, .data = "[look]\nevery = 1h\ndo = Look around.\nagent = researcher\n" });
-                try t.expectEqualStrings("Settings reloaded.", try reloadIdle(&f));
+                try setTriggers(&f, "[look]\nevery = 1h\ndo = Look around.\nagent = researcher\n");
             },
             .trigger => try setTriggers(&f, "[look]\nevery = 1h\ndo = Look around.\nagent = researcher\n"),
             .step => try setWorkflow(&f, "look", "workflow look\nstep a\ndo Look around.\nagent researcher\n"),

@@ -73,7 +73,7 @@ const usage =
     \\  brief [NAME]               collect and print a brief now
     \\  task run NAME              run a scheduled task now and print its answer
     \\  trigger list | test NAME | run NAME
-    \\                             the triggers (triggers.ini, tasks, briefs); a poll
+    \\                             the triggers (triggers.ini); a poll
     \\                             now that keeps nothing; a poll now and its action
     \\  trigger add CARD [--yes]   a website's card (a file or an https link): one
     \\                             triggers.ini section, shown first; what it reads
@@ -412,6 +412,8 @@ const App = struct {
         } else |_| {}
         c.writeStatus() catch {};
         if (c.zone_unread) complain("note: {s}", .{core_mod.zone_unread_line});
+        if (c.migrated.len > 0) complain("note: {s}", .{c.migrated});
+
         // Ctrl-C and kill end it the way /stop and close do (from here on,
         // so a slow start of the MCP servers can be ended too)
         catchSignals();
@@ -1685,7 +1687,7 @@ fn briefCmd(app: *App, args: []const []const u8) !Exit {
     defer c.close();
     var tc: TermChan = .{ .io = app.io };
     if (c.briefs.len == 0) {
-        complain("no briefs in briefs.ini", .{});
+        complain("no briefs in triggers.ini", .{});
         return .failed;
     }
     const b = for (c.briefs) |b| {
@@ -1708,15 +1710,11 @@ fn taskCmd(app: *App, args: []const []const u8) !Exit {
     const c = try app.open(.task);
     defer c.close();
     var tc: TermChan = .{ .io = app.io };
+    // a schedule of triggers.ini (as harness trigger run runs it)
     const tk = for (c.tasks) |tk| {
         if (eql(tk.name, args[1])) break tk;
     } else {
-        // the agent's own schedules are in triggers.ini (its trigger tool)
-        for (c.trig_tasks) |tk| if (eql(tk.name, args[1])) {
-            complain("{s} is a schedule in triggers.ini: harness trigger run {s}", .{ args[1], args[1] });
-            return .failed;
-        };
-        complain("no task called {s}", .{args[1]});
+        complain("no schedule called {s} in triggers.ini", .{args[1]});
         return .failed;
     };
     tc.home = tk.to;

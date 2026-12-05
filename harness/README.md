@@ -419,10 +419,8 @@ copy carries them. With `HARNESS_STORE=DIR` they are files in DIR.
 |---|---|
 | `config.ini` | models and providers, search, Telegram, limits, memory switches, the inbox, triggers, Home Assistant's voice agent |
 | `rules` | gate rules |
-| `briefs.ini` | briefs and their topics |
-| `tasks.ini` | scheduled tasks |
-| `tasks/` | a task's instructions in a file of their own (`do_file = NAME.md`); writable by you alone, like `workflows/` |
-| `triggers.ini` | triggers: feeds, searches, pages, folders, MCP sources, schedules of their own (see Triggers) |
+| `triggers.ini` | what runs by itself: schedules, briefs, feeds, searches, pages, folders, MCP sources (see Triggers) |
+| `tasks/` | a schedule's instructions in a file of their own (`do_file = NAME.md`); writable by you alone, like `workflows/` |
 | `workflows/` | workflows, one file each (`NAME.wf`, see Workflows) |
 | `mcp.ini` | MCP servers (optional) |
 | `folders.ini` | roles on workspace folders: who may read, write and start commands there, their variables, snapshots (see Folders) |
@@ -574,7 +572,7 @@ File rules and grants see the path inside the workspace: `./notes/a`,
 and on macOS and Windows so does `Notes/A`. A file outside the workspace
 is matched only by a rule naming an absolute or `~` path. A grant covers
 a command's first words (see below), the exact path or MCP tool, or a
-host in any letter case. A `deny` rule applies to briefs.ini sources too.
+host in any letter case. A `deny` rule applies to triggers.ini's sources too.
 
 A `*` in a `shell` allow line never stands for what joins or redirects
 commands (`;`, `&`, `|`, a backquote, `$`, `<`, `>`, a line break):
@@ -1111,10 +1109,10 @@ them, up to `[limits] concurrent_runs` turns at once.
   given back in the calls' order. Anything asked, anything that writes,
   and every call of an answer that has a `send` in it run one after
   another, in order.
-- **Tasks and briefs** post to `to = NAME` in tasks.ini and briefs.ini
-  (default `main`; a name that is no conversation yet opens that topic at
-  its first post), with their name in front (`[btc-watch]`). Tasks get
-  `send` too.
+- **Schedules and briefs** post to `to = NAME` in their triggers.ini
+  section (default `main`; a name that is no conversation yet opens that
+  topic at its first post), with their name in front (`[btc-watch]`).
+  Schedules' runs get `send` too.
 - **Where things go.** A command's reply goes where you sent it; settings
   notices and the log warning at start to `main`; questions and memory
   notices to the run's conversation. The agent is told its conversation
@@ -3780,9 +3778,9 @@ into the prompt; a `recall` the definition lists still searches memory.
   one of them fresh. `/ask NAME text` sends one message to NAME here; its
   answer comes marked `[NAME]`. A conversation's messages still take
   turns, whatever their definition.
-- **Tasks.** `agent = NAME` in a task of tasks.ini runs it as NAME
-  (default `main`); a task naming no definition stops the settings from
-  loading, naming it.
+- **Schedules.** `agent = NAME` in a schedule or trigger of triggers.ini
+  runs it as NAME (default `main`); one naming no definition stops the
+  settings from loading, naming it.
 - **`agent_save`.** The agent may propose a new definition or a change to
   its own (never another's; `main` also those it saved itself, see Helpers
   main manages) with the whole file. Harness reads it first:
@@ -4714,7 +4712,7 @@ for the plan alone. With neither and no terminal, it exits 2.
 | `mcp_servers` | `mcp.ini` sections. In `env`, a secret value or a `${VAR}` is `secret =`, a plain value `env =`; a bearer token is `token =`; `auth: oauth` is `login = oauth`. A secret in the command, an argument or the url (a key, a `.env` value, a password in an address) comes over commented out and masked, with its `harness secret add` line. A server with excluded tools, or `include: []`, comes over commented out until you add deny rules; an include list is yours to turn into rules |
 
 Everything else is a checklist under Not imported, one line each, for
-you to set up by hand: scheduled jobs (as tasks, see Scheduled tasks),
+you to set up by hand: scheduled jobs (as schedules, see Triggers),
 `SOUL.md` (in `persona.md`), the model and providers, `approvals.deny`
 and `command_allowlist` (as rules, see The gate), the Telegram bot (one
 bot can't serve two agents: make a new one), conversations, external
@@ -4933,65 +4931,29 @@ Butler:  Ola's birthday is in a week, on Saturday 28 November (turns 37).
 Commands: `/people`, `/person NAME`; `harness people list | show NAME |
 import FILE.vcf` (with `harness run` stopped, as `harness memory`).
 
-## Briefs
+## Triggers
+
+`triggers.ini` is the one place for what runs by itself: at a time (a
+schedule), as a brief, or when something outside is new (a feed, a
+search, a page or a value on it, a workspace folder, an MCP server). An
+event trigger starts a run, says a line or starts a workflow for what
+passes its filters. A `briefs.ini` or `tasks.ini` of an older harness is
+read once, at start or `/reload`: its sections are appended to
+triggers.ini (a name the rule below can't hold, or one in use, gets a
+free one, and you are told which), and the file is kept as
+`briefs.ini.migrated`. One that doesn't read stays where it is and runs
+nothing; `/reload` and `harness doctor` name its line until it is fixed.
 
 ```ini
 [morning]
 at = 07:00
 topic = Zig | https://ziglang.org/news/index.xml | search: zig release
-```
-
-At the time (in `utc_offset`), harness fetches the feeds (RSS and Atom)
-and searches, drops links they gave before (a link is forgotten 60 days
-after they last gave it), and only if something is new asks the model
-once to write the brief, a link on every line. At most 15 new items per
-topic go in; the brief says how many more there were, and those are not
-sent later. A quiet day costs no model call. A feed's redirect is
-followed on its own host, to another host only with an `allow fetch` rule
-or a grant. A brief missed while harness was down runs when it starts. A
-brief or task whose message does not get through is sent again as it was
-written after 5 minutes, then 10, 20 … up to 2 hours; nothing is fetched,
-written or run again for it, and it does not run again until it is
-delivered or you drop it. It is kept in `state/inbox` (see Inbox), so a
-restart does not lose it. `/brief` sends one now; `/topic add` and
-`/topic rm` change the topics from chat.
-
-## Scheduled tasks
-
-```ini
-[btc-watch]
-every = 15m
-do = Check the BTC price and tell me if it moved more than 3% since the last check.
 
 [weekly-review]
 at = 18:00
 days = fri
 do = Summarise what you did for me this week.
-```
 
-Each run is the agent (or the definition `agent = NAME` names) with a
-fresh short conversation and the same gate (with `ask` as Deny). Its answer is posted to its `to` (`main` unless
-it names another conversation) unless it is `NOTHING`; calls skipped for
-want of approval are listed either way ("Skipped (needs approval): shell:
-df -h (item 45)"), each an item you can allow for that task (see Inbox). A task whose model budget is spent (a 402
-from its provider) is paused until `/task resume NAME`. `/tasks`,
-`/task add NAME | every 15m | instruction` (a new name follows the rule of
-Triggers' names), `/task rm NAME`. Instructions that one `do =` line
-can't hold (several lines, ` ;` or ` #`) go in a file: `do_file =
-NAME.md` reads `tasks/NAME.md` whole; harness doesn't start while others
-can write that folder or its files. An edit to such a file takes
-`/reload`.
-
-## Triggers
-
-A trigger watches something outside: a feed, a search, a page or a value
-on it, a workspace folder, an MCP server. When it finds something new that
-passes its filters, it starts a run, says a line, or (once workflows exist)
-starts a workflow. Tasks and briefs are two kinds of trigger: `tasks.ini`
-and `briefs.ini` work as before, and `triggers.ini` holds the other kinds,
-and schedules and briefs of its own.
-
-```ini
 [btc]
 page = https://api.coinbase.com/v2/prices/BTC-USD/spot
 json = data.amount
@@ -5022,7 +4984,7 @@ only after a 3% move. A section's keys give its kind:
 | page | `page = URL`, with `json = PATH` for a value | text, removed, value, change, move | 1h (5m) |
 | file | `file = FOLDER/PATTERN` | path, change, size | 1m (30s) |
 | mcp | `mcp = SERVER/TOOL {json}` (`key = FIELD`), or `SERVER resource URI` | an item's fields, or text | 15m (1m) |
-| schedule | `every` or `at` alone (`at` with `days`, or with `on = DATE` for one day), with `do`, `say` or `start` | none | as tasks (5m) |
+| schedule | `every` or `at` alone (`at` with `days`, or with `on = DATE` for one day), with `do` (or `do_file`), `say` or `start` | none | (5m) |
 | brief | `topic` lines | none | daily at `at` |
 
 - **Sources.** A feed or search gives an event per link not seen before
@@ -5041,8 +5003,16 @@ only after a 3% move. A section's keys give its kind:
   again as soon as its server says it changed. A first poll only marks
   what is there.
 - **Schedules.** A section with no source runs at a time: `at = 07:00`
-  every day or on `days = mon, tue, …`, or `every = 15m`, as a task of
-  tasks.ini does. `on = 2026-11-28` with `at` is that one day alone, for a
+  every day or on `days = mon, tue, …`, or `every = 15m`. A `do` run is
+  the agent (or `agent = NAME`) with a fresh short conversation, nobody
+  watching: its answer is posted unless it is `NOTHING`, and calls skipped
+  for want of approval are listed either way ("Skipped (needs approval):
+  shell: df -h (item 45)"), each an item you can allow for that schedule
+  (see Inbox). One whose model budget is spent (a 402) is paused until
+  `/task resume NAME`. Instructions one `do =` line can't hold (several
+  lines, ` ;` or ` #`) go in a file: `do_file = NAME.md` reads
+  `tasks/NAME.md` whole (harness doesn't start while others can write that
+  folder or its files; an edit takes `/reload`). `on = 2026-11-28` with `at` is that one day alone, for a
   reminder: it runs once, at its time or the first moment after it that
   harness is up, and its section is then taken out of triggers.ini
   (`/trigger run` tries it and keeps it; a reminder that could not be
@@ -5052,6 +5022,16 @@ only after a 3% move. A section's keys give its kind:
   8:00, the weather", "remind me tomorrow at 10:00 to call the dentist"),
   and you approve the section. A new schedule whose time today has passed
   runs once right away, as a missed one does.
+- **Briefs.** At `at` (default 07:00) harness fetches the `topic` lines'
+  feeds (RSS and Atom) and searches, drops links they gave before (60
+  days), and only if something is new asks the model once to write the
+  brief, a link on every line; at most 15 new items a topic go in, the
+  rest counted. A quiet day costs no model call. A brief missed while
+  harness was down runs when it starts. A brief or schedule whose message
+  does not get through is sent again as it was written after 5 minutes,
+  then 10, 20 … up to 2 hours, kept in `state/inbox` (see Inbox), and
+  does not run again until it is delivered or you drop it.
+
 - **Polls** run one at a time, on one thread, with no model call, offset
   by up to a tenth of `every`; with `at = 07:00` (and `days`) once a day
   instead. A failed poll waits 2, 4, 8 … times `every` (at most 6 h, or
@@ -5111,9 +5091,10 @@ only after a 3% move. A section's keys give its kind:
   them events wait in the queue. A `say` is a message, held only by
   `sends_per_hour`. A queue of `[triggers] queue` (200) events pauses its
   trigger, and what was not queued comes after Resume.
-- **The gate.** A poll's reads are allowed as listed by you, as briefs'
-  sources are (`listed in triggers.ini`): `fetch` for feeds and pages (a
-  redirect as for briefs), `search`, `read_file FOLDER` (roles apply
+- **The gate.** A poll's and a brief's reads are allowed as listed by you
+  (`listed in triggers.ini`): `fetch` for feeds and pages (a redirect on
+  its own host; to another only with an `allow fetch` rule or a grant),
+  `search`, `read_file FOLDER` (roles apply
   first), `mcp SERVER/resources/read {"uri":…}`; a `deny` rule still
   wins. A polled MCP tool is no listed read (harness can't know it only
   reads): it needs a rule (`allow mcp github/list_issues *`) or "Allow for
@@ -5123,10 +5104,8 @@ only after a 3% move. A section's keys give its kind:
   you can allow for that trigger alone. A file trigger's run writes no
   file in the folder it watches. Money: see Money below.
 - **Names** use a-z, 0-9, `-` and `_` (up to 64), none of add, rm, pause,
-  resume, run, test, list and show, and are unique across `tasks.ini`,
-  `briefs.ini` and `triggers.ini`. An older task or brief name that breaks
-  this still works as before; `/triggers` marks it, to rename it so rules
-  and grants can name it. In `triggers.ini` only whole lines are comments:
+  resume, run, test, list and show, each once. Only whole lines are
+  comments:
   `say = PR #{number}` keeps its `#`.
 - **The `trigger` tool.** The agent may propose a trigger, the whole
   section. Harness reads it first: a line that does not read, a name in
@@ -5141,12 +5120,17 @@ only after a 3% move. A section's keys give its kind:
   the agent's turn (its reads asked like any fetch) and says what would
   start, keeping nothing; `rm` asks. It is offered only in runs you
   started from a conversation.
-- **Commands.** `/triggers` lists the triggers, tasks and briefs; `/trigger
-  NAME` shows one with harness's reading; `/trigger add` with the section
-  on the next lines adds one of yours (not asked); `/trigger rm|pause|
-  resume|run|test NAME`. `/trigger add|rm` apply at once; hand edits of
-  `triggers.ini` apply after `/reload`. On the command line: `harness
-  trigger list | test NAME | run NAME` (`run` polls now and acts here).
+- **Commands.** `/triggers` lists them; `/trigger NAME` shows one with
+  harness's reading; `/trigger add` with the section on the next lines
+  adds one of yours (not asked); `/trigger rm|pause|resume|run|test NAME`.
+  Shorter ways to the same: `/tasks`, `/task add NAME | every 15m |
+  instruction` (or `at 07:00`), `/task rm|resume NAME` for schedules;
+  `/brief [NAME]` (one now), `/topics`, `/topic add NAME | feed URL |
+  search: words` and `/topic rm NAME` for briefs. These apply at once;
+  hand edits of `triggers.ini` apply after `/reload`. On the command
+  line: `harness trigger list | test NAME | run NAME` (`run` polls now and
+  acts here), `harness brief [NAME]`, `harness task run NAME`.
+
 - **A website's card.** A site can hand you a lasting task as a card: one
   `triggers.ini` section, as a file or an https link. `harness trigger add
   CARD [--yes]` shows the card and harness's reading, and adds it on your
@@ -5401,7 +5385,7 @@ Mail and the terminal have no silent send: there they go as at any hour.
 
 - **Urgent.** A trigger with `urgent = yes` in its section (a schedule of
   `triggers.ini` too) or a workflow with `urgent yes` in its head rings:
-  a leak, an alarm. Tasks of `tasks.ini` and briefs are never urgent; a
+  a leak, an alarm. Briefs are never urgent; a
   workflow an urgent trigger starts is urgent only if it says so.
   Harness's reading of a proposed trigger or workflow says when it is
   urgent.

@@ -183,10 +183,12 @@ check "a login is added and listed" '"$H" login list | grep -qF "bot: localhost,
 printf 'leftover-pass-1\n' | "$H" secret add login-zed-password --stdin 2>/dev/null
 check "a login is not added over secrets left from an old one" '! printf "\n\n" | "$H" login add zed --site example.com --stdin 2>"$T/zed.err" && grep -qF "harness login rm zed" "$T/zed.err" && ! grep -qF "[zed]" "$HARNESS_HOME/logins.ini"'
 
-# a scheduled task, run by hand before the service starts
-printf '[check]\nevery = 5m\ndo = Check the price.\n' >"$HARNESS_HOME/tasks.ini"
+# a scheduled task of an older harness's tasks.ini, run by hand before the
+# service starts: the file moves into triggers.ini first
+printf '[check]\nevery = 5m\ndo = Check the price. ; a comment\n' >"$HARNESS_HOME/tasks.ini"
 reply "$(text_reply 'Price is flat.')"
-check "task run prints the answer" '"$H" task run check 2>/dev/null | grep -qF "[check] Price is flat."'
+check "task run prints the answer" '"$H" task run check 2>"$T/task.err" | grep -qF "[check] Price is flat."'
+check "an old tasks.ini moves into triggers.ini once, kept as tasks.ini.migrated, and it is said" '[ ! -e "$HARNESS_HOME/tasks.ini" ] && grep -qF "do = Check the price." "$HARNESS_HOME/tasks.ini.migrated" && grep -qxF "do = Check the price." "$HARNESS_HOME/triggers.ini" && grep -qxF "[check]" "$HARNESS_HOME/triggers.ini" && grep -qF "note: tasks.ini is in triggers.ini now (the old file kept as tasks.ini.migrated)." "$T/task.err"'
 check "the model got the omnigate key" 'grep -qF "\"x-api-key\":\"og-smoke-key-123\"" "$(req)"'
 # another provider: an OpenAI-format gateway that takes a bearer key
 printf 'sk-local-smoke-key-1\n' | "$H" secret add local --stdin 2>/dev/null
@@ -208,7 +210,7 @@ check "secret list names the key of a provider in use" '"$H" secret list | grep 
 reply '{"choices":[{"message":{"role":"assistant","content":"Price is up."},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}'
 check "a task runs through an OpenAI-format provider with its bearer key" '"$H" task run check 2>/dev/null | grep -qF "[check] Price is up." && grep -qF "\"target\":\"/v1/chat/completions\"" "$(req)" && grep -qF "\"Authorization\":\"Bearer sk-local-smoke-key-1\"" "$(req)" && grep -qF "\"provider\":\"local\"" "$HARNESS_HOME/log/actions.jsonl" && ! grep -qF "sk-local-smoke-key-1" "$HARNESS_HOME/log/actions.jsonl"'
 cp "$T/config.ini.saved" "$HARNESS_HOME/config.ini"
-: >"$HARNESS_HOME/tasks.ini"
+: >"$HARNESS_HOME/triggers.ini"
 
 # a brief source with one item sent before
 cat >"$S/pages/z.xml" <<'EOF'
@@ -228,8 +230,10 @@ check "harness brief collects and prints a brief" '"$H" brief evening 2>/dev/nul
 # gets the new item as data; a page's say needs no model call
 printf '<rss><channel><item><title>First</title><link>https://n.org/1</link></item></channel></rss>\n' >"$S/pages/news.xml"
 printf '{"data":{"amount":"100"}}' >"$S/pages/btc.json"
-cat >"$HARNESS_HOME/triggers.ini" <<EOF
+cat >>"$HARNESS_HOME/triggers.ini" <<EOF
+
 [news]
+
 feed = $URL/page/news.xml
 do = Tell me what is new.
 
@@ -503,6 +507,7 @@ printf '[watch]\nevery = 5m\nto = house-search\ndo = Look for new flats.\n' >>"$
 reply "$(text_reply 'Two new flats.')"
 say "/reload"
 check "a task with to = posts to its topic" 'wait_for "$OUT" "\"message_thread_id\":5012,\"text\":\"[watch] Two new flats.\"" 30'
+check "a tasks.ini written later moves on /reload, the old one kept beside the first" 'wait_for "$OUT" "tasks.ini is in triggers.ini now (the old file kept as tasks.ini.migrated-2)." && grep -qxF "[watch]" "$HARNESS_HOME/triggers.ini" && [ -f "$HARNESS_HOME/tasks.ini.migrated" ]'
 
 # an agent definition written by hand: picked for a conversation it answers
 # there with its own instructions and model; it proposes a change to itself,
@@ -1298,7 +1303,7 @@ printf 'Prefers metric units.\n\302\247\nThe key is sk-smoke-hermes-0001.\n' >"$
 printf '{"jobs":[{"id":"j1","name":"Morning","prompt":"Say good morning ; then the weather","schedule":{"kind":"cron","expr":"0 7 * * *"},"deliver":"origin"}]}\n' >"$HM/cron/jobs.json"
 check "import hermes --dry-run prints the plan and writes nothing" 'HARNESS_HOME="$HH" "$H" import hermes --from "$HM" --dry-run >"$T/imp-dry.out" 2>&1 && grep -qF "Will import" "$T/imp-dry.out" && grep -qF "Needs you" "$T/imp-dry.out" && grep -qF "Not imported" "$T/imp-dry.out" && [ ! -e "$HH/mcp.ini" ]'
 check "import hermes without a terminal or --yes exits 2" 'HARNESS_HOME="$HH" "$H" import hermes --from "$HM" </dev/null >"$T/imp-2.out" 2>&1; [ $? = 2 ] && grep -qF "add --yes" "$T/imp-2.out" && [ ! -e "$HH/mcp.ini" ]'
-check "import hermes --yes writes what maps, the rest a checklist, no key copied, harness reads it" 'HARNESS_HOME="$HH" "$H" import hermes --from "$HM" --yes >"$T/imp.out" 2>&1 && grep -qF "secret = NOTES_TOKEN:openrouter_api_key" "$HH/mcp.ini" && grep -qF -- "- 1 scheduled job (cron/jobs.json): not imported" "$T/imp.out" && grep -qF -- "- 1 deny pattern (approvals.deny): not imported" "$T/imp.out" && ! grep -qF "from Hermes" "$HH/rules" "$HH/tasks.ini" "$HH/config.ini" && grep -rqF "Prefers metric units." "$HH/memory" && ! grep -rqF "sk-smoke-hermes-0001" "$HH" && ! grep -qF "sk-smoke-hermes-0001" "$T/imp.out" && HARNESS_HOME="$HH" "$H" memory list >"$T/imp-mem.out" 2>&1 && grep -qF "Prefers metric units." "$T/imp-mem.out"'
+check "import hermes --yes writes what maps, the rest a checklist, no key copied, harness reads it" 'HARNESS_HOME="$HH" "$H" import hermes --from "$HM" --yes >"$T/imp.out" 2>&1 && grep -qF "secret = NOTES_TOKEN:openrouter_api_key" "$HH/mcp.ini" && grep -qF -- "- 1 scheduled job (cron/jobs.json): not imported" "$T/imp.out" && grep -qF -- "- 1 deny pattern (approvals.deny): not imported" "$T/imp.out" && ! grep -qF "from Hermes" "$HH/rules" "$HH/triggers.ini" "$HH/config.ini" && grep -rqF "Prefers metric units." "$HH/memory" && ! grep -rqF "sk-smoke-hermes-0001" "$HH" && ! grep -qF "sk-smoke-hermes-0001" "$T/imp.out" && HARNESS_HOME="$HH" "$H" memory list >"$T/imp-mem.out" 2>&1 && grep -qF "Prefers metric units." "$T/imp-mem.out"'
 mkdir -p "$S/repos/acme/skills/skills/hello"
 printf -- '---\nname: hello\ndescription: Say hello.\n---\nSay hello.\n' >"$S/repos/acme/skills/skills/hello/SKILL.md"
 printf 'abcdefabcdefabcdefabcdefabcdefabcdefabcd\n' >"$S/repos/acme/skills.commit"
