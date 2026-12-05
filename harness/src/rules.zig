@@ -3,7 +3,8 @@
 //! none). A line `[WHO]` (a who pattern, see who.zig) starts rules for the
 //! calls whose who it matches; lines before the first, or after `[all]`,
 //! are the shared part, for every call. `@ENV` is only for `shell`: the
-//! rule is for commands in that environment (`host` until gap 2).
+//! rule is for commands in that environment (`host`, `sandbox` or one
+//! environments.ini names).
 //!
 //! For `fetch` and `browse` a pattern is an address matched by parts (see
 //! `UrlPattern`), for `web` a host (see `HostPattern`), each against the

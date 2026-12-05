@@ -305,7 +305,8 @@ pub const Ctx = struct {
     listed: ?[]const u8 = null,
     /// Who makes the call; null: main, in a run the owner started.
     who: ?Who = null,
-    /// Where a shell command runs; `host` is the only one until gap 2.
+    /// Where a shell command runs: `host`, `sandbox` or an environment of
+    /// environments.ini.
     env: []const u8 = "host",
     /// A `send` to a conversation others read (gap 4): asked every time.
     shared: bool = false,
@@ -398,7 +399,7 @@ pub const Grants = struct {
         tool: Tool,
         key: []u8,
         expires_s: i64,
-        /// A shell grant's environment (`host` until gap 2); "" for other
+        /// A shell grant's environment (`host`, `sandbox`, ...); "" for other
         /// kinds, which run in none.
         env: []const u8 = "",
         /// Who it covers: "" any run (0.3's grants); `agent:NAME` that

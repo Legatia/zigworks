@@ -1453,7 +1453,8 @@ pub const rules_example =
     \\# app_save (an app the agent built) and env_save (an environment it
     \\# proposes) are asked every time, whatever the rules; a deny rule stops
     \\# them. Not used yet (its tool comes later): mail asks.
-    \\# A line [agent:NAME], [owner], [schedule:NAME], [trigger:NAME] or
+    \\# A line [agent:NAME], [owner], [schedule:NAME], [trigger:NAME],
+    \\# [app:NAME] (an approved app's reads and acts) or
     \\# [workflow:NAME] starts rules for those calls only (a workflow's tool
     \\# steps are [workflow:NAME]'s, not a definition's); [all] goes back to
     \\# rules for every call. shell@NAME is for commands in environment NAME

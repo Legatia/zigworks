@@ -546,8 +546,8 @@ deny  shell *
 
 Sections for `trigger:NAME` apply to a trigger's polls and runs (see
 Triggers), `[workflow:NAME]` to all steps of a workflow and
-`[workflow:NAME/STEP]` to one (see Workflows); `app:NAME` is read the same
-way and applies once apps exist. A
+`[workflow:NAME/STEP]` to one (see Workflows), and `[app:NAME]` to an
+approved app's reads and acts (see Apps). A
 task or brief whose name has a space, `:`, `/` or `*` can't be named
 exactly in a section; `[schedule]`, or a pattern with `*`, reaches it. A
 section harness can't read (`[agnet:main]`) is refused, naming its line.
@@ -2526,8 +2526,8 @@ read = owner
 A section is a folder inside the workspace, written from it (`work/shop`;
 `\` works on Windows), or `[/]` for all of it. `read`, `write` and `run`
 list who may: `owner`, `schedule:NAME`, `agent:NAME` for any definition
-(`agent:main`, `agent:helper`, `agent:researcher`; and `trigger:NAME`,
-`workflow:NAME/STEP` and `app:NAME` once those exist), a kind alone for
+(`agent:main`, `agent:helper`, `agent:researcher`), `trigger:NAME`,
+`workflow:NAME/STEP`, `app:NAME`, a kind alone for
 all its names, `*` as in rules, or `none`. A folder without a key takes the nearest folder above
 that has it; with none, that key doesn't limit. A run you or a schedule
 started passes when `owner` or its schedule is listed; otherwise its
@@ -3764,7 +3764,7 @@ Research one question at a time. Use at least two independent sources.
 | `answer_bytes` | a delegated run's answer | `[agents] answer_bytes` |
 | `parallel` | most runs of it at once (0: only the global limits) | 0 |
 | `reads_only` | MCP servers of which it gets only the tools counted as reads (mcp.ini's `reads =`), whatever `tools` names there; `*` for every server. It only takes away: it adds no tool | none |
-| `environment` | where its commands run: `host` only for now | `host` |
+| `environment` | where its commands run: `host`, `sandbox` or an environment of environments.ini (see Environments) | `[default] env` |
 
 A file is at most 8 KB, and there are at most 32 definitions, the two
 built-ins counted. A file that does not read is named with its line, and

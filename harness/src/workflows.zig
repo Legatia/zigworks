@@ -81,7 +81,8 @@ pub const Step = struct {
     on_lines: [3]usize = .{ 0, 0, 0 },
     /// Waits and inbox items; null: 7 days.
     timeout_s: ?u32 = null,
-    /// Where its commands run (`host` only for now).
+    /// Where its commands run: `env NAME` (`host`, `sandbox` or an
+    /// environment of environments.ini); "": as its run decides.
     env: []const u8 = "",
     goto: []const u8 = "",
     end: bool = false,
