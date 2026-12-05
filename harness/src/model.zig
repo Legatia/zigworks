@@ -51,7 +51,7 @@ pub const Error = error{
     /// 402: the key's budget or credits at the provider are spent. Never
     /// retried.
     BudgetSpent,
-    /// 429 twice in a row.
+    /// 429, still after every retry.
     RateLimited,
     /// 400 or 413: the request itself was refused (invalid, or too
     /// large); sent again unchanged it would be refused again.
@@ -393,8 +393,17 @@ pub const Client = struct {
     /// it is not one of `[model] model` and its like: what `failure` says
     /// to change when the provider has no such model.
     named_by: []const u8 = "",
-    /// Longest wait on a 429 (seconds).
+    /// Longest wait before a call is sent again (seconds).
     max_retry_wait: u32 = 60,
+    /// Times a call is sent again after an answer that may go through
+    /// later (408, 429, 500, 502, 503, 504, 529) or a connection that
+    /// failed before anything was sent. None in tests: there the stand-in
+    /// answers 500 to a request with no script, and a call sent again would
+    /// take the answer meant for the next one.
+    retries: u8 = if (@import("builtin").is_test) 0 else 5,
+    /// The first wait before a call is sent again (ms), doubled each time,
+    /// with up to a quarter more at random; a Retry-After is waited instead.
+    retry_ms: u32 = 1000,
     /// Longest one call may take (ms), whatever the deadline.
     call_ms: u32 = 900_000,
 
@@ -527,9 +536,8 @@ pub const Client = struct {
             .openai => try openaiBody(arena, c.model, c.tokens_field, c.max_tokens, system, messages, tools, c.cache),
             .gemini => unreachable,
         };
-        var limited = false;
-        var connect_retry = false;
-        while (true) {
+        var tries: u8 = 0;
+        while (true) : (tries += 1) {
             if (stopped(lim)) return error.Stopped;
             // past the deadline nothing is sent; before it, the answer is
             // waited for only until then
@@ -537,10 +545,10 @@ pub const Client = struct {
             // shorter than a call may take: the turn's deadline set it
             const by_deadline = lim.deadline_s > 0 and ms < c.call_ms;
             const r = c.post(arena, body, ms) catch |e| switch (e) {
-                // nothing reached the server: once more
+                // nothing reached the server: again, after a wait
                 error.ConnectFailed => {
-                    if (connect_retry) return e;
-                    connect_retry = true;
+                    if (tries >= c.retries) return e;
+                    try c.pause(c.backoff(tries, null), lim, e);
                     continue;
                 },
                 error.Timeout => return if (by_deadline) error.TimeUp else e,
@@ -567,11 +575,12 @@ pub const Client = struct {
                     c.note(r.body);
                     return error.Rejected;
                 },
-                429 => {
+                // busy or down for a moment: again, after a wait
+                408, 429, 500, 502, 503, 504, 529 => {
                     c.note(r.body);
-                    if (limited) return error.RateLimited;
-                    limited = true;
-                    try c.pause(@min(r.retry_after_s orelse 5, c.max_retry_wait), lim);
+                    const e: Error = if (r.status == 429) error.RateLimited else error.Upstream;
+                    if (tries >= c.retries) return e;
+                    try c.pause(c.backoff(tries, r.retry_after_s), lim, e);
                 },
                 else => {
                     c.note(r.body);
@@ -596,11 +605,24 @@ pub const Client = struct {
         return @intCast(@min(left, c.call_ms));
     }
 
-    /// Waits `seconds` before asking again: error.Stopped on /stop,
-    /// error.RateLimited at once when the wait would end past the deadline.
-    fn pause(c: *Client, seconds: u32, lim: Limits) Error!void {
-        const wait_ms = @as(i64, seconds) * 1000;
-        if (lim.deadline_s > 0 and nowMs(c.io) + wait_ms >= lim.deadline_s * 1000) return error.RateLimited;
+    /// The wait (ms) before try `tries` + 2: the provider's Retry-After,
+    /// else `retry_ms` doubled each try with up to a quarter more at
+    /// random; never over `max_retry_wait`.
+    fn backoff(c: *const Client, tries: u8, retry_after_s: ?u32) u32 {
+        const cap = @as(u64, c.max_retry_wait) * 1000;
+        if (retry_after_s) |s| return @intCast(@min(@as(u64, s) * 1000, cap));
+        const base = @as(u64, c.retry_ms) << @intCast(@min(tries, 20));
+        var rnd: [4]u8 = undefined;
+        c.io.random(&rnd);
+        const jitter = std.mem.readInt(u32, &rnd, .little) % (base / 4 + 1);
+        return @intCast(@min(base + jitter, cap));
+    }
+
+    /// Waits `wait_ms` before asking again: error.Stopped on /stop, `late`
+    /// at once when the wait would end past the deadline.
+    fn pause(c: *Client, wait_ms_u: u32, lim: Limits, late: Error) Error!void {
+        const wait_ms: i64 = wait_ms_u;
+        if (lim.deadline_s > 0 and nowMs(c.io) + wait_ms >= lim.deadline_s * 1000) return late;
         const until = Io.Clock.awake.now(c.io).nanoseconds + @as(i96, wait_ms) * std.time.ns_per_ms;
         while (Io.Clock.awake.now(c.io).nanoseconds < until) {
             if (stopped(lim)) return error.Stopped;
@@ -1174,7 +1196,7 @@ test "budget_spent_is_not_retried" {
     try t.expectEqualStrings("scripted error", c.lastError());
 }
 
-test "rate_limited_waits_once_then_succeeds" {
+test "rate_limited_waits_then_succeeds" {
     var e: TestEnv = undefined;
     try e.init();
     defer e.deinit();
@@ -1182,23 +1204,90 @@ test "rate_limited_waits_once_then_succeeds" {
     try e.script(2, textReply("ok now"));
     var c = try e.client();
     defer c.deinit();
+    c.retries = 5;
     const a = e.arena.allocator();
+    const start = Io.Clock.awake.now(t.io);
     const r = try c.send(a, "", &.{.{ .role = .user, .blocks = &.{.{ .text = "hi" }} }}, &.{});
     try t.expectEqualStrings("ok now", try r.text(a));
     try t.expectEqual(2, e.server.modelRequests());
+    // the Retry-After was waited
+    try t.expect(sinceMs(start) >= 900);
 }
 
-test "rate_limited_twice_gives_up" {
+test "rate_limited_past_the_retries_gives_up" {
     var e: TestEnv = undefined;
     try e.init();
     defer e.deinit();
-    try e.script(1, "{\"status\":429,\"retry_after\":1}");
-    try e.script(2, "{\"status\":429,\"retry_after\":1}");
-    try e.script(3, textReply("too late"));
+    try e.script(1, "{\"status\":429}");
+    try e.script(2, "{\"status\":429}");
+    try e.script(3, "{\"status\":429}");
+    try e.script(4, textReply("too late"));
     var c = try e.client();
     defer c.deinit();
+    c.retries = 2;
+    c.retry_ms = 10;
     try t.expectError(error.RateLimited, c.send(e.arena.allocator(), "", &.{.{ .role = .user, .blocks = &.{.{ .text = "hi" }} }}, &.{}));
-    try t.expectEqual(2, e.server.modelRequests());
+    try t.expectEqual(3, e.server.modelRequests());
+}
+
+test "a_busy_or_failing_provider_is_asked_again_with_growing_waits" {
+    var e: TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    const a = e.arena.allocator();
+    var c = try e.client();
+    defer c.deinit();
+    c.retries = 5;
+    c.retry_ms = 20;
+    // each of these goes through on a later try
+    var n: u32 = 0;
+    for ([_][]const u8{ "408", "500", "502", "503", "504", "529" }) |st| {
+        n += 1;
+        try e.script(n, try std.fmt.allocPrint(a, "{{\"status\":{s}}}", .{st}));
+        n += 1;
+        try e.script(n, try std.fmt.allocPrint(a, "{{\"status\":{s}}}", .{st}));
+        n += 1;
+        try e.script(n, textReply("through"));
+        const r = try c.send(a, "", hi, &.{});
+        try t.expectEqualStrings("through", try r.text(a));
+        try t.expectEqual(n, e.server.modelRequests());
+    }
+    // 20 ms, then 40 ms (and up to a quarter more), then 80: never past max_retry_wait
+    for (0..20) |_| {
+        const w0 = c.backoff(0, null);
+        const w1 = c.backoff(1, null);
+        try t.expect(w0 >= 20 and w0 <= 25);
+        try t.expect(w1 >= 40 and w1 <= 50);
+    }
+    try t.expectEqual(1000, c.backoff(30, null));
+    try t.expectEqual(1000, c.backoff(0, 7));
+    // past the retries: the status's own error, as before
+    for (0..6) |_| {
+        n += 1;
+        try e.script(n, "{\"status\":503}");
+    }
+    try t.expectError(error.Upstream, c.send(a, "", hi, &.{}));
+    try t.expectEqual(n, e.server.modelRequests());
+    // a refusal is never asked again
+    n += 1;
+    try e.script(n, "{\"status\":400}");
+    try e.script(n + 1, textReply("not reached"));
+    try t.expectError(error.Rejected, c.send(a, "", hi, &.{}));
+    try t.expectEqual(n, e.server.modelRequests());
+}
+
+test "a_connection_that_failed_before_sending_is_tried_again" {
+    // a port nothing listens on: every try fails to connect
+    var c = try Client.init(t.allocator, t.io, "http://127.0.0.1:1", "og-test-key", "claude-test", 100);
+    defer c.deinit();
+    c.retries = 2;
+    c.retry_ms = 200;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const start = Io.Clock.awake.now(t.io);
+    try t.expectError(error.ConnectFailed, c.send(arena.allocator(), "", hi, &.{}));
+    // waited 200 ms and then 400 ms before giving up
+    try t.expect(sinceMs(start) >= 550);
 }
 
 test "no_url_or_no_key_refuses_the_call_without_sending_it" {
@@ -1268,6 +1357,7 @@ test "stop_and_the_deadline_end_the_wait_after_a_429" {
     var c = try e.client();
     defer c.deinit();
     c.max_retry_wait = 10;
+    c.retries = 5;
     const a = e.arena.allocator();
     var stop: std.atomic.Value(bool) = .init(false);
     const th = try std.Thread.spawn(.{}, stopSoon, .{&stop});
@@ -1582,13 +1672,18 @@ test "each_status_maps_to_the_same_message_for_every_provider" {
     defer og.deinit();
     var local = try e.clientFor(try e.provider("local", .openai, .bearer, "sk-local-test-1"), "gpt-test");
     defer local.deinit();
+    // one try more after a 429 or a 5xx
+    og.retries = 1;
+    local.retries = 1;
+    og.retry_ms = 10;
+    local.retry_ms = 10;
     const Case = struct { script: []const u8, err: anyerror, said: []const u8, requests: u32 = 1 };
     const cases = [_]Case{
         .{ .script = "{\"status\":401}", .err = error.KeyRefused, .said = "Model calls are refused: omnigate refused the key stored as omnigate (scripted error); store the right key with harness secret add omnigate." },
         .{ .script = "{\"status\":402}", .err = error.BudgetSpent, .said = "Model budget used up." },
         .{ .script = "{\"status\":429,\"retry_after\":1}", .err = error.RateLimited, .said = "The model is rate limited; try again later.", .requests = 2 },
         .{ .script = "{\"status\":400}", .err = error.Rejected, .said = "The model API refused the request: scripted error" },
-        .{ .script = "{\"status\":500}", .err = error.Upstream, .said = "Model call failed: Upstream scripted error" },
+        .{ .script = "{\"status\":500}", .err = error.Upstream, .said = "Model call failed: Upstream scripted error", .requests = 2 },
     };
     var n: u32 = 0;
     for (cases) |cs| {
@@ -1599,7 +1694,7 @@ test "each_status_maps_to_the_same_message_for_every_provider" {
             }
             const before = e.server.modelRequests();
             try t.expectError(cs.err, c.send(a, "", hi, &.{}));
-            // 429: waited as told, asked once more
+            // 429 and 500: waited, asked once more
             try t.expectEqual(before + cs.requests, e.server.modelRequests());
             const said = try c.failure(a, cs.err);
             // omnigate's words are 0.3's; another provider's the same, naming it
@@ -1625,9 +1720,10 @@ test "each_status_maps_to_the_same_message_for_every_provider" {
         else
             "Model call failed at local: local has no model named gpt-test (404: scripted error). Name one it has: harness config set model.model NAME (model.memory_model and model.worker_model the same way), then /reload.", try c.failure(a, error.Upstream));
     }
-    // and a 500 after it is an upstream error again
+    // and a 500 after it (twice: one try more) is an upstream error again
     n += 1;
     try e.script(n, "{\"status\":500}");
+    try e.script(n + 1, "{\"status\":500}");
     try t.expectError(error.Upstream, local.send(a, "", hi, &.{}));
     try t.expectEqualStrings("Model call failed at local: Upstream scripted error", try local.failure(a, error.Upstream));
 }

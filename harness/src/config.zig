@@ -73,7 +73,7 @@ pub const Config = struct {
         /// PROVIDER:MODEL; "": the same models as elsewhere.
         private_model: []const u8 = "",
         key: []const u8 = "omnigate",
-        max_tokens: u32 = 4096,
+        max_tokens: u32 = 32000,
     };
     pub const Search = struct {
         url: []const u8 = "https://api.search.brave.com",
@@ -87,10 +87,10 @@ pub const Config = struct {
         utc_offset: i32 = 0,
     };
     pub const Limits = struct {
-        steps_per_turn: u32 = 20,
+        steps_per_turn: u32 = 100,
         turn_seconds: u32 = 600,
         tool_output_bytes: u32 = 16384,
-        conversation_bytes: u32 = 200000,
+        conversation_bytes: u32 = 600000,
         concurrent_runs: u32 = 2,
         approval_seconds: u32 = 600,
         /// Posts one run may make with `send`; the next is refused.
@@ -122,7 +122,7 @@ pub const Config = struct {
     pub const Agents = struct {
         /// Most helpers running at once, in the whole process.
         parallel: u32 = 4,
-        steps: u32 = 12,
+        steps: u32 = 40,
         /// Input tokens one helper may use, summed over its calls.
         tokens: u32 = 150000,
         answer_bytes: u32 = 4000,
@@ -1302,7 +1302,7 @@ pub const defaults_ini =
     \\worker_model = claude-haiku         ; for helpers (delegate)
     \\; private_model = local:llama3.1:8b  ; the model of private conversations (/private on): PROVIDER:MODEL; unset: the same models as elsewhere
     \\key = omnigate                      ; secret holding the omnigate key
-    \\max_tokens = 4096
+    \\max_tokens = 32000                  ; most a reply may be (a long file written in one call needs room)
     \\; Other gateways: a [provider NAME] section each (README: Models and providers),
     \\; their keys stored with harness secret add NAME.
     \\; Where each model call goes, by rules: a [route] section (README: The router).
@@ -1318,10 +1318,10 @@ pub const defaults_ini =
     \\utc_offset = auto                   ; times: this computer's zone, or +HH:MM
     \\
     \\[limits]
-    \\steps_per_turn = 20
+    \\steps_per_turn = 100
     \\turn_seconds = 600
     \\tool_output_bytes = 16384
-    \\conversation_bytes = 200000
+    \\conversation_bytes = 600000
     \\concurrent_runs = 2
     \\approval_seconds = 600
     \\sends_per_run = 10                  ; posts one run may make with send
@@ -1337,7 +1337,7 @@ pub const defaults_ini =
     \\
     \\[agents]                            ; helpers started with delegate
     \\parallel = 4                        ; most running at once
-    \\steps = 12                          ; model calls per helper
+    \\steps = 40                          ; model calls per helper
     \\tokens = 150000                     ; input tokens per helper
     \\answer_bytes = 4000
     \\
@@ -1543,15 +1543,15 @@ test "config_defaults_when_empty" {
     try t.expect(std.mem.indexOf(u8, defaults_ini, "127.0.0.1") == null);
     try t.expectError(error.BadConfig, parse(arena.allocator(), "[model]\nmodel =\n"));
     try t.expectError(error.BadConfig, parse(arena.allocator(), "[search]\nurl =\n"));
-    try t.expectEqual(20, c.limits.steps_per_turn);
+    try t.expectEqual(100, c.limits.steps_per_turn);
     try t.expectEqual(600, c.limits.turn_seconds);
     try t.expectEqual(16384, c.limits.tool_output_bytes);
-    try t.expectEqual(200000, c.limits.conversation_bytes);
+    try t.expectEqual(600000, c.limits.conversation_bytes);
     try t.expectEqual(2, c.limits.concurrent_runs);
     try t.expectEqual(600, c.limits.approval_seconds);
     try t.expectEqual(20, c.memory.top_size);
     try t.expect(c.memory.auto);
-    try t.expectEqual(4096, c.model.max_tokens);
+    try t.expectEqual(32000, c.model.max_tokens);
     // the written defaults read back as the defaults, but for the time:
     // a new folder's follows the computer's zone (a file without the line: UTC)
     try t.expect(!c.utc_auto);
@@ -1753,7 +1753,7 @@ test "agents_browser_and_money_sections" {
     const d = try parse(arena.allocator(), "");
     try t.expectEqualStrings("claude-haiku", d.model.worker_model);
     try t.expectEqual(4, d.agents.parallel);
-    try t.expectEqual(12, d.agents.steps);
+    try t.expectEqual(40, d.agents.steps);
     try t.expectEqual(150000, d.agents.tokens);
     try t.expectEqual(4000, d.agents.answer_bytes);
     try t.expectEqual(0, d.money.max_per_call);

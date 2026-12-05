@@ -2812,6 +2812,15 @@ pub const Core = struct {
         const res = agent.turn(&run, &x.conv, text, false) catch |e| return c.memberSay(conv, std.fmt.allocPrint(a, "Something went wrong: {s}", .{@errorName(e)}) catch "Something went wrong.");
         defer agent.freeResult(&run, res);
         if (res.stopped or res.replied) return;
+        // a limit: the model's last text with harness's line after it
+        if (res.limit) |l| {
+            const line = agent.limitLine(&run, a, l) catch return;
+            if (res.text.len == 0 or std.mem.eql(u8, res.text, res.ended_by.?)) return c.memberSay(conv, line);
+            const both = std.fmt.allocPrint(a, "{s}\n\n{s}", .{ res.text, line }) catch return;
+            const got = agent.postReply(&run, a, both) catch |e| return c.memberSay(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{@errorName(e)}) catch "The answer was not posted.");
+            if (got.refused) |why| c.memberSay(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{why}) catch "The answer was not posted.");
+            return;
+        }
         if (res.ended_by) |why| return c.memberSay(conv, why);
         if (res.text.len == 0) {
             if (!ask.told) c.memberSay(conv, "Sorry, I have no answer to that.");
@@ -6913,13 +6922,34 @@ pub const Core = struct {
         if (private) if (x.conv.turns.getLastOrNull()) |tn| {
             tn.private = true;
         };
-        // the reply went out with a final send; a limit or an error is
-        // said in harness's words, never with working text; else the
-        // model's last text is the reply, through the same path as a send
+        // the reply went out with a final send; an error is said in
+        // harness's words, never with working text; a limit after the
+        // model's last text; else that text is the reply, through the same
+        // path as a send
         if (!res.stopped and !res.replied) {
-            if (res.ended_by) |why| c.sendRunEnd(&run, conv, why) catch {} else c.implicitReply(&run, arena.allocator(), conv, res.text);
+            if (res.limit != null) c.limitEnd(&run, arena.allocator(), conv, res) else if (res.ended_by) |why| c.sendRunEnd(&run, conv, why) catch {} else c.implicitReply(&run, arena.allocator(), conv, res.text);
         }
         if (!private) x.turns_since_memory += 1;
+    }
+
+    /// A turn that ended at a limit (steps, time, tokens): the model's last
+    /// text, if it wrote any, posted as its reply would be, with harness's
+    /// line after it saying which limit and how to go on; with no text, or
+    /// one the gate stops, the line alone, with what the run changed.
+    fn limitEnd(c: *Core, run: *agent.Run, a: std.mem.Allocator, conv: []const u8, res: agent.TurnResult) void {
+        const line = agent.limitLine(run, a, res.limit.?) catch return;
+        // with no text of its own the turn's text is why it ended
+        const own = res.text.len > 0 and !(res.ended_by != null and std.mem.eql(u8, res.text, res.ended_by.?));
+        if (!own) return c.sendRunEnd(run, conv, line) catch {};
+        const text = std.fmt.allocPrint(a, "{s}\n\n{s}", .{ res.text, line }) catch return;
+        const got = agent.postReply(run, a, text) catch |e| {
+            c.sayIn(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{@errorName(e)}) catch "The answer was not posted.");
+            return c.sendRunEnd(run, conv, line) catch {};
+        };
+        if (got.refused) |why| {
+            c.sayIn(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{why}) catch "The answer was not posted.");
+            c.sendRunEnd(run, conv, line) catch {};
+        }
     }
 
     /// The model stopped on its own without a final `send`: its last text is
@@ -13492,7 +13522,7 @@ pub const Core = struct {
             tn.private = true;
         };
         if (!res.stopped and !res.replied) {
-            if (res.ended_by) |why| c.sendRunEnd(&run, conv, why) catch {} else c.implicitReply(&run, a, conv, res.text);
+            if (res.limit != null) c.limitEnd(&run, a, conv, res) else if (res.ended_by) |why| c.sendRunEnd(&run, conv, why) catch {} else c.implicitReply(&run, a, conv, res.text);
         }
         if (!run.isPrivate()) x.turns_since_memory += 1;
     }
@@ -18030,7 +18060,7 @@ pub const Core = struct {
             name = mt.def.name;
         }
         // its files: the paths the call names
-        if (std.mem.eql(u8, tool, "read_file") or std.mem.eql(u8, tool, "write_file")) {
+        if (std.mem.eql(u8, tool, "read_file") or std.mem.eql(u8, tool, "write_file") or std.mem.eql(u8, tool, "edit_file")) {
             const path = jv.str(jv.get(input_v, "path")) orelse return appErr(a, .bad_request, "the call's input names its path");
             const cf = gate.confined(a, c.io, c.workspace, path) catch return refused(c, a, m.name, tool, "the path is outside the workspace");
             if (!apps_mod.fileListed(m, cf.rel)) return refused(c, a, m.name, tool, "the path is not in the app's files");
@@ -22199,16 +22229,24 @@ test "a_note_mid_turn_does_not_take_the_replys_place" {
     try t.expect(std.mem.indexOf(u8, sends[1], "\"final\":true,\"implicit\":true") != null);
 }
 
-test "working_text_is_never_posted" {
+test "at_the_step_limit_the_last_text_is_posted_with_a_line_on_how_to_go_on" {
     var f: Fix = undefined;
     try f.init("[limits]\nsteps_per_turn = 1\n", "", "");
     defer f.deinit();
     // text and a tool call, then the step limit
     try f.e.script(1, model.toolReply("tu_1", "recall", "{\"query\":\"flats\"}"));
     f.core.chatTurn("look it up");
-    try t.expectEqual(0, f.rec.count("Let me check."));
-    try t.expectEqual(1, f.rec.count("Step limit reached for this turn."));
-    try t.expectEqual(0, (try sendLines(&f)).len);
+    try t.expectEqual(1, f.rec.count("Let me check.\n\nStopped at the step limit (1). Say continue to go on."));
+    try t.expectEqual(0, f.rec.count("Step limit reached for this turn."));
+    // posted as the reply is, through the gate
+    const sends = try sendLines(&f);
+    try t.expectEqual(1, sends.len);
+    try t.expect(std.mem.indexOf(u8, sends[0], "\"final\":true,\"implicit\":true") != null);
+    // a turn that ends there with no text of its own: the line alone
+    try f.e.script(2, "{\"content\":[{\"type\":\"tool_use\",\"id\":\"tu_2\",\"name\":\"recall\",\"input\":{\"query\":\"flats\"}}],\"stop_reason\":\"tool_use\"}");
+    f.core.chatTurn("again");
+    try t.expectEqual(2, f.rec.count("Stopped at the step limit (1). Say continue to go on."));
+    try t.expectEqual(1, (try sendLines(&f)).len);
 }
 
 test "helpers_never_get_send" {
@@ -23344,7 +23382,7 @@ test "the_21st_question_waits_for_a_place_until_its_turn_ends" {
     // its place goes to the next question, which is never answered
     try f.rec.waitFor("BUTTONS Allow this? [2]");
     // the third waits for a place until the turn ends, then is refused
-    try f.rec.waitFor("Time limit reached for this turn.");
+    try f.rec.waitFor("Stopped at the time limit (3 s). Say continue to go on.");
     try t.expectEqual(2, f.rec.count("BUTTONS"));
     const lt = try logText(&f);
     if (std.mem.indexOf(u8, lt, "no place in the inbox") == null) std.debug.print("{s}\n", .{lt});
@@ -26144,7 +26182,7 @@ test "a_runs_reply_ends_with_what_it_changed_and_an_undo_button" {
     try f.e.script(4, model.toolReply("tu_2", "write_file", "{\"path\":\"notes/b.md\",\"content\":\"b\"}"));
     try f.e.script(5, model.toolReply("tu_3", "write_file", "{\"path\":\"notes/c.md\",\"content\":\"c\"}"));
     f.core.chatTurn("write on and on");
-    try t.expectEqual(1, f.rec.count("BUTTONS Step limit reached for this turn.\n\nChanged 2 files in notes/. [u"));
+    try t.expectEqual(1, f.rec.count("BUTTONS Let me check.\n\nStopped at the step limit (2). Say continue to go on.\n\nChanged 2 files in notes/. [u"));
     // a task's post
     try t.expectEqualStrings("Settings reloaded.", try setTasks(&f, "[watch]\nevery = 5m\ndo = Note the news.\n"));
     try f.e.script(6, model.toolReply("tu_4", "write_file", "{\"path\":\"notes/t.md\",\"content\":\"t\"}"));

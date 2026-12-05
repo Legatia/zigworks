@@ -212,7 +212,9 @@ Name: value` (up to 8; not `Authorization`, `x-api-key`, `x-goog-api-key`, `Host
 `Connection`, `Content-Length`, `Content-Type`, `Transfer-Encoding` or
 `anthropic-version`). `auth = bearer` with `api = anthropic` is for
 Anthropic-compatible gateways that take a bearer token. The `openai`
-preset sends `max_completion_tokens`, the others `max_tokens`.
+preset sends `max_completion_tokens`, the others `max_tokens`
+(`[model] max_tokens`, default 32000: the most one reply may be, so a long
+file fits in one `write_file`).
 
 Keys are stored like every secret: `harness secret add openrouter`. They
 are masked in all output and never logged. A provider whose key is not
@@ -222,9 +224,13 @@ and whether its key is stored; `harness secret list` lists their keys.
 
 Errors read the same for every provider and name it (omnigate's as
 before): 401 or 403, the provider refused the key (and which secret holds
-it); 402, its credits or budget are used up (a task pauses); 429, harness
-waits as told, once, within the turn's time; 400 or 413 drops the turn;
-other statuses are upstream errors. omnigate keeps its budgets; for the
+it); 402, its credits or budget are used up (a task pauses); 408, 429,
+500, 502, 503, 504 and 529 are asked again, up to 5 times, after 1, 2, 4,
+8 and 16 s (a little more at random; a Retry-After is waited instead, at
+most 60 s), within the turn's time, and so is a connection that failed
+before anything was sent; a call cut off after it was sent (a timeout) is
+never sent again, as the provider may bill it twice; 400 or 413 drops the
+turn; other statuses are upstream errors. omnigate keeps its budgets; for the
 others the budget is their own (their dashboard and their 402s), and the
 token caps per helper and per turn apply as before. Model lines in the log
 carry `provider` with their token counts; for OpenAI-format providers
@@ -559,6 +565,16 @@ Every tool call is decided in one place, in this order:
    and `workflow` `save` are asked every time; `trigger` `rm`, `workflow`
    `start` and `workflow` `stop` ask. Once a run has read outside text,
    `remember` and `people note` ask too (see Prompt injection).
+
+The agent's file tools: `read_file` (`offset`, the line to start at, and
+`limit`, how many lines; a file longer than `tool_output_bytes` comes back
+in parts, each saying the line to continue from), `write_file` (the whole
+file, or with `append: true` added to its end) and `edit_file` (the exact
+text `old` replaced with `new`; refused when `old` is not in the file, or
+is there more than once without `all: true`). `edit_file` is a write: the
+gate, rules, grants, folders, definitions' `tools`, snapshots and Undo
+see it as `write_file` (`allow write_file notes/*` lets it change files
+there too), and the question shows what it replaces and with what.
 
 ```
 deny  shell rm -rf *
@@ -1091,7 +1107,13 @@ one turn at a time.
   stopped it.
 - **Limits** (`[limits]` in config.ini): `sends_per_run = 10` posts in one
   run; `sends_per_hour = 60` to one conversation, all runs counted (past
-  it posts are logged, not sent, and `main` hears once an hour).
+  it posts are logged, not sent, and `main` hears once an hour). A turn
+  makes at most `steps_per_turn = 100` model calls in `turn_seconds =
+  600`; one that ends at a limit posts the model's last words with a line
+  after them ("Stopped at the step limit (100). Say continue to go on."),
+  and what it changed with Undo. A conversation keeps `conversation_bytes
+  = 600000` before its oldest turns are summed up; a helper makes at most
+  `[agents] steps = 40` model calls.
 - **Tasks and briefs** post to `to = NAME` in tasks.ini and briefs.ini
   (default `main`; a name that is no conversation yet opens that topic at
   its first post), with their name in front (`[btc-watch]`). Tasks get
@@ -5445,7 +5467,7 @@ unless `if`, `goto` or `end` say otherwise; each takes one action:
 
 | Line | The step | Its value `{STEP}` |
 |---|---|---|
-| `tool TOOL JSON` | one call with this input: a built-in tool (shell, read_file, write_file, fetch, browse, search, recall, remember, skill, snapshot) or `SERVER/TOOL` | its output; JSON keeps its fields (`{STEP.a.b}`) |
+| `tool TOOL JSON` | one call with this input: a built-in tool (shell, read_file, write_file, edit_file, fetch, browse, search, recall, remember, skill, snapshot) or `SERVER/TOOL` | its output; JSON keeps its fields (`{STEP.a.b}`) |
 | `do TEXT` (+ `agent`, `tools`, `answer json`) | a run of the definition | its answer (`answer json`: JSON, its fields) |
 | `wait 2h`, `wait until 09:00` | a timer, your time | none |
 | `wait event TRIGGER` (+ `match` lines) | the next matching event of that trigger | the event's fields |

@@ -89,8 +89,9 @@ else
 pub fn defs() []const model.ToolDef {
     return &.{
         .{ .name = "shell", .description = "Run a shell command in the workspace folder. Returns the exit code and output." ++ shell_words, .schema_json = "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]}" },
-        .{ .name = "read_file", .description = "Read a text file in the workspace.", .schema_json = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}" },
-        .{ .name = "write_file", .description = "Write a text file in the workspace, replacing it if it exists.", .schema_json = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"path\",\"content\"]}" },
+        .{ .name = "read_file", .description = "Read a text file in the workspace. A long file comes back in parts: the output says which line to continue from (offset).", .schema_json = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"offset\":{\"type\":\"integer\",\"description\":\"the line to start at, from 1\"},\"limit\":{\"type\":\"integer\",\"description\":\"at most this many lines\"}},\"required\":[\"path\"]}" },
+        .{ .name = "write_file", .description = "Write a text file in the workspace, replacing it if it exists; with append: true, add to its end instead. To change part of a file, use edit_file.", .schema_json = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"append\":{\"type\":\"boolean\",\"description\":\"add content to the end of the file (made if missing)\"}},\"required\":[\"path\",\"content\"]}" },
+        .{ .name = edit_name, .description = "Change a text file in the workspace: replace the exact text old with new. old must occur once in the file (give enough of the text around it), or set all: true to replace every occurrence. Read the file first.", .schema_json = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"old\":{\"type\":\"string\",\"description\":\"the exact text to replace\"},\"new\":{\"type\":\"string\"},\"all\":{\"type\":\"boolean\",\"description\":\"replace every occurrence\"}},\"required\":[\"path\",\"old\",\"new\"]}" },
         .{ .name = "fetch", .description = "Fetch a web page or API over http(s) with GET. Pages come back as readable text (headings, lists, tables, links), in parts: a long page says where the next part starts.", .schema_json = "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"start\":{\"type\":\"integer\",\"description\":\"where to continue a long page\"}},\"required\":[\"url\"]}" },
         .{ .name = "browse", .description = "Like fetch, but the page is first rendered by a headless browser, for pages built by JavaScript. Slower; use fetch first.", .schema_json = "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"start\":{\"type\":\"integer\"}},\"required\":[\"url\"]}" },
         .{ .name = "search", .description = "Search the web. Returns titles, links and snippets.", .schema_json = "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}" },
@@ -98,6 +99,16 @@ pub fn defs() []const model.ToolDef {
         .{ .name = "recall", .description = "Search your memory of the owner for these words.", .schema_json = "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}" },
         .{ .name = "remember", .description = "Save a short fact about the owner or their wishes for later conversations.", .schema_json = "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}" },
     };
+}
+
+/// The tool that changes part of a file. It is a write: the gate, rules,
+/// grants, folders and definitions see it as `write_file`.
+pub const edit_name = "edit_file";
+
+/// The gate's kind of the built-in tool `name`; null: none.
+pub fn kindOf(name: []const u8) ?gate.Tool {
+    if (std.mem.eql(u8, name, edit_name)) return .write_file;
+    return gate.Tool.fromName(name);
 }
 
 /// The argument the gate matches for a call, from its JSON input.
@@ -123,7 +134,17 @@ pub fn mainArg(arena: std.mem.Allocator, tool: gate.Tool, input_json: []const u8
 
 /// Runs a tool other than recall/remember (the agent handles those).
 pub fn run(env: Env, arena: std.mem.Allocator, tool: gate.Tool, input_json: []const u8) !Output {
-    const raw = runRaw(env, arena, tool, input_json) catch |e| Output{ .text = switch (e) {
+    return finish(env, arena, runRaw(env, arena, tool, input_json));
+}
+
+/// Runs `edit_file` (a `write_file` at the gate).
+pub fn runEdit(env: Env, arena: std.mem.Allocator, input_json: []const u8) !Output {
+    return finish(env, arena, edit(env, arena, input_json));
+}
+
+/// A tool's output, or its error, in words, with the stored secrets masked.
+fn finish(env: Env, arena: std.mem.Allocator, got: anyerror!Output) !Output {
+    const raw = got catch |e| Output{ .text = switch (e) {
         error.TimeUp => "not finished: the turn's time is up",
         error.Stopped => "stopped by the owner",
         else => try std.fmt.allocPrint(arena, "failed: {s}", .{@errorName(e)}),
@@ -143,18 +164,23 @@ fn runRaw(env: Env, arena: std.mem.Allocator, tool: gate.Tool, input_json: []con
                 error.StreamTooLong => return .{ .text = "file is larger than 1 MiB", .is_error = true },
                 else => return e,
             };
-            return .{ .text = capText(arena, try mask(arena, env.secrets, data, true), env.tool_output_bytes) };
+            const v = jv.parse(arena, input_json);
+            const offset = jv.int(jv.get(v, "offset")) orelse 1;
+            const limit = jv.int(jv.get(v, "limit"));
+            if (offset < 1 or (limit != null and limit.? < 1)) return .{ .text = "offset and limit count lines from 1", .is_error = true };
+            return fileLines(arena, try mask(arena, env.secrets, data, true), @intCast(offset), if (limit) |l| @intCast(l) else null, env.tool_output_bytes);
         },
         .write_file => {
             const p = try gate.confine(arena, env.io, env.workspace, arg);
             const v = jv.parse(arena, input_json).?;
             const content = jv.str(jv.get(v, "content")) orelse return error.BadInput;
+            const append = jv.boolean(jv.get(v, "append")) orelse false;
             if (std.fs.path.dirname(p)) |d| try Io.Dir.cwd().createDirPath(env.io, d);
             // check again now that the folders exist
             const cf = try gate.confined(arena, env.io, env.workspace, arg);
             if (cf.link) return .{ .text = "a symbolic link: files are not written through one", .is_error = true };
-            try writeNoFollow(env.io, p, content);
-            return .{ .text = try std.fmt.allocPrint(arena, "wrote {d} bytes to {s}", .{ content.len, arg }) };
+            try writeNoFollow(env.io, p, content, append);
+            return .{ .text = try std.fmt.allocPrint(arena, "{s} {d} bytes to {s}", .{ if (append) "added" else "wrote", content.len, arg }) };
         },
         .fetch => fetch(env, arena, arg, startOf(arena, input_json)),
         .browse => browse(env, arena, arg, startOf(arena, input_json)),
@@ -167,9 +193,81 @@ fn runRaw(env: Env, arena: std.mem.Allocator, tool: gate.Tool, input_json: []con
     };
 }
 
-/// Writes `p` as a new file, or over the regular file that is there; never
-/// through a symlink, even one made since the gate looked.
-fn writeNoFollow(io: Io, p: []const u8, content: []const u8) !void {
+/// Lines `offset` (from 1) on of `text`, at most `limit` of them and
+/// `max` bytes; cut short, it says which line to continue from.
+fn fileLines(arena: std.mem.Allocator, text: []const u8, offset: usize, limit: ?usize, max: u32) !Output {
+    var start: usize = 0;
+    var line: usize = 1;
+    while (line < offset) : (line += 1) {
+        const nl = std.mem.indexOfScalarPos(u8, text, start, '\n') orelse break;
+        start = nl + 1;
+    }
+    // past the last line
+    if (offset > 1 and (line < offset or start == text.len)) {
+        const total = std.mem.count(u8, text, "\n") + @intFromBool(text.len > 0 and text[text.len - 1] != '\n');
+        return .{ .text = try std.fmt.allocPrint(arena, "the file has {d} line{s}", .{ total, if (total == 1) "" else "s" }), .is_error = true };
+    }
+    var end = text.len;
+    if (limit) |l| {
+        var at = start;
+        var n: usize = 0;
+        while (n < l) : (n += 1) {
+            const nl = std.mem.indexOfScalarPos(u8, text, at, '\n') orelse break;
+            at = nl + 1;
+        }
+        if (n == l) end = at;
+    }
+    const part = text[start..end];
+    if (part.len <= max) return .{ .text = part };
+    var shown = util.cut(part, max);
+    // whole lines, so the next part starts at a line of its own
+    if (std.mem.lastIndexOfScalar(u8, shown, '\n')) |nl| {
+        shown = shown[0 .. nl + 1];
+        const next = offset + std.mem.count(u8, shown, "\n");
+        return .{ .text = try std.fmt.allocPrint(arena, "{s}[output cut at {d} bytes of {d}; continue with offset {d}]", .{ shown, max, part.len, next }) };
+    }
+    return .{ .text = try std.fmt.allocPrint(arena, "{s}\n[output cut at {d} bytes of {d}: line {d} alone is longer than that]", .{ shown, max, part.len, offset }) };
+}
+
+/// `edit_file`: the exact text `old` in the file replaced with `new`,
+/// once (it must occur once) or, with `all`, everywhere.
+fn edit(env: Env, arena: std.mem.Allocator, input_json: []const u8) !Output {
+    const v = jv.parse(arena, input_json) orelse return error.BadInput;
+    const arg = jv.str(jv.get(v, "path")) orelse return error.BadInput;
+    var old = jv.str(jv.get(v, "old")) orelse return .{ .text = "edit_file needs old: the exact text to replace", .is_error = true };
+    var new = jv.str(jv.get(v, "new")) orelse return .{ .text = "edit_file needs new: the text to put in its place", .is_error = true };
+    const all = jv.boolean(jv.get(v, "all")) orelse false;
+    if (old.len == 0) return .{ .text = "old is empty: to write a whole file, use write_file", .is_error = true };
+    const p = try gate.confine(arena, env.io, env.workspace, arg);
+    const cf = try gate.confined(arena, env.io, env.workspace, arg);
+    if (cf.link) return .{ .text = "a symbolic link: files are not written through one", .is_error = true };
+    const data = Io.Dir.cwd().readFileAlloc(env.io, p, arena, .limited(fetch_max)) catch |e| switch (e) {
+        error.StreamTooLong => return .{ .text = "file is larger than 1 MiB", .is_error = true },
+        error.FileNotFound => return .{ .text = try std.fmt.allocPrint(arena, "no file {s}: to make one, use write_file", .{arg}), .is_error = true },
+        else => return e,
+    };
+    var n = std.mem.count(u8, data, old);
+    // a file with Windows line ends, and old written with plain ones
+    if (n == 0 and std.mem.indexOf(u8, data, "\r\n") != null and std.mem.indexOfScalar(u8, old, '\n') != null and std.mem.indexOf(u8, old, "\r\n") == null) {
+        const crlf_old = try std.mem.replaceOwned(u8, arena, old, "\n", "\r\n");
+        const got = std.mem.count(u8, data, crlf_old);
+        if (got > 0) {
+            old = crlf_old;
+            new = try std.mem.replaceOwned(u8, arena, new, "\n", "\r\n");
+            n = got;
+        }
+    }
+    if (n == 0) return .{ .text = try std.fmt.allocPrint(arena, "old was not found in {s}: nothing changed (read the file again; old must match it exactly, spaces and all)", .{arg}), .is_error = true };
+    if (n > 1 and !all) return .{ .text = try std.fmt.allocPrint(arena, "old occurs {d} times in {s}: nothing changed (give more of the text around it to make it unique, or all: true for every one)", .{ n, arg }), .is_error = true };
+    const changed = try std.mem.replaceOwned(u8, arena, data, old, new);
+    try writeNoFollow(env.io, p, changed, false);
+    return .{ .text = try std.fmt.allocPrint(arena, "replaced {d} occurrence{s} in {s}", .{ n, if (n == 1) "" else "s", arg }) };
+}
+
+/// Writes `p` as a new file, or over the regular file that is there (with
+/// `append`, at its end); never through a symlink, even one made since the
+/// gate looked.
+fn writeNoFollow(io: Io, p: []const u8, content: []const u8, append: bool) !void {
     // read access too: Windows refuses to stat a handle opened only to
     // write (AccessDenied), and the check below needs the stat
     var f = Io.Dir.cwd().createFile(io, p, .{ .exclusive = true, .read = true }) catch |e| switch (e) {
@@ -182,7 +280,9 @@ fn writeNoFollow(io: Io, p: []const u8, content: []const u8) !void {
     };
     defer f.close(io);
     // Windows opens the link itself rather than refusing it
-    if ((try f.stat(io)).kind != .file) return error.NotAFile;
+    const st = try f.stat(io);
+    if (st.kind != .file) return error.NotAFile;
+    if (append) return f.writePositionalAll(io, content, st.size);
     try f.setLength(io, 0);
     try f.writeStreamingAll(io, content);
 }
@@ -1624,6 +1724,86 @@ test "files_confined_to_workspace" {
     const out = try f.call(.write_file, "{\"path\":\"../escape.txt\",\"content\":\"x\"}");
     try t.expect(out.is_error);
     try t.expectError(error.FileNotFound, f.e.tmp.dir.access(t.io, "escape.txt", .{}));
+}
+
+test "read_file_reads_lines_from_an_offset_and_says_where_to_continue" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/n.txt", .data = "one\ntwo\nthree\nfour\nfive\n" });
+    try t.expectEqualStrings("three\nfour\n", (try f.call(.read_file, "{\"path\":\"n.txt\",\"offset\":3,\"limit\":2}")).text);
+    try t.expectEqualStrings("four\nfive\n", (try f.call(.read_file, "{\"path\":\"n.txt\",\"offset\":4}")).text);
+    try t.expectEqualStrings("one\n", (try f.call(.read_file, "{\"path\":\"n.txt\",\"limit\":1}")).text);
+    const past = try f.call(.read_file, "{\"path\":\"n.txt\",\"offset\":6}");
+    try t.expect(past.is_error);
+    try t.expectEqualStrings("the file has 5 lines", past.text);
+    try t.expect((try f.call(.read_file, "{\"path\":\"n.txt\",\"offset\":0}")).is_error);
+    // cut at the output limit: at a line's end, saying where the next part starts
+    f.env.tool_output_bytes = 10;
+    const cut = try f.call(.read_file, "{\"path\":\"n.txt\"}");
+    try t.expectEqualStrings("one\ntwo\n[output cut at 10 bytes of 24; continue with offset 3]", cut.text);
+    try t.expectEqualStrings("three\n[output cut at 10 bytes of 16; continue with offset 4]", (try f.call(.read_file, "{\"path\":\"n.txt\",\"offset\":3}")).text);
+}
+
+test "write_file_appends" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try t.expectEqualStrings("added 4 bytes to log.txt", (try f.call(.write_file, "{\"path\":\"log.txt\",\"content\":\"one\\n\",\"append\":true}")).text);
+    try t.expect(!(try f.call(.write_file, "{\"path\":\"log.txt\",\"content\":\"two\\n\",\"append\":true}")).is_error);
+    try t.expectEqualStrings("one\ntwo\n", try f.e.tmp.dir.readFileAlloc(t.io, "ws/log.txt", a, .unlimited));
+    // without it the file is replaced
+    try t.expect(!(try f.call(.write_file, "{\"path\":\"log.txt\",\"content\":\"three\\n\"}")).is_error);
+    try t.expectEqualStrings("three\n", try f.e.tmp.dir.readFileAlloc(t.io, "ws/log.txt", a, .unlimited));
+}
+
+test "edit_file_replaces_exact_text_once_or_everywhere" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const ed = struct {
+        fn call(fx: *Fix, input: []const u8) !Output {
+            return runEdit(fx.env, fx.e.arena.allocator(), input);
+        }
+    }.call;
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/a.zig", .data = "const x = 1;\nconst y = 1;\n" });
+    // once
+    try t.expectEqualStrings("replaced 1 occurrence in a.zig", (try ed(&f, "{\"path\":\"a.zig\",\"old\":\"x = 1\",\"new\":\"x = 2\"}")).text);
+    try t.expectEqualStrings("const x = 2;\nconst y = 1;\n", try f.e.tmp.dir.readFileAlloc(t.io, "ws/a.zig", a, .unlimited));
+    // not there, or there twice: nothing changes
+    const none = try ed(&f, "{\"path\":\"a.zig\",\"old\":\"z = 1\",\"new\":\"z = 2\"}");
+    try t.expect(none.is_error);
+    try t.expect(std.mem.startsWith(u8, none.text, "old was not found in a.zig"));
+    const two = try ed(&f, "{\"path\":\"a.zig\",\"old\":\"const\",\"new\":\"var\"}");
+    try t.expect(two.is_error);
+    try t.expect(std.mem.startsWith(u8, two.text, "old occurs 2 times in a.zig"));
+    try t.expectEqualStrings("const x = 2;\nconst y = 1;\n", try f.e.tmp.dir.readFileAlloc(t.io, "ws/a.zig", a, .unlimited));
+    // every one
+    try t.expectEqualStrings("replaced 2 occurrences in a.zig", (try ed(&f, "{\"path\":\"a.zig\",\"old\":\"const\",\"new\":\"var\",\"all\":true}")).text);
+    try t.expectEqualStrings("var x = 2;\nvar y = 1;\n", try f.e.tmp.dir.readFileAlloc(t.io, "ws/a.zig", a, .unlimited));
+    // a file with Windows line ends, old written with plain ones
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/w.txt", .data = "a\r\nb\r\nc\r\n" });
+    try t.expect(!(try ed(&f, "{\"path\":\"w.txt\",\"old\":\"a\\nb\",\"new\":\"a\\nB\\nb\"}")).is_error);
+    try t.expectEqualStrings("a\r\nB\r\nb\r\nc\r\n", try f.e.tmp.dir.readFileAlloc(t.io, "ws/w.txt", a, .unlimited));
+    // no such file, an empty old, a path outside the workspace
+    try t.expect(std.mem.startsWith(u8, (try ed(&f, "{\"path\":\"nope.txt\",\"old\":\"a\",\"new\":\"b\"}")).text, "no file nope.txt"));
+    try t.expect((try ed(&f, "{\"path\":\"a.zig\",\"old\":\"\",\"new\":\"b\"}")).is_error);
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "outside.txt", .data = "x" });
+    try t.expect((try ed(&f, "{\"path\":\"../outside.txt\",\"old\":\"x\",\"new\":\"y\"}")).is_error);
+    try t.expectEqualStrings("x", try f.e.tmp.dir.readFileAlloc(t.io, "outside.txt", a, .unlimited));
+}
+
+test "edit_file_never_writes_through_a_symlink" {
+    if (is_windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "target.txt", .data = "before" });
+    try f.e.tmp.dir.symLink(t.io, "../target.txt", "ws/to-target", .{});
+    try t.expect((try runEdit(f.env, f.e.arena.allocator(), "{\"path\":\"to-target\",\"old\":\"before\",\"new\":\"after\"}")).is_error);
+    try t.expectEqualStrings("before", try f.e.tmp.dir.readFileAlloc(t.io, "target.txt", f.e.arena.allocator(), .unlimited));
 }
 
 test "write_file_never_writes_through_a_symlink" {

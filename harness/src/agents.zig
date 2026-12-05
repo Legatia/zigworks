@@ -442,9 +442,9 @@ pub const builtins = [_]*const Def{ &builtin_helper, &builtin_main };
 /// What a definition's unset limits are: `[limits]` for a run of its
 /// own, `[agents]` for a delegated one.
 pub const Defaults = struct {
-    steps: u32 = 20,
+    steps: u32 = 100,
     seconds: u32 = 600,
-    delegated_steps: u32 = 12,
+    delegated_steps: u32 = 40,
     delegated_tokens: u32 = 150000,
     answer_bytes: u32 = 4000,
 };
@@ -1441,9 +1441,9 @@ test "agent_save_lists_what_widens_first" {
     const c2 = try compare(a, old, narrow, .{});
     try t.expectEqual(0, c2.widens.len);
     try t.expect(std.mem.indexOf(u8, try readingText(a, old, c2), "Widens:") == null);
-    // unset limits are the settings': 50 steps is over [limits]' 20, 5 under both
+    // unset limits are the settings': 150 steps is over [limits]' 100, 5 under both
     const plain = try parse(a, "p", "---\nname: p\ndescription: P.\n---\n", &diag);
-    const more = try parse(a, "p", "---\nname: p\ndescription: P.\nsteps: 50\ntokens: 1000000\n---\n", &diag);
+    const more = try parse(a, "p", "---\nname: p\ndescription: P.\nsteps: 150\ntokens: 1000000\n---\n", &diag);
     const less = try parse(a, "p", "---\nname: p\ndescription: P.\nsteps: 5\n---\n", &diag);
     const c3 = try compare(a, plain, more, .{});
     try t.expectEqual(2, c3.widens.len);
@@ -1453,7 +1453,7 @@ test "agent_save_lists_what_widens_first" {
     const t4 = try readingText(a, null, c4);
     try t.expect(std.mem.indexOf(u8, t4, "It may use:\n") != null);
     try t.expect(std.mem.indexOf(u8, t4, "- tools: search, fetch, browse, read_file, recall, skill") != null);
-    try t.expect(std.mem.indexOf(u8, t4, "- steps: 50") != null);
+    try t.expect(std.mem.indexOf(u8, t4, "- steps: 150") != null);
 }
 
 test "the_saved_line_is_harnesss" {

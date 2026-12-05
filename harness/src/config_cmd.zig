@@ -390,7 +390,7 @@ test "get_prints_the_value_in_use" {
     try t.expectEqualStrings("auto", (try getValue(x, text, parseKey(x, &.{"chat.utc_offset"}).?)).value.?);
     try t.expectEqualStrings("off", (try getValue(x, text, parseKey(x, &.{"chat.telegram"}).?)).value.?);
     // not written: harness's default
-    try t.expectEqualStrings("4096", (try getValue(x, text, parseKey(x, &.{"model.max_tokens"}).?)).value.?);
+    try t.expectEqualStrings("32000", (try getValue(x, text, parseKey(x, &.{"model.max_tokens"}).?)).value.?);
     try t.expectEqualStrings("omnigate", (try getValue(x, text, parseKey(x, &.{"model.provider"}).?)).value.?);
     try t.expectEqualStrings("on", (try getValue(x, text, parseKey(x, &.{"apps.on"}).?)).value.?);
     try t.expectEqualStrings("+00:00", (try getValue(x, "", parseKey(x, &.{"chat.utc_offset"}).?)).value.?);
