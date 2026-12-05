@@ -430,7 +430,7 @@ copy carries them. With `HARNESS_STORE=DIR` they are files in DIR.
 | `logins.ini` | the agent's own logins: name, site, username (no secrets) |
 | `profiles/` | each login's browser profile (its cookies) |
 | `skills/` | saved skills, one folder each (`NAME/SKILL.md`); `skills/.sources`: where installed ones came from (see Skills) |
-| `state/imports/` | each Hermes import's copies, suggestions and report (see Coming from Hermes) |
+| `state/imports/` | each Hermes import's copy of `mcp.ini` and report (see Coming from Hermes) |
 | `agents/` | agent definitions, one file each (`NAME.md`) |
 | `memory/` | one file per memory item (Memory) |
 | `workspace/` | where the agent's files and commands live |
@@ -4755,10 +4755,10 @@ watches, as any call (injection case 32).
 
 ## Coming from Hermes
 
-`harness import hermes` brings over a Hermes setup: `~/.hermes`
-(`%LOCALAPPDATA%\hermes` on Windows), `HERMES_HOME`, or `--from DIR`.
-It follows `active_profile` as `hermes` does; `--profile NAME` picks
-another. Hermes's files are only read.
+`harness import hermes` brings over a Hermes setup's memory, skills and
+MCP servers: `~/.hermes` (`%LOCALAPPDATA%\hermes` on Windows),
+`HERMES_HOME`, or `--from DIR`. It follows `active_profile` as `hermes`
+does; `--profile NAME` picks another. Hermes's files are only read.
 
 It prints a plan first: Will import, Needs you, and Not imported, each
 item with its reason. Then it asks: `--yes` from a script, `--dry-run`
@@ -4767,36 +4767,29 @@ for the plan alone. With neither and no terminal, it exits 2.
 | Hermes | harness |
 |---|---|
 | `memories/MEMORY.md`, `USER.md` | memory items, one per entry, as the agent's words, dated 60 days back: they sit below what you said lately; a long entry is split at paragraph breaks |
-| `SOUL.md`, edited | `persona.md`'s words, on top of its preset (`assistant` when there is no `persona.md`; `init --butler`'s `butler` is kept). Hermes's own text is skipped; when `persona.md` has words of its own, or `SOUL.md` is over 4 KB, it goes under Needs you with its path |
 | your skills | `skills/NAME/`, out of their category folders. A name with `.`, `_` or `--` is renamed; Hermes's own skills come only edited, or with `--bundled`; disabled ones, ones over the limits and ones holding a secret value are listed; a linked skill folder is listed with the `harness skill add` line for it. A skill Hermes installed from GitHub keeps its source, and its name there, for `harness skill update` |
-| `cron/jobs.json` | `tasks.ini` sections. An interval of 5 minutes or more is `every`; a time on days is `at` and `days`, converted to your `utc_offset` at the job's zone's offset today (the job's zone, else `HERMES_TIMEZONE`, else config.yaml's); `0 */N * * *` is `every = Nh` (not aligned to the hour). A prompt one line can't hold goes in `tasks/NAME.md` (`do_file`; `NAME-2.md` when that file is there). Paused jobs, and ones delivered where harness can't reach, come over commented out |
-| `mcp_servers` | `mcp.ini` sections. In `env`, a secret value or a `${VAR}` is `secret =`, a plain value `env =`; a bearer token is `token =`; `auth: oauth` is `login = oauth`. A secret in the command, an argument or the url (a key, a `.env` value, a password in an address) comes over commented out and masked, with its `harness secret add` line. Excluded tools become deny rules; an include list is yours to turn into rules; `include: []` comes over commented out |
-| `approvals.deny` | `deny shell *PATTERN` rules, in an `[all]` block: Hermes finds a command anywhere in a line, so a leading `*`; `?` and `[…]` become `*`. Both only deny more. Hermes matched without case; harness matches as written |
-| `command_allowlist` | only suggested: commented `allow` lines in `state/imports/hermes-TIME/rules.suggested` |
-| `model`, `providers` | `[model]` (only while harness has no provider set) and `[provider NAME]` sections for OpenAI- and Anthropic-format endpoints |
+| `mcp_servers` | `mcp.ini` sections. In `env`, a secret value or a `${VAR}` is `secret =`, a plain value `env =`; a bearer token is `token =`; `auth: oauth` is `login = oauth`. A secret in the command, an argument or the url (a key, a `.env` value, a password in an address) comes over commented out and masked, with its `harness secret add` line. A server with excluded tools, or `include: []`, comes over commented out until you add deny rules; an include list is yours to turn into rules |
+
+Everything else is a checklist under Not imported, one line each, for
+you to set up by hand: scheduled jobs (as tasks, see Scheduled tasks),
+`SOUL.md` (in `persona.md`), the model and providers, `approvals.deny`
+and `command_allowlist` (as rules, see The gate), the Telegram bot (one
+bot can't serve two agents: make a new one), conversations, external
+memory, plugins and the rest.
 
 No key or token is copied. The plan lists each one as `harness secret
 add NAME`, with where its value is in Hermes. Values from `.env` and
-`config.yaml` are masked wherever they turn up (a memory entry, a
-prompt). The Telegram bot isn't moved: one bot can't be read by two
-agents at once. Make a new bot for harness, or stop Hermes's gateway
-first. Conversations (`state.db`, `sessions/`), external memory,
-plugins and the rest stay in Hermes; the plan names each.
+`config.yaml` are masked wherever they turn up (a memory entry, the
+plan).
 
-Before writing, the import copies each harness file it changes to
+Before writing, the import copies `mcp.ini` to
 `state/imports/hermes-TIME/before/`. It leaves `report.md` there: what
 it did, the new memory ids, and how to undo it. A part it can't write
 is listed there and in its output (exit 1); the rest is written. Run
 again, it adds nothing twice, and a memory entry you forgot stays
-forgotten (`state/imports/hermes-entries` keeps what came over). It refuses while `harness run` runs, as `undo` does;
-`--dry-run` works anyway. `harness init` says when it finds a Hermes
-setup.
-
-Imported tasks run under harness's rules: in a run nobody watches,
-every question is a refusal. A job that worked because Hermes always
-allowed a command is refused here until you add a rule. `utc_offset`
-doesn't follow daylight saving: check the imported times when the
-clocks change.
+forgotten (`state/imports/hermes-entries` keeps what came over). It
+refuses while `harness run` runs, as `undo` does; `--dry-run` works
+anyway. `harness init` says when it finds a Hermes setup.
 
 ## The log
 

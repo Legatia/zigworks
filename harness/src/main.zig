@@ -143,9 +143,9 @@ const usage =
     \\  report                     one file for a bug report, secrets masked: the version,
     \\                             the settings, the log's last 200 lines, doctor's lines
     \\  import hermes [--from DIR] [--profile NAME] [--dry-run] [--yes] [--bundled]
-    \\                             bring over a Hermes setup: memory, skills, scheduled
-    \\                             jobs, MCP servers, deny rules, the model; the plan
-    \\                             first, no key copied (README: Coming from Hermes)
+    \\                             bring over a Hermes setup's memory, skills and MCP
+    \\                             servers, the rest as a checklist; the plan first, no
+    \\                             key copied (README: Coming from Hermes)
     \\  skill add SOURCE [--skill NAME] [--yes]
     \\                             install a skill: a folder, OWNER/REPO[/PATH][@REF]
     \\                             from GitHub, or an https link to a SKILL.md; what it
@@ -702,7 +702,6 @@ fn importCmd(app: *App, args: []const []const u8) !Exit {
         .env = app.env,
         .term = .{ .ctx = &term, .print = ImportTerm.print, .ask = if (Io.File.stdin().isTty(app.io) catch false) ImportTerm.ask else null },
         .now_s = util.nowSeconds(app.io),
-        .zone_dirs = try zoneDirs(app),
         .stored = stored,
     }, parsed);
     return @enumFromInt(code);
@@ -727,15 +726,6 @@ fn skillCmd(app: *App, args: []const []const u8) !Exit {
         .now_s = util.nowSeconds(app.io),
     }, parsed);
     return @enumFromInt(code);
-}
-
-/// Where zone files are: TZDIR first, then the usual folders.
-fn zoneDirs(app: *App) ![]const []const u8 {
-    const tz = app.env.get("TZDIR") orelse return &@import("zones.zig").default_dirs;
-    var list: std.ArrayList([]const u8) = .empty;
-    try list.append(app.arena, tz);
-    try list.appendSlice(app.arena, &@import("zones.zig").default_dirs);
-    return list.items;
 }
 
 /// The import's plan to stdout, its question at the terminal.
