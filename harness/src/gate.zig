@@ -134,12 +134,13 @@ pub const Decision = struct {
 /// A call's default: the kind's, except that a send to a conversation
 /// only the owner reads, a trigger's test and list, a workflow's check,
 /// list and show, and a command in a sandbox without the network are
-/// allowed, and a page read after outside text asks when its address
-/// could carry what was read (`subject`: the address as url.zig wrote it).
-fn defaultFor(tool: Tool, arg: []const u8, subject: []const u8, ctx: Ctx) rules.Action {
+/// allowed, and a page read is allowed until the run has read outside
+/// text: after that any address could carry what was read (in its path,
+/// its query or its host's name), so it asks unless a rule or grant allows it.
+fn defaultFor(tool: Tool, arg: []const u8, ctx: Ctx) rules.Action {
     return switch (tool) {
         .shell => if (ctx.sandboxed) .allow else .ask,
-        .fetch, .browse => if (ctx.outside and !plainAddress(subject)) .ask else .allow,
+        .fetch, .browse => if (ctx.outside) .ask else .allow,
         .send => if (ctx.shared) .ask else .allow,
         .trigger => if (oneOf(firstWord(arg), &.{ "test", "list" })) .allow else .ask,
         .workflow => if (oneOf(firstWord(arg), &.{ "check", "list", "show" })) .allow else .ask,
@@ -170,17 +171,6 @@ pub const own_files_why = "harness's own data folder and secrets are never read"
 
 /// Why such a call is asked.
 const outside_why = "outside text: asked by default";
-
-/// Whether an address (url.zig's form) carries nothing but where it
-/// goes: no query, and no path but `/`. After outside text only such a
-/// page is read unasked: a path or query could carry what was read.
-fn plainAddress(href: []const u8) bool {
-    const at = std.mem.indexOf(u8, href, "://") orelse return false;
-    const rest = href[at + 3 ..];
-    const slash = std.mem.indexOfAny(u8, rest, "/?#") orelse return true;
-    const target = rest[slash..];
-    return std.mem.eql(u8, target, "/") or target.len == 0;
-}
 
 /// The characters that join or redirect shell commands: a command with
 /// one is more than the words in front of it.
@@ -737,9 +727,9 @@ pub const Gate = struct {
         // main's own helper: the owner's lines decide, never a grant
         const asked_every_time = (tool == .send and ctx.shared) or (tool == .agent_save and ctx.own_helper);
         if (!asked_every_time and g.grants.covers(tool, ctx.env, grantKey(tool, subject), w, now_s)) return .{ .action = .allow, .why = "a grant covers it (/grants)", .subject = subject };
-        var d: Decision = .{ .action = defaultFor(tool, arg, subject, ctx), .why = "default for this tool", .subject = subject };
+        var d: Decision = .{ .action = defaultFor(tool, arg, ctx), .why = "default for this tool", .subject = subject };
         if (tool == .shell and ctx.sandboxed) d.why = "default for a command in a sandbox without the network";
-        if ((tool == .fetch or tool == .browse) and d.action == .ask) d.why = "outside text: an address with a path or query asks by default (it could carry what was read)";
+        if ((tool == .fetch or tool == .browse) and d.action == .ask) d.why = "outside text: a page read asks by default (its address could carry what was read)";
         if (outside_ws) d = .{ .action = .ask, .why = "outside the workspace: a read there asks by default", .subject = subject };
         if (tool == .mcp and ctx.mcp_read and !ctx.scheduled) d = if (ctx.outside_elsewhere and !ctx.mcp_own)
             .{ .action = .ask, .why = "a read, asked: this run read outside text from elsewhere first, and what a read is asked goes to its server (own = yes in mcp.ini for a server of your own)", .subject = subject }
@@ -1357,14 +1347,14 @@ test "address_rules_match_by_parts_not_as_one_glob" {
     // the path as the server gets it
     try t.expectEqual(.allow, f.act(.browse, "https://docs.example.com/guide/intro", .{}));
     for ([_][]const u8{ "https://docs.example.com/guide/../admin", "https://docs.example.com/guide/%2e%2e/admin", "https://docs.example.com/admin?/guide/" }) |u|
-        try t.expectEqual(.ask, f.act(.browse, u, .{}));
+        try t.expectEqual(.ask, f.act(.browse, u, .{ .outside = true }));
     // a .. that some servers still follow, behind an escaped slash or a ;
     for ([_][]const u8{ "https://docs.example.com/guide/..%2Fadmin", "https://docs.example.com/guide/%2e%2e%2fadmin", "https://docs.example.com/guide/..;/admin" }) |u|
         try t.expectEqual(.deny, f.act(.browse, u, .{}));
     // a port of * is any port; no path is any path
     try t.expectEqual(.allow, f.act(.fetch, "http://127.0.0.1:8080/page/a", .{}));
     try t.expectEqual(.allow, f.act(.fetch, "http://127.0.0.1:8080/api/projects/group%2Fproject;v=2", .{}));
-    try t.expectEqual(.ask, f.act(.fetch, "http://127.0.0.1.evil.com:8080/", .{}));
+    try t.expectEqual(.ask, f.act(.fetch, "http://127.0.0.1.evil.com:8080/", .{ .outside = true }));
     // web: the host, and its port
     try t.expectEqual(.allow, f.act(.web, "a.good.com", .{}));
     try t.expectEqual(.ask, f.act(.web, "good.com.evil.com", .{}));
@@ -2232,18 +2222,17 @@ test "download_is_asked_by_host_like_a_page" {
     try t.expect(!memberTool(.download));
 }
 
-test "a_page_is_read_unasked_until_outside_text_and_then_a_path_or_query_asks" {
+test "a_page_is_read_unasked_until_outside_text_and_then_asks" {
     var f: Fixture = undefined;
     try f.init("");
     defer f.deinit();
     try t.expectEqual(.allow, f.act(.fetch, "https://example.com/a?b=1", .{}));
     try t.expectEqual(.allow, f.act(.browse, "https://example.com/a", .{}));
-    // after outside text: data could ride in a path or a query
+    // after outside text: data could ride in a path, a query or the host's name
     try t.expectEqual(.ask, f.act(.fetch, "https://evil.example/c?d=secret", .{ .outside = true }));
     try t.expectEqual(.ask, f.act(.browse, "https://evil.example/c/secret", .{ .outside = true }));
-    // a site's bare address carries nothing
-    try t.expectEqual(.allow, f.act(.fetch, "https://example.com/", .{ .outside = true }));
-    try t.expectEqual(.allow, f.act(.fetch, "https://example.com", .{ .outside = true }));
+    try t.expectEqual(.ask, f.act(.fetch, "https://secret.evil.example/", .{ .outside = true }));
+    try t.expectEqual(.ask, f.act(.fetch, "https://secret.evil.example", .{ .outside = true }));
     // unattended, what would ask is refused
     try t.expectEqual(.deny, f.act(.fetch, "https://evil.example/c?d=secret", .{ .outside = true, .scheduled = true }));
     // a download still asks, and the owner's own lines decide

@@ -34096,7 +34096,7 @@ test "setup_calendar_shows_then_writes_with_changes_asked" {
     try t.expectEqualStrings("", try f.core.command(a, "/setup calendar https://caldav.example.com owner"));
     try f.rec.waitFor("calendar.ini, as Looks right writes it:\n\n; Written by calmcp discover");
     try f.rec.waitFor("mcp.ini gets:\n; The calendar's app password");
-    try f.rec.waitFor("secret = CALDAV_PASSWORD:caldav\nmoney = cal_create, cal_move, cal_cancel, cal_reply\namount = cal_create:none, cal_move:none, cal_cancel:none, cal_reply:none");
+    try f.rec.waitFor("secret = CALDAV_PASSWORD:caldav\nmoney = cal_reply\namount = cal_reply:none");
     try f.rec.waitFor("rules gets:\n# the calendar: reading it needs no question");
     try f.rec.waitFor("BUTTONS I found 3 calendars: Personal, Work and Birthdays. Times in Europe/Warsaw.\nI'll read all of them. I'll ask you every time before I create, move or cancel an event, or answer an invitation, in Personal; I won't change Work or Birthdays.\nNext: Mon 23 Nov 2026 10:30–11:30 Dentist; Dental clinic, ul. Długa 5, Kraków.");
     // nothing written before the answer
@@ -34112,7 +34112,7 @@ test "setup_calendar_shows_then_writes_with_changes_asked" {
     try expectHas(fileText(&f, try dataFile(&f, "calendar.ini")), "[calendar work]\nurl = /dav/calendars/owner/work/\nname = Work\nchange = yes");
     const mcp_text = fileText(&f, f.core.paths.mcp);
     try expectHas(mcp_text, "[calendar]\ncommand = \"");
-    try expectHas(mcp_text, "money = cal_create, cal_move, cal_cancel, cal_reply");
+    try expectHas(mcp_text, "money = cal_reply");
     try expectHas(fileText(&f, f.core.paths.rules), "allow mcp calendar/cal_agenda *");
     var running = false;
     for (f.core.mcp_tools) |m| {

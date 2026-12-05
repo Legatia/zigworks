@@ -1018,7 +1018,7 @@ EOF
 	say "/setup calendar http://127.0.0.1:$CALPORT/ owner"
 	check "/setup calendar finds the calendars through calmcp discover and shows the file first" 'wait_for "$OUT" "calendar.ini, as Looks right writes it:" 20 && wait_asked_long $((n0 + 1)) && last_question | grep -qF "I found 3 calendars: Personal, Work and Birthdays. Times in Europe/Warsaw." && [ ! -e "$CH/calendar.ini" ]'
 	press yes
-	check "Looks right connects it, its changes asked every time" 'wait_for "$OUT" "The calendar is connected." 30 && grep -qF "money = cal_create, cal_move, cal_cancel, cal_reply" "$CH/mcp.ini" && grep -qF "secret = CALDAV_PASSWORD:caldav" "$CH/mcp.ini" && grep -qxF "change = yes" "$CH/calendar.ini"'
+	check "Looks right connects it, a reply to an invitation asked every time" 'wait_for "$OUT" "The calendar is connected." 30 && grep -qF "money = cal_reply" "$CH/mcp.ini" && grep -qF "secret = CALDAV_PASSWORD:caldav" "$CH/mcp.ini" && grep -qxF "change = yes" "$CH/calendar.ini"'
 	reply "$(call_reply tu_cal1 calendar__cal_move '{"id":"personal/dentist-1@calmcp-sim","title":"Dentist","from":"2026-11-23 10:30","to":"2026-11-27"}')"
 	reply "$(text_reply 'The dentist is on Friday at 10:30.')"
 	n0=$(asked)

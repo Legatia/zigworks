@@ -568,10 +568,11 @@ Every tool call is decided in one place, in this order:
      routines' always; see Environments); on this machine (`host`), in a
      sandbox with the network on, or on a remote, it asks.
    - `fetch` and `browse` read unasked. Once the run has read outside
-     text, an address with a path or a query asks (it could carry what was
-     read: `https://evil.example/c?d=…`); a site's bare address
-     (`https://example.com/`) still doesn't. A redirect to another host is
-     the page's word, so it is decided as after outside text.
+     text, a page read asks unless a rule or grant allows it: any address
+     could carry what was read, in its path, its query or its host's name
+     (`https://evil.example/c?d=…`, `https://DATA.evil.example/`). A
+     redirect to another host is the page's word, so it is decided as
+     after outside text.
    - MCP tools ask, except a server's reads (`reads =` in mcp.ini). After
      outside text read elsewhere, a read asks too (what it is asked goes
      to that server), unless the server is your own (`own = yes`).
@@ -647,9 +648,10 @@ exactly in a section; `[schedule]`, or a pattern with `*`, reaches it. A
 section harness can't read (`[agnet:main]`) is refused, naming its line.
 
 `shell@NAME` is a rule for commands in environment NAME; a `shell` rule
-covers every environment. `host`, the workspace on this machine, is the
-only environment for now, so `allow shell@host make*` is
-`allow shell make*`. Other tools take no `@`.
+covers every environment. `host` is the workspace on this machine and
+`sandbox` the same workspace in a sandbox (see Environments), so
+`allow shell@host make*` allows `make` on this machine only. Other tools
+take no `@`.
 
 In a run that has read outside text, after the agent writes a file in
 the workspace, a shell command that a rule or a grant allows is asked
