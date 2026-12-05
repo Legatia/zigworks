@@ -3856,6 +3856,7 @@ test {
     _ = @import("feeds.zig");
     _ = @import("brief.zig");
     _ = @import("telegram.zig");
+    _ = @import("markdown.zig");
     _ = @import("core.zig");
     _ = @import("http.zig");
     _ = @import("jv.zig");

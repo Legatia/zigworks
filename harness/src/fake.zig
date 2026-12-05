@@ -409,7 +409,8 @@ pub const Server = struct {
             const retry = jv.int(jv.get(v, "retry_after"));
             var rb: [16]u8 = undefined;
             const echo = jv.boolean(jv.get(v, "echo_key")) orelse false;
-            const msg = if (echo) try std.fmt.allocPrint(a, "scripted error for key {s}", .{key}) else "scripted error";
+            // `"message":"…"`: the error's own words (a context overflow's)
+            const msg = if (echo) try std.fmt.allocPrint(a, "scripted error for key {s}", .{key}) else jv.str(jv.get(v, "message")) orelse "scripted error";
             const err_body = try errorBody(a, format, st, msg);
             if (retry) |r| {
                 return req.respond(err_body, .{ .status = status, .extra_headers = &.{

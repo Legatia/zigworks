@@ -311,11 +311,12 @@ pub fn decide(t: *const Table, f: Facts) Decision {
 
 /// Whether a failed call is passed to the next place: no answer came (no
 /// connection, a timeout, a cut connection, TLS), nothing could be sent
-/// (no url, no stored key), or the place answered 5xx.
+/// (no url, no stored key), or the place answered 5xx, 408 or 429 (still
+/// after its own retry: with a place to pass to, a place is tried twice).
 pub fn passes(e: anyerror, status: u16) bool {
     return switch (e) {
-        error.Timeout, error.ConnectFailed, error.ConnectionClosed, error.TlsFailed, error.CertificateRejected, error.BadResponse, error.NoUrl, error.NoKey => true,
-        error.Upstream => status >= 500,
+        error.Timeout, error.ConnectFailed, error.ConnectionClosed, error.TlsFailed, error.CertificateRejected, error.BadResponse, error.NoUrl, error.NoKey, error.RateLimited => true,
+        error.Upstream => status >= 500 or status == 408,
         else => false,
     };
 }
@@ -921,7 +922,7 @@ test "a_place_too_small_for_the_request_is_skipped" {
     try tt.expect(d.own_only);
 }
 
-test "a_failed_call_passes_to_the_next_place_only_when_no_answer_came" {
+test "a_failed_call_passes_to_the_next_place_when_no_answer_came_or_the_place_is_busy" {
     try tt.expect(passes(error.ConnectFailed, 0));
     try tt.expect(passes(error.Timeout, 0));
     try tt.expect(passes(error.NoUrl, 0));
@@ -930,7 +931,8 @@ test "a_failed_call_passes_to_the_next_place_only_when_no_answer_came" {
     try tt.expect(!passes(error.Upstream, 404));
     try tt.expect(!passes(error.BudgetSpent, 402));
     try tt.expect(!passes(error.KeyRefused, 401));
-    try tt.expect(!passes(error.RateLimited, 429));
+    try tt.expect(passes(error.RateLimited, 429));
+    try tt.expect(passes(error.Upstream, 408));
     try tt.expect(!passes(error.Rejected, 400));
     try tt.expect(!passes(error.Stopped, 0));
     try tt.expect(!passes(error.TimeUp, 0));

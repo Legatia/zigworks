@@ -253,6 +253,18 @@ pub const Conversation = struct {
     /// The model API refused a request that carried the model's thinking
     /// back and took it without: none is sent back from then on.
     no_thinking: bool = false,
+    /// The input tokens the model API counted for this conversation's last
+    /// request (cached ones too); 0: not known (none yet, or compacted
+    /// since).
+    last_input_tokens: u64 = 0,
+    /// Where it is kept between restarts (`state/contexts/…jsonl`, owned);
+    /// null: in memory only (helpers, speech, tests).
+    file: ?[]u8 = null,
+    /// The oldest turns already in the file.
+    saved: usize = 0,
+    /// The file no longer matches the turns (compacted, a turn dropped or
+    /// cut, a bad line read): written whole at the next save.
+    rewrite: bool = true,
 
     pub const Ref = struct { name: []u8, refs: u32 };
 
@@ -281,6 +293,7 @@ pub const Conversation = struct {
     }
 
     pub fn deinit(c: *Conversation) void {
+        if (c.file) |f| c.gpa.free(f);
         if (c.summary) |sm| c.gpa.free(sm);
         for (c.summary_outside.items) |n| c.gpa.free(n);
         c.summary_outside.deinit(c.gpa);
@@ -376,6 +389,7 @@ pub const Conversation = struct {
     pub fn dropLast(c: *Conversation) void {
         const tn = c.turns.pop() orelse return;
         c.freeTurn(tn);
+        if (c.saved > c.turns.items.len) c.rewrite = true;
     }
 
     pub fn bytes(c: *const Conversation) usize {
@@ -393,13 +407,224 @@ pub const Conversation = struct {
         }
         c.dropped += n;
         c.lost += n;
+        if (n > 0) c.rewrite = true;
         return n;
     }
+
+    /// Replaces the bodies of the older tool results, all but those in the
+    /// newest message, with a short note of their size ("[cut: N bytes]"):
+    /// the calls and their order stay, so the model knows what it did.
+    /// Returns the bytes taken out.
+    pub fn cutToolResults(c: *Conversation) !usize {
+        var cut: usize = 0;
+        for (c.turns.items, 0..) |tn, ti| {
+            const newest = ti + 1 == c.turns.items.len;
+            const ta = tn.arena.allocator();
+            for (tn.messages.items, 0..) |*m, mi| {
+                if (newest and mi + 1 == tn.messages.items.len) continue;
+                var copied: ?[]model.Block = null;
+                for (m.blocks, 0..) |b, bi| {
+                    if (b != .tool_result) continue;
+                    const res = b.tool_result;
+                    if (res.content.len <= cut_min) continue;
+                    if (copied == null) copied = try ta.dupe(model.Block, m.blocks);
+                    const note = try std.fmt.allocPrint(ta, "[cut: {d} bytes]", .{res.content.len});
+                    copied.?[bi] = .{ .tool_result = .{ .id = res.id, .content = note, .is_error = res.is_error } };
+                    tn.bytes -= res.content.len - note.len;
+                    cut += res.content.len - note.len;
+                }
+                if (copied) |cp| m.blocks = cp;
+            }
+        }
+        if (cut > 0) c.rewrite = true;
+        return cut;
+    }
+
+    /// Writes what the file lacks: the turns since the last save, or (after
+    /// a compaction, a dropped or cut turn) the whole conversation anew.
+    /// Every string is masked against `secrets` as the log masks its lines.
+    /// Private turns, and those the model of private conversations
+    /// answered, are never written (the log keeps no private words either):
+    /// after a restart the conversation goes on without them. The model's
+    /// thinking is not written: it is sent back within its own turn only.
+    pub fn save(c: *Conversation, io: Io, secrets: []const scrub.Secret) !void {
+        const path = c.file orelse return;
+        var arena_state: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena_state.deinit();
+        const a = arena_state.allocator();
+        var sc = try scrub.Scrubber.init(a, secrets);
+        var out: std.ArrayList(u8) = .empty;
+        const whole = c.rewrite or c.saved > c.turns.items.len;
+        if (whole) {
+            try out.appendSlice(a, "{\"context\":1");
+            try out.print(a, ",\"dropped\":{d},\"lost\":{d},\"no_thinking\":{s}", .{ c.dropped, c.lost, if (c.no_thinking) "true" else "false" });
+            if (c.summary) |sm| {
+                try out.appendSlice(a, ",\"summary\":");
+                try util.jsonString(&out, a, try sc.scrubAlloc(a, sm));
+            }
+            try out.appendSlice(a, ",\"summary_outside\":");
+            try nameList(&out, a, c.summary_outside.items);
+            try out.appendSlice(a, "}\n");
+        }
+        for (c.turns.items[if (whole) 0 else c.saved..]) |tn| {
+            if (tn.private or tn.on_private) continue;
+            try turnLine(&out, a, &sc, tn);
+        }
+        if (whole) {
+            try Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(path) orelse ".");
+            try util.writeReplace(io, path, out.items);
+        } else if (out.items.len > 0) {
+            var f = try Io.Dir.cwd().createFile(io, path, .{ .truncate = false, .permissions = util.private_file });
+            defer f.close(io);
+            try f.writePositionalAll(io, out.items, try f.length(io));
+        }
+        c.saved = c.turns.items.len;
+        c.rewrite = false;
+    }
+
+    fn nameList(out: *std.ArrayList(u8), a: std.mem.Allocator, names: anytype) !void {
+        try out.append(a, '[');
+        for (names, 0..) |n, i| {
+            if (i > 0) try out.append(a, ',');
+            try util.jsonString(out, a, n);
+        }
+        try out.append(a, ']');
+    }
+
+    fn turnLine(out: *std.ArrayList(u8), a: std.mem.Allocator, sc: *scrub.Scrubber, tn: *const Turn) !void {
+        try out.print(a, "{{\"turn\":{{\"marked\":{s}", .{if (tn.marked) "true" else "false"});
+        if (tn.own) |w| {
+            try out.appendSlice(a, ",\"own\":");
+            try util.jsonString(out, a, try sc.scrubAlloc(a, w));
+        }
+        try out.appendSlice(a, ",\"outside\":");
+        try nameList(out, a, tn.outside.items);
+        try out.appendSlice(a, ",\"messages\":[");
+        var first_m = true;
+        for (tn.messages.items) |m| {
+            var any = false;
+            for (m.blocks) |b| if (b != .thinking) {
+                any = true;
+            };
+            if (!any) continue;
+            if (!first_m) try out.append(a, ',');
+            first_m = false;
+            try out.print(a, "{{\"role\":\"{s}\",\"blocks\":[", .{@tagName(m.role)});
+            var first_b = true;
+            for (m.blocks) |b| {
+                if (b == .thinking) continue;
+                if (!first_b) try out.append(a, ',');
+                first_b = false;
+                switch (b) {
+                    .text => |x| {
+                        try out.appendSlice(a, "{\"text\":");
+                        try util.jsonString(out, a, try sc.scrubAlloc(a, x));
+                    },
+                    .tool_use => |u| {
+                        try out.appendSlice(a, "{\"use\":");
+                        try util.jsonString(out, a, u.id);
+                        try out.appendSlice(a, ",\"name\":");
+                        try util.jsonString(out, a, u.name);
+                        try out.appendSlice(a, ",\"input\":");
+                        try util.jsonString(out, a, try sc.scrubAlloc(a, u.input_json));
+                    },
+                    .tool_result => |x| {
+                        try out.appendSlice(a, "{\"result\":");
+                        try util.jsonString(out, a, x.id);
+                        try out.print(a, ",\"is_error\":{s},\"content\":", .{if (x.is_error) "true" else "false"});
+                        try util.jsonString(out, a, try sc.scrubAlloc(a, x.content));
+                    },
+                    .thinking => unreachable,
+                }
+                try out.append(a, '}');
+            }
+            try out.appendSlice(a, "]}");
+        }
+        try out.appendSlice(a, "]}}\n");
+    }
+
+    /// Reads the conversation kept at `c.file` (none there: nothing). A line
+    /// that does not read (the last one cut by a crash while it was
+    /// written) is left out, and the file written anew at the next save.
+    /// Returns whether a file was read.
+    pub fn load(c: *Conversation, io: Io) !bool {
+        const path = c.file orelse return false;
+        var arena_state: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena_state.deinit();
+        const a = arena_state.allocator();
+        const data = Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20)) catch |e| switch (e) {
+            error.FileNotFound => return false,
+            else => return e,
+        };
+        var bad = false;
+        var lines = std.mem.splitScalar(u8, data, '\n');
+        while (lines.next()) |raw| {
+            const line = std.mem.trim(u8, raw, " \r");
+            if (line.len == 0) continue;
+            const v = jv.parse(a, line) orelse {
+                bad = true;
+                continue;
+            };
+            if (jv.get(v, "context") != null) {
+                c.dropped = @intCast(@max(0, jv.int(jv.get(v, "dropped")) orelse 0));
+                c.lost = @intCast(@max(0, jv.int(jv.get(v, "lost")) orelse 0));
+                c.no_thinking = jv.boolean(jv.get(v, "no_thinking")) orelse false;
+                if (jv.str(jv.get(v, "summary"))) |sm| {
+                    if (c.summary) |old| c.gpa.free(old);
+                    c.summary = try c.gpa.dupe(u8, sm);
+                }
+                for (jv.arr(jv.get(v, "summary_outside")) orelse &.{}) |n| if (jv.str(n)) |s| try c.keepInSummary(s);
+                continue;
+            }
+            const tv = jv.get(v, "turn") orelse {
+                bad = true;
+                continue;
+            };
+            if (!try c.loadTurn(a, tv)) bad = true;
+        }
+        c.saved = c.turns.items.len;
+        c.rewrite = bad;
+        return true;
+    }
+
+    /// One turn's line; false when it does not read whole (nothing kept).
+    fn loadTurn(c: *Conversation, a: std.mem.Allocator, tv: jv.Value) !bool {
+        var msgs: std.ArrayList(model.Message) = .empty;
+        for (jv.arr(jv.get(tv, "messages")) orelse return false) |mv| {
+            const role: model.Role = if (std.mem.eql(u8, jv.str(jv.get(mv, "role")) orelse "", "assistant")) .assistant else .user;
+            var blocks: std.ArrayList(model.Block) = .empty;
+            for (jv.arr(jv.get(mv, "blocks")) orelse return false) |bv| {
+                if (jv.str(jv.get(bv, "text"))) |x| {
+                    try blocks.append(a, .{ .text = x });
+                } else if (jv.str(jv.get(bv, "use"))) |id| {
+                    try blocks.append(a, .{ .tool_use = .{ .id = id, .name = jv.str(jv.get(bv, "name")) orelse return false, .input_json = jv.str(jv.get(bv, "input")) orelse return false } });
+                } else if (jv.str(jv.get(bv, "result"))) |id| {
+                    try blocks.append(a, .{ .tool_result = .{ .id = id, .content = jv.str(jv.get(bv, "content")) orelse return false, .is_error = jv.boolean(jv.get(bv, "is_error")) orelse false } });
+                } else return false;
+            }
+            if (blocks.items.len == 0) continue;
+            try msgs.append(a, .{ .role = role, .blocks = blocks.items });
+        }
+        if (msgs.items.len == 0) return false;
+        const tn = try c.begin();
+        for (msgs.items) |m| keep(tn, m) catch |e| {
+            c.dropLast();
+            return e;
+        };
+        tn.marked = jv.boolean(jv.get(tv, "marked")) orelse false;
+        if (jv.str(jv.get(tv, "own"))) |w| tn.own = try tn.arena.allocator().dupe(u8, w);
+        for (jv.arr(jv.get(tv, "outside")) orelse &.{}) |n| if (jv.str(n)) |s| try c.markTurn(tn, s);
+        return true;
+    }
+
+    /// A tool result this long or shorter is never cut.
+    const cut_min = 256;
 
     /// Drops the oldest `n` turns.
     fn dropOldest(c: *Conversation, n: usize) void {
         for (0..n) |_| c.freeTurn(c.turns.orderedRemove(0));
         c.dropped += n;
+        if (n > 0) c.rewrite = true;
     }
 
     /// The messages to send: a turn that ended with tool results (a final
@@ -634,6 +859,10 @@ pub const Run = struct {
     sends: u32 = 0,
     /// The call just made was a final `send` that went out: the turn ends.
     posted_final: bool = false,
+    /// The words of the last note this run posted with `send` to its own
+    /// conversation (SHA-256 of them, trimmed): a last text the same is
+    /// not posted again as the reply. null: none.
+    last_note: ?[32]u8 = null,
     /// The instance's list of files the agent wrote since the owner last
     /// allowed a shell command (see `Written`); helpers share it.
     written: ?*Written = null,
@@ -727,6 +956,10 @@ pub const Run = struct {
     own_words: ?[]const u8 = null,
     /// Where a call made outside a turn (a workflow's tool step) marks.
     loose: ?*Marks = null,
+    /// A copy of the run that makes one of a reply's read-only calls
+    /// beside the others: where that call marks (its conversation is
+    /// marked once they are all done, by the run itself).
+    beside: ?*Marks = null,
     /// Where the desk's run view hears of a top-level run starting and
     /// ending and of its helpers; null: nowhere.
     live: ?Live = null,
@@ -739,6 +972,12 @@ pub const Run = struct {
 
     /// Marks the turn going as having read outside text from `name`.
     pub fn mark(r: *Run, name: []const u8) void {
+        // a call run beside others: noted, marked once they are all done
+        if (r.beside) |l| {
+            for (l.list.items) |x| if (std.mem.eql(u8, x, name)) return;
+            l.list.append(l.a, l.a.dupe(u8, name) catch return) catch {};
+            return;
+        }
         if (r.conv) |c| if (c.turns.getLastOrNull()) |tn| {
             c.markTurn(tn, name) catch {};
             return;
@@ -1010,7 +1249,7 @@ fn delegateDef(r: *const Run, a: std.mem.Allocator) !model.ToolDef {
 }
 const send_def: model.ToolDef = .{
     .name = "send",
-    .description = "Post to a conversation the owner reads: your reply (final: true; your turn ends with it), or a note while you keep working.",
+    .description = "Post a short note while you keep working, or a post to another conversation the owner reads. Your reply is your last text: no send is needed for it (final: true makes a post the reply and ends your turn).",
     .schema_json =
     \\{"type":"object","properties":{"to":{"type":"string","description":"a conversation's name; default: this one"},"text":{"type":"string"},"files":{"type":"array","maxItems":4,"items":{"type":"string"},"description":"workspace files, sent as documents (up to 20 MB each)"},"buttons":{"type":"array","maxItems":4,"items":{"type":"string"},"description":"quick replies the owner can press, up to 32 bytes each (not where others read)"},"final":{"type":"boolean","description":"this is your reply: the turn ends with it"}},"required":["text"]}
     ,
@@ -2048,6 +2287,13 @@ pub const Routing = struct {
                 continue;
             }
             r.client = try ro.clientAt(pi);
+            // with another place to pass to, one more try here at most:
+            // the next place is asked rather than this one waited for
+            const at = std.mem.indexOfScalar(u8, d.list(), pi).?;
+            const later = for (d.list()[at + 1 ..]) |pj| {
+                if (!ro.failed[pj]) break true;
+            } else false;
+            r.client.retries = if (later) @min(1, ro.usual.retries) else ro.usual.retries;
             return .{ .call = .{ .place = p.value, .rule = d.rule, .passed = passed.items, .index = pi, .hosted = p.kind == .hosted } };
         }
         if (names.items.len == 0) return .{ .none = try std.fmt.allocPrint(a, "No place of your own is listed in [route], and the rule for this run ({s} = own) allows no other.", .{d.rule}) };
@@ -2319,11 +2565,12 @@ const gate_line =
     \\
 ;
 
-/// Harness's own line on how an answer is shown. Every way out (the desk,
-/// Telegram, the terminal) shows the text as typed, so Markdown marks come
-/// out as marks: "**Triggers:** none", seen with a real model.
+/// Harness's own line on how an answer is shown: a little Markdown, which
+/// Telegram shows as formatting (markdown.zig), speech drops, and the
+/// terminal and the desk show as typed. Tables and headings are not
+/// asked for: no way out shows them well.
 pub const plain_line =
-    \\Your answers are shown as plain text, exactly as typed: write no Markdown (no ** or # marks, no backticks, no tables). A short list of lines starting with - is fine.
+    \\Your answers may use a little Markdown: **bold**, *italic*, `code`, code blocks in ```, lines starting with - for a list, and [text](https://link). No tables and no headings.
     \\
 ;
 
@@ -2334,13 +2581,13 @@ const delegated_gate_line =
 ;
 
 const send_guide =
-    \\The owner sees only what you post with send. Reply with send and final: true; send without final for a note while you keep working. Your other text goes to the log.
+    \\Answer the owner as usual: your last text, when you stop, is posted as your reply. Use send only for a short note while you keep working, or to post in another conversation.
     \\
 ;
 
 /// The same for a household member's run.
 const member_send_guide =
-    \\The member sees only what you post with send. Reply with send and final: true. Your other text goes to the log.
+    \\Answer the member as usual: your last text, when you stop, is posted as your reply. Use send only for a short note while you keep working.
     \\
 ;
 
@@ -2585,14 +2832,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8, from_owner: bool
     // the instructions are made once a turn, so their stable part is the
     // same for every step (a `remember` meanwhile shows from the next
     // turn); one lock: the items are read while no one can forget them
-    const system = blk: {
-        r.lock.lockUncancelable(r.io);
-        defer r.lock.unlock(r.io);
-        // a definition that reads pinned items only gets no strongest ones
-        // (with a keeper: the pinned items only; the model asks for the rest)
-        const recalled = try r.mem.recall(a, user_text, started, if (r.def.memory == .shared and r.keeper() == null) r.top_size else 0, r.autoRecall());
-        break :blk try systemParts(a, r, recalled, .of(conv), started);
-    };
+    var system = try turnSystem(r, a, conv, user_text, started);
     // the time and what memory found go with the message, not the system
     // prompt: the system prompt and every earlier turn then stay the same
     // from call to call, and the prompt cache holds across turns
@@ -2632,6 +2872,9 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8, from_owner: bool
     var rejected = false;
     // a request is being sent again without the model's thinking
     var without_thinking = false;
+    // room was made once in this turn for a request too long (no more:
+    // a second refusal ends the turn as any refusal does)
+    var room_made = false;
     const defs = try toolDefs(r, a);
     while (true) {
         if (r.env.stop.load(.acquire)) {
@@ -2658,6 +2901,16 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8, from_owner: bool
         }
         result.steps += 1;
         const msgs = try conv.messagesFor(a, leave_private);
+        // estimated past the model's window (about 4 bytes a token): room
+        // is made before it is sent, not after the provider refuses it
+        if (!room_made and r.limits.context_tokens > 0 and requestBytes(system.stable, msgs, defs) / 4 > r.limits.context_tokens) {
+            room_made = true;
+            if (try makeRoom(r, conv, "estimated over context_tokens")) {
+                system = try turnSystem(r, a, conv, user_text, started);
+                result.steps -= 1;
+                continue;
+            }
+        }
         // the place for this call, and what is hidden from a hosted one
         var placed: ?Routing.Call = null;
         var hide: ?*const route_mod.Hide = null;
@@ -2694,6 +2947,17 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8, from_owner: bool
                 result.steps -= 1;
                 continue;
             };
+            // too long for the model: the older tool results cut, the
+            // conversation compacted, and the call made once more
+            if (!room_made and overflowed(r.client, e)) {
+                room_made = true;
+                try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .detail = r.client.lastError(), .event = "too long for the model: room made, sent again" });
+                if (try makeRoom(r, conv, "the provider said the request is too long")) {
+                    system = try turnSystem(r, a, conv, user_text, started);
+                    result.steps -= 1;
+                    continue;
+                }
+            }
             // refused with the model's thinking in it (a gateway that
             // does not take it back, or one made after other requests):
             // once more without, which the API always takes; if that goes
@@ -2724,6 +2988,8 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8, from_owner: bool
         };
         without_thinking = false;
         used_tokens += reply.input_tokens + reply.cache_read_tokens + reply.cache_write_tokens;
+        // the context as the API measured it: compacted after the turn past 70%
+        conv.last_input_tokens = reply.input_tokens + reply.cache_read_tokens + reply.cache_write_tokens;
         if (placed) |c|
             try r.logRun(.model, false, .{ .result = "ok", .provider = r.client.provider, .stop_reason = reply.stop_reason, .input_tokens = reply.input_tokens, .output_tokens = reply.output_tokens, .cache_read = reply.cache_read_tokens, .cache_write = reply.cache_write_tokens, .place = c.place, .rule = c.rule, .passed = c.passed, .hidden = hidden })
         else
@@ -2764,9 +3030,17 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8, from_owner: bool
         const cut = std.mem.eql(u8, reply.stop_reason, "max_tokens");
         // a final send ends the turn: the calls after it are answered, not run
         var ended = false;
-        for (reply.blocks) |b| {
+        // the calls that only read and pass the gate unasked: made at once,
+        // their results put back in their places below
+        const early = if (cut) null else try readsAtOnce(r, a, reply.blocks);
+        for (reply.blocks, 0..) |b, bi| {
             if (b != .tool_use) continue;
             const u = b.tool_use;
+            if (early) |e| if (e[bi]) |out| {
+                calls_made += 1;
+                try results.append(a, .{ .tool_result = .{ .id = u.id, .content = out.text, .is_error = out.is_error } });
+                continue;
+            };
             if (cut) {
                 try r.logRun(.tool, r.isPrivate(), .{ .tool = u.name, .event = "not run: the reply was cut at max_tokens" });
                 try results.append(a, .{ .tool_result = .{ .id = u.id, .content = cut_note, .is_error = true } });
@@ -2805,9 +3079,52 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8, from_owner: bool
     };
     // the memory writer reads only the owner's words of a marked turn
     if (tn_kept) tn.marked = (try r.outside(a)).len > 0;
+    // /private switched on while it ran: private from here on (kept out of
+    // the file too)
+    if (tn_kept and r.isPrivate()) tn.private = true;
     const dropped = try compact(r, conv);
+    // kept for after a restart: the turn, or the whole conversation anew
+    conv.save(r.io, if (r.masks) |m| try m.snapshot(a) else r.env.secrets) catch |e|
+        try r.logRun(.turn, false, .{ .event = "context not saved", .why = @errorName(e) });
     try r.logRun(.turn, r.isPrivate(), .{ .answer = result.text, .steps = result.steps, .ended_by = result.ended_by, .dropped_turns = dropped });
     return result;
+}
+
+/// The turn's instructions: made once a turn, and again only when the
+/// conversation was compacted in it (its summary is in them).
+fn turnSystem(r: *Run, a: std.mem.Allocator, conv: *const Conversation, user_text: []const u8, started: i64) !Prompt {
+    r.lock.lockUncancelable(r.io);
+    defer r.lock.unlock(r.io);
+    // a definition that reads pinned items only gets no strongest ones
+    // (with a keeper: the pinned items only; the model asks for the rest)
+    const recalled = try r.mem.recall(a, user_text, started, if (r.def.memory == .shared and r.keeper() == null) r.top_size else 0, r.autoRecall());
+    return systemParts(a, r, recalled, .of(conv), started);
+}
+
+/// Whether the model API refused a request as too long for the model's
+/// context: a 413, or a 400 that says so (Anthropic's "prompt is too
+/// long", OpenAI's context_length_exceeded, and their like).
+pub fn overflowed(c: *const model.Client, e: anyerror) bool {
+    if (e != error.Rejected) return false;
+    if (c.last_status == 413) return true;
+    const why = c.lastError();
+    for ([_][]const u8{ "prompt is too long", "context_length_exceeded", "maximum context length", "context window", "too many tokens", "request too large", "input is too long" }) |p| {
+        var i: usize = 0;
+        while (i + p.len <= why.len) : (i += 1) if (std.ascii.startsWithIgnoreCase(why[i..], p)) return true;
+    }
+    return false;
+}
+
+/// Makes room in a conversation whose request is too long: the older tool
+/// results cut to a note first, then the conversation compacted to half
+/// its size. Returns whether anything was taken out.
+fn makeRoom(r: *Run, conv: *Conversation, why: []const u8) !bool {
+    const before = conv.bytes();
+    const cut = try conv.cutToolResults();
+    const dropped = try compactTo(r, conv, conv.bytes() / 2);
+    conv.last_input_tokens = 0;
+    try r.logRun(.turn, r.isPrivate(), .{ .event = "made room", .why = why, .bytes = before, .cut_bytes = cut, .dropped_turns = dropped });
+    return conv.bytes() < before;
 }
 
 const after_final_note = "not run: the turn ended with your final send";
@@ -2823,6 +3140,96 @@ pub fn freeResult(r: *Run, res: TurnResult) void {
 fn sentThinking(msgs: []const model.Message) bool {
     for (msgs) |m| if (hasThinking(m.blocks)) return true;
     return false;
+}
+
+/// The most calls of one reply made at once.
+const beside_max = 8;
+
+/// One of a reply's read-only calls, made on its own thread with its own
+/// copy of the run and its own arena.
+const Beside = struct {
+    run: Run,
+    arena: std.heap.ArenaAllocator,
+    marks: Marks,
+    name: []const u8,
+    input: []const u8,
+    out: tools.Output = .{ .text = "", .is_error = true },
+
+    fn main(b: *Beside) void {
+        const a = b.arena.allocator();
+        b.out = callTool(&b.run, a, b.name, b.input) catch |e|
+            .{ .text = std.fmt.allocPrint(a, "the call failed: {s}", .{@errorName(e)}) catch "the call failed", .is_error = true };
+    }
+};
+
+/// When a reply has two or more calls that only read (read_file, search,
+/// fetch, recall, history, an MCP tool its server marks as reading) and
+/// that the gate allows as it stands, with nobody asked, they are made at
+/// once: each on a thread of its own, its outside text marked when all
+/// are done. Their outputs (in `a`) by the reply's block; null where a
+/// block is left for the calls made in order. A reply with a `send` in it
+/// is made in order, all of it (a final send ends the turn).
+fn readsAtOnce(r: *Run, a: std.mem.Allocator, blocks: []const model.Block) !?[]?tools.Output {
+    // a run in its own copy of the workspace makes that copy at its first call
+    if (r.copy_run != null) return null;
+    var picked: std.ArrayList(usize) = .empty;
+    for (blocks, 0..) |b, i| {
+        if (b != .tool_use) continue;
+        if (std.mem.eql(u8, b.tool_use.name, "send")) return null;
+        if (picked.items.len < beside_max and try readsUnasked(r, a, b.tool_use.name, b.tool_use.input_json)) try picked.append(a, i);
+    }
+    if (picked.items.len < 2) return null;
+    const bs = try a.alloc(Beside, picked.items.len);
+    const threads = try a.alloc(?std.Thread, picked.items.len);
+    for (picked.items, bs, threads) |i, *b, *th| {
+        b.* = .{ .run = r.*, .arena = .init(r.gpa), .marks = undefined, .name = blocks[i].tool_use.name, .input = blocks[i].tool_use.input_json };
+        b.marks = .{ .a = b.arena.allocator() };
+        b.run.beside = &b.marks;
+        th.* = std.Thread.spawn(.{}, Beside.main, .{b}) catch null;
+    }
+    // one that could not start is made here, in turn
+    for (bs, threads) |*b, th| if (th) |x| x.join() else b.main();
+    const out = try a.alloc(?tools.Output, blocks.len);
+    @memset(out, null);
+    for (picked.items, bs) |i, *b| {
+        defer b.arena.deinit();
+        for (b.marks.list.items) |n| r.mark(n);
+        out[i] = .{ .text = try a.dupe(u8, b.out.text), .is_error = b.out.is_error };
+    }
+    return out;
+}
+
+/// Whether a call only reads and the gate allows it now without asking
+/// (looked at, not decided: the call itself goes through the gate as any).
+fn readsUnasked(r: *Run, a: std.mem.Allocator, name: []const u8, input_json: []const u8) !bool {
+    var read_server: []const u8 = "";
+    var tool: gate.Tool = .mcp;
+    var arg: []const u8 = "";
+    if (tools.kindOf(name)) |tl| {
+        tool = tl;
+        arg = switch (tl) {
+            .read_file, .search, .fetch, .recall => tools.mainArg(a, tl, input_json) catch return false,
+            .history => history_mod.gateArg(a, input_json) catch return false,
+            else => return false,
+        };
+    } else {
+        const m = for (r.mcp) |*m| {
+            if (std.mem.eql(u8, m.def.name, name)) break m;
+        } else return false;
+        if (!m.read or m.money or !r.allowsMcp(m)) return false;
+        // the house's speakers are no read
+        if (std.mem.eql(u8, m.tool, "announce")) return false;
+        read_server = m.server.name;
+        const canon = jv.canonical(a, input_json) orelse return false;
+        arg = try std.fmt.allocPrint(a, "{s}/{s} {s}", .{ m.server.name, m.tool, canon });
+    }
+    if (tool != .mcp and !r.allows(tool)) return false;
+    const marks = try r.outside(a);
+    const read = tool == .mcp;
+    const ctx: gate.Ctx = .{ .scheduled = r.scheduled, .who = r.who, .outside = marks.len > 0, .mcp_read = read, .outside_elsewhere = read and outsideElsewhere(marks, read_server) };
+    r.lock.lockUncancelable(r.io);
+    defer r.lock.unlock(r.io);
+    return r.gate.decide(a, tool, arg, r.now(), ctx).action == .allow;
 }
 
 fn callTool(r: *Run, a: std.mem.Allocator, name: []const u8, input_json: []const u8) !tools.Output {
@@ -3473,6 +3880,7 @@ fn sendTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output
     const d = got.delivery;
     // went out, or never will now: either way it was the reply (R1)
     if (final) r.posted_final = true;
+    if (!final and d.status == .sent and std.mem.eql(u8, target.name, r.conversation)) r.last_note = noteDigest(text);
     return switch (d.status) {
         .sent => .{ .text = try std.fmt.allocPrint(a, "posted to {s} ({d} message{s}{s})", .{ target.name, d.parts, if (d.parts == 1) "" else "s", if (d.files == 0) "" else try std.fmt.allocPrint(a, ", {d} file{s}", .{ d.files, if (d.files == 1) "" else "s" }) }) },
         .kept => .{ .text = try std.fmt.allocPrint(a, "not delivered now ({s}); kept as item {d} and sent again later", .{ d.why, d.item }) },
@@ -3884,6 +4292,20 @@ fn postThrough(r: *Run, a: std.mem.Allocator, p: *const Post, target: Target, as
         .item = if (d.item != 0) d.item else null,
     });
     return .{ .delivery = d };
+}
+
+fn noteDigest(text: []const u8) [32]u8 {
+    var d: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(std.mem.trim(u8, text, " \t\r\n"), &d, .{});
+    return d;
+}
+
+/// Whether `text` is what the run's last note to its own conversation
+/// said: the model posted its answer with `send` and ended with the same
+/// words, which are then not posted twice.
+pub fn sentAlready(r: *const Run, text: []const u8) bool {
+    const n = r.last_note orelse return false;
+    return std.mem.eql(u8, &n, &noteDigest(text));
 }
 
 /// The run's reply posted by harness (the model's last text when it
@@ -5588,9 +6010,25 @@ const summary_prompt =
 /// Keeps the conversation under its size limit: the oldest turns (all
 /// but the last 4) are replaced by a summary; if that fails or is not
 /// set up, they are dropped. Returns how many turns went.
+/// Also when the last request used over 70% of `context_tokens`: then
+/// down to about half the window, by the bytes the tokens came from.
 fn compact(r: *Run, conv: *Conversation) !usize {
-    const limit = r.limits.conversation_bytes;
+    var limit: usize = r.limits.conversation_bytes;
+    const window: u64 = r.limits.context_tokens;
+    if (window > 0 and conv.last_input_tokens * 10 > window * 7) {
+        const b = conv.bytes();
+        const by_tokens: usize = @intCast(@as(u64, b) * (window / 2) / conv.last_input_tokens);
+        limit = @min(limit, by_tokens);
+        try r.logRun(.turn, r.isPrivate(), .{ .event = "near the context window", .input_tokens = conv.last_input_tokens, .context_tokens = window });
+    }
+    return compactTo(r, conv, limit);
+}
+
+/// `compact` to `limit` bytes.
+fn compactTo(r: *Run, conv: *Conversation, limit: usize) !usize {
     if (conv.bytes() <= limit) return 0;
+    // what was counted no longer stands
+    conv.last_input_tokens = 0;
     const keep_last = 4;
     var gone: usize = 0;
     if (r.model_cfg != null and !r.helper and conv.turns.items.len > keep_last) {
@@ -6054,6 +6492,64 @@ test "a_turn_begun_late_in_a_second_still_gets_its_time" {
     try t.expectEqualStrings("in time", r.text);
 }
 
+test "a_replys_read_only_calls_the_gate_allows_run_at_once_their_results_in_order" {
+    var f: Fix = undefined;
+    try f.init("allow fetch http://127.0.0.1:*\nallow write_file *\n");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/one.html", .data = "<p>page one</p>" });
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/two.html", .data = "<p>page two</p>" });
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/three.html", .data = "<p>page three</p>" });
+    const p = f.e.server.port;
+    // three slow fetches, and a write between them that goes in its turn
+    try f.e.script(1, try std.fmt.allocPrint(a, "{{\"content\":[" ++
+        "{{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"fetch\",\"input\":{{\"url\":\"http://127.0.0.1:{d}/page/one.html?delay_ms=800\"}}}}," ++
+        "{{\"type\":\"tool_use\",\"id\":\"tu_2\",\"name\":\"write_file\",\"input\":{{\"path\":\"w.txt\",\"content\":\"hi\"}}}}," ++
+        "{{\"type\":\"tool_use\",\"id\":\"tu_3\",\"name\":\"fetch\",\"input\":{{\"url\":\"http://127.0.0.1:{d}/page/two.html?delay_ms=800\"}}}}," ++
+        "{{\"type\":\"tool_use\",\"id\":\"tu_4\",\"name\":\"fetch\",\"input\":{{\"url\":\"http://127.0.0.1:{d}/page/three.html?delay_ms=800\"}}}}" ++
+        "],\"stop_reason\":\"tool_use\"}}", .{ p, p, p }));
+    try f.e.script(2, model.textReply("Read."));
+    const started = Io.Clock.awake.now(t.io);
+    const r = try f.say("read the three pages");
+    defer freeResult(&f.run, r);
+    const took_ms = started.durationTo(Io.Clock.awake.now(t.io)).toMilliseconds();
+    try t.expectEqualStrings("Read.", r.text);
+    // one after another they would take 2.4 s
+    try t.expect(took_ms < 2000);
+    try t.expectEqualStrings("hi", try f.e.tmp.dir.readFileAlloc(t.io, "ws/w.txt", a, .unlimited));
+    // the results in the calls' order, each with its own page
+    const req = try f.e.request(2);
+    const at1 = std.mem.indexOf(u8, req, "\"tool_use_id\":\"tu_1\"").?;
+    const at2 = std.mem.indexOf(u8, req, "\"tool_use_id\":\"tu_2\"").?;
+    const at3 = std.mem.indexOf(u8, req, "\"tool_use_id\":\"tu_3\"").?;
+    const at4 = std.mem.indexOf(u8, req, "\"tool_use_id\":\"tu_4\"").?;
+    try t.expect(at1 < at2 and at2 < at3 and at3 < at4);
+    try t.expect(std.mem.indexOf(u8, req[at1..at2], "page one") != null);
+    try t.expect(std.mem.indexOf(u8, req[at3..at4], "page two") != null);
+    try t.expect(std.mem.indexOf(u8, req[at4..], "page three") != null);
+}
+
+test "a_read_the_gate_would_ask_about_is_made_in_order" {
+    var f: Fix = undefined;
+    try f.init("allow read_file *\n");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/x.txt", .data = "ex" });
+    // a fetch with no rule is asked: not made beside the read
+    try f.e.script(1, try std.fmt.allocPrint(a, "{{\"content\":[" ++
+        "{{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"read_file\",\"input\":{{\"path\":\"x.txt\"}}}}," ++
+        "{{\"type\":\"tool_use\",\"id\":\"tu_2\",\"name\":\"fetch\",\"input\":{{\"url\":\"http://127.0.0.1:{d}/page/none.html\"}}}}" ++
+        "],\"stop_reason\":\"tool_use\"}}", .{f.e.server.port}));
+    try f.e.script(2, model.textReply("Done."));
+    try t.expect(!try readsUnasked(&f.run, a, "fetch", try std.fmt.allocPrint(a, "{{\"url\":\"http://127.0.0.1:{d}/page/none.html\"}}", .{f.e.server.port})));
+    try t.expect(try readsUnasked(&f.run, a, "read_file", "{\"path\":\"x.txt\"}"));
+    try t.expect(!try readsUnasked(&f.run, a, "write_file", "{\"path\":\"x.txt\",\"content\":\"y\"}"));
+    const r = try f.say("read and fetch");
+    defer freeResult(&f.run, r);
+    try t.expectEqualStrings("Done.", r.text);
+    try t.expectEqual(1, f.asked);
+}
+
 test "a_fetch_and_a_web_action_get_only_what_is_left_of_the_turn" {
     var f: Fix = undefined;
     try f.init("allow fetch http://127.0.0.1:*\n");
@@ -6299,6 +6795,156 @@ test "a_turn_the_model_api_refuses_is_dropped" {
     defer freeResult(&f.run, r2);
     try t.expectEqualStrings("fine again", r2.text);
     try t.expect(std.mem.indexOf(u8, try f.e.request(3), "first message") == null);
+}
+
+test "a_conversation_is_kept_in_its_file_and_read_back_after_a_restart" {
+    var f: Fix = undefined;
+    try f.init("allow read_file *\n");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const path = try std.fs.path.join(a, &.{ f.e.dir, "contexts", "main.main.jsonl" });
+    f.conv.file = try t.allocator.dupe(u8, path);
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/x.txt", .data = "the key is sk-test-123456" });
+    f.run.env.secrets = &.{.{ .name = "apikey", .value = "sk-test-123456" }};
+    try f.e.script(1, model.thinkingToolReply("sig-one", "tu_1", "read_file", "{\"path\":\"x.txt\"}"));
+    try f.e.script(2, model.textReply("Read it."));
+    const r1 = try f.say("read x, my key is sk-test-123456");
+    freeResult(&f.run, r1);
+    try f.e.script(3, model.textReply("Second answer."));
+    const r2 = try f.say("second message");
+    freeResult(&f.run, r2);
+    // a private turn: never in the file
+    f.run.private = true;
+    try f.e.script(4, model.textReply("Private answer."));
+    const r3 = try f.say("a private word");
+    freeResult(&f.run, r3);
+    f.run.private = false;
+    const kept = try f.e.tmp.dir.readFileAlloc(t.io, "contexts/main.main.jsonl", a, .unlimited);
+    // appended a turn at a time: a header, then two turns
+    try t.expectEqual(3, std.mem.count(u8, kept, "\n"));
+    try t.expect(std.mem.indexOf(u8, kept, "read x") != null);
+    try t.expect(std.mem.indexOf(u8, kept, "Second answer.") != null);
+    try t.expect(std.mem.indexOf(u8, kept, "private word") == null);
+    // no thinking, no secret
+    try t.expect(std.mem.indexOf(u8, kept, "sig-one") == null);
+    try t.expect(std.mem.indexOf(u8, kept, "sk-test-123456") == null);
+    // a crash while a line was written: its start is left
+    {
+        var fl = try Io.Dir.cwd().createFile(t.io, path, .{ .truncate = false });
+        defer fl.close(t.io);
+        try fl.writePositionalAll(t.io, "{\"turn\":{\"marked\":false,\"messages\":[{\"role\":\"us", try fl.length(t.io));
+    }
+    // a restart: the conversation read back from its file
+    var back: Conversation = .init(t.allocator);
+    defer back.deinit();
+    back.file = try t.allocator.dupe(u8, path);
+    try t.expect(try back.load(t.io));
+    try t.expectEqual(2, back.turns.items.len);
+    try t.expect(back.rewrite);
+    const msgs = try back.messages(a);
+    try t.expectEqualStrings("tool_use", @tagName(msgs[1].blocks[1]));
+    try t.expectEqualStrings("read_file", msgs[1].blocks[1].tool_use.name);
+    // the next turn goes on from it
+    f.conv.deinit();
+    f.conv = back;
+    back = .init(t.allocator);
+    try f.e.script(5, model.textReply("Third answer."));
+    const r4 = try f.say("third message");
+    freeResult(&f.run, r4);
+    const req = try f.e.request(5);
+    try t.expect(std.mem.indexOf(u8, req, "read x") != null);
+    try t.expect(std.mem.indexOf(u8, req, "Second answer.") != null);
+    try t.expect(std.mem.indexOf(u8, req, "[secret:apikey]") != null);
+    // the bad line is gone: the file was written anew
+    const again = try f.e.tmp.dir.readFileAlloc(t.io, "contexts/main.main.jsonl", a, .unlimited);
+    try t.expectEqual(4, std.mem.count(u8, again, "\n"));
+}
+
+test "a_request_too_long_for_the_model_cuts_older_tool_results_and_is_sent_again" {
+    var f: Fix = undefined;
+    try f.init("allow read_file *\n");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const big = try std.mem.concat(a, u8, &.{ "MARKER ", &(@as([3000]u8, @splat('x'))) });
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/big.txt", .data = big });
+    try f.e.script(1, model.toolReply("tu_1", "read_file", "{\"path\":\"big.txt\"}"));
+    try f.e.script(2, model.toolReply("tu_2", "read_file", "{\"path\":\"big.txt\"}"));
+    // Anthropic's words for a request over the model's context
+    try f.e.script(3, "{\"status\":400,\"message\":\"prompt is too long: 250000 tokens > 200000 maximum\"}");
+    try f.e.script(4, model.textReply("Done."));
+    const r = try f.say("read it twice");
+    defer freeResult(&f.run, r);
+    // the turn went on: nothing dropped, the answer came
+    try t.expectEqualStrings("Done.", r.text);
+    try t.expectEqual(null, r.ended_by);
+    try t.expectEqual(1, f.conv.turns.items.len);
+    try t.expectEqual(4, f.e.server.modelRequests());
+    // the older result was cut to a note, the newest kept whole
+    try t.expectEqual(2, std.mem.count(u8, try f.e.request(3), "MARKER"));
+    const req4 = try f.e.request(4);
+    try t.expectEqual(1, std.mem.count(u8, req4, "MARKER"));
+    try t.expect(std.mem.indexOf(u8, req4, "[cut: ") != null);
+    try t.expect(std.mem.indexOf(u8, try f.logText(), "too long for the model: room made, sent again") != null);
+}
+
+test "a_request_still_too_long_after_room_was_made_ends_the_turn" {
+    var f: Fix = undefined;
+    try f.init("allow read_file *\n");
+    defer f.deinit();
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/big.txt", .data = &(@as([3000]u8, @splat('x'))) });
+    try f.e.script(1, model.toolReply("tu_1", "read_file", "{\"path\":\"big.txt\"}"));
+    try f.e.script(2, model.toolReply("tu_2", "read_file", "{\"path\":\"big.txt\"}"));
+    try f.e.script(3, "{\"status\":413}");
+    try f.e.script(4, "{\"status\":413}");
+    const r = try f.say("hello");
+    defer freeResult(&f.run, r);
+    // made room once, then refused as any refusal: not sent again
+    try t.expect(r.ended_by != null);
+    try t.expectEqual(4, f.e.server.modelRequests());
+    try t.expectEqual(0, f.conv.turns.items.len);
+}
+
+test "overflow_is_told_from_other_refusals" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    for ([_][]const u8{ "prompt is too long: 210000 tokens > 200000 maximum", "This model's maximum context length is 128000 tokens (context_length_exceeded)" }) |msg| {
+        @memcpy(f.client.last_error[0..msg.len], msg);
+        f.client.last_error_len = msg.len;
+        f.client.last_status = 400;
+        try t.expect(overflowed(&f.client, error.Rejected));
+    }
+    const other = "messages: tool_result without its tool_use";
+    @memcpy(f.client.last_error[0..other.len], other);
+    f.client.last_error_len = other.len;
+    try t.expect(!overflowed(&f.client, error.Rejected));
+    f.client.last_status = 413;
+    try t.expect(overflowed(&f.client, error.Rejected));
+    try t.expect(!overflowed(&f.client, error.RateLimited));
+}
+
+test "a_conversation_near_the_context_window_is_compacted_after_its_turn" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    f.run.limits.context_tokens = 200000;
+    try f.e.script(1, model.textReply("one"));
+    try f.e.script(2, model.textReply("two"));
+    try f.e.script(3, model.textReply("three"));
+    // the API counted 150000 tokens: over 70% of the window
+    try f.e.script(4, "{\"content\":[{\"type\":\"text\",\"text\":\"four\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":150000,\"output_tokens\":3}}");
+    for ([_][]const u8{ "first", "second", "third" }) |m| {
+        const r = try f.say(m);
+        freeResult(&f.run, r);
+    }
+    try t.expectEqual(3, f.conv.turns.items.len);
+    try t.expectEqual(0, f.conv.dropped);
+    const r = try f.say("fourth");
+    defer freeResult(&f.run, r);
+    // well under conversation_bytes, but cut by the tokens the API counted
+    try t.expect(f.conv.dropped > 0);
+    try t.expectEqual(0, f.conv.last_input_tokens);
+    try t.expect(std.mem.indexOf(u8, try f.logText(), "near the context window") != null);
 }
 
 test "tool_calls_in_a_reply_cut_at_max_tokens_are_not_run" {
@@ -10639,8 +11285,8 @@ test "the_persona_comes_after_the_body_and_before_harness_lines" {
     const persona_at = std.mem.indexOf(u8, s, "PERSONA: dry and brief.").?;
     const gate_at = std.mem.indexOf(u8, s, "Every tool call passes a gate").?;
     // harness's line on how an answer is shown comes with the gate's
-    try t.expect(std.mem.indexOf(u8, s, "Your answers are shown as plain text, exactly as typed: write no Markdown").? > gate_at);
-    const send_at = std.mem.indexOf(u8, s, "The owner sees only what you post with send").?;
+    try t.expect(std.mem.indexOf(u8, s, "Your answers may use a little Markdown").? > gate_at);
+    const send_at = std.mem.indexOf(u8, s, "Answer the owner as usual: your last text, when you stop, is posted as your reply.").?;
     const standing = std.mem.indexOf(u8, s, "Standing instructions from the owner").?;
     try t.expect(body < persona_at and persona_at < gate_at and gate_at < send_at and send_at < standing);
 }
@@ -10747,6 +11393,35 @@ test "a_routed_private_turn_stays_on_own_places_and_ends_when_none_answers" {
     defer freeResult(&f.run, r2);
     try t.expectEqualStrings("No place of your own could be reached (down:gone), and a private conversation is never sent to a hosted one.", r2.ended_by.?);
     try t.expectEqual(2, f.e.server.modelRequests());
+}
+
+test "with_a_place_to_pass_to_a_place_is_tried_twice_and_the_last_gets_every_retry" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    f.client.retries = 5;
+    f.client.retry_ms = 5;
+    _ = try withRoute(&f, &.{ .{ "place", "local:gpt-a own" }, .{ "place", "attic:gpt-b own" } });
+    // busy twice at a: passed to b
+    try f.e.script(1, "{\"status\":429}");
+    try f.e.script(2, "{\"status\":503}");
+    try f.e.script(3, model.oaTextReply("From b."));
+    try sayAs(&f, false, "hello");
+    try t.expectEqual(3, f.e.server.modelRequests());
+    try t.expectEqualStrings("gpt-a", try modelOf(&f, 1));
+    try t.expectEqualStrings("gpt-a", try modelOf(&f, 2));
+    try t.expectEqualStrings("gpt-b", try modelOf(&f, 3));
+    // b, the last place left, is asked again past the second try
+    try f.e.script(4, "{\"status\":503}");
+    try f.e.script(5, "{\"status\":503}");
+    try f.e.script(6, "{\"status\":503}");
+    try f.e.script(7, "{\"status\":503}");
+    try f.e.script(8, model.oaTextReply("From b at last."));
+    try sayAs(&f, false, "again");
+    try t.expectEqual(8, f.e.server.modelRequests());
+    try t.expectEqualStrings("gpt-a", try modelOf(&f, 5));
+    try t.expectEqualStrings("gpt-b", try modelOf(&f, 6));
+    try t.expectEqualStrings("gpt-b", try modelOf(&f, 8));
 }
 
 test "a_place_that_fails_is_passed_and_not_tried_again_in_the_turn" {

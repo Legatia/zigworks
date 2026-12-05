@@ -91,6 +91,10 @@ pub const Config = struct {
         turn_seconds: u32 = 600,
         tool_output_bytes: u32 = 16384,
         conversation_bytes: u32 = 600000,
+        /// The model's context window (tokens): a conversation whose last
+        /// request used over 70% of it is compacted after its turn, and a
+        /// request estimated over it is cut down before it is sent.
+        context_tokens: u32 = 200000,
         concurrent_runs: u32 = 2,
         approval_seconds: u32 = 600,
         /// Posts one run may make with `send`; the next is refused.
@@ -1322,6 +1326,7 @@ pub const defaults_ini =
     \\turn_seconds = 600
     \\tool_output_bytes = 16384
     \\conversation_bytes = 600000
+    \\context_tokens = 200000             ; the model's window: compacted past 70% of it
     \\concurrent_runs = 2
     \\approval_seconds = 600
     \\sends_per_run = 10                  ; posts one run may make with send
@@ -1547,6 +1552,7 @@ test "config_defaults_when_empty" {
     try t.expectEqual(600, c.limits.turn_seconds);
     try t.expectEqual(16384, c.limits.tool_output_bytes);
     try t.expectEqual(600000, c.limits.conversation_bytes);
+    try t.expectEqual(200000, c.limits.context_tokens);
     try t.expectEqual(2, c.limits.concurrent_runs);
     try t.expectEqual(600, c.limits.approval_seconds);
     try t.expectEqual(20, c.memory.top_size);

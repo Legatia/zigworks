@@ -230,7 +230,11 @@ it); 402, its credits or budget are used up (a task pauses); 408, 429,
 most 60 s), within the turn's time, and so is a connection that failed
 before anything was sent; a call cut off after it was sent (a timeout) is
 never sent again, as the provider may bill it twice; 400 or 413 drops the
-turn; other statuses are upstream errors. omnigate keeps its budgets; for the
+turn, except one that says the request is too long for the model, which
+makes room and is sent once more (see Conversations, Limits); other
+statuses are upstream errors. With `[route]` and another place to pass
+to, a place is asked again once at most before the next one is asked;
+the full 5 only at the last place. omnigate keeps its budgets; for the
 others the budget is their own (their dashboard and their 402s), and the
 token caps per helper and per turn apply as before. Model lines in the log
 carry `provider` with their token counts; for OpenAI-format providers
@@ -352,9 +356,10 @@ order:
    skipped. The estimate is the request's bytes divided by 3; there is no
    tokenizer. If no allowed place is large enough, the largest is tried.
 7. A place that gives no answer (no connection, a timeout, a 5xx, no url,
-   no stored key) is passed and the next allowed one is asked, in the
-   same turn. It is not asked again in that turn. 401, 402, 403, 404, 429
-   and 400 are answers and end the turn as before.
+   no stored key) or is busy (408, 429), after one more try there, is
+   passed and the next allowed one is asked, in the same turn. It is not
+   asked again in that turn. The last place left gets the full 5 tries.
+   401, 402, 403, 404 and 400 are answers and end the turn as before.
 
 **Private details taken out.** Before a call to a hosted place, the
 values you list are replaced with placeholders, and put back in the
@@ -1075,8 +1080,9 @@ as it is, and you're told once that `/persona` exists.
 You and the agent talk in conversations: `main`, your private chat with
 the bot; a topic of that chat per subject; groups you add; and `terminal`
 (`harness chat`). Each of yours has its own context (one per definition
-that answers there), `/new` and `/private`. Messages wait in one queue,
-one turn at a time.
+that answers there), `/new` and `/private`. A conversation's messages
+take turns, one at a time and in order; other conversations' run beside
+them, up to `[limits] concurrent_runs` turns at once.
 
 - **Topics.** A topic you open in your chat with the bot is a conversation
   from its first message, named after it ("House search" is
@@ -1089,16 +1095,30 @@ one turn at a time.
   (`/conversation@BOT add NAME` too); from then on the agent may post
   there, each post asked. Nothing else said in a group reaches the agent,
   except what household members write there (see Household).
-- **`send`.** The agent posts with `send`: text up to 16 KB; up to 4
-  workspace files up to 20 MB each, as documents (a file holding a stored
-  secret is refused, one with a part starting with "." is asked); up to 4
-  quick replies of up to 32 bytes, in your own conversations (a press is
-  your message there, counted once; one from before a restart answers
-  nothing). `final: true` is its reply and ends the turn. A turn that
-  stops without one has its last text posted the same way, logged
-  `implicit`; working text is never posted, and a turn ended by a limit
-  or an error says which. A post that does not get through is kept and
-  sent again (see Inbox).
+- **The reply** is the agent's last text when it stops: it is told to
+  answer as usual, and harness posts that text (logged `implicit`); a
+  turn ended by a limit or an error says which. Text it wrote before
+  tool calls is working text, never posted.
+- **`send`** is for a note while it keeps working, or a post to another
+  conversation: text up to 16 KB; up to 4 workspace files up to 20 MB
+  each, as documents (a file holding a stored secret is refused, one with
+  a part starting with "." is asked); up to 4 quick replies of up to 32
+  bytes, in your own conversations (a press is your message there,
+  counted once; one from before a restart answers nothing). `final: true`
+  makes a post the reply and ends the turn, and then nothing more is
+  posted; a last text with the same words as the note just sent there is
+  not posted twice. A post that does not get through is kept and sent
+  again (see Inbox).
+- **Formatting.** The agent may write a little Markdown: `**bold**`,
+  `*italic*`, `` `code` ``, code blocks in ```` ``` ````, lines starting
+  with `-`, and `[text](https://…)`; a `# heading` line comes out bold.
+  Telegram shows it as formatting (message entities over the plain text,
+  never a parse mode, so nothing needs escaping and nothing else becomes
+  markup); a post with quick replies or Undo gets the words without the
+  marks. Speech (the desk's voice, this computer's, the house's speakers)
+  says the words without them. The terminal and the desk show the text as
+  typed. What is not one of these marks (`2 * 3`, `snake_case`) stays as
+  it is.
 - **The gate.** `send` is a gate kind, its argument the conversation:
   allowed to yours; where others read, asked every time with the whole
   post and the files' names, with no "Allow 24 h" (an `allow send NAME`
@@ -1112,8 +1132,24 @@ one turn at a time.
   600`; one that ends at a limit posts the model's last words with a line
   after them ("Stopped at the step limit (100). Say continue to go on."),
   and what it changed with Undo. A conversation keeps `conversation_bytes
-  = 600000` before its oldest turns are summed up; a helper makes at most
-  `[agents] steps = 40` model calls.
+  = 600000` before its oldest turns are summed up, and is summed up too
+  after a turn whose last request the API counted at over 70% of
+  `context_tokens = 200000` (the model's window; down to about half of
+  it). A request the provider refuses as too long for the model (a 413,
+  Anthropic's "prompt is too long", OpenAI's `context_length_exceeded`),
+  or one estimated past `context_tokens` (about 4 bytes a token) before it
+  is sent, makes room once in the turn: the older tool results become
+  "[cut: N bytes]" (the newest stay whole), the conversation is summed up
+  to half its size, and the call is made again; refused again, the turn
+  ends as any refusal does. A helper makes at most `[agents] steps = 40`
+  model calls.
+- **Calls at once.** When one answer of the model has two or more calls
+  that only read (`read_file`, `search`, `fetch`, `recall`, `history`, an
+  MCP tool its server marks as reading) and that the gate allows as it
+  stands, with nobody asked, they run at once (up to 8), their results
+  given back in the calls' order. Anything asked, anything that writes,
+  and every call of an answer that has a `send` in it run one after
+  another, in order.
 - **Tasks and briefs** post to `to = NAME` in tasks.ini and briefs.ini
   (default `main`; a name that is no conversation yet opens that topic at
   its first post), with their name in front (`[btc-watch]`). Tasks get
@@ -1122,9 +1158,19 @@ one turn at a time.
   notices and the log warning at start to `main`; questions and memory
   notices to the run's conversation. The agent is told its conversation
   and the others' names with each message.
-- **Contexts.** One per definition in a conversation, at most 16 kept:
-  for a 17th the least used is dropped after the memory writer has read
-  it, and that definition is told when it comes back there.
+- **Contexts.** One per definition in a conversation, at most 16 kept in
+  memory: for a 17th the least used (never one a turn uses) is let go
+  after the memory writer has read it. Each is kept on disk too, in
+  `state/contexts/NAME.DEFINITION.jsonl`: a JSON line per turn, added as
+  each turn ends (the file written anew after it is summed up or a turn is
+  cut), and read back at its next message after a restart or after it
+  was let go, so the agent goes on where it was. Every string in it is
+  masked against the stored secrets as the log is; the model's thinking
+  is not kept (it goes back within its own turn only), nor any private
+  turn or one the model of private conversations answered, so a private
+  conversation starts fresh after a restart. A line cut short by a crash
+  is left out and the file written anew. `/new` and `/conversation rm`
+  delete the files.
 - **Pairing** another account moves `main` to it and forgets the old
   account's topics, saying which.
 
@@ -3822,8 +3868,8 @@ into the prompt; a `recall` the definition lists still searches memory.
   conversation from your next message on; `/agent` says which one does.
   Each definition keeps its own context there, and `/new` starts every
   one of them fresh. `/ask NAME text` sends one message to NAME here; its
-  answer comes marked `[NAME]`. Messages still take turns in one queue,
-  whatever their definition.
+  answer comes marked `[NAME]`. A conversation's messages still take
+  turns, whatever their definition.
 - **Tasks.** `agent = NAME` in a task of tasks.ini runs it as NAME
   (default `main`); a task naming no definition stops the settings from
   loading, naming it.
@@ -5915,9 +5961,14 @@ only while `harness run` holds the folder and has ticked in the last 90 s;
   they don't fit in one (`NAME` holds `#parts N`, the parts are
   `NAME.1` … `NAME.N`); whatever reads the secret gets it whole, and
   `secret rm NAME` removes the parts with it.
-- **One owner, one turn at a time.** Messages sent in any conversation,
-  to any definition, while the agent works wait in one queue, household
-  members' too. Contexts do not survive a restart.
+- **One turn at a time in a conversation.** A conversation's messages,
+  to any definition, household members' too, wait for its turn going;
+  different conversations run at once up to `concurrent_runs` (a second
+  turn beside the first gets a model client of its own). Background runs
+  keep their own slots (`concurrent_runs` minus one), so chat turns and
+  background runs together can reach almost twice `concurrent_runs`. The
+  memory writer runs only when no turn does. A context held only in
+  memory meanwhile (a private one) does not survive a restart.
 - **Speech in the house is anyone in the room.** Home Assistant has no
   speaker ID: a guest, a child, the TV or someone at an open window speak
   alike, so speech gets the household's rights and never more, and

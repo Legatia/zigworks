@@ -66,6 +66,7 @@ const route_mod = @import("route.zig");
 const speech = @import("speech.zig");
 const voiceagent = @import("voiceagent.zig");
 const aloud = @import("aloud.zig");
+const markdown = @import("markdown.zig");
 const here_mod = @import("here.zig");
 const oauth_mod = @import("oauth.zig");
 const mcpserve = @import("mcpserve.zig");
@@ -625,6 +626,8 @@ const Context = struct {
     used: u64 = 0,
     /// /new: a fresh context before its next turn.
     reset: std.atomic.Value(bool) = .init(false),
+    /// Turns using it now (under Core.ctx_add_mutex): never dropped then.
+    in_use: u32 = 0,
 };
 
 /// An event trigger's state as it is on disk (`state/triggers/NAME/state`),
@@ -680,6 +683,9 @@ fn freeInfo(gpa: std.mem.Allocator, info: *TrigInfo) void {
 /// Contexts kept at once (instances: a definition in a conversation); a
 /// new one past these drops the least used.
 const max_contexts = 16;
+
+/// The most chat turns at once (concurrent_runs above it counts as this).
+const max_chat_workers = 8;
 
 /// The longest definition name.
 const agents_name_max = 64;
@@ -1078,7 +1084,22 @@ pub const Core = struct {
     /// Set when harness is ending: what the loops that only wait sleep on
     /// (waitQuit).
     quit_event: Io.Event = .unset,
+    /// A chat turn runs (or the memory writer): /reload and the like wait.
     busy: std.atomic.Value(bool) = .init(false),
+    /// Chat turns running now (under queue_mutex), and the conversations
+    /// they are in: a conversation's messages are taken one at a time, in
+    /// order; other conversations' go beside them, up to concurrent_runs.
+    chat_active: u32 = 0,
+    chat_running: std.ArrayList([]const u8) = .empty,
+    /// The memory writer runs: no chat turn starts meanwhile.
+    writing_memory: bool = false,
+    /// The chat workers beside the first (`worker`), one per further turn
+    /// that may run at once.
+    more_workers: [max_chat_workers - 1]?std.Thread = @splat(null),
+    /// A turn uses `chat_client`; a turn beside it makes a client of its own.
+    chat_client_taken: std.atomic.Value(bool) = .init(false),
+    /// Held while a context is found or made (and the least used dropped).
+    ctx_add_mutex: Io.Mutex = .init,
     /// What waits for the owner (state/inbox).
     inbox: inbox_mod.Box,
     /// Quiet hours: what is held for the digest, /quiet's switch, the
@@ -1400,6 +1421,12 @@ pub const Core = struct {
         c.idle_wait_ms = 1000;
         c.quit_event = .unset;
         c.busy = .init(false);
+        c.chat_active = 0;
+        c.chat_running = .empty;
+        c.writing_memory = false;
+        c.more_workers = @splat(null);
+        c.chat_client_taken = .init(false);
+        c.ctx_add_mutex = .init;
         var nonce_raw: [8]u8 = undefined;
         io.random(&nonce_raw);
         c.approval_nonce = std.fmt.bytesToHex(nonce_raw, .lower);
@@ -1539,6 +1566,10 @@ pub const Core = struct {
         c.watcher = null;
         c.stopRuns();
         if (c.worker) |w| w.join();
+        for (c.more_workers) |mw| if (mw) |w| w.join();
+        c.more_workers = @splat(null);
+        c.chat_running.deinit(c.gpa);
+        c.chat_running = .empty;
         // no speech from now on; its requests going end (their runs stopped)
         c.stopVoiceAgent();
         // no call of another agent's from now on; those waiting are withdrawn
@@ -2778,12 +2809,8 @@ pub const Core = struct {
         // members' contexts are their own: never one an owner's run had or has
         const key = std.fmt.allocPrint(a, "member:{s}", .{def.name}) catch return;
         const x = c.contextFor(conv, key) catch |e| return c.memberSay(conv, std.fmt.allocPrint(a, "Something went wrong: {s}", .{@errorName(e)}) catch "Something went wrong.");
-        if (x.reset.swap(false, .acq_rel)) {
-            x.conv.deinit();
-            x.conv = .init(c.gpa);
-            x.memory_upto = 0;
-            x.turns_since_memory = 0;
-        }
+        defer c.releaseContext(x);
+        if (x.reset.swap(false, .acq_rel)) c.freshContext(x);
         // last_owner_s and turns_since_memory stay 0: no memory writer
         var flag: std.atomic.Value(bool) = .init(false);
         c.register(&flag, def.name);
@@ -2794,7 +2821,10 @@ pub const Core = struct {
         if (def.model.len > 0) def_client = c.modelClient(def.model, c.cfg.model.max_tokens) catch |e| return c.memberSay(conv, std.fmt.allocPrint(a, "Something went wrong: {s}", .{@errorName(e)}) catch "Something went wrong.");
         defer if (def_client) |*dc| dc.deinit();
         const by = std.fmt.allocPrint(a, "member:{s}", .{name}) catch return;
-        var run = c.runIn(if (def_client) |*dc| dc else &c.chat_client, "chat", .{ .agent = def.name, .by = by }, conv, &flag);
+        var own_client: ?model.Client = null;
+        const usual = if (def_client == null) c.takeClient(&own_client) catch |e| return c.memberSay(conv, std.fmt.allocPrint(a, "Something went wrong: {s}", .{@errorName(e)}) catch "Something went wrong.") else &c.chat_client;
+        defer if (def_client == null) c.giveClient(usual, &own_client);
+        var run = c.runIn(if (def_client) |*dc| dc else usual, "chat", .{ .agent = def.name, .by = by }, conv, &flag);
         run.private = run.private or said_private;
         run.useDefinition(def);
         run.holds_place = true;
@@ -3580,7 +3610,8 @@ pub const Core = struct {
             break :blk speech.own(lang, .failed);
         };
         c.log.write(.chat, false, .{ .event = "speech", .by = by, .room = said.room, .language = said.language, .stream = said.stream, .ms = util.nowMs(c.io) - started, .bytes = words.len }) catch {};
-        return words;
+        // said aloud: Markdown marks are not read out
+        return markdown.strip(a, words) catch words;
     }
 
     /// One speech turn at a time, beside the chat queue (a speaker can't
@@ -5986,41 +6017,94 @@ pub const Core = struct {
 
     // ---- the chat worker ----
 
+    /// The chat workers: one per turn that may run at once
+    /// (concurrent_runs, at most `max_chat_workers`).
     pub fn startWorker(c: *Core) !void {
         c.worker = try std.Thread.spawn(.{}, workerLoop, .{c});
+        const n = std.math.clamp(c.cfg.limits.concurrent_runs, 1, max_chat_workers);
+        for (c.more_workers[0 .. n - 1]) |*w| w.* = std.Thread.spawn(.{}, workerLoop, .{c}) catch null;
+    }
+
+    /// How many chat turns may run at once now.
+    fn chatLimit(c: *const Core) u32 {
+        return std.math.clamp(c.cfg.limits.concurrent_runs, 1, max_chat_workers);
+    }
+
+    /// The first queued message that may start now (under queue_mutex):
+    /// none of its conversation's turns runs, and there is room.
+    fn nextTakeable(c: *const Core) ?usize {
+        // while the MCP servers restart, messages wait; so while memory is written
+        if (c.restarting.load(.acquire) or c.writing_memory) return null;
+        if (c.chat_active >= c.chatLimit()) return null;
+        for (c.queue.items, 0..) |q, i| {
+            const running = for (c.chat_running.items) |r| {
+                if (std.mem.eql(u8, r, q.conv)) break true;
+            } else false;
+            if (!running) return i;
+        }
+        return null;
     }
 
     fn popQueue(c: *Core) ?Queued {
         c.queue_mutex.lockUncancelable(c.io);
         defer c.queue_mutex.unlock(c.io);
-        // while the MCP servers restart, messages wait
-        if (c.queue.items.len == 0 or c.restarting.load(.acquire)) return null;
+        const i = c.nextTakeable() orelse return null;
+        const item = c.queue.orderedRemove(i);
+        c.chat_running.append(c.gpa, item.conv) catch {
+            // not counted, not run: back where it was
+            c.queue.insert(c.gpa, i, item) catch item.deinit(c.gpa);
+            return null;
+        };
+        c.chat_active += 1;
         c.busy.store(true, .release);
-        return c.queue.orderedRemove(0);
+        return item;
     }
 
-    /// Marks the worker busy if nothing is queued (so /reload waits).
+    /// A turn of `conv` is over: its next message may go, beside others.
+    fn turnDone(c: *Core, conv: []const u8) void {
+        c.queue_mutex.lockUncancelable(c.io);
+        defer c.queue_mutex.unlock(c.io);
+        for (c.chat_running.items, 0..) |r, i| if (r.ptr == conv.ptr) {
+            _ = c.chat_running.swapRemove(i);
+            break;
+        };
+        c.chat_active -= 1;
+        c.busy.store(c.chat_active > 0, .release);
+        c.queue_wake.broadcast(c.io);
+    }
+
+    /// Marks the workers busy if nothing is queued or running (so /reload
+    /// waits, and no turn starts while memory is written).
     fn claimIdle(c: *Core) bool {
         c.queue_mutex.lockUncancelable(c.io);
         defer c.queue_mutex.unlock(c.io);
-        if (c.queue.items.len > 0 or c.busy.load(.acquire) or c.restarting.load(.acquire)) return false;
+        if (c.queue.items.len > 0 or c.chat_active > 0 or c.writing_memory or c.busy.load(.acquire) or c.restarting.load(.acquire)) return false;
+        c.writing_memory = true;
         c.busy.store(true, .release);
         return true;
+    }
+
+    fn idleDone(c: *Core) void {
+        c.queue_mutex.lockUncancelable(c.io);
+        defer c.queue_mutex.unlock(c.io);
+        c.writing_memory = false;
+        c.busy.store(c.chat_active > 0, .release);
+        c.queue_wake.broadcast(c.io);
     }
 
     fn workerLoop(c: *Core) void {
         while (!c.quitting.load(.acquire)) {
             if (c.popQueue()) |item| {
                 defer item.deinit(c.gpa);
+                defer c.turnDone(item.conv);
                 if (item.mail != null) c.mailTurn(item) else if (item.member) |name| c.memberTurn(item.conv, name, item.text, item.private) else if (item.voice) |note| c.voiceTurn(item.conv, item.agent, note, item.forwarded, item.private) else c.chatTurnWith(item.conv, item.agent, item.text, item.note, item.forwarded, item.private, item.job);
-                c.busy.store(false, .release);
                 continue;
             }
             // a conversation quiet for memory_quiet_s: its writer reads what is new
             if (c.quietContext()) |x| if (c.claimIdle()) {
                 c.writeMemoriesOf(x) catch |e| c.log.write(.memory, false, .{ .event = "writer failed", .why = @errorName(e) }) catch {};
                 x.turns_since_memory = 0;
-                c.busy.store(false, .release);
+                c.idleDone();
             };
             c.idleWait();
         }
@@ -6033,7 +6117,10 @@ pub const Core = struct {
         defer c.queue_mutex.unlock(c.io);
         try c.queue.append(c.gpa, item);
         c.queue_wake.signal(c.io);
-        return c.busy.load(.acquire) or c.queue.items.len > 1;
+        // waits when it can't start now (its conversation's turn runs, or
+        // there is no room)
+        const at = c.nextTakeable();
+        return at == null or at.? != c.queue.items.len - 1;
     }
 
     /// The worker's sleep: until a message is queued, the servers are back
@@ -6044,7 +6131,7 @@ pub const Core = struct {
         c.queue_mutex.lockUncancelable(c.io);
         defer c.queue_mutex.unlock(c.io);
         if (c.quitting.load(.acquire)) return;
-        if (c.queue.items.len > 0 and !c.restarting.load(.acquire)) return;
+        if (c.nextTakeable() != null) return;
         c.queue_wake.waitTimeout(c.io, &c.queue_mutex, .{ .duration = .{ .raw = .fromMilliseconds(c.idle_wait_ms), .clock = .awake } }) catch {};
     }
 
@@ -6608,8 +6695,10 @@ pub const Core = struct {
 
     /// Says `text` on this computer's sound output and waits for its end
     /// (here.zig): one line at a time, an urgent one first.
-    fn hereSay(c: *Core, a: std.mem.Allocator, text: []const u8, urgent: bool, stop: ?*const std.atomic.Value(bool)) here_mod.Said {
+    fn hereSay(c: *Core, a: std.mem.Allocator, text_in: []const u8, urgent: bool, stop: ?*const std.atomic.Value(bool)) here_mod.Said {
         const failed: here_mod.Said = .{ .text = "not said on " ++ here_mod.shown ++ ": out of memory", .ok = false };
+        // Markdown marks are not read out
+        const text = markdown.strip(a, text_in) catch return failed;
         var vars: std.ArrayList(util.Var) = .empty;
         vars.appendSlice(a, c.system_vars) catch return failed;
         vars.appendSlice(a, c.audio_vars) catch return failed;
@@ -6854,12 +6943,8 @@ pub const Core = struct {
             c.sayIn(conv, std.fmt.bufPrint(&buf, "Something went wrong: {s}", .{@errorName(e)}) catch "Something went wrong.");
             return;
         };
-        if (x.reset.swap(false, .acq_rel)) {
-            x.conv.deinit();
-            x.conv = .init(c.gpa);
-            x.memory_upto = 0;
-            x.turns_since_memory = 0;
-        }
+        defer c.releaseContext(x);
+        if (x.reset.swap(false, .acq_rel)) c.freshContext(x);
         x.last_owner_s = c.now();
         var flag: std.atomic.Value(bool) = .init(false);
         c.register(&flag, def.name);
@@ -6877,7 +6962,14 @@ pub const Core = struct {
             return;
         };
         defer if (def_client) |*dc| dc.deinit();
-        var run = c.runIn(if (def_client) |*dc| dc else &c.chat_client, "chat", .{ .agent = def.name }, conv, &flag);
+        var own_client: ?model.Client = null;
+        const usual = if (def_client == null) c.takeClient(&own_client) catch |e| {
+            var buf: [128]u8 = undefined;
+            c.sayIn(conv, std.fmt.bufPrint(&buf, "Something went wrong: {s}", .{@errorName(e)}) catch "Something went wrong.");
+            return;
+        } else &c.chat_client;
+        defer if (def_client == null) c.giveClient(usual, &own_client);
+        var run = c.runIn(if (def_client) |*dc| dc else usual, "chat", .{ .agent = def.name }, conv, &flag);
         run.private = run.private or said_private;
         run.useDefinition(def);
         run.holds_place = true;
@@ -6952,11 +7044,17 @@ pub const Core = struct {
         }
     }
 
-    /// The model stopped on its own without a final `send`: its last text is
-    /// posted as the reply (the gate decides it like a send); one the gate
-    /// stops is said.
+    /// The model stopped on its own (no final `send`): its last text is the
+    /// reply, by design, posted through the gate like a send; one the gate
+    /// stops is said. A last text the same as a note it just posted there
+    /// is not posted twice.
     fn implicitReply(c: *Core, run: *agent.Run, a: std.mem.Allocator, conv: []const u8, text: []const u8) void {
         if (text.len == 0) return c.sayIn(conv, "The model gave an empty answer.");
+        // its answer went out already as a note with the same words
+        if (agent.sentAlready(run, text)) {
+            run.log.write(.chat, false, .{ .event = "reply already sent", .conversation = conv, .bytes = text.len }) catch {};
+            return;
+        }
         const got = agent.postReply(run, a, text) catch |e| {
             c.sayIn(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{@errorName(e)}) catch "The answer was not posted.");
             return;
@@ -7133,7 +7231,13 @@ pub const Core = struct {
             for (l) |*e| e.offset += o.tag.len;
             break :blk l;
         } else &[_]topics_mod.Entity{};
-        const sending = if (p.buttons.len > 0 or extra != null) c.sendWithButtons(a, p.to, o.agent, text, p.buttons, extra, hush) else c.sendTextRich(p.to, text, links, hush);
+        // the agent's little Markdown: entities where the channel shows
+        // them (Telegram); with buttons the words without their marks;
+        // where nothing shows them (the terminal, the desk alone), as typed
+        const md: ?markdown.Rich = if (links.len == 0 and markdown.hasMarks(text) and c.chan != null and c.chan.?.rich != null) markdown.toEntities(a, text) catch null else null;
+        const sending = if (p.buttons.len > 0 or extra != null)
+            c.sendWithButtons(a, p.to, o.agent, if (md) |m| m.text else text, p.buttons, extra, hush)
+        else if (md) |m| c.sendTextRich(p.to, m.text, m.ents, hush) else c.sendTextRich(p.to, text, links, hush);
         const sent = sending catch |e| {
             // kept as an item, to be sent again as it is: nothing runs again for it
             const r = o.run;
@@ -7217,10 +7321,14 @@ pub const Core = struct {
     /// new one past `max_contexts` drops the least used, after its memory
     /// writer has read it; when that conversation comes back, its model is
     /// told turns were dropped. The chat worker's.
+    /// Its caller gives it back with `releaseContext` when its turn ends.
     fn contextFor(c: *Core, name: []const u8, agent_name: []const u8) !*Context {
+        c.ctx_add_mutex.lockUncancelable(c.io);
+        defer c.ctx_add_mutex.unlock(c.io);
         c.ctx_clock += 1;
         if (c.instanceOf(name, agent_name)) |x| {
             x.used = c.ctx_clock;
+            x.in_use += 1;
             return x;
         }
         if (c.contexts.items.len >= max_contexts) c.dropLeastUsed();
@@ -7230,8 +7338,21 @@ pub const Core = struct {
         errdefer c.gpa.free(n);
         const ag = try c.gpa.dupe(u8, agent_name);
         errdefer c.gpa.free(ag);
-        x.* = .{ .name = n, .agent = ag, .conv = .init(c.gpa), .used = c.ctx_clock };
-        {
+        x.* = .{ .name = n, .agent = ag, .conv = .init(c.gpa), .used = c.ctx_clock, .in_use = 1 };
+        // kept between restarts, and when it made room for others: read back
+        x.conv.file = c.contextFile(name, agent_name) catch null;
+        const loaded = x.conv.load(c.io) catch |e| blk: {
+            c.log.write(.chat, false, .{ .event = "context not read", .name = name, .agent = agent_name, .why = @errorName(e) }) catch {};
+            x.conv.deinit();
+            x.conv = .init(c.gpa);
+            x.conv.file = c.contextFile(name, agent_name) catch null;
+            break :blk false;
+        };
+        if (loaded) {
+            // what it holds was there before: its memory writer starts after it
+            x.memory_upto = x.conv.dropped + x.conv.turns.items.len;
+            c.log.write(.chat, false, .{ .event = "context read", .name = name, .agent = agent_name, .turns = x.conv.turns.items.len }) catch {};
+        } else {
             // the turns its context had before it made room for others
             c.convs.mutex.lockUncancelable(c.io);
             defer c.convs.mutex.unlock(c.io);
@@ -7266,9 +7387,33 @@ pub const Core = struct {
     /// /new: every definition in conversation `name` starts fresh at its
     /// next turn.
     fn resetContext(c: *Core, name: []const u8) void {
-        c.ctx_mutex.lockUncancelable(c.io);
-        defer c.ctx_mutex.unlock(c.io);
-        for (c.contexts.items) |x| if (std.mem.eql(u8, x.name, name)) x.reset.store(true, .release);
+        {
+            c.ctx_mutex.lockUncancelable(c.io);
+            defer c.ctx_mutex.unlock(c.io);
+            for (c.contexts.items) |x| if (std.mem.eql(u8, x.name, name)) x.reset.store(true, .release);
+        }
+        // the kept ones not in memory now go too (one in memory goes at its
+        // next turn, or here: the file is gone either way)
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const dir_path = std.fs.path.join(a, &.{ c.paths.state, "contexts" }) catch return;
+        const one = c.contextFile(name, "x") catch return;
+        defer c.gpa.free(one);
+        // "NAME." as contextFile writes it
+        const base = std.fs.path.basename(one);
+        const prefix = base[0 .. base.len - "x.jsonl".len];
+        var d = Io.Dir.cwd().openDir(c.io, dir_path, .{ .iterate = true }) catch return;
+        defer d.close(c.io);
+        var gone: std.ArrayList([]const u8) = .empty;
+        var it = d.iterate();
+        while (it.next(c.io) catch null) |e| {
+            if (e.kind != .file or !std.mem.startsWith(u8, e.name, prefix) or !std.mem.endsWith(u8, e.name, ".jsonl")) continue;
+            // NAME.AGENT.jsonl: no dot in AGENT (another NAME's file would have one more)
+            if (std.mem.indexOfScalar(u8, e.name[prefix.len .. e.name.len - ".jsonl".len], '.') != null) continue;
+            gone.append(a, a.dupe(u8, e.name) catch continue) catch {};
+        }
+        for (gone.items) |f| d.deleteFile(c.io, f) catch {};
     }
 
     /// The definition that answers in conversation `conv` (in `buf`):
@@ -7336,11 +7481,12 @@ pub const Core = struct {
     /// Drops the least used context, its new turns read by the memory
     /// writer first (not a private conversation's).
     fn dropLeastUsed(c: *Core) void {
-        var least: usize = 0;
-        for (c.contexts.items, 0..) |x, i| if (x.used < c.contexts.items[least].used) {
+        // never one a turn uses now
+        var least: ?usize = null;
+        for (c.contexts.items, 0..) |x, i| if (x.in_use == 0 and (least == null or x.used < c.contexts.items[least.?].used)) {
             least = i;
         };
-        const x = c.contexts.items[least];
+        const x = c.contexts.items[least orelse return];
         if (x.turns_since_memory > 0 and !c.convPrivate(x.name))
             c.writeMemoriesOf(x) catch |e| c.log.write(.memory, false, .{ .event = "writer failed", .why = @errorName(e) }) catch {};
         const turns = x.conv.dropped + x.conv.turns.items.len;
@@ -7353,9 +7499,59 @@ pub const Core = struct {
         {
             c.ctx_mutex.lockUncancelable(c.io);
             defer c.ctx_mutex.unlock(c.io);
-            _ = c.contexts.orderedRemove(least);
+            _ = c.contexts.orderedRemove(least.?);
         }
         c.freeContext(x);
+    }
+
+    /// A turn is done with context `x` (from `contextFor`).
+    fn releaseContext(c: *Core, x: *Context) void {
+        c.ctx_add_mutex.lockUncancelable(c.io);
+        defer c.ctx_add_mutex.unlock(c.io);
+        x.in_use -= 1;
+    }
+
+    /// The model client of a chat turn: `chat_client` when no other turn
+    /// uses it, else one of its own (a client holds its call's state), set
+    /// in `own`. Given back with `giveClient`.
+    fn takeClient(c: *Core, own: *?model.Client) !*model.Client {
+        if (c.chat_client_taken.cmpxchgStrong(false, true, .acq_rel, .acquire) == null) return &c.chat_client;
+        own.* = try c.modelClient(c.cfg.model.model, c.cfg.model.max_tokens);
+        own.*.?.max_retry_wait = c.chat_client.max_retry_wait;
+        own.*.?.retries = c.chat_client.retries;
+        own.*.?.retry_ms = c.chat_client.retry_ms;
+        return &own.*.?;
+    }
+
+    fn giveClient(c: *Core, cl: *model.Client, own: *?model.Client) void {
+        if (own.*) |*o| {
+            o.deinit();
+            own.* = null;
+        } else if (cl == &c.chat_client) c.chat_client_taken.store(false, .release);
+    }
+
+    /// Where context `name` of definition `agent_name` is kept between
+    /// restarts: `state/contexts/NAME.AGENT.jsonl` (other bytes than a-z,
+    /// 0-9, - and _ as _). Owned by the caller.
+    fn contextFile(c: *Core, name: []const u8, agent_name: []const u8) ![]u8 {
+        const file = try std.fmt.allocPrint(c.gpa, "{s}.{s}.jsonl", .{ name, agent_name });
+        defer c.gpa.free(file);
+        for (file[0 .. file.len - ".jsonl".len]) |*ch| {
+            if (!(std.ascii.isAlphanumeric(ch.*) or ch.* == '-' or ch.* == '_' or ch.* == '.')) ch.* = '_';
+        }
+        return std.fs.path.join(c.gpa, &.{ c.paths.state, "contexts", file });
+    }
+
+    /// /new done: the context starts empty, and its file goes.
+    fn freshContext(c: *Core, x: *Context) void {
+        const file = x.conv.file;
+        x.conv.file = null;
+        x.conv.deinit();
+        x.conv = .init(c.gpa);
+        x.conv.file = file;
+        if (file) |f| Io.Dir.cwd().deleteFile(c.io, f) catch {};
+        x.memory_upto = 0;
+        x.turns_since_memory = 0;
     }
 
     fn freeContext(c: *Core, x: *Context) void {
@@ -13470,12 +13666,8 @@ pub const Core = struct {
         const key = mail_mod.contextName(&cb, mail_mod.threadOf(&tb, r));
         const def = c.definitionFor(a, conv, item.agent) catch |e| return c.log.write(.chat, false, .{ .event = "mail turn failed", .conversation = conv, .why = @errorName(e) }) catch {};
         const x = c.contextFor(key, def.name) catch |e| return c.log.write(.chat, false, .{ .event = "mail turn failed", .conversation = conv, .why = @errorName(e) }) catch {};
-        if (x.reset.swap(false, .acq_rel)) {
-            x.conv.deinit();
-            x.conv = .init(c.gpa);
-            x.memory_upto = 0;
-            x.turns_since_memory = 0;
-        }
+        defer c.releaseContext(x);
+        if (x.reset.swap(false, .acq_rel)) c.freshContext(x);
         x.last_owner_s = c.now();
         var flag: std.atomic.Value(bool) = .init(false);
         c.register(&flag, def.name);
@@ -13486,7 +13678,14 @@ pub const Core = struct {
         var def_client: ?model.Client = null;
         if (def.model.len > 0) def_client = c.modelClient(def.model, c.cfg.model.max_tokens) catch return;
         defer if (def_client) |*dc| dc.deinit();
-        var run = c.runIn(if (def_client) |*dc| dc else &c.chat_client, "chat", .{ .agent = def.name }, conv, &flag);
+        var own_client: ?model.Client = null;
+        const usual = if (def_client == null) c.takeClient(&own_client) catch |e| {
+            var buf: [128]u8 = undefined;
+            c.sayIn(conv, std.fmt.bufPrint(&buf, "Something went wrong: {s}", .{@errorName(e)}) catch "Something went wrong.");
+            return;
+        } else &c.chat_client;
+        defer if (def_client == null) c.giveClient(usual, &own_client);
+        var run = c.runIn(if (def_client) |*dc| dc else usual, "chat", .{ .agent = def.name }, conv, &flag);
         run.private = run.private or item.private;
         run.useDefinition(def);
         run.holds_place = true;
@@ -21879,6 +22078,31 @@ test "a_reply_goes_to_the_conversation_the_message_came_from" {
     try f.rec.waitIn("house-search", "No memories");
 }
 
+test "two_conversations_run_at_once_and_one_conversations_messages_in_order" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    // concurrent_runs = 2 (the default): two turns at once
+    try f.e.script(1, "{\"delay_ms\":800," ++ (comptime model.textReply("Answer one."))[1..]);
+    try f.e.script(2, "{\"delay_ms\":800," ++ (comptime model.textReply("Answer two."))[1..]);
+    try f.core.startWorker();
+    const started = util.nowMs(t.io);
+    try f.core.handleIncoming(inTopic(5012, "House search", "find flats"));
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "and the weather?" });
+    try f.rec.waitFor("Answer one.");
+    try f.rec.waitFor("Answer two.");
+    // one after the other they would take 1.6 s
+    try t.expect(util.nowMs(t.io) - started < 1500);
+    // two messages in one conversation: the second waits for the first's turn
+    try f.e.script(3, "{\"delay_ms\":600," ++ (comptime model.textReply("First done."))[1..]);
+    try f.e.script(4, model.textReply("Second done."));
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "first of two" });
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "second of two" });
+    try f.rec.waitFor("Second done.");
+    // the second turn was asked with the first one's answer in it
+    try t.expect(std.mem.indexOf(u8, try f.e.request(4), "First done.") != null);
+}
+
 test "a_queued_message_wakes_the_worker_from_a_long_sleep" {
     var f: Fix = undefined;
     try f.init("", "", "");
@@ -22106,15 +22330,15 @@ test "the_17th_context_drops_the_least_used_after_its_memories_are_written" {
     try t.expect(std.mem.indexOf(u8, writer, "message-01") == null);
     try t.expectEqual(16, f.core.contexts.items.len);
     try t.expectEqual(null, f.core.contextOf("t0"));
-    // t0 comes back (t1 makes room, read by the writer first) and its
-    // model is told turns were dropped
+    // t0 comes back (t1 makes room, read by the writer first), read back
+    // from its file: its model has its earlier turn
     try f.e.script(19, model.textReply("NONE"));
     try f.e.script(20, model.textReply("welcome back"));
     f.core.chatTurnIn("t0", "back again");
     try t.expect(std.mem.indexOf(u8, try f.e.request(19), "message-01 about kayaks") != null);
     const back = try f.e.request(20);
-    try t.expect(std.mem.indexOf(u8, back, "1 earlier turns of this conversation were dropped") != null);
-    try t.expect(std.mem.indexOf(u8, back, "message-00") == null);
+    try t.expect(std.mem.indexOf(u8, back, "earlier turns of this conversation were dropped") == null);
+    try t.expect(std.mem.indexOf(u8, back, "message-00 about kayaks") != null);
 }
 
 test "every_line_of_a_run_carries_its_rid_and_conversation" {
@@ -22204,9 +22428,9 @@ test "a_turn_that_stops_without_send_posts_its_last_text_once" {
     try t.expect(std.mem.indexOf(u8, sends[0], "\"to\":\"main\",\"event\":\"sent\"") != null);
     try t.expect(std.mem.indexOf(u8, sends[0], "\"text\":\"Plain answer.\"") != null);
     try t.expect(std.mem.indexOf(u8, sends[0], "\"final\":true,\"implicit\":true,\"delivered\":true") != null);
-    // the model is told to use send; the fallback is not mentioned
+    // the model is told its last text is the reply; send is for notes
     const req = try f.e.request(1);
-    try t.expect(std.mem.indexOf(u8, req, "The owner sees only what you post with send.") != null);
+    try t.expect(std.mem.indexOf(u8, req, "your last text, when you stop, is posted as your reply") != null);
     try t.expect(std.mem.indexOf(u8, req, "\"name\":\"send\"") != null);
 }
 
@@ -22227,6 +22451,51 @@ test "a_note_mid_turn_does_not_take_the_replys_place" {
     try t.expectEqual(2, sends.len);
     try t.expect(std.mem.indexOf(u8, sends[0], "\"final\":false,\"implicit\":false") != null);
     try t.expect(std.mem.indexOf(u8, sends[1], "\"final\":true,\"implicit\":true") != null);
+}
+
+test "an_answer_sent_as_a_note_and_said_again_as_the_last_text_is_posted_once" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try f.e.script(1, model.toolReply("tu_1", "send", "{\"text\":\"Two flats match.\"}"));
+    try f.e.script(2, model.textReply("Two flats match."));
+    f.core.chatTurn("find flats");
+    try t.expectEqual(1, f.rec.count("Two flats match."));
+    try t.expect(std.mem.indexOf(u8, try logText(&f), "reply already sent") != null);
+}
+
+test "the_agents_markdown_reaches_telegram_as_entities" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try f.e.script(1, model.textReply("**Two** flats, see `list.txt`."));
+    f.core.chatTurn("find flats");
+    try t.expectEqual(1, f.rec.count("Two flats, see list.txt."));
+    try t.expectEqual(0, f.rec.count("**"));
+    try t.expectEqualStrings("bold 0+3; code 15+8", f.rec.entitiesOf("Two flats").?);
+    // the model is told it may write it
+    try t.expect(std.mem.indexOf(u8, try f.e.request(1), "a little Markdown") != null);
+}
+
+test "a_conversation_goes_on_after_its_context_was_dropped_from_memory" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try f.e.script(1, model.textReply("Noted: blue."));
+    f.core.chatTurn("my favourite colour is blue");
+    // as after a restart: nothing of it in memory
+    for (f.core.contexts.items) |x| f.core.freeContext(x);
+    f.core.contexts.clearRetainingCapacity();
+    try f.e.script(2, model.textReply("Blue."));
+    f.core.chatTurn("what is my favourite colour?");
+    try t.expect(std.mem.indexOf(u8, try f.e.request(2), "my favourite colour is blue") != null);
+    // /new: the kept context goes too
+    _ = try f.core.command(f.e.arena.allocator(), "/new");
+    for (f.core.contexts.items) |x| f.core.freeContext(x);
+    f.core.contexts.clearRetainingCapacity();
+    try f.e.script(3, model.textReply("I don't know."));
+    f.core.chatTurn("and now?");
+    try t.expect(std.mem.indexOf(u8, try f.e.request(3), "my favourite colour is blue") == null);
 }
 
 test "at_the_step_limit_the_last_text_is_posted_with_a_line_on_how_to_go_on" {

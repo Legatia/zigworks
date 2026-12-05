@@ -7,6 +7,7 @@
 //! `state/desk.json`; an avatar pack's files.
 const std = @import("std");
 const util = @import("util.zig");
+const markdown = @import("markdown.zig");
 const config = @import("config.zig");
 const Io = std.Io;
 
@@ -434,9 +435,9 @@ const rest_on_screen = " The rest is on screen.";
 
 /// What the desk reads aloud of `text`: all of it up to 400 bytes, else
 /// its first two sentences (a line break ends one too) and "The rest is on
-/// screen."
+/// screen." Markdown marks are not read out.
 pub fn spoken(a: std.mem.Allocator, text_in: []const u8) ![]const u8 {
-    const text = std.mem.trim(u8, text_in, " \t\r\n");
+    const text = std.mem.trim(u8, try markdown.strip(a, text_in), " \t\r\n");
     if (text.len <= max_spoken) return text;
     var out: std.ArrayList(u8) = .empty;
     var i: usize = 0;
