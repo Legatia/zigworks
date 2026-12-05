@@ -1117,8 +1117,8 @@ pub const Core = struct {
     ctx_add_mutex: Io.Mutex = .init,
     /// What waits for the owner (state/inbox).
     inbox: inbox_mod.Box,
-    /// Quiet hours: what is held for the digest, /quiet's switch, the
-    /// urgent triggers and workflows (state/quiet).
+    /// Quiet hours: /quiet's switch, the urgent triggers and workflows
+    /// (state/quiet).
     quiet: quiet_mod.Store,
     /// Urgent alerts nobody has acknowledged yet, and whom they go to
     /// (state/alerts; see Emergency).
@@ -1180,7 +1180,7 @@ pub const Core = struct {
     mail_mutex: Io.Mutex = .init,
     mail_reply: ?MailReply = null,
     /// The diary: the calendar's events read last, the lines said
-    /// (state/diary), the busy window that held posts.
+    /// (state/diary).
     diary: diary_mod.State,
     /// Lists, reorders, deliveries, upkeep (the Errands block).
     errands: Errands,
@@ -4257,7 +4257,7 @@ pub const Core = struct {
 
     // ---- quiet hours ----
 
-    /// The urgent triggers and workflows the holds decide by, made again
+    /// The urgent triggers and workflows quiet hours let ring, made again
     /// from the lists as they are now (at open, /reload, a change made at
     /// once, and each tick: under settings_mutex, or before anything runs).
     fn noteUrgent(c: *Core) void {
@@ -4271,24 +4271,20 @@ pub const Core = struct {
         Emergency.notePlans(c);
     }
 
-    /// When quiet hours end, when what `by` started is held now: a run
-    /// nobody waits on (a schedule, a trigger, a workflow), not urgent, in
-    /// quiet hours, and not a one-off command run by hand; null: it goes.
-    fn quietEnd(c: *Core, by: []const u8) ?i64 {
-        // a busy event in the calendar holds them too (the diary's busyEnd)
-        return c.quietHoursEnd(by) orelse c.busyEnd(by);
+    /// Whether it is quiet hours at `now_s`.
+    fn quietAt(c: *Core, now_s: i64) bool {
+        const hours = c.quiet.effective(c.cfg.butler.quiet) orelse return false;
+        return hours.inside(quiet_mod.minuteOf(now_s, c.cfg.chat.utc_offset));
     }
 
-    /// quietEnd for quiet hours alone (the house's speakers go by them,
-    /// not by the owner's calendar).
-    fn quietHoursEnd(c: *Core, by: []const u8) ?i64 {
-        if (!(who_mod.Who{ .by = by }).unattended()) return null;
-        if (c.byHand()) return null;
-        const hours = c.quiet.effective(c.cfg.butler.quiet) orelse return null;
-        const now_s = c.now();
-        if (!hours.inside(quiet_mod.minuteOf(now_s, c.cfg.chat.utc_offset))) return null;
-        if (c.quiet.isUrgent(by)) return null;
-        return quiet_mod.endAfter(hours, now_s, c.cfg.chat.utc_offset);
+    /// Whether what `by` started is posted without a sound now: a run
+    /// nobody waits on (a schedule, a trigger, a workflow), not urgent, in
+    /// quiet hours, and not a one-off command run by hand.
+    fn hushed(c: *Core, by: []const u8) bool {
+        if (!(who_mod.Who{ .by = by }).unattended()) return false;
+        if (c.byHand()) return false;
+        if (!c.quietAt(c.now())) return false;
+        return !c.quiet.isUrgent(by);
     }
 
     /// `harness task run`, `brief`, `trigger run`, `workflow start`: the
@@ -4298,231 +4294,37 @@ pub const Core = struct {
         return false;
     }
 
-    /// Holds run `o`'s post `p` (as it would have gone: `text`, its quick
-    /// replies, its Undo) for the digest, written first; the run is told
-    /// it waits until `end`. Null when it could not be kept: it goes now.
-    fn holdPost(c: *Core, a: std.mem.Allocator, o: *const RunOut, p: *const agent.Post, text: []const u8, undo: ?[2][]const u8, end: i64) ?agent.Delivery {
-        const r = o.run orelse return null;
-        const masked = c.masks.scrubAlloc(a, text) catch return null;
-        const id = c.quiet.hold(.{
-            .at = c.now(),
-            .conv = p.to,
-            .by = r.who.by,
-            .agent = o.agent,
-            .rid = r.rid,
-            .text = masked,
-            .buttons = p.buttons,
-            .undo = if (undo) |u| u[1] else "",
-            .private = r.isPrivate() or c.convPrivate(p.to),
-        }) catch |e| {
-            c.log.write(.chat, false, .{ .event = "not held", .conversation = p.to, .by = r.who.by, .why = @errorName(e) }) catch {};
-            return null;
-        };
-        c.log.write(.chat, false, .{ .event = "held", .id = id, .conversation = p.to, .by = r.who.by }) catch {};
-        var buf: [8]u8 = undefined;
-        const hours = c.quiet.effective(c.cfg.butler.quiet);
-        const quiet_now = if (hours) |h| h.inside(quiet_mod.minuteOf(c.now(), c.cfg.chat.utc_offset)) else false;
-        if (!quiet_now) return .{ .status = .digest, .why = std.fmt.allocPrint(a, "the owner is busy in the calendar: in the digest at {s}", .{quiet_mod.clock(&buf, end, c.cfg.chat.utc_offset)}) catch "the owner is busy in the calendar: in the digest when that ends" };
-        return .{ .status = .digest, .why = std.fmt.allocPrint(a, "quiet hours, in the digest at {s}", .{quiet_mod.clock(&buf, end, c.cfg.chat.utc_offset)}) catch "quiet hours, in the digest at their end" };
-    }
-
-    /// Holds item `id` for the digest when a run nobody waits on made it
-    /// in quiet hours: not shown now, its expiry moved on by the time to
-    /// their end (Ruling 14). False: it is shown now.
-    fn holdItem(c: *Core, id: u64) bool {
+    /// Posts a harness of before held for a quiet-hours digest (in
+    /// state/quiet): sent once, at the first tick with a channel, without
+    /// a sound in quiet hours; a held question is shown, a post that does
+    /// not get through is kept as a delivery item. Then they are dropped.
+    fn sendOld(c: *Core, now_s: i64) void {
+        if (c.quiet.old.len == 0 or c.chan == null) return;
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        const Got = struct { by: []const u8, conv: []const u8, title: []const u8, agent: []const u8, rid: u64, private: bool };
-        const got: Got = blk: {
-            c.inbox.mutex.lockUncancelable(c.io);
-            defer c.inbox.mutex.unlock(c.io);
-            const it = c.inbox.find(id) orelse return false;
-            if (it.status != .open) return false;
-            break :blk .{
-                .by = a.dupe(u8, it.by) catch return false,
-                .conv = a.dupe(u8, it.conversation) catch return false,
-                .title = a.dupe(u8, it.title) catch return false,
-                .agent = a.dupe(u8, it.agent orelse "") catch return false,
-                .rid = it.rid orelse 0,
-                .private = it.private,
-            };
-        };
-        const end = c.quietEnd(got.by) orelse return false;
-        const now_s = c.now();
-        const hid = c.quiet.hold(.{ .at = now_s, .conv = got.conv, .by = got.by, .agent = got.agent, .rid = got.rid, .text = got.title, .item = id, .private = got.private }) catch return false;
-        {
-            c.inbox.mutex.lockUncancelable(c.io);
-            defer c.inbox.mutex.unlock(c.io);
-            if (c.inbox.find(id)) |it| if (it.expires != 0) {
-                it.expires += end - now_s;
-                c.saveInbox();
-            };
-        }
-        c.log.write(.chat, false, .{ .event = "held", .id = hid, .conversation = got.conv, .by = got.by, .item = id }) catch {};
-        return true;
-    }
-
-    /// Where held item `id` is now.
-    const ItemNow = enum { waiting, shown, closed };
-
-    fn itemNow(c: *Core, id: u64) ItemNow {
-        c.inbox.mutex.lockUncancelable(c.io);
-        defer c.inbox.mutex.unlock(c.io);
-        const it = c.inbox.find(id) orelse return .closed;
-        if (it.status != .open) return .closed;
-        return if (it.shown.items.len > 0) .shown else .waiting;
-    }
-
-    /// Out of quiet hours with something held (Ruling 13): a digest per
-    /// conversation, a line each, oldest first; then what follows it
-    /// whole, without a sound. A digest that did not go is tried again a
-    /// minute later.
-    fn quietDue(c: *Core, now_s: i64) void {
-        if (c.quiet.count() == 0 or c.chan == null) return;
-        if (c.quiet.effective(c.cfg.butler.quiet)) |h| if (h.inside(quiet_mod.minuteOf(now_s, c.cfg.chat.utc_offset))) return;
-        // a busy event in the calendar: they wait for its end
-        if (c.diaryBusyNow(now_s)) return;
-        if (util.nowMs(c.io) < c.quiet.retry_ms) return;
-        var arena: std.heap.ArenaAllocator = .init(c.gpa);
-        defer arena.deinit();
-        const a = arena.allocator();
-        const held = c.quiet.list(a) catch return;
-        // held by a busy event that is over: its digest says so
-        const busy = c.diary.heldWindow(a, false);
-        defer if (busy != null) {
-            _ = c.diary.heldWindow(a, true);
-        };
-        // the conversations, in the order of their oldest
-        var convs: std.ArrayList([]const u8) = .empty;
-        for (held) |h| {
-            for (convs.items) |cv| {
-                if (std.mem.eql(u8, cv, h.conv)) break;
-            } else convs.append(a, h.conv) catch return;
-        }
-        const hours = c.quiet.hoursSet(c.cfg.butler.quiet);
-        // what was held in each topic: main's digest names them
-        const in_topics = c.heldInTopics(a, held) catch null;
-        var topics_said = in_topics == null;
-        for (convs.items) |conv| {
-            var said: std.ArrayList(quiet_mod.Held) = .empty;
-            var ids: std.ArrayList(u64) = .empty;
-            var follow: std.ArrayList(quiet_mod.Held) = .empty;
-            for (held) |h_in| {
-                if (!std.mem.eql(u8, h_in.conv, conv)) continue;
-                var h = h_in;
-                if (h.item != 0) switch (c.itemNow(h.item)) {
-                    // answered meanwhile (/inbox, /answer): nothing to say
-                    .closed => {
-                        c.quiet.remove(h.id) catch {};
-                        continue;
-                    },
-                    // shown with Show meanwhile: said, not shown again
-                    .shown => {
-                        c.quiet.remove(h.id) catch {};
-                        if (h.listed) continue;
-                        h.item = 0;
-                        said.append(a, h) catch return;
-                        continue;
-                    },
-                    .waiting => {},
-                };
-                if (!h.listed) {
-                    said.append(a, h) catch return;
-                    ids.append(a, h.id) catch return;
-                }
-                if (h.follows()) follow.append(a, h) catch return;
+        const hush = c.quietAt(now_s);
+        for (c.quiet.old) |h| {
+            if (h.item != 0) {
+                const shown = c.showItemHow(h.item, null, hush);
+                c.log.write(.chat, false, .{ .event = "held before, sent", .item = h.item, .shown = shown }) catch {};
+                continue;
             }
-            if (said.items.len > 0) {
-                c.ensureTopic(a, conv);
-                // the busy event's head only when it held all of them
-                const by_busy = if (busy) |b| b.end <= now_s and for (said.items) |h| {
-                    if (h.at < b.start or h.at > b.end) break false;
-                } else true else false;
-                const text = (if (by_busy) std.fmt.allocPrint(a, "{s}\n{s}", .{ diary_mod.busyHead(a, busy.?) catch "", quiet_mod.lines(a, said.items, c.cfg.chat.utc_offset, true) catch "" }) else quiet_mod.digestText(a, said.items, hours, c.cfg.chat.utc_offset)) catch return;
-                var digest: Linked = .{};
-                digest.text(a, text) catch return;
-                if (std.mem.eql(u8, conv, "main")) if (in_topics) |line| {
-                    digest.text(a, "\n") catch return;
-                    digest.join(a, line) catch return;
-                    topics_said = true;
-                };
-                const sent = c.sendLinked(conv, digest, false) catch |e| {
-                    c.quiet.retry_ms = util.nowMs(c.io) + 60_000;
-                    c.log.write(.chat, false, .{ .event = "digest not delivered", .conversation = conv, .why = whyUndelivered(e) }) catch {};
-                    return;
-                };
-                c.touch(conv);
-                c.quiet.listed(ids.items) catch |e| c.log.write(.chat, false, .{ .event = "quiet not written", .why = @errorName(e) }) catch {};
-                c.log.write(.chat, false, .{ .event = "digest", .conversation = conv, .lines = said.items.len, .message = sent.first }) catch {};
-            }
-            for (follow.items) |h| {
-                c.release(a, h);
-                c.quiet.remove(h.id) catch |e| c.log.write(.chat, false, .{ .event = "quiet not written", .why = @errorName(e) }) catch {};
+            const undo: ?[2][]const u8 = if (h.undo.len > 0) .{ undo_mod.label, h.undo } else null;
+            const sending = if (h.buttons.len > 0 or undo != null) c.sendWithButtons(a, h.conv, h.agent, h.text, h.buttons, undo, hush) else c.sendTextAs(h.conv, h.text, hush);
+            if (sending) |sent| {
+                c.touch(h.conv);
+                c.log.write(.chat, false, .{ .event = "held before, sent", .conversation = h.conv, .message = sent.first }) catch {};
+            } else |e| {
+                const item = c.keepDelivery(.{ .to = h.conv, .text = h.text, .retry = worthRetry(e), .who = .{ .by = h.by, .agent = h.agent }, .rid = h.rid, .private = h.private });
+                c.log.write(.chat, false, .{ .event = "held before, sent", .conversation = h.conv, .delivered = false, .why = whyUndelivered(e), .item = item }) catch {};
             }
         }
-        // main held nothing itself: the line alone
-        if (!topics_said) if (in_topics) |line| {
-            if (c.sendLinked("main", line, false)) |_| {} else |e| c.log.write(.chat, false, .{ .event = "digest not delivered", .conversation = "main", .why = whyUndelivered(e) }) catch {};
-        };
+        c.quiet.dropOld() catch |e| c.log.write(.chat, false, .{ .event = "quiet not written", .why = @errorName(e) }) catch {};
     }
 
-    /// "Held in topics: {topic:travel} 1, {topic:errands} 2." for what
-    /// quiet hours held in topics of the owner's chat; null: nothing.
-    fn heldInTopics(c: *Core, a: std.mem.Allocator, held: []const quiet_mod.Held) !?Linked {
-        const Count = struct { conv: []const u8, n: usize };
-        var counts: std.ArrayList(Count) = .empty;
-        for (held) |h| {
-            if (h.listed or std.mem.eql(u8, h.conv, "main")) continue;
-            const topic = blk: {
-                c.convs.mutex.lockUncancelable(c.io);
-                defer c.convs.mutex.unlock(c.io);
-                const e = c.convs.find(h.conv) orelse break :blk false;
-                break :blk e.channel == .telegram and e.thread != 0 and e.audience == .own;
-            };
-            if (!topic) continue;
-            for (counts.items) |*x| {
-                if (std.mem.eql(u8, x.conv, h.conv)) {
-                    x.n += 1;
-                    break;
-                }
-            } else try counts.append(a, .{ .conv = h.conv, .n = 1 });
-        }
-        if (counts.items.len == 0) return null;
-        var l: Linked = .{};
-        try l.text(a, "Held in topics: ");
-        for (counts.items, 0..) |x, i| {
-            if (i > 0) try l.text(a, ", ");
-            try l.topic(c, a, x.conv);
-            try l.text(a, try std.fmt.allocPrint(a, " {d}", .{x.n}));
-        }
-        try l.text(a, ".");
-        return l;
-    }
-
-    /// What follows a digest: a held question shown, a held post sent as
-    /// it would have gone; without a sound. A post that does not get
-    /// through is kept as a delivery item.
-    fn release(c: *Core, a: std.mem.Allocator, h: quiet_mod.Held) void {
-        if (h.item != 0) {
-            const shown = c.showItemHow(h.item, null, true);
-            c.log.write(.chat, false, .{ .event = "released", .id = h.id, .item = h.item, .shown = shown }) catch {};
-            return;
-        }
-        const undo: ?[2][]const u8 = if (h.undo.len > 0) .{ undo_mod.label, h.undo } else null;
-        const sending = if (h.buttons.len > 0 or undo != null) c.sendWithButtons(a, h.conv, h.agent, h.text, h.buttons, undo, true) else c.sendTextAs(h.conv, h.text, true);
-        if (sending) |sent| {
-            c.touch(h.conv);
-            if (std.mem.startsWith(u8, h.by, "harness:")) c.noteSent(h.conv, h.text);
-            c.log.write(.chat, false, .{ .event = "released", .id = h.id, .message = sent.first }) catch {};
-        } else |e| {
-            const item = c.keepDelivery(.{ .to = h.conv, .text = h.text, .retry = worthRetry(e), .who = .{ .by = h.by, .agent = h.agent }, .rid = h.rid, .private = h.private });
-            c.log.write(.chat, false, .{ .event = "released", .id = h.id, .delivered = false, .why = whyUndelivered(e), .item = item }) catch {};
-        }
-    }
-
-    /// `/quiet`: the hours and what is held; `/quiet on|off`; `/quiet
-    /// HH:MM-HH:MM`: other hours, on.
+    /// `/quiet`: the hours; `/quiet on|off`; `/quiet HH:MM-HH:MM`: other
+    /// hours, on.
     fn quietCommand(c: *Core, a: std.mem.Allocator, rest: []const u8) ![]const u8 {
         if (rest.len == 0) return c.quietText(a);
         const usage = "Use /quiet, /quiet on, /quiet off, or /quiet 22:00-07:00 for other hours.";
@@ -4532,30 +4334,22 @@ pub const Core = struct {
         var hb: [24]u8 = undefined;
         const now_hours = c.quiet.effective(c.cfg.butler.quiet);
         try c.log.write(.config, false, .{ .event = "quiet", .on = on, .hours = if (now_hours) |h| quiet_mod.hoursText(&hb, h) else null });
-        if (!on) return if (c.quiet.count() > 0) "Quiet hours off; what was held comes now." else "Quiet hours off.";
+        if (!on) return "Quiet hours off.";
         return std.fmt.allocPrint(a, "Quiet hours on: {s}.", .{quiet_mod.hoursText(&hb, now_hours.?)});
     }
 
-    /// The hours, whether it is quiet now, and what is held.
+    /// The hours, and whether it is quiet now.
     fn quietText(c: *Core, a: std.mem.Allocator) ![]const u8 {
         const now_s = c.now();
         const off = c.cfg.chat.utc_offset;
-        var out: std.ArrayList(u8) = .empty;
-        const held = try c.quiet.list(a);
-        const hours = c.quiet.effective(c.cfg.butler.quiet) orelse {
-            try out.appendSlice(a, "Quiet hours are off. /quiet on holds the posts of schedules, triggers and workflows from 22:00 to 07:00 for a digest at the end; /quiet 23:00-06:30 sets other hours.");
-            if (held.len > 0) try out.print(a, "\nHeld, going now ({d}):\n{s}", .{ held.len, try quiet_mod.lines(a, held, off, false) });
-            return out.items;
-        };
+        const hours = c.quiet.effective(c.cfg.butler.quiet) orelse
+            return "Quiet hours are off. /quiet on posts what schedules, triggers and workflows say from 22:00 to 07:00 without a sound (urgent ones still ring); /quiet 23:00-06:30 sets other hours.";
         var hb: [24]u8 = undefined;
         if (hours.inside(quiet_mod.minuteOf(now_s, off))) {
             var cb: [8]u8 = undefined;
-            try out.print(a, "Quiet hours: {s}, quiet now until {s}.", .{ quiet_mod.hoursText(&hb, hours), quiet_mod.clock(&cb, quiet_mod.endAfter(hours, now_s, off), off) });
-        } else try out.print(a, "Quiet hours: {s}, not quiet now.", .{quiet_mod.hoursText(&hb, hours)});
-        if (held.len == 0) {
-            try out.appendSlice(a, "\nNothing is held.");
-        } else try out.print(a, "\nHeld for the digest ({d}):\n{s}", .{ held.len, try quiet_mod.lines(a, held, off, false) });
-        return out.items;
+            return std.fmt.allocPrint(a, "Quiet hours: {s}, quiet now until {s}: posts come without a sound, urgent ones still ring.", .{ quiet_mod.hoursText(&hb, hours), quiet_mod.clock(&cb, quiet_mod.endAfter(hours, now_s, off), off) });
+        }
+        return std.fmt.allocPrint(a, "Quiet hours: {s}, not quiet now.", .{quiet_mod.hoursText(&hb, hours)});
     }
 
     /// A button press (`data`) in message `message_id` of the owner's
@@ -4745,22 +4539,16 @@ pub const Core = struct {
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        // quiet hours: held for the digest, as the run's post would be (one
-        // that can't be kept goes now)
-        if (c.quietEnd(run.who.by)) |_| held: {
-            const u: UndoParts = if (run.changed.files > 0) try c.undoParts(a, text, &run.changed) else .{ .text = text };
-            const id = c.quiet.hold(.{ .at = c.now(), .conv = conv, .by = run.who.by, .agent = run.who.agent, .rid = run.rid, .text = try c.masks.scrubAlloc(a, u.text), .undo = if (u.button) |b| b[1] else "", .private = run.isPrivate() or c.convPrivate(conv) }) catch |e| {
-                c.log.write(.chat, false, .{ .event = "not held", .conversation = conv, .by = run.who.by, .why = @errorName(e) }) catch {};
-                break :held;
-            };
-            c.log.write(.chat, false, .{ .event = "held", .id = id, .conversation = conv, .by = run.who.by }) catch {};
+        // quiet hours: without a sound, as the run's post would be
+        const hush = c.hushed(run.who.by);
+        if (run.changed.files == 0) {
+            _ = try c.sendTextAs(conv, text, hush);
             return;
         }
-        if (run.changed.files == 0) return c.deliverIn(conv, text);
         const u = try c.undoParts(a, text, &run.changed);
         if (u.button) |b| {
-            _ = try c.sendWithButtons(a, conv, "", u.text, &.{}, b, false);
-        } else try c.deliverIn(conv, u.text);
+            _ = try c.sendWithButtons(a, conv, "", u.text, &.{}, b, hush);
+        } else _ = try c.sendTextAs(conv, u.text, hush);
     }
 
     /// A press of a run's Undo (`u<run>-<token>`): the token checked with
@@ -5149,12 +4937,23 @@ pub const Core = struct {
     /// quietly unless a run or a workflow waits on it; the message is added
     /// to its `shown`. False when it could not be shown.
     fn showItem(c: *Core, id: u64, at: ?[]const u8) bool {
-        // quiet hours: a question of a run nobody waits on waits for the digest
-        if (at == null and c.holdItem(id)) return true;
-        return c.showItemHow(id, at, false);
+        // quiet hours: a question of a run nobody waits on, without a sound
+        const hush = at == null and blk: {
+            var buf: [160]u8 = undefined;
+            const n = by: {
+                c.inbox.mutex.lockUncancelable(c.io);
+                defer c.inbox.mutex.unlock(c.io);
+                const it = c.inbox.find(id) orelse break :blk false;
+                const by = util.cut(it.by, buf.len);
+                @memcpy(buf[0..by.len], by);
+                break :by by.len;
+            };
+            break :blk c.hushed(buf[0..n]);
+        };
+        return c.showItemHow(id, at, hush);
     }
 
-    /// `showItem`, without a sound when `hush` (after the digest).
+    /// `showItem`, without a sound when `hush`.
     fn showItemHow(c: *Core, id: u64, at: ?[]const u8, hush: bool) bool {
         const ch = c.chan orelse return false;
         // a pointer goes to main: the topic's copy is silent (it rings once)
@@ -6362,13 +6161,8 @@ pub const Core = struct {
         const c: *Core = @ptrCast(@alignCast(ctx));
         // speech's own line, unasked since rooms speak without the owner:
         // not in quiet hours (its answer is still spoken where it was asked)
-        if (who_mod.isRoom(by)) {
-            const hours = c.quiet.effective(c.cfg.butler.quiet) orelse return null;
-            if (!hours.inside(quiet_mod.minuteOf(c.now(), c.cfg.chat.utc_offset))) return null;
-            return quiet_rooms;
-        }
-        if (c.quietHoursEnd(by) == null) return null;
-        return quiet_speakers;
+        if (who_mod.isRoom(by)) return if (c.quietAt(c.now())) quiet_rooms else null;
+        return if (c.hushed(by)) quiet_speakers else null;
     }
 
     const quiet_rooms = "quiet hours: speech in a room says no line on the house's speakers (its answer is still spoken where it was asked)";
@@ -7379,7 +7173,7 @@ pub const Core = struct {
         /// A brief's links, seen once it is delivered.
         links: []const []const u8 = &.{},
         /// How the reply went, and why when it did not.
-        outcome: enum { none, sent, kept, failed, silent, held, digest } = .none,
+        outcome: enum { none, sent, kept, failed, silent, held } = .none,
         why: []const u8 = "",
         /// `why`'s own bytes: a final `send` is posted in its turn's arena,
         /// gone by the time the task reads how its reply went.
@@ -7448,7 +7242,6 @@ pub const Core = struct {
                 .sent => .sent,
                 .kept => .kept,
                 .held => .held,
-                .digest => .digest,
                 .silent => .silent,
                 .failed => .failed,
             };
@@ -7468,10 +7261,8 @@ pub const Core = struct {
         const text = undo.text;
         // the butler's address: the answer to the owner's mail, mailed in its thread
         if (mail_mod.isEmail(p.to)) return c.mailPost(a, o, text);
-        // quiet hours: held for the digest; one with files goes, without a sound
-        const end = if (o.asked) null else if (o.run) |r| c.quietEnd(r.who.by) else null;
-        if (end) |e| if (p.files.len == 0) if (c.holdPost(a, o, p, text, undo.button, e)) |d| return d;
-        const hush = end != null;
+        // quiet hours: it goes now, without a sound
+        const hush = !o.asked and if (o.run) |r| c.hushed(r.who.by) else false;
         c.ensureTopic(a, p.to);
         // an urgent alert's first post: its escalation, and [I'm on it]
         const alert = Emergency.post(c, a, o, p, text);
@@ -8070,8 +7861,8 @@ pub const Core = struct {
         c.tripsDue(now_s);
         // away mode: on and off, the evening's lights, the 20:00 line
         c.awayDue(now_s);
-        // quiet hours over: what they held, a digest per conversation
-        c.quietDue(now_s);
+        // posts a harness of before held for a quiet-hours digest: sent once
+        c.sendOld(now_s);
         // urgent alerts nobody is on: the household in turn, a fallback
         Emergency.due(c, now_s);
         // each topic's card, at most once a minute (Topics): after the
@@ -8544,8 +8335,7 @@ pub const Core = struct {
             return .done;
         }
         switch (sched.outcome) {
-            // held for the digest: it will be posted as it is
-            .sent, .digest => {
+            .sent => {
                 try c.markSeen(w.links);
                 return .done;
             },
@@ -9434,22 +9224,13 @@ pub const Core = struct {
     }
 
     /// A people post to main, as harness's own job's (`harness:people`):
-    /// held in quiet hours; one that does not get through is kept to send
-    /// again.
+    /// without a sound in quiet hours; one that does not get through is
+    /// kept to send again.
     fn postPeople(c: *Core, a: std.mem.Allocator, text: []const u8) void {
         const conv = c.subjectConv(a, "mail");
         const by = people_mod.by;
         const private = c.convPrivate(conv);
-        if (c.quietEnd(by)) |_| held: {
-            const masked = c.masks.scrubAlloc(a, text) catch break :held;
-            const id = c.quiet.hold(.{ .at = c.now(), .conv = conv, .by = by, .text = masked, .private = private }) catch |e| {
-                c.log.write(.chat, false, .{ .event = "not held", .conversation = conv, .by = by, .why = @errorName(e) }) catch {};
-                break :held;
-            };
-            c.log.write(.chat, false, .{ .event = "held", .id = id, .conversation = conv, .by = by }) catch {};
-            return;
-        }
-        _ = c.sendText(conv, text) catch |e| {
+        _ = c.sendTextAs(conv, text, c.hushed(by)) catch |e| {
             c.log.write(.chat, false, .{ .event = "people not delivered", .why = whyUndelivered(e) }) catch {};
             _ = c.keepDelivery(.{ .to = conv, .text = text, .retry = e != error.NoChannel, .who = .{ .by = by, .agent = "" }, .label = "people", .private = private });
             return;
@@ -10272,7 +10053,7 @@ pub const Core = struct {
         try run.logRun(.trigger, false, .{ .name = tr.name, .event = "start", .events = try idsOf(a, events) });
         const got = try agent.postReply(&run, a, text.items);
         const why: ?[]const u8 = if (got.refused) |w| w else switch (sched.outcome) {
-            .sent, .kept, .digest => null,
+            .sent, .kept => null,
             else => if (sched.why.len > 0) sched.why else null,
         };
         if (got.refused) |w| c.say(try std.fmt.allocPrint(a, "The message of trigger {s} was not posted: {s}.", .{ tr.name, w }));
@@ -10309,7 +10090,7 @@ pub const Core = struct {
         };
         // this computer is one speaker: a room is nothing to it
         const local = c.isHere(m.server);
-        if (!by_hand and c.quietHoursEnd(by) != null) {
+        if (!by_hand and c.hushed(by)) {
             try run.logRun(.gate, false, .{ .tool = "announce", .decision = "deny", .why = quiet_speakers });
             return;
         }
@@ -13770,9 +13551,8 @@ pub const Core = struct {
     // calmcp's `cal://upcoming` (today and tomorrow, data) read every 10
     // minutes on a thread of its own; at their minute, a line when it is
     // time to leave for an event with a place and a preparation 30 minutes
-    // before one with people, to main; a busy event holds the posts of
-    // runs nobody waits on as quiet hours do (busyEnd). It only reads: the
-    // calendar's changes are calmcp's money tools, asked every time.
+    // before one with people, to main. It only reads: the calendar's
+    // changes are calmcp's money tools, asked every time.
 
     /// The MCP server the diary reads: `calendar`, else the first whose
     /// name has "calendar" (as setup's routines find it).
@@ -13861,8 +13641,7 @@ pub const Core = struct {
     }
 
     /// The lines due at `now_s` (leave-by, preparation), each said once, to
-    /// main; in quiet hours without a sound (a line held for the digest
-    /// would be too late), during a busy event too.
+    /// main; in quiet hours without a sound.
     pub fn diaryPost(c: *Core, now_s: i64) void {
         if (c.chan == null) return;
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
@@ -13894,9 +13673,7 @@ pub const Core = struct {
                 c.log.write(.chat, false, .{ .event = "diary not written", .why = @errorName(e) }) catch {};
                 continue;
             };
-            const hours = c.quiet.effective(c.cfg.butler.quiet);
-            const silent = if (hours) |h| h.inside(quiet_mod.minuteOf(now_s, c.cfg.chat.utc_offset)) else false;
-            const sent = c.sendTextAs(conv, text, silent) catch |e| {
+            const sent = c.sendTextAs(conv, text, c.quietAt(now_s)) catch |e| {
                 const item = c.keepDelivery(.{ .to = conv, .text = text, .retry = worthRetry(e) });
                 c.log.write(.chat, false, .{ .event = "diary", .line = @tagName(l.kind), .id = l.event.id, .delivered = false, .why = whyUndelivered(e), .item = item }) catch {};
                 continue;
@@ -13922,8 +13699,8 @@ pub const Core = struct {
 
     /// The events' attendees into the people book (`cal://upcoming`'s
     /// `attendees`: the owner, marked self, and events of more than 10
-    /// people left out); who is new said in one line to main, held in quiet
-    /// hours as the people's lines are. Nothing while main isn't the
+    /// people left out); who is new said in one line to main, without a
+    /// sound in quiet hours as the people's lines are. Nothing while main isn't the
     /// owner's own, or is private.
     fn diaryPeople(c: *Core, a: std.mem.Allocator, text: []const u8) void {
         if (!c.ownConversation("main") or c.convPrivate("main")) return;
@@ -13937,27 +13714,6 @@ pub const Core = struct {
         c.log.write(.memory, false, .{ .event = "people from the calendar", .added = added.len }) catch {};
         const names = std.mem.join(a, ", ", added) catch return;
         c.postPeople(a, std.fmt.allocPrint(a, "From your calendar, now in people: {s}. (/people)", .{names}) catch return);
-    }
-
-    /// Whether the owner is in a busy event at `now_s`.
-    fn diaryBusyNow(c: *Core, now_s: i64) bool {
-        var arena: std.heap.ArenaAllocator = .init(c.gpa);
-        defer arena.deinit();
-        return diary_mod.busyAt(c.diary.events(arena.allocator()), now_s) != null;
-    }
-
-    /// When the busy event the owner is in ends, when what `by` started is
-    /// held now: a run nobody waits on, not urgent, not run by hand, during
-    /// a busy event of the calendar (busy means quiet); null: it goes.
-    fn busyEnd(c: *Core, by: []const u8) ?i64 {
-        if (!(who_mod.Who{ .by = by }).unattended()) return null;
-        if (c.byHand()) return null;
-        if (c.quiet.isUrgent(by)) return null;
-        var arena: std.heap.ArenaAllocator = .init(c.gpa);
-        defer arena.deinit();
-        const b = diary_mod.busyAt(c.diary.events(arena.allocator()), c.now()) orelse return null;
-        c.diary.noteHeld(b);
-        return b.end;
     }
 
     // ---- warm the car (the household spec, section 7) ----
@@ -14457,9 +14213,7 @@ pub const Core = struct {
         try c.away.put(st);
         const text = try away_mod.summary(a, notes, c.cfg.chat.utc_offset);
         const conv = c.subjectConv(a, "house");
-        const hours = c.quiet.effective(c.cfg.butler.quiet);
-        const silent = if (hours) |h| h.inside(quiet_mod.minuteOf(now_s, c.cfg.chat.utc_offset)) else false;
-        const sent = c.sendTextAs(conv, text, silent) catch |e| {
+        const sent = c.sendTextAs(conv, text, c.quietAt(now_s)) catch |e| {
             const item = c.keepDelivery(.{ .to = conv, .text = text, .retry = worthRetry(e) });
             c.log.write(.chat, false, .{ .event = "away summary", .delivered = false, .why = whyUndelivered(e), .item = item }) catch {};
             return;
@@ -14516,19 +14270,13 @@ pub const Core = struct {
         return std.fmt.parseFloat(f64, rest[0..end]) catch null;
     }
 
-    /// A line of away mode's to main: held in quiet hours like any
-    /// schedule's.
+    /// A line of away mode's to main: without a sound in quiet hours like
+    /// any schedule's.
     fn postAway(c: *Core, a: std.mem.Allocator, text: []const u8) void {
         const conv = c.subjectConv(a, "house");
         const by = away_mod.who;
         const private = c.convPrivate(conv);
-        if (c.quietEnd(by)) |_| held: {
-            const masked = c.masks.scrubAlloc(a, text) catch break :held;
-            const id = c.quiet.hold(.{ .at = c.now(), .conv = conv, .by = by, .text = masked, .private = private }) catch break :held;
-            c.log.write(.chat, false, .{ .event = "held", .id = id, .conversation = conv, .by = by }) catch {};
-            return;
-        }
-        _ = c.sendText(conv, text) catch |e| {
+        _ = c.sendTextAs(conv, text, c.hushed(by)) catch |e| {
             _ = c.keepDelivery(.{ .to = conv, .text = text, .retry = e != error.NoChannel, .who = .{ .by = by, .agent = "" }, .label = "away", .private = private });
             return;
         };
@@ -14980,18 +14728,13 @@ pub const Core = struct {
         return util.cut(text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len], 300);
     }
 
-    /// A line of trips' to main: held in quiet hours like any schedule's.
+    /// A line of trips' to main: without a sound in quiet hours like any
+    /// schedule's.
     fn postTrips(c: *Core, a: std.mem.Allocator, text: []const u8) void {
         const conv = c.subjectConv(a, "travel");
         const by = trips_mod.who;
         const private = c.convPrivate(conv);
-        if (c.quietEnd(by)) |_| held: {
-            const masked = c.masks.scrubAlloc(a, text) catch break :held;
-            const id = c.quiet.hold(.{ .at = c.now(), .conv = conv, .by = by, .text = masked, .private = private }) catch break :held;
-            c.log.write(.chat, false, .{ .event = "held", .id = id, .conversation = conv, .by = by }) catch {};
-            return;
-        }
-        _ = c.sendText(conv, text) catch |e| {
+        _ = c.sendTextAs(conv, text, c.hushed(by)) catch |e| {
             _ = c.keepDelivery(.{ .to = conv, .text = text, .retry = e != error.NoChannel, .who = .{ .by = by, .agent = "" }, .label = "trips", .private = private });
             return;
         };
@@ -15132,7 +14875,7 @@ pub const Core = struct {
         } else false;
         if (!running) return .{ .said = try std.fmt.allocPrint(a, "calendar.ini is written, but calmcp didn't start: {s}", .{if (c.mcp_warn.len > 0) c.mcp_warn else "see /status"}) };
         c.diary.next_read.store(0, .release);
-        const said = try std.fmt.allocPrint(a, "The calendar is connected. I'll say when it's time to leave for an event with a place ({d} min before; [butler] travel), prepare you {d} minutes before a meeting with people, and hold posts while you're in a busy event, as in quiet hours. Changes to it I ask you about every time.", .{ c.cfg.butler.travel, diary_mod.prep_minutes });
+        const said = try std.fmt.allocPrint(a, "The calendar is connected. I'll say when it's time to leave for an event with a place ({d} min before; [butler] travel), and prepare you {d} minutes before a meeting with people. Changes to it I ask you about every time.", .{ c.cfg.butler.travel, diary_mod.prep_minutes });
         if (c.workflowText(a, "morning-home") != null) return .{ .said = try std.fmt.allocPrint(a, "{s} The morning summary can list today's events now:", .{said}), .offer = .again, .routine = .@"morning-home" };
         return .{ .said = said };
     }
@@ -15896,7 +15639,7 @@ pub const Core = struct {
         \\/envs: where commands can run (environments.ini)
         \\/env check NAME: what a sandbox can read, write and reach
         \\/env rm NAME: remove an environment's home, snapshots and access
-        \\/quiet [on|off|22:00-07:00]: quiet hours, and what they hold for the digest
+        \\/quiet [on|off|22:00-07:00]: quiet hours (posts come without a sound)
         \\/say here TEXT: say TEXT on this computer's sound output ([voice] here = on)
         \\/dryrun on|off: money tools are not called while on
         \\/reload: apply changed settings files
@@ -18551,9 +18294,7 @@ pub const Core = struct {
 
     /// Quiet hours now, and as config.ini or /quiet set them.
     fn deskQuiet(c: *Core) struct { now: bool, hours: ?config.Quiet } {
-        const hours = c.quiet.effective(c.cfg.butler.quiet);
-        const inside = if (hours) |h| h.inside(quiet_mod.minuteOf(c.now(), c.cfg.chat.utc_offset)) else false;
-        return .{ .now = inside, .hours = hours };
+        return .{ .now = c.quietAt(c.now()), .hours = c.quiet.effective(c.cfg.butler.quiet) };
     }
 
     /// From the tick: `harness stop` wrote state/stop-request; taken, and
@@ -20450,7 +20191,7 @@ const InstRun = struct {
         if (r.flag.load(.acquire)) return .stopped;
         if (got.refused) |why| return .{ .failed = .{ .why = why, .retry = false } };
         return switch (got.delivery.status) {
-            .sent, .kept, .digest => .{ .ok = null },
+            .sent, .kept => .{ .ok = null },
             else => .{ .failed = .{ .why = if (got.delivery.why.len > 0) got.delivery.why else "it was not sent" } },
         };
     }
@@ -28624,7 +28365,7 @@ test "leak_asks_to_close_the_valve_with_one_tap" {
     // urgent: asked at once, not held for the morning
     try f.rec.waitFor("BUTTONS Water leak: Sink leak, Kitchen. [");
     try expectHas(try inboxFile(&f), "\"choices\":[{\"key\":\"approve\",\"label\":\"Close the water main\"},{\"key\":\"deny\",\"label\":\"Ignore\"}]");
-    try t.expectEqual(0, f.core.quiet.count());
+    try t.expectEqual(false, f.rec.quietOf("BUTTONS Water leak").?);
     try f.press("approve");
     runWorkflows(&f);
     try f.rec.waitFor("Water main closed (it reports closed).");
@@ -29932,7 +29673,7 @@ test "a_private_conversations_voice_note_logs_no_words" {
     try t.expect(std.mem.indexOf(u8, lt, "secret plan") == null);
 }
 
-// ---- quiet hours and the digest ----
+// ---- quiet hours ----
 
 /// 00:00 of a day to come (UTC, the tests' owner time), so a time of it
 /// is in the future.
@@ -29949,7 +29690,7 @@ fn taskNamed(c: *Core, name: []const u8) !config.Task {
 
 const quiet_tasks = "[nightly]\nat = 23:59\ndo = Check the backups.\n[broken]\nat = 23:59\ndo = Check the router.\n";
 
-test "a_non_urgent_post_in_quiet_hours_waits_for_the_digest" {
+test "a_non_urgent_post_in_quiet_hours_goes_at_once_without_a_sound" {
     var f: Fix = undefined;
     try f.init("[butler]\nquiet = 22:00-07:00\n", "", quiet_tasks);
     defer f.deinit();
@@ -29957,37 +29698,26 @@ test "a_non_urgent_post_in_quiet_hours_waits_for_the_digest" {
     f.core.fixed_now = day0 + 3 * 3600;
     try f.e.script(1, model.textReply("Backups: all 3 done."));
     _ = try f.core.runTask(try taskNamed(f.core, "nightly"));
-    // a run that ends on an error: harness's line for it waits too
+    try f.rec.waitFor("[nightly] Backups: all 3 done.");
+    try t.expectEqual(true, f.rec.quietOf("[nightly] Backups: all 3 done.").?);
+    // a run that ends on an error: harness's line for it too
     try f.e.script(2, "{\"status\":500}");
     f.core.fixed_now = day0 + 3 * 3600 + 60;
     _ = try f.core.runTask(try taskNamed(f.core, "broken"));
-    try t.expectEqual(0, f.rec.count("Backups: all 3 done."));
-    try t.expectEqual(0, f.rec.count("[broken]"));
-    // /quiet says the hours and what is held
+    try f.rec.waitFor("[broken] Model call failed");
+    try t.expectEqual(true, f.rec.quietOf("[broken] Model call failed").?);
+    // /quiet says the hours
     try f.core.handleText("/quiet");
-    try f.rec.waitFor("Quiet hours: 22:00–07:00, quiet now until 07:00.\nHeld for the digest (2):\n03:00 [nightly] Backups: all 3 done.\n03:01 [broken] Model call failed: Upstream scripted error");
-    // still quiet at 06:59: nothing goes
-    f.core.fixed_now = day0 + 6 * 3600 + 59 * 60;
-    f.core.tick();
-    try t.expectEqual(0, f.rec.count("During quiet hours"));
-    // 07:00: one digest, a line each, oldest first, with a sound
+    try f.rec.waitFor("Quiet hours: 22:00–07:00, quiet now until 07:00: posts come without a sound, urgent ones still ring.");
+    // 07:00: with a sound again
     f.core.fixed_now = day0 + 7 * 3600;
-    f.core.tick();
-    try f.rec.waitFor("During quiet hours (22:00–07:00):\n03:00 [nightly] Backups: all 3 done.\n03:01 [broken] Model call failed: Upstream scripted error");
-    try t.expectEqual(false, f.rec.quietOf("During quiet hours").?);
-    f.core.tick();
-    try t.expectEqual(1, f.rec.count("During quiet hours"));
-    try t.expectEqual(0, f.core.quiet.count());
-    // the log: each post held, the run told; then the digest
-    const lt = try logText(&f);
-    for ([_][]const u8{ "\"event\":\"held\",\"id\":1,\"conversation\":\"main\",\"by\":\"schedule:nightly\"", "\"event\":\"held\",\"id\":2", "\"kind\":\"send\"", "\"event\":\"digest\",\"conversation\":\"main\",\"lines\":2" }) |want| {
-        if (std.mem.indexOf(u8, lt, want) == null) std.debug.print("no {s} in the log\n", .{want});
-        try t.expect(std.mem.indexOf(u8, lt, want) != null);
-    }
-    try t.expect(std.mem.indexOf(u8, lt, "\"event\":\"digest\",\"bytes\"") != null or std.mem.indexOf(u8, lt, "\"to\":\"main\",\"event\":\"digest\"") != null);
+    try f.e.script(3, model.textReply("Backups: 2 done."));
+    _ = try f.core.runTask(try taskNamed(f.core, "nightly"));
+    try f.rec.waitFor("[nightly] Backups: 2 done.");
+    try t.expectEqual(false, f.rec.quietOf("[nightly] Backups: 2 done.").?);
 }
 
-test "an_urgent_trigger_goes_at_once_in_quiet_hours" {
+test "an_urgent_trigger_rings_in_quiet_hours" {
     var f: Fix = undefined;
     try f.init("[butler]\nquiet = 22:00-07:00\n", "", "");
     defer f.deinit();
@@ -29997,11 +29727,11 @@ test "an_urgent_trigger_goes_at_once_in_quiet_hours" {
     _ = try f.core.runTask(try taskNamed(f.core, "door"));
     try f.rec.waitFor("[leak] Water under the kitchen sink.");
     try t.expectEqual(false, f.rec.quietOf("[leak] Water under the kitchen sink.").?);
-    try t.expectEqual(0, f.rec.count("The front door is unlocked."));
-    try t.expectEqual(1, f.core.quiet.count());
+    try f.rec.waitFor("[door] The front door is unlocked.");
+    try t.expectEqual(true, f.rec.quietOf("[door] The front door is unlocked.").?);
 }
 
-test "a_reply_to_the_owner_goes_at_once_in_quiet_hours" {
+test "a_reply_to_the_owner_rings_in_quiet_hours" {
     var f: Fix = undefined;
     try f.init("[butler]\nquiet = 22:00-07:00\n", "", "");
     defer f.deinit();
@@ -30009,67 +29739,61 @@ test "a_reply_to_the_owner_goes_at_once_in_quiet_hours" {
     try f.e.script(1, model.textReply("It is 2 in the morning."));
     f.core.chatTurn("what time is it");
     try f.rec.waitFor("It is 2 in the morning.");
+    try t.expectEqual(false, f.rec.quietOf("It is 2 in the morning.").?);
     // a brief asked for with /brief is a reply too
     try dueBrief(&f, "<item><title>New thing</title><link>https://z.org/1</link></item>");
     try f.e.script(2, model.textReply("Zig: New thing (https://z.org/1)"));
     try f.core.handleText("/brief");
     waitIdle(f.core);
     try f.rec.waitFor("[morning] Zig: New thing");
-    try t.expectEqual(0, f.core.quiet.count());
+    try t.expectEqual(false, f.rec.quietOf("[morning] Zig: New thing").?);
 }
 
-test "held_posts_survive_a_restart" {
+test "posts_held_for_a_digest_before_are_sent_once" {
     var f: Fix = undefined;
-    try f.init("[butler]\nquiet = 22:00-07:00\n", "", quiet_tasks);
+    try f.init("[butler]\nquiet = 22:00-07:00\n", "", "");
     defer f.deinit();
-    const day0 = quietDay();
-    f.core.fixed_now = day0 + 23 * 3600;
-    try f.e.script(1, model.textReply("Backups: all 3 done."));
-    _ = try f.core.runTask(try taskNamed(f.core, "nightly"));
+    const a = f.e.arena.allocator();
+    // state/quiet as a harness of before left it, two posts held
+    const path = try std.fs.path.join(a, &.{ f.core.paths.state, "quiet" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = "{\"v\":1,\"switch\":null,\"hours\":null,\"next\":3,\"held\":[{\"id\":1,\"at\":100,\"conv\":\"main\",\"by\":\"schedule:nightly\",\"text\":\"[nightly] Backups: all 3 done.\"},{\"id\":2,\"at\":200,\"conv\":\"main\",\"by\":\"schedule:garage\",\"agent\":\"main\",\"text\":\"[garage] The garage door opened.\",\"buttons\":[\"That was us\"]}]}\n" });
     try restart(&f);
     try f.core.setOwner(42);
-    try t.expectEqual(1, f.core.quiet.count());
-    f.core.fixed_now = day0 + 86400 + 7 * 3600 + 300;
+    try t.expectEqual(2, f.core.quiet.old.len);
+    // in quiet hours: sent at the next tick, without a sound
+    f.core.fixed_now = quietDay() + 3 * 3600;
     f.core.tick();
-    try f.rec.waitFor("During quiet hours (22:00–07:00):\n23:00 [nightly] Backups: all 3 done.");
-    // what went is gone from the file too
-    try restart(&f);
-    try t.expectEqual(0, f.core.quiet.count());
-}
-
-test "a_long_post_or_one_with_buttons_follows_the_digest_whole" {
-    var f: Fix = undefined;
-    try f.init("[butler]\nquiet = 22:00-07:00\n", "", "[garage]\nat = 23:59\ndo = Watch the garage.\n[report]\nat = 23:59\ndo = Report the backups.\n");
-    defer f.deinit();
-    const day0 = quietDay();
-    f.core.fixed_now = day0 + 72 * 60;
-    try f.e.script(1, model.toolReply("tu_1", "send", "{\"text\":\"The garage door opened at 01:12.\",\"buttons\":[\"That was us\",\"Tell me more\"],\"final\":true}"));
-    _ = try f.core.runTask(try taskNamed(f.core, "garage"));
-    f.core.fixed_now = day0 + 2 * 3600;
-    try f.e.script(2, model.textReply("Backups:\\n- photos failed\\n- docs ok"));
-    _ = try f.core.runTask(try taskNamed(f.core, "report"));
-    try t.expectEqual(0, f.rec.count("garage door"));
-    f.core.fixed_now = day0 + 7 * 3600;
-    f.core.tick();
-    try f.rec.waitFor("During quiet hours (22:00–07:00):\n01:12 [garage] The garage door opened at 01:12. (below)\n02:00 [report] Backups:… (below)");
-    // then each whole, as it would have gone, without a sound, oldest first
-    try f.rec.waitFor("BUTTONS [garage] The garage door opened at 01:12. [r");
-    try f.rec.waitFor("[report] Backups:\n- photos failed\n- docs ok");
+    try f.rec.waitFor("[nightly] Backups: all 3 done.");
+    try f.rec.waitFor("BUTTONS [garage] The garage door opened. [r");
+    try t.expectEqual(true, f.rec.quietOf("[nightly] Backups: all 3 done.").?);
     try t.expectEqual(true, f.rec.quietOf("BUTTONS [garage]").?);
-    try t.expectEqual(true, f.rec.quietOf("[report] Backups:\n").?);
-    try t.expect(f.rec.indexOf("During quiet hours") < f.rec.indexOf("BUTTONS [garage]"));
-    try t.expect(f.rec.indexOf("BUTTONS [garage]") < f.rec.indexOf("[report] Backups:\n"));
-    // the task says why its answer was not sent now (in the run's words,
-    // kept past its turn)
-    try t.expect(std.mem.indexOf(u8, try logText(&f), "\"name\":\"garage\",\"event\":\"done\",\"sent\":false,\"why\":\"quiet hours, in the digest at 07:00\"") != null);
-    // its quick replies answer as they would have: the owner's message
+    // its quick reply answers as it would have
     try f.press("1");
     try t.expectEqual(1, f.core.queue.items.len);
     try t.expectEqualStrings("That was us", f.core.queue.items[0].text);
-    try t.expect(std.mem.indexOf(u8, try logText(&f), "\"event\":\"released\"") != null);
+    // once: gone from the file, the switch kept
+    try t.expectEqual(0, f.core.quiet.old.len);
+    try restart(&f);
+    try t.expectEqual(0, f.core.quiet.old.len);
+    f.core.tick();
+    try t.expectEqual(1, f.rec.count("[nightly] Backups: all 3 done."));
 }
 
-test "a_held_question_waits_and_follows_the_digest_with_its_buttons" {
+test "a_post_with_buttons_goes_at_once_without_a_sound" {
+    var f: Fix = undefined;
+    try f.init("[butler]\nquiet = 22:00-07:00\n", "", "[garage]\nat = 23:59\ndo = Watch the garage.\n");
+    defer f.deinit();
+    f.core.fixed_now = quietDay() + 72 * 60;
+    try f.e.script(1, model.toolReply("tu_1", "send", "{\"text\":\"The garage door opened at 01:12.\",\"buttons\":[\"That was us\",\"Tell me more\"],\"final\":true}"));
+    _ = try f.core.runTask(try taskNamed(f.core, "garage"));
+    try f.rec.waitFor("BUTTONS [garage] The garage door opened at 01:12. [r");
+    try t.expectEqual(true, f.rec.quietOf("BUTTONS [garage]").?);
+    try f.press("1");
+    try t.expectEqual(1, f.core.queue.items.len);
+    try t.expectEqualStrings("That was us", f.core.queue.items[0].text);
+}
+
+test "a_question_in_quiet_hours_is_shown_at_once_without_a_sound" {
     var f: Fix = undefined;
     try f.init("[butler]\nquiet = 22:00-07:00\n", "", "");
     defer f.deinit();
@@ -30079,31 +29803,18 @@ test "a_held_question_waits_and_follows_the_digest_with_its_buttons" {
     try setWorkflow(&f, "water", "workflow water\nstep ask\napprove Close the water main?\ntimeout 1h\nstep tell\nsay Closing it.\n");
     _ = try f.core.command(a, "/workflow start water");
     runWorkflows(&f);
-    // asked, but not shown: it waits in the inbox, its hour from 07:00
-    try t.expectEqual(0, f.rec.count("Close the water main?"));
-    {
-        f.core.inbox.mutex.lockUncancelable(t.io);
-        defer f.core.inbox.mutex.unlock(t.io);
-        const it = f.core.inbox.find(1).?;
-        try t.expectEqual(inbox_mod.Status.open, it.status);
-        try t.expectEqual(day0 + 8 * 3600, it.expires);
-        try t.expectEqual(0, it.shown.items.len);
-    }
-    f.core.fixed_now = day0 + 7 * 3600;
-    runWorkflows(&f);
-    try f.rec.waitFor("During quiet hours (22:00–07:00):\n03:05 [water#1] Close the water main? (below)");
     try f.rec.waitFor("BUTTONS Question [1]\n[water#1] Close the water main? [");
     try t.expectEqual(true, f.rec.quietOf("BUTTONS Question [1]").?);
     try f.press("approve");
     runWorkflows(&f);
     try f.rec.waitFor("[water#1] Closing it.");
-    // an urgent workflow asks at once, at night too
+    // an urgent workflow rings, at night too
     f.core.fixed_now = day0 + 86400 + 3 * 3600;
     try setWorkflow(&f, "leak", "workflow leak\nurgent yes\nstep ask\napprove Close the water main now?\n");
     _ = try f.core.command(a, "/workflow start leak");
     runWorkflows(&f);
     try f.rec.waitFor("BUTTONS Question [2]\n[leak#1] Close the water main now? [");
-    try t.expectEqual(0, f.core.quiet.count());
+    try t.expectEqual(false, f.rec.quietOf("BUTTONS Question [2]").?);
 }
 
 test "an_urgent_triggers_question_is_an_urgent_item" {
@@ -30135,7 +29846,7 @@ test "an_urgent_triggers_question_is_an_urgent_item" {
     try t.expectEqual(1, plain);
 }
 
-test "quiet_off_sends_what_is_held_and_quiet_on_holds_again" {
+test "quiet_on_and_off_and_other_hours" {
     var f: Fix = undefined;
     try f.init("", "", quiet_tasks);
     defer f.deinit();
@@ -30147,17 +29858,16 @@ test "quiet_off_sends_what_is_held_and_quiet_on_holds_again" {
     try f.e.script(1, model.textReply("Backups: all 3 done."));
     _ = try f.core.runTask(try taskNamed(f.core, "nightly"));
     try f.rec.waitFor("[nightly] Backups: all 3 done.");
+    try t.expectEqual(false, f.rec.quietOf("[nightly] Backups: all 3 done.").?);
     // on: 22:00-07:00 when none are set
     try f.core.handleText("/quiet on");
     try f.rec.waitFor("Quiet hours on: 22:00–07:00.");
     try f.e.script(2, model.textReply("Backups: 2 done."));
     _ = try f.core.runTask(try taskNamed(f.core, "nightly"));
-    try t.expectEqual(0, f.rec.count("[nightly] Backups: 2 done."));
-    // off: what was held comes at the next tick
+    try f.rec.waitFor("[nightly] Backups: 2 done.");
+    try t.expectEqual(true, f.rec.quietOf("[nightly] Backups: 2 done.").?);
     try f.core.handleText("/quiet off");
-    try f.rec.waitFor("Quiet hours off; what was held comes now.");
-    f.core.tick();
-    try f.rec.waitFor("During quiet hours (22:00–07:00):\n23:00 [nightly] Backups: 2 done.");
+    try f.rec.waitFor("Quiet hours off.");
     // other hours, kept across a restart
     try f.core.handleText("/quiet 23:30-06:30");
     try f.rec.waitFor("Quiet hours on: 23:30–06:30.");
@@ -30166,26 +29876,23 @@ test "quiet_off_sends_what_is_held_and_quiet_on_holds_again" {
     f.core.fixed_now = day0 + 23 * 3600;
     try f.core.setOwner(42);
     try f.core.handleText("/quiet");
-    try f.rec.waitFor("Quiet hours: 23:30–06:30, not quiet now.\nNothing is held.");
+    try f.rec.waitFor("Quiet hours: 23:30–06:30, not quiet now.");
     try f.core.handleText("/quiet sometimes");
     try f.rec.waitFor("Use /quiet, /quiet on, /quiet off, or /quiet 22:00-07:00 for other hours.");
     try t.expect(std.mem.indexOf(u8, try logText(&f), "\"event\":\"quiet\"") != null);
 }
 
-test "a_brief_held_for_the_digest_counts_its_links_as_seen" {
+test "a_brief_in_quiet_hours_counts_its_links_as_seen" {
     var f: Fix = undefined;
     try f.init("[butler]\nquiet = 22:00-07:00\n", "", "");
     defer f.deinit();
     try dueBrief(&f, "<item><title>New thing</title><link>https://z.org/1</link></item>");
-    const day0 = quietDay();
-    f.core.fixed_now = day0 + 5 * 3600;
+    f.core.fixed_now = quietDay() + 5 * 3600;
     try f.e.script(1, model.textReply("Zig: New thing (https://z.org/1)"));
     _ = try f.core.runBrief(f.core.briefs[0]);
-    try t.expectEqual(0, f.rec.count("New thing"));
+    try f.rec.waitFor("[morning] Zig: New thing (https://z.org/1)");
+    try t.expectEqual(true, f.rec.quietOf("[morning] Zig: New thing").?);
     try t.expect(f.core.seen.has("https://z.org/1"));
-    f.core.fixed_now = day0 + 7 * 3600;
-    f.core.tick();
-    try f.rec.waitFor("During quiet hours (22:00–07:00):\n05:00 [morning] Zig: New thing (https://z.org/1)");
 }
 
 test "a_post_with_files_goes_at_once_without_a_sound_in_quiet_hours" {
@@ -30197,12 +29904,9 @@ test "a_post_with_files_goes_at_once_without_a_sound_in_quiet_hours" {
     try f.e.script(1, model.toolReply("tu_1", "send", "{\"text\":\"The report.\",\"files\":[\"report.csv\"],\"final\":true}"));
     _ = try f.core.runTask(try taskNamed(f.core, "report"));
     try f.rec.waitFor("DOC report.csv");
-    // files are not kept for the digest: it goes now, but wakes no one
     try t.expectEqual(true, f.rec.quietOf("[report] The report.").?);
     try t.expectEqual(true, f.rec.quietOf("DOC report.csv").?);
-    try t.expectEqual(0, f.core.quiet.count());
 }
-
 // ---- household members ----
 
 /// A message from account `from` in its own chat with the bot.
@@ -33069,7 +32773,7 @@ test "the_smoke_routine_says_it_everywhere_and_escalates" {
     runWorkflows(&f);
     // at once, with one tap to say you're on it, and on every speaker
     try f.rec.waitFor("BUTTONS Smoke alarm: Kitchen smoke alarm, Kitchen. [e");
-    try t.expectEqual(0, f.core.quiet.count());
+    try t.expectEqual(false, f.rec.quietOf("BUTTONS Smoke alarm").?);
     try t.expectEqualStrings("every speaker: Smoke alarm: Kitchen smoke alarm, Kitchen.\n", try announcedText(&f));
     // 5 minutes: anna, and the speakers again
     workflowsAt(&f, t0 + 300);
@@ -33323,18 +33027,15 @@ test "the_birthday_reminder_and_keep_in_touch_on_the_tick" {
     try t.expectEqual(0, f.e.server.modelRequests());
 }
 
-test "people_lines_wait_in_quiet_hours" {
+test "people_lines_go_without_a_sound_in_quiet_hours" {
     var f: Fix = undefined;
     try f.init("[butler]\nquiet = 06:00-12:00\n", "", "");
     defer f.deinit();
     try addSister(&f);
     f.core.fixed_now = peopleMorning(2027, 11, 28);
     f.core.peopleNow();
-    try t.expectEqual(0, f.rec.count("Ola's birthday"));
-    try t.expectEqual(1, f.core.quiet.count());
-    f.core.fixed_now = util.daysFromCivil(2027, 11, 28) * 86400 + 12 * 3600;
-    f.core.quietDue(f.core.fixed_now.?);
-    try f.rec.waitIn("main", "During quiet hours (06:00–12:00):\n09:30 Today is Ola's birthday (38). Phone +48 600 100 200.");
+    try f.rec.waitIn("main", "Today is Ola's birthday (38). Phone +48 600 100 200.");
+    try t.expectEqual(true, f.rec.quietOf("Ola's birthday").?);
 }
 
 test "meeting_note_for_the_diary" {
@@ -33741,38 +33442,6 @@ test "meeting_preparation_says_what_harness_knows_of_the_people" {
     try t.expectEqual(0, f.rec.count("Ewa Lis ("));
 }
 
-test "a_busy_event_holds_a_post_until_it_ends" {
-    var f: Fix = undefined;
-    try f.init("[chat]\nutc_offset = +01:00\n", "", quiet_tasks);
-    defer f.deinit();
-    const dir = try withCalendar(&f);
-    try setTriggers(&f, "[leak]\nat = 23:59\nurgent = yes\nsay = Water under the kitchen sink.\n");
-    const t0 = diaryAt();
-    try writeUpcoming(&f, dir, &.{dentistAt(t0)});
-    f.core.fixed_now = t0 + 10 * 60;
-    try f.core.diaryReadNow();
-    // a schedule's post waits; an urgent trigger's goes
-    try f.e.script(1, model.textReply("Backups: all 3 done."));
-    _ = try f.core.runTask(try taskNamed(f.core, "nightly"));
-    try t.expectEqual(0, f.rec.count("Backups: all 3 done."));
-    try t.expectEqual(1, f.core.quiet.count());
-    _ = try f.core.runTask(try taskNamed(f.core, "leak"));
-    try f.rec.waitFor("[leak] Water under the kitchen sink.");
-    // the owner's own conversation is never held
-    try f.e.script(2, model.textReply("It's 10:41."));
-    try f.core.startWorker();
-    try f.core.handleText("what time is it");
-    try f.rec.waitFor("It's 10:41.");
-    // still busy: nothing; once it ends, a digest of what waited
-    f.core.fixed_now = t0 + 59 * 60;
-    f.core.tick();
-    try t.expectEqual(0, f.rec.count("While you were"));
-    f.core.fixed_now = t0 + 3600;
-    f.core.tick();
-    try f.rec.waitFor("While you were at Dentist (10:30–11:30):\n10:40 [nightly] Backups: all 3 done.");
-    try t.expectEqual(0, f.core.quiet.count());
-}
-
 test "a_move_is_proposed_and_asked" {
     var f: Fix = undefined;
     try f.init("", "", "[tidy]\nat = 23:59\ndo = Tidy the calendar.\n");
@@ -33880,27 +33549,6 @@ test "the_morning_summary_reads_todays_events" {
     const first = try f.e.request(1);
     try expectHas(first, "calendar__cal_agenda");
     try t.expect(std.mem.indexOf(u8, first, "calendar__cal_move") == null);
-}
-
-test "a_busy_window_that_held_nothing_leaves_the_nights_digest_as_it_was" {
-    var f: Fix = undefined;
-    try f.init("[chat]\nutc_offset = +01:00\n[butler]\nquiet = 22:00-07:00\n", "", quiet_tasks);
-    defer f.deinit();
-    const dir = try withCalendar(&f);
-    const t0 = diaryAt();
-    try writeUpcoming(&f, dir, &.{dentistAt(t0)});
-    f.core.fixed_now = t0 + 10 * 60;
-    try f.core.diaryReadNow();
-    // a post with nothing to hold it for long: noted as held by the dentist, then let go
-    try t.expect(f.core.quietEnd("schedule:nightly") != null);
-    // that night, a post held for quiet hours; at their end, quiet hours' digest
-    f.core.fixed_now = t0 - 9 * 3600 + 86400 + 3600 * 3; // 01:30 the next night
-    try f.e.script(1, model.textReply("Backups: all 3 done."));
-    _ = try f.core.runTask(try taskNamed(f.core, "nightly"));
-    f.core.fixed_now = quietDay() + 86400 + 6 * 3600; // 07:00 at +01:00
-    f.core.tick();
-    try f.rec.waitFor("During quiet hours (22:00–07:00):\n");
-    try t.expectEqual(0, f.rec.count("While you were at"));
 }
 
 test "a_flight_in_the_mail_goes_to_the_calendar_through_calmcps_cal_create_asked_first" {
@@ -34161,23 +33809,14 @@ const Errands = struct {
 
     // ---- what harness says ----
 
-    /// A line of `by` (`harness:lists`, …) to main, as a schedule's: held
-    /// in quiet hours and busy events; one that does not get through is
+    /// A line of `by` (`harness:lists`, …) to main, as a schedule's:
+    /// without a sound in quiet hours; one that does not get through is
     /// kept to send again.
     fn post(c: *Core, a: std.mem.Allocator, by: []const u8, label: []const u8, text: []const u8) void {
         // upkeep is the house's; the list, reorders and deliveries errands'
         const conv = c.subjectConv(a, if (std.mem.eql(u8, label, "upkeep")) "house" else "errands");
         const private = c.convPrivate(conv);
-        if (c.quietEnd(by)) |_| held: {
-            const masked = c.masks.scrubAlloc(a, text) catch break :held;
-            const id = c.quiet.hold(.{ .at = c.now(), .conv = conv, .by = by, .text = masked, .private = private }) catch |err| {
-                c.log.write(.chat, false, .{ .event = "not held", .conversation = conv, .by = by, .why = @errorName(err) }) catch {};
-                break :held;
-            };
-            c.log.write(.chat, false, .{ .event = "held", .id = id, .conversation = conv, .by = by }) catch {};
-            return;
-        }
-        _ = c.sendText(conv, text) catch |err| {
+        _ = c.sendTextAs(conv, text, c.hushed(by)) catch |err| {
             c.log.write(.chat, false, .{ .event = "not delivered", .by = by, .why = whyUndelivered(err) }) catch {};
             _ = c.keepDelivery(.{ .to = conv, .text = text, .retry = err != error.NoChannel, .who = .{ .by = by, .agent = "" }, .label = label, .private = private });
             return;
@@ -34561,8 +34200,11 @@ const Errands = struct {
             defer c.errands.mutex.unlock(c.io);
             break :blk load(c, a);
         };
+        c.inbox.mutex.lockUncancelable(c.io);
+        defer c.inbox.mutex.unlock(c.io);
         for (st.orders) |o| if (std.mem.eql(u8, o.shop, shop)) {
-            if (c.itemNow(o.item) != .closed) return true;
+            const it = c.inbox.find(o.item) orelse continue;
+            if (it.status == .open) return true;
         };
         return false;
     }
@@ -36077,7 +35719,7 @@ test "a_parcel_from_the_mail_is_tracked_quietly_first" {
     try t.expect(std.mem.indexOf(u8, lt, "KRA01M") == null);
 }
 
-test "delivery_lines_wait_for_quiet_hours" {
+test "delivery_lines_go_without_a_sound_in_quiet_hours" {
     var f: Fix = undefined;
     try f.init("[butler]\nquiet = 09:00-11:00\n", "", "");
     defer f.deinit();
@@ -36089,14 +35731,12 @@ test "delivery_lines_wait_for_quiet_hours" {
     // 07:00: nothing is read before 08:00
     Errands.work(f.core);
     try t.expectEqual(0, std.mem.count(u8, fileText(&f, try std.fs.path.join(f.e.arena.allocator(), &.{ f.e.dir, "page-requests.jsonl" })), "track-ups"));
-    // 10:00, in quiet hours: read, said in the digest
+    // 10:00, in quiet hours: read, said without a sound
     try writePage(&f, "track-ups-1Z999AA10123456784", "<html><body><p>Out for delivery</p></body></html>");
     f.core.fixed_now = t0;
     Errands.work(f.core);
-    try t.expectEqual(0, f.rec.count("is out for delivery."));
-    f.core.fixed_now = t0 + 3600;
-    f.core.tick();
     try f.rec.waitFor("Your UPS parcel 1Z999AA10123456784 is out for delivery.");
+    try t.expectEqual(true, f.rec.quietOf("is out for delivery.").?);
 }
 
 test "a_deny_rule_stops_a_carriers_page" {
@@ -36859,7 +36499,6 @@ test "a_reminder_rings_in_quiet_hours" {
     f.core.tick();
     try f.rec.waitFor("BUTTONS Time for Melatonin (23:00).");
     try t.expectEqual(false, f.rec.quietOf("Time for Melatonin").?);
-    try t.expectEqual(0, f.core.quiet.count());
 }
 
 test "members_cant_use_med" {
@@ -37369,14 +37008,6 @@ const Evening = struct {
             return;
         }
         const silent = Meds.quietNow(c, now_s);
-        if (!by_hand and !silent) if (c.busyEnd(by)) |_| {
-            const id = c.quiet.hold(.{ .at = now_s, .conv = "main", .by = by, .text = text, .private = c.convPrivate("main") }) catch |e| {
-                c.log.write(.chat, false, .{ .event = "not held", .conversation = "main", .by = by, .why = @errorName(e) }) catch {};
-                return;
-            };
-            c.log.write(.chat, false, .{ .event = "held", .id = id, .conversation = "main", .by = by }) catch {};
-            return;
-        };
         const sent = c.sendLinked("main", msg, silent) catch |e| {
             const item = c.keepDelivery(.{ .to = "main", .text = text, .retry = worthRetry(e), .who = .{ .by = by, .agent = "" }, .label = "evening", .private = c.convPrivate("main") });
             c.log.write(.chat, false, .{ .event = "evening", .lines = lines, .delivered = false, .why = whyUndelivered(e), .item = item }) catch {};
@@ -38138,7 +37769,7 @@ test "a_door_while_away_is_urgent_and_escalates" {
     try t.expectEqual(1, (try f.core.pollNow("away-back_door")).queued);
     tickAt(&f, away_day + 26 * 3600 + 10 * 60);
     try f.rec.waitFor("BUTTONS The back door opened while you're away. [");
-    try t.expectEqual(0, f.core.quiet.count());
+    try t.expectEqual(false, f.rec.quietOf("BUTTONS The back door opened").?);
     // nobody on it in 5 minutes: Anna is told
     tickAt(&f, away_day + 26 * 3600 + 15 * 60);
     try f.rec.waitIn("anna", "Nobody has answered this yet: The back door opened while you're away.");
@@ -38318,7 +37949,7 @@ test "while_away_the_doorbell_is_urgent_without_unlock" {
     // through quiet hours, plainly; no button to unlock: nobody is home to
     // see who it is
     try f.rec.waitFor("Someone's at the front door while you're away.");
-    try t.expectEqual(0, f.core.quiet.count());
+    try t.expectEqual(false, f.rec.quietOf("Someone's at the front door").?);
     try t.expectEqual(0, f.rec.count("Unlock"));
     try t.expectEqual(0, f.rec.count("BUTTONS Someone's"));
     try expectHas(try deviceState(&f, "front_door"), ": locked");
@@ -40641,29 +40272,21 @@ test "an_urgent_alert_stays_in_main_with_a_record_line" {
     try expectHas(try logText(&f), "\"event\":\"acknowledged\",\"alert\":1,\"by\":\"owner\",\"via\":\"button\"");
 }
 
-test "quiet_hours_give_a_digest_per_topic_and_mains_line" {
+test "quiet_hours_post_in_each_topic_without_a_sound" {
     var f: Fix = undefined;
     try f.init("[butler]\nquiet = 22:00-07:00\n", "", quiet_tasks);
     defer f.deinit();
     const a = f.e.arena.allocator();
-    f.core.setBot("harness_test_bot", true);
     try butlerTopics(&f);
-    const day0 = quietDay();
-    f.core.fixed_now = day0 + 3 * 3600;
+    f.core.fixed_now = quietDay() + 3 * 3600;
     try f.e.script(1, model.textReply("Backups: all 3 done."));
     _ = try f.core.runTask(try taskNamed(f.core, "nightly"));
     f.core.postTrips(a, "Check-in for LO 3921 opens at 18:00.");
     Errands.post(f.core, a, "harness:lists", "lists", "Milk is on the list.");
-    Errands.post(f.core, a, "harness:deliveries", "deliveries", "DPD comes today.");
-    try t.expectEqual(0, f.rec.count("Check-in for LO"));
-    f.core.fixed_now = day0 + 7 * 3600;
-    f.core.tick();
-    try f.rec.waitIn("travel", "During quiet hours (22:00–07:00):\n03:00 Check-in for LO 3921 opens at 18:00.");
-    try f.rec.waitIn("errands", "During quiet hours (22:00–07:00):\n03:00 Milk is on the list.\n03:00 DPD comes today.");
-    try f.rec.waitIn("main", "During quiet hours (22:00–07:00):\n03:00 [nightly] Backups: all 3 done.\nHeld in topics: Travel 1, Errands 2.");
-    const ents = f.rec.entitiesOf("Held in topics").?;
-    try expectHas(ents, "https://t.me/harness_test_bot/5002");
-    try expectHas(ents, "https://t.me/harness_test_bot/5003");
+    try f.rec.waitIn("main", "[nightly] Backups: all 3 done.");
+    try f.rec.waitIn("travel", "Check-in for LO 3921 opens at 18:00.");
+    try f.rec.waitIn("errands", "Milk is on the list.");
+    for ([_][]const u8{ "[nightly] Backups", "Check-in for LO", "Milk is on the list." }) |l| try t.expectEqual(true, f.rec.quietOf(l).?);
 }
 
 // ---- topics: cards and /overview ----

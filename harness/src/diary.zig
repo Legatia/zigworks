@@ -2,8 +2,7 @@
 //! gives them (today and tomorrow, the owner's days), and what they make:
 //! a line at the time to leave for an event with a place, a short
 //! preparation 30 minutes before one with people (who, where, what was
-//! said with them last, the links), and the busy window during which posts
-//! wait as in quiet hours. Also `/setup calendar`'s summary and edits of
+//! said with them last, the links). Also `/setup calendar`'s summary and edits of
 //! the calendar file, and `state/diary` (the lines said, so a restart
 //! doesn't say them again). Pure but for `lastSaid` (it reads the log)
 //! and `State`'s file.
@@ -199,36 +198,6 @@ pub fn firstName(p: Person) []const u8 {
     const n = std.mem.trim(u8, p.name, " \t\"");
     if (n.len > 0) return n[0 .. std.mem.indexOfAny(u8, n, " \t,") orelse n.len];
     return p.email[0 .. std.mem.indexOfScalar(u8, p.email, '@') orelse p.email.len];
-}
-
-/// A busy window: the event covering a time, joined with those right after it.
-pub const Busy = struct { title: []const u8, start: i64, end: i64, offset: i32 };
-
-/// The busy window at `now`: a busy event under way, its end moved on by
-/// busy events starting within five minutes of it; null: free now.
-pub fn busyAt(evs: []const Event, now: i64) ?Busy {
-    var b: Busy = for (evs) |e| {
-        if (e.busy and !e.all_day and !e.cancelled and e.start <= now and now < e.end) break .{ .title = e.title, .start = e.start, .end = e.end, .offset = e.offset };
-    } else return null;
-    var grew = true;
-    while (grew) {
-        grew = false;
-        for (evs) |e| {
-            if (!e.busy or e.all_day or e.cancelled) continue;
-            if (e.start <= b.end + 5 * 60 and e.end > b.end) {
-                b.end = e.end;
-                grew = true;
-            }
-        }
-    }
-    return b;
-}
-
-/// The digest's first line after a busy window.
-pub fn busyHead(a: Allocator, b: Busy) ![]const u8 {
-    var s: [8]u8 = undefined;
-    var e: [8]u8 = undefined;
-    return std.fmt.allocPrint(a, "While you were at {s} ({s}–{s}):", .{ b.title, clock(&s, b.start, b.offset), clock(&e, b.end, b.offset) });
 }
 
 /// The newest of the owner's own turns (not a member's, a schedule's or a
@@ -451,8 +420,7 @@ pub fn calendarRules(a: Allocator) ![]const u8 {
 
 /// What the diary keeps: the last `cal://upcoming` read (its text: read
 /// again into each caller's memory), the maps' minutes for events, the
-/// lines said (kept two days, in `state/diary`), and the busy window that
-/// last held a post (the digest's first line).
+/// lines said (kept two days, in `state/diary`).
 pub const State = struct {
     gpa: Allocator,
     io: Io,
@@ -464,8 +432,6 @@ pub const State = struct {
     reading: std.atomic.Value(bool) = .init(false),
     said: std.ArrayList(Key) = .empty,
     travel: std.ArrayList(Each) = .empty,
-    held: ?Busy = null,
-    held_title: [128]u8 = undefined,
 
     pub const Key = struct { key: []u8, at: i64 };
     const keep_s = 2 * 86400;
@@ -569,26 +535,6 @@ pub const State = struct {
         const out = try a.alloc(Each, s.travel.items.len);
         for (s.travel.items, out) |x, *o| o.* = .{ .id = try a.dupe(u8, x.id), .start = x.start, .minutes = x.minutes };
         return out;
-    }
-
-    /// Notes that window `b` held a post (its title kept, cut to 128 bytes).
-    pub fn noteHeld(s: *State, b: Busy) void {
-        s.mutex.lockUncancelable(s.io);
-        defer s.mutex.unlock(s.io);
-        const t = util.cut(b.title, s.held_title.len);
-        @memcpy(s.held_title[0..t.len], t);
-        s.held = .{ .title = s.held_title[0..t.len], .start = b.start, .end = b.end, .offset = b.offset };
-    }
-
-    /// The window that held posts, its title copied into `a`; it is
-    /// forgotten when `take`.
-    pub fn heldWindow(s: *State, a: Allocator, take: bool) ?Busy {
-        s.mutex.lockUncancelable(s.io);
-        defer s.mutex.unlock(s.io);
-        var b = s.held orelse return null;
-        b.title = a.dupe(u8, b.title) catch "";
-        if (take) s.held = null;
-        return b;
     }
 };
 
@@ -709,29 +655,6 @@ test "preparation_names_who_where_what_was_said_and_links" {
     try tt.expectEqual(@as(usize, 3), peopleToLookUp(many).len);
     try tt.expectEqualStrings("Piotr", firstName(team.people[0]));
     try tt.expectEqualStrings("sam", firstName(.{ .email = "sam@example.com" }));
-}
-
-test "busy_joins_back_to_back_events_and_skips_free_ones" {
-    var arena: std.heap.ArenaAllocator = .init(tt.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const up = try parseUpcoming(a, sample_upcoming);
-    const dentist = up.events[1];
-    try tt.expect(busyAt(up.events, dentist.start - 60) == null);
-    const b = busyAt(up.events, dentist.start + 600).?;
-    try tt.expectEqual(dentist.end, b.end);
-    try tt.expectEqualStrings("Dentist", b.title);
-    // focus time is shown as free; a whole day is not busy
-    try tt.expect(busyAt(up.events, up.events[2].start + 60) == null);
-    try tt.expect(busyAt(up.events, up.events[4].start + 3600) == null);
-    // back to back (a 5-minute gap or less): one window to the second's end
-    var next = dentist;
-    next.title = "Physio";
-    next.start = dentist.end + 5 * 60;
-    next.end = dentist.end + 65 * 60;
-    const joined = busyAt(&.{ dentist, next }, dentist.start + 60).?;
-    try tt.expectEqual(next.end, joined.end);
-    try tt.expectEqualStrings("While you were at Dentist (10:30–12:35):", try busyHead(a, joined));
 }
 
 test "what_was_said_last_is_the_owners_own_turn" {

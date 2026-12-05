@@ -842,7 +842,7 @@ if [ -n "$HM" ] && [ -x "$HM/homemcp" ] && [ -x "$HM/homemcp-sim" ] && [ -n "$CC
 	CPORT=$(sed -n 's/.*127[.]0[.]0[.]1:\([0-9]*\).*/\1/p' "$T/ccsim.out")
 	# its clock 03:00 and quiet hours 05:00-06:00: no routine's time
 	# comes while this runs (goodnight 04:45, the car 03:30, the morning
-	# 06:00), and nothing a trigger starts is held
+	# 06:00), and nothing a trigger starts goes without a sound
 	hh=$(date -u +%H)
 	mm=$(date -u +%M)
 	now_min=$((${hh#0} * 60 + ${mm#0}))

@@ -18,7 +18,7 @@ your devices and times, shows each file, and writes it only when you tap
 | Goodnight | you write (or say) "goodnight"; or at a set time, 15 minutes before quiet hours | the lights off, the heating to 18 °C (an agent step: it reads the home and switches only lights and the heating), then one tap before the door is locked: "The front door is unlocked." [Lock it] [Leave it] |
 | Leaving | the last of you went out (`home://presence`: `everyone_left`) | one tap before locking, then what is still open or on and one tap before the heating goes down to 17 °C |
 | Arriving | the first of you is back (`first_home`) | the heating back to 21 °C, and a line saying so |
-| Morning summary | as quiet hours end (07:00 by default) | the car, today's calendar, the weather and the house in a few lines, right after the digest of the night |
+| Morning summary | as quiet hours end (07:00 by default) | the car, today's calendar, the weather and the house in a few lines |
 | Leak | a leak sensor reads water (`home://device/NAME`) | urgent, through quiet hours: "Water leak: Sink leak, Kitchen." [Close the water main] [Ignore]; with `fallback 5m` (setup offers it when the valve closes), harness closes it when nobody is on it in 5 minutes |
 | Smoke alarm | a smoke or CO alarm reads `ALARM` | urgent, through quiet hours: "Smoke alarm: Kitchen smoke alarm, Kitchen.", said on every speaker (`speakers = all`); nothing to close, nothing acted on |
 | Doors left open | a door or window sensor reads open | 10 minutes later, if it still is: "Back door has been open for 10 minutes." |

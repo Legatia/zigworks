@@ -340,7 +340,7 @@ pub const Config = struct {
     /// The butler's manners.
     pub const Butler = struct {
         /// Quiet hours, the owner's time: posts of runs nobody waits on
-        /// are held for a digest at their end; null: off until set.
+        /// come without a sound (urgent ones ring); null: off until set.
         quiet: ?Quiet = null,
         /// homemcp's and carcloud's programs for /setup; "": next to
         /// harness, else on PATH.
@@ -1394,7 +1394,7 @@ pub const defaults_ini =
     \\; avatar_size = large               ; large above the chat, or small in the lower right corner
     \\
     \\[butler]
-    \\; quiet = 22:00-07:00                ; quiet hours, your time: posts of schedules, triggers and workflows wait for a digest
+    \\; quiet = 22:00-07:00                ; quiet hours, your time: posts of schedules, triggers and workflows come without a sound
     \\; homemcp = /usr/local/bin/homemcp   ; /setup home runs it; default: next to harness, else on PATH
     \\; carcloud = /usr/local/bin/carcloud ; /setup car runs it; the same
     \\; escalate = 5m anna, 15m piotr      ; an urgent alert you don't answer goes to these members in turn

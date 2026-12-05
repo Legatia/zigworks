@@ -357,7 +357,7 @@ fn quietLine(a: Allocator, env: Env, cfg: config.Config, p: core.Paths) !Line {
     q.load() catch {};
     const hours = q.effective(cfg.butler.quiet) orelse return .{ .name = "Quiet hours", .text = "off. In the chat: /quiet on (22:00-07:00)", .ok = true };
     var hb: [24]u8 = undefined;
-    return .{ .name = "Quiet hours", .text = try std.fmt.allocPrint(a, "{s}; only urgent things come through then", .{quiet_mod.hoursText(&hb, hours)}), .ok = true };
+    return .{ .name = "Quiet hours", .text = try std.fmt.allocPrint(a, "{s}; posts come without a sound then, urgent ones ring", .{quiet_mod.hoursText(&hb, hours)}), .ok = true };
 }
 
 // ---- the report ----
@@ -647,7 +647,7 @@ test "doctor_says_all_is_well_when_it_is" {
     try expectLine(lines, "Car", true, "answers: battery 34 %, data from 5 minutes ago");
     try expectLine(lines, "Triggers", true, "none in triggers.ini");
     try expectLine(lines, "Voice notes", true, "off");
-    try expectLine(lines, "Quiet hours", true, "22:00–07:00; only urgent things come through then");
+    try expectLine(lines, "Quiet hours", true, "22:00–07:00; posts come without a sound then, urgent ones ring");
     // the one short request carried the key, as harness's own would
     try t.expect(std.mem.indexOf(u8, try f.e.request(1), "og-doctor-key-1") != null);
 }

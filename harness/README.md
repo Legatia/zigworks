@@ -13,7 +13,7 @@ disk, waiting for a time, an event or your approval), uses MCP servers
 (programs it starts, or servers at a url with a token or a sign-in) and
 saved skills, remembers what you ask it to, and can search every earlier
 turn.
-During quiet hours it holds what is not urgent for a digest at their end.
+During quiet hours what is not urgent comes without a sound.
 People of your household you add can ask it too, in their own chat with
 the bot or a group, within what you allow (Household, below), anyone
 at home can speak to Home Assistant's voice satellites and hear it
@@ -23,7 +23,7 @@ in the chat, with routines that ask with one tap before a lock or a valve
 (Home butler, below); an urgent alert you don't answer goes to your
 household in turn (Emergencies, below). With your calendar (through
 calmcp) it keeps the day: today's events in the morning summary, when to
-leave, a note before a meeting, posts held while you're busy, and changes
+leave, a note before a meeting, and changes
 only when you say (The diary, below). While you're away it watches the
 doors, makes the house look lived in and says one line at 20:00, and your
 trips get their check-in, the time to leave for the airport and the
@@ -440,7 +440,7 @@ copy carries them. With `HARNESS_STORE=DIR` they are files in DIR.
 | `secrets/` | Linux: the stored secrets, a file each |
 | `state/people/` | the people you deal with, a file each (`NAME.txt`, see People); what of them was said, in `state/people-told` |
 | `state/meds`, `state/bedtime`, `state/habits`, `state/evening` | medication reminders (the schedule, today's and yesterday's reminders), the night bedtime's line was said, the week's look at your habits and its suggestions, the evening last said (see Health, habits and the evening) |
-| `state/` | grants, seen feed items, owner, the conversations (`conversations`), what waits for you (`inbox`), speech's calls waiting for you (`room-asks`), what quiet hours hold (`quiet`), status, lock, `upgrades/` (what a first start after an upgrade did), the log's key, `store-id`, files the agent wrote since you last allowed a command, and who wrote them (`written`), `mcp/NAME` (each MCP server's own folder), `agents/NAME/versions/` (each definition's earlier files), `triggers/NAME/` (each trigger's state, seen items and queue), `env/NAME` (each environment's own: a sandbox's home and, on macOS, its temp; a remote's key), `workflows/NAME/` (each workflow's instances, `N/`, its starts waiting in line, earlier files in `versions/`, a removed file as `removed.wf`), `workflows/day.json` (today's agent steps), `mail/` (the butler's mail already handled, others' mail for the day's line) |
+| `state/` | grants, seen feed items, owner, the conversations (`conversations`), what waits for you (`inbox`), speech's calls waiting for you (`room-asks`), quiet hours' switch (`quiet`), status, lock, `upgrades/` (what a first start after an upgrade did), the log's key, `store-id`, files the agent wrote since you last allowed a command, and who wrote them (`written`), `mcp/NAME` (each MCP server's own folder), `agents/NAME/versions/` (each definition's earlier files), `triggers/NAME/` (each trigger's state, seen items and queue), `env/NAME` (each environment's own: a sandbox's home and, on macOS, its temp; a remote's key), `workflows/NAME/` (each workflow's instances, `N/`, its starts waiting in line, earlier files in `versions/`, a removed file as `removed.wf`), `workflows/day.json` (today's agent steps), `mail/` (the butler's mail already handled, others' mail for the day's line) |
 
 On macOS and Linux, `config.ini`, `rules`, `logins.ini`, `mcp.ini`,
 `folders.ini`, `triggers.ini`, `environments.ini`, the folders `agents/` and `workflows/` and
@@ -1196,9 +1196,6 @@ holds now. `main` answers in all of them, with all its tools.
 - **Urgent alerts** stay in `main`, with [I'm on it] and reply to
   acknowledge; the topic gets a line for the record: "Smoke in the
   kitchen at 03:12. Alerted in main."
-- **Quiet hours** hold what isn't urgent in each topic; each gets its own
-  digest, and `main`'s adds "Held in topics: Travel 1, Errands 2." with
-  links (alone when `main` held nothing).
 - **Focus.** A topic's `focus` says what it is about; a turn there gets it
   in its context ("You're in the Travel topic: trips, flights, …").
   `/focus WORDS` in a topic sets it. It's your words or setup's.
@@ -1665,7 +1662,7 @@ turns one off, and the files can be edited and `/reload`ed.
 | Goodnight | you write or say "goodnight", or 15 minutes before quiet hours | the lights off, the heating to 18 °C, then one tap before the door is locked |
 | Leaving | the last of you went out | one tap before locking; what is still open or on; one tap before the heating goes to 17 °C |
 | Arriving | the first of you is back | the heating back to 21 °C, and a line |
-| Morning summary | as quiet hours end | the house (the car, a calendar, the weather and the post when there are servers for them) in a few lines, after the night's digest |
+| Morning summary | as quiet hours end | the house (the car, a calendar, the weather and the post when there are servers for them) in a few lines |
 | Leak | a leak sensor reads water | at once, through quiet hours: [Close the water main] [Ignore]; with its fallback on, closed by harness when nobody answers in 5 minutes |
 | Smoke alarm | a smoke or CO alarm goes off | at once, through quiet hours, on every speaker; nothing is acted on |
 | Doors left open | a door or window opens | after 10 minutes, if it still is open, a line |
@@ -1743,11 +1740,6 @@ events.
   (colleague): prefers short meetings."), the last time each came up in
   your own conversations (long memory's search of the log; never
   members', schedules' or private turns), and the event's links.
-- **Busy means quiet.** While you are in an event the calendar shows as
-  busy, the posts of runs nobody waits on wait as in quiet hours and come
-  in one digest when it ends ("While you were at Dentist (10:30–11:30):");
-  urgent ones and replies to you go at once. Events shown as free,
-  declined or all day don't count; back-to-back events are one wait.
 - **Changes are asked.** For "move the dentist to Friday" the model reads
   the event and proposes the change; the question is the exact call (the
   event's id, its title and its start now, and the new start), which
@@ -1767,11 +1759,11 @@ events.
   asked about once (`state/diary`); a warm morning, an afternoon, a car
   that can't be read: no question, a `warm car` line in the log. harness
   starts the routine itself (`harness:warm-car`, no triggers.ini section),
-  so quiet hours and busy events hold its question like any routine's.
+  so in quiet hours its question comes without a sound like any routine's.
 
 The diary reads calmcp's `cal://upcoming` (today and tomorrow, as data)
 every 10 minutes and after `/reload`. Its lines go to main at their
-minute, through quiet hours (without a sound) and busy events, once each:
+minute, through quiet hours (without a sound), once each:
 `state/diary` keeps the ones said for two days, and each is a `diary` line
 (kind `chat`) in the log. The events' attendees who are new go to People
 (below). Where calmcp is: `[butler] calmcp =`, else next to harness, else
@@ -1894,8 +1886,8 @@ routine:
   parcel." (the parcel the deliveries expect: out for delivery or due
   today, from your messages and your mailbox (Errands and upkeep); only a
   carrier's name from their table, never a mail's or a sender's words),
-  said on every speaker when the home has one; quiet hours hold it as any
-  routine's line;
+  said on every speaker when the home has one; in quiet hours without a
+  sound as any routine's line;
 - while you're away: "Someone's at the front door while you're away.",
   urgent, through quiet hours and to the household, noted for the 20:00
   line, and never with a button that unlocks;
@@ -2143,8 +2135,8 @@ it is, not onto the shopping list.
   zakupy, sklep, a shop's name or a list's name gets the list an hour
   before it starts ("Groceries at 17:00. Shopping (3): milk, eggs,
   coffee."); `/list [NAME] every sat 09:00` posts it each week (`every day
-  18:30`, `every off`). Neither when the list is empty; quiet hours and
-  busy events hold them.
+  18:30`, `every off`). Neither when the list is empty; in quiet hours
+  without a sound.
 - `state/lists/NAME`: a line an item, written whole; you can edit it.
 
 ### Reorders
@@ -2224,7 +2216,7 @@ Butler:  Tracking your DPD parcel 1000123456789U: I'll say when it's out for del
   (DHL's, UPS's, Poczta Polska's, FedEx's today) say nothing: those
   parcels still count for the doorbell on the day their mail gives.
 - **Lines**: out for delivery, waiting at the parcel locker (InPost),
-  delivered; each once, to main (quiet hours hold them). A parcel found
+  delivered; each once, to main (without a sound in quiet hours). A parcel found
   in mail says nothing for what its first read finds.
 - **The doorbell**: "probably the DPD parcel" (or "probably the DPD or
   the InPost parcel", "probably a parcel") when one is out for delivery
@@ -2383,7 +2375,7 @@ Butler:  Boiler service done today; next due 23 Nov 2027.
   Dishwasher warranty ends 2028-05-01` (insurance, inspections and
   registrations renew yearly; `renews every 6 months` for another).
   `/upkeep` lists them, `/upkeep done NAME [on DATE]`, `/upkeep rm NAME`.
-- **The lines**, from 09:00 once a day (quiet hours hold them): a week
+- **The lines**, from 09:00 once a day (without a sound in quiet hours): a week
   before (or less, when added late) and on the day, each once; one found
   already late says so once. [Done] counts the next from today; a
   document that renews has [Renewed], moving its end a renewal on; a
@@ -2412,7 +2404,7 @@ At each time a line in your chat with the bot, "Time for Metformin
 (08:00)." with [Taken]; not taken 30 minutes later, once more, "Still to
 take: Metformin (08:00)."; tap **Taken** (or reply "taken" to either) and
 both say "Metformin (08:00): taken at 08:05." They ring at their minute,
-in quiet hours and busy events too: you set that minute. A time already
+in quiet hours too: you set that minute. A time already
 past when you set it starts the next day; one harness couldn't send
 within 3 hours (it wasn't running) is skipped.
 
@@ -2454,8 +2446,8 @@ Butler:  You switch the coffee machine on at about 6:45 on weekdays. Shall I do 
   fans, scenes and speakers home.ini lets act, with that action (never a
   lock, an alarm, a valve, the garage, or a switch setup couldn't place),
   and checked again when you tap Yes.
-- At most one a week. It is a schedule's question: quiet hours and a busy
-  event hold it, and it waits 7 days. No is for good; unanswered, it may
+- At most one a week. It is a schedule's question: without a sound in
+  quiet hours, and it waits 7 days. No is for good; unanswered, it may
   come again after 4 weeks; nothing is set up without your Yes.
 - **Yes** shows the routine's three parts, then writes them:
   `workflows/habit-coffee-machine-on.wf` (that one call; a line only when
@@ -2492,7 +2484,7 @@ Butler:  Tomorrow: Dentist at 10:30 (Dental clinic, ul. Długa 5, Kraków); leav
   is asked or changed, and a read the rules don't allow leaves its line
   out.
 - Once an evening (`state/evening`); at its time in quiet hours without a
-  sound; during a busy event it waits for the event's end; more than 2
+  sound; more than 2
   hours late (harness wasn't running) it is skipped.
 
 **The butler's manner.** After the routines (and on `/setup butler`),
@@ -2865,7 +2857,7 @@ after `/env rm`.
 
 The desk is harness's own window on this computer, and with no Telegram
 bot the only way in: replies, briefs, task results, items, urgent alerts
-and the digest all reach it, and a message's own buttons (quick replies,
+all reach it, and a message's own buttons (quick replies,
 Undo, Taken, I'm on it) are pressed there; files a post carries are kept in
 `state/desk-files/` and named on the desk. Posts to a group or a member's
 chat aren't sent while Telegram is off. With a bot token stored and nobody
@@ -4891,7 +4883,7 @@ year`), `added`.
 - Your calendar: the diary's read of calmcp's `cal://upcoming` (The
   diary, above; every 10 minutes) adds the events' attendees who are new,
   with their email, and you get one line ("From your calendar, now in
-  people: …", held in quiet hours). Not you (an attendee marked `self`),
+  people: …", without a sound in quiet hours). Not you (an attendee marked `self`),
   not someone with an email alone, not events of more than 10 people, and
   no one while main is private.
 - A contacts file: `harness people import FILE.vcf` (vCard 3 or 4, as
@@ -4926,8 +4918,8 @@ tool reads but notes nothing, and the calendar adds no one. `deny people note*` 
 At most one such post a day: the day's own birthdays and anniversaries
 first, then the nearest week line, then the longest wait; the rest come
 on the following days (a week line not said by the day before is left
-for the day's reminder). They go to main as `harness:people`, so quiet
-hours hold them for the digest. What was said is kept in
+for the day's reminder). They go to main as `harness:people`, so in quiet
+hours without a sound. What was said is kept in
 `state/people-told`.
 
 ```
@@ -5093,7 +5085,7 @@ only after a 3% move. A section's keys give its kind:
   one it refuses is dropped and you are told once. With no action, events
   are only for workflows that wait on them; with one, a waiting workflow
   gets an event too. `urgent = yes` (any kind but a brief) lets its posts
-  through quiet hours (see Quiet hours and the digest). `announce = TEXT`
+  ring in quiet hours (see Quiet hours). `announce = TEXT`
   (beside any action, not on schedules) says a line aloud on the house's
   speakers for each event, filled like `say` (see Home Assistant's voice),
   in the event's room, or on every speaker with `speakers = all`, or on
@@ -5225,8 +5217,8 @@ step note
 say #{event.number} is an idea; I left it for you.
 ```
 
-A head line `urgent yes` lets a workflow's posts and questions through
-quiet hours (see Quiet hours and the digest). `phrases goodnight, good
+A head line `urgent yes` lets a workflow's posts and questions ring in
+quiet hours (see Quiet hours). `phrases goodnight, good
 night` starts it when your whole message (or voice note) is one of them,
 without a model call; case, spaces and punctuation don't count, a phrase
 starts one workflow only, and `start` must name `owner`. `tag no` sends
@@ -5393,7 +5385,7 @@ time. Not yet: environments other than host (`env NAME`), parallel
 branches, loops over lists, workflows starting workflows (an agent step
 may `delegate`).
 
-## Quiet hours and the digest
+## Quiet hours
 
 ```ini
 [butler]
@@ -5401,57 +5393,29 @@ quiet = 22:00-07:00              ; your time ([chat] utc_offset); off until set
 ```
 
 During quiet hours the posts of runs nobody is waiting on (scheduled
-tasks and briefs, triggers, workflows) are held, and so are the questions
-they ask: a workflow's approve or review step, a tool step's approval, a
-skipped call, a failed step. Replies to your messages and commands always
-go at once, `/brief` and `/trigger run` too. When quiet hours end (or you
-switch them off), each conversation with something held gets one digest,
-a line each, oldest first:
-
-```
-During quiet hours (22:00–07:00):
-23:40 [btc] BTC 64,200 (+3.1% since the last message)
-01:12 [garage] The garage door opened and closed a minute later. (below)
-03:05 [water#1] Close the water main? (below)
-```
-
-A post that doesn't fit its line (more lines, or over 160 bytes), one with
-buttons (quick replies, Undo) and each held question follow the digest
-whole, as they would have been sent, without a sound, so one tap still
-decides. A held question stays in `/inbox` meanwhile, and its time to
-answer counts from the end of quiet hours. A post with files is not held:
-it goes at once, without a sound.
+tasks and briefs, triggers, workflows) and the questions they ask go at
+once, but without a sound: Telegram's silent send. Replies to your
+messages and commands ring as always, `/brief` and `/trigger run` too.
+Mail and the terminal have no silent send: there they go as at any hour.
 
 - **Urgent.** A trigger with `urgent = yes` in its section (a schedule of
-  `triggers.ini` too) or a workflow with `urgent yes` in its head goes
-  through: a leak, an alarm. Tasks of `tasks.ini` and briefs are never
-  urgent; a workflow an urgent trigger starts is urgent only if it says
-  so. Harness's reading of a proposed trigger or workflow says when it is
+  `triggers.ini` too) or a workflow with `urgent yes` in its head rings:
+  a leak, an alarm. Tasks of `tasks.ini` and briefs are never urgent; a
+  workflow an urgent trigger starts is urgent only if it says so.
+  Harness's reading of a proposed trigger or workflow says when it is
   urgent.
-- **Busy in the calendar.** With the calendar connected (The diary,
-  under Home butler), a busy event holds the same posts and questions until
-  it ends, and the digest then starts "While you were at …". The house's
-  speakers go by quiet hours alone.
 - **The house's speakers.** During quiet hours only urgent triggers and
   workflows speak aloud (homemcp's `announce`, a trigger's `announce`
   line); the rest of what runs nobody watches says nothing aloud, and
   the call is refused or the line left unsaid, logged.
-- **`/quiet`** says the hours, whether it is quiet now and what is held;
-  `/quiet on` (22:00–07:00 when no hours are set), `/quiet off` (what is
-  held comes at once), `/quiet 23:00-06:30` for other hours. What `/quiet`
-  sets is kept in `state/quiet` and goes before `config.ini`'s line.
-- **State.** `state/quiet` keeps what is held (masked) and the switch,
-  written whole before a run is told its post waits, so it survives a
-  restart; a digest that did not go is tried again a minute later. In the
-  log a held post's `send` line has the event `digest`; `held`,
-  `released` and `digest` lines (kind `chat`) follow what was held and
-  when it went.
-- One-off commands you run by hand (`harness task run`, `harness brief`,
-  `harness trigger run`, `harness workflow start`) print at once.
-
-Not yet: the day's informational posts gathered into the morning digest,
-harness's own lines (a task paused for its budget, settings changed) and
-memory notices held at night.
+- **`/quiet`** says the hours and whether it is quiet now; `/quiet on`
+  (22:00–07:00 when no hours are set), `/quiet off`, `/quiet 23:00-06:30`
+  for other hours. What `/quiet` sets is kept in `state/quiet` and goes
+  before `config.ini`'s line.
+- **From before.** Earlier versions held such posts for a digest at the
+  end of quiet hours. Posts still held in `state/quiet` are sent once, at
+  the first start after the upgrade (without a sound in quiet hours; a
+  held question is shown), and then dropped from the file.
 
 ## Avatar packs
 
