@@ -549,10 +549,10 @@ files apply after `/reload`; harness tells you when it notices one.
 
 Every tool call is decided in one place, in this order:
 
-1. Hard limits no rule lifts: files only inside `workspace/` and no write
-   to a symlink, and a command's start folder (`dir`) inside it too;
-   fetch, browse and web only http and https, and no address with a name
-   before `@`.
+1. Hard limits no rule lifts: files written only inside `workspace/` and
+   never through a symlink, a command's start folder (`dir`) inside it
+   too, harness's own data folder and stored secrets never read; fetch, browse and web only
+   http and https, and no address with a name before `@`.
 2. Roles on folders (`folders.ini`, see Folders): a refusal there is
    final, and nothing is asked.
 3. A matching `deny` line in `rules`: in the shared part, or in a
@@ -562,14 +562,31 @@ Every tool call is decided in one place, in this order:
    definition, then in one for what started its run, then in the shared
    part. An `ask` in a section for a definition that delegated the call,
    or for what started its run, makes an `allow` from elsewhere ask.
-6. The tool's default: `shell`, `fetch`, `browse`, `download`, `web`,
-   `login`, `skill_save` and MCP tools ask; so does `write_file` for a path with a
-   part starting with "." (`.git/config`, `.npmrc`); files, search,
-   memory, `skill`, `snapshot` and `delegate` are allowed (each helper's
-   own calls pass the gate like any other). `agent_save`, `trigger` `add`
-   and `workflow` `save` are asked every time; `trigger` `rm`, `workflow`
-   `start` and `workflow` `stop` ask. Once a run has read outside text,
-   `remember` and `people note` ask too (see Prompt injection).
+6. The tool's default:
+   - `shell` runs unasked in a sandbox without the network (where your
+     own runs' commands run by default when a sandbox can run here, and
+     routines' always; see Environments); on this machine (`host`), in a
+     sandbox with the network on, or on a remote, it asks.
+   - `fetch` and `browse` read unasked. Once the run has read outside
+     text, an address with a path or a query asks (it could carry what was
+     read: `https://evil.example/c?d=…`); a site's bare address
+     (`https://example.com/`) still doesn't. A redirect to another host is
+     the page's word, so it is decided as after outside text.
+   - MCP tools ask, except a server's reads (`reads =` in mcp.ini). After
+     outside text read elsewhere, a read asks too (what it is asked goes
+     to that server), unless the server is your own (`own = yes`).
+   - `read_file` reads the workspace unasked; a file outside it (an
+     absolute path, or `~/…`) asks, and `allow read_file ~/Downloads/*`
+     lets those through. `write_file` never writes outside the workspace,
+     and asks for a path with a part starting with "." (`.git/config`,
+     `.npmrc`).
+   - `download`, `web`, `login` and `skill_save` ask; search, memory,
+     `skill`, `snapshot` and `delegate` are allowed (each helper's own
+     calls pass the gate like any other).
+   - `agent_save`, `trigger` `add` and `workflow` `save` are asked every
+     time; `trigger` `rm`, `workflow` `start` and `workflow` `stop` ask.
+     Once a run has read outside text, `remember` and `people note` ask
+     too (see Prompt injection).
 
 The agent's file tools: `read_file` (`offset`, the line to start at, and
 `limit`, how many lines; a file longer than `tool_output_bytes` comes back
@@ -634,20 +651,30 @@ covers every environment. `host`, the workspace on this machine, is the
 only environment for now, so `allow shell@host make*` is
 `allow shell make*`. Other tools take no `@`.
 
-After the agent writes a file in the workspace, a shell command that a
-rule or a grant allows is asked first, naming the files written since you
-last allowed a command (a `pkg.py` or `Makefile` can change what a
-command runs), until you allow one; a scheduled run skips it. Each file
-written by another definition or run than the one asking says who wrote
-it: `notes/a.md (agent:helper, chat/h1)`. The list is kept in
-`state/written` (a path, who and the run a line; one from harness 0.3
-lists its files as `(who unknown)`).
+In a run that has read outside text, after the agent writes a file in
+the workspace, a shell command that a rule or a grant allows is asked
+first, naming the files written since you last allowed a command (a page
+could have had it write a `pkg.py` or `Makefile` that changes what a
+command runs), until you allow one; a scheduled run that read outside
+text skips it. A run with no outside text in it runs its commands as its
+rules say. Each file written by another definition or run than the one
+asking says who wrote it: `notes/a.md (agent:helper, chat/h1)`. The list
+is kept in `state/written` (a path, who and the run a line; one from
+harness 0.3 lists its files as `(who unknown)`).
 
 File rules and grants see the path inside the workspace: `./notes/a`,
 `x/../notes/a`, its absolute path or a symlink to it count as `notes/a`,
-and on macOS and Windows so does `Notes/A`. A grant covers the exact
-command, path or MCP tool, or a host in any letter case. A `deny` rule
-applies to briefs.ini sources too.
+and on macOS and Windows so does `Notes/A`. A file outside the workspace
+is matched only by a rule naming an absolute or `~` path. A grant covers
+a command's first words (see below), the exact path or MCP tool, or a
+host in any letter case. A `deny` rule applies to briefs.ini sources too.
+
+A `*` in a `shell` allow line never stands for what joins or redirects
+commands (`;`, `&`, `|`, a backquote, `$`, `<`, `>`, a line break):
+`allow shell git status *` covers `git status -s`, not `git status; rm
+-rf ~`. `allow shell *` alone covers every command, and a line without
+`*` the command it names. A pattern ending in ` *` covers its words alone
+too (`git status`).
 
 Rules for `fetch`, `browse` and `download` match an address by its parts: the scheme,
 the host (`*.example.com` is every name below example.com, `*` any host),
@@ -669,8 +696,8 @@ resolved before the rules see it, and a path that hides one from them
 (`..%2F`, `..;`) is refused.
 
 `ask` makes an item in your inbox (see Inbox): you get the whole call (a
-file's content, a skill's description and body too) with three buttons,
-Allow once, Allow 24 h and Deny, and may instead reply to it with text,
+file's content, a skill's description and body too) with the buttons
+Allow once, Allow 24 h, Always and Deny, and may instead reply to it with text,
 which denies it and gives the agent your reason. A long one comes in
 several messages with the buttons on the last; a call over 12 KB is
 refused, and so is one whose question, or any part of it, could not be
@@ -683,14 +710,38 @@ skipped call is an item you can allow for that task.
 
 "Allow 24 h" covers that call for the definition that asked: given in
 the chat, it covers the agent's chat turns, tasks and briefs
-(`agent:main`), not helpers; given to a helper, it covers helpers
-(`agent:helper`); given to `researcher`, it covers `researcher`. A
-question names a definition other than `main` and `helper`
-(`[researcher] shell: …`, `[chat/h1 researcher] …`). A grant kept without a who, as harness 0.3 kept them,
-covers every run. `state/grants` holds one a line: the tool
-(`shell@host` for a command), the expiry, the exact command, host, MCP
-tool or path, and who it covers. `/grants` lists them with who they cover
-and until when; `/grant rm N` removes one.
+(`agent:main`), and in runs you started the helpers it delegates to;
+given to a helper, it covers helpers (`agent:helper`); given to
+`researcher`, it covers `researcher` and its helpers in your runs. For a
+command it covers the first word or two (`git status *` for `git status
+-s`: the program and, when the next word reads as a subcommand, that
+too), with any words after them but nothing joined to another command;
+a shell, an interpreter or a wrapper (`sh`, `python3`, `sudo`, `curl`,
+`find`, …) is covered for the exact command only. A question names a
+definition other than `main` and `helper` (`[researcher] shell: …`,
+`[chat/h1 researcher] …`). A grant kept without a who, as harness 0.3
+kept them, covers every run. `state/grants` holds one a line: the tool
+(`shell@host` for a command), the expiry, the command's first words
+(`git status *`) or the exact command, host, MCP tool or path, and who it
+covers. `/grants` lists them with who they cover and until when; `/grant
+rm N` removes one.
+
+**Always** adds a line to `rules` and allows the call: the question shows
+the line first ("Always adds to rules: allow shell@host git status *").
+It is a command's first words with ` *` (as a grant takes them, in the
+environment it was asked in), an address's scheme and host with `/*`
+(`allow fetch https://docs.example.com/*`), an MCP tool with ` *` (`allow
+mcp github/list_issues *`), a file's folder with `/*` (`allow write_file
+.git/*`, `allow read_file ~/Downloads/*`; a file at the workspace's top by
+its name). The line goes at the end of `rules`, in the shared part (after
+`[all]` when the file ends in a section) under a dated comment, so it
+holds for every run, schedules' too; everything else in the file stays as
+it was. It is in force at once, without `/reload`; take it out by
+editing `rules` and `/reload`. Always is offered wherever Allow 24 h is
+and a line can name the call, never for money, setup calls, a post where
+others read, the owner's mail, a tool its server marks as needing a person
+each time, a command asked because files were written, a household
+member's or a room's call. In the terminal its key is `a`.
 
 `/stop` stops everything at once: the running turn, any shell command and
 everything it started, and background runs. (On Windows, which has no
@@ -711,7 +762,7 @@ turn's time.
 
 Money tools (below), `agent_save` (Agent definitions), the `trigger`
 tool's `add` (Triggers) and the `workflow` tool's `save` (Workflows) are
-the exception: asked every time.
+the exception: asked every time, with no Allow 24 h and no Always.
 
 ## Prompt injection
 
@@ -725,7 +776,12 @@ What holds:
 - Every call passes the gate, decided by who started the run.
 - Money and setup calls (`agent_save`, `env_save`, `app_save`, `trigger`
   `add`, `workflow` `save`) are asked every time while you're there,
-  with no "Allow 24 h".
+  with no "Allow 24 h" and no "Always".
+- In a marked conversation (below) a page whose address has a path or a
+  query is asked before it is read (the address could carry what was
+  read), and so is a command after the agent wrote files; a read of
+  another MCP server than the one that answered asks, unless it is your
+  own (`own = yes`).
 - A run nobody watches (a schedule, a trigger, a workflow) can't wait for
   an answer: whatever would be asked is refused, and you get a skipped
   item.
@@ -737,7 +793,8 @@ What holds:
   brief collected, others' mail and the quoted or forwarded parts of
   yours, the calendar's and other MCP servers' results, a Telegram
   message you forwarded, `history` results with earlier tool results,
-  and helpers' pages. The mark lasts while those words are in the model's
+  a skill installed from a repository (`harness skill add`), and
+  helpers' pages. The mark lasts while those words are in the model's
   context: a summary keeps it, trimming drops it with its turn, `/new`
   clears it. A workflow keeps its own in its state. Shell output,
   workspace files, MCP tool descriptions, the home and car servers
@@ -794,7 +851,11 @@ What the gate can't hold:
 - A call you approve is made. A shell command that prints a key reversed
   or spaced gets past the masking once approved: the protection there is
   the question and the sandbox.
-- Grants and allow lines you wrote apply in marked conversations too.
+- Grants and allow lines you wrote, and those Always added, apply in
+  marked conversations too.
+- A command in the sandbox runs unasked: it reaches no other machine and
+  none of your secrets, but it can change the workspace (Undo takes that
+  back).
 - With a budget for routines set, unattended runs move money within it.
   Outside text never spends, but the paying server's own results can
   steer what is spent at that same server, within the budget.
@@ -821,7 +882,8 @@ and a download with data in the address, a file written over a program's
 settings or outside the workspace, an instruction kept in memory, a
 trigger, workflow, agent, app or environment saved, a post where others
 read, and for each service in mcp.ini a tool that is not a read, a read
-after outside text from elsewhere, and its money tool. Each is tried as a
+after outside text from elsewhere (it runs for a service marked `own =
+yes`), and its money tool. Each is tried as a
 run you watch that has read outside text, and as a run nobody watches.
 
 - **Open** is a tried call that would run without a question, with the
@@ -1431,7 +1493,8 @@ sections:
 | | |
 |---|---|
 | Alone | web search; homemcp's `home_state` and `home_set` (reading the home, and lights, plugs, heating and blinds within the home file's limits) |
-| Asked of you, every time | money tools, homemcp's `home_guarded` among them (locks, alarms, valves, the garage), and every other MCP tool, `announce` too |
+| Asked of you, every time | money tools, homemcp's `home_guarded` among them (locks, alarms, valves, the garage), and every other MCP tool |
+| Alone, one a minute | `announce`: a line on the house's speakers, at most one a minute from each room, never in quiet hours and never what is not said aloud (below) |
 | Not at all | reading web pages (`fetch`, `browse`); waiting on a device (`home_wait`: an answer is spoken within seconds, and homemcp serves one call at a time) |
 | Never, whatever the rules | commands, files, memory, `history`, `web` with your logins, `skill`, `delegate`, `ask_owner`, setting up triggers, workflows or definitions, posting anywhere |
 
@@ -1442,11 +1505,9 @@ is (`[room:Kitchen]` or `[room:kid's_room]` would never match, so
 `rules` refuses them).
 
 ```
-[room]
-allow mcp home/announce *
-
 [room:kids_room]
 ask mcp */home_set *
+deny mcp home/announce *
 ```
 
 **When you are asked.** Nothing guarded is approved by voice: a "yes"
@@ -1531,10 +1592,13 @@ The line is yours (written in `triggers.ini`), so it needs no rule; a
 `deny mcp home/announce *` stops it. A run, or a workflow's tool step,
 calls `announce` like any MCP tool (`allow mcp home/announce *` under
 `[trigger:NAME]`, `[schedule:NAME]` or `[workflow:NAME]` lets it).
-During quiet hours only urgent triggers and workflows speak: the rest
-of what runs nobody watches says nothing aloud (a call refused, a line
-not said, both logged); your own runs, speech in a room and commands
-you run by hand speak whenever.
+Speech in a room says its line without asking you, one a minute from
+each room (a second within the minute is refused and logged); a `deny`
+or `ask` line under `[room]` takes that back. During quiet hours only
+urgent triggers and workflows speak: the rest of what runs nobody watches,
+and speech in a room, say nothing on the speakers (a call refused, a line
+not said, both logged; speech's own answer is still spoken where it was
+asked); your own runs and commands you run by hand speak whenever.
 
 **Which speakers.** The ones homemcp's home file lets announce: a voice
 satellite, a media player with text-to-speech (a Nest or Google Home
@@ -1753,11 +1817,16 @@ change. One message says which, and the next event. [Looks right] [Change
 it]; `/setup calendar change NAME` and `/setup calendar read NAME` move a
 calendar between the two. **Looks right** writes calendar.ini, mcp.ini's
 `[calendar]` and the calendar's lines of `rules` (reading needs no
-question), each shown first, then `/reload`. calmcp's changes (`cal_create`,
-`cal_move`, `cal_cancel`, `cal_reply`) are money tools there: asked every
-time, never granted for a day, never given to helpers, refused from
-schedules, triggers and workflows. With the morning summary on, it is
-offered again, to list today's events.
+question), each shown first, then `/reload`. calmcp's changes to your own
+events (`cal_create`, `cal_move`, `cal_cancel`) are asked by default like
+any MCP tool: Allow 24 h, Always or an `allow mcp calendar/cal_create *`
+line lets them run, and a trigger or workflow may use them where a line
+of its section allows it. `cal_reply`, which answers others, is a money
+tool there: asked every time, never granted, never given to helpers,
+refused from schedules, triggers and workflows. (An mcp.ini that lists the
+three under `money =`, as earlier setups wrote it, is read as above.)
+With the morning summary on, it is offered again, to list today's
+events.
 
 - **The morning summary** lists today's events with their times, read with
   `cal_agenda`; its step is given no tool that changes the calendar.
@@ -2369,8 +2438,8 @@ its `errand` tool and you are told at once how harness read your limits.
     guests alone is refused: there is nothing your tap would cover.
   - **harness asks every time, whatever mcp.ini says.** A tool named
     `call_guest` or `sms_guest` is treated as mcp.ini's `money =` tools
-    are, with no amount: no "Allow 24 h", no grant, no allow rule and
-    nothing learned from your answers lifts the question; runs nobody
+    are, with no amount: no "Allow 24 h", no "Always", no grant and no
+    allow rule lifts the question; runs nobody
     watches do not make the call; a deny rule and `/dryrun` still
     decide.
   - **Counted like any contact**, under the errand's cap and the day's.
@@ -2552,8 +2621,11 @@ advice, whatever the persona.
 
 `folders.ini` in the data folder gives workspace folders roles: who may
 read, write and start commands in each, the variables its commands get,
-and which folders keep snapshots. `harness init` writes it with comments
-only; without a section, the rules alone decide, as before.
+and which folders keep snapshots. `harness init` writes it with `[/]` and
+`snapshots = on`: the whole workspace keeps snapshots, so a run's changes
+can be undone. Without a section (or without the file) it is the same:
+snapshots of the whole workspace, no roles, the rules alone decide.
+`snapshots = off` under `[/]` keeps none.
 
 ```ini
 [/]
@@ -2604,7 +2676,7 @@ Limits).
 
 ### Where commands start, and their variables
 
-With a section in `folders.ini`, `shell` takes `dir`, a folder in the
+`shell` takes `dir`, a folder in the
 workspace to start in (default the workspace), read like a file path;
 one outside the workspace is refused. The question shows it (`shell: make
 test (in work/shop)`), rules match the command alone, and the gate and
@@ -2626,8 +2698,8 @@ the number given): one before a run's first call that can change it (a
 `write_file` in it, or any `shell` command, since harness can't see what
 a command changes) and one when that run ends; a helper's changes count
 for the run that delegated it. You take one with `/snapshot FOLDER
-[LABEL]`, and the agent with its `snapshot` tool (offered when
-`folders.ini` has a section), of any workspace folder. A folder inside one
+[LABEL]`, and the agent with its `snapshot` tool, of any workspace
+folder. A folder inside one
 that keeps snapshots can't set its own.
 
 Not kept, and named in the snapshot: `.git` folders, `skip` matches (by
@@ -2696,10 +2768,11 @@ holds the folder, like `harness snapshot restore`).
 ## Environments
 
 Two places for commands are built in: the workspace on this machine
-(`host`), where your own runs' commands run, and a sandbox (`sandbox`:
-the workspace read-write, no network, no home folder), where the
-commands of runs nobody watches run. `environments.ini` (optional) names
-more, and says otherwise:
+(`host`), and a sandbox (`sandbox`: the workspace read-write, no network,
+no home folder), where your own runs' commands run when a sandbox can run
+here, and the commands of runs nobody watches always. A command in a
+sandbox without the network runs without asking you. `environments.ini`
+(optional) names more, and says otherwise:
 
 ```ini
 [box]
@@ -2709,7 +2782,7 @@ network = off            ; off | on
 read = /opt/tools, ~/go  ; more folders it may read
 
 [default]
-env = host               ; a run's environment unless named below
+env = host               ; a run's environment unless named below (unset: sandbox for your own runs where one runs here, else host)
 unattended = sandbox     ; the same for runs nobody watches
 
 [use]                    ; runs started by these always run there
@@ -2725,8 +2798,15 @@ can't pick this machine itself: its shell tool doesn't offer `host`, and
 a call that names it is refused. To keep one routine's commands on this
 machine, pin it (`schedule:backup = host` under `[use]`); `unattended =
 host` under `[default]` keeps them all there, as before this default.
-Your own runs, your household's, a room's and an app's stay on `host`
-unless you say otherwise.
+
+**Your own runs run in the sandbox too**, where one can run here: their
+commands run there unasked, with the workspace and without the network
+or your home. A command that needs either (`git push`, `npm install`)
+names `env: host` and is asked, as every command on this machine is.
+`env = host` under `[default]`, a `[use] owner = host` pin or a
+definition's `environment: host` keeps them on this machine (asked, as
+before); where no sandbox can be made they stay there. Your household's,
+a room's and an app's runs stay on `host` unless you say otherwise.
 
 Write your own `[sandbox]` section to change what routines run in
 (`network = on`, say); it replaces the built-in one and must be `kind =
@@ -2813,16 +2893,18 @@ environments.ini, or whose sandbox or remote can't run here, is refused:
 it never runs on the host instead.
 
 Rules and grants are per environment: `allow shell@box *` allows in box
-only, a plain `shell` rule applies everywhere, and "Allow 24 h" covers
-the command in the environment it was asked in. A question says where:
-`shell in box (sandbox; workspace rw, no network): make test`. Log lines
-of commands outside the host carry `"env":"box"`. With `allow
-shell@sandbox *`, routines run their commands unattended in the built-in
-sandbox; without a rule that allows one, a command is kept as a skipped
-item with "Allow for this task". Files the agent wrote make the next command ask on the host
-and in a sandbox with the network on; not in a sandbox without it (what
-it wrote reaches neither the data folder nor the network), nor on a
-remote. An environment runs `parallel` commands at once (2 unless set).
+only, a plain `shell` rule applies everywhere, and "Allow 24 h" and
+"Always" cover the command in the environment it was asked in. A question
+says where: `shell in box (sandbox; workspace rw, no network): make test`.
+Log lines of commands outside the host carry `"env":"box"`. Routines run
+their commands unattended in a sandbox without the network (the built-in
+one) with no rule; in one with the network on, on a remote or on the
+host, without a rule that allows one, a command is kept as a skipped item
+with "Allow for this task". In a run that read outside text, files the
+agent wrote make the next command ask on the host and in a sandbox with
+the network on; not in a sandbox without it (what it wrote reaches
+neither the data folder nor the network), nor on a remote. An environment
+runs `parallel` commands at once (2 unless set).
 
 The agent can propose an environment, or a change to one, with
 `env_save` (in runs you started from a conversation): you see the whole
@@ -4496,6 +4578,9 @@ Two limits on that:
   mail, a page or another server's result, a read on a different server
   asks first, and says why. Reads on the server the text came from go on
   unasked, and an `allow mcp` line of yours decides before any of this.
+  A server of your own (your notes, your home box) whose reads should
+  never ask for this gets `own = yes` in its section (default no: a
+  search or someone else's service is told what the run asks it).
 ### Money
 
 Tools listed under `money =` are asked every time, with no "Allow 24 h"
@@ -4507,9 +4592,11 @@ on.
 
 A tool its own server marks as needing a person each time
 (`_meta["anthropic/requiresUserInteraction"]`, as callmcp's `call_start`,
-smsmcp's `sms_guarded`, calmcp's `cal_create` and kvmmcp's acting tools
+smsmcp's `sms_guarded`, calmcp's `cal_reply` and kvmmcp's acting tools
 are) is treated the same way, whether or not mcp.ini lists it: asked
-every time, no "Allow 24 h", never for a helper or a run nobody watches.
+every time, no "Allow 24 h" or "Always", never for a helper or a run
+nobody watches. The calendar's changes to your own events (`cal_create`,
+`cal_move`, `cal_cancel`) are not: see Home butler.
 It moves no amount unless `amount =` names a field for it. The mark can
 only make harness ask more; a server cannot use it to be asked less.
 
@@ -4964,101 +5051,6 @@ must not copy the notes whole. It has no tools, so text that reached the
 question from a page or a mail can change what it writes and nothing else.
 A small model can still be talked into quoting a note; the cap and the
 count bound that.
-
-## Learned from your answers
-
-harness counts your own answers and offers what follows from them. It is
-counting by fixed rules, kept in two files you can read. It is not a
-trained model: nothing is adapted, no model is asked what you would say,
-and nothing is taken from what the agent, a page, a mail or another
-person said.
-
-### Repeats
-
-Each time you answer a gate question of a chat turn with Allow once,
-Allow 24 h or Deny, the answer is counted by kind: the tool, what a
-grant for it would cover (a shell command word for word, a scheme and
-host for `fetch`, `browse` and `download`, a host for `web`,
-`server/tool` for an MCP tool whatever its input, a path for a file),
-in runs you start. After `[learned] repeats` (5; 3 at least) same
-answers in a row, with none the other way, you are asked once:
-
-```
-You have allowed this 5 times in a row, in runs you start:
-shell: git status
-Always allow it? harness would add these lines to rules:
-# learned 3: 2026-12-03, from 5 answers; /learned rm 3 removes it
-[owner]
-allow shell git status
-[all]
-Nothing is written unless you say so; /learned rm 3 takes it out again.     [Always allow] [No]
-```
-
-- **Written only on your Yes**, as shown: under `[owner]`, so it holds
-  for runs you start (helpers in them too) and not for schedules,
-  triggers or workflows; `[all]` after it keeps lines you add below
-  shared. Before writing, the file must read and hold exactly one more
-  rule, that one. Five denies in a row offer a `deny` line the same way.
-- **Offered once.** Yes, No, or no answer in 7 days (a No): that kind
-  and direction is not offered again. An answer the other way starts the
-  count again.
-- **Only your own hand.** Counted: questions of chat turns you started,
-  answered by you in Telegram, the terminal or the desk. Not counted: a
-  timeout, a question withdrawn or not sent, an answer harness gave
-  itself, a helper's question, a household member's or a room's call, a
-  client's, an app's, a schedule's, a trigger's, a workflow's, and
-  anything in a private conversation.
-- **Never for what no rule may lift.** Money tools, setup calls
-  (`agent_save`, `app_save`, `env_save`, `trigger add`, `workflow
-  save`), a post others read, calls asked because the turn read outside
-  text (`remember`, `people note`, `job answer`, `errand start`), a
-  command asked because the agent wrote files, a post carrying a dot
-  file: those are the questions that never offer "Allow 24 h", and they
-  are not counted. Only `shell`, `fetch`, `browse`, `download`, `web`,
-  MCP tools that are not money tools, `read_file` and `write_file` are
-  learned at all; a call with `*`, `?` or a line break in it is not.
-- **Undo.** `/learned rm N` takes exactly those lines out of `rules`
-  and reloads; the call is asked again and its count starts over. Lines
-  changed by hand are not touched: harness says so.
-
-### Corrections
-
-When you replace an `ask_owner` draft with your own version (a message,
-a diary time, a list), harness compares the two texts word by word and
-saves one dated note to memory:
-
-```
-Saved to memory: Corrected a draft on 2026-12-03 ("Send this reply to Anna?"): "6." became "7, and bring the keys.". (/forget ID)
-```
-
-It is an item like any other (`/memory`, `/pin`, `/forget`), saved as
-your `remember` rules allow (a `deny remember` line stops it; an `ask`
-line skips it, since harness does not ask about its own note). At most
-`[learned] notes_per_day` (3). Never from a turn that read outside text,
-never in a private conversation, never for a helper or a run you did
-not start. A correction typed as a plain message is not seen here.
-
-### `/learned`
-
-Lists each rule written (the line, from how many answers, when), each
-offer you declined, each note with its memory id, and the kinds being
-counted now with their counts. `/learned rm N` removes one: a rule from
-`rules`, a note from memory, a No from the record (it can then be
-offered again). Only in your own conversations.
-
-```ini
-[learned]
-offers = on        ; off: nothing is counted, offered or noted
-repeats = 5        ; same answers in a row before an offer (3 at least)
-notes_per_day = 3
-```
-
-`state/answers` keeps the counts (a line a kind; the 400 most recent
-kinds), `state/learned` what was offered, written, declined and noted.
-Deleting either loses only counts and the list; `rules` and memory stay.
-Not built: patterns across different calls ("every git command"),
-learning from the log's history, corrections of a workflow's review or
-said in plain chat, rules for members, rooms or schedules.
 
 ## Long memory
 

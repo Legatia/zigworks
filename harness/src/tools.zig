@@ -23,6 +23,9 @@ pub const Env = struct {
     io: Io,
     /// Real path of the workspace.
     workspace: []const u8,
+    /// A file outside the workspace the gate let `read_file` read (its
+    /// path as the gate resolved it); null: reads stay in the workspace.
+    read_outside: ?[]const u8 = null,
     tool_output_bytes: u32 = 16384,
     /// Longest a shell command may run.
     shell_seconds: u32 = 600,
@@ -159,7 +162,7 @@ fn runRaw(env: Env, arena: std.mem.Allocator, tool: gate.Tool, input_json: []con
     return switch (tool) {
         .shell => shell(env, arena, arg, jv.str(jv.get(jv.parse(arena, input_json), "dir")) orelse ""),
         .read_file => {
-            const p = try gate.confine(arena, env.io, env.workspace, arg);
+            const p = if (env.read_outside) |o| o else try gate.confine(arena, env.io, env.workspace, arg);
             const data = Io.Dir.cwd().readFileAlloc(env.io, p, arena, .limited(fetch_max)) catch |e| switch (e) {
                 error.StreamTooLong => return .{ .text = "file is larger than 1 MiB", .is_error = true },
                 else => return e,

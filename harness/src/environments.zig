@@ -92,6 +92,12 @@ pub const Environments = struct {
     envs: []const Env = &built_in_list,
     /// A run's environment when nothing names one.
     default: []const u8 = "host",
+    /// `[default] env` is written: it decides for the owner's runs too.
+    default_given: bool = false,
+    /// A sandbox can run on this machine (core.zig asks sandbox.zig): the
+    /// owner's own runs then run their commands in `sandbox` unless
+    /// `[default] env` (or a pin, a definition) names another place.
+    sandbox_here: bool = false,
     /// The same for a run nobody watches (`who.unattended`).
     unattended: []const u8 = sandbox_name,
     pins: []const Pin = &.{},
@@ -126,12 +132,15 @@ pub const Environments = struct {
     /// Where a run runs, the first that applies: a pin over its `by`, the
     /// environment a workflow step names, its definition's, the default
     /// (`[default] unattended` for a run nobody watches, a workflow's tool
-    /// step too; `[default] env` for the rest).
+    /// step too; `[default] env` for the rest, and for the owner's own runs
+    /// where it is not written, `sandbox` when one can run here).
     pub fn pick(e: Environments, by: []const u8, step: ?[]const u8, definition: ?[]const u8) []const u8 {
         if (e.pinFor(by)) |p| return p.env;
         if (step) |s| return s;
         if (definition) |d| return d;
-        return if ((who.Who{ .by = by }).unattended()) e.unattended else e.default;
+        if ((who.Who{ .by = by }).unattended()) return e.unattended;
+        if (!e.default_given and e.sandbox_here and std.mem.eql(u8, by, "owner")) return sandbox_name;
+        return e.default;
     }
 
     /// How many sections of the file are environments.
@@ -517,7 +526,7 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) Error!Environments {
         if (std.mem.eql(u8, x.name, sandbox_name)) break true;
     } else false;
     if (!replaced) try envs.append(arena, built_in_sandbox);
-    const out: Environments = .{ .envs = envs.items, .default = default orelse "host", .unattended = unattended orelse sandbox_name, .pins = pins.items };
+    const out: Environments = .{ .envs = envs.items, .default = default orelse "host", .default_given = default != null, .unattended = unattended orelse sandbox_name, .pins = pins.items };
     // names point at environments, wherever in the file those are
     if (!out.has(out.default) or !out.has(out.unattended)) return error.UnknownEnv;
     for (out.pins) |p| if (!out.has(p.env)) return error.UnknownEnv;
@@ -695,6 +704,24 @@ test "environments_ini_without_sections_is_the_host_and_the_built_in_sandbox" {
     const none: Environments = .{};
     try t.expectEqualStrings("sandbox", none.pick("schedule:news", null, null));
     try t.expectEqualStrings("host", none.pick("owner", null, null));
+}
+
+test "the_owners_runs_default_to_the_sandbox_where_one_runs_here" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var e = try parse(arena.allocator(), "");
+    // no sandbox here: the host, as before
+    try t.expectEqualStrings("host", e.pick("owner", null, null));
+    e.sandbox_here = true;
+    try t.expectEqualStrings("sandbox", e.pick("owner", null, null));
+    // a household member's run, an app's: the host as before
+    try t.expectEqualStrings("host", e.pick("member:anna", null, null));
+    try t.expectEqualStrings("host", e.pick("app:notes", null, null));
+    // a definition's environment, and [default] env written, decide
+    try t.expectEqualStrings("host", e.pick("owner", null, "host"));
+    var written = try parse(arena.allocator(), "[default]\nenv = host\n");
+    written.sandbox_here = true;
+    try t.expectEqualStrings("host", written.pick("owner", null, null));
 }
 
 test "unattended_runs_default_to_the_sandbox_and_the_rest_to_the_host" {

@@ -80,6 +80,11 @@ pub const ServerConfig = struct {
     /// `reads =`: the tools that only read, allowed unasked in a run
     /// someone watches (gate.zig); `.none`: every tool asks.
     reads: Reads = .none,
+    /// `own = yes`: a server of the owner's own (their notes, their home
+    /// box), where what a read is asked stays theirs: its reads run unasked
+    /// after outside text read elsewhere too. Default no: a search or a
+    /// service of someone else's is told what the run asks it.
+    own: bool = false,
 };
 
 /// `reads = hints | none | glob, glob`: which of a server's tools count as
@@ -405,7 +410,7 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
         var cfg: ServerConfig = .{ .name = name, .command = "", .secrets = &.{}, .money = &.{} };
         var headers: std.ArrayList(std.http.Header) = .empty;
         var env_vars: std.ArrayList(EnvVar) = .empty;
-        const keys = [_][]const u8{ "command", "secret", "money", "amount", "max_per_call", "max_per_day", "url", "token", "header", "login", "client_id", "scope", "env", "budget_per_day", "budget_per_month", "reads", "client_secret", "sign_in_params", "redirect_port" };
+        const keys = [_][]const u8{ "command", "secret", "money", "amount", "max_per_call", "max_per_day", "url", "token", "header", "login", "client_id", "scope", "env", "budget_per_day", "budget_per_month", "reads", "client_secret", "sign_in_params", "redirect_port", "own" };
         var seen: [keys.len]bool = @splat(false);
         while (i < ls.len and std.mem.eql(u8, ls[i].section, name)) : (i += 1) {
             const l = ls[i];
@@ -504,6 +509,7 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
                     if (p < 1024) return error.BadRedirectPort;
                     cfg.redirect_port = p;
                 },
+                19 => cfg.own = if (std.mem.eql(u8, l.value, "yes")) true else if (std.mem.eql(u8, l.value, "no")) false else return error.BadConfig,
                 else => unreachable,
             }
         }
@@ -1878,6 +1884,10 @@ test "reads_names_the_tools_that_only_read" {
         try t.expect(std.meta.isError(parseConfig(a, text)));
     }
     try t.expectError(error.BadReads, parseConfig(a, "[s]\nurl = https://a.example/mcp\nreads = *\n"));
+    // own = yes marks a server of the owner's own; no by default
+    try t.expect(!cfgs[1].own);
+    try t.expect((try parseConfig(a, "[notes]\ncommand = notes --mcp\nreads = hints\nown = yes\n"))[0].own);
+    try t.expect(std.meta.isError(parseConfig(a, "[notes]\ncommand = notes --mcp\nown = maybe\n")));
 }
 
 test "call_returns_text_and_errors_and_skips_notifications" {

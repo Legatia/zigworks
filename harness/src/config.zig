@@ -26,7 +26,6 @@ pub const Config = struct {
     agents: Agents = .{},
     jobs: Jobs = .{},
     errands: Errands = .{},
-    learned: Learned = .{},
     browser: Browser = .{},
     media: Media = .{},
     money: Money = .{},
@@ -130,16 +129,6 @@ pub const Config = struct {
         /// Input tokens one helper may use, summed over its calls.
         tokens: u32 = 150000,
         answer_bytes: u32 = 4000,
-    };
-    /// Learning from the owner's own answers (learned.zig).
-    pub const Learned = struct {
-        /// Whether repeats are counted and offered as rules, and
-        /// corrections noted.
-        offers: bool = true,
-        /// Same answers in a row before a rule is offered (3 at least).
-        repeats: u32 = 5,
-        /// Correction notes saved to memory in a day.
-        notes_per_day: u32 = 3,
     };
     /// A whole errand (errands.zig): how many people one may contact.
     pub const Errands = struct {
@@ -1449,11 +1438,16 @@ pub const defaults_ini =
 pub const rules_example =
     \\# Gate rules: allow | ask | deny, a tool, a pattern (* matches anything).
     \\# A matching deny always wins; otherwise the first matching line decides;
-    \\# otherwise the tool's default: shell, fetch, browse, web, login,
-    \\# download, skill_save, mcp (MCP tools, matched as "mcp SERVER/TOOL INPUT") and
-    \\# write_file to a path with a part starting with "." (.git/config,
-    \\# .npmrc: programs read those as settings) ask; money tools are asked
-    \\# every time, whatever the rules; the others are allowed.
+    \\# otherwise the tool's default: shell asks, but runs unasked in a sandbox
+    \\# without the network (where your own runs' commands run when a sandbox
+    \\# can run here, and routines' always); web, login, download, skill_save,
+    \\# mcp (MCP tools, matched as "mcp SERVER/TOOL INPUT"; a server's reads =
+    \\# run unasked) and write_file to a path with a part starting with "."
+    \\# (.git/config, .npmrc: programs read those as settings) ask; read_file
+    \\# outside the workspace asks (allow read_file ~/Downloads/* lets those
+    \\# through); fetch and browse read unasked, but once the run read outside
+    \\# text an address with a path or query asks; money tools are asked every
+    \\# time, whatever the rules; the others are allowed.
     \\# send (a post) to a conversation others read is asked every time
     \\# unless an allow rule names it (allow send family).
     \\# agent_save (a new agent definition, or a change to the agent's own),
@@ -1466,8 +1460,10 @@ pub const rules_example =
     \\# A line [agent:NAME], [owner], [schedule:NAME], [trigger:NAME] or
     \\# [workflow:NAME] starts rules for those calls only (a workflow's tool
     \\# steps are [workflow:NAME]'s, not a definition's); [all] goes back to
-    \\# rules for every call. shell@NAME is for
-    \\# commands in environment NAME (host is the only one for now).
+    \\# rules for every call. shell@NAME is for commands in environment NAME
+    \\# (host, sandbox, or one environments.ini names).
+    \\# A * in a shell allow line never stands for ; & | ` $ < > (a command
+    \\# joined to another); "git status *" covers "git status" too.
     \\# [member] and [member:NAME] are for household members (README:
     \\# Household); for a member, lines outside them only deny or ask.
     \\# [room] and [room:NAME] are for speech in the house through Home
@@ -1475,9 +1471,10 @@ pub const rules_example =
     \\# same way: [room:living_room] for one room.
     \\# [harness:NAME] is for harness's own jobs ([harness:away]: away
     \\# mode's lights); no task, brief or schedule of yours is ever one.
-    \\# After the agent writes a file in the workspace, a shell command that
-    \\# a rule or a 24 h grant allows is asked first, naming the files, until
-    \\# you allow one; a scheduled run skips it.
+    \\# In a run that read outside text, after the agent writes a file in the
+    \\# workspace, a shell command that a rule or a 24 h grant allows is asked
+    \\# first, naming the files, until you allow one.
+    \\# "Always" on a question adds its allow line at the end of this file.
     \\#
     \\# deny  shell rm -rf *
     \\# allow fetch https://news.ycombinator.com/*
@@ -1898,7 +1895,12 @@ test "inits_rules_comment_names_each_tool_that_asks_by_default" {
     const comment = rules_example[0 .. std.mem.indexOf(u8, rules_example, "#\n") orelse rules_example.len];
     inline for (@typeInfo(gate.Tool).@"enum".field_names) |name| {
         const tool = @field(gate.Tool, name);
-        const asks = tool.default() == .ask or g.decide(a, tool, ".npmrc", 1000, .{}).action == .ask;
+        // a page read asks once the run read outside text, when its address
+        // could carry what was read
+        const page = (tool == .fetch or tool == .browse) and g.decide(a, tool, "https://example.com/a?q=1", 1000, .{ .outside = true }).action == .ask;
+        // a file outside the workspace asks
+        const outside = tool == .read_file and g.decide(a, tool, "/elsewhere/a", 1000, .{}).action == .ask;
+        const asks = tool.default() == .ask or page or outside or g.decide(a, tool, ".npmrc", 1000, .{}).action == .ask;
         const named = hasWord(comment, name);
         if (asks != named) {
             std.debug.print("{s} (asks by default: {}) is {s} in:\n{s}\n", .{ name, asks, if (named) "named" else "not named", comment });

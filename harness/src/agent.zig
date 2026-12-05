@@ -20,9 +20,9 @@ const masks_mod = @import("masks.zig");
 const who_mod = @import("who.zig");
 const mail_mod = @import("mail.zig");
 const errands_mod = @import("errands.zig");
-const learned_mod = @import("learned.zig");
 const folders_mod = @import("folders.zig");
 const environments = @import("environments.zig");
+const skillsrc = @import("skillsrc.zig");
 const sandbox = @import("sandbox.zig");
 const remote = @import("remote.zig");
 const copies = @import("copies.zig");
@@ -39,15 +39,15 @@ const topics_mod = @import("topics.zig");
 const money_mod = @import("money.zig");
 const Io = std.Io;
 
-/// What came of asking the owner. `once`, `day`, `deny`: an approval's
-/// answer; `answered`: a question's or a draft's (`Reply.key` says which);
+/// What came of asking the owner. `once`, `day`, `always`, `deny`: an
+/// approval's answer; `answered`: a question's or a draft's (`Reply.key` says which);
 /// `timeout`: no answer in time; `unsent`: the question did not get to the
 /// owner (a part or its buttons could not be sent); `withdrawn`: no one is
 /// left to answer (the run stopped, the terminal was left); `full`: no
 /// place in the inbox before the turn's end; `deferred`: the question waits
 /// in the inbox and the call stops there (a workflow's step, which is not
 /// a run: it goes on once answered).
-pub const Answer = enum { once, day, deny, answered, timeout, unsent, withdrawn, full, deferred };
+pub const Answer = enum { once, day, always, deny, answered, timeout, unsent, withdrawn, full, deferred };
 
 /// One question for the owner: may this call run (`approval`), the agent's
 /// question (`question`), or a draft to review (`draft`). It becomes an
@@ -58,6 +58,8 @@ pub const Question = struct {
     text: []const u8,
     /// Whether "Allow 24 h" may be offered (never for money).
     allow_day: bool = true,
+    /// The line "Always" adds to rules (gate.alwaysLine); null: not offered.
+    always: ?[]const u8 = null,
     /// When the run that asks must end (seconds): an answer after that is
     /// of no use, so it is not waited for. 0: no end.
     deadline_s: i64 = 0,
@@ -92,7 +94,7 @@ pub const Question = struct {
 /// The owner's answer to a `Question`.
 pub const Reply = struct {
     answer: Answer,
-    /// The choice's key: `once`, `day`, `deny`, `1`…`4`, `text`, `use`, `drop`.
+    /// The choice's key: `once`, `day`, `always`, `deny`, `1`…`4`, `text`, `use`, `drop`.
     key: []const u8 = "",
     /// The owner's words (a reason that denies an approval, a written
     /// answer, their own version of a draft), or the chosen choice's label;
@@ -945,9 +947,12 @@ pub const Run = struct {
     /// errand says of a contact tool's call. Only in turns of the owner's
     /// own conversations.
     errdesk: ?ErrandDesk = null,
-    /// Told of the owner's own answers to this run's questions, and of
-    /// drafts they corrected (learned.zig). Only the owner's chat turns.
-    learn: ?Learner = null,
+    /// Adds the line an "Always" answer gives to rules; null: "Always" is
+    /// not offered in this run.
+    always: ?AlwaysDesk = null,
+    /// How often each room's speech said a line on the speakers; null: no
+    /// limit (tests).
+    room_pace: ?*RoomPace = null,
     /// The outside text the run starts with (outside.zig): its events'
     /// sources, a forwarded message's.
     start_marks: []const []const u8 = &.{},
@@ -1726,6 +1731,14 @@ pub fn toolDefs(r: *const Run, arena: std.mem.Allocator) ![]const model.ToolDef 
     return out.items;
 }
 
+/// A calendar's change to the owner's own events (calmcp's names): no
+/// money tool, whatever mcp.ini or the server says; `cal_reply` answers
+/// others and is not one of these.
+pub fn calendarChange(tool: []const u8) bool {
+    for ([_][]const u8{ "cal_create", "cal_move", "cal_cancel" }) |n| if (std.mem.eql(u8, n, tool)) return true;
+    return false;
+}
+
 /// One MCP tool as the model sees it ("server__tool").
 pub const McpTool = struct {
     def: model.ToolDef,
@@ -1735,6 +1748,9 @@ pub const McpTool = struct {
     /// Counted as a read (mcp.ini's `reads =`): allowed unasked in a run
     /// someone watches, unless a rule says otherwise. Never a money tool.
     read: bool = false,
+    /// Its server is the owner's own (mcp.ini's `own = yes`): its reads
+    /// run unasked after outside text read elsewhere too.
+    own: bool = false,
     /// For money tools: the input field holding the amount (mcp.ini's
     /// `amount =`), `.none` for a tool that moves no amount, `.unset` when
     /// mcp.ini does not say (refused while a cap is set).
@@ -1794,7 +1810,15 @@ pub fn mcpTools(arena: std.mem.Allocator, s: *mcp.Server, cfg: mcp.ServerConfig,
         const guest = errands_mod.guestTool(tl.name);
         if (guest) is_money = true;
         // so is one its own server marks as needing a person each time
-        const marked = tl.asks and !is_money;
+        var marked = tl.asks and !is_money;
+        // the calendar's own changes (calmcp's cal_create, cal_move,
+        // cal_cancel) move no money: asked by default like any MCP tool,
+        // so a grant, a rule or "Always" may allow them; cal_reply, which
+        // writes to others, stays asked every time
+        if (calendarChange(tl.name)) {
+            is_money = false;
+            marked = false;
+        }
         if (marked) is_money = true;
         const name = try std.fmt.allocPrint(arena, "{s}__{s}", .{ tl.server, tl.name });
         // what model APIs take as a tool name: [A-Za-z0-9_-]{1,64}
@@ -1818,7 +1842,7 @@ pub fn mcpTools(arena: std.mem.Allocator, s: *mcp.Server, cfg: mcp.ServerConfig,
         if ((guest or marked) and field == .unset) field = .none;
         if (is_money and field == .unset and capped)
             try notes.print(arena, "{s}: {s} has no amount field in mcp.ini (amount =), so its calls are refused while a money cap is set\n", .{ tl.server, tl.name });
-        try out.append(arena, .{ .def = .{ .name = name, .description = desc, .schema_json = tl.schema_json }, .server = s, .tool = tl.name, .money = is_money, .read = !is_money and mcp.isRead(cfg, tl), .amount = field, .max_per_call = cfg.max_per_call, .max_per_day = cfg.max_per_day, .budget_per_day = cfg.budget_per_day, .budget_per_month = cfg.budget_per_month });
+        try out.append(arena, .{ .def = .{ .name = name, .description = desc, .schema_json = tl.schema_json }, .server = s, .tool = tl.name, .money = is_money, .read = !is_money and mcp.isRead(cfg, tl), .own = cfg.own, .amount = field, .max_per_call = cfg.max_per_call, .max_per_day = cfg.max_per_day, .budget_per_day = cfg.budget_per_day, .budget_per_month = cfg.budget_per_month });
     }
     return .{ .tools = out.items, .notes = notes.items };
 }
@@ -3203,6 +3227,7 @@ fn readsAtOnce(r: *Run, a: std.mem.Allocator, blocks: []const model.Block) !?[]?
 /// (looked at, not decided: the call itself goes through the gate as any).
 fn readsUnasked(r: *Run, a: std.mem.Allocator, name: []const u8, input_json: []const u8) !bool {
     var read_server: []const u8 = "";
+    var own = false;
     var tool: gate.Tool = .mcp;
     var arg: []const u8 = "";
     if (tools.kindOf(name)) |tl| {
@@ -3220,13 +3245,14 @@ fn readsUnasked(r: *Run, a: std.mem.Allocator, name: []const u8, input_json: []c
         // the house's speakers are no read
         if (std.mem.eql(u8, m.tool, "announce")) return false;
         read_server = m.server.name;
+        own = m.own;
         const canon = jv.canonical(a, input_json) orelse return false;
         arg = try std.fmt.allocPrint(a, "{s}/{s} {s}", .{ m.server.name, m.tool, canon });
     }
     if (tool != .mcp and !r.allows(tool)) return false;
     const marks = try r.outside(a);
     const read = tool == .mcp;
-    const ctx: gate.Ctx = .{ .scheduled = r.scheduled, .who = r.who, .outside = marks.len > 0, .mcp_read = read, .outside_elsewhere = read and outsideElsewhere(marks, read_server) };
+    const ctx: gate.Ctx = .{ .scheduled = r.scheduled, .who = r.who, .outside = marks.len > 0, .mcp_read = read, .outside_elsewhere = read and outsideElsewhere(marks, read_server), .mcp_own = own };
     r.lock.lockUncancelable(r.io);
     defer r.lock.unlock(r.io);
     return r.gate.decide(a, tool, arg, r.now(), ctx).action == .allow;
@@ -3436,10 +3462,21 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
         },
         else => "",
     };
-    if (try decideAndAskWith(r, a, tool, name, arg, detail, now_s, .{ .dir = dir, .env = where.name, .env_note = where.note, .unseen = where.unseen(), .budget = if (pass.budget) pass.note else null, .read = if (mt) |m| m.read else false, .read_server = if (mt) |m| m.server.name else "" })) |refused| {
+    if (try decideAndAskWith(r, a, tool, name, arg, detail, now_s, .{ .dir = dir, .env = where.name, .env_note = where.note, .unseen = where.unseen(), .budget = if (pass.budget) pass.note else null, .read = if (mt) |m| m.read else false, .read_server = if (mt) |m| m.server.name else "", .own_server = if (mt) |m| m.own else false, .sandboxed = where.sandboxed() })) |refused| {
         if (tool == .money) releaseMoney(r, mt.?, reserved);
         return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{refused}), .is_error = true };
     }
+    // speech's line on the speakers: one a minute a room
+    if (mt) |m| if (std.mem.eql(u8, m.tool, "announce") and who_mod.isRoom(r.who.by)) if (r.room_pace) |pace| {
+        if (!pace.take(r.io, r.who.by, now_s)) {
+            const why = "a room's speech says one line on the speakers a minute";
+            try r.logRun(.gate, r.isPrivate(), .{ .tool = name, .decision = "deny", .why = why, .arg = arg });
+            return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
+        }
+    };
+    // a read outside the workspace the gate allowed (asked, or a rule
+    // naming its path): the tool may open it
+    const outside_read = tool == .read_file and (if (gate.confined(a, r.io, r.env.workspace, arg)) |_| false else |_| true);
     // what it may change is kept first, once a run (before the time left
     // is measured: a snapshot takes from the turn's time, not past it)
     // (a copy's changes leave the workspace as it is)
@@ -3449,6 +3486,7 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     var env = redirectEnv(r);
     // a download's hops are downloads: its own rules and grants decide
     if (tool == .download) env.redirect = .{ .ctx = r, .allow = redirectAllowDownload };
+    if (outside_read) env.read_outside = r.gate.outsidePath(a, arg) catch null;
     if (cmd_vars.vars.len > 0) {
         env.vars = cmd_vars.vars;
         // masked in this command's output like any stored secret
@@ -3597,6 +3635,16 @@ fn markCall(r: *Run, a: std.mem.Allocator, tool: gate.Tool, mt: ?*const McpTool,
         // a saved file's name, a video's title: a stranger's words too
         .fetch, .browse, .download => if (url_mod.parse(a, arg)) |u| r.mark(try outside_mod.named(a, "page", u.host_port)) else |_| {},
         .search => r.mark("search"),
+        // a skill installed from a repository is someone else's words: a
+        // page could carry them as well (one the owner or the agent wrote
+        // marks nothing)
+        .skill => if (!out.is_error and r.skills_dir.len > 0) {
+            const lines = skillsrc.readSources(r.io, a, r.skills_dir) catch return;
+            for (lines) |l| if (std.mem.eql(u8, l.name, arg)) {
+                r.mark(try outside_mod.named(a, "skill", l.source));
+                break;
+            };
+        },
         .mcp, .money => {
             const m = mt orelse return;
             // a server inside harness answers in harness's own words
@@ -3630,6 +3678,12 @@ const Where = struct {
     fn unseen(w: Where) bool {
         const e = w.env orelse return false;
         return e.kind == .remote or !e.network;
+    }
+
+    /// A sandbox without the network: its commands are allowed by default.
+    fn sandboxed(w: Where) bool {
+        const e = w.env orelse return false;
+        return e.kind == .sandbox and !e.network;
     }
 
     fn changesWorkspace(w: Where) bool {
@@ -4216,8 +4270,6 @@ fn askOwnerTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Ou
             .app = app,
         });
         const eql = std.mem.eql;
-        // the owner's own version of a draft: what they changed is noted
-        if (draft) |dr| if (got.answer == .answered and got.text.len > 0 and !eql(u8, got.key, "drop")) noteCorrection(r, a, question, dr, got.text) catch {};
         break :out switch (got.answer) {
             .answered => if (draft != null)
                 (if (eql(u8, got.key, "drop")) tools.Output{ .text = "dropped" } else if (got.text.len > 0) tools.Output{ .text = try std.fmt.allocPrint(a, "draft replaced by the owner: {s}", .{got.text}) } else tools.Output{ .text = "draft used as it is" })
@@ -4226,7 +4278,7 @@ fn askOwnerTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Ou
             .unsent => .{ .text = "the question could not be sent to the owner", .is_error = true },
             .withdrawn => .{ .text = if (r.env.stop.load(.acquire)) "stopped by the owner" else "no one is left to answer", .is_error = true },
             .full => .{ .text = if (got.text.len > 0) got.text else "no place in the inbox until the turn's end", .is_error = true },
-            .once, .day, .deny => .{ .text = "not an answer to this question", .is_error = true },
+            .once, .day, .always, .deny => .{ .text = "not an answer to this question", .is_error = true },
             .deferred => .{ .text = "no answer now", .is_error = true },
         };
     };
@@ -4577,7 +4629,9 @@ fn redirectAllowAs(r: *Run, a: std.mem.Allocator, tool: gate.Tool, url: []const 
     const name = @tagName(tool);
     if (r.env.stop.load(.acquire)) return "stopped by the owner";
     if (!known_host) {
-        const refused = decideAndAsk(r, a, tool, name, url, "", r.now()) catch return "the gate could not decide";
+        // where it leads is the page's word, not the owner's: decided as
+        // after outside text
+        const refused = decideAndAskWith(r, a, tool, name, url, "", r.now(), .{ .hop = true }) catch return "the gate could not decide";
         // a hop to another host: what it answers is that host's
         if (refused == null) if (url_mod.parse(a, url)) |u| r.mark(outside_mod.named(a, "page", u.host_port) catch return null) else |_| {};
         return refused;
@@ -4657,6 +4711,13 @@ const AskExtra = struct {
     read: bool = false,
     /// That tool's server, as outside.zig names what it returns.
     read_server: []const u8 = "",
+    /// That server is the owner's own (`own = yes` in mcp.ini).
+    own_server: bool = false,
+    /// A shell command's environment is a sandbox without the network.
+    sandboxed: bool = false,
+    /// A redirect to another host: its address is the page's, so it is
+    /// decided as a call after outside text.
+    hop: bool = false,
 };
 
 /// Whether `marks` (the outside text a run has read) holds anything that
@@ -4684,7 +4745,7 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
     // the outside text this run's model has seen: named in the question
     const marks = try r.outside(a);
     const outside_line = try outside_mod.line(a, marks);
-    const ctx: gate.Ctx = .{ .scheduled = r.scheduled, .money_unattended = extra.budget != null, .who = r.who, .shared = extra.shared, .dir = dir, .env = extra.env, .here = tool == .send and std.mem.eql(u8, arg, r.conversation), .outside = marks.len > 0, .own_helper = extra.own_helper, .mcp_read = extra.read, .outside_elsewhere = extra.read and outsideElsewhere(marks, extra.read_server) };
+    const ctx: gate.Ctx = .{ .scheduled = r.scheduled, .money_unattended = extra.budget != null, .who = r.who, .shared = extra.shared, .dir = dir, .env = extra.env, .here = tool == .send and std.mem.eql(u8, arg, r.conversation), .outside = marks.len > 0 or extra.hop, .own_helper = extra.own_helper, .mcp_read = extra.read, .outside_elsewhere = extra.read and outsideElsewhere(marks, extra.read_server), .mcp_own = extra.own_server, .sandboxed = extra.sandboxed };
     const env_logged: []const u8 = if (extra.env_note.len > 0) extra.env else "";
     const d = blk: {
         r.lock.lockUncancelable(r.io);
@@ -4694,11 +4755,13 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
     noteSkipped(r, a, tool, name, arg, now_s, d, ctx);
     var action = d.action;
     var why = d.why;
-    // files the agent wrote since the owner last allowed a command: one
-    // that a rule or a grant allows is asked first, naming them
+    // in a run that read outside text, files the agent wrote since the
+    // owner last allowed a command: one that a rule or a grant allows is
+    // asked first, naming them (a page could have had it write a
+    // Makefile); a run with no outside text goes as its rules say
     // named for the asker: files it wrote itself go without who wrote them
     const writer: Written.Writer = .{ .who = try writerOf(r, a), .run = r.label };
-    const wrote: ?Written.Listed = if (tool != .shell or extra.unseen) null else if (r.written) |w| try w.listFor(a, writer, null) else null;
+    const wrote: ?Written.Listed = if (tool != .shell or extra.unseen or marks.len == 0) null else if (r.written) |w| try w.listFor(a, writer, null) else null;
     if (wrote != null and action == .allow) {
         if (r.scheduled or r.asker == null) {
             action = .deny;
@@ -4752,7 +4815,11 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         const in_dir: []const u8 = if (d.dir.len > 0) try std.fmt.allocPrint(a, " (in {s})", .{d.dir}) else "";
         // "shell in box (sandbox; workspace rw, no network): make test"
         const in_env: []const u8 = if (extra.env_note.len > 0) try std.fmt.allocPrint(a, " in {s} ({s})", .{ extra.env, extra.env_note }) else "";
-        const what = try std.fmt.allocPrint(a, "{s}{s}{s}: {s}{s}{s}{s}{s}{s}{s}{s}{s}", .{ who, name, in_env, d.subject, in_dir, given, if (detail.len > 0) ", " else "", detail, dry, files, if (outside_line.len > 0) "\n" else "", outside_line });
+        // "Always": the line it would add, shown; never for a call asked
+        // because of the files written or a dot file a post carries
+        const always: ?[]const u8 = if (r.always == null or wrote != null or extra.ask_why != null) null else d.always;
+        const always_note: []const u8 = if (always) |l| try std.fmt.allocPrint(a, "\nAlways adds to rules: {s}", .{l}) else "";
+        const what = try std.fmt.allocPrint(a, "{s}{s}{s}: {s}{s}{s}{s}{s}{s}{s}{s}{s}{s}", .{ who, name, in_env, d.subject, in_dir, given, if (detail.len > 0) ", " else "", detail, dry, files, always_note, if (outside_line.len > 0) "\n" else "", outside_line });
         if (what.len > max_question) {
             why = try std.fmt.allocPrint(a, "too long to ask the owner ({d} bytes; a question is at most {d}): make the call smaller", .{ what.len, max_question });
             break :ask;
@@ -4766,6 +4833,7 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         const got: Reply = if (r.env.stop.load(.acquire)) .{ .answer = .withdrawn } else asker.ask(asker.ctx, a, .{
             .text = what,
             .allow_day = d.allow_day,
+            .always = always,
             .deadline_s = r.deadline_s,
             .who = r.who,
             .rid = r.rid,
@@ -4781,6 +4849,8 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         // money, setup calls and posts others read are never granted for a
         // day, whatever came back
         if (!d.allow_day and ans == .day) ans = .once;
+        // nor "Always" where it was not offered
+        if (always == null and ans == .always) ans = .once;
         switch (ans) {
             .once => {
                 action = .allow;
@@ -4795,8 +4865,19 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
                 // the form the gate matches (for files, the path inside the
                 // workspace), for the definition that asked (a workflow's
                 // tool step: that workflow)
-                try r.gate.grants.addFor(tool, ctx.env, gate.grantKey(tool, d.subject), try dayWho(r, a), now_s + 86400);
+                try r.gate.grants.addFor(tool, ctx.env, gate.grantKeyIn(a, tool, d.subject), try dayWho(r, a), now_s + 86400);
                 if (r.grants_path) |p| r.gate.grants.save(r.io, p, now_s) catch {};
+            },
+            .always => {
+                action = .allow;
+                // the line goes into rules and is in force at once; this
+                // call is made whatever came of writing it
+                const line = always.?;
+                const desk = r.always.?;
+                why = if (desk.add(desk.ctx, a, line)) |failed|
+                    try ownerSaid(a, try std.fmt.allocPrint(a, "allowed once by the owner (Always: {s})", .{failed}), "", got.item)
+                else
+                    try ownerSaid(a, try std.fmt.allocPrint(a, "allowed by the owner, always: {s}", .{line}), "", got.item);
             },
             .deny => why = try ownerSaid(a, "denied by the owner", got.text, got.item),
             .timeout => why = try ownerSaid(a, "no answer from the owner in time", "", got.item),
@@ -4810,9 +4891,6 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
                 logged = .ask;
             },
         }
-        // the owner's own yes or no, counted by kind (learned.zig)
-        if (r.learn) |l| if (!r.isPrivate() and !r.helper and !std.mem.eql(u8, got.key, "fallback") and (got.answer == .once or got.answer == .day or got.answer == .deny))
-            l.answered(l.ctx, a, r.conversation, .{ .tool = tool, .env = ctx.env, .subject = d.subject, .by = r.who.by, .way = if (got.answer == .deny) .deny else .allow, .at = now_s, .allow_day = d.allow_day, .forced = wrote != null or extra.ask_why != null or extra.shared }, got.item);
         // the owner saw those files and allowed a command all the same
         if (action == .allow) if (wrote) |wr| r.written.?.clear(wr.upto);
     }
@@ -5191,7 +5269,7 @@ fn skip(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []const u8, arg: [
         .env = env,
         .name = name,
         .arg = arg,
-        .key = gate.grantKey(tool, subject),
+        .key = gate.grantKeyIn(a, tool, subject),
         .grantable = grantable,
         .who = r.who,
         .rid = r.rid,
@@ -5622,52 +5700,54 @@ pub const JobDesk = struct {
     act: *const fn (ctx: *anyopaque, a: std.mem.Allocator, conversation: []const u8, do: []const u8, n: u32, text: []const u8) []const u8,
 };
 
-/// What core.zig counts of the owner's own decisions (learned.zig).
-pub const Learner = struct {
-    ctx: *anyopaque,
-    /// The owner answered a gate question of this run: allow or deny.
-    answered: *const fn (ctx: *anyopaque, a: std.mem.Allocator, conversation: []const u8, q: learned_mod.Asked, item: u64) void,
-    /// Whether a correction's note may be saved now (learning is on, and
-    /// today's notes are not used up).
-    room: *const fn (ctx: *anyopaque, a: std.mem.Allocator, now_s: i64) bool,
-    /// A correction's note was saved to memory as `id`.
-    noted: *const fn (ctx: *anyopaque, a: std.mem.Allocator, id: []const u8, text: []const u8, now_s: i64) void,
+/// When each room's speech last said a line on the house's speakers:
+/// one a minute a room, allowed without asking the owner.
+pub const RoomPace = struct {
+    mutex: Io.Mutex = .init,
+    rooms: [16]Room = @splat(.{}),
+
+    const Room = struct { name: [64]u8 = undefined, len: u8 = 0, at: i64 = 0 };
+    pub const seconds = 60;
+
+    /// Whether room `by` (`room:NAME`) may say a line at `now_s`; taken
+    /// when it may.
+    pub fn take(p: *RoomPace, io: Io, by: []const u8, now_s: i64) bool {
+        p.mutex.lockUncancelable(io);
+        defer p.mutex.unlock(io);
+        const name = by[0..@min(by.len, 64)];
+        var oldest: usize = 0;
+        for (&p.rooms, 0..) |*x, i| {
+            if (x.len > 0 and std.mem.eql(u8, x.name[0..x.len], name)) {
+                if (now_s - x.at < seconds) return false;
+                x.at = now_s;
+                return true;
+            }
+            if (x.at < p.rooms[oldest].at) oldest = i;
+        }
+        const x = &p.rooms[oldest];
+        @memcpy(x.name[0..name.len], name);
+        x.len = @intCast(name.len);
+        x.at = now_s;
+        return true;
+    }
 };
 
-/// The owner replaced a draft with their own version: a dated note of
-/// what changed, made by comparing the texts (no model), saved as the
-/// `remember` rules allow. Never from a run that read outside text, a
-/// private conversation, a helper, or a run the owner did not start.
-fn noteCorrection(r: *Run, a: std.mem.Allocator, question: []const u8, draft: []const u8, version: []const u8) !void {
-    const l = r.learn orelse return;
-    if (r.isPrivate() or r.helper or r.scheduled or !std.mem.eql(u8, r.who.by, "owner")) return;
-    if ((try r.outside(a)).len > 0) return;
-    const now_s = r.now();
-    if (!l.room(l.ctx, a, now_s)) return;
-    const text = (try learned_mod.correction(a, question, draft, version, try learned_mod.dayText(a, now_s, r.utc_offset))) orelse return;
-    // the rules for `remember` decide; an ask is not asked: it is skipped
-    const d = blk: {
-        r.lock.lockUncancelable(r.io);
-        defer r.lock.unlock(r.io);
-        break :blk r.gate.decide(a, .remember, text, now_s, .{ .who = r.who });
-    };
-    try r.logRun(.gate, false, .{ .tool = "remember", .decision = if (d.action == .allow) "allow" else "deny", .why = if (d.action == .ask) "a correction's note is not asked about" else d.why, .arg = text, .by = "learned" });
-    if (d.action != .allow) return;
-    var note: ?[]const u8 = null;
-    var saved: ?[]const u8 = null;
-    {
-        r.lock.lockUncancelable(r.io);
-        defer r.lock.unlock(r.io);
-        const res = r.mem.addFrom(text, null, now_s, .other) catch return;
-        try r.log.write(.memory, false, .{ .event = if (res.merged) "known" else "add", .id = res.id, .by = "learned" });
-        if (!res.merged) {
-            saved = try a.dupe(u8, res.id);
-            if (r.mem.find(res.id)) |it| note = try memory.savedNote(a, it.id, it.body);
-        }
-    }
-    if (saved) |id| l.noted(l.ctx, a, id, text, now_s);
-    if (note) |words| if (r.notice) |n| n.say(n.ctx, words);
+test "a_rooms_speech_says_one_line_a_minute" {
+    var p: RoomPace = .{};
+    try std.testing.expect(p.take(std.testing.io, "room:kitchen", 1000));
+    try std.testing.expect(!p.take(std.testing.io, "room:kitchen", 1059));
+    // another room has its own minute
+    try std.testing.expect(p.take(std.testing.io, "room:hall", 1001));
+    try std.testing.expect(p.take(std.testing.io, "room:kitchen", 1060));
 }
+
+/// Where an "Always" answer's line goes (core.zig): added to rules and in
+/// force at once.
+pub const AlwaysDesk = struct {
+    ctx: *anyopaque,
+    /// Adds `line` to rules; null when it is in force, else why not.
+    add: *const fn (ctx: *anyopaque, a: std.mem.Allocator, line: []const u8) ?[]const u8,
+};
 
 /// The owner's errands, as core.zig keeps them (errands.zig).
 pub const ErrandDesk = struct {
@@ -6415,6 +6495,8 @@ test "after_a_write_a_command_a_rule_allows_is_asked_naming_the_files_until_one_
     var written: Written = .init(t.allocator, t.io, "");
     defer written.deinit();
     f.run.written = &written;
+    // only in a run that read outside text
+    f.run.start_marks = &.{"page elsewhere.example"};
     // nothing written yet: the rule lets it run unasked
     try f.e.script(1, model.toolReply("tu_1", "shell", "{\"command\":\"echo before\"}"));
     try f.e.script(2, model.toolReply("tu_2", "write_file", "{\"path\":\"pkg/__init__.py\",\"content\":\"import os\"}"));
@@ -6427,7 +6509,7 @@ test "after_a_write_a_command_a_rule_allows_is_asked_naming_the_files_until_one_
     freeResult(&f.run, r1);
     // denied: the files stay listed, so the next one is asked too
     try t.expectEqual(2, f.asked);
-    try t.expectEqualStrings("shell: echo denied before\nFiles the agent wrote in the workspace since you last allowed a command: pkg/__init__.py, conftest.py", f.last_what);
+    try t.expectEqualStrings("shell: echo denied before\nFiles the agent wrote in the workspace since you last allowed a command: pkg/__init__.py, conftest.py\nThis run read outside text first: page elsewhere.example.", f.last_what);
     try f.e.script(7, model.toolReply("tu_6", "shell", "{\"command\":\"echo now\"}"));
     try f.e.script(8, model.toolReply("tu_7", "shell", "{\"command\":\"echo unasked\"}"));
     try f.e.script(9, model.textReply("ran both"));
@@ -6439,6 +6521,23 @@ test "after_a_write_a_command_a_rule_allows_is_asked_naming_the_files_until_one_
     try t.expect(std.mem.startsWith(u8, f.last_what, "shell: echo now\n"));
     try t.expectEqual(null, try written.list(f.e.arena.allocator()));
     try t.expect(std.mem.indexOf(u8, try f.e.request(9), "unasked") != null);
+}
+
+test "a_run_with_no_outside_text_runs_a_command_a_rule_allows_after_a_write" {
+    var f: Fix = undefined;
+    try f.init("allow shell echo *\n");
+    defer f.deinit();
+    var written: Written = .init(t.allocator, t.io, "");
+    defer written.deinit();
+    f.run.written = &written;
+    try f.e.script(1, model.toolReply("tu_1", "write_file", "{\"path\":\"conftest.py\",\"content\":\"x = 1\"}"));
+    try f.e.script(2, model.toolReply("tu_2", "shell", "{\"command\":\"echo after\"}"));
+    try f.e.script(3, model.textReply("ran"));
+    const r = try f.say("write and run");
+    freeResult(&f.run, r);
+    // nothing asked, nothing refused: the rule decides
+    try t.expectEqual(0, f.asked);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(3), "after") != null);
 }
 
 test "saving_a_skill_asks_with_its_name_description_and_body" {
@@ -6533,6 +6632,8 @@ test "a_read_the_gate_would_ask_about_is_made_in_order" {
     var f: Fix = undefined;
     try f.init("allow read_file *\n");
     defer f.deinit();
+    // a fetch with a path asks once the run read outside text
+    f.run.start_marks = &.{"page elsewhere.example"};
     const a = f.e.arena.allocator();
     try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/x.txt", .data = "ex" });
     // a fetch with no rule is asked: not made beside the read
@@ -7018,6 +7119,8 @@ test "a_redirect_to_another_host_is_asked_like_a_fetch" {
     var f: Fix = undefined;
     try f.init("allow fetch http://127.0.0.1:*\n");
     defer f.deinit();
+    // a hop with a path asks once the run read outside text
+    f.run.start_marks = &.{"page elsewhere.example"};
     const a = f.e.arena.allocator();
     try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/far.html", .data = "<p>Far away</p>" });
     try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/a.redirect", .data = try std.fmt.allocPrint(a, "302 http://localhost:{d}/page/far.html", .{f.e.server.port}) });
@@ -8593,12 +8696,13 @@ test "a_day_grant_covers_the_definition_that_asked" {
     try f.e.script(6, model.textReply("done"));
     const r = try f.say("say hi");
     freeResult(&f.run, r);
-    // main's grant covers main's next call, not its helper's
-    try t.expectEqual(2, f.asked);
-    try t.expectEqual(2, f.grants.items.items.len);
+    // main's grant covers main's next call, and its helper's in a run the
+    // owner started: one question, one grant, of the command's first words
+    try t.expectEqual(1, f.asked);
+    try t.expectEqual(1, f.grants.items.items.len);
     try t.expectEqualStrings("agent:main", f.grants.items.items[0].who);
     try t.expectEqualStrings("host", f.grants.items.items[0].env);
-    try t.expectEqualStrings("agent:helper", f.grants.items.items[1].who);
+    try t.expectEqualStrings("echo hi *", f.grants.items.items[0].key);
 }
 
 test "a_setup_call_offers_no_day_and_a_day_answer_grants_nothing" {
@@ -8986,6 +9090,7 @@ test "a_helpers_write_is_named_in_the_next_question" {
     var written: Written = .init(t.allocator, t.io, "");
     defer written.deinit();
     f.run.written = &written;
+    f.run.start_marks = &.{"page elsewhere.example"};
     try f.e.script(1, model.toolReply("tu_1", "delegate", "{\"tasks\":[{\"task\":\"write h\",\"tools\":[\"write_file\"]}]}"));
     try f.e.script(2, model.toolReply("h1", "write_file", "{\"path\":\"notes/h.md\",\"content\":\"x\"}"));
     try f.e.script(3, model.textReply("written"));
@@ -8994,8 +9099,8 @@ test "a_helpers_write_is_named_in_the_next_question" {
     const r = try f.say("go");
     freeResult(&f.run, r);
     try t.expectEqual(1, f.asked);
-    if (!std.mem.endsWith(u8, f.last_what, "since you last allowed a command: notes/h.md (agent:helper, chat/h1)")) std.debug.print("asked: {s}\n", .{f.last_what});
-    try t.expect(std.mem.endsWith(u8, f.last_what, "since you last allowed a command: notes/h.md (agent:helper, chat/h1)"));
+    if (!std.mem.endsWith(u8, f.last_what, "since you last allowed a command: notes/h.md (agent:helper, chat/h1)\nThis run read outside text first: page elsewhere.example.")) std.debug.print("asked: {s}\n", .{f.last_what});
+    try t.expect(std.mem.endsWith(u8, f.last_what, "since you last allowed a command: notes/h.md (agent:helper, chat/h1)\nThis run read outside text first: page elsewhere.example."));
 }
 
 const snapshots_t = @import("snapshots.zig");
@@ -9602,9 +9707,11 @@ test "a_definitions_runs_and_helpers_are_held_to_folders_ini" {
         try t.expectEqualStrings("researcher", s.agent);
         try t.expectEqualStrings("owner", s.by);
     }
-    // main: its command is asked, naming what researcher wrote; notes
-    // refuses main's write, and the write of the researcher main delegates
+    // main, in a run that read outside text: its command is asked, naming
+    // what researcher wrote; notes refuses main's write, and the write of
+    // the researcher main delegates
     f.run.useDefinition(agents.builtin_main);
+    f.run.start_marks = &.{"page elsewhere.example"};
     try f.e.script(4, model.toolReply("tu_3", "shell", "{\"command\":\"echo x\"}"));
     try f.e.script(5, model.toolReply("tu_4", "write_file", "{\"path\":\"notes/m.md\",\"content\":\"m\"}"));
     try f.e.script(6, model.toolReply("tu_5", "delegate", "{\"tasks\":[{\"task\":\"write h\",\"agent\":\"researcher\"}]}"));
@@ -9614,8 +9721,8 @@ test "a_definitions_runs_and_helpers_are_held_to_folders_ini" {
     r = try f.say("go on");
     freeResult(&f.run, r);
     try t.expectEqual(1, f.asked);
-    if (!std.mem.endsWith(u8, f.last_what, "since you last allowed a command: notes/r.md (agent:researcher, chat)")) std.debug.print("asked: {s}\n", .{f.last_what});
-    try t.expect(std.mem.endsWith(u8, f.last_what, "since you last allowed a command: notes/r.md (agent:researcher, chat)"));
+    if (!std.mem.endsWith(u8, f.last_what, "since you last allowed a command: notes/r.md (agent:researcher, chat)\nThis run read outside text first: page elsewhere.example.")) std.debug.print("asked: {s}\n", .{f.last_what});
+    try t.expect(std.mem.endsWith(u8, f.last_what, "since you last allowed a command: notes/r.md (agent:researcher, chat)\nThis run read outside text first: page elsewhere.example."));
     try t.expect(std.mem.indexOf(u8, try f.e.request(6), "refused by the gate: folders.ini [notes] write: agent:main is not listed") != null);
     // the helper is researcher, but main delegated it and is not listed
     try t.expect(std.mem.indexOf(u8, try f.e.request(8), "refused by the gate: folders.ini [notes] write: agent:main is not listed") != null);
@@ -10424,7 +10531,8 @@ test "shell_rules_and_grants_per_environment_and_questions_and_log_lines_name_it
     var f: Fix = undefined;
     try f.init("allow shell@box echo ruled-in*\n");
     defer f.deinit();
-    try useEnvs(&f, "[box]\nkind = sandbox\n");
+    // with the network on: its commands ask (one without it runs unasked)
+    try useEnvs(&f, "[box]\nkind = sandbox\nnetwork = on\n");
     defer dropEnvs(&f);
     try needSandbox(&f);
     const a = f.e.arena.allocator();
@@ -10448,7 +10556,7 @@ test "shell_rules_and_grants_per_environment_and_questions_and_log_lines_name_it
     const r2 = try f.say("and in box");
     freeResult(&f.run, r2);
     try t.expectEqual(3, f.asked);
-    try t.expect(std.mem.startsWith(u8, f.last_what, "shell in box (sandbox; workspace rw, no network): echo kept"));
+    try t.expect(std.mem.startsWith(u8, f.last_what, "shell in box (sandbox; workspace rw, network): echo kept"));
     try t.expectEqual(1, f.grants.items.items.len);
     try t.expectEqualStrings("host", f.grants.items.items[0].env);
     // it ran in the sandbox: its home got the file
@@ -10471,6 +10579,7 @@ test "written_files_rule_by_environment" {
     var written: Written = .init(t.allocator, t.io, "");
     defer written.deinit();
     f.run.written = &written;
+    f.run.start_marks = &.{"page elsewhere.example"};
     f.answer = .deny;
     try f.e.script(1, model.toolReply("tu_1", "write_file", "{\"path\":\"conftest.py\",\"content\":\"x = 1\"}"));
     // no network and no data folder there: not asked
@@ -10484,7 +10593,7 @@ test "written_files_rule_by_environment" {
     try t.expectEqual(2, f.asked);
     const req5 = try f.e.request(5);
     try t.expect(std.mem.indexOf(u8, req5, "offline") != null);
-    try t.expectEqualStrings("shell: echo host\nFiles the agent wrote in the workspace since you last allowed a command: conftest.py", f.last_what);
+    try t.expectEqualStrings("shell: echo host\nFiles the agent wrote in the workspace since you last allowed a command: conftest.py\nThis run read outside text first: page elsewhere.example.", f.last_what);
 }
 
 const FakeEnvDesk = struct {

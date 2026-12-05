@@ -156,7 +156,8 @@ fn feedHop(ctx: *anyopaque, arena: std.mem.Allocator, url: []const u8, known_hos
     const d = blk: {
         r.lock.lockUncancelable(r.io);
         defer r.lock.unlock(r.io);
-        break :blk r.gate.decide(arena, .fetch, url, util.nowSeconds(r.io), .{ .scheduled = !known_host, .who = r.who });
+        // where it leads is the feed's word: decided as after outside text
+        break :blk r.gate.decide(arena, .fetch, url, util.nowSeconds(r.io), .{ .scheduled = !known_host, .who = r.who, .outside = true });
     };
     const allowed = d.action == .allow or (known_host and d.action == .ask);
     const why = if (allowed and d.action == .ask) "a redirect on a host the request reached" else d.why;

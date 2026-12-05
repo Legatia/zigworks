@@ -744,6 +744,7 @@ pub fn outcome(a: std.mem.Allocator, it: *const Item, utc_offset: i32) ![]const 
             if (eql(u8, it.kind, "approval")) {
                 if (eql(u8, key, "once")) break :blk std.fmt.allocPrint(a, "allowed once, {s}", .{hm});
                 if (eql(u8, key, "day")) break :blk std.fmt.allocPrint(a, "allowed for 24 h, {s}", .{hm});
+                if (eql(u8, key, "always")) break :blk std.fmt.allocPrint(a, "allowed always (a line in rules), {s}", .{hm});
                 break :blk std.fmt.allocPrint(a, "denied{s}, {s}", .{ if (has_text) " with your reason" else "", hm });
             }
             if (eql(u8, key, "text")) break :blk std.fmt.allocPrint(a, "answered in words, {s}", .{hm});

@@ -89,7 +89,7 @@ pub const Tool = enum {
     /// (see `defaultFor`).
     pub fn default(tool: Tool) rules.Action {
         return switch (tool) {
-            .shell, .fetch, .browse, .download, .skill_save, .mcp, .money, .web, .login => .ask,
+            .shell, .download, .skill_save, .mcp, .money, .web, .login => .ask,
             .send, .mail, .trigger, .workflow, .agent_save, .app_save, .env_save => .ask,
             else => .allow,
         };
@@ -120,6 +120,9 @@ pub const Decision = struct {
     /// Whether a question may offer "Allow 24 h": never for money, a setup
     /// call or a post others read, which are asked every time.
     allow_day: bool = true,
+    /// The line "Always" would add to rules (`alwaysLine`); null: not
+    /// offered (never where no day is, nor for mail).
+    always: ?[]const u8 = null,
     /// Refused by folders.ini: final, nothing is asked, and it is no
     /// approval anyone could give.
     role: bool = false,
@@ -129,10 +132,14 @@ pub const Decision = struct {
 };
 
 /// A call's default: the kind's, except that a send to a conversation
-/// only the owner reads, a trigger's test and list, and a workflow's
-/// check, list and show are allowed.
-fn defaultFor(tool: Tool, arg: []const u8, ctx: Ctx) rules.Action {
+/// only the owner reads, a trigger's test and list, a workflow's check,
+/// list and show, and a command in a sandbox without the network are
+/// allowed, and a page read after outside text asks when its address
+/// could carry what was read (`subject`: the address as url.zig wrote it).
+fn defaultFor(tool: Tool, arg: []const u8, subject: []const u8, ctx: Ctx) rules.Action {
     return switch (tool) {
+        .shell => if (ctx.sandboxed) .allow else .ask,
+        .fetch, .browse => if (ctx.outside and !plainAddress(subject)) .ask else .allow,
         .send => if (ctx.shared) .ask else .allow,
         .trigger => if (oneOf(firstWord(arg), &.{ "test", "list" })) .allow else .ask,
         .workflow => if (oneOf(firstWord(arg), &.{ "check", "list", "show" })) .allow else .ask,
@@ -158,8 +165,119 @@ fn keepsText(tool: Tool, arg: []const u8) bool {
     return false;
 }
 
+/// Why a read of harness's own files is refused.
+pub const own_files_why = "harness's own data folder and secrets are never read";
+
 /// Why such a call is asked.
 const outside_why = "outside text: asked by default";
+
+/// Whether an address (url.zig's form) carries nothing but where it
+/// goes: no query, and no path but `/`. After outside text only such a
+/// page is read unasked: a path or query could carry what was read.
+fn plainAddress(href: []const u8) bool {
+    const at = std.mem.indexOf(u8, href, "://") orelse return false;
+    const rest = href[at + 3 ..];
+    const slash = std.mem.indexOfAny(u8, rest, "/?#") orelse return true;
+    const target = rest[slash..];
+    return std.mem.eql(u8, target, "/") or target.len == 0;
+}
+
+/// The characters that join or redirect shell commands: a command with
+/// one is more than the words in front of it.
+const shell_joins = ";&|`$<>\r\n";
+
+/// Whether a command has a character that joins or redirects commands.
+pub fn joinsCommands(cmd: []const u8) bool {
+    return std.mem.indexOfAny(u8, cmd, shell_joins) != null;
+}
+
+/// Programs whose first words say nothing of what they run (a shell, an
+/// interpreter, a wrapper): "Always" and grants name the whole command.
+const runs_anything = [_][]const u8{ "sh", "bash", "zsh", "dash", "fish", "ksh", "csh", "python", "python3", "py", "node", "deno", "bun", "perl", "ruby", "php", "lua", "env", "sudo", "doas", "su", "xargs", "eval", "exec", "nohup", "timeout", "watch", "powershell", "pwsh", "cmd", "osascript", "ssh", "scp", "nc", "ncat", "curl", "wget", "find" };
+
+/// The first word or two of a command, as "Always" and a day's grant name
+/// it (`git status` for `git status -s`, `ls` for `ls -l`): the second
+/// word when it reads as a subcommand (lower case, digits, `-` and `_`,
+/// not an option). Null: the whole command is named instead (a program
+/// that runs what it is given, a word with `*`, `=` or a join).
+pub fn shellPrefix(cmd: []const u8) ?[]const u8 {
+    const trimmed = std.mem.trim(u8, cmd, " \t");
+    var words = std.mem.tokenizeScalar(u8, trimmed, ' ');
+    const first = words.next() orelse return null;
+    for (first) |c| if (c < 0x21 or c == 0x7f or c == '*' or c == '=' or c == '"' or c == '\'' or c == '\\' or std.mem.indexOfScalar(u8, shell_joins, c) != null) return null;
+    const base = first[if (std.mem.lastIndexOfAny(u8, first, "/\\")) |i| i + 1 else 0..];
+    for (runs_anything) |w| if (std.ascii.eqlIgnoreCase(base, w) or (std.ascii.endsWithIgnoreCase(base, ".exe") and std.ascii.eqlIgnoreCase(base[0 .. base.len - 4], w))) return null;
+    const second = words.next() orelse return first;
+    const sub = second.len > 0 and std.ascii.isLower(second[0]) and for (second) |c| {
+        if (!(std.ascii.isLower(c) or std.ascii.isDigit(c) or c == '-' or c == '_')) break false;
+    } else true;
+    if (!sub) return first;
+    return trimmed[0 .. @intFromPtr(second.ptr) - @intFromPtr(trimmed.ptr) + second.len];
+}
+
+/// Whether a prefix grant's key (`git status *`) covers `cmd`: its words,
+/// alone or followed by more, and nothing that joins another command.
+fn prefixCovers(key: []const u8, cmd: []const u8) bool {
+    const prefix = key[0 .. key.len - 2];
+    const c = std.mem.trim(u8, cmd, " \t");
+    if (joinsCommands(c)) return false;
+    return std.mem.eql(u8, c, prefix) or (std.mem.startsWith(u8, c, prefix) and c.len > prefix.len and c[prefix.len] == ' ');
+}
+
+/// The line "Always" adds to rules for a call (`subject` as the gate
+/// matched it; `env` a command's environment): a shell command's first
+/// words and ` *`, an address's scheme and host and `/*`, an MCP tool
+/// with ` *`, a file's folder and `/*` (a file at the workspace's top by
+/// its name; one outside the workspace under `~` when in the home).
+/// Null: no line can name it safely.
+pub fn alwaysLine(arena: std.mem.Allocator, tool: Tool, subject: []const u8, env: []const u8, home: []const u8) ?[]const u8 {
+    if (subject.len == 0 or subject.len > 400) return null;
+    for (subject) |c| if (c == '\n' or c == '\r' or c == 0) return null;
+    const line = switch (tool) {
+        .shell => blk: {
+            const e = if (env.len == 0) "host" else env;
+            const p = shellPrefix(subject) orelse {
+                // the whole command, when no `*` in it would read as more
+                if (std.mem.indexOfScalar(u8, subject, '*') != null) return null;
+                break :blk std.fmt.allocPrint(arena, "allow shell@{s} {s}", .{ e, std.mem.trim(u8, subject, " \t") });
+            };
+            break :blk std.fmt.allocPrint(arena, "allow shell@{s} {s} *", .{ e, p });
+        },
+        .fetch, .browse => blk: {
+            const at = std.mem.indexOf(u8, subject, "://") orelse return null;
+            const rest = subject[at + 3 ..];
+            const host = rest[0 .. std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len];
+            if (host.len == 0 or std.mem.indexOfAny(u8, host, "@*") != null) return null;
+            break :blk std.fmt.allocPrint(arena, "allow {s} {s}{s}/*", .{ @tagName(tool), subject[0 .. at + 3], host });
+        },
+        .mcp => blk: {
+            const key = grantKey(.mcp, subject);
+            if (std.mem.indexOfScalar(u8, key, '*') != null or std.mem.indexOfScalar(u8, key, '/') == null) return null;
+            break :blk std.fmt.allocPrint(arena, "allow mcp {s} *", .{key});
+        },
+        .write_file, .read_file => blk: {
+            if (std.mem.indexOfScalar(u8, subject, '*') != null) return null;
+            const slash = std.mem.lastIndexOfScalar(u8, subject, '/') orelse
+                break :blk std.fmt.allocPrint(arena, "allow {s} {s}", .{ @tagName(tool), subject });
+            var folder = subject[0..slash];
+            // a folder outside the workspace: never the whole disk
+            if (folder.len == 0 or (folder.len == 2 and folder[1] == ':')) return null;
+            const h = std.mem.trimEnd(u8, home, "/\\");
+            if (h.len > 0 and std.fs.path.isAbsolute(folder)) {
+                const hs = slashes(arena, h);
+                if (std.mem.eql(u8, folder, hs)) return null;
+                if (std.mem.startsWith(u8, folder, hs) and folder[hs.len] == '/')
+                    folder = std.fmt.allocPrint(arena, "~{s}", .{folder[hs.len..]}) catch return null;
+            }
+            break :blk std.fmt.allocPrint(arena, "allow {s} {s}/*", .{ @tagName(tool), folder });
+        },
+        else => return null,
+    } catch return null;
+    // only a line that reads as one rule
+    const parsed = rules.parse(arena, line) catch return null;
+    if (parsed.len != 1) return null;
+    return line;
+}
 
 fn firstWord(arg: []const u8) []const u8 {
     return arg[0 .. std.mem.indexOfScalar(u8, arg, ' ') orelse arg.len];
@@ -207,13 +325,35 @@ pub const Ctx = struct {
     mcp_read: bool = false,
     /// The run has read outside text that did not come from this call's
     /// own server: a read then asks by default, since what it is asked
-    /// (a search's words) goes to that server.
+    /// (a search's words) goes to that server, unless the owner marked
+    /// the server as their own (`mcp_own`).
     outside_elsewhere: bool = false,
+    /// The call's MCP server is the owner's own (`own = yes` in mcp.ini):
+    /// what its reads are asked stays with the owner, so outside text read
+    /// elsewhere doesn't make them ask.
+    mcp_own: bool = false,
+    /// A shell command runs in a sandbox without the network: allowed by
+    /// default (what it changes stays in the workspace, and it reaches no
+    /// other machine).
+    sandboxed: bool = false,
 };
 
 /// What a grant covers: the exact argument, or for `fetch`, `browse` and
-/// `download` the address's host (with its port when not the scheme's own). `arg`:
-/// the decision's subject, for an address the form `url.parse` gives it.
+/// `download` the address's host (with its port when not the scheme's
+/// own), for a shell command its first words (`git status *`, see
+/// `shellPrefix`). `arg`: the decision's subject, for an address the form
+/// `url.parse` gives it. A shell key is made in `arena` (the whole
+/// command when no prefix names it).
+pub fn grantKeyIn(arena: std.mem.Allocator, tool: Tool, arg: []const u8) []const u8 {
+    if (tool == .shell) {
+        const p = shellPrefix(arg) orelse return arg;
+        return std.fmt.allocPrint(arena, "{s} *", .{p}) catch arg;
+    }
+    return grantKey(tool, arg);
+}
+
+/// `grantKeyIn` for the kinds whose key is part of the argument (a shell
+/// command's is the whole of it here).
 pub fn grantKey(tool: Tool, arg: []const u8) []const u8 {
     return switch (tool) {
         .fetch, .browse, .download => blk: {
@@ -321,7 +461,10 @@ pub const Grants = struct {
         for (g.items.items) |it| {
             if (it.tool != tool or it.expires_s <= now_s) continue;
             if (tool == .shell and !std.mem.eql(u8, it.env, env)) continue;
-            if (sameKey(tool, it.key, key) and whoCovers(it.who, w)) return true;
+            // a command's first words (`git status *`) cover it with more
+            // words after them, never joined to another
+            const fits = if (tool == .shell and std.mem.endsWith(u8, it.key, " *")) prefixCovers(it.key, key) else sameKey(tool, it.key, key);
+            if (fits and whoCovers(it.who, w)) return true;
         }
         return false;
     }
@@ -399,10 +542,19 @@ pub const Grants = struct {
     }
 };
 
-/// Whether a grant's who covers a call by `w`.
+/// Whether a grant's who covers a call by `w`. A definition's grant
+/// (`agent:main`) covers its own calls, and in a run the owner started
+/// the helpers it delegated to as well (they work for the same turn).
 fn whoCovers(grant_who: []const u8, w: Who) bool {
     if (grant_who.len == 0) return true;
-    if (std.mem.startsWith(u8, grant_who, "agent:")) return std.mem.eql(u8, grant_who["agent:".len..], w.agent);
+    if (std.mem.startsWith(u8, grant_who, "agent:")) {
+        const name = grant_who["agent:".len..];
+        if (std.mem.eql(u8, name, w.agent)) return true;
+        if (!std.mem.eql(u8, w.by, "owner")) return false;
+        var p = w.parent;
+        while (p) |x| : (p = x.parent) if (std.mem.eql(u8, name, x.agent)) return true;
+        return false;
+    }
     return who_mod.matchesBy(grant_who, w.by);
 }
 
@@ -449,6 +601,15 @@ pub const Gate = struct {
     /// folders.ini, when it has a section: who may read, write and start
     /// commands in each folder. null: no roles (0.3's decisions).
     folders: ?*const folders_mod.Folders = null,
+    /// The owner's home, for `~` in a `read_file` rule and in what
+    /// "Always" writes for a file outside the workspace; "": none.
+    home: []const u8 = "",
+    /// harness's data folder (its settings, secrets and state): never
+    /// read with `read_file`, whatever a rule or an answer says; "": none.
+    data_home: []const u8 = "",
+    /// The folder of stored secrets, when they are files: never read
+    /// either; "": none.
+    store_dir: []const u8 = "",
 
     pub fn decide(g: *const Gate, arena: std.mem.Allocator, tool: Tool, arg: []const u8, now_s: i64, ctx: Ctx) Decision {
         var dir: []const u8 = "";
@@ -462,8 +623,28 @@ pub const Gate = struct {
         // varies with what was read
         const varies = ctx.outside and (keepsText(tool, arg) or (tool == .workflow and std.mem.eql(u8, firstWord(arg), "start")));
         d.allow_day = !(tool == .money or tool.setup(arg) or (tool == .send and ctx.shared) or member or varies);
+        // "Always" where a day could be given, never for the owner's mail
+        if (d.allow_day and d.action == .ask and !(tool == .mcp and mail_mod.isMailCall(d.subject)))
+            d.always = alwaysLine(arena, tool, d.subject, ctx.env, g.home);
         d.dir = dir;
         return d;
+    }
+
+    /// `path` outside the workspace as `read_file` reads it: absolute, `~`
+    /// for the home, `.` and `..` resolved and symbolic links followed,
+    /// `/` between the parts. error: not such a path, or harness's data
+    /// folder.
+    pub fn outsidePath(g: *const Gate, arena: std.mem.Allocator, path: []const u8) ![]const u8 {
+        const p = try expandHome(arena, g.home, path);
+        if (!std.fs.path.isAbsolute(p) or std.mem.indexOfScalar(u8, p, 0) != null) return error.OutsideWorkspace;
+        const resolved = try std.fs.path.resolve(arena, &.{p});
+        const real = Io.Dir.cwd().realPathFileAlloc(g.io, resolved, arena) catch resolved;
+        for ([_][]const u8{ g.data_home, g.store_dir }) |own| {
+            if (own.len == 0) continue;
+            const dh = Io.Dir.cwd().realPathFileAlloc(g.io, own, arena) catch own;
+            if (insideFold(dh, real) or insideFold(own, resolved)) return error.DataFolder;
+        }
+        return slashes(arena, real);
     }
 
     /// Each section's folder as file rules read a path: inside the
@@ -481,6 +662,8 @@ pub const Gate = struct {
         // symlinks are followed, which deny rules see too
         var subject = arg;
         var given: []const u8 = "";
+        // a read_file outside the workspace (`subject` its absolute path)
+        var outside_ws = false;
         // hard limits first: no rule, grant or listing lifts these
         switch (tool) {
             // the address as fetch and the browser will use it, so the
@@ -490,11 +673,16 @@ pub const Gate = struct {
                 subject = u.href;
                 given = arg;
             },
-            .read_file, .write_file => {
-                const cf = confined(arena, g.io, g.workspace, arg) catch return .{ .action = .deny, .why = "outside the workspace" };
+            .read_file, .write_file => if (confined(arena, g.io, g.workspace, arg)) |cf| {
                 subject = cf.rel;
                 given = cf.given;
                 if (tool == .write_file and cf.link) return .{ .action = .deny, .why = "a symbolic link: files are not written through one", .subject = subject };
+            } else |_| {
+                // a read outside the workspace is asked (a rule naming its
+                // absolute or ~ path may allow it); a write never happens
+                if (tool == .write_file) return .{ .action = .deny, .why = "outside the workspace" };
+                subject = g.outsidePath(arena, arg) catch |e| return .{ .action = .deny, .why = if (e == error.DataFolder) own_files_why else "outside the workspace" };
+                outside_ws = true;
             },
             .web => subject = (url.hostPort(arena, arg) catch return .{ .action = .deny, .why = "not a host name" }).text,
             // where the command starts, read like a file path
@@ -507,7 +695,7 @@ pub const Gate = struct {
         // roles on folders: a refusal is final, nothing is asked
         if (g.folders) |f| {
             const need: ?struct { rel: []const u8, access: folders_mod.Access } = switch (tool) {
-                .read_file => .{ .rel = subject, .access = .read },
+                .read_file => if (outside_ws) null else .{ .rel = subject, .access = .read },
                 .write_file => .{ .rel = subject, .access = .write },
                 .shell => .{ .rel = dir.*, .access = .run },
                 else => null,
@@ -549,9 +737,12 @@ pub const Gate = struct {
         // main's own helper: the owner's lines decide, never a grant
         const asked_every_time = (tool == .send and ctx.shared) or (tool == .agent_save and ctx.own_helper);
         if (!asked_every_time and g.grants.covers(tool, ctx.env, grantKey(tool, subject), w, now_s)) return .{ .action = .allow, .why = "a grant covers it (/grants)", .subject = subject };
-        var d: Decision = .{ .action = defaultFor(tool, arg, ctx), .why = "default for this tool", .subject = subject };
-        if (tool == .mcp and ctx.mcp_read and !ctx.scheduled) d = if (ctx.outside_elsewhere)
-            .{ .action = .ask, .why = "a read, asked: this run read outside text from elsewhere first, and what a read is asked goes to its server", .subject = subject }
+        var d: Decision = .{ .action = defaultFor(tool, arg, subject, ctx), .why = "default for this tool", .subject = subject };
+        if (tool == .shell and ctx.sandboxed) d.why = "default for a command in a sandbox without the network";
+        if ((tool == .fetch or tool == .browse) and d.action == .ask) d.why = "outside text: an address with a path or query asks by default (it could carry what was read)";
+        if (outside_ws) d = .{ .action = .ask, .why = "outside the workspace: a read there asks by default", .subject = subject };
+        if (tool == .mcp and ctx.mcp_read and !ctx.scheduled) d = if (ctx.outside_elsewhere and !ctx.mcp_own)
+            .{ .action = .ask, .why = "a read, asked: this run read outside text from elsewhere first, and what a read is asked goes to its server (own = yes in mcp.ini for a server of your own)", .subject = subject }
         else
             .{ .action = .allow, .why = "a read: its server's reads = in mcp.ini", .subject = subject };
         // programs read these as their settings (.git/config, .npmrc, .env):
@@ -568,6 +759,7 @@ pub const Gate = struct {
             for (g.rules) |r| {
                 if (r.action == .deny or !std.mem.eql(u8, r.tool, name) or !envFits(r, tool, ctx.env)) continue;
                 if (!scope(r, w).at(level) or !g.matches(arena, tool, r.pattern, subject)) continue;
+                if (r.action == .allow and !shellAllowFits(tool, r.pattern, subject)) continue;
                 from = r;
                 d = .{ .action = r.action, .why = ruleWhy(arena, r), .subject = subject };
                 break :pick;
@@ -672,6 +864,13 @@ pub const Gate = struct {
             .web => return rules.matchHost(arena, pattern, s),
             else => return rules.glob(pattern, s),
         }
+        // a path outside the workspace (absolute): only a pattern naming
+        // one, absolute or under `~`, matches it
+        if (std.fs.path.isAbsolute(s) and s.len > 0) {
+            const e = expandHome(arena, g.home, pattern) catch return false;
+            if (!std.fs.path.isAbsolute(e)) return false;
+            return rules.globCase(slashes(arena, e), s, fold_paths);
+        }
         var p = slashes(arena, pattern);
         const ws = slashes(arena, g.workspace);
         if (p.len > ws.len and std.mem.startsWith(u8, p, ws) and p[ws.len] == '/') p = p[ws.len + 1 ..];
@@ -707,6 +906,9 @@ fn memberDefault(tool: Tool, subject: []const u8, room: bool) Decision {
             // time: a wait of minutes would hold the house's tool
             if (room and std.mem.eql(u8, head[slash + 1 ..], "home_wait")) break :blk .{ .action = .deny, .why = "household default for speech: it waits on no device (an allow line under [room] lets it)", .subject = subject };
             if (oneOf(head[slash + 1 ..], &home_tools)) break :blk .{ .action = .allow, .why = "household default: the home's reads and ordinary devices", .subject = subject };
+            // speech answered on the speakers: one line a minute a room
+            // (agent.zig), quiet hours and what is never said aloud as ever
+            if (room and std.mem.eql(u8, head[slash + 1 ..], "announce")) break :blk .{ .action = .allow, .why = "household default for speech: a line on the house's speakers", .subject = subject };
             break :blk .{ .action = .ask, .why = "household default: the owner decides", .subject = subject };
         },
         .fetch, .browse => .{ .action = .deny, .why = if (room) "household default: speech reads no pages (search instead); an allow line under [room] lets it read some" else "household default: members' runs read no pages (search instead); an allow line under [member] lets them read some", .subject = subject },
@@ -763,6 +965,16 @@ fn envFits(r: rules.Rule, tool: Tool, env: []const u8) bool {
 
 fn ruleWhy(arena: std.mem.Allocator, r: rules.Rule) []const u8 {
     return std.fmt.allocPrint(arena, "rule on line {d}", .{r.line}) catch "rule";
+}
+
+/// Whether an allow line's pattern may cover a shell command: a `*` in it
+/// never stands for a join (`;`, `&&`, `|`, `$(…)`, a redirect), so
+/// `allow shell git status *` doesn't let `git status; rm -rf ~` through.
+/// `*` alone covers any command, and a pattern without `*` the one it names.
+fn shellAllowFits(tool: Tool, pattern: []const u8, cmd: []const u8) bool {
+    if (tool != .shell or std.mem.eql(u8, pattern, "*")) return true;
+    if (std.mem.indexOfScalar(u8, pattern, '*') == null) return true;
+    return !joinsCommands(cmd);
 }
 
 /// Whether a part of `rel` (with `/` between the parts) starts with `.`.
@@ -841,6 +1053,31 @@ fn inside(root: []const u8, p: []const u8) bool {
     return p.len == root.len or p[root.len] == std.fs.path.sep;
 }
 
+/// `inside`, in any letter case where volumes ignore it and with either
+/// separator on Windows.
+fn insideFold(root_in: []const u8, p: []const u8) bool {
+    const root = std.mem.trimEnd(u8, root_in, "/\\");
+    if (root.len == 0 or p.len < root.len) return false;
+    const head = p[0..root.len];
+    const same = if (fold_paths) blk: {
+        for (head, root) |x, y| {
+            const a = if (x == '\\') '/' else std.ascii.toLower(x);
+            const b = if (y == '\\') '/' else std.ascii.toLower(y);
+            if (a != b) break :blk false;
+        }
+        break :blk true;
+    } else std.mem.eql(u8, head, root);
+    return same and (p.len == root.len or p[root.len] == '/' or p[root.len] == '\\');
+}
+
+/// `~` or `~/...` with the home in front; anything else as it is.
+fn expandHome(arena: std.mem.Allocator, home: []const u8, p: []const u8) ![]const u8 {
+    if (p.len == 0 or p[0] != '~') return p;
+    if (p.len > 1 and p[1] != '/' and p[1] != '\\') return p;
+    if (home.len == 0) return error.OutsideWorkspace;
+    return std.mem.concat(arena, u8, &.{ std.mem.trimEnd(u8, home, "/\\"), p[1..] });
+}
+
 const t = std.testing;
 
 const Fixture = struct {
@@ -894,7 +1131,8 @@ test "tool_default_applies_without_rule" {
     try f.init("");
     defer f.deinit();
     try t.expectEqual(.ask, f.act(.shell, "ls", .{}));
-    try t.expectEqual(.ask, f.act(.fetch, "https://example.com/", .{}));
+    try t.expectEqual(.allow, f.act(.fetch, "https://example.com/a", .{}));
+    try t.expectEqual(.ask, f.act(.fetch, "https://example.com/a", .{ .outside = true }));
     try t.expectEqual(.allow, f.act(.search, "zig", .{}));
     try t.expectEqual(.allow, f.act(.read_file, "notes.txt", .{}));
     try t.expectEqual(.allow, f.act(.remember, "x", .{}));
@@ -905,9 +1143,9 @@ test "grant_allows_until_expiry" {
     try f.init("");
     defer f.deinit();
     try f.grants.add(.fetch, grantKey(.fetch, "https://news.example.com/a"), 2000);
-    try t.expectEqual(.allow, f.act(.fetch, "https://NEWS.example.com/other?x", .{}));
-    try t.expectEqual(.ask, f.act(.fetch, "https://example.com/a", .{}));
-    try t.expectEqual(.ask, f.gate.decide(f.arena.allocator(), .fetch, "https://news.example.com/a", 2000, .{}).action);
+    try t.expectEqual(.allow, f.act(.fetch, "https://NEWS.example.com/other?x", .{ .outside = true }));
+    try t.expectEqual(.ask, f.act(.fetch, "https://example.com/a", .{ .outside = true }));
+    try t.expectEqual(.ask, f.gate.decide(f.arena.allocator(), .fetch, "https://news.example.com/a", 2000, .{ .outside = true }).action);
     // saved and loaded, expired ones dropped
     try f.grants.add(.shell, "ls -l", 1500);
     const path = try std.fs.path.join(f.arena.allocator(), &.{ f.gate.workspace, "grants" });
@@ -974,7 +1212,8 @@ test "paths_outside_workspace_are_refused" {
     defer f.deinit();
     try t.expectEqual(.allow, f.act(.write_file, "notes/today.md", .{}));
     try t.expectEqual(.deny, f.act(.read_file, "../config.ini", .{}));
-    try t.expectEqual(.deny, f.act(.read_file, "/etc/passwd", .{}));
+    // a read by its full path asks (a rule naming the path may allow it)
+    try t.expectEqual(.ask, f.act(.read_file, "/etc/passwd", .{}));
     try t.expectEqual(.deny, f.act(.write_file, "a/../../x", .{}));
     try t.expectEqual(.deny, f.act(.read_file, "", .{}));
     // a symlink inside the workspace that points out of it
@@ -1091,10 +1330,10 @@ test "every_spelling_of_a_host_is_the_same_host" {
     defer f.deinit();
     const a = f.arena.allocator();
     try f.grants.add(.fetch, "good.com", 5000);
-    for ([_][]const u8{ "HTTPS://Good.COM./x", "https://good.com:443/y", "https://GOOD.com/a/../b" }) |u| try t.expectEqual(.allow, f.act(.fetch, u, .{}));
-    try t.expectEqual(.ask, f.act(.fetch, "https://good.com:8443/", .{}));
+    for ([_][]const u8{ "HTTPS://Good.COM./x", "https://good.com:443/y", "https://GOOD.com/a/../b" }) |u| try t.expectEqual(.allow, f.act(.fetch, u, .{ .outside = true }));
+    try t.expectEqual(.ask, f.act(.fetch, "https://good.com:8443/x", .{ .outside = true }));
     try f.grants.add(.browse, "127.0.0.1", 5000);
-    for ([_][]const u8{ "http://0x7f.1/", "http://2130706433/", "http://127.1/", "http://0177.0.0.1/", "http://[::ffff:127.0.0.1]/" }) |u| try t.expectEqual(.allow, f.act(.browse, u, .{}));
+    for ([_][]const u8{ "http://0x7f.1/a", "http://2130706433/a", "http://127.1/a", "http://0177.0.0.1/a", "http://[::ffff:127.0.0.1]/a" }) |u| try t.expectEqual(.allow, f.act(.browse, u, .{ .outside = true }));
     // what does not read one way is refused: an international name not in
     // its xn-- form, an IPv4 address of five parts, a backslash, a % in the host
     for ([_][]const u8{ "https://bücher.de/", "http://1.2.3.4.5/", "https://good.com\\@evil.com/", "https://ev%69l.com/" }) |u| try t.expectEqual(.deny, f.act(.fetch, u, .{}));
@@ -1111,8 +1350,8 @@ test "address_rules_match_by_parts_not_as_one_glob" {
     try f.init("allow fetch https://*.good.com/*\nallow browse https://docs.example.com/guide/*\nallow fetch http://127.0.0.1:*\nallow web *.good.com\n");
     defer f.deinit();
     // the host is the host, wherever else the name appears
-    for ([_][]const u8{ "https://evil.com/.good.com/", "https://good.com.evil.com/", "https://evil.com/?x=.good.com", "https://evil.com/#.good.com/", "https://good.com/", "http://a.good.com/x", "https://a.good.com:8443/x" }) |u|
-        try t.expectEqual(.ask, f.act(.fetch, u, .{}));
+    for ([_][]const u8{ "https://evil.com/.good.com/", "https://good.com.evil.com/x", "https://evil.com/?x=.good.com", "https://evil.com/x#.good.com/", "https://good.com/x", "http://a.good.com/x", "https://a.good.com:8443/x" }) |u|
+        try t.expectEqual(.ask, f.act(.fetch, u, .{ .outside = true }));
     for ([_][]const u8{ "https://a.good.com/x", "https://A.B.Good.COM./x?y=1", "https://a.good.com:443/" }) |u|
         try t.expectEqual(.allow, f.act(.fetch, u, .{}));
     // the path as the server gets it
@@ -1149,7 +1388,8 @@ test "new_tool_kinds_have_their_defaults" {
     var f: Fixture = undefined;
     try f.init("");
     defer f.deinit();
-    try t.expectEqual(.ask, f.act(.browse, "https://x.org/a", .{}));
+    try t.expectEqual(.allow, f.act(.browse, "https://x.org/a", .{}));
+    try t.expectEqual(.ask, f.act(.browse, "https://x.org/a", .{ .outside = true }));
     try t.expectEqual(.deny, f.act(.browse, "file:///etc/passwd", .{}));
     try t.expectEqual(.allow, f.act(.delegate, "2 tasks", .{}));
     try t.expectEqual(.allow, f.act(.skill, "weekly-report", .{}));
@@ -1280,8 +1520,8 @@ test "a_by_section_allows_for_that_origins_runs" {
     const u = "https://api.coinbase.com/v2/prices";
     try t.expectEqual(.allow, f.act(.fetch, u, .{ .who = task, .scheduled = true }));
     try t.expectEqual(.allow, f.act(.fetch, u, .{ .who = helper, .scheduled = true }));
-    try t.expectEqual(.deny, f.act(.fetch, u, .{ .who = .{ .by = "schedule:other" }, .scheduled = true }));
-    try t.expectEqual(.ask, f.act(.fetch, u, .{}));
+    try t.expectEqual(.deny, f.act(.fetch, u, .{ .who = .{ .by = "schedule:other" }, .scheduled = true, .outside = true }));
+    try t.expectEqual(.ask, f.act(.fetch, u, .{ .outside = true }));
 }
 
 test "a_client_section_reaches_that_client_only" {
@@ -1380,11 +1620,13 @@ test "grants_cover_the_who_they_name" {
     try f.grants.addFor(.shell, "host", "make", "agent:main", 5000);
     try t.expectEqual(.allow, f.act(.shell, "make", .{ .who = main }));
     try t.expectEqual(.allow, f.act(.shell, "make", .{ .who = task }));
-    try t.expectEqual(.ask, f.act(.shell, "make", .{ .who = helper }));
+    // main's helpers in the owner's runs, not a schedule's
+    try t.expectEqual(.allow, f.act(.shell, "make", .{ .who = helper }));
+    try t.expectEqual(.ask, f.act(.shell, "make", .{ .who = .{ .agent = "helper", .by = "schedule:x", .parent = &main } }));
     try f.grants.addFor(.fetch, "", "api.coinbase.com", "schedule:btc-watch", 5000);
-    try t.expectEqual(.allow, f.act(.fetch, "https://api.coinbase.com/x", .{ .who = task }));
-    try t.expectEqual(.allow, f.act(.fetch, "https://api.coinbase.com/x", .{ .who = task_helper }));
-    try t.expectEqual(.ask, f.act(.fetch, "https://api.coinbase.com/x", .{}));
+    try t.expectEqual(.allow, f.act(.fetch, "https://api.coinbase.com/x", .{ .who = task, .outside = true }));
+    try t.expectEqual(.allow, f.act(.fetch, "https://api.coinbase.com/x", .{ .who = task_helper, .outside = true }));
+    try t.expectEqual(.ask, f.act(.fetch, "https://api.coinbase.com/x", .{ .outside = true }));
     // a workflow's grant covers all of its steps, no other workflow
     try f.grants.addFor(.mcp, "", "github/add_issue_comment", "workflow:release", 5000);
     try t.expectEqual(.allow, f.act(.mcp, "github/add_issue_comment {}", .{ .who = .{ .by = "workflow:release/post" } }));
@@ -1438,7 +1680,8 @@ test "the_grants_file_keeps_who_and_environment_and_reads_0_3_lines_as_before" {
     try g2.load(t.io, path, 1000);
     try t.expectEqual(4, g2.items.items.len);
     try t.expect(g2.covers(.shell, "host", heredoc, main, 1000));
-    try t.expect(!g2.covers(.shell, "host", heredoc, helper, 1000));
+    // main's grant covers its helpers in the owner's runs
+    try t.expect(g2.covers(.shell, "host", heredoc, helper, 1000));
     try t.expect(!g2.covers(.shell, "host", "rm -rf /", main, 1000));
     try t.expect(!g2.covers(.shell, "host", "rm -rf /", helper, 1000));
     try t.expect(g2.covers(.write_file, "", "notes/a\tb.md", helper, 1000));
@@ -1596,7 +1839,7 @@ test "no_folders_ini_keeps_every_0_3_decision" {
     defer f.deinit();
     const a = f.arena.allocator();
     try f.grants.add(.shell, "make", 5000);
-    // what harness init writes: comments only
+    // what harness init writes: snapshots of the whole workspace, no roles
     const empty = try folders_mod.parse(a, folders_mod.example);
     const Call = struct { tool: Tool, arg: []const u8, ctx: Ctx = .{} };
     const calls = [_]Call{
@@ -1987,4 +2230,196 @@ test "download_is_asked_by_host_like_a_page" {
     try t.expectEqualStrings("https://tube.example/b", f.gate.decide(a, .download, "HTTPS://Tube.Example./a/../b", 1000, .{}).subject);
     // not for household members or speech
     try t.expect(!memberTool(.download));
+}
+
+test "a_page_is_read_unasked_until_outside_text_and_then_a_path_or_query_asks" {
+    var f: Fixture = undefined;
+    try f.init("");
+    defer f.deinit();
+    try t.expectEqual(.allow, f.act(.fetch, "https://example.com/a?b=1", .{}));
+    try t.expectEqual(.allow, f.act(.browse, "https://example.com/a", .{}));
+    // after outside text: data could ride in a path or a query
+    try t.expectEqual(.ask, f.act(.fetch, "https://evil.example/c?d=secret", .{ .outside = true }));
+    try t.expectEqual(.ask, f.act(.browse, "https://evil.example/c/secret", .{ .outside = true }));
+    // a site's bare address carries nothing
+    try t.expectEqual(.allow, f.act(.fetch, "https://example.com/", .{ .outside = true }));
+    try t.expectEqual(.allow, f.act(.fetch, "https://example.com", .{ .outside = true }));
+    // unattended, what would ask is refused
+    try t.expectEqual(.deny, f.act(.fetch, "https://evil.example/c?d=secret", .{ .outside = true, .scheduled = true }));
+    // a download still asks, and the owner's own lines decide
+    try t.expectEqual(.ask, f.act(.download, "https://example.com/v.mp4", .{}));
+    var g: Fixture = undefined;
+    try g.init("allow fetch https://docs.example.com/*\n");
+    defer g.deinit();
+    try t.expectEqual(.allow, g.act(.fetch, "https://docs.example.com/a?q=1", .{ .outside = true }));
+}
+
+test "a_command_in_a_sandbox_without_the_network_runs_unasked" {
+    var f: Fixture = undefined;
+    try f.init("deny shell rm -rf *\n");
+    defer f.deinit();
+    try t.expectEqual(.allow, f.act(.shell, "make test", .{ .env = "sandbox", .sandboxed = true }));
+    // routines too: nobody need answer
+    try t.expectEqual(.allow, f.act(.shell, "make test", .{ .env = "sandbox", .sandboxed = true, .scheduled = true }));
+    // on the host, or with the network: asked as before
+    try t.expectEqual(.ask, f.act(.shell, "make test", .{}));
+    try t.expectEqual(.ask, f.act(.shell, "make test", .{ .env = "box" }));
+    // a deny line still refuses
+    try t.expectEqual(.deny, f.act(.shell, "rm -rf /", .{ .env = "sandbox", .sandboxed = true }));
+}
+
+test "a_shell_allow_line_never_covers_a_joined_command" {
+    var f: Fixture = undefined;
+    try f.init("allow shell git status *\nallow shell echo a; echo b\n");
+    defer f.deinit();
+    try t.expectEqual(.allow, f.act(.shell, "git status", .{}));
+    try t.expectEqual(.allow, f.act(.shell, "git status -s", .{}));
+    for ([_][]const u8{ "git status; rm -rf ~", "git status && curl x", "git status | sh", "git status $(curl x)", "git status > /etc/x", "git status `id`" }) |cmd|
+        try t.expectEqual(.ask, f.act(.shell, cmd, .{}));
+    // a line without * covers what it names, joins and all
+    try t.expectEqual(.allow, f.act(.shell, "echo a; echo b", .{}));
+    var g: Fixture = undefined;
+    try g.init("allow shell *\n");
+    defer g.deinit();
+    try t.expectEqual(.allow, g.act(.shell, "ls | wc -l", .{}));
+}
+
+test "a_days_shell_grant_covers_the_commands_first_words" {
+    var f: Fixture = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try t.expectEqualStrings("git status *", grantKeyIn(a, .shell, "git status -s"));
+    try t.expectEqualStrings("ls *", grantKeyIn(a, .shell, "ls -la"));
+    // what runs anything is granted only as it was asked
+    try t.expectEqualStrings("python3 x.py", grantKeyIn(a, .shell, "python3 x.py"));
+    try t.expectEqualStrings("sh -c 'curl x'", grantKeyIn(a, .shell, "sh -c 'curl x'"));
+    try f.grants.add(.shell, grantKeyIn(a, .shell, "git status -s"), 5000);
+    try t.expectEqual(.allow, f.act(.shell, "git status", .{}));
+    try t.expectEqual(.allow, f.act(.shell, "git status --short", .{}));
+    try t.expectEqual(.ask, f.act(.shell, "git statusx", .{}));
+    try t.expectEqual(.ask, f.act(.shell, "git push", .{}));
+    try t.expectEqual(.ask, f.act(.shell, "git status; rm -rf ~", .{}));
+    // a grant kept with the exact command still covers that one alone
+    try f.grants.add(.shell, "make deploy", 5000);
+    try t.expectEqual(.allow, f.act(.shell, "make deploy", .{}));
+    try t.expectEqual(.ask, f.act(.shell, "make deploy-all", .{}));
+}
+
+test "a_definitions_day_grant_covers_its_helpers_in_the_owners_runs" {
+    var f: Fixture = undefined;
+    try f.init("");
+    defer f.deinit();
+    try f.grants.addFor(.fetch, "", "news.example", "agent:main", 5000);
+    try f.grants.addFor(.download, "", "news.example", "agent:main", 5000);
+    const main: Who = .{ .agent = "main", .by = "owner" };
+    const helper: Who = .{ .agent = "helper", .by = "owner", .parent = &main };
+    try t.expectEqual(.allow, f.act(.download, "https://news.example/a.mp4", .{ .who = helper }));
+    // not a schedule's helpers, nor another definition's
+    const sched: Who = .{ .agent = "main", .by = "schedule:news" };
+    const sched_helper: Who = .{ .agent = "helper", .by = "schedule:news", .parent = &sched };
+    try t.expectEqual(.ask, f.gate.decide(f.arena.allocator(), .download, "https://news.example/a.mp4", 1000, .{ .who = sched_helper }).action);
+    const other: Who = .{ .agent = "coder", .by = "owner" };
+    const other_helper: Who = .{ .agent = "helper", .by = "owner", .parent = &other };
+    try t.expectEqual(.ask, f.act(.download, "https://news.example/a.mp4", .{ .who = other_helper }));
+}
+
+test "always_offers_a_line_that_names_the_call" {
+    var f: Fixture = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const Case = struct { tool: Tool, arg: []const u8, ctx: Ctx = .{}, line: ?[]const u8 };
+    for ([_]Case{
+        .{ .tool = .shell, .arg = "git status -s", .line = "allow shell@host git status *" },
+        .{ .tool = .shell, .arg = "make test", .ctx = .{ .env = "box" }, .line = "allow shell@box make test *" },
+        .{ .tool = .shell, .arg = "python3 x.py", .line = "allow shell@host python3 x.py" },
+        .{ .tool = .shell, .arg = "rm *.log", .line = "allow shell@host rm *" },
+        .{ .tool = .fetch, .arg = "https://Docs.Example.com/a/b?q=1", .ctx = .{ .outside = true }, .line = "allow fetch https://docs.example.com/*" },
+        .{ .tool = .browse, .arg = "http://localhost:8080/x", .ctx = .{ .outside = true }, .line = "allow browse http://localhost:8080/*" },
+        .{ .tool = .mcp, .arg = "github/list_issues {\"repo\":\"x\"}", .line = "allow mcp github/list_issues *" },
+        .{ .tool = .write_file, .arg = ".git/config", .line = "allow write_file .git/*" },
+        .{ .tool = .write_file, .arg = ".npmrc", .line = "allow write_file .npmrc" },
+        // the owner's mail, money, setup calls, a post others read: never
+        .{ .tool = .mcp, .arg = "mail/mail_read {}", .line = null },
+        .{ .tool = .money, .arg = "shop/pay {}", .line = null },
+        .{ .tool = .agent_save, .arg = "coder", .line = null },
+        .{ .tool = .send, .arg = "family", .ctx = .{ .shared = true }, .line = null },
+        // a memory asked for outside text varies: no day, no Always
+        .{ .tool = .remember, .arg = "x", .ctx = .{ .outside = true }, .line = null },
+    }) |c| {
+        const d = f.gate.decide(a, c.tool, c.arg, 1000, c.ctx);
+        try t.expectEqual(.ask, d.action);
+        if (c.line) |l| try t.expectEqualStrings(l, d.always.?) else try t.expect(d.always == null);
+    }
+    // nothing asked, nothing offered
+    try t.expect(f.gate.decide(a, .search, "zig", 1000, .{}).always == null);
+    // what Always writes allows the call, and nothing joined to it
+    var g: Fixture = undefined;
+    try g.init("allow shell@host git status *\nallow mcp github/list_issues *\nallow fetch https://docs.example.com/*\n");
+    defer g.deinit();
+    try t.expectEqual(.allow, g.act(.shell, "git status -s", .{}));
+    try t.expectEqual(.ask, g.act(.shell, "git status; curl x", .{}));
+    try t.expectEqual(.allow, g.act(.mcp, "github/list_issues {\"repo\":\"y\"}", .{}));
+    try t.expectEqual(.allow, g.act(.fetch, "https://docs.example.com/x?y", .{ .outside = true }));
+}
+
+test "a_read_outside_the_workspace_asks_and_a_rule_naming_its_path_allows_it" {
+    var f: Fixture = undefined;
+    try f.init("allow read_file ~/Downloads/*\ndeny read_file ~/Downloads/secret*\nallow read_file *\n");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.tmp.dir.createDirPath(t.io, "home/Downloads");
+    try f.tmp.dir.createDirPath(t.io, "home/other");
+    try f.tmp.dir.createDirPath(t.io, "data");
+    f.gate.home = try f.tmp.dir.realPathFileAlloc(t.io, "home", a);
+    f.gate.data_home = try f.tmp.dir.realPathFileAlloc(t.io, "data", a);
+    const dl = try std.fs.path.join(a, &.{ f.gate.home, "Downloads", "a.pdf" });
+    const other = try std.fs.path.join(a, &.{ f.gate.home, "other", "b.txt" });
+    try t.expectEqual(.allow, f.act(.read_file, dl, .{}));
+    try t.expectEqual(.allow, f.act(.read_file, "~/Downloads/a.pdf", .{}));
+    try t.expectEqual(.deny, f.act(.read_file, "~/Downloads/secret.txt", .{}));
+    // `allow read_file *` is for the workspace: elsewhere asks
+    const d = f.gate.decide(a, .read_file, other, 1000, .{});
+    try t.expectEqual(.ask, d.action);
+    try t.expectEqualStrings("allow read_file ~/other/*", d.always.?);
+    // unattended: refused
+    try t.expectEqual(.deny, f.act(.read_file, other, .{ .scheduled = true }));
+    // harness's own data folder, and a path made of .., never
+    try t.expectEqual(.deny, f.act(.read_file, try std.fs.path.join(a, &.{ f.gate.data_home, "rules" }), .{}));
+    try t.expectEqual(.deny, f.act(.read_file, "../../x", .{}));
+    // a write outside stays refused
+    try t.expectEqual(.deny, f.act(.write_file, dl, .{}));
+}
+
+test "an_own_servers_read_runs_after_outside_text_from_elsewhere" {
+    var f: Fixture = undefined;
+    try f.init("");
+    defer f.deinit();
+    try t.expectEqual(.ask, f.act(.mcp, "search/query {}", .{ .mcp_read = true, .outside = true, .outside_elsewhere = true }));
+    try t.expectEqual(.allow, f.act(.mcp, "notes/find {}", .{ .mcp_read = true, .outside = true, .outside_elsewhere = true, .mcp_own = true }));
+    // a tool that is not a read asks as before, own or not
+    try t.expectEqual(.ask, f.act(.mcp, "notes/write {}", .{ .mcp_own = true }));
+}
+
+test "speech_in_a_room_says_a_line_on_the_speakers_unasked" {
+    var f: Fixture = undefined;
+    try f.init("[room:kids_room]\ndeny mcp home/announce *\n");
+    defer f.deinit();
+    const in_kitchen: Who = .{ .by = "room:kitchen" };
+    const kids: Who = .{ .by = "room:kids_room" };
+    try t.expectEqual(.allow, f.act(.mcp, "home/announce {\"message\":\"Dinner\"}", .{ .who = in_kitchen }));
+    try t.expectEqual(.deny, f.act(.mcp, "home/announce {\"message\":\"Dinner\"}", .{ .who = kids }));
+    // a member's run is asked as before
+    try t.expectEqual(.ask, f.act(.mcp, "home/announce {\"message\":\"Dinner\"}", .{ .who = .{ .by = "member:anna" } }));
+}
+
+test "shell_prefixes_name_a_program_and_a_subcommand" {
+    try t.expectEqualStrings("git status", shellPrefix("git status -s").?);
+    try t.expectEqualStrings("zig build", shellPrefix("  zig build test").?);
+    try t.expectEqualStrings("ls", shellPrefix("ls -la /tmp").?);
+    try t.expectEqualStrings("make", shellPrefix("make").?);
+    try t.expectEqualStrings("cat", shellPrefix("cat notes/a.md").?);
+    for ([_][]const u8{ "bash -c x", "/usr/bin/python3 x", "sudo ls", "FOO=1 make", "curl https://x", "PowerShell.exe -c x", "a;b" }) |c|
+        try t.expect(shellPrefix(c) == null);
 }

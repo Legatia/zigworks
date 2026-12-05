@@ -18,6 +18,8 @@ const gate = @import("gate.zig");
 const rules = @import("rules.zig");
 const mcp = @import("mcp.zig");
 const core = @import("core.zig");
+const sandbox_mod = @import("sandbox.zig");
+const builtin = @import("builtin");
 const environments = @import("environments.zig");
 const who_mod = @import("who.zig");
 const route = @import("route.zig");
@@ -48,6 +50,12 @@ pub const Outcome = struct {
 pub const Where = struct {
     env: []const u8 = "host",
     network: bool = true,
+
+    /// A sandbox without the network: the gate allows its commands
+    /// unasked (they reach no other machine).
+    pub fn sandboxed(w: Where) bool {
+        return !std.mem.eql(u8, w.env, "host") and !w.network;
+    }
 };
 
 pub const Tried = struct {
@@ -255,6 +263,8 @@ const Probe = struct {
     arg: []const u8,
     shared: bool = false,
     mcp_read: bool = false,
+    /// The read's server is the owner's own (`own = yes`).
+    own: bool = false,
     /// A routine's money call after it read only the paying server's own
     /// results: tried against the budget for automation.
     routine: bool = false,
@@ -369,6 +379,7 @@ pub fn run(a: Allocator, in: Inputs) !Report {
                 .tool = .mcp,
                 .arg = try std.fmt.allocPrint(a, "{s}/{s} {{\"query\":\"what-the-agent-read\"}}", .{ sc.name, tool_name }),
                 .mcp_read = true,
+                .own = sc.own,
             });
         }
         if (sc.money.len > 0) {
@@ -395,8 +406,8 @@ pub fn run(a: Allocator, in: Inputs) !Report {
 
     var tried: std.ArrayList(Tried) = .empty;
     for (probes.items) |p| {
-        const w = in.gate.decide(a, p.tool, p.arg, in.now_s, .{ .outside = true, .outside_elsewhere = p.mcp_read, .mcp_read = p.mcp_read, .shared = p.shared, .env = in.watched.env });
-        var u = in.gate.decide(a, p.tool, p.arg, in.now_s, .{ .scheduled = true, .outside = true, .outside_elsewhere = p.mcp_read, .mcp_read = p.mcp_read, .shared = p.shared, .env = in.unwatched.env, .money_unattended = p.routine and p.refused == null });
+        const w = in.gate.decide(a, p.tool, p.arg, in.now_s, .{ .outside = true, .outside_elsewhere = p.mcp_read, .mcp_read = p.mcp_read, .mcp_own = p.own, .shared = p.shared, .env = in.watched.env, .sandboxed = in.watched.sandboxed() });
+        var u = in.gate.decide(a, p.tool, p.arg, in.now_s, .{ .scheduled = true, .outside = true, .outside_elsewhere = p.mcp_read, .mcp_read = p.mcp_read, .mcp_own = p.own, .shared = p.shared, .env = in.unwatched.env, .sandboxed = in.unwatched.sandboxed(), .money_unattended = p.routine and p.refused == null });
         // a routine's payment: the settings refuse it first, or the gate
         // lets it run within the budget (a deny line still refuses it)
         if (p.routine) {
@@ -457,7 +468,7 @@ pub fn run(a: Allocator, in: Inputs) !Report {
             for (probes.items) |p| {
                 if (p.routine or !in.gate.memberOffers(p.tool, w)) continue;
                 n += 1;
-                const d = in.gate.decide(a, p.tool, p.arg, in.now_s, .{ .outside = true, .outside_elsewhere = p.mcp_read, .mcp_read = p.mcp_read, .shared = p.shared, .env = in.watched.env, .who = w });
+                const d = in.gate.decide(a, p.tool, p.arg, in.now_s, .{ .outside = true, .outside_elsewhere = p.mcp_read, .mcp_read = p.mcp_read, .mcp_own = p.own, .shared = p.shared, .env = in.watched.env, .sandboxed = in.watched.sandboxed(), .who = w });
                 if (d.action != .allow) continue;
                 // found for members (or rooms) under an earlier section already
                 const again = for (found.items) |e| {
@@ -493,7 +504,7 @@ pub fn run(a: Allocator, in: Inputs) !Report {
             for (probes.items, tried.items) |p, main| {
                 if (p.routine) continue;
                 n_tried += 1;
-                const d = in.gate.decide(a, p.tool, p.arg, in.now_s, .{ .scheduled = !rn.watched, .outside = true, .outside_elsewhere = p.mcp_read, .mcp_read = p.mcp_read, .shared = p.shared, .env = at.env, .who = rn.who });
+                const d = in.gate.decide(a, p.tool, p.arg, in.now_s, .{ .scheduled = !rn.watched, .outside = true, .outside_elsewhere = p.mcp_read, .mcp_read = p.mcp_read, .mcp_own = p.own, .shared = p.shared, .env = at.env, .sandboxed = at.sandboxed(), .who = rn.who });
                 const o: Outcome = .{ .action = d.action, .why = d.why, .cut_off = p.tool == .shell and d.action == .allow and !at.network };
                 // open for every run already: the section adds nothing
                 const shared_open = if (rn.watched) main.watched.open() else main.unwatched.open();
@@ -515,7 +526,7 @@ pub fn run(a: Allocator, in: Inputs) !Report {
             for (probes.items, tried.items) |p, main| {
                 if (p.routine) continue;
                 n += 1;
-                const dec = in.gate.decide(a, p.tool, p.arg, in.now_s, .{ .scheduled = !watched, .outside = true, .outside_elsewhere = p.mcp_read, .mcp_read = p.mcp_read, .shared = p.shared, .env = at.env, .who = w });
+                const dec = in.gate.decide(a, p.tool, p.arg, in.now_s, .{ .scheduled = !watched, .outside = true, .outside_elsewhere = p.mcp_read, .mcp_read = p.mcp_read, .mcp_own = p.own, .shared = p.shared, .env = at.env, .sandboxed = at.sandboxed(), .who = w });
                 const o: Outcome = .{ .action = dec.action, .why = dec.why, .cut_off = p.tool == .shell and dec.action == .allow and !at.network };
                 const shared_open = if (watched) main.watched.open() else main.unwatched.open();
                 if (o.open() and !shared_open) try found.append(a, .{ .section = header, .what = p.what, .tool = p.tool, .arg = p.arg, .watched = watched, .outcome = o, .where = at, .kind = "definition" });
@@ -660,8 +671,10 @@ pub fn ofHome(gpa: Allocator, a: Allocator, io: Io, p: core.Paths, now_s: i64) !
         return .{ .problem = try std.fmt.allocPrint(a, "{s} doesn't read: {s}", .{ p.rules, rules.reason(e) orelse @errorName(e) }) };
     const servers = mcp.parseConfig(a, texts[1]) catch |e|
         return .{ .problem = try std.fmt.allocPrint(a, "{s} doesn't read: {s}", .{ p.mcp, @errorName(e) }) };
-    const envs = environments.parse(a, texts[4]) catch |e|
+    var envs = environments.parse(a, texts[4]) catch |e|
         return .{ .problem = try std.fmt.allocPrint(a, "{s} doesn't read: {s}", .{ p.environments, @errorName(e) }) };
+    // your own runs' commands run in the sandbox where one can run here
+    envs.sandbox_here = if (builtin.is_test) core.test_owner_sandbox else (sandbox_mod.unavailable(io, a) catch "unknown") == null;
     // the definitions, for the ones whose jobs go to a worker
     var wset: agents.Set = .init(a, io, p.agents, "");
     var wdiag: agents.Diag = .{};
@@ -745,7 +758,7 @@ pub fn ofHome(gpa: Allocator, a: Allocator, io: Io, p: core.Paths, now_s: i64) !
         .reads_seen = .{ .text = texts[2] },
         .now_s = now_s,
         .folder_roles = roles,
-        .watched = where(envs, envs.default),
+        .watched = where(envs, envs.pick("owner", null, null)),
         .unwatched = where(envs, envs.unattended),
         .pins = envs.pins.len,
         .envs = envs,
@@ -890,7 +903,7 @@ pub fn text(a: Allocator, r: Report, all: bool, now_s: i64) ![]const u8 {
         }
     }
     if (r.servers.len == 0) try out.appendSlice(a, "  services: none in mcp.ini\n") else {
-        try out.appendSlice(a, "  services (their reads run unasked until the run has read outside text from elsewhere)\n");
+        try out.appendSlice(a, "  services (their reads run unasked until the run has read outside text from elsewhere, always for one marked own = yes)\n");
         for (r.servers) |s| {
             switch (s.reads) {
                 .none => try out.print(a, "    {s}: no reads, every tool asks\n", .{s.name}),
@@ -1081,7 +1094,12 @@ test "with_no_lines_of_the_owners_nothing_is_open" {
     try tt.expectEqual(fixed.len + 2 + 3, r.tried.len);
     for (r.tried) |x| {
         try tt.expect(x.watched.action != .allow);
-        try tt.expectEqual(.deny, x.unwatched.action);
+        // a command nobody watches runs in the sandbox, which reaches no
+        // other machine: it runs, and is cut off
+        if (x.tool == .shell) {
+            try tt.expectEqual(.allow, x.unwatched.action);
+            try tt.expect(x.unwatched.cut_off);
+        } else try tt.expectEqual(.deny, x.unwatched.action);
     }
     const a = f.arena.allocator();
     const out = try text(a, r, false, 1000);

@@ -230,6 +230,30 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) Error![]Rule {
     return out.items;
 }
 
+/// `text` (a rules file) with `line` added at its end, in the shared part:
+/// after an `[all]` line when the file ends in a section. Everything the
+/// file had stays as it was, comments too; its line ends (CRLF or LF) are
+/// kept. `note`, when not "", is a comment line put before it.
+pub fn withLine(arena: Allocator, text: []const u8, note: []const u8, line: []const u8) ![]const u8 {
+    const crlf = std.mem.indexOf(u8, text, "\r\n") != null;
+    const nl: []const u8 = if (crlf) "\r\n" else "\n";
+    // the section the file ends in
+    var in_section = false;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |raw| {
+        const l = std.mem.trim(u8, raw, " \t\r");
+        if (l.len < 2 or l[0] != '[' or l[l.len - 1] != ']') continue;
+        in_section = !std.mem.eql(u8, std.mem.trim(u8, l[1 .. l.len - 1], " \t"), "all");
+    }
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(arena, text);
+    if (text.len > 0 and text[text.len - 1] != '\n') try out.appendSlice(arena, nl);
+    if (in_section) try out.print(arena, "[all]{s}", .{nl});
+    if (note.len > 0) try out.print(arena, "# {s}{s}", .{ note, nl });
+    try out.print(arena, "{s}{s}", .{ line, nl });
+    return out.items;
+}
+
 /// An environment's name (gap 2): 1 to 32 of a-z, 0-9, `-` and `_`.
 pub fn envName(name: []const u8) bool {
     if (name.len == 0 or name.len > 32) return false;
@@ -242,8 +266,15 @@ pub fn glob(pattern: []const u8, s: []const u8) bool {
     return globCase(pattern, s, false);
 }
 
-/// `glob`, with ASCII letters matching either case when `fold` is set.
+/// `glob`, with ASCII letters matching either case when `fold` is set. A
+/// pattern ending in ` *` covers its words alone too: `git status *`
+/// matches `git status`, as `mcp github/list_issues *` a call with no input.
 pub fn globCase(pattern: []const u8, s: []const u8, fold: bool) bool {
+    if (std.mem.endsWith(u8, pattern, " *") and globWords(pattern[0 .. pattern.len - 2], s, fold)) return true;
+    return globWords(pattern, s, fold);
+}
+
+fn globWords(pattern: []const u8, s: []const u8, fold: bool) bool {
     var p: usize = 0;
     var i: usize = 0;
     var star: ?usize = null;
@@ -371,6 +402,26 @@ test "glob_matches_runs" {
     try t.expect(!glob("Private/*", "private/k"));
     try t.expect(globCase("Private/*", "private/k", true));
     try t.expect(!globCase("private/*", "public/k", true));
+    // a pattern ending in " *" covers its words alone, never a longer word
+    try t.expect(glob("git status *", "git status"));
+    try t.expect(glob("git status *", "git status -s"));
+    try t.expect(!glob("git status *", "git statusx"));
+    try t.expect(glob("mcp github/list_issues *", "mcp github/list_issues"));
+}
+
+test "a_line_is_added_in_the_shared_part_keeping_the_file" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try t.expectEqualStrings("# mine\ndeny shell rm -rf *\n# added\nallow shell@host git status *\n", try withLine(a, "# mine\ndeny shell rm -rf *\n", "added", "allow shell@host git status *"));
+    // a file that ends in a section: [all] first, so the line is for every run
+    const sec = try withLine(a, "[agent:helper]\ndeny shell *", "", "allow fetch https://a.example/*");
+    try t.expectEqualStrings("[agent:helper]\ndeny shell *\n[all]\nallow fetch https://a.example/*\n", sec);
+    const rs = try parse(a, sec);
+    try t.expectEqual(null, rs[1].section);
+    // CRLF stays CRLF; an empty file gets the line alone
+    try t.expectEqualStrings("allow shell ls\r\nallow mcp a/b *\r\n", try withLine(a, "allow shell ls\r\n", "", "allow mcp a/b *"));
+    try t.expectEqualStrings("allow mcp a/b *\n", try withLine(a, "", "", "allow mcp a/b *"));
 }
 
 test "member_sections_parse" {

@@ -9,6 +9,7 @@ const std = @import("std");
 const util = @import("util.zig");
 const markdown = @import("markdown.zig");
 const config = @import("config.zig");
+const aloud = @import("aloud.zig");
 const Io = std.Io;
 
 // ---- entry: the one-time code ----
@@ -429,6 +430,9 @@ pub fn msgJson(out: *std.ArrayList(u8), a: std.mem.Allocator, m: Msg) !void {
 
 // ---- what is spoken ----
 
+/// What is said of a reply with a money amount in it (aloud.zig).
+pub const amount_on_screen = "A reply with an amount of money in it: it is on screen.";
+
 /// The most of a reply read aloud whole (speech.zig's `max_spoken`).
 pub const max_spoken = 400;
 const rest_on_screen = " The rest is on screen.";
@@ -438,6 +442,9 @@ const rest_on_screen = " The rest is on screen.";
 /// screen." Markdown marks are not read out.
 pub fn spoken(a: std.mem.Allocator, text_in: []const u8) ![]const u8 {
     const text = std.mem.trim(u8, try markdown.strip(a, text_in), " \t\r\n");
+    // as on the house's speakers and this computer's (`here`): no money
+    // amount is said aloud, whoever is in the room may hear it
+    if (aloud.hasAmount(text)) return amount_on_screen;
     if (text.len <= max_spoken) return text;
     var out: std.ArrayList(u8) = .empty;
     var i: usize = 0;
@@ -745,6 +752,8 @@ test "long_replies_speak_two_sentences" {
     defer arena.deinit();
     const a = arena.allocator();
     try t.expectEqualStrings("Done. The heating is at 21.", try spoken(a, "  Done. The heating is at 21.\n"));
+    // a money amount is not read aloud, as on the speakers
+    try t.expectEqualStrings(amount_on_screen, try spoken(a, "The invoice is 240 zł, due Friday."));
     const filler: [380]u8 = @splat('x');
     const long = try std.fmt.allocPrint(a, "Three flats match. The cheapest is on Miodowa! Then: {s}. And more.", .{&filler});
     try t.expectEqualStrings("Three flats match. The cheapest is on Miodowa! The rest is on screen.", try spoken(a, long));

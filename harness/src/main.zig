@@ -1514,7 +1514,7 @@ fn keysLine(buf: []u8, bs: []const [2][]const u8) []const u8 {
     const places = "1234";
     for (bs, 0..) |b, i| {
         if (b[0].len == 0) continue;
-        const key: []const u8 = if (std.mem.endsWith(u8, b[1], ":once")) "o" else if (std.mem.endsWith(u8, b[1], ":day")) "d" else if (std.mem.endsWith(u8, b[1], ":deny")) "n" else places[@min(i, 3) .. @min(i, 3) + 1];
+        const key: []const u8 = if (std.mem.endsWith(u8, b[1], ":once")) "o" else if (std.mem.endsWith(u8, b[1], ":day")) "d" else if (std.mem.endsWith(u8, b[1], ":always")) "a" else if (std.mem.endsWith(u8, b[1], ":deny")) "n" else places[@min(i, 3) .. @min(i, 3) + 1];
         const part = std.fmt.bufPrint(buf[n..], "{s}[{s}] {c}{s}", .{ if (n > 0) "  " else "", key, std.ascii.toLower(b[0][0]), b[0][1..] }) catch break;
         n += part.len;
     }
@@ -1548,7 +1548,7 @@ fn chatCmd(app: *App) !Exit {
         const line = try readLineEof(app, stdin, &ended);
         if (leaves(line)) break;
         if (line.len == 0) continue;
-        // an item's answer: o, d, n or 1 to 4, with its id when several wait
+        // an item's answer: o, d, a, n or 1 to 4, with its id when several wait
         var said_arena: std.heap.ArenaAllocator = .init(app.gpa);
         defer said_arena.deinit();
         if (c.terminalAnswer(said_arena.allocator(), line)) |said| {
@@ -3920,7 +3920,6 @@ test {
     _ = @import("lists.zig");
     _ = @import("deliveries.zig");
     _ = @import("errands.zig");
-    _ = @import("learned.zig");
     _ = @import("upkeep.zig");
     _ = @import("taskfiles.zig");
     _ = @import("yaml.zig");
@@ -4063,6 +4062,7 @@ test "the_terminal_offers_only_the_answers_the_question_has" {
     var buf: [128]u8 = undefined;
     try std.testing.expectEqualStrings("[o] allow once  [n] deny", keysLine(&buf, &.{ .{ "Allow once", "a3:once" }, .{ "Deny", "a3:deny" } }));
     try std.testing.expectEqualStrings("[o] allow once  [d] allow 24 h  [n] deny", keysLine(&buf, &.{ .{ "Allow once", "a4:once" }, .{ "Allow 24 h", "a4:day" }, .{ "Deny", "a4:deny" } }));
+    try std.testing.expectEqualStrings("[o] allow once  [d] allow 24 h  [a] always  [n] deny", keysLine(&buf, &.{ .{ "Allow once", "a5:once" }, .{ "Allow 24 h", "a5:day" }, .{ "Always", "a5:always" }, .{ "Deny", "a5:deny" } }));
 }
 
 test "snapshot_arguments_are_checked" {

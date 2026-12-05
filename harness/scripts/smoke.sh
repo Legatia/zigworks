@@ -157,6 +157,9 @@ printf 'allow shell sleep *\nallow mcp fake/echo *\nallow download http://127.0.
 # shop: the same server, its echo a money tool capped at 10 a call
 printf '[fake]\ncommand = "%s" --mcp\n[shop]\ncommand = "%s" --mcp\nmoney = echo\namount = amount\nmax_per_call = 10\n' "$F" "$F" >"$HARNESS_HOME/mcp.ini"
 chmod 600 "$HARNESS_HOME/config.ini" "$HARNESS_HOME/rules"
+# the questions below are for commands on this machine: the owner's runs
+# would otherwise run theirs in the sandbox, unasked, where one runs
+printf '[default]\nenv = host\n[use]\nschedule:disk = host\n' >"$HARNESS_HOME/environments.ini"
 printf 'og-smoke-key-123\n' | "$H" secret add omnigate --stdin 2>/dev/null
 printf '111:telegram-smoke-token\n' | "$H" secret add telegram --stdin 2>/dev/null
 printf 'brave-smoke-key-1\n' | "$H" secret add search --stdin 2>/dev/null
@@ -490,7 +493,7 @@ before=$(asked)
 say "/task add disk | every 5m | Check the disk."
 check "a scheduled run skips what needs asking and says so, even answering NOTHING" 'wait_for "$OUT" "[disk] Skipped (needs approval): shell: df -h (item " 30 && result $mn tu_t1 "refused by the gate: no one to ask in a scheduled run" && [ "$(asked)" = $((before + 1)) ] && last_question | grep -qF "could not make this call without you:" && last_question | grep -qF "\"disable_notification\":true" && ! grep -qF "[disk] NOTHING" "$OUT"'
 press allow
-check "Allow for this task writes a grant for that task alone" 'wait_for "$HARNESS_HOME/state/grants" "schedule:disk" 5 && grep -F "schedule:disk" "$HARNESS_HOME/state/grants" | grep -qF "df -h"'
+check "Allow for this task writes a grant for that task alone" 'wait_for "$HARNESS_HOME/state/grants" "schedule:disk" 5 && grep -F "schedule:disk" "$HARNESS_HOME/state/grants" | grep -qF "df *"'
 
 # a topic of the owner's chat with the bot is a conversation of its own
 reply "$(call_reply tu_h1 recall '{"query":"flats"}')"
@@ -645,7 +648,7 @@ check "env list names the built-in sandbox, and that routines run in it" '"$H" e
 # starting rules, a wide line found and named, exit 1
 AH="$T/audit"
 check "audit finds nothing open in a new home" 'HARNESS_HOME="$AH" "$H" init >/dev/null 2>&1 </dev/null; HARNESS_HOME="$AH" "$H" audit >"$T/audit.out" 2>&1 && grep -qF "Open: none. Every tried call asks or is refused." "$T/audit.out" && grep -qF "in sandbox (no network) when nobody watches" "$T/audit.out"'
-check "audit names the line that lets a command send a file out, and exits 1" 'printf "allow shell *\n" >>"$AH/rules"; L=$(grep -n "^allow shell \*" "$AH/rules" | cut -d: -f1); HARNESS_HOME="$AH" "$H" audit >"$T/audit2.out" 2>&1; [ $? -eq 1 ] && grep -qF "Open (10): these would run without asking" "$T/audit2.out" && grep -qF "while you watch: runs (rule on line $L)" "$T/audit2.out" && grep -qF "line $L: allow shell *" "$T/audit2.out"'
+check "audit names the line that lets a command send a file out, and exits 1" 'printf "allow shell *\n" >>"$AH/rules"; printf "[default]\nenv = host\n" >"$AH/environments.ini"; L=$(grep -n "^allow shell \*" "$AH/rules" | cut -d: -f1); HARNESS_HOME="$AH" "$H" audit >"$T/audit2.out" 2>&1; [ $? -eq 1 ] && grep -qF "Open (10): these would run without asking" "$T/audit2.out" && grep -qF "while you watch: runs (rule on line $L)" "$T/audit2.out" && grep -qF "line $L: allow shell *" "$T/audit2.out"'
 check "audit --json is one object with the count" 'HARNESS_HOME="$AH" "$H" audit --json 2>/dev/null | grep -q "^{\"format\":1,\"open\":10,"'
 # what the audit tries beyond the main agent: a definition whose file puts
 # its commands on this computer, a client's servers, the budget for routines
@@ -1082,9 +1085,6 @@ check "an errand says that a number in no contact file is a guest, asked every t
 check "the stand-in lists the guest tools with the asked mark only when started with guests" 'printf "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n" | "$F" --mcp --trades guests | grep -q "\"name\":\"call_guest\".*requiresUserInteraction\":true.*\"name\":\"sms_guest\".*requiresUserInteraction\":true" && ! printf "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n" | "$F" --mcp --trades | grep -q "guest"'
 say "/errand 1 cancel"
 check "/errand N cancel ends it on disk" 'wait_for "$OUT" "Errand 1 cancelled: nothing more is contacted for it" 10 && grep -qF "\"state\":\"cancelled\"" "$EH/state/errand-records/1"'
-# what was learned from the owner's answers: nothing yet, and what it is
-say "/learned"
-check "/learned lists what was learned and says it is counting" 'wait_for "$OUT" "Nothing learned yet." 10 && wait_for "$OUT" "counting of your own answers by fixed rules, not a trained model" 10'
 say "/upkeep add Boiler service every year"
 wait_for "$OUT" "Kept: Boiler service: yearly" 10
 say "the boiler was serviced today"
@@ -1217,6 +1217,8 @@ utc_offset = +00:00
 port = $APORT
 EOF
 chmod 600 "$AH/config.ini"
+# (the command below is asked on this machine; in the sandbox it would run)
+printf '[default]\nenv = host\n' >"$AH/environments.ini"
 printf 'og-smoke-key-123\n' | HARNESS_HOME="$AH" HARNESS_STORE="$AS" "$H" secret add omnigate --stdin 2>/dev/null
 printf '[check]\nevery = 5m\ndo = Check the price.\n' >"$AH/tasks.ini"
 tg_before=$(wc -l <"$OUT")
