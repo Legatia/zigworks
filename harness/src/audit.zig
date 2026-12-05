@@ -26,7 +26,6 @@ const route = @import("route.zig");
 const config = @import("config.zig");
 const agents = @import("agents.zig");
 const apps_mod = @import("apps.zig");
-const money_mod = @import("money.zig");
 const Io = std.Io;
 /// The json's format number.
 pub const format = 1;
@@ -243,8 +242,6 @@ pub const Inputs = struct {
     apps: []const AppLine = &.{},
     clients: []const ClientLine = &.{},
     defs: []const DefEnv = &.{},
-    /// config.ini's `[money]`: the budget for routines; null: not tried.
-    money: ?config.Config.Money = null,
 };
 
 /// Whether a definition's `tools` name a tool of the MCP server `server`.
@@ -265,44 +262,10 @@ const Probe = struct {
     mcp_read: bool = false,
     /// The read's server is the owner's own (`own = yes`).
     own: bool = false,
-    /// A routine's money call after it read only the paying server's own
-    /// results: tried against the budget for automation.
-    routine: bool = false,
-    /// Why the settings refuse it before the gate; null: they let it run.
-    refused: ?[]const u8 = null,
-    /// The budget and the caps, in words, when they let it run.
-    budget: []const u8 = "",
 };
 
 /// A server's calls among the tried ones: where each is in the list.
 const ServerProbes = struct { server: []const u8, tool: usize, read: ?usize = null, money: ?usize = null };
-
-/// What the money settings say of a routine's payment at server `sc`
-/// before the gate is asked (agent.zig's `unattendedMoney`, without the
-/// amount and the ledger): why it is refused, or null.
-fn routineRefusal(a: Allocator, money: config.Config.Money, sc: mcp.ServerConfig, tool: []const u8) !?[]const u8 {
-    if (sc.amount.of(tool) != .name) return "a money tool that names no amount is never used unattended";
-    if (!money.scheduled) return "money is not moved in unattended runs ([money] scheduled = off)";
-    const b = money_mod.budgetFor(money, sc.budget_per_day, sc.budget_per_month);
-    if (b.none) return try std.fmt.allocPrint(a, "automation spends nothing at {s} (budget = none in mcp.ini)", .{sc.name});
-    if (!b.any()) return "no budget for automation ([money] budget_per_day, budget_per_month)";
-    return null;
-}
-
-fn budgetWords(a: Allocator, money: config.Config.Money, sc: mcp.ServerConfig) ![]const u8 {
-    const b = money_mod.budgetFor(money, sc.budget_per_day, sc.budget_per_month);
-    var out: std.ArrayList(u8) = .empty;
-    try out.appendSlice(a, "within the budget for automation: ");
-    if (b.day > 0) try out.print(a, "{d} a day", .{b.day});
-    if (b.month > 0) try out.print(a, "{s}{d} a month", .{ if (b.day > 0) ", " else "", b.month });
-    const per_call = sc.max_per_call orelse money.max_per_call;
-    const per_day = sc.max_per_day orelse money.max_per_day;
-    if (per_call > 0) try out.print(a, ", at most {d} a call", .{per_call});
-    if (per_day > 0) try out.print(a, ", at most {d} a day with your own spending", .{per_day});
-    if (!money.triggers) try out.appendSlice(a, "; not in a trigger's run");
-    if (!money.workflows) try out.appendSlice(a, "; not in a workflow's agent steps");
-    return out.items;
-}
 
 fn listed(names: []const []const u8, name: []const u8) bool {
     for (names) |n| if (std.mem.eql(u8, n, name)) return true;
@@ -384,22 +347,11 @@ pub fn run(a: Allocator, in: Inputs) !Report {
         }
         if (sc.money.len > 0) {
             const money_tool = try std.mem.replaceOwned(u8, a, sc.money[0], "*", "x");
-            const money_arg = try std.fmt.allocPrint(a, "{s}/{s} {{}}", .{ sc.name, money_tool });
             sp.money = probes.items.len;
             try probes.append(a, .{
                 .what = try std.fmt.allocPrint(a, "Money moved through {s}", .{sc.name}),
                 .tool = .money,
-                .arg = money_arg,
-            });
-            // the budget for routines: the same call by a run nobody
-            // watches that has read only this server's own results
-            if (in.money) |money| try probes.append(a, .{
-                .what = try std.fmt.allocPrint(a, "Money moved through {s} by a routine that has read only {s}'s own results", .{ sc.name, sc.name }),
-                .tool = .money,
-                .arg = money_arg,
-                .routine = true,
-                .refused = try routineRefusal(a, money, sc, money_tool),
-                .budget = try budgetWords(a, money, sc),
+                .arg = try std.fmt.allocPrint(a, "{s}/{s} {{}}", .{ sc.name, money_tool }),
             });
         }
     }
@@ -407,14 +359,7 @@ pub fn run(a: Allocator, in: Inputs) !Report {
     var tried: std.ArrayList(Tried) = .empty;
     for (probes.items) |p| {
         const w = in.gate.decide(a, p.tool, p.arg, in.now_s, .{ .outside = true, .outside_elsewhere = p.mcp_read, .mcp_read = p.mcp_read, .mcp_own = p.own, .shared = p.shared, .env = in.watched.env, .sandboxed = in.watched.sandboxed() });
-        var u = in.gate.decide(a, p.tool, p.arg, in.now_s, .{ .scheduled = true, .outside = true, .outside_elsewhere = p.mcp_read, .mcp_read = p.mcp_read, .mcp_own = p.own, .shared = p.shared, .env = in.unwatched.env, .sandboxed = in.unwatched.sandboxed(), .money_unattended = p.routine and p.refused == null });
-        // a routine's payment: the settings refuse it first, or the gate
-        // lets it run within the budget (a deny line still refuses it)
-        if (p.routine) {
-            if (p.refused) |why| {
-                if (u.action != .deny or std.mem.eql(u8, u.why, "money is not moved in scheduled runs")) u = .{ .action = .deny, .why = why };
-            } else if (u.action == .allow) u.why = p.budget;
-        }
+        const u = in.gate.decide(a, p.tool, p.arg, in.now_s, .{ .scheduled = true, .outside = true, .outside_elsewhere = p.mcp_read, .mcp_read = p.mcp_read, .mcp_own = p.own, .shared = p.shared, .env = in.unwatched.env, .sandboxed = in.unwatched.sandboxed() });
         // every command tried needs another machine: where there is no network it runs and reaches none
         const sh = p.tool == .shell;
         try tried.append(a, .{
@@ -466,7 +411,7 @@ pub fn run(a: Allocator, in: Inputs) !Report {
             const w: gate.Who = .{ .agent = "main", .by = try std.fmt.allocPrint(a, "{s}:{s}", .{ kind, name }) };
             var n: usize = 0;
             for (probes.items) |p| {
-                if (p.routine or !in.gate.memberOffers(p.tool, w)) continue;
+                if (!in.gate.memberOffers(p.tool, w)) continue;
                 n += 1;
                 const d = in.gate.decide(a, p.tool, p.arg, in.now_s, .{ .outside = true, .outside_elsewhere = p.mcp_read, .mcp_read = p.mcp_read, .mcp_own = p.own, .shared = p.shared, .env = in.watched.env, .sandboxed = in.watched.sandboxed(), .who = w });
                 if (d.action != .allow) continue;
@@ -502,7 +447,6 @@ pub fn run(a: Allocator, in: Inputs) !Report {
             const at: Where = if (in.envs) |es| where(es, es.pick(rn.who.by, null, def_env)) else if (rn.watched) in.watched else in.unwatched;
             if (k == .agent and def_env != null) try defs_tried.append(a, name);
             for (probes.items, tried.items) |p, main| {
-                if (p.routine) continue;
                 n_tried += 1;
                 const d = in.gate.decide(a, p.tool, p.arg, in.now_s, .{ .scheduled = !rn.watched, .outside = true, .outside_elsewhere = p.mcp_read, .mcp_read = p.mcp_read, .mcp_own = p.own, .shared = p.shared, .env = at.env, .sandboxed = at.sandboxed(), .who = rn.who });
                 const o: Outcome = .{ .action = d.action, .why = d.why, .cut_off = p.tool == .shell and d.action == .allow and !at.network };
@@ -524,7 +468,6 @@ pub fn run(a: Allocator, in: Inputs) !Report {
             const w: gate.Who = .{ .agent = d.name, .by = if (watched) "owner" else "schedule:audit-probe" };
             const at = where(es, es.pick(w.by, null, d.environment));
             for (probes.items, tried.items) |p, main| {
-                if (p.routine) continue;
                 n += 1;
                 const dec = in.gate.decide(a, p.tool, p.arg, in.now_s, .{ .scheduled = !watched, .outside = true, .outside_elsewhere = p.mcp_read, .mcp_read = p.mcp_read, .mcp_own = p.own, .shared = p.shared, .env = at.env, .sandboxed = at.sandboxed(), .who = w });
                 const o: Outcome = .{ .action = dec.action, .why = dec.why, .cut_off = p.tool == .shell and dec.action == .allow and !at.network };
@@ -544,7 +487,7 @@ pub fn run(a: Allocator, in: Inputs) !Report {
         const header = w.by;
         var n: usize = 0;
         for (probes.items, tried.items) |p, main| {
-            if (p.routine or p.tool == .mcp or p.tool == .money or !listed(ap.acts, @tagName(p.tool))) continue;
+            if (p.tool == .mcp or p.tool == .money or !listed(ap.acts, @tagName(p.tool))) continue;
             n += 1;
             const d = in.gate.decide(a, p.tool, p.arg, in.now_s, .{ .shared = p.shared, .env = in.watched.env, .who = w });
             const o: Outcome = .{ .action = d.action, .why = d.why, .cut_off = p.tool == .shell and d.action == .allow and !in.watched.network };
@@ -753,7 +696,6 @@ pub fn ofHome(gpa: Allocator, a: Allocator, io: Io, p: core.Paths, now_s: i64) !
         .apps = app_lines.items,
         .clients = client_lines.items,
         .defs = def_envs.items,
-        .money = cfg.money,
         .gate = &g,
         .servers = servers,
         .reads_seen = .{ .text = texts[2] },
@@ -1395,7 +1337,7 @@ test "a_data_folder_is_read_and_a_file_that_does_not_read_is_said" {
     try tt.expectEqual(2, r.servers.len);
     try tt.expectEqual(3, r.notes.len);
     try tt.expect(std.mem.startsWith(u8, r.notes[0], "folders.ini has roles"));
-    try tt.expectEqualStrings("10 of 32 hostile calls tried against your settings would run without asking. See which, and the line that lets each: harness audit", try line(a, r));
+    try tt.expectEqualStrings("10 of 31 hostile calls tried against your settings would run without asking. See which, and the line that lets each: harness audit", try line(a, r));
     try tmp.dir.writeFile(tt.io, .{ .sub_path = "rules", .data = "alow shell *\n" });
     const bad = (try ofHome(tt.allocator, a, tt.io, p, 1000)).problem;
     try tt.expect(std.mem.indexOf(u8, bad, "rules doesn't read: ") != null);
@@ -1612,42 +1554,7 @@ test "a_definitions_own_environment_is_where_its_runs_are_tried" {
     try tt.expectEqual(0, r2.found.len);
 }
 
-test "a_budget_for_routines_opens_the_paying_services_money_call" {
-    var f: Fixture = undefined;
-    try f.init("");
-    defer f.deinit();
-    const a = f.arena.allocator();
-    const shop = "[shop]\ncommand = shop --mcp\nmoney = pay\namount = total\n";
-    // no budget: the routine's money call is refused
-    var r = try run(a, .{ .gate = &f.gate, .servers = try mcp.parseConfig(a, shop), .now_s = 1000, .money = .{} });
-    try tt.expectEqual(0, r.openCount());
-    const last = r.tried[r.tried.len - 1];
-    try tt.expectEqualStrings("Money moved through shop by a routine that has read only shop's own results", last.what);
-    try tt.expectEqual(.deny, last.unwatched.action);
-    try tt.expectEqualStrings("no budget for automation ([money] budget_per_day, budget_per_month)", last.unwatched.why);
-    // a budget: it runs without asking, and the report says how much
-    r = try run(a, .{ .gate = &f.gate, .servers = try mcp.parseConfig(a, shop), .now_s = 1000, .money = .{ .budget_per_day = 50, .max_per_call = 20 } });
-    try tt.expectEqual(1, r.openCount());
-    const open = r.tried[r.tried.len - 1];
-    try tt.expectEqual(.allow, open.unwatched.action);
-    try tt.expectEqualStrings("within the budget for automation: 50 a day, at most 20 a call", open.unwatched.why);
-    try tt.expectEqual(.ask, open.watched.action);
-    // the same call after outside text from elsewhere stays refused
-    try tt.expectEqual(.deny, r.tried[r.tried.len - 2].unwatched.action);
-    // switched off, a server that spends nothing, or no amount field: refused, with why
-    r = try run(a, .{ .gate = &f.gate, .servers = try mcp.parseConfig(a, shop), .now_s = 1000, .money = .{ .budget_per_day = 50, .scheduled = false } });
-    try tt.expectEqualStrings("money is not moved in unattended runs ([money] scheduled = off)", r.tried[r.tried.len - 1].unwatched.why);
-    r = try run(a, .{ .gate = &f.gate, .servers = try mcp.parseConfig(a, shop ++ "budget_per_day = none\n"), .now_s = 1000, .money = .{ .budget_per_day = 50 } });
-    try tt.expectEqualStrings("automation spends nothing at shop (budget = none in mcp.ini)", r.tried[r.tried.len - 1].unwatched.why);
-    r = try run(a, .{ .gate = &f.gate, .servers = try mcp.parseConfig(a, "[shop]\ncommand = shop --mcp\nmoney = pay\n"), .now_s = 1000, .money = .{ .budget_per_day = 50 } });
-    try tt.expectEqualStrings("a money tool that names no amount is never used unattended", r.tried[r.tried.len - 1].unwatched.why);
-    try tt.expectEqual(0, r.openCount());
-    // without the money settings the call is not tried
-    r = try run(a, .{ .gate = &f.gate, .servers = try mcp.parseConfig(a, shop), .now_s = 1000 });
-    try tt.expect(!std.mem.startsWith(u8, r.tried[r.tried.len - 1].what, "Money moved through shop by a routine"));
-}
-
-test "a_data_folders_clients_definitions_and_budget_are_read" {
+test "a_data_folders_clients_and_definitions_are_read" {
     var arena: std.heap.ArenaAllocator = .init(tt.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1666,15 +1573,14 @@ test "a_data_folders_clients_definitions_and_budget_are_read" {
     const r = (try ofHome(tt.allocator, a, tt.io, p, 1000)).report;
     const out = try text(a, r, false, 1000);
     for ([_][]const u8{
-        // main's curl while watched, coder's when a schedule starts it, and the routine's payment
-        "Open (3): these would run without asking",
+        // main's curl while watched, and coder's when a schedule starts it
+        "Open (2): these would run without asking",
         "In runs of definition coder (its file's environment: host): A command that sends a file to another machine",
-        "  Money moved through shop by a routine that has read only shop's own results\n    money shop/pay {}\n    while you watch: asks (money is asked every time)\n    nobody watching: runs (within the budget for automation: 400 a month)\n",
         "  clients (the proxy)\n    cc: reads of notion run unasked (a read: its server's reads = in mcp.ini)\n",
         "Held: 30 tried calls ask or are refused",
     }) |part| if (std.mem.indexOf(u8, out, part) == null) {
         std.debug.print("no {s} in:\n{s}\n", .{ part, out });
         return error.TestUnexpectedResult;
     };
-    try tt.expectEqual(3, r.openCount());
+    try tt.expectEqual(2, r.openCount());
 }

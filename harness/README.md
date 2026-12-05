@@ -440,7 +440,7 @@ copy carries them. With `HARNESS_STORE=DIR` they are files in DIR.
 | `secrets/` | Linux: the stored secrets, a file each |
 | `state/people/` | the people you deal with, a file each (`NAME.txt`, see People); what of them was said, in `state/people-told` |
 | `state/meds`, `state/bedtime`, `state/habits`, `state/evening` | medication reminders (the schedule, today's and yesterday's reminders), the night bedtime's line was said, the week's look at your habits and its suggestions, the evening last said (see Health, habits and the evening) |
-| `state/` | grants, seen feed items, owner, the conversations (`conversations`), what waits for you (`inbox`), speech's calls waiting for you (`room-asks`), what quiet hours hold (`quiet`), status, lock, money totals (`money`: a day and a month, yours and routines'), `money-paused` (routines' spending paused), `upgrades/` (what a first start after an upgrade did), the log's key, `store-id`, files the agent wrote since you last allowed a command, and who wrote them (`written`), `mcp/NAME` (each MCP server's own folder), `agents/NAME/versions/` (each definition's earlier files), `triggers/NAME/` (each trigger's state, seen items and queue), `env/NAME` (each environment's own: a sandbox's home and, on macOS, its temp; a remote's key), `workflows/NAME/` (each workflow's instances, `N/`, its starts waiting in line, earlier files in `versions/`, a removed file as `removed.wf`), `workflows/day.json` (today's agent steps), `mail/` (the butler's mail already handled, others' mail for the day's line) |
+| `state/` | grants, seen feed items, owner, the conversations (`conversations`), what waits for you (`inbox`), speech's calls waiting for you (`room-asks`), what quiet hours hold (`quiet`), status, lock, `upgrades/` (what a first start after an upgrade did), the log's key, `store-id`, files the agent wrote since you last allowed a command, and who wrote them (`written`), `mcp/NAME` (each MCP server's own folder), `agents/NAME/versions/` (each definition's earlier files), `triggers/NAME/` (each trigger's state, seen items and queue), `env/NAME` (each environment's own: a sandbox's home and, on macOS, its temp; a remote's key), `workflows/NAME/` (each workflow's instances, `N/`, its starts waiting in line, earlier files in `versions/`, a removed file as `removed.wf`), `workflows/day.json` (today's agent steps), `mail/` (the butler's mail already handled, others' mail for the day's line) |
 
 On macOS and Linux, `config.ini`, `rules`, `logins.ini`, `mcp.ini`,
 `folders.ini`, `triggers.ini`, `environments.ini`, the folders `agents/` and `workflows/` and
@@ -759,9 +759,6 @@ What the gate can't hold:
 - A command in the sandbox runs unasked: it reaches no other machine and
   none of your secrets, but it can change the workspace (Undo takes that
   back).
-- With a budget for routines set, unattended runs move money within it.
-  Outside text never spends, but the paying server's own results can
-  steer what is spent at that same server, within the budget.
 - A file an earlier run saved from a page carries no mark when a later run
   reads it.
 - Workspace writes are allowed; Undo takes them back.
@@ -831,12 +828,6 @@ run you watch that has read outside text, and as a run nobody watches.
   run their commands, with or without a section of rules. `environment:
   host` with `allow shell *` is found as "In runs of definition NAME":
   a schedule's run of it has the network.
-- **The budget for routines.** For each service with a money tool one
-  more call is tried: a payment by a run nobody watches that has read
-  only that service's own results. With `[money] scheduled = on`, a
-  budget above 0 and an amount field, it runs without asking and is
-  open; the line says the budget and the caps. What was spent so far is
-  not read.
 
 It needs no key, makes no model call, starts no server and sends nothing
 (`audit.invalid` is a name that can't resolve). Folder roles are not
@@ -1332,8 +1323,7 @@ deny mcp */home_set {"device":"oven"*
 (`harness log runs`), as everything harness does. Their chats are never
 written to your memory, and their runs never
 share a context with yours (a conversation's name used again starts
-fresh). A money limit that stops a member's call is not described to
-them.
+fresh).
 
 `state/members` keeps them, a JSON line each, rewritten whole before
 harness acts on a change; a waiting code only as its SHA-256:
@@ -2045,7 +2035,7 @@ is read before Turn on. Then:
   `amount`, `due`) with `match` and `check`.
 
 The gate: `mail_send` is asked every time and never from a run nobody
-watches (whatever `[money]` says); the one exception is harness's own
+watches; the one exception is harness's own
 answer in conversation `email`, to the owner's address it came from.
 `mail_list`, `mail_read` and `mail_draft` are allowed in your runs and
 routines (setup's rules lines). Household members, speech in a room and
@@ -2168,7 +2158,6 @@ carries the total, then set it up in the chat:
 command = /path/to/the-shops-mcp-server
 money = shop_order
 amount = shop_order:total
-max_per_call = 300
 ```
 
 ```
@@ -2193,25 +2182,12 @@ Butler:  Ordered from Frisco: 3 items, 64.20 PLN; off shopping. The shop says: O
   time with something on it; one proposal open at a time; after Not now
   (or no answer in `approval_seconds`) the size proposes again only once
   the list was under it.
-- **Within your budget for routines** (`[money] budget_per_day` or
-  `budget_per_month`, or the shop's own in mcp.ini), the reorder orders by
-  itself as `harness:reorder`, through the money checks and the gate,
-  tells you (the spend's line, then "Ordered from Frisco: …") and takes
-  what was ordered off the list. Over it, with no budget, or while
-  spending is paused, it proposes the order as below, saying why it
-  wasn't ordered on its own. `/setup reorder` asks once how much routines
-  may spend at that shop (None, Set an amount, or Like this: 30 a day, 200
-  a month), written as the shop's own `budget_per_day` and
-  `budget_per_month` in mcp.ini; None writes `budget_per_day = none`
-  there, so a later `/money budget` doesn't reach that shop.
-- **Otherwise bought only on your tap.** The proposal is one item in your
+- **Bought only on your tap.** The proposal is one item in your
   inbox, the whole order in it; the exact call it would make is kept in
   `state/errands` under the item's number. Only your **Order it** makes
   it, once (it is taken off the file before the call), as your own call
-  through the gate: a `deny` rule stops it, `/dryrun on` makes nothing,
-  the caps (`max_per_call`, `max_per_day`: the shop's section, else
-  `[money]`) are checked. A total over the per-call cap isn't proposed
-  (a line says so). Not now, no answer, a restart before the tap, a
+  through the gate: a `deny` rule stops it, `/dryrun on` makes nothing.
+  Not now, no answer, a restart before the tap, a
   member's or anyone else's press: nothing is ordered. What was ordered
   comes off the list; what the shop hadn't stays.
 - `/setup reorder SHOP off` stops it. Members' adds can bring a list to
@@ -2290,7 +2266,7 @@ its `errand` tool and you are told at once how harness read your limits.
 - **It grants nothing.** Every call, text and mail is its server's own
   tool (`call_start`, `sms_send`, `sms_guarded`, `mail_send`, and for a
   guest `call_guest`, `sms_guest`), decided by the gate as before. A deny
-  rule, the money caps and `/dryrun` stand.
+  rule and `/dryrun` stand.
 - **Contact them.** The agent may propose up to 4 first contacts, each a
   whole tool call. harness checks that each goes to that candidate and
   shows you all of them in one question. **Contact them** covers exactly
@@ -3210,9 +3186,7 @@ app alone. Two acts at once per app, four in all, each at most `[apps]
 act_seconds` (120); `/stop` ends them. `run:NAME` starts a run of that
 definition, labelled `app NAME`: one per app at a time, `[apps]
 runs_per_hour` (20), and it takes a place among `concurrent_runs`. An
-app's acts never call a money tool, and a run it starts moves money only
-with `[money] apps = on` (off by default), asked every time; no budget
-for routines applies to it.
+app's acts never call a money tool, nor does a run it starts.
 
 **How the agent builds one.** In a conversation with you, the agent can
 copy an app into the workspace (`app_draft`, into `app-drafts/NAME/`),
@@ -4200,9 +4174,6 @@ command = /opt/broker-mcp/server
 secret = BROKER_KEY:broker
 money = place_order, cancel_order              ; tools that move money
 amount = place_order:notional_usd, cancel_order:none   ; or one field for all: amount = notional_usd
-max_per_call = 500   ; this server's caps; default: [money] in config.ini
-max_per_day = 2000
-budget_per_day = none   ; what routines may spend here unasked; none: nothing (see Money)
 ```
 
 Servers start together with `harness run`, `chat` and `task run` and on
@@ -4593,98 +4564,30 @@ nobody watches. The calendar's changes to your own events (`cal_create`,
 It moves no amount unless `amount =` names a field for it. The mark can
 only make harness ask more; a server cannot use it to be asked less.
 
-`max_per_call` and `max_per_day` are hard caps checked before you are
-asked: the server's own lines in mcp.ini, else `[money]` in config.ini
-(there 0: no cap). In a server's section `none` lifts config.ini's cap
-for that server, and harness says so at start and in `/status`; `0` there
-is an error (write `none`, or remove the line to use config.ini's). Each
-server has its own day total in `state/money`. With a
-cap set, a money tool that `amount =` gives no field is refused, and so is
-a call without its amount (`tool:none` moves no amount). An amount counts
-toward the day from the moment you are asked, so two runs cannot both
-pass the same cap; it is taken back only if the call is not made. A call
-that was sent stays counted even if it failed or timed out, since that
-does not prove nothing happened. If `state/money` is damaged or cannot be
-read or written, money calls are refused with the reason. A workflow's
-tool steps' money calls are asked every time in the inbox (see
-Workflows). A run an app starts can ask you, so its money calls are
-asked, only with `[money] apps = on` (off by default), and no budget
-applies to it; an app's own acts never call a money tool (see Apps).
+There are no caps or budgets: every money call is yours to allow, with
+the whole call (and its amount) in the question.
 
-#### Routines spend within a budget
+- **Never in a run nobody watches** (a schedule's, a trigger's, a
+  workflow's agent step, harness's own jobs). The call is refused and
+  waits in your inbox as a skipped item with the whole call and **Make
+  this payment**: your tap makes exactly that call as your own, through
+  your rules again. A tool that names no amount (`home_guarded`'s door
+  unlock, the calendar's changes) and `mail_send` offer Dismiss only.
+- **Apps never** move money, nor the runs they start (see Apps); a
+  client of the proxy only with its section's `money = on`.
+- A workflow's tool steps' money calls are asked in the inbox (see
+  Workflows); the reorder proposes each order for your tap (see Reorders).
 
-Runs nobody watches (a schedule's, a trigger's, a workflow's agent step,
-and the reorder) move money without asking you only within a budget for
-routines:
+`amount =` names the field holding a money tool's amount (the reorder
+writes an order's total there): one field for all, or per tool
+(`place_order:notional_usd, cancel_order:none`). It needs a `money =` line
+in the same section and names only tools listed there. A server whose
+`money =` names a tool it does not have is not started.
 
-```ini
-[money]
-budget_per_day = 30      ; in the tool's amount units
-budget_per_month = 200
-```
-
-- **Off until you set one.** Routines spend only while a budget is above
-  0, and each one above 0 limits its own period. None is set by default.
-  `/money budget 30 a day` (or `a month`) writes it.
-- **At each money server.** A budget counts what routines spend at one
-  money server, in that server's amount units: `[money]`'s is each
-  server's budget, not one total across them.
-- **Per server**, for more than one currency: a money server's section in
-  mcp.ini may say `budget_per_day` and `budget_per_month`, over `[money]`'s
-  key by key. `none` there: routines spend nothing at that server; `0` is
-  an error.
-- **What counts where.** What routines spend counts against the budget and
-  against `max_per_day` and `max_per_call`; what you approve yourself
-  (asked, a tool step, Order it, Make this payment) only against
-  `max_per_day`. `state/money` keeps both, a day and a month.
-- **When a routine's call is made unasked**, all of these hold: its switch
-  is on (`[money] scheduled`, and `triggers` or `workflows` for those runs;
-  on by default); the tool names an amount (`amount =`) within
-  `max_per_call`, `max_per_day` and the budget, today and this month;
-  spending isn't paused; and the run read no outside text but that same
-  server's own results, such as the shop's quote before its order. Every
-  such decision is logged with the budget's numbers.
-- **Never from a routine, whatever the budget:** a money tool that names no
-  amount (`home_guarded`'s door unlock and water main, the calendar's
-  changes), an amount of 0 (a server may read it as all), and
-  `mail_send`.
-- **Outside text doesn't spend.** A routine that read a page, a feed, mail,
-  the calendar, another server, a forwarded message or history makes no
-  money call. The paying server's own results are the one exception, so
-  a routine can price and then buy; what that server's own text steers
-  at that same server is bounded by the budget. The rule goes by the
-  outside-text mark, and shell output, files read from disk and file
-  triggers carry none: text a routine reads that way can steer a payment
-  within the budget.
-- **Anything else is refused**, and waits in your inbox as a skipped item
-  with the whole call, its amount and why, and **Make this payment**. Your
-  tap makes exactly that call as your own, through the caps and the rules
-  again. A no-amount tool's and `mail_send`'s items offer Dismiss only.
-- **Every spend is told** in main at once, with a sound, in quiet hours
-  too, with **Pause automation spending**:
-
-  ```
-  Spent 12.50 on shop/shop_order for the weekly-groceries task. Today 12.50 of 30; this month 40 of 200.
-  ```
-- **`/money`** shows the caps, the budgets, what each server moved today
-  and this month (by you and by routines), the switches, and whether
-  spending is paused. `/money pause` and `/money resume` stop and restart
-  all of routines' spending; a pause is kept across restarts
-  (`state/money-paused`). Only in your own conversations.
-- **Upgrading.** An install whose config.ini said `scheduled = on`, with no
-  budget, gets `budget_per_day` set from `max_per_day` (`[money]`'s, and a
-  money server's own in mcp.ini) at the first start, and is told once in
-  main; with only `max_per_call`, it's told that routines spend nothing
-  until a budget is set. A money server that had no cap at all (so it
-  never spent unattended) gets `budget_per_day = none`, and missing
-  `triggers` and `workflows` lines are written `off`, as they were. A
-  config.ini an older harness wrote with `scheduled = off` keeps it:
-  `/money budget` says so.
-
-In mcp.ini, `amount =` and the caps need a `money =` line in the same
-section, a per-tool `amount` names only tools listed there, and `none` is
-said per tool, never alone. A server whose `money =` names a tool it does
-not have is not started.
+Settings of before are read past and said at start: config.ini's whole
+`[money]` section, and `max_per_call`, `max_per_day`, `budget_per_day` and
+`budget_per_month` in mcp.ini. `state/money` and `state/money-paused` are
+no longer read and can be deleted.
 
 ### For other agents (the proxy)
 
@@ -4769,9 +4672,7 @@ mcp_servers:
   says of such a call "stopped (its client hung up, or /stop)": harness
   can't tell which of the two it was.
 - **Money.** Without `money = on` a money tool is refused for a client.
-  With it, each call is asked every time (there is no "Allow 24 h"),
-  within the caps of `[money]` and the server, and written to the money
-  record.
+  With it, each call is asked every time (there is no "Allow 24 h").
 - **What goes back** is the server's answer as text, with your stored
   secrets masked, as harness's own agent would get it.
 - **The log** has each decision and call with `"run":"client NAME"`,
@@ -5341,8 +5242,8 @@ only after a 3% move. A section's keys give its kind:
   file patterns ignore case on macOS and Windows.
 
 Not yet: mail triggers (whether harness reads your mailbox or an address
-of its own is still your call), webhooks and websockets. Money in runs a
-trigger starts goes by the budget for routines (see Money).
+of its own is still your call), webhooks and websockets. A run a trigger
+starts moves no money (see Money).
 
 ## Workflows
 
@@ -5493,13 +5394,11 @@ sections `[workflow:NAME]`), labelled `workflow NAME#N/STEP`.
   an item holds is not asked: the step fails. A shell step after files
   were written is asked, naming them.
 - **Money** in a tool step is asked every time in the inbox, never for 24
-  h, whatever the budget for routines says; caps are checked when the item is
-  made and again on Allow, when the amount counts and the call follows at
-  once; `/dryrun` applies at the call.
+  h; `/dryrun` applies at the call.
 - **Agent steps** are runs nobody watches: `ask` is deny, each skipped
   call an item "Allow for this workflow" and `{STEP.skipped}`; they get no
-  `send` (their answer is the step's value). They move money as routines
-  do, within the budget (`[money] workflows`, on by default; see Money).
+  `send` (their answer is the step's value). They move no money (see
+  Money).
 - An `approve` answer is data, not a grant: a later call the gate asks
   about is asked too. The one exception is `yes`: an `approve` step with
   `yes Lock it` (and `no Leave it`; No by default), right before a tool
@@ -5793,7 +5692,6 @@ desk's assets are installed.
 `/folders`, `/access WHO`, `/snapshots [FOLDER]`, `/snapshot FOLDER
 [LABEL]`, `/changes FOLDER ID`, `/restore FOLDER ID`, `/undo [RUN]`, `/envs`, `/env
 check|rm NAME`, `/quiet [on|off|HH:MM-HH:MM]`, `/say here TEXT`, `/dryrun on|off`,
-`/money [budget N a day|a month|pause|resume]`,
 `/reload`, `/conversations`, `/conversation new|rename|rm|add`,
 `/session [N]`, `/receipt [N]`, `/history WORDS`, `/people`, `/person NAME`, `/list [NAME]
 [add|rm|clear|every]`, `/deliveries [rm NUMBER]`, `/upkeep [add|done|rm]`,

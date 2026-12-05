@@ -303,9 +303,6 @@ pub const Ctx = struct {
     /// A source the owner listed: the file that lists it (`briefs.ini`,
     /// `triggers.ini`); a read of it is allowed as an allow rule would.
     listed: ?[]const u8 = null,
-    /// An unattended money call agent.zig's moneyCheck found within the
-    /// budget for automation, the caps and the switches.
-    money_unattended: bool = false,
     /// Who makes the call; null: main, in a run the owner started.
     who: ?Who = null,
     /// Where a shell command runs; `host` is the only one until gap 2.
@@ -731,12 +728,11 @@ pub const Gate = struct {
         // listing a source in briefs.ini or triggers.ini allows it, as an
         // allow rule would
         if (ctx.listed) |file| return .{ .action = .allow, .why = std.fmt.allocPrint(arena, "listed in {s}", .{file}) catch "listed by the owner", .subject = subject };
-        // mail is never sent from a run nobody watches, whatever [money] says
+        // mail is never sent from a run nobody watches
         if (tool == .money and ctx.scheduled and mail_mod.isSendCall(subject)) return .{ .action = .deny, .why = "mail is never sent from a run nobody watches", .subject = subject };
         if (tool == .money) {
             // no grant or allow rule lifts this: the owner is asked every time
             if (!ctx.scheduled) return .{ .action = .ask, .why = "money is asked every time", .subject = subject };
-            if (ctx.money_unattended) return .{ .action = .allow, .why = "within the budget for automation", .subject = subject };
             return .{ .action = .deny, .why = "money is not moved in scheduled runs", .subject = subject };
         }
         if (tool.setup(arg) and !(tool == .agent_save and ctx.own_helper and !ctx.scheduled)) {
@@ -1556,7 +1552,6 @@ test "money_ignores_grants_and_allow_rules_and_is_refused_unattended" {
     try f.grants.add(.money, "broker/place_order", 5000);
     try t.expectEqual(.ask, f.act(.money, "broker/place_order {}", .{}));
     try t.expectEqual(.deny, f.act(.money, "broker/place_order {}", .{ .scheduled = true }));
-    try t.expectEqual(.allow, f.act(.money, "broker/place_order {}", .{ .scheduled = true, .money_unattended = true }));
 }
 
 test "money_deny_rule_still_applies" {
@@ -1564,7 +1559,7 @@ test "money_deny_rule_still_applies" {
     try f.init("deny money broker/withdraw *\n");
     defer f.deinit();
     try t.expectEqual(.deny, f.act(.money, "broker/withdraw {}", .{}));
-    try t.expectEqual(.deny, f.act(.money, "broker/withdraw {}", .{ .scheduled = true, .money_unattended = true }));
+    try t.expectEqual(.deny, f.act(.money, "broker/withdraw {}", .{ .scheduled = true }));
 }
 
 test "a_definitions_section_allows_for_it_only" {

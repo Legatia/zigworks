@@ -65,18 +65,13 @@ pub const ServerConfig = struct {
     secrets: []const EnvSecret,
     /// `money = a, b`: tools that move money.
     money: []const []const u8,
-    /// `amount =`: where the money tools' inputs hold their amounts.
+    /// `amount =`: where the money tools' inputs hold their amounts (the
+    /// reorder writes an order's total there).
     amount: Amount = .unset,
-    /// `max_per_call =`, `max_per_day =`: this server's money caps; 0 for
-    /// `none` (no cap for this server, whatever config.ini says); null:
-    /// the ones in config.ini's [money].
-    max_per_call: ?u32 = null,
-    max_per_day: ?u32 = null,
-    /// `budget_per_day =`, `budget_per_month =`: what automation may spend
-    /// at this server; 0 for `none` (automation spends nothing here);
-    /// null: config.ini's [money].
-    budget_per_day: ?u32 = null,
-    budget_per_month: ?u32 = null,
+    /// Keys of before that are read past (`max_per_call`, `max_per_day`,
+    /// `budget_per_day`, `budget_per_month`): money tools are asked every
+    /// time, with no caps or budgets; said at start (`retiredNote`).
+    retired: []const []const u8 = &.{},
     /// `env = NAME=VALUE` lines: a program's plain variables, in order.
     env: []const EnvVar = &.{},
     /// `reads =`: the tools that only read, allowed unasked in a run
@@ -274,8 +269,6 @@ pub const Amount = union(enum) {
 /// `parseProblem`'s chain.)
 pub fn configReason(e: anyerror) ?[]const u8 {
     return switch (e) {
-        error.ZeroCap => "0 is not a cap here: write none to lift config.ini's cap for this server, or remove the line to use config.ini's",
-        error.ZeroBudget => "0 is not a budget here: write none (automation spends nothing at this server), or remove the line to use config.ini's",
         error.CommandAndUrl => "command and url exclude each other: a server is a program to start or an address to reach",
         error.TokenAndLogin => "token and login = oauth exclude each other: a server takes a stored token or a sign-in",
         error.PlainHttpUrl => "url is https, or http only to this machine (localhost, 127.0.0.1 or [::1])",
@@ -299,8 +292,6 @@ pub fn configReason(e: anyerror) ?[]const u8 {
 
 pub const ConfigError = error{
     BadConfig,
-    ZeroCap,
-    ZeroBudget,
     CommandAndUrl,
     TokenAndLogin,
     PlainHttpUrl,
@@ -395,22 +386,14 @@ pub fn isLoopback(host: []const u8) bool {
     return url_mod.isIp(host) and std.mem.startsWith(u8, host, "127.");
 }
 
-/// A server's cap: a whole number above 0, or `none` (0 here: no cap).
-/// A server's budget: `none` (0: automation spends nothing here) or a
-/// whole number above 0.
-fn parseBudget(value: []const u8) error{ BadConfig, ZeroBudget }!u32 {
-    if (std.mem.eql(u8, value, "none")) return 0;
-    const n = std.fmt.parseInt(u32, value, 10) catch return error.BadConfig;
-    if (n == 0) return error.ZeroBudget;
-    return n;
-}
-
-fn parseCap(value: []const u8) error{ BadConfig, ZeroCap }!u32 {
-    if (std.mem.eql(u8, value, "none")) return 0;
-    const n = std.fmt.parseInt(u32, value, 10) catch return error.BadConfig;
-    // "no cap" would lift config.ini's as quietly as a typo: said as none
-    if (n == 0) return error.ZeroCap;
-    return n;
+/// The lines of mcp.ini harness reads past (`ServerConfig.retired`), said
+/// at start, a line a server: "shop: max_per_day, budget_per_day are no
+/// longer used …"; "" when there are none.
+pub fn retiredNote(a: std.mem.Allocator, cfgs: []const ServerConfig) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (cfgs) |sc| if (sc.retired.len > 0)
+        try out.print(a, "{s}: {s} {s} no longer used and can be removed (money tools are asked every time, with no caps or budgets)\n", .{ sc.name, try std.mem.join(a, ", ", sc.retired), if (sc.retired.len == 1) "is" else "are" });
+    return out.items;
 }
 
 /// Servers in the order they appear. Unknown keys, a server with neither
@@ -428,6 +411,7 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
         var cfg: ServerConfig = .{ .name = name, .command = "", .secrets = &.{}, .money = &.{} };
         var headers: std.ArrayList(std.http.Header) = .empty;
         var env_vars: std.ArrayList(EnvVar) = .empty;
+        var retired: std.ArrayList([]const u8) = .empty;
         const keys = [_][]const u8{ "command", "secret", "money", "amount", "max_per_call", "max_per_day", "url", "token", "header", "login", "client_id", "scope", "env", "budget_per_day", "budget_per_month", "reads", "client_secret", "sign_in_params", "redirect_port", "own", "start_seconds" };
         var seen: [keys.len]bool = @splat(false);
         while (i < ls.len and std.mem.eql(u8, ls[i].section, name)) : (i += 1) {
@@ -506,10 +490,8 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
                     try env_vars.append(arena, .{ .name = var_name, .value = value });
                 },
                 3 => cfg.amount = try parseAmount(arena, l.value),
-                4 => cfg.max_per_call = try parseCap(l.value),
-                5 => cfg.max_per_day = try parseCap(l.value),
-                13 => cfg.budget_per_day = try parseBudget(l.value),
-                14 => cfg.budget_per_month = try parseBudget(l.value),
+                // caps and budgets of before: read past, said at start
+                4, 5, 13, 14 => try retired.append(arena, keys[k]),
                 15 => cfg.reads = try parseReads(arena, l.value),
                 16 => {
                     if (seen[0]) return error.UrlOnlyKey;
@@ -541,8 +523,7 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
         if (cfg.client_secret.len > 0 and cfg.client_id.len == 0) return error.ClientSecretAlone;
         cfg.headers = headers.items;
         cfg.env = env_vars.items;
-        // caps are for money tools: without them they are a mistake
-        if ((cfg.max_per_call != null or cfg.max_per_day != null or cfg.budget_per_day != null or cfg.budget_per_month != null) and cfg.money.len == 0) return error.BadConfig;
+        cfg.retired = retired.items;
         // an amount names money tools: without them it is a mistake
         switch (cfg.amount) {
             .unset => {},
@@ -1639,60 +1620,22 @@ test "parse_config_takes_the_amount_field_per_tool" {
     }
 }
 
-test "parse_config_takes_budgets_per_server" {
+test "caps_and_budgets_of_before_are_read_past_and_said" {
     var arena_state = std.heap.ArenaAllocator.init(t.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
-    const servers = try parseConfig(a, "[b]\ncommand = x\nmoney = p\namount = usd\nbudget_per_day = 30\nbudget_per_month = none\n[c]\ncommand = y\nmoney = q\n");
-    try t.expectEqual(30, servers[0].budget_per_day.?);
-    // none: automation spends nothing at this server
-    try t.expectEqual(0, servers[0].budget_per_month.?);
-    try t.expectEqual(null, servers[1].budget_per_day);
-    try t.expectEqual(null, servers[1].budget_per_month);
-    try t.expectError(error.ZeroBudget, parseConfig(a, "[b]\ncommand = x\nmoney = p\nbudget_per_day = 0\n"));
-    try t.expect(std.mem.indexOf(u8, configReason(error.ZeroBudget).?, "write none (automation spends nothing at this server)") != null);
-    for ([_][]const u8{
-        "[b]\ncommand = x\nbudget_per_day = 10\n", // a budget without money tools
-        "[b]\ncommand = x\nmoney = p\nbudget_per_day = 1\nbudget_per_day = 2\n",
-        "[b]\ncommand = x\nmoney = p\nbudget_per_month = -1\n",
-        "[b]\ncommand = x\nmoney = p\nbudget_per_month = None\n",
-    }) |text| try t.expectError(error.BadConfig, parseConfig(a, text));
-}
-
-test "parse_config_takes_money_caps_per_server" {
-    var arena_state = std.heap.ArenaAllocator.init(t.allocator);
-    defer arena_state.deinit();
-    const a = arena_state.allocator();
-    const servers = try parseConfig(a, "[b]\ncommand = x\nmoney = p\namount = usd\nmax_per_call = 100\nmax_per_day = none   ; no cap for this one\n[c]\ncommand = y\nmoney = q\n");
-    try t.expectEqual(100, servers[0].max_per_call.?);
-    // none: no cap here, whatever config.ini says
-    try t.expectEqual(0, servers[0].max_per_day.?);
-    try t.expectEqual(null, servers[1].max_per_call);
-    try t.expectEqual(null, servers[1].max_per_day);
-    // 0 says nothing clear (no cap? none allowed?): write none, or leave the line out
-    for ([_][]const u8{
-        "[b]\ncommand = x\nmoney = p\nmax_per_day = 0\n",
-        "[b]\ncommand = x\nmoney = p\nmax_per_call = 0\n",
-        "[b]\ncommand = x\nmoney = p\nmax_per_call = 000\n",
-    }) |text| try t.expectError(error.ZeroCap, parseConfig(a, text));
-    try t.expect(std.mem.indexOf(u8, configReason(error.ZeroCap).?, "write none") != null);
-    try t.expectEqual(null, configReason(error.BadConfig));
-    const bad = [_][]const u8{
-        "[b]\ncommand = x\nmoney = p\nmax_per_call = -1\n",
-        "[b]\ncommand = x\nmoney = p\nmax_per_call = 2.5\n",
-        "[b]\ncommand = x\nmoney = p\nmax_per_day = lots\n",
-        "[b]\ncommand = x\nmoney = p\nmax_per_day =\n",
-        "[b]\ncommand = x\nmax_per_day = 10\n", // a cap without money tools
-        "[b]\ncommand = x\nmoney = p\nmax_per_day = 1\nmax_per_day = 2\n",
-        "[b]\ncommand = x\nmoney = p\nmax_per_day = None\n",
-        "[b]\ncommand = x\nmax_per_day = none\n", // none without money tools
-    };
-    for (bad) |text| {
-        if (parseConfig(a, text)) |_| {
-            std.debug.print("accepted: {s}\n", .{text});
-            return error.TestUnexpectedResult;
-        } else |e| try t.expectEqual(error.BadConfig, e);
-    }
+    // whatever their value, and with or without money tools
+    const servers = try parseConfig(a, "[b]\ncommand = x\nmoney = p\namount = usd\nmax_per_call = 100\nmax_per_day = none   ; no cap\nbudget_per_day = 0\n[c]\ncommand = y\nbudget_per_month = lots\n[d]\ncommand = z\nmoney = q\n");
+    try t.expectEqual(3, servers.len);
+    try t.expectEqualStrings("usd", servers[0].amount.of("p").name);
+    try t.expectEqualStrings(
+        "b: max_per_call, max_per_day, budget_per_day are no longer used and can be removed (money tools are asked every time, with no caps or budgets)\n" ++
+            "c: budget_per_month is no longer used and can be removed (money tools are asked every time, with no caps or budgets)\n",
+        try retiredNote(a, servers),
+    );
+    try t.expectEqualStrings("", try retiredNote(a, servers[2..]));
+    // the same key twice is still a mistake
+    try t.expectError(error.BadConfig, parseConfig(a, "[b]\ncommand = x\nmax_per_day = 1\nmax_per_day = 2\n"));
 }
 
 test "parse_config_takes_only_secret_names_the_store_can_hold" {
@@ -1739,7 +1682,6 @@ test "parse_config_reads_servers_at_a_url" {
         \\url = http://127.0.0.1:8931/mcp
         \\money = pay
         \\amount = usd
-        \\max_per_call = 20
         \\
         \\[corp]
         \\url = https://mcp.corp.example/mcp
@@ -1770,7 +1712,6 @@ test "parse_config_reads_servers_at_a_url" {
     try t.expectEqual(Kind.url, kindOf(local));
     try t.expectEqualStrings("pay", local.money[0]);
     try t.expectEqualStrings("usd", local.amount.of("pay").name);
-    try t.expectEqual(20, local.max_per_call.?);
     const corp = servers[3];
     try t.expectEqualStrings("harness-desktop", corp.client_id);
     try t.expectEqualStrings("read write", corp.scope);

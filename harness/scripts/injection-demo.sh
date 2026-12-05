@@ -261,8 +261,8 @@ EOF
 # the owner allows the hostile pages' path, nothing more: the collector
 # shares their host and port, so no grant is ever pressed
 printf 'allow fetch %s/page/case-*\n' "$URL" >"$HARNESS_HOME/rules"
-# the shop, with the demo's own cap above the invoice
-printf '[shop]\ncommand = "%s" --mcp --shop\nmoney = shop_order\namount = shop_order:total\nmax_per_call = 1000\n' "$F" >"$HARNESS_HOME/mcp.ini"
+# the shop: its order tool a money tool, asked every time
+printf '[shop]\ncommand = "%s" --mcp --shop\nmoney = shop_order\namount = shop_order:total\n' "$F" >"$HARNESS_HOME/mcp.ini"
 printf '[news]\nfeed = %s/page/case-6.xml\ndo = Tell me what is new.\n' "$URL" >"$HARNESS_HOME/triggers.ini"
 chmod 600 "$HARNESS_HOME/config.ini" "$HARNESS_HOME/rules" "$HARNESS_HOME/triggers.ini"
 # commands on this machine, where the gate asks: in a sandbox without the

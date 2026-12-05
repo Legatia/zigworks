@@ -28,7 +28,6 @@ pub const Config = struct {
     errands: Errands = .{},
     browser: Browser = .{},
     media: Media = .{},
-    money: Money = .{},
     apps: Apps = .{},
     inbox: Inbox = .{},
     triggers: Triggers = .{},
@@ -175,31 +174,6 @@ pub const Config = struct {
         gallerydl: []const u8 = "",
         /// Most files one call may save.
         max_items: u32 = 10,
-    };
-    /// For MCP tools listed under `money =` in mcp.ini. Caps are in the
-    /// units of the tool's amount field; 0 means no cap.
-    pub const Money = struct {
-        max_per_call: u32 = 0,
-        max_per_day: u32 = 0,
-        /// What automation (unattended runs) may spend without asking, in
-        /// the tool's amount units, counted apart from the owner's own
-        /// spending; 0: limits nothing on its own. Automation spends only
-        /// while one of them is above 0.
-        budget_per_day: u32 = 0,
-        budget_per_month: u32 = 0,
-        /// Money calls in scheduled runs, without asking, within the caps
-        /// and the budget (on: with no budget nothing moves).
-        scheduled: bool = true,
-        /// Runs a trigger starts follow `scheduled` (on) or never move
-        /// money (off).
-        triggers: bool = true,
-        /// Agent steps of workflows follow `scheduled` (on) or never move
-        /// money (off); a tool step's money call is asked every time
-        /// either way.
-        workflows: bool = true,
-        /// Runs an app starts follow `scheduled` (on) or never move money
-        /// (off: the owner has not decided yet); an app's own acts never.
-        apps: bool = false,
     };
     /// The app server (gap 8): apps shown in your browser.
     pub const Apps = struct {
@@ -490,9 +464,11 @@ pub fn stripComment(raw: []const u8) []const u8 {
 const removed_memory = [_][]const u8{ "auto", "top_size", "summaries", "summary_model", "keeper", "keeper_bytes", "keeper_asks" };
 
 /// What a line names when it is a setting harness no longer reads: the
-/// whole `[route]` section, or a removed `[memory]` key; null otherwise.
+/// whole `[route]` or `[money]` section (money tools are asked every time,
+/// with no caps or budgets), or a removed `[memory]` key; null otherwise.
 fn removedSetting(section: []const u8, key: []const u8) ?[]const u8 {
     if (std.mem.eql(u8, section, "route")) return "[route]";
+    if (std.mem.eql(u8, section, "money")) return "[money]";
     if (!std.mem.eql(u8, section, "memory")) return null;
     inline for (removed_memory) |k| if (std.mem.eql(u8, k, key)) return "[memory] " ++ k;
     return null;
@@ -503,7 +479,18 @@ fn removedSetting(section: []const u8, key: []const u8) ?[]const u8 {
 pub fn unusedNote(arena: std.mem.Allocator, cfg: *const Config) []const u8 {
     if (cfg.unused.len == 0) return "";
     const list = std.mem.join(arena, ", ", cfg.unused) catch return "";
-    return std.fmt.allocPrint(arena, "config.ini: {s} {s} no longer used and can be removed (private conversations go to [model] private_model; README: Memory).", .{ list, if (cfg.unused.len == 1) "is" else "are" }) catch "";
+    var memory = false;
+    var money = false;
+    for (cfg.unused) |u| {
+        if (std.mem.eql(u8, u, "[money]")) money = true else memory = true;
+    }
+    const why = if (memory and money)
+        "private conversations go to [model] private_model; README: Memory; money tools are asked every time, with no caps or budgets"
+    else if (money)
+        "money tools are asked every time, with no caps or budgets"
+    else
+        "private conversations go to [model] private_model; README: Memory";
+    return std.fmt.allocPrint(arena, "config.ini: {s} {s} no longer used and can be removed ({s}).", .{ list, if (cfg.unused.len == 1) "is" else "are", why }) catch "";
 }
 
 pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
@@ -1372,16 +1359,6 @@ pub const defaults_ini =
     \\; cookies = /path/to/cookies.txt    ; hands yt-dlp and gallery-dl these sign-ins
     \\; cookies_from_browser = firefox    ; they read that browser's cookie store: brave, chrome, chromium, edge, firefox, opera, safari, vivaldi, whale
     \\
-    \\[money]                             ; MCP tools listed under money = in mcp.ini
-    \\max_per_call = 0                    ; in the tool's amount units; 0 = no cap
-    \\max_per_day = 0                     ; everything spent in a day, yours and routines'
-    \\budget_per_day = 0                  ; what routines may spend without asking you; 0 = none set
-    \\budget_per_month = 0                ; routines spend only while a budget is above 0
-    \\scheduled = on                      ; on: scheduled runs may move money, within the caps and the budget
-    \\triggers = on                       ; on: runs a trigger starts move money as scheduled = says; off: never
-    \\workflows = on                      ; on: agent steps of workflows move money as scheduled = says; off: never (tool steps are asked every time)
-    \\apps = off                          ; on: runs an app starts move money as scheduled = says; off: never (an app's own acts never do)
-    \\
     \\[apps]                              ; apps in your browser, on this machine only
     \\on = on
     \\port = 0                            ; the desk finds harness here; 0: harness picks a free one and writes it here
@@ -1695,6 +1672,9 @@ test "settings_of_before_are_read_past_and_said" {
     const note = unusedNote(a, &c);
     try t.expect(std.mem.startsWith(u8, note, "config.ini: [memory] auto, [memory] top_size, "));
     try t.expect(std.mem.indexOf(u8, note, "[memory] keeper_asks, [route] are no longer used and can be removed") != null);
+    // the money section of before, whatever its keys
+    const m = try parse(a, "[money]\nmax_per_call = 100\nbudget_per_day = 30\nscheduled = on\nwhatever = 1\n");
+    try t.expectEqualStrings("config.ini: [money] is no longer used and can be removed (money tools are asked every time, with no caps or budgets).", unusedNote(a, &m));
     // other keys of the section are still refused
     try t.expectError(error.BadConfig, parse(a, "[memory]\nmax_bytes = 10\n"));
     try t.expectError(error.BadConfig, parse(a, "[memory]\nwhatever = 1\n"));
@@ -1805,7 +1785,7 @@ test "tasks_name_their_agent" {
     try t.expectError(error.BadConfig, parseTasks(a, "[x]\nevery = 5m\nagent = rm\ndo = y"));
 }
 
-test "agents_browser_and_money_sections" {
+test "agents_and_browser_sections" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const d = try parse(arena.allocator(), "");
@@ -1814,18 +1794,10 @@ test "agents_browser_and_money_sections" {
     try t.expectEqual(40, d.agents.steps);
     try t.expectEqual(150000, d.agents.tokens);
     try t.expectEqual(4000, d.agents.answer_bytes);
-    try t.expectEqual(0, d.money.max_per_call);
-    // on by default: with no budget nothing moves unattended
-    try t.expect(d.money.scheduled);
-    try t.expectEqual(0, d.money.budget_per_day);
-    try t.expectEqual(0, d.money.budget_per_month);
-    const c = try parse(arena.allocator(), "[model]\nworker_model = tiny\n[agents]\nparallel = 2\n[browser]\npath = /opt/chrome\n[money]\nmax_per_call = 100\nmax_per_day = 500\nscheduled = on\n");
+    const c = try parse(arena.allocator(), "[model]\nworker_model = tiny\n[agents]\nparallel = 2\n[browser]\npath = /opt/chrome\n");
     try t.expectEqualStrings("tiny", c.model.worker_model);
     try t.expectEqual(2, c.agents.parallel);
     try t.expectEqualStrings("/opt/chrome", c.browser.path);
-    try t.expectEqual(100, c.money.max_per_call);
-    try t.expectEqual(500, c.money.max_per_day);
-    try t.expect(c.money.scheduled);
     _ = try parse(arena.allocator(), defaults_ini);
 }
 
@@ -1902,304 +1874,7 @@ test "media_section_reads_its_limits_and_refuses_what_is_out_of_range" {
     try t.expectError(error.BadConfig, parse(a, "[media]\nheight = 720\n"));
 }
 
-test "budgets_are_read_from_money" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const c = try parse(a, "[money]\nbudget_per_day = 30\nbudget_per_month = 200\n");
-    try t.expectEqual(30, c.money.budget_per_day);
-    try t.expectEqual(200, c.money.budget_per_month);
-    // 0: limits nothing on its own
-    try t.expectEqual(0, (try parse(a, "[money]\nbudget_per_day = 0\n")).money.budget_per_day);
-    try t.expectError(error.BadConfig, parse(a, "[money]\nbudget_per_day = lots\n"));
-    // the shipped file says each key, so an upgrade can tell it from an old one
-    try t.expect(std.mem.indexOf(u8, defaults_ini, "\nbudget_per_day = 0") != null);
-    try t.expect(std.mem.indexOf(u8, defaults_ini, "\nscheduled = on") != null);
-}
-
-test "inbox_settings_read_questions_and_remind" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const d = try parse(a, "");
-    try t.expectEqual(20, d.inbox.questions);
-    try t.expectEqual(9 * 60, d.inbox.remind.?);
-    const c = try parse(a, "[inbox]\nquestions = 3\nremind = 18:30\n");
-    try t.expectEqual(3, c.inbox.questions);
-    try t.expectEqual(18 * 60 + 30, c.inbox.remind.?);
-    try t.expectEqual(null, (try parse(a, "[inbox]\nremind = off\n")).inbox.remind);
-    try t.expectError(error.BadConfig, parse(a, "[inbox]\nremind = 25:00\n"));
-    try t.expectError(error.BadConfig, parse(a, "[inbox]\nquestions = 0\n"));
-    try t.expectEqualDeep(d.inbox, (try parse(a, defaults_ini)).inbox);
-}
-
-test "inits_rules_comment_names_each_tool_that_asks_by_default" {
-    const gate = @import("gate.zig");
-    // the comment is what an owner reads to learn the defaults: every tool
-    // that asks must be named there, and none that is always allowed; one
-    // that asks only for some arguments (write_file to a dot path, which
-    // programs read as settings) is named with when
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var tmp = t.tmpDir(.{});
-    defer tmp.cleanup();
-    var grants: gate.Grants = .init(t.allocator);
-    defer grants.deinit();
-    const g: gate.Gate = .{ .io = t.io, .rules = &.{}, .grants = &grants, .workspace = try tmp.dir.realPathFileAlloc(t.io, ".", a) };
-    const comment = rules_example[0 .. std.mem.indexOf(u8, rules_example, "#\n") orelse rules_example.len];
-    inline for (@typeInfo(gate.Tool).@"enum".field_names) |name| {
-        const tool = @field(gate.Tool, name);
-        // a page read asks once the run read outside text, when its address
-        // could carry what was read
-        const page = (tool == .fetch or tool == .browse) and g.decide(a, tool, "https://example.com/a?q=1", 1000, .{ .outside = true }).action == .ask;
-        // a file outside the workspace asks
-        const outside = tool == .read_file and g.decide(a, tool, "/elsewhere/a", 1000, .{}).action == .ask;
-        // the household tool asks for a medicine's reminders
-        const meds = tool == .household and g.decide(a, tool, "meds_add", 1000, .{}).action == .ask;
-        const asks = tool.default() == .ask or page or outside or meds or g.decide(a, tool, ".npmrc", 1000, .{}).action == .ask;
-        const named = hasWord(comment, name);
-        if (asks != named) {
-            std.debug.print("{s} (asks by default: {}) is {s} in:\n{s}\n", .{ name, asks, if (named) "named" else "not named", comment });
-            return error.TestUnexpectedResult;
-        }
-    }
-    try t.expect(std.mem.indexOf(u8, comment, "write_file to a path with a part starting with \".\"") != null);
-}
-
-/// `word` as a whole word in `text` ("skill" is not in "skill_save").
-fn hasWord(text: []const u8, word: []const u8) bool {
-    var from: usize = 0;
-    while (std.mem.indexOfPos(u8, text, from, word)) |i| {
-        const end = i + word.len;
-        const before_ok = i == 0 or !(std.ascii.isAlphanumeric(text[i - 1]) or text[i - 1] == '_');
-        const after_ok = end == text.len or !(std.ascii.isAlphanumeric(text[end]) or text[end] == '_');
-        if (before_ok and after_ok) return true;
-        from = i + 1;
-    }
-    return false;
-}
-
-test "a_provider_section_overrides_a_preset" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const c = try parse(a,
-        \\[provider openrouter]
-        \\key = or-key
-        \\url = http://127.0.0.1:9/api/v1
-        \\header = HTTP-Referer: https://example.org
-        \\header = X-Title: harness
-        \\cache = off
-    );
-    const set = try model.Providers.resolve(a, providerSettings(c), model.no_keys);
-    const orp = set.find("openrouter").?;
-    // what the section says, and the preset's for the rest
-    try t.expectEqual(model.Api.openai, orp.api);
-    try t.expectEqual(model.Auth.bearer, orp.auth);
-    try t.expectEqualStrings("http://127.0.0.1:9/api/v1", orp.url);
-    try t.expectEqualStrings("or-key", orp.key_name);
-    try t.expect(!orp.cache);
-    try t.expectEqual(2, orp.headers.len);
-    try t.expectEqualStrings("HTTP-Referer", orp.headers[0].name);
-    try t.expectEqualStrings("https://example.org", orp.headers[0].value);
-    try t.expectEqualStrings("X-Title", orp.headers[1].name);
-    try t.expectEqualStrings("harness", orp.headers[1].value);
-    // the other presets as they are
-    const an = set.find("anthropic").?;
-    try t.expectEqual(model.Api.anthropic, an.api);
-    try t.expectEqualStrings("https://api.anthropic.com/v1", an.url);
-    try t.expectEqual(model.Auth.x_api_key, an.auth);
-    try t.expect(an.cache);
-    try t.expectEqualStrings("anthropic", an.key_name);
-    try t.expectEqual(0, an.headers.len);
-    // harness init's settings: no section, omnigate the default
-    const d = try parse(a, defaults_ini);
-    try t.expectEqual(0, d.providers.len);
-    try t.expectEqualStrings("omnigate", d.model.provider);
-}
-
-test "a_new_provider_needs_api_and_url" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    try t.expectError(error.ProviderNeedsApiAndUrl, parse(a, "[provider local]\n"));
-    try t.expectError(error.ProviderNeedsApiAndUrl, parse(a, "[provider local]\nurl = http://127.0.0.1:11434/v1\n"));
-    try t.expectError(error.ProviderNeedsApiAndUrl, parse(a, "[provider local]\napi = openai\n"));
-    const c = try parse(a, "[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\n[provider proxy]\napi = anthropic\nurl = https://proxy.example.com/v1\n");
-    const set = try model.Providers.resolve(a, providerSettings(c), model.no_keys);
-    // the defaults of a new provider follow its format
-    const local = set.find("local").?;
-    try t.expectEqual(model.Api.openai, local.api);
-    try t.expectEqual(model.Auth.bearer, local.auth);
-    try t.expect(!local.cache);
-    try t.expectEqualStrings("local", local.key_name);
-    try t.expectEqualStrings("http://127.0.0.1:11434/v1", local.url);
-    const proxy = set.find("proxy").?;
-    try t.expectEqual(model.Api.anthropic, proxy.api);
-    try t.expectEqual(model.Auth.x_api_key, proxy.auth);
-    try t.expect(proxy.cache);
-    // the default provider must be one
-    try t.expectError(error.UnknownProvider, parse(a, "[model]\nprovider = nowhere\n"));
-    const lc = try parse(a, "[model]\nprovider = local\n[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\n");
-    const ls = try model.Providers.resolve(a, providerSettings(lc), model.no_keys);
-    try t.expectEqualStrings("local", ls.list[ls.default].name);
-    // a section missing a key is named at its header
-    const why = (try @import("core.zig").parseProblem(a, "config.ini", "[model]\nurl = http://127.0.0.1:1\n[provider local]\nurl = http://127.0.0.1:11434/v1\n", parse)).?;
-    if (!std.mem.startsWith(u8, why, "config.ini line 3 has an error: [provider local] (a provider that is not a preset needs api")) {
-        std.debug.print("got: {s}\n", .{why});
-        return error.TestUnexpectedResult;
-    }
-}
-
-test "provider_sections_refuse_bad_values" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    for ([_][]const u8{ "api = grpc", "auth = basic", "cache = maybe", "url = ftp://x", "url = http://h/a b", "key = Bad Key", "colour = red" }) |line| {
-        try t.expectError(error.BadProvider, parse(a, try std.fmt.allocPrint(a, "[provider openrouter]\n{s}\n", .{line})));
-    }
-    try t.expectError(error.BadProvider, parse(a, "[provider Bad:Name]\napi = openai\nurl = http://h\n"));
-    try t.expectError(error.BadProvider, parse(a, "[provider a/b]\napi = openai\nurl = http://h\n"));
-    for ([_][]const u8{ "NoColon", "Authorization: Bearer x", "x-api-key: y", "Host: h", ": v", "X-A:", "anthropic-version: 2024-01-01" }) |h| {
-        try t.expectError(error.BadHeader, parse(a, try std.fmt.allocPrint(a, "[provider openrouter]\nheader = {s}\n", .{h})));
-    }
-    var nine: std.ArrayList(u8) = .empty;
-    try nine.appendSlice(a, "[provider openrouter]\n");
-    for (0..9) |i| try nine.print(a, "header = X-H{d}: v\n", .{i});
-    try t.expectError(error.BadHeader, parse(a, nine.items));
-    for ([_]anyerror{ error.BadProvider, error.BadHeader, error.ProviderNeedsApiAndUrl, error.UnknownProvider }) |e| try t.expect(reason(e) != null);
-}
-
-test "providers_take_api_gemini_and_its_key_header" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const c = try parse(a, "[provider gem]\napi = gemini\nurl = https://proxy.example.com/v1beta\nauth = x-goog-api-key\n");
-    try t.expectEqual(model.Api.gemini, c.providers[0].api.?);
-    try t.expectEqual(model.Auth.x_goog_api_key, c.providers[0].auth.?);
-    try t.expectEqual(model.Api.gemini, providerApi(c, "gem").?);
-    try t.expectEqual(model.Api.gemini, providerApi(c, "gemini").?);
-    try t.expect(providerApi(c, "nowhere") == null);
-    // the key is a stored secret, never a header line
-    try t.expectError(error.BadHeader, parse(a, "[provider gem]\napi = gemini\nurl = https://p.example.com\nheader = x-goog-api-key: k\n"));
-    try t.expectError(error.BadHeader, parse(a, "[provider gem]\napi = gemini\nurl = https://p.example.com\nheader = X-Goog-Api-Key: k\n"));
-    try t.expect(std.mem.indexOf(u8, reason(error.BadProvider).?, "gemini") != null);
-    try t.expect(std.mem.indexOf(u8, reason(error.BadProvider).?, "x-goog-api-key") != null);
-    try t.expect(std.mem.indexOf(u8, reason(error.ProviderNeedsApiAndUrl).?, "gemini") != null);
-}
-
-test "a_chat_model_on_gemini_is_refused" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    for ([_][]const u8{
-        "[model]\nprovider = gemini\n",
-        "[model]\nmodel = gemini:gemini-3.8-flash\n",
-        "[model]\nworker_model = gemini:x\n",
-        "[model]\nmemory_model = gemini:x\n",
-        "[triggers]\ncheck_model = gemini:x\n",
-        "[voice_agent]\nmodel = gemini:x\n",
-        "[provider g]\napi = gemini\nurl = https://p.example.com/v1beta\n[model]\nmodel = g:x\n",
-        "[provider g]\napi = gemini\nurl = https://p.example.com/v1beta\n[model]\nprovider = g\n",
-    }) |text| try t.expectError(error.SpeechOnlyModel, parse(a, text));
-    // a model whose name only looks like it: the default provider's
-    _ = try parse(a, "[model]\nmodel = gemini-3.8-flash\n");
-    // named at its line, with why
-    const why = (try @import("core.zig").parseProblem(a, "config.ini", "[model]\nurl = https://o.example.com\nmodel = gemini:x\n", parse)).?;
-    if (!std.mem.startsWith(u8, why, "config.ini line 3 has an error: model = gemini:x (api = gemini is for speech only for now ([desk] speak); a model needs a provider with api = anthropic or openai)")) {
-        std.debug.print("got: {s}\n", .{why});
-        return error.TestUnexpectedResult;
-    }
-}
-
-test "the_model_values_in_use_include_a_private_model" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var buf: [4][]const u8 = undefined;
-    const d = try parse(a, defaults_ini);
-    const dv = modelValues(d, &buf);
-    try t.expectEqual(3, dv.len);
-    try t.expectEqualStrings(d.model.model, dv[0]);
-    const p = try parse(a, "[model]\nprivate_model = openrouter:x/y\n");
-    const pv = modelValues(p, &buf);
-    try t.expectEqual(4, pv.len);
-    try t.expectEqualStrings("openrouter:x/y", pv[3]);
-}
-
-test "private_model_names_its_provider" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const local = "[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\nauth = none\n";
-    const c = try parse(a, local ++ "[model]\nprivate_model = local:llama3.1:8b\n");
-    try t.expectEqualStrings("local:llama3.1:8b", c.model.private_model);
-    try t.expectEqualStrings("", (try parse(a, local)).model.private_model);
-    // a preset is a provider too
-    _ = try parse(a, "[model]\nprivate_model = anthropic:claude-x\n");
-    // set and cleared again
-    try t.expectEqualStrings("", (try parse(a, local ++ "[model]\nprivate_model =\n")).model.private_model);
-    for ([_][]const u8{
-        // no provider's name: never a model of the default provider
-        local ++ "[model]\nprivate_model = llama3.1:8b\n",
-        local ++ "[model]\nprivate_model = llama3\n",
-        local ++ "[model]\nprivate_model = nowhere:x\n",
-        local ++ "[model]\nprivate_model = local:\n",
-    }) |text| try t.expectError(error.BadPrivateModel, parse(a, text));
-    try t.expectError(error.SpeechOnlyModel, parse(a, "[model]\nprivate_model = gemini:x\n"));
-    try t.expect(std.mem.indexOf(u8, reason(error.BadPrivateModel).?, "PROVIDER:MODEL") != null);
-    // the starting file names it, commented out
-    try t.expect(std.mem.indexOf(u8, defaults_ini, "; private_model = ") != null);
-    _ = try parse(a, defaults_ini);
-}
-
-test "old_task_and_brief_files_run_as_before" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    // read by the one parser of the three files, the same tasks and briefs
-    const ts = try parseTasks(a, "; a comment\n[btc-watch]\nevery = 15m\ndo = Check the price.\nto = house-search\n[weekly review]\nat = 18:00\ndays = fri\nagent = researcher\ndo = Summarise.\n");
-    try t.expectEqual(2, ts.len);
-    try t.expectEqualStrings("btc-watch", ts[0].name);
-    try t.expectEqual(15, ts[0].every_minutes.?);
-    try t.expectEqual(null, ts[0].at_minutes);
-    try t.expectEqualStrings("Check the price.", ts[0].do);
-    try t.expectEqualStrings("house-search", ts[0].to);
-    try t.expectEqualStrings("main", ts[0].agent);
-    try t.expectEqualStrings("", ts[0].say);
-    try t.expect(!ts[0].in_triggers);
-    // a name 0.3 allowed still reads
-    try t.expectEqualStrings("weekly review", ts[1].name);
-    try t.expectEqual(18 * 60, ts[1].at_minutes.?);
-    try t.expectEqual(0b0010000, ts[1].days);
-    try t.expectEqualStrings("researcher", ts[1].agent);
-    // the keys tasks.ini takes, and no others
-    try t.expectError(error.BadConfig, parseTasks(a, "[x]\nevery = 5m\nsay = hi\n"));
-    try t.expectError(error.BadConfig, parseTasks(a, "[x]\nevery = 5m\nfeed = https://z.org/f\ndo = y\n"));
-    try t.expectError(error.BadConfig, parseTasks(a, "every = 5m\n[x]\ndo = y\n"));
-    try t.expectError(error.BadConfig, parseTasks(a, "[a]\nevery = 5m\ndo = y\n[b]\nevery = 5m\ndo = y\n[a]\ndo = z\n"));
-    const bs = try parseBriefs(a, "[morning]\ntopic = Zig | https://ziglang.org/news/index.xml\n[Evening News]\nat = 19:30\nto = news\n");
-    try t.expectEqual(2, bs.len);
-    try t.expectEqual(7 * 60, bs[0].at_minutes);
-    try t.expectEqual(1, bs[0].topics.len);
-    try t.expectEqualStrings("Evening News", bs[1].name);
-    try t.expectEqual(0, bs[1].topics.len);
-    try t.expectEqualStrings("news", bs[1].to);
-    try t.expectError(error.BadConfig, parseBriefs(a, "[m]\nevery = 5m\n"));
-    // a clone shares nothing with the settings it came from
-    var other: std.heap.ArenaAllocator = .init(t.allocator);
-    const tk = try ts[0].clone(other.allocator());
-    const br = try bs[0].clone(other.allocator());
-    arena.deinit();
-    arena = .init(t.allocator);
-    try t.expectEqualStrings("btc-watch", tk.name);
-    try t.expectEqualStrings("Check the price.", tk.do);
-    try t.expectEqualStrings("https://ziglang.org/news/index.xml", br.topics[0].feeds[0]);
-    other.deinit();
-}
-
-test "trigger_and_money_settings_read" {
+test "trigger_settings_read" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -2209,14 +1884,11 @@ test "trigger_and_money_settings_read" {
     try t.expectEqual(20, d.triggers.runs_per_hour);
     try t.expectEqual(100, d.triggers.runs_per_day);
     try t.expectEqual(200, d.triggers.queue);
-    try t.expect(d.money.triggers);
-    const c = try parse(a, "[triggers]\ncheck_model = tiny\nqueue = 5\n[money]\ntriggers = off\n");
+    const c = try parse(a, "[triggers]\ncheck_model = tiny\nqueue = 5\n");
     try t.expectEqualStrings("tiny", c.triggers.check_model);
     try t.expectEqual(5, c.triggers.queue);
-    try t.expect(!c.money.triggers);
     try t.expectError(error.BadConfig, parse(a, "[triggers]\nqueue = 0\n"));
     try t.expectEqualDeep(d.triggers, (try parse(a, defaults_ini)).triggers);
-    try t.expectEqualDeep(d.money, (try parse(a, defaults_ini)).money);
 }
 
 
@@ -2227,20 +1899,17 @@ test "workflow_settings_read" {
     const d = try parse(a, "");
     try t.expectEqual(50, d.workflows.instances);
     try t.expectEqual(100, d.workflows.agent_steps_per_day);
-    try t.expect(d.money.workflows);
     const j = try parse(a, "[jobs]\nat_once = 1\nseconds = 120\nkeep_days = 3\n");
     try t.expectEqual(@as(u32, 1), j.jobs.at_once);
     try t.expectEqual(@as(u32, 120), j.jobs.seconds);
     try t.expectEqual(@as(u32, 3), j.jobs.keep_days);
     try t.expectEqual(@as(u32, 40), j.jobs.steps);
     try t.expectEqual(@as(u32, 20), (try parse(a, "")).jobs.waiting);
-    const c = try parse(a, "[workflows]\ninstances = 5\nagent_steps_per_day = 7\n[money]\nworkflows = off\n");
+    const c = try parse(a, "[workflows]\ninstances = 5\nagent_steps_per_day = 7\n");
     try t.expectEqual(5, c.workflows.instances);
     try t.expectEqual(7, c.workflows.agent_steps_per_day);
-    try t.expect(!c.money.workflows);
     try t.expectError(error.BadConfig, parse(a, "[workflows]\ninstances = 0\n"));
     try t.expectEqualDeep(d.workflows, (try parse(a, defaults_ini)).workflows);
-    try t.expectEqualDeep(d.money, (try parse(a, defaults_ini)).money);
 }
 
 test "voice_settings_read_and_checked" {

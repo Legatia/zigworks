@@ -658,9 +658,9 @@ test "doctor_names_an_mcp_section_that_doesnt_read_and_an_env_named_like_a_secre
     defer f.deinit();
     const a = f.e.arena.allocator();
     try expectLine(try check(a, f.env), "MCP", true, "0 servers in mcp.ini");
-    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.p.mcp, .data = "[notes]\ncommand = notes-mcp\nenv = API_KEY=see-docs\n\n[bad]\ncommand = x\nmax_per_day = 0\n" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.p.mcp, .data = "[notes]\ncommand = notes-mcp\nenv = API_KEY=see-docs\n\n[bad]\ncommand = x\nstart_seconds = 0\n" });
     const lines = try check(a, f.env);
-    try expectLine(lines, "MCP", false, "1 server in mcp.ini; mcp.ini line 7 has an error: max_per_day = 0 (");
+    try expectLine(lines, "MCP", false, "1 server in mcp.ini; mcp.ini line 7 has an error: start_seconds = 0 (");
     try expectLine(lines, "MCP", false, "; [bad] is not started; notes: env API_KEY looks like it holds a secret; if it does, store it (harness secret add NAME) and give it with secret = API_KEY:NAME");
 }
 

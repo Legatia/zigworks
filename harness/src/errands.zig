@@ -828,7 +828,7 @@ pub fn page(a: Allocator, e: Errand, env: Env) ![]const u8 {
         try o.print(a, "Booked: {s}{s}{s}.\n", .{ e.booked_when, if (e.booked_note.len > 0) ", " else "", e.booked_note });
         try o.print(a, "Diary: {s}.\n", .{if (e.diary.len > 0) e.diary else "not written"});
     }
-    if (e.paid.len > 0) try o.print(a, "Payment (the agent's note, not checked; /money has what moved): {s}.\n", .{e.paid});
+    if (e.paid.len > 0) try o.print(a, "Payment (the agent's note, not checked): {s}.\n", .{e.paid});
     if (!e.state.final()) try o.print(a, "/errand {d} cancel stops it.", .{e.id}) else try o.print(a, "Ended {s}. /errand {d} rm removes it.", .{ try stampText(a, env, e.ended), e.id });
     return o.items;
 }
@@ -1700,7 +1700,7 @@ test "a_booking_keeps_to_the_limits_and_the_diary_is_the_calendars" {
     try has(b.do("{\"do\":\"paid\",\"errand\":1,\"amount\":900}").text, "over the owner's limit");
     try has(b.do("{\"do\":\"paid\",\"errand\":1,\"amount\":180,\"note\":\"cash on the day\"}").text, "It moved nothing");
     try has(b.do("{\"do\":\"done\",\"errand\":1}").text, "errand 1 is done");
-    try has(b.cmd("1"), "Payment (the agent's note, not checked; /money has what moved): 180 PLN, cash on the day.");
+    try has(b.cmd("1"), "Payment (the agent's note, not checked): 180 PLN, cash on the day.");
     try has(b.cmd("1"), "Chosen: offer 1 (A), by the owner (/errand choose).");
 }
 

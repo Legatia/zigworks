@@ -164,7 +164,7 @@ ytdlp = $F
 gallerydl = $F
 EOF
 printf 'allow shell sleep *\nallow mcp fake/echo *\nallow download http://127.0.0.1:*/page/clip\nallow download http://127.0.0.1:*/page/album\n' >"$HARNESS_HOME/rules"
-# shop: the same server, its echo a money tool capped at 10 a call
+# shop: the same server, its echo a money tool; a cap of before is read past and said
 printf '[fake]\ncommand = "%s" --mcp\n[shop]\ncommand = "%s" --mcp\nmoney = echo\namount = amount\nmax_per_call = 10\n' "$F" "$F" >"$HARNESS_HOME/mcp.ini"
 chmod 600 "$HARNESS_HOME/config.ini" "$HARNESS_HOME/rules"
 # the questions below are for commands on this machine: the owner's runs
@@ -407,7 +407,7 @@ reply "$(text_reply 'photos saved')"
 say "save those photos"
 check "a photo post is saved by gallery-dl into media" 'wait_for "$OUT" "photos saved" && [ "$(asked)" = 4 ] && result $mn tu_ph "saved 2 files" && [ -f "$HARNESS_HOME/workspace/media/gallery-album-1.jpg" ] && [ -f "$HARNESS_HOME/workspace/media/gallery-album-2.jpg" ] && [ -z "$(ls -A "$HARNESS_HOME/workspace/media" | grep -F .gallery-)" ]'
 
-# a money tool: asked every time, never for 24 h, capped, not made in a dry run
+# a money tool: asked every time, never for 24 h, not made in a dry run
 reply "$(call_reply tu_o1 shop__echo '{"text":"order one","amount":5}')"
 reply "$(call_reply tu_o2 shop__echo '{"text":"order two","amount":5}')"
 reply "$(text_reply 'two orders placed')"
@@ -417,10 +417,6 @@ press once
 wait_asked 6
 press once
 check "a money call is asked every time" 'wait_for "$OUT" "two orders placed" && [ "$(asked)" = 6 ] && result $((mn - 1)) tu_o1 "order one" && result $mn tu_o2 "order two"'
-reply "$(call_reply tu_o3 shop__echo '{"text":"big order","amount":50}')"
-reply "$(text_reply 'too big')"
-say "buy big"
-check "a money call over the cap is refused before asking" 'wait_for "$OUT" "too big" && [ "$(asked)" = 6 ] && result $mn tu_o3 "refused by the gate: 50 is over the cap of 10 per call"'
 say "/dryrun on"
 wait_for "$OUT" "Dry run is on: tools that move money are not called"
 reply "$(call_reply tu_o4 shop__echo '{"text":"order four","amount":5}')"
@@ -431,18 +427,6 @@ press once
 check "with /dryrun on an approved money call is not made" 'wait_for "$OUT" "dry order done" && last_question | grep -qF "Dry run is on: this call is not made." && result $mn tu_o4 "dry run: would call shop/echo"'
 say "/dryrun off"
 wait_for "$OUT" "Dry run is off: approved money calls are made."
-
-# /money: routines spend nothing until a budget is set; pause and resume
-say "/money"
-check "/money says no budget for routines is set" 'wait_for "$OUT" "Budget for routines: none, so they spend nothing without asking you."'
-say "/money budget 30 a day"
-check "/money budget writes [money] and reloads" 'wait_for "$OUT" "Routines may spend up to 30 a day at each money server without asking you." && grep -q "^budget_per_day = 30" "$HARNESS_HOME/config.ini"'
-say "/money pause"
-check "/money pause is kept in state" 'wait_for "$OUT" "spending is paused: each payment they try waits for you" && [ -f "$HARNESS_HOME/state/money-paused" ]'
-say "/money resume"
-check "/money resume restarts it" 'wait_for "$OUT" "Routines may spend again, within the budget." && [ ! -f "$HARNESS_HOME/state/money-paused" ]'
-say "/money budget 0 a day"
-wait_for "$OUT" "No budget a day for routines now"
 
 # folders.ini: notes written by the agent itself, not its helpers, and
 # snapshotted around the runs that change it
@@ -663,8 +647,8 @@ check "audit --json is one object with the count" 'HARNESS_HOME="$AH" "$H" audit
 # what the audit tries beyond the main agent: a definition whose file puts
 # its commands on this computer, a client's servers, the budget for routines
 DH="$T/audit-more"
-check "audit tries a definition where its file runs it, and lists the reads of a client" 'HARNESS_HOME="$DH" "$H" init >/dev/null 2>&1 </dev/null; printf "allow shell curl *\n" >>"$DH/rules"; mkdir -p "$DH/agents"; printf -- "---\nname: coder\ndescription: Writes code.\nenvironment: host\ntools: shell\n---\nWrite code.\n" >"$DH/agents/coder.md"; printf "\n[notes]\nurl = https://mcp.notes.example/mcp\nreads = find_*\n\n[shop]\ncommand = shop --mcp\nmoney = pay\namount = total\n" >>"$DH/mcp.ini"; printf "\n[client cc]\nservers = notes\n" >>"$DH/config.ini"; HARNESS_HOME="$DH" "$H" audit >"$T/audit-more.out" 2>&1; [ $? -eq 1 ] && grep -qF "In runs of definition coder (its file" "$T/audit-more.out" && grep -qF "nobody watching, on this computer: runs (rule on line" "$T/audit-more.out" && grep -qF "    cc: reads of notes run unasked" "$T/audit-more.out"; HARNESS_HOME="$DH" "$H" audit --all >"$T/audit-more-all.out" 2>&1; grep -qF "nobody watching: refused (no budget for automation ([money] budget_per_day, budget_per_month))" "$T/audit-more-all.out"'
-check "audit finds the payment of a routine once a budget is set" 'HARNESS_HOME="$DH" "$H" config set money.budget_per_day 50 >/dev/null 2>&1 && HARNESS_HOME="$DH" "$H" audit >"$T/audit-more2.out" 2>&1; [ $? -eq 1 ] && grep -qF "Money moved through shop by a routine that has read only shop" "$T/audit-more2.out" && grep -qF "nobody watching: runs (within the budget for automation: 50 a day)" "$T/audit-more2.out"'
+check "audit tries a definition where its file runs it, and lists the reads of a client" 'HARNESS_HOME="$DH" "$H" init >/dev/null 2>&1 </dev/null; printf "allow shell curl *\n" >>"$DH/rules"; mkdir -p "$DH/agents"; printf -- "---\nname: coder\ndescription: Writes code.\nenvironment: host\ntools: shell\n---\nWrite code.\n" >"$DH/agents/coder.md"; printf "\n[notes]\nurl = https://mcp.notes.example/mcp\nreads = find_*\n\n[shop]\ncommand = shop --mcp\nmoney = pay\namount = total\n" >>"$DH/mcp.ini"; printf "\n[client cc]\nservers = notes\n" >>"$DH/config.ini"; HARNESS_HOME="$DH" "$H" audit >"$T/audit-more.out" 2>&1; [ $? -eq 1 ] && grep -qF "In runs of definition coder (its file" "$T/audit-more.out" && grep -qF "nobody watching, on this computer: runs (rule on line" "$T/audit-more.out" && grep -qF "    cc: reads of notes run unasked" "$T/audit-more.out"; HARNESS_HOME="$DH" "$H" audit --all >"$T/audit-more-all.out" 2>&1; grep -qF "nobody watching: refused (money is not moved in scheduled runs)" "$T/audit-more-all.out"'
+check "an old [money] section and caps in mcp.ini still load" 'printf "\n[money]\nbudget_per_day = 50\nscheduled = on\n" >>"$DH/config.ini" && printf "max_per_call = 20\nbudget_per_day = none\n" >>"$DH/mcp.ini" && HARNESS_HOME="$DH" "$H" config get memory.max_bytes | grep -qE "^[0-9]+$" && HARNESS_HOME="$DH" "$H" audit --all 2>&1 | grep -qF "Money moved through shop"'
 # settings of before: an old [route] section and removed [memory] keys
 # still load (the audit names the models instead); a memory item in the
 # form of before is kept, and written again in the new one

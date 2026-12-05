@@ -429,7 +429,6 @@ const App = struct {
         }
         var warns = std.mem.tokenizeScalar(u8, c.mcp_warn, '\n');
         while (warns.next()) |w| app.note("note: mcp.ini: {s}", .{w});
-        if (c.money_ledger.trouble()) |why| app.note("note: {s}; money calls are refused until it is fixed", .{why});
         return c;
     }
 };
@@ -4168,7 +4167,6 @@ test {
     _ = @import("topics.zig");
     _ = @import("card.zig");
     _ = @import("work.zig");
-    _ = @import("money.zig");
     _ = @import("mcp.zig");
     _ = @import("mcp_http.zig");
     _ = @import("oauth.zig");
