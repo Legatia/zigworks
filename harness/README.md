@@ -122,7 +122,8 @@ harness open                      # the desk
 `harness init` asks which provider: Anthropic, OpenAI, OpenRouter, Ollama
 on this computer, or omnigate. It writes that provider and models it has
 into `config.ini` (for Anthropic `claude-opus-5-5`, with
-`claude-sonnet-5-5` for helpers and `claude-haiku-5-5` for memory) and
+`claude-haiku-4-5` for helpers and memory: their calls are small and
+capped, and it thinks only when asked) and
 says what comes next. Without a terminal it asks nothing: `harness init
 --provider NAME` (anthropic, openai, openrouter, local, omnigate) picks
 one, and with none named the one whose key is in the environment is

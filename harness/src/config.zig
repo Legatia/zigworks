@@ -778,9 +778,9 @@ pub const Starter = struct {
 
 /// init's choices, in its order. omnigate's are its route names.
 pub const starters = [_]Starter{
-    .{ .label = "Anthropic", .provider = "anthropic", .model = "claude-opus-5-5", .worker_model = "claude-sonnet-5-5", .memory_model = "claude-haiku-5-5", .env_key = "ANTHROPIC_API_KEY" },
-    .{ .label = "OpenAI", .provider = "openai", .model = "gpt-5", .worker_model = "gpt-5-mini", .memory_model = "gpt-5-mini", .env_key = "OPENAI_API_KEY" },
-    .{ .label = "OpenRouter", .provider = "openrouter", .model = "anthropic/claude-opus-5.5", .worker_model = "anthropic/claude-sonnet-5.5", .memory_model = "anthropic/claude-haiku-5.5" },
+    .{ .label = "Anthropic", .provider = "anthropic", .model = "claude-opus-5-5", .worker_model = "claude-haiku-4-5", .memory_model = "claude-haiku-4-5", .env_key = "ANTHROPIC_API_KEY" },
+    .{ .label = "OpenAI", .provider = "openai", .model = "gpt-5", .worker_model = "gpt-5", .memory_model = "gpt-5", .env_key = "OPENAI_API_KEY" },
+    .{ .label = "OpenRouter", .provider = "openrouter", .model = "anthropic/claude-sonnet-4", .worker_model = "anthropic/claude-sonnet-4", .memory_model = "anthropic/claude-sonnet-4" },
     .{ .label = "Ollama, on this computer", .provider = "local", .model = "llama3.1:8b", .worker_model = "llama3.1:8b", .memory_model = "llama3.1:8b", .keyed = false },
     .{ .label = "omnigate", .provider = "omnigate", .model = "claude-sonnet", .worker_model = "claude-haiku", .memory_model = "claude-haiku" },
 };
@@ -1633,8 +1633,8 @@ test "a_key_at_hand_with_no_provider_set_up_picks_that_provider" {
     try t.expectEqualStrings("anthropic", autoProvider(&d, .{ .anthropic = true, .openai = true }).?);
     try t.expectEqualStrings("anthropic", d.model.provider);
     try t.expectEqualStrings("claude-opus-5-5", d.model.model);
-    try t.expectEqualStrings("claude-sonnet-5-5", d.model.worker_model);
-    try t.expectEqualStrings("claude-haiku-5-5", d.model.memory_model);
+    try t.expectEqualStrings("claude-haiku-4-5", d.model.worker_model);
+    try t.expectEqualStrings("claude-haiku-4-5", d.model.memory_model);
     var o = try parse(a, "");
     try t.expectEqualStrings("openai", autoProvider(&o, .{ .openai = true }).?);
     try t.expectEqualStrings("gpt-5", o.model.model);
@@ -1651,7 +1651,7 @@ test "a_key_at_hand_with_no_provider_set_up_picks_that_provider" {
     var m = try parse(a, "[model]\nmodel = claude-sonnet-5-5\n");
     _ = autoProvider(&m, .{ .anthropic = true });
     try t.expectEqualStrings("claude-sonnet-5-5", m.model.model);
-    try t.expectEqualStrings("claude-haiku-5-5", m.model.memory_model);
+    try t.expectEqualStrings("claude-haiku-4-5", m.model.memory_model);
     // every choice init offers is a provider harness has (a preset, or init's local section)
     for (starters) |s| try t.expect(model.chatPreset(s.provider) or std.mem.eql(u8, s.provider, "local"));
 }

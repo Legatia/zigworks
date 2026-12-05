@@ -3949,7 +3949,7 @@ test "init_names_the_provider_its_models_and_where_the_key_comes_from" {
     const an = (try config_cmd.withStarter(a, config.defaults_ini, config.starterFor("anthropic").?, "")).text.?;
     const cfg = try config.parse(a, an);
     const stored = try std.mem.join(a, "\n", try modelSteps(a, cfg, ""));
-    try t.expect(std.mem.indexOf(u8, stored, "The model: claude-opus-5-5 at anthropic; helpers claude-sonnet-5-5, memory claude-haiku-5-5.") != null);
+    try t.expect(std.mem.indexOf(u8, stored, "The model: claude-opus-5-5 at anthropic; helpers claude-haiku-4-5, memory claude-haiku-4-5.") != null);
     try t.expect(std.mem.indexOf(u8, stored, "harness secret add anthropic    (your anthropic key; or set ANTHROPIC_API_KEY)") != null);
     const env = try std.mem.join(a, "\n", try modelSteps(a, cfg, "ANTHROPIC_API_KEY"));
     try t.expect(std.mem.indexOf(u8, env, "The key: read from ANTHROPIC_API_KEY") != null);
