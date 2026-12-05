@@ -15,6 +15,7 @@ const folders_mod = @import("folders.zig");
 const util = @import("util.zig");
 const url = @import("url.zig");
 const skills_mod = @import("skills.zig");
+const housetool = @import("housetool.zig");
 const Io = std.Io;
 
 pub const Tool = enum {
@@ -84,6 +85,14 @@ pub const Tool = enum {
     /// outside text), `candidate N`, `offer N`, `choose N` and the rest.
     /// It writes an errand's record and grants nothing.
     errand,
+    /// The household's lists, upkeep, medication reminders, parcels and
+    /// away mode (housetool.zig): `ACTION [LIST or what it names]`. Reads
+    /// and the owner's changes are allowed; a medicine's change asks;
+    /// after outside text a change asks.
+    household,
+    /// A household member's own reminders (reminders.zig): `add`, `list`,
+    /// `remove N`. Offered only in members' runs.
+    reminder,
 
     /// The kind's default, as the rules file's comment names it: a send
     /// asks where others read it, trigger and workflow for some actions
@@ -147,6 +156,8 @@ fn defaultFor(tool: Tool, arg: []const u8, ctx: Ctx) rules.Action {
         .workflow => if (oneOf(firstWord(arg), &.{ "check", "list", "show" })) .allow else .ask,
         // main's own plain helper (agent.zig checked it)
         .agent_save => if (ctx.own_helper) .allow else .ask,
+        // a medicine's reminders are set by the owner, asked
+        .household => if (std.mem.startsWith(u8, arg, "meds_") and !housetool.isRead(firstWord(arg))) .ask else .allow,
         else => tool.default(),
     };
 }
@@ -164,6 +175,8 @@ fn keepsText(tool: Tool, arg: []const u8) bool {
     }
     // outside text never starts an errand by itself
     if (tool == .errand) return std.mem.eql(u8, firstWord(arg), "start");
+    // nor changes the household's lists, upkeep, parcels or away mode
+    if (tool == .household) return !housetool.isRead(firstWord(arg));
     return false;
 }
 
@@ -792,9 +805,14 @@ pub const Gate = struct {
     fn decideMember(g: *const Gate, arena: std.mem.Allocator, tool: Tool, subject: []const u8, given: []const u8, ctx: Ctx, w: Who) Decision {
         const room = who_mod.isRoom(w.by);
         if (!memberTool(tool)) return .{ .action = .deny, .why = if (room) "not for speech in the house" else "not for household members", .subject = subject };
+        // what is a member's own (memory, reminders) and the lists: no
+        // room has them, whatever a [room] line says
+        if (room and (tool == .remember or tool == .recall or tool == .reminder or tool == .household)) return .{ .action = .deny, .why = "not for speech in the house", .subject = subject };
         // the owner's mail: never read, drafted or sent for anyone else
         if ((tool == .mcp or tool == .money) and mail_mod.isMailCall(subject)) return .{ .action = .deny, .why = "mail is the owner's alone", .subject = subject };
         if (room and tool == .send) return .{ .action = .deny, .why = "speech in the house is answered aloud: it posts nowhere", .subject = subject };
+        // the owner's calendar: a member reads it, never changes it
+        if ((tool == .mcp or tool == .money) and oneOf(mcpToolOf(subject), &calendar_changes)) return .{ .action = .deny, .why = "the calendar is the owner's to change", .subject = subject };
         const name = @tagName(tool);
         for (g.rules) |r| {
             if (r.action != .deny or !envFits(r, tool, ctx.env)) continue;
@@ -805,7 +823,7 @@ pub const Gate = struct {
         }
         if (tool == .money) return .{ .action = .ask, .why = "money and guarded actions are asked of the owner every time", .subject = subject };
         if (tool == .send and ctx.here) return .{ .action = .allow, .why = "where the member asked", .subject = subject };
-        var d = g.memberRule(arena, tool, subject, w) orelse memberDefault(tool, subject, room);
+        var d = g.memberRule(arena, tool, subject, w) orelse memberDefault(tool, subject, room, ctx.outside);
         // the owner's own lines narrow: an ask in the shared part or in a
         // section for the run's definition makes a member's allow ask
         if (d.action == .allow) for (g.rules) |r| {
@@ -843,8 +861,17 @@ pub const Gate = struct {
     /// same with `[room]` sections, and no `send` (it is answered aloud).
     pub fn memberOffers(g: *const Gate, tool: Tool, w: Who) bool {
         if (!memberTool(tool)) return false;
-        if (tool == .send) return !who_mod.isRoom(w.by);
-        if (tool != .fetch and tool != .browse) return true;
+        const room = who_mod.isRoom(w.by);
+        switch (tool) {
+            .send => return !room,
+            // a member's own memory and reminders, and the lists: speech
+            // in a room has none of them
+            .remember, .recall, .reminder, .household => return !room,
+            // a member reads pages; speech where a [room] line allows some
+            .fetch => if (!room) return true,
+            .browse => {},
+            else => return true,
+        }
         for (g.rules) |r| {
             if (r.action != .allow or !std.mem.eql(u8, r.tool, @tagName(tool))) continue;
             const section = r.section orelse continue;
@@ -884,8 +911,24 @@ pub const Gate = struct {
 pub fn memberTool(tool: Tool) bool {
     return switch (tool) {
         .send, .search, .fetch, .browse, .mcp, .money => true,
+        // their own memory and reminders (agent.zig gives a member's run
+        // the member's own), and the household's lists
+        .remember, .recall, .reminder, .household => true,
         else => false,
     };
+}
+
+/// The calendar's reads (calmcp's names): a member reads the owner's
+/// calendar. Its changes (cal_create, cal_move, cal_cancel, cal_reply)
+/// are the owner's alone.
+const calendar_reads = [_][]const u8{ "cal_agenda", "cal_free", "cal_event" };
+const calendar_changes = [_][]const u8{ "cal_create", "cal_move", "cal_cancel", "cal_reply" };
+
+/// The tool of an MCP call's subject ("SERVER/TOOL INPUT"); "" none.
+fn mcpToolOf(subject: []const u8) []const u8 {
+    const head = subject[0 .. std.mem.indexOfScalar(u8, subject, ' ') orelse subject.len];
+    const slash = std.mem.indexOfScalar(u8, head, '/') orelse return "";
+    return head[slash + 1 ..];
 }
 
 /// homemcp's tools a member uses alone: its reads and its ordinary devices
@@ -894,10 +937,22 @@ pub fn memberTool(tool: Tool) bool {
 const home_tools = [_][]const u8{ "home_state", "home_wait", "home_set" };
 
 /// What a member's call gets when no member line decides it (speech's:
-/// `room`, when no room's line does).
-fn memberDefault(tool: Tool, subject: []const u8, room: bool) Decision {
+/// `room`, when no room's line does); `outside`: the run has read outside
+/// text.
+fn memberDefault(tool: Tool, subject: []const u8, room: bool, outside: bool) Decision {
     return switch (tool) {
         .search => .{ .action = .allow, .why = "household default: search", .subject = subject },
+        // what is theirs: their own memory and reminders (never the owner's)
+        .recall => .{ .action = .allow, .why = "household default: the member's own memory", .subject = subject },
+        .remember => if (outside)
+            .{ .action = .deny, .why = "outside text: a member's run keeps nothing in memory after reading it", .subject = subject }
+        else
+            .{ .action = .allow, .why = "household default: the member's own memory", .subject = subject },
+        .reminder => .{ .action = .allow, .why = "household default: the member's own reminders", .subject = subject },
+        .household => if (housetool.memberAction(firstWord(subject)))
+            .{ .action = .allow, .why = "household default: the household's lists", .subject = subject }
+        else
+            .{ .action = .deny, .why = "household default: members read and change the lists; the rest is the owner's", .subject = subject },
         .mcp => blk: {
             // "SERVER/TOOL INPUT"
             const head = subject[0 .. std.mem.indexOfScalar(u8, subject, ' ') orelse subject.len];
@@ -906,12 +961,22 @@ fn memberDefault(tool: Tool, subject: []const u8, room: bool) Decision {
             // time: a wait of minutes would hold the house's tool
             if (room and std.mem.eql(u8, head[slash + 1 ..], "home_wait")) break :blk .{ .action = .deny, .why = "household default for speech: it waits on no device (an allow line under [room] lets it)", .subject = subject };
             if (oneOf(head[slash + 1 ..], &home_tools)) break :blk .{ .action = .allow, .why = "household default: the home's reads and ordinary devices", .subject = subject };
+            // the owner's calendar, read (not by speech: a room can't tell who listens)
+            if (!room and oneOf(head[slash + 1 ..], &calendar_reads)) break :blk .{ .action = .allow, .why = "household default: the calendar's reads", .subject = subject };
             // speech answered on the speakers: one line a minute a room
             // (agent.zig), quiet hours and what is never said aloud as ever
             if (room and std.mem.eql(u8, head[slash + 1 ..], "announce")) break :blk .{ .action = .allow, .why = "household default for speech: a line on the house's speakers", .subject = subject };
             break :blk .{ .action = .ask, .why = "household default: the owner decides", .subject = subject };
         },
-        .fetch, .browse => .{ .action = .deny, .why = if (room) "household default: speech reads no pages (search instead); an allow line under [room] lets it read some" else "household default: members' runs read no pages (search instead); an allow line under [member] lets them read some", .subject = subject },
+        // a member reads a page until the run has read outside text: after
+        // that its address could carry what was read
+        .fetch => if (room)
+            .{ .action = .deny, .why = "household default: speech reads no pages (search instead); an allow line under [room] lets it read some", .subject = subject }
+        else if (outside)
+            .{ .action = .deny, .why = "household default: after outside text a member's run reads no more pages (an allow line under [member] lets it)", .subject = subject }
+        else
+            .{ .action = .allow, .why = "household default: a page read", .subject = subject },
+        .browse => .{ .action = .deny, .why = if (room) "household default: speech reads no pages (search instead); an allow line under [room] lets it read some" else "household default: members' runs read pages with fetch, not the browser; an allow line under [member] lets them", .subject = subject },
         .send => .{ .action = .deny, .why = "a member's run posts only where the member asked", .subject = subject },
         else => .{ .action = .deny, .why = if (room) "not for speech in the house" else "not for household members", .subject = subject },
     };
@@ -2004,9 +2069,26 @@ test "a_members_defaults" {
     try t.expect(!lock.allow_day);
     // a home tool not listed as money is no guarded device's way round
     try t.expectEqual(.ask, f.act(.mcp, "home/home_guarded {\"device\":\"front_door\",\"action\":\"unlock\"}", m));
-    // pages are not read for members
-    try t.expectEqual(.deny, f.act(.fetch, "https://example.com/", m));
+    // a page is read for a member until the run has read outside text;
+    // the browser is not theirs
+    try t.expectEqual(.allow, f.act(.fetch, "https://example.com/", m));
+    try t.expectEqual(.deny, f.act(.fetch, "https://example.com/", .{ .who = anna, .outside = true }));
     try t.expectEqual(.deny, f.act(.browse, "https://example.com/", m));
+    // the owner's calendar: read, never changed (cal_reply, money, isn't asked of the owner either)
+    for ([_][]const u8{ "calendar/cal_agenda {}", "cal/cal_free {}", "calendar/cal_event {\"id\":\"x\"}" }) |arg| try t.expectEqual(.allow, f.act(.mcp, arg, m));
+    for ([_][]const u8{ "calendar/cal_create {}", "calendar/cal_move {}", "calendar/cal_cancel {}" }) |arg| try t.expectEqual(.deny, f.act(.mcp, arg, m));
+    try t.expectEqual(.deny, f.act(.money, "calendar/cal_reply {}", m));
+    // speech in a room doesn't read the calendar unasked
+    try t.expectEqual(.ask, f.act(.mcp, "calendar/cal_agenda {}", .{ .who = .{ .by = "room:kitchen" } }));
+    // their own memory and reminders; nothing kept after outside text
+    try t.expectEqual(.allow, f.act(.recall, "bus", m));
+    try t.expectEqual(.allow, f.act(.remember, "Anna takes the 7:40 bus", m));
+    try t.expectEqual(.deny, f.act(.remember, "x", .{ .who = anna, .outside = true }));
+    try t.expectEqual(.allow, f.act(.reminder, "add", m));
+    // the lists: read, added to, taken off; the rest of the household tool is the owner's
+    for ([_][]const u8{ "list_show shopping", "list_add shopping", "list_remove shopping" }) |arg| try t.expectEqual(.allow, f.act(.household, arg, m));
+    for ([_][]const u8{ "list_clear shopping", "upkeep_done Boiler", "away_on", "meds_show", "parcel_track DPD 1" }) |arg| try t.expectEqual(.deny, f.act(.household, arg, m));
+    for ([_]Tool{ .recall, .remember, .reminder, .household, .fetch }) |tool| try t.expect(f.gate.memberOffers(tool, anna));
     // a post where the member asked, nowhere else
     try t.expectEqual(.allow, f.act(.send, "home", .{ .who = anna, .shared = true, .here = true }));
     try t.expectEqual(.deny, f.act(.send, "main", .{ .who = anna }));
@@ -2014,6 +2096,32 @@ test "a_members_defaults" {
     // the owner's runs keep their defaults
     try t.expectEqual(.ask, f.act(.mcp, "home/home_set {}", .{}));
     try t.expect(f.gate.decide(a, .shell, "ls", 1000, .{}).allow_day);
+}
+
+test "the_household_tool_for_the_owner" {
+    var f: Fixture = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    // reads and the owner's changes: unasked, in a scheduled run too
+    for ([_][]const u8{ "list_show shopping", "list_add shopping", "list_clear shopping", "upkeep_done Boiler service", "parcel_track DPD 1000123456789U", "away_on tomorrow", "away_off", "meds_show" }) |arg| {
+        try t.expectEqual(.allow, f.act(.household, arg, .{}));
+        try t.expectEqual(.allow, f.act(.household, arg, .{ .scheduled = true }));
+    }
+    // a medicine's reminders are asked
+    try t.expectEqual(.ask, f.act(.household, "meds_add", .{}));
+    try t.expectEqual(.ask, f.act(.household, "meds_remove", .{}));
+    // after outside text: a change asks, a read doesn't; unattended, refused
+    const d = f.gate.decide(a, .household, "list_add shopping", 1000, .{ .outside = true });
+    try t.expectEqual(.ask, d.action);
+    try t.expect(!d.allow_day);
+    try t.expectEqual(.allow, f.act(.household, "list_show shopping", .{ .outside = true }));
+    try t.expectEqual(.deny, f.act(.household, "away_off", .{ .outside = true, .scheduled = true }));
+    // speech in a room: none of it
+    try t.expectEqual(.deny, f.act(.household, "list_add shopping", .{ .who = .{ .by = "room:kitchen" } }));
+    try t.expect(!f.gate.memberOffers(.household, .{ .by = "room:kitchen" }));
+    // the reminder tool is a member's own: speech has none
+    try t.expect(!f.gate.memberOffers(.reminder, .{ .by = "room:kitchen" }));
 }
 
 test "people_is_never_for_members_or_rooms" {
@@ -2037,17 +2145,16 @@ test "people_is_never_for_members_or_rooms" {
 
 test "what_members_never_get" {
     var f: Fixture = undefined;
-    try f.init("allow shell *\n[member]\nallow shell *\nallow read_file *\nallow write_file *\nallow web *\nallow login *\nallow recall *\nallow remember *\nallow history *\nallow skill *\nallow skill_save *\nallow delegate *\nallow agent_save *\nallow trigger *\nallow workflow *\nallow ask_owner *\nallow snapshot *\nallow app_read *\nallow env_save *\nallow mail *\n");
+    try f.init("allow shell *\n[member]\nallow shell *\nallow read_file *\nallow write_file *\nallow web *\nallow login *\nallow history *\nallow people *\nallow skill *\nallow skill_save *\nallow delegate *\nallow agent_save *\nallow trigger *\nallow workflow *\nallow ask_owner *\nallow snapshot *\nallow app_read *\nallow env_save *\nallow mail *\n");
     defer f.deinit();
     const a = f.arena.allocator();
     const Call = struct { Tool, []const u8 };
     const calls = [_]Call{
         .{ .shell, "ls" },              .{ .read_file, "notes.md" }, .{ .write_file, "notes.md" }, .{ .web, "example.com" },
-        .{ .login, "bot example.com" }, .{ .recall, "x" },           .{ .remember, "x" },          .{ .history, "x" },
-        .{ .skill, "x" },               .{ .skill_save, "x" },       .{ .delegate, "1 task" },     .{ .agent_save, "x" },
-        .{ .trigger, "add x" },         .{ .trigger, "list" },       .{ .workflow, "save x" },     .{ .workflow, "list" },
-        .{ .ask_owner, "x?" },          .{ .snapshot, "notes" },     .{ .app_read, "x log" },      .{ .env_save, "box" },
-        .{ .mail, "home" },
+        .{ .login, "bot example.com" }, .{ .people, "show x" },      .{ .history, "x" },           .{ .skill, "x" },
+        .{ .skill_save, "x" },          .{ .delegate, "1 task" },    .{ .agent_save, "x" },        .{ .trigger, "add x" },
+        .{ .trigger, "list" },          .{ .workflow, "save x" },    .{ .workflow, "list" },       .{ .ask_owner, "x?" },
+        .{ .snapshot, "notes" },        .{ .app_read, "x log" },     .{ .env_save, "box" },        .{ .mail, "home" },
     };
     for (calls) |c| {
         const d = f.gate.decide(a, c[0], c[1], 1000, .{ .who = anna });
@@ -2089,9 +2196,9 @@ test "member_sections_decide_for_members_only" {
     // the owner's allows are not a member's: the shared part, a definition's, [owner]
     try t.expectEqual(.ask, f.act(.mcp, "cloud/car_lock {}", .{ .who = anna }));
     try t.expectEqual(.ask, f.act(.mcp, "cloud/car_climate {}", .{ .who = anna }));
-    try t.expectEqual(.deny, f.act(.fetch, "https://news.example.com/a", .{ .who = anna }));
-    // a member line lets members read a page; an ask for one is no question
-    try t.expectEqual(.allow, f.act(.fetch, "https://en.wikipedia.org/wiki/Zig", .{ .who = anna }));
+    try t.expectEqual(.deny, f.act(.fetch, "https://news.example.com/a", .{ .who = anna, .outside = true }));
+    // a member line lets members read a page (after outside text too); an ask for one is no question
+    try t.expectEqual(.allow, f.act(.fetch, "https://en.wikipedia.org/wiki/Zig", .{ .who = anna, .outside = true }));
     const maps = f.gate.decide(a, .fetch, "https://maps.example.com/x", 1000, .{ .who = anna });
     try t.expectEqual(.deny, maps.action);
     try t.expect(std.mem.indexOf(u8, maps.why, "[member]") != null);
@@ -2140,11 +2247,11 @@ test "no_grant_covers_a_member" {
     try t.expectEqual(.allow, f.act(.mcp, "cloud/car_command {}", .{}));
 }
 
-test "member_offers_pages_only_when_a_member_rule_allows_them" {
+test "member_offers_fetch_and_the_browser_only_when_a_member_rule_allows_it" {
     var f: Fixture = undefined;
     try f.init("allow fetch https://a.com/*\n[member:ben]\nallow fetch https://b.com/*\nask browse https://b.com/*\n");
     defer f.deinit();
-    try t.expect(!f.gate.memberOffers(.fetch, anna));
+    try t.expect(f.gate.memberOffers(.fetch, anna));
     try t.expect(f.gate.memberOffers(.fetch, ben));
     try t.expect(!f.gate.memberOffers(.browse, ben));
     for ([_]Tool{ .send, .search, .mcp, .money }) |tool| try t.expect(f.gate.memberOffers(tool, anna));
@@ -2182,9 +2289,9 @@ test "a_rooms_defaults" {
     try t.expectEqual(.deny, f.act(.fetch, "https://example.com/", r));
     const Call = struct { Tool, []const u8 };
     for ([_]Call{
-        .{ .shell, "ls" },   .{ .read_file, "notes.md" }, .{ .write_file, "notes.md" }, .{ .web, "example.com" },
-        .{ .recall, "x" },   .{ .remember, "x" },         .{ .history, "x" },           .{ .skill, "x" },
-        .{ .delegate, "1" }, .{ .agent_save, "x" },       .{ .trigger, "add x" },       .{ .workflow, "save x" },
+        .{ .shell, "ls" },     .{ .read_file, "notes.md" }, .{ .write_file, "notes.md" }, .{ .web, "example.com" },
+        .{ .recall, "x" },     .{ .remember, "x" },         .{ .history, "x" },           .{ .skill, "x" },
+        .{ .delegate, "1" },   .{ .agent_save, "x" },       .{ .trigger, "add x" },       .{ .workflow, "save x" },
         .{ .ask_owner, "x?" }, .{ .snapshot, "notes" },
     }) |c| {
         const d = f.gate.decide(a, c[0], c[1], 1000, r);
@@ -2222,14 +2329,14 @@ test "room_and_member_sections_stay_apart" {
     try t.expectEqual(.allow, f.act(.mcp, "cloud/car_status {}", .{ .who = anna }));
     try t.expectEqual(.ask, f.act(.mcp, "cloud/car_status {}", .{ .who = kitchen }));
     try t.expectEqual(.ask, f.act(.mcp, "cloud/weather {}", .{ .who = anna }));
-    try t.expectEqual(.deny, f.act(.fetch, "https://en.wikipedia.org/wiki/Zig", .{ .who = anna }));
+    try t.expectEqual(.deny, f.act(.fetch, "https://en.wikipedia.org/wiki/Zig", .{ .who = anna, .outside = true }));
     // a section naming the room first, then [room]
     try t.expectEqual(.ask, f.act(.mcp, "cloud/weather {}", .{ .who = kitchen }));
     try t.expectEqual(.allow, f.act(.mcp, "cloud/weather {}", .{ .who = hall }));
     try t.expectEqual(.allow, f.act(.mcp, "cloud/car_status {}", .{ .who = hall }));
     try t.expectEqual(.allow, f.act(.fetch, "https://en.wikipedia.org/wiki/Zig", .{ .who = kitchen }));
     try t.expect(f.gate.memberOffers(.fetch, kitchen));
-    try t.expect(!f.gate.memberOffers(.fetch, anna));
+    try t.expect(!f.gate.memberOffers(.browse, anna));
     // the shared part's allow is the owner's; its deny and the room's own deny stop it
     try t.expectEqual(.ask, f.act(.mcp, "cloud/car_lock {}", .{ .who = kitchen }));
     try t.expectEqual(.deny, f.act(.mcp, "home/home_set {\"device\":\"oven\",\"action\":\"on\"}", .{ .who = hall }));

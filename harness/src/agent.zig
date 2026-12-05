@@ -31,6 +31,8 @@ const undo_mod = @import("undo.zig");
 const agents = @import("agents.zig");
 const history_mod = @import("history.zig");
 const people_mod = @import("people.zig");
+const housetool = @import("housetool.zig");
+const reminders_mod = @import("reminders.zig");
 const summaries_mod = @import("summaries.zig");
 const outside_mod = @import("outside.zig");
 const aloud = @import("aloud.zig");
@@ -958,6 +960,13 @@ pub const Run = struct {
     /// errand says of a contact tool's call. Only in turns of the owner's
     /// own conversations.
     errdesk: ?ErrandDesk = null,
+    /// The household's lists, upkeep, medication reminders, parcels and
+    /// away mode: the `household` tool. Set for turns in conversations,
+    /// the owner's and members' (core.zig); null: not offered.
+    house: ?HouseDesk = null,
+    /// A household member's own reminders: the `reminder` tool; set only
+    /// in a member's turns.
+    reminders: ?ReminderDesk = null,
     /// Adds the line an "Always" answer gives to rules; null: "Always" is
     /// not offered in this run.
     always: ?AlwaysDesk = null,
@@ -1046,6 +1055,8 @@ pub const Run = struct {
     /// The model that reads memory for this run (`[memory] keeper`);
     /// null: the run reads memory itself.
     pub fn keeper(r: *const Run) ?MemoryKeeper {
+        // a member's run reads its own memory itself, never through the keeper
+        if (who_mod.isHousehold(r.who.by)) return null;
         const cfg = r.model_cfg orelse return null;
         if (cfg.providers == null) return null;
         return cfg.keeper;
@@ -1182,6 +1193,9 @@ pub const Run = struct {
             // the owner's own runs in their own conversations (core.zig sets
             // the book only there); never a helper's
             .people => if (r.people == null or r.helper or !std.mem.eql(u8, r.who.by, "owner")) return false,
+            // where core.zig gives it (conversations' turns); never a helper's
+            .household => if (r.house == null or r.helper) return false,
+            .reminder => if (r.reminders == null or r.helper) return false,
             .browse => if (r.env.browser.len == 0) return false,
             // the browser with the logins (helpers never: above); on
             // Windows too since Chrome's pipes there are inherited handles
@@ -1657,6 +1671,19 @@ pub const Checked = struct {
 /// 2026-11-22 (item 41)") and the log's fields.
 pub const Saved = struct { mark: []const u8, by: []const u8, agent: []const u8, item: u64 };
 
+/// How the `household` tool reaches harness: the call, its input checked
+/// by the gate already (housetool.zig), acted on as the slash commands act.
+pub const HouseDesk = struct {
+    ctx: *anyopaque,
+    call: *const fn (ctx: *anyopaque, a: std.mem.Allocator, input_json: []const u8) tools.Output,
+};
+
+/// How the `reminder` tool reaches a member's own reminders.
+pub const ReminderDesk = struct {
+    ctx: *anyopaque,
+    call: *const fn (ctx: *anyopaque, a: std.mem.Allocator, input_json: []const u8) tools.Output,
+};
+
 /// How the `trigger` tool reaches harness.
 pub const Desk = struct {
     ctx: *anyopaque,
@@ -1725,6 +1752,8 @@ pub fn toolDefs(r: *const Run, arena: std.mem.Allocator) ![]const model.ToolDef 
     }
     if (r.allows(.history)) try out.append(arena, history_mod.tool_def);
     if (r.allows(.people)) try out.append(arena, people_mod.tool_def);
+    if (r.allows(.household)) try out.append(arena, housetool.tool_def);
+    if (r.allows(.reminder)) try out.append(arena, reminders_mod.tool_def);
     if (r.allows(.send)) try out.append(arena, send_def);
     if (r.allows(.ask_owner)) try out.append(arena, ask_owner_def);
     if (r.allows(.web)) try out.append(arena, try web_mod.toolDef(arena, r.logins));
@@ -3521,6 +3550,8 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
         .history => history_mod.gateArg(a, input_json) catch return .{ .text = "history needs words, or a run's number", .is_error = true },
         .job => jobArg(a, input_json) catch return .{ .text = "job needs do: list, show, answer or stop", .is_error = true },
         .people => people_mod.gateArg(a, input_json) catch return .{ .text = "people needs an action (find, show or note), a name, and for note a field", .is_error = true },
+        .household => housetool.gateArg(a, input_json) catch return .{ .text = "household needs one of its actions; items and text are one line each, at most 20 items", .is_error = true },
+        .reminder => reminders_mod.gateArg(a, input_json) catch return .{ .text = "reminder needs an action: add (with when and text), list or remove (with number)", .is_error = true },
         else => if (asks_keeper)
             (if (jv.parse(a, input_json)) |v| jv.str(jv.get(v, "question")) else null) orelse return .{ .text = "memory_ask needs a question", .is_error = true }
         else
@@ -3643,6 +3674,13 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
             const value = jv.str(jv.get(jv.parse(a, input_json), "value")) orelse "";
             break :blk try std.fmt.allocPrint(a, "value: {s}", .{value});
         },
+        // what is added or taken off, and what the action names
+        .household => blk: {
+            const in = housetool.parse(a, input_json) catch break :blk "";
+            if (in.items.len > 0) break :blk try std.fmt.allocPrint(a, "items: {s}", .{try std.mem.join(a, ", ", in.items)});
+            if (std.mem.startsWith(u8, in.action, "meds_") and in.text.len > 0) break :blk try std.fmt.allocPrint(a, "text: {s}", .{in.text});
+            break :blk "";
+        },
         // what the agent will read as instructions in later turns
         .skill_save => blk: {
             const v = jv.parse(a, input_json);
@@ -3754,6 +3792,8 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
             if (got.notice) |text| if (r.notice) |n| n.say(n.ctx, text);
             break :blk .{ .text = got.text, .is_error = got.is_error };
         },
+        .household => r.house.?.call(r.house.?.ctx, a, input_json),
+        .reminder => r.reminders.?.call(r.reminders.?.ctx, a, input_json),
         .mcp, .money => try callMcp(r, a, mt.?, arg, input_json, reserved, dry),
         .skill => blk: {
             const v = jv.parse(a, input_json).?;

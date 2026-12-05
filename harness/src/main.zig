@@ -48,8 +48,10 @@ const usage =
     \\
     \\Usage: harness [--home DIR] COMMAND
     \\
-    \\  init [--butler]            write the data folder with commented defaults; asks
-    \\                             (--butler: says yes) whether it is a home butler
+    \\  init [--butler] [--provider NAME]
+    \\                             write the data folder with commented defaults; asks
+    \\                             which model provider (anthropic, openai, openrouter,
+    \\                             local, omnigate) and whether it is a home butler
     \\  config set SECTION.KEY VALUE
     \\                             write one setting in config.ini (comments kept; a
     \\                             value that doesn't read is refused, the file untouched)
@@ -237,11 +239,34 @@ const App = struct {
             },
             else => return e,
         };
-        return config.parse(app.arena, text) catch {
+        var cfg = config.parse(app.arena, text) catch {
             const why = (core_mod.parseProblem(app.arena, p, text, config.parse) catch null) orelse "it has an error";
             complain("{s}", .{why});
             return error.Reported;
         };
+        // no provider set up and a key at hand: that provider
+        _ = config.autoProvider(&cfg, app.keysAt());
+        return cfg;
+    }
+
+    /// A provider's key from the environment (ANTHROPIC_API_KEY,
+    /// OPENAI_API_KEY), used when none is stored; null: not set.
+    fn envKey(app: *App, provider: []const u8) ?[]const u8 {
+        const s = config.starterFor(provider) orelse return null;
+        if (s.env_key.len == 0) return null;
+        const v = std.mem.trim(u8, app.env.get(s.env_key) orelse return null, " \t\r\n");
+        return if (v.len > 0) v else null;
+    }
+
+    /// Whether `provider`'s key is stored or in the environment.
+    fn keyAt(app: *App, provider: []const u8) bool {
+        if (app.envKey(provider) != null) return true;
+        const s = app.store_cache orelse return false;
+        return (s.get(app.io, app.arena, provider) catch null) != null;
+    }
+
+    fn keysAt(app: *App) config.KeysAt {
+        return .{ .anthropic = app.keyAt("anthropic"), .openai = app.keyAt("openai") };
     }
 
     fn secrets(app: *App, cfg: config.Config) core_mod.Secrets {
@@ -268,7 +293,8 @@ const App = struct {
                 if (std.mem.eql(u8, n.name, p.key_name)) break true;
             } else false;
             if (known) continue;
-            const v = (s.get(app.io, app.arena, p.key_name) catch null) orelse continue;
+            // stored, else the environment's (masked like a stored one)
+            const v = (s.get(app.io, app.arena, p.key_name) catch null) orelse app.envKey(p.name) orelse continue;
             out.append(app.arena, .{ .name = p.key_name, .value = v }) catch {};
         }
         out.appendSlice(app.arena, app.mcpSecrets(s)) catch {};
@@ -544,13 +570,41 @@ fn initCmd(app: *App, args: []const []const u8) !Exit {
         complain("can't tell where the secrets of {s} are kept: {s} (state/store-id)", .{ app.home, @errorName(e) });
         return .failed;
     };
+    const opts = initArgs(args).?;
+    const paths = try core_mod.Paths.init(app.arena, app.home);
+    const fresh = if (Io.Dir.cwd().statFile(app.io, paths.config, .{})) |_| false else |_| true;
     try core_mod.initHome(app.io, app.arena, app.home);
+    const at_terminal = Io.File.stdin().isTty(app.io) catch false;
+    // the model's provider: --provider, else asked at a terminal, else the
+    // one whose key is in the environment; a config.ini there already is
+    // changed only by --provider
+    var choice: ?config.Starter = if (opts.provider.len > 0) config.starterFor(opts.provider).? else null;
+    var url: []const u8 = "";
+    if (choice == null and fresh) {
+        if (at_terminal) choice = try askProvider(app) else if (app.envKey("anthropic") != null) {
+            choice = config.starterFor("anthropic").?;
+        } else if (app.envKey("openai") != null) choice = config.starterFor("openai").?;
+    }
+    if (choice) |s| {
+        if (std.mem.eql(u8, s.provider, "omnigate") and at_terminal) {
+            try errAll(app.io, "omnigate's address (like https://omnigate.example.com; Enter: later): ");
+            const got = std.mem.trim(u8, readLine(app, Io.File.stdin()) catch "", " \t\r\n");
+            if (got.len > 0 and model.validUrl(got)) url = got else if (got.len > 0) complain("{s} isn't an http:// or https:// address; set it later: harness config set model.url URL", .{got});
+        }
+        const text = Io.Dir.cwd().readFileAlloc(app.io, paths.config, app.arena, .limited(1 << 20)) catch "";
+        const got = try config_cmd.withStarter(app.arena, text, s, url);
+        if (got.refused) |why| {
+            complain("{s}", .{why});
+            return .failed;
+        }
+        try util.writeReplace(app.io, paths.config, got.text.?);
+    }
     // a home butler? `--butler` says yes; at a terminal it is asked
-    var butler_on = args.len == 1;
+    var butler_on = opts.butler;
     var asked = false;
     if (!butler_on) {
         const stdin = Io.File.stdin();
-        if (stdin.isTty(app.io) catch false) {
+        if (at_terminal) {
             asked = true;
             try errAll(app.io, "Is this a home butler (Home Assistant, the household, maybe a car on Smartcar)? [y/N] ");
             butler_on = isYes(readLine(app, stdin) catch "");
@@ -569,7 +623,11 @@ fn initCmd(app: *App, args: []const []const u8) !Exit {
     }
     // the desk app finds harness on a fixed port
     initPort(app) catch |e| complain("note: [apps] port was not written: {s}", .{@errorName(e)});
-    try outAll(app.io, try initText(app.arena, app.home, butler_on, asked));
+    // the model as harness will use it: what was written, or a key at hand
+    const cfg = app.settings() catch return .failed;
+    const prov = config.starterFor(cfg.model.provider);
+    const steps = try modelSteps(app.arena, cfg, if (prov) |s| (if (s.env_key.len > 0 and app.envKey(s.provider) != null) s.env_key else "") else "");
+    try outAll(app.io, try initText(app.arena, app.home, butler_on, asked, steps));
     // a Hermes setup to bring over: said, never done
     if (hermes_import.noticeFor(app.io, app.arena, app.env)) |line| try outPrint(app.io, "{s}\n", .{line});
     return .ok;
@@ -720,40 +778,100 @@ fn butlerConfig(a: std.mem.Allocator, text: []const u8) ![]const u8 {
     return std.mem.concat(a, u8, &.{ text[0..at], commented[2..], text[at + commented.len ..] });
 }
 
+/// What `harness init` was given: `--butler`, `--provider NAME`.
+const InitArgs = struct { butler: bool = false, provider: []const u8 = "" };
+
+/// init's arguments; null when one is unknown or a provider init doesn't offer.
+fn initArgs(args: []const []const u8) ?InitArgs {
+    var out: InitArgs = .{};
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        if (eql(args[i], "--butler") and !out.butler) {
+            out.butler = true;
+        } else if (eql(args[i], "--provider") and out.provider.len == 0 and i + 1 < args.len) {
+            i += 1;
+            if (config.starterFor(args[i]) == null) return null;
+            out.provider = args[i];
+        } else return null;
+    }
+    return out;
+}
+
+const init_usage = "usage: harness init [--butler] [--provider anthropic|openai|openrouter|local|omnigate]";
+
+/// init's question at a terminal: which provider. Enter takes the one
+/// whose key is in the environment, else Anthropic.
+fn askProvider(app: *App) !config.Starter {
+    var default: usize = 0;
+    for (config.starters, 0..) |s, i| if (s.env_key.len > 0 and app.envKey(s.provider) != null) {
+        default = i;
+        break;
+    };
+    var q: std.ArrayList(u8) = .empty;
+    try q.appendSlice(app.arena, "Which model provider?\n");
+    for (config.starters, 0..) |s, i| {
+        const set = s.env_key.len > 0 and app.envKey(s.provider) != null;
+        try q.print(app.arena, "  {d}. {s}{s}{s}{s}\n", .{ i + 1, s.label, if (set) " (" else "", if (set) s.env_key else "", if (set) " is set)" else "" });
+    }
+    try q.print(app.arena, "Number [{d}]: ", .{default + 1});
+    try errAll(app.io, q.items);
+    const got = std.mem.trim(u8, readLine(app, Io.File.stdin()) catch "", " \t\r\n.");
+    if (got.len == 0) return config.starters[default];
+    const n = std.fmt.parseInt(usize, got, 10) catch 0;
+    if (n >= 1 and n <= config.starters.len) return config.starters[n - 1];
+    for (config.starters) |s| if (std.ascii.eqlIgnoreCase(got, s.provider) or std.ascii.eqlIgnoreCase(got, s.label)) return s;
+    complain("{s} is none of them; {s} it is (harness init --provider NAME changes it)", .{ got, config.starters[default].label });
+    return config.starters[default];
+}
+
+/// init's steps for the model, as harness will use `cfg`: the models, and
+/// where the key comes from (`env_key`: the variable that holds it, ""
+/// none); never a key's value.
+fn modelSteps(a: std.mem.Allocator, cfg: config.Config, env_key: []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    const p = cfg.model.provider;
+    const s = config.starterFor(p);
+    if (std.mem.eql(u8, p, "omnigate")) {
+        if (cfg.model.url.len == 0) try out.append(a, "The model: set the omnigate url (there is none by default) and route names in config.ini,\n     or another provider: harness init --provider anthropic (README: Models and providers).");
+        try out.append(a, "harness secret add omnigate     (your omnigate key)");
+        return out.items;
+    }
+    try out.append(a, try std.fmt.allocPrint(a, "The model: {s} at {s}; helpers {s}, memory {s}.\n     harness config set model.model NAME changes it.", .{ cfg.model.model, p, cfg.model.worker_model, cfg.model.memory_model }));
+    if (s != null and !s.?.keyed) {
+        try out.append(a, try std.fmt.allocPrint(a, "ollama pull {s}           (and keep Ollama running)", .{cfg.model.model}));
+        return out.items;
+    }
+    if (env_key.len > 0) {
+        try out.append(a, try std.fmt.allocPrint(a, "The key: read from {s} (or store one: harness secret add {s})", .{ env_key, p }));
+        return out.items;
+    }
+    const var_note = if (s != null and s.?.env_key.len > 0) try std.fmt.allocPrint(a, "; or set {s}", .{s.?.env_key}) else "";
+    try out.append(a, try std.fmt.allocPrint(a, "harness secret add {s}    (your {s} key{s})", .{ p, p, var_note }));
+    return out.items;
+}
+
 /// What `harness init` says: the folder, and the steps that come next
-/// (a home butler's have the token and /setup).
-fn initText(a: std.mem.Allocator, home: []const u8, butler_on: bool, asked: bool) ![]const u8 {
-    if (butler_on) return std.fmt.allocPrint(a,
-        \\Data folder: {s}
-        \\A home butler: quiet hours are on, 22:00-07:00 (config.ini, [butler]).
-        \\persona.md: the butler's manner (/persona changes it).
-        \\Next:
-        \\  1. The model: set the omnigate url (there is none by default) and route names in config.ini,
-        \\     or another provider: [model] provider (README: Models and providers).
-        \\  2. harness secret add omnigate     (your omnigate key; another provider's under its name)
-        \\  3. harness secret add ha           (a long-lived access token: in Home Assistant, your profile, Security)
-        \\  4. harness run                     (keep it running)
-        \\  5. harness open                    (the desk)
-        \\  6. In the chat: /setup home, then /setup car if your car is on Smartcar.
+/// (`model`: the model's; a home butler's have the token and /setup).
+fn initText(a: std.mem.Allocator, home: []const u8, butler_on: bool, asked: bool, model_steps: []const []const u8) ![]const u8 {
+    var steps: std.ArrayList([]const u8) = .empty;
+    try steps.appendSlice(a, model_steps);
+    if (butler_on) try steps.append(a, "harness secret add ha           (a long-lived access token: in Home Assistant, your profile, Security)");
+    try steps.append(a, "harness run                     (keep it running)");
+    try steps.append(a, "harness open                    (the desk)");
+    if (butler_on) try steps.append(a, "In the chat: /setup home, then /setup car if your car is on Smartcar.") else try steps.append(a, "harness secret add search       (optional: Brave Search API key)");
+    var o: std.ArrayList(u8) = .empty;
+    try o.print(a, "Data folder: {s}\n", .{home});
+    if (butler_on) try o.appendSlice(a, "A home butler: quiet hours are on, 22:00-07:00 (config.ini, [butler]).\npersona.md: the butler's manner (/persona changes it).\n");
+    try o.appendSlice(a, "Next:\n");
+    for (steps.items, 1..) |s, i| try o.print(a, "  {d}. {s}\n", .{ i, s });
+    try o.appendSlice(a,
         \\Telegram, for your phone (optional): harness secret add telegram (the bot token from @BotFather),
         \\  restart harness run, then harness pair and send /pair CODE to the bot.
         \\harness doctor says what is still missing.
-        \\
-    , .{home});
-    return std.fmt.allocPrint(a,
-        \\Data folder: {s}
-        \\Next:
-        \\  1. Set the omnigate url (there is none by default) and route names in config.ini,
-        \\     or another provider: [model] provider (README: Models and providers).
-        \\  2. harness secret add omnigate     (your omnigate key; another provider's under its name)
-        \\  3. harness run                     (keep it running)
-        \\  4. harness open                    (the desk)
-        \\  5. harness secret add search       (optional: Brave Search API key)
-        \\Telegram, for your phone (optional): harness secret add telegram (the bot token from @BotFather),
-        \\  restart harness run, then harness pair and send /pair CODE to the bot.
-        \\harness doctor says what is still missing.{s}
-        \\
-    , .{ home, if (asked) "" else "\n(A home butler, with Home Assistant? harness init --butler)" });
+    );
+    if (!butler_on and !asked) try o.appendSlice(a, "\n(A home butler, with Home Assistant? harness init --butler)");
+    try o.append(a, '\n');
+    return o.items;
 }
 
 /// a-z, 0-9, - and _, starting with a letter or digit (so an option like
@@ -791,7 +909,10 @@ fn secretCmd(app: *App, args: []const []const u8) !Exit {
             } else false;
             if (std.mem.indexOfScalar(*const model.Provider, used, p) == null and !has_section and voice_service != p and desk_voice != p) continue;
             const v = s.get(app.io, app.arena, p.key_name) catch null;
-            try outPrint(app.io, "{s} ({s} key): {s}\n", .{ p.key_name, p.name, if (v != null) "stored" else "not stored" });
+            // a key from the environment: its variable's name, never its value
+            const from_env = v == null and app.envKey(p.name) != null;
+            const said = if (v != null) "stored" else if (from_env) try std.fmt.allocPrint(app.arena, "not stored; read from {s}", .{config.starterFor(p.name).?.env_key}) else "not stored";
+            try outPrint(app.io, "{s} ({s} key): {s}\n", .{ p.key_name, p.name, said });
         }
         const p = try std.fs.path.join(app.arena, &.{ app.home, "mcp.ini" });
         if (Io.Dir.cwd().readFileAlloc(app.io, p, app.arena, .limited(1 << 20))) |text| {
@@ -3095,6 +3216,7 @@ fn doctorEnv(app: *App) doctor.Env {
         .system_vars = util.pickVars(app.arena, app.env, util.system_var_names) catch &.{},
         .exe_dir = std.process.executableDirPathAlloc(app.io, app.arena) catch "",
         .now_s = util.nowSeconds(app.io),
+        .env_keys = .{ .anthropic = app.envKey("anthropic"), .openai = app.envKey("openai") },
     };
 }
 
@@ -3586,7 +3708,7 @@ fn badArgs(args: []const []const u8) ?[]const u8 {
     if (args.len == 0) return null;
     const cmd = args[0];
     const rest = args[1..];
-    if (eql(cmd, "init")) return if (rest.len == 0 or (rest.len == 1 and eql(rest[0], "--butler"))) null else "usage: harness init [--butler]";
+    if (eql(cmd, "init")) return if (initArgs(rest) != null) null else init_usage;
     if (eql(cmd, "autostart")) return if (rest.len == 0 or (rest.len == 1 and (eql(rest[0], "on") or eql(rest[0], "off")))) null else "usage: harness autostart [on|off]";
     inline for (.{ "help", "--help", "-h", "version", "pair", "run", "chat", "health", "doctor", "report", "stop", "open" }) |c| {
         if (eql(cmd, c)) return if (rest.len == 0) null else "usage: harness " ++ c ++ " (it takes no arguments)";
@@ -3786,13 +3908,14 @@ test "init_asks_whether_this_is_a_home_butler" {
     const on = try butlerConfig(a, config.defaults_ini);
     try t.expectEqual(22 * 60, (try config.parse(a, on)).butler.quiet.?.start);
     try t.expectEqualStrings(on, try butlerConfig(a, on));
-    const said = try initText(a, "/data", true, true);
+    const omni = try modelSteps(a, try config.parse(a, config.defaults_ini), "");
+    const said = try initText(a, "/data", true, true, omni);
     for ([_][]const u8{ "A home butler: quiet hours are on, 22:00-07:00 (config.ini, [butler]).", "harness secret add ha ", "In the chat: /setup home, then /setup car", "harness doctor says what is still missing." }) |w| try t.expect(std.mem.indexOf(u8, said, w) != null);
     // not a butler: as before, and how to say yes later
-    const plain = try initText(a, "/data", false, false);
+    const plain = try initText(a, "/data", false, false, omni);
     try t.expect(std.mem.indexOf(u8, plain, "secret add ha") == null);
     try t.expect(std.mem.indexOf(u8, plain, "harness init --butler") != null);
-    try t.expect(std.mem.indexOf(u8, try initText(a, "/data", false, true), "harness init --butler") == null);
+    try t.expect(std.mem.indexOf(u8, try initText(a, "/data", false, true, omni), "harness init --butler") == null);
     // the desk first: the provider and its key, harness run, harness open;
     // Telegram after it, optional, for the phone
     for ([_][]const u8{ said, plain }) |text| {
@@ -3811,6 +3934,31 @@ test "init_asks_whether_this_is_a_home_butler" {
     try t.expect(badArgs(&.{ "init", "--butler" }) == null);
     try t.expect(badArgs(&.{ "init", "x" }) != null);
     try t.expect(badArgs(&.{ "init", "--butler", "x" }) != null);
+}
+
+test "init_names_the_provider_its_models_and_where_the_key_comes_from" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // --provider with a provider init offers, with --butler or not
+    try t.expectEqualStrings("anthropic", initArgs(&.{ "--provider", "anthropic" }).?.provider);
+    try t.expect(initArgs(&.{ "--butler", "--provider", "local" }).?.butler);
+    for ([_][]const []const u8{ &.{"--provider"}, &.{ "--provider", "nope" }, &.{ "--provider", "openai", "--provider", "openai" }, &.{ "--butler", "--butler" } }) |args| try t.expect(initArgs(args) == null);
+    try t.expect(badArgs(&.{ "init", "--provider", "openrouter" }) == null);
+    // Anthropic: its models, the key stored or from the environment (its name only)
+    const an = (try config_cmd.withStarter(a, config.defaults_ini, config.starterFor("anthropic").?, "")).text.?;
+    const cfg = try config.parse(a, an);
+    const stored = try std.mem.join(a, "\n", try modelSteps(a, cfg, ""));
+    try t.expect(std.mem.indexOf(u8, stored, "The model: claude-opus-5-5 at anthropic; helpers claude-sonnet-5-5, memory claude-haiku-5-5.") != null);
+    try t.expect(std.mem.indexOf(u8, stored, "harness secret add anthropic    (your anthropic key; or set ANTHROPIC_API_KEY)") != null);
+    const env = try std.mem.join(a, "\n", try modelSteps(a, cfg, "ANTHROPIC_API_KEY"));
+    try t.expect(std.mem.indexOf(u8, env, "The key: read from ANTHROPIC_API_KEY") != null);
+    try t.expect(std.mem.indexOf(u8, env, "secret add anthropic)") != null);
+    // Ollama: no key, the model pulled
+    const lo = try config.parse(a, (try config_cmd.withStarter(a, config.defaults_ini, config.starterFor("local").?, "")).text.?);
+    const local = try std.mem.join(a, "\n", try modelSteps(a, lo, ""));
+    try t.expect(std.mem.indexOf(u8, local, "ollama pull llama3.1:8b") != null);
+    try t.expect(std.mem.indexOf(u8, local, "secret add") == null);
 }
 
 test "names_start_with_a_letter_or_digit" {
@@ -4173,6 +4321,8 @@ test {
     _ = @import("outside.zig");
     _ = @import("inject.zig");
     _ = @import("lists.zig");
+    _ = @import("housetool.zig");
+    _ = @import("reminders.zig");
     _ = @import("deliveries.zig");
     _ = @import("errands.zig");
     _ = @import("upkeep.zig");

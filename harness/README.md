@@ -113,28 +113,31 @@ its own stand-in IMAP and SMTP server.** See [Limits](#limits).
 ## Quick start
 
 ```
-harness init                      # writes ~/.local/share/harness
-harness secret add omnigate       # your omnigate key (typed, not shown); another provider's: harness secret add NAME
+harness init                      # writes ~/.local/share/harness; asks which model provider
+harness secret add anthropic      # your key (typed, not shown); or set ANTHROPIC_API_KEY
 harness run                       # keep this running
 harness open                      # the desk
 ```
 
-Set omnigate's address (there is none by default) and route names in
-`config.ini` first, or pick another provider (see
-[Models and providers](#models-and-providers)); until the address and the
-key are there, commands say so and model calls are refused.
-`harness config set SECTION.KEY VALUE` writes one setting (see
-[Settings from the command line](#settings-from-the-command-line)).
+`harness init` asks which provider: Anthropic, OpenAI, OpenRouter, Ollama
+on this computer, or omnigate. It writes that provider and models it has
+into `config.ini` (for Anthropic `claude-opus-5-5`, with
+`claude-sonnet-5-5` for helpers and `claude-haiku-5-5` for memory) and
+says what comes next. Without a terminal it asks nothing: `harness init
+--provider NAME` (anthropic, openai, openrouter, local, omnigate) picks
+one, and with none named the one whose key is in the environment is
+written.
 
-With your own key and no omnigate, name the provider and three models it
-has in one line (the names `config.ini` starts with are omnigate's
-routes, which no provider has), then store the key. For Anthropic, with
-the names the desk app's setup writes:
-
-```
-harness config set model.provider anthropic model.model claude-haiku-5-5 model.memory_model claude-haiku-4-5 model.worker_model claude-haiku-4-5
-harness secret add anthropic
-```
+The key stays out of `config.ini`: store it with `harness secret add
+NAME`, or leave it in `ANTHROPIC_API_KEY` (or `OPENAI_API_KEY`), which
+harness reads when none is stored. With such a variable set and no
+provider set up (omnigate with no address), harness uses that provider
+and its models without asking. Ollama needs no key: `ollama pull
+llama3.1:8b` and keep it running. For omnigate, init asks its address;
+until the address and the key are there, commands say so and model calls
+are refused. `harness config set SECTION.KEY VALUE` writes one setting
+(see [Settings from the command line](#settings-from-the-command-line)),
+`harness config set model.model NAME` another model.
 
 A model name the provider doesn't have is said at the first message and
 by `harness doctor`, with the command to change it.
@@ -1380,19 +1383,22 @@ messages in a group are still read only for `/conversation add`.
 
 **What a member's request may do.** It runs as `member:NAME`, in the one
 queue with yours, under harness's own instructions for members (not
-`agents/main.md`'s), with no memory, no history or summaries, and only
-its own conversation to post to (no files). With no rules for members:
+`agents/main.md`'s), with a memory of their own (never yours), no history
+or summaries, and only its own conversation to post to (no files). With
+no rules for members:
 
 | | |
 |---|---|
-| Alone | web search; homemcp's `home_state`, `home_wait` and `home_set` (reading the home, and lights, plugs, heating and blinds within the home file's limits) |
+| Alone | web search; reading a page (`fetch`) until the run has read outside text; their own memory (`remember`, `recall`, in `state/member-memory/NAME`; nothing is kept after outside text) and their own reminders (`reminder`, said to them in the chat they set it from, kept in `state/member-reminders/NAME`); the shared lists (the `household` tool's `list_show`, `list_add`, `list_remove`); reading your calendar (calmcp's `cal_agenda`, `cal_free`, `cal_event`); homemcp's `home_state`, `home_wait` and `home_set` (reading the home, and lights, plugs, heating and blinds within the home file's limits) |
 | Asked of you, every time | money tools, homemcp's `home_guarded` among them (locks, alarms, valves, the garage), and every other MCP tool (the car's too) |
-| Not at all | reading web pages (`fetch`, `browse`), posting anywhere else |
-| Never, whatever the rules | commands, files, memory, `history`, `web` with your logins, `skill`, `delegate`, `ask_owner`, setting up triggers, workflows or definitions, and every slash command but `/help` and `/list` |
+| Not at all | changing your calendar (`cal_create`, `cal_move`, `cal_cancel`, `cal_reply`), the rest of the `household` tool (upkeep, medicines, parcels, away mode, clearing a list), the browser (`browse`), a page after outside text, posting anywhere else |
+| Never, whatever the rules | commands, files, your memory, `history`, `people`, `web` with your logins, `skill`, `delegate`, `ask_owner`, setting up triggers, workflows or definitions, and every slash command but `/help` and `/list` |
 
-The shared lists are harness's own, not a tool: members add to them, take
-things off and read them by message ("add milk") or `/list`, never
-clear them or order from them (Errands and upkeep, below).
+A member's memory and reminders are theirs alone: another member's run,
+and yours, never read them, and theirs never reads yours. Speech in a
+room has none of them. Members add to the lists, take things off and read
+them by message ("add milk", through the model's `household` tool) or
+`/list`, never clear them or order from them (Errands and upkeep, below).
 
 **When you are asked.** The member's request doesn't wait for you. You
 get one message in your chat, "Anna asks to unlock the front door." with
@@ -1759,8 +1765,10 @@ requests do what car.ini allows).
 
 **`/setup routines`** (and right after Looks right) offers the butler's
 routines one at a time, a sentence each with your devices, times and
-temperatures in it, [Turn on] [Not now]. Turn on shows the workflow file,
-its `triggers.ini` section and its `rules` lines, then writes them, marked
+temperatures in it, [Turn on] [Not now] [Show details]. Show details
+shows the exact lines Turn on writes (the workflow file, its
+`triggers.ini` section and its `rules` lines), then offers it again; no
+rules syntax is shown unless you ask. Turn on writes them, marked
 `added by /setup routines DATE`; a routine your home has nothing for
 (no lock, no leak sensor, no car) is not offered. They are workflows like
 any other (Workflows, above): `/workflows` lists them, `/workflow rm NAME`
@@ -1796,7 +1804,7 @@ tap, for a lock you let unlock in home.ini yourself, never while you're
 away. After the leak is turned on
 with a valve, setup offers it: "If nobody answers the leak's question in
 5 minutes, I close the water main myself, once, and tell you." [Turn on]
-[Not now], the line it adds shown first. The files are in
+[Not now] [Show details], the line it adds shown on Show details. The files are in
 [examples/butler](examples/butler/), built into harness; where the setup
 is, `/setup`. Where homemcp and carcloud are: `[butler] homemcp =` and
 `carcloud =` in config.ini, else next to harness, else on PATH. After the
@@ -2225,16 +2233,16 @@ You:     what's on the list?
 Butler:  Shopping (3): milk, eggs, coffee.
 ```
 
-harness reads these words itself, without a model (so they work at once,
-for members too, and in a voice note): "add X [to the … list]", "put X on
-the list", "we're out of X", "remove X [from the list]", "take X off",
-"cross X off", "got X" and "bought X" (when X is on a list), "list" or
-"what's on the list?" to read it, and in Polish "dodaj X", "usuń X",
-"lista", "lista zakupów". Several at once with commas and "and". A bare
-"add X" counts only when X is short, with no time and no "to", and isn't a
-reminder, a meeting, an event, a routine, a light and the like: those go
-to the model as before. Anything else about lists goes to the model,
-which has no list tool, so say it in these words.
+The model does these with its `household` tool, in any words and any
+language (a voice note too): one tool for the lists, upkeep, medication
+reminders, parcels and away mode. Its `*_show` actions read; adding to a
+list, taking off, clearing, upkeep done, a parcel tracked or away mode
+turned on or off are yours and run unasked in your runs; a medicine's
+reminders are asked; after the run has read outside text (a page, a
+mail), every change is asked (refused where nobody watches). The slash
+commands below do the same without a model. Nothing reads your messages
+before the model: "add tests" in a talk about code goes to the model as
+it is, not onto the shopping list.
 
 - `shopping` is the list unless you name another ("add nails to the
   hardware list" makes `hardware`). `/list` shows them, `/list NAME` one,
@@ -2325,9 +2333,9 @@ Butler:  Tracking your DPD parcel 1000123456789U: I'll say when it's out for del
 14:31    Your DPD parcel 1000123456789U was delivered.
 ```
 
-- **Where parcels come from**: your messages (a tracking number with the
-  carrier's name, or "track", "parcel", "package", "paczka",
-  "przesyłka"; a number with no carrier is asked about), and, with your
+- **Where parcels come from**: your messages (the model's `household`
+  tool, `parcel_track`, with the carrier and the number; a number with no
+  carrier is asked about), and, with your
   mailbox on (Mail, above), the delivery mails of the last 14 days, read
   every 30 minutes (`mail_list` and `mail_read`, harness's own reads).
   harness finds the numbers itself, never a model: UPS `1Z…`, DHL `JJD…`,
@@ -2508,19 +2516,17 @@ Butler:  Boiler service done today; next due 23 Nov 2027.
   already late says so once. [Done] counts the next from today; a
   document that renews has [Renewed], moving its end a renewal on; a
   warranty's line has no button. A line's button is open for 7 days.
-- **"Serviced today" in chat**: a message of yours that names a kept thing
-  (a word of its name: boiler, filters, smoke alarm, car) with a done
-  word (serviced, replaced, changed, cleaned, tested, checked, done,
-  renewed, inspected) and today, yesterday, a date or no day counts it
-  done; a question or a future ("will", "next", "needs") doesn't.
+- **"Serviced today" in chat**: the model counts it done with the
+  `household` tool (`upkeep_done`), as `/upkeep done NAME [on DATE] [at
+  KM km]` does.
 - **The car's distance**: with carcloud in mcp.ini as `car`, its
   odometer (`car_status`) is read once a day while a distance is kept;
   due at the last service's km plus the interval, "in a week" when the
   car is within a week of driving of it (from readings 7 days or more
   apart, else 40 km a day). "the car was serviced today at 45200 km"
   takes that km.
-- Members can't reach upkeep or deliveries (their words go to their own
-  run, which has neither). `state/upkeep` keeps it all.
+- Members can't reach upkeep or deliveries (their run's `household` tool
+  has the lists only). `state/upkeep` keeps it all.
 
 ## Health, habits and the evening
 
@@ -5130,8 +5136,8 @@ While a keeper is set:
 
 `memory_ask` is `recall` at the gate and in definitions: a definition
 whose `tools` list `recall` gets it, and `deny recall *` stops it. A
-household member's run and speech in a room have no memory tool and none
-of your items, as before. `remember`, `/remember`, `/memory`, `/pin` and
+household member's run has a memory of its own (Household, above) and
+none of your items; speech in a room has no memory tool. `remember`, `/remember`, `/memory`, `/pin` and
 `/forget` work as before.
 
 What a hosted model still learns:

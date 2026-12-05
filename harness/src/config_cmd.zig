@@ -274,7 +274,48 @@ pub fn needsRestart(k: Key) bool {
     return false;
 }
 
+/// config.ini `text` with the provider `harness init` was told and its
+/// models; for Ollama its `[provider local]`, for omnigate its address
+/// when one was given. Written as `config set` writes, comments kept.
+pub fn withStarter(a: std.mem.Allocator, text: []const u8, s: config.Starter, url: []const u8) !Result {
+    var pairs: std.ArrayList(Pair) = .empty;
+    try pairs.appendSlice(a, &.{
+        .{ .key = .{ .section = "model", .key = "provider" }, .value = s.provider },
+        .{ .key = .{ .section = "model", .key = "model" }, .value = s.model },
+        .{ .key = .{ .section = "model", .key = "worker_model" }, .value = s.worker_model },
+        .{ .key = .{ .section = "model", .key = "memory_model" }, .value = s.memory_model },
+    });
+    if (std.mem.eql(u8, s.provider, "local")) try pairs.appendSlice(a, &.{
+        .{ .key = .{ .section = "provider local", .key = "api" }, .value = "openai" },
+        .{ .key = .{ .section = "provider local", .key = "url" }, .value = config.local_url },
+        .{ .key = .{ .section = "provider local", .key = "auth" }, .value = "none" },
+    });
+    if (url.len > 0) try pairs.append(a, .{ .key = .{ .section = "model", .key = "url" }, .value = url });
+    return setAll(a, text, pairs.items);
+}
+
 const t = std.testing;
+
+test "init_writes_each_provider_with_models_it_has" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const x = arena.allocator();
+    for (config.starters) |s| {
+        const got = try withStarter(x, config.defaults_ini, s, if (std.mem.eql(u8, s.provider, "omnigate")) "https://omnigate.example.com" else "");
+        const c = try config.parse(x, got.text.?);
+        try t.expectEqualStrings(s.provider, c.model.provider);
+        try t.expectEqualStrings(s.model, c.model.model);
+        try t.expectEqualStrings(s.memory_model, c.model.memory_model);
+        // each model value is the provider's own (no PROVIDER: in front taken for another)
+        const set = try model.Providers.resolve(x, config.providerSettings(c), model.no_keys);
+        try t.expectEqualStrings(s.provider, set.pick(c.model.model).provider.name);
+        try t.expectEqualStrings(s.provider, set.pick(c.model.worker_model).provider.name);
+    }
+    const local = try config.parse(x, (try withStarter(x, config.defaults_ini, config.starterFor("local").?, "")).text.?);
+    const set = try model.Providers.resolve(x, config.providerSettings(local), model.no_keys);
+    try t.expectEqualStrings(config.local_url, set.find("local").?.url);
+    try t.expect(set.find("local").?.hasKey());
+}
 
 test "set_keeps_comments_and_order" {
     const a = t.allocator;

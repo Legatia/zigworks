@@ -1,0 +1,135 @@
+//! A household member's own reminders: `state/member-reminders/NAME`, one
+//! JSON object a line, written whole. Each is said once, at its minute, in
+//! the conversation it was set from (core.zig, written before it is said),
+//! then gone. The owner's reminders are schedules (triggers.zig); these
+//! are only ever the member's.
+const std = @import("std");
+const jv = @import("jv.zig");
+const model = @import("model.zig");
+const util = @import("util.zig");
+const Allocator = std.mem.Allocator;
+
+pub const name = "reminder";
+/// Reminders one member keeps at once.
+pub const max = 20;
+pub const max_text = 200;
+
+pub const Reminder = struct {
+    /// Unix seconds.
+    at: i64,
+    text: []const u8,
+    /// Where it was set, and is said.
+    conv: []const u8,
+};
+
+pub const tool_def: model.ToolDef = .{
+    .name = name,
+    .description = "The member's own reminders, said to them in this chat at the time. add: when (YYYY-MM-DD HH:MM, the household's time) and text (\"call the dentist\"). list: theirs, numbered. remove: number from list.",
+    .schema_json =
+    \\{"type":"object","properties":{"action":{"type":"string","enum":["add","list","remove"]},"when":{"type":"string","description":"add: YYYY-MM-DD HH:MM"},"text":{"type":"string","description":"add: what to remind of"},"number":{"type":"integer","description":"remove: the reminder's number in list"}},"required":["action"]}
+    ,
+};
+
+/// What the gate decides on: `add`, `list` or `remove N`.
+pub fn gateArg(a: Allocator, input_json: []const u8) ![]const u8 {
+    const v = jv.parse(a, input_json) orelse return error.BadInput;
+    const action = jv.str(jv.get(v, "action")) orelse return error.BadInput;
+    if (std.mem.eql(u8, action, "add") or std.mem.eql(u8, action, "list")) return action;
+    if (std.mem.eql(u8, action, "remove")) return std.fmt.allocPrint(a, "remove {d}", .{jv.int(jv.get(v, "number")) orelse return error.BadInput});
+    return error.BadInput;
+}
+
+/// "2026-12-24 09:30" in the household's time (`utc_offset`, minutes east)
+/// as Unix seconds; null when it isn't one.
+pub fn parseWhen(text_in: []const u8, utc_offset: i32) ?i64 {
+    const text = std.mem.trim(u8, text_in, " \t");
+    if (text.len != 16 or (text[10] != ' ' and text[10] != 'T')) return null;
+    const y = std.fmt.parseInt(u16, text[0..4], 10) catch return null;
+    if (text[4] != '-' or text[7] != '-' or text[13] != ':') return null;
+    const m = std.fmt.parseInt(u8, text[5..7], 10) catch return null;
+    const d = std.fmt.parseInt(u8, text[8..10], 10) catch return null;
+    const hh = std.fmt.parseInt(u8, text[11..13], 10) catch return null;
+    const mm = std.fmt.parseInt(u8, text[14..16], 10) catch return null;
+    if (y < 1970 or m < 1 or m > 12 or d < 1 or d > 31 or hh > 23 or mm > 59) return null;
+    const day = util.daysFromCivil(y, m, d);
+    const back = util.civil(day);
+    if (back.m != m or back.d != d) return null;
+    return day * 86400 + @as(i64, hh) * 3600 + @as(i64, mm) * 60 - @as(i64, utc_offset) * 60;
+}
+
+/// "Tue 24 Dec 09:30" in the household's time.
+pub fn whenText(a: Allocator, at: i64, utc_offset: i32) ![]const u8 {
+    const local = at + @as(i64, utc_offset) * 60;
+    const day = @divFloor(local, 86400);
+    const c = util.civil(day);
+    const months = [_][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+    const days = [_][]const u8{ "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" };
+    const second: u64 = @intCast(@mod(local, 86400));
+    return std.fmt.allocPrint(a, "{s} {d} {s} {d:0>2}:{d:0>2}", .{ days[@intCast(util.weekday(day))], c.d, months[c.m - 1], second / 3600, second % 3600 / 60 });
+}
+
+/// The file's reminders, in time order; lines that don't read are left out.
+pub fn parseFile(a: Allocator, text: []const u8) ![]Reminder {
+    var out: std.ArrayList(Reminder) = .empty;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        if (line.len == 0) continue;
+        const v = jv.parse(a, line) orelse continue;
+        const at = jv.int(jv.get(v, "at")) orelse continue;
+        const text_v = jv.str(jv.get(v, "text")) orelse continue;
+        const conv = jv.str(jv.get(v, "conv")) orelse continue;
+        try out.append(a, .{ .at = at, .text = text_v, .conv = conv });
+    }
+    sort(out.items);
+    return out.items;
+}
+
+pub fn sort(list: []Reminder) void {
+    std.mem.sort(Reminder, list, {}, struct {
+        fn lt(_: void, x: Reminder, y: Reminder) bool {
+            return x.at < y.at;
+        }
+    }.lt);
+}
+
+pub fn fileText(a: Allocator, list: []const Reminder) ![]const u8 {
+    var o: std.ArrayList(u8) = .empty;
+    for (list) |r| {
+        try o.print(a, "{{\"at\":{d},\"text\":", .{r.at});
+        try util.jsonString(&o, a, r.text);
+        try o.appendSlice(a, ",\"conv\":");
+        try util.jsonString(&o, a, r.conv);
+        try o.appendSlice(a, "}\n");
+    }
+    return o.items;
+}
+
+/// The list as the member reads it, numbered.
+pub fn listText(a: Allocator, list: []const Reminder, utc_offset: i32) ![]const u8 {
+    if (list.len == 0) return "No reminders.";
+    var o: std.ArrayList(u8) = .empty;
+    for (list, 1..) |r, i| try o.print(a, "{s}{d}. {s}: {s}", .{ if (i > 1) "\n" else "", i, try whenText(a, r.at, utc_offset), r.text });
+    return o.items;
+}
+
+const t = std.testing;
+
+test "a_members_reminders_read_round_trip_and_list" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const at = parseWhen("2026-12-24 09:30", 60).?;
+    try t.expectEqual(parseWhen("2026-12-24 08:30", 0).?, at);
+    try t.expectEqualStrings("Thu 24 Dec 09:30", try whenText(a, at, 60));
+    for ([_][]const u8{ "2026-02-30 09:00", "tomorrow 9", "2026-12-24 24:00", "2026-12-24" }) |x| try t.expect(parseWhen(x, 0) == null);
+    const list = [_]Reminder{ .{ .at = at + 60, .text = "call \"Ola\"", .conv = "anna" }, .{ .at = at, .text = "dentist", .conv = "home" } };
+    const back = try parseFile(a, try fileText(a, &list));
+    try t.expectEqual(2, back.len);
+    try t.expectEqualStrings("dentist", back[0].text);
+    try t.expectEqualStrings("call \"Ola\"", back[1].text);
+    try t.expectEqualStrings("anna", back[1].conv);
+    try t.expectEqualStrings("1. Thu 24 Dec 09:30: dentist\n2. Thu 24 Dec 09:31: call \"Ola\"", try listText(a, back, 60));
+    try t.expectEqualStrings("remove 2", try gateArg(a, "{\"action\":\"remove\",\"number\":2}"));
+    try t.expectError(error.BadInput, gateArg(a, "{\"action\":\"remove\"}"));
+}

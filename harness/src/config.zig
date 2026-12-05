@@ -761,6 +761,59 @@ pub fn providerSettings(cfg: Config) model.Settings {
     return .{ .default = cfg.model.provider, .omnigate_url = cfg.model.url, .omnigate_key = cfg.model.key, .sections = cfg.providers };
 }
 
+/// A provider `harness init` offers, and the models it writes for it.
+pub const Starter = struct {
+    /// What init's question calls it.
+    label: []const u8,
+    /// `[model] provider`: a preset, or `local` (a section init writes).
+    provider: []const u8,
+    model: []const u8,
+    worker_model: []const u8,
+    memory_model: []const u8,
+    /// The variable its key is read from when none is stored; "": none.
+    env_key: []const u8 = "",
+    /// Whether it takes a key at all.
+    keyed: bool = true,
+};
+
+/// init's choices, in its order. omnigate's are its route names.
+pub const starters = [_]Starter{
+    .{ .label = "Anthropic", .provider = "anthropic", .model = "claude-opus-5-5", .worker_model = "claude-sonnet-5-5", .memory_model = "claude-haiku-5-5", .env_key = "ANTHROPIC_API_KEY" },
+    .{ .label = "OpenAI", .provider = "openai", .model = "gpt-5", .worker_model = "gpt-5-mini", .memory_model = "gpt-5-mini", .env_key = "OPENAI_API_KEY" },
+    .{ .label = "OpenRouter", .provider = "openrouter", .model = "anthropic/claude-opus-5.5", .worker_model = "anthropic/claude-sonnet-5.5", .memory_model = "anthropic/claude-haiku-5.5" },
+    .{ .label = "Ollama, on this computer", .provider = "local", .model = "llama3.1:8b", .worker_model = "llama3.1:8b", .memory_model = "llama3.1:8b", .keyed = false },
+    .{ .label = "omnigate", .provider = "omnigate", .model = "claude-sonnet", .worker_model = "claude-haiku", .memory_model = "claude-haiku" },
+};
+
+/// The `[provider local]` init writes for Ollama.
+pub const local_url = "http://127.0.0.1:11434/v1";
+
+pub fn starterFor(provider: []const u8) ?Starter {
+    for (starters) |s| if (std.mem.eql(u8, s.provider, provider)) return s;
+    return null;
+}
+
+/// The keys at hand when no provider is set up: stored, or in the
+/// environment (ANTHROPIC_API_KEY, OPENAI_API_KEY).
+pub const KeysAt = struct { anthropic: bool = false, openai: bool = false };
+
+/// No provider set up (omnigate, the default, with no url anywhere) and a
+/// key for Anthropic or OpenAI at hand: that provider is used, with its
+/// models in place of omnigate's route names. Returns its name, or null
+/// when nothing changed.
+pub fn autoProvider(cfg: *Config, keys: KeysAt) ?[]const u8 {
+    if (!std.mem.eql(u8, cfg.model.provider, "omnigate") or cfg.model.url.len > 0) return null;
+    for (cfg.providers) |p| if (std.mem.eql(u8, p.name, "omnigate") and p.url != null) return null;
+    const s = starterFor(if (keys.anthropic) "anthropic" else if (keys.openai) "openai" else return null).?;
+    const omni = starterFor("omnigate").?;
+    cfg.model.provider = s.provider;
+    if (std.mem.eql(u8, cfg.model.model, omni.model)) cfg.model.model = s.model;
+    if (std.mem.eql(u8, cfg.model.worker_model, omni.worker_model)) cfg.model.worker_model = s.worker_model;
+    if (std.mem.eql(u8, cfg.model.memory_model, omni.memory_model)) cfg.model.memory_model = s.memory_model;
+    if (std.mem.eql(u8, cfg.memory.summary_model, omni.memory_model)) cfg.memory.summary_model = s.memory_model;
+    return s.provider;
+}
+
 /// A definition that names a model, for `routeView`.
 pub const DefModel = struct { name: []const u8, model: []const u8 };
 
@@ -1293,6 +1346,7 @@ pub const defaults_ini =
     \\; harness settings. Lines starting with ; are comments.
     \\[model]
     \\provider = omnigate                 ; the default provider: omnigate, anthropic, openrouter, opencode, openai or a [provider NAME] section
+    \\                                    ; omnigate with no url, and ANTHROPIC_API_KEY or OPENAI_API_KEY set: that provider and its models
     \\url =                               ; omnigate's address (required for omnigate), like https://omnigate.example.com
     \\model = claude-sonnet               ; the agent's model (PROVIDER:MODEL picks another provider)
     \\memory_model = claude-haiku         ; for writing memories
@@ -1452,7 +1506,8 @@ pub const rules_example =
     \\# outside the workspace asks (allow read_file ~/Downloads/* lets those
     \\# through); fetch and browse read unasked, but once the run read outside
     \\# text an address with a path or query asks; money tools are asked every
-    \\# time, whatever the rules; the others are allowed.
+    \\# time, whatever the rules; household asks for a medicine's reminders
+    \\# (meds_add, meds_remove); the others are allowed.
     \\# send (a post) to a conversation others read is asked every time
     \\# unless an allow rule names it (allow send family).
     \\# agent_save (a new agent definition, or a change to the agent's own),
@@ -1567,6 +1622,38 @@ test "config_defaults_when_empty" {
     try t.expect(d.utc_auto);
     d.utc_auto = false;
     try t.expectEqualDeep(c, d);
+}
+
+test "a_key_at_hand_with_no_provider_set_up_picks_that_provider" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // init's settings and ANTHROPIC_API_KEY: Anthropic, with its own models
+    var d = try parse(a, defaults_ini);
+    try t.expectEqualStrings("anthropic", autoProvider(&d, .{ .anthropic = true, .openai = true }).?);
+    try t.expectEqualStrings("anthropic", d.model.provider);
+    try t.expectEqualStrings("claude-opus-5-5", d.model.model);
+    try t.expectEqualStrings("claude-sonnet-5-5", d.model.worker_model);
+    try t.expectEqualStrings("claude-haiku-5-5", d.model.memory_model);
+    var o = try parse(a, "");
+    try t.expectEqualStrings("openai", autoProvider(&o, .{ .openai = true }).?);
+    try t.expectEqualStrings("gpt-5", o.model.model);
+    // no key: as it was
+    var n = try parse(a, "");
+    try t.expect(autoProvider(&n, .{}) == null);
+    try t.expectEqualStrings("omnigate", n.model.provider);
+    // a provider set up, or omnigate with an address: never changed
+    for ([_][]const u8{ "[model]\nprovider = openrouter\n", "[model]\nurl = https://omnigate.example.com\n", "[provider omnigate]\nurl = https://omnigate.example.com\n" }) |text| {
+        var x = try parse(a, text);
+        try t.expect(autoProvider(&x, .{ .anthropic = true }) == null);
+    }
+    // a model the owner named stays
+    var m = try parse(a, "[model]\nmodel = claude-sonnet-5-5\n");
+    _ = autoProvider(&m, .{ .anthropic = true });
+    try t.expectEqualStrings("claude-sonnet-5-5", m.model.model);
+    try t.expectEqualStrings("claude-haiku-5-5", m.model.memory_model);
+    // every choice init offers is a provider harness has (a preset, or init's local section)
+    for (starters) |s| try t.expect(model.chatPreset(s.provider) or std.mem.eql(u8, s.provider, "local"));
 }
 
 test "utc_offset_auto_is_the_computers_zone" {
@@ -1905,7 +1992,9 @@ test "inits_rules_comment_names_each_tool_that_asks_by_default" {
         const page = (tool == .fetch or tool == .browse) and g.decide(a, tool, "https://example.com/a?q=1", 1000, .{ .outside = true }).action == .ask;
         // a file outside the workspace asks
         const outside = tool == .read_file and g.decide(a, tool, "/elsewhere/a", 1000, .{}).action == .ask;
-        const asks = tool.default() == .ask or page or outside or g.decide(a, tool, ".npmrc", 1000, .{}).action == .ask;
+        // the household tool asks for a medicine's reminders
+        const meds = tool == .household and g.decide(a, tool, "meds_add", 1000, .{}).action == .ask;
+        const asks = tool.default() == .ask or page or outside or meds or g.decide(a, tool, ".npmrc", 1000, .{}).action == .ask;
         const named = hasWord(comment, name);
         if (asks != named) {
             std.debug.print("{s} (asks by default: {}) is {s} in:\n{s}\n", .{ name, asks, if (named) "named" else "not named", comment });

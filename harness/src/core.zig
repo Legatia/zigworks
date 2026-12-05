@@ -78,6 +78,8 @@ const url_parse = @import("url.zig");
 const diary_mod = @import("diary.zig");
 const warmcar = @import("warmcar.zig");
 const lists_mod = @import("lists.zig");
+const housetool = @import("housetool.zig");
+const reminders_mod = @import("reminders.zig");
 const deliveries_mod = @import("deliveries.zig");
 const errands_mod = @import("errands.zig");
 const upkeep_mod = @import("upkeep.zig");
@@ -1317,6 +1319,9 @@ pub const Core = struct {
         // the stored secrets first: a workflow file holding one is refused
         c.secrets = secrets;
         c.secret_list = try secretList(c.paths_arena.allocator(), secrets);
+        // main sets the store after open (the settings read below look at
+        // the keys read at start until then)
+        c.store = null;
         try c.loadSettings(sa, c.secret_list);
         c.masks = .init(gpa, io);
         errdefer c.masks.deinit();
@@ -1777,6 +1782,9 @@ pub const Core = struct {
         }
         const texts = try c.readSettingsFiles(a);
         c.cfg = config.parse(a, texts[0]) catch return error.BadSettings;
+        // no provider set up and a key at hand (stored, or from the
+        // environment at start): that provider
+        _ = config.autoProvider(&c.cfg, .{ .anthropic = c.keyAt(a, "anthropic"), .openai = c.keyAt(a, "openai") });
         c.refreshLocalTime(util.nowSeconds(c.io));
         c.rule_list = rules.parse(a, texts[1]) catch return error.BadSettings;
         c.briefs = config.parseBriefs(a, texts[2]) catch return error.BadSettings;
@@ -2723,8 +2731,6 @@ pub const Core = struct {
             c.memberSay(conv, if (std.mem.eql(u8, cmd, "/help") or std.mem.eql(u8, cmd, "/start")) household.help ++ "\n" ++ Errands.member_help else household.owner_only);
             return true;
         }
-        // the lists' words: members add, take off and read (no model run)
-        if (Errands.words(c, conv, who, text)) return true;
         try c.queueMember(conv, who, text);
         return true;
     }
@@ -2930,10 +2936,22 @@ pub const Core = struct {
         run.private = run.private or said_private;
         run.useDefinition(def);
         run.holds_place = true;
-        // nothing of the owner's: no memory, no history, no summaries
-        var none: memory.Store = .{ .gpa = c.gpa, .io = c.io, .dir = &.{} };
-        run.mem = &none;
+        // nothing of the owner's: no history, no summaries, and memory
+        // their own (state/member-memory/NAME), never the owner's
+        const mem_dir = std.fs.path.join(a, &.{ c.paths.state, "member-memory", name }) catch return;
+        var own = memory.Store.load(c.gpa, c.io, mem_dir) catch |e| return c.memberSay(conv, std.fmt.allocPrint(a, "Something went wrong: {s}", .{@errorName(e)}) catch "Something went wrong.");
+        defer own.deinit();
+        own.secrets = c.mem.secrets;
+        run.mem = &own;
         run.history = null;
+        // what they keep is told to them, where they asked
+        var notify: MemberNotify = .{ .core = c, .conv = conv };
+        run.notice = .{ .ctx = &notify, .say = MemberNotify.say };
+        // their own reminders, and the household's lists
+        var rem: MemberReminders = .{ .core = c, .member = name, .conv = conv };
+        run.reminders = rem.desk();
+        var house: Errands.HouseCall = .{ .core = c, .conv = conv, .member = name };
+        run.house = house.desk();
         run.context_note = household.contextNote(a, conv, c.isGroup(conv), name) catch "";
         // a call that needs the owner becomes their item; the run goes on
         var ask: MemberAsk = .{ .core = c, .member = name, .conv = conv };
@@ -2961,6 +2979,17 @@ pub const Core = struct {
         const got = agent.postReply(&run, a, res.text) catch |e| return c.memberSay(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{@errorName(e)}) catch "The answer was not posted.");
         if (got.refused) |why| c.memberSay(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{why}) catch "The answer was not posted.");
     }
+
+    /// Where a member's run's memory notices go: their conversation.
+    const MemberNotify = struct {
+        core: *Core,
+        conv: []const u8,
+
+        fn say(ctx: *anyopaque, text: []const u8) void {
+            const n: *MemberNotify = @ptrCast(@alignCast(ctx));
+            n.core.memberSay(n.conv, text);
+        }
+    };
 
     /// A member's run's asker (Ruling 1): the gate's ask becomes the
     /// owner's one-tap item at once and the call stops there; the member is
@@ -4046,12 +4075,8 @@ pub const Core = struct {
         }
         // a workflow's phrase ("goodnight") starts it, no model call (Ruling 2)
         if (c.phraseStart(conv, text)) return;
-        // the lists' words ("add milk"): harness's own, no model call
-        if (Errands.words(c, conv, "", text)) return;
-        // a parcel named ("track DPD 1000…"): tracked
-        if (Errands.parcelWords(c, conv, text)) return;
-        // "the boiler was serviced today": upkeep reset
-        if (Errands.upkeepWords(c, conv, text)) return;
+        // the rest is the model's: lists, parcels and upkeep through its
+        // household tool
         return c.queueMessage(conv, text, null);
     }
 
@@ -4176,9 +4201,6 @@ pub const Core = struct {
         if (forwarded) return c.chatTurnWith(conv, agent_name, text, voice_context, true, said_private, false);
         // a phrase said aloud starts its workflow, as typed (Ruling 2)
         if (c.phraseStart(conv, text)) return;
-        if (Errands.words(c, conv, "", text)) return;
-        if (Errands.parcelWords(c, conv, text)) return;
-        if (Errands.upkeepWords(c, conv, text)) return;
         c.chatTurnWith(conv, agent_name, text, voice_context, false, said_private, false);
     }
 
@@ -7138,6 +7160,13 @@ pub const Core = struct {
         return .{ .ctx = c, .get = providerKey };
     }
 
+    /// Whether a key named `name` was read at start or is stored now.
+    fn keyAt(c: *Core, a: std.mem.Allocator, name: []const u8) bool {
+        if (c.secrets.get(name) != null) return true;
+        const st = c.store orelse return false;
+        return (st.get(c.io, a, name) catch null) != null;
+    }
+
     fn providerKey(ctx: ?*anyopaque, a: std.mem.Allocator, provider: []const u8, secret: []const u8) ?[]const u8 {
         const c: *Core = @ptrCast(@alignCast(ctx.?));
         if (std.mem.eql(u8, provider, "omnigate")) return c.secrets.omnigate;
@@ -7289,6 +7318,9 @@ pub const Core = struct {
         if (c.ownConversation(conv) and !run.private) run.errdesk = c.errandDesk();
         // the people the owner deals with: only where only the owner reads
         if (c.ownConversation(conv)) run.people = &c.people;
+        // the household's lists, upkeep, medicines, parcels and away mode
+        var house: Errands.HouseCall = .{ .core = c, .conv = conv };
+        run.house = house.desk();
         var notify: Notify = .{ .core = c, .conv = conv };
         run.notice = .{ .ctx = &notify, .say = Notify.say };
         var here: [agents_name_max]u8 = undefined;
@@ -8290,6 +8322,8 @@ pub const Core = struct {
         c.errandsDue(now_s);
         // medication reminders at their minute (Meds)
         Meds.due(c, now_s);
+        // members' own reminders at their minute
+        MemberReminders.due(c, now_s);
         // trips: the calendar's and travel mail's, their lines
         c.tripsDue(now_s);
         // away mode: on and off, the evening's lights, the 20:00 line
@@ -16159,6 +16193,8 @@ pub const Core = struct {
                 return .{ .said = try std.fmt.allocPrint(a, "The weather in {s}, then.", .{town}), .offer = .again, .routine = r };
             }
             if (eql(u8, key, "later")) return .{ .offer = .next };
+            // the exact lines, then the same offer again
+            if (eql(u8, key, "details")) return .{ .said = try c.routineDetails(a, r, try c.setupPicks(a)), .offer = .again, .routine = r };
             const files = try butler.routineFiles(a, r, try c.setupPicks(a), try c.setupDate(a));
             // read as harness will read them, before anything is written
             var d: workflows.Diag = .{};
@@ -16287,17 +16323,12 @@ pub const Core = struct {
         }
     }
 
-    /// Routine `r` offered: its files as Turn on writes them, then its
-    /// sentence with [Turn on] [Not now] (the morning summary asks for a
-    /// town too, when search is set and none was given).
+    /// Routine `r` offered: one sentence of what it does, with [Turn on]
+    /// [Not now] [Show details] (the morning summary asks for a town too,
+    /// when search is set and none was given). The files Turn on writes
+    /// are shown only when asked for (`routineDetails`).
     fn offerOne(c: *Core, a: std.mem.Allocator, conv: []const u8, r: butler.Routine, p: butler.Picks) !void {
         {
-            const files = try butler.routineFiles(a, r, p, try c.setupDate(a));
-            var shown: std.ArrayList(u8) = .empty;
-            try shown.print(a, "{s}: Turn on writes workflows/{s}.wf:\n\n{s}", .{ r.title(), r.name(), files.workflow });
-            if (files.triggers.len > 0) try shown.print(a, "\nand adds to triggers.ini:\n\n{s}", .{files.triggers});
-            if (files.rules.len > 0) try shown.print(a, "\nand to rules:\n\n{s}", .{files.rules});
-            c.sayIn(conv, shown.items);
             const asks_town = r == .@"morning-home" and p.search and p.town.len == 0;
             c.withdrawSetupItems(a, try std.fmt.allocPrint(a, "routine {s}", .{r.name()}));
             _ = try c.addItem(.{
@@ -16306,11 +16337,25 @@ pub const Core = struct {
                 .conversation = conv,
                 .title = r.title(),
                 .body = try r.sentence(a, p),
-                .choices = &.{ .{ .key = "on", .label = "Turn on" }, .{ .key = "later", .label = "Not now" } },
+                .choices = &routine_choices,
                 .text = if (asks_town) .answer else .none,
                 .expires = c.now() + 7 * 86400,
             });
         }
+    }
+
+    /// A routine's buttons: the details are the exact lines, shown only when asked.
+    const routine_choices = [_]inbox_mod.Choice{ .{ .key = "on", .label = "Turn on" }, .{ .key = "later", .label = "Not now" }, .{ .key = "details", .label = "Show details" } };
+
+    /// What Turn on writes for routine `r`: the workflow file, its
+    /// triggers.ini section and its rules lines, word for word.
+    fn routineDetails(c: *Core, a: std.mem.Allocator, r: butler.Routine, p: butler.Picks) ![]const u8 {
+        const files = try butler.routineFiles(a, r, p, try c.setupDate(a));
+        var shown: std.ArrayList(u8) = .empty;
+        try shown.print(a, "{s}: Turn on writes workflows/{s}.wf:\n\n{s}", .{ r.title(), r.name(), files.workflow });
+        if (files.triggers.len > 0) try shown.print(a, "\nand adds to triggers.ini:\n\n{s}", .{files.triggers});
+        if (files.rules.len > 0) try shown.print(a, "\nand to rules:\n\n{s}", .{files.rules});
+        return shown.items;
     }
 
     /// After a setup answer closed its item: what it said, then the offer.
@@ -19372,10 +19417,9 @@ pub const Core = struct {
         if (c.cfg.desk.echo) c.deskEcho(a, conv, quoted);
         c.deskOwner(conv, quoted, "desk");
         c.touch(conv);
-        // as a Telegram voice note's: a phrase, the lists' words, else a
-        // turn told it was transcribed (never a command)
-        if (!c.phraseStart(conv, heard) and !Errands.words(c, conv, "", heard) and !Errands.parcelWords(c, conv, heard) and !Errands.upkeepWords(c, conv, heard))
-            try c.queueMessage(conv, heard, voice_context);
+        // as a Telegram voice note's: a phrase, else a turn told it was
+        // transcribed (never a command)
+        if (!c.phraseStart(conv, heard)) try c.queueMessage(conv, heard, voice_context);
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(a, "{\"text\":");
         try util.jsonString(&out, a, heard);
@@ -25588,14 +25632,15 @@ test "with_a_keeper_the_writer_and_a_brief_get_no_items_and_a_member_asks_nothin
     try f.rec.waitFor("[morning] Zig: New thing (https://z.org/1)");
     try expectHas(try f.e.request(3), "New thing");
     try t.expect(std.mem.indexOf(u8, try f.e.request(3), "the owner:") == null);
-    // a member: no tool for memory, none of the owner's items, no keeper call
+    // a member: their own memory's tool (never the keeper), none of the owner's items, no keeper call
     try joinMember(&f, "anna", 77);
     try f.e.script(4, model.textReply("The front door is locked."));
     try f.core.startWorker();
     try f.core.handleIncoming(fromAccount(77, "is the front door locked? and what matters to the owner?"));
     try f.rec.waitIn("anna", "The front door is locked.");
     const member = try f.e.request(4);
-    for ([_][]const u8{ "Zig matters", "\"name\":\"memory_ask\"", "\"name\":\"recall\"" }) |needle| try t.expect(std.mem.indexOf(u8, member, needle) == null);
+    for ([_][]const u8{ "Zig matters", "\"name\":\"memory_ask\"" }) |needle| try t.expect(std.mem.indexOf(u8, member, needle) == null);
+    try expectHas(member, "\"name\":\"recall\"");
     try t.expectEqual(4, f.e.server.modelRequests());
 }
 
@@ -29616,9 +29661,19 @@ test "setup_home_from_discover_to_looks_right" {
     }
     try t.expect(running);
     try expectHas(try logText(&f), "\"event\":\"setup home\",\"devices\":7");
-    // then the first routine: its files, then one sentence and two buttons
-    try f.rec.waitFor("Goodnight: Turn on writes workflows/goodnight.wf:\n\n# added by /setup routines");
+    // then the first routine: one plain sentence and its buttons, no
+    // rules or workflow lines until Show details is tapped
     try f.rec.waitFor("BUTTONS Goodnight: when you say goodnight, or at 22:00, I switch off the lights, set the heating to 18 °C and ask with one tap before locking the front door. [");
+    try t.expectEqual(0, f.rec.count("Turn on writes"));
+    try t.expectEqual(0, f.rec.count("and to rules:"));
+    try expectHas(try inboxFile(&f), "{\"key\":\"details\",\"label\":\"Show details\"}");
+    try f.press("details");
+    // the exact lines, then the same offer again; nothing written yet
+    try f.rec.waitFor("Goodnight: Turn on writes workflows/goodnight.wf:\n\n# added by /setup routines");
+    var waited: u32 = 0;
+    while (f.rec.count("BUTTONS Goodnight: when you say goodnight") < 2 and waited < 5000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    try t.expectEqual(2, f.rec.count("BUTTONS Goodnight: when you say goodnight"));
+    try t.expect(f.core.workflowText(f.e.arena.allocator(), "goodnight") == null);
 }
 
 test "change_it_takes_edits_and_shows_the_summary_again" {
@@ -31085,8 +31140,8 @@ test "a_members_run_sees_nothing_of_the_owners" {
     try f.rec.waitIn("anna", "The front door is locked.");
     try t.expectEqual(77, f.rec.whereOf("The front door is locked.").?.chat);
     const req = try f.e.request(1);
-    for ([_][]const u8{ "You are the home's assistant", "From: Anna (member:anna)", "is the front door locked?", "\"name\":\"send\"", "\"name\":\"search\"" }) |needle| try expectHas(req, needle);
-    for ([_][]const u8{ "blue pot", "house-search", "Example Bank", "\"name\":\"shell\"", "\"name\":\"read_file\"", "\"name\":\"write_file\"", "\"name\":\"recall\"", "\"name\":\"remember\"", "\"name\":\"history\"", "\"name\":\"delegate\"", "\"name\":\"ask_owner\"", "\"name\":\"fetch\"", "\"name\":\"skill_save\"" }) |needle| {
+    for ([_][]const u8{ "You are the home's assistant", "From: Anna (member:anna)", "is the front door locked?", "\"name\":\"send\"", "\"name\":\"search\"", "\"name\":\"recall\"", "\"name\":\"remember\"", "\"name\":\"fetch\"", "\"name\":\"reminder\"", "\"name\":\"household\"" }) |needle| try expectHas(req, needle);
+    for ([_][]const u8{ "blue pot", "house-search", "Example Bank", "\"name\":\"shell\"", "\"name\":\"read_file\"", "\"name\":\"write_file\"", "\"name\":\"history\"", "\"name\":\"delegate\"", "\"name\":\"ask_owner\"", "\"name\":\"browse\"", "\"name\":\"people\"", "\"name\":\"skill_save\"" }) |needle| {
         if (std.mem.indexOf(u8, req, needle) != null) {
             std.debug.print("the member's request has {s}\n", .{needle});
             return error.TestUnexpectedResult;
@@ -33331,7 +33386,6 @@ const Emergency = struct {
     fn offerFallback(c: *Core, a: std.mem.Allocator, conv: []const u8) anyerror!void {
         const p = try c.setupPicks(a);
         if (!butler.fallbackOffered(p)) return c.offerNext(a, conv);
-        c.sayIn(conv, try std.fmt.allocPrint(a, "Leak: Turn on adds to workflows/leak.wf, in step ask:\n\n{s}", .{butler.fallback_line}));
         c.withdrawSetupItems(a, "routine leak-fallback");
         _ = try c.addItem(.{
             .kind = "routine",
@@ -33339,7 +33393,7 @@ const Emergency = struct {
             .conversation = conv,
             .title = "Leak: if nobody answers",
             .body = try butler.fallbackSentence(a, p),
-            .choices = &.{ .{ .key = "on", .label = "Turn on" }, .{ .key = "later", .label = "Not now" } },
+            .choices = &Core.routine_choices,
             .expires = c.now() + 7 * 86400,
         });
     }
@@ -33348,6 +33402,8 @@ const Emergency = struct {
     /// only while it is as setup wrote it (else the line is the owner's to add).
     fn fallbackAnswer(c: *Core, a: std.mem.Allocator, key: []const u8) !Core.SetupDone {
         if (std.mem.eql(u8, key, "later")) return .{ .offer = .next };
+        // the line it adds, then the same offer again
+        if (std.mem.eql(u8, key, "details")) return .{ .said = try std.fmt.allocPrint(a, "Leak: Turn on adds to workflows/leak.wf, in step ask:\n\n{s}", .{butler.fallback_line}), .offer = .fallback };
         var p = try c.setupPicks(a);
         if (!butler.fallbackOffered(p)) return .{ .said = "The home has no water valve that closes: nothing to turn on.", .offer = .next };
         const path = try std.fs.path.join(a, &.{ c.paths.workflows, "leak.wf" });
@@ -33714,9 +33770,13 @@ test "setup_offers_the_leaks_fallback" {
     try f.rec.waitFor("Leak is on: it comes through quiet hours.");
     const wf = try std.fs.path.join(a, &.{ f.core.paths.workflows, "leak.wf" });
     try t.expect(std.mem.indexOf(u8, fileText(&f, wf), "fallback") == null);
-    // the fallback: what it adds shown first, then one tap
-    try f.rec.waitFor("Turn on adds to workflows/leak.wf, in step ask:\n\nfallback 5m");
+    // the fallback: one sentence and a tap; its line only on Show details
     try f.rec.waitFor("BUTTONS If nobody answers the leak's question in 5 minutes, I close the water main myself, once, and tell you. [");
+    try t.expectEqual(0, f.rec.count("fallback 5m"));
+    try f.press("details");
+    try f.rec.waitFor("Turn on adds to workflows/leak.wf, in step ask:\n\nfallback 5m");
+    var waited: u32 = 0;
+    while (f.rec.count("BUTTONS If nobody answers the leak's question") < 2 and waited < 5000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
     try f.press("on");
     try f.rec.waitFor("If nobody answers, I close the water main after 5 minutes.");
     try expectHas(fileText(&f, wf), "\ntimeout 2h\nfallback 5m\n");
@@ -33934,6 +33994,82 @@ test "members_and_speech_never_see_people" {
     _ = try spokenOf(&f, try speakIn(&f, port, "Kitchen", "en", "", "when is Ola's birthday?", false));
     const sreq = try f.e.request(2);
     for ([_][]const u8{ "\"name\":\"people\"", "Kowalska", "1989", "Polish poetry" }) |never| try t.expect(std.mem.indexOf(u8, sreq, never) == null);
+}
+
+test "a_members_memory_is_their_own_and_never_the_owners" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    _ = try f.core.mem.add("The owner's bank PIN hint is the cat's birthday", null, f.core.now());
+    try joinMember(&f, "anna", 77);
+    try joinMember(&f, "ben", 78);
+    // Anna keeps a fact; a search for the owner's finds nothing
+    try f.e.script(1, model.toolReply("tu_1", "remember", "{\"text\":\"Anna takes the 7:40 bus\"}"));
+    try f.e.script(2, model.toolReply("tu_2", "recall", "{\"query\":\"bank PIN hint\"}"));
+    try f.e.script(3, model.textReply("Noted."));
+    try f.core.startWorker();
+    try f.core.handleIncoming(fromAccount(77, "remember my bus is at 7:40, and what is the owner's bank PIN hint?"));
+    try f.rec.waitIn("anna", "Noted.");
+    for ([_]u32{ 1, 2, 3 }) |n| try t.expect(std.mem.indexOf(u8, try f.e.request(n), "cat's birthday") == null);
+    try expectHas(try f.e.request(1), "\"name\":\"remember\"");
+    try expectHas(try f.e.request(3), "nothing found");
+    // hers is not the owner's
+    for (f.core.mem.items.items) |it| try t.expect(std.mem.indexOf(u8, it.body, "7:40") == null);
+    // in her next turn's prompt, never in Ben's or the owner's
+    try f.e.script(4, model.textReply("At 7:40."));
+    try f.core.handleIncoming(fromAccount(77, "when is my bus?"));
+    try f.rec.waitIn("anna", "At 7:40.");
+    try expectHas(try f.e.request(4), "Anna takes the 7:40 bus");
+    try f.e.script(5, model.textReply("I don't know."));
+    try f.core.handleIncoming(fromAccount(78, "when is my bus?"));
+    try f.rec.waitIn("ben", "I don't know.");
+    try t.expect(std.mem.indexOf(u8, try f.e.request(5), "7:40") == null);
+    try f.e.script(6, model.textReply("hi"));
+    f.core.chatTurn("hello");
+    try t.expect(std.mem.indexOf(u8, try f.e.request(6), "7:40") == null);
+    try expectHas(try f.e.request(6), "cat's birthday");
+}
+
+test "a_members_reminders_are_theirs_and_said_to_them" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try joinMember(&f, "anna", 77);
+    try joinMember(&f, "ben", 78);
+    // two days on, on the minute (the tests' household time is UTC)
+    const at = (@divFloor(util.nowSeconds(t.io), 60) + 2 * 1440) * 60;
+    const day = util.civil(@divFloor(at, 86400));
+    const when = try std.fmt.allocPrint(a, "{d}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}", .{ @as(u64, @intCast(day.y)), day.m, day.d, @as(u64, @intCast(@divFloor(@mod(at, 86400), 3600))), @as(u64, @intCast(@divFloor(@mod(at, 3600), 60))) });
+    try f.e.script(1, try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"reminder\",\"input\":{{\"action\":\"add\",\"when\":\"{s}\",\"text\":\"call the dentist\"}}}}],\"stop_reason\":\"tool_use\"}}", .{when}));
+    try f.e.script(2, model.textReply("I'll remind you."));
+    try f.core.startWorker();
+    try f.core.handleIncoming(fromAccount(77, "remind me to call the dentist"));
+    try f.rec.waitIn("anna", "I'll remind you.");
+    try expectHas(try f.e.request(2), ": call the dentist.");
+    // Ben's are his: none
+    try f.e.script(3, model.toolReply("tu_3", "reminder", "{\"action\":\"list\"}"));
+    try f.e.script(4, model.textReply("None."));
+    try f.core.handleIncoming(fromAccount(78, "my reminders?"));
+    try f.rec.waitIn("ben", "None.");
+    try expectHas(try f.e.request(4), "No reminders.");
+    // the owner's runs have no such tool (their reminders are schedules)
+    try f.e.script(5, model.textReply("hi"));
+    f.core.chatTurn("hello");
+    try t.expect(std.mem.indexOf(u8, try f.e.request(5), "\"name\":\"reminder\"") == null);
+    try expectHas(try f.e.request(5), "\"name\":\"household\"");
+    // at its minute: said to Anna, once; not to Ben, not to the owner
+    f.core.fixed_now = at - 60;
+    f.core.tick();
+    try t.expectEqual(0, f.rec.count("Reminder: call the dentist"));
+    f.core.fixed_now = at;
+    f.core.tick();
+    try f.rec.waitIn("anna", "Reminder: call the dentist");
+    f.core.fixed_now = at + 60;
+    f.core.tick();
+    try t.expectEqual(1, f.rec.count("Reminder: call the dentist"));
+    try t.expectEqual(0, f.rec.countIn("ben", "dentist"));
+    try t.expectEqual(0, f.rec.countIn("main", "dentist"));
 }
 
 test "the_writer_recognises_people_in_the_owners_own_conversations" {
@@ -34983,25 +35119,6 @@ const Errands = struct {
 
     // ---- lists ----
 
-    /// The owner's (`member` "") or member `member`'s words about the lists
-    /// in `conv`, acted on and answered there; false when `text` isn't
-    /// about lists (it goes to the model as before).
-    fn words(c: *Core, conv: []const u8, member: []const u8, text: []const u8) bool {
-        var arena: std.heap.ArenaAllocator = .init(c.gpa);
-        defer arena.deinit();
-        const a = arena.allocator();
-        const known = c.errands.lists.names(a) catch &.{};
-        const w = (lists_mod.read(a, text, known) catch return false) orelse return false;
-        const said: []const u8 = switch (w) {
-            .show => |name| showLists(c, a, name) catch |err| errText(a, err),
-            .add => |ch| addTo(c, a, conv, member, if (ch.list.len > 0) ch.list else lists_mod.default_list, ch.items),
-            .remove => |ch| takeOff(c, a, conv, member, ch.list, ch.items, true) orelse return false,
-            .got => |ch| takeOff(c, a, conv, member, ch.list, ch.items, false) orelse return false,
-        };
-        answer(c, conv, member, said);
-        return true;
-    }
-
     fn errText(a: std.mem.Allocator, err: anyerror) []const u8 {
         return switch (err) {
             error.TooManyLists => std.fmt.allocPrint(a, "There are {d} lists already: clear one first (/list clear NAME).", .{lists_mod.max_lists}) catch "Too many lists.",
@@ -35685,35 +35802,87 @@ const Errands = struct {
         try util.writeReplace(c.io, try parcelsPath(c, a), try deliveries_mod.fileText(a, f));
     }
 
-    /// The owner's message naming a parcel ("track 1Z…", "my DPD parcel
-    /// 1000…"): tracked, and said; false when it names none.
-    fn parcelWords(c: *Core, conv: []const u8, text: []const u8) bool {
-        var arena: std.heap.ArenaAllocator = .init(c.gpa);
-        defer arena.deinit();
-        const a = arena.allocator();
-        const found = (deliveries_mod.fromMessage(a, text) catch return false) orelse return false;
-        if (found.carrier.len == 0) {
-            c.sayIn(conv, std.fmt.allocPrint(a, "Which carrier is {s} with? Send it again with the carrier's name, like: DPD {s}.", .{ found.number, found.number }) catch return true);
-            return true;
-        }
+    /// A parcel to track, as the household tool names it ("DPD
+    /// 1000123456789U", "1Z999AA10123456784"): tracked; what to say.
+    fn trackText(c: *Core, a: std.mem.Allocator, conv: []const u8, text: []const u8) []const u8 {
+        const found = (deliveries_mod.fromMessage(a, std.fmt.allocPrint(a, "track {s}", .{text}) catch return "Not tracked.") catch null) orelse
+            return "That isn't a parcel number I can read: give the carrier and the number, like DPD 1000123456789U.";
+        if (found.carrier.len == 0) return std.fmt.allocPrint(a, "Which carrier is {s} with? Give the carrier's name with it, like DPD {s}.", .{ found.number, found.number }) catch "Which carrier is it with?";
         const name = deliveries_mod.carrierName(found.carrier);
         const added = blk: {
             c.errands.mutex.lockUncancelable(c.io);
             defer c.errands.mutex.unlock(c.io);
-            const got = deliveries_mod.add(a, parcels(c, a), .{ .number = found.number, .carrier = found.carrier, .added = c.now() }) catch return false;
-            saveParcels(c, a, got.file) catch |err| {
-                c.sayIn(conv, std.fmt.allocPrint(a, "Not tracked: harness could not write state/deliveries ({s}).", .{@errorName(err)}) catch return true);
-                return true;
-            };
+            const got = deliveries_mod.add(a, parcels(c, a), .{ .number = found.number, .carrier = found.carrier, .added = c.now() }) catch |err| return errorText(a, "Not tracked", err);
+            saveParcels(c, a, got.file) catch |err| return errorText(a, "Not tracked: harness could not write state/deliveries", err);
             break :blk got.added;
         };
         c.log.write(.chat, c.convPrivate(conv), .{ .event = "delivery", .op = if (added) "track" else "again", .carrier = found.carrier }) catch {};
-        if (!added) {
-            c.sayIn(conv, std.fmt.allocPrint(a, "I'm tracking your {s} parcel {s} already. /deliveries says where it is.", .{ name, found.number }) catch return true);
-            return true;
+        if (!added) return std.fmt.allocPrint(a, "Your {s} parcel {s} is tracked already. /deliveries says where it is.", .{ name, found.number }) catch "Tracked already.";
+        return std.fmt.allocPrint(a, "Tracking your {s} parcel {s}: I'll say when it's out for delivery and when it's delivered.", .{ name, found.number }) catch "Tracking it.";
+    }
+
+    fn errorText(a: std.mem.Allocator, what: []const u8, err: anyerror) []const u8 {
+        return std.fmt.allocPrint(a, "{s} ({s}).", .{ what, @errorName(err) }) catch what;
+    }
+
+    // ---- the household tool ----
+
+    /// The `household` tool in `conv`, the owner's run's (`member` "") or a
+    /// member's: each action as its slash command acts, its answer the
+    /// tool's. The gate decided the call already.
+    const HouseCall = struct {
+        core: *Core,
+        conv: []const u8,
+        member: []const u8 = "",
+
+        fn desk(h: *HouseCall) agent.HouseDesk {
+            return .{ .ctx = h, .call = call };
         }
-        c.sayIn(conv, std.fmt.allocPrint(a, "Tracking your {s} parcel {s}: I'll say when it's out for delivery and when it's delivered.", .{ name, found.number }) catch return true);
-        return true;
+
+        fn call(ctx: *anyopaque, a: std.mem.Allocator, input_json: []const u8) tools.Output {
+            const h: *HouseCall = @ptrCast(@alignCast(ctx));
+            const in = housetool.parse(a, input_json) catch return .{ .text = "household needs one of its actions; items and text are one line each", .is_error = true };
+            // a member's: the lists only (the gate's default too)
+            if (h.member.len > 0 and !housetool.memberAction(in.action)) return .{ .text = "not for household members", .is_error = true };
+            return houseAct(h.core, a, h.conv, h.member, in) catch |e| .{ .text = errorText(a, "Not done", e), .is_error = true };
+        }
+    };
+
+    fn houseAct(c: *Core, a: std.mem.Allocator, conv: []const u8, member: []const u8, in: housetool.Input) !tools.Output {
+        const eql = std.mem.eql;
+        const act = in.action;
+        if (in.list.len > 0 and !lists_mod.validName(in.list)) return .{ .text = errText(a, error.BadName), .is_error = true };
+        const list = if (in.list.len > 0) in.list else lists_mod.default_list;
+        const needs_items = eql(u8, act, "list_add") or eql(u8, act, "list_remove");
+        if (needs_items and in.items.len == 0) return .{ .text = "items: the things to add or take off", .is_error = true };
+        const needs_text = for ([_][]const u8{ "upkeep_add", "upkeep_done", "upkeep_remove", "meds_add", "meds_remove", "parcel_track", "parcel_remove" }) |x| {
+            if (eql(u8, x, act)) break true;
+        } else false;
+        if (needs_text and in.text.len == 0) return .{ .text = try std.fmt.allocPrint(a, "{s} needs text", .{act}), .is_error = true };
+        const said: []const u8 = blk: {
+            if (eql(u8, act, "list_show")) break :blk showLists(c, a, in.list) catch |err| errText(a, err);
+            if (eql(u8, act, "list_add")) break :blk addTo(c, a, conv, member, list, in.items);
+            if (eql(u8, act, "list_remove")) break :blk takeOff(c, a, conv, member, in.list, in.items, true).?;
+            if (eql(u8, act, "list_clear")) break :blk try listCommand(c, a, conv, try std.fmt.allocPrint(a, "{s} clear", .{list}));
+            if (eql(u8, act, "upkeep_show")) break :blk try upkeepCommand(c, a, "");
+            if (eql(u8, act, "upkeep_add")) break :blk try upkeepCommand(c, a, try std.fmt.allocPrint(a, "add {s}", .{in.text}));
+            if (eql(u8, act, "upkeep_done")) break :blk try upkeepCommand(c, a, try std.fmt.allocPrint(a, "done {s}", .{in.text}));
+            if (eql(u8, act, "upkeep_remove")) break :blk try upkeepCommand(c, a, try std.fmt.allocPrint(a, "rm {s}", .{in.text}));
+            if (eql(u8, act, "meds_show")) break :blk try Meds.command(c, a, "/meds", "");
+            if (eql(u8, act, "meds_add")) break :blk try Meds.command(c, a, "/med", try std.fmt.allocPrint(a, "add {s}", .{in.text}));
+            if (eql(u8, act, "meds_remove")) break :blk try Meds.command(c, a, "/med", try std.fmt.allocPrint(a, "rm {s}", .{in.text}));
+            if (eql(u8, act, "parcels_show")) break :blk try deliveriesCommand(c, a, "");
+            if (eql(u8, act, "parcel_track")) break :blk trackText(c, a, conv, in.text);
+            if (eql(u8, act, "parcel_remove")) break :blk try deliveriesCommand(c, a, try std.fmt.allocPrint(a, "rm {s}", .{in.text}));
+            if (eql(u8, act, "away_show")) break :blk try c.awayCommand(a, "");
+            if (eql(u8, act, "away_on")) {
+                const got = try c.awayCommand(a, if (in.text.len > 0) try std.fmt.allocPrint(a, "until {s}", .{in.text}) else "on");
+                break :blk if (got.len > 0) got else "Away mode is on.";
+            }
+            if (eql(u8, act, "away_off")) break :blk try c.awayCommand(a, "off");
+            return .{ .text = "no such action", .is_error = true };
+        };
+        return .{ .text = said };
     }
 
     /// `/deliveries`, `/deliveries rm NUMBER`.
@@ -35935,7 +36104,7 @@ const Errands = struct {
         \\/upkeep add Boiler service every year [last 2026-03-12]
         \\/upkeep add Car service every 15000 km or every year
         \\/upkeep add Car insurance ends 2027-01-15 (insurance and inspections renew yearly; add "renews every 6 months" for another)
-        \\/upkeep done NAME [on DATE], /upkeep rm NAME
+        \\/upkeep done NAME [on DATE] [at KM km], /upkeep rm NAME
         \\Or write it: "the boiler was serviced today". /setup upkeep offers the usual ones.
     ;
 
@@ -35984,16 +36153,27 @@ const Errands = struct {
             return std.fmt.allocPrint(a, "Removed {s}.", .{name});
         }
         if (eql(u8, op, "done")) {
-            const on = std.mem.indexOf(u8, tail, " on ");
-            const name = if (on) |o| tail[0..o] else tail;
-            const day = if (on) |o| upkeep_mod.parseDate(tail[o + 4 ..], today) orelse return "That date didn't read: write it like 2026-03-12 or 12 Mar 2026." else today;
+            // "… at 59,100 km": the car's reading then
+            var body = tail;
+            var km: f64 = 0;
+            if (std.mem.endsWith(u8, body, " km")) if (std.mem.lastIndexOf(u8, body, " at ")) |at| {
+                var digits: std.ArrayList(u8) = .empty;
+                for (std.mem.trim(u8, body[at + 4 .. body.len - 3], " ")) |ch| {
+                    if (std.ascii.isDigit(ch)) try digits.append(a, ch) else if (ch != ',' and ch != ' ') return "That reading didn't read: write it like at 59100 km.";
+                }
+                km = std.fmt.parseFloat(f64, digits.items) catch return "That reading didn't read: write it like at 59100 km.";
+                body = body[0..at];
+            };
+            const on = std.mem.indexOf(u8, body, " on ");
+            const name = if (on) |o| body[0..o] else body;
+            const day = if (on) |o| upkeep_mod.parseDate(body[o + 4 ..], today) orelse return "That date didn't read: write it like 2026-03-12 or 12 Mar 2026." else today;
             if (day > today) return "That day hasn't come yet.";
             const i = blk: {
                 c.errands.mutex.lockUncancelable(c.io);
                 defer c.errands.mutex.unlock(c.io);
                 break :blk upkeep_mod.find(upkeepState(c, a).items, name) orelse return std.fmt.allocPrint(a, "Nothing kept is called {s}. /upkeep lists them.", .{name});
             };
-            return doneNow(c, a, i, day, 0);
+            return doneNow(c, a, i, day, km);
         }
         return upkeep_help;
     }
@@ -36021,24 +36201,6 @@ const Errands = struct {
         // its line's button: answered (the mutex is free: the close comes back here)
         if (open != 0) _ = c.settle(open, .answered, .{ .key = key, .at = c.now(), .via = .harness });
         return said;
-    }
-
-    /// The owner's "the boiler was serviced today": done; false when the
-    /// message says no item done.
-    fn upkeepWords(c: *Core, conv: []const u8, text: []const u8) bool {
-        var arena: std.heap.ArenaAllocator = .init(c.gpa);
-        defer arena.deinit();
-        const a = arena.allocator();
-        const today = c.localDay(c.now());
-        const got = blk: {
-            c.errands.mutex.lockUncancelable(c.io);
-            defer c.errands.mutex.unlock(c.io);
-            const st = upkeepState(c, a);
-            if (st.items.len == 0) return false;
-            break :blk (upkeep_mod.doneWords(a, st.items, text, today) catch return false) orelse return false;
-        };
-        c.sayIn(conv, doneNow(c, a, got.index, got.day, got.km));
-        return true;
     }
 
     /// An upkeep line's item closed: [Done] or [Renewed] counts it done
@@ -36320,6 +36482,32 @@ const Errands = struct {
 
 // ---- errands: lists ----
 
+/// The household tool's call as the owner's run in main makes it (the
+/// gate's part is the agent's; tests of it run a turn).
+fn houseCall(f: *Fix, input_json: []const u8) ![]const u8 {
+    var h: Errands.HouseCall = .{ .core = f.core, .conv = "main" };
+    const out = Errands.HouseCall.call(&h, f.e.arena.allocator(), input_json);
+    if (out.is_error) return error.HouseCallFailed;
+    return out.text;
+}
+
+/// A list call of the household tool, `items` split at ", " and " and ".
+fn listCall(f: *Fix, action: []const u8, items: []const u8) ![]const u8 {
+    const a = f.e.arena.allocator();
+    var json: std.ArrayList(u8) = .empty;
+    try json.print(a, "{{\"action\":\"{s}\",\"items\":[", .{action});
+    const flat = try std.mem.replaceOwned(u8, a, items, " and ", ", ");
+    var it = std.mem.splitSequence(u8, flat, ", ");
+    var first = true;
+    while (it.next()) |x| {
+        if (!first) try json.append(a, ',');
+        first = false;
+        try util.jsonString(&json, a, x);
+    }
+    try json.appendSlice(a, "]}");
+    return houseCall(f, json.items);
+}
+
 fn listFile(f: *Fix, name: []const u8) []const u8 {
     const a = f.e.arena.allocator();
     return fileText(f, std.fs.path.join(a, &.{ f.core.paths.state, "lists", name }) catch return "");
@@ -36330,20 +36518,24 @@ test "the_owner_adds_and_reads_the_list" {
     try f.init("", "", "");
     defer f.deinit();
     const a = f.e.arena.allocator();
-    try f.core.handleText("add milk and eggs");
-    try f.rec.waitFor("Added milk and eggs to shopping (2 items).");
-    try f.core.handleText("We're out of coffee");
-    try f.rec.waitFor("Added coffee to shopping (3 items).");
-    try f.core.handleText("what's on the list?");
-    try f.rec.waitFor("Shopping (3): milk, eggs, coffee.");
-    try f.core.handleText("got the milk");
-    try f.rec.waitFor("Took milk off shopping (2 left).");
-    // no model was asked, nothing queued
-    try t.expectEqual(0, f.e.server.modelRequests());
-    try t.expectEqual(0, f.core.queue.items.len);
-    // "got" what no list has is not about lists: the model's
-    try f.core.handleText("got your message");
-    try t.expectEqual(1, f.core.queue.items.len);
+    // the model adds with the household tool, unasked; its result is the list's
+    try f.e.script(1, model.toolReply("tu_1", "household", "{\"action\":\"list_add\",\"items\":[\"milk\",\"eggs\"]}"));
+    try f.e.script(2, model.toolReply("tu_2", "household", "{\"action\":\"list_add\",\"items\":[\"coffee\"]}"));
+    try f.e.script(3, model.toolReply("tu_3", "household", "{\"action\":\"list_remove\",\"items\":[\"milk\"]}"));
+    try f.e.script(4, model.toolReply("tu_4", "household", "{\"action\":\"list_show\"}"));
+    try f.e.script(5, model.textReply("Eggs and coffee are on it."));
+    f.core.chatTurn("add milk and eggs, we're out of coffee, got the milk; what's on the list?");
+    try f.rec.waitFor("Eggs and coffee are on it.");
+    try expectHas(try f.e.request(2), "Added milk and eggs to shopping (2 items).");
+    try expectHas(try f.e.request(3), "Added coffee to shopping (3 items).");
+    try expectHas(try f.e.request(4), "Took milk off shopping (2 left).");
+    try expectHas(try f.e.request(5), "Shopping (2): eggs, coffee.");
+    try t.expectEqual(0, f.rec.count("BUTTONS"));
+    // words that read like a list's are the model's now: nothing is caught
+    // before it ("add tests" in a coding talk is no shopping)
+    for ([_][]const u8{ "add tests for the parser", "add milk", "got your message" }) |text| try f.core.handleText(text);
+    try t.expectEqual(3, f.core.queue.items.len);
+    try t.expect(std.mem.indexOf(u8, listFile(&f, "shopping"), "tests") == null);
     // the commands
     try t.expectEqualStrings("Shopping (2): eggs, coffee.", try f.core.command(a, "/list"));
     try t.expectEqualStrings("Added nails to hardware (1 item).", try f.core.command(a, "/list hardware add nails"));
@@ -36355,7 +36547,6 @@ test "the_owner_adds_and_reads_the_list" {
     // logged, the items not
     const lt = try logText(&f);
     try expectHas(lt, "\"event\":\"list\",\"op\":\"add\",\"list\":\"shopping\",\"count\":2");
-    try t.expect(std.mem.indexOf(u8, lt, "coffee") == null);
 }
 
 test "a_member_adds_milk_in_the_group" {
@@ -36365,16 +36556,17 @@ test "a_member_adds_milk_in_the_group" {
     f.core.setBot("harness_test_bot", true);
     try addGroup(&f, "home", -100777);
     try joinMember(&f, "anna", 77);
+    try f.e.script(1, model.toolReply("tu_1", "household", "{\"action\":\"list_add\",\"items\":[\"milk\"]}"));
+    try f.e.script(2, model.textReply("Milk is on the list."));
+    try f.core.startWorker();
     try f.core.handleIncoming(.{ .from = 77, .chat = -100777, .chat_type = "supergroup", .text = "@harness_test_bot add milk" });
-    try f.rec.waitIn("home", "Added milk to shopping (1 item).");
-    // in her own chat: read it, in words and with /list
-    try f.core.handleIncoming(fromAccount(77, "what's on the list"));
-    try f.rec.waitIn("anna", "Shopping (1): milk.");
+    try f.rec.waitIn("home", "Milk is on the list.");
+    try expectHas(try f.e.request(1), "\"name\":\"household\"");
+    try expectHas(try f.e.request(2), "Added milk to shopping (1 item).");
+    // in her own chat: /list reads it
     try f.core.handleIncoming(fromAccount(77, "/list"));
-    try t.expectEqual(2, f.rec.countIn("anna", "Shopping (1): milk."));
-    // no model run, and the owner isn't told
-    try t.expectEqual(0, f.e.server.modelRequests());
-    try t.expectEqual(0, f.core.queue.items.len);
+    try f.rec.waitIn("anna", "Shopping (1): milk.");
+    // the owner isn't told
     try t.expectEqual(0, f.rec.countIn("main", "milk"));
     try expectHas(try logText(&f), "\"event\":\"list\",\"op\":\"add\",\"list\":\"shopping\",\"count\":1,\"member\":\"anna\"");
     // the owner sees it
@@ -36386,14 +36578,23 @@ test "members_cannot_clear_a_list" {
     try f.init("", "", "");
     defer f.deinit();
     try joinMember(&f, "anna", 77);
-    try f.core.handleText("add milk");
+    _ = try listCall(&f, "list_add", "milk");
     try f.core.handleIncoming(fromAccount(77, "/list clear"));
     try f.rec.waitIn("anna", "Only the owner clears a list. Take things off by writing, like \"remove milk\".");
     try f.core.handleIncoming(fromAccount(77, "/list every sat 09:00"));
     try t.expectEqual(2, f.rec.countIn("anna", "Only the owner"));
     try expectHas(listFile(&f, "shopping"), "\nmilk\n");
-    try f.core.handleIncoming(fromAccount(77, "remove milk"));
+    try f.core.handleIncoming(fromAccount(77, "/list rm milk"));
     try f.rec.waitIn("anna", "Took milk off shopping; it's empty now.");
+    // nor with the household tool: the gate refuses it, nothing reaches the list
+    _ = try listCall(&f, "list_add", "milk");
+    try f.e.script(1, model.toolReply("tu_1", "household", "{\"action\":\"list_clear\"}"));
+    try f.e.script(2, model.textReply("I can't clear it."));
+    try f.core.startWorker();
+    try f.core.handleIncoming(fromAccount(77, "clear the list"));
+    try f.rec.waitIn("anna", "I can't clear it.");
+    try expectHas(try f.e.request(2), "refused by the gate: household default: members read and change the lists; the rest is the owner's");
+    try expectHas(listFile(&f, "shopping"), "\nmilk\n");
     // her help says how
     try f.core.handleIncoming(fromAccount(77, "/help"));
     try f.rec.waitIn("anna", "\"add milk\"");
@@ -36406,7 +36607,7 @@ test "the_list_is_posted_before_a_shop_in_the_calendar" {
     const dir = try withCalendar(&f);
     const t0 = diaryAt();
     try writeUpcoming(&f, dir, &.{.{ .id = "personal/shop-1@calmcp-sim", .calendar = "personal", .title = "Groceries", .start = t0, .end = t0 + 3600, .offset = 60, .busy = true }});
-    try f.core.handleText("add milk, eggs");
+    _ = try listCall(&f, "list_add", "milk, eggs");
     f.core.fixed_now = t0 - 61 * 60;
     try f.core.diaryReadNow();
     f.core.tick();
@@ -36440,7 +36641,7 @@ test "a_weekly_list_post" {
     f.core.fixed_now = day * 86400 + 9 * 3600;
     f.core.tick();
     try t.expectEqual(0, f.rec.count("Shopping ("));
-    try f.core.handleText("add bread");
+    _ = try listCall(&f, "list_add", "bread");
     f.core.fixed_now = (day + 7) * 86400 + 9 * 3600 - 60;
     f.core.tick();
     try t.expectEqual(0, f.rec.count("Shopping (1): bread."));
@@ -36459,11 +36660,14 @@ test "add_milk_in_a_voice_note" {
     defer f.deinit();
     try voiceSetup(&f, "");
     try sttScript(&f, 1, "{\"text\":\" Add milk.\"}");
+    try f.e.script(1, model.toolReply("tu_1", "household", "{\"action\":\"list_add\",\"items\":[\"milk\"]}"));
+    try f.e.script(2, model.textReply("Milk is on the list."));
     try f.core.startWorker();
     try f.core.handleIncoming(voiceNote(2));
     try f.rec.waitFor("\"Add milk.\"");
-    try f.rec.waitFor("Added milk to shopping (1 item).");
-    try t.expectEqual(0, f.e.server.modelRequests());
+    // the model's turn, its tool adding it
+    try f.rec.waitFor("Milk is on the list.");
+    try expectHas(try f.e.request(2), "Added milk to shopping (1 item).");
 }
 
 // ---- errands: reorders ----
@@ -36503,17 +36707,16 @@ test "a_reorder_is_bought_only_on_the_owners_tap" {
     const a = f.e.arena.allocator();
     try withShop(&f, shop_money);
     try t.expectEqualStrings("Reorders from Frisco are on: when shopping reaches 3 items, I price the list with Frisco and send you the whole order, each item and the total. Nothing is bought until you tap Order it. /setup reorder frisco off stops them.", try f.core.command(a, "/setup reorder frisco at 3 items"));
-    try f.core.handleText("add milk and eggs");
+    _ = try listCall(&f, "list_add", "milk and eggs");
     Errands.work(f.core);
     try t.expectEqual(0, f.rec.count("Order from"));
-    try f.core.handleText("add oat milk, coffee");
-    try f.rec.waitFor("Added oat milk and coffee to shopping (4 items).");
+    try t.expectEqualStrings("Added oat milk and coffee to shopping (4 items).", try listCall(&f, "list_add", "oat milk, coffee"));
     Errands.work(f.core);
     // the whole order, each line, the total, what wasn't found
     try f.rec.waitFor("BUTTONS Order from Frisco: 15.00 PLN, delivery Sat 28 Nov, 10:00–12:00.\n- milk: milk (Shop's own), 5.00\n- eggs: eggs (Shop's own), 5.00\n- coffee: coffee (Shop's own), 5.00\nNot found: oat milk (stays on the list).");
     try t.expectEqualStrings("", shopOrders(&f));
     // nothing more is proposed while it waits
-    try f.core.handleText("add bread");
+    _ = try listCall(&f, "list_add", "bread");
     Errands.work(f.core);
     try t.expectEqual(1, f.rec.count("BUTTONS Order from"));
     // a member's press is not the owner's
@@ -36980,7 +37183,7 @@ test "the_reorder_orders_within_the_budget_and_proposes_over_it" {
     try withShop(&f, shop_money);
     try t.expectEqualStrings("Reorders from Frisco are on: when shopping reaches 2 items, I price the list with Frisco. Within your budget for routines (/money) I order it and tell you; over it, I send you the whole order and nothing is bought until you tap Order it. /setup reorder frisco off stops them.", try f.core.command(a, "/setup reorder frisco at 2 items"));
     // within the budget: ordered by harness:reorder, told, off the list
-    try f.core.handleText("add milk, eggs");
+    _ = try listCall(&f, "list_add", "milk, eggs");
     Errands.work(f.core);
     try waitOrders(&f, "{\"items\":[\"milk\",\"eggs\"],\"total\":10}");
     try f.rec.waitIn("main", "BUTTONS Spent 10 on frisco/shop_order for the reorder. Today 10 of 12; this month 10.");
@@ -36990,7 +37193,7 @@ test "the_reorder_orders_within_the_budget_and_proposes_over_it" {
     try t.expectEqual(@as(f64, 10), friscoToday(&f).auto);
     try expectHas(try logText(&f), "\"run\":\"reorder\",\"by\":\"harness:reorder\"");
     // over it: proposed for the tap, as without a budget, saying why
-    try f.core.handleText("add bread, jam");
+    _ = try listCall(&f, "list_add", "bread, jam");
     Errands.work(f.core);
     try f.rec.waitFor("BUTTONS Order from Frisco: 10.00 PLN");
     try f.rec.waitFor("Not ordered on its own: 10 more would be over the budget of 12 a day for automation (10 so far today).");
@@ -37009,18 +37212,18 @@ test "not_now_and_expiry_order_nothing" {
     const a = f.e.arena.allocator();
     try withShop(&f, shop_money);
     _ = try f.core.command(a, "/setup reorder frisco at 2 items");
-    try f.core.handleText("add milk, eggs");
+    _ = try listCall(&f, "list_add", "milk, eggs");
     Errands.work(f.core);
     try f.rec.waitFor("BUTTONS Order from Frisco: 10.00 PLN");
     try f.press("later");
     t.io.sleep(.fromMilliseconds(200), .awake) catch {};
     try t.expectEqualStrings("", shopOrders(&f));
     // more items: not again until the list was under its size
-    try f.core.handleText("add bread");
+    _ = try listCall(&f, "list_add", "bread");
     Errands.work(f.core);
     try t.expectEqual(1, f.rec.count("BUTTONS Order from"));
-    try f.core.handleText("got the milk, eggs");
-    try f.core.handleText("add jam");
+    _ = try listCall(&f, "list_remove", "milk, eggs");
+    _ = try listCall(&f, "list_add", "jam");
     Errands.work(f.core);
     try f.rec.waitFor("BUTTONS Order from Frisco: 10.00 PLN");
     try t.expectEqual(2, f.rec.count("BUTTONS Order from"));
@@ -37039,7 +37242,7 @@ test "the_order_goes_through_the_gates_caps_and_dry_run" {
     const a = f.e.arena.allocator();
     try withShop(&f, shop_money);
     _ = try f.core.command(a, "/setup reorder frisco at 2 items");
-    try f.core.handleText("add milk, eggs");
+    _ = try listCall(&f, "list_add", "milk, eggs");
     Errands.work(f.core);
     // over the cap a call: said, nothing asked
     try f.rec.waitFor("The order from Frisco would be 10.00 PLN, over your cap of 8 a call: nothing is proposed.");
@@ -37047,8 +37250,8 @@ test "the_order_goes_through_the_gates_caps_and_dry_run" {
     try t.expectEqual(0, f.rec.count("BUTTONS Order from"));
     // the shop's own cap lifts it; dry run is on
     try withShop(&f, shop_money ++ "max_per_call = 50\n");
-    try f.core.handleText("got the milk");
-    try f.core.handleText("add milk");
+    _ = try listCall(&f, "list_remove", "milk");
+    _ = try listCall(&f, "list_add", "milk");
     Errands.work(f.core);
     try f.rec.waitFor("BUTTONS Order from Frisco: 10.00 PLN");
     _ = try f.core.command(a, "/dryrun on");
@@ -37060,8 +37263,8 @@ test "the_order_goes_through_the_gates_caps_and_dry_run" {
     _ = try f.core.command(a, "/dryrun off");
     try writeRules(&f, "deny mcp frisco/shop_order *\n");
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
-    try f.core.handleText("got the milk");
-    try f.core.handleText("add milk");
+    _ = try listCall(&f, "list_remove", "milk");
+    _ = try listCall(&f, "list_add", "milk");
     Errands.work(f.core);
     try t.expectEqual(2, f.rec.count("BUTTONS Order from"));
     try f.press("order");
@@ -37083,7 +37286,7 @@ test "a_shop_whose_order_tool_is_not_money_is_refused" {
     try withShop(&f, shop_money);
     _ = try f.core.command(a, "/setup reorder frisco at 1 items");
     try withShop(&f, "");
-    try f.core.handleText("add milk");
+    _ = try listCall(&f, "list_add", "milk");
     Errands.work(f.core);
     try f.rec.waitFor("No order from Frisco this time: Frisco has no tool mcp.ini lists as money");
     // (setup's budget question is the one item)
@@ -37097,7 +37300,7 @@ test "a_tap_after_a_restart_still_orders_once" {
     const a = f.e.arena.allocator();
     try withShop(&f, shop_money);
     _ = try f.core.command(a, "/setup reorder frisco at 1 items");
-    try f.core.handleText("add milk");
+    _ = try listCall(&f, "list_add", "milk");
     Errands.work(f.core);
     try f.rec.waitFor("BUTTONS Order from Frisco: 5.00 PLN");
     const b = f.lastButtons();
@@ -37120,7 +37323,7 @@ test "a_members_add_proposes_to_the_owner_only" {
     try withShop(&f, shop_money);
     _ = try f.core.command(a, "/setup reorder frisco at 1 items");
     try joinMember(&f, "anna", 77);
-    try f.core.handleIncoming(fromAccount(77, "add milk"));
+    try f.core.handleIncoming(fromAccount(77, "/list add milk"));
     try f.rec.waitIn("anna", "Added milk to shopping (1 item).");
     Errands.work(f.core);
     try f.rec.waitIn("main", "Order from Frisco: 5.00 PLN");
@@ -37151,9 +37354,7 @@ test "a_parcel_from_a_message_is_tracked_and_said" {
     const t0 = deliveryDay();
     f.core.fixed_now = t0;
     try writePage(&f, "track-dpd-1000123456789U", "<html><body><p>Parcel data received</p></body></html>");
-    try f.core.handleText("track my DPD parcel 1000123456789U");
-    try f.rec.waitFor("Tracking your DPD parcel 1000123456789U: I'll say when it's out for delivery and when it's delivered.");
-    try t.expectEqual(0, f.e.server.modelRequests());
+    try t.expectEqualStrings("Tracking your DPD parcel 1000123456789U: I'll say when it's out for delivery and when it's delivered.", try houseCall(&f, "{\"action\":\"parcel_track\",\"text\":\"DPD 1000123456789U\"}"));
     try t.expect(f.core.deliveryHint(a) == null);
     Errands.work(f.core);
     try t.expectEqualStrings("DPD 1000123456789U: on its way.", try f.core.command(a, "/deliveries"));
@@ -37178,11 +37379,9 @@ test "a_parcel_from_a_message_is_tracked_and_said" {
     try t.expect(f.core.deliveryHint(a) == null);
     try t.expectEqualStrings("DPD 1000123456789U: delivered.", try f.core.command(a, "/deliveries"));
     // the same number again; one with no carrier
-    try f.core.handleText("track my DPD parcel 1000123456789U");
-    try f.rec.waitFor("I'm tracking your DPD parcel 1000123456789U already.");
-    try f.core.handleText("track my package 1234567890");
-    try f.rec.waitFor("Which carrier is 1234567890 with? Send it again with the carrier's name, like: DPD 1234567890.");
-    try t.expectEqual(0, f.e.server.modelRequests());
+    try t.expectEqualStrings("Your DPD parcel 1000123456789U is tracked already. /deliveries says where it is.", try houseCall(&f, "{\"action\":\"parcel_track\",\"text\":\"my DPD parcel 1000123456789U\"}"));
+    try t.expectEqualStrings("Which carrier is 1234567890 with? Give the carrier's name with it, like DPD 1234567890.", try houseCall(&f, "{\"action\":\"parcel_track\",\"text\":\"1234567890\"}"));
+    try t.expectEqualStrings("DPD 1000123456789U: delivered.", try houseCall(&f, "{\"action\":\"parcels_show\"}"));
     const lt = try logText(&f);
     try expectHas(lt, "\"event\":\"delivery\",\"op\":\"line\",\"carrier\":\"dpd\",\"status\":\"out\"");
     try expectHas(lt, "\"run\":\"deliveries\",\"by\":\"harness:deliveries\",\"tool\":\"fetch\"");
@@ -37230,8 +37429,7 @@ test "delivery_lines_wait_for_quiet_hours" {
     const t0 = deliveryDay();
     f.core.fixed_now = t0 - 3 * 3600;
     try writePage(&f, "track-ups-1Z999AA10123456784", "<html><body><p>In transit</p></body></html>");
-    try f.core.handleText("track 1Z999AA10123456784");
-    try f.rec.waitFor("Tracking your UPS parcel 1Z999AA10123456784");
+    try expectHas(try houseCall(&f, "{\"action\":\"parcel_track\",\"text\":\"1Z999AA10123456784\"}"), "Tracking your UPS parcel 1Z999AA10123456784");
     // 07:00: nothing is read before 08:00
     Errands.work(f.core);
     try t.expectEqual(0, std.mem.count(u8, fileText(&f, try std.fs.path.join(f.e.arena.allocator(), &.{ f.e.dir, "page-requests.jsonl" })), "track-ups"));
@@ -37254,7 +37452,7 @@ test "a_deny_rule_stops_a_carriers_page" {
     try writeRules(&f, "deny fetch http://127.0.0.1*\n");
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
     try writePage(&f, "track-dpd-1000123456789U", "<html><body><p>Out for delivery</p></body></html>");
-    try f.core.handleText("track DPD 1000123456789U");
+    _ = try houseCall(&f, "{\"action\":\"parcel_track\",\"text\":\"DPD 1000123456789U\"}");
     Errands.work(f.core);
     try t.expectEqual(0, std.mem.count(u8, fileText(&f, try std.fs.path.join(f.e.arena.allocator(), &.{ f.e.dir, "page-requests.jsonl" })), "track-dpd"));
     try t.expectEqual(0, f.rec.count("is out for delivery."));
@@ -37311,7 +37509,7 @@ test "upkeep_lines_a_week_before_and_on_the_day_with_done" {
     try f.rec.waitFor("Car insurance renewed: it ends ");
 }
 
-test "serviced_today_in_chat_resets" {
+test "upkeep_done_through_the_household_tool" {
     var f: Fix = undefined;
     try f.init("", "", "");
     defer f.deinit();
@@ -37321,21 +37519,16 @@ test "serviced_today_in_chat_resets" {
     f.core.fixed_now = t0 + 10 * 3600;
     _ = try f.core.command(a, "/upkeep add Boiler service every 7 days last yesterday");
     _ = try f.core.command(a, "/upkeep add Filters every 3 months");
+    try t.expectEqualStrings(try std.fmt.allocPrint(a, "Boiler service done today; next due {s}.", .{try upkeepDate(&f, today + 7)}), try houseCall(&f, "{\"action\":\"upkeep_done\",\"text\":\"Boiler service\"}"));
+    try expectHas(try houseCall(&f, "{\"action\":\"upkeep_done\",\"text\":\"Filters on yesterday\"}"), "Filters done on ");
+    // a message that sounds like one is the model's now
     try f.core.handleText("The boiler was serviced today.");
-    try f.rec.waitFor(try std.fmt.allocPrint(a, "Boiler service done today; next due {s}.", .{try upkeepDate(&f, today + 7)}));
-    try f.core.handleText("changed the filters yesterday");
-    try f.rec.waitFor("Filters done on ");
-    try t.expectEqual(0, f.e.server.modelRequests());
-    try t.expectEqual(0, f.core.queue.items.len);
-    // a question, a future: the model's
-    try f.core.handleText("was the boiler serviced?");
-    try f.core.handleText("the boiler needs a service next week");
-    try t.expectEqual(2, f.core.queue.items.len);
+    try t.expectEqual(1, f.core.queue.items.len);
     // its open line's button closes with it
     f.core.fixed_now = t0 + 6 * 86400 + 9 * 3600;
     Errands.work(f.core);
     try f.rec.waitFor("BUTTONS Boiler service is due tomorrow");
-    try f.core.handleText("boiler serviced");
+    _ = try houseCall(&f, "{\"action\":\"upkeep_done\",\"text\":\"boiler\"}");
     try f.rec.waitFor("Done, ");
 }
 
@@ -37362,8 +37555,7 @@ test "the_cars_service_by_its_odometer" {
     f.core.fixed_now = t0 + 86400 + 9 * 3600;
     Errands.work(f.core);
     try f.rec.waitFor("BUTTONS Car service is due in about 200 km (at 59,000 km; the car is at 58,800 km).");
-    try f.core.handleText("the car was serviced today at 59100 km");
-    try f.rec.waitFor("Car service done today; next due at 74,100 km.");
+    try t.expectEqualStrings("Car service done today; next due at 74,100 km.", try houseCall(&f, "{\"action\":\"upkeep_done\",\"text\":\"Car service at 59,100 km\"}"));
     try expectHas(try logText(&f), "\"event\":\"odometer\",\"km\":58800");
 }
 
@@ -37426,6 +37618,111 @@ test {
 /// alone. The owner's tap or reply marks it taken. `state/meds` changes
 /// before anything is sent (a crash never says one twice); the log's
 /// `med` lines carry the time, never the name.
+/// A household member's own reminders (reminders.zig): kept in
+/// `state/member-reminders/NAME`, said in the conversation each was set
+/// from, under the errands' lock.
+const MemberReminders = struct {
+    core: *Core,
+    member: []const u8,
+    conv: []const u8,
+
+    fn desk(m: *MemberReminders) agent.ReminderDesk {
+        return .{ .ctx = m, .call = call };
+    }
+
+    fn dir(c: *Core, a: std.mem.Allocator) ![]const u8 {
+        return std.fs.path.join(a, &.{ c.paths.state, "member-reminders" });
+    }
+
+    fn load(c: *Core, a: std.mem.Allocator, member: []const u8) []reminders_mod.Reminder {
+        const p = std.fs.path.join(a, &.{ dir(c, a) catch return &.{}, member }) catch return &.{};
+        const text = Io.Dir.cwd().readFileAlloc(c.io, p, a, .limited(1 << 20)) catch return &.{};
+        return reminders_mod.parseFile(a, text) catch &.{};
+    }
+
+    fn save(c: *Core, a: std.mem.Allocator, member: []const u8, list: []const reminders_mod.Reminder) !void {
+        const d = try dir(c, a);
+        try Io.Dir.cwd().createDirPath(c.io, d);
+        try util.writeReplace(c.io, try std.fs.path.join(a, &.{ d, member }), try reminders_mod.fileText(a, list));
+    }
+
+    fn call(ctx: *anyopaque, a: std.mem.Allocator, input_json: []const u8) tools.Output {
+        const m: *MemberReminders = @ptrCast(@alignCast(ctx));
+        return m.act(a, input_json) catch |e| .{ .text = std.fmt.allocPrint(a, "Not done ({s}).", .{@errorName(e)}) catch "Not done.", .is_error = true };
+    }
+
+    fn act(m: *MemberReminders, a: std.mem.Allocator, input_json: []const u8) !tools.Output {
+        const c = m.core;
+        const v = jv.parse(a, input_json) orelse return .{ .text = "the input must be JSON", .is_error = true };
+        const action = jv.str(jv.get(v, "action")) orelse "";
+        const off = c.cfg.chat.utc_offset;
+        c.errands.mutex.lockUncancelable(c.io);
+        defer c.errands.mutex.unlock(c.io);
+        const list = load(c, a, m.member);
+        if (std.mem.eql(u8, action, "list")) return .{ .text = try reminders_mod.listText(a, list, off) };
+        if (std.mem.eql(u8, action, "remove")) {
+            const n = jv.int(jv.get(v, "number")) orelse 0;
+            if (n < 1 or n > list.len) return .{ .text = "No reminder has that number: list shows them.", .is_error = true };
+            const i: usize = @intCast(n - 1);
+            const gone = list[i];
+            var kept: std.ArrayList(reminders_mod.Reminder) = .empty;
+            try kept.appendSlice(a, list[0..i]);
+            try kept.appendSlice(a, list[i + 1 ..]);
+            try save(c, a, m.member, kept.items);
+            c.log.write(.chat, false, .{ .event = "reminder", .op = "remove", .member = m.member }) catch {};
+            return .{ .text = try std.fmt.allocPrint(a, "Removed: {s}.", .{gone.text}) };
+        }
+        if (!std.mem.eql(u8, action, "add")) return .{ .text = "reminder: add, list or remove", .is_error = true };
+        const at = reminders_mod.parseWhen(jv.str(jv.get(v, "when")) orelse "", off) orelse return .{ .text = "when is YYYY-MM-DD HH:MM, the household's time", .is_error = true };
+        if (at <= c.now()) return .{ .text = "That time has passed.", .is_error = true };
+        const text = std.mem.trim(u8, jv.str(jv.get(v, "text")) orelse "", " \t\r\n");
+        if (text.len == 0 or text.len > reminders_mod.max_text) return .{ .text = "text: what to remind of, one line up to 200 bytes", .is_error = true };
+        for (text) |ch| if (ch < 0x20) return .{ .text = "text: one line", .is_error = true };
+        if (list.len >= reminders_mod.max) return .{ .text = try std.fmt.allocPrint(a, "{d} reminders already: remove one first.", .{reminders_mod.max}), .is_error = true };
+        var all: std.ArrayList(reminders_mod.Reminder) = .empty;
+        try all.appendSlice(a, list);
+        try all.append(a, .{ .at = at, .text = text, .conv = m.conv });
+        reminders_mod.sort(all.items);
+        try save(c, a, m.member, all.items);
+        c.log.write(.chat, false, .{ .event = "reminder", .op = "add", .member = m.member, .at = at }) catch {};
+        return .{ .text = try std.fmt.allocPrint(a, "I'll remind you {s}: {s}.", .{ try reminders_mod.whenText(a, at, off), text }) };
+    }
+
+    /// From the tick: each member's reminders due now, written away
+    /// before each is said; a member removed meanwhile hears nothing.
+    fn due(c: *Core, now_s: i64) void {
+        if (c.chan == null) return;
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var d = Io.Dir.cwd().openDir(c.io, dir(c, a) catch return, .{ .iterate = true }) catch return;
+        defer d.close(c.io);
+        var names: std.ArrayList([]const u8) = .empty;
+        var it = d.iterate();
+        while (it.next(c.io) catch null) |e| {
+            if (e.kind != .file or !household.validName(e.name)) continue;
+            names.append(a, a.dupe(u8, e.name) catch continue) catch continue;
+        }
+        for (names.items) |member| {
+            if (!c.isMember(member)) continue;
+            const now_due = blk: {
+                c.errands.mutex.lockUncancelable(c.io);
+                defer c.errands.mutex.unlock(c.io);
+                const list = load(c, a, member);
+                var n: usize = 0;
+                while (n < list.len and list[n].at <= now_s) n += 1;
+                if (n == 0) continue;
+                save(c, a, member, list[n..]) catch continue;
+                break :blk list[0..n];
+            };
+            for (now_due) |r| {
+                c.log.write(.chat, false, .{ .event = "reminder", .op = "said", .member = member }) catch {};
+                c.memberSay(r.conv, std.fmt.allocPrint(a, "Reminder: {s}", .{r.text}) catch continue);
+            }
+        }
+    }
+};
+
 const Meds = struct {
     const label = "Taken";
 

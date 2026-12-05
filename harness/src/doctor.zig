@@ -38,7 +38,33 @@ pub const Env = struct {
     /// there first.
     exe_dir: []const u8 = "",
     now_s: i64,
+    /// Providers' keys from the environment (ANTHROPIC_API_KEY,
+    /// OPENAI_API_KEY), used when none is stored.
+    env_keys: EnvKeys = .{},
 };
+
+pub const EnvKeys = struct {
+    anthropic: ?[]const u8 = null,
+    openai: ?[]const u8 = null,
+
+    fn of(k: EnvKeys, provider: []const u8) ?[]const u8 {
+        if (std.mem.eql(u8, provider, "anthropic")) return k.anthropic;
+        if (std.mem.eql(u8, provider, "openai")) return k.openai;
+        return null;
+    }
+};
+
+/// config.ini read as harness reads it: with no provider set up, a key
+/// stored or in the environment picks one (config.autoProvider).
+fn settings(a: Allocator, env: Env, cfg_text: []const u8) !config.Config {
+    var cfg = try config.parse(a, cfg_text);
+    var at: config.KeysAt = .{};
+    for ([_][]const u8{ "anthropic", "openai" }, [_]*bool{ &at.anthropic, &at.openai }) |name, flag| {
+        flag.* = env.env_keys.of(name) != null or (env.store.get(env.io, a, name) catch null) != null;
+    }
+    _ = config.autoProvider(&cfg, at);
+    return cfg;
+}
 
 /// One piece: its name, what doctor says of it, whether it works (a piece
 /// not set up, and optional, works).
@@ -79,7 +105,7 @@ pub fn check(a: Allocator, env: Env) ![]const Line {
     const h = core.health(env.io, p, env.now_s, &hb);
     try out.append(a, .{ .name = "harness run", .text = if (h.ok) try a.dupe(u8, h.text) else try std.fmt.allocPrint(a, "{s}. Start it: harness run (and keep it running)", .{h.text}), .ok = h.ok });
     // the settings files
-    const cfg = config.parse(a, cfg_text) catch {
+    const cfg = settings(a, env, cfg_text) catch {
         const why = (core.parseProblem(a, "config.ini", cfg_text, config.parse) catch null) orelse "config.ini has an error";
         try out.append(a, .{ .name = "Settings", .text = try std.fmt.allocPrint(a, "{s}. Fix that line; harness doctor again", .{why}), .ok = false });
         return out.items;
@@ -171,9 +197,8 @@ fn bot(a: Allocator, env: Env, cfg: config.Config, p: core.Paths) !Line {
 /// The key `secret` of provider `provider`, from the store (doctor's own
 /// lookup: it holds no Core).
 fn storeKey(ctx: ?*anyopaque, a: Allocator, provider: []const u8, secret: []const u8) ?[]const u8 {
-    _ = provider;
     const env: *const Env = @ptrCast(@alignCast(ctx.?));
-    return env.store.get(env.io, a, secret) catch null;
+    return (env.store.get(env.io, a, secret) catch null) orelse env.env_keys.of(provider);
 }
 
 fn modelLine(a: Allocator, env: Env, cfg: config.Config) !Line {
@@ -353,6 +378,9 @@ pub fn storedSecrets(a: Allocator, env: Env) ![]const scrub.Secret {
     } else |_| {}
     const cfgs = mcp.parseConfig(a, read(env, a, p.mcp)) catch &.{};
     var out: std.ArrayList(scrub.Secret) = .empty;
+    // the environment's keys too, under their variables' names
+    if (env.env_keys.anthropic) |v| try out.append(a, .{ .name = "ANTHROPIC_API_KEY", .value = v });
+    if (env.env_keys.openai) |v| try out.append(a, .{ .name = "OPENAI_API_KEY", .value = v });
     for (cfgs) |sc| {
         for (sc.secrets) |es| try names.append(a, es.secret);
         if (sc.token.len > 0) try names.append(a, sc.token);

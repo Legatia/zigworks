@@ -24,6 +24,8 @@ export HARNESS_HOME="$T/home" HARNESS_STORE="$T/secrets"
 export HERMES_HOME="$T/no-hermes"
 # a sign-in's link is opened by harness-fake here, never in a real browser
 export HARNESS_NO_BROWSER=1
+# no provider key from the environment: init and the notes as with none
+unset ANTHROPIC_API_KEY OPENAI_API_KEY
 S="$T/script"
 mkdir -p "$S"
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) windows=1 ;; *) windows=0 ;; esac
@@ -132,6 +134,12 @@ check "init writes the data folder" '"$H" init >/dev/null && [ -f "$HARNESS_HOME
 check "health fails when nothing runs" '! "$H" health >"$T/health.out" && grep -qxF "not running" "$T/health.out"'
 # init's config.ini has no omnigate url, and no key is stored yet
 check "a command says when no omnigate key or url is set" '"$H" memory list >/dev/null 2>"$T/notes.err" && grep -qF "no omnigate key stored" "$T/notes.err" && grep -qF "no omnigate url" "$T/notes.err"'
+# a key in the environment and no provider: init writes Anthropic and its
+# models, says where the key comes from, and nothing holds the key itself
+KH="$T/keyed"
+check "init with ANTHROPIC_API_KEY set writes Anthropic and its models, never the key" 'ANTHROPIC_API_KEY=sk-ant-smoke-not-a-key-0001 HARNESS_HOME="$KH" "$H" init >"$T/kinit.out" 2>&1 </dev/null && grep -qE "^provider = anthropic( |$)" "$KH/config.ini" && grep -qE "^model = claude-opus-5-5( |$)" "$KH/config.ini" && grep -qE "^memory_model = claude-haiku-5-5( |$)" "$KH/config.ini" && grep -qF "The key: read from ANTHROPIC_API_KEY" "$T/kinit.out" && ! grep -rqF "sk-ant-smoke-not-a-key-0001" "$KH" "$T/kinit.out"'
+check "with the key from the environment nothing says a key is missing, and secret list names the variable" 'ANTHROPIC_API_KEY=sk-ant-smoke-not-a-key-0001 HARNESS_HOME="$KH" "$H" memory list >/dev/null 2>"$T/knotes.err"; ! grep -qF "key stored" "$T/knotes.err" && ANTHROPIC_API_KEY=sk-ant-smoke-not-a-key-0001 HARNESS_HOME="$KH" "$H" secret list >"$T/klist.out" 2>&1 && grep -qF "anthropic (anthropic key): not stored; read from ANTHROPIC_API_KEY" "$T/klist.out" && ! grep -qF "sk-ant-smoke" "$T/klist.out"'
+check "init --provider local writes Ollama with no key to store" 'HARNESS_HOME="$T/local" "$H" init --provider local >"$T/linit.out" 2>&1 </dev/null && grep -qF "[provider local]" "$T/local/config.ini" && grep -qF "ollama pull llama3.1:8b" "$T/linit.out" && ! grep -qF "secret add local" "$T/linit.out"'
 cat >"$HARNESS_HOME/config.ini" <<EOF
 [model]
 url = $URL
@@ -1076,17 +1084,21 @@ wait_for "$OUT" "Code for ola: " 10
 MCODE=$(grep -o 'Code for ola: [A-Z0-9]*' "$OUT" | tail -n 1 | sed 's/.*: //')
 member "/join $MCODE"
 wait_for "$OUT" "ola joined" 10
+reply "$(call_reply tu_l1 household '{"action":"list_add","items":["milk","eggs"]}')"
+reply "$(text_reply 'Milk and eggs are on the list.')"
 member "add milk, eggs"
-check "a member adds to the shopping list by message" 'wait_for "$OUT" "Added milk and eggs to shopping (2 items)." 10'
+check "a member's message adds to the shopping list through the household tool" 'wait_for "$OUT" "Milk and eggs are on the list." 10 && result $mn tu_l1 "Added milk and eggs to shopping (2 items)."'
 say "/setup reorder frisco at 3 items"
 check "/setup reorder takes the shop's quote and money tools" 'wait_for "$OUT" "Reorders from Frisco are on: when shopping reaches 3 items" 10'
 n0=$(asked)
-member "we're out of coffee"
+member "/list add coffee"
 check "the list at its size: the whole order proposed to the owner" 'wait_asked_long $((n0 + 1)) && last_question | grep -qF "Order from Frisco: 15.00 PLN, delivery Sat 28 Nov" && last_question | grep -qF "\\n- coffee: coffee (Shop" && [ ! -e "$EH/state/mcp/frisco/orders.jsonl" ]'
 press order
 check "the owner's tap orders it, once, and the list empties" 'wait_for "$OUT" "Ordered from Frisco: 3 items, 15.00 PLN; off shopping." 20 && grep -qF "\"items\":[\"milk\",\"eggs\",\"coffee\"]" "$EH/state/mcp/frisco/orders.jsonl" && [ "$(wc -l <"$EH/state/mcp/frisco/orders.jsonl" | tr -d " ")" = 1 ]'
+reply "$(call_reply tu_p1 household '{"action":"parcel_track","text":"DPD 1000123456789U"}')"
+reply "$(text_reply 'I am tracking it.')"
 say "track my DPD parcel 1000123456789U"
-check "a parcel named in a message is tracked" 'wait_for "$OUT" "Tracking your DPD parcel 1000123456789U" 10 && grep -qF "\"number\":\"1000123456789U\",\"carrier\":\"dpd\"" "$EH/state/deliveries"'
+check "a parcel named in a message is tracked through the household tool" 'wait_for "$OUT" "I am tracking it." 10 && result $mn tu_p1 "Tracking your DPD parcel 1000123456789U" && grep -qF "\"number\":\"1000123456789U\",\"carrier\":\"dpd\"" "$EH/state/deliveries"'
 # a whole errand: stated once, kept on disk, cancelled by the owner
 say "/errand new find a plumber for the tap; max 300 PLN"
 check "/errand new keeps the errand with its limits" 'wait_for "$OUT" "Errand 1 started: find a plumber for the tap. Limits: at most 300 PLN." 10 && grep -qF "\"state\":\"finding\"" "$EH/state/errand-records/1"'
@@ -1096,8 +1108,10 @@ say "/errand 1 cancel"
 check "/errand N cancel ends it on disk" 'wait_for "$OUT" "Errand 1 cancelled: nothing more is contacted for it" 10 && grep -qF "\"state\":\"cancelled\"" "$EH/state/errand-records/1"'
 say "/upkeep add Boiler service every year"
 wait_for "$OUT" "Kept: Boiler service: yearly" 10
+reply "$(call_reply tu_u1 household '{"action":"upkeep_done","text":"Boiler service"}')"
+reply "$(text_reply 'Noted the service.')"
 say "the boiler was serviced today"
-check "upkeep: \"serviced today\" in chat counts it done" 'wait_for "$OUT" "Boiler service done today; next due " 10'
+check "upkeep: \"serviced today\" in chat counts it done through the household tool" 'wait_for "$OUT" "Noted the service." 10 && result $mn tu_u1 "Boiler service done today; next due "'
 kill "$RPID" 2>/dev/null
 wait "$RPID" 2>/dev/null
 RPID=""
