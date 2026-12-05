@@ -22,6 +22,8 @@ trap cleanup EXIT
 export HARNESS_HOME="$T/home" HARNESS_STORE="$T/secrets"
 # harness init looks for a Hermes setup: never the real ~/.hermes here
 export HERMES_HOME="$T/no-hermes"
+# a sign-in's link is opened by harness-fake here, never in a real browser
+export HARNESS_NO_BROWSER=1
 S="$T/script"
 mkdir -p "$S"
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) windows=1 ;; *) windows=0 ;; esac
@@ -726,6 +728,13 @@ check "connect NAME --url sets a service up and signs in in one step" 'grep -qF 
 printf '\n[readsome]\ncommand = "%s" --mcp\nreads = hints\n' "$F" >>"$HARNESS_HOME/mcp.ini"
 check "mcp list marks the tools that count as reads" '"$H" mcp list >"$T/mcp-reads.out" 2>&1 && grep -qxF "  readsome/echo (read)  Echo text back." "$T/mcp-reads.out" && grep -qxF "  readsome/fail  Always fails." "$T/mcp-reads.out" && grep -qxF "  cloud2/echo  Echo text back." "$T/mcp-reads.out"'
 check "disconnect forgets the sign-in too" '"$H" disconnect cloud2 >"$T/d2.out" 2>&1 && grep -qxF "cloud2 is out of mcp.ini and its sign-in is forgotten." "$T/d2.out" && [ ! -e "$HARNESS_STORE/mcp-cloud2" ] && ! grep -qF "[cloud2]" "$HARNESS_HOME/mcp.ini" && ! "$H" disconnect cloud2 2>/dev/null'
+# mcp add and mcp import: a program's section, and no secret ever written
+check "mcp add writes a program's section" '"$H" mcp add added -- "$F" --mcp >"$T/a1.out" 2>&1 && grep -qxF "[added]" "$HARNESS_HOME/mcp.ini" && grep -qF "added is in mcp.ini" "$T/a1.out" && "$H" mcp list 2>&1 | grep -qxF "added (program): 3 tools"'
+check "mcp add refuses a value like a secret, and mcp.ini is as it was" 'cp "$HARNESS_HOME/mcp.ini" "$T/mcp.before" && ! "$H" mcp add leaky --env API_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123 -- "$F" --mcp 2>"$T/err" && grep -qF "harness secret add leaky-api_token" "$T/err" && cmp -s "$HARNESS_HOME/mcp.ini" "$T/mcp.before"'
+printf '{"mcpServers":{"Added":{"command":"x"},"Docs Server":{"command":"npx","args":["-y","docs-mcp"],"env":{"DOCS_TOKEN":"${DOCS_TOKEN}","LOG":"info"}},"remote":{"type":"http","url":"https://mcp.example.com/mcp","headers":{"Authorization":"Bearer sk-abcdefghijklmnopqrstuvwxyz"}}}}' >"$T/servers.json"
+check "mcp import writes each server and names the secrets to store, writing none" '"$H" mcp import "$T/servers.json" >"$T/i1.out" 2>&1 && grep -qF "Added (as added): skipped: mcp.ini has added already" "$T/i1.out" && grep -qxF "[docs-server]" "$HARNESS_HOME/mcp.ini" && grep -qxF "secret = DOCS_TOKEN:docs_token" "$HARNESS_HOME/mcp.ini" && grep -qxF "env = LOG=info" "$HARNESS_HOME/mcp.ini" && grep -qxF "token = remote-token" "$HARNESS_HOME/mcp.ini" && grep -qF "harness secret add docs_token" "$T/i1.out" && grep -qF "harness secret add remote-token" "$T/i1.out" && ! grep -qF "sk-abc" "$HARNESS_HOME/mcp.ini"'
+check "mcp import --replace puts a server in the place of the one of its name" '"$H" mcp import "$T/servers.json" --replace >"$T/i2.out" 2>&1 && grep -qF "Added (as added): replaced in mcp.ini" "$T/i2.out" && [ "$(grep -cxF "[added]" "$HARNESS_HOME/mcp.ini")" = 1 ] && grep -qxF "command = x" "$HARNESS_HOME/mcp.ini"'
+for s in added docs-server remote; do "$H" disconnect "$s" >/dev/null 2>&1; done
 # Google's way: no registration, a client of the owner's own
 check "connect gmail without a client says how to make one, and writes nothing" 'cp "$HARNESS_HOME/mcp.ini" "$T/mcp.before" && ! "$H" connect gmail >"$T/g1.out" 2>&1 && grep -qF "Gmail signs in with a client of your own" "$T/g1.out" && grep -qF "harness secret add google-client" "$T/g1.out" && grep -qF "harness connect gmail --client-id ID" "$T/g1.out" && grep -qF "Nothing was written to mcp.ini." "$T/g1.out" && cmp -s "$HARNESS_HOME/mcp.ini" "$T/mcp.before"'
 check "connect refuses a client of yours for a service that registers harness" '! "$H" connect notion --client-id c1 2>"$T/err" && grep -qF "notion registers harness by itself" "$T/err" && cmp -s "$HARNESS_HOME/mcp.ini" "$T/mcp.before"'

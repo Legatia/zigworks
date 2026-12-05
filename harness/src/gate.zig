@@ -14,6 +14,7 @@ pub const Who = who_mod.Who;
 const folders_mod = @import("folders.zig");
 const util = @import("util.zig");
 const url = @import("url.zig");
+const skills_mod = @import("skills.zig");
 const Io = std.Io;
 
 pub const Tool = enum {
@@ -600,6 +601,9 @@ pub const Gate = struct {
     /// The folder of stored secrets, when they are files: never read
     /// either; "": none.
     store_dir: []const u8 = "",
+    /// Where skills are kept (`home/skills`): a command may start in a
+    /// skill's folder as in the workspace; "": none.
+    skills: []const u8 = "",
 
     pub fn decide(g: *const Gate, arena: std.mem.Allocator, tool: Tool, arg: []const u8, now_s: i64, ctx: Ctx) Decision {
         var dir: []const u8 = "";
@@ -654,6 +658,8 @@ pub const Gate = struct {
         var given: []const u8 = "";
         // a read_file outside the workspace (`subject` its absolute path)
         var outside_ws = false;
+        // a command started in a skill's folder (`dir` its real path)
+        var in_skill = false;
         // hard limits first: no rule, grant or listing lifts these
         switch (tool) {
             // the address as fetch and the browser will use it, so the
@@ -676,8 +682,12 @@ pub const Gate = struct {
             },
             .web => subject = (url.hostPort(arena, arg) catch return .{ .action = .deny, .why = "not a host name" }).text,
             // where the command starts, read like a file path
+            // or a skill's folder: decided as a command in the workspace
             .shell => if (ctx.dir.len > 0) {
-                dir.* = (confined(arena, g.io, g.workspace, ctx.dir) catch return .{ .action = .deny, .why = "dir is outside the workspace" }).rel;
+                if (confined(arena, g.io, g.workspace, ctx.dir)) |cf| dir.* = cf.rel else |_| {
+                    dir.* = skillDir(arena, g.io, g.skills, ctx.dir) orelse return .{ .action = .deny, .why = "dir is outside the workspace (and not a skill's folder)" };
+                    in_skill = true;
+                }
             },
             else => {},
         }
@@ -687,7 +697,7 @@ pub const Gate = struct {
             const need: ?struct { rel: []const u8, access: folders_mod.Access } = switch (tool) {
                 .read_file => if (outside_ws) null else .{ .rel = subject, .access = .read },
                 .write_file => .{ .rel = subject, .access = .write },
-                .shell => .{ .rel = dir.*, .access = .run },
+                .shell => if (in_skill) null else .{ .rel = dir.*, .access = .run },
                 else => null,
             };
             if (need) |n| if (folders_mod.allows(f.*, arena, g.realFolders(arena, f), n.rel, n.access, w)) |why|
@@ -1026,6 +1036,23 @@ pub fn confined(arena: std.mem.Allocator, io: Io, workspace: []const u8, path: [
     // what exists as it really is, then the parts not made yet
     const full = try std.mem.concat(arena, u8, &.{ real, resolved[probe.len..] });
     return .{ .path = resolved, .rel = relTo(arena, workspace, full), .given = relTo(arena, workspace, resolved), .link = isLink(io, resolved) };
+}
+
+/// The real path of `dir` when it is a skill's folder, or a folder in
+/// one, under `skills`; null otherwise (or no such folder). A command may
+/// start there: what it does is not limited to reading, so it is decided
+/// as any command is.
+pub fn skillDir(arena: std.mem.Allocator, io: Io, skills: []const u8, dir: []const u8) ?[]const u8 {
+    if (skills.len == 0 or dir.len == 0 or !std.fs.path.isAbsolute(dir)) return null;
+    const root = Io.Dir.cwd().realPathFileAlloc(io, skills, arena) catch return null;
+    const real = Io.Dir.cwd().realPathFileAlloc(io, dir, arena) catch return null;
+    if (!inside(root, real) or real.len == root.len) return null;
+    const rest = real[root.len + 1 ..];
+    const name = rest[0 .. std.mem.indexOfAny(u8, rest, "/\\") orelse rest.len];
+    if (!skills_mod.validName(name)) return null;
+    const st = Io.Dir.cwd().statFile(io, real, .{}) catch return null;
+    if (st.kind != .directory) return null;
+    return real;
 }
 
 fn isLink(io: Io, p: []const u8) bool {
@@ -1911,7 +1938,7 @@ test "shell_dir_is_confined_and_needs_run" {
     const a = f.arena.allocator();
     const out = f.gate.decide(a, .shell, "ls", 1000, .{ .dir = "../x" });
     try t.expectEqual(.deny, out.action);
-    try t.expectEqualStrings("dir is outside the workspace", out.why);
+    try t.expectEqualStrings("dir is outside the workspace (and not a skill's folder)", out.why);
     const fs = try folders_mod.parse(a, "[work]\nrun = agent:coder\n");
     f.gate.folders = &fs;
     for ([_][]const u8{ "work", "work/sub" }) |dir| {
@@ -1927,6 +1954,29 @@ test "shell_dir_is_confined_and_needs_run" {
     const plain = f.gate.decide(a, .shell, "make", 1000, .{});
     try t.expectEqual(.ask, plain.action);
     try t.expectEqualStrings("", plain.dir);
+}
+
+test "a_command_may_start_in_a_skills_folder_decided_as_in_the_workspace" {
+    var f: Fixture = undefined;
+    try f.init("allow shell ls\n");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.tmp.dir.createDirPath(t.io, "home/skills/pdf/scripts");
+    try f.tmp.dir.createDirPath(t.io, "home/other");
+    const skills_dir = try f.tmp.dir.realPathFileAlloc(t.io, "home/skills", a);
+    const pdf = try std.fs.path.join(a, &.{ skills_dir, "pdf" });
+    // no skills folder known: outside
+    try t.expectEqual(.deny, f.act(.shell, "ls", .{ .dir = pdf }));
+    f.gate.skills = skills_dir;
+    const in = f.gate.decide(a, .shell, "ls", 1000, .{ .dir = pdf });
+    try t.expectEqual(.allow, in.action);
+    try t.expectEqualStrings(pdf, in.dir);
+    try t.expectEqual(.allow, f.act(.shell, "ls", .{ .dir = try std.fs.path.join(a, &.{ pdf, "scripts" }) }));
+    // the rules decide as for any command: one not allowed asks
+    try t.expectEqual(.ask, f.act(.shell, "make", .{ .dir = pdf }));
+    // the skills folder itself, a folder beside it, a way out, a missing one
+    for ([_][]const u8{ skills_dir, try f.tmp.dir.realPathFileAlloc(t.io, "home/other", a), try std.fs.path.join(a, &.{ pdf, "..", "..", "other" }), try std.fs.path.join(a, &.{ skills_dir, "nope" }) }) |dir|
+        try t.expectEqual(.deny, f.act(.shell, "ls", .{ .dir = dir }));
 }
 
 // ---- household members ----

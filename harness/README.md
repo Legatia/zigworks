@@ -541,7 +541,9 @@ copy carries them. With `HARNESS_STORE=DIR` they are files in DIR.
 
 On macOS and Linux, `config.ini`, `rules`, `logins.ini`, `mcp.ini`,
 `folders.ini`, `triggers.ini`, `environments.ini`, the folders `agents/` and `workflows/` and
-their files are refused if other users can write them. Harness names a settings file it
+their files are refused if any user can write them (world-writable; one
+only its group can write, as Ubuntu's and Fedora's umask 002 makes them,
+is read). Harness names a settings file it
 refuses, and the line of one that does not read. Changes to the settings
 files apply after `/reload`; harness tells you when it notices one.
 
@@ -1111,9 +1113,12 @@ topic lines) stay plain.
 
 `persona.md` is your file, guarded like the other settings files, but a
 broken one never stops harness: too big, unreadable or writable by
-others, or naming a personality that isn't there, harness uses the
+any user, or naming a personality that isn't there, harness uses the
 personality it names (else `plain`) and says why
-in its start line, `/status` and `/reload`. An edit by hand applies at
+in its start line, `/status` and `/reload`. So does a file of yours in
+`personalities/` that persona.md names and harness doesn't use (one any
+user can write, or one that doesn't read): it says which and why, and
+uses the shipped one of that name, if there is one. An edit by hand applies at
 `/reload`.
 
 `/persona` (yours only, in your own conversations; anyone else gets
@@ -1206,7 +1211,9 @@ them, up to `[limits] concurrent_runs` turns at once.
   "[cut: N bytes]" (the newest stay whole), the conversation is summed up
   to half its size, and the call is made again; refused again, the turn
   ends as any refusal does. A helper makes at most `[agents] steps = 40`
-  model calls.
+  model calls. A request carries at most 128 tools (OpenAI's format
+  takes no more): past `mcp_tools_inline = 40` MCP tools, the model gets
+  `find_tools` instead of them (see MCP).
 - **Calls at once.** When one answer of the model has two or more calls
   that only read (`read_file`, `search`, `fetch`, `recall`, `history`, an
   MCP tool its server marks as reading) and that the gate allows as it
@@ -4296,8 +4303,9 @@ max_per_day = 2000
 budget_per_day = none   ; what routines may spend here unasked; none: nothing (see Money)
 ```
 
-Servers start together (20 s in all) with `harness run`, `chat` and
-`task run` and on `/reload`, each program in a folder of its own
+Servers start together with `harness run`, `chat` and `task run` and on
+`/reload`, each within its own `start_seconds` (default 60, up to 600;
+the time to start and list its tools), each program in a folder of its own
 (`state/mcp/NAME`, never the workspace), with only PATH, HOME, LANG, TERM
 and its named secrets (`harness secret add github`; `/reload` picks up
 one added meanwhile). Their tools appear as `github__list_issues` and ask
@@ -4311,11 +4319,75 @@ field sits; a rule on how the input starts (`{"command":"lock"*`) misses a
 call with a field sorted before it. An input that names a field twice is
 refused. Server names use a-z, 0-9, - and _, up to 32 (no `__`); secret
 names follow `harness secret add`. A plain variable a program needs is
-`env = NAME=VALUE`, a line each; a name with TOKEN, KEY, SECRET, PASSWORD
-or AUTH in it is refused there (use `secret =`), and so is a server whose
-`env` value is a stored secret. A tool whose `server__tool` name is
+`env = NAME=VALUE`, a line each; a server whose `env` value is a stored
+secret is not started (use `secret =`), and a name with TOKEN, KEY,
+SECRET, PASSWORD or AUTH in it is read but pointed out at start,
+in `/status`, `harness mcp list` and `harness doctor` (a secret belongs
+in the store). A tool whose `server__tool` name is
 over 64 characters, or that another tool already has, is left out;
 `/status` says which, and what started.
+
+A section that doesn't read is left out, named with its line at start and
+in `/status` and `harness doctor`; the other servers start. A server that
+fails to start is tried again in the background after 30 s, 2 min, then
+every 10 min, until `/reload`; when it comes up its tools are offered
+from the next run on (`/status` says "started on a try again"). A server
+that says its tools changed (`notifications/tools/list_changed`) is
+listed again and its new tools offered from the next run on, its money
+list checked again; with `reads = hints`, a tool that is new since the
+server was first seen asks until `harness mcp list` has shown it to you,
+as any newly marked read does (a server at a url says so on its event
+stream, which is open when it takes subscriptions). A program's calls go
+to it at once, each answer matched to its call by id; a server at a url
+takes one request at a time (one connection), each waited for within
+the call's own time.
+
+A picture in a tool's answer (`image` content: PNG, JPEG, GIF or WebP)
+goes to the model as a picture in that turn, up to about 5 MB a call
+(Anthropic's format: in the tool result; OpenAI's: in a user message
+after the results, as the tool message takes text only); the text keeps
+"[image]" where it was, and the conversation keeps the text only. A
+bigger one is said as "[image TYPE, N KB: too big to pass on]". A model
+that refuses a request with a picture gets it once more without, and
+that conversation sends no pictures from then on.
+
+Every MCP tool a run may use is offered in each of its requests, up to
+`[limits] mcp_tools_inline = 40` (and 128 tools in all). Past that the
+model gets `find_tools` instead: it gives a few words (or a server's
+name) and gets up to 10 matching tools with their inputs, which it can
+call from its next step on; the conversation keeps them offered (the
+newest 100), after the rest so what comes before them stays the same
+for the prompt cache. Their calls are decided by the gate as any MCP
+call, by server and tool; `/reach` says when a run is sent `find_tools`.
+
+### Adding servers: `harness mcp add` and `harness mcp import`
+
+```
+$ harness mcp add notes -- npx -y @acme/notes-mcp --vault "/home/me/My Notes"
+$ harness mcp add github --secret GITHUB_PERSONAL_ACCESS_TOKEN:github --env LOG_LEVEL=info -- docker run -i --rm ghcr.io/github/github-mcp-server
+$ harness mcp add mine --url https://mcp.example.com/mcp [--sign-in oauth|token|none]
+$ harness mcp import ~/Library/Application\ Support/Claude/claude_desktop_config.json [--replace]
+```
+
+`mcp add NAME -- CMD ARGS...` writes a section for a program, as `claude
+mcp add` does: `--env K=V` a plain variable (repeated), `--secret
+ENV:STORED` a stored secret as `secret =` names it. A value that looks
+like a secret (a key's shape, a password in an address, a `${VAR}`, or a
+value harness stores) is refused and nothing is written: store it with
+`harness secret add NAME` and give it with `--secret`. `--url` sets up a
+server at a url as `harness connect NAME --url` does. `mcp import FILE`
+reads the common JSON form (`{"mcpServers": {NAME: {command, args, env,
+url, type, headers}}}`: Claude Desktop's config, `.mcp.json`, Cursor's
+`mcp.json`; VS Code's `servers` too). A name becomes one mcp.ini takes
+(lower case, `-`); one mcp.ini has already is skipped, said, unless
+`--replace`. A `${VAR}` and a value that looks like a secret become `secret
+= ENV:NAME` (an `Authorization: Bearer` header, `token = NAME`), and the
+command prints the `harness secret add NAME` lines to run: no secret value
+is written into mcp.ini. A header that holds a secret is left out (mcp.ini
+has no secret header), said; a server with a secret in its arguments is
+skipped, said. Both add a comment above the section saying where it came
+from, keep mcp.ini's comments, and refuse to write when mcp.ini doesn't
+read. `harness disconnect NAME` takes a section out again.
 
 ### Servers at a url
 
@@ -4364,7 +4436,9 @@ time.
 not) signs in with OAuth as MCP's authorization spec says: harness asks
 the server where its sign-in is, registers itself with the authorization
 server (unless `client_id =` names a client registered beforehand) and
-prints a link; it does not open it. Open the link in a browser on this
+prints a link, and opens it in your browser where there is a desktop to
+show it on (Windows, macOS, Linux with a display; never over SSH, nor with
+`HARNESS_NO_BROWSER` set). Open the link in a browser on this
 machine within 15 minutes: the authorization server sends the browser back
 to `http://127.0.0.1:PORT/callback`, where harness takes that one answer
 and exchanges its code (PKCE S256, a state, the server as the resource).
@@ -4399,8 +4473,17 @@ it on `/reload`). `harness mcp list` shows each server, its kind
 as `SERVER/TOOL`, the names rules and workflows use (programs are started
 to list theirs, then stopped).
 
-Not built: client-credential and device sign-ins, signing in from a
-conversation, a stored secret sent in another header than Authorization.
+From a conversation, `/connect NAME` (yours, in your own conversations
+only, never a shared one) signs in to a server of mcp.ini with `login =
+oauth` the same way and posts the link there. The sign-in still comes
+back to `127.0.0.1` on the computer harness runs on, so open the link in
+a browser on that computer (or forward the port, as above); a browser on
+your phone can't finish it. The tokens go to the secret store, never
+into the conversation; harness says when it is signed in.
+
+Not built: client-credential and device sign-ins, a redirect address
+other than this computer's, a stored secret sent in another header than
+Authorization.
 
 ### Connectors: the directory
 
@@ -4443,6 +4526,12 @@ the section out and forgets its sign-in; a token you stored with `harness
 secret add` stays, and the service may still list harness among the apps
 you allowed (take it off there too). A running harness picks either up
 at `/reload`.
+
+Your own `connectors.ini` in the data folder (the same form as
+`src/connectors.ini`: `title`, `about`, `url`, `sign_in`, and the rest)
+goes over harness's: an entry of a name harness has takes its place, a new
+one is added after harness's. One that doesn't read, or that any user can
+write, is said and harness's own directory is used.
 
 Not in the directory yet: services that move money (harness's money work
 waits); Slack, whose apps take a redirect address over https (or
@@ -4819,6 +4908,15 @@ descriptions (those its definition's `skills` take), loads one with
 `skill_save` (asked, showing its name, description and body; the file a
 save replaces is kept in `state/skills/NAME/versions/`, the last 10). `/skills`
 lists them, `/skill rm NAME` removes one.
+
+A loaded skill starts with "Base directory for this skill: PATH" (its
+folder's absolute path) and ends with the other files in its folder and
+the folders in it (200 at most; past that it says how many there are), read
+with `skill`'s `file`. `shell` may start in a skill's folder (`dir` set to
+it, or a folder in it), on this machine only: that is decided as a
+command in the workspace is (the same rules, the same questions; a
+skill's script may write anything a command may, so nothing in it is
+taken as read-only).
 
 At the terminal, `harness skill add SOURCE` installs one:
 
@@ -5901,7 +5999,7 @@ check|rm NAME`, `/quiet [on|off|HH:MM-HH:MM]`, `/say here TEXT`, `/dryrun on|off
 `/session [N]`, `/receipt [N]`, `/history WORDS`, `/people`, `/person NAME`, `/list [NAME]
 [add|rm|clear|every]`, `/deliveries [rm NUMBER]`, `/upkeep [add|done|rm]`,
 `/away [on|until DAY|off|lights NAME…]`, `/trips`, `/inbox`, `/answer ID TEXT`, `/grants`, `/grant rm N`,
-`/agents`, `/reach [NAME]`, `/agent [NAME]`, `/agent show|rm NAME`, `/ask NAME text`,
+`/agents`, `/reach [NAME]`, `/connect NAME`, `/agent [NAME]`, `/agent show|rm NAME`, `/ask NAME text`,
 `/triggers`, `/trigger NAME`, `/trigger add|rm|pause|resume|run|test`,
 `/apps`, `/app approve|rm|versions NAME`, `/app fork NAME NEW`, `/app revert NAME N`, `/workflows`, `/workflow NAME|NAME#N`,
 `/workflow start|stop|resume|rm`, `/members`, `/member add|rm NAME`,
@@ -5916,7 +6014,7 @@ CLI: `init [--butler]`, `secret add|rm|list`, `login add|list|rm`, `pair`, `run`
 `task run NAME`, `trigger list|test|run`, `workflow list|check|start|stop`,
 `memory [list|pin|unpin|forget ID]`, `people list|show|import`,
 `snapshot list|take|changes|restore`, `undo RUN`, `env list|check|rm|key`,
-`agent list|show|rm`, `mcp list|login|logout`, `connect [NAME]`, `disconnect NAME`, `log verify|tail|runs|session|search`, `receipt N|verify|key`, `inbox [--json]`,
+`agent list|show|rm`, `mcp list|login|logout|add|import`, `connect [NAME]`, `disconnect NAME`, `log verify|tail|runs|session|search`, `receipt N|verify|key`, `inbox [--json]`,
 `app list|approve|rm|fork|versions|revert`, `import hermes`, `skill add|list|show|update|rm`, `avatar check NAME`,
 `stop`, `open`, `autostart on|off`, `health`, `doctor`, `report`, `version`. `--home DIR` may come anywhere on
 the line; arguments a command does not take are refused. `health` exits 0
@@ -5946,6 +6044,11 @@ only while `harness run` holds the folder and has ticked in the last 90 s;
   not what it does. The browser gets only PATH, HOME and LANG (on Windows
   also the system's own variables), and never the macOS Keychain or a
   desktop keyring.
+- **`find_tools` matches words**, not meaning: a tool is found by words
+  of its name, its server's name or its description. Past
+  `mcp_tools_inline` a run sees only the tools it found; what it found
+  is kept per conversation in memory (not across a restart: it finds
+  them again).
 - **Money caps** are whole numbers in the units of the tools' amount
   fields, one day total per server: keep each server's money tools in one
   unit (say USD). They trust the tool to mean what that field says.

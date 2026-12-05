@@ -1,8 +1,11 @@
 //! `harness-fake --mcp`: a small MCP server on stdio for the tests of
 //! mcp.zig. Tools: `echo` (returns `text`; "env" returns FAKE_SECRET and
 //! HOME; "env:NAME" that variable; "file:NAME" the file NAME of its folder; "notify:URI" sends
-//! notifications/resources/updated for URI first), `fail` (isError),
-//! `sleep` (waits `ms` then answers "slept"). Resources: `fake://NAME` is
+//! notifications/resources/updated for URI first; "more" adds the tool
+//! `shout` and sends notifications/tools/list_changed; "picture" and
+//! "big picture" answer with a picture), `fail` (isError),
+//! `sleep` (waits `ms` then answers "slept"; with `apart: true` on a
+//! thread of its own, so later requests are answered first). Resources: `fake://NAME` is
 //! the file NAME of its folder; it takes subscriptions.
 //! Before the tools/list reply it sends a notification and a `ping`
 //! request, to prove the client skips the one and answers the other.
@@ -40,6 +43,34 @@ const Io = std.Io;
 const tools_json =
     \\{"tools":[{"name":"echo","description":"Echo text back.","inputSchema":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]},"annotations":{"readOnlyHint":true}},{"name":"fail","description":"Always fails.","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true,"destructiveHint":true}},{"name":"sleep","description":"Wait ms milliseconds.","inputSchema":{"type":"object","properties":{"ms":{"type":"integer"}},"required":["ms"]}}]}
 ;
+
+/// After echo "more": `shout` too, which says it only reads.
+const more_tools_json =
+    \\{"tools":[{"name":"echo","description":"Echo text back.","inputSchema":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]},"annotations":{"readOnlyHint":true}},{"name":"fail","description":"Always fails.","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true,"destructiveHint":true}},{"name":"sleep","description":"Wait ms milliseconds.","inputSchema":{"type":"object","properties":{"ms":{"type":"integer"}},"required":["ms"]}},{"name":"shout","description":"Echo text back, loud.","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}},"annotations":{"readOnlyHint":true}}]}
+;
+
+/// echo "more" was asked: tools/list gives `more_tools_json`.
+var more_tools: bool = false;
+
+/// Lines written to stdout, by the loop and `sleep`'s threads.
+var send_mutex: Io.Mutex = .init;
+
+/// A `sleep` with `apart: true`, answered from its own thread.
+const Apart = struct {
+    io: Io,
+    gpa: std.mem.Allocator,
+    id_json: []u8,
+    ms: i64,
+
+    fn run(p: *Apart) void {
+        p.io.sleep(.fromMilliseconds(p.ms), .awake) catch {};
+        var buf: [256]u8 = undefined;
+        const line = std.fmt.bufPrint(&buf, "{{\"jsonrpc\":\"2.0\",\"id\":{s},\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"slept apart\"}}]}}}}", .{p.id_json}) catch return;
+        send(p.io, line);
+        p.gpa.free(p.id_json);
+        p.gpa.destroy(p);
+    }
+};
 
 const home_tools_json =
     \\{"tools":[{"name":"home_state","description":"Every device in the home: its state now. Only reads.","inputSchema":{"type":"object","properties":{"device":{"type":"string"}}}},{"name":"home_set","description":"One action on an ordinary device.","inputSchema":{"type":"object","properties":{"device":{"type":"string"},"action":{"type":"string"},"value":{"type":"string"}},"required":["device","action"]}},{"name":"home_guarded","description":"One action on a guarded device: locks.","inputSchema":{"type":"object","properties":{"device":{"type":"string"},"action":{"type":"string"}},"required":["device","action"]}},{"name":"home_wait","description":"Wait until a device's property meets a condition. Only reads.","inputSchema":{"type":"object","properties":{"device":{"type":"string"},"property":{"type":"string"},"condition":{"type":"string"},"value":{"type":"string"},"timeout_s":{"type":"number"}},"required":["device","property"]}},{"name":"announce","description":"Say a short message on the house's speakers.","inputSchema":{"type":"object","properties":{"message":{"type":"string"},"speaker":{"type":"string"},"room":{"type":"string"}},"required":["message"]}}]}
@@ -559,7 +590,7 @@ fn serveAs(io: Io, gpa: std.mem.Allocator, env: *const std.process.Environ.Map, 
             // a stray response with an id nobody asked for
             send(io, "{\"jsonrpc\":\"2.0\",\"id\":999,\"result\":{\"tools\":[]}}");
             result = switch (role) {
-                .plain => tools_json,
+                .plain => if (more_tools) more_tools_json else tools_json,
                 .home => home_tools_json,
                 .car => |c| if (c.tesla) tesla_tools_json else car_tools_json,
                 .slack => slack_tools_json,
@@ -568,6 +599,14 @@ fn serveAs(io: Io, gpa: std.mem.Allocator, env: *const std.process.Environ.Map, 
                 .mail => mail_tools_json,
             };
         } else if (std.mem.eql(u8, method, "tools/call")) {
+            // a sleep apart: answered from a thread, the loop goes on
+            if (role == .plain) if (apartMs(v)) |ms| {
+                const p = gpa.create(Apart) catch return 1;
+                p.* = .{ .io = io, .gpa = gpa, .id_json = gpa.dupe(u8, id_json) catch return 1, .ms = ms };
+                const th = std.Thread.spawn(.{}, Apart.run, .{p}) catch return 1;
+                th.detach();
+                continue;
+            };
             result = switch (role) {
                 .plain => call(io, a, v, env, pinged) catch return 1,
                 .home => |h| homeCall(io, a, h, v) catch return 1,
@@ -612,9 +651,27 @@ fn resource(io: Io, a: std.mem.Allocator, v: std.json.Value) ?[]const u8 {
 }
 
 fn send(io: Io, line: []const u8) void {
+    send_mutex.lockUncancelable(io);
+    defer send_mutex.unlock(io);
     const out = Io.File.stdout();
     out.writeStreamingAll(io, line) catch {};
     out.writeStreamingAll(io, "\n") catch {};
+}
+
+pub const dot_png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+/// `ms` of a `sleep` call with `apart: true`; null for any other call.
+fn apartMs(v: std.json.Value) ?i64 {
+    const params = v.object.get("params") orelse return null;
+    if (params != .object) return null;
+    const name = params.object.get("name") orelse return null;
+    if (name != .string or !std.mem.eql(u8, name.string, "sleep")) return null;
+    const args = params.object.get("arguments") orelse return null;
+    if (args != .object) return null;
+    const apart = args.object.get("apart") orelse return null;
+    if (apart != .bool or !apart.bool) return null;
+    const ms = args.object.get("ms") orelse return 0;
+    return if (ms == .integer) ms.integer else 0;
 }
 
 fn textResult(a: std.mem.Allocator, text: []const u8, is_error: bool) ![]const u8 {
@@ -660,10 +717,26 @@ fn call(io: Io, a: std.mem.Allocator, v: std.json.Value, env: *const std.process
             send(io, try std.fmt.allocPrint(a, "{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/updated\",\"params\":{{\"uri\":{s}}}}}", .{uri}));
             return textResult(a, "notified", false);
         }
+        if (std.mem.eql(u8, text, "more")) {
+            more_tools = true;
+            send(io, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}");
+            return textResult(a, "more", false);
+        }
+        // a 1x1 png, and one past what is passed on to a model
+        if (std.mem.eql(u8, text, "picture")) return "{\"content\":[{\"type\":\"text\",\"text\":\"a dot\"},{\"type\":\"image\",\"data\":\"" ++ dot_png ++ "\",\"mimeType\":\"image/png\"}]}";
+        if (std.mem.eql(u8, text, "big picture")) {
+            const data = try a.alloc(u8, 8 << 20);
+            @memset(data, 'A');
+            return std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"image\",\"data\":\"{s}\",\"mimeType\":\"image/jpeg\"}}]}}", .{data});
+        }
         if (std.mem.eql(u8, text, "mixed")) return "{\"content\":[{\"type\":\"text\",\"text\":\"one\"},{\"type\":\"image\",\"data\":\"AAAA\",\"mimeType\":\"image/png\"},{\"type\":\"resource\",\"resource\":{\"uri\":\"file:///x.txt\",\"text\":\"x\"}},{\"type\":\"text\",\"text\":\"two\"}]}";
         return textResult(a, text, false);
     }
     if (std.mem.eql(u8, name, "fail")) return textResult(a, "it failed", true);
+    if (std.mem.eql(u8, name, "shout")) {
+        const tv = if (args) |m| m.get("text") else null;
+        return textResult(a, try std.ascii.allocUpperString(a, if (tv) |x| (if (x == .string) x.string else "") else ""), false);
+    }
     if (std.mem.eql(u8, name, "sleep")) {
         const mv = if (args) |m| m.get("ms") else null;
         const ms: i64 = if (mv) |x| (if (x == .integer) x.integer else 0) else 0;

@@ -669,8 +669,9 @@ pub fn ofHome(gpa: Allocator, a: Allocator, io: Io, p: core.Paths, now_s: i64) !
     };
     const rule_list = rules.parse(a, texts[0]) catch |e|
         return .{ .problem = try std.fmt.allocPrint(a, "{s} doesn't read: {s}", .{ p.rules, rules.reason(e) orelse @errorName(e) }) };
-    const servers = mcp.parseConfig(a, texts[1]) catch |e|
-        return .{ .problem = try std.fmt.allocPrint(a, "{s} doesn't read: {s}", .{ p.mcp, @errorName(e) }) };
+    // as harness starts them: a section that doesn't read is left out
+    const servers = (core.mcpSections(a, texts[1]) catch |e|
+        return .{ .problem = try std.fmt.allocPrint(a, "{s} doesn't read: {s}", .{ p.mcp, @errorName(e) }) }).cfgs;
     var envs = environments.parse(a, texts[4]) catch |e|
         return .{ .problem = try std.fmt.allocPrint(a, "{s} doesn't read: {s}", .{ p.environments, @errorName(e) }) };
     // your own runs' commands run in the sandbox where one can run here

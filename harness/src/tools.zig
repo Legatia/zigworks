@@ -26,6 +26,9 @@ pub const Env = struct {
     /// A file outside the workspace the gate let `read_file` read (its
     /// path as the gate resolved it); null: reads stay in the workspace.
     read_outside: ?[]const u8 = null,
+    /// Where skills are kept: a command may start in a skill's folder
+    /// (the gate decided it); "": none.
+    skills: []const u8 = "",
     tool_output_bytes: u32 = 16384,
     /// Longest a shell command may run.
     shell_seconds: u32 = 600,
@@ -79,7 +82,12 @@ pub const Media = struct {
     max_items: u32 = 10,
 };
 
-pub const Output = struct { text: []const u8, is_error: bool = false };
+pub const Output = struct {
+    text: []const u8,
+    is_error: bool = false,
+    /// Pictures an MCP tool gave (sent to the model in its turn only).
+    images: []const model.Image = &.{},
+};
 
 /// What reads a command on this machine, said to the model: it can't tell
 /// from the tool's name, and asked for `dir /b` and `ls` at once when it
@@ -387,10 +395,12 @@ fn sweepGroup(io: Io, pgid: std.posix.pid_t) void {
     }
 }
 
-/// Runs `command` in `dir` (a folder in the workspace; "" the workspace).
+/// Runs `command` in `dir` (a folder in the workspace or a skill's folder;
+/// "" the workspace).
 fn shell(env: Env, arena: std.mem.Allocator, command: []const u8, dir: []const u8) !Output {
     const cwd = if (dir.len == 0) env.workspace else blk: {
-        const p = gate.confine(arena, env.io, env.workspace, dir) catch return .{ .text = "dir is outside the workspace", .is_error = true };
+        const p = gate.confine(arena, env.io, env.workspace, dir) catch
+            gate.skillDir(arena, env.io, env.skills, dir) orelse return .{ .text = "dir is outside the workspace", .is_error = true };
         const st = Io.Dir.cwd().statFile(env.io, p, .{}) catch null;
         if (st == null or st.?.kind != .directory) return .{ .text = try std.fmt.allocPrint(arena, "not a folder in the workspace: {s}", .{dir}), .is_error = true };
         break :blk p;

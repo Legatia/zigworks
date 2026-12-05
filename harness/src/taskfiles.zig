@@ -26,13 +26,13 @@ pub fn resolve(io: Io, a: std.mem.Allocator, dir: []const u8, tasks: []config.Ta
                 error.FileNotFound => return try std.fmt.allocPrint(a, "tasks.ini: task {s} names tasks/{s}, which can't be read (there is no tasks folder)", .{ tk.name, tk.do_file }),
                 else => return try std.fmt.allocPrint(a, "tasks can't be read ({s})", .{@errorName(e)}),
             };
-            if (st.permissions.toMode() & 0o022 != 0) return "tasks can be changed by other users; run chmod go-w on it (it decides what runs)";
+            if (st.permissions.toMode() & 0o002 != 0) return "tasks can be changed by other users; run chmod go-w on it (it decides what runs)";
         }
         const path = try std.fs.path.join(a, &.{ dir, tk.do_file });
         if (guarded) {
             const st = Io.Dir.cwd().statFile(io, path, .{}) catch |e|
                 return try std.fmt.allocPrint(a, "tasks.ini: task {s} names tasks/{s}, which can't be read ({s})", .{ tk.name, tk.do_file, @errorName(e) });
-            if (st.permissions.toMode() & 0o022 != 0) return try std.fmt.allocPrint(a, "tasks/{s} can be changed by other users; run chmod 600 on it", .{tk.do_file});
+            if (st.permissions.toMode() & 0o002 != 0) return try std.fmt.allocPrint(a, "tasks/{s} can be changed by other users; run chmod 600 on it", .{tk.do_file});
         }
         const text = Io.Dir.cwd().readFileAlloc(io, path, a, .limited(max_file + 1)) catch |e| switch (e) {
             error.StreamTooLong => return try std.fmt.allocPrint(a, "tasks/{s} is over 64 KB", .{tk.do_file}),

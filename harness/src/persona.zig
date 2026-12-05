@@ -130,7 +130,7 @@ fn ownFile(io: Io, a: std.mem.Allocator, dir: []const u8, id: []const u8) ?Perso
     const path = std.fmt.allocPrint(a, "{s}{s}{s}.md", .{ dir, std.fs.path.sep_str, id }) catch return null;
     const cwd = Io.Dir.cwd();
     const st = cwd.statFile(io, path, .{}) catch return null;
-    if (builtin.os.tag != .windows and st.permissions.toMode() & 0o022 != 0) return null;
+    if (builtin.os.tag != .windows and st.permissions.toMode() & 0o002 != 0) return null;
     const text = cwd.readFileAlloc(io, path, a, .limited(max_file)) catch return null;
     var p = personality(a, id, text) catch return null;
     p.own = true;
@@ -296,7 +296,7 @@ pub fn load(io: Io, a: std.mem.Allocator, path: []const u8, dir: []const u8) Loa
         error.StreamTooLong => return fallback(io, a, dir, firstPart(io, a, path), "is over 4 KB"),
         else => return fallback(io, a, dir, "", std.fmt.allocPrint(a, "can't be read ({s})", .{@errorName(e)}) catch "can't be read"),
     };
-    if (builtin.os.tag != .windows and st.permissions.toMode() & 0o022 != 0)
+    if (builtin.os.tag != .windows and st.permissions.toMode() & 0o002 != 0)
         return fallback(io, a, dir, text, "can be changed by other users (chmod 600 persona.md)");
     const p = parse(a, text) catch |e| return fallback(io, a, dir, text, switch (e) {
         error.TooBig => "is over 4 KB",
@@ -307,9 +307,28 @@ pub fn load(io: Io, a: std.mem.Allocator, path: []const u8, dir: []const u8) Loa
         error.BadLine => ": a line doesn't read (personality, name, address and language between --- lines)",
         error.OutOfMemory => "can't be read (out of memory)",
     });
-    const who = find(io, a, dir, p.personality) orelse
+    // the owner's own file of that name, there but not used: why
+    const ignored = ownIgnored(io, a, dir, alias(p.personality));
+    const who = find(io, a, dir, p.personality) orelse {
+        if (ignored) |why| return fallback(io, a, dir, "", std.fmt.allocPrint(a, ": personalities/{s}.md {s}", .{ alias(p.personality), why }) catch ": no such personality");
         return fallback(io, a, dir, "", std.fmt.allocPrint(a, ": no personality named {s} ({s})", .{ p.personality, ids(io, a, dir) }) catch ": no such personality");
+    };
+    if (!who.own) if (ignored) |why|
+        return .{ .p = p, .who = who, .present = true, .note = std.fmt.allocPrint(a, "personalities/{s}.md {s}; using the shipped {s}.", .{ who.id, why, who.id }) catch "" };
     return .{ .p = p, .who = who, .present = true };
+}
+
+/// Why the owner's `dir/ID.md` is not used though it is there; null when
+/// it is not there (or is used).
+fn ownIgnored(io: Io, a: std.mem.Allocator, dir: []const u8, id: []const u8) ?[]const u8 {
+    if (dir.len == 0 or !idOk(id)) return null;
+    const path = std.fmt.allocPrint(a, "{s}{s}{s}.md", .{ dir, std.fs.path.sep_str, id }) catch return null;
+    const cwd = Io.Dir.cwd();
+    const st = cwd.statFile(io, path, .{}) catch return null;
+    if (builtin.os.tag != .windows and st.permissions.toMode() & 0o002 != 0) return "can be changed by other users (chmod 600 it)";
+    const text = cwd.readFileAlloc(io, path, a, .limited(max_file)) catch return "can't be read or is over 4 KB";
+    _ = personality(a, id, text) catch return "doesn't read (its header takes name, title, avatar and address)";
+    return null;
 }
 
 /// The personalities' ids, ", " between them.
@@ -521,6 +540,29 @@ test "persona_the_personalities_are_files_and_alfie_is_the_default" {
     const ghost = load(t.io, a, path, dir);
     try t.expectEqualStrings("plain", ghost.p.personality);
     try t.expectEqualStrings("persona.md: no personality named ghost (alfie, plain, friend, pirate); using plain.", ghost.note);
+    // the owner's file is there but doesn't read: it says so
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "persona.md", .data = "---\npersonality: broken\n---\n" });
+    try t.expectEqualStrings("persona.md: personalities/broken.md doesn't read (its header takes name, title, avatar and address); using plain.", load(t.io, a, path, dir).note);
+    if (builtin.os.tag == .windows) return;
+    // one others can write is not used, in a shipped one's place too; one
+    // only its group can write is
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "persona.md", .data = "---\npersonality: friend\n---\n" });
+    {
+        var file = try tmp.dir.openFile(t.io, "friend.md", .{});
+        defer file.close(t.io);
+        try file.setPermissions(t.io, .fromMode(0o666));
+    }
+    const open = load(t.io, a, path, dir);
+    try t.expect(!open.who.own);
+    try t.expectEqualStrings("personalities/friend.md can be changed by other users (chmod 600 it); using the shipped friend.", open.note);
+    {
+        var file = try tmp.dir.openFile(t.io, "friend.md", .{});
+        defer file.close(t.io);
+        try file.setPermissions(t.io, .fromMode(0o664));
+    }
+    const group = load(t.io, a, path, dir);
+    try t.expect(group.who.own);
+    try t.expectEqualStrings("", group.note);
 }
 
 test "persona_the_block_has_the_parts_in_order" {

@@ -102,6 +102,8 @@ pub const Remote = struct {
     keeper: ?*oauth.Keeper = null,
     updated: ?Updated,
     backoff_ms: u32,
+    /// Set when the server says its tools changed (the server's flag).
+    list_changed: ?*std.atomic.Value(bool) = null,
 
     /// Requests, one at a time (with `next_id`, `init_params` and
     /// `subscribed`).
@@ -635,6 +637,7 @@ pub const Remote = struct {
             const method = jv.str(jv.get(msg, "method")) orelse continue;
             const idv = msg.object.get("id") orelse {
                 if (std.mem.eql(u8, method, "notifications/resources/updated")) if (r.updated) |u| if (jv.str(jv.at(msg, &.{ "params", "uri" }))) |uri| u.f(u.ctx, r.name, uri);
+                if (std.mem.eql(u8, method, "notifications/tools/list_changed")) if (r.list_changed) |flag| flag.store(true, .release);
                 continue;
             };
             const id_json = std.json.Stringify.valueAlloc(arena, idv, .{}) catch continue;

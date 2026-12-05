@@ -88,6 +88,40 @@ pub fn all(arena: std.mem.Allocator) ![]Entry {
     return parse(arena, text);
 }
 
+/// The directory with the owner's `connectors.ini` (in the data folder)
+/// over it: an entry of a name harness has takes its place, a new one
+/// comes after harness's. `note`: why the owner's file is not used ("":
+/// it is, or there is none).
+pub const Directory = struct { entries: []Entry, note: []const u8 = "" };
+
+pub fn forHome(arena: std.mem.Allocator, io: std.Io, home: []const u8) !Directory {
+    const base = try all(arena);
+    const path = try std.fs.path.join(arena, &.{ home, "connectors.ini" });
+    const cwd = std.Io.Dir.cwd();
+    const st = cwd.statFile(io, path, .{}) catch return .{ .entries = base };
+    // it decides where `connect` sends a sign-in: only the owner may change it
+    if (@import("builtin").os.tag != .windows and st.permissions.toMode() & 0o002 != 0)
+        return .{ .entries = base, .note = "connectors.ini in the data folder can be changed by other users (chmod 600 it): harness's own directory is used" };
+    const own_text = cwd.readFileAlloc(io, path, arena, .limited(1 << 20)) catch |e|
+        return .{ .entries = base, .note = try std.fmt.allocPrint(arena, "connectors.ini in the data folder can't be read ({s}): harness's own directory is used", .{@errorName(e)}) };
+    const own = parse(arena, own_text) catch
+        return .{ .entries = base, .note = "connectors.ini in the data folder doesn't read (each entry: title, about and url; sign_in oauth, token with token_help, or none): harness's own directory is used" };
+    return .{ .entries = try merged(arena, base, own) };
+}
+
+/// `base` with `own` over it.
+pub fn merged(arena: std.mem.Allocator, base: []const Entry, own: []const Entry) ![]Entry {
+    var out: std.ArrayList(Entry) = .empty;
+    try out.appendSlice(arena, base);
+    for (own) |e| {
+        const at = for (out.items, 0..) |o, i| {
+            if (std.mem.eql(u8, o.name, e.name)) break i;
+        } else null;
+        if (at) |i| out.items[i] = e else try out.append(arena, e);
+    }
+    return out.items;
+}
+
 pub fn find(entries: []const Entry, name: []const u8) ?Entry {
     for (entries) |e| if (std.mem.eql(u8, e.name, name)) return e;
     return null;
@@ -121,8 +155,9 @@ pub fn appended(a: std.mem.Allocator, current: []const u8, sec: []const u8) ![]u
 }
 
 /// `text` (mcp.ini) without section `name`, and the comment lines just
-/// above its header that `section` wrote ("; from harness's directory" or
-/// "; added with harness connect"). Comment lines directly above the next
+/// above its header that `section`, `mcp add` and `mcp import` wrote ("; from
+/// harness's directory", "; added with harness connect", "; added with
+/// harness mcp add", "; imported from"). Comment lines directly above the next
 /// section's header are that section's and stay. error.NotFound: no such
 /// section.
 pub fn without(a: std.mem.Allocator, current: []const u8, name: []const u8) ![]u8 {
@@ -154,7 +189,8 @@ pub fn without(a: std.mem.Allocator, current: []const u8, name: []const u8) ![]u
         // the comment connect wrote above it goes with it
         while (from > 0) {
             const prev = std.mem.trim(u8, lines.items[from - 1], " \t\r");
-            if (!(std.mem.startsWith(u8, prev, "; from harness's directory") or std.mem.startsWith(u8, prev, "; added with harness connect"))) break;
+            if (!(std.mem.startsWith(u8, prev, "; from harness's directory") or std.mem.startsWith(u8, prev, "; added with harness connect") or
+                std.mem.startsWith(u8, prev, "; added with harness mcp add") or std.mem.startsWith(u8, prev, "; imported from "))) break;
             from -= 1;
         }
     }
@@ -229,6 +265,32 @@ test "every_directory_entry_makes_an_mcp_ini_section_harness_reads" {
     for ([_][]const u8{ ":write", ":update", ":delete" }) |w| try t.expect(std.mem.indexOf(u8, find(entries, "zoom").?.scope, w) == null);
     // no service that moves money: harness's money work waits
     for ([_][]const u8{ "stripe", "paypal", "square" }) |n| try t.expect(find(entries, n) == null);
+}
+
+test "the_owners_connectors_ini_replaces_and_adds_entries" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const home = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const base = try all(a);
+    // none: harness's own
+    const none = try forHome(a, t.io, home);
+    try t.expectEqual(base.len, none.entries.len);
+    try t.expectEqualStrings("", none.note);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "connectors.ini", .data = "[notion]\ntitle = Notion (work)\nabout = The team's Notion.\nurl = https://notion.example.com/mcp\nsign_in = oauth\n\n[wiki]\ntitle = Wiki\nabout = Our wiki.\nurl = https://wiki.example.com/mcp\nsign_in = none\n" });
+    const d = try forHome(a, t.io, home);
+    try t.expectEqualStrings("", d.note);
+    try t.expectEqual(base.len + 1, d.entries.len);
+    try t.expectEqualStrings("https://notion.example.com/mcp", find(d.entries, "notion").?.url);
+    try t.expectEqualStrings("Wiki", d.entries[d.entries.len - 1].title);
+    try t.expect(find(d.entries, "github") != null);
+    // one that doesn't read: said, and harness's own used
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "connectors.ini", .data = "[wiki]\ntitle = Wiki\n" });
+    const bad = try forHome(a, t.io, home);
+    try t.expectEqual(base.len, bad.entries.len);
+    try t.expect(std.mem.startsWith(u8, bad.note, "connectors.ini in the data folder doesn't read"));
 }
 
 test "a_bad_directory_entry_is_refused" {

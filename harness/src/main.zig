@@ -22,6 +22,7 @@ const route_mod = @import("route.zig");
 const agents = @import("agents.zig");
 const oauth = @import("oauth.zig");
 const connectors = @import("connectors.zig");
+const mcp_add = @import("mcp_add.zig");
 const scrub = @import("scrub.zig");
 const undo_mod = @import("undo.zig");
 const doctor = @import("doctor.zig");
@@ -106,6 +107,13 @@ const usage =
     \\  mcp list                   the MCP servers in mcp.ini: kind, sign-in and tools
     \\  mcp login NAME             sign in to a server with login = oauth (prints a link)
     \\  mcp logout NAME            forget a server's sign-in
+    \\  mcp add NAME [--env K=V]... [--secret ENV:STORED]... -- CMD [ARGS...]
+    \\                             a program's server into mcp.ini (like claude mcp add)
+    \\  mcp add NAME --url URL [--sign-in oauth|token|none]
+    \\                             a server at a url (as connect --url)
+    \\  mcp import FILE.json [--replace]
+    \\                             the servers of Claude Desktop's config, .mcp.json or
+    \\                             Cursor's mcp.json into mcp.ini, no secret written
     \\  connect [NAME]             the directory of services to connect; one set up in
     \\                             mcp.ini and signed in to (its reads then ask no one)
     \\  connect NAME --client-id ID
@@ -2041,10 +2049,74 @@ fn workflowCmd(app: *App, args: []const []const u8) !Exit {
 
 // ---- MCP servers ----
 
-const mcp_usage = "usage: harness mcp list | mcp login NAME | mcp logout NAME";
+const mcp_usage = "usage: harness mcp list | mcp login NAME | mcp logout NAME | mcp add NAME [--env K=V]... [--secret ENV:STORED]... -- CMD [ARGS...] | mcp add NAME --url URL [--sign-in oauth|token|none] | mcp import FILE.json [--replace]";
+
+/// `mcp add NAME ...` as given.
+const AddArgs = struct {
+    name: []const u8,
+    env: []const mcp_add.Pair = &.{},
+    /// `--secret ENV:STORED`, as mcp.ini's `secret =` takes them.
+    secrets: []const []const u8 = &.{},
+    /// After `--`: the program and its arguments.
+    argv: []const []const u8 = &.{},
+    url: []const u8 = "",
+    /// For a url: what `connect` takes after the name.
+    connect: []const []const u8 = &.{},
+};
+
+fn addArgs(a: std.mem.Allocator, rest: []const []const u8) ?AddArgs {
+    if (rest.len < 3 or !eql(rest[0], "add")) return null;
+    if (!mcp.validName(rest[1]) or rest[1][0] == '-') return null;
+    var out: AddArgs = .{ .name = rest[1] };
+    var env: std.ArrayList(mcp_add.Pair) = .empty;
+    var secrets: std.ArrayList([]const u8) = .empty;
+    var i: usize = 2;
+    while (i < rest.len) : (i += 1) {
+        const w = rest[i];
+        if (eql(w, "--")) {
+            out.argv = rest[i + 1 ..];
+            if (out.argv.len == 0 or out.url.len > 0) return null;
+            break;
+        }
+        if (i + 1 >= rest.len) return null;
+        if (eql(w, "--env")) {
+            const kv = rest[i + 1];
+            const eq = std.mem.indexOfScalar(u8, kv, '=') orelse return null;
+            if (eq == 0) return null;
+            env.append(a, .{ .name = kv[0..eq], .value = kv[eq + 1 ..] }) catch return null;
+        } else if (eql(w, "--secret")) {
+            const s = rest[i + 1];
+            const colon = std.mem.indexOfScalar(u8, s, ':') orelse return null;
+            if (colon == 0 or !mcp.validSecretName(s[colon + 1 ..])) return null;
+            secrets.append(a, s) catch return null;
+        } else if (eql(w, "--url") and out.url.len == 0) {
+            out.url = rest[i + 1];
+        } else if (eql(w, "--sign-in")) {
+            // connect's (checked there): a url's
+        } else return null;
+        i += 1;
+    }
+    out.env = env.items;
+    out.secrets = secrets.items;
+    // a program, or a url: one of them
+    if ((out.argv.len == 0) == (out.url.len == 0)) return null;
+    if (out.url.len > 0) {
+        if (env.items.len > 0 or secrets.items.len > 0) return null;
+        // the rest is connect's: --url URL [--sign-in KIND]
+        out.connect = rest[1..];
+        if (connectArgs(out.connect) == null) return null;
+    }
+    return out;
+}
 
 fn mcpArgsOk(rest: []const []const u8) bool {
     if (rest.len == 1 and eql(rest[0], "list")) return true;
+    if (rest.len >= 1 and eql(rest[0], "add")) {
+        var buf: [4096]u8 = undefined;
+        var fba = std.heap.FixedBufferAllocator.init(&buf);
+        return addArgs(fba.allocator(), rest) != null;
+    }
+    if (rest.len >= 2 and eql(rest[0], "import")) return rest.len == 2 or (rest.len == 3 and eql(rest[2], "--replace"));
     // an option is never a server's name
     if (rest.len == 2 and (eql(rest[0], "login") or eql(rest[0], "logout"))) return mcp.validName(rest[1]) and rest[1][0] != '-';
     return false;
@@ -2061,11 +2133,15 @@ fn mcpCmd(app: *App, args: []const []const u8) !Exit {
         error.FileNotFound => "",
         else => return e,
     };
+    // a server at a url: as connect --url sets one up
+    if (eql(args[0], "add")) if (addArgs(app.arena, args)) |aa| if (aa.url.len > 0) return connectCmd(app, aa.connect);
     const cfgs = mcp.parseConfig(app.arena, text) catch {
         const why = (core_mod.parseProblem(app.arena, "mcp.ini", text, mcp.parseConfig) catch null) orelse "mcp.ini has an error";
-        complain("{s}", .{why});
+        complain("{s}{s}", .{ why, if (eql(args[0], "list")) "" else " (fix it first: this adds to it)" });
         return .failed;
     };
+    if (eql(args[0], "add")) return mcpAdd(app, p, text, cfgs, addArgs(app.arena, args).?);
+    if (eql(args[0], "import")) return mcpImport(app, p, text, cfgs, args[1], args.len == 3);
     if (eql(args[0], "list")) {
         if (cfgs.len == 0) {
             try outAll(app.io, "No MCP servers: mcp.ini has none.\n");
@@ -2103,6 +2179,146 @@ fn mcpCmd(app: *App, args: []const []const u8) !Exit {
         return .failed;
     }
     return if (try signIn(app, sc)) .ok else .failed;
+}
+
+/// `harness mcp add NAME ... -- CMD ARGS`: a program's section, its
+/// variables plain or named stored secrets; a value that looks like a
+/// secret is refused, never written.
+fn mcpAdd(app: *App, p: []const u8, current: []const u8, cfgs: []const mcp.ServerConfig, aa: AddArgs) !Exit {
+    const a = app.arena;
+    for (cfgs) |c| if (eql(c.name, aa.name)) {
+        complain("{s} is in mcp.ini already: harness disconnect {s} takes it out first", .{ aa.name, aa.name });
+        return .failed;
+    };
+    const stored = doctor.storedSecrets(a, doctorEnv(app)) catch &.{};
+    for (aa.env) |e| if (mcp_add.valueIsSecret(e.value, stored)) {
+        const sname = hermes_import.secretName(a, try std.fmt.allocPrint(a, "{s}-{s}", .{ aa.name, e.name }));
+        complain("--env {s}: its value looks like a secret, and mcp.ini is no place for one. Store it (it is asked for, not shown) and name it instead:\n  harness secret add {s}\n  harness mcp add {s} --secret {s}:{s} -- ...", .{ e.name, sname, aa.name, e.name, sname });
+        return .failed;
+    };
+    for (aa.argv) |arg| if (mcp_add.valueIsSecret(arg, stored)) {
+        complain("an argument looks like a secret; harness gives a program secrets only as variables: harness secret add NAME, then --secret VARIABLE:NAME", .{});
+        return .failed;
+    };
+    const cmd = (try hermes_import.quoteArgs(a, aa.argv[0], aa.argv[1..])) orelse {
+        complain("the command can't be written in mcp.ini (a \", ; or # in an argument, or a new line)", .{});
+        return .failed;
+    };
+    var sec: std.ArrayList(u8) = .empty;
+    try sec.print(a, "; added with harness mcp add {s}\n[{s}]\ncommand = {s}\n", .{ aa.name, aa.name, cmd });
+    if (aa.secrets.len > 0) try sec.print(a, "secret = {s}\n", .{try std.mem.join(a, ", ", aa.secrets)});
+    for (aa.env) |e| try sec.print(a, "env = {s}={s}\n", .{ e.name, e.value });
+    const cfg = blk: {
+        const got = mcp.parseConfig(a, sec.items) catch |e| {
+            complain("{s}: {s}", .{ aa.name, mcp.configReason(e) orelse "that doesn't read as mcp.ini (a variable's name is letters, digits and _)" });
+            return .failed;
+        };
+        break :blk got[0];
+    };
+    // it is read back as written: the arguments as given
+    const back = try mcp.splitCommand(a, cfg.command);
+    const same = back.len == aa.argv.len and for (back, aa.argv) |x, y| {
+        if (!eql(x, y)) break false;
+    } else true;
+    if (!same) {
+        complain("the command can't be written in mcp.ini as given (an empty argument, or quotes)", .{});
+        return .failed;
+    }
+    const next = try connectors.appended(a, current, sec.items);
+    util.writeReplace(app.io, p, next) catch |e| {
+        complain("could not write {s}: {s}", .{ p, @errorName(e) });
+        return .failed;
+    };
+    try outPrint(app.io, "{s} is in mcp.ini ([{s}], {s}).\n", .{ aa.name, aa.name, cmd });
+    try outAll(app.io, try mcp.envWarnings(a, cfg));
+    for (cfg.secrets) |es| if ((app.store().get(app.io, a, es.secret) catch null) == null)
+        try outPrint(app.io, "Store {s} before it starts (it is asked for, not shown): harness secret add {s}\n", .{ es.secret, es.secret });
+    try outAll(app.io, "Each of its tools asks before it runs (reads = in its section names those that only read). harness mcp list starts it and shows its tools; a running harness takes it at /reload.\n");
+    return .ok;
+}
+
+/// `harness mcp import FILE.json`: each server of the file into mcp.ini
+/// (a name it has already is left as it is, or replaced with
+/// `--replace`); the secrets it needs are named, never written.
+fn mcpImport(app: *App, p: []const u8, current: []const u8, cfgs: []const mcp.ServerConfig, file: []const u8, replace: bool) !Exit {
+    const a = app.arena;
+    const json = Io.Dir.cwd().readFileAlloc(app.io, file, a, .limited(4 << 20)) catch |e| {
+        complain("can't read {s}: {s}", .{ file, @errorName(e) });
+        return .failed;
+    };
+    const servers = mcp_add.readJson(a, json) catch |e| {
+        complain("{s}: {s}", .{ file, switch (e) {
+            error.NotJson => "not JSON",
+            error.NoServers => "no mcpServers (or servers) object in it",
+            else => @errorName(e),
+        } });
+        return .failed;
+    };
+    const stored = doctor.storedSecrets(a, doctorEnv(app)) catch &.{};
+    const base = std.fs.path.basename(file);
+    var next: []const u8 = current;
+    var added: usize = 0;
+    var needs: std.ArrayList(mcp_add.Need) = .empty;
+    var taken: std.ArrayList([]const u8) = .empty;
+    for (servers) |s| {
+        const name = (try mcp_add.localName(a, s.name)) orelse {
+            try outPrint(app.io, "{s}: skipped: no name mcp.ini takes can be made of it\n", .{s.name});
+            continue;
+        };
+        const shown = if (eql(name, s.name)) name else try std.fmt.allocPrint(a, "{s} (as {s})", .{ s.name, name });
+        const twice = for (taken.items) |x| {
+            if (eql(x, name)) break true;
+        } else false;
+        if (twice) {
+            try outPrint(app.io, "{s}: skipped: another server of the file has that name\n", .{shown});
+            continue;
+        }
+        const there = for (cfgs) |c| {
+            if (eql(c.name, name)) break true;
+        } else false;
+        if (there and !replace) {
+            try outPrint(app.io, "{s}: skipped: mcp.ini has {s} already (--replace puts this one in its place)\n", .{ shown, name });
+            continue;
+        }
+        const pl = try mcp_add.plan(a, s, name, try std.fmt.allocPrint(a, "imported from {s} with harness mcp import", .{base}), base, stored);
+        if (pl.skipped) |why| {
+            try outPrint(app.io, "{s}: skipped: {s}\n", .{ shown, why });
+            continue;
+        }
+        const without = if (there) connectors.without(a, next, name) catch next else next;
+        const candidate = try connectors.appended(a, without, pl.section);
+        _ = mcp.parseConfig(a, candidate) catch {
+            try outPrint(app.io, "{s}: skipped: mcp.ini would not read with it\n", .{shown});
+            continue;
+        };
+        next = candidate;
+        try taken.append(a, name);
+        added += 1;
+        try outPrint(app.io, "{s}: {s} mcp.ini ({s})\n", .{ shown, if (there) "replaced in" else "into", if (s.url.len > 0) s.url else s.command });
+        for (pl.notes) |n| try outPrint(app.io, "  note: {s}\n", .{n});
+        for (pl.needs) |nd| {
+            const dup = for (needs.items) |x| {
+                if (eql(x.name, nd.name)) break true;
+            } else false;
+            if (!dup) try needs.append(a, nd);
+        }
+    }
+    if (added == 0) {
+        try outAll(app.io, "Nothing was written to mcp.ini.\n");
+        return if (servers.len == 0) .failed else .ok;
+    }
+    util.writeReplace(app.io, p, next) catch |e| {
+        complain("could not write {s}: {s}", .{ p, @errorName(e) });
+        return .failed;
+    };
+    var missing: usize = 0;
+    for (needs.items) |nd| if ((app.store().get(app.io, a, nd.name) catch null) == null) {
+        if (missing == 0) try outAll(app.io, "Store these secrets (each is asked for, not shown; mcp.ini only names them):\n");
+        missing += 1;
+        try outPrint(app.io, "  harness secret add {s}    ({s})\n", .{ nd.name, nd.why });
+    };
+    try outPrint(app.io, "{d} server{s} written. Each of their tools asks before it runs (reads = in a section names those that only read). harness mcp list starts them and shows their tools; a running harness takes them at /reload.\n", .{ added, if (added == 1) "" else "s" });
+    return .ok;
 }
 
 /// Signs in to the server of `sc` (login = oauth) as MCP's authorization
@@ -2200,7 +2416,9 @@ fn connectCmd(app: *App, rest: []const []const u8) !Exit {
         complain("{s} (fix it first: connect adds to it)", .{why});
         return .failed;
     };
-    const entries = try connectors.all(a);
+    const dir = try connectors.forHome(a, app.io, app.home);
+    if (dir.note.len > 0) complain("note: {s}", .{dir.note});
+    const entries = dir.entries;
     if (ca.name.len == 0) {
         try outAll(app.io, try connectListText(a, app.io, s, entries, cfgs));
         return .ok;
@@ -2356,7 +2574,8 @@ fn disconnectCmd(app: *App, name: []const u8) !Exit {
     return .ok;
 }
 
-/// Prints the sign-in's link (never opens it).
+/// Prints the sign-in's link, and opens it in the browser where this is a
+/// desktop session (`openerArgv`).
 const LinkShow = struct {
     app: *App,
     name: []const u8,
@@ -2364,8 +2583,39 @@ const LinkShow = struct {
     fn f(ctx: ?*anyopaque, link: []const u8, port: u16) void {
         const ls: *LinkShow = @ptrCast(@alignCast(ctx.?));
         outPrint(ls.app.io, "To sign in to {s}, open this link in a browser on this machine within 15 minutes:\n\n{s}\n\nNo browser here? Forward the port first (ssh -L {d}:127.0.0.1:{d} to this machine), then open the link where you are.\n", .{ ls.name, link, port, port }) catch {};
+        const env = ls.app.env;
+        const argv = openerArgv(ls.app.arena, builtin.os.tag, .{
+            .display = env.get("DISPLAY") != null or env.get("WAYLAND_DISPLAY") != null,
+            .ssh = env.get("SSH_CONNECTION") != null or env.get("SSH_TTY") != null,
+            .off = env.get("HARNESS_NO_BROWSER") != null,
+        }, link) orelse return;
+        var child = std.process.spawn(ls.app.io, .{ .argv = argv, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return;
+        // they hand the link to the browser and end
+        const term = child.wait(ls.app.io) catch return;
+        if (term == .exited and term.exited == 0) outAll(ls.app.io, "(It was opened in your browser.)\n") catch {};
     }
 };
+
+/// What the session here has: a display (Linux), a login over SSH, the
+/// owner's `HARNESS_NO_BROWSER`.
+const Desktop = struct { display: bool = false, ssh: bool = false, off: bool = false };
+
+/// The command that opens `link` in the default browser, where there is a
+/// desktop to show it on: Windows' url.dll (no shell reads the link),
+/// macOS's open, xdg-open with a display; null over SSH, without a
+/// display, or with HARNESS_NO_BROWSER set (the link is printed anyway).
+fn openerArgv(a: std.mem.Allocator, os: std.Target.Os.Tag, d: Desktop, link: []const u8) ?[]const []const u8 {
+    if (d.off or d.ssh) return null;
+    // only a link of its own: http(s), no spaces or quotes
+    if (!(std.mem.startsWith(u8, link, "https://") or std.mem.startsWith(u8, link, "http://"))) return null;
+    if (std.mem.indexOfAny(u8, link, " \t\r\n\"") != null) return null;
+    const argv: []const []const u8 = switch (os) {
+        .windows => &.{ "rundll32.exe", "url.dll,FileProtocolHandler", link },
+        .macos => &.{ "open", link },
+        else => if (d.display) &.{ "xdg-open", link } else return null,
+    };
+    return a.dupe([]const u8, argv) catch null;
+}
 
 /// What `mcp list` starts the servers with.
 const McpListEnv = struct {
@@ -2375,8 +2625,8 @@ const McpListEnv = struct {
     path_var: []const u8,
     home_var: []const u8,
     system_vars: []const util.Var,
-    /// All the starts end by then.
-    start_ms: u32 = 20_000,
+    /// The most any start may take (tests); 0: each its own `start_seconds`.
+    start_ms: u32 = 0,
     /// `state/mcp-reads`: the list shows the owner each server's reads, so
     /// it is what writes them down ("": nothing is written).
     reads_path: []const u8 = "",
@@ -2424,9 +2674,10 @@ fn mcpListText(gpa: std.mem.Allocator, a: std.mem.Allocator, io: Io, cfgs: []con
     var shown: std.ArrayList(scrub.Secret) = .empty;
     const probes = try a.alloc(McpProbe, cfgs.len);
     const threads = try a.alloc(?std.Thread, cfgs.len);
-    const deadline = Io.Clock.awake.now(io).nanoseconds + @as(i96, env.start_ms) * std.time.ns_per_ms;
+    const began = Io.Clock.awake.now(io).nanoseconds;
     for (cfgs, probes, threads) |sc, *p, *th| {
-        p.* = .{ .gpa = gpa, .io = io, .cfg = sc, .env = &env, .deadline_ns = deadline };
+        const limit_ms: u32 = if (env.start_ms > 0) @min(env.start_ms, sc.start_seconds * 1000) else sc.start_seconds * 1000;
+        p.* = .{ .gpa = gpa, .io = io, .cfg = sc, .env = &env, .deadline_ns = began + @as(i96, limit_ms) * std.time.ns_per_ms };
         th.* = null;
         switch (mcp.kindOf(sc)) {
             .program => {
@@ -2482,6 +2733,9 @@ fn mcpListText(gpa: std.mem.Allocator, a: std.mem.Allocator, io: Io, cfgs: []con
     var seen_now = seen_before;
     for (probes) |*p| {
         const name = p.cfg.name;
+        // a variable named like a secret's: read, and pointed out
+        var warns = std.mem.tokenizeScalar(u8, try mcp.envWarnings(a, p.cfg), '\n');
+        while (warns.next()) |w| try out.print(a, "note: {s}\n", .{w});
         if (p.skipped) |why| {
             try out.print(a, "{s} ({s}): {s}\n", .{ name, p.label, why });
             continue;
@@ -3842,6 +4096,7 @@ test "login_add_and_rm_say_exactly_what_they_stored_and_removed" {
 test {
     _ = @import("config.zig");
     _ = @import("config_cmd.zig");
+    _ = @import("mcp_add.zig");
     _ = @import("rules.zig");
     _ = @import("gate.zig");
     _ = @import("audit.zig");
@@ -4233,7 +4488,36 @@ test "a_voice_service_without_its_key_is_named_at_start" {
     try t.expect((try voiceStartNote(a, &ds, d.voice.provider)) == null);
 }
 
+test "a_sign_in_link_opens_where_there_is_a_desktop" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const link = "https://auth.example/authorize?a=1&b=2";
+    try t.expectEqualStrings("url.dll,FileProtocolHandler", openerArgv(a, .windows, .{}, link).?[1]);
+    try t.expectEqualStrings(link, openerArgv(a, .windows, .{}, link).?[2]);
+    try t.expectEqualStrings("open", openerArgv(a, .macos, .{}, link).?[0]);
+    try t.expectEqualStrings("xdg-open", openerArgv(a, .linux, .{ .display = true }, link).?[0]);
+    // no display, a login over SSH, the owner's say: printed only
+    try t.expect(openerArgv(a, .linux, .{}, link) == null);
+    try t.expect(openerArgv(a, .macos, .{ .ssh = true }, link) == null);
+    try t.expect(openerArgv(a, .windows, .{ .off = true }, link) == null);
+    try t.expect(openerArgv(a, .windows, .{}, "file:///etc/passwd") == null);
+    try t.expect(openerArgv(a, .windows, .{}, "https://a.example/x\" & calc") == null);
+}
+
 test "mcp_commands_take_their_arguments" {
+    for ([_][]const []const u8{ &.{ "mcp", "add", "notes", "--", "npx", "-y", "notes-mcp" }, &.{ "mcp", "add", "notes", "--env", "A=b", "--secret", "TOKEN:notes", "--", "notes-mcp" }, &.{ "mcp", "add", "mine", "--url", "https://a.example/mcp", "--sign-in", "token" }, &.{ "mcp", "import", "claude_desktop_config.json" }, &.{ "mcp", "import", "x.json", "--replace" } }) |line| if (badArgs(line)) |why| {
+        std.debug.print("{s}: {s}\n", .{ line[2], why });
+        return error.TestUnexpectedResult;
+    };
+    for ([_][]const []const u8{ &.{ "mcp", "add", "notes", "--" }, &.{ "mcp", "add", "Notes", "--", "x" }, &.{ "mcp", "add", "notes", "x" }, &.{ "mcp", "add", "notes", "--env", "=b", "--", "x" }, &.{ "mcp", "add", "notes", "--secret", "TOKEN:Bad", "--", "x" }, &.{ "mcp", "add", "mine", "--url", "u", "--", "x" }, &.{ "mcp", "add", "mine", "--url", "https://a.example/mcp", "--env", "A=b" }, &.{ "mcp", "import" }, &.{ "mcp", "import", "a", "b" } }) |line|
+        try std.testing.expect(badArgs(line) != null);
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const aa = addArgs(arena.allocator(), &.{ "add", "notes", "--env", "A=b=c", "--", "notes-mcp", "--flag" }) orelse return error.TestUnexpectedResult;
+    try t.expectEqualStrings("A", aa.env[0].name);
+    try t.expectEqualStrings("b=c", aa.env[0].value);
+    try t.expectEqual(2, aa.argv.len);
     for ([_][]const []const u8{ &.{ "mcp", "list" }, &.{ "mcp", "login", "atlassian" }, &.{ "mcp", "logout", "my_server-2" } }) |line| if (badArgs(line)) |why| {
         std.debug.print("{s}: {s}\n", .{ line[1], why });
         return error.TestUnexpectedResult;

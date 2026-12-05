@@ -980,7 +980,7 @@ fn narrowGlob(a: std.mem.Allocator, g: []const u8) ![]const u8 {
 /// The command line mcp.ini's `command =` takes: each part quoted when it
 /// has a space; null when one can't be written (a `"`, a new line, or a
 /// `;` or `#` that mcp.ini would read as a comment).
-fn quoteArgs(a: std.mem.Allocator, command: []const u8, args: []const []const u8) !?[]const u8 {
+pub fn quoteArgs(a: std.mem.Allocator, command: []const u8, args: []const []const u8) !?[]const u8 {
     var out: std.ArrayList(u8) = .empty;
     var parts: std.ArrayList([]const u8) = .empty;
     try parts.append(a, command);
@@ -999,7 +999,7 @@ fn quoteArgs(a: std.mem.Allocator, command: []const u8, args: []const []const u8
 
 /// A stored secret's name for `want`: lower case, a-z, 0-9, `-` and `_`,
 /// starting with a letter or digit, at most 64.
-fn secretName(a: std.mem.Allocator, want: []const u8) []const u8 {
+pub fn secretName(a: std.mem.Allocator, want: []const u8) []const u8 {
     var out: std.ArrayList(u8) = .empty;
     for (want) |ch| {
         const l = std.ascii.toLower(ch);

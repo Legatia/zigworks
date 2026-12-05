@@ -103,6 +103,10 @@ pub const Config = struct {
         sends_per_hour: u32 = 60,
         /// Snapshots of folders, all together, at most (MiB).
         snapshot_mb: u32 = 5120,
+        /// MCP tools sent whole with each request, at most; past it the
+        /// model finds them with `find_tools` (and never more than 128
+        /// tools in all go in one request).
+        mcp_tools_inline: u32 = 40,
     };
     pub const Memory = struct {
         auto: bool = true,
@@ -1321,6 +1325,7 @@ pub const defaults_ini =
     \\sends_per_run = 10                  ; posts one run may make with send
     \\sends_per_hour = 60                 ; posts to one conversation an hour; past it: logged, not sent
     \\snapshot_mb = 5120                  ; snapshots of folders, all together, at most (MiB)
+    \\mcp_tools_inline = 40               ; MCP tools sent whole; past it the model finds them (find_tools)
     \\
     \\[memory]
     \\auto = on

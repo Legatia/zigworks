@@ -96,7 +96,7 @@ pub fn check(io: Io, a: std.mem.Allocator, env: *const std.process.Environ.Map, 
         o.print(a, "{s}: {s}\n", .{ c[0], if (may) "calmcp may change it" else "read only" }) catch return 1;
     }
     o.appendSlice(a, "Next: Mon 23 Nov 2026 10:30–11:30 Dentist; Dental clinic, ul. Długa 5, Kraków\n") catch return 1;
-    o.appendSlice(a, if (any) "Changes calmcp may make, each asked about first: cal_create, cal_move, cal_cancel, cal_reply.\n" else "It only reads: no calendar has change = yes.\n") catch return 1;
+    o.appendSlice(a, if (any) "Changes calmcp may make: cal_create, cal_move, cal_cancel, cal_reply.\n" else "It only reads: no calendar has change = yes.\n") catch return 1;
     Io.File.stdout().writeStreamingAll(io, o.items) catch return 1;
     return 0;
 }

@@ -1030,6 +1030,24 @@ pub const Core = struct {
     proxy_wait_ms: u32,
     /// mcp.ini's servers by name (in `mcp_arena`), started or not.
     mcp_names: []const []const u8,
+    /// mcp.ini's sections as read at the last start (in `mcp_arena`).
+    mcp_cfgs: []const mcp.ServerConfig,
+    /// The servers that failed to start: tried again in the background
+    /// (`mcp_retry_ms`) until /reload (in `mcp_arena`).
+    mcp_retry: []McpRetry,
+    /// Tries those again and lists again the tools of a server that says
+    /// they changed (`mcpKeeper`); stopped with the servers.
+    mcp_keeper: ?std.Thread,
+    mcp_keeper_stop: std.atomic.Value(bool),
+    /// Servers a retry started, for `mcpAdopt` to take in (under
+    /// `mcp_mutex`; the gpa's list).
+    mcp_ready: std.ArrayList(McpReady),
+    /// A retry started one, or a server's tools were listed again:
+    /// `mcpAdopt` has something to do.
+    mcp_dirty: std.atomic.Value(bool),
+    /// The waits before each try again of a server that failed to start;
+    /// the last one repeats.
+    mcp_retry_ms: [3]u32,
     /// Speech's contexts, one per Home Assistant conversation.
     speech_contexts: speech.Contexts,
     /// A speech turn is going: one at a time.
@@ -1147,8 +1165,9 @@ pub const Core = struct {
     memory_quiet_s: i64 = 30 * 60,
     /// How long /stop waits for runs to end before answering.
     stop_wait_ms: u32 = 3_000,
-    /// How long the MCP servers have to start, all of them together.
-    mcp_start_ms: u32 = 20_000,
+    /// The most any MCP server has to start (tests); 0: each its own
+    /// `start_seconds`.
+    mcp_start_ms: u32 = 0,
     path_var: []const u8 = "/usr/local/bin:/usr/bin:/bin",
     home_var: []const u8 = "",
     /// On Windows, the system's own variables, for commands and MCP servers.
@@ -1168,6 +1187,11 @@ pub const Core = struct {
     exe_dir: []const u8 = "",
     /// One step of the butler's setup at a time.
     setup_mutex: Io.Mutex = .init,
+    /// A sign-in `/connect` started: one at a time, on a thread of its own,
+    /// ended at close.
+    signin_thread: ?std.Thread = null,
+    signin_busy: std.atomic.Value(bool) = .init(false),
+    signin_stop: std.atomic.Value(bool) = .init(false),
     /// Mail: the look at the butler's mailbox, and the email turn's mail.
     mail_job: mail_mod.Job = .{},
     mail_mutex: Io.Mutex = .init,
@@ -1301,7 +1325,7 @@ pub const Core = struct {
         c.grants = .init(gpa);
         errdefer c.grants.deinit();
         c.grants.load(io, c.paths.grants, util.nowSeconds(io)) catch {};
-        c.gate = .{ .io = io, .rules = c.rule_list, .grants = &c.grants, .workspace = c.workspace, .folders = c.folderRoles(), .data_home = c.paths.home };
+        c.gate = .{ .io = io, .rules = c.rule_list, .grants = &c.grants, .workspace = c.workspace, .folders = c.folderRoles(), .data_home = c.paths.home, .skills = c.paths.skills };
         try Io.Dir.cwd().createDirPath(io, c.paths.log_dir);
         c.log = try log_mod.Log.open(gpa, io, c.paths.log);
         errdefer c.log.close();
@@ -1402,6 +1426,13 @@ pub const Core = struct {
         c.proxy_warned = @splat(0);
         c.proxy_wait_ms = 3000;
         c.mcp_names = &.{};
+        c.mcp_cfgs = &.{};
+        c.mcp_retry = &.{};
+        c.mcp_keeper = null;
+        c.mcp_keeper_stop = .init(false);
+        c.mcp_ready = .empty;
+        c.mcp_dirty = .init(false);
+        c.mcp_retry_ms = .{ 30_000, 120_000, 600_000 };
         c.speech_contexts = .init(gpa);
         errdefer c.speech_contexts.deinit();
         c.speech_busy = .init(false);
@@ -1453,7 +1484,7 @@ pub const Core = struct {
         c.fixed_now = null;
         c.memory_quiet_s = 30 * 60;
         c.stop_wait_ms = 3_000;
-        c.mcp_start_ms = 20_000;
+        c.mcp_start_ms = 0;
         c.path_var = "/usr/local/bin:/usr/bin:/bin";
         c.home_var = "";
         c.system_vars = &.{};
@@ -1465,6 +1496,9 @@ pub const Core = struct {
         c.pending_warning = null;
         c.exe_dir = "";
         c.setup_mutex = .init;
+        c.signin_thread = null;
+        c.signin_busy = .init(false);
+        c.signin_stop = .init(false);
         c.mail_job = .{};
         c.mail_mutex = .init;
         c.mail_reply = null;
@@ -1572,6 +1606,10 @@ pub const Core = struct {
     pub fn close(c: *Core) void {
         c.beginQuit();
         c.stop.store(true, .release);
+        // a sign-in waiting for the browser ends
+        c.signin_stop.store(true, .release);
+        if (c.signin_thread) |th| th.join();
+        c.signin_thread = null;
         // first: once it is gone no signal handling can touch the core
         if (c.watcher) |w| w.join();
         c.watcher = null;
@@ -1734,7 +1772,7 @@ pub const Core = struct {
         if (builtin.os.tag != .windows) {
             for (guardedFiles(c.paths)) |p| {
                 const st = Io.Dir.cwd().statFile(c.io, p, .{}) catch continue;
-                if (st.permissions.toMode() & 0o022 != 0) return error.BadSettings;
+                if (st.permissions.toMode() & 0o002 != 0) return error.BadSettings;
             }
         }
         const texts = try c.readSettingsFiles(a);
@@ -6293,6 +6331,7 @@ pub const Core = struct {
                 .gpa = c.gpa,
                 .io = c.io,
                 .workspace = c.workspace,
+                .skills = c.paths.skills,
                 .tool_output_bytes = c.cfg.limits.tool_output_bytes,
                 .shell_seconds = c.cfg.limits.turn_seconds,
                 .secrets = c.secret_list,
@@ -6548,9 +6587,11 @@ pub const Core = struct {
         }
     };
 
-    /// Starts the servers in mcp.ini, all at once under one deadline
-    /// (`mcp_start_ms`); one that fails is noted and skipped. /stop and a
-    /// signal cut the starts short.
+    /// Starts the servers in mcp.ini, all at once, each within its own
+    /// `start_seconds`; one that fails is noted and skipped, and tried
+    /// again in the background (`mcpKeeper`). A section that doesn't read
+    /// is noted with its line; the others start. /stop and a signal cut
+    /// the starts short.
     fn startMcp(c: *Core) void {
         c.mcp_starting.store(true, .release);
         defer c.mcp_starting.store(false, .release);
@@ -6570,13 +6611,9 @@ pub const Core = struct {
         c.mcp_warn = "";
         const a = c.mcp_arena.allocator();
         const text = Io.Dir.cwd().readFileAlloc(c.io, c.paths.mcp, a, .limited(1 << 20)) catch return;
-        const cfgs = mcp.parseConfig(a, text) catch {
-            const why = (parseProblem(a, "mcp.ini", text, mcp.parseConfig) catch null) orelse "mcp.ini has an error";
-            c.mcp_note = std.fmt.allocPrint(a, "{s}; no servers started.", .{why}) catch "mcp.ini has an error; no servers started.";
-            // said at start too (as "note: mcp.ini: line 5 has …"): the owner fixes the file
-            c.mcp_warn = if (std.mem.startsWith(u8, c.mcp_note, "mcp.ini ")) c.mcp_note["mcp.ini ".len..] else c.mcp_note;
-            return;
-        };
+        const read = mcpSections(a, text) catch return;
+        const cfgs = read.cfgs;
+        c.mcp_cfgs = cfgs;
         if (a.alloc([]const u8, cfgs.len)) |names| {
             for (cfgs, names) |sc, *n| n.* = sc.name;
             c.mcp_names = names;
@@ -6587,8 +6624,10 @@ pub const Core = struct {
         defer c.unregister(&flag);
         const starts = a.alloc(McpStart, cfgs.len) catch return;
         const threads = a.alloc(?std.Thread, cfgs.len) catch return;
-        const deadline = Io.Clock.awake.now(c.io).nanoseconds + @as(i96, c.mcp_start_ms) * std.time.ns_per_ms;
+        const began = Io.Clock.awake.now(c.io).nanoseconds;
         for (cfgs, starts, threads) |sc, *st, *th| {
+            const limit_ms: u32 = if (c.mcp_start_ms > 0) @min(c.mcp_start_ms, sc.start_seconds * 1000) else sc.start_seconds * 1000;
+            const deadline = began + @as(i96, limit_ms) * std.time.ns_per_ms;
             st.* = .{ .core = c, .cfg = sc, .stop = &flag };
             th.* = null;
             const values = a.alloc([]const u8, sc.secrets.len) catch {
@@ -6637,10 +6676,15 @@ pub const Core = struct {
         }
         for (threads) |th| if (th) |x| x.join();
 
-        // said and kept in mcp.ini's order
+        // said and kept in mcp.ini's order, the sections that don't read first
         var note: std.ArrayList(u8) = .empty;
         var warn: std.ArrayList(u8) = .empty;
+        note.appendSlice(a, read.bad) catch {};
+        // said at start too (as "note: mcp.ini: line 5 has …"): the owner fixes the file
+        var bad_lines = std.mem.tokenizeScalar(u8, read.bad, '\n');
+        while (bad_lines.next()) |l| warn.print(a, "{s}\n", .{if (std.mem.startsWith(u8, l, "mcp.ini ")) l["mcp.ini ".len..] else l}) catch {};
         var all: std.ArrayList(agent.McpTool) = .empty;
+        var retry: std.ArrayList(McpRetry) = .empty;
         for (starts) |*st| {
             const name = st.cfg.name;
             if (st.skipped) |why| {
@@ -6651,8 +6695,10 @@ pub const Core = struct {
                 // a server may print its key when it fails: mask before keeping
                 var sc_mask = scrub.Scrubber.init(a, c.masks.snapshot(a) catch c.secret_list) catch continue;
                 const detail = sc_mask.scrubAlloc(a, st.diag.text()) catch "";
-                note.print(a, "{s}: did not start ({s}) {s}\n", .{ name, @errorName(st.err), util.cut(detail, 200) }) catch {};
+                note.print(a, "{s}: did not start ({s}) {s}; tried again in {d} s\n", .{ name, @errorName(st.err), util.cut(detail, 200), c.mcp_retry_ms[0] / 1000 }) catch {};
                 c.log.write(.config, false, .{ .event = "mcp failed", .server = name, .why = @errorName(st.err), .detail = detail }) catch {};
+                // a stop cut it short: not tried again
+                if (!flag.load(.acquire) and !c.stop.load(.acquire)) retry.append(a, .{ .start = st.* }) catch {};
                 continue;
             };
             // the money list is checked against what the server offers
@@ -6675,13 +6721,184 @@ pub const Core = struct {
                 };
             }
             all.appendSlice(a, offer.tools) catch {};
-            note.print(a, "{s} ({d} tools)\n{s}", .{ name, offer.tools.len, offer.notes }) catch {};
+            const env_warn = mcp.envWarnings(a, st.cfg) catch "";
+            note.print(a, "{s} ({d} tools)\n{s}{s}", .{ name, offer.tools.len, offer.notes, env_warn }) catch {};
             warn.appendSlice(a, offer.notes) catch {};
             c.log.write(.config, false, .{ .event = "mcp started", .server = name, .tools = offer.tools.len, .notes = offer.notes }) catch {};
         }
         c.mcp_tools = all.items;
         c.mcp_note = note.items;
         c.mcp_warn = warn.items;
+        c.mcp_retry = retry.items;
+        c.mcp_keeper_stop.store(false, .release);
+        c.mcp_keeper = std.Thread.spawn(.{}, mcpKeeper, .{c}) catch null;
+    }
+
+    /// A server that failed to start, and when it is tried again.
+    const McpRetry = struct {
+        start: McpStart,
+        /// Tries so far (after the first start).
+        tries: u32 = 0,
+        /// Awake clock, ns; 0: not set yet.
+        next_ns: i96 = 0,
+        /// Started: handed to `mcpAdopt`.
+        done: bool = false,
+    };
+
+    /// A server a retry started, its section with it.
+    const McpReady = struct { srv: *mcp.Server, cfg: mcp.ServerConfig };
+
+    /// The background side of the servers, until they are stopped: the
+    /// ones that failed to start are tried again after 30 s, 2 min, then
+    /// every 10 min (`mcp_retry_ms`); a server that says its tools changed
+    /// is listed again. What it finds `mcpAdopt` takes in (from `tick`),
+    /// where the list of tools is read.
+    fn mcpKeeper(c: *Core) void {
+        const began = Io.Clock.awake.now(c.io).nanoseconds;
+        for (c.mcp_retry) |*r| r.next_ns = began + @as(i96, c.mcp_retry_ms[0]) * std.time.ns_per_ms;
+        while (!c.mcp_keeper_stop.load(.acquire)) {
+            c.io.sleep(.fromMilliseconds(100), .awake) catch {};
+            if (c.mcp_keeper_stop.load(.acquire)) break;
+            // tools listed again
+            var changed: [64]*mcp.Server = undefined;
+            var n: usize = 0;
+            {
+                c.mcp_mutex.lockUncancelable(c.io);
+                defer c.mcp_mutex.unlock(c.io);
+                for (c.mcp_servers.items) |srv| if (n < changed.len and srv.list_changed.load(.acquire)) {
+                    changed[n] = srv;
+                    n += 1;
+                };
+            }
+            // (a server is stopped only after this thread ends)
+            for (changed[0..n]) |srv| {
+                if (srv.refreshTools(&c.mcp_keeper_stop, 30_000)) {
+                    c.mcp_dirty.store(true, .release);
+                } else |e| c.log.write(.config, false, .{ .event = "mcp tools not listed again", .server = srv.name, .why = @errorName(e) }) catch {};
+            }
+            // a try again, when one is due
+            const now_ns = Io.Clock.awake.now(c.io).nanoseconds;
+            for (c.mcp_retry) |*r| {
+                if (r.done or now_ns < r.next_ns or c.mcp_keeper_stop.load(.acquire)) continue;
+                const st = &r.start;
+                st.srv = null;
+                st.err = error.NotStarted;
+                st.diag = .{};
+                st.stop = &c.mcp_keeper_stop;
+                st.deadline_ns = Io.Clock.awake.now(c.io).nanoseconds + @as(i96, st.cfg.start_seconds) * std.time.ns_per_s;
+                st.timeout_ms = st.cfg.start_seconds * 1000;
+                st.run();
+                r.tries += 1;
+                if (st.srv) |srv| {
+                    c.mcp_mutex.lockUncancelable(c.io);
+                    defer c.mcp_mutex.unlock(c.io);
+                    c.mcp_ready.append(c.gpa, .{ .srv = srv, .cfg = st.cfg }) catch {
+                        srv.deinit();
+                        continue;
+                    };
+                    r.done = true;
+                    c.mcp_dirty.store(true, .release);
+                    c.log.write(.config, false, .{ .event = "mcp started on a try again", .server = st.cfg.name, .tries = r.tries }) catch {};
+                    continue;
+                }
+                const wait = c.mcp_retry_ms[@min(r.tries, c.mcp_retry_ms.len - 1)];
+                r.next_ns = Io.Clock.awake.now(c.io).nanoseconds + @as(i96, wait) * std.time.ns_per_ms;
+                c.log.write(.config, false, .{ .event = "mcp failed again", .server = st.cfg.name, .why = @errorName(st.err), .tries = r.tries }) catch {};
+            }
+        }
+    }
+
+    /// Takes in what `mcpKeeper` found: the servers a retry started, and
+    /// the new tool lists of the ones that said theirs changed. Their
+    /// tools are offered as a start offers them (the money list checked,
+    /// `reads = hints` as first seen); runs started before keep the list
+    /// they had.
+    fn mcpAdopt(c: *Core) void {
+        if (!c.mcp_dirty.swap(false, .acq_rel)) return;
+        if (c.restarting.load(.acquire) or c.mcp_starting.load(.acquire)) {
+            c.mcp_dirty.store(true, .release);
+            return;
+        }
+        const a = c.mcp_arena.allocator();
+        var ready: std.ArrayList(McpReady) = .empty;
+        {
+            c.mcp_mutex.lockUncancelable(c.io);
+            defer c.mcp_mutex.unlock(c.io);
+            ready = c.mcp_ready;
+            c.mcp_ready = .empty;
+        }
+        defer ready.deinit(c.gpa);
+        var all: std.ArrayList(agent.McpTool) = .empty;
+        var note: std.ArrayList(u8) = .empty;
+        note.appendSlice(a, c.mcp_note) catch return;
+        // a server whose tools were listed again: its tools anew, after the others
+        var renewed: std.ArrayList(*mcp.Server) = .empty;
+        {
+            c.mcp_mutex.lockUncancelable(c.io);
+            defer c.mcp_mutex.unlock(c.io);
+            for (c.mcp_servers.items) |srv| if (srv.takeFreshTools() != null) renewed.append(a, srv) catch {};
+        }
+        for (c.mcp_tools) |m| {
+            const again = for (renewed.items) |srv| {
+                if (m.server == srv) break true;
+            } else false;
+            if (!again) all.append(a, m) catch return;
+        }
+        for (renewed.items) |srv| {
+            const cfg = c.mcpCfg(srv.name) orelse continue;
+            var offer = agent.mcpTools(a, srv, cfg, c.cfg.money, all.items) catch continue;
+            if (offer.refused == null and cfg.reads == .hints) c.keepSeenReads(a, srv.name, &offer);
+            if (offer.refused) |why| {
+                // still running (runs may hold it): offered nothing until /reload
+                note.print(a, "{s}: its tools changed; none offered: {s}\n", .{ srv.name, why }) catch {};
+                c.log.write(.config, false, .{ .event = "mcp refused", .server = srv.name, .why = why }) catch {};
+                continue;
+            }
+            all.appendSlice(a, offer.tools) catch {};
+            note.print(a, "{s}: its tools changed ({d} tools)\n{s}", .{ srv.name, offer.tools.len, offer.notes }) catch {};
+            c.log.write(.config, false, .{ .event = "mcp tools changed", .server = srv.name, .tools = offer.tools.len, .notes = offer.notes }) catch {};
+        }
+        for (ready.items) |rd| {
+            var offer = agent.mcpTools(a, rd.srv, rd.cfg, c.cfg.money, all.items) catch agent.Offer{ .tools = &.{}, .refused = "out of memory" };
+            if (offer.refused == null and rd.cfg.reads == .hints) c.keepSeenReads(a, rd.cfg.name, &offer);
+            if (offer.refused) |why| {
+                rd.srv.deinit();
+                note.print(a, "{s}: not started: {s}\n", .{ rd.cfg.name, why }) catch {};
+                c.log.write(.config, false, .{ .event = "mcp refused", .server = rd.cfg.name, .why = why }) catch {};
+                continue;
+            }
+            {
+                c.mcp_mutex.lockUncancelable(c.io);
+                defer c.mcp_mutex.unlock(c.io);
+                c.mcp_servers.append(c.gpa, rd.srv) catch {
+                    rd.srv.deinit();
+                    continue;
+                };
+            }
+            all.appendSlice(a, offer.tools) catch {};
+            note.print(a, "{s} ({d} tools), started on a try again\n{s}", .{ rd.cfg.name, offer.tools.len, offer.notes }) catch {};
+            c.log.write(.config, false, .{ .event = "mcp started", .server = rd.cfg.name, .tools = offer.tools.len, .notes = offer.notes }) catch {};
+        }
+        c.mcp_tools = all.items;
+        c.mcp_note = note.items;
+    }
+
+    /// mcp.ini's section `name` as read at the last start.
+    fn mcpCfg(c: *const Core, name: []const u8) ?mcp.ServerConfig {
+        for (c.mcp_cfgs) |sc| if (std.mem.eql(u8, sc.name, name)) return sc;
+        return null;
+    }
+
+    /// Ends `mcpKeeper` (a try under way ends at once).
+    fn stopKeeper(c: *Core) void {
+        c.mcp_keeper_stop.store(true, .release);
+        if (c.mcp_keeper) |th| th.join();
+        c.mcp_keeper = null;
+        c.mcp_mutex.lockUncancelable(c.io);
+        defer c.mcp_mutex.unlock(c.io);
+        for (c.mcp_ready.items) |rd| rd.srv.deinit();
+        c.mcp_ready.clearAndFree(c.gpa);
+        c.mcp_dirty.store(false, .release);
     }
 
     /// A `reads = hints` server's marks are its own word. The first time
@@ -6957,6 +7174,8 @@ pub const Core = struct {
     }
 
     fn stopMcp(c: *Core) void {
+        // the keeper first: it may be starting one, or listing one's tools
+        c.stopKeeper();
         const list = blk: {
             c.mcp_mutex.lockUncancelable(c.io);
             defer c.mcp_mutex.unlock(c.io);
@@ -6970,6 +7189,8 @@ pub const Core = struct {
         servers.deinit(c.gpa);
         c.mcp_tools = &.{};
         c.mcp_names = &.{};
+        c.mcp_cfgs = &.{};
+        c.mcp_retry = &.{};
         c.mcp_note = "";
         c.mcp_warn = "";
         c.here_srv = null;
@@ -8017,6 +8238,8 @@ pub const Core = struct {
         // no lock taken here (wakeWorker's): the process ends right after
         c.quit_event.set(c.io);
         c.stop.store(true, .release);
+        // a server being started again ends its start
+        c.mcp_keeper_stop.store(true, .release);
         c.log.write(.config, false, .{ .event = "signal", .signal = what }) catch {};
         _ = c.stopAll();
         // servers being started end their starts at the stop; then all go
@@ -8044,6 +8267,8 @@ pub const Core = struct {
         const now_s = c.now();
         c.stopTick();
         c.deskTick();
+        // MCP servers a try again started, tools listed again
+        c.mcpAdopt();
         if (util.nowSeconds(c.io) - c.last_status_s >= 30) {
             c.last_status_s = util.nowSeconds(c.io);
             c.writeStatus() catch {};
@@ -16181,6 +16406,7 @@ pub const Core = struct {
         \\/app rm NAME: remove an app, its data and its versions
         \\/agents: the agent definitions
         \\/reach [NAME]: who can reach what: each definition and worker with the tools and servers it is offered
+        \\/connect NAME: sign in to a server of mcp.ini with login = oauth; the link comes here (open it on this computer)
         \\/agent [NAME]: which one answers here, or switch to NAME
         \\/agent show NAME, /agent rm NAME
         \\/ask NAME text: one message to NAME here, its answer marked [NAME]
@@ -16377,6 +16603,7 @@ pub const Core = struct {
         if (eql(u8, cmd, "/race")) return c.raceCommand(a, rest);
         if (eql(u8, cmd, "/workers")) return c.workersText(a);
         if (eql(u8, cmd, "/reach")) return c.reachText(a, rest);
+        if (eql(u8, cmd, "/connect")) return c.connectCommand(a, conv, rest);
         if (eql(u8, cmd, "/worker")) return c.workerCommand(a, rest);
         if (eql(u8, cmd, "/workflow")) return c.workflowCommand(a, conv, rest);
         if (eql(u8, cmd, "/logins")) return c.loginsText(a);
@@ -16688,6 +16915,119 @@ pub const Core = struct {
         return out.items;
     }
 
+    /// `/connect NAME`: signs in to a server of mcp.ini with `login =
+    /// oauth`, as `harness mcp login NAME` does, the link posted here. Only
+    /// in the owner's own conversations; the browser comes back to
+    /// 127.0.0.1 on this computer, so the link is opened here. The tokens
+    /// go to the secret store, never into a conversation.
+    fn connectCommand(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8) ![]const u8 {
+        if (c.isShared(conv)) return "Signing in is done only in your own conversations: send /connect NAME in main.";
+        const name = std.mem.trim(u8, rest, " \t");
+        if (name.len == 0 or !mcp.validName(name)) return "Use /connect NAME, a server in mcp.ini with login = oauth (harness connect on this computer adds one from harness's directory).";
+        const store = c.store orelse return "No secret store here: sign in on this computer with harness mcp login NAME.";
+        if (c.signin_busy.load(.acquire)) return "A sign-in is under way already: finish it (or let its 15 minutes pass) first.";
+        if (c.signin_thread) |th| th.join();
+        c.signin_thread = null;
+        const job = try c.gpa.create(SignInJob);
+        job.* = .{ .core = c, .arena = .init(c.gpa), .store = store };
+        errdefer job.free();
+        const ja = job.arena.allocator();
+        job.conv = try ja.dupe(u8, conv);
+        const text = Io.Dir.cwd().readFileAlloc(c.io, c.paths.mcp, ja, .limited(1 << 20)) catch "";
+        const read = try mcpSections(ja, text);
+        job.cfg = for (read.cfgs) |sc| {
+            if (std.mem.eql(u8, sc.name, name)) break sc;
+        } else {
+            const there = if (connectors_mod.forHome(a, c.io, c.paths.home)) |d| connectors_mod.find(d.entries, name) != null else |_| false;
+            job.free();
+            return if (there)
+                try std.fmt.allocPrint(a, "{s} is in harness's directory but not in mcp.ini: on this computer, harness connect {s} sets it up and signs in.", .{ name, name })
+            else
+                try std.fmt.allocPrint(a, "mcp.ini has no server {s}.", .{name});
+        };
+        if (!job.cfg.login) {
+            job.free();
+            return try std.fmt.allocPrint(a, "{s} does not sign in: login = oauth in its section of mcp.ini, or a token (harness secret add).", .{name});
+        }
+        if (job.cfg.client_secret.len > 0) {
+            job.client_secret = (store.get(c.io, ja, job.cfg.client_secret) catch null) orelse {
+                job.free();
+                return try std.fmt.allocPrint(a, "{s} signs in with its client's secret, stored as {s}, and it is not stored: harness secret add {s} on this computer.", .{ name, job.cfg.client_secret, job.cfg.client_secret });
+            };
+        }
+        c.signin_stop.store(false, .release);
+        c.signin_busy.store(true, .release);
+        c.signin_thread = std.Thread.spawn(.{}, SignInJob.run, .{job}) catch {
+            c.signin_busy.store(false, .release);
+            job.free();
+            return "The sign-in could not start.";
+        };
+        return try std.fmt.allocPrint(a, "Signing in to {s}: the link follows.", .{name});
+    }
+
+    /// A sign-in `/connect` started, on its own thread.
+    const SignInJob = struct {
+        core: *Core,
+        arena: std.heap.ArenaAllocator,
+        store: store_mod.Store,
+        conv: []const u8 = "",
+        cfg: mcp.ServerConfig = .{ .name = "", .command = "", .secrets = &.{}, .money = &.{} },
+        client_secret: []const u8 = "",
+
+        fn free(j: *SignInJob) void {
+            const gpa = j.core.gpa;
+            j.arena.deinit();
+            gpa.destroy(j);
+        }
+
+        fn run(j: *SignInJob) void {
+            const c = j.core;
+            defer {
+                c.signin_busy.store(false, .release);
+                j.free();
+            }
+            const a = j.arena.allocator();
+            const name = j.cfg.name;
+            var said: []const u8 = "";
+            const tokens = oauth_mod.login(c.gpa, c.io, a, .{
+                .name = name,
+                .url = j.cfg.url,
+                .headers = j.cfg.headers,
+                .client_id = j.cfg.client_id,
+                .client_secret = j.client_secret,
+                .params = j.cfg.sign_in_params,
+                .redirect_port = j.cfg.redirect_port,
+                .scope = j.cfg.scope,
+                .link = .{ .ctx = j, .f = link },
+                .stop = &c.signin_stop,
+            }, &said) catch |e| {
+                if (c.signin_stop.load(.acquire)) return;
+                c.log.write(.config, false, .{ .event = "sign-in failed", .server = name, .why = @errorName(e) }) catch {};
+                c.sayIn(j.conv, std.fmt.allocPrint(a, "Not signed in to {s}: {s}", .{ name, if (said.len > 0) said else @errorName(e) }) catch "Not signed in.");
+                return;
+            };
+            var nb: [40]u8 = undefined;
+            const secret = mcp.signinSecret(&nb, name);
+            oauth_mod.save(c.io, c.gpa, j.store, secret, tokens) catch |e| {
+                c.sayIn(j.conv, std.fmt.allocPrint(a, "Signed in to {s}, but the sign-in could not be kept ({s}).", .{ name, @errorName(e) }) catch "The sign-in could not be kept.");
+                return;
+            };
+            // its values are masked from now on, as any stored secret
+            const list = tokens.secrets(a, secret) catch &.{};
+            for (list) |x| c.masks.add(x.name, x.value) catch {};
+            c.log.write(.config, false, .{ .event = "signed in", .server = name, .via = "chat" }) catch {};
+            c.sayIn(j.conv, std.fmt.allocPrint(a, "Signed in to {s}. Its tokens are kept as the secret {s}, never here. A running {s} takes them at its next request; /reload starts it if it did not start.", .{ name, secret, name }) catch "Signed in.");
+        }
+
+        fn link(ctx: ?*anyopaque, url: []const u8, port: u16) void {
+            _ = port;
+            const j: *SignInJob = @ptrCast(@alignCast(ctx.?));
+            const c = j.core;
+            const a = j.arena.allocator();
+            c.sayIn(j.conv, std.fmt.allocPrint(a, "To sign in to {s}, open this link within 15 minutes in a browser on the computer harness runs on (it comes back to 127.0.0.1 there, so a browser on another device can't finish it):\n{s}", .{ j.cfg.name, url }) catch return);
+        }
+    };
+
     /// The rest of `/reach`: each service's tools (how many count as reads
     /// and how many are asked every time), the programs that use harness as an MCP
     /// server, the lines of rules that let a call run without a question,
@@ -16695,7 +17035,10 @@ pub const Core = struct {
     fn reachRest(c: *Core, a: std.mem.Allocator, out: *std.ArrayList(u8), servers: []const []const u8) !void {
         try out.appendSlice(a, "Services (mcp.ini)\n");
         if (servers.len == 0) try out.appendSlice(a, "  none run here now\n");
-        const directory: []const connectors_mod.Entry = connectors_mod.all(a) catch &.{};
+        // past the limit the model is sent find_tools instead of them all
+        if (c.mcp_tools.len > c.cfg.limits.mcp_tools_inline)
+            try out.print(a, "  {d} tools in all, over [limits] mcp_tools_inline ({d}): a run is sent find_tools and the tools it finds, not each one; the gate decides their calls as below\n", .{ c.mcp_tools.len, c.cfg.limits.mcp_tools_inline });
+        const directory: []const connectors_mod.Entry = if (connectors_mod.forHome(a, c.io, c.paths.home)) |d| d.entries else |_| &.{};
         for (servers) |s| {
             var total: usize = 0;
             var reads: usize = 0;
@@ -20927,7 +21270,7 @@ pub fn settingsProblemWith(io: Io, a: std.mem.Allocator, p: Paths, secrets: []co
     if (builtin.os.tag != .windows) {
         for (guardedFiles(p)) |path| {
             const st = Io.Dir.cwd().statFile(io, path, .{}) catch continue;
-            if (st.permissions.toMode() & 0o022 != 0)
+            if (st.permissions.toMode() & 0o002 != 0)
                 return try std.fmt.allocPrint(a, "{s} can be changed by other users; run chmod 600 {s} (config.ini, rules, logins.ini and mcp.ini must be writable only by you, and folders.ini, triggers.ini and environments.ini too)", .{ path, path });
         }
     }
@@ -21027,7 +21370,7 @@ pub fn readWorkflows(io: Io, a: std.mem.Allocator, dir: []const u8, ctx: workflo
     const guarded = builtin.os.tag != .windows;
     if (guarded) {
         const st = try d.stat(io);
-        if (st.permissions.toMode() & 0o022 != 0) return .{ .why = "workflows can be changed by other users; run chmod go-w on it (it decides what runs)" };
+        if (st.permissions.toMode() & 0o002 != 0) return .{ .why = "workflows can be changed by other users; run chmod go-w on it (it decides what runs)" };
     }
     var list: std.ArrayList(workflows.Workflow) = .empty;
     var h = std.crypto.hash.sha2.Sha256.init(.{});
@@ -21040,7 +21383,7 @@ pub fn readWorkflows(io: Io, a: std.mem.Allocator, dir: []const u8, ctx: workflo
         if (!workflows.validName(name)) return .{ .why = try std.fmt.allocPrint(a, "{s} is no workflow's file: NAME.wf, the name in a-z, 0-9, - and _ (up to 64), not start, stop, resume, rm, list, check, show or save", .{file}) };
         if (guarded) {
             const st = d.statFile(io, file_name, .{}) catch |e| return .{ .why = try std.fmt.allocPrint(a, "{s} can't be read ({s})", .{ file, @errorName(e) }) };
-            if (st.permissions.toMode() & 0o022 != 0) return .{ .why = try std.fmt.allocPrint(a, "{s} can be changed by other users; run chmod 600 on it", .{file}) };
+            if (st.permissions.toMode() & 0o002 != 0) return .{ .why = try std.fmt.allocPrint(a, "{s} can be changed by other users; run chmod 600 on it", .{file}) };
         }
         const text = d.readFileAlloc(io, file_name, a, .limited(workflows.max_file + 1)) catch |e| switch (e) {
             error.StreamTooLong => return .{ .why = try std.fmt.allocPrint(a, "{s} is over 64 KB", .{file}) },
@@ -21105,6 +21448,60 @@ fn undefinedAgent(a: std.mem.Allocator, tr: triggers.Trigger) ![]const u8 {
 }
 
 /// "rules line 3 has an error: alow shell ls"; null when `text` reads.
+/// mcp.ini read a section at a time: the sections that read, and a line
+/// for each one that doesn't ("mcp.ini line N has an error: …; [NAME] is
+/// not started\n"), so one mistake keeps one server out, not all.
+pub const McpRead = struct { cfgs: []mcp.ServerConfig, bad: []const u8 };
+
+pub fn mcpSections(a: std.mem.Allocator, text: []const u8) !McpRead {
+    if (mcp.parseConfig(a, text)) |cfgs| return .{ .cfgs = cfgs, .bad = "" } else |e| if (e == error.OutOfMemory) return e;
+    var lines: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |l| try lines.append(a, l);
+    // where each section starts (what comes before the first is the first's)
+    var starts: std.ArrayList(usize) = .empty;
+    for (lines.items, 0..) |l, n| {
+        const tl = std.mem.trim(u8, l, " \t\r");
+        if (tl.len > 0 and tl[0] == '[') try starts.append(a, n);
+    }
+    if (starts.items.len == 0) {
+        const why = (try parseProblem(a, "mcp.ini", text, mcp.parseConfig)) orelse "mcp.ini has an error";
+        return .{ .cfgs = &.{}, .bad = try std.fmt.allocPrint(a, "{s}; no servers started.\n", .{why}) };
+    }
+    var cfgs: std.ArrayList(mcp.ServerConfig) = .empty;
+    var bad: std.ArrayList(u8) = .empty;
+    for (starts.items, 0..) |from_hdr, k| {
+        const from = if (k == 0) 0 else from_hdr;
+        const to = if (k + 1 < starts.items.len) starts.items[k + 1] else lines.items.len;
+        // the other sections' lines blank: the line numbers stay the file's
+        var one: std.ArrayList(u8) = .empty;
+        for (lines.items, 0..) |l, n| {
+            if (n > 0) try one.append(a, '\n');
+            if (n >= from and n < to) try one.appendSlice(a, l);
+        }
+        const hdr = std.mem.trim(u8, lines.items[from_hdr], " \t\r");
+        const hdr_end = if (hdr.len > 1 and hdr[hdr.len - 1] == ']') hdr.len - 1 else hdr.len;
+        const name = std.mem.trim(u8, hdr[1..hdr_end], " \t");
+        if (mcp.parseConfig(a, one.items)) |got| {
+            for (got) |sc| {
+                const twice = for (cfgs.items) |o| {
+                    if (std.mem.eql(u8, o.name, sc.name)) break true;
+                } else false;
+                if (twice) {
+                    try bad.print(a, "mcp.ini line {d} has an error: [{s}] is there twice; this one is not started\n", .{ from_hdr + 1, sc.name });
+                    continue;
+                }
+                try cfgs.append(a, sc);
+            }
+        } else |e| {
+            if (e == error.OutOfMemory) return e;
+            const why = (try parseProblem(a, "mcp.ini", one.items, mcp.parseConfig)) orelse "mcp.ini has an error";
+            try bad.print(a, "{s}; [{s}] is not started\n", .{ why, util.cut(name, 32) });
+        }
+    }
+    return .{ .cfgs = cfgs.items, .bad = bad.items };
+}
+
 pub fn parseProblem(a: std.mem.Allocator, name: []const u8, text: []const u8, comptime parseFn: anytype) !?[]const u8 {
     var scratch: std.heap.ArenaAllocator = .init(a);
     defer scratch.deinit();
@@ -25633,8 +26030,11 @@ test "mcp_ini_is_guarded_and_watched_like_config_ini" {
     try f.rec.waitFor("not applied until you send /reload");
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
     if (builtin.os.tag == .windows) return;
-    // and one that other users can change is refused: it names the commands harness runs
+    // one its group can change reads (Ubuntu's and Fedora's umask 002 makes them so)
     var mf = try Io.Dir.cwd().openFile(t.io, f.core.paths.mcp, .{});
+    try mf.setPermissions(t.io, .fromMode(0o664));
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    // and one that other users can change is refused: it names the commands harness runs
     try mf.setPermissions(t.io, .fromMode(0o666));
     mf.close(t.io);
     try t.expect(!std.mem.startsWith(u8, try f.core.reload(), "Settings reloaded"));
@@ -25804,6 +26204,89 @@ test "mcp_servers_start_together_under_one_deadline" {
     try t.expect(std.mem.indexOf(u8, f.core.mcp_note, "one").? < std.mem.indexOf(u8, f.core.mcp_note, "two").?);
 }
 
+/// A server whose program is not there yet (`laterServer`'s path holds it
+/// once `writeLater` writes it).
+fn laterServer(a: std.mem.Allocator, dir: []const u8) ![2][]const u8 {
+    const path = try std.fs.path.join(a, &.{ dir, if (builtin.os.tag == .windows) "later.cmd" else "later.sh" });
+    return .{ path, try std.fmt.allocPrint(a, "\"{s}\"", .{path}) };
+}
+
+fn writeLater(path: []const u8, fake: []const u8) !void {
+    var buf: [1024]u8 = undefined;
+    if (builtin.os.tag == .windows) {
+        try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = try std.fmt.bufPrint(&buf, "@\"{s}\" --mcp\r\n", .{fake}) });
+    } else try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = try std.fmt.bufPrint(&buf, "#!/bin/sh\nexec '{s}' --mcp\n", .{fake}), .flags = .{ .permissions = .fromMode(0o755) } });
+}
+
+fn hasMcpTool(c: *const Core, name: []const u8) ?agent.McpTool {
+    for (c.mcp_tools) |m| if (std.mem.eql(u8, m.def.name, name)) return m;
+    return null;
+}
+
+/// Ticks until the core offers tool `name` (10 s at most).
+fn tickUntilTool(c: *Core, name: []const u8) !agent.McpTool {
+    var waited: u32 = 0;
+    while (waited < 10_000) : (waited += 50) {
+        c.tick();
+        if (hasMcpTool(c, name)) |m| return m;
+        t.io.sleep(.fromMilliseconds(50), .awake) catch {};
+    }
+    std.debug.print("no {s} after 10 s; notes:\n{s}\n", .{ name, c.mcp_note });
+    return error.TestUnexpectedResult;
+}
+
+test "a_bad_mcp_ini_section_keeps_only_itself_out_and_a_failed_start_is_tried_again" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try windowsPath(&f);
+    const a = f.e.arena.allocator();
+    const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
+    f.core.mcp_retry_ms = .{ 200, 200, 200 };
+    const later = try laterServer(a, f.e.dir);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[good]\ncommand = \"{s}\" --mcp\n\n[bad]\ncommand = x\nmax_per_day = 0\n\n[later]\ncommand = {s}\nstart_seconds = 20\n", .{ fake, later[1] }) });
+    _ = try f.core.reload();
+    // the section that doesn't read is named with its line; the others start
+    try expectHas(f.core.mcp_note, "mcp.ini line 6 has an error: max_per_day = 0 (");
+    try expectHas(f.core.mcp_note, "; [bad] is not started");
+    try t.expect(std.mem.startsWith(u8, f.core.mcp_warn, "line 6 has an error: max_per_day = 0 ("));
+    try expectHas(f.core.mcp_note, "good (3 tools)");
+    try expectHas(f.core.mcp_note, "later: did not start (");
+    try t.expectEqual(1, f.core.mcp_servers.items.len);
+    try t.expect(hasMcpTool(f.core, "good__echo") != null);
+    // the program appears: the next try starts it, and its tools are offered
+    try writeLater(later[0], fake);
+    _ = try tickUntilTool(f.core, "later__echo");
+    try expectHas(f.core.mcp_note, "later (3 tools), started on a try again");
+    try t.expectEqual(2, f.core.mcp_servers.items.len);
+    try t.expect(hasMcpTool(f.core, "good__echo") != null);
+    // /reload starts afresh
+    _ = try f.core.reload();
+    try t.expectEqual(2, f.core.mcp_servers.items.len);
+}
+
+test "a_server_whose_tools_changed_offers_them_with_its_reads_as_first_seen" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[fake]\ncommand = \"{s}\" --mcp\nreads = hints\n", .{fake}) });
+    _ = try f.core.reload();
+    const echo = hasMcpTool(f.core, "fake__echo").?;
+    try t.expect(echo.read);
+    try t.expect(hasMcpTool(f.core, "fake__shout") == null);
+    var stop: std.atomic.Value(bool) = .init(false);
+    _ = try echo.server.call(a, "echo", "{\"text\":\"more\"}", &stop, 5000, 4096);
+    const shout = try tickUntilTool(f.core, "fake__shout");
+    // new since the server was first seen: it asks until mcp list shows it
+    try t.expect(!shout.read);
+    try expectHas(f.core.mcp_note, "fake: its tools changed (4 tools)");
+    try expectHas(f.core.mcp_note, "fake: shout now says it only reads");
+    try t.expect(hasMcpTool(f.core, "fake__echo").?.read);
+    try t.expectEqual(4, f.core.mcp_tools.len);
+}
+
 test "http_mcp_tools_list_and_call_through_the_gate" {
     var f: Fix = undefined;
     try f.init("", "", "");
@@ -25869,6 +26352,46 @@ test "token_and_headers_are_sent_and_never_logged" {
     // in no log line, no item, no message
     try t.expect(std.mem.indexOf(u8, try logText(&f), token) == null);
     try t.expectEqual(0, f.rec.count(token));
+}
+
+test "connect_in_the_chat_posts_the_link_and_keeps_the_tokens_out_of_it" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const fake = @import("fake.zig");
+    f.core.store = .{ .dir = try std.fs.path.join(a, &.{ f.e.dir, "secrets" }) };
+    const server = try std.fmt.allocPrint(a, "{s}/mcp/signin", .{try f.e.url()});
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[cloud]\nurl = {s}\nlogin = oauth\n\n[plain]\ncommand = x\n", .{server}) });
+    try t.expectEqualStrings("mcp.ini has no server nosuch.", try f.core.command(a, "/connect nosuch"));
+    try t.expectEqualStrings("notion is in harness's directory but not in mcp.ini: on this computer, harness connect notion sets it up and signs in.", try f.core.command(a, "/connect notion"));
+    try t.expect(std.mem.startsWith(u8, try f.core.command(a, "/connect plain"), "plain does not sign in"));
+    try t.expectEqualStrings("Signing in to cloud: the link follows.", try f.core.command(a, "/connect cloud"));
+    try f.rec.waitFor("open this link within 15 minutes in a browser on the computer harness runs on");
+    // the browser on this computer follows it
+    var link: [4096]u8 = undefined;
+    var n: usize = 0;
+    {
+        f.rec.mutex.lockUncancelable(t.io);
+        defer f.rec.mutex.unlock(t.io);
+        for (f.rec.lines.items) |l| if (std.mem.indexOf(u8, l, "http://127.0.0.1")) |at| {
+            const rest = l[at..];
+            const end = std.mem.indexOfAny(u8, rest, " \n") orelse rest.len;
+            n = end;
+            @memcpy(link[0..n], rest[0..end]);
+        };
+    }
+    try t.expect(n > 0);
+    var b: fake.Browser = .{ .io = t.io };
+    fake.Browser.opened(&b, link[0..n], 0);
+    b.join();
+    try f.rec.waitFor("Signed in to cloud. Its tokens are kept as the secret mcp-cloud, never here.");
+    const tk = (try @import("oauth.zig").load(t.io, a, f.core.store.?, "mcp-cloud")).?;
+    try t.expectEqual(0, f.rec.count(tk.access_token));
+    try t.expect(std.mem.indexOf(u8, try logText(&f), tk.access_token) == null);
+    // /reload starts it signed in
+    _ = try f.core.reload();
+    try t.expect(std.mem.indexOf(u8, f.core.mcp_note, "cloud (3 tools)") != null);
 }
 
 test "a_sign_in_server_starts_signed_in_and_status_says_when_not" {
@@ -33866,7 +34389,7 @@ test "setup_mail_stores_nothing_in_chat_and_asks_before_reading_the_owners_mailb
 const fake_cal_t = @import("fake_cal.zig");
 
 /// calendar.ini (fake_cal's discover file) and mcp.ini's [calendar] with
-/// harness-fake as calmcp, its changes money tools, the secret stored;
+/// harness-fake as calmcp, its reply to an invitation a money tool, the secret stored;
 /// applied. The stand-in's folder (where it reads upcoming.json).
 fn withCalendar(f: *Fix) ![]const u8 {
     const a = f.e.arena.allocator();
@@ -33876,7 +34399,7 @@ fn withCalendar(f: *Fix) ![]const u8 {
     const st: store_mod.Store = .{ .dir = try std.fs.path.join(a, &.{ f.e.dir, "secrets" }) };
     f.core.store = st;
     try st.put(t.io, "caldav", fake_cal_t.test_secret);
-    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[calendar]\ncommand = \"{s}\" \"{s}\"\nsecret = CALDAV_PASSWORD:caldav\nmoney = cal_create, cal_move, cal_cancel, cal_reply\namount = cal_create:none, cal_move:none, cal_cancel:none, cal_reply:none\n", .{ fake, cal }) });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[calendar]\ncommand = \"{s}\" \"{s}\"\nsecret = CALDAV_PASSWORD:caldav\nmoney = cal_reply\namount = cal_reply:none\n", .{ fake, cal }) });
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
     const dir = try std.fs.path.join(a, &.{ f.core.paths.state, "mcp", "calendar" });
     try Io.Dir.cwd().createDirPath(t.io, dir);
@@ -34098,13 +34621,13 @@ test "setup_calendar_shows_then_writes_with_changes_asked" {
     try f.rec.waitFor("mcp.ini gets:\n; The calendar's app password");
     try f.rec.waitFor("secret = CALDAV_PASSWORD:caldav\nmoney = cal_reply\namount = cal_reply:none");
     try f.rec.waitFor("rules gets:\n# the calendar: reading it needs no question");
-    try f.rec.waitFor("BUTTONS I found 3 calendars: Personal, Work and Birthdays. Times in Europe/Warsaw.\nI'll read all of them. I'll ask you every time before I create, move or cancel an event, or answer an invitation, in Personal; I won't change Work or Birthdays.\nNext: Mon 23 Nov 2026 10:30–11:30 Dentist; Dental clinic, ul. Długa 5, Kraków.");
+    try f.rec.waitFor("BUTTONS I found 3 calendars: Personal, Work and Birthdays. Times in Europe/Warsaw.\nI'll read all of them. I'll ask you before I create, move or cancel an event (Always lets one of those through from then on), and every time before I answer an invitation, in Personal; I won't change Work or Birthdays.\nNext: Mon 23 Nov 2026 10:30–11:30 Dentist; Dental clinic, ul. Długa 5, Kraków.");
     // nothing written before the answer
     try t.expect(!exists(try dataFile(&f, "calendar.ini")));
     try t.expect(std.mem.indexOf(u8, fileText(&f, f.core.paths.mcp), "[calendar]") == null);
     // Work may change too
     try t.expectEqualStrings("", try f.core.command(a, "/setup calendar change work"));
-    try f.rec.waitFor("Work: I'll ask you every time before changing it.");
+    try f.rec.waitFor("Work: I'll ask you before changing it.");
     try f.rec.waitFor("in Personal and Work; I won't change Birthdays.");
     try expectHas(try f.core.command(a, "/setup calendar change mars"), "No calendar called mars in calendar.ini: Personal, Work and Birthdays.");
     try f.press("yes");
@@ -34220,7 +34743,7 @@ fn withWarmCar(f: *Fix, routine: bool) !struct { cal: []const u8, car: []const u
     const st: store_mod.Store = .{ .dir = try std.fs.path.join(a, &.{ f.e.dir, "secrets" }) };
     f.core.store = st;
     try st.put(t.io, "caldav", fake_cal_t.test_secret);
-    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[calendar]\ncommand = \"{s}\" \"{s}\"\nsecret = CALDAV_PASSWORD:caldav\nmoney = cal_create, cal_move, cal_cancel, cal_reply\namount = cal_create:none, cal_move:none, cal_cancel:none, cal_reply:none\n\n[car]\ncommand = \"{s}\" --mcp --tesla\n", .{ fake, cal_file, fake }) });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[calendar]\ncommand = \"{s}\" \"{s}\"\nsecret = CALDAV_PASSWORD:caldav\nmoney = cal_reply\namount = cal_reply:none\n\n[car]\ncommand = \"{s}\" --mcp --tesla\n", .{ fake, cal_file, fake }) });
     try writeRules(f, try butler.setupRules(a, .car));
     const cal = try std.fs.path.join(a, &.{ f.core.paths.state, "mcp", "calendar" });
     const car = try std.fs.path.join(a, &.{ f.core.paths.state, "mcp", "car" });

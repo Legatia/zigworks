@@ -96,6 +96,7 @@ pub fn check(a: Allocator, env: Env) ![]const Line {
     try out.appendSlice(a, try triggerLines(a, env, p));
     try out.append(a, try voiceLine(a, env, cfg));
     try out.append(a, try hereLine(a, env, cfg, p));
+    try out.append(a, try mcpLine(a, env, p));
     try out.append(a, try quietLine(a, env, cfg, p));
     try out.append(a, try mediaLine(a, env, cfg));
     try out.append(a, try photoLine(a, env, cfg));
@@ -307,6 +308,22 @@ fn hereLine(a: Allocator, env: Env, cfg: config.Config, p: core.Paths) !Line {
     const player: ?[]const u8 = if (here.findPlayer(env.io, a, @import("builtin").os.tag, cfg.voice.player, env.path_var)) |pl| pl.label else |_| null;
     const st = try here.status(a, .{ .on = cfg.voice.here, .taken = taken, .speak = sp, .speaks = speaks, .key_missing = key_missing, .player_set = cfg.voice.player, .player = player });
     return .{ .name = "Voice here", .text = st.text, .ok = st.ok };
+}
+
+/// mcp.ini: how many servers, a section that doesn't read (it is not
+/// started), and an `env =` whose name looks like a secret's (read, but
+/// worth a look: a secret belongs in the store).
+fn mcpLine(a: Allocator, env: Env, p: core.Paths) !Line {
+    const name = "MCP";
+    const got = try core.mcpSections(a, read(env, a, p.mcp));
+    var o: std.ArrayList(u8) = .empty;
+    try o.print(a, "{d} server{s} in mcp.ini", .{ got.cfgs.len, if (got.cfgs.len == 1) "" else "s" });
+    var notes: std.ArrayList(u8) = .empty;
+    try notes.appendSlice(a, got.bad);
+    for (got.cfgs) |sc| try notes.appendSlice(a, try mcp.envWarnings(a, sc));
+    var lines = std.mem.tokenizeScalar(u8, notes.items, '\n');
+    while (lines.next()) |l| try o.print(a, "; {s}", .{l});
+    return .{ .name = name, .text = o.items, .ok = got.bad.len == 0 };
 }
 
 fn quietLine(a: Allocator, env: Env, cfg: config.Config, p: core.Paths) !Line {
@@ -605,6 +622,18 @@ test "doctor_says_all_is_well_when_it_is" {
     try expectLine(lines, "Quiet hours", true, "22:00–07:00; only urgent things come through then");
     // the one short request carried the key, as harness's own would
     try t.expect(std.mem.indexOf(u8, try f.e.request(1), "og-doctor-key-1") != null);
+}
+
+test "doctor_names_an_mcp_section_that_doesnt_read_and_an_env_named_like_a_secret" {
+    var f: Fold = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try expectLine(try check(a, f.env), "MCP", true, "0 servers in mcp.ini");
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.p.mcp, .data = "[notes]\ncommand = notes-mcp\nenv = API_KEY=see-docs\n\n[bad]\ncommand = x\nmax_per_day = 0\n" });
+    const lines = try check(a, f.env);
+    try expectLine(lines, "MCP", false, "1 server in mcp.ini; mcp.ini line 7 has an error: max_per_day = 0 (");
+    try expectLine(lines, "MCP", false, "; [bad] is not started; notes: env API_KEY looks like it holds a secret; if it does, store it (harness secret add NAME) and give it with secret = API_KEY:NAME");
 }
 
 test "doctor_says_what_the_download_tool_has_to_work_with" {

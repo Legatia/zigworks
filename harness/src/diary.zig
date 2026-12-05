@@ -352,12 +352,12 @@ pub fn calendarSummary(a: Allocator, check_out: []const u8) ![]const u8 {
     try o.print(a, "I found {d} calendar{s}: {s}.", .{ n, if (n == 1) "" else "s", try andList(a, all.items) });
     if (zone.len > 0) try o.print(a, " Times in {s}.", .{zone});
     try o.print(a, "\nI'll read {s}.", .{if (n == 1) "it" else "all of them"});
-    const what = "before I create, move or cancel an event, or answer an invitation";
+    const what = "before I create, move or cancel an event (Always lets one of those through from then on), and every time before I answer an invitation";
     if (change.items.len == 0) {
         try o.appendSlice(a, " I won't change any of them.");
     } else if (read.items.len == 0) {
-        try o.print(a, " I'll ask you every time {s}, in {s}.", .{ what, if (n == 1) "it" else try andList(a, change.items) });
-    } else try o.print(a, " I'll ask you every time {s}, in {s}; I won't change {s}.", .{ what, try andList(a, change.items), try orList(a, read.items) });
+        try o.print(a, " I'll ask you {s}, in {s}.", .{ what, if (n == 1) "it" else try andList(a, change.items) });
+    } else try o.print(a, " I'll ask you {s}, in {s}; I won't change {s}.", .{ what, try andList(a, change.items), try orList(a, read.items) });
     if (next.len > 0) try o.print(a, "\nNext: {s}.", .{std.mem.trimEnd(u8, next, ".")});
     try o.appendSlice(a, "\nTo let me change another: /setup calendar change NAME; to keep one read only: /setup calendar read NAME.");
     return o.items;
@@ -414,7 +414,7 @@ pub fn setChange(a: Allocator, text: []const u8, name: []const u8, change: bool)
             }
             try lines.insert(a, last, line);
         }
-        return .{ .text = try std.mem.join(a, "\n", lines.items), .said = try std.fmt.allocPrint(a, "{s}: {s}", .{ shown, if (change) "I'll ask you every time before changing it." else "I'll only read it." }) };
+        return .{ .text = try std.mem.join(a, "\n", lines.items), .said = try std.fmt.allocPrint(a, "{s}: {s}", .{ shown, if (change) "I'll ask you before changing it." else "I'll only read it." }) };
     }
     return .{ .text = text, .said = try std.fmt.allocPrint(a, "No calendar called {s} in calendar.ini: {s}.", .{ name, try andList(a, known.items) }), .refused = true };
 }
@@ -777,12 +777,12 @@ test "the_calendar_summary_and_its_edits" {
         \\Work: read only
         \\Birthdays: read only
         \\Next: Mon 23 Nov 2026 10:30–11:30 Dentist; Dental clinic, ul. Długa 5, Kraków
-        \\Changes calmcp may make, each asked about first: cal_create, cal_move, cal_cancel, cal_reply.
+        \\Changes calmcp may make: cal_create, cal_move, cal_cancel, cal_reply.
         \\
     ;
     try tt.expectEqualStrings(
         \\I found 3 calendars: Personal, Work and Birthdays. Times in Europe/Warsaw.
-        \\I'll read all of them. I'll ask you every time before I create, move or cancel an event, or answer an invitation, in Personal; I won't change Work or Birthdays.
+        \\I'll read all of them. I'll ask you before I create, move or cancel an event (Always lets one of those through from then on), and every time before I answer an invitation, in Personal; I won't change Work or Birthdays.
         \\Next: Mon 23 Nov 2026 10:30–11:30 Dentist; Dental clinic, ul. Długa 5, Kraków.
         \\To let me change another: /setup calendar change NAME; to keep one read only: /setup calendar read NAME.
     , try calendarSummary(a, check_out));
@@ -803,7 +803,7 @@ test "the_calendar_summary_and_its_edits" {
         \\
     ;
     const e = try setChange(a, file, "Work", true);
-    try tt.expectEqualStrings("Work: I'll ask you every time before changing it.", e.said);
+    try tt.expectEqualStrings("Work: I'll ask you before changing it.", e.said);
     try tt.expect(std.mem.indexOf(u8, e.text, "[calendar work]\nurl = /dav/work/\nname = Work\nchange = yes\n") != null);
     const r = try setChange(a, e.text, "personal", false);
     try tt.expectEqualStrings("Personal: I'll only read it.", r.said);

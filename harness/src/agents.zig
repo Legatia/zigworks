@@ -702,7 +702,7 @@ pub const Set = struct {
         defer d.close(s.io);
         if (others_can_write) {
             const st = d.stat(s.io) catch |e| return failIn(scratch, diag, "agents", 0, try std.fmt.allocPrint(scratch, "can't be read ({s})", .{@errorName(e)}));
-            if (st.permissions.toMode() & 0o022 != 0) return failIn(scratch, diag, "agents", 0, "can be changed by other users; run chmod go-w on it (it decides what runs)");
+            if (st.permissions.toMode() & 0o002 != 0) return failIn(scratch, diag, "agents", 0, "can be changed by other users; run chmod go-w on it (it decides what runs)");
         }
         var files = d.iterate();
         while (files.next(s.io) catch |e| return failIn(scratch, diag, "agents", 0, try std.fmt.allocPrint(scratch, "can't be read ({s})", .{@errorName(e)}))) |e| {
@@ -713,7 +713,7 @@ pub const Set = struct {
             if (!validName(name)) return failIn(scratch, diag, file, 0, "is no definition's file: NAME.md, the name in a-z, 0-9 and - (up to 64), not list, show or rm");
             if (others_can_write) {
                 const st = d.statFile(s.io, e.name, .{}) catch |err| return failIn(scratch, diag, file, 0, try std.fmt.allocPrint(scratch, "can't be read ({s})", .{@errorName(err)}));
-                if (st.permissions.toMode() & 0o022 != 0) return failIn(scratch, diag, file, 0, try std.fmt.allocPrint(scratch, "can be changed by other users; run chmod 600 on it", .{}));
+                if (st.permissions.toMode() & 0o002 != 0) return failIn(scratch, diag, file, 0, try std.fmt.allocPrint(scratch, "can be changed by other users; run chmod 600 on it", .{}));
             }
             const it = try newItem(s.gpa);
             var kept = false;

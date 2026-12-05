@@ -2,9 +2,10 @@
 //! newline-delimited JSON-RPC 2.0 on stdin/stdout (`mcp.ini`).
 //!
 //! One reader thread per server takes lines off its stdout: responses are
-//! matched to the one call waiting (by id; late answers to calls that were
-//! stopped or timed out are dropped), notifications are skipped but
-//! `notifications/resources/updated`, passed on to `updated`, and
+//! matched to the calls waiting (by id: several go at once; late answers
+//! to calls that were stopped or timed out are dropped), notifications are
+//! skipped but `notifications/resources/updated`, passed on to `updated`,
+//! and `notifications/tools/list_changed` (`list_changed`), and
 //! requests from the server are answered (`ping` with an empty result,
 //! anything else with -32601). A second thread drains stderr, keeping the
 //! last 2 KB for error messages.
@@ -16,6 +17,7 @@ const mcp_http = @import("mcp_http.zig");
 const jv = @import("jv.zig");
 const util = @import("util.zig");
 const proc = @import("proc.zig");
+const model = @import("model.zig");
 const Io = std.Io;
 
 const is_windows = builtin.os.tag == .windows;
@@ -85,7 +87,12 @@ pub const ServerConfig = struct {
     /// after outside text read elsewhere too. Default no: a search or a
     /// service of someone else's is told what the run asks it.
     own: bool = false,
+    /// `start_seconds =`: how long it has to start (and list its tools),
+    /// 1 to 600.
+    start_seconds: u32 = default_start_seconds,
 };
+
+pub const default_start_seconds = 60;
 
 /// `reads = hints | none | glob, glob`: which of a server's tools count as
 /// reads. `hints`: those the server itself marks read-only.
@@ -199,14 +206,25 @@ pub const max_sign_in_params = 8;
 /// A plain variable a program is started with (`env = NAME=VALUE`).
 pub const EnvVar = struct { name: []const u8, value: []const u8 };
 
-/// Whether a variable's name says it holds a secret: TOKEN, KEY, SECRET,
-/// PASSWORD or AUTH in it, any case. Such a value is a stored secret,
-/// given with `secret =`, never written in mcp.ini.
+/// Whether a variable's name says it may hold a secret: TOKEN, KEY,
+/// SECRET, PASSWORD or AUTH in it, any case. Such an `env =` line is read
+/// (a name says nothing sure: KEYBOARD_LAYOUT, AUTHOR); `envWarnings` and
+/// harness doctor ask the owner to look, and a value that is a stored
+/// secret is refused (`envHoldsSecret`).
 pub fn secretLike(name: []const u8) bool {
     for ([_][]const u8{ "token", "key", "secret", "password", "auth" }) |w| {
         if (std.ascii.findIgnoreCase(name, w) != null) return true;
     }
     return false;
+}
+
+/// A line for each `env =` of `cfg` whose name looks like a secret's:
+/// "SERVER: env NAME looks like it holds a secret; …\n" ("": none).
+pub fn envWarnings(a: std.mem.Allocator, cfg: ServerConfig) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (cfg.env) |v| if (secretLike(v.name))
+        try out.print(a, "{s}: env {s} looks like it holds a secret; if it does, store it (harness secret add NAME) and give it with secret = {s}:NAME\n", .{ cfg.name, v.name, v.name });
+    return out.items;
 }
 
 /// The `env =` variable of `cfg` whose value is one of `secrets`
@@ -272,7 +290,7 @@ pub fn configReason(e: anyerror) ?[]const u8 {
         error.BadSignInParams => "sign_in_params = name=value&name=value (at most 8; letters, digits, . _ ~ -), none of the names harness sends itself or keeps for the token request",
         error.BadLoginValue => "login takes oauth (then: harness mcp login NAME)",
         error.BadTokenName => "token = the name of a stored secret (harness secret add NAME): a-z, 0-9, - and _",
-        error.SecretEnv => "env = is for plain values; a variable named like a secret (TOKEN, KEY, SECRET, PASSWORD, AUTH) is given with secret = NAME:storedname",
+        error.BadStartSeconds => "start_seconds = how long it has to start, 1 to 600 (default 60)",
         error.EnvWithUrl => "env = gives a program its plain variables; a server at a url takes none",
         error.BadReads => "reads = hints (the tools the server marks read-only), none, or tool names, * for any characters (get_*, list_*)",
         else => null,
@@ -297,7 +315,7 @@ pub const ConfigError = error{
     BadRedirectPort,
     BadLoginValue,
     BadTokenName,
-    SecretEnv,
+    BadStartSeconds,
     EnvWithUrl,
     BadReads,
     OutOfMemory,
@@ -410,7 +428,7 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
         var cfg: ServerConfig = .{ .name = name, .command = "", .secrets = &.{}, .money = &.{} };
         var headers: std.ArrayList(std.http.Header) = .empty;
         var env_vars: std.ArrayList(EnvVar) = .empty;
-        const keys = [_][]const u8{ "command", "secret", "money", "amount", "max_per_call", "max_per_day", "url", "token", "header", "login", "client_id", "scope", "env", "budget_per_day", "budget_per_month", "reads", "client_secret", "sign_in_params", "redirect_port", "own" };
+        const keys = [_][]const u8{ "command", "secret", "money", "amount", "max_per_call", "max_per_day", "url", "token", "header", "login", "client_id", "scope", "env", "budget_per_day", "budget_per_month", "reads", "client_secret", "sign_in_params", "redirect_port", "own", "start_seconds" };
         var seen: [keys.len]bool = @splat(false);
         while (i < ls.len and std.mem.eql(u8, ls[i].section, name)) : (i += 1) {
             const l = ls[i];
@@ -485,7 +503,6 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
                     const var_name = std.mem.trim(u8, l.value[0..eq], " \t");
                     const value = std.mem.trim(u8, l.value[eq + 1 ..], " \t");
                     if (!validEnv(var_name) or value.len == 0) return error.BadConfig;
-                    if (secretLike(var_name)) return error.SecretEnv;
                     try env_vars.append(arena, .{ .name = var_name, .value = value });
                 },
                 3 => cfg.amount = try parseAmount(arena, l.value),
@@ -510,6 +527,11 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
                     cfg.redirect_port = p;
                 },
                 19 => cfg.own = if (std.mem.eql(u8, l.value, "yes")) true else if (std.mem.eql(u8, l.value, "no")) false else return error.BadConfig,
+                20 => {
+                    const n = std.fmt.parseInt(u32, l.value, 10) catch return error.BadStartSeconds;
+                    if (n == 0 or n > 600) return error.BadStartSeconds;
+                    cfg.start_seconds = n;
+                },
                 else => unreachable,
             }
         }
@@ -683,7 +705,17 @@ pub const Tool = struct {
     /// no allow rule lifts the question, whatever mcp.ini lists.
     asks: bool = false,
 };
-pub const Result = struct { text: []const u8, is_error: bool };
+pub const Result = struct {
+    text: []const u8,
+    is_error: bool,
+    /// The pictures among its content (said in `text` as "[image]"), up
+    /// to `max_images_bytes` in all; one past that is said, not kept.
+    images: []const model.Image = &.{},
+};
+
+/// Most bytes of pictures one call passes on to the model (as sent:
+/// base64), about 5 MB of picture.
+pub const max_images_bytes = 7 << 20;
 
 /// The end of a server's stderr, for saying why it failed to start.
 pub const Diag = struct {
@@ -754,19 +786,27 @@ pub const Server = struct {
     /// reader starts.
     updated: ?Updated = null,
 
-    /// One call at a time.
+    /// A server at a url: one request at a time (its one connection,
+    /// mcp_http's `post_mutex`), waited for within the call's own time. A
+    /// program's calls go at the same time: each answer is matched to its
+    /// request by id (`pending`).
     call_mutex: Io.Mutex = .init,
     /// Lines written to stdin, by callers and the reader (answers to pings).
     write_mutex: Io.Mutex = .init,
-    /// Guards want, got and the stderr tail.
+    /// Guards next_id, pending, fresh_tools and the stderr tail.
     state_mutex: Io.Mutex = .init,
     next_id: u64 = 1,
-    /// The id being waited for; 0 when none.
-    want: u64 = 0,
-    /// Its response line (gpa), once it came.
-    got: ?[]u8 = null,
+    /// The ids being waited for, each with its response line (gpa) once
+    /// it came; an answer to an id not here (given up, or never asked) is
+    /// dropped.
+    pending: std.AutoHashMapUnmanaged(u64, ?[]u8) = .empty,
     err_tail: [2048]u8 = undefined,
     err_len: usize = 0,
+    /// The server said its tools changed (`notifications/tools/list_changed`):
+    /// `refreshTools` lists them again.
+    list_changed: std.atomic.Value(bool) = .init(false),
+    /// The list `refreshTools` read, until `takeFreshTools` takes it.
+    fresh_tools: ?[]Tool = null,
 
     /// stdout closed: the server is gone.
     eof: std.atomic.Value(bool) = .init(false),
@@ -937,6 +977,7 @@ pub const Server = struct {
             .updated = opts.updated,
             .backoff_ms = opts.stream_backoff_ms,
         });
+        s.remote.?.list_changed = &s.list_changed;
         var never: std.atomic.Value(bool) = .init(false);
         // a failure said: of its kind (the start's note says the rest)
         s.handshake(tmp, opts.stop orelse &never, deadline) catch |e| return if (e == error.Said) s.remote.?.failure() else e;
@@ -951,7 +992,6 @@ pub const Server = struct {
 
     /// initialize, notifications/initialized and tools/list.
     fn handshake(s: *Server, tmp: std.mem.Allocator, stop: *std.atomic.Value(bool), deadline: i128) !void {
-        const a = s.arena_state.allocator();
         const init_raw = try s.request(tmp, "initialize", "{\"protocolVersion\":\"" ++ protocol_version ++ "\",\"capabilities\":{},\"clientInfo\":{\"name\":\"harness\",\"version\":\"" ++ @import("build_options").version ++ "\"}}", stop, deadline);
         const init_v = jv.parse(tmp, init_raw) orelse return error.BadResponse;
         if (jv.get(init_v, "result") == null) return error.InitFailed;
@@ -961,6 +1001,12 @@ pub const Server = struct {
         else
             try s.send(tmp, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
 
+        s.tool_list = try s.listTools(tmp, stop, deadline);
+    }
+
+    /// tools/list, every page (at most `max_tools`), in the server's arena.
+    fn listTools(s: *Server, tmp: std.mem.Allocator, stop: *std.atomic.Value(bool), deadline: i128) ![]Tool {
+        const a = s.arena_state.allocator();
         var list: std.ArrayList(Tool) = .empty;
         var cursor: ?[]const u8 = null;
         var pages: u32 = 0;
@@ -996,7 +1042,32 @@ pub const Server = struct {
             if (next.len == 0) break;
             cursor = next;
         }
-        s.tool_list = list.items;
+        return list.items;
+    }
+
+    /// After `notifications/tools/list_changed`: tools/list again, kept for
+    /// `takeFreshTools` (the list in use changes only there). Runs on one
+    /// thread at a time (the core's keeper).
+    pub fn refreshTools(s: *Server, stop: *std.atomic.Value(bool), timeout_ms: u32) !void {
+        if (s.inside != null) return;
+        s.list_changed.store(false, .release);
+        var tmp_state = std.heap.ArenaAllocator.init(s.gpa);
+        defer tmp_state.deinit();
+        const list = try s.listTools(tmp_state.allocator(), stop, nowNs(s.io) + @as(i128, timeout_ms) * std.time.ns_per_ms);
+        s.state_mutex.lockUncancelable(s.io);
+        defer s.state_mutex.unlock(s.io);
+        s.fresh_tools = list;
+    }
+
+    /// The list `refreshTools` read, once; null when there is none new.
+    /// It becomes the server's list (call where the list is read).
+    pub fn takeFreshTools(s: *Server) ?[]const Tool {
+        s.state_mutex.lockUncancelable(s.io);
+        defer s.state_mutex.unlock(s.io);
+        const got = s.fresh_tools orelse return null;
+        s.fresh_tools = null;
+        s.tool_list = got;
+        return got;
     }
 
     pub fn tools(s: *const Server) []const Tool {
@@ -1004,7 +1075,8 @@ pub const Server = struct {
     }
 
     /// tools/call. The text of all `text` content items joined by "\n"
-    /// (others as "[image]", "[resource uri]" …), capped at `max_bytes`;
+    /// (others as "[image]", "[resource uri]" …), capped at `max_bytes`,
+    /// and the pictures (`Result.images`);
     /// is_error from `isError` or a JSON-RPC error. error.Stopped when
     /// `stop` becomes true, error.Timeout after `timeout_ms`,
     /// error.ServerExited when it goes away meanwhile.
@@ -1025,8 +1097,8 @@ pub const Server = struct {
 
         // the time counts from now, a wait for another call included
         const deadline = nowNs(s.io) + @as(i128, timeout_ms) * std.time.ns_per_ms;
-        try s.lockCall(stop, deadline);
-        defer s.call_mutex.unlock(s.io);
+        const held = try s.lockCall(stop, deadline);
+        defer if (held) s.call_mutex.unlock(s.io);
         const raw = s.request(arena, "tools/call", params.items, stop, deadline) catch |e| return s.said(arena, e, max_bytes);
         const v = jv.parse(arena, raw) orelse return error.BadResponse;
         if (jv.get(v, "error")) |e| {
@@ -1036,11 +1108,26 @@ pub const Server = struct {
         }
         const result = jv.get(v, "result") orelse return error.BadResponse;
         var out: std.ArrayList(u8) = .empty;
+        var images: std.ArrayList(model.Image) = .empty;
+        var image_bytes: usize = 0;
         for (jv.arr(jv.get(result, "content")) orelse &.{}) |item| {
             if (out.items.len > 0) try out.append(arena, '\n');
             const kind = jv.str(jv.get(item, "type")) orelse "unknown";
             if (std.mem.eql(u8, kind, "text")) {
                 try out.appendSlice(arena, jv.str(jv.get(item, "text")) orelse "");
+            } else if (std.mem.eql(u8, kind, "image")) {
+                // passed on as a picture when the model APIs take its kind
+                // and it fits; else said, as before
+                const mime = jv.str(jv.get(item, "mimeType")) orelse "";
+                const data = jv.str(jv.get(item, "data")) orelse "";
+                const fits = image_bytes + data.len <= max_images_bytes;
+                if (data.len > 0 and model.imageTypeOk(mime) and fits and base64Ok(data)) {
+                    image_bytes += data.len;
+                    try images.append(arena, .{ .mime = try arena.dupe(u8, mime), .data = try arena.dupe(u8, data) });
+                    try out.appendSlice(arena, "[image]");
+                } else if (data.len > 0 and model.imageTypeOk(mime) and !fits) {
+                    try out.print(arena, "[image {s}, {d} KB: too big to pass on]", .{ mime, data.len / 4 * 3 / 1024 });
+                } else try out.appendSlice(arena, "[image]");
             } else if (std.mem.eql(u8, kind, "resource")) {
                 try out.print(arena, "[resource {s}]", .{jv.str(jv.at(item, &.{ "resource", "uri" })) orelse ""});
             } else if (std.mem.eql(u8, kind, "resource_link")) {
@@ -1052,18 +1139,21 @@ pub const Server = struct {
         if (out.items.len == 0) {
             if (jv.get(result, "structuredContent")) |sc| try out.appendSlice(arena, try std.json.Stringify.valueAlloc(arena, sc, .{}));
         }
-        return .{ .text = cap(arena, try s.masked(arena, out.items), max_bytes), .is_error = jv.boolean(jv.get(result, "isError")) orelse false };
+        return .{ .text = cap(arena, try s.masked(arena, out.items), max_bytes), .is_error = jv.boolean(jv.get(result, "isError")) orelse false, .images = images.items };
     }
 
-    /// Takes `call_mutex` by `deadline`: a call waiting for another to end
-    /// gets no more time than its own (error.Timeout), and a stop ends the
-    /// wait at once (error.Stopped).
-    fn lockCall(s: *Server, stop: *std.atomic.Value(bool), deadline: i128) !void {
+    /// A server at a url: takes `call_mutex` by `deadline`, so a call
+    /// waiting for another to end gets no more time than its own
+    /// (error.Timeout), and a stop ends the wait at once (error.Stopped).
+    /// True when it was taken; a program's calls don't wait (false).
+    fn lockCall(s: *Server, stop: *std.atomic.Value(bool), deadline: i128) !bool {
+        if (s.remote == null) return false;
         while (!s.call_mutex.tryLock()) {
             if (stop.load(.acquire)) return error.Stopped;
             if (nowNs(s.io) >= deadline) return error.Timeout;
             s.io.sleep(.fromMilliseconds(10), .awake) catch {};
         }
+        return true;
     }
 
     /// A failure a server at a url said, as the call's error; other
@@ -1091,8 +1181,8 @@ pub const Server = struct {
         try params.append(arena, '}');
         // the time counts from now, a wait for another call included
         const deadline = nowNs(s.io) + @as(i128, timeout_ms) * std.time.ns_per_ms;
-        try s.lockCall(stop, deadline);
-        defer s.call_mutex.unlock(s.io);
+        const held = try s.lockCall(stop, deadline);
+        defer if (held) s.call_mutex.unlock(s.io);
         const raw = s.request(arena, "resources/read", params.items, stop, deadline) catch |e| return s.said(arena, e, max_bytes);
         const v = jv.parse(arena, raw) orelse return error.BadResponse;
         if (jv.get(v, "error")) |e| {
@@ -1118,8 +1208,8 @@ pub const Server = struct {
         try params.append(arena, '}');
         // the time counts from now, a wait for another call included
         const deadline = nowNs(s.io) + @as(i128, timeout_ms) * std.time.ns_per_ms;
-        try s.lockCall(stop, deadline);
-        defer s.call_mutex.unlock(s.io);
+        const held = try s.lockCall(stop, deadline);
+        defer if (held) s.call_mutex.unlock(s.io);
         const raw = s.request(arena, "resources/subscribe", params.items, stop, deadline) catch |e| return if (e == error.Said) error.Refused else e;
         const v = jv.parse(arena, raw) orelse return error.BadResponse;
         if (jv.get(v, "error") != null) return error.Refused;
@@ -1214,7 +1304,9 @@ pub const Server = struct {
     fn free(s: *Server) void {
         if (s.remote) |r| r.destroy();
         s.job.close();
-        if (s.got) |g| s.gpa.free(g);
+        var it = s.pending.valueIterator();
+        while (it.next()) |v| if (v.*) |g| s.gpa.free(g);
+        s.pending.deinit(s.gpa);
         s.arena_state.deinit();
         s.gpa.destroy(s);
     }
@@ -1227,15 +1319,14 @@ pub const Server = struct {
         s.state_mutex.lockUncancelable(s.io);
         const id = s.next_id;
         s.next_id += 1;
-        s.want = id;
-        if (s.got) |g| s.gpa.free(g);
-        s.got = null;
+        s.pending.put(s.gpa, id, null) catch |e| {
+            s.state_mutex.unlock(s.io);
+            return e;
+        };
         s.state_mutex.unlock(s.io);
         defer {
             s.state_mutex.lockUncancelable(s.io);
-            s.want = 0;
-            if (s.got) |g| s.gpa.free(g);
-            s.got = null;
+            if (s.pending.fetchRemove(id)) |kv| if (kv.value) |g| s.gpa.free(g);
             s.state_mutex.unlock(s.io);
         }
         try s.send(arena, try std.fmt.allocPrint(arena, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"{s}\",\"params\":{s}}}", .{ id, method, params_json }));
@@ -1243,10 +1334,10 @@ pub const Server = struct {
             // eof first: a response that came before it is still taken
             const gone = s.eof.load(.acquire);
             s.state_mutex.lockUncancelable(s.io);
-            if (s.got) |g| {
+            if (s.pending.get(id)) |slot| if (slot) |g| {
                 defer s.state_mutex.unlock(s.io);
                 return arena.dupe(u8, g);
-            }
+            };
             s.state_mutex.unlock(s.io);
             if (gone) return error.ServerExited;
             if (stop.load(.acquire)) {
@@ -1324,6 +1415,7 @@ pub const Server = struct {
             // resource that changed is passed on)
             const idv = jv.get(v, "id") orelse {
                 if (std.mem.eql(u8, method, "notifications/resources/updated")) if (s.updated) |u| if (jv.str(jv.at(v, &.{ "params", "uri" }))) |uri| u.f(u.ctx, s.name, uri);
+                if (std.mem.eql(u8, method, "notifications/tools/list_changed")) s.list_changed.store(true, .release);
                 return;
             };
             const id_json = std.json.Stringify.valueAlloc(a, idv, .{}) catch return;
@@ -1335,10 +1427,14 @@ pub const Server = struct {
             return;
         }
         const id = jv.int(jv.get(v, "id")) orelse return;
+        if (id <= 0) return;
         if (jv.get(v, "result") == null and jv.get(v, "error") == null) return;
         s.state_mutex.lockUncancelable(s.io);
         defer s.state_mutex.unlock(s.io);
-        if (s.want != 0 and id == s.want and s.got == null) s.got = s.gpa.dupe(u8, text) catch null;
+        // the request waiting for it, if any still is
+        if (s.pending.getPtr(@intCast(id))) |slot| if (slot.* == null) {
+            slot.* = s.gpa.dupe(u8, text) catch null;
+        };
     }
 
     fn readErr(s: *Server) void {
@@ -1362,6 +1458,17 @@ pub const Server = struct {
         }
     }
 };
+
+/// Base64 as the model APIs take it: its letters, padding at the end only.
+fn base64Ok(data: []const u8) bool {
+    if (data.len % 4 != 0) return false;
+    for (data, 0..) |c, i| {
+        if (std.ascii.isAlphanumeric(c) or c == '+' or c == '/') continue;
+        if (c == '=' and i + 2 >= data.len) continue;
+        return false;
+    }
+    return true;
+}
 
 /// Names a model API accepts as (part of) a tool name.
 fn validToolName(name: []const u8) bool {
@@ -1994,6 +2101,84 @@ test "a_call_waiting_for_another_gets_no_more_than_its_own_time" {
     }
 }
 
+const Apart = struct {
+    f: *Fx,
+    s: *Server,
+    got: ?Result = null,
+
+    fn run(p: *Apart) void {
+        var arena: std.heap.ArenaAllocator = .init(t.allocator);
+        defer arena.deinit();
+        var never: std.atomic.Value(bool) = .init(false);
+        const r = p.s.call(arena.allocator(), "sleep", "{\"ms\":1500,\"apart\":true}", &never, 10000, 4096) catch return;
+        p.got = .{ .text = p.f.a().dupe(u8, r.text) catch return, .is_error = r.is_error };
+    }
+};
+
+test "a_programs_calls_go_at_once_each_answer_to_its_own_call" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const s = try f.start();
+    defer s.deinit();
+    var p: Apart = .{ .f = &f, .s = s };
+    const th = try std.Thread.spawn(.{}, Apart.run, .{&p});
+    t.io.sleep(.fromMilliseconds(150), .awake) catch {};
+    // the long call is still waiting: this one isn't held behind it
+    const t0 = nowMs();
+    try t.expectEqualStrings("mine", (try f.call(s, "echo", "{\"text\":\"mine\"}", 5000)).text);
+    const took = nowMs() - t0;
+    th.join();
+    if (took >= 1000) {
+        std.debug.print("the second call took {d} ms: it waited for the first\n", .{took});
+        return error.TestUnexpectedResult;
+    }
+    try t.expectEqualStrings("slept apart", p.got.?.text);
+}
+
+test "a_server_that_says_its_tools_changed_is_listed_again" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const s = try f.start();
+    defer s.deinit();
+    try t.expectEqual(3, s.tools().len);
+    try t.expect(s.takeFreshTools() == null);
+    try t.expectEqualStrings("more", (try f.call(s, "echo", "{\"text\":\"more\"}", 5000)).text);
+    // the notification came before the answer
+    try t.expect(s.list_changed.load(.acquire));
+    try s.refreshTools(&f.stop, 5000);
+    try t.expect(!s.list_changed.load(.acquire));
+    // the list in use changes only when it is taken
+    try t.expectEqual(3, s.tools().len);
+    const fresh = s.takeFreshTools().?;
+    try t.expectEqual(4, fresh.len);
+    try t.expectEqualStrings("shout", s.tools()[3].name);
+    try t.expect(s.tools()[3].read_only);
+    try t.expect(s.takeFreshTools() == null);
+}
+
+test "pictures_are_passed_on_up_to_their_cap" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const s = try f.start();
+    defer s.deinit();
+    const r = try f.call(s, "echo", "{\"text\":\"picture\"}", 5000);
+    try t.expectEqualStrings("a dot\n[image]", r.text);
+    try t.expectEqual(1, r.images.len);
+    try t.expectEqualStrings("image/png", r.images[0].mime);
+    try t.expectEqualStrings(@import("fake_mcp.zig").dot_png, r.images[0].data);
+    // one too big is said, not passed on
+    const big = try f.call(s, "echo", "{\"text\":\"big picture\"}", 10000);
+    try t.expectEqualStrings("[image image/jpeg, 6144 KB: too big to pass on]", big.text);
+    try t.expectEqual(0, big.images.len);
+    // one that isn't base64 is said as before
+    try t.expect(!base64Ok("AAA"));
+    try t.expect(!base64Ok("A=AA"));
+    try t.expect(base64Ok("AA=="));
+}
+
 test "after_a_timeout_the_next_call_gets_its_own_answer" {
     var f: Fx = undefined;
     try f.init();
@@ -2248,11 +2433,12 @@ test "env_lines_give_a_program_plain_values" {
     try t.expectEqualStrings("info", servers[0].env[0].value);
     try t.expectEqualStrings("REGION", servers[0].env[1].name);
     try t.expectEqualStrings("eu=west", servers[0].env[1].value);
-    // a name that says it holds a secret goes to secret =
+    // a name that says it may hold a secret reads, and is pointed out
+    try t.expectEqualStrings("", try envWarnings(a, servers[0]));
     for ([_][]const u8{ "GITHUB_TOKEN", "api_key", "MY_SECRET", "DB_PASSWORD", "AUTH_HEADER" }) |name| {
-        try t.expectError(error.SecretEnv, parseConfig(a, try std.fmt.allocPrint(a, "[a]\ncommand = x\nenv = {s}=v\n", .{name})));
+        const got = try parseConfig(a, try std.fmt.allocPrint(a, "[a]\ncommand = x\nenv = {s}=v\n", .{name}));
+        try t.expectEqualStrings(try std.fmt.allocPrint(a, "a: env {s} looks like it holds a secret; if it does, store it (harness secret add NAME) and give it with secret = {s}:NAME\n", .{ name, name }), try envWarnings(a, got[0]));
     }
-    try t.expect(std.mem.indexOf(u8, configReason(error.SecretEnv).?, "secret =") != null);
     // a program's, not a server at a url's (either way round)
     try t.expectError(error.EnvWithUrl, parseConfig(a, "[a]\nurl = https://x.example/mcp\nenv = A=b\n"));
     try t.expectError(error.EnvWithUrl, parseConfig(a, "[a]\nenv = A=b\nurl = https://x.example/mcp\n"));

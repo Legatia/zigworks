@@ -255,6 +255,12 @@ pub const Conversation = struct {
     /// The model API refused a request that carried the model's thinking
     /// back and took it without: none is sent back from then on.
     no_thinking: bool = false,
+    /// The model API refused a request that carried pictures from tools
+    /// and took it without: none is sent from then on.
+    no_images: bool = false,
+    /// The MCP tools `find_tools` found in it (their model names, gpa's;
+    /// oldest first, at most `max_found`): offered in its later requests.
+    found: std.ArrayList([]u8) = .empty,
     /// The input tokens the model API counted for this conversation's last
     /// request (cached ones too); 0: not known (none yet, or compacted
     /// since).
@@ -295,6 +301,8 @@ pub const Conversation = struct {
     }
 
     pub fn deinit(c: *Conversation) void {
+        for (c.found.items) |n| c.gpa.free(n);
+        c.found.deinit(c.gpa);
         if (c.file) |f| c.gpa.free(f);
         if (c.summary) |sm| c.gpa.free(sm);
         for (c.summary_outside.items) |n| c.gpa.free(n);
@@ -826,6 +834,9 @@ pub const Run = struct {
     deadline_s: i64 = 0,
     /// Tools of the MCP servers that are running.
     mcp: []const McpTool = &.{},
+    /// The MCP tools its conversation found with `find_tools` (set for
+    /// the turn); null: none kept.
+    found: ?*std.ArrayList([]u8) = null,
     money: config.Config.Money = .{},
     /// An outside agent's call (`client:NAME`) may move money: its
     /// section's `money = on`.
@@ -1259,12 +1270,13 @@ const send_def: model.ToolDef = .{
     \\{"type":"object","properties":{"to":{"type":"string","description":"a conversation's name; default: this one"},"text":{"type":"string"},"files":{"type":"array","maxItems":4,"items":{"type":"string"},"description":"workspace files, sent as documents (up to 20 MB each)"},"buttons":{"type":"array","maxItems":4,"items":{"type":"string"},"description":"quick replies the owner can press, up to 32 bytes each (not where others read)"},"final":{"type":"boolean","description":"this is your reply: the turn ends with it"}},"required":["text"]}
     ,
 };
-/// shell where folders.ini has a section: it may start in a folder of the
-/// workspace, where `run` is checked and the folder's `vars` apply.
+/// shell where folders.ini has a section or skills may be loaded: it may
+/// start in a folder of the workspace, where `run` is checked and the
+/// folder's `vars` apply, or in a skill's folder.
 const shell_dir_def: model.ToolDef = .{
     .name = "shell",
-    .description = "Run a shell command in the workspace folder, or in `dir`, a folder inside it. Returns the exit code and output." ++ tools.shell_words,
-    .schema_json = "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"},\"dir\":{\"type\":\"string\",\"description\":\"a folder in the workspace to start in; default the workspace\"}},\"required\":[\"command\"]}",
+    .description = "Run a shell command in the workspace folder, or in `dir`, a folder inside it or a skill's folder. Returns the exit code and output." ++ tools.shell_words,
+    .schema_json = "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"},\"dir\":{\"type\":\"string\",\"description\":\"a folder in the workspace, or a skill's folder (its base directory), to start in; default the workspace\"}},\"required\":[\"command\"]}",
 };
 
 /// What a run needs to run commands in environments.
@@ -1509,17 +1521,17 @@ const app_save_def: model.ToolDef = .{
 /// where this run's commands run, and which others `env` may name.
 fn shellDef(r: *const Run, a: std.mem.Allocator) !model.ToolDef {
     const list = r.envs.list;
-    const with_dir = r.gate.folders != null;
+    const with_dir = r.gate.folders != null or (r.skills_dir.len > 0 and r.allows(.skill));
     if (list.envs.len == 0) return if (with_dir) shell_dir_def else tools.defs()[0];
     const pk = r.picked();
     var d: std.ArrayList(u8) = .empty;
-    try d.appendSlice(a, if (with_dir) "Run a shell command in the workspace folder, or in `dir`, a folder inside it. Returns the exit code and output." else "Run a shell command in the workspace folder. Returns the exit code and output.");
+    try d.appendSlice(a, if (with_dir) "Run a shell command in the workspace folder, or in `dir`, a folder inside it or a skill's folder. Returns the exit code and output." else "Run a shell command in the workspace folder. Returns the exit code and output.");
     try d.appendSlice(a, tools.shell_words);
     if (copyEnvOf(r) != null) try d.appendSlice(a, " This run works in its own copy of the workspace: the files it reads and writes are the copy's (give paths inside the workspace, not absolute ones), and the owner applies or drops its changes when it ends.");
     try d.print(a, " Commands run in {s}", .{try envLine(a, list, pk.name)});
     var s: std.ArrayList(u8) = .empty;
     try s.appendSlice(a, "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}");
-    if (with_dir) try s.appendSlice(a, ",\"dir\":{\"type\":\"string\",\"description\":\"a folder in the workspace to start in; default the workspace\"}");
+    if (with_dir) try s.appendSlice(a, ",\"dir\":{\"type\":\"string\",\"description\":\"a folder in the workspace, or a skill's folder (its base directory), to start in; default the workspace\"}");
     // the others `env` may name: not the host for a run nobody watches
     var others: std.ArrayList(u8) = .empty;
     var n: usize = 0;
@@ -1727,8 +1739,123 @@ pub fn toolDefs(r: *const Run, arena: std.mem.Allocator) ![]const model.ToolDef 
     if (r.allows(.env_save)) try out.append(arena, env_save_def);
     if (r.allows(.app_draft)) try out.append(arena, app_draft_def);
     if (r.allows(.app_save)) try out.append(arena, app_save_def);
-    for (r.mcp) |*m| if (r.allowsMcp(m)) try out.append(arena, m.def);
+    var offered: std.ArrayList(*const McpTool) = .empty;
+    for (r.mcp) |*m| if (r.allowsMcp(m)) try offered.append(arena, m);
+    const room = max_request_tools -| out.items.len;
+    if (offered.items.len <= r.limits.mcp_tools_inline and offered.items.len <= room) {
+        for (offered.items) |m| try out.append(arena, m.def);
+        return out.items;
+    }
+    // too many to send whole each time: find_tools, and the ones the
+    // conversation found (the newest when they don't all fit), after the
+    // rest so what comes before stays the same
+    if (room == 0) return out.items;
+    try out.append(arena, try findToolsDef(arena, offered.items));
+    const found = if (r.found) |l| l.items else &.{};
+    var kept: usize = 0;
+    var from = found.len;
+    while (from > 0 and kept < room - 1) {
+        from -= 1;
+        for (offered.items) |m| if (std.mem.eql(u8, m.def.name, found[from])) {
+            kept += 1;
+            break;
+        };
+    }
+    for (found[from..]) |name| for (offered.items) |m| if (std.mem.eql(u8, m.def.name, name)) {
+        try out.append(arena, m.def);
+        break;
+    };
     return out.items;
+}
+
+/// Most tools one request carries: OpenAI's format takes no more than 128.
+pub const max_request_tools = 128;
+
+pub const find_tools_name = "find_tools";
+
+/// Most tools one `find_tools` call gives.
+const find_max = 10;
+
+/// Most tools a conversation keeps as found.
+const max_found = 100;
+
+/// `find_tools` over `offered`, its servers named.
+fn findToolsDef(a: std.mem.Allocator, offered: []const *const McpTool) !model.ToolDef {
+    var d: std.ArrayList(u8) = .empty;
+    try d.print(a, "Find tools of the connected MCP servers by what they do ({d} tools, too many to list here:", .{offered.len});
+    var i: usize = 0;
+    while (i < offered.len) {
+        const srv = offered[i].server.name;
+        var n: usize = 0;
+        while (i < offered.len and std.mem.eql(u8, offered[i].server.name, srv)) : (i += 1) n += 1;
+        try d.print(a, " {s} {d},", .{ srv, n });
+    }
+    d.items.len -= 1;
+    try d.appendSlice(a, "). Give a few words, or a server's name; returns up to 10 matching tools with their inputs. The tools found can be called from the next step on.");
+    return .{ .name = find_tools_name, .description = d.items, .schema_json = "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"words for what the tool should do, or a server's name\"}},\"required\":[\"query\"]}" };
+}
+
+/// Whether `find_tools` is offered to this run (its MCP tools are past
+/// what is sent whole).
+fn findsTools(r: *const Run, a: std.mem.Allocator) !bool {
+    for (try toolDefs(r, a)) |d| if (std.mem.eql(u8, d.name, find_tools_name)) return true;
+    return false;
+}
+
+/// `find_tools`: the MCP tools this run may use whose name, server or
+/// description has the query's words, best first, with their inputs;
+/// kept in the conversation as found.
+fn findTools(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output {
+    const query = jv.str(jv.get(jv.parse(a, input_json), "query")) orelse return .{ .text = "find_tools needs query: a few words for what the tool should do", .is_error = true };
+    var words: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.tokenizeAny(u8, query, " \t\r\n,.;:/_-");
+    while (it.next()) |w| if (w.len > 1) try words.append(a, try std.ascii.allocLowerString(a, w));
+    const Hit = struct { m: *const McpTool, score: u32 };
+    var hits: std.ArrayList(Hit) = .empty;
+    for (r.mcp) |*m| {
+        if (!r.allowsMcp(m)) continue;
+        const name = try std.ascii.allocLowerString(a, m.tool);
+        const srv = try std.ascii.allocLowerString(a, m.server.name);
+        const desc = try std.ascii.allocLowerString(a, m.def.description);
+        var score: u32 = 0;
+        for (words.items) |w| {
+            if (std.mem.eql(u8, w, name) or std.mem.eql(u8, w, try std.ascii.allocLowerString(a, m.def.name))) score += 10;
+            if (std.mem.indexOf(u8, name, w) != null) score += 3;
+            if (std.mem.eql(u8, w, srv)) score += 2;
+            if (std.mem.indexOf(u8, desc, w) != null) score += 1;
+        }
+        if (score > 0) try hits.append(a, .{ .m = m, .score = score });
+    }
+    std.mem.sort(Hit, hits.items, {}, struct {
+        fn more(_: void, x: Hit, y: Hit) bool {
+            return x.score > y.score;
+        }
+    }.more);
+    var out: std.ArrayList(u8) = .empty;
+    if (hits.items.len == 0) {
+        try out.print(a, "No tool matches \"{s}\". Other words, or a server's name, may.", .{util.cut(query, 100)});
+    } else {
+        const n = @min(hits.items.len, find_max);
+        try out.print(a, "{d} of {d} matching tools (callable from the next step on):", .{ n, hits.items.len });
+        for (hits.items[0..n]) |h| {
+            try out.print(a, "\n\n{s}: {s}\ninput: {s}", .{ h.m.def.name, h.m.def.description, h.m.def.schema_json });
+            try keepFound(r, h.m.def.name);
+        }
+    }
+    try r.logRun(.tool, r.isPrivate(), .{ .tool = find_tools_name, .arg = query, .found = @min(hits.items.len, find_max) });
+    return .{ .text = out.items };
+}
+
+/// `name` among the conversation's found tools, as its newest.
+fn keepFound(r: *Run, name: []const u8) !void {
+    const list = r.found orelse return;
+    for (list.items, 0..) |n, i| if (std.mem.eql(u8, n, name)) {
+        const x = list.orderedRemove(i);
+        try list.append(r.gpa, x);
+        return;
+    };
+    if (list.items.len >= max_found) r.gpa.free(list.orderedRemove(0));
+    try list.append(r.gpa, try r.gpa.dupe(u8, name));
 }
 
 /// A calendar's change to the owner's own events (calmcp's names): no
@@ -2329,6 +2456,29 @@ pub const Routing = struct {
 
 /// A request's size, as the router estimates it: its instructions, its
 /// messages and its tool definitions.
+/// The pictures one call gave.
+const Pictures = struct { id: []const u8, images: []const model.Image };
+
+/// `msgs` with each tool result that gave pictures in this turn carrying them.
+fn withPictures(a: std.mem.Allocator, msgs: []const model.Message, pictures: []const Pictures) ![]const model.Message {
+    const out = try a.dupe(model.Message, msgs);
+    for (out) |*m| {
+        if (m.role != .user) continue;
+        var blocks: ?[]model.Block = null;
+        for (m.blocks, 0..) |b, i| {
+            if (b != .tool_result) continue;
+            for (pictures) |p| if (std.mem.eql(u8, p.id, b.tool_result.id)) {
+                if (blocks == null) blocks = try a.dupe(model.Block, m.blocks);
+                var tr = b.tool_result;
+                tr.images = p.images;
+                blocks.?[i] = .{ .tool_result = tr };
+            };
+        }
+        if (blocks) |bs| m.blocks = bs;
+    }
+    return out;
+}
+
 fn requestBytes(stable: []const u8, msgs: []const model.Message, defs: []const model.ToolDef) usize {
     var n: usize = stable.len;
     for (msgs) |m| for (m.blocks) |b| {
@@ -2839,6 +2989,10 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8, from_owner: bool
         r.keeper_asked = null;
     };
 
+    // the tools its conversation found are offered again
+    const found_before = r.found;
+    r.found = &conv.found;
+    defer r.found = found_before;
     const tn = try conv.begin();
     // a turn that fails half way could leave a tool call without its result,
     // which the model API refuses from then on: drop it whole
@@ -2899,7 +3053,12 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8, from_owner: bool
     // room was made once in this turn for a request too long (no more:
     // a second refusal ends the turn as any refusal does)
     var room_made = false;
-    const defs = try toolDefs(r, a);
+    var defs = try toolDefs(r, a);
+    // the pictures tools gave in this turn, by call: sent with their
+    // results in this turn's requests only (the conversation keeps the text)
+    var pictures: std.ArrayList(Pictures) = .empty;
+    // a request is being sent again without them
+    var without_images = false;
     while (true) {
         if (r.env.stop.load(.acquire)) {
             result.stopped = true;
@@ -2924,7 +3083,10 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8, from_owner: bool
             break;
         }
         result.steps += 1;
-        const msgs = try conv.messagesFor(a, leave_private);
+        const msgs = if (pictures.items.len > 0 and !conv.no_images)
+            try withPictures(a, try conv.messagesFor(a, leave_private), pictures.items)
+        else
+            try conv.messagesFor(a, leave_private);
         // estimated past the model's window (about 4 bytes a token): room
         // is made before it is sent, not after the provider refuses it
         if (!room_made and r.limits.context_tokens > 0 and requestBytes(system.stable, msgs, defs) / 4 > r.limits.context_tokens) {
@@ -2993,8 +3155,18 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8, from_owner: bool
                 result.steps -= 1;
                 continue;
             }
+            // refused with pictures in it (a model that takes none): once
+            // more without; if that goes through, none from then on
+            if (e == error.Rejected and !conv.no_images and pictures.items.len > 0) {
+                try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .detail = r.client.lastError(), .event = "sent again without the pictures tools gave" });
+                conv.no_images = true;
+                without_images = true;
+                result.steps -= 1;
+                continue;
+            }
             // refused without it too: the thinking was not why
             if (without_thinking) conv.no_thinking = false;
+            if (without_images) conv.no_images = false;
             // the same words for every provider, naming it
             const why: []const u8 = switch (e) {
                 // kept, every later request would carry it and be refused too
@@ -3011,6 +3183,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8, from_owner: bool
             break;
         };
         without_thinking = false;
+        without_images = false;
         used_tokens += reply.input_tokens + reply.cache_read_tokens + reply.cache_write_tokens;
         // the context as the API measured it: compacted after the turn past 70%
         conv.last_input_tokens = reply.input_tokens + reply.cache_read_tokens + reply.cache_write_tokens;
@@ -3063,6 +3236,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8, from_owner: bool
             if (early) |e| if (e[bi]) |out| {
                 calls_made += 1;
                 try results.append(a, .{ .tool_result = .{ .id = u.id, .content = out.text, .is_error = out.is_error } });
+                if (out.images.len > 0) try pictures.append(a, .{ .id = u.id, .images = out.images });
                 continue;
             };
             if (cut) {
@@ -3079,7 +3253,10 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8, from_owner: bool
             const out = try callTool(r, a, u.name, u.input_json);
             calls_made += 1;
             try results.append(a, .{ .tool_result = .{ .id = u.id, .content = out.text, .is_error = out.is_error } });
+            if (out.images.len > 0) try pictures.append(a, .{ .id = u.id, .images = out.images });
             if (r.posted_final) ended = true;
+            // tools found: offered from the next step on
+            if (std.mem.eql(u8, u.name, find_tools_name)) defs = try toolDefs(r, a);
         }
         if (results.items.len == 0) break;
         try keep(tn, .{ .role = .user, .blocks = results.items });
@@ -3218,7 +3395,9 @@ fn readsAtOnce(r: *Run, a: std.mem.Allocator, blocks: []const model.Block) !?[]?
     for (picked.items, bs) |i, *b| {
         defer b.arena.deinit();
         for (b.marks.list.items) |n| r.mark(n);
-        out[i] = .{ .text = try a.dupe(u8, b.out.text), .is_error = b.out.is_error };
+        const images = try a.alloc(model.Image, b.out.images.len);
+        for (images, b.out.images) |*o, im| o.* = .{ .mime = try a.dupe(u8, im.mime), .data = try a.dupe(u8, im.data) };
+        out[i] = .{ .text = try a.dupe(u8, b.out.text), .is_error = b.out.is_error, .images = images };
     }
     return out;
 }
@@ -3262,11 +3441,16 @@ fn callTool(r: *Run, a: std.mem.Allocator, name: []const u8, input_json: []const
     const out = try callToolRaw(r, a, name, input_json);
     // the model's API refuses a request that is not UTF-8, and with it every
     // later one that carries this turn: a tool's bytes are made valid here
-    return .{ .text = try util.validUtf8(a, out.text), .is_error = out.is_error };
+    return .{ .text = try util.validUtf8(a, out.text), .is_error = out.is_error, .images = out.images };
 }
 
 fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []const u8) !tools.Output {
     if (r.env.stop.load(.acquire)) return .{ .text = "stopped by the owner", .is_error = true };
+    // a look at the tools' list, where it is offered: nothing to gate
+    if (std.mem.eql(u8, name, find_tools_name)) {
+        if (!try findsTools(r, a)) return refuseUnknown(r, name, raw_input, "no such tool");
+        return findTools(r, a, raw_input);
+    }
     // what to mask: as the list is now (a password made a moment ago too)
     if (r.masks) |m| r.env.secrets = try m.snapshot(a);
     var mt: ?*const McpTool = null;
@@ -3403,7 +3587,13 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
             },
         }
         const rel: ?[]const u8 = if (dir.len == 0) "" else if (gate.confined(a, r.io, r.env.workspace, dir)) |cf| cf.rel else |_| null;
-        // (outside the workspace: the gate refuses it below)
+        // a skill's folder is on this machine only: a sandbox or a remote doesn't see it
+        if (rel == null and where.env != null and gate.skillDir(a, r.io, r.skills_dir, dir) != null) {
+            const why = try std.fmt.allocPrint(a, "{s} doesn't see a skill's folder: only commands on this machine (env host) start there", .{where.name});
+            try gateLine(r, name, "deny", why, arg, dir, where.logged());
+            return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
+        }
+        // (outside the workspace and not a skill's folder: the gate refuses it below)
         if (rel) |d| {
             // none but on the host: no secret crosses into a sandbox or to a remote
             cmd_vars = try folderVars(r, a, where.name, d);
@@ -5556,7 +5746,7 @@ fn callMcp(r: *Run, a: std.mem.Allocator, m: *const McpTool, arg: []const u8, in
     const masked = try tools.mask(a, r.env.secrets, res.text[0..upto], whole);
     const shown = util.cut(masked, max);
     const text = if (whole and shown.len == masked.len) masked else try std.fmt.allocPrint(a, "{s}\n[output cut at {d} bytes of {d}]", .{ shown, max, if (whole) masked.len else res.text.len });
-    return .{ .text = text, .is_error = res.is_error };
+    return .{ .text = text, .is_error = res.is_error, .images = res.images };
 }
 
 // ---- helpers ----
@@ -7463,6 +7653,125 @@ test "mcp_tool_is_offered_and_runs_after_the_gate" {
     try t.expect(std.mem.indexOf(u8, try f.e.request(1), "\"name\":\"fake__echo\"") != null);
     try t.expect(std.mem.indexOf(u8, try f.e.request(2), "from-mcp") != null);
     try t.expectEqual(0, f.asked);
+}
+
+test "past_mcp_tools_inline_the_model_finds_tools_and_the_ones_found_stay" {
+    var f: Fix = undefined;
+    try f.init("allow mcp fake/echo *\n");
+    defer f.deinit();
+    const s = try withMcp(&f, false);
+    defer s.deinit();
+    // three tools, two sent whole at most: none is, find_tools is
+    f.run.limits.mcp_tools_inline = 2;
+    try f.e.script(1, model.toolReply("tu_1", "find_tools", "{\"query\":\"echo text\"}"));
+    try f.e.script(2, model.toolReply("tu_2", "fake__echo", "{\"text\":\"found-it\"}"));
+    try f.e.script(3, model.textReply("Echoed."));
+    const r = try f.say("echo it");
+    freeResult(&f.run, r);
+    const def = "\"name\":\"fake__echo\",\"description\"";
+    const req1 = try f.e.request(1);
+    try t.expect(std.mem.indexOf(u8, req1, "\"name\":\"find_tools\"") != null);
+    try t.expect(std.mem.indexOf(u8, req1, "(3 tools, too many to list here: fake 3)") != null);
+    try t.expect(std.mem.indexOf(u8, req1, def) == null);
+    // what it found, with its input, and from then on the tool itself
+    const req2 = try f.e.request(2);
+    try t.expect(std.mem.indexOf(u8, req2, "matching tools (callable from the next step on):") != null);
+    try t.expect(std.mem.indexOf(u8, req2, def) != null);
+    try t.expect(std.mem.indexOf(u8, req2, "\"name\":\"fake__fail\",\"description\"") == null);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(3), "found-it") != null);
+    // the gate decided the call as any (the allow rule)
+    try t.expectEqual(0, f.asked);
+    // the next turn of the conversation has it too, after find_tools
+    try f.e.script(4, model.textReply("ok"));
+    const r2 = try f.say("again?");
+    freeResult(&f.run, r2);
+    const req4 = try f.e.request(4);
+    try t.expect(std.mem.indexOf(u8, req4, def).? > std.mem.indexOf(u8, req4, "\"name\":\"find_tools\"").?);
+    // whole again under the limit
+    f.run.limits.mcp_tools_inline = 40;
+    try f.e.script(5, model.textReply("ok"));
+    const r3 = try f.say("and now?");
+    freeResult(&f.run, r3);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(5), "\"name\":\"find_tools\",\"description\"") == null);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(5), "\"name\":\"fake__fail\",\"description\"") != null);
+}
+
+test "find_tools_is_no_tool_where_it_isnt_offered_and_a_request_never_has_over_128_tools" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const s = try withMcp(&f, false);
+    defer s.deinit();
+    const a = f.e.arena.allocator();
+    try f.e.script(1, model.toolReply("tu_1", "find_tools", "{\"query\":\"echo\"}"));
+    try f.e.script(2, model.textReply("ok"));
+    const r = try f.say("find");
+    freeResult(&f.run, r);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(2), "no such tool") != null);
+    // 200 tools, whatever mcp_tools_inline says
+    const many = try a.alloc(McpTool, 200);
+    for (many, 0..) |*m, i| m.* = .{ .def = .{ .name = try std.fmt.allocPrint(a, "fake__t{d}", .{i}), .description = "d", .schema_json = "{}" }, .server = s, .tool = try std.fmt.allocPrint(a, "t{d}", .{i}), .money = false };
+    f.run.mcp = many;
+    f.run.limits.mcp_tools_inline = 1000;
+    var found: std.ArrayList([]u8) = .empty;
+    defer {
+        for (found.items) |n| t.allocator.free(n);
+        found.deinit(t.allocator);
+    }
+    f.run.found = &found;
+    defer f.run.found = null;
+    for (0..150) |i| try found.append(t.allocator, try std.fmt.allocPrint(t.allocator, "fake__t{d}", .{i}));
+    const defs = try toolDefs(&f.run, a);
+    try t.expectEqual(max_request_tools, defs.len);
+    // the newest found ones fill what is left, after find_tools
+    try t.expectEqualStrings("fake__t149", defs[defs.len - 1].name);
+    var at: usize = 0;
+    for (defs, 0..) |d, i| if (std.mem.eql(u8, d.name, find_tools_name)) {
+        at = i;
+    };
+    try t.expect(at > 0 and !std.mem.startsWith(u8, defs[at - 1].name, "fake__"));
+}
+
+test "an_mcp_picture_goes_to_the_model_in_its_turn_only" {
+    var f: Fix = undefined;
+    try f.init("allow mcp fake/echo *\n");
+    defer f.deinit();
+    const s = try withMcp(&f, false);
+    defer s.deinit();
+    try f.e.script(1, model.toolReply("tu_1", "fake__echo", "{\"text\":\"picture\"}"));
+    try f.e.script(2, model.textReply("A dot."));
+    const r = try f.say("what is it?");
+    freeResult(&f.run, r);
+    const req2 = try f.e.request(2);
+    try t.expect(std.mem.indexOf(u8, req2, "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"" ++ @import("fake_mcp.zig").dot_png ++ "\"}}") != null);
+    try t.expect(std.mem.indexOf(u8, req2, "a dot\\n[image]") != null);
+    // the next turn: the text stays, the picture doesn't
+    try f.e.script(3, model.textReply("ok"));
+    const r2 = try f.say("thanks");
+    freeResult(&f.run, r2);
+    const req3 = try f.e.request(3);
+    try t.expect(std.mem.indexOf(u8, req3, "a dot\\n[image]") != null);
+    try t.expect(std.mem.indexOf(u8, req3, "\"type\":\"image\"") == null);
+}
+
+test "a_request_refused_with_a_picture_is_sent_once_more_without" {
+    var f: Fix = undefined;
+    try f.init("allow mcp fake/echo *\n");
+    defer f.deinit();
+    const s = try withMcp(&f, false);
+    defer s.deinit();
+    try f.e.script(1, model.toolReply("tu_1", "fake__echo", "{\"text\":\"picture\"}"));
+    try f.e.script(2, "{\"status\":400}");
+    try f.e.script(3, model.textReply("Something."));
+    const r = try f.say("what is it?");
+    defer freeResult(&f.run, r);
+    try t.expectEqualStrings("Something.", r.text);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(2), "\"type\":\"image\"") != null);
+    const req3 = try f.e.request(3);
+    try t.expect(std.mem.indexOf(u8, req3, "\"type\":\"image\"") == null);
+    try t.expect(std.mem.indexOf(u8, req3, "a dot\\n[image]") != null);
+    try t.expect(f.conv.no_images);
+    try t.expect(std.mem.indexOf(u8, try f.logText(), "sent again without the pictures tools gave") != null);
 }
 
 test "an_mcp_answer_cut_at_the_limit_does_not_show_half_a_secret" {
@@ -9375,6 +9684,42 @@ test "a_pinned_definition_sees_only_pinned_items" {
     r = try f.say("chess this weekend?");
     freeResult(&f.run, r);
     try t.expect(std.mem.indexOf(u8, try f.e.request(2), "plays chess") != null);
+}
+
+/// A reply calling `shell` with `input` (made at run time).
+fn shellReply(a: std.mem.Allocator, id: []const u8, input: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"{s}\",\"name\":\"shell\",\"input\":{s}}}],\"stop_reason\":\"tool_use\"}}", .{ id, input });
+}
+
+test "a_loaded_skill_names_its_folder_and_a_command_may_start_there" {
+    var f: Fix = undefined;
+    try f.init("allow shell echo *\n");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    f.run.skills_dir = try std.fs.path.join(a, &.{ f.e.dir, "skills" });
+    try skills.save(t.io, f.run.skills_dir, "deploy", "How to deploy the site", "Run deploy.sh in this folder.");
+    const folder = try Io.Dir.cwd().realPathFileAlloc(t.io, try std.fs.path.join(a, &.{ f.run.skills_dir, "deploy" }), a);
+    f.g.skills = f.run.skills_dir;
+    f.run.env.skills = f.run.skills_dir;
+    const input = try std.json.Stringify.valueAlloc(a, .{ .command = "echo from-the-skill", .dir = folder }, .{});
+    try f.e.script(1, model.toolReply("tu_1", "skill", "{\"name\":\"deploy\"}"));
+    try f.e.script(2, try shellReply(a, "tu_2", input));
+    try f.e.script(3, model.textReply("done"));
+    const r = try f.say("deploy");
+    freeResult(&f.run, r);
+    // shell offers dir where skills may be loaded
+    try t.expect(std.mem.indexOf(u8, try f.e.request(1), "a skill's folder (its base directory)") != null);
+    const base = try std.json.Stringify.valueAlloc(a, try std.fmt.allocPrint(a, "Base directory for this skill: {s}", .{folder}), .{});
+    try t.expect(std.mem.indexOf(u8, try f.e.request(2), base[1 .. base.len - 1]) != null);
+    // decided as a command in the workspace: the allow rule, nobody asked
+    try t.expect(std.mem.indexOf(u8, try f.e.request(3), "from-the-skill") != null);
+    try t.expectEqual(0, f.asked);
+    // outside both: refused
+    try f.e.script(4, try shellReply(a, "tu_3", try std.json.Stringify.valueAlloc(a, .{ .command = "echo no", .dir = f.e.dir }, .{})));
+    try f.e.script(5, model.textReply("no"));
+    const r2 = try f.say("again");
+    freeResult(&f.run, r2);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(5), "dir is outside the workspace (and not a skill's folder)") != null);
 }
 
 test "skills_follow_the_definitions_skills" {

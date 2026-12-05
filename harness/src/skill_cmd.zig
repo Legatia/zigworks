@@ -780,7 +780,7 @@ test "a_name_already_installed_is_refused_naming_update" {
     try sx.put("src/deploy/SKILL.md", try deployMd(sx.a()));
     try t.expectEqual(1, try sx.run(&.{ "add", sx.path("src/deploy"), "--yes" }));
     try t.expect(sx.said("deploy: installed already; harness skill update deploy"));
-    try t.expectEqualStrings("Body\n", (try skills.load(sx.a(), t.io, try std.fs.path.join(sx.a(), &.{ sx.home, "skills" }), "deploy")));
+    try t.expect(std.mem.endsWith(u8, (try skills.load(sx.a(), t.io, try std.fs.path.join(sx.a(), &.{ sx.home, "skills" }), "deploy")), "\n\nBody\n"));
     // a name that doesn't match its folder, a SKILL.md that doesn't read
     try sx.put("src/wrong/SKILL.md", "---\nname: right\ndescription: d\n---\n");
     try t.expectEqual(1, try sx.run(&.{ "add", sx.path("src/wrong"), "--yes" }));

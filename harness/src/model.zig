@@ -9,10 +9,22 @@ const jv = @import("jv.zig");
 const util = @import("util.zig");
 const Io = std.Io;
 
+/// A picture a tool gave back (an MCP server's `image` content): its
+/// media type and its bytes in base64, as the model APIs take them.
+pub const Image = struct { mime: []const u8, data: []const u8 };
+
+/// The media types both model APIs take.
+pub fn imageTypeOk(mime: []const u8) bool {
+    for ([_][]const u8{ "image/png", "image/jpeg", "image/gif", "image/webp" }) |m| if (std.mem.eql(u8, m, mime)) return true;
+    return false;
+}
+
 pub const Block = union(enum) {
     text: []const u8,
     tool_use: struct { id: []const u8, name: []const u8, input_json: []const u8 },
-    tool_result: struct { id: []const u8, content: []const u8, is_error: bool = false },
+    /// `images`: sent with the result in the turn they came in only (the
+    /// conversation keeps the text).
+    tool_result: struct { id: []const u8, content: []const u8, is_error: bool = false, images: []const Image = &.{} },
     /// The model's thinking before an answer, as Anthropic sent it: the
     /// whole block's JSON (`thinking` or `redacted_thinking`; its text
     /// may be empty, its signature is what counts). It goes back as it
@@ -757,7 +769,20 @@ pub fn anthropicBody(arena: std.mem.Allocator, model: []const u8, max_tokens: u3
                     try out.appendSlice(arena, "{\"type\":\"tool_result\",\"tool_use_id\":");
                     try util.jsonString(&out, arena, r.id);
                     try out.appendSlice(arena, ",\"content\":");
-                    try util.jsonString(&out, arena, r.content);
+                    if (r.images.len == 0) try util.jsonString(&out, arena, r.content) else {
+                        // the text, then each picture
+                        try out.appendSlice(arena, "[{\"type\":\"text\",\"text\":");
+                        try util.jsonString(&out, arena, r.content);
+                        try out.append(arena, '}');
+                        for (r.images) |im| {
+                            try out.appendSlice(arena, ",{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":");
+                            try util.jsonString(&out, arena, im.mime);
+                            try out.appendSlice(arena, ",\"data\":");
+                            try util.jsonString(&out, arena, im.data);
+                            try out.appendSlice(arena, "}}");
+                        }
+                        try out.append(arena, ']');
+                    }
                     try out.print(arena, ",\"is_error\":{s}", .{if (r.is_error) "true" else "false"});
                     if (mark) try out.appendSlice(arena, cache_mark);
                     try out.append(arena, '}');
@@ -823,6 +848,7 @@ pub fn openaiBody(arena: std.mem.Allocator, model: []const u8, tokens_field: []c
         switch (m.role) {
             .user => {
                 // the results answer the calls just before them: first
+                var pictures: usize = 0;
                 for (m.blocks) |b| if (b == .tool_result) {
                     if (!first) try out.append(arena, ',');
                     first = false;
@@ -831,7 +857,24 @@ pub fn openaiBody(arena: std.mem.Allocator, model: []const u8, tokens_field: []c
                     try out.appendSlice(arena, ",\"content\":");
                     try util.jsonString(&out, arena, b.tool_result.content);
                     try out.append(arena, '}');
+                    pictures += b.tool_result.images.len;
                 };
+                // a tool message holds text only: the pictures follow in a
+                // user message of their own, each said with its call
+                if (pictures > 0) {
+                    try out.appendSlice(arena, ",{\"role\":\"user\",\"content\":[");
+                    var n: usize = 0;
+                    for (m.blocks) |b| if (b == .tool_result) for (b.tool_result.images) |im| {
+                        if (n > 0) try out.append(arena, ',');
+                        n += 1;
+                        try out.appendSlice(arena, "{\"type\":\"text\",\"text\":");
+                        try util.jsonString(&out, arena, try std.fmt.allocPrint(arena, "[the picture tool call {s} gave back]", .{b.tool_result.id}));
+                        try out.appendSlice(arena, "},{\"type\":\"image_url\",\"image_url\":{\"url\":");
+                        try util.jsonString(&out, arena, try std.fmt.allocPrint(arena, "data:{s};base64,{s}", .{ im.mime, im.data }));
+                        try out.appendSlice(arena, "}}");
+                    };
+                    try out.appendSlice(arena, "]}");
+                }
                 if (text) |tx| {
                     if (!first) try out.append(arena, ',');
                     first = false;
@@ -1574,6 +1617,23 @@ test "bearer_and_none_auth_send_the_right_headers" {
     try t.expect(std.mem.indexOf(u8, c1.lastError(), "sk-bearer-test-1") == null);
     try t.expect(std.mem.indexOf(u8, c1.lastError(), "[secret:local]") != null);
     try t.expectEqualStrings("Model calls are refused: local refused the key stored as local (scripted error for key [secret:local]); store the right key with harness secret add local.", try c1.failure(a, error.KeyRefused));
+}
+
+test "a_tool_results_pictures_go_as_each_format_takes_them" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const msgs: []const Message = &.{
+        .{ .role = .assistant, .blocks = &.{.{ .tool_use = .{ .id = "tu_1", .name = "cam__shot", .input_json = "{}" } }} },
+        .{ .role = .user, .blocks = &.{.{ .tool_result = .{ .id = "tu_1", .content = "the door\n[image]", .images = &.{.{ .mime = "image/png", .data = "AAAA" }} } }} },
+    };
+    const anth = try anthropicBody(a, "claude-test", 1000, .{ .stable = "" }, msgs, &.{}, false);
+    try t.expect(std.mem.indexOf(u8, anth, "{\"type\":\"tool_result\",\"tool_use_id\":\"tu_1\",\"content\":[{\"type\":\"text\",\"text\":\"the door\\n[image]\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"AAAA\"}}],\"is_error\":false}") != null);
+    // a tool message is text only: the picture follows it as the user's
+    const oai = try openaiBody(a, "gpt-test", "max_tokens", 1000, .{ .stable = "" }, msgs, &.{}, false);
+    try t.expect(std.mem.indexOf(u8, oai, "{\"role\":\"tool\",\"tool_call_id\":\"tu_1\",\"content\":\"the door\\n[image]\"},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[the picture tool call tu_1 gave back]\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}}]}") != null);
+    try t.expect(std.json.validate(a, oai) catch false);
+    try t.expect(std.json.validate(a, anth) catch false);
 }
 
 test "openai_requests_carry_system_messages_tools_and_tool_results" {
