@@ -1,12 +1,10 @@
 //! People the owner deals with: a small file each in `state/people/`
-//! (`ID.txt`, `key = value` lines, written whole), filled from what the
-//! owner says in their own conversations (the memory writer), calendar
-//! attendees, and contacts files (vCard 3 and 4). What is due on a day (a
-//! birthday a week ahead and on the day, keeping in touch) is worked out
-//! here; harness posts it (core.zig). Who may see any of it is harness's
+//! (`ID.txt`, `key = value` lines, written whole), filled by the `people`
+//! tool, calendar attendees, and contacts files (vCard 3 and 4). What is
+//! due on a day (a birthday a week ahead and on the day, keeping in touch)
+//! is worked out here; harness posts it (core.zig). Who may see any of it is harness's
 //! to decide: this file never posts, logs or calls a model.
 const std = @import("std");
-const route = @import("route.zig");
 const util = @import("util.zig");
 const jv = @import("jv.zig");
 const model = @import("model.zig");
@@ -507,7 +505,7 @@ fn clean(a: std.mem.Allocator, v: []const u8) ![]const u8 {
     return util.cut(std.mem.trim(u8, one, " "), max_value);
 }
 
-/// The facts the tool and the memory writer note.
+/// The facts the tool notes.
 pub const Field = enum {
     called,
     relation,
@@ -1136,110 +1134,6 @@ pub const Book = struct {
         try util.writeReplace(b.io, b.told_path, out.items);
     }
 
-    /// The people known, for the memory writer: names, what the owner
-    /// calls them, relations; at most `max` bytes.
-    pub fn knownNames(b: *Book, a: std.mem.Allocator, max: usize) ![]const u8 {
-        b.mutex.lockUncancelable(b.io);
-        defer b.mutex.unlock(b.io);
-        var out: std.ArrayList(u8) = .empty;
-        for (b.entries.items) |e| {
-            var line: std.ArrayList(u8) = .empty;
-            try line.print(a, "- {s}", .{try e.p.title(a)});
-            if (e.p.called.items.len > 0) try line.print(a, ", called {s}", .{try std.mem.join(a, ", ", e.p.called.items)});
-            try line.append(a, '\n');
-            if (out.items.len + line.items.len > max) break;
-            try out.appendSlice(a, line.items);
-        }
-        if (out.items.len == 0) return "";
-        return std.fmt.allocPrint(a, "People known:\n{s}", .{out.items});
-    }
-
-    /// What the router hides from a hosted place (`[route] hide_people`):
-    /// each person's name and what they are called (`[name-N]`), mail
-    /// addresses (`[mail-N]`) and phone numbers as written and without
-    /// spaces, hyphens, dots and brackets (`[phone-N]`); N counts the
-    /// people in the order of their ids.
-    pub fn hideItems(b: *Book, a: std.mem.Allocator) ![]const route.Item {
-        b.mutex.lockUncancelable(b.io);
-        defer b.mutex.unlock(b.io);
-        const sorted = try a.dupe(*Entry, b.entries.items);
-        std.mem.sort(*Entry, sorted, {}, struct {
-            fn lt(_: void, x: *Entry, y: *Entry) bool {
-                return std.mem.order(u8, x.p.id, y.p.id) == .lt;
-            }
-        }.lt);
-        var out: std.ArrayList(route.Item) = .empty;
-        for (sorted, 1..) |e, n| {
-            const name = try std.fmt.allocPrint(a, "[name-{d}]", .{n});
-            const mail = try std.fmt.allocPrint(a, "[mail-{d}]", .{n});
-            const phone = try std.fmt.allocPrint(a, "[phone-{d}]", .{n});
-            try out.append(a, .{ .value = try a.dupe(u8, e.p.name), .label = name });
-            for (e.p.called.items) |v| try out.append(a, .{ .value = try a.dupe(u8, v), .label = name });
-            for (e.p.emails.items) |v| try out.append(a, .{ .value = try a.dupe(u8, v), .label = mail });
-            for (e.p.phones.items) |v| {
-                try out.append(a, .{ .value = try a.dupe(u8, v), .label = phone });
-                if (try route.phoneBare(a, v)) |bare| try out.append(a, .{ .value = bare, .label = phone });
-            }
-        }
-        return out.items;
-    }
-
-    /// The memory writer's facts (an owner's own conversation's), on day
-    /// `day`: someone new for a name no one has, nothing for a name
-    /// several share; a line for the owner per person given something new
-    /// (being in touch alone is noted without one).
-    pub fn fromWriter(b: *Book, a: std.mem.Allocator, facts: []const Fact, day: i64) ![]const []const u8 {
-        b.mutex.lockUncancelable(b.io);
-        defer b.mutex.unlock(b.io);
-        const Said = struct { e: *Entry, words: std.ArrayList([]const u8) = .empty, saved: bool = false };
-        var said: std.ArrayList(Said) = .empty;
-        for (facts[0..@min(facts.len, 40)]) |x| {
-            const field = Field.of(x.field) orelse continue;
-            const v = if (field == .in_touch) try dayText(a, day) else try clean(a, x.value);
-            const name = try clean(a, x.name);
-            if (v.len == 0 or name.len == 0) continue;
-            const e = switch (try b.resolve(a, name)) {
-                .one => |e| e,
-                .several => continue,
-                .none => blk: {
-                    if (b.entries.items.len >= max_people) continue;
-                    break :blk try b.newEntry(name, day);
-                },
-            };
-            const slot = for (said.items) |*w| {
-                if (w.e == e) break w;
-            } else blk: {
-                try said.append(a, .{ .e = e });
-                break :blk &said.items[said.items.len - 1];
-            };
-            switch (try apply(&e.p, e.arena.allocator(), a, field, v, day)) {
-                .added => |words| {
-                    slot.saved = true;
-                    if (field != .in_touch) try slot.words.append(a, words);
-                },
-                else => {},
-            }
-        }
-        var notes: std.ArrayList([]const u8) = .empty;
-        for (said.items) |w| {
-            if (!w.saved) {
-                // someone named with nothing that took: not kept
-                if (!b.onDisk(a, w.e)) b.dropEntry(w.e);
-                continue;
-            }
-            try b.save(a, &w.e.p);
-            if (w.words.items.len > 0) try notes.append(a, try std.fmt.allocPrint(a, "Noted about {s}: {s}. (/person {s})", .{ w.e.p.name, try std.mem.join(a, "; ", w.words.items), w.e.p.name }));
-        }
-        return notes.items;
-    }
-
-    /// Whether a person's file is written (someone just made is not).
-    fn onDisk(b: *Book, a: std.mem.Allocator, e: *const Entry) bool {
-        const path = std.fs.path.join(a, &.{ b.dir, std.fmt.allocPrint(a, "{s}.txt", .{e.p.id}) catch return true }) catch return true;
-        Io.Dir.cwd().access(b.io, path, .{}) catch return false;
-        return true;
-    }
-
     /// The one person `name` names whole (score 3), or the one with `email`.
     fn exact(b: *Book, a: std.mem.Allocator, at: Attendee) !?*Entry {
         if (at.email.len > 0) for (b.entries.items) |e| for (e.p.emails.items) |m| if (std.ascii.eqlIgnoreCase(m, at.email)) return e;
@@ -1631,33 +1525,7 @@ pub fn call(b: *Book, a: std.mem.Allocator, input_json: []const u8, today: i64, 
     return .{ .text = n.text, .notice = if (n.saved) try std.fmt.allocPrint(a, "{s} (/person {s})", .{ n.text, got.name }) else null };
 }
 
-// ---- the memory writer, the calendar, the diary ----
-
-/// What the memory writer's prompt adds in the owner's own conversations.
-pub const writer_prompt =
-    \\
-    \\
-    \\Then, for each person the owner deals with who comes up (family, friends, colleagues, others they know; never the owner), one line per fact in the form
-    \\person: NAME | FIELD | VALUE
-    \\NAME as the owner names them (when the person is among the people known below, their name as written there; with no name, how the owner calls them, like "my sister"). FIELD is one of: called (what the owner calls them), relation (to the owner), birthday, anniversary, date (a label and a date: name day 06-24), preference (what they like or must avoid: "likes Polish poetry", "allergic to nuts"), note (another lasting fact), email, phone, in touch (the owner says they met, called or wrote to them; VALUE yes), keep in touch (the owner wants to be in touch that often: 3 months). Dates as YYYY-MM-DD, or MM-DD without the year. Facts about these people go only in person lines, not in "- " lines. Nothing guessed.
-;
-
-/// A fact the memory writer recognised: `person: NAME | FIELD | VALUE`.
-pub const Fact = struct { name: []const u8, field: []const u8, value: []const u8 };
-
-pub fn writerFact(line_in: []const u8) ?Fact {
-    const line = std.mem.trim(u8, line_in, " \t\r");
-    if (!std.ascii.startsWithIgnoreCase(line, "person:")) return null;
-    const rest = line["person:".len..];
-    const bar1 = std.mem.indexOfScalar(u8, rest, '|') orelse return null;
-    const bar2 = std.mem.indexOfScalarPos(u8, rest, bar1 + 1, '|') orelse return null;
-    const name = std.mem.trim(u8, rest[0..bar1], " \t");
-    const field = std.mem.trim(u8, rest[bar1 + 1 .. bar2], " \t");
-    const value = std.mem.trim(u8, rest[bar2 + 1 ..], " \t");
-    if (name.len == 0 or field.len == 0 or value.len == 0) return null;
-    for ([_][]const u8{ "me", "i", "myself", "owner", "the owner", "user", "the user" }) |w| if (std.ascii.eqlIgnoreCase(name, w)) return null;
-    return .{ .name = name, .field = field, .value = value };
-}
+// ---- the calendar, the diary ----
 
 /// An event's attendee, as a calendar gives them.
 pub const Attendee = struct { name: []const u8 = "", email: []const u8 = "" };
@@ -2168,17 +2036,10 @@ test "the_gift_search_carries_one_interest_only" {
     try t.expectEqualStrings("gift ideas for a fan of jazz", try giftQuery(a, "fan of jazz"));
 }
 
-test "writer_lines_and_calendar_attendees_read" {
+test "calendar_attendees_read" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const x = writerFact("person: Ola | birthday | 11-28").?;
-    try t.expectEqualStrings("Ola", x.name);
-    try t.expectEqualStrings("birthday", x.field);
-    try t.expectEqualStrings("11-28", x.value);
-    try t.expectEqualStrings("likes Polish poetry | and jazz", writerFact("person: Ola | preference | likes Polish poetry | and jazz").?.value);
-    for ([_][]const u8{ "- The owner likes tea", "person: Ola", "person:  | relation | sister", "person: me | relation | owner", "person: the owner | note | x" }) |bad| try t.expect(writerFact(bad) == null);
-    try t.expect(std.mem.indexOf(u8, writer_prompt, "person: NAME | FIELD | VALUE") != null);
     const ev =
         \\{"title":"Dinner","attendees":[{"name":"Ola Kowalska","email":"ola@example.com"},{"email":"marek@example.com"},{"name":"Me","email":"owner@example.com","self":true},{"cn":"Zofia Wójcik","mail":"mailto:zofia@example.com"},"Piotr Nowak <piotr@example.com>"]}
     ;
@@ -2195,31 +2056,16 @@ test "writer_lines_and_calendar_attendees_read" {
     try t.expectEqual(0, (try attendeesOf(a, "Dinner with Ola at 19:00")).len);
 }
 
-test "people_from_the_writer_and_the_calendar" {
+test "people_from_the_calendar" {
     var f: BookFix = undefined;
     try f.init();
     defer f.deinit();
     const a = f.arena.allocator();
     const day = dayOf(2026, 11, 23);
     _ = try f.book.note(a, "Ola Kowalska", "email", "ola@example.com", day);
-    const notes = try f.book.fromWriter(a, &.{
-        .{ .name = "Ola", .field = "relation", .value = "sister" },
-        .{ .name = "Ola", .field = "birthday", .value = "1989-11-28" },
-        .{ .name = "Ola", .field = "in touch", .value = "yes" },
-        .{ .name = "Marek", .field = "note", .value = "plays the cello" },
-        .{ .name = "Marek", .field = "in touch", .value = "yes" },
-        .{ .name = "Basia", .field = "in touch", .value = "yes" },
-        .{ .name = "Ola", .field = "shoe size", .value = "38" },
-    }, day);
-    try t.expectEqual(2, notes.len);
-    try t.expectEqualStrings("Noted about Ola Kowalska: relation sister; birthday 28 November 1989. (/person Ola Kowalska)", notes[0]);
-    try t.expectEqualStrings("Noted about Marek: plays the cello. (/person Marek)", notes[1]);
-    try t.expectEqual(day, (try f.book.get(a, "Ola Kowalska")).?.in_touch.?);
-    // in touch alone is noted without a line
-    try t.expectEqual(day, (try f.book.get(a, "Basia")).?.in_touch.?);
-    const known = try f.book.knownNames(a, 4000);
-    try t.expect(std.mem.indexOf(u8, known, "- Ola Kowalska (sister)") != null);
-    try t.expect(std.mem.indexOf(u8, known, "1989") == null);
+    _ = try f.book.note(a, "Ola Kowalska", "relation", "sister", day);
+    _ = try f.book.note(a, "Ola Kowalska", "birthday", "1989-11-28", day);
+    _ = try f.book.note(a, "Marek", "note", "plays the cello", day);
     // the calendar: someone new by name and email; an email to someone known
     const added = try f.book.fromCalendar(a, &.{ .{ .name = "Ola Kowalska", .email = "ola@example.com" }, .{ .name = "Marek", .email = "marek@example.com" }, .{ .name = "Zofia Wójcik", .email = "zofia@example.com" }, .{ .email = "x@example.com" } }, day);
     try t.expectEqual(1, added.len);

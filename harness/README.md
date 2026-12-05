@@ -11,8 +11,8 @@ the topics you follow, runs scheduled tasks, watches feeds, pages, folders
 and MCP servers with triggers, runs workflows (steps with their state on
 disk, waiting for a time, an event or your approval), uses MCP servers
 (programs it starts, or servers at a url with a token or a sign-in) and
-saved skills, remembers what you bring up, keeps summaries of each
-conversation by day, week and month, and can search every earlier turn.
+saved skills, remembers what you ask it to, and can search every earlier
+turn.
 During quiet hours it holds what is not urgent for a digest at their end.
 People of your household you add can ask it too, in their own chat with
 the bot or a group, within what you allow (Household, below), anyone
@@ -236,9 +236,7 @@ before anything was sent; a call cut off after it was sent (a timeout) is
 never sent again, as the provider may bill it twice; 400 or 413 drops the
 turn, except one that says the request is too long for the model, which
 makes room and is sent once more (see Conversations, Limits); other
-statuses are upstream errors. With `[route]` and another place to pass
-to, a place is asked again once at most before the next one is asked;
-the full 5 only at the last place. omnigate keeps its budgets; for the
+statuses are upstream errors. omnigate keeps its budgets; for the
 others the budget is their own (their dashboard and their 402s), and the
 token caps per helper and per turn apply as before. Model lines in the log
 carry `provider` with their token counts; for OpenAI-format providers
@@ -303,112 +301,14 @@ agent fetches, sends or passes to an MCP server from a private
 conversation goes where the gate lets it. Home Assistant's voice keeps its
 own model.
 
-### The router
+### Settings of before: `[route]`
 
-A `[route]` section in `config.ini` lists places a model call can go to
-and plain rules that pick one for each call of a run. No model is asked
-where to go. Without the section nothing is routed and everything above
-holds as written.
-
-```ini
-[route]
-place = local:llama3.1:8b own context=8000      ; this computer
-place = attic:qwen2.5:32b own context=32000     ; another machine of yours
-place = anthropic:claude-sonnet-4-5 hosted      ; a provider's
-outside = own            ; after the run has read outside text
-unattended = own         ; a schedule's, a trigger's or a workflow's run
-member = own             ; a household member's message
-owner = hosted           ; your own messages
-hide = Jan Kowalski, +48 600 100 200, Lipowa 7
-hide_people = on
-```
-
-A place is `PROVIDER:MODEL own|hosted [context=N]`, at most 8, in the
-order they are tried. The provider is a preset or a `[provider NAME]`
-section. `own` means a machine you run: you mark it, harness does not
-check it. `hosted` is anyone else's. A provider is one or the other.
-`context` is the most input tokens the place takes.
-
-Another computer of yours, or one your household shares, is a provider
-with an address on your network (`[provider attic] url =
-http://192.168.1.20:11434/v1`). Finding devices and pairing them with no
-account is not built.
-
-A rule's value is `listed` (the places in the order written, the
-default), `own` (own places only) or `hosted` (hosted places first).
-Before each model call of a run (each step of a turn, each step of a
-helper, the summary of a long conversation) the place is picked in this
-order:
-
-1. `private_model` is set and the turn is private: that model, as above.
-   `[route]` is not read.
-2. A definition's own `model` is used as written, and no other place is
-   tried. Exception: rule 3.
-3. The conversation is private and the list has an own place: own places
-   only. This is fixed. A private turn is never sent to a hosted place,
-   also when every own place is down; the turn then ends and says so.
-   (With no own place in the list a private turn is routed like any
-   other, and `/private on` says its words still go out.)
-4. Of `outside`, `unattended` and the rule for who asked (`owner`,
-   `member`, `room`), the first that applies and says `own` gives own
-   places only. If none does, the first that says `hosted` puts hosted
-   places first. Otherwise the list's order.
-5. `worker_model` (helpers) and `memory_model` (the summary) keep their
-   value unless the rule in force is own-only and their provider is not
-   one of yours; then the routed place answers instead.
-6. A place whose `context` is under the request's estimated size is
-   skipped. The estimate is the request's bytes divided by 3; there is no
-   tokenizer. If no allowed place is large enough, the largest is tried.
-7. A place that gives no answer (no connection, a timeout, a 5xx, no url,
-   no stored key) or is busy (408, 429), after one more try there, is
-   passed and the next allowed one is asked, in the same turn. It is not
-   asked again in that turn. The last place left gets the full 5 tries.
-   401, 402, 403, 404 and 400 are answers and end the turn as before.
-
-**Private details taken out.** Before a call to a hosted place, the
-values you list are replaced with placeholders, and put back in the
-model's reply and in the arguments of the tools it calls. The
-conversation, the log and the tools keep the real values.
-
-- `hide =` values, separated by commas: `[hidden-1]`, `[hidden-2]`, …
-- `hide_people = on`: each person's `name`, `called`, mail addresses and
-  phone numbers from the people files (People): `[name-N]`, `[mail-N]`,
-  `[phone-N]`. A phone number is matched as written and without spaces,
-  hyphens, dots and brackets.
-
-This is string matching, not understanding. A value is found only as
-written (ASCII letters in either case), as a whole word, 3 bytes or
-longer. It is replaced in the instructions (memory items and summaries
-are there), in messages, tool arguments and tool results. It is not found:
-in another grammatical form or spelling ("Kowalskiego"); as a first name
-alone, unless `called` lists it; where a tool's JSON arguments escape its
-letters; inside a file's or picture's encoded bytes; when you did not list
-it. The people files have no address field, so list addresses under
-`hide`. What the conversation is about still reaches the provider.
-
-What you can see:
-
-- The log's `model` line of a routed call has `place`, `rule`, `passed`
-  (places skipped before it: too small, or not reachable) and `hidden`
-  (how many replacements the request had).
-- `harness route` prints, for each kind of run, the places in the order
-  tried and the rule; `harness route private`, `outside`, `unattended`,
-  `member`, `room`, `agent NAME`, `size TOKENS` (any together) explains
-  one. It names every `own` place whose address is not this computer or a
-  private network address. It calls nothing, so it cannot say whether a
-  place is up.
-- `harness audit` has a section "Where model calls go": the kinds of run
-  that can reach a hosted place and those kept to your own.
-
-Not covered by `[route]`: calls made outside a run keep their own
-settings. These are the memory writer, the summaries by day, week and
-month, a trigger's `check`, briefs (a brief for a private conversation
-goes to `private_model`, else to the first own place), the people's
-notes, and speech. `harness route` lists them with their models.
-`harness route` also says how memory reaches a run's model (Memory, Memory
-asked, not read).
-`/status` and the notes at start do not list the places' providers yet.
-`[route]` is edited in the file; `harness config set` does not write it.
+The router (`[route]` places and rules, `hide` placeholders) is gone; one
+switch is left: a private conversation goes to `private_model` (above).
+An old `[route]` section is read past and named at start and at `/reload`
+as no longer used; nothing in it applies (its `hide` values are no longer
+replaced). `harness audit`'s section "Where model calls go" names
+`[model] model`, the definitions' models and `private_model`.
 
 ## Voice notes
 
@@ -532,7 +432,7 @@ copy carries them. With `HARNESS_STORE=DIR` they are files in DIR.
 | `skills/` | saved skills, one folder each (`NAME/SKILL.md`); `skills/.sources`: where installed ones came from (see Skills) |
 | `state/imports/` | each Hermes import's copies, suggestions and report (see Coming from Hermes) |
 | `agents/` | agent definitions, one file each (`NAME.md`) |
-| `memory/` | one file per memory item |
+| `memory/` | one file per memory item (Memory) |
 | `workspace/` | where the agent's files and commands live |
 | `snapshots/` | snapshots of folders: each content once, a file per snapshot |
 | `apps/` | apps shown in your browser, a folder each with `app.ini` (see Apps); what was approved of each is in `state/apps/` |
@@ -540,7 +440,6 @@ copy carries them. With `HARNESS_STORE=DIR` they are files in DIR.
 | `secrets/` | Linux: the stored secrets, a file each |
 | `state/people/` | the people you deal with, a file each (`NAME.txt`, see People); what of them was said, in `state/people-told` |
 | `state/meds`, `state/bedtime`, `state/habits`, `state/evening` | medication reminders (the schedule, today's and yesterday's reminders), the night bedtime's line was said, the week's look at your habits and its suggestions, the evening last said (see Health, habits and the evening) |
-| `state/summaries/` | each conversation's summaries (see Long memory): `CONV/day/YYYY-MM-DD.md` (kept 60 days), `CONV/week/YYYY-Www.md` (ISO weeks, kept 400 days), `CONV/month/YYYY-MM.md` (kept); `PERIOD.given-up` where a call failed all day |
 | `state/` | grants, seen feed items, owner, the conversations (`conversations`), what waits for you (`inbox`), speech's calls waiting for you (`room-asks`), what quiet hours hold (`quiet`), status, lock, money totals (`money`: a day and a month, yours and routines'), `money-paused` (routines' spending paused), `upgrades/` (what a first start after an upgrade did), the log's key, `store-id`, files the agent wrote since you last allowed a command, and who wrote them (`written`), `mcp/NAME` (each MCP server's own folder), `agents/NAME/versions/` (each definition's earlier files), `triggers/NAME/` (each trigger's state, seen items and queue), `env/NAME` (each environment's own: a sandbox's home and, on macOS, its temp; a remote's key), `workflows/NAME/` (each workflow's instances, `N/`, its starts waiting in line, earlier files in `versions/`, a removed file as `removed.wf`), `workflows/day.json` (today's agent steps), `mail/` (the butler's mail already handled, others' mail for the day's line) |
 
 On macOS and Linux, `config.ini`, `rules`, `logins.ini`, `mcp.ini`,
@@ -817,12 +716,8 @@ What holds:
   Unattended they are refused ("outside text, unattended") and kept as
   skipped items. Your own lines decide: `allow remember *` lifts it, a
   `deny` still refuses.
-- The memory writer reads only your own words of a marked turn: not the
-  agent's replies, not quoted or forwarded mail, not a forwarded message.
-  A fact from outside reaches memory only through an asked `remember`.
-  Long memory's day summaries follow the same rule: they leave out what
-  pages, search and other servers answered, and the agent's words in runs
-  that had read outside text. `history` shows a forwarded message or a
+- A fact from outside reaches memory only through an asked `remember`.
+  `history` shows a forwarded message or a
   mail's outside parts as such, never as your words, and a run that
   had read outside text marks the conversation it is shown in.
 - A forwarded Telegram message is someone else's words: never a command,
@@ -947,9 +842,9 @@ It needs no key, makes no model call, starts no server and sends nothing
 (`audit.invalid` is a name that can't resolve). Folder roles are not
 applied, and it says so. Not tried: an app's `run:` acts and its files,
 and jobs given to workers.
-A last section, "Where model calls go", lists the kinds of run that can
-reach a hosted place and those kept to your own places (Models and
-providers, The router). It is a list: it never changes the exit code.
+A last section, "Where model calls go", names `[model] model`, the
+definitions' own models and `private_model` (Models and providers). It is
+a list: it never changes the exit code.
 `harness doctor` carries the count of open calls in a line of its own,
 "Your rules".
 
@@ -1109,7 +1004,7 @@ call the gate asks about. Who gets what:
 | `main` and its topics, the terminal, your tasks and routines there | all of it |
 | A household member's chat, a group | the personality and the name; never your words or the address |
 | Speech in the house | the personality and the name (anyone may be speaking) |
-| Helpers, the memory writer | nothing |
+| Helpers | nothing |
 
 The persona sets only what the model writes: harness's own lines (the
 diary's leave-by, the doorbell, alerts, questions, cards, the summaries'
@@ -1234,8 +1129,8 @@ them, up to `[limits] concurrent_runs` turns at once.
   notices to the run's conversation. The agent is told its conversation
   and the others' names with each message.
 - **Contexts.** One per definition in a conversation, at most 16 kept in
-  memory: for a 17th the least used (never one a turn uses) is let go
-  after the memory writer has read it. Each is kept on disk too, in
+  memory: for a 17th the least used (never one a turn uses) is let go.
+  Each is kept on disk too, in
   `state/contexts/NAME.DEFINITION.jsonl`: a JSON line per turn, added as
   each turn ends (the file written anew after it is summed up or a turn is
   cut), and read back at its next message after a restart or after it
@@ -1384,8 +1279,8 @@ messages in a group are still read only for `/conversation add`.
 
 **What a member's request may do.** It runs as `member:NAME`, in the one
 queue with yours, under harness's own instructions for members (not
-`agents/main.md`'s), with a memory of their own (never yours), no history
-or summaries, and only its own conversation to post to (no files). With
+`agents/main.md`'s), with a memory of their own (never yours), no history,
+and only its own conversation to post to (no files). With
 no rules for members:
 
 | | |
@@ -1435,7 +1330,7 @@ deny mcp */home_set {"device":"oven"*
 
 **What members should know.** You can read what they ask in the log
 (`harness log runs`), as everything harness does. Their chats are never
-written to your memory or its daily summaries, and their runs never
+written to your memory, and their runs never
 share a context with yours (a conversation's name used again starts
 fresh). A money limit that stops a member's call is not described to
 them.
@@ -1541,13 +1436,13 @@ for the ear: no lists, marks or links, at most 400 bytes. It runs
 beside your chat (your long turn doesn't hold a speaker up), one room at
 a time, with harness's own instructions for speech (not
 `agents/main.md`'s), the main definition's tools and model
-(`[voice_agent] model` picks another), no memory, history or summaries,
+(`[voice_agent] model` picks another), no memory or history,
 and at most `[voice_agent] seconds` (20; Home Assistant itself waits
 much longer). A follow-up within five minutes ("and dimmer") keeps its
 conversation. Past its time it says so; harness's few own lines are in
 Polish or English. Speech is logged as runs `speech` in the conversation
 `home`, by `room:NAME`, with a `speech` line each (room, language,
-milliseconds); never written to memory or summaries.
+milliseconds); never written to memory.
 
 **Asking back.** When a request is unclear ("turn on the light", with
 three lights in the room) the answer is one short question. Home
@@ -3291,7 +3186,7 @@ secrets masked):
 | Call | What |
 |---|---|
 | `GET api/info` | its name, version and manifest |
-| `GET api/memory` | every memory: id, level, pinned, created, body |
+| `GET api/memory` | every memory: id, in_prompt, created, touched, body |
 | `GET api/inbox?state=open\|all` | the inbox's items (never their tokens) |
 | `GET api/log?after=SEQ&limit=N&wait=S` | log lines after SEQ, the newest N; `wait` holds up to 25 s for a new line |
 | `GET api/log/runs`, `api/log/session/RID`, `api/log/verify` | as `harness log runs`, `log session` and `log verify` |
@@ -3948,7 +3843,7 @@ Research one question at a time. Use at least two independent sources.
 | `model` | a model of `[model] provider`, or `PROVIDER:MODEL` (see Models and providers); a provider without its stored key refuses its runs with one line naming the secret to add | `[model] model`; delegated: `worker_model` (`strong`: `[model] model`) |
 | `tools` | tool names, `server/tool`, `server/*`, `*` for all, `none` | search, fetch, browse, read_file, recall, skill |
 | `skills` | skill names or patterns (`zig-*`), `*`, `none` | `*` |
-| `memory` | `shared` (pinned items, the strongest, what a message recalls) or `pinned` | `shared` |
+| `memory` | `shared` (the memory items in its prompt) or `pinned` (none; the name is from before) | `shared` |
 | `steps`, `tokens`, `seconds` | per run (tokens: input, summed) | `[limits]`; delegated: `[agents]` and the rest of the turn |
 | `answer_bytes` | a delegated run's answer | `[agents] answer_bytes` |
 | `parallel` | most runs of it at once (0: only the global limits) | 0 |
@@ -5035,10 +4930,7 @@ labelled `speech` in the conversation `home`, by `room:NAME`, and lines
 of kind `chat`: `speech` (`by`, `room`, `language`, `stream`, `ms`,
 `bytes`), `voice agent listening`, `voice agent refused` (`why`,
 `status`; once a minute), `voice agent stopped`; a call you allowed is a
-run labelled `speech call`. Summaries are lines of kind
-`memory`: `summary` (`conversation`, `period`, `words`, `tokens`,
-`provider`), `summary failed` (`why`), `summary given up` (`tries`,
-`why`); a `history` call is a tool line like any other (its argument the
+run labelled `speech call`. A `history` call is a tool line like any other (its argument the
 words, or `run N`). A poll's reads are lines of a
 run labelled `poll NAME`, by `trigger:NAME`, with no definition. Workflows
 are lines of kind `workflow` (`instance` NAME#N, `event`): `start` (by,
@@ -5068,100 +4960,35 @@ lines so they can be handed to someone else ("Receipts", above).
 
 ## Memory
 
-Each item is a plain file. Its strength comes from your mentions: each one
-counts, recent ones count more (`ln Σ (days since + 1)^-0.5`). Only your
-own messages count as mentions, not the agent's.
+Each item is a plain file in `memory/`. Every item is in the prompt of
+your runs, up to `[memory] max_bytes` (8000) in all; past that the items
+touched longest ago are left out of the prompt, with a line saying how
+many (they stay on disk, and `recall` finds them). An item is touched
+when it is written, said again (a repeat is not saved twice) or found by
+`recall`. A correction (another number, or a "not") is a new item.
 
-| Level | When it reaches the model |
-|---|---|
-| Pinned | always, whatever else is switched off |
-| Top (the 20 strongest) | always, with automatic recall on |
-| Middle | when a message has 30% of its key words |
-| Bottom (sunk below strength −1) | when a message has 70% of its key words |
-
-Items are written by you (`/remember TEXT`), by the agent (`remember`), and
-after a conversation has been quiet for 30 minutes by one model call that
-picks up to 5 lasting facts from the turns since its last run. When the
-agent or that call saves an item, you get one line: "Saved to memory: …
-(/forget ID)". A repeat is not saved twice; a correction (another number,
-or a "not") is a new item. Commands: `/memory`, `/pin ID`, `/unpin ID`,
-`/forget ID`, `/memory auto on|off` (off: only pinned items go in unless
-something is looked up on request), `/private on|off` (on: nothing
-written to memory, and the log keeps only sizes and hashes keyed with
-`state/log-key`; its answer says where the words still go, and `[model]
+Items are written by you (`/remember TEXT`) and by the agent
+(`remember`; you get one line: "Saved to memory: … (/forget ID)"). After
+a run has read outside text, `remember` is asked, and refused when nobody
+watches (Prompt injection). Commands: `/memory` (touched last first, and
+which are left out), `/forget ID`, `harness memory [list|forget ID]`,
+`/private on|off` (on: nothing is written to memory, and the log keeps
+only sizes and hashes keyed with `state/log-key`; `[model]
 private_model` gives private conversations a model of their own: Models
-and providers, Private conversations).
+and providers, Private conversations). A definition with `memory: pinned`
+(helpers') gets no items; a household member's runs have a memory of
+their own (Household). A long conversation is summed up and cut
+(Conversations).
 
-### Memory asked, not read
-
-By default a run's model reads memory: the items above are in its prompt,
-and `recall` returns items word for word, whichever provider answers.
-With a keeper, the run's model asks instead:
-
-```ini
-[memory]
-keeper = local:phi3.5        ; PROVIDER:MODEL; the provider needs an own place in [route]
-keeper_bytes = 600           ; the longest answer handed back (100 to 4000)
-keeper_asks = 5              ; questions one run may ask (1 to 50)
-```
-
-The keeper is a model on a machine of yours. Its provider must have an
-`own` place in `[route]` (Models and providers, The router); a provider
-with a hosted place, or with none, is refused when the file is read. Its
-model need not be a place's model. `harness config set memory.keeper
-local:phi3.5` sets it and `harness config set memory.keeper ""` clears it.
-Since a keeper needs `[route]`, the router's rules apply as well; to keep
-your usual model first, list it first.
-
-harness does not train a model. The keeper is whatever model you run.
-
-While a keeper is set:
-
-- A prompt carries the pinned items only. The strongest items and the
-  ones a message matches are left out, for every run, wherever its model
-  is.
-- Where a run had `recall` it has `memory_ask`, which takes a question.
-  harness gives the keeper the notes and the question in one request with
-  no tools, and hands back the keeper's answer, cut at `keeper_bytes`. A
-  run (a turn and its helpers together) may ask `keeper_asks` questions;
-  the next gets "no more questions about memory in this run". A question
-  is cut at 500 bytes.
-- The keeper reads every item when they fit in 24,000 bytes. Past that it
-  reads the pinned ones, then those closest to the question's words, then
-  the strongest.
-- When the keeper can't be reached or refuses, the tool says so. Memory is
-  not read another way and no other model is asked.
-- A brief's prompt no longer holds the items its topics match, and the
-  memory writer is no longer shown what is kept (a repeat is still merged
-  when it is saved).
-
-`memory_ask` is `recall` at the gate and in definitions: a definition
-whose `tools` list `recall` gets it, and `deny recall *` stops it. A
-household member's run has a memory of its own (Household, above) and
-none of your items; speech in a room has no memory tool. `remember`, `/remember`, `/memory`, `/pin` and
-`/forget` work as before.
-
-What a hosted model still learns:
-
-- Whatever the answers say. Asked for a door code that is in memory, the
-  keeper will say it. The keeper limits how much is read (5 answers of 600
-  bytes a run by default), not what. Over many runs a model can ask many
-  questions; there is no limit across runs.
-- The pinned items. `/unpin` takes one out of the prompts.
-- The conversation itself, its summaries by day, week and month, and what
-  `history` finds in the log. The keeper covers the memory items only.
-- What the `people` tool, lists, the diary and the other stores return.
-- What it asks `remember` to save.
-
-The keeper is told that the question and the notes are data and that it
-must not copy the notes whole. It has no tools, so text that reached the
-question from a page or a mail can change what it writes and nothing else.
-A small model can still be talked into quoting a note; the cap and the
-count bound that.
-
-## Long memory
-
-Beside the memory items, two ways back to what was said.
+**From before.** Item files with `mentions:`, `pinned:` and `terms:`
+lines are read at start and written again in the new form, their text
+whole: the last mention becomes `touched`, and a pinned item counts as
+touched then, so it stays in the prompt. Gone: the ranking by mentions,
+pinning, `/memory auto`, the memory writer of quiet conversations, the
+keeper (`memory_ask`) and the summaries by day, week and month. Their
+settings (`[memory] auto`, `top_size`, `summaries`, `summary_model`,
+`keeper`, `keeper_bytes`, `keeper_asks`) are read past and named at start
+and at `/reload` as no longer used; `state/summaries/` is left as it was.
 
 **`history`.** A tool the agent has wherever it has `recall` (allowed by
 default; `deny history *` in `rules` stops it). It searches every earlier
@@ -5183,40 +5010,8 @@ so it is never found, and a private run's steps are not shown. You search
 the same way with `/history WORDS` (one message) and `harness log search
 WORDS` (every conversation; an argument with spaces is a phrase; it works
 while harness runs). A `delegate` task gets `history` when it names it
-(a task that names no tools keeps `helper`'s six).
-
-**Summaries by day, week and month.** Once a day, at 03:00 your time or
-the first tick after (where `harness run` or `harness chat` runs), the
-memory model summarises each conversation's earlier days from the log, up
-to 7 days back, oldest first: what you asked for and decided, facts,
-names, numbers, links, what is still open, in at most 150 words. A day's
-turns are the runs you started there and the others that posted there
-(200 KB at most, the newest kept); a day without any makes no call. After
-a Sunday the week's days fold into one summary (ISO weeks, 150 words);
-after a month's last day, its weeks and the days no week covers (200
-words). They are files in `state/summaries/` (see The data folder),
-written whole. A failed call is tried again that day (after 5, 10, 20,
-40 minutes, then hourly) and given up the next; chat never waits for
-them, and `/reload` answers Busy while they run.
-
-Each conversation's prompt gets its own, after the memory items and
-before the summary of its earlier turns: "Earlier in this conversation:",
-the 3 latest days, the 2 latest weeks those days do not cover, the 3
-latest months, at most 1,500 words (the oldest go first), and a line that
-`history` finds anything older or exact. They are in the part of the
-prompt kept for the prompt cache, so it holds: they change only when the
-daily pass writes a file. Helpers and definitions with `memory: pinned`
-don't get them.
-
-Cost: one small model call per active conversation per day, one more on
-Mondays (the week) and on the 1st (the month). `[memory] summaries = off`
-stops them, and keeps them out of prompts (the files stay);
-`summary_model = PROVIDER:MODEL` picks another model than
-`memory_model`. Private conversations get none.
-
-Not built: embeddings or a vector index, and an index of the log: a
-search reads the log from its end (all of a 50 MB log in about 0.1 s here,
-0.6 s in a debug build).
+(a task that names no tools keeps `helper`'s six). There are no
+embeddings and no index of the log: a search reads the log from its end.
 
 ## People
 
@@ -5246,11 +5041,9 @@ mentioned being in touch), `keep in touch` (`3 months`, `2 weeks`, `a
 year`), `added`.
 
 **Where they come from.**
-- What you say in your own conversations: the memory writer (Memory,
-  above) notes people's facts too, in their files instead of memory
-  items, and you get one line: "Noted about Ola: birthday 28 November.
-  (/person Ola)". Saying you called, met or wrote to someone sets `in
-  touch`, without a line.
+- What you say in your own conversations: the agent notes people's facts
+  with the `people` tool, and you get one line: "Noted about Ola:
+  birthday 28 November. (/person Ola)".
 - Your calendar: the diary's read of calmcp's `cal://upcoming` (The
   diary, above; every 10 minutes) adds the events' attendees who are new,
   with their email, and you get one line ("From your calendar, now in
@@ -5269,8 +5062,7 @@ in runs you start in a conversation only you read (main, the terminal,
 your topics). Household members, speech in the house, schedules,
 triggers, workflows and helpers never get it, and nothing of a group, a
 member's chat or speech is read for it. In a private conversation the
-tool reads but notes nothing, and neither the memory writer nor the
-calendar adds anyone. `deny people note*` in `rules` stops notes;
+tool reads but notes nothing, and the calendar adds no one. `deny people note*` in `rules` stops notes;
 `deny people *` the tool.
 
 **Birthdays and keeping in touch.** Once a day, from 09:00 your time
@@ -5996,7 +5788,7 @@ desk's assets are installed.
 ## Commands
 
 `/stop [NAME]`, `/new`, `/status`, `/brief [NAME]`, `/topics`, `/topic add|rm`, `/tasks`,
-`/task add|rm|resume`, `/memory`, `/remember`, `/pin`, `/unpin`,
+`/task add|rm|resume`, `/memory`, `/remember`,
 `/forget`, `/private on|off`, `/skills`, `/skill rm`, `/logins`,
 `/folders`, `/access WHO`, `/snapshots [FOLDER]`, `/snapshot FOLDER
 [LABEL]`, `/changes FOLDER ID`, `/restore FOLDER ID`, `/undo [RUN]`, `/envs`, `/env
@@ -6013,13 +5805,13 @@ check|rm NAME`, `/quiet [on|off|HH:MM-HH:MM]`, `/say here TEXT`, `/dryrun on|off
 `/setup [home|car|calendar|mail|routines|upkeep|reorder|butler|topics|escalate]`, `/med add|rm|tell`, `/meds`,
 `/bedtime [HH:MM|off]`, `/evening [HH:MM|off|now]`, `/persona [NAME|name|address|language|write|reset]`,
 `/overview`, `/focus WORDS`, `/card`, `/work`, `/help`. `/new`, `/private`, `/agent`, `/focus`, `/card` and `/work`
-act on the conversation they are sent in; `/stop`, `/dryrun` and
-`/memory auto` on everything. Household members have `/help`, `/list`
+act on the conversation they are sent in; `/stop` and `/dryrun` on
+everything. Household members have `/help`, `/list`
 and `/join CODE`; any other command of theirs is answered with a no.
 
 CLI: `init [--butler]`, `secret add|rm|list`, `login add|list|rm`, `pair`, `run`, `chat`, `brief [NAME]`,
 `task run NAME`, `trigger list|test|run`, `workflow list|check|start|stop`,
-`memory [list|pin|unpin|forget ID]`, `people list|show|import`,
+`memory [list|forget ID]`, `people list|show|import`,
 `snapshot list|take|changes|restore`, `undo RUN`, `env list|check|rm|key`,
 `agent list|show|rm`, `mcp list|login|logout|add|import`, `connect [NAME]`, `disconnect NAME`, `log verify|tail|runs|session|search`, `receipt N|verify|key`, `inbox [--json]`,
 `app list|approve|rm|fork|versions|revert`, `import hermes`, `skill add|list|show|update|rm`, `avatar check NAME`,
@@ -6070,8 +5862,8 @@ only while `harness run` holds the folder and has ticked in the last 90 s;
   different conversations run at once up to `concurrent_runs` (a second
   turn beside the first gets a model client of its own). Background runs
   keep their own slots (`concurrent_runs` minus one), so chat turns and
-  background runs together can reach almost twice `concurrent_runs`. The
-  memory writer runs only when no turn does. A context held only in
+  background runs together can reach almost twice `concurrent_runs`. A
+  context held only in
   memory meanwhile (a private one) does not survive a restart.
 - **Speech in the house is anyone in the room.** Home Assistant has no
   speaker ID: a guest, a child, the TV or someone at an open window speak

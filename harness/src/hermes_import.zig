@@ -25,7 +25,7 @@ const Io = std.Io;
 pub const Group = enum { will, needs, not };
 pub const Line = struct { group: Group, text: []const u8 };
 
-pub const NewMemory = struct { body: []const u8, pinned: bool = false, from: []const u8, hash: []const u8 = "" };
+pub const NewMemory = struct { body: []const u8, from: []const u8, hash: []const u8 = "" };
 pub const NewSkill = struct {
     name: []const u8,
     /// Where it was in Hermes (under skills/).
@@ -1356,11 +1356,7 @@ pub fn planText(a: std.mem.Allocator, s: hermes.Setup, p: *const Plan) ![]const 
     try out.print(a, "Hermes at {s} (profile {s}).\n", .{ s.home.dir, s.home.profile });
     try out.appendSlice(a, "\nWill import\n");
     var counts: std.ArrayList([]const u8) = .empty;
-    var pinned: usize = 0;
-    for (p.memory.items) |m| if (m.pinned) {
-        pinned += 1;
-    };
-    if (p.memory.items.len > 0) try counts.append(a, try std.fmt.allocPrint(a, "{d} memory item{s}{s}", .{ p.memory.items.len, if (p.memory.items.len == 1) "" else "s", if (pinned > 0) try std.fmt.allocPrint(a, " ({d} pinned)", .{pinned}) else "" }));
+    if (p.memory.items.len > 0) try counts.append(a, try std.fmt.allocPrint(a, "{d} memory item{s}", .{ p.memory.items.len, if (p.memory.items.len == 1) "" else "s" }));
     if (p.skills.items.len > 0) try counts.append(a, try std.fmt.allocPrint(a, "{d} skill{s}", .{ p.skills.items.len, if (p.skills.items.len == 1) "" else "s" }));
     if (p.task_count > 0) try counts.append(a, try std.fmt.allocPrint(a, "{d} task{s}{s}", .{ p.task_count, if (p.task_count == 1) "" else "s", if (p.task_commented > 0) try std.fmt.allocPrint(a, " ({d} commented out)", .{p.task_commented}) else "" }));
     if (p.server_count > 0) try counts.append(a, try std.fmt.allocPrint(a, "{d} MCP server{s}{s}", .{ p.server_count, if (p.server_count == 1) "" else "s", if (p.server_commented > 0) try std.fmt.allocPrint(a, " ({d} commented out)", .{p.server_commented}) else "" }));
@@ -1637,13 +1633,13 @@ fn apply(r: Run, paths: @import("core.zig").Paths, dir: []const u8, p: *const Pl
     if (p.suggested.items.len > 0) util.writeReplace(r.io, try std.fs.path.join(a, &.{ dir, "rules.suggested" }), p.suggested.items) catch |e| {
         try failed.append(a, try std.fmt.allocPrint(a, "rules.suggested ({s})", .{@errorName(e)}));
     };
-    // memory: the agent's words, dated back; SOUL.md pinned; each entry's
+    // memory: the agent's words, dated back; each entry's
     // hash kept so a rerun never brings back one the owner forgot
     var ids: std.ArrayList([]const u8) = .empty;
     var hashes: std.ArrayList(u8) = .empty;
     var memory_failed: usize = 0;
     for (p.memory.items) |m| {
-        const res = store.addFrom(m.body, null, p.mention_s, .other) catch |e| switch (e) {
+        const res = store.add(m.body, p.mention_s) catch |e| switch (e) {
             error.EmptyMemory => continue,
             else => {
                 memory_failed += 1;
@@ -1652,7 +1648,6 @@ fn apply(r: Run, paths: @import("core.zig").Paths, dir: []const u8, p: *const Pl
         };
         try hashes.print(a, "{s}\n", .{m.hash});
         if (res.merged) continue;
-        if (m.pinned) _ = store.setPinned(res.id, true) catch {};
         try ids.append(a, try a.dupe(u8, res.id));
         try undo.print(a, "- harness memory forget {s}\n", .{res.id});
     }
@@ -1905,7 +1900,7 @@ test "entries_already_in_memory_are_already_there" {
     var tf: Tf = undefined;
     try tf.init(false);
     defer tf.deinit();
-    const kept = try tf.store.add("The owner lives in Kraków", null, testNow() - 86400);
+    const kept = try tf.store.add("The owner lives in Kraków", testNow() - 86400);
     const p = try tf.plan(.{}, false);
     try t.expectEqual(4, p.memory.items.len);
     for (p.memory.items) |m| try t.expect(!contains(m.body, "Lives in Kraków"));
@@ -1916,9 +1911,8 @@ test "a_soul_fills_an_empty_persona_body_or_waits_for_you" {
     var tf: Tf = undefined;
     try tf.init(false);
     defer tf.deinit();
-    // no persona.md: SOUL.md's words, on top of assistant; nothing pinned
+    // no persona.md: SOUL.md's words, on top of assistant
     var p = try tf.plan(.{}, false);
-    for (p.memory.items) |m| try t.expect(!m.pinned);
     try t.expectEqualStrings("---\npersonality: plain\n---\nSpeak plainly. Use metric units.\n", p.persona.?);
     try t.expect(p.has(.will, "persona.md: SOUL.md's words: Speak plainly. Use metric units."));
     // init --butler's persona.md (no words): filled, its preset kept
@@ -2424,7 +2418,7 @@ test "a_terminal_answer_of_no_writes_nothing" {
     try t.expect(rx.exists("mcp.ini"));
 }
 
-test "fifty_imported_entries_leave_the_owners_top_items" {
+test "fifty_imported_entries_leave_the_owners_items_in_the_prompt" {
     var rx: Rx = undefined;
     try rx.init(false);
     defer rx.deinit();
@@ -2432,30 +2426,34 @@ test "fifty_imported_entries_leave_the_owners_top_items" {
     var entries: std.ArrayList(u8) = .empty;
     for (0..50) |i| try entries.print(a, "{s}Fact number {d}: the {s} {d} likes item{d}zz.", .{ if (i > 0) "\n§\n" else "", i, "neighbour", i * 7, i });
     try rx.tf.f.put("memories/MEMORY.md", entries.items);
-    // SOUL.md would be pinned, in front of everything by design
     try rx.tf.f.put("SOUL.md", "");
-    // the owner's own items, mentioned in the last days
+    // the owner's own items, touched in the last days
     var store = try memory.Store.load(t.allocator, t.io, try std.fs.path.join(a, &.{ rx.home, "memory" }));
     const now = testNow();
     const owner = [_][]const u8{ "Dentist on Thursday at 14:00", "The boiler code is behind the door", "Anna's birthday is in March", "Prefers trains to planes", "The car is due for service" };
+    var ids: std.ArrayList([]const u8) = .empty;
     for (owner, 0..) |o, i| {
-        const r = try store.add(o, null, now - @as(i64, @intCast(i + 1)) * 86400);
-        try store.mention(store.find(r.id).?, now - 3600);
+        const r = try store.add(o, now - @as(i64, @intCast(i + 1)) * 86400);
+        try store.touch(store.find(r.id).?, now - 3600);
+        try ids.append(a, try a.dupe(u8, r.id));
     }
-    const before = try store.levels(a, now, 20);
-    var order_before: std.ArrayList([]const u8) = .empty;
-    for (before) |r| try order_before.append(a, try a.dupe(u8, r.item.id));
     store.deinit();
     try t.expectEqual(0, try rx.run(.{ .yes = true }));
     var after_store = try memory.Store.load(t.allocator, t.io, try std.fs.path.join(a, &.{ rx.home, "memory" }));
     defer after_store.deinit();
-    const after = try after_store.levels(a, now, 20);
-    // the owner's five are still the first five, in the same order, all top
-    for (order_before.items, 0..) |id, i| {
-        try t.expectEqualStrings(id, after[i].item.id);
-        try t.expect(after[i].level == .top);
+    try t.expect(after_store.items.items.len >= 55);
+    // the imported ones are dated back: with room for a few, the owner's
+    // five stay in the prompt
+    var room: usize = 0;
+    for (owner) |o| room += o.len + 3;
+    const shown = try after_store.inPrompt(a, room);
+    try t.expectEqual(5, shown.items.len);
+    for (shown.items) |it| {
+        const mine = for (ids.items) |id| {
+            if (std.mem.eql(u8, id, it.id)) break true;
+        } else false;
+        try t.expect(mine);
     }
-    try t.expect(after.len >= 55);
 }
 
 test "a_profile_and_windows_line_endings_import" {

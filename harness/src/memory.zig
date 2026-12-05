@@ -1,58 +1,38 @@
-//! Memory: one plain file per item, ranked by how often and how recently
-//! the owner brought it up. Pinned items are always in front of the model;
-//! the strongest few are too (when automatic recall is on); the rest come
-//! in when a message matches them, and the further an item has sunk, the
-//! closer the match must be.
+//! Memory: one plain file per item in the memory folder, and all of them
+//! in front of the model, up to `[memory] max_bytes`. Past that the items
+//! touched longest ago (written, or said again) are left out of the
+//! prompt; they stay on disk and `recall` finds them.
+//!
+//! An item's file: `id:`, `created:` and `touched:` lines, `---`, then the
+//! text. Files of before (with `mentions:`, `pinned:` and `terms:` lines)
+//! are read and written again in this form when the folder is loaded:
+//! nothing of their text is lost, the last mention becomes `touched`, and
+//! a pinned item counts as touched at that moment.
 const std = @import("std");
 const util = @import("util.zig");
 const scrub = @import("scrub.zig");
 const Io = std.Io;
 
-pub const Level = enum { pinned, top, middle, bottom };
-
-/// Strength below which an item counts as sunk to the bottom.
-pub const bottom_line: f64 = -1.0;
-pub const middle_match: f64 = 0.3;
-pub const bottom_match: f64 = 0.7;
-pub const mention_match: f64 = 0.5;
+/// Two texts whose key words overlap this much (and say the same facts)
+/// are one item: the second touches the first.
 pub const same_item: f64 = 0.8;
+/// The most `recall` answers with.
 pub const max_recalled = 8;
-/// Mentions kept per item; older ones add almost nothing to the strength.
-pub const max_mentions = 64;
 const max_terms = 12;
 const max_body = 2000;
 
 pub const Item = struct {
     id: []u8,
     created_s: i64,
-    mentions: std.ArrayList(i64) = .empty,
-    pinned: bool = false,
-    terms: [][]u8,
+    /// Written, or said again (`remember` of a repeat), or found by `recall`.
+    touched_s: i64,
     body: []u8,
 
     fn deinit(it: *Item, gpa: std.mem.Allocator) void {
         gpa.free(it.id);
         gpa.free(it.body);
-        for (it.terms) |w| gpa.free(w);
-        gpa.free(it.terms);
-        it.mentions.deinit(gpa);
-    }
-
-    fn lastMention(it: *const Item) i64 {
-        return if (it.mentions.items.len > 0) it.mentions.items[it.mentions.items.len - 1] else it.created_s;
     }
 };
-
-/// ln(Σ (age_in_days + 1)^-0.5) over the mentions (ACT-R base level).
-pub fn strength(mentions: []const i64, now_s: i64) f64 {
-    var sum: f64 = 0;
-    for (mentions) |m| {
-        const age = @max(0, @as(f64, @floatFromInt(now_s - m)) / 86400.0);
-        sum += 1.0 / @sqrt(age + 1.0);
-    }
-    if (sum == 0) return -std.math.inf(f64);
-    return @log(sum);
-}
 
 const stop_words = [_][]const u8{
     "the",  "and",   "for",   "are",  "but",   "not",  "you",   "your", "all",  "any",   "can",  "had",
@@ -157,27 +137,27 @@ fn numbers(text: []const u8, out: [][]const u8) [][]const u8 {
     return out[0..n];
 }
 
-/// Fraction of the item's terms that appear among `ws`.
-pub fn match(terms: []const []const u8, ws: []const []const u8) f64 {
-    if (terms.len == 0) return 0;
-    var hit: usize = 0;
-    for (terms) |term| {
-        for (ws) |w| if (std.mem.eql(u8, term, w)) {
-            hit += 1;
+/// How many of `want` are among `have`.
+fn hits(want: []const []const u8, have: []const []const u8) usize {
+    var n: usize = 0;
+    for (want) |w| {
+        for (have) |h| if (std.mem.eql(u8, w, h)) {
+            n += 1;
             break;
         };
     }
-    return @as(f64, @floatFromInt(hit)) / @as(f64, @floatFromInt(terms.len));
+    return n;
 }
 
-pub const Ranked = struct { item: *Item, level: Level, strength: f64 };
+/// The key words of a text: its first `max_terms` words.
+fn terms(arena: std.mem.Allocator, text: []const u8) ![][]const u8 {
+    const ws = try words(arena, text);
+    return ws[0..@min(ws.len, max_terms)];
+}
 
-pub const Recall = struct {
-    /// Pinned items, and the top level when automatic recall is on.
-    always: []*Item,
-    /// Middle and bottom items the text matched closely enough.
-    found: []*Item,
-};
+/// What goes in the prompt: the items, in id order (so a touch changes
+/// no byte of it while the same items fit), and how many were left out.
+pub const Shown = struct { items: []*Item, left_out: usize };
 
 pub const AddResult = struct { id: []const u8, merged: bool };
 
@@ -189,12 +169,17 @@ pub const Store = struct {
     /// Stored secrets: masked as `[secret:NAME]` in every item written.
     secrets: []const scrub.Secret = &.{},
 
+    /// Reads every item of `dir` (made if missing); an item in the form of
+    /// before is written again in this one, its text as it was.
     pub fn load(gpa: std.mem.Allocator, io: Io, dir: []const u8) !Store {
         try Io.Dir.cwd().createDirPath(io, dir);
         var s: Store = .{ .gpa = gpa, .io = io, .dir = try gpa.dupe(u8, dir) };
         errdefer s.deinit();
         var d = try Io.Dir.cwd().openDir(io, dir, .{ .iterate = true });
         defer d.close(io);
+        var old: std.ArrayList(*Item) = .empty;
+        defer old.deinit(gpa);
+        const now_s = util.nowSeconds(io);
         var it = d.iterate();
         while (try it.next(io)) |e| {
             if (e.kind != .file or !std.mem.endsWith(u8, e.name, ".md")) continue;
@@ -203,8 +188,10 @@ pub const Store = struct {
             if (!validId(id)) continue;
             const text = d.readFileAlloc(io, e.name, gpa, .limited(64 * 1024)) catch continue;
             defer gpa.free(text);
-            const item = parseItem(gpa, id, text) catch continue;
+            var was_old = false;
+            const item = parseItem(gpa, id, text, now_s, &was_old) catch continue;
             try s.items.append(gpa, item);
+            if (was_old) try old.append(gpa, item);
         }
         // a stable order for ties
         std.mem.sort(*Item, s.items.items, {}, struct {
@@ -212,6 +199,9 @@ pub const Store = struct {
                 return std.mem.order(u8, a.id, b.id) == .lt;
             }
         }.lt);
+        // the form of before, once: a file that can't be written now is
+        // read the same way next time
+        for (old.items) |item| s.save(item) catch {};
         return s;
     }
 
@@ -229,73 +219,47 @@ pub const Store = struct {
         return null;
     }
 
-    /// Who is writing an item.
-    pub const From = enum { owner, other };
-
-    /// The owner's own words (`/remember`): writes a new item, or adds a
-    /// mention to one it nearly repeats.
-    pub fn add(s: *Store, body_in: []const u8, given_terms: ?[]const []const u8, now_s: i64) !AddResult {
-        return s.addFrom(body_in, given_terms, now_s, .owner);
-    }
-
-    /// Like `add`; an item nearly repeated by `.other` (the agent, the
-    /// memory writer) gets no mention, as only the owner's words count.
-    pub fn addFrom(s: *Store, body_in: []const u8, given_terms: ?[]const []const u8, now_s: i64, from: From) !AddResult {
+    /// Writes a new item, or touches the one it nearly repeats (80% or
+    /// more of its key words in that one's, the same numbers, as many
+    /// denials).
+    pub fn add(s: *Store, body_in: []const u8, now_s: i64) !AddResult {
         var arena: std.heap.ArenaAllocator = .init(s.gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        var sc = try scrub.Scrubber.init(a, s.secrets);
-        const masked = try sc.scrubAlloc(a, body_in);
-        const body = std.mem.trim(u8, util.cut(masked, max_body), " \t\r\n");
+        const body = try s.cleaned(a, body_in);
         if (body.len == 0) return error.EmptyMemory;
-        var ts = if (given_terms) |g| blk: {
-            var lowered: std.ArrayList([]const u8) = .empty;
-            for (g) |w| {
-                const ws = try words(a, w);
-                for (ws) |x| try lowered.append(a, x);
-            }
-            break :blk lowered.items;
-        } else try words(a, body);
-        if (ts.len > max_terms) ts = ts[0..max_terms];
-        if (ts.len == 0) ts = try words(a, body);
-        for (s.items.items) |it| {
-            const overlap = match(ts, @ptrCast(it.terms));
-            if (ts.len > 0 and overlap >= same_item and sameFacts(body, it.body)) {
-                if (from == .owner) try s.mention(it, now_s);
-                return .{ .id = it.id, .merged = true };
-            }
+        if (try s.repeatOf(a, body)) |it| {
+            try s.touch(it, now_s);
+            return .{ .id = it.id, .merged = true };
         }
         const item = try s.gpa.create(Item);
         errdefer s.gpa.destroy(item);
-        const terms = try s.gpa.alloc([]u8, ts.len);
-        var made: usize = 0;
-        errdefer {
-            for (terms[0..made]) |w| s.gpa.free(w);
-            s.gpa.free(terms);
-        }
-        for (ts, 0..) |w, i| {
-            terms[i] = try s.gpa.dupe(u8, w);
-            made += 1;
-        }
-        item.* = .{ .id = try s.newId(now_s), .created_s = now_s, .terms = terms, .body = try s.gpa.dupe(u8, body) };
-        try item.mentions.append(s.gpa, now_s);
+        const id = try s.newId(now_s);
+        errdefer s.gpa.free(id);
+        item.* = .{ .id = id, .created_s = now_s, .touched_s = now_s, .body = try s.gpa.dupe(u8, body) };
         try s.items.append(s.gpa, item);
         try s.save(item);
         return .{ .id = item.id, .merged = false };
     }
 
-    /// The item `body_in` would nearly repeat, found as `addFrom` finds
-    /// one (masked, its terms overlapping 80% or more, the same facts), or
-    /// null; nothing is written.
-    pub fn repeatOf(s: *Store, arena: std.mem.Allocator, body_in: []const u8) !?*Item {
+    /// `body_in` masked, cut and trimmed, as an item keeps it.
+    fn cleaned(s: *Store, arena: std.mem.Allocator, body_in: []const u8) ![]const u8 {
         var sc = try scrub.Scrubber.init(arena, s.secrets);
         const masked = try sc.scrubAlloc(arena, body_in);
-        const body = std.mem.trim(u8, util.cut(masked, max_body), " \t\r\n");
-        var ts = try words(arena, body);
-        if (ts.len > max_terms) ts = ts[0..max_terms];
+        return std.mem.trim(u8, util.cut(masked, max_body), " \t\r\n");
+    }
+
+    /// The item `body_in` would nearly repeat, found as `add` finds one,
+    /// or null; nothing is written.
+    pub fn repeatOf(s: *Store, arena: std.mem.Allocator, body_in: []const u8) !?*Item {
+        const body = try s.cleaned(arena, body_in);
+        const ts = try terms(arena, body);
         if (ts.len == 0) return null;
         for (s.items.items) |it| {
-            if (match(ts, @ptrCast(it.terms)) >= same_item and sameFacts(body, it.body)) return it;
+            const theirs = try terms(arena, it.body);
+            if (theirs.len == 0) continue;
+            const overlap = @as(f64, @floatFromInt(hits(ts, theirs))) / @as(f64, @floatFromInt(ts.len));
+            if (overlap >= same_item and sameFacts(body, it.body)) return it;
         }
         return null;
     }
@@ -314,17 +278,10 @@ pub const Store = struct {
         return std.fmt.allocPrint(s.gpa, "{s}{d:0>4}", .{ prefix, n + 1 });
     }
 
-    pub fn mention(s: *Store, it: *Item, now_s: i64) !void {
-        if (it.mentions.items.len >= max_mentions) _ = it.mentions.orderedRemove(0);
-        try it.mentions.append(s.gpa, now_s);
+    pub fn touch(s: *Store, it: *Item, now_s: i64) !void {
+        if (now_s <= it.touched_s) return;
+        it.touched_s = now_s;
         try s.save(it);
-    }
-
-    pub fn setPinned(s: *Store, id: []const u8, pinned: bool) !bool {
-        const it = s.find(id) orelse return false;
-        it.pinned = pinned;
-        try s.save(it);
-        return true;
     }
 
     pub fn forget(s: *Store, id: []const u8) !bool {
@@ -350,118 +307,88 @@ pub const Store = struct {
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(s.gpa);
         var tb: [20]u8 = undefined;
-        try out.print(s.gpa, "id: {s}\ncreated: {s}\nmentions:", .{ it.id, util.isoTime(&tb, it.created_s) });
-        for (it.mentions.items) |m| try out.print(s.gpa, " {s}", .{util.isoTime(&tb, m)});
-        try out.print(s.gpa, "\npinned: {s}\nterms:", .{if (it.pinned) "yes" else "no"});
-        for (it.terms) |w| try out.print(s.gpa, " {s}", .{w});
-        try out.print(s.gpa, "\n---\n{s}\n", .{it.body});
+        var tb2: [20]u8 = undefined;
+        try out.print(s.gpa, "id: {s}\ncreated: {s}\ntouched: {s}\n---\n{s}\n", .{ it.id, util.isoTime(&tb, it.created_s), util.isoTime(&tb2, it.touched_s), it.body });
         var d = try Io.Dir.cwd().openDir(s.io, s.dir, .{});
         defer d.close(s.io);
         var name_buf: [64]u8 = undefined;
         try d.writeFile(s.io, .{ .sub_path = try std.fmt.bufPrint(&name_buf, "{s}.md", .{it.id}), .data = out.items });
     }
 
-    /// Every item with its level, strongest first within each level.
-    pub fn levels(s: *Store, arena: std.mem.Allocator, now_s: i64, top_size: u32) ![]Ranked {
-        var out = try arena.alloc(Ranked, s.items.items.len);
-        for (s.items.items, 0..) |it, i| out[i] = .{ .item = it, .level = .pinned, .strength = strength(it.mentions.items, now_s) };
-        std.mem.sort(Ranked, out, {}, struct {
-            fn lt(_: void, a: Ranked, b: Ranked) bool {
-                if (a.item.pinned != b.item.pinned) return a.item.pinned;
-                return a.strength > b.strength;
+    /// The items touched last, up to the first that does not fit in
+    /// `max_bytes` (an item counts its text and 3 bytes), in id order.
+    pub fn inPrompt(s: *Store, arena: std.mem.Allocator, max_bytes: usize) !Shown {
+        const all = try arena.dupe(*Item, s.items.items);
+        sortTouched(all);
+        var kept: std.ArrayList(*Item) = .empty;
+        var size: usize = 0;
+        for (all) |it| {
+            if (size + it.body.len + 3 > max_bytes) break;
+            size += it.body.len + 3;
+            try kept.append(arena, it);
+        }
+        std.mem.sort(*Item, kept.items, {}, struct {
+            fn lt(_: void, x: *Item, y: *Item) bool {
+                return std.mem.order(u8, x.id, y.id) == .lt;
             }
         }.lt);
-        var top_left = top_size;
-        for (out) |*r| {
-            if (r.item.pinned) {
-                r.level = .pinned;
-            } else if (top_left > 0) {
-                r.level = .top;
-                top_left -= 1;
-            } else {
-                r.level = if (r.strength >= bottom_line) .middle else .bottom;
-            }
-        }
-        return out;
+        return .{ .items = kept.items, .left_out = all.len - kept.items.len };
     }
 
-    /// What goes in front of the model for a message.
-    pub fn recall(s: *Store, arena: std.mem.Allocator, text: []const u8, now_s: i64, top_size: u32, auto: bool) !Recall {
-        const ranked = try s.levels(arena, now_s, top_size);
-        var always: std.ArrayList(*Item) = .empty;
-        var found: std.ArrayList(*Item) = .empty;
-        const ws = try words(arena, text);
-        for (ranked) |r| switch (r.level) {
-            .pinned => try always.append(arena, r.item),
-            .top => if (auto) try always.append(arena, r.item),
-            .middle, .bottom => if (auto and found.items.len < max_recalled) {
-                const need = if (r.level == .middle) middle_match else bottom_match;
-                if (match(@ptrCast(r.item.terms), ws) >= need) try found.append(arena, r.item);
-            },
-        };
-        return .{ .always = always.items, .found = found.items };
-    }
-
-    /// The `recall` tool: any level, closest matches first.
+    /// The `recall` tool: the items with the most of the words of `text`,
+    /// touched last first among equals; at most `max_recalled`.
     pub fn search(s: *Store, arena: std.mem.Allocator, text: []const u8) ![]*Item {
         const ws = try words(arena, text);
-        const Hit = struct { item: *Item, score: f64 };
-        var hits: std.ArrayList(Hit) = .empty;
-        for (s.items.items) |it| {
-            const m = match(@ptrCast(it.terms), ws);
-            if (m >= middle_match) try hits.append(arena, .{ .item = it, .score = m });
-        }
-        std.mem.sort(Hit, hits.items, {}, struct {
+        const Hit = struct { item: *Item, n: usize };
+        var found: std.ArrayList(Hit) = .empty;
+        if (ws.len > 0) for (s.items.items) |it| {
+            const n = hits(ws, try words(arena, it.body));
+            if (n > 0) try found.append(arena, .{ .item = it, .n = n });
+        };
+        std.mem.sort(Hit, found.items, {}, struct {
             fn lt(_: void, a: Hit, b: Hit) bool {
-                return a.score > b.score;
+                if (a.n != b.n) return a.n > b.n;
+                return a.item.touched_s > b.item.touched_s;
             }
         }.lt);
-        const n = @min(hits.items.len, max_recalled);
+        const n = @min(found.items.len, max_recalled);
         const out = try arena.alloc(*Item, n);
-        for (hits.items[0..n], 0..) |h, i| out[i] = h.item;
+        for (found.items[0..n], 0..) |h, i| out[i] = h.item;
         return out;
     }
 
-    /// Adds a mention to every item the owner's message matches at half
-    /// its terms or more; returns their ids.
-    pub fn noteMentions(s: *Store, arena: std.mem.Allocator, text: []const u8, now_s: i64) ![][]const u8 {
-        const ws = try words(arena, text);
-        var ids: std.ArrayList([]const u8) = .empty;
-        for (s.items.items) |it| {
-            if (match(@ptrCast(it.terms), ws) >= mention_match) {
-                try s.mention(it, now_s);
-                try ids.append(arena, it.id);
-            }
-        }
-        return ids.items;
-    }
-
-    /// The `/memory` listing.
-    pub fn render(s: *Store, arena: std.mem.Allocator, now_s: i64, top_size: u32) ![]u8 {
-        const ranked = try s.levels(arena, now_s, top_size);
+    /// The `/memory` listing: touched last first, and what the prompt
+    /// leaves out.
+    pub fn render(s: *Store, arena: std.mem.Allocator, max_bytes: usize) ![]u8 {
+        if (s.items.items.len == 0) return arena.dupe(u8, "No memories yet.");
+        const shown = try s.inPrompt(arena, max_bytes);
+        const all = try arena.dupe(*Item, s.items.items);
+        sortTouched(all);
         var out: std.ArrayList(u8) = .empty;
-        if (ranked.len == 0) return arena.dupe(u8, "No memories yet.");
-        var current: ?Level = null;
-        for (ranked) |r| {
-            if (current != r.level) {
-                current = r.level;
-                try out.print(arena, "{s}{s}\n", .{ if (out.items.len > 0) "\n" else "", switch (r.level) {
-                    .pinned => "Pinned",
-                    .top => "Top",
-                    .middle => "Middle",
-                    .bottom => "Bottom",
-                } });
-            }
+        for (all) |it| {
+            const in = for (shown.items) |x| {
+                if (x == it) break true;
+            } else false;
             var tb: [20]u8 = undefined;
-            const last = util.isoTime(&tb, r.item.lastMention())[0..10];
-            try out.print(arena, "{s}  {d:.2}  last {s}, {d}×  {s}\n", .{ r.item.id, r.strength, last, r.item.mentions.items.len, util.cut(firstLine(r.item.body), 80) });
+            try out.print(arena, "{s}  {s}{s}  {s}\n", .{ it.id, util.isoTime(&tb, it.touched_s)[0..10], if (in) "" else "  (not in the prompt)", util.cut(firstLine(it.body), 80) });
         }
+        if (shown.left_out > 0) try out.print(arena, "{d} item{s} over [memory] max_bytes ({d}) {s} left out of the prompt; recall finds them, /forget ID drops one.\n", .{ shown.left_out, if (shown.left_out == 1) "" else "s", max_bytes, if (shown.left_out == 1) "is" else "are" });
         return out.items;
     }
 };
 
-/// What the owner is told when the agent or the memory writer saves an
-/// item: one line, with how to take it back.
+/// Touched last first; among equals, the newer id first.
+fn sortTouched(items: []*Item) void {
+    std.mem.sort(*Item, items, {}, struct {
+        fn lt(_: void, x: *Item, y: *Item) bool {
+            if (x.touched_s != y.touched_s) return x.touched_s > y.touched_s;
+            return std.mem.order(u8, x.id, y.id) == .gt;
+        }
+    }.lt);
+}
+
+/// What the owner is told when the agent saves an item: one line, with
+/// how to take it back.
 pub fn savedNote(arena: std.mem.Allocator, id: []const u8, body: []const u8) ![]u8 {
     const short = util.cut(body, 200);
     const line = try std.mem.replaceOwned(u8, arena, short, "\n", " ");
@@ -485,12 +412,14 @@ fn parseTime(v: []const u8) ?i64 {
     return if (x >= 0) x else null;
 }
 
-fn parseItem(gpa: std.mem.Allocator, id_s: []const u8, text: []const u8) !*Item {
+/// An item's file, in this form or the one of before (`was_old` set: its
+/// last mention is when it was touched, `now_s` when it was pinned).
+fn parseItem(gpa: std.mem.Allocator, id_s: []const u8, text: []const u8, now_s: i64, was_old: *bool) !*Item {
+    if (!validId(id_s)) return error.BadItem;
     const sep = std.mem.indexOf(u8, text, "\n---\n") orelse return error.BadItem;
     var created: ?i64 = null;
+    var touched: ?i64 = null;
     var pinned = false;
-    var mentions_line: []const u8 = "";
-    var terms_line: []const u8 = "";
     var it = std.mem.splitScalar(u8, text[0..sep], '\n');
     while (it.next()) |line| {
         const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
@@ -498,35 +427,26 @@ fn parseItem(gpa: std.mem.Allocator, id_s: []const u8, text: []const u8) !*Item 
         const val = std.mem.trim(u8, line[colon + 1 ..], " \t\r");
         if (std.mem.eql(u8, key, "created")) {
             created = parseTime(val);
-        } else if (std.mem.eql(u8, key, "pinned")) {
-            pinned = std.mem.eql(u8, val, "yes");
+        } else if (std.mem.eql(u8, key, "touched")) {
+            touched = parseTime(val);
         } else if (std.mem.eql(u8, key, "mentions")) {
-            mentions_line = val;
-        } else if (std.mem.eql(u8, key, "terms")) terms_line = val;
+            was_old.* = true;
+            // the last that reads
+            var mw = std.mem.tokenizeAny(u8, val, " \t");
+            while (mw.next()) |m| if (parseTime(m)) |v| {
+                touched = @max(touched orelse v, v);
+            };
+        } else if (std.mem.eql(u8, key, "pinned")) {
+            was_old.* = true;
+            pinned = std.mem.eql(u8, val, "yes");
+        } else if (std.mem.eql(u8, key, "terms")) was_old.* = true;
     }
-    if (!validId(id_s)) return error.BadItem;
-    const item = try gpa.create(Item);
-    errdefer gpa.destroy(item);
-    var tl: std.ArrayList([]u8) = .empty;
-    errdefer {
-        for (tl.items) |w| gpa.free(w);
-        tl.deinit(gpa);
-    }
-    var tw = std.mem.tokenizeAny(u8, terms_line, " \t");
-    while (tw.next()) |w| {
-        if (tl.items.len >= max_terms) break;
-        try tl.append(gpa, try gpa.dupe(u8, w));
-    }
+    const created_s = created orelse 0;
     const body = try gpa.dupe(u8, std.mem.trim(u8, text[sep + 5 ..], " \t\r\n"));
     errdefer gpa.free(body);
-    const id_owned = try gpa.dupe(u8, id_s);
-    errdefer gpa.free(id_owned);
-    item.* = .{ .id = id_owned, .created_s = created orelse 0, .pinned = pinned, .terms = try tl.toOwnedSlice(gpa), .body = body };
-    var mw = std.mem.tokenizeAny(u8, mentions_line, " \t");
-    while (mw.next()) |m| {
-        if (parseTime(m)) |v| try item.mentions.append(gpa, v);
-    }
-    if (item.mentions.items.len == 0) try item.mentions.append(gpa, item.created_s);
+    const item = try gpa.create(Item);
+    errdefer gpa.destroy(item);
+    item.* = .{ .id = try gpa.dupe(u8, id_s), .created_s = created_s, .touched_s = if (pinned) @max(now_s, created_s) else @max(touched orelse created_s, created_s), .body = body };
     return item;
 }
 
@@ -534,10 +454,9 @@ const t = std.testing;
 const day: i64 = 86400;
 const now: i64 = 1796083200; // 2026-12-01
 
-// long memory's own files: the search of the log, the summaries
+// long memory's own file: the search of the log
 test {
     _ = @import("history.zig");
-    _ = @import("summaries.zig");
 }
 
 const Fix = struct {
@@ -559,145 +478,93 @@ const Fix = struct {
     }
 
     fn addAt(f: *Fix, body: []const u8, when: i64) !*Item {
-        const r = try f.store.add(body, null, when);
+        const r = try f.store.add(body, when);
         return f.store.find(r.id).?;
+    }
+
+    fn file(f: *Fix, name: []const u8) ![]u8 {
+        var d = try Io.Dir.cwd().openDir(t.io, f.store.dir, .{});
+        defer d.close(t.io);
+        return d.readFileAlloc(t.io, name, f.arena.allocator(), .unlimited);
     }
 };
 
-test "strength_favours_recent_mentions" {
-    var recent: [5]i64 = undefined;
-    for (&recent, 0..) |*m, i| m.* = now - @as(i64, @intCast(i + 1)) * day;
-    var old: [20]i64 = undefined;
-    for (&old) |*m| m.* = now - 365 * day;
-    try t.expect(strength(&recent, now) > strength(&old, now));
-    // one mention today: ln(1) = 0
-    try t.expectApproxEqAbs(0.0, strength(&.{now}, now), 1e-9);
-}
-
-test "levels_split_pinned_top_middle_bottom" {
+test "the_prompt_holds_every_item_that_fits_touched_last_first" {
     var f: Fix = undefined;
     try f.init();
     defer f.deinit();
-    const a = try f.addAt("Zig compiler releases with breaking changes", now - day);
-    const b = try f.addAt("Bitcoin price alerts above three percent", now - 2 * day);
-    const c = try f.addAt("Grandmother birthday gift ideas", now - 400 * day);
-    const d = try f.addAt("Standing order: ask before deleting anything", now - 900 * day);
-    _ = try f.store.setPinned(d.id, true);
-    const r = try f.store.levels(f.arena.allocator(), now, 1);
-    try t.expectEqual(4, r.len);
-    try t.expectEqual(d, r[0].item);
-    try t.expectEqual(Level.pinned, r[0].level);
-    try t.expectEqual(a, r[1].item);
-    try t.expectEqual(Level.top, r[1].level);
-    try t.expectEqual(b, r[2].item);
-    try t.expectEqual(Level.middle, r[2].level);
-    try t.expectEqual(c, r[3].item);
-    try t.expectEqual(Level.bottom, r[3].level); // ln(401^-0.5) ≈ -3.0
-}
-
-test "middle_needs_30_percent_bottom_needs_70" {
-    var f: Fix = undefined;
-    try f.init();
-    defer f.deinit();
-    _ = try f.addAt("filler item keeps the top slot busy", now);
-    const mid = try f.addAt("kayak trip planning norway fjords summer", now - 3 * day);
-    const low = try f.addAt("old apartment lease landlord deposit dispute", now - 600 * day);
     const a = f.arena.allocator();
-    // 2 of 6 terms → 33%: enough for middle
-    var r = try f.store.recall(a, "thinking about a kayak in norway", now, 1, true);
-    try t.expectEqual(1, r.found.len);
-    try t.expectEqual(mid, r.found[0]);
-    // 3 of 5 terms → 60%: not enough for bottom
-    r = try f.store.recall(a, "the landlord kept my deposit for the apartment", now, 1, true);
-    try t.expectEqual(0, r.found.len);
-    // 4 of 5 → 80%
-    r = try f.store.recall(a, "landlord deposit dispute about the old apartment", now, 1, true);
-    try t.expectEqual(1, r.found.len);
-    try t.expectEqual(low, r.found[0]);
+    const old = try f.addAt("Kayak trip planning in the Norway fjords next summer", now - 30 * day);
+    const mid = try f.addAt("Standing order: ask before deleting anything", now - 10 * day);
+    const new = try f.addAt("Prefers tea to coffee in the morning", now - day);
+    // all fit: all, in id order
+    var shown = try f.store.inPrompt(a, 8000);
+    try t.expectEqual(3, shown.items.len);
+    try t.expectEqual(0, shown.left_out);
+    // room for two: the one touched longest ago is left out
+    const two = mid.body.len + new.body.len + 6;
+    shown = try f.store.inPrompt(a, two);
+    try t.expectEqual(2, shown.items.len);
+    try t.expectEqual(1, shown.left_out);
+    for (shown.items) |it| try t.expect(it != old);
+    // said again, it is touched and back in; the other goes out
+    try t.expect((try f.store.add("kayak trip planning in the norway fjords next summer!", now)).merged);
+    const room = old.body.len + new.body.len + 6;
+    shown = try f.store.inPrompt(a, room);
+    try t.expectEqual(2, shown.items.len);
+    try t.expectEqual(old, shown.items[0]);
+    try t.expectEqual(new, shown.items[1]);
+    // and the listing says what is out
+    const listing = try f.store.render(a, room);
+    try t.expect(std.mem.indexOf(u8, listing, "(not in the prompt)  Standing order") != null);
+    try t.expect(std.mem.indexOf(u8, listing, "1 item over [memory] max_bytes") != null);
 }
 
-test "recall_caps_at_8_strongest_first" {
+test "recall_finds_the_closest_and_caps_at_8" {
     var f: Fix = undefined;
     try f.init();
     defer f.deinit();
-    _ = try f.addAt("top slot filler", now);
-    var i: usize = 0;
-    while (i < 12) : (i += 1) {
-        const body = try std.fmt.allocPrint(f.arena.allocator(), "garden tomato plan number{d}", .{i});
-        _ = try f.addAt(body, now - @as(i64, @intCast(i + 1)) * 3600); // all still in the middle level
-    }
-    const r = try f.store.recall(f.arena.allocator(), "garden tomato", now, 1, true);
-    try t.expectEqual(8, r.found.len);
-    try t.expect(std.mem.endsWith(u8, r.found[0].body, "number0"));
-}
-
-test "auto_off_keeps_only_pinned" {
-    var f: Fix = undefined;
-    try f.init();
-    defer f.deinit();
-    const p = try f.addAt("ask before deleting files", now);
-    _ = try f.store.setPinned(p.id, true);
-    _ = try f.addAt("zig release notes", now);
-    _ = try f.addAt("kayak norway fjords", now - 50 * day);
-    const r = try f.store.recall(f.arena.allocator(), "kayak norway fjords", now, 1, false);
-    try t.expectEqual(1, r.always.len);
-    try t.expectEqual(p, r.always[0]);
-    try t.expectEqual(0, r.found.len);
-    // explicit search still finds it
-    try t.expectEqual(1, (try f.store.search(f.arena.allocator(), "kayak fjords")).len);
-}
-
-test "mention_counts_at_half_match" {
-    var f: Fix = undefined;
-    try f.init();
-    defer f.deinit();
-    const it = try f.addAt("kayak trip norway fjords", now - 10 * day);
     const a = f.arena.allocator();
-    try t.expectEqual(0, (try f.store.noteMentions(a, "a kayak", now)).len);
-    try t.expectEqual(1, (try f.store.noteMentions(a, "kayak in norway?", now)).len);
-    try t.expectEqual(2, it.mentions.items.len);
+    for (0..12) |i| _ = try f.addAt(try std.fmt.allocPrint(a, "garden tomato plan number{d}", .{i}), now - @as(i64, @intCast(i + 1)) * 3600);
+    const kayak = try f.addAt("kayak trip norway fjords", now - 50 * day);
+    var found = try f.store.search(a, "garden tomato");
+    try t.expectEqual(8, found.len);
+    try t.expect(std.mem.endsWith(u8, found[0].body, "number0"));
+    found = try f.store.search(a, "a kayak in norway?");
+    try t.expectEqual(1, found.len);
+    try t.expectEqual(kayak, found[0]);
+    try t.expectEqual(0, (try f.store.search(a, "the and")).len);
 }
 
-test "near_duplicate_becomes_a_mention" {
+test "near_duplicate_touches_the_item" {
     var f: Fix = undefined;
     try f.init();
     defer f.deinit();
-    const first = try f.store.add("User follows Zig compiler releases", null, now - day);
-    const again = try f.store.add("The user follows zig compiler releases closely", null, now);
+    const first = try f.store.add("User follows Zig compiler releases", now - day);
+    const again = try f.store.add("The user follows zig compiler releases closely", now);
     try t.expect(again.merged);
     try t.expectEqualStrings(first.id, again.id);
     try t.expectEqual(1, f.store.items.items.len);
-    try t.expectEqual(2, f.store.items.items[0].mentions.items.len);
+    try t.expectEqual(now, f.store.items.items[0].touched_s);
 }
 
 test "a_correction_is_not_merged_into_the_fact_it_corrects" {
     var f: Fix = undefined;
     try f.init();
     defer f.deinit();
-    const nine = try f.store.add("Owner's flight to Oslo leaves at 9 am", null, now - day);
-    const ten = try f.store.add("Owner's flight to Oslo leaves at 10 am", null, now);
+    const nine = try f.store.add("Owner's flight to Oslo leaves at 9 am", now - day);
+    const ten = try f.store.add("Owner's flight to Oslo leaves at 10 am", now);
     try t.expect(!ten.merged);
     try t.expect(!std.mem.eql(u8, nine.id, ten.id));
-    _ = try f.store.add("The owner likes coffee", null, now - day);
-    try t.expect(!(try f.store.add("The owner does not like coffee", null, now)).merged);
-    _ = try f.store.add("The owner can't stand loud music at dinner", null, now - day);
-    try t.expect(!(try f.store.add("The owner can stand loud music at dinner", null, now)).merged);
+    _ = try f.store.add("The owner likes coffee", now - day);
+    try t.expect(!(try f.store.add("The owner does not like coffee", now)).merged);
+    _ = try f.store.add("The owner can't stand loud music at dinner", now - day);
+    try t.expect(!(try f.store.add("The owner can stand loud music at dinner", now)).merged);
     // a plain repeat still merges, into the item it agrees with
-    const again = try f.store.add("Owner's flight to Oslo leaves at 10 am sharp", null, now);
+    const again = try f.store.add("Owner's flight to Oslo leaves at 10 am sharp", now);
     try t.expect(again.merged);
     try t.expectEqualStrings(ten.id, again.id);
     try t.expectEqual(6, f.store.items.items.len);
-}
-
-test "a_repeat_by_the_agent_or_the_writer_is_not_a_mention" {
-    var f: Fix = undefined;
-    try f.init();
-    defer f.deinit();
-    const first = try f.store.add("User follows Zig compiler releases", null, now - day);
-    const again = try f.store.addFrom("The user follows zig compiler releases closely", null, now, .other);
-    try t.expect(again.merged);
-    try t.expectEqualStrings(first.id, again.id);
-    try t.expectEqual(1, f.store.items.items[0].mentions.items.len);
 }
 
 test "a_secret_in_an_item_is_masked" {
@@ -705,11 +572,9 @@ test "a_secret_in_an_item_is_masked" {
     try f.init();
     defer f.deinit();
     f.store.secrets = &.{.{ .name = "omnigate", .value = "og-secret-value-123" }};
-    const r = try f.store.add("my omnigate key is og-secret-value-123", null, now);
+    const r = try f.store.add("my omnigate key is og-secret-value-123", now);
     try t.expectEqualStrings("my omnigate key is [secret:omnigate]", f.store.find(r.id).?.body);
-    var d = try Io.Dir.cwd().openDir(t.io, f.store.dir, .{});
-    defer d.close(t.io);
-    const file = try d.readFileAlloc(t.io, try std.fmt.allocPrint(f.arena.allocator(), "{s}.md", .{r.id}), f.arena.allocator(), .unlimited);
+    const file = try f.file(try std.fmt.allocPrint(f.arena.allocator(), "{s}.md", .{r.id}));
     try t.expect(std.mem.indexOf(u8, file, "og-secret-value-123") == null);
 }
 
@@ -718,17 +583,38 @@ test "files_round_trip" {
     try f.init();
     defer f.deinit();
     const it = try f.addAt("Prefers briefs before 7am", now - day);
-    try f.store.mention(it, now);
-    _ = try f.store.setPinned(it.id, true);
+    try f.store.touch(it, now);
     var s2 = try Store.load(t.allocator, t.io, f.store.dir);
     defer s2.deinit();
     const back = s2.find(it.id).?;
     try t.expectEqualStrings("Prefers briefs before 7am", back.body);
-    try t.expect(back.pinned);
-    try t.expectEqualSlices(i64, it.mentions.items, back.mentions.items);
     try t.expectEqual(it.created_s, back.created_s);
-    try t.expectEqual(it.terms.len, back.terms.len);
+    try t.expectEqual(now, back.touched_s);
     try t.expect(std.mem.startsWith(u8, it.id, "20261130-"));
+}
+
+test "items_of_before_are_kept_and_written_again_in_the_new_form" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    var d = try Io.Dir.cwd().openDir(t.io, f.store.dir, .{});
+    defer d.close(t.io);
+    try d.writeFile(t.io, .{ .sub_path = "20261101-0001.md", .data = "id: 20261101-0001\ncreated: 2026-11-01T08:00:00Z\nmentions: 2026-11-01T08:00:00Z 2026-11-20T09:30:00Z 2026-11-10T00:00:00Z\npinned: no\nterms: kayak norway fjords\n---\nKayak trip to the Norway fjords\nin July.\n" });
+    try d.writeFile(t.io, .{ .sub_path = "20261102-0001.md", .data = "id: 20261102-0001\ncreated: 2026-11-02T08:00:00Z\nmentions: 2026-11-02T08:00:00Z\npinned: yes\nterms: ask deleting\n---\nAsk before deleting anything.\n" });
+    var s2 = try Store.load(t.allocator, t.io, f.store.dir);
+    defer s2.deinit();
+    try t.expectEqual(2, s2.items.items.len);
+    const kayak = s2.find("20261101-0001").?;
+    try t.expectEqualStrings("Kayak trip to the Norway fjords\nin July.", kayak.body);
+    try t.expectEqual(util.parseIso("2026-11-20T09:30:00Z").?, kayak.touched_s);
+    // a pinned one: touched when it was moved, so it stays in front
+    try t.expect(s2.find("20261102-0001").?.touched_s > now);
+    // written again, once, in the new form, the text whole
+    const text = try f.file("20261101-0001.md");
+    try t.expectEqualStrings("id: 20261101-0001\ncreated: 2026-11-01T08:00:00Z\ntouched: 2026-11-20T09:30:00Z\n---\nKayak trip to the Norway fjords\nin July.\n", text);
+    var s3 = try Store.load(t.allocator, t.io, f.store.dir);
+    defer s3.deinit();
+    try t.expectEqual(kayak.touched_s, s3.find("20261101-0001").?.touched_s);
 }
 
 test "an_items_id_is_its_file_name" {
@@ -738,9 +624,9 @@ test "an_items_id_is_its_file_name" {
     const a = f.arena.allocator();
     const it = try f.addAt("Prefers tea in the morning", now - day);
     const id = try a.dupe(u8, it.id);
+    const text = try f.file(try std.fmt.allocPrint(a, "{s}.md", .{id}));
     var d = try Io.Dir.cwd().openDir(t.io, f.store.dir, .{});
     defer d.close(t.io);
-    const text = try d.readFileAlloc(t.io, try std.fmt.allocPrint(a, "{s}.md", .{id}), a, .unlimited);
     // a copy under another name is an item of its own
     try d.writeFile(t.io, .{ .sub_path = "backup.md", .data = text });
     // an id line naming a place outside the folder counts for nothing
@@ -751,7 +637,7 @@ test "an_items_id_is_its_file_name" {
     try t.expectEqual(3, s2.items.items.len);
     try t.expect(s2.find("backup") != null);
     try t.expect(s2.find("../escaped") == null);
-    _ = try s2.setPinned("planted", true);
+    try s2.touch(s2.find("planted").?, now + day);
     try t.expectError(error.FileNotFound, Io.Dir.cwd().access(t.io, try std.fs.path.join(a, &.{ f.store.dir, "..", "escaped.md" }), .{}));
     // forget removes the item asked for; the copy stays, as its own item
     try t.expect(try s2.forget(id));
@@ -772,7 +658,7 @@ test "an_item_with_a_date_no_clock_shows_is_read_without_a_crash" {
     defer s2.deinit();
     const it = s2.find("old").?;
     try s2.save(it);
-    _ = try s2.render(f.arena.allocator(), now, 20);
+    _ = try s2.render(f.arena.allocator(), 8000);
     try t.expect(it.created_s >= 0);
     // and a time before year 0 prints, if it ever comes to that
     var tb: [20]u8 = undefined;
@@ -790,7 +676,7 @@ test "forget_removes_file" {
     var s2 = try Store.load(t.allocator, t.io, f.store.dir);
     defer s2.deinit();
     try t.expectEqual(0, s2.items.items.len);
-    const listing = try f.store.render(f.arena.allocator(), now, 20);
+    const listing = try f.store.render(f.arena.allocator(), 8000);
     try t.expectEqualStrings("No memories yet.", listing);
 }
 

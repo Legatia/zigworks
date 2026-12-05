@@ -27,8 +27,8 @@ pub fn validName(name: []const u8) bool {
     return true;
 }
 
-/// What of memory a definition's prompt gets: `shared` the pinned items,
-/// the strongest and what a message recalls; `pinned` the pinned only.
+/// What of memory a definition's prompt gets: `shared` the memory items;
+/// `pinned` none (its name is from when items could be pinned).
 pub const Memory = enum { shared, pinned };
 
 /// One definition, as its file says.

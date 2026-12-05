@@ -36,10 +36,6 @@ pub const Scope = struct {
 /// Where `history` reads, and how a run's scope is told.
 pub const Source = struct {
     log_path: []const u8,
-    /// state/summaries ("": none), for the summaries in the prompt.
-    summaries_dir: []const u8 = "",
-    /// `[memory] summaries`, read when a prompt is made; null: on.
-    summaries_on: ?*const bool = null,
     ctx: ?*anyopaque = null,
     /// Whether others read conversation `name` (a group).
     shared: ?*const fn (ctx: ?*anyopaque, name: []const u8) bool = null,
@@ -793,8 +789,7 @@ fn callRaw(a: std.mem.Allocator, io: Io, src: *const Source, view: View, input_j
 
 const t = std.testing;
 
-/// Log lines as harness writes them, at times a test picks (summaries.zig's
-/// tests use it too).
+/// Log lines as harness writes them, at times a test picks.
 pub const Lines = struct {
     a: std.mem.Allocator,
     out: std.ArrayList(u8) = .empty,

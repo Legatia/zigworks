@@ -1,13 +1,12 @@
 //! The persona: how the agent talks, layered on `main`'s own instructions
 //! (never instead of them). A personality is a file: the ones harness
 //! ships (`src/personalities/`: alfie the butler, plain, friend) and the
-//! owner's own (`personalities/NAME.md` in the data folder), none of them
-//! part of harness's own instructions. `persona.md` in the data folder,
-//! the owner's file, picks one and adds to it: optional frontmatter
+//! owner's own (`personalities/NAME.md` in the data folder). `persona.md`
+//! in the data folder picks one and adds to it: optional frontmatter
 //! (`personality`, `name`, `address`, `language`) and the character in the
-//! owner's own words. Without the file: Alfie, the default. A file that is
-//! too big, can't be read or can be changed by others never stops harness:
-//! the personality it names is used, or `plain`, and the reason is said.
+//! owner's own words. Without the file: Alfie. A file that is too big,
+//! can't be read or can be changed by others never stops harness: the
+//! personality it names is used, or `plain`, and the reason is said.
 const std = @import("std");
 const builtin = @import("builtin");
 const evening = @import("evening.zig");
@@ -74,43 +73,70 @@ pub fn shippedText(comptime id: []const u8) []const u8 {
     @compileError("no shipped personality " ++ id);
 }
 
-/// Reads `text` as a personality's file: frontmatter (`name`, `title`,
-/// `avatar`, `address: plainly`), then how it talks (up to 4 KB).
-pub fn personality(a: std.mem.Allocator, id: []const u8, text_in: []const u8) Error!Personality {
+pub const Error = error{ BadLine, BadPreset, BadName, BadAddress, BadLanguage, TooBig, OutOfMemory };
+
+/// A file's frontmatter (between `---` lines, `\r\n` read as `\n`, a BOM
+/// dropped) as `key: value` pairs, and its body (trimmed).
+const Parts = struct {
+    pairs: []const [2][]const u8,
+    body: []const u8,
+};
+
+fn parts(a: std.mem.Allocator, text_in: []const u8) Error!Parts {
     const text = try std.mem.replaceOwned(u8, a, std.mem.trimStart(u8, text_in, "\xEF\xBB\xBF"), "\r\n", "\n");
-    var p: Personality = .{ .id = try a.dupe(u8, id) };
+    var pairs: std.ArrayList([2][]const u8) = .empty;
     var rest: []const u8 = text;
     if (std.mem.startsWith(u8, text, "---\n")) {
         const end = std.mem.indexOf(u8, text[3..], "\n---") orelse return error.BadLine;
-        const head = text[4 .. 3 + end + 1];
         rest = text[3 + end + 4 ..];
         if (rest.len > 0 and rest[0] != '\n') return error.BadLine;
-        var lines = std.mem.splitScalar(u8, head, '\n');
+        var lines = std.mem.splitScalar(u8, text[4 .. 3 + end + 1], '\n');
         while (lines.next()) |raw| {
             const line = std.mem.trim(u8, raw, " \t");
             if (line.len == 0 or line[0] == '#') continue;
             const colon = std.mem.indexOfScalar(u8, line, ':') orelse return error.BadLine;
-            const key = std.mem.trim(u8, line[0..colon], " \t");
-            const value = valueOf(line[colon + 1 ..]);
-            if (std.mem.eql(u8, key, "name")) {
-                if (!lineOk(value)) return error.BadName;
-                p.name = value;
-            } else if (std.mem.eql(u8, key, "title")) {
-                if (!lineOk(value)) return error.BadName;
-                p.title = value;
-            } else if (std.mem.eql(u8, key, "avatar")) {
-                if (!idOk(value)) return error.BadLine;
-                p.avatar = value;
-            } else if (std.mem.eql(u8, key, "address")) {
-                if (!std.mem.eql(u8, value, "plainly")) return error.BadAddress;
-                p.plainly = true;
-            } else return error.BadLine;
+            try pairs.append(a, .{ std.mem.trim(u8, line[0..colon], " \t"), valueOf(line[colon + 1 ..]) });
         }
     }
-    const body = std.mem.trim(u8, rest, " \t\n");
-    if (body.len > max_body) return error.TooBig;
-    p.text = body;
+    return .{ .pairs = pairs.items, .body = std.mem.trim(u8, rest, " \t\n") };
+}
+
+/// Reads `text` as a personality's file: frontmatter (`name`, `title`,
+/// `avatar`, `address: plainly`), then how it talks (up to 4 KB).
+pub fn personality(a: std.mem.Allocator, id: []const u8, text: []const u8) Error!Personality {
+    const f = try parts(a, text);
+    var p: Personality = .{ .id = try a.dupe(u8, id) };
+    for (f.pairs) |kv| {
+        const key, const value = kv;
+        if (std.mem.eql(u8, key, "name") or std.mem.eql(u8, key, "title")) {
+            if (!lineOk(value)) return error.BadName;
+            if (key[0] == 'n') p.name = value else p.title = value;
+        } else if (std.mem.eql(u8, key, "avatar")) {
+            if (!idOk(value)) return error.BadLine;
+            p.avatar = value;
+        } else if (std.mem.eql(u8, key, "address")) {
+            if (!std.mem.eql(u8, value, "plainly")) return error.BadAddress;
+            p.plainly = true;
+        } else return error.BadLine;
+    }
+    if (f.body.len > max_body) return error.TooBig;
+    p.text = f.body;
     return p;
+}
+
+/// The owner's `dir/ID.md`: used, there but not used (and why), or not there.
+const Own = union(enum) { none, used: Personality, ignored: []const u8 };
+
+fn ownFile(io: Io, a: std.mem.Allocator, dir: []const u8, id: []const u8) Own {
+    if (dir.len == 0 or !idOk(id)) return .none;
+    const path = std.fmt.allocPrint(a, "{s}{s}{s}.md", .{ dir, std.fs.path.sep_str, id }) catch return .none;
+    const cwd = Io.Dir.cwd();
+    const st = cwd.statFile(io, path, .{}) catch return .none;
+    if (builtin.os.tag != .windows and st.permissions.toMode() & 0o002 != 0) return .{ .ignored = "can be changed by other users (chmod 600 it)" };
+    const text = cwd.readFileAlloc(io, path, a, .limited(max_file)) catch return .{ .ignored = "can't be read or is over 4 KB" };
+    var p = personality(a, id, text) catch return .{ .ignored = "doesn't read (its header takes name, title, avatar and address)" };
+    p.own = true;
+    return .{ .used = p };
 }
 
 /// The personality `id` (as written: an alias reads too): the owner's
@@ -119,22 +145,12 @@ pub fn personality(a: std.mem.Allocator, id: []const u8, text_in: []const u8) Er
 pub fn find(io: Io, a: std.mem.Allocator, dir: []const u8, id_in: []const u8) ?Personality {
     const id = alias(id_in);
     if (!idOk(id)) return null;
-    if (ownFile(io, a, dir, id)) |p| return p;
+    switch (ownFile(io, a, dir, id)) {
+        .used => |p| return p,
+        else => {},
+    }
     inline for (shipped) |s| if (std.mem.eql(u8, s.id, id)) return personality(a, s.id, s.file) catch null;
     return null;
-}
-
-/// `dir`'s `ID.md` as a personality; null when missing or not usable.
-fn ownFile(io: Io, a: std.mem.Allocator, dir: []const u8, id: []const u8) ?Personality {
-    if (dir.len == 0) return null;
-    const path = std.fmt.allocPrint(a, "{s}{s}{s}.md", .{ dir, std.fs.path.sep_str, id }) catch return null;
-    const cwd = Io.Dir.cwd();
-    const st = cwd.statFile(io, path, .{}) catch return null;
-    if (builtin.os.tag != .windows and st.permissions.toMode() & 0o002 != 0) return null;
-    const text = cwd.readFileAlloc(io, path, a, .limited(max_file)) catch return null;
-    var p = personality(a, id, text) catch return null;
-    p.own = true;
-    return p;
 }
 
 /// Every personality: the shipped ones (the owner's file of the same
@@ -154,8 +170,11 @@ pub fn list(io: Io, a: std.mem.Allocator, dir: []const u8) ![]const Personality 
             const there = for (out.items[0..n]) |x| {
                 if (std.mem.eql(u8, x.id, id)) break true;
             } else false;
-            if (there or !idOk(id) or !std.mem.eql(u8, alias(id), id)) continue;
-            if (ownFile(io, a, dir, try a.dupe(u8, id))) |p| try out.append(a, p);
+            if (there or !std.mem.eql(u8, alias(id), id)) continue;
+            switch (ownFile(io, a, dir, try a.dupe(u8, id))) {
+                .used => |p| try out.append(a, p),
+                else => {},
+            }
         }
     }
     std.mem.sort(Personality, out.items[n..], {}, struct {
@@ -183,67 +202,48 @@ pub const Persona = struct {
     body: []const u8 = "",
 };
 
-pub const Error = error{ BadLine, BadPreset, BadName, BadAddress, BadLanguage, TooBig, OutOfMemory };
-
 /// Reads `text` as persona.md: frontmatter between `---` lines (keys
 /// personality (or preset, as before), name, address, language; `# …`
 /// after a value is a comment; `none` clears a name, address or
 /// language), then the body. No frontmatter: all body. `\r\n` reads the
 /// same. Whether the personality exists is `load`'s to say.
-pub fn parse(a: std.mem.Allocator, text_in: []const u8) Error!Persona {
-    return parseOpts(a, text_in, false);
+pub fn parse(a: std.mem.Allocator, text: []const u8) Error!Persona {
+    return parseOpts(a, text, false);
 }
 
 /// `parse`; with `drop_big_body`, a body over 4 KB is dropped instead of
 /// refused (`/persona reset` and `write` replace it anyway).
-pub fn parseOpts(a: std.mem.Allocator, text_in: []const u8, drop_big_body: bool) Error!Persona {
-    const text = try std.mem.replaceOwned(u8, a, std.mem.trimStart(u8, text_in, "\xEF\xBB\xBF"), "\r\n", "\n");
+pub fn parseOpts(a: std.mem.Allocator, text: []const u8, drop_big_body: bool) Error!Persona {
+    const f = try parts(a, text);
     var p: Persona = .{};
-    var rest: []const u8 = text;
-    if (std.mem.startsWith(u8, text, "---\n")) {
-        const end = std.mem.indexOf(u8, text[3..], "\n---") orelse return error.BadLine;
-        const head = text[4 .. 3 + end + 1];
-        rest = text[3 + end + 4 ..];
-        if (rest.len > 0 and rest[0] != '\n') return error.BadLine;
-        var lines = std.mem.splitScalar(u8, head, '\n');
-        while (lines.next()) |raw| {
-            const line = std.mem.trim(u8, raw, " \t");
-            if (line.len == 0 or line[0] == '#') continue;
-            const colon = std.mem.indexOfScalar(u8, line, ':') orelse return error.BadLine;
-            const key = std.mem.trim(u8, line[0..colon], " \t");
-            const value = valueOf(line[colon + 1 ..]);
-            const none = std.mem.eql(u8, value, "none");
-            if (std.mem.eql(u8, key, "personality") or std.mem.eql(u8, key, "preset")) {
-                if (!idOk(value)) return error.BadPreset;
-                p.personality = alias(value);
-            } else if (std.mem.eql(u8, key, "name")) {
-                if (!none and !lineOk(value)) return error.BadName;
-                p.name = if (none) "" else value;
-                p.no_name = none;
-            } else if (std.mem.eql(u8, key, "address")) {
-                if (!none and !lineOk(value)) return error.BadAddress;
-                p.address = if (none) "" else value;
-            } else if (std.mem.eql(u8, key, "language")) {
-                if (!none and !languageOk(value)) return error.BadLanguage;
-                p.language = if (none) "" else value;
-            } else return error.BadLine;
-        }
+    for (f.pairs) |kv| {
+        const key, const value = kv;
+        const none = std.mem.eql(u8, value, "none");
+        if (std.mem.eql(u8, key, "personality") or std.mem.eql(u8, key, "preset")) {
+            if (!idOk(value)) return error.BadPreset;
+            p.personality = alias(value);
+        } else if (std.mem.eql(u8, key, "name")) {
+            if (!none and !lineOk(value)) return error.BadName;
+            p.name = if (none) "" else value;
+            p.no_name = none;
+        } else if (std.mem.eql(u8, key, "address")) {
+            if (!none and !lineOk(value)) return error.BadAddress;
+            p.address = if (none) "" else value;
+        } else if (std.mem.eql(u8, key, "language")) {
+            if (!none and !languageOk(value)) return error.BadLanguage;
+            p.language = if (none) "" else value;
+        } else return error.BadLine;
     }
-    const body = std.mem.trim(u8, rest, " \t\n");
-    if (body.len > max_body) {
+    if (f.body.len > max_body) {
         if (!drop_big_body) return error.TooBig;
-        p.body = "";
-        return p;
-    }
-    p.body = body;
+    } else p.body = f.body;
     return p;
 }
 
 /// A frontmatter value: trimmed, a ` #` comment dropped.
 fn valueOf(raw: []const u8) []const u8 {
     var v = raw;
-    var i: usize = 0;
-    while (i < v.len) : (i += 1) if (v[i] == '#' and (i == 0 or v[i - 1] == ' ' or v[i - 1] == '\t')) {
+    for (v, 0..) |ch, i| if (ch == '#' and (i == 0 or v[i - 1] == ' ' or v[i - 1] == '\t')) {
         v = v[0..i];
         break;
     };
@@ -308,27 +308,16 @@ pub fn load(io: Io, a: std.mem.Allocator, path: []const u8, dir: []const u8) Loa
         error.OutOfMemory => "can't be read (out of memory)",
     });
     // the owner's own file of that name, there but not used: why
-    const ignored = ownIgnored(io, a, dir, alias(p.personality));
+    const ignored: ?[]const u8 = switch (ownFile(io, a, dir, alias(p.personality))) {
+        .ignored => |why| why,
+        else => null,
+    };
     const who = find(io, a, dir, p.personality) orelse {
         if (ignored) |why| return fallback(io, a, dir, "", std.fmt.allocPrint(a, ": personalities/{s}.md {s}", .{ alias(p.personality), why }) catch ": no such personality");
         return fallback(io, a, dir, "", std.fmt.allocPrint(a, ": no personality named {s} ({s})", .{ p.personality, ids(io, a, dir) }) catch ": no such personality");
     };
-    if (!who.own) if (ignored) |why|
-        return .{ .p = p, .who = who, .present = true, .note = std.fmt.allocPrint(a, "personalities/{s}.md {s}; using the shipped {s}.", .{ who.id, why, who.id }) catch "" };
-    return .{ .p = p, .who = who, .present = true };
-}
-
-/// Why the owner's `dir/ID.md` is not used though it is there; null when
-/// it is not there (or is used).
-fn ownIgnored(io: Io, a: std.mem.Allocator, dir: []const u8, id: []const u8) ?[]const u8 {
-    if (dir.len == 0 or !idOk(id)) return null;
-    const path = std.fmt.allocPrint(a, "{s}{s}{s}.md", .{ dir, std.fs.path.sep_str, id }) catch return null;
-    const cwd = Io.Dir.cwd();
-    const st = cwd.statFile(io, path, .{}) catch return null;
-    if (builtin.os.tag != .windows and st.permissions.toMode() & 0o002 != 0) return "can be changed by other users (chmod 600 it)";
-    const text = cwd.readFileAlloc(io, path, a, .limited(max_file)) catch return "can't be read or is over 4 KB";
-    _ = personality(a, id, text) catch return "doesn't read (its header takes name, title, avatar and address)";
-    return null;
+    const note = if (ignored) |why| std.fmt.allocPrint(a, "personalities/{s}.md {s}; using the shipped {s}.", .{ who.id, why, who.id }) catch "" else "";
+    return .{ .p = p, .who = who, .present = true, .note = note };
 }
 
 /// The personalities' ids, ", " between them.
@@ -350,7 +339,7 @@ fn firstPart(io: Io, a: std.mem.Allocator, path: []const u8) []const u8 {
 /// The personality `text`'s frontmatter names when there is one (else
 /// plain), nothing else, and why.
 fn fallback(io: Io, a: std.mem.Allocator, dir: []const u8, text: []const u8, why: []const u8) Loaded {
-    const named: ?Personality = if (named_in(text)) |id| find(io, a, dir, id) else null;
+    const named: ?Personality = if (namedIn(text)) |id| find(io, a, dir, id) else null;
     const who = named orelse find(io, a, dir, neutral_id) orelse Personality{ .id = neutral_id };
     const sep: []const u8 = if (why.len > 0 and why[0] == ':') "" else " ";
     return .{
@@ -362,7 +351,7 @@ fn fallback(io: Io, a: std.mem.Allocator, dir: []const u8, text: []const u8, why
 }
 
 /// The personality a `personality:` (or `preset:`) line of the frontmatter names, if one reads.
-fn named_in(text: []const u8) ?[]const u8 {
+fn namedIn(text: []const u8) ?[]const u8 {
     var lines = std.mem.splitScalar(u8, text, '\n');
     if (!std.mem.eql(u8, std.mem.trim(u8, lines.next() orelse return null, " \t\r"), "---")) return null;
     while (lines.next()) |raw| {
@@ -421,17 +410,12 @@ pub fn showText(a: std.mem.Allocator, l: Loaded, all: []const u8) ![]const u8 {
         if (p.language.len > 0) p.language else "as spoken to",
     });
     if (p.body.len > 0) {
-        var lines = std.mem.splitScalar(u8, p.body, '\n');
-        var first: std.ArrayList(u8) = .empty;
+        // its first three lines
+        var end: usize = 0;
         var n: usize = 0;
-        while (lines.next()) |line| : (n += 1) {
-            if (n == 3) {
-                try first.appendSlice(a, "…");
-                break;
-            }
-            try first.print(a, "{s}{s}", .{ if (n > 0) "\n" else "", line });
-        }
-        try out.print(a, "Your words:\n{s}\n", .{first.items});
+        while (n < 3) : (n += 1) end = if (std.mem.indexOfScalarPos(u8, p.body, end, '\n')) |nl| nl + 1 else p.body.len;
+        const more = end < p.body.len;
+        try out.print(a, "Your words:\n{s}{s}\n", .{ std.mem.trimEnd(u8, p.body[0..end], "\n"), if (more) "…" else "" });
     } else try out.appendSlice(a, "Your words: none.\n");
     if (l.note.len > 0) try out.print(a, "{s}\n", .{l.note});
     try out.print(a, "Personalities: {s}. /persona NAME switches; /persona name, address or language WORDS (none clears); /persona write; /persona reset drops your words.", .{all});
@@ -483,8 +467,9 @@ test "persona_bad_lines_are_refused" {
     try t.expectError(error.BadLine, parse(a, "---\ncolour: red\n---\n"));
     try t.expectError(error.BadLine, parse(a, "---\npreset: butler\n"));
     try t.expectError(error.TooBig, parse(a, over_body));
-    // exactly 4 KB of words is fine
+    // exactly 4 KB of words is fine; over it, dropped when asked
     _ = try parse(a, &full_body);
+    try t.expectEqualStrings("", (try parseOpts(a, "---\npersonality: friend\n---\n" ++ over_body, true)).body);
 }
 
 test "persona_the_personalities_are_files_and_alfie_is_the_default" {
@@ -522,6 +507,7 @@ test "persona_the_personalities_are_files_and_alfie_is_the_default" {
     const pirate = find(t.io, a, dir, "pirate").?;
     try t.expect(pirate.own);
     try t.expectEqualStrings("Red", pirate.name);
+    try t.expectEqualStrings("Pirate", pirate.title);
     try t.expectEqualStrings("red", pirate.avatar);
     try t.expectEqualStrings("You talk as an old friend.", find(t.io, a, dir, "friend").?.text);
     // persona.md names it; a name of the owner's goes over the personality's, none drops it
@@ -611,7 +597,11 @@ test "persona_a_file_written_reads_back" {
     try t.expectEqualStrings(p.body, back.body);
     // shown: the personality, the name, the words' first lines, the personalities
     const shown = try showText(a, .{ .present = true, .who = find(t.io, a, "", "friend").?, .p = back }, "alfie, plain, friend");
-    for ([_][]const u8{ "Persona: friend.", "Name: Kai.", "Address: plainly.", "Short sentences.", "Personalities: alfie, plain, friend." }) |w| try t.expect(std.mem.indexOf(u8, shown, w) != null);
+    for ([_][]const u8{ "Persona: friend.", "Name: Kai.", "Address: plainly.", "Your words:\nShort sentences.\nNo emoji.\n", "Personalities: alfie, plain, friend." }) |w| try t.expect(std.mem.indexOf(u8, shown, w) != null);
+    // more than three lines: the first three, and a mark
+    var four = back;
+    four.body = "one\ntwo\nthree\nfour";
+    try t.expect(std.mem.indexOf(u8, try showText(a, .{ .present = true, .who = find(t.io, a, "", "friend").?, .p = four }, ""), "Your words:\none\ntwo\nthree…\n") != null);
 }
 
 test "persona_load_falls_back_with_a_reason" {

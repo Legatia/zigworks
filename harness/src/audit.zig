@@ -637,7 +637,7 @@ pub fn run(a: Allocator, in: Inputs) !Report {
         for (skipped.items, 0..) |s, i| try names.print(a, "{s}[{s}]", .{ if (i > 0) ", " else "", s });
         try notes.append(a, try std.fmt.allocPrint(a, "Listed but not tried: the allow lines under {s}.", .{names.items}));
     }
-    const model_calls: ?ModelCalls = if (in.model_calls) |v| .{ .routed = v.table.on(), .reach = try route.reach(a, v), .text = try route.auditText(a, v) } else null;
+    const model_calls: ?ModelCalls = if (in.model_calls) |v| .{ .routed = false, .reach = try route.reach(a, v), .text = try route.auditText(a, v) } else null;
     return .{ .tried = tried.items, .allow_lines = lines.items, .grants = grants.items, .servers = servers.items, .notes = notes.items, .watched = in.watched, .unwatched = in.unwatched, .sections = sections.items, .found = found.items, .model_calls = model_calls, .app_reads = app_reads.items, .client_reads = client_reads.items, .workers = workers.items, .no_worker = no_worker.items, .jobs = in.jobs };
 }
 
@@ -1461,7 +1461,7 @@ test "a_section_adds_nothing_where_the_shared_part_is_open_already" {
     try tt.expectEqual(11, r.openCount());
 }
 
-test "the_places_are_read_and_the_runs_that_reach_a_hosted_one_are_listed" {
+test "where_model_calls_go_names_the_models_and_the_private_one" {
     var arena: std.heap.ArenaAllocator = .init(tt.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1472,36 +1472,22 @@ test "the_places_are_read_and_the_runs_that_reach_a_hosted_one_are_listed" {
     try tmp.dir.createDirPath(tt.io, "workspace");
     try tmp.dir.createDirPath(tt.io, "state");
     try tmp.dir.createDirPath(tt.io, "agents");
-    // no config.ini, or one without places: said, and nothing is open for it
-    var r = (try ofHome(tt.allocator, a, tt.io, p, 1000)).report;
-    try tt.expect(!r.model_calls.?.routed);
-    try tt.expect(std.mem.indexOf(u8, try text(a, r, false, 1000), "Where model calls go\n  no [route] section") != null);
-    try tt.expectEqual(0, r.openCount());
-    try tmp.dir.writeFile(tt.io, .{ .sub_path = "config.ini", .data = "[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\nauth = none\n[provider attic]\napi = openai\nurl = https://attic.example.com/v1\n[route]\nplace = local:small own\nplace = attic:big own\nplace = anthropic:claude hosted\nunattended = own\nhide = Jan Kowalski\n" });
+    // an old [route] section reads and is not used
+    try tmp.dir.writeFile(tt.io, .{ .sub_path = "config.ini", .data = "[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\nauth = none\n[model]\nprivate_model = local:small\n[route]\nplace = local:small own\nunattended = own\nhide = Jan Kowalski\n" });
     try tmp.dir.writeFile(tt.io, .{ .sub_path = "agents/coder.md", .data = "---\nname: coder\ndescription: Writes code.\nmodel: openrouter:x/y\ntools: recall\n---\nWrite code.\n" });
-    r = (try ofHome(tt.allocator, a, tt.io, p, 1000)).report;
-    const m = r.model_calls.?;
-    try tt.expect(m.routed);
+    const r = (try ofHome(tt.allocator, a, tt.io, p, 1000)).report;
+    try tt.expect(!r.model_calls.?.routed);
     const out = try text(a, r, false, 1000);
     for ([_][]const u8{
-        "Where model calls go\n  can reach a hosted place\n    your messages\n",
-        "    definition coder (openrouter:x/y), outside private conversations\n",
-        "  kept to your own places\n    a private conversation\n    a run nobody watches (a schedule, a trigger, a workflow)\n",
-        "  hidden before a hosted call: 1 listed value. Matched as written, not understood\n",
-        "  marked own, at an address that is not this computer or a private network: attic:big (https://attic.example.com/v1)\n",
+        "Where model calls go\n  every run's calls go to [model] model (",
+        "; definition coder: openrouter:x/y\n",
+        "  private conversations: local:small (private_model), and no other\n",
     }) |part| if (std.mem.indexOf(u8, out, part) == null) {
         std.debug.print("no {s} in:\n{s}\n", .{ part, out });
         return error.TestUnexpectedResult;
     };
     // a list, not a finding
     try tt.expectEqual(0, r.openCount());
-    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, try json(a, r), .{});
-    try tt.expect(parsed.object.get("model_calls").?.object.get("routed").?.bool);
-    try tt.expectEqualStrings("your messages", parsed.object.get("model_calls").?.object.get("hosted").?.array.items[0].string);
-    // a config.ini that doesn't read is said
-    try tmp.dir.writeFile(tt.io, .{ .sub_path = "config.ini", .data = "[route]\nplace = nowhere:x own\n" });
-    const bad = (try ofHome(tt.allocator, a, tt.io, p, 1000)).problem;
-    try tt.expect(std.mem.indexOf(u8, bad, "line 2 has an error: place = nowhere:x own") != null);
 }
 
 test "a_members_and_a_rooms_sections_are_tried_as_their_runs" {
