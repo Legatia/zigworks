@@ -469,10 +469,6 @@ pub fn main(init: std.process.Init) u8 {
     // Windows: a sandbox's launcher, in its own logon session (proc.zig);
     // harness starts it, nobody types it
     if (raw.len == 2 and eql(raw[1], @import("proc.zig").launch_arg)) return @import("proc.zig").sandboxLaunch(arena, init.environ_map);
-    // macOS and Linux: the minder of a worker's process group (proc.zig)
-    if (raw.len == 3 and eql(raw[1], @import("proc.zig").mind_arg)) return @import("proc.zig").mindGroup(init.io, raw[2]);
-    // Linux: the parent of a worker's program, which ends all it started (proc.zig)
-    if (raw.len >= 3 and eql(raw[1], @import("proc.zig").mind_run_arg)) return @import("proc.zig").mindRun(init.io, gpa, raw[2..]);
     var app: App = .{ .gpa = gpa, .arena = arena, .io = init.io, .env = init.environ_map };
     const cli = parseCli(arena, raw[1..]) catch |e| switch (e) {
         error.Usage => {

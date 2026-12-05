@@ -254,21 +254,12 @@ pub const Config = struct {
         /// Whether it may call tools that move money (asked every time).
         money: bool = false,
     };
-    /// How harness talks to a worker.
-    pub const WorkerKind = enum {
-        /// The Agent Client Protocol on the program's stdin and stdout.
-        acp,
-        /// A member of an Epeaky den, already running somewhere: a job is
-        /// a task given to it there, through the MCP server that is
-        /// harness's own membership (epeaky-mcp).
-        den,
-    };
     /// An outside harness harness starts as a worker: a `[worker NAME]`
-    /// section. It signs in itself, in a home of its own
+    /// section, spoken to over the Agent Client Protocol on its stdin and
+    /// stdout. It signs in itself, in a home of its own
     /// (`state/workers/NAME/home`); harness gives it no key.
     pub const Worker = struct {
         name: []const u8,
-        kind: WorkerKind = .acp,
         /// The program and its arguments, as for an MCP server.
         command: []const u8 = "",
         /// The command that signs the program in (`grok login`), run by
@@ -290,11 +281,6 @@ pub const Config = struct {
         /// The most one job may cost, in the worker's own count and
         /// currency (what it reports for its session); 0: no bound.
         max_cost: f64 = 0,
-        /// `kind = den`: mcp.ini's server that is harness's membership of
-        /// the den, the room tasks are given in, and the member they are for.
-        server: []const u8 = "",
-        room: []const u8 = "",
-        to: []const u8 = "",
     };
     /// Home Assistant's conversation agent: speech in the house, answered
     /// by harness (README: Home Assistant's voice).
@@ -481,16 +467,30 @@ pub fn unusedNote(arena: std.mem.Allocator, cfg: *const Config) []const u8 {
     const list = std.mem.join(arena, ", ", cfg.unused) catch return "";
     var memory = false;
     var money = false;
+    var den = false;
     for (cfg.unused) |u| {
-        if (std.mem.eql(u8, u, "[money]")) money = true else memory = true;
+        if (std.mem.endsWith(u8, u, den_mark)) den = true else if (std.mem.eql(u8, u, "[money]")) money = true else memory = true;
     }
-    const why = if (memory and money)
-        "private conversations go to [model] private_model; README: Memory; money tools are asked every time, with no caps or budgets"
-    else if (money)
-        "money tools are asked every time, with no caps or budgets"
-    else
-        "private conversations go to [model] private_model; README: Memory";
-    return std.fmt.allocPrint(arena, "config.ini: {s} {s} no longer used and can be removed ({s}).", .{ list, if (cfg.unused.len == 1) "is" else "are", why }) catch "";
+    var why: std.ArrayList(u8) = .empty;
+    for ([_]struct { bool, []const u8 }{
+        .{ memory, "private conversations go to [model] private_model; README: Memory" },
+        .{ money, "money tools are asked every time, with no caps or budgets" },
+        .{ den, "den workers are no longer used: den can be added as an MCP server in mcp.ini" },
+    }) |p| if (p[0]) why.print(arena, "{s}{s}", .{ if (why.items.len > 0) "; " else "", p[1] }) catch return "";
+    return std.fmt.allocPrint(arena, "config.ini: {s} {s} no longer used and can be removed ({s}).", .{ list, if (cfg.unused.len == 1) "is" else "are", why.items }) catch "";
+}
+
+/// How a `[worker NAME]` section of before with `kind = den` is named
+/// among the settings no longer read.
+const den_mark = " (kind = den)";
+
+/// Whether `[worker name]` says `kind = den`.
+fn denWorker(all: []const Line, name: []const u8) bool {
+    for (all) |l| {
+        const n = namedSection(l.section, "worker") orelse continue;
+        if (std.mem.eql(u8, n, name) and std.mem.eql(u8, l.key, "kind") and std.mem.eql(u8, l.value, "den")) return true;
+    }
+    return false;
 }
 
 pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
@@ -509,6 +509,14 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
             continue;
         }
         if (namedSection(l.section, "worker")) |name| {
+            // a den's member of before: den is an MCP server now (mcp.ini)
+            if (denWorker(all, name)) {
+                const said = try std.fmt.allocPrint(arena, "[worker {s}]" ++ den_mark, .{name});
+                for (unused.items) |u| {
+                    if (std.mem.eql(u8, u, said)) break;
+                } else try unused.append(arena, said);
+                continue;
+            }
             try workerLine(arena, &workers, name, l);
             continue;
         }
@@ -573,10 +581,7 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
     if (cfg.memory.max_bytes < 500 or cfg.memory.max_bytes > 200_000) return error.BadConfig;
     cfg.unused = unused.items;
     cfg.clients = clients;
-    for (workers.items) |w| switch (w.kind) {
-        .acp => if (w.command.len == 0 or w.server.len > 0 or w.room.len > 0 or w.to.len > 0) return error.BadWorker,
-        .den => if (w.server.len == 0 or w.room.len == 0 or w.to.len == 0 or w.command.len > 0 or w.login.len > 0 or w.auth.len > 0 or w.mode.len > 0 or w.sandbox or w.max_cost != 0) return error.BadWorker,
-    };
+    for (workers.items) |w| if (w.command.len == 0) return error.BadWorker;
     cfg.workers = workers.items;
     if (!std.mem.eql(u8, cfg.proxy.listen, "off") and parseLoopback(cfg.proxy.listen) == null) return error.BadProxy;
     const va = cfg.voice_agent;
@@ -820,7 +825,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.BadVoice => "[voice] provider = openai or a [provider NAME] section with api = openai (Groq, a whisper.cpp server), model = its transcription model (whisper-large-v3-turbo at Groq, gpt-4o-mini-transcribe at OpenAI), language = a two-letter code (pl) or nothing; here = on or off; player = a program and its words (\"double quotes\" group), not starting with -",
         error.BadVoiceAgent => "[voice_agent] listen = an IP address of this machine and a port, like 127.0.0.1:8765 or 192.168.1.20:8765 (not a name, not 0.0.0.0 or ::), or off; seconds = 5 to 60; ask_seconds = 5 to 120, or 0; token = a stored secret's name (a-z, 0-9, - and _)",
         error.BadProxy => "[proxy] listen = 127.0.0.1 or [::1] and a port, like 127.0.0.1:8766, or off (the proxy answers on this machine only; from another one, use an SSH tunnel)",
-        error.BadWorker => "[worker NAME]: NAME is a-z, 0-9, - and _ (at most 32, at most 16 workers); its keys are kind (acp or den); for acp: command (the program and its arguments, required), login (the command that signs it in), auth (the id of its own sign-in method to use) , mode (the mode of its own to put sessions in) and sandbox (on or off); for den: server (mcp.ini's server that is harness's membership of the den), room and to (the member tasks are for), all three required",
+        error.BadWorker => "[worker NAME]: NAME is a-z, 0-9, - and _ (at most 32, at most 16 workers); its keys are kind (acp, the only one), command (the program and its arguments, required), login (the command that signs it in), auth (the id of its own sign-in method to use), mode (the mode of its own to put sessions in), sandbox (on or off) and max_cost",
         error.BadClient => "[client NAME]: NAME is a-z, 0-9, - and _ (at most 32, at most 16 clients); its keys are servers (names from mcp.ini, separated by commas), token (a stored secret's name) and money (on or off)",
         error.SpeechOnlyModel => "api = gemini is for speech only for now ([desk] speak); a model needs a provider with api = anthropic or openai",
         error.BadPrivateModel => "[model] private_model = PROVIDER:MODEL, where PROVIDER is a preset or a [provider NAME] section with api = anthropic or openai (the provider's name is required here, so that a mistyped one is never read as a model of the default provider)",
@@ -926,7 +931,7 @@ fn workerLine(arena: std.mem.Allocator, workers: *std.ArrayList(Config.Worker), 
         break :blk &workers.items[workers.items.len - 1];
     };
     if (std.mem.eql(u8, l.key, "kind")) {
-        w.kind = std.meta.stringToEnum(Config.WorkerKind, l.value) orelse return error.BadWorker;
+        if (!std.mem.eql(u8, l.value, "acp")) return error.BadWorker;
     } else if (std.mem.eql(u8, l.key, "command")) {
         // read as an MCP server's command is; one that does not split is refused
         const parts = mcp.splitCommand(arena, l.value) catch return error.BadWorker;
@@ -945,14 +950,6 @@ fn workerLine(arena: std.mem.Allocator, workers: *std.ArrayList(Config.Worker), 
     } else if (std.mem.eql(u8, l.key, "max_cost")) {
         w.max_cost = std.fmt.parseFloat(f64, l.value) catch return error.BadWorker;
         if (!(w.max_cost > 0) or w.max_cost > 1e9) return error.BadWorker;
-    } else if (std.mem.eql(u8, l.key, "server")) {
-        if (!mcp.validName(l.value)) return error.BadWorker;
-        w.server = l.value;
-    } else if (std.mem.eql(u8, l.key, "room") or std.mem.eql(u8, l.key, "to")) {
-        // a room's or a member's name in the den: one line, and no option
-        if (l.value.len == 0 or l.value.len > 64 or l.value[0] == '-') return error.BadWorker;
-        for (l.value) |ch| if (ch < 0x20 or ch == 0x7f) return error.BadWorker;
-        if (std.mem.eql(u8, l.key, "room")) w.room = l.value else w.to = l.value;
     } else return error.BadWorker;
 }
 
@@ -2154,17 +2151,16 @@ test "workers_parse_and_one_without_a_command_is_refused" {
     try t.expectError(error.BadWorker, parse(a, "[worker cc]\ncommand = x\nmode = two words\n"));
     try t.expect((try parse(a, "[worker g]\ncommand = x\nsandbox = on\n")).workers[0].sandbox);
     try t.expect(!(try parse(a, "[worker g]\ncommand = x\n")).workers[0].sandbox);
-    const den = try parse(a, "[worker hermes]\nkind = den\nserver = den\nroom = work\nto = hermes\n");
-    try t.expectEqual(Config.WorkerKind.den, den.workers[0].kind);
-    try t.expectEqualStrings("work", den.workers[0].room);
-    try t.expectEqualStrings("hermes", den.workers[0].to);
-    inline for (.{
-        "[worker h]\nkind = den\nserver = den\nroom = work\n",
-        "[worker h]\nkind = den\nserver = den\nroom = work\nto = hermes\ncommand = x\n",
-        "[worker h]\nkind = den\nserver = den\nroom = work\nto = --agent\n",
-        "[worker h]\ncommand = x\nroom = work\n",
-    }) |text| try t.expectError(error.BadWorker, parse(a, text));
-    try t.expectEqual(Config.WorkerKind.acp, c.workers[1].kind);
+    // a den's member of before is read past and said: den is an MCP server now
+    const den = try parse(a, "[worker grok]\ncommand = grok agent stdio\n\n[worker hermes]\nserver = den\nkind = den\nroom = work\nto = hermes\n");
+    try t.expectEqual(1, den.workers.len);
+    try t.expectEqualStrings("grok", den.workers[0].name);
+    try t.expectEqual(1, den.unused.len);
+    try t.expectEqualStrings("config.ini: [worker hermes] (kind = den) is no longer used and can be removed (den workers are no longer used: den can be added as an MCP server in mcp.ini).", unusedNote(a, &den));
+    const both = try parse(a, "[memory]\nauto = off\n[worker hermes]\nkind = den\n");
+    try t.expectEqualStrings("config.ini: [memory] auto, [worker hermes] (kind = den) are no longer used and can be removed (private conversations go to [model] private_model; README: Memory; den workers are no longer used: den can be added as an MCP server in mcp.ini).", unusedNote(a, &both));
+    // its keys are no worker's that harness starts
+    try t.expectError(error.BadWorker, parse(a, "[worker h]\ncommand = x\nroom = work\n"));
     try t.expectEqualStrings("hermes", worker(&c, "hermes").?.name);
     try t.expect(worker(&c, "none") == null);
     inline for (.{

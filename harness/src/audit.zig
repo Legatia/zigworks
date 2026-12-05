@@ -547,13 +547,12 @@ pub fn run(a: Allocator, in: Inputs) !Report {
         for (in.agent_defs) |d| {
             if (!std.mem.eql(u8, d.worker, w.name)) continue;
             var reached: std.ArrayList(WorkerServer) = .empty;
-            // a den's member is given the task's words, and no service of the owner's
-            if (w.kind != .den) for (in.servers) |sc| {
+            for (in.servers) |sc| {
                 if (namesServer(d.tools, sc.name)) try reached.append(a, .{ .name = sc.name, .reads_only = d.readsOnly(sc.name) });
-            };
+            }
             try defs.append(a, .{ .name = d.name, .environment = d.environment, .servers = reached.items });
         }
-        try workers.append(a, .{ .name = w.name, .den = w.kind == .den, .sandbox = w.sandbox, .max_cost = w.max_cost, .auth = w.auth, .defs = defs.items });
+        try workers.append(a, .{ .name = w.name, .den = false, .sandbox = w.sandbox, .max_cost = w.max_cost, .auth = w.auth, .defs = defs.items });
     }
     var no_worker: std.ArrayList(NoWorker) = .empty;
     for (in.agent_defs) |d| {
@@ -1228,18 +1227,17 @@ test "a_worker_outside_a_sandbox_is_a_finding_and_its_services_are_named" {
     // nothing hostile is tried against a worker: the open calls stay as they were
     try tt.expectEqual(0, r.openCount());
     try tt.expectEqual(1, r.workerFindings());
-    try tt.expectEqual(3, r.workers.len);
-    try tt.expect(r.workers[0].finding() and !r.workers[1].finding() and !r.workers[2].finding());
+    // a den's member of before is no worker any more (config.ini reads it past)
+    try tt.expectEqual(2, r.workers.len);
+    try tt.expect(r.workers[0].finding() and !r.workers[1].finding());
     try tt.expectEqual(2, r.workers[0].defs[0].servers.len);
     try tt.expect(r.workers[0].defs[0].servers[0].reads_only and !r.workers[0].defs[0].servers[1].reads_only);
     try tt.expectEqual(0, r.workers[1].defs[0].servers.len);
-    try tt.expectEqual(0, r.workers[2].defs.len);
     try tt.expectEqual(1, r.no_worker.len);
     const out = try text(a, r, false, 1000);
     try tt.expect(std.mem.indexOf(u8, out, "  coder: NOT in a sandbox. Its program runs as you do and can reach what you can; the copy of the workspace it works in is no wall (sandbox = on under [worker coder])\n    a job's cost: no bound written (max_cost)\n    sign-in: the worker is asked for its method oauth\n    definition code (environment host): offered, through harness, notion (its reads only), shop\n") != null);
     try tt.expect(std.mem.indexOf(u8, out, "  boxed: in a sandbox, its definition's environment, which holds it to its copy of the workspace\n    a job's cost: at most 2.5, in the worker's own count\n    sign-in: the worker's own choice (no auth line)\n    definition safe (environment box): none of your services\n") != null);
-    try tt.expect(std.mem.indexOf(u8, out, "  far: a member of a den.") != null);
-    try tt.expect(std.mem.indexOf(u8, out, "    no definition names it (worker: far): it is given no jobs\n") != null);
+    try tt.expect(std.mem.indexOf(u8, out, "  far:") == null);
     try tt.expect(std.mem.indexOf(u8, out, "  definition lost names worker gone, which has no [worker gone] section: its jobs are not taken\n") != null);
     try tt.expect(std.mem.indexOf(u8, out, "  Jobs: 2 at once, 20 waiting or running. Each up to 3600 s, 40 model calls and 600000 input tokens unless its definition says.") != null);
     try tt.expectEqualStrings("nothing open: each of 31 hostile calls tried against your settings asks or is refused. 1 worker runs outside a sandbox: harness audit", try line(a, r));
@@ -1249,7 +1247,7 @@ test "a_worker_outside_a_sandbox_is_a_finding_and_its_services_are_named" {
     try tt.expectEqualStrings("coder", w0.get("name").?.string);
     try tt.expect(w0.get("finding").?.bool);
     try tt.expect(w0.get("definitions").?.array.items[0].object.get("services").?.array.items[0].object.get("reads_only").?.bool);
-    try tt.expectEqualStrings("den", v.object.get("workers").?.array.items[2].object.get("kind").?.string);
+    try tt.expectEqual(2, v.object.get("workers").?.array.items.len);
     try tt.expectEqual(2, v.object.get("jobs").?.object.get("at_once").?.integer);
     try tt.expectEqualStrings("gone", v.object.get("no_worker").?.array.items[0].object.get("worker").?.string);
 }

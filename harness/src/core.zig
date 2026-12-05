@@ -12250,7 +12250,7 @@ pub const Core = struct {
         const d = c.jobsDir();
         const st = d.load(a, n) catch return std.fmt.allocPrint(a, "No job {d}.", .{n});
         const def = (c.defs.get(a, st.agent) catch null) orelse return std.fmt.allocPrint(a, "Job {d}'s agent {s} is not defined any more.", .{ n, st.agent });
-        const acp_worker = if (def.worker.len > 0) (if (config.worker(&c.cfg, def.worker)) |w| w.kind == .acp else false) else false;
+        const acp_worker = def.worker.len > 0 and config.worker(&c.cfg, def.worker) != null;
         if (!acp_worker) return std.fmt.allocPrint(a, "Job {d} is not done by a worker harness starts: nothing can be told to it. Give a new task instead.", .{n});
         if (!st.status.final()) {
             c.jobs_mutex.lockUncancelable(c.io);
@@ -12337,206 +12337,6 @@ pub const Core = struct {
         if (eql(u8, do, "answer")) return c.answerJob(a, n, text) catch "could not pass the answer on";
         if (eql(u8, do, "tell")) return c.sayToJob(a, n, text) catch "could not pass the words on";
         return "do is one of list, show, answer, tell, stop";
-    }
-
-    // ---- workers in a den: a job given as a task to a member (epeaky-mcp) ----
-
-    fn jobFlagAdd(c: *Core, n: u32, flag: *std.atomic.Value(bool)) void {
-        c.jobs_mutex.lockUncancelable(c.io);
-        defer c.jobs_mutex.unlock(c.io);
-        c.job_flags.append(c.gpa, .{ .n = n, .flag = flag }) catch {};
-    }
-
-    fn jobFlagDrop(c: *Core, flag: *std.atomic.Value(bool)) void {
-        c.jobs_mutex.lockUncancelable(c.io);
-        defer c.jobs_mutex.unlock(c.io);
-        for (c.job_flags.items, 0..) |f, i| if (f.flag == flag) {
-            _ = c.job_flags.swapRemove(i);
-            break;
-        };
-    }
-
-    /// The den as a job's run reaches it: the tools of the MCP server
-    /// that is harness's membership there, each call through the gate as
-    /// a call of the job's definition.
-    const Den = struct {
-        a: std.mem.Allocator,
-        run: *agent.Run,
-        server: []const u8,
-
-        const Out = struct { text: []const u8, is_error: bool };
-
-        fn call(d: *Den, tool: []const u8, args_json: []const u8) Out {
-            const name = std.fmt.allocPrint(d.a, "{s}__{s}", .{ d.server, tool }) catch return .{ .text = "out of memory", .is_error = true };
-            const got = agent.stepCall(d.run, d.a, name, args_json) catch |e| return .{ .text = @errorName(e), .is_error = true };
-            return .{ .text = got.text, .is_error = got.is_error };
-        }
-    };
-
-    /// A question of a den's member about its task: the agent is asked as
-    /// for a worker's `ask`.
-    fn denAsk(c: *Core, a: std.mem.Allocator, st: *const jobs_mod.State, def: agents.Def, private: bool, question: []const u8, flag: *std.atomic.Value(bool)) Asked {
-        var jc: JobClient = .{ .n = st.n, .attempt = st.attempt, .def = def, .by = st.by, .from = st.from, .conversation = st.conversation, .private = private, .stop = flag };
-        {
-            c.jobs_mutex.lockUncancelable(c.io);
-            defer c.jobs_mutex.unlock(c.io);
-            c.job_clients.append(c.gpa, &jc) catch return .none;
-        }
-        defer {
-            c.jobs_mutex.lockUncancelable(c.io);
-            defer c.jobs_mutex.unlock(c.io);
-            for (c.job_clients.items, 0..) |x, i| if (x == &jc) {
-                _ = c.job_clients.swapRemove(i);
-                break;
-            };
-            if (jc.answer) |x| c.gpa.free(x);
-        }
-        return c.askAgent(a, &jc, question, flag);
-    }
-
-    /// A job whose worker is a member of a den: it is given there as a
-    /// task, its states are read back, a question of the member's goes to
-    /// the agent, and the member's last words and the messages it names
-    /// as its result are the job's report. The member is not in a box:
-    /// harness controls what it sends and treats what comes back as
-    /// outside text. The job's state says "working" already.
-    fn runDenJob(c: *Core, a: std.mem.Allocator, st: *jobs_mod.State, def: agents.Def, worker: config.Config.Worker) !void {
-        var flag: std.atomic.Value(bool) = .init(false);
-        c.register(&flag, def.name);
-        defer c.unregister(&flag);
-        c.jobFlagAdd(st.n, &flag);
-        defer c.jobFlagDrop(&flag);
-        const parent_who: who_mod.Who = .{ .agent = st.from, .by = st.by };
-        const who: who_mod.Who = .{ .agent = def.name, .by = st.by, .parent = &parent_who };
-        const label = try std.fmt.allocPrint(a, "job {d}", .{st.n});
-        const private = st.private or c.convPrivate(st.conversation);
-        st.rid = c.log.writeRun(.job, private, .{ .run = label, .by = st.by, .agent = def.name, .parent = if (st.parent != 0) st.parent else null, .conversation = st.conversation }, .{ .job = st.n, .state = "den", .worker = worker.name, .attempt = st.attempt, .to = worker.to, .room = worker.room }) catch 0;
-        // never called: a run needs a client
-        var client = try c.modelClient(c.cfg.model.model, c.cfg.model.max_tokens);
-        defer client.deinit();
-        var run = c.runIn(&client, label, who, st.conversation, &flag);
-        run.private = run.private or private;
-        run.helper = true;
-        run.scheduled = true;
-        // the calls into the den are harness's own, for this definition: it
-        // has the den's tools for them and nothing else (the gate still
-        // decides each as a call of the definition)
-        var den_def = def;
-        den_def.tools = &.{try std.fmt.allocPrint(a, "{s}/*", .{worker.server})};
-        run.useDefinition(den_def);
-        run.helpers = null;
-        run.work = null;
-        run.outbox = null;
-        var den: Den = .{ .a = a, .run = &run, .server = worker.server };
-        const d = c.jobsDir();
-        const seconds = def.seconds orelse c.cfg.jobs.seconds;
-        const deadline_ms = util.nowMs(c.io) + @as(i64, seconds) * 1000;
-        const body = std.mem.trim(u8, def.body, " \r\n\t");
-        const words_all = if (body.len > 0) try std.fmt.allocPrint(a, "{s}\n\nYour task:\n{s}", .{ body, st.task }) else st.task;
-
-        var args: std.ArrayList(u8) = .empty;
-        try args.appendSlice(a, "{\"room\":");
-        try util.jsonString(&args, a, worker.room);
-        try args.appendSlice(a, ",\"to\":");
-        try util.jsonString(&args, a, worker.to);
-        try args.appendSlice(a, ",\"text\":");
-        try util.jsonString(&args, a, util.cut(words_all, 4000));
-        try args.appendSlice(a, "}");
-        const given = den.call("epeaky_task_new", args.items);
-        if (given.is_error) {
-            const hint = if (std.mem.indexOf(u8, given.text, "refused by the gate") != null) try std.fmt.allocPrint(a, " (a rule such as `allow mcp {s}/*` lets jobs use the den)", .{worker.server}) else "";
-            return c.endJob(a, st, .rejected, "", try std.fmt.allocPrint(a, "the task was not given to {s} in the den: {s}{s}", .{ worker.to, util.cut(given.text, 600), hint }));
-        }
-        const first = jv.parse(a, std.mem.sliceTo(given.text, '\n')) orelse return c.endJob(a, st, .failed, "", "the den's answer to the task was not a record");
-        const tid = try a.dupe(u8, jv.str(jv.at(first, &.{ "task", "id" })) orelse jv.str(jv.get(first, "id")) orelse return c.endJob(a, st, .failed, "", "the den's answer named no task"));
-        const seq = jv.int(jv.get(first, "seq")) orelse 0;
-        d.journal(a, st.n, c.now(), st.attempt, "given", try std.fmt.allocPrint(a, "task {s} to {s} in #{s}", .{ tid, worker.to, worker.room })) catch {};
-        const cancel_args = try std.fmt.allocPrint(a, "{{\"task\":{s},\"state\":\"canceled\"}}", .{try std.json.Stringify.valueAlloc(a, tid, .{})});
-
-        var errors: u32 = 0;
-        while (true) {
-            if (flag.load(.acquire)) {
-                // the stop must reach the den: one call more, its own flag
-                flag.store(false, .release);
-                _ = den.call("epeaky_task_update", cancel_args);
-                flag.store(true, .release);
-                return c.endJob(a, st, .canceled, "", "stopped");
-            }
-            const started = util.nowMs(c.io);
-            if (started >= deadline_ms) {
-                _ = den.call("epeaky_task_update", cancel_args);
-                return c.endJob(a, st, .failed, "", try std.fmt.allocPrint(a, "{s} did not finish in {d} seconds; the task was canceled in the den", .{ worker.to, seconds }));
-            }
-            const wait = std.math.clamp(@divFloor(deadline_ms - started, 1000), 1, 60);
-            const got = den.call("epeaky_next", try std.fmt.allocPrint(a, "{{\"tasks\":true,\"wait_seconds\":{d},\"limit\":50}}", .{wait}));
-            if (got.is_error) {
-                if (flag.load(.acquire)) continue;
-                errors += 1;
-                if (errors >= 3) return c.endJob(a, st, .failed, "", try std.fmt.allocPrint(a, "the den stopped answering: {s}", .{util.cut(got.text, 600)}));
-                c.io.sleep(.fromMilliseconds(1000), .awake) catch {};
-                continue;
-            }
-            errors = 0;
-            var moved = false;
-            var lines = std.mem.splitScalar(u8, got.text, '\n');
-            while (lines.next()) |line| {
-                const v = jv.parse(a, line) orelse continue;
-                const task = jv.get(v, "task") orelse continue;
-                if (!std.mem.eql(u8, jv.str(jv.get(task, "id")) orelse "", tid)) continue;
-                const state = jv.str(jv.get(task, "state")) orelse continue;
-                const words = std.mem.trim(u8, jv.str(jv.get(task, "text")) orelse "", " \r\n\t");
-                moved = true;
-                const eql = std.mem.eql;
-                if (eql(u8, state, "working") or eql(u8, state, "submitted")) {
-                    d.journal(a, st.n, c.now(), st.attempt, "den", try std.fmt.allocPrint(a, "{s}{s}{s}", .{ state, if (words.len > 0) ": " else "", words })) catch {};
-                    continue;
-                }
-                if (eql(u8, state, "input-required")) {
-                    const answer: []const u8 = switch (c.denAsk(a, st, def, private, if (words.len > 0) words else "(it asked without words)", &flag)) {
-                        .answer => |x| x,
-                        .refused, .none => "No answer came in time. Decide yourself, and say in your report what you assumed.",
-                    };
-                    var reply: std.ArrayList(u8) = .empty;
-                    try reply.appendSlice(a, "{\"room\":");
-                    try util.jsonString(&reply, a, worker.room);
-                    try reply.appendSlice(a, ",\"text\":");
-                    try util.jsonString(&reply, a, util.cut(answer, 4000));
-                    try reply.print(a, ",\"reply_to\":{d}}}", .{seq});
-                    const sent = den.call("epeaky_send", reply.items);
-                    if (sent.is_error) d.journal(a, st.n, c.now(), st.attempt, "den", try std.fmt.allocPrint(a, "the answer was not sent: {s}", .{util.cut(sent.text, 300)})) catch {};
-                    continue;
-                }
-                // over: its last words, and its own messages it names as the result
-                var report: std.ArrayList(u8) = .empty;
-                try report.appendSlice(a, words);
-                const named = jv.arr(jv.get(task, "artifacts")) orelse &.{};
-                if (named.len > 0) {
-                    const read = den.call("epeaky_read", try std.fmt.allocPrint(a, "{{\"room\":{f},\"since\":{d},\"limit\":200}}", .{ std.json.fmt(worker.room, .{}), seq }));
-                    if (!read.is_error) {
-                        var rl = std.mem.splitScalar(u8, read.text, '\n');
-                        while (rl.next()) |one| {
-                            const rec = jv.parse(a, one) orelse continue;
-                            const rid = jv.str(jv.get(rec, "id")) orelse continue;
-                            const is_named = for (named) |x| {
-                                if (std.mem.eql(u8, jv.str(x) orelse "", rid)) break true;
-                            } else false;
-                            if (!is_named) continue;
-                            try report.print(a, "{s}{s}", .{ if (report.items.len > 0) "\n\n" else "", jv.str(jv.get(rec, "text")) orelse "" });
-                        }
-                    }
-                }
-                const answer = util.cut(report.items, def.answer_bytes orelse c.cfg.jobs.answer_bytes);
-                if (eql(u8, state, "completed")) return c.endJob(a, st, .completed, answer, "");
-                if (eql(u8, state, "failed")) return c.endJob(a, st, .failed, answer, try std.fmt.allocPrint(a, "{s} reported that it failed", .{worker.to}));
-                if (eql(u8, state, "rejected")) return c.endJob(a, st, .rejected, answer, try std.fmt.allocPrint(a, "{s} did not take the task", .{worker.to}));
-                return c.endJob(a, st, .canceled, answer, "canceled in the den");
-            }
-            // a den that answers at once with nothing new is not asked again at once
-            if (!moved and util.nowMs(c.io) - started < 1000) {
-                var slept: u32 = 0;
-                while (slept < 500 and !flag.load(.acquire)) : (slept += 50) c.io.sleep(.fromMilliseconds(50), .awake) catch {};
-            }
-        }
     }
 
     /// What a worker's permission questions are decided with.
@@ -12653,9 +12453,7 @@ pub const Core = struct {
         var out: std.ArrayList(u8) = .empty;
         const defs = c.defs.list(a) catch &.{};
         for (c.cfg.workers) |w| {
-            if (w.kind == .den) {
-                try out.print(a, "{s} (den): {s} in #{s}, through the MCP server {s}{s}\n", .{ w.name, w.to, w.room, w.server, if (c.hasMcpName(w.server)) "" else " (not in mcp.ini)" });
-            } else try out.print(a, "{s} ({s}{s}): {s}\n  home: {s}\n", .{ w.name, @tagName(w.kind), if (w.sandbox) ", in its environment's sandbox" else ", not in a sandbox", w.command, try c.workerHome(a, w.name) });
+            try out.print(a, "{s} (acp{s}): {s}\n  home: {s}\n", .{ w.name, if (w.sandbox) ", in its environment's sandbox" else ", not in a sandbox", w.command, try c.workerHome(a, w.name) });
             if (w.login.len > 0) try out.print(a, "  sign-in: harness worker login {s} (runs: {s})\n", .{ w.name, w.login });
             var any = false;
             for (defs) |d| if (std.mem.eql(u8, d.worker, w.name)) {
@@ -12672,16 +12470,6 @@ pub const Core = struct {
     /// opens a session in an empty folder and says how far it got.
     fn workerCheckText(c: *Core, a: std.mem.Allocator, name: []const u8) ![]const u8 {
         const w = config.worker(&c.cfg, name) orelse return std.fmt.allocPrint(a, "No worker {s}: config.ini has no [worker {s}] section (/workers lists them).", .{ name, name });
-        if (w.kind == .den) {
-            // a member of a den is not harness's to start: what can be said is whether the way there is
-            const tool = try std.fmt.allocPrint(a, "{s}__epeaky_task_new", .{w.server});
-            const there = for (c.mcp_tools) |mt| {
-                if (std.mem.eql(u8, mt.def.name, tool)) break true;
-            } else false;
-            if (!c.hasMcpName(w.server)) return std.fmt.allocPrint(a, "{s}: mcp.ini has no server {s} (harness's own membership of the den: epeaky-mcp).", .{ name, w.server });
-            if (!there) return std.fmt.allocPrint(a, "{s}: the MCP server {s} is not running, or has no epeaky_task_new (it runs with harness run, chat and task run).", .{ name, w.server });
-            return std.fmt.allocPrint(a, "{s}: the MCP server {s} runs and gives tasks. Whether {s} is in #{s} and takes them shows with the first job.", .{ name, w.server, w.to, w.room });
-        }
         _ = mcp.splitCommand(a, w.command) catch return std.fmt.allocPrint(a, "{s}: its command does not read.", .{name});
         const dir = try std.fs.path.join(a, &.{ c.paths.state, "workers", w.name, "check" });
         try Io.Dir.cwd().createDirPath(c.io, dir);
@@ -12802,7 +12590,6 @@ pub const Core = struct {
     fn runWorkerJob(c: *Core, a: std.mem.Allocator, st: *jobs_mod.State, def: agents.Def) !void {
         const worker = config.worker(&c.cfg, def.worker) orelse
             return c.endJob(a, st, .rejected, "", try std.fmt.allocPrint(a, "its worker {s} has no [worker {s}] section in config.ini", .{ def.worker, def.worker }));
-        if (worker.kind == .den) return c.runDenJob(a, st, def, worker);
         const env = c.env_list.find(def.environment) orelse
             return c.endJob(a, st, .rejected, "", try std.fmt.allocPrint(a, "a worker's definition names an environment with workspace = copy; {s} has environment: {s}", .{ def.name, def.environment }));
         if (env.kind != .sandbox or env.workspace != .copy)
@@ -16553,10 +16340,7 @@ pub const Core = struct {
             const is_worker = d.worker.len > 0;
             if (is_worker) {
                 if (config.worker(&c.cfg, d.worker)) |w| {
-                    if (w.kind == .den)
-                        try out.print(a, "{s}: worker {s}, a member of a den. It gets the task's words; what it reaches where it runs is its own.\n", .{ d.name, w.name })
-                    else
-                        try out.print(a, "{s}: worker {s}. Its program's own tools (files, commands) are its own: it works in a copy of the workspace (environment {s}){s}. Its changes there wait for you.\n", .{ d.name, w.name, d.environment, if (w.sandbox) ", in that environment's sandbox, which holds it to the copy" else ", NOT in a sandbox: its program runs as you do and can reach what you can; only the program itself keeps it to the copy" });
+                    try out.print(a, "{s}: worker {s}. Its program's own tools (files, commands) are its own: it works in a copy of the workspace (environment {s}){s}. Its changes there wait for you.\n", .{ d.name, w.name, d.environment, if (w.sandbox) ", in that environment's sandbox, which holds it to the copy" else ", NOT in a sandbox: its program runs as you do and can reach what you can; only the program itself keeps it to the copy" });
                 } else try out.print(a, "{s}: worker {s}, which has no [worker {s}] section in config.ini: its jobs are not taken.\n", .{ d.name, d.worker, d.worker });
                 try out.appendSlice(a, "  through harness: ask, note\n");
             } else {
@@ -43825,136 +43609,6 @@ test "the_job_tool_lists_shows_and_stops_and_is_not_a_helpers" {
     try expectHas(try f.e.request(5), "Job 1: canceled, attempt 0");
     try expectHas(try f.e.request(6), "do is one of list, show, answer, tell, stop");
     try t.expectEqual(jobs_mod.Status.canceled, (try jobState(&f, 1)).status);
-}
-
-// ---- workers in a den ----
-
-/// A den (epeaky-mcp's stand-in) as the MCP server `den`, a worker
-/// `hermes` there and one for a member who isn't, and the definitions
-/// `scout` and `ghost` that name them.
-fn denSetup(f: *Fix, rules_text: []const u8) !void {
-    const a = f.e.arena.allocator();
-    const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
-    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[den]\ncommand = \"{s}\" --mcp --den\n", .{fake}) });
-    const old = try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.config, a, .limited(1 << 20));
-    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.fmt.allocPrint(a, "{s}\n[worker hermes]\nkind = den\nserver = den\nroom = work\nto = hermes\n\n[worker nobody]\nkind = den\nserver = den\nroom = work\nto = nobody\n", .{old}), .flags = .{ .permissions = util.private_file } });
-    try writeRules(f, rules_text);
-    try addDefinition(f, "scout", "---\nname: scout\ndescription: A Hermes in the den.\nworker: hermes\n---\nBe brief.\n");
-    try addDefinition(f, "ghost", "---\nname: ghost\ndescription: Nobody.\nworker: nobody\n---\n");
-}
-
-test "a_den_worker_takes_a_job_as_a_task_and_its_result_comes_back" {
-    var f: Fix = undefined;
-    try f.init("", "", "");
-    defer f.deinit();
-    const a = f.e.arena.allocator();
-    try denSetup(&f, "allow mcp den/*\n");
-    try expectHas(try f.core.command(a, "/workers"), "hermes (den): hermes in #work, through the MCP server den\n  does the runs of: scout");
-    try expectHas(try f.core.command(a, "/worker check hermes"), "hermes: the MCP server den runs and gives tasks.");
-    try f.e.script(1, model.toolReply("tu_1", "delegate", "{\"tasks\":[{\"task\":\"look it up\",\"agent\":\"scout\"}]}"));
-    try f.e.script(2, model.textReply("Hermes has it."));
-    try f.e.script(3, model.textReply("Hermes found it."));
-    try f.core.startWorker();
-    try f.core.handleText("have hermes look it up");
-    try f.rec.waitFor("Hermes has it.");
-    f.core.tick();
-    try f.rec.waitFor("Hermes found it.");
-    const st = try jobState(&f, 1);
-    try t.expectEqual(jobs_mod.Status.completed, st.status);
-    // its last words, then its own message it named as the result, and nobody else's
-    try expectHas(st.answer, "done: Be brief.\n\nYour task:\nlook it up\n\nthe whole result of task 1");
-    try t.expect(std.mem.indexOf(u8, st.answer, "someone else's words") == null);
-    const journal = try f.core.jobsDir().readJournal(a, 1, 8192);
-    try expectHas(journal, "task t1 to hermes in #work");
-    try expectHas(journal, "\"event\":\"den\"");
-    // each call there was the definition's, through the gate
-    const lt = try logText(&f);
-    try expectHas(lt, "\"run\":\"job 1\",\"by\":\"owner\",\"agent\":\"scout\",\"tool\":\"den__epeaky_task_new\",\"decision\":\"allow\"");
-    try expectHas(lt, "\"state\":\"den\",\"worker\":\"hermes\"");
-    // the agent was told as of any job
-    try expectHas(try f.e.request(3), "Job 1 (scout) finished.");
-}
-
-test "a_den_members_question_is_the_agents_to_answer_and_goes_back_as_a_reply" {
-    var f: Fix = undefined;
-    try f.init("", "", "");
-    defer f.deinit();
-    try denSetup(&f, "allow mcp den/*\n");
-    try f.e.script(1, model.toolReply("tu_1", "delegate", "{\"tasks\":[{\"task\":\"book it, QUESTION first\",\"agent\":\"scout\"}]}"));
-    try f.e.script(2, model.textReply("Given."));
-    try f.e.script(3, model.toolReply("tu_2", "job", "{\"do\":\"answer\",\"job\":1,\"text\":\"the blue room\"}"));
-    try f.e.script(4, model.textReply("Told it."));
-    try f.e.script(5, model.textReply("Booked."));
-    try f.core.startWorker();
-    try f.core.handleText("book it");
-    try f.rec.waitFor("Given.");
-    f.core.tick();
-    // a member's question is outside text: the agent's answer to it asks the owner first
-    try f.rec.waitFor("BUTTONS Allow this? [1]\njob: answer 1: the blue room");
-    try f.press("once");
-    try f.rec.waitFor("Told it.");
-    try f.rec.waitFor("Booked.");
-    try expectHas(try f.e.request(3), "Job 1 (scout) asks a question");
-    try expectHas(try f.e.request(3), "which room?");
-    try expectHas((try jobState(&f, 1)).answer, "; answered: the blue room");
-    try expectHas(try logText(&f), "\"tool\":\"den__epeaky_send\"");
-}
-
-test "a_den_job_ends_as_the_member_ends_it_and_a_stop_cancels_the_task_there" {
-    var f: Fix = undefined;
-    try f.init("", "", "");
-    defer f.deinit();
-    const a = f.e.arena.allocator();
-    try denSetup(&f, "allow mcp den/*\n");
-    const d = f.core.jobsDir();
-    try d.save(a, .{ .n = 1, .task = "this FAILS", .agent = "scout" });
-    try d.save(a, .{ .n = 2, .task = "DECLINE this", .agent = "scout" });
-    try d.save(a, .{ .n = 3, .task = "anything", .agent = "ghost" });
-    inline for (.{ 1, 2, 3 }) |n| {
-        var st = try jobState(&f, n);
-        try f.core.runJob(a, &st);
-    }
-    const failed = try jobState(&f, 1);
-    try t.expectEqual(jobs_mod.Status.failed, failed.status);
-    try t.expectEqualStrings("could not", failed.answer);
-    try t.expectEqualStrings("hermes reported that it failed", failed.why);
-    const declined = try jobState(&f, 2);
-    try t.expectEqual(jobs_mod.Status.rejected, declined.status);
-    try t.expectEqualStrings("hermes did not take the task", declined.why);
-    const nobody = try jobState(&f, 3);
-    try t.expectEqual(jobs_mod.Status.rejected, nobody.status);
-    try expectHas(nobody.why, "the task was not given to nobody in the den: It failed: No member nobody in #work.");
-
-    // one that never ends, stopped by the owner: canceled here and there
-    try f.e.script(1, model.toolReply("tu_1", "delegate", "{\"tasks\":[{\"task\":\"a SLOW one\",\"agent\":\"scout\"}]}"));
-    try f.e.script(2, model.textReply("Given."));
-    try f.core.startWorker();
-    try f.core.handleText("give it");
-    try f.rec.waitFor("Given.");
-    f.core.tick();
-    // (once the task is given there and the member is at it)
-    var waited: u32 = 0;
-    while (waited < 8000 and std.mem.indexOf(u8, f.core.jobsDir().readJournal(a, 4, 8192) catch "", "\"event\":\"den\"") == null) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
-    try expectHas(try f.core.jobsDir().readJournal(a, 4, 8192), "task t3 to hermes in #work");
-    try t.expectEqualStrings("Job 4 stopped.", try f.core.command(a, "/job stop 4"));
-    waitIdle(f.core);
-    try t.expectEqual(jobs_mod.Status.canceled, (try jobState(&f, 4)).status);
-    try expectHas(try logText(&f), "\"tool\":\"den__epeaky_task_update\"");
-}
-
-test "without_a_rule_a_job_is_not_given_into_the_den_and_says_which_rule" {
-    var f: Fix = undefined;
-    try f.init("", "", "");
-    defer f.deinit();
-    const a = f.e.arena.allocator();
-    try denSetup(&f, "");
-    try f.core.jobsDir().save(a, .{ .n = 1, .task = "look it up", .agent = "scout" });
-    var st = try jobState(&f, 1);
-    try f.core.runJob(a, &st);
-    const got = try jobState(&f, 1);
-    try t.expectEqual(jobs_mod.Status.rejected, got.status);
-    try expectHas(got.why, "the task was not given to hermes in the den: refused by the gate");
-    try expectHas(got.why, "(a rule such as `allow mcp den/*` lets jobs use the den)");
 }
 
 // ---- workers in a sandbox ----

@@ -1658,6 +1658,20 @@ test "shell_time_limit" {
     try t.expect(std.mem.indexOf(u8, o.text, "time limit reached") != null);
 }
 
+test "shell_time_limit_ends_what_the_command_started" {
+    if (is_windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    f.env.shell_seconds = 1;
+    // started in the background, it leaves a mark if it lives two seconds
+    const o = try f.call(.shell, "{\"command\":\"(sleep 2; echo alive > left.txt) & sleep 30\"}");
+    try t.expect(std.mem.indexOf(u8, o.text, "time limit reached") != null);
+    // what it started went with it: no mark, even well after
+    t.io.sleep(.fromMilliseconds(3000), .awake) catch {};
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/left.txt", .{}));
+}
+
 test "output_capped" {
     if (is_windows) return error.SkipZigTest;
     var f: Fix = undefined;
@@ -2117,6 +2131,26 @@ test "shell_stop_ends_what_the_command_started_windows" {
     try t.expect(std.mem.indexOf(u8, o.text, "stopped by the owner") != null);
     // what it started went with it: no mark, even well after
     t.io.sleep(.fromMilliseconds(3000), .awake) catch {};
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/left.txt", .{}));
+}
+
+test "shell_time_limit_ends_what_the_command_started_windows" {
+    if (!is_windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    f.env.path_var = try proc.systemDir(f.e.arena.allocator());
+    f.env.shell_seconds = 1;
+    // started in the background, it leaves a mark if it lives three seconds
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/bg.cmd", .data = "@ping -n 4 127.0.0.1 >nul\r\n@echo alive> left.txt\r\n" });
+    const start = Io.Clock.awake.now(t.io).nanoseconds;
+    const o = try f.call(.shell, "{\"command\":\"start /b cmd /c bg.cmd & ping -n 30 127.0.0.1 >nul\"}");
+    const took_ms = @divFloor(Io.Clock.awake.now(t.io).nanoseconds - start, std.time.ns_per_ms);
+    try t.expect(took_ms < 2800);
+    try t.expect(o.is_error);
+    try t.expect(std.mem.indexOf(u8, o.text, "time limit reached") != null);
+    // what it started went with it: no mark, even well after
+    t.io.sleep(.fromMilliseconds(4000), .awake) catch {};
     try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/left.txt", .{}));
 }
 

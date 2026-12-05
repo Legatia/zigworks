@@ -140,46 +140,12 @@ pub const Client = struct {
     stuck: ?*Write = null,
     /// What the next prompts may come to.
     limits: Limits = .{},
-    /// macOS, and Linux in a sandbox: the program that kills the worker's
-    /// group if harness itself is gone (`proc.mindGroup`).
-    minder: ?std.process.Child = null,
-    /// Linux, outside a sandbox: `child` is the worker's parent
-    /// (`proc.mindRun`), which ends everything the worker started, a
-    /// child that left the group included.
-    minded: bool = false,
 
-    /// Starts the worker's program in `cwd` with the variables `vars`.
+    /// Starts the worker's program in `cwd` with the variables `vars`: on
+    /// POSIX as the leader of a process group of its own, on Windows in a
+    /// job (proc.zig), so ending it ends what it started.
     pub fn start(gpa: Allocator, io: Io, argv: []const []const u8, cwd: []const u8, vars: *const std.process.Environ.Map) !*Client {
         var job = proc.Job.create();
-        if (is_linux) minded: {
-            // the parent starts whatever it is given: a program that is
-            // not there is said here, as a start that failed
-            if (!programThere(io, argv[0], cwd, vars)) return error.FileNotFound;
-            var mem: [Io.Dir.max_path_bytes + 256]u8 = undefined;
-            var fba: std.heap.FixedBufferAllocator = .init(&mem);
-            // (the tests' stand-in is named from where the tests run)
-            const exe: []const u8 = if (builtin.is_test)
-                Io.Dir.cwd().realPathFileAlloc(io, fake_path, fba.allocator()) catch break :minded
-            else
-                std.process.executablePathAlloc(io, fba.allocator()) catch break :minded;
-            const under = gpa.alloc([]const u8, argv.len + 2) catch break :minded;
-            defer gpa.free(under);
-            under[0] = exe;
-            under[1] = if (builtin.is_test) "--" ++ proc.mind_run_arg else proc.mind_run_arg;
-            @memcpy(under[2..], argv);
-            const child = std.process.spawn(io, .{
-                .argv = under,
-                .cwd = .{ .path = cwd },
-                .environ_map = vars,
-                .stdin = .pipe,
-                .stdout = .pipe,
-                .stderr = .pipe,
-                // a group of its own: the terminal's interrupt is harness's to act on
-                .pgid = 0,
-            }) catch break :minded;
-            const c = try adoptAs(gpa, io, child, job, true);
-            return c;
-        }
         var child = std.process.spawn(io, .{
             .argv = argv,
             .cwd = .{ .path = cwd },
@@ -202,10 +168,6 @@ pub const Client = struct {
     /// with pipes for its input and both outputs, already in `job` and
     /// running.
     pub fn adopt(gpa: Allocator, io: Io, child_in: std.process.Child, job_in: proc.Job) !*Client {
-        return adoptAs(gpa, io, child_in, job_in, false);
-    }
-
-    fn adoptAs(gpa: Allocator, io: Io, child_in: std.process.Child, job_in: proc.Job, minded: bool) !*Client {
         var child = child_in;
         var job = job_in;
         if (child.stdin == null or child.stdout == null or child.stderr == null) {
@@ -229,58 +191,22 @@ pub const Client = struct {
             .stdin = child.stdin.?,
             .stdout = child.stdout.?,
             .stderr = child.stderr.?,
-            .minded = minded,
         };
         // the pipes are ours: `wait` must not close them under the readers
         c.child.stdin = null;
         c.child.stdout = null;
         c.child.stderr = null;
         c.th_err = std.Thread.spawn(.{}, readErr, .{c}) catch null;
-        if (!is_windows and !minded) c.minder = startMinder(io, c.pid);
         return c;
-    }
-
-    /// Without one the worker runs all the same: it is then ended only
-    /// when harness ends it.
-    fn startMinder(io: Io, pgid: std.process.Child.Id) ?std.process.Child {
-        var mem: [Io.Dir.max_path_bytes + 256]u8 = undefined;
-        var fba: std.heap.FixedBufferAllocator = .init(&mem);
-        const a = fba.allocator();
-        const exe: []const u8 = if (builtin.is_test) fake_path else std.process.executablePathAlloc(io, a) catch return null;
-        const arg: []const u8 = if (builtin.is_test) "--" ++ proc.mind_arg else proc.mind_arg;
-        var num: [24]u8 = undefined;
-        const id = std.fmt.bufPrint(&num, "{d}", .{pgid}) catch return null;
-        return std.process.spawn(io, .{
-            .argv = &.{ exe, arg, id },
-            .stdin = .pipe,
-            .stdout = .ignore,
-            .stderr = .ignore,
-            // a group of its own: what is sent to harness's group (the
-            // terminal's interrupt) must not end it before it has acted
-            .pgid = 0,
-        }) catch null;
     }
 
     /// Ends the worker and everything it started.
     pub fn deinit(c: *Client) void {
         const io = c.io;
-        // first, so that it never acts on a group number that is free again
-        if (c.minder) |*m| {
-            if (!is_windows) if (m.id) |id| std.posix.kill(id, .KILL) catch {};
-            _ = m.wait(io) catch {};
-            c.minder = null;
-        }
         // a line still on its way holds the pipe: it is closed after it
         if (c.stuck == null) {
             if (c.stdin) |f| f.close(io);
             c.stdin = null;
-        }
-        if (is_linux and c.minded) {
-            // the worker's parent ends all the worker started, then itself;
-            // one that does not within three seconds is killed with its group
-            std.posix.kill(c.pid, .TERM) catch {};
-            var waited: u32 = 0;
-            while (!proc.hasEnded(io, c.pid) and waited < 3000) : (waited += 5) io.sleep(.fromMilliseconds(5), .awake) catch {};
         }
         killTree(c.pid, &c.job);
         _ = c.child.wait(io) catch {};
@@ -654,27 +580,6 @@ pub const Client = struct {
     }
 };
 
-const is_linux = builtin.os.tag == .linux;
-
-/// Whether the program `name` is there, looked for as the system does
-/// when it starts one: in the folders of PATH, unless the name has a
-/// folder in it.
-fn programThere(io: Io, name: []const u8, cwd: []const u8, vars: *const std.process.Environ.Map) bool {
-    var buf: [Io.Dir.max_path_bytes]u8 = undefined;
-    if (std.mem.indexOfScalar(u8, name, '/') != null) {
-        const p = if (std.fs.path.isAbsolute(name)) name else std.fmt.bufPrint(&buf, "{s}/{s}", .{ cwd, name }) catch return true;
-        Io.Dir.cwd().access(io, p, .{}) catch return false;
-        return true;
-    }
-    var it = std.mem.tokenizeScalar(u8, vars.get("PATH") orelse "/usr/local/bin:/bin:/usr/bin", ':');
-    while (it.next()) |dir| {
-        const p = std.fmt.bufPrint(&buf, "{s}/{s}", .{ dir, name }) catch continue;
-        Io.Dir.cwd().access(io, p, .{}) catch continue;
-        return true;
-    }
-    return false;
-}
-
 fn killTree(id: std.process.Child.Id, job: *const proc.Job) void {
     if (is_windows) {
         job.kill(id);
@@ -901,140 +806,6 @@ test "a_worker_that_stops_reading_does_not_hold_the_writer_past_the_deadline" {
     try t.expect(nowNs(t.io) - began < 10 * std.time.ns_per_s);
 }
 
-test "when_harness_is_gone_the_minder_ends_the_workers_group" {
-    if (is_windows) return error.SkipZigTest;
-    var f: Fx = undefined;
-    try f.init();
-    defer f.deinit();
-    // every worker has one: beside it, or on Linux as its parent
-    const c = try f.start();
-    try t.expect(if (is_linux) c.minded and c.minder == null else c.minder != null);
-    c.deinit();
-    // a group with a child of its own, as a worker with a shell command
-    var group = try std.process.spawn(t.io, .{ .argv = &.{ "/bin/sh", "-c", "sleep 300 & sleep 300" }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore, .pgid = 0 });
-    var num: [24]u8 = undefined;
-    var minder = try std.process.spawn(t.io, .{ .argv = &.{ fake_path, "--" ++ proc.mind_arg, try std.fmt.bufPrint(&num, "{d}", .{group.id.?}) }, .stdin = .pipe, .stdout = .ignore, .stderr = .ignore, .pgid = 0 });
-    // while its pipe is open it does nothing
-    t.io.sleep(.fromMilliseconds(200), .awake) catch {};
-    try std.posix.kill(group.id.?, .CONT);
-    // harness gone: the pipe ends
-    minder.stdin.?.close(t.io);
-    minder.stdin = null;
-    try t.expectEqual(std.process.Child.Term{ .exited = 0 }, try minder.wait(t.io));
-    const pgid = group.id.?;
-    try t.expectEqual(std.process.Child.Term{ .signal = .KILL }, try group.wait(t.io));
-    // the second sleep too: nothing is left in the group
-    var waited: u32 = 0;
-    while (waited < 2000) : (waited += 20) {
-        std.posix.kill(-pgid, .CONT) catch break;
-        t.io.sleep(.fromMilliseconds(20), .awake) catch {};
-    }
-    try t.expectError(error.ProcessNotFound, std.posix.kill(-pgid, .CONT));
-}
-
-/// The number in the file `name` of the test's folder, once it is written.
-fn pidIn(f: *Fx, name: []const u8) !std.posix.pid_t {
-    var waited: u32 = 0;
-    while (waited < 5000) : (waited += 20) {
-        var buf: [32]u8 = undefined;
-        const text = f.tmp.dir.readFile(t.io, name, &buf) catch "";
-        if (std.mem.endsWith(u8, text, "\n")) return std.fmt.parseInt(std.posix.pid_t, std.mem.trim(u8, text, " \n"), 10);
-        t.io.sleep(.fromMilliseconds(20), .awake) catch {};
-    }
-    return error.TestUnexpectedResult;
-}
-
-/// Whether the process `pid` is gone within three seconds.
-fn goneSoon(pid: std.posix.pid_t) bool {
-    var waited: u32 = 0;
-    while (waited < 3000) : (waited += 20) {
-        if (proc.hasEnded(t.io, pid)) return true;
-        t.io.sleep(.fromMilliseconds(20), .awake) catch {};
-    }
-    return false;
-}
-
-/// A worker that starts one child in a session of its own and one that
-/// it leaves to the system, each of which writes its number down.
-const strays =
-    \\setsid sh -c 'echo $$ > ws/own-session; exec sleep 300' &
-    \\( setsid sh -c 'echo $$ > ws/left-behind; exec sleep 300' & )
-    \\echo $$ > ws/worker
-    \\exec sleep 300
-    \\
-;
-
-test "a_workers_child_that_left_its_group_is_ended_with_the_worker" {
-    if (!is_linux) return error.SkipZigTest;
-    var f: Fx = undefined;
-    try f.init();
-    defer f.deinit();
-    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "strays.sh", .data = strays });
-    const dir = try f.tmp.dir.realPathFileAlloc(t.io, ".", f.a());
-    const c = try Client.start(t.allocator, t.io, &.{ "/bin/sh", "strays.sh" }, dir, &f.vars);
-    try t.expect(c.minded);
-    const own = try pidIn(&f, "ws/own-session");
-    const left = try pidIn(&f, "ws/left-behind");
-    const worker = try pidIn(&f, "ws/worker");
-    // neither is in the worker's group any more
-    try t.expect(std.os.linux.getpgid(own) != std.os.linux.getpgid(worker));
-    try t.expect(std.os.linux.getpgid(left) != std.os.linux.getpgid(worker));
-    try t.expect(!proc.hasEnded(t.io, own) and !proc.hasEnded(t.io, left));
-    c.deinit();
-    try t.expect(goneSoon(worker));
-    try t.expect(goneSoon(own));
-    try t.expect(goneSoon(left));
-}
-
-test "a_program_is_looked_for_in_the_path_or_where_its_name_says" {
-    if (is_windows) return error.SkipZigTest;
-    var f: Fx = undefined;
-    try f.init();
-    defer f.deinit();
-    try t.expect(programThere(t.io, "sh", f.ws, &f.vars));
-    try t.expect(programThere(t.io, "/bin/sh", f.ws, &f.vars));
-    try t.expect(!programThere(t.io, "no-such-program-here", f.ws, &f.vars));
-    try t.expect(!programThere(t.io, "./tool", f.ws, &f.vars));
-    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/tool", .data = "#!/bin/sh\n" });
-    try t.expect(programThere(t.io, "./tool", f.ws, &f.vars));
-    if (is_linux) try t.expectError(error.FileNotFound, Client.start(t.allocator, t.io, &.{"no-such-program-here"}, f.ws, &f.vars));
-}
-
-test "when_the_worker_ends_by_itself_what_it_left_running_is_ended" {
-    if (!is_linux) return error.SkipZigTest;
-    var f: Fx = undefined;
-    try f.init();
-    defer f.deinit();
-    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "strays.sh", .data = "setsid sh -c 'echo $$ > ws/own-session; exec sleep 300' &\nwhile [ ! -s ws/own-session ]; do sleep 0.05; done\n" });
-    const dir = try f.tmp.dir.realPathFileAlloc(t.io, ".", f.a());
-    const c = try Client.start(t.allocator, t.io, &.{ "/bin/sh", "strays.sh" }, dir, &f.vars);
-    defer c.deinit();
-    const own = try pidIn(&f, "ws/own-session");
-    try t.expect(goneSoon(own));
-}
-
-test "when_harness_is_gone_the_workers_parent_ends_what_the_worker_started" {
-    if (!is_linux) return error.SkipZigTest;
-    var f: Fx = undefined;
-    try f.init();
-    defer f.deinit();
-    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "strays.sh", .data = strays });
-    // a stand-in for harness: it starts the worker's parent and is gone
-    // once the worker's children have written their numbers
-    const gone = try std.fmt.allocPrint(f.a(), "'{s}' --{s} /bin/sh strays.sh &\nwhile [ ! -s ws/left-behind ] || [ ! -s ws/own-session ] || [ ! -s ws/worker ]; do sleep 0.05; done\n", .{ f.fake, proc.mind_run_arg });
-    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "harness.sh", .data = gone });
-    const dir = try f.tmp.dir.realPathFileAlloc(t.io, ".", f.a());
-    var stand_in = try std.process.spawn(t.io, .{ .argv = &.{ "/bin/sh", "harness.sh" }, .cwd = .{ .path = dir }, .environ_map = &f.vars, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore });
-    _ = try stand_in.wait(t.io);
-    const own = try pidIn(&f, "ws/own-session");
-    const left = try pidIn(&f, "ws/left-behind");
-    const worker = try pidIn(&f, "ws/worker");
-    // it looks once a second
-    try t.expect(goneSoon(worker));
-    try t.expect(goneSoon(own));
-    try t.expect(goneSoon(left));
-}
-
 test "on_windows_a_workers_grandchild_is_ended_with_it" {
     if (!is_windows) return error.SkipZigTest;
     var f: Fx = undefined;
@@ -1055,6 +826,36 @@ test "on_windows_a_workers_grandchild_is_ended_with_it" {
     try t.expect((watch.active() orelse 0) >= 3);
     c.deinit();
     try t.expect(watch.waitEmpty(t.io, 5000, null));
+}
+
+test "on_posix_a_workers_grandchild_is_ended_with_it" {
+    if (is_windows) return error.SkipZigTest;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    // the shell starts a sleep in the background, writes its number down, and waits
+    const c = try Client.start(t.allocator, t.io, &.{ "/bin/sh", "-c", "sleep 300 & echo $! > child; sleep 300" }, f.ws, &f.vars);
+    var pid: std.posix.pid_t = 0;
+    var waited: u32 = 0;
+    while (waited < 5000) : (waited += 20) {
+        var buf: [32]u8 = undefined;
+        const text = f.tmp.dir.readFile(t.io, "ws/child", &buf) catch "";
+        if (std.mem.endsWith(u8, text, "\n")) {
+            pid = try std.fmt.parseInt(std.posix.pid_t, std.mem.trim(u8, text, " \n"), 10);
+            break;
+        }
+        t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    }
+    try t.expect(pid > 1);
+    try std.posix.kill(pid, @fromBackingInt(@intCast(0)));
+    c.deinit();
+    // the group went with the worker: the background sleep is gone too
+    waited = 0;
+    while (waited < 3000) : (waited += 20) {
+        std.posix.kill(pid, @fromBackingInt(@intCast(0))) catch break;
+        t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    }
+    try t.expectError(error.ProcessNotFound, std.posix.kill(pid, @fromBackingInt(@intCast(0))));
 }
 
 test "a_worker_that_exits_refuses_or_is_not_signed_in_ends_in_its_own_error" {

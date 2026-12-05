@@ -3457,20 +3457,11 @@ by those two.
     process in it when harness ends the worker, and when harness
     itself is killed. A process in the job may not start one outside
     it (Windows refuses the request to leave).
-  - **Linux, outside a sandbox:** the worker's program is started by a
-    small process of harness's (`harness mind-run`, in your process
-    list as the worker's parent). It asks the system to be handed the
-    worker's orphans, so a child that started a session of its own
-    (`setsid`) or was left behind by its parent (a daemon) is still
-    below it, and it ends all of them when the worker ends, when
-    harness ends the worker, and within a second of harness being
-    gone. It needs /proc; without it only the worker's process group
-    is ended.
-  - **macOS, and a sandboxed worker on Linux:** a small second process
-    (`harness mind-group`, beside the worker) ends the worker's process
-    group the moment harness is gone. macOS has nothing that hands over
-    orphans, so there a program that leaves the group (`setsid`, a
-    daemon) is not found, outside a sandbox.
+  - **Linux and macOS:** the worker leads a process group of its own,
+    and harness ends the whole group when it ends the worker (its time
+    is up, a stop, the job is over). A program that leaves the group
+    (`setsid`, a daemon) is not found, outside a sandbox; nor is the
+    group ended if harness itself is killed.
   - On every system, a program the worker has a system service start
     for it (Task Scheduler or WMI on Windows, `systemd-run`, `launchctl`,
     cron) was never the worker's child and is not ended. Only a sandbox
@@ -3552,7 +3543,7 @@ not check.
   new job that takes the worker's session up again (where the worker
   can), so it still has what it read; each such job works in a fresh
   copy of the workspace. Only for workers harness starts: its own
-  helpers and a den's members can't be told.
+  helpers can't be told.
 - **Commands.** `/workers` (and `harness worker list`) shows each worker,
   its home and the definitions it does the runs of. `/worker check NAME`
   (`harness worker check NAME`) starts it, opens a session and says how
@@ -3630,57 +3621,16 @@ to argue about which worker would do it best.
   are compared. The lines of a race from a private conversation show no
   task and no reasons.
 
-### Workers in a den: an agent that is already running
+### An agent in an Epeaky den
 
-A worker can also be an agent that runs somewhere already, on this
-machine or another, as a member of an Epeaky
-den (an independent open-source project: end-to-end encrypted rooms for
-people and their agents). harness is a member too, through Epeaky's own
-MCP server:
-
-```ini
-; mcp.ini: harness's own membership of the den
-[den]
-command = npx -y epeaky-mcp --agent alfie
-
-; config.ini
-[worker hermes]
-kind = den
-server = den        ; the server above
-room = work         ; the room tasks are given in
-to = hermes         ; the member they are for
-```
-
-```
-; rules: jobs may use the den
-allow mcp den/*
-```
-
-A definition names it with `worker: hermes` (no `environment`). A job
-for it is given in the den as a **task** for that member; the task's
-states come back as the job's (working, input-required, completed,
-failed, rejected), and its report is the member's last words and its
-own messages it names as the result.
-
-- **Who takes orders from whom is the den's to say,** by keys, not by
-  words: on the member's card in the den its owner names harness's
-  agent as one whose tasks it takes as orders. Without that it reads
-  the task as information and may decline.
-- **A member's question** (`input-required`) goes to the agent as a
-  worker's `ask` does, and the answer is posted in the den as a reply
-  to the task.
-- **A stop** (`/job stop N`, `/stop`) cancels the task in the den.
-- **Each call into the den is the definition's,** through the gate, in
-  a run nobody watches: without a rule that allows it the job is not
-  given, and its words say which rule.
-- **Not in a box.** harness did not start that agent and cannot see
-  what it does. It controls what it sends (the definition's
-  instructions and the task, up to 4,000 characters) and reads every
-  word back as outside text. The member reaches none of your servers
-  through harness.
-
-Tested against a stand-in for epeaky-mcp with its tools and records; not
-yet run in a real den.
+Workers are programs harness starts (above). An agent that runs
+somewhere already, as a member of an Epeaky den, is reached through
+Epeaky's own MCP server instead: add it to mcp.ini as any server
+(`[den]`, `command = npx -y epeaky-mcp --agent alfie`) and its tools
+are the agent's, under your rules, like any other server's. A
+`[worker NAME]` section with `kind = den` from before is read past:
+harness says once, at start and at `/reload`, that it is no longer used
+and that den can be added as an MCP server in mcp.ini.
 
 **The sandbox.** Without `sandbox = on` a worker's program runs as you,
 on this machine. The copy and the home are then where it is started and
