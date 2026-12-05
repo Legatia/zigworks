@@ -5,7 +5,8 @@
 //!
 //! The states are the ones agents use between them (A2A's, as Epeaky's
 //! tasks have them): submitted, working, input-required, completed,
-//! failed, canceled, rejected; the last four are final. Each start of a
+//! failed, canceled; the last three are final. A job that could not be
+//! taken (A2A's rejected) has failed, its why said. Each start of a
 //! job is an attempt with its own number, so a word from an attempt that
 //! is no longer the job's is not taken.
 const std = @import("std");
@@ -22,12 +23,11 @@ pub const Status = enum {
     completed,
     failed,
     canceled,
-    rejected,
 
     /// Over for good: nothing changes a job in one of these.
     pub fn final(s: Status) bool {
         return switch (s) {
-            .completed, .failed, .canceled, .rejected => true,
+            .completed, .failed, .canceled => true,
             .submitted, .working, .@"input-required" => false,
         };
     }
@@ -61,7 +61,7 @@ pub const State = struct {
     updated: i64 = 0,
     ended: i64 = 0,
     answer: []const u8 = "",
-    /// Why it failed, was rejected or ended early.
+    /// Why it failed (could not be taken, too) or ended early.
     why: []const u8 = "",
     steps: u32 = 0,
     /// The outside text its task was written after, and what it read itself.
@@ -132,7 +132,9 @@ pub fn parseState(a: Allocator, text: []const u8) ?State {
     const n = jv.int(jv.get(v, "n")) orelse return null;
     if (n <= 0 or n > std.math.maxInt(u32)) return null;
     var s: State = .{ .n = @intCast(n) };
-    s.status = std.meta.stringToEnum(Status, jv.str(jv.get(v, "status")) orelse "") orelse return null;
+    const status = jv.str(jv.get(v, "status")) orelse "";
+    // a job of before that was not taken has failed
+    s.status = if (std.mem.eql(u8, status, "rejected")) .failed else std.meta.stringToEnum(Status, status) orelse return null;
     s.attempt = @intCast(@min(nonNegative(jv.get(v, "attempt")), std.math.maxInt(u32)));
     s.task = jv.str(jv.get(v, "task")) orelse return null;
     s.agent = jv.str(jv.get(v, "agent")) orelse "helper";
@@ -294,9 +296,13 @@ test "a_jobs_state_is_written_and_read_back_whole" {
     try t.expect(parseState(a, "nonsense") == null);
 }
 
-test "the_last_four_states_are_final" {
+test "the_last_three_states_are_final" {
     try t.expect(!Status.submitted.final() and !Status.working.final() and !Status.@"input-required".final());
-    try t.expect(Status.completed.final() and Status.failed.final() and Status.canceled.final() and Status.rejected.final());
+    try t.expect(Status.completed.final() and Status.failed.final() and Status.canceled.final());
+    // a job of before that was not taken reads as failed
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    try t.expectEqual(Status.failed, parseState(arena.allocator(), "{\"n\":3,\"status\":\"rejected\",\"task\":\"x\"}").?.status);
 }
 
 test "a_job_only_reads_when_every_tool_it_names_does" {

@@ -11592,7 +11592,6 @@ pub const Core = struct {
         const how = switch (st.status) {
             .completed => "finished",
             .failed => "failed",
-            .rejected => "was not taken",
             .canceled => "was stopped",
             else => "ended",
         };
@@ -11648,7 +11647,7 @@ pub const Core = struct {
             st.attempt += 1;
             st.status = .working;
             try d.save(a, st.*);
-            return c.endJob(a, st, .rejected, "", "its agent is not defined any more");
+            return c.endJob(a, st, .failed, "", "its agent is not defined any more");
         };
         // a place of its definition; with none free it starts at a later tick
         if (!c.helper_pool.take(c.io, def.name, def.parallel)) return;
@@ -12370,12 +12369,12 @@ pub const Core = struct {
     /// Apply, Drop). The job's state says "working" already.
     fn runWorkerJob(c: *Core, a: std.mem.Allocator, st: *jobs_mod.State, def: agents.Def) !void {
         const worker = config.worker(&c.cfg, def.worker) orelse
-            return c.endJob(a, st, .rejected, "", try std.fmt.allocPrint(a, "its worker {s} has no [worker {s}] section in config.ini", .{ def.worker, def.worker }));
+            return c.endJob(a, st, .failed, "", try std.fmt.allocPrint(a, "its worker {s} has no [worker {s}] section in config.ini", .{ def.worker, def.worker }));
         const env = c.env_list.find(def.environment) orelse
-            return c.endJob(a, st, .rejected, "", try std.fmt.allocPrint(a, "a worker's definition names an environment with workspace = copy; {s} has environment: {s}", .{ def.name, def.environment }));
+            return c.endJob(a, st, .failed, "", try std.fmt.allocPrint(a, "a worker's definition names an environment with workspace = copy; {s} has environment: {s}", .{ def.name, def.environment }));
         if (env.kind != .sandbox or env.workspace != .copy)
-            return c.endJob(a, st, .rejected, "", try std.fmt.allocPrint(a, "environment {s} is not a sandbox with workspace = copy: a worker works only in a copy", .{env.name}));
-        _ = mcp.splitCommand(a, worker.command) catch return c.endJob(a, st, .rejected, "", "its worker's command does not read");
+            return c.endJob(a, st, .failed, "", try std.fmt.allocPrint(a, "environment {s} is not a sandbox with workspace = copy: a worker works only in a copy", .{env.name}));
+        _ = mcp.splitCommand(a, worker.command) catch return c.endJob(a, st, .failed, "", "its worker's command does not read");
 
         // the copy this attempt works in
         const copy_name = try std.fmt.allocPrint(a, "job{d}-{d}", .{ st.n, st.attempt });
@@ -42957,10 +42956,10 @@ test "a_worker_job_is_not_taken_without_its_worker_or_a_copy_to_work_in" {
     var two = try jobState(&f, 2);
     try f.core.runJob(a, &two);
     const r1 = try jobState(&f, 1);
-    try t.expectEqual(jobs_mod.Status.rejected, r1.status);
+    try t.expectEqual(jobs_mod.Status.failed, r1.status);
     try t.expectEqualStrings("its worker nobody has no [worker nobody] section in config.ini", r1.why);
     const r2 = try jobState(&f, 2);
-    try t.expectEqual(jobs_mod.Status.rejected, r2.status);
+    try t.expectEqual(jobs_mod.Status.failed, r2.status);
     try expectHas(r2.why, "names an environment with workspace = copy; loose has environment: host");
 }
 

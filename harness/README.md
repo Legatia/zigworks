@@ -3346,8 +3346,9 @@ came of it. It is for work too long to hold a turn open.
   harness acts on a change) and `journal` (a line per event), 30 days
   after it ends. Its states are the ones agents use between them (A2A's):
   `submitted`, `working`, `input-required`, `completed`, `failed`,
-  `canceled`, `rejected`; the last four are final, and a finished job
-  stays finished.
+  `canceled`; the last three are final, and a finished job stays
+  finished. One that could not be taken (its definition or worker gone)
+  has failed, and says why.
 - **Attempts.** Each start is an attempt with its own number. A word
   from an attempt that is no longer the job's (it was stopped meanwhile,
   or started again) is dropped and noted in the journal.
