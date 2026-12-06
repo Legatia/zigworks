@@ -33,7 +33,9 @@ pub fn build(b: *std.Build) void {
             mod.addLibraryPath(b.graph.cwdRelativePath(b.pathJoin(&.{ sdk, "usr/lib" })));
         }
         mod.addCSourceFile(.{ .file = b.path("src/mac/capture.m"), .flags = &.{"-fobjc-arc"} });
-        for ([_][]const u8{ "Foundation", "ScreenCaptureKit", "AVFoundation", "CoreMedia", "CoreVideo", "CoreGraphics", "CoreText", "ImageIO", "Vision" }) |f|
+        // hands: Accessibility, input events, the keyboard layout
+        mod.addCSourceFile(.{ .file = b.path("src/mac/hands.m"), .flags = &.{"-fobjc-arc"} });
+        for ([_][]const u8{ "Foundation", "ScreenCaptureKit", "AVFoundation", "CoreMedia", "CoreVideo", "CoreGraphics", "CoreText", "ImageIO", "Vision", "ApplicationServices", "Carbon", "AppKit" }) |f|
             mod.linkFramework(f, .{});
         mod.linkSystemLibrary("objc", .{});
     } else if (target.result.os.tag == .linux) {

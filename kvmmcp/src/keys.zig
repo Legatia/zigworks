@@ -1,12 +1,13 @@
-//! Keys: which key code a character or a key's name has on a US keyboard,
-//! chords such as ctrl+alt+t, and the chords that are refused unless the
-//! owner's file lists them.
+//! Keys: chords such as ctrl+alt+t, read and written with a machine's
+//! keyboard layout, and the chords that are refused unless the owner's
+//! file lists them.
 //!
-//! The codes are USB HID keyboard usage numbers. Only a US layout is
-//! mapped: on a target set to another layout some characters come out
-//! wrong.
+//! The codes are USB HID keyboard usage numbers. Characters are found in
+//! the machine's layout (layouts.zig); keys with names are the same on all.
 const std = @import("std");
 const ch = @import("ch9329.zig");
+const layouts = @import("layouts.zig");
+const Layout = layouts.Layout;
 
 pub const key_enter: u8 = 0x28;
 pub const key_tab: u8 = 0x2B;
@@ -17,55 +18,6 @@ pub const key_f1: u8 = 0x3A;
 pub const key_f12: u8 = 0x45;
 pub const key_power: u8 = 0x66;
 
-pub const Stroke = struct { code: u8, shift: bool = false };
-
-/// The unshifted and shifted character of each key from 0x2D to 0x38
-/// (0x32 is not on a US keyboard).
-const symbols = [_]struct { u8, u8, u8 }{
-    .{ 0x2D, '-', '_' },  .{ 0x2E, '=', '+' }, .{ 0x2F, '[', '{' }, .{ 0x30, ']', '}' },
-    .{ 0x31, '\\', '|' }, .{ 0x33, ';', ':' }, .{ 0x34, '\'', '"' }, .{ 0x35, '`', '~' },
-    .{ 0x36, ',', '<' },  .{ 0x37, '.', '>' }, .{ 0x38, '/', '?' },
-};
-/// What shift gives on the keys 1 to 9 and 0.
-const digit_shift = "!@#$%^&*()";
-
-/// The key for one character of typed text: printable ASCII, Enter for a
-/// line feed, Tab. Null for anything else.
-pub fn stroke(c: u8) ?Stroke {
-    return switch (c) {
-        'a'...'z' => .{ .code = 0x04 + (c - 'a') },
-        'A'...'Z' => .{ .code = 0x04 + (c - 'A'), .shift = true },
-        '1'...'9' => .{ .code = 0x1E + (c - '1') },
-        '0' => .{ .code = 0x27 },
-        '\n' => .{ .code = key_enter },
-        '\t' => .{ .code = key_tab },
-        ' ' => .{ .code = 0x2C },
-        else => {
-            if (std.mem.indexOfScalar(u8, digit_shift, c)) |i| return .{ .code = 0x1E + @as(u8, @intCast(i)), .shift = true };
-            for (symbols) |s| {
-                if (s[1] == c) return .{ .code = s[0] };
-                if (s[2] == c) return .{ .code = s[0], .shift = true };
-            }
-            return null;
-        },
-    };
-}
-
-/// The character a key gives, with or without shift; null when it gives
-/// none (Enter and Tab count as none here: they are keys, not text).
-pub fn charOf(code: u8, shift: bool) ?u8 {
-    return switch (code) {
-        0x04...0x1D => (if (shift) @as(u8, 'A') else 'a') + (code - 0x04),
-        0x1E...0x26 => if (shift) digit_shift[code - 0x1E] else '1' + (code - 0x1E),
-        0x27 => if (shift) ')' else '0',
-        0x2C => ' ',
-        else => {
-            for (symbols) |s| if (s[0] == code) return if (shift) s[2] else s[1];
-            return null;
-        },
-    };
-}
-
 const Named = struct { []const u8, u8 };
 /// The first name of a code is the one it is written with.
 const names = [_]Named{
@@ -75,7 +27,7 @@ const names = [_]Named{
     .{ "insert", 0x49 },       .{ "home", 0x4A },             .{ "pageup", 0x4B },      .{ "delete", key_delete },
     .{ "del", key_delete },    .{ "end", 0x4D },              .{ "pagedown", 0x4E },    .{ "right", 0x4F },
     .{ "left", 0x50 },         .{ "down", 0x51 },             .{ "up", 0x52 },          .{ "numlock", 0x53 },
-    .{ "menu", 0x65 },         .{ "power", key_power },       .{ "plus", 0x2E },
+    .{ "menu", 0x65 },         .{ "power", key_power },
 };
 const mod_names = [_]Named{
     .{ "ctrl", ch.mod_ctrl },   .{ "control", ch.mod_ctrl }, .{ "shift", ch.mod_shift }, .{ "alt", ch.mod_alt },
@@ -111,8 +63,9 @@ pub const Chord = struct {
         return true;
     }
 
-    /// "ctrl+alt+delete": as it is written in a file and in the log.
-    pub fn write(c: *const Chord, buf: *[96]u8) []const u8 {
+    /// "ctrl+alt+delete": as it is written in a file and in the log. A key
+    /// with no name is written as the character it gives in the layout.
+    pub fn write(c: *const Chord, buf: *[96]u8, l: *const Layout) []const u8 {
         var w: std.Io.Writer = .fixed(buf);
         var first = true;
         const s = c.sides();
@@ -125,25 +78,30 @@ pub const Chord = struct {
         for (c.slice()) |k| {
             if (!first) w.writeByte('+') catch unreachable;
             first = false;
-            writeKey(&w, k) catch unreachable;
+            writeKey(&w, k, l) catch unreachable;
         }
         return w.buffered();
     }
 };
 
-fn writeKey(w: *std.Io.Writer, code: u8) !void {
-    for (names) |n| if (n[1] == code and code != 0x2E) return w.writeAll(n[0]);
+fn writeKey(w: *std.Io.Writer, code: u8, l: *const Layout) !void {
+    for (names) |n| if (n[1] == code) return w.writeAll(n[0]);
     if (code >= key_f1 and code <= key_f12) return w.print("f{d}", .{code - key_f1 + 1});
-    if (charOf(code, false)) |c| return w.writeByte(c);
+    if (layouts.charOf(l, code, 0)) |c| {
+        if (c == '+') return w.writeAll("plus");
+        if (c > ' ') return w.print("{u}", .{c});
+    }
     return w.print("0x{x:0>2}", .{code});
 }
 
-pub const ChordError = error{ Empty, UnknownKey, TooManyKeys, Repeated };
+pub const ChordError = error{ Empty, UnknownKey, TooManyKeys, Repeated, NotOneKey };
 
-/// Reads "ctrl+alt+t". Names are case-blind; a single character names its
-/// key, and one that needs shift on a US keyboard adds shift ("ctrl+?").
-/// The plus key is written "plus".
-pub fn parseChord(text: []const u8) ChordError!Chord {
+/// Reads "ctrl+alt+t". Names are case-blind; a single character names the
+/// key that gives it in the layout, and one that needs Shift there adds
+/// Shift ("ctrl+?"); a capital letter names its letter's key. The plus key
+/// is written "plus". A character that needs AltGr or a dead key is no key
+/// of a chord (NotOneKey).
+pub fn parseChord(text: []const u8, l: *const Layout) ChordError!Chord {
     var c: Chord = .{};
     var any = false;
     var it = std.mem.splitScalar(u8, text, '+');
@@ -156,11 +114,15 @@ pub fn parseChord(text: []const u8) ChordError!Chord {
             continue;
         }
         const code = find(&names, part) orelse fkey(part) orelse blk: {
-            if (part.len != 1) return error.UnknownKey;
-            const s = stroke(part[0]) orelse return error.UnknownKey;
-            if (part[0] == '\n' or part[0] == '\t') return error.UnknownKey;
-            if (s.shift and !std.ascii.isUpper(part[0])) c.mods |= ch.mod_shift;
-            break :blk s.code;
+            if (std.ascii.eqlIgnoreCase(part, "plus")) break :blk layouts.keyWith(l, '+') orelse return error.NotOneKey;
+            const n = std.unicode.utf8ByteSequenceLength(part[0]) catch return error.UnknownKey;
+            if (n != part.len) return error.UnknownKey;
+            var cp = std.unicode.utf8Decode(part) catch return error.UnknownKey;
+            if (cp <= ' ' or cp == 0x7F) return error.UnknownKey;
+            if (cp < 0x80 and std.ascii.isUpper(@intCast(cp))) cp = std.ascii.toLower(@intCast(cp));
+            const p = layouts.chordKey(l, cp) orelse return if (layouts.strokes(l, cp) != null) error.NotOneKey else error.UnknownKey;
+            c.mods |= p.mods;
+            break :blk p.key;
         };
         if (c.has(code)) return error.Repeated;
         if (c.n == 6) return error.TooManyKeys;
@@ -169,6 +131,18 @@ pub fn parseChord(text: []const u8) ChordError!Chord {
     }
     if (!any) return error.Empty;
     return c;
+}
+
+/// "shift+ctrl": modifiers held through a click or a drag. Null when a
+/// part is no modifier, or there is none.
+pub fn parseMods(text: []const u8) ?u8 {
+    var mods: u8 = 0;
+    var it = std.mem.splitScalar(u8, text, '+');
+    while (it.next()) |raw| {
+        const part = std.mem.trim(u8, raw, " \t");
+        mods |= find(&mod_names, part) orelse return null;
+    }
+    return if (mods == 0) null else mods;
 }
 
 fn find(table: []const Named, part: []const u8) ?u8 {
@@ -208,64 +182,16 @@ pub fn refused(c: *const Chord, allowed: []const Chord) ?[]const u8 {
 
 const testing = std.testing;
 
-test "letters_and_digits_have_their_us_key_codes" {
-    try testing.expectEqual(Stroke{ .code = 0x04 }, stroke('a').?);
-    try testing.expectEqual(Stroke{ .code = 0x1D }, stroke('z').?);
-    try testing.expectEqual(Stroke{ .code = 0x0B, .shift = true }, stroke('H').?);
-    try testing.expectEqual(Stroke{ .code = 0x1E }, stroke('1').?);
-    try testing.expectEqual(Stroke{ .code = 0x26 }, stroke('9').?);
-    try testing.expectEqual(Stroke{ .code = 0x27 }, stroke('0').?);
-    try testing.expectEqual(Stroke{ .code = 0x2C }, stroke(' ').?);
-    try testing.expectEqual(Stroke{ .code = 0x28 }, stroke('\n').?);
-    try testing.expectEqual(Stroke{ .code = 0x2B }, stroke('\t').?);
-}
-
-test "symbols_need_shift_where_a_us_keyboard_needs_it" {
-    try testing.expectEqual(Stroke{ .code = 0x1E, .shift = true }, stroke('!').?);
-    try testing.expectEqual(Stroke{ .code = 0x1F, .shift = true }, stroke('@').?);
-    try testing.expectEqual(Stroke{ .code = 0x20, .shift = true }, stroke('#').?);
-    try testing.expectEqual(Stroke{ .code = 0x27, .shift = true }, stroke(')').?);
-    try testing.expectEqual(Stroke{ .code = 0x2D }, stroke('-').?);
-    try testing.expectEqual(Stroke{ .code = 0x2D, .shift = true }, stroke('_').?);
-    try testing.expectEqual(Stroke{ .code = 0x2E, .shift = true }, stroke('+').?);
-    try testing.expectEqual(Stroke{ .code = 0x31 }, stroke('\\').?);
-    try testing.expectEqual(Stroke{ .code = 0x31, .shift = true }, stroke('|').?);
-    try testing.expectEqual(Stroke{ .code = 0x33, .shift = true }, stroke(':').?);
-    try testing.expectEqual(Stroke{ .code = 0x34, .shift = true }, stroke('"').?);
-    try testing.expectEqual(Stroke{ .code = 0x35, .shift = true }, stroke('~').?);
-    try testing.expectEqual(Stroke{ .code = 0x38 }, stroke('/').?);
-    try testing.expectEqual(Stroke{ .code = 0x38, .shift = true }, stroke('?').?);
-}
-
-test "every_printable_ascii_character_has_a_key_and_comes_back_from_it" {
-    var c: u8 = 0x20;
-    while (c < 0x7F) : (c += 1) {
-        const s = stroke(c) orelse {
-            std.debug.print("no key for {c}\n", .{c});
-            return error.TestUnexpectedResult;
-        };
-        try testing.expectEqual(c, charOf(s.code, s.shift).?);
-    }
-}
-
-test "nothing_outside_ascii_text_has_a_key" {
-    try testing.expect(stroke(0x00) == null);
-    try testing.expect(stroke(0x1B) == null);
-    try testing.expect(stroke('\r') == null);
-    try testing.expect(stroke(0x7F) == null);
-    try testing.expect(stroke(0xC3) == null);
-}
-
 fn written(text: []const u8) ![]const u8 {
     const S = struct {
         threadlocal var buf: [96]u8 = undefined;
     };
-    const c = try parseChord(text);
-    return c.write(&S.buf);
+    const c = try parseChord(text, layouts.us);
+    return c.write(&S.buf, layouts.us);
 }
 
 test "a_chord_is_read_from_names_and_written_one_way" {
-    const c = try parseChord("Ctrl+Alt+T");
+    const c = try parseChord("Ctrl+Alt+T", layouts.us);
     try testing.expectEqual(ch.mod_ctrl | ch.mod_alt, c.mods);
     try testing.expectEqualSlices(u8, &.{0x17}, c.slice());
     try testing.expectEqualStrings("ctrl+alt+t", try written("alt + CONTROL + t"));
@@ -277,32 +203,33 @@ test "a_chord_is_read_from_names_and_written_one_way" {
     try testing.expectEqualStrings("enter", try written("return"));
     try testing.expectEqualStrings("ctrl+shift+/", try written("ctrl+?"));
     try testing.expectEqualStrings("ctrl+=", try written("ctrl+plus"));
+    try testing.expectEqualStrings("ctrl+=", try written("ctrl+="));
     try testing.expectEqualStrings("ctrl+a+c", try written("ctrl+a+c"));
     try testing.expectEqualStrings("up", try written("up"));
     try testing.expectEqualStrings("space", try written("space"));
 }
 
 test "the_right_hand_modifiers_keep_their_own_bits" {
-    try testing.expectEqual(ch.mod_ralt, (try parseChord("altgr+e")).mods);
-    try testing.expectEqual(ch.mod_rctrl | ch.mod_shift, (try parseChord("rctrl+shift+a")).mods);
+    try testing.expectEqual(ch.mod_ralt, (try parseChord("altgr+e", layouts.us)).mods);
+    try testing.expectEqual(ch.mod_rctrl | ch.mod_shift, (try parseChord("rctrl+shift+a", layouts.us)).mods);
 }
 
 test "what_is_not_a_chord_is_refused" {
-    try testing.expectError(error.Empty, parseChord(""));
-    try testing.expectError(error.Empty, parseChord("  "));
-    try testing.expectError(error.UnknownKey, parseChord("ctrl+"));
-    try testing.expectError(error.UnknownKey, parseChord("ctrl++"));
-    try testing.expectError(error.UnknownKey, parseChord("hyper+a"));
-    try testing.expectError(error.UnknownKey, parseChord("f13"));
-    try testing.expectError(error.UnknownKey, parseChord("f0"));
-    try testing.expectError(error.UnknownKey, parseChord("ctrl+\n"));
-    try testing.expectError(error.Repeated, parseChord("a+a"));
-    try testing.expectError(error.Repeated, parseChord("del+delete"));
-    try testing.expectError(error.TooManyKeys, parseChord("a+b+c+d+e+f+g"));
+    try testing.expectError(error.Empty, parseChord("", layouts.us));
+    try testing.expectError(error.Empty, parseChord("  ", layouts.us));
+    try testing.expectError(error.UnknownKey, parseChord("ctrl+", layouts.us));
+    try testing.expectError(error.UnknownKey, parseChord("ctrl++", layouts.us));
+    try testing.expectError(error.UnknownKey, parseChord("hyper+a", layouts.us));
+    try testing.expectError(error.UnknownKey, parseChord("f13", layouts.us));
+    try testing.expectError(error.UnknownKey, parseChord("f0", layouts.us));
+    try testing.expectError(error.UnknownKey, parseChord("ctrl+\n", layouts.us));
+    try testing.expectError(error.Repeated, parseChord("a+a", layouts.us));
+    try testing.expectError(error.Repeated, parseChord("del+delete", layouts.us));
+    try testing.expectError(error.TooManyKeys, parseChord("a+b+c+d+e+f+g", layouts.us));
 }
 
 fn whyNot(text: []const u8, allowed: []const Chord) !?[]const u8 {
-    const c = try parseChord(text);
+    const c = try parseChord(text, layouts.us);
     return refused(&c, allowed);
 }
 
@@ -335,7 +262,7 @@ test "ordinary_chords_pass" {
 }
 
 test "a_listed_chord_is_allowed_only_exactly_as_listed" {
-    const allowed = [_]Chord{ try parseChord("ctrl+alt+delete"), try parseChord("power") };
+    const allowed = [_]Chord{ try parseChord("ctrl+alt+delete", layouts.us), try parseChord("power", layouts.us) };
     try testing.expect((try whyNot("ctrl+alt+delete", &allowed)) == null);
     try testing.expect((try whyNot("delete+alt+rctrl", &allowed)) == null);
     try testing.expect((try whyNot("power", &allowed)) == null);
@@ -343,4 +270,36 @@ test "a_listed_chord_is_allowed_only_exactly_as_listed" {
     try testing.expect((try whyNot("ctrl+alt+backspace", &allowed)) != null);
     try testing.expect((try whyNot("ctrl+alt+f2", &allowed)) != null);
     try testing.expect((try whyNot("shift+power", &allowed)) != null);
+}
+
+test "a_character_in_a_chord_is_the_key_that_gives_it_on_the_machine's_layout" {
+    const de = layouts.find("de").?;
+    var buf: [96]u8 = undefined;
+    const z = try parseChord("ctrl+z", de);
+    try testing.expectEqualSlices(u8, &.{0x1C}, z.slice());
+    try testing.expectEqualStrings("ctrl+z", z.write(&buf, de));
+    // the same key is y on a US keyboard
+    try testing.expectEqualStrings("ctrl+y", z.write(&buf, layouts.us));
+    const u = try parseChord("ctrl+\u{fc}", de);
+    try testing.expectEqualSlices(u8, &.{0x2F}, u.slice());
+    try testing.expectEqualStrings("ctrl+\u{fc}", u.write(&buf, de));
+    const p = try parseChord("ctrl+plus", de);
+    try testing.expectEqualSlices(u8, &.{0x30}, p.slice());
+    try testing.expectEqualStrings("ctrl+plus", p.write(&buf, de));
+    try testing.expectEqualStrings("ctrl+shift+7", (try parseChord("ctrl+/", de)).write(&buf, de));
+    try testing.expectError(error.NotOneKey, parseChord("ctrl+@", de));
+    try testing.expectError(error.NotOneKey, parseChord("ctrl+\u{ea}", de));
+    try testing.expectError(error.UnknownKey, parseChord("ctrl+\u{fc}", layouts.us));
+    try testing.expectError(error.UnknownKey, parseChord("ctrl+ab", de));
+}
+
+test "modifiers_for_a_click_are_read_by_name" {
+    try testing.expectEqual(ch.mod_shift, parseMods("shift").?);
+    try testing.expectEqual(ch.mod_ctrl | ch.mod_shift, parseMods("Ctrl + shift").?);
+    try testing.expectEqual(ch.mod_gui, parseMods("cmd").?);
+    try testing.expectEqual(ch.mod_alt, parseMods("option").?);
+    try testing.expect(parseMods("") == null);
+    try testing.expect(parseMods("shift+a") == null);
+    try testing.expect(parseMods("shift+") == null);
+    try testing.expect(parseMods("hyper") == null);
 }

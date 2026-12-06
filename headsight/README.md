@@ -6,6 +6,11 @@ some text, and then prints one line and the path of a small crop of just that
 region. It also reads text on the device, and compares a region with a
 reference taken earlier.
 
+On the Mac it also has hands: pictures of the display or a window, what
+apps say is on screen (Accessibility) by role and name, and clicks, keys and
+typed text, with the commands and output lines of
+[headdesk](../headdesk/README.md). See [Hands](#hands).
+
 An agent that waits for something visual today takes screenshot after
 screenshot and sends each one to the model: a 1600x900 image is about 1,900
 input tokens, so polling every 10 s for 10 minutes is about 115k tokens and 60
@@ -17,8 +22,8 @@ text recognition. Linux (x86_64, arm64): the screen and windows on X11, on
 sway and other wlroots Wayland compositors and on headdesk desktops, the
 camera, and text recognition through tesseract when it is installed. Not
 GNOME or KDE on Wayland (see Linux). Zig standard library, libc and, on the
-Mac, Apple's frameworks (ScreenCaptureKit, AVFoundation, Vision, ImageIO);
-one binary.
+Mac, Apple's frameworks (ScreenCaptureKit, AVFoundation, Vision, ImageIO,
+ApplicationServices, Carbon, AppKit); one binary.
 
 ## Using it from an agent
 
@@ -68,11 +73,18 @@ convert crop pixels back to source pixels: source = origin + crop / scale.
 | `diff --since NAME` | every area that changed since the reference, with a crop of each (up to 8) |
 | `drop NAME` | deletes a reference |
 | `text [source] [--region R] [--accurate]` | the text lines in the region, with boxes |
-| `windows` | windows that can be watched, front to back |
+| `windows` | windows that can be watched, front to back, each with the id `--window` takes |
+| `shot FILE.png [--window ID]` | the main display or one window at full size, see [Hands](#hands) |
+| `tree [--app NAME] [--all] [--max N]` | what the apps say is on screen, by role and name, with places |
+| `find TEXT [--role ROLE] [--app NAME]` | the things called TEXT, each with the point to click |
+| `act click\|move\|scroll\|key\|type\|press\|fill\|focus ...` | input and actions, see [Hands](#hands) |
+| `hash [--window ID]` | a number for how the display or a window looks now |
+| `check` | whether Accessibility and Screen Recording are on, and how to turn them on |
 
 - Sources: the main display (default), `--window TEXT` (the frontmost window
   on the current desktop whose app name or title contains TEXT, including
-  always-on-top windows; it is followed when it moves or is covered), `--source camera`, `--camera NAME`.
+  always-on-top windows; it is followed when it moves or is covered; a
+  number that is a window's id from `windows` picks that window), `--source camera`, `--camera NAME`.
   On Linux the display comes from the environment; see Linux.
 - Regions are `X,Y,W,H` in pixels of the source, origin top left. Every box
   headsight prints uses the same coordinates, so a box can be passed back as
@@ -123,6 +135,134 @@ permission: Screen Recording is off for "Terminal". System Settings > Privacy & 
 Tested: Terminal (screen, windows and camera). Not yet tested: iTerm2,
 Ghostty, VS Code's terminal, the Claude desktop app. Agents over ssh or under
 launchd have no app to hold the permission and get a message saying so.
+
+## Hands
+
+macOS only. The commands and their output lines are headdesk's, so that one
+program (deskmcp) drives headdesk on Linux and headsight on a Mac. Real
+output of what could be run here:
+
+```
+$ headsight check
+host app="Terminal"
+accessibility no: turn on "Terminal" in System Settings > Privacy & Security > Accessibility (tree, find and act need it)
+screen-recording yes
+screen locked: act sends no pointer or keyboard input until it is unlocked
+
+$ headsight tree
+permission: Accessibility is off for "Terminal". System Settings > Privacy & Security > Accessibility.
+
+$ headsight act key cmd+shift+q
+headsight: cmd+shift+q was not pressed: Command-Shift-Q logs the owner out of macOS. headsight never presses it; that is for the owner's own hands
+```
+
+What the lines look like with the permissions on (from the unit tests, not
+from a real app):
+
+```
+$ headsight tree --app TextEdit
+app "TextEdit"
+  window "Untitled" at=200,100 size=1600x1200 window=77
+    button "Save" at=240,1200 size=160x60 window=77
+    text field "Name" text="draft one" at=240,200 size=600x48 window=77 focused editable
+    check box "Bold" at=240,500 size=120x40 window=77 checked
+  menu bar "" at=0,0 size=3024x48
+    menu bar item "File" at=120,0 size=80x48
+
+$ headsight find save
+click=320,1230 button "Save" at=240,1200 size=160x60 window=77
+click=330,450 button "Save As…" at=240,420 size=180x60 window=77
+
+$ headsight act click --name Save
+at=320,1230 window=77
+
+$ headsight act press Save
+pressed button "Save"
+
+$ headsight act fill Name "héllo wörld ✓"
+filled text field "Name"
+```
+
+| Command | |
+|---|---|
+| `shot FILE.png [--window ID]` | The main display, or window `ID` alone whatever covers it, at full size: `shot file=/abs/FILE.png size=WxH bytes=N`. Needs Screen Recording. |
+| `tree [--app NAME] [--all] [--max N]` | `app "NAME"` lines and, indented, every thing on screen: role, name, ` text="…"` when it holds other text, ` at=X,Y size=WxH`, ` window=ID` when it is in a listed window, then ` focused`, ` checked`, ` selected`, ` expanded`, ` editable`, ` disabled`. Without `--app`: the frontmost app (with its menu bar), then every app with a window on screen. `--app NAME`: running apps whose name holds NAME. `--all` also lists what is not on screen; `--max` (1500). A hidden app is one line, `app "NAME" is hidden`, and one that does not answer `app "NAME" does not answer`. |
+| `find TEXT [--role ROLE] [--app NAME]` | `click=X,Y` and the thing's line, best fits first. Exit 1 and `nothing is called that` when there is none. `""` with `--role`: everything of that role. |
+| `act click X Y [--window ID] [--button left\|right\|middle] [--double]` | Moves the pointer there and clicks: `at=X,Y window=ID` (the window under the point, or `window=none`). With `--window`, X Y are pixels of that window. |
+| `act click --name TEXT [--role ROLE] [--nth N] [--app NAME]` | Clicks the middle of the one thing called TEXT. Several fit equally: they are listed on stderr and nothing is done (exit 2); `--role` narrows, `--nth` takes the Nth as `find` lists them. |
+| `act move X Y [--window ID]` | Moves the pointer only. |
+| `act scroll STEPS` | Wheel notches down (negative: up) where the pointer is; at most 100. |
+| `act key KEY...` | Chords one after the other: `Return`, `Tab`, `Escape`, `F5`, `a`, `cmd+s`, `ctrl+shift+t`, `cmd++`. |
+| `act type TEXT` | Any text, whatever the keyboard layout. A line feed is Return, a tab is Tab. |
+| `act press TEXT [--role ROLE] [--nth N] [--app NAME]` | The thing's own action (AXPress), without the pointer: `pressed ROLE "NAME"`. |
+| `act fill FIELD TEXT [--role ROLE] [--nth N] [--app NAME]` | Sets the field's value and reads it back: `filled ROLE "NAME"`. If the app does not take it, clicks the field, selects all (cmd+a) and types the text: `typed into ROLE "NAME"`. |
+| `act focus ID` | Makes window `ID`'s app frontmost and the window raised and main. |
+| `hash [--window ID]` | 16 hex digits; the same picture gives the same number. The menu bar clock changes the display's every minute. |
+| `check` | `host`, `accessibility`, `screen-recording` and `screen` lines; exit 0 when both permissions are on, 1 when not. Never asks macOS to show a prompt. |
+
+Exit codes for these: 0 done, 1 not reached (nothing found, the app did not
+do it, a permission off in `check`), 2 a wrong command (also an unknown or
+refused key, several things that fit equally, no window with that id, a
+point off the display), 3 a permission is off, 4 failed (also: input while
+the screen is locked). Errors go to stderr as `headsight: …`.
+
+**Places.** Every place is in pixels of the main display, origin top left:
+the pixels `shot` writes and `windows` prints. A point from a picture, from
+`find` or from `tree` goes straight into `act click`. Window ids are the
+ones `windows` prints; `--window` here takes the id only.
+
+**Names.** Roles are macOS's without `AX`, in lower case words: `button`,
+`text field`, `pop up button`, `static text`, `menu bar item`. `--role`
+takes these or macOS's own (`AXButton`). A thing's name is its title, else
+its description, else the title of what labels it, else (static text) its
+text. A name fits best when it is the same, then the same but for case,
+then when it holds the text; a label inside a button of the same name
+counts as the button. Unnamed groups and scroll areas are left out of
+`tree`; what is in them is kept. A secure text field's value is never read.
+headsight sets `AXManualAccessibility` on the apps it reads, so that Chrome
+and Electron apps describe their pages.
+
+**Keys.** headdesk's names (`Return`, `Escape`, `Tab`, `backspace`, `delete`,
+`Home`, `PageUp`, `Up`, `F1` to `F20`, `minus`, `period`, `plus`...) and
+modifiers: `cmd` (also `command`, `super`, `meta`, `win`), `alt` (also
+`option`, `opt`), `ctrl`, `shift`. `backspace` deletes to the left and
+`delete` to the right, as on Linux. A letter in a chord is found in the
+current keyboard layout, so `cmd+z` is Command-Z on a German layout too.
+
+**What headsight refuses**, whoever asks:
+
+- `cmd+shift+q` (log out), `ctrl+cmd+q` (lock the screen) and
+  `cmd+alt+escape` (Force Quit), also with further modifiers. Nothing is
+  pressed, exit 2. The power, eject and media keys have no name. `cmd+q`
+  passes: apps ask about unsaved work.
+- Pointer and keyboard input while the screen is locked: it would go to the
+  login window. `press`, `fill` through the value, `focus`, `tree` and `find`
+  go to the apps and work.
+- Nothing is held between calls: every call lets go of its keys and buttons.
+  No dragging, no modifier-click.
+
+Asking the owner before an action is deskmcp's and harness's work, not
+headsight's.
+
+**Permissions.** `tree`, `find` and `act` need Accessibility, `shot` and
+`hash` Screen Recording, both for the app that runs the agent (Terminal,
+iTerm2...). The new commands never ask macOS to show its prompt; they print
+the line above (exit 3) and `check` says what to turn on where.
+
+**What was run, and what was not.** The Mac this was built on has its
+screen locked, and permission prompts are the owner's. Run: the unit tests
+(chords and key codes, refused chords, typed text, roles, names, states,
+places, what is on screen, window matching, ranking, `--nth`, thing lines,
+the tree's text, every argument check, `check`'s lines, the hash), the
+reading of the main display's scale, the window server's list and the
+keyboard layout, and the smoke script (every usage error and refused chord
+against the binary, `check`, and `tree` and `find` stopping at the missing
+permission). Never run: `shot` and `hash` on a real display or window,
+`tree`, `find`, `act` against any real app, the walk of a real
+Accessibility tree and its matching to window ids, `check` with
+Accessibility on, and every input event (`click`, `move`, `scroll`, `key`,
+`type`, `fill`'s typing, `focus`). Expect the first real run to find
+something.
 
 ## Linux
 
@@ -197,7 +337,16 @@ compositors other than sway, an x86_64 machine.
   with the screen locked.
 - Text recognition mixes up similar characters (`0`/`O`) like any OCR;
   `--accurate` is slower and better on small text.
-- It sees and reads; it doesn't click or type.
+- Hands (`shot`, `tree`, `find`, `act`, `hash`, `check`) are macOS only,
+  and only the main display: points elsewhere are refused and things on
+  other displays are listed but not clicked.
+- Names only where apps give them (Accessibility); elsewhere use `find`'s
+  places or pixels from `shot`. Covered windows' things are listed: the
+  window order is not consulted.
+- An Accessibility window is matched to its id by its app and frame; two
+  windows of one app with the same frame can swap ids.
+- Typed text is one character per key event, 5 ms apart, at most 10,000
+  bytes a call.
 - On Linux, not GNOME or KDE on Wayland (see Linux above). Other systems are
   not supported.
 - On an X server without a compositor, the covered part of a window shows

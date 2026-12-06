@@ -75,6 +75,8 @@ x11() {
 
     run 0 'app="XTerm" title="hs fixture"' -- windows
     run 0 '"windows":[{"id":' -- windows --json
+    XID=$("$HS" windows | sed -n 's/^id=\([0-9]*\) app="XTerm".*/\1/p' | head -1)
+    run 0 "snap source=window" -- snap --window "$XID"
     run 0 "snap source=screen size=1024x768 pixel_scale=1" -- snap
     run 0 "region=100,100,200,50" -- snap --region 100,100,200,50
     run 0 "snap source=window" -- snap --window "hs fixture" --name xbase
