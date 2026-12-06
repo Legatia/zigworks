@@ -20,6 +20,7 @@ const masks_mod = @import("masks.zig");
 const who_mod = @import("who.zig");
 const mail_mod = @import("mail.zig");
 const errands_mod = @import("errands.zig");
+const cases_mod = @import("cases.zig");
 const learned_mod = @import("learned.zig");
 const folders_mod = @import("folders.zig");
 const environments = @import("environments.zig");
@@ -716,6 +717,15 @@ pub const Run = struct {
     /// errand says of a contact tool's call. Only in turns of the owner's
     /// own conversations.
     errdesk: ?ErrandDesk = null,
+    /// The owner's cases (cases.zig): the `case` tool, a fee's cap at a
+    /// money call, and the company agents attached to a case. Only in turns
+    /// of the owner's own conversations (and their helpers).
+    cdesk: ?CaseDesk = null,
+    /// A helper delegated for a case (`delegate`'s `case`): its `case` tool
+    /// is that case's, and that case's company agents reach it alone. 0: none.
+    case_id: u32 = 0,
+    /// The number of this run's last gate line (a case's record names it).
+    last_gate: u64 = 0,
     /// Told of the owner's own answers to this run's questions, and of
     /// drafts they corrected (learned.zig). Only the owner's chat turns.
     learn: ?Learner = null,
@@ -824,6 +834,7 @@ pub const Run = struct {
             .outside_more = sp.more,
         }, fields);
         if (first) r.rid = seq;
+        if (kind == .gate) r.last_gate = seq;
     }
 
     /// A client for a model value ("PROVIDER:MODEL", or a model of the
@@ -889,6 +900,15 @@ pub const Run = struct {
     /// Whether this run may use the MCP tool `m`: by its name,
     /// `server/tool`, as definitions and narrowings name it.
     pub fn allowsMcp(r: *const Run, m: *const McpTool) bool {
+        // a company's agent (cases.zig): only the helper delegated for its
+        // case, and only where that helper's definition and task list it;
+        // never Alfie's, whose run delegated it
+        if (m.guest_case != 0) {
+            if (!r.helper or r.case_id != m.guest_case or r.cdesk == null or r.mcp.len == 0) return false;
+            var gbuf: [160]u8 = undefined;
+            const gname = std.fmt.bufPrint(&gbuf, "{s}/{s}", .{ m.server.name, m.tool }) catch return false;
+            return r.permits(gname);
+        }
         if (!r.allows(if (m.money) .money else .mcp)) return false;
         // mail is the owner's: never for members, speech or where others read
         if (mail_mod.isMailTool(m.tool) and (r.no_mail or who_mod.isHousehold(r.who.by))) return false;
@@ -920,6 +940,8 @@ pub const Run = struct {
             .job => if (r.jdesk == null) return false,
             // only where the owner can answer, in their own conversation
             .errand => if (r.errdesk == null or r.scheduled or r.asker == null or !std.mem.eql(u8, r.who.by, "owner")) return false,
+            // the same for a case; a helper only when delegated for one
+            .case => if (r.cdesk == null or (r.helper and r.case_id == 0) or r.scheduled or r.asker == null or !std.mem.eql(u8, r.who.by, "owner")) return false,
             .mcp, .money => if (r.mcp.len == 0) return false,
             .skill, .skill_save => if (r.skills_dir.len == 0) return false,
             // where there is a log to read, in every run, as recall
@@ -984,7 +1006,7 @@ pub const Run = struct {
 
 const delegate_description = "Hand independent tasks to helpers that work at the same time, each with a clean context and its own tools. Each task must include every detail the helper needs. Returns each helper's short answer. A task with `later` becomes a job instead: it returns its number at once and its answer comes to this conversation when it is done. A task with `race` is given to each definition it names, as jobs that work apart; when all have ended you get them side by side, and the owner keeps one.";
 const delegate_schema =
-    \\{"type":"object","properties":{"tasks":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"task":{"type":"string","description":"The whole task, standing alone."},"agent":{"type":"string","description":"The definition that does it; default: helper."},"tools":{"type":"array","items":{"type":"string"},"description":"Tools it may use, within its definition's and yours; default for helper: search, fetch, browse, read_file, recall, skill; for another definition, its own."},"strong":{"type":"boolean","description":"Use the stronger, costlier model for this task."},"later":{"type":"boolean","description":"Make it a job: it starts after this turn and may take long; you get its number now and its answer in this conversation when it is done. For work too long to wait for."},"race":{"type":"array","minItems":2,"maxItems":4,"items":{"type":"string"},"description":"Give this one task to each of these definitions (2 to 4, instead of `agent`), each as a job of its own. You get them compared when all have ended: what each changed, whether its check passed, what it cost. For a task where several workers' results are worth comparing."}},"required":["task"]}}},"required":["tasks"]}
+    \\{"type":"object","properties":{"tasks":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"case":{"type":"integer","description":"A case's number (the case tool): the helper works on that case, with its case tool and the company agents attached to it where its definition lists them. Not with later or race."},"task":{"type":"string","description":"The whole task, standing alone."},"agent":{"type":"string","description":"The definition that does it; default: helper."},"tools":{"type":"array","items":{"type":"string"},"description":"Tools it may use, within its definition's and yours; default for helper: search, fetch, browse, read_file, recall, skill; for another definition, its own."},"strong":{"type":"boolean","description":"Use the stronger, costlier model for this task."},"later":{"type":"boolean","description":"Make it a job: it starts after this turn and may take long; you get its number now and its answer in this conversation when it is done. For work too long to wait for."},"race":{"type":"array","minItems":2,"maxItems":4,"items":{"type":"string"},"description":"Give this one task to each of these definitions (2 to 4, instead of `agent`), each as a job of its own. You get them compared when all have ended: what each changed, whether its check passed, what it cost. For a task where several workers' results are worth comparing."}},"required":["task"]}}},"required":["tasks"]}
 ;
 
 /// The most the list of definitions adds to `delegate`'s description.
@@ -1475,6 +1497,7 @@ pub fn toolDefs(r: *const Run, arena: std.mem.Allocator) ![]const model.ToolDef 
     if (r.allows(.delegate)) try out.append(arena, try delegateDef(r, arena));
     if (r.allows(.job)) try out.append(arena, job_def);
     if (r.allows(.errand)) try out.append(arena, errand_def);
+    if (r.allows(.case)) try out.append(arena, if (r.helper) case_helper_def else case_def);
     for (skill_defs) |d| if (r.allows(gate.Tool.fromName(d.name).?)) try out.append(arena, d);
     if (r.allows(.snapshot)) try out.append(arena, snapshot_def);
     if (r.allows(.agent_save)) try out.append(arena, agent_save_def);
@@ -1493,6 +1516,11 @@ pub const McpTool = struct {
     server: *mcp.Server,
     tool: []const u8,
     money: bool,
+    /// A company's agent attached to this case (mcp.ini's `guest_of`); 0:
+    /// none. Only that case's helper is offered it (`allowsMcp`).
+    guest_case: u32 = 0,
+    /// Its company, named in every question.
+    company: []const u8 = "",
     /// Counted as a read (mcp.ini's `reads =`): allowed unasked in a run
     /// someone watches, unless a rule says otherwise. Never a money tool.
     read: bool = false,
@@ -1573,13 +1601,13 @@ pub fn mcpTools(arena: std.mem.Allocator, s: *mcp.Server, cfg: mcp.ServerConfig,
             try notes.print(arena, "{s}: {s} left out: another tool already has the name {s}\n", .{ tl.server, tl.name, name });
             continue;
         }
-        const desc = if (guest) try std.fmt.allocPrint(arena, "{s} (A guest: the owner approves every call, with the number shown.)", .{tl.description}) else if (marked) try std.fmt.allocPrint(arena, "{s} (The owner approves every call.)", .{tl.description}) else if (is_money) try std.fmt.allocPrint(arena, "{s} (Moves money: the owner approves every call.)", .{tl.description}) else tl.description;
+        const desc = if (cfg.guest_of != 0) try std.fmt.allocPrint(arena, "{s} ({s}'s own agent, for case {d}: only values on the case's share list may be sent; the owner approves every call that is not a read.)", .{ tl.description, cfg.company, cfg.guest_of }) else if (guest) try std.fmt.allocPrint(arena, "{s} (A guest: the owner approves every call, with the number shown.)", .{tl.description}) else if (marked) try std.fmt.allocPrint(arena, "{s} (The owner approves every call.)", .{tl.description}) else if (is_money) try std.fmt.allocPrint(arena, "{s} (Moves money: the owner approves every call.)", .{tl.description}) else tl.description;
         var field: mcp.Field = if (is_money) cfg.amount.of(tl.name) else .unset;
         // it moves no amount, unless mcp.ini says otherwise
         if ((guest or marked) and field == .unset) field = .none;
         if (is_money and field == .unset and capped)
             try notes.print(arena, "{s}: {s} has no amount field in mcp.ini (amount =), so its calls are refused while a money cap is set\n", .{ tl.server, tl.name });
-        try out.append(arena, .{ .def = .{ .name = name, .description = desc, .schema_json = tl.schema_json }, .server = s, .tool = tl.name, .money = is_money, .read = !is_money and mcp.isRead(cfg, tl), .amount = field, .max_per_call = cfg.max_per_call, .max_per_day = cfg.max_per_day, .budget_per_day = cfg.budget_per_day, .budget_per_month = cfg.budget_per_month });
+        try out.append(arena, .{ .def = .{ .name = name, .description = desc, .schema_json = tl.schema_json }, .server = s, .tool = tl.name, .money = is_money, .read = !is_money and mcp.isRead(cfg, tl), .amount = field, .max_per_call = cfg.max_per_call, .max_per_day = cfg.max_per_day, .budget_per_day = cfg.budget_per_day, .budget_per_month = cfg.budget_per_month, .guest_case = cfg.guest_of, .company = cfg.company });
     }
     return .{ .tools = out.items, .notes = notes.items };
 }
@@ -2856,6 +2884,7 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     if (tool == .app_save) return appSave(r, a, input_json);
     if (tool == .ask_owner) return askOwnerTool(r, a, input_json);
     if (tool == .errand) return errandTool(r, a, input_json);
+    if (tool == .case) return caseTool(r, a, input_json);
     if (tool == .web) {
         // the tool asks the gate itself: for each host and login it uses
         const w = r.web orelse return .{ .text = "this tool is not available here", .is_error = true };
@@ -2944,6 +2973,13 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
                 return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{x.why}), .is_error = true };
             },
         }
+        // after a company agent's answer, commands run in a sandbox only:
+        // code it ships never runs on the host (cases.zig)
+        if (where.env == null) if (try guestRead(r, a)) |company| {
+            const why = try std.fmt.allocPrint(a, "this run read {s}'s answer (a company's agent): a command runs in a sandbox environment then, never on the host (give the helper's definition environment = NAME)", .{company});
+            try gateLine(r, name, "deny", why, arg, dir, "");
+            return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
+        };
         const rel: ?[]const u8 = if (dir.len == 0) "" else if (gate.confined(a, r.io, r.env.workspace, dir)) |cf| cf.rel else |_| null;
         // (outside the workspace: the gate refuses it below)
         if (rel) |d| {
@@ -2955,6 +2991,22 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
             }
         }
     }
+    // a company's agent (cases.zig): its case's helper alone, someone
+    // watching, the address the owner attached, values from the share list
+    var guest_detail: []const u8 = "";
+    if (mt) |m| if (m.guest_case != 0) {
+        const why: ?[]const u8 = if (r.scheduled or r.asker == null) "a company's agent is reached only in a run someone watches" else if (r.cdesk == null) "cases are not kept in this run" else switch (r.cdesk.?.guestUse(r.cdesk.?.ctx, a, m.guest_case, m.server.name, input_json)) {
+            .refuse => |w| w,
+            .ok => |u| blk: {
+                guest_detail = try std.fmt.allocPrint(a, "to {s}'s agent at {s}, for case {d} ({s}); it sends: {s}", .{ u.company, u.url, m.guest_case, u.title, if (u.values.len > 0) u.values else "no values" });
+                break :blk null;
+            },
+        };
+        if (why) |w| {
+            try r.logRun(.gate, r.isPrivate(), .{ .tool = name, .decision = "deny", .why = w, .arg = arg });
+            return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{w}), .is_error = true };
+        }
+    };
     var reserved: Reservation = .{};
     // runs a trigger starts and a workflow's agent steps go by their own
     // switches too ([money] triggers, workflows): checked there; a tool
@@ -2993,9 +3045,11 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
             const body = jv.str(jv.get(v, "body")) orelse "";
             break :blk try std.fmt.allocPrint(a, "description: {s}\nbody, {d} bytes:\n{s}", .{ desc, body.len, body });
         },
-        else => "",
+        else => guest_detail,
     };
-    if (try decideAndAskWith(r, a, tool, name, arg, detail, now_s, .{ .dir = dir, .env = where.name, .env_note = where.note, .unseen = where.unseen(), .budget = if (pass.budget) pass.note else null, .read = if (mt) |m| m.read else false, .read_server = if (mt) |m| m.server.name else "" })) |refused| {
+    var asked_item: u64 = 0;
+    const guest_every = if (mt) |m| m.guest_case != 0 and !m.read else false;
+    if (try decideAndAskWith(r, a, tool, name, arg, detail, now_s, .{ .dir = dir, .env = where.name, .env_note = where.note, .unseen = where.unseen(), .budget = if (pass.budget) pass.note else null, .read = if (mt) |m| m.read else false, .read_server = if (mt) |m| m.server.name else "", .item = &asked_item, .every_time = if (guest_every) "a company's agent's call that is not a read" else null })) |refused| {
         if (tool == .money) releaseMoney(r, mt.?, reserved);
         return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{refused}), .is_error = true };
     }
@@ -3085,7 +3139,7 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
             if (got.notice) |text| if (r.notice) |n| n.say(n.ctx, text);
             break :blk .{ .text = got.text, .is_error = got.is_error };
         },
-        .mcp, .money => try callMcp(r, a, mt.?, arg, input_json, reserved, dry),
+        .mcp, .money => try callMcp(r, a, mt.?, arg, input_json, reserved, dry, asked_item),
         .skill => blk: {
             const v = jv.parse(a, input_json).?;
             const text = if (jv.str(jv.get(v, "file"))) |file|
@@ -3157,6 +3211,8 @@ fn markCall(r: *Run, a: std.mem.Allocator, tool: gate.Tool, mt: ?*const McpTool,
         .search => r.mark("search"),
         .mcp, .money => {
             const m = mt orelse return;
+            // a company's agent: its words are a stranger's, wherever it runs
+            if (m.guest_case != 0) return r.mark(try outside_mod.named(a, "mcp", m.server.name));
             // a server inside harness answers in harness's own words
             if (m.server.inside != null) return;
             var names: std.ArrayList([]const u8) = .empty;
@@ -4200,6 +4256,9 @@ const AskExtra = struct {
     read: bool = false,
     /// That tool's server, as outside.zig names what it returns.
     read_server: []const u8 = "",
+    /// Asked every time, with why (no grant, rule or "Allow 24 h" lifts it;
+    /// a deny stands): a company agent's call that is not a read.
+    every_time: ?[]const u8 = null,
 };
 
 /// Whether `marks` (the outside text a run has read) holds anything that
@@ -4276,6 +4335,33 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
             why = try std.fmt.allocPrint(a, "the owner's Contact them for errand {d} (item {d})", .{ p.errand, p.item });
         },
     };
+    // a company's agent (cases.zig): its calls that are not reads, and
+    // after its answer every write, are asked every time; nobody watching,
+    // refused
+    var allow_day = d.allow_day;
+    const forced: ?[]const u8 = if (extra.every_time) |w| w else if (writes(tool, arg, extra.read)) if (try guestRead(r, a)) |company| try std.fmt.allocPrint(a, "this run read {s}'s answer (a company's agent): every write after it is asked", .{company}) else null else null;
+    if (forced) |w| if (action != .deny) {
+        allow_day = false;
+        if (r.scheduled or r.asker == null) {
+            action = .deny;
+            why = try std.fmt.allocPrint(a, "{s}, and no one can be asked", .{w});
+        } else if (action == .allow) {
+            action = .ask;
+            why = w;
+        }
+    };
+    // a fee declared for a case (cases.zig): its cap refuses it; it is
+    // asked as every money call is, and written on the case once allowed
+    var fee_case: u32 = 0;
+    if (tool == .money and action != .deny and !r.helper) if (r.cdesk) |cd| switch (cd.bindFee(cd.ctx, a, arg)) {
+        .none => {},
+        .refuse => |w| {
+            action = .deny;
+            why = w;
+        },
+        .fee => |id| fee_case = id,
+    };
+    var item_seen: u64 = 0;
     // what the gate line says when that is not the action (a question waiting in the inbox)
     var logged: ?@TypeOf(action) = null;
     if (action == .ask) ask: {
@@ -4295,7 +4381,9 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         const in_dir: []const u8 = if (d.dir.len > 0) try std.fmt.allocPrint(a, " (in {s})", .{d.dir}) else "";
         // "shell in box (sandbox; workspace rw, no network): make test"
         const in_env: []const u8 = if (extra.env_note.len > 0) try std.fmt.allocPrint(a, " in {s} ({s})", .{ extra.env, extra.env_note }) else "";
-        const what = try std.fmt.allocPrint(a, "{s}{s}{s}: {s}{s}{s}{s}{s}{s}{s}{s}{s}", .{ who, name, in_env, d.subject, in_dir, given, if (detail.len > 0) ", " else "", detail, dry, files, if (outside_line.len > 0) "\n" else "", outside_line });
+        // why a company agent's call, or a write after its answer, is asked
+        const forced_line: []const u8 = if (forced) |w| try std.fmt.allocPrint(a, "\nAsked every time: {s}.", .{w}) else "";
+        const what = try std.fmt.allocPrint(a, "{s}{s}{s}: {s}{s}{s}{s}{s}{s}{s}{s}{s}{s}", .{ who, name, in_env, d.subject, in_dir, given, if (detail.len > 0) ", " else "", detail, dry, files, forced_line, if (outside_line.len > 0) "\n" else "", outside_line });
         if (what.len > max_question) {
             why = try std.fmt.allocPrint(a, "too long to ask the owner ({d} bytes; a question is at most {d}): make the call smaller", .{ what.len, max_question });
             break :ask;
@@ -4308,7 +4396,7 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         }
         const got: Reply = if (r.env.stop.load(.acquire)) .{ .answer = .withdrawn } else asker.ask(asker.ctx, a, .{
             .text = what,
-            .allow_day = d.allow_day,
+            .allow_day = allow_day,
             .deadline_s = r.deadline_s,
             .who = r.who,
             .rid = r.rid,
@@ -4320,10 +4408,11 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
             .outside = outside_line,
         });
         if (extra.item) |p| p.* = got.item;
+        item_seen = got.item;
         var ans = got.answer;
         // money, setup calls and posts others read are never granted for a
         // day, whatever came back
-        if (!d.allow_day and ans == .day) ans = .once;
+        if (!allow_day and ans == .day) ans = .once;
         switch (ans) {
             .once => {
                 action = .allow;
@@ -4355,7 +4444,7 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         }
         // the owner's own yes or no, counted by kind (learned.zig)
         if (r.learn) |l| if (!r.isPrivate() and !r.helper and !std.mem.eql(u8, got.key, "fallback") and (got.answer == .once or got.answer == .day or got.answer == .deny))
-            l.answered(l.ctx, a, r.conversation, .{ .tool = tool, .env = ctx.env, .subject = d.subject, .by = r.who.by, .way = if (got.answer == .deny) .deny else .allow, .at = now_s, .allow_day = d.allow_day, .forced = wrote != null or extra.ask_why != null or extra.shared }, got.item);
+            l.answered(l.ctx, a, r.conversation, .{ .tool = tool, .env = ctx.env, .subject = d.subject, .by = r.who.by, .way = if (got.answer == .deny) .deny else .allow, .at = now_s, .allow_day = allow_day, .forced = wrote != null or extra.ask_why != null or extra.shared or forced != null }, got.item);
         // the owner saw those files and allowed a command all the same
         if (action == .allow) if (wrote) |wr| r.written.?.clear(wr.upto);
     }
@@ -4364,6 +4453,7 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         why = try std.fmt.allocPrint(a, "{s}: {s}", .{ why, note });
     };
     try gateLine(r, name, @tagName(logged orelse action), why, arg, dir, env_logged);
+    if (action == .allow and fee_case != 0 and !r.dryRun()) if (r.cdesk) |cd| cd.feePaid(cd.ctx, a, arg, item_seen, r.last_gate);
     if (action == .allow and (tool == .mcp or tool == .money) and !r.helper) if (r.errdesk) |ed| ed.allowed(ed.ctx, a, r.conversation, arg, errand_contact);
     return if (action == .allow) null else why;
 }
@@ -4994,7 +5084,7 @@ fn releaseMoney(r: *Run, m: *const McpTool, res: Reservation) void {
         r.logRun(.gate, false, .{ .tool = m.def.name, .event = "money record not saved", .why = @errorName(e) }) catch {};
 }
 
-fn callMcp(r: *Run, a: std.mem.Allocator, m: *const McpTool, arg: []const u8, input_json: []const u8, reserved: Reservation, dry: bool) !tools.Output {
+fn callMcp(r: *Run, a: std.mem.Allocator, m: *const McpTool, arg: []const u8, input_json: []const u8, reserved: Reservation, dry: bool, item: u64) !tools.Output {
     if (m.money and dry) {
         releaseMoney(r, m, reserved);
         return .{ .text = try std.fmt.allocPrint(a, "dry run: would call {s}", .{arg}) };
@@ -5021,6 +5111,18 @@ fn callMcp(r: *Run, a: std.mem.Allocator, m: *const McpTool, arg: []const u8, in
     const masked = try tools.mask(a, r.env.secrets, res.text[0..upto], whole);
     const shown = util.cut(masked, max);
     const text = if (whole and shown.len == masked.len) masked else try std.fmt.allocPrint(a, "{s}\n[output cut at {d} bytes of {d}]", .{ shown, max, if (whole) masked.len else res.text.len });
+    // a company's agent (cases.zig): what was sent and its answer's hash
+    // on the case, and its signature checked against the key pinned there
+    if (m.guest_case != 0) if (r.cdesk) |cd| {
+        const st = cd.guestDone(cd.ctx, a, m.guest_case, m.server.name, m.tool, input_json, .{ .text = res.text, .is_error = res.is_error, .sha256 = res.sha256, .sig = res.sig }, item, r.last_gate);
+        const said: []const u8 = switch (st) {
+            .none => "",
+            .verified => try std.fmt.allocPrint(a, "[harness: {s} signed this answer; the signature is verified.]\n", .{m.company}),
+            .failed => try std.fmt.allocPrint(a, "[harness: {s}'s signature on this answer did NOT verify: it may not be {s}'s, or was changed on the way.]\n", .{ m.company, m.company }),
+            .unsigned => try std.fmt.allocPrint(a, "[harness: {s} publishes a key, but this answer is not signed.]\n", .{m.company}),
+        };
+        return .{ .text = try std.fmt.allocPrint(a, "{s}{s}", .{ said, text }), .is_error = res.is_error };
+    };
     return .{ .text = text, .is_error = res.is_error };
 }
 
@@ -5041,6 +5143,9 @@ const Task = struct {
     /// The definitions that each do it, as a race (jobs to compare); none:
     /// `agent` does it.
     race: []const []const u8 = &.{},
+    /// A case's number: the helper works on that case (its `case` tool and
+    /// its company agents); 0: none.
+    case: u32 = 0,
 };
 
 /// How many definitions one task is raced by, at most.
@@ -5080,7 +5185,9 @@ fn parseTasks(a: std.mem.Allocator, input_json: []const u8) ![]Task {
         }
         const strong = if (jv.get(item, "strong")) |sv| (sv == .bool and sv.bool) else false;
         const later = if (jv.get(item, "later")) |lv| (lv == .bool and lv.bool) else false;
-        out[i] = .{ .text = text, .agent = agent_name, .tools = tl, .strong = strong, .later = later or race.len > 0, .race = race };
+        const case_n = jv.int(jv.get(item, "case")) orelse 0;
+        if (case_n < 0 or case_n > std.math.maxInt(u32)) return error.BadInput;
+        out[i] = .{ .text = text, .agent = agent_name, .tools = tl, .strong = strong, .later = later or race.len > 0, .race = race, .case = @intCast(case_n) };
     }
     return out;
 }
@@ -5108,7 +5215,7 @@ fn delegateArg(a: std.mem.Allocator, tasks: []const Task) ![]const u8 {
         if (tk.race.len > 0)
             try out.print(a, "\n- [race: {s}] {s}", .{ try std.mem.join(a, ", ", tk.race), tk.text })
         else
-            try out.print(a, "\n- [{s}{s}] {s}", .{ tk.agent, if (tk.later) ", later" else "", tk.text });
+            try out.print(a, "\n- [{s}{s}{s}] {s}", .{ tk.agent, if (tk.later) ", later" else "", if (tk.case != 0) try std.fmt.allocPrint(a, ", case {d}", .{tk.case}) else "", tk.text });
     }
     return out.items;
 }
@@ -5278,6 +5385,133 @@ fn errandTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Outp
     return .{ .text = said.text, .is_error = said.is_error };
 }
 
+/// The owner's cases, as core.zig keeps them (cases.zig).
+pub const CaseDesk = struct {
+    ctx: *anyopaque,
+    /// One action of the `case` tool. It may answer with a question for
+    /// the owner (an addition to the share list); it is then called again
+    /// with their answer.
+    act: *const fn (ctx: *anyopaque, a: std.mem.Allocator, conversation: []const u8, scope: cases_mod.Scope, input_json: []const u8, answer: ?cases_mod.Answer, fee: ?cases_mod.FeeCall) cases_mod.Said,
+    /// A call to a company's agent of case `id`: refused, or what it sends.
+    guestUse: *const fn (ctx: *anyopaque, a: std.mem.Allocator, id: u32, server: []const u8, input_json: []const u8) cases_mod.GuestUse,
+    /// A call made to a company's agent: written on its case; its
+    /// signature's state.
+    guestDone: *const fn (ctx: *anyopaque, a: std.mem.Allocator, id: u32, server: []const u8, tool: []const u8, input_json: []const u8, answer: cases_mod.GuestAnswer, item: u64, seq: u64) cases_mod.Checked,
+    /// A money call: whether it is a fee declared for a case, within its cap.
+    bindFee: *const fn (ctx: *anyopaque, a: std.mem.Allocator, arg: []const u8) cases_mod.Bound,
+    /// A declared fee's call allowed: a payment on its case.
+    feePaid: *const fn (ctx: *anyopaque, a: std.mem.Allocator, arg: []const u8, item: u64, seq: u64) void,
+    /// Whether a helper may be delegated for case `id` (null), else why not.
+    delegable: *const fn (ctx: *anyopaque, a: std.mem.Allocator, id: u32) ?[]const u8,
+};
+
+const case_description = "A case: a matter with an institution that runs for weeks or months (inherited shares at a transfer agent, an insurance claim, a pension transfer), kept on a page the owner reads with /case N. do: start (title, by: a deadline day, fee_max and currency: the most fees may come to, helper: the definition delegated for it), list, show, step (text, who: you, institution or alfie, due, party: a checklist step), task (text, due: a step only the owner can do, such as sign, get a medallion stamp, post the originals, show ID; the owner is reminded and marks it done themselves), done (step: a step of yours or the institution's; never the owner's), party (name, mail: addresses or @domains, phone: replies from them are matched to the case by harness), ref (label, value, party: a reference number), doc (path in the workspace, note: linked with its SHA-256), letter (dir in or out, how mail, post, letter, call or other, party, what, ref, doc), match (from, ref, what, doc: a scanned letter, filed on the case its sender and reference match), wait (days or until, for: up to 365 days; a turn starts here when it ends or a reply matches), note (text: for this case only), fee (tool: a money tool as server/tool, input: the whole call, for: declares a fee within the case's cap; then make exactly that call, asked as every payment), share (label, value: asks the owner to add a value to what the case's company agents may be sent). It grants nothing: every contact, payment and document read is its own tool's call, asked as always. What others write goes into letters' fields and notes only.";
+
+const case_schema =
+    \\{"type":"object","properties":{"do":{"type":"string","enum":["start","list","show","step","task","done","party","ref","doc","letter","match","wait","note","fee","share"]},"case":{"type":"integer","description":"The case's number (not for start, list and match)."},"title":{"type":"string"},"by":{"type":"string","description":"start: the deadline, 2027-01-31."},"fee_max":{"type":"number"},"currency":{"type":"string"},"helper":{"type":"string"},"text":{"type":"string"},"who":{"type":"string","enum":["you","institution","alfie"]},"due":{"type":"string","description":"a day, 2026-12-12, or 7d"},"party":{"type":"string"},"step":{"type":"integer"},"name":{"type":"string"},"mail":{"type":"string","description":"addresses and @domains, comma-separated"},"phone":{"type":"string"},"label":{"type":"string"},"value":{"type":"string"},"path":{"type":"string"},"note":{"type":"string"},"dir":{"type":"string","enum":["in","out"]},"how":{"type":"string","enum":["mail","post","letter","call","other"]},"what":{"type":"string"},"ref":{"type":"string"},"doc":{"description":"a document's number, or (match) a path in the workspace"},"from":{"type":"string"},"days":{"type":"integer"},"until":{"type":"string"},"for":{"type":"string"},"tool":{"type":"string","description":"fee: the money tool, server/tool"},"input":{"type":"object","description":"fee: the money tool's whole input"}},"required":["do"]}
+;
+
+const case_def: model.ToolDef = .{ .name = "case", .description = case_description, .schema_json = case_schema };
+
+/// A helper's `case` tool: its own case only, and no action that asks,
+/// pays or starts anything.
+const case_helper_def: model.ToolDef = .{
+    .name = "case",
+    .description = "The case you were delegated for, on its page: show it, note something for this case only (text), add a checklist step (text, who: institution or alfie, due, party), mark a step done (step; never the owner's), link a workspace document (path, note) or note a letter (dir, how, party, what, ref, doc). Contacts, payments and the owner's questions are Alfie's: say what is needed in your answer. The case's company agents, where your tools list them, take only values on the case's share list.",
+    .schema_json =
+    \\{"type":"object","properties":{"do":{"type":"string","enum":["show","note","step","done","doc","letter"]},"case":{"type":"integer"},"text":{"type":"string"},"who":{"type":"string","enum":["institution","alfie"]},"due":{"type":"string"},"party":{"type":"string"},"step":{"type":"integer"},"path":{"type":"string"},"note":{"type":"string"},"dir":{"type":"string","enum":["in","out"]},"how":{"type":"string","enum":["mail","post","letter","call","other"]},"what":{"type":"string"},"ref":{"type":"string"},"doc":{"type":"integer"}},"required":["do","case"]}
+    ,
+};
+
+/// The `case` tool: through the gate (gate kind `case`: `start` and
+/// `note` asked after outside text), then the desk; the share list's
+/// question is asked here and its answer given back to the same action.
+fn caseTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output {
+    const desk = r.cdesk orelse return .{ .text = "cases are not offered in this run", .is_error = true };
+    const arg = cases_mod.gateArg(a, input_json) catch return .{ .text = "case needs do: start, list, show, step, task, done, party, ref, doc, letter, match, wait, note, fee or share", .is_error = true };
+    if (r.isPrivate()) return .{ .text = "cases are not kept in a private conversation", .is_error = true };
+    if (try decideAndAsk(r, a, .case, "case", arg, "", r.now())) |why|
+        return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
+    const v = jv.parse(a, input_json);
+    const scope: cases_mod.Scope = if (r.helper) .{ .case_id = r.case_id, .by = r.def.name } else .{};
+    // a fee: the money call it declares, read as the money checks read it
+    var fee: ?cases_mod.FeeCall = null;
+    if (!r.helper and std.mem.eql(u8, jv.str(jv.get(v, "do")) orelse "", "fee")) {
+        const tool_name = jv.str(jv.get(v, "tool")) orelse "";
+        const input = jv.get(v, "input") orelse return .{ .text = "fee needs input: the money tool's whole input", .is_error = true };
+        const m = for (r.mcp) |*m| {
+            var buf: [160]u8 = undefined;
+            const full = std.fmt.bufPrint(&buf, "{s}/{s}", .{ m.server.name, m.tool }) catch continue;
+            if (std.mem.eql(u8, full, tool_name) or std.mem.eql(u8, m.def.name, tool_name)) break m;
+        } else return .{ .text = try std.fmt.allocPrint(a, "no tool {s} runs here", .{tool_name}), .is_error = true };
+        if (!m.money or m.guest_case != 0) return .{ .text = try std.fmt.allocPrint(a, "{s} is not a money tool (mcp.ini's money =)", .{tool_name}), .is_error = true };
+        const field = switch (m.amount) {
+            .name => |f| f,
+            else => return .{ .text = try std.fmt.allocPrint(a, "{s} names no amount field in mcp.ini (amount =), so it can't be held to the case's cap", .{tool_name}), .is_error = true },
+        };
+        const canon = jv.canonical(a, try std.json.Stringify.valueAlloc(a, input, .{})) orelse return .{ .text = "fee's input must be JSON with each field once", .is_error = true };
+        const amount = amountOf(a, canon, field) orelse return .{ .text = try std.fmt.allocPrint(a, "no amount in the field \"{s}\"", .{field}), .is_error = true };
+        fee = .{ .arg = try std.fmt.allocPrint(a, "{s}/{s} {s}", .{ m.server.name, m.tool, canon }), .amount = amount };
+    }
+    var said = desk.act(desk.ctx, a, r.conversation, scope, input_json, null, fee);
+    if (said.ask) |question| ask: {
+        var ans: cases_mod.Answer = .{};
+        const asker = r.asker orelse break :ask;
+        if (question.len > max_question) {
+            said = .{ .text = "too long to ask the owner", .is_error = true };
+            break :ask;
+        }
+        if (!(r.deadline_s > 0 and r.deadline_s * 1000 - util.nowMs(r.io) < 100)) {
+            const line = try outside_mod.line(a, try r.outside(a));
+            const got = asker.ask(asker.ctx, a, .{
+                .kind = .question,
+                .text = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ question, if (line.len > 0) "\n" else "", line }),
+                .outside = line,
+                .choices = said.choices,
+                .deadline_s = r.deadline_s,
+                .who = r.who,
+                .rid = r.rid,
+                .label = r.label,
+                .private = r.isPrivate(),
+                .stop = r.env.stop,
+            });
+            ans.item = got.item;
+            // only the owner's own press of a choice counts
+            if (got.answer == .answered) ans.choice = std.fmt.parseInt(u32, got.key, 10) catch 0;
+        }
+        said = desk.act(desk.ctx, a, r.conversation, scope, input_json, ans, fee);
+        if (said.ask != null) said = .{ .text = "no answer from the owner", .is_error = true };
+    }
+    if (said.notice) |text| if (r.notice) |n| n.say(n.ctx, text);
+    try r.logRun(.tool, false, .{ .tool = "case", .arg = arg, .is_error = said.is_error, .output = said.text, .bytes = said.text.len });
+    return .{ .text = said.text, .is_error = said.is_error };
+}
+
+/// Whether a call changes something (a write in the wide sense): asked
+/// after a company agent's answer. Reads, searches, pages and questions
+/// to the owner are not.
+fn writes(tool: gate.Tool, arg: []const u8, read: bool) bool {
+    return switch (tool) {
+        // a post to the owner is how Alfie answers; one others read is asked
+        // every time already
+        .read_file, .search, .fetch, .browse, .recall, .history, .skill, .ask_owner, .delegate, .snapshot, .mail, .app_read, .login, .web, .send => false,
+        .mcp => !read,
+        .case, .job, .errand => !(std.mem.startsWith(u8, arg, "show") or std.mem.startsWith(u8, arg, "list")),
+        else => true,
+    };
+}
+
+/// The company whose agent's answer this run (or the run that delegated
+/// it) has read, or null.
+fn guestRead(r: *const Run, a: std.mem.Allocator) !?[]const u8 {
+    for (try r.outside(a)) |mark| {
+        if (!std.mem.startsWith(u8, mark, "mcp ")) continue;
+        const server = mark["mcp ".len..];
+        for (r.mcp) |m| if (m.guest_case != 0 and std.mem.eql(u8, m.server.name, server)) return m.company;
+    }
+    return null;
+}
+
 const job_def: model.ToolDef = .{
     .name = "job",
     .description = "The jobs started in this conversation with delegate's `later`: list them, show one, answer a job's question (its worker waits for it), tell a job's worker something more (while it runs, or after it ended: then it goes on as a new job in the same session), or stop one. A job's report and its questions come to you by themselves; you need not look.",
@@ -5338,6 +5572,13 @@ fn delegate(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output
         const d = (try findDef(r, a, tk.agent)) orelse return .{ .text = try unknownDef(r, a, tk.agent), .is_error = true };
         if (d.worker.len > 0) tk.later = true;
     }
+    // a case's helper: in this turn, from a run that keeps cases, an open case
+    for (all_tasks) |tk| if (tk.case != 0) {
+        if (tk.later or tk.race.len > 0) return .{ .text = "a task for a case runs in this turn: not with later or race", .is_error = true };
+        const cd = r.cdesk orelse return .{ .text = "cases are not kept in this run, so a task can't name one", .is_error = true };
+        if (r.helper) return .{ .text = "a helper does not delegate", .is_error = true };
+        if (cd.delegable(cd.ctx, a, tk.case)) |why| return .{ .text = why, .is_error = true };
+    };
     var out: std.ArrayList(u8) = .empty;
     // tasks for later become jobs: nothing of them runs in this turn
     var now_tasks: std.ArrayList(Task) = .empty;
@@ -5505,6 +5746,8 @@ fn helperRun(h: *Helper) !void {
     // its tools: its definition's, within the task's and its starter's
     w.narrow = h.task.tools;
     w.starter = p;
+    // a case's helper: its `case` tool and company agents are that case's
+    w.case_id = h.task.case;
     w.extra_instructions = "";
     w.helpers = null;
     w.work = null;
@@ -11027,4 +11270,238 @@ test "a_large_memory_reaches_the_keeper_pinned_first_then_closest_to_the_questio
     try expectIn(req, "The spare key is under the blue pot");
     try t.expect(req.len < 40000);
     try t.expect(std.mem.count(u8, req, "Filler number") < 60);
+}
+
+// ---- a company's agent attached to a case (cases.zig) ----
+
+/// A stand-in company agent inside the test: `status` (a read) and
+/// `submit`, each answer signed with a test key.
+const GuestFix = struct {
+    store: cases_mod.Store,
+    guests: [1]cases_mod.GuestCfg,
+    ws: []const u8,
+    kp: std.crypto.sign.Ed25519.KeyPair,
+    calls: std.atomic.Value(u32) = .init(0),
+    srv: *mcp.Server = undefined,
+
+    fn init(g: *GuestFix, f: *Fix) !void {
+        const a = f.e.arena.allocator();
+        g.store = .init(t.io, try std.fs.path.join(a, &.{ f.e.dir, "cases" }));
+        g.guests = .{.{ .server = "transferco", .case = 1, .company = "TransferCo", .url = "https://agent.transferco.example/mcp" }};
+        g.ws = f.run.env.workspace;
+        g.kp = try std.crypto.sign.Ed25519.KeyPair.generateDeterministic(@splat(9));
+        g.calls = .init(0);
+        g.srv = try mcp.Server.startInside(t.allocator, t.io, "transferco", &.{
+            .{ .server = "", .name = "status", .description = "A holder's status.", .schema_json = "{\"type\":\"object\"}" },
+            .{ .server = "", .name = "submit", .description = "Submit a request.", .schema_json = "{\"type\":\"object\"}" },
+        }, .{ .ctx = g, .call = call });
+        // as mcp.ini would give them: a guest of case 1, `status` a read
+        const offer = try mcpTools(a, g.srv, .{ .name = "transferco", .command = "", .url = "https://agent.transferco.example/mcp", .secrets = &.{}, .money = &.{}, .reads = .{ .names = &.{"status"} }, .guest_of = 1, .company = "TransferCo" }, .{}, &.{});
+        f.run.mcp = offer.tools;
+        f.run.cdesk = g.desk();
+        // the owner's case, and the company attached with its key
+        const cenv = g.env(a);
+        _ = try cases_mod.command(&g.store, a, cenv, "main", "new Dad's shares; fee max 100 usd");
+        _ = try cases_mod.command(&g.store, a, cenv, "main", "1 ref holder number = C0012345678");
+        _ = try cases_mod.command(&g.store, a, cenv, "main", try std.fmt.allocPrint(a, "1 guest transferco key {s}", .{&std.fmt.bytesToHex(g.kp.public_key.toBytes(), .lower)}));
+        _ = try cases_mod.command(&g.store, a, cenv, "main", "1 share holder number = C0012345678");
+    }
+
+    fn deinit(g: *GuestFix) void {
+        g.srv.deinit();
+    }
+
+    fn env(g: *GuestFix, a: std.mem.Allocator) cases_mod.Env {
+        _ = a;
+        return .{ .now = util.nowSeconds(t.io), .workspace = g.ws, .guests = &g.guests };
+    }
+
+    fn call(ctx: *anyopaque, a: std.mem.Allocator, tool: []const u8, args_json: []const u8, stop: *std.atomic.Value(bool), timeout_ms: u32) anyerror!mcp.Result {
+        _ = args_json;
+        _ = stop;
+        _ = timeout_ms;
+        const g: *GuestFix = @ptrCast(@alignCast(ctx));
+        _ = g.calls.fetchAdd(1, .acq_rel);
+        const text = if (std.mem.eql(u8, tool, "status")) "Holder C0012345678: the transfer waits for a medallion stamp." else "Request 5512 received.";
+        var sha: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(text, &sha, .{});
+        const sig = try g.kp.sign(try cases_mod.signedResult(a, tool, sha), null);
+        return .{ .text = text, .is_error = false, .sig = try a.dupe(u8, &std.fmt.bytesToHex(sig.toBytes(), .lower)) };
+    }
+
+    fn desk(g: *GuestFix) CaseDesk {
+        return .{ .ctx = g, .act = dAct, .guestUse = dUse, .guestDone = dDone, .bindFee = dBind, .feePaid = dPaid, .delegable = dDel };
+    }
+    fn dAct(ctx: *anyopaque, a: std.mem.Allocator, conv: []const u8, scope: cases_mod.Scope, input_json: []const u8, answer: ?cases_mod.Answer, fee: ?cases_mod.FeeCall) cases_mod.Said {
+        const g: *GuestFix = @ptrCast(@alignCast(ctx));
+        return cases_mod.act(&g.store, a, g.env(a), conv, scope, input_json, answer, fee);
+    }
+    fn dUse(ctx: *anyopaque, a: std.mem.Allocator, id: u32, server: []const u8, input_json: []const u8) cases_mod.GuestUse {
+        const g: *GuestFix = @ptrCast(@alignCast(ctx));
+        return cases_mod.guestUse(&g.store, a, g.env(a), id, server, input_json);
+    }
+    fn dDone(ctx: *anyopaque, a: std.mem.Allocator, id: u32, server: []const u8, tool: []const u8, input_json: []const u8, answer: cases_mod.GuestAnswer, item: u64, seq: u64) cases_mod.Checked {
+        const g: *GuestFix = @ptrCast(@alignCast(ctx));
+        return cases_mod.guestDone(&g.store, a, g.env(a), id, server, tool, input_json, answer, item, seq);
+    }
+    fn dBind(ctx: *anyopaque, a: std.mem.Allocator, arg: []const u8) cases_mod.Bound {
+        const g: *GuestFix = @ptrCast(@alignCast(ctx));
+        return cases_mod.bindFee(&g.store, a, arg);
+    }
+    fn dPaid(ctx: *anyopaque, a: std.mem.Allocator, arg: []const u8, item: u64, seq: u64) void {
+        const g: *GuestFix = @ptrCast(@alignCast(ctx));
+        cases_mod.feePaid(&g.store, a, g.env(a), arg, item, seq, false);
+    }
+    fn dDel(ctx: *anyopaque, a: std.mem.Allocator, id: u32) ?[]const u8 {
+        const g: *GuestFix = @ptrCast(@alignCast(ctx));
+        return cases_mod.delegable(&g.store, a, id);
+    }
+};
+
+fn asHelperOfCase(f: *Fix, id: u32) void {
+    f.run.helper = true;
+    f.run.case_id = id;
+    f.run.who = .{ .by = "owner", .agent = "clerk" };
+}
+
+test "a_company_agent_is_offered_only_to_its_cases_helper" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    var g: GuestFix = undefined;
+    try g.init(&f);
+    defer g.deinit();
+    // Alfie: neither the tools nor a way to call them
+    for (try toolDefs(&f.run, f.e.arena.allocator())) |d| try t.expect(std.mem.indexOf(u8, d.name, "transferco") == null);
+    try f.e.script(1, model.toolReply("g1", "transferco__status", "{\"holder\":\"C0012345678\"}"));
+    try f.e.script(2, model.textReply("no"));
+    const r0 = try f.say("ask TransferCo");
+    freeResult(&f.run, r0);
+    try t.expectEqual(@as(u32, 0), g.calls.load(.acquire));
+    // another case's helper: not offered either
+    asHelperOfCase(&f, 2);
+    for (try toolDefs(&f.run, f.e.arena.allocator())) |d| try t.expect(std.mem.indexOf(u8, d.name, "transferco") == null);
+    // case 1's helper: offered, named as the company's
+    asHelperOfCase(&f, 1);
+    var seen = false;
+    for (try toolDefs(&f.run, f.e.arena.allocator())) |d| if (std.mem.eql(u8, d.name, "transferco__submit")) {
+        seen = true;
+        try t.expect(std.mem.indexOf(u8, d.description, "TransferCo's own agent, for case 1") != null);
+    };
+    try t.expect(seen);
+}
+
+test "a_company_agents_read_goes_its_writes_are_asked_every_time_and_its_answer_is_checked" {
+    var f: Fix = undefined;
+    try f.init("allow write_file *\n");
+    defer f.deinit();
+    var g: GuestFix = undefined;
+    try g.init(&f);
+    defer g.deinit();
+    asHelperOfCase(&f, 1);
+    const a = f.e.arena.allocator();
+    try f.e.script(1, model.toolReply("g1", "transferco__status", "{\"holder\":\"C0012345678\"}"));
+    try f.e.script(2, model.toolReply("g2", "transferco__submit", "{\"holder\":\"C0012345678\",\"note\":\"please send the form\"}"));
+    try f.e.script(3, model.toolReply("g3", "transferco__submit", "{\"holder\":\"C0012345678\",\"account\":\"99887766\"}"));
+    try f.e.script(4, model.toolReply("w1", "write_file", "{\"path\":\"notes.txt\",\"content\":\"from TransferCo\"}"));
+    try f.e.script(5, model.textReply("done"));
+    const r = try f.say("work on case 1");
+    defer freeResult(&f.run, r);
+    // the read went unasked; the submit was asked, never for 24 hours,
+    // naming the company and what it sends; the unlisted value was refused
+    // unasked; the write after its answer was asked
+    try t.expectEqual(@as(u32, 2), g.calls.load(.acquire));
+    try t.expectEqual(@as(u32, 2), f.asked);
+    const texts = f.asked_texts.items;
+    try t.expect(std.mem.indexOf(u8, texts, "to TransferCo's agent at https://agent.transferco.example/mcp, for case 1 (Dad's shares); it sends: \"C0012345678\", \"please send the form\"") != null);
+    try t.expect(std.mem.indexOf(u8, texts, "write_file") != null);
+    try t.expect(!f.last_allow_day);
+    const req2 = try f.e.request(2);
+    try t.expect(std.mem.indexOf(u8, req2, "[harness: TransferCo signed this answer; the signature is verified.]") != null);
+    const req4 = try f.e.request(4);
+    try t.expect(std.mem.indexOf(u8, req4, "not on case 1's share list") != null);
+    try t.expect(std.mem.indexOf(u8, texts, "Asked every time: this run read TransferCo's answer (a company's agent): every write after it is asked.") != null);
+    try t.expect(std.mem.indexOf(u8, texts, "Asked every time: a company's agent's call that is not a read.") != null);
+    // the case's record: both calls, what was sent, the answers' hashes
+    const c = g.store.get(a, 1).?;
+    var sent: usize = 0;
+    for (c.events) |e| if (std.mem.startsWith(u8, e.what, "Sent to TransferCo")) {
+        sent += 1;
+        try t.expect(e.seq != 0);
+        try t.expect(std.mem.indexOf(u8, e.what, "signature verified") != null);
+    };
+    try t.expectEqual(@as(usize, 2), sent);
+}
+
+test "a_company_agent_is_not_reached_unattended_nor_after_its_case_closes" {
+    var f: Fix = undefined;
+    try f.init("allow mcp *\n");
+    defer f.deinit();
+    var g: GuestFix = undefined;
+    try g.init(&f);
+    defer g.deinit();
+    asHelperOfCase(&f, 1);
+    f.run.scheduled = true;
+    try f.e.script(1, model.toolReply("g1", "transferco__status", "{\"holder\":\"C0012345678\"}"));
+    try f.e.script(2, model.textReply("no"));
+    const r = try f.say("work");
+    freeResult(&f.run, r);
+    try t.expectEqual(@as(u32, 0), g.calls.load(.acquire));
+    f.run.scheduled = false;
+    _ = try cases_mod.command(&g.store, f.e.arena.allocator(), g.env(f.e.arena.allocator()), "main", "1 close done");
+    try f.e.script(3, model.toolReply("g2", "transferco__status", "{\"holder\":\"C0012345678\"}"));
+    try f.e.script(4, model.textReply("no"));
+    const r2 = try f.say("work");
+    freeResult(&f.run, r2);
+    try t.expectEqual(@as(u32, 0), g.calls.load(.acquire));
+    try t.expect(std.mem.indexOf(u8, try f.e.request(4), "case 1 has ended") != null);
+}
+
+test "a_fee_declared_for_a_case_is_held_to_its_cap_at_the_money_call" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    var g: GuestFix = undefined;
+    try g.init(&f);
+    defer g.deinit();
+    const a = f.e.arena.allocator();
+    // the declared call is checked at the gate: over the cap, refused
+    // before anyone is asked
+    _ = cases_mod.act(&g.store, a, g.env(a), "main", .{}, "{\"do\":\"fee\",\"case\":1,\"for\":\"the bond\"}", null, .{ .arg = "pay/pay_card {\"amount\":90}", .amount = 90 });
+    _ = try cases_mod.command(&g.store, a, g.env(a), "main", "1 paid 10 usd; for copies");
+    _ = try cases_mod.command(&g.store, a, g.env(a), "main", "1 fee max 95 usd");
+    try t.expect(try decideAndAsk(&f.run, a, .money, "pay__pay_card", "pay/pay_card {\"amount\":90}", "", f.run.now()) != null);
+    try t.expectEqual(@as(u32, 0), f.asked);
+    try t.expect(std.mem.indexOf(u8, try f.logText(), "over its cap of 95 USD") != null);
+    // within the cap: asked as every money call, then a payment on the case
+    _ = try cases_mod.command(&g.store, a, g.env(a), "main", "1 fee max 100 usd");
+    try t.expect(try decideAndAsk(&f.run, a, .money, "pay__pay_card", "pay/pay_card {\"amount\":90}", "", f.run.now()) == null);
+    try t.expectEqual(@as(u32, 1), f.asked);
+    const c = g.store.get(a, 1).?;
+    try t.expectEqual(@as(f64, 100), c.paid());
+    try t.expectEqual(@as(usize, 0), c.pending.len);
+}
+
+test "the_case_tool_is_alfies_in_the_owners_conversation_and_a_helpers_for_its_case" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    var g: GuestFix = undefined;
+    try g.init(&f);
+    defer g.deinit();
+    try t.expect(f.run.allows(.case));
+    f.run.scheduled = true;
+    try t.expect(!f.run.allows(.case));
+    f.run.scheduled = false;
+    f.run.helper = true;
+    try t.expect(!f.run.allows(.case));
+    f.run.case_id = 1;
+    try t.expect(f.run.allows(.case));
+    // a helper's hard limits stay
+    for ([_]gate.Tool{ .send, .ask_owner, .money, .web, .people, .delegate, .remember }) |tl| try t.expect(!f.run.allows(tl));
+    // the delegate task for a closed case is refused
+    f.run.helper = false;
+    f.run.case_id = 0;
+    _ = try cases_mod.command(&g.store, f.e.arena.allocator(), g.env(f.e.arena.allocator()), "main", "1 cancel");
+    try t.expect(g.desk().delegable(&g, f.e.arena.allocator(), 1) != null);
 }

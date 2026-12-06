@@ -79,6 +79,7 @@ const warmcar = @import("warmcar.zig");
 const lists_mod = @import("lists.zig");
 const deliveries_mod = @import("deliveries.zig");
 const errands_mod = @import("errands.zig");
+const cases_mod = @import("cases.zig");
 const learned_mod = @import("learned.zig");
 const upkeep_mod = @import("upkeep.zig");
 const meds_mod = @import("meds.zig");
@@ -1148,6 +1149,11 @@ pub const Core = struct {
     errand_book: errands_mod.Store,
     /// When the tick next looks at them.
     errand_look: std.atomic.Value(i64) = .init(0),
+    /// The owner's cases (cases.zig): `state/cases/`.
+    case_book: cases_mod.Store,
+    /// When the tick next looks at them, and when mail is next read for them.
+    case_look: std.atomic.Value(i64) = .init(0),
+    case_mail_next: std.atomic.Value(i64) = .init(0),
     /// The owner's answers counted, and what was learned from them
     /// (learned.zig): `state/answers`, `state/learned`.
     learned: learned_mod.Store,
@@ -1434,6 +1440,7 @@ pub const Core = struct {
         c.diary.load() catch |e| c.log.write(.config, false, .{ .event = "diary not read", .why = @errorName(e) }) catch {};
         c.errands = try Errands.init(gpa, io, c.paths.state, c.paths_arena.allocator());
         c.errand_book = .init(io, try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "errand-records" }));
+        c.case_book = .init(io, try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "cases" }));
         c.learned = .init(io, try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "answers" }), try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "learned" }));
         c.meds = .init(gpa, io, try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "meds" }));
         errdefer c.meds.deinit();
@@ -6884,6 +6891,8 @@ pub const Core = struct {
         run.jdesk = c.jobDesk();
         // a whole errand: only where only the owner reads, never in private
         if (c.ownConversation(conv) and !run.private) run.errdesk = c.errandDesk();
+        // a case: the same; its helpers get the desk with the run
+        if (c.ownConversation(conv) and !run.private) run.cdesk = c.caseDesk();
         // the owner's own answers and corrections, counted (learned.zig)
         if (c.cfg.learned.offers and c.ownConversation(conv) and !run.private) run.learn = c.learnDesk();
         // the people the owner deals with: only where only the owner reads
@@ -7758,6 +7767,8 @@ pub const Core = struct {
         Errands.due(c, now_s);
         // a whole errand's wait is over, or its day has passed
         c.errandsDue(now_s);
+        // a case: the owner's tasks to remind of, deadlines, waits over
+        c.casesDue(now_s);
         // medication reminders at their minute (Meds)
         Meds.due(c, now_s);
         // trips: the calendar's and travel mail's, their lines
@@ -11190,6 +11201,197 @@ pub const Core = struct {
             const item: Queued = .{ .conv = conv_owned, .agent = agent_owned, .text = text_owned, .job = true, .private = c.convPrivate(d.conversation) };
             _ = c.enqueue(item) catch item.deinit(c.gpa);
             c.log.write(.chat, false, .{ .event = "errand wake", .conversation = d.conversation }) catch {};
+        }
+    }
+
+    // ---- cases (cases.zig) ----
+
+    /// What a case's code is given at a call: the time, the workspace, the
+    /// company agents mcp.ini names, harness's own fetch for their keys,
+    /// and deliveries for a posted letter.
+    fn caseEnv(c: *Core, a: std.mem.Allocator) cases_mod.Env {
+        var guests: std.ArrayList(cases_mod.GuestCfg) = .empty;
+        const cfgs = mcp.parseConfig(a, c.readOr(a, c.paths.mcp)) catch &.{};
+        for (cfgs) |sc| if (sc.guest_of != 0) guests.append(a, .{ .server = sc.name, .case = sc.guest_of, .company = sc.company, .url = sc.url }) catch break;
+        return .{
+            .now = c.now(),
+            .utc_offset = @intCast(c.cfg.chat.utc_offset),
+            .workspace = c.workspace,
+            .guests = guests.items,
+            .fetch = .{ .ctx = c, .get = caseFetch },
+            .track = .{ .ctx = c, .add = caseTrack, .status = caseParcel },
+        };
+    }
+
+    /// A company's key document, read by harness itself (a `deny fetch`
+    /// rule on its address stops it).
+    fn caseFetch(ctx: *anyopaque, a: std.mem.Allocator, url: []const u8) ?[]const u8 {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        const d = blk: {
+            c.lock.lockUncancelable(c.io);
+            defer c.lock.unlock(c.io);
+            break :blk c.gate.decide(a, .fetch, url, c.now(), .{ .who = .{ .by = "harness:cases", .agent = "" } });
+        };
+        if (d.action == .deny) {
+            c.log.write(.gate, false, .{ .run = "cases", .by = "harness:cases", .tool = "fetch", .decision = "deny", .why = d.why, .arg = url }) catch {};
+            return null;
+        }
+        var flag: std.atomic.Value(bool) = .init(false);
+        const g = tools.getUntil(c.gpa, c.io, a, url, &.{}, 64 * 1024, null, .{ .deadline_s = util.nowSeconds(c.io) + 20, .stop = &flag }) catch |err| {
+            c.log.write(.tool, false, .{ .run = "cases", .by = "harness:cases", .tool = "fetch", .arg = url, .is_error = true, .output = @errorName(err) }) catch {};
+            return null;
+        };
+        c.log.write(.tool, false, .{ .run = "cases", .by = "harness:cases", .tool = "fetch", .arg = url, .status = g.status, .bytes = g.body.len }) catch {};
+        return if (g.status == 200) g.body else null;
+    }
+
+    /// "CARRIER NUMBER" from `/case N posted`: tracked with the deliveries.
+    fn caseTrack(ctx: *anyopaque, a: std.mem.Allocator, text: []const u8) cases_mod.Tracked {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        const found = (deliveries_mod.fromMessage(a, text) catch null) orelse return .{ .refused = "Use /case N posted CARRIER NUMBER (DPD 1000123456789U): a carrier's name and its tracking number." };
+        if (found.carrier.len == 0) return .{ .refused = std.fmt.allocPrint(a, "Which carrier is {s} with? Use /case N posted CARRIER {s}.", .{ found.number, found.number }) catch "Which carrier?" };
+        c.errands.mutex.lockUncancelable(c.io);
+        defer c.errands.mutex.unlock(c.io);
+        const got = deliveries_mod.add(a, Errands.parcels(c, a), .{ .number = found.number, .carrier = found.carrier, .from = "you, for a case", .added = c.now() }) catch return .{ .refused = "The parcel could not be added to state/deliveries." };
+        Errands.saveParcels(c, a, got.file) catch |err| return .{ .refused = std.fmt.allocPrint(a, "Not tracked: harness could not write state/deliveries ({s}).", .{@errorName(err)}) catch "Not tracked." };
+        return .{ .ok = .{ .carrier = deliveries_mod.carrierName(found.carrier), .number = found.number } };
+    }
+
+    fn caseParcel(ctx: *anyopaque, a: std.mem.Allocator, number: []const u8) cases_mod.Parcel {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        c.errands.mutex.lockUncancelable(c.io);
+        defer c.errands.mutex.unlock(c.io);
+        for (Errands.parcels(c, a).parcels) |p| if (std.ascii.eqlIgnoreCase(p.number, number))
+            return .{ .line = deliveries_mod.listLine(a, p) catch "", .delivered = if (p.status == .delivered) p.done_at else 0 };
+        return .{};
+    }
+
+    fn caseDesk(c: *Core) agent.CaseDesk {
+        return .{ .ctx = c, .act = caseAct, .guestUse = caseGuestUse, .guestDone = caseGuestDone, .bindFee = caseBindFee, .feePaid = caseFeePaid, .delegable = caseDelegable };
+    }
+
+    fn caseAct(ctx: *anyopaque, a: std.mem.Allocator, conv: []const u8, scope: cases_mod.Scope, input_json: []const u8, answer: ?cases_mod.Answer, fee: ?cases_mod.FeeCall) cases_mod.Said {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        return cases_mod.act(&c.case_book, a, c.caseEnv(a), conv, scope, input_json, answer, fee);
+    }
+
+    fn caseGuestUse(ctx: *anyopaque, a: std.mem.Allocator, id: u32, server: []const u8, input_json: []const u8) cases_mod.GuestUse {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        return cases_mod.guestUse(&c.case_book, a, c.caseEnv(a), id, server, input_json);
+    }
+
+    fn caseGuestDone(ctx: *anyopaque, a: std.mem.Allocator, id: u32, server: []const u8, tool: []const u8, input_json: []const u8, answer: cases_mod.GuestAnswer, item: u64, seq: u64) cases_mod.Checked {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        const st = cases_mod.guestDone(&c.case_book, a, c.caseEnv(a), id, server, tool, input_json, answer, item, seq);
+        c.log.write(.chat, false, .{ .event = "case guest", .case = id, .server = server, .signature = @tagName(st) }) catch {};
+        return st;
+    }
+
+    fn caseBindFee(ctx: *anyopaque, a: std.mem.Allocator, arg: []const u8) cases_mod.Bound {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        const got = cases_mod.bindFee(&c.case_book, a, arg);
+        if (got == .refuse) c.log.write(.chat, false, .{ .event = "case fee refused", .why = got.refuse }) catch {};
+        return got;
+    }
+
+    fn caseFeePaid(ctx: *anyopaque, a: std.mem.Allocator, arg: []const u8, item: u64, seq: u64) void {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        cases_mod.feePaid(&c.case_book, a, c.caseEnv(a), arg, item, seq, false);
+    }
+
+    fn caseDelegable(ctx: *anyopaque, a: std.mem.Allocator, id: u32) ?[]const u8 {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        return cases_mod.delegable(&c.case_book, a, id);
+    }
+
+    /// `/cases` and `/case …`: the owner's, in their own conversations. The
+    /// owner's done starts a turn in the case's conversation.
+    fn caseCommand(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8) ![]const u8 {
+        if (!c.ownConversation(conv)) return "Cases are shown and changed only in your own conversations: send /cases in main.";
+        if (c.convPrivate(conv) and std.mem.startsWith(u8, std.mem.trim(u8, rest, " "), "new")) return "Cases are not kept in a private conversation: start it in main.";
+        const r = try cases_mod.command(&c.case_book, a, c.caseEnv(a), conv, rest);
+        if (r.turn) |text| c.caseTurn(r.conversation, text);
+        return r.text;
+    }
+
+    /// A turn in a case's conversation with harness's note and its page
+    /// (outside text, never the owner's words), as an errand's wake.
+    fn caseTurn(c: *Core, conv: []const u8, text: []const u8) void {
+        var abuf: [agents_name_max]u8 = undefined;
+        const who = c.convAgent(&abuf, conv);
+        const conv_owned = c.gpa.dupe(u8, conv) catch return;
+        const agent_owned = c.gpa.dupe(u8, who) catch {
+            c.gpa.free(conv_owned);
+            return;
+        };
+        const text_owned = c.gpa.dupe(u8, text) catch {
+            c.gpa.free(conv_owned);
+            c.gpa.free(agent_owned);
+            return;
+        };
+        const item: Queued = .{ .conv = conv_owned, .agent = agent_owned, .text = text_owned, .job = true, .private = c.convPrivate(conv) };
+        _ = c.enqueue(item) catch item.deinit(c.gpa);
+        c.log.write(.chat, false, .{ .event = "case wake", .conversation = conv }) catch {};
+    }
+
+    /// Once every 20 s: the owner's tasks to remind of, deadlines near,
+    /// posted letters delivered (lines in the Errands topic), and waits
+    /// over (a turn in the case's conversation).
+    fn casesDue(c: *Core, now_s: i64) void {
+        if (now_s < c.case_look.load(.acquire)) return;
+        c.case_look.store(now_s + 20, .release);
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        for (cases_mod.due(&c.case_book, a, c.caseEnv(a))) |d| {
+            if (d.turn) c.caseTurn(d.conversation, d.text) else c.sayIn(c.subjectConv(a, "errands"), d.text);
+        }
+    }
+
+    /// Whether mail is to be read for the cases now: every 30 minutes,
+    /// while the mailbox is on and an open case names a party with mail.
+    fn caseMailDue(c: *Core, a: std.mem.Allocator, now_s: i64) bool {
+        if (now_s < c.case_mail_next.load(.acquire)) return false;
+        if (cases_mod.wantsMail(&c.case_book, a) and c.mailMineOn(a)) return true;
+        // looked at again in a minute
+        c.case_mail_next.store(now_s + 60, .release);
+        return false;
+    }
+
+    /// The owner's mail of the last 14 days from a case's party, not read
+    /// before: matched to its case by harness (never a model), a letter in
+    /// on it, its wait ended and a turn started there. Kept: the sender,
+    /// the subject, the mailbox's id; never the text.
+    fn readCaseMail(c: *Core, a: std.mem.Allocator, flag: *std.atomic.Value(bool)) void {
+        const now_s = c.now();
+        if (!c.caseMailDue(a, now_s)) return;
+        c.case_mail_next.store(now_s + 30 * 60, .release);
+        const ms = c.mailSet(a) catch return;
+        const srv = c.serverNamed(ms.server) orelse return;
+        const input = std.fmt.allocPrint(a, "{{\"mailbox\":{f},\"since\":\"14d\"}}", .{std.json.fmt(ms.mine, .{})}) catch return;
+        const got = srv.call(a, "mail_list", input, flag, 60_000, 1 << 20) catch |err| {
+            c.log.write(.chat, false, .{ .event = "case mail not read", .why = @errorName(err) }) catch {};
+            return;
+        };
+        if (got.is_error) return;
+        for (deliveries_mod.mailItems(a, got.text)) |it| {
+            if (it.id.len == 0 or it.uid <= 0) continue;
+            if (c.case_book.mailSeen(a, it.id)) continue;
+            c.case_book.markMail(a, it.id);
+            if (!cases_mod.senderKnown(&c.case_book, a, it.from)) continue;
+            const read_in = std.fmt.allocPrint(a, "{{\"mailbox\":{f},\"uid\":{d},\"format\":\"json\"}}", .{ std.json.fmt(ms.mine, .{}), it.uid }) catch continue;
+            const r = srv.call(a, "mail_read", read_in, flag, 60_000, 256 * 1024) catch continue;
+            if (r.is_error) continue;
+            const m = deliveries_mod.mailRead(a, r.text) orelse continue;
+            switch (cases_mod.fileMail(&c.case_book, a, c.caseEnv(a), .{ .id = it.id, .from = if (m.from_addr.len > 0) m.from_addr else m.from, .subject = m.subject, .text = m.text })) {
+                .none => {},
+                .ambiguous => |line| c.sayIn(c.subjectConv(a, "errands"), line),
+                .filed => |f| {
+                    c.log.write(.chat, false, .{ .event = "case mail", .case = f.case, .uid = it.uid }) catch {};
+                    c.sayIn(c.subjectConv(a, "errands"), f.line);
+                    c.caseTurn(f.conversation, f.turn);
+                },
+            }
         }
     }
 
@@ -16038,6 +16240,7 @@ pub const Core = struct {
         \\/deliveries: the parcels tracked; write "track DPD 1000123456789U" to add one
         \\/learned: what harness learned from your own answers and corrections, and when; /learned rm N removes one
         \\/errands: whole errands and their state; /errand new WHAT; by DAY; max AMOUNT; /errand N its page; /errand N cancel
+        \\/cases: matters with an institution that last weeks; /case new TITLE; by DAY; fee max AMOUNT CUR; /case N its page; /case N task TEXT; due DAY; /case N done K
         \\/upkeep: the boiler's service, filters, documents and when each is due; /setup upkeep offers the usual ones
         \\/apps: the apps, with their links while the app server runs
         \\/app approve NAME: serve an app as its files are now
@@ -16098,6 +16301,7 @@ pub const Core = struct {
         if (eql(u8, cmd, "/list") or eql(u8, cmd, "/lists")) return Errands.listCommand(c, a, conv, rest);
         if (eql(u8, cmd, "/deliveries")) return Errands.deliveriesCommand(c, a, rest);
         if (eql(u8, cmd, "/errand") or eql(u8, cmd, "/errands")) return c.errandCommand(a, conv, rest);
+        if (eql(u8, cmd, "/case") or eql(u8, cmd, "/cases")) return c.caseCommand(a, conv, rest);
         if (eql(u8, cmd, "/learned")) return c.learnedCommand(a, conv, rest);
         if (eql(u8, cmd, "/upkeep")) return Errands.upkeepCommand(c, a, rest);
         if (eql(u8, cmd, "/person")) return if (rest.len == 0) "Use /person NAME." else c.people.cardText(a, rest);
@@ -35485,6 +35689,12 @@ const Errands = struct {
     }
 
     fn jobDue(c: *Core) bool {
+        // mail for the cases (their own lock, taken before the errands')
+        {
+            var ca: std.heap.ArenaAllocator = .init(c.gpa);
+            defer ca.deinit();
+            if (c.caseMailDue(ca.allocator(), c.now())) return true;
+        }
         {
             c.errands.mutex.lockUncancelable(c.io);
             defer c.errands.mutex.unlock(c.io);
@@ -35530,6 +35740,7 @@ const Errands = struct {
         defer c.unregister(&flag);
         readMail(c, a, &flag);
         readPages(c, a, &flag);
+        c.readCaseMail(a, &flag);
         upkeepPass(c, a, &flag);
     }
 
@@ -40192,6 +40403,13 @@ const Topics = struct {
             for (f.parcels) |p| if (p.done_at == 0) try next.append(a, try deliveries_mod.listLine(a, p));
             // whole errands that are open
             for (errands_mod.openLines(&c.errand_book, a)) |l| try pending.append(a, l);
+        }
+        // cases: the owner's tasks wait on them; the rest come next (their
+        // own lock, outside the errands')
+        if (eql(u8, subject, "errands")) {
+            const cl = cases_mod.cardLines(&c.case_book, a);
+            try pending.appendSlice(a, cl.pending);
+            try next.appendSlice(a, cl.next);
         } else if (eql(u8, subject, "house")) {
             c.errands.mutex.lockUncancelable(c.io);
             defer c.errands.mutex.unlock(c.io);

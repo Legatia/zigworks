@@ -80,6 +80,11 @@ pub const ServerConfig = struct {
     /// `reads =`: the tools that only read, allowed unasked in a run
     /// someone watches (gate.zig); `.none`: every tool asks.
     reads: Reads = .none,
+    /// `guest_of =`: a company's agent, attached to this case (cases.zig);
+    /// 0: none. Its tools reach only that case's helper.
+    guest_of: u32 = 0,
+    /// `company =`: the company a guest is, named in every question.
+    company: []const u8 = "",
 };
 
 /// `reads = hints | none | glob, glob`: which of a server's tools count as
@@ -270,6 +275,7 @@ pub fn configReason(e: anyerror) ?[]const u8 {
         error.SecretEnv => "env = is for plain values; a variable named like a secret (TOKEN, KEY, SECRET, PASSWORD, AUTH) is given with secret = NAME:storedname",
         error.EnvWithUrl => "env = gives a program its plain variables; a server at a url takes none",
         error.BadReads => "reads = hints (the tools the server marks read-only), none, or tool names, * for any characters (get_*, list_*)",
+        error.BadGuest => "guest_of = a case's number (/cases) and company = the company's name go together, on a server at a url: a company's agent is no program on this machine",
         else => null,
     };
 }
@@ -295,6 +301,7 @@ pub const ConfigError = error{
     SecretEnv,
     EnvWithUrl,
     BadReads,
+    BadGuest,
     OutOfMemory,
 };
 
@@ -405,7 +412,7 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
         var cfg: ServerConfig = .{ .name = name, .command = "", .secrets = &.{}, .money = &.{} };
         var headers: std.ArrayList(std.http.Header) = .empty;
         var env_vars: std.ArrayList(EnvVar) = .empty;
-        const keys = [_][]const u8{ "command", "secret", "money", "amount", "max_per_call", "max_per_day", "url", "token", "header", "login", "client_id", "scope", "env", "budget_per_day", "budget_per_month", "reads", "client_secret", "sign_in_params", "redirect_port" };
+        const keys = [_][]const u8{ "command", "secret", "money", "amount", "max_per_call", "max_per_day", "url", "token", "header", "login", "client_id", "scope", "env", "budget_per_day", "budget_per_month", "reads", "client_secret", "sign_in_params", "redirect_port", "guest_of", "company" };
         var seen: [keys.len]bool = @splat(false);
         while (i < ls.len and std.mem.eql(u8, ls[i].section, name)) : (i += 1) {
             const l = ls[i];
@@ -504,6 +511,16 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
                     if (p < 1024) return error.BadRedirectPort;
                     cfg.redirect_port = p;
                 },
+                19 => {
+                    const n = std.fmt.parseInt(u32, l.value, 10) catch return error.BadGuest;
+                    if (n == 0) return error.BadGuest;
+                    cfg.guest_of = n;
+                },
+                20 => {
+                    if (l.value.len == 0 or l.value.len > 80) return error.BadGuest;
+                    for (l.value) |c| if (c < 0x20 or c == 0x7f) return error.BadGuest;
+                    cfg.company = l.value;
+                },
                 else => unreachable,
             }
         }
@@ -511,6 +528,8 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
         // a client and scopes are a sign-in's
         if ((cfg.client_id.len > 0 or cfg.scope.len > 0 or cfg.client_secret.len > 0 or cfg.sign_in_params.len > 0 or cfg.redirect_port != 0) and !cfg.login) return error.SignInOnlyKey;
         if (cfg.client_secret.len > 0 and cfg.client_id.len == 0) return error.ClientSecretAlone;
+        // a company's agent: both keys, at a url
+        if ((cfg.guest_of != 0) != (cfg.company.len > 0) or (cfg.guest_of != 0 and cfg.url.len == 0)) return error.BadGuest;
         cfg.headers = headers.items;
         cfg.env = env_vars.items;
         // caps are for money tools: without them they are a mistake
@@ -677,7 +696,28 @@ pub const Tool = struct {
     /// no allow rule lifts the question, whatever mcp.ini lists.
     asks: bool = false,
 };
-pub const Result = struct { text: []const u8, is_error: bool };
+pub const Result = struct {
+    text: []const u8,
+    is_error: bool,
+    /// SHA-256 of the text as the server sent it (before masking).
+    sha256: [32]u8 = @splat(0),
+    /// The server's signature on it (`_meta["si.gweyn/signature"]`, a
+    /// company agent's: cases.zig checks it); "": none.
+    sig: []const u8 = "",
+};
+
+/// A result's signature, when it carries one in the form cases.zig reads.
+fn signatureOf(result: ?jv.Value) []const u8 {
+    const s = jv.at(result, &.{ "_meta", "si.gweyn/signature" }) orelse return "";
+    if (!std.mem.eql(u8, jv.str(jv.get(s, "alg")) orelse "", "ed25519")) return "";
+    return jv.str(jv.get(s, "sig")) orelse "";
+}
+
+fn shaOf(text: []const u8) [32]u8 {
+    var out: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(text, &out, .{});
+    return out;
+}
 
 /// The end of a server's stderr, for saying why it failed to start.
 pub const Diag = struct {
@@ -1008,7 +1048,7 @@ pub const Server = struct {
         if (args != .object) return error.BadInput;
         if (s.inside) |x| {
             const res = try x.call(x.ctx, arena, tool, args_json, stop, timeout_ms);
-            return .{ .text = cap(arena, res.text, max_bytes), .is_error = res.is_error };
+            return .{ .text = cap(arena, res.text, max_bytes), .is_error = res.is_error, .sha256 = shaOf(res.text), .sig = res.sig };
         }
         var params: std.ArrayList(u8) = .empty;
         try params.appendSlice(arena, "{\"name\":");
@@ -1046,7 +1086,7 @@ pub const Server = struct {
         if (out.items.len == 0) {
             if (jv.get(result, "structuredContent")) |sc| try out.appendSlice(arena, try std.json.Stringify.valueAlloc(arena, sc, .{}));
         }
-        return .{ .text = cap(arena, try s.masked(arena, out.items), max_bytes), .is_error = jv.boolean(jv.get(result, "isError")) orelse false };
+        return .{ .text = cap(arena, try s.masked(arena, out.items), max_bytes), .is_error = jv.boolean(jv.get(result, "isError")) orelse false, .sha256 = shaOf(out.items), .sig = signatureOf(result) };
     }
 
     /// Takes `call_mutex` by `deadline`: a call waiting for another to end
@@ -1701,6 +1741,10 @@ test "parse_config_refuses_bad_remote_lines" {
         .{ "[a]\nurl = https://h.example/mcp\nsign_in_params = a=b\n", error.SignInOnlyKey },
         .{ "[a]\ncommand = x\nclient_secret = c\n", error.UrlOnlyKey },
         .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nclient_secret = c\n", error.ClientSecretAlone },
+        .{ "[a]\ncommand = /bin/agent\nguest_of = 1\ncompany = Co\n", error.BadGuest },
+        .{ "[a]\nurl = https://h.example/mcp\nguest_of = 1\n", error.BadGuest },
+        .{ "[a]\nurl = https://h.example/mcp\ncompany = Co\n", error.BadGuest },
+        .{ "[a]\nurl = https://h.example/mcp\nguest_of = 0\ncompany = Co\n", error.BadGuest },
         .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nclient_id = c1\nclient_secret = ../x\n", error.BadTokenName },
         .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nsign_in_params = access_type\n", error.BadSignInParams },
         .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nsign_in_params = scope=everything\n", error.BadSignInParams },
@@ -2273,4 +2317,13 @@ test "an_env_value_equal_to_a_stored_secret_is_named" {
     const stored = [_]@import("scrub.zig").Secret{.{ .name = "github", .value = "sk-fixture-stored-0001" }};
     try t.expectEqualStrings("REGION", envHoldsSecret(servers[0], &stored).?);
     try t.expect(envHoldsSecret(servers[0], &.{}) == null);
+}
+
+test "a_company_agent_is_a_server_at_a_url_attached_to_a_case" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const cfgs = try parseConfig(arena.allocator(), "[transferco]\nurl = https://agent.transferco.example/mcp\nguest_of = 3\ncompany = TransferCo\nreads = status\n");
+    try std.testing.expectEqual(@as(u32, 3), cfgs[0].guest_of);
+    try std.testing.expectEqualStrings("TransferCo", cfgs[0].company);
+    try std.testing.expect(configReason(error.BadGuest) != null);
 }
