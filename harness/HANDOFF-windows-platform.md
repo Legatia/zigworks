@@ -5,6 +5,62 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: `platform/audit-fixes`, the audit's fixes and cuts (2026-12-06)
+
+The branch is local and not pushed. It starts at `3c35b7d` (`main`, which holds `harness-logins`' work) and merges `platform/planners` (`c0c01f5`). 35 commits: `git log 3c35b7d..HEAD --oneline`. Nothing of it is in `main` yet; that is the owner's decision.
+
+**What the fixes changed**
+
+- **Tools** (`43e04ed`): `edit_file`; `read_file` takes offset and limit; `write_file` can append. Model calls are retried on 408, 429, 5xx, 529 and a failed connect, up to 5 times, never after a timeout. Turns can be longer by default.
+- **Conversations** (`3caa8ad`): kept on disk in `state/contexts/` and read back after a restart. A request too long for the model makes room once and is sent again. One turn at a time per conversation; other conversations run beside it. Reads the gate allows unasked run at once.
+- **Gate** (`584d046`, `6d319f2`): it asks less. Always on a question writes a lasting allow line to rules, never for money, setup calls, posts others read, mail or tools that need a person. `learned.zig` and `/learned` are gone. The owner's commands run unasked in the sandbox where one runs here. `own = yes` in `mcp.ini` keeps a server's reads unasked after outside text. After outside text any page read asks.
+- **MCP** (`b0f3907`): `harness mcp add` and `harness mcp import FILE.json`; `find_tools` past 40 tools; pictures passed to the model; a bad section skips only itself; a failed start is tried again. The sign-in link opens in the browser, and `/connect NAME` works from chat.
+- **Quick start** (`19b3554`, `b663459`, `f8eca80`, `9d54265`): `harness init` asks the provider and reads `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`; the key is never written. Helpers and memory use `claude-haiku-4-5`. The README is short: setup in five commands and three things to try. Its old sections are in `harness/docs/`, 26 files.
+- **Settings files** (`37e7cb6`, `162815f`): one INI reader, `ini.zig`. Unknown sections and keys are skipped and named. `[model]` and near misses of a setting still stop the file. A rule for a tool harness doesn't have is refused. No secret is said back in an error.
+- **Household tool** (`19b3554`): one tool for lists, upkeep, medication reminders, parcels and away mode, through the slash commands' own code. The keyword matchers before the model are gone. A medicine's change asks; after outside text any change asks.
+- **Members** (`19b3554`, `f557fb1`): members keep their own memory and reminders, read the calendar and use the lists. A run others read (a group, a member's chat, a schedule posting there) gets no owner memory and no history.
+
+**What was cut**
+
+- **Memory** (`58015de`): one capped set, all in the prompt up to 8000 bytes, the rest found by recall. No strength, pinning, keeper, idle writer or summaries. Old item files are rewritten at load.
+- **Routing** (`58015de`): `[route]` and `harness route` are gone. A private conversation goes to `private_model`. An old `[route]` section loads and is named as unused.
+- **Persona**: shorter, with one frontmatter reader.
+- **Money budgets** (`12c55a2`): money tools are asked every time and never run unattended. Budgets, caps, totals and `money.zig` are gone.
+- **Hermes import** (`b723f45`): it brings memory, skills and MCP servers; the rest is a checklist.
+- **Den workers** (`2bfedc0`): workers are ACP only; a den is an MCP server.
+- **Reapers** (`2bfedc0`): one per OS. On macOS and Linux the worker leads its own process group, and ending it ends the group. On Windows it is a job object. Gone: the minder that ended the group when harness died, and the Linux reaping of a child that left the group.
+- **Quiet hours** (`5ff2e35`): posts are sent without a sound instead of held. Calendar busy holds are gone.
+- **Folder and rule docs** (`92d9c03`): they say only what is true now.
+- **Schedules** (`3637914`): `triggers.ini` is the one place for schedules, briefs and event triggers. `briefs.ini` and `tasks.ini` are moved into it once and kept as `.migrated`.
+- **Job states** (`1a01f67`): a job that could not be taken has failed, with its why. Rejected states read as failed.
+- **Household routines** (`7824504`, `bfaeae5`, `5981cca`, `3bc0abf`, `36cde2b`): medication reminders and the evening message are workflows. A new `remind` step waits for its one button, 12 hours unless it says. `/med` and `/evening` are thin shortcuts that write the `.wf` file and its schedule. Old state is moved once.
+- **Parked** (`0ec820c`, `ac6efe8`): reorders, flight status, and the DHL, UPS, Poczta Polska and FedEx pages (they need a browser). Their parcels are kept and listed.
+- **Errands** (`cfc91f1`, `6804f6e`): whole errands are gone. A shipped errands skill does the work with the tools harness has. Old records stay and are named once.
+- **People** (`f557fb1`, `5fd2cb5`, `b97b1d7`): a person keeps name, called, relation, birthday, anniversary, email and phone. Other notes move into memory once. vCard import, gift ideas and keep-in-touch are gone.
+- `harness health` stays the cheap check that `harness run` runs (`a1081dd` was reverted by `0a79862`).
+
+**Kept on purpose:** signed receipts, the app platform, the 3D avatar and `folders.ini`. `receipt.zig`, `apps.zig`, `appserver.zig` and `avatar.zig` were not touched.
+
+**What changed in `audit.zig`, which is yours.** Only what the cuts and the gate change needed: 55 lines in, 146 out. See `git log -p 3c35b7d..HEAD -- harness/src/audit.zig`.
+
+- `584d046`: `Where.sandboxed()`, and `own` on a server's read probe. Both go to the gate as `.sandboxed` and `.mcp_own`, so the audit tries calls as the gate now decides them. The watched place is `envs.pick("owner", ...)`, and `ofHome` sets `envs.sandbox_here` (a fixed value in tests). One expectation changed in `with_no_lines_of_the_owners_nothing_is_open`: a shell command nobody watches now runs in the sandbox and is cut off from the network, where before it was refused. That follows the gate change; it is not a loosening the audit hides. The services line says reads of an `own = yes` server stay unasked.
+- `b0f3907`: `ofHome` reads `mcp.ini` with `core.mcpSections`, as start does, so a bad section is left out instead of the whole file.
+- `58015de`: `routed` is always false. The model-calls test is rewritten for `[model]` and `private_model`.
+- `12c55a2`: the routine's money probe, `routineRefusal`, `budgetWords` and `Inputs.money` are gone, so one call fewer is tried (31, not 32). The test `a_budget_for_routines_opens_the_paying_services_money_call` is deleted.
+- `2bfedc0`: no den members among the workers; `den` is always false in the json. The workers test expects 2 workers, not 3.
+
+**To check on a Mac**
+
+1. **The narrower reaper**, on macOS and on Linux outside the sandbox. Only the worker's process group is ended now. A child that starts its own session (`setsid`) is left, and nothing ends the group if harness is killed. Run `on_posix_a_workers_grandchild_is_ended_with_it` on macOS. Then once with a real ACP agent: stop a job, kill harness, and look for processes left behind.
+2. **planmcp has never run on a Mac.** CI builds and tests it on Linux and Windows only. Build it, run its tests, and run a few tools against the live services once.
+3. **The desk app's model ids** in `harness/desk-app/src/setup.zig`: Anthropic `claude-haiku-5-5` with helper `claude-haiku-4-5`, OpenAI `gpt-5`, OpenRouter `anthropic/claude-sonnet-4`. `harness init` now writes `claude-opus-5-5` with `claude-haiku-4-5` for helpers and memory. Check that the setup screen on macOS writes ids that work, and say whether they should match init.
+
+**The owner's to do**
+
+- The merge decisions: where `platform/audit-fixes` goes, and when.
+- Before the commute watch is announced: contact Transitous about the automated commute check (one check each weekday morning). planmcp's README says the project asks them first; that has not been done.
+- Whether planmcp's User-Agent contact may stay the GitHub repository URL for OSRM (FOSSGIS).
+
 ## For you: pull request 16 and `platform/agentic-web` are merged; carside fixed and renamed (2026-12-04)
 
 The owner: "close all the gaps". **Pull before you branch.**
