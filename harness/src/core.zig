@@ -1397,10 +1397,12 @@ pub const Core = struct {
         c.member_asks.load() catch |e| c.log.write(.config, false, .{ .event = "member asks not read", .why = @errorName(e) }) catch {};
         c.people = .init(gpa, io, try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "people" }), try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "people-told" }));
         errdefer c.people.deinit();
-        if (c.people.load()) |_| {
-            // memory is read (its masks set): the notes of before go there, once
-            c.movePeopleNotes(sa, util.nowSeconds(io));
-        } else |e| c.log.write(.config, false, .{ .event = "people not read", .why = @errorName(e) }) catch {};
+        // memory is read (its masks set): the notes of before go there,
+        // once; its line is said below, with the start's other lines
+        const people_line: []const u8 = if (c.people.load()) |_| c.movePeopleNotes(sa, util.nowSeconds(io)) else |e| blk: {
+            c.log.write(.config, false, .{ .event = "people not read", .why = @errorName(e) }) catch {};
+            break :blk "";
+        };
         c.voice_agent = null;
         @memset(&c.voice_note_buf, 0);
         c.voice_note_len = 0;
@@ -1566,6 +1568,9 @@ pub const Core = struct {
         c.browser = "";
         c.store = null;
         if (c.zone_unread) c.sayAtStart(zone_unread_line);
+        // the people's notes moved into memory (or not): in the chat too,
+        // not only on a command's stderr
+        if (people_line.len > 0) c.sayAtStart(people_line);
         return c;
     }
 
@@ -9218,22 +9223,29 @@ pub const Core = struct {
     }
 
     /// The people's notes of before into memory, once (people.zig
-    /// `moveNotes`, at the start): what moved is said with the start's
-    /// notes (`migrated`), the log gets the counts alone. A failure is
-    /// logged and said; the next start tries again.
-    fn movePeopleNotes(c: *Core, sa: std.mem.Allocator, now_s: i64) void {
+    /// `moveNotes`, at the start): what moved goes with the start's notes
+    /// (`migrated`, for a command's stderr), the log gets the counts
+    /// alone. A failure is logged and said, with the file it stopped at;
+    /// the next start tries again. The line for the chat (in `sa`; "" when
+    /// nothing moved): `init` says it once the chat's start lines are set.
+    fn movePeopleNotes(c: *Core, sa: std.mem.Allocator, now_s: i64) []const u8 {
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        const marker = std.fs.path.join(a, &.{ c.paths.state, "people-moved" }) catch return;
-        const moved = c.people.moveNotes(a, &c.mem, marker, now_s) catch |e| {
+        const marker = std.fs.path.join(a, &.{ c.paths.state, "people-moved" }) catch return "";
+        var at: []const u8 = "";
+        const moved = c.people.moveNotes(a, &c.mem, marker, now_s, &at) catch |e| {
             c.log.write(.memory, false, .{ .event = "people not moved to memory", .why = @errorName(e) }) catch {};
-            c.noteMigrated(sa, std.fmt.allocPrint(a, "The notes on people could not be moved into memory ({s}): they stay in state/people/, and the next start tries again.", .{@errorName(e)}) catch return);
-            return;
+            const where = if (at.len > 0) std.fmt.allocPrint(a, ", while moving state/people/{s}", .{at}) catch "" else "";
+            const line = std.fmt.allocPrint(sa, "The notes on people could not all be moved into memory ({s}{s}): those not moved stay in state/people/, and the next start tries again.", .{ @errorName(e), where }) catch return "";
+            c.noteMigrated(sa, line);
+            return line;
         };
-        if (moved.people == 0) return;
+        if (moved.people == 0) return "";
         c.log.write(.memory, false, .{ .event = "people moved to memory", .people = moved.people, .items = moved.items, .stopped = moved.stopped.len }) catch {};
-        c.noteMigrated(sa, moved.text(a) catch return);
+        const line = sa.dupe(u8, moved.text(a) catch return "") catch return "";
+        c.noteMigrated(sa, line);
+        return line;
     }
 
     /// `text` said with the start's notes (`migrated`).
@@ -33658,6 +33670,8 @@ test "members_and_speech_never_see_people" {
     // her notes moved into memory at the start, said with its notes, the
     // log given the counts alone
     try t.expectEqualStrings("Notes on 1 person are in memory now (/memory). The old file is kept as state/people/ola-kowalska.txt.migrated. Keep-in-touch reminders stopped for Ola.", f.core.migrated);
+    // and in the chat, not only on a command's stderr
+    try f.rec.waitIn("main", "Notes on 1 person are in memory now (/memory). The old file is kept as state/people/ola-kowalska.txt.migrated. Keep-in-touch reminders stopped for Ola.");
     try expectHas(try logText(&f), "\"event\":\"people moved to memory\",\"people\":1,\"items\":1,\"stopped\":1");
     try t.expectEqualStrings("name = Ola Kowalska\ncalled = Ola\nrelation = sister\nbirthday = 1989-11-28\nphone = +48 600 100 200\n", fileText(&f, try std.fs.path.join(a, &.{ f.core.paths.state, "people", "ola-kowalska.txt" })));
     // the owner's own request has them, as memory
@@ -33682,6 +33696,42 @@ test "members_and_speech_never_see_people" {
     _ = try spokenOf(&f, try speakIn(&f, port, "Kitchen", "en", "", "when is Ola's birthday?", false));
     const sreq = try f.e.request(3);
     for ([_][]const u8{ "\"name\":\"people\"", "Kowalska", "1989", "Polish poetry" }) |never| try t.expect(std.mem.indexOf(u8, sreq, never) == null);
+}
+
+test "a_people_move_that_fails_is_said_and_the_next_start_moves" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const ola = try std.fs.path.join(a, &.{ f.core.paths.state, "people", "ola-kowalska.txt" });
+    const copy = try std.fmt.allocPrint(a, "{s}.migrated", .{ola});
+    const marker = try std.fs.path.join(a, &.{ f.core.paths.state, "people-moved" });
+    const old = "name = Ola Kowalska\r\ncalled = Ola\r\nrelation = sister\r\npreference = allergic to nuts\r\n";
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = ola, .data = old });
+    // a folder where her copy goes: the copy can't be written
+    try Io.Dir.cwd().createDirPath(t.io, copy);
+    try Io.Dir.cwd().deleteFile(t.io, marker);
+    try restart(&f);
+    const failed = "The notes on people could not all be moved into memory (";
+    try t.expect(std.mem.startsWith(u8, f.core.migrated, failed));
+    try expectHas(f.core.migrated, ", while moving state/people/ola-kowalska.txt): those not moved stay in state/people/, and the next start tries again.");
+    try f.rec.waitIn("main", failed);
+    try expectHas(try logText(&f), "\"event\":\"people not moved to memory\"");
+    // her file as it was, no marker (her note may be in memory already)
+    try t.expectEqualStrings(old, fileText(&f, ola));
+    try t.expectError(error.FileNotFound, Io.Dir.cwd().access(t.io, marker, .{}));
+    // the folder gone: the next start moves her, her note in memory once
+    try Io.Dir.cwd().deleteDir(t.io, copy);
+    try restart(&f);
+    try t.expectEqualStrings("Notes on 1 person are in memory now (/memory). The old file is kept as state/people/ola-kowalska.txt.migrated.", f.core.migrated);
+    var notes: usize = 0;
+    for (f.core.mem.items.items) |it| if (std.mem.eql(u8, it.body, "About Ola Kowalska (sister): allergic to nuts.")) {
+        notes += 1;
+    };
+    try t.expectEqual(1, notes);
+    try t.expectEqualStrings(old, fileText(&f, copy));
+    try t.expectEqualStrings("name = Ola Kowalska\ncalled = Ola\nrelation = sister\n", fileText(&f, ola));
+    try Io.Dir.cwd().access(t.io, marker, .{});
 }
 
 test "a_conversation_others_read_gets_no_owner_memory" {

@@ -222,6 +222,34 @@ pub const Person = struct {
         return std.fmt.allocPrint(a, "{s} ({s})", .{ p.name, p.relation });
     }
 
+    /// How their memory text names them: the name, then what the owner
+    /// calls them that the name doesn't say (not "my …"), then the
+    /// relation, so a search for any of them finds it: "Maria Nowak (Mum,
+    /// mother)", "Ola Kowalska (sister)" (called Ola and my sister).
+    fn memoryHead(p: *const Person, a: std.mem.Allocator) ![]const u8 {
+        const name_n = try norm(a, p.name);
+        const name_words = try wordsOf(a, name_n);
+        const rel_n = try norm(a, p.relation);
+        var said: std.ArrayList([]const u8) = .empty;
+        var extra: std.ArrayList([]const u8) = .empty;
+        var size: usize = 0;
+        each: for (p.called.items) |c| {
+            if (std.ascii.startsWithIgnoreCase(c, "my ")) continue;
+            const cn = try norm(a, c);
+            if (cn.len == 0 or std.mem.eql(u8, cn, name_n) or std.mem.eql(u8, cn, rel_n)) continue;
+            for (name_words) |w| if (std.mem.eql(u8, cn, w)) continue :each;
+            for (said.items) |x| if (std.mem.eql(u8, cn, x)) continue :each;
+            // a head that leaves the notes room in a part
+            if (size + c.len + 2 > 2 * max_value) continue;
+            size += c.len + 2;
+            try said.append(a, cn);
+            try extra.append(a, c);
+        }
+        if (p.relation.len > 0) try extra.append(a, p.relation);
+        if (extra.items.len == 0) return p.name;
+        return std.fmt.allocPrint(a, "{s} ({s})", .{ p.name, try std.mem.join(a, ", ", extra.items) });
+    }
+
     /// How to reach them, in a few words ("Phone +48 600 100 200"); "".
     fn reach(p: *const Person, a: std.mem.Allocator) ![]const u8 {
         if (p.phones.items.len > 0) return std.fmt.allocPrint(a, "Phone {s}", .{p.phones.items[0]});
@@ -936,67 +964,81 @@ pub const Book = struct {
     /// The notes of before into memory, once (`marker`, state/people-moved,
     /// says it was done; then a line written into a file by hand stays
     /// there). A person's lines that are not facts of theirs any more
-    /// (preferences, notes, dates, in touch, keep in touch, and lines
-    /// harness never read) become one memory text, "About Ola Kowalska
-    /// (sister): likes Polish poetry; …", in parts past ~1,900 bytes, dated
-    /// when the file last changed; the file's bytes are kept as
-    /// `ID.txt.migrated`, then it is written again with its facts alone (an
-    /// `added` line goes: it only counted keeping in touch). Nothing is
-    /// lost: what memory masks (stored secrets) is whole in the copy. An
-    /// error stops it before the marker, the file as it was; the next start
-    /// tries again and doubles nothing (an equal text is the item there,
-    /// an equal copy that copy).
-    pub fn moveNotes(b: *Book, a: std.mem.Allocator, mem: *memory.Store, marker: []const u8, now_s: i64) !Moved {
+    /// (preferences, notes, dates, in touch, keep in touch) become one
+    /// memory text, "About Ola Kowalska (sister): likes Polish poetry; …",
+    /// in parts past ~1,900 bytes, dated when the file last changed; the
+    /// file's bytes are kept as `ID.txt.migrated`, then it is written again
+    /// with its facts and the lines harness never read (those stay where
+    /// no model sees them; an `added` line goes: it only counted keeping
+    /// in touch). Nothing is lost: what memory masks (stored secrets) is
+    /// whole in the copy. An error stops it before the marker: the file it
+    /// was at as it was, and `at` its name (in `a`); those moved before
+    /// stay moved. The next start tries again and doubles nothing (an
+    /// equal text is the item there, an equal copy that copy).
+    pub fn moveNotes(b: *Book, a: std.mem.Allocator, mem: *memory.Store, marker: []const u8, now_s: i64, at: *[]const u8) !Moved {
         b.mutex.lockUncancelable(b.io);
         defer b.mutex.unlock(b.io);
+        at.* = "";
         if (Io.Dir.cwd().access(b.io, marker, .{})) |_| return .{ .before = true } else |e| switch (e) {
             error.FileNotFound => {},
             else => return e,
         }
         var d = try Io.Dir.cwd().openDir(b.io, b.dir, .{ .iterate = true });
         defer d.close(b.io);
-        // a file the book did not read at start: too big to be anyone's,
-        // or unreadable now (then the move waits for the next start)
+        // a file the book did not read at start stops it (the next start,
+        // which reads it, moves it), unless it is too big to be anyone's
         var it = d.iterate();
         while (try it.next(b.io)) |f| {
             if (f.kind != .file or !std.mem.endsWith(u8, f.name, ".txt")) continue;
             const id = f.name[0 .. f.name.len - 4];
             if (!validId(id) or b.entryOf(id) != null) continue;
+            at.* = try a.dupe(u8, f.name);
             _ = d.readFileAlloc(b.io, f.name, a, .limited(max_file)) catch |e| switch (e) {
                 error.StreamTooLong => continue,
                 else => return e,
             };
+            return error.NotReadAtStart;
         }
+        at.* = "";
         var got: Moved = .{};
         var stopped: std.ArrayList([]const u8) = .empty;
         for (b.entries.items) |e| {
             const p = &e.p;
             var phrases: std.ArrayList([]const u8) = .empty;
+            var stay: std.ArrayList([]const u8) = .empty;
             var kept_in_touch = false;
-            for (p.other.items) |line| {
-                const ph = (try movedPhrase(a, line)) orelse continue;
-                try phrases.append(a, ph.text);
-                if (ph.keep) kept_in_touch = true;
-            }
-            // nothing but its facts (and perhaps `added`): left as it is
+            for (p.other.items) |line| switch (try movedPhrase(a, line)) {
+                .move => |ph| {
+                    try phrases.append(a, ph.text);
+                    if (ph.keep) kept_in_touch = true;
+                },
+                .drop => {},
+                .stay => try stay.append(a, line),
+            };
+            // nothing but its facts (perhaps `added`, lines never read):
+            // left as it is
             if (phrases.items.len == 0) continue;
             const name = try std.fmt.allocPrint(a, "{s}.txt", .{p.id});
+            at.* = name;
             const raw = try d.readFileAlloc(b.io, name, a, .limited(max_file));
             const st = try d.statFile(b.io, name, .{ .follow_symlinks = false });
             const when_s: i64 = @intCast(std.math.clamp(@divFloor(st.mtime.nanoseconds, std.time.ns_per_s), 0, @max(now_s, 0)));
-            const parts = try notesText(a, try p.title(a), phrases.items);
+            const parts = try notesText(a, try p.memoryHead(a), phrases.items);
             // in memory before the file loses it, the copy before the rewrite
             for (parts) |part| _ = try mem.keep(part, when_s);
             const kept = try keepCopy(b.io, a, b.dir, name, raw);
             var slim = p.*;
-            slim.other = .empty;
+            slim.other = stay;
             try b.save(a, &slim);
+            // the lines that stay, in the book's own list (no more than were)
             p.other.clearRetainingCapacity();
+            p.other.appendSliceAssumeCapacity(stay.items);
             got.people += 1;
             got.items += parts.len;
             got.one = kept;
             if (kept_in_touch) try stopped.append(a, try a.dupe(u8, p.short()));
         }
+        at.* = "";
         got.stopped = stopped.items;
         var db: [10]u8 = undefined;
         try util.writeReplace(b.io, marker, try std.fmt.allocPrint(a, "moved {s}: {d} people, {d} items\n", .{ dateOfDay(@divFloor(now_s, 86400)).text(&db), got.people, got.items }));
@@ -1010,25 +1052,36 @@ const part_bytes: usize = 1900;
 
 const Phrase = struct { text: []const u8, keep: bool = false };
 
-/// What a line of before (one the file no longer reads) says in a
-/// person's memory text; null for one that says nothing (no value, `added`).
-fn movedPhrase(a: std.mem.Allocator, line: []const u8) !?Phrase {
-    const eq = std.mem.indexOfScalar(u8, line, '=') orelse return .{ .text = line };
+/// What becomes of a line the file no longer reads.
+const Moving = union(enum) {
+    /// A note of before: it says this in the person's memory text.
+    move: Phrase,
+    /// It says nothing (no value, `added`): it goes.
+    drop,
+    /// Harness never read it (no `=`, a key of its own): it stays in the
+    /// file, where no model sees it, as before.
+    stay,
+};
+
+/// What becomes of `line`, one the file no longer reads.
+fn movedPhrase(a: std.mem.Allocator, line: []const u8) !Moving {
+    const eq = std.mem.indexOfScalar(u8, line, '=') orelse return .stay;
     var kb: [32]u8 = undefined;
     const key = keyOf(&kb, line[0..eq]);
     const v = std.mem.trim(u8, line[eq + 1 ..], " \t");
-    if (v.len == 0 or std.mem.eql(u8, key, "added")) return null;
-    if (std.mem.eql(u8, key, "preference") or std.mem.eql(u8, key, "note") or std.mem.eql(u8, key, "date")) return .{ .text = v };
-    if (std.mem.eql(u8, key, "in touch")) return .{ .text = try std.fmt.allocPrint(a, "last in touch {s}", .{v}) };
-    if (std.mem.eql(u8, key, "keep in touch")) {
-        var every = v;
-        for ([_][]const u8{ "every ", "an ", "a ", "1 " }) |w| if (std.ascii.startsWithIgnoreCase(every, w)) {
-            every = every[w.len..];
-            break;
-        };
-        return .{ .text = try std.fmt.allocPrint(a, "wanted to keep in touch every {s}", .{every}), .keep = true };
-    }
-    return .{ .text = line };
+    if (std.mem.eql(u8, key, "added")) return .drop;
+    const note = std.mem.eql(u8, key, "preference") or std.mem.eql(u8, key, "note") or std.mem.eql(u8, key, "date");
+    const keep = std.mem.eql(u8, key, "keep in touch");
+    if (!note and !keep and !std.mem.eql(u8, key, "in touch")) return .stay;
+    if (v.len == 0) return .drop;
+    if (note) return .{ .move = .{ .text = v } };
+    if (!keep) return .{ .move = .{ .text = try std.fmt.allocPrint(a, "last in touch {s}", .{v}) } };
+    var every = v;
+    for ([_][]const u8{ "every ", "an ", "a ", "1 " }) |w| if (std.ascii.startsWithIgnoreCase(every, w)) {
+        every = every[w.len..];
+        break;
+    };
+    return .{ .move = .{ .text = try std.fmt.allocPrint(a, "wanted to keep in touch every {s}", .{every}), .keep = true } };
 }
 
 /// A person's memory text, "About TITLE: a; b; c.", in parts of at most
@@ -1594,27 +1647,39 @@ test "notes_move_to_memory_once_and_nothing_is_lost" {
     try t.expect(zofia.items.len > 14 * 1024 and zofia.items.len < max_file);
     try d.writeFile(t.io, .{ .sub_path = "zofia-wojcik.txt", .data = zofia.items });
     try d.writeFile(t.io, .{ .sub_path = "zofia-wojcik.txt.migrated", .data = "something else\n" });
+    // Maria's: what the owner calls her is in her text, so a search for
+    // it finds her (her first name is in her name already)
+    try d.writeFile(t.io, .{ .sub_path = "maria-nowak.txt", .data = "name = Maria Nowak\ncalled = Mum\ncalled = maria\ncalled = my mum\nrelation = mother\npreference = likes her garden quiet in the morning\n" });
     try f.reload();
     const ola_mtime: i64 = @intCast(@divFloor((try d.statFile(t.io, "ola-kowalska.txt", .{})).mtime.nanoseconds, std.time.ns_per_s));
     const now_s = util.nowSeconds(t.io) + 86400;
 
-    const moved = try f.book.moveNotes(a, &mem, marker, now_s);
+    var at: []const u8 = "";
+    const moved = try f.book.moveNotes(a, &mem, marker, now_s, &at);
     try t.expect(!moved.before);
-    try t.expectEqual(3, moved.people);
-    try t.expectEqualStrings("Notes on 3 people are in memory now (/memory). The old files are kept as state/people/NAME.txt.migrated. Keep-in-touch reminders stopped for Marek, Ola.", try moved.text(a));
-    // Ola: every value in one memory text, the secret masked there,
-    // dated when her file last changed
-    const ola_text = "About Ola Kowalska (sister): name day 06-24; likes Polish poetry; allergic to nuts; works nights at the hospital; last in touch 2026-08-02; wanted to keep in touch every 3 months; colour = green; the wifi password is [secret:wifi]; an unknown line without an equals sign.";
+    try t.expectEqualStrings("", at);
+    try t.expectEqual(4, moved.people);
+    try t.expectEqualStrings("Notes on 4 people are in memory now (/memory). The old files are kept as state/people/NAME.txt.migrated. Keep-in-touch reminders stopped for Marek, Ola.", try moved.text(a));
+    // Ola: every note in one memory text, the secret masked there, dated
+    // when her file last changed
+    const ola_text = "About Ola Kowalska (sister): name day 06-24; likes Polish poetry; allergic to nuts; works nights at the hospital; last in touch 2026-08-02; wanted to keep in touch every 3 months; the wifi password is [secret:wifi].";
     var ola_item: ?*memory.Item = null;
     for (mem.items.items) |it| if (std.mem.eql(u8, it.body, ola_text)) {
         ola_item = it;
     };
     try t.expectEqual(ola_mtime, ola_item.?.created_s);
     try t.expectEqual(ola_mtime, ola_item.?.touched_s);
-    // her file keeps its facts; the copy is every byte of before
-    try t.expectEqualStrings(ola_slim, try f.file("ola-kowalska"));
+    // her file keeps its facts and the lines harness never read (no model
+    // saw them before, none does now); the copy is every byte of before
+    try t.expectEqualStrings(ola_slim ++ "colour = green\nan unknown line without an equals sign\n", try f.file("ola-kowalska"));
     try t.expectEqualStrings(ola_old, try d.readFileAlloc(t.io, "ola-kowalska.txt.migrated", a, .unlimited));
-    try t.expectEqual(0, (try f.book.get(a, "Ola")).?.other.items.len);
+    try t.expectEqual(2, (try f.book.get(a, "Ola")).?.other.items.len);
+    for (mem.items.items) |it| try t.expect(std.mem.indexOf(u8, it.body, "colour") == null and std.mem.indexOf(u8, it.body, "unknown line") == null);
+    // Maria: found by what the owner calls her
+    const mums = try mem.search(a, "Mum");
+    try t.expectEqual(1, mums.len);
+    try t.expectEqualStrings("About Maria Nowak (Mum, mother): likes her garden quiet in the morning.", mums[0].body);
+    try t.expectEqualStrings("name = Maria Nowak\ncalled = Mum\ncalled = maria\ncalled = my mum\nrelation = mother\n", try f.file("maria-nowak"));
     // the secret is nowhere in memory's files
     var md = try Io.Dir.cwd().openDir(t.io, mem.dir, .{ .iterate = true });
     defer md.close(t.io);
@@ -1648,17 +1713,64 @@ test "notes_move_to_memory_once_and_nothing_is_lost" {
     try t.expectEqualStrings(zofia.items, try d.readFileAlloc(t.io, "zofia-wojcik.txt.migrated-2", a, .unlimited));
     try t.expectEqualStrings("something else\n", try d.readFileAlloc(t.io, "zofia-wojcik.txt.migrated", a, .unlimited));
     try t.expectEqualStrings("name = Zofia Wójcik\n", try f.file("zofia-wojcik"));
-    try t.expectEqual(1 + 1 + n_parts, mem.items.items.len);
+    try t.expectEqual(1 + 1 + 1 + n_parts, mem.items.items.len);
     // the marker; once: the next start reads nothing and writes nothing
     try t.expect(std.mem.startsWith(u8, try Io.Dir.cwd().readFileAlloc(t.io, marker, a, .unlimited), "moved "));
     try f.reload();
-    const again = try f.book.moveNotes(a, &mem, marker, now_s);
+    const again = try f.book.moveNotes(a, &mem, marker, now_s, &at);
     try t.expect(again.before);
     try t.expectEqualStrings("", try again.text(a));
-    try t.expectEqual(1 + 1 + n_parts, mem.items.items.len);
+    try t.expectEqual(1 + 1 + 1 + n_parts, mem.items.items.len);
     // after it, a line written by hand stays in the file
     try d.writeFile(t.io, .{ .sub_path = "basia.txt", .data = "name = Basia\npreference = likes tea\n" });
     try f.reload();
     _ = try f.book.note(a, "Basia", "relation", "neighbour");
     try t.expectEqualStrings("name = Basia\nrelation = neighbour\npreference = likes tea\n", try f.file("basia"));
+}
+
+test "a_move_that_fails_stops_before_the_marker_and_the_next_start_moves" {
+    var f: BookFix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const root = std.fs.path.dirname(f.dir).?;
+    const marker = try std.fs.path.join(a, &.{ root, "people-moved" });
+    var mem = try memory.Store.load(t.allocator, t.io, try std.fs.path.join(a, &.{ root, "memory" }));
+    defer mem.deinit();
+    var d = try Io.Dir.cwd().openDir(t.io, f.dir, .{});
+    defer d.close(t.io);
+    try d.writeFile(t.io, .{ .sub_path = "ola-kowalska.txt", .data = ola_file });
+    try f.reload();
+    const now_s = util.nowSeconds(t.io);
+    var at: []const u8 = "";
+    // a file the book did not read (written after it read the folder):
+    // nothing moves now; the next start reads it and moves it
+    const zenon = "name = Zenon\nnote = plays chess on Sundays\n";
+    try d.writeFile(t.io, .{ .sub_path = "zenon.txt", .data = zenon });
+    try t.expectError(error.NotReadAtStart, f.book.moveNotes(a, &mem, marker, now_s, &at));
+    try t.expectEqualStrings("zenon.txt", at);
+    try t.expectError(error.FileNotFound, Io.Dir.cwd().access(t.io, marker, .{}));
+    try t.expectEqualStrings(ola_file, try f.file("ola-kowalska"));
+    try t.expectEqualStrings(zenon, try f.file("zenon"));
+    try t.expectEqual(0, mem.items.items.len);
+    // memory can't be written: it stops at Ola, her file as it was and no
+    // copy of it, memory as it was, no marker
+    try f.reload();
+    try Io.Dir.cwd().deleteTree(t.io, mem.dir);
+    try t.expectError(error.FileNotFound, f.book.moveNotes(a, &mem, marker, now_s, &at));
+    try t.expectEqualStrings("ola-kowalska.txt", at);
+    try t.expectError(error.FileNotFound, Io.Dir.cwd().access(t.io, marker, .{}));
+    try t.expectEqualStrings(ola_file, try f.file("ola-kowalska"));
+    try t.expectError(error.FileNotFound, d.access(t.io, "ola-kowalska.txt.migrated", .{}));
+    try t.expectEqualStrings(zenon, try f.file("zenon"));
+    try t.expectEqual(0, mem.items.items.len);
+    // the folder back: the next try moves both, and marks it done
+    try Io.Dir.cwd().createDirPath(t.io, mem.dir);
+    const moved = try f.book.moveNotes(a, &mem, marker, now_s, &at);
+    try t.expectEqual(2, moved.people);
+    try t.expectEqual(2, mem.items.items.len);
+    try t.expectEqualStrings(ola_slim ++ "colour = green\n", try f.file("ola-kowalska"));
+    try t.expectEqualStrings("name = Zenon\n", try f.file("zenon"));
+    try t.expectEqualStrings(ola_file, try d.readFileAlloc(t.io, "ola-kowalska.txt.migrated", a, .unlimited));
+    try Io.Dir.cwd().access(t.io, marker, .{});
 }

@@ -254,9 +254,9 @@ Tell us about anything like this, with the time it happened:
   the house's speaker heard (only your own chats with the bot count).
 - A birthday line on the wrong day, more than one such line a day, or
   one during quiet hours.
-- A note on someone from an earlier version that is missing from
-  `/memory` after the update (the old file is kept as
-  `state/people/NAME.txt.migrated`).
+- A note on someone from an earlier version that harness no longer
+  knows after the update (ask it, or recall; `/memory` shows the start of
+  each item; the old file is kept as `state/people/NAME.txt.migrated`).
 - Mail in your own mailbox that shows as read, moved or flagged after
   harness read it; a draft you didn't ask for; a mail sent that you weren't
   asked about; a stranger's mail that started anything.
