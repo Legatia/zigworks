@@ -9,6 +9,7 @@ const server = @import("server.zig");
 const box = @import("box.zig");
 const boxes = @import("boxes.zig");
 const Recorder = @import("record.zig").Recorder;
+const xserver = @import("xserver.zig");
 const Server = server.Server;
 
 /// Separates the fields of a command on the control socket.
@@ -29,6 +30,8 @@ pub const Options = struct {
     box_name: []const u8 = "",
     /// Start frozen: apps get no frame until the first step.
     frozen: bool = false,
+    /// Start Xwayland with the desktop, for X11 apps.
+    x11: bool = false,
 };
 
 const App = struct {
@@ -56,7 +59,17 @@ const Conn = struct {
     buf: std.ArrayList(u8) = .empty,
     wait: ?Wait = null,
     stepping: ?Stepping = null,
+    /// An `exec --x11` that waits for X to be up.
+    x_wait: bool = false,
     done: bool = false,
+};
+
+/// A program to start once X is up (or has failed).
+const Deferred = struct {
+    argv: [][]u8,
+    cwd: ?[]u8,
+    /// Who is told its pid: an `exec --x11`; null for `start`'s program.
+    conn: ?*Conn,
 };
 
 pub const Desk = struct {
@@ -76,6 +89,9 @@ pub const Desk = struct {
     rec: ?*Recorder = null,
     last_frame_ms: u64 = 0,
     quit: bool = false,
+    /// Xwayland, once asked for.
+    x: ?*xserver.XServer = null,
+    x_waiting: std.ArrayList(Deferred) = .empty,
 
     pub fn init(gpa: Allocator, opts: Options) !Desk {
         var buf: [256]u8 = undefined;
@@ -150,6 +166,12 @@ pub const Desk = struct {
 
     /// Starts a program on this desktop.
     pub fn spawn(d: *Desk, argv: []const []const u8, cwd: ?[]const u8) !sys.pid_t {
+        return d.spawnWith(argv, cwd, d.env.items, &.{});
+    }
+
+    /// Starts a program with environment `env` (null at the end), and
+    /// `fds` given to it as 3, 4, 5 ...
+    fn spawnWith(d: *Desk, argv: []const []const u8, cwd: ?[]const u8, env: []const ?[*:0]const u8, fds: []const sys.fd_t) !sys.pid_t {
         var arena_state = std.heap.ArenaAllocator.init(d.gpa);
         defer arena_state.deinit();
         const arena = arena_state.allocator();
@@ -157,32 +179,47 @@ pub const Desk = struct {
         for (argv, 0..) |a, i| args[i] = (try arena.dupeSentinel(u8, a, 0)).ptr;
         args[argv.len] = null;
         const dir: ?[*:0]const u8 = if (cwd) |c| (try arena.dupeSentinel(u8, c, 0)).ptr else null;
-        const envp: [*:null]const ?[*:0]const u8 = @ptrCast(d.env.items.ptr);
-        const pid = if (d.opts.sandbox != null) try d.spawnBoxed(@ptrCast(args.ptr), envp, dir) else try sys.spawn(@ptrCast(args.ptr), envp, dir, d.log_fd, null);
+        const envp: [*:null]const ?[*:0]const u8 = @ptrCast(env.ptr);
+        var prep: Prep = .{ .fds = fds };
+        const pid = if (d.opts.sandbox != null) try d.spawnBoxed(@ptrCast(args.ptr), envp, dir, &prep) else try sys.spawn(@ptrCast(args.ptr), envp, dir, d.log_fd, if (fds.len > 0) prep.hook() else null);
         try d.apps.append(d.gpa, .{ .pid = pid, .name = try d.gpa.dupe(u8, argv[0]) });
         d.srv.note("start {s} pid {d}{s}", .{ argv[0], pid, if (d.opts.sandbox != null) " in the box" else "" });
         return pid;
     }
 
-    fn enterBox(ctx: *const anyopaque) void {
-        box.enter(@ptrCast(@alignCast(ctx)));
-    }
+    /// What runs in a new process before the program: its descriptors put
+    /// in place, then into the box.
+    const Prep = struct {
+        fds: []const sys.fd_t,
+        spec: ?*const box.Spec = null,
+        join: ?sys.pid_t = null,
 
-    fn joinBox(ctx: *const anyopaque) void {
-        const pid: *const sys.pid_t = @ptrCast(@alignCast(ctx));
-        box.join(pid.*);
-    }
+        fn hook(p: *const Prep) sys.Hook {
+            return .{ .ctx = p, .run = prepare };
+        }
+
+        fn prepare(ctx: *const anyopaque) void {
+            const p: *const Prep = @ptrCast(@alignCast(ctx));
+            if (p.fds.len > 0) xserver.placeFds(p.fds);
+            if (p.join) |pid| box.join(pid);
+            if (p.spec) |spec| box.enter(spec);
+        }
+    };
 
     /// The first program makes the box; later ones join it while it lives.
-    fn spawnBoxed(d: *Desk, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8, cwd: ?[*:0]const u8) !sys.pid_t {
+    fn spawnBoxed(d: *Desk, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8, cwd: ?[*:0]const u8, prep: *Prep) !sys.pid_t {
         if (d.box_init) |init_pid| {
-            if (sys.alive(init_pid)) return sys.spawn(argv, envp, cwd, d.log_fd, .{ .ctx = &init_pid, .run = joinBox });
+            if (sys.alive(init_pid)) {
+                prep.join = init_pid;
+                return sys.spawn(argv, envp, cwd, d.log_fd, prep.hook());
+            }
             d.box_init = null;
         }
         const report = try sys.pipe();
         var spec = d.opts.sandbox.?;
         spec.report_fd = report[1];
-        const pid = sys.spawn(argv, envp, cwd, d.log_fd, .{ .ctx = &spec, .run = enterBox }) catch |err| {
+        prep.spec = &spec;
+        const pid = sys.spawn(argv, envp, cwd, d.log_fd, prep.hook()) catch |err| {
             sys.close(report[0]);
             sys.close(report[1]);
             return err;
@@ -198,6 +235,106 @@ pub const Desk = struct {
         return pid;
     }
 
+    // -----------------------------------------------------------------
+    // X11 apps
+
+    /// Starts Xwayland, if it is not running or starting already.
+    pub fn startX11(d: *Desk) !void {
+        if (d.x) |x| {
+            if (x.state != .failed) return;
+            // a second try after a failure
+            d.dropX11();
+        }
+        const launch = try xserver.XServer.prepare(d.gpa, &d.srv, d.rt_dir, d.env.items);
+        d.x = launch.x;
+        defer for (launch.child_fds) |fd| sys.close(fd);
+        const pid = d.spawnWith(launch.argv, null, launch.env, &launch.child_fds) catch |err| {
+            launch.x.fail("Xwayland could not be started (is it installed?)");
+            return err;
+        };
+        launch.x.pid = pid;
+    }
+
+    fn dropX11(d: *Desk) void {
+        const x = d.x orelse return;
+        x.deinit();
+        d.gpa.destroy(x);
+        d.x = null;
+    }
+
+    /// Starts a program once X is up; at once if it is.
+    pub fn spawnWhenX(d: *Desk, argv: []const []const u8, cwd: ?[]const u8, conn: ?*Conn) !?sys.pid_t {
+        if (d.x) |x| {
+            if (x.state == .starting) {
+                const copy = try d.gpa.alloc([]u8, argv.len);
+                for (argv, 0..) |a, i| copy[i] = try d.gpa.dupe(u8, a);
+                try d.x_waiting.append(d.gpa, .{ .argv = copy, .cwd = if (cwd) |c| try d.gpa.dupe(u8, c) else null, .conn = conn });
+                if (conn) |c| c.x_wait = true;
+                return null;
+            }
+        }
+        return try d.spawn(argv, cwd);
+    }
+
+    /// Sets (or replaces) one variable in the environment apps get.
+    fn setEnv(d: *Desk, key: []const u8, value: []const u8) !void {
+        const entry = (try std.fmt.allocPrintSentinel(d.gpa, "{s}={s}", .{ key, value }, 0)).ptr;
+        for (d.env.items) |*e| {
+            const old = e.* orelse break;
+            const text = std.mem.span(old);
+            if (text.len > key.len and text[key.len] == '=' and std.mem.startsWith(u8, text, key)) {
+                e.* = entry;
+                return;
+            }
+        }
+        // before the null at the end
+        d.env.items[d.env.items.len - 1] = entry;
+        try d.env.append(d.gpa, null);
+    }
+
+    /// X has said its display number, or failed: the programs that
+    /// waited for it start.
+    fn xSettled(d: *Desk) void {
+        const x = d.x orelse return;
+        if (x.state == .starting) return;
+        if (x.state == .ready) {
+            var buf: [16]u8 = undefined;
+            const display = std.fmt.bufPrint(&buf, ":{d}", .{x.display}) catch unreachable;
+            d.setEnv("DISPLAY", display) catch {};
+            d.setEnv("XAUTHORITY", x.auth_path) catch {};
+        }
+        for (d.x_waiting.items) |w| {
+            const pid = d.spawn(w.argv, w.cwd) catch null;
+            if (w.conn) |c| {
+                var buf: [160]u8 = undefined;
+                const line = if (x.state != .ready)
+                    std.fmt.bufPrint(&buf, "error X did not start: {s}\n", .{x.why}) catch "error X did not start\n"
+                else if (pid) |p| std.fmt.bufPrint(&buf, "ok pid={d} x11=:{d}\n", .{ p, x.display }) catch "ok\n" else "error can't start the program\n";
+                sys.writeAll(c.fd, line) catch {};
+                c.x_wait = false;
+                c.done = true;
+            }
+            for (w.argv) |a| d.gpa.free(a);
+            d.gpa.free(w.argv);
+            if (w.cwd) |c| d.gpa.free(c);
+        }
+        d.x_waiting.clearRetainingCapacity();
+    }
+
+    /// Xwayland's part of one turn of the loop: its display number, its
+    /// window manager, and giving up when it takes too long.
+    fn xTurn(d: *Desk, display_ready: bool, wm_ready: bool) void {
+        const x = d.x orelse return;
+        if (display_ready) x.readDisplay();
+        if (wm_ready) x.wm.read();
+        x.check();
+        if (x.state == .starting and sys.nowMs() - x.started_ms > xserver.start_timeout_ms)
+            x.fail("Xwayland did not say its display number within 10 s");
+        x.wm.tick();
+        x.wm.flush();
+        if (x.state != .starting) d.xSettled();
+    }
+
     /// Runs until `kill`.
     pub fn run(d: *Desk) void {
         var items: std.ArrayList(sys.PollItem) = .empty;
@@ -210,6 +347,19 @@ pub const Desk = struct {
             for (d.srv.clients.items) |c| items.append(d.gpa, sys.pollIn(c.fd)) catch return;
             const n_conns = d.conns.items.len;
             for (d.conns.items) |c| items.append(d.gpa, sys.pollIn(c.fd)) catch return;
+            // Xwayland's display number and its window manager's connection
+            var x_display: ?usize = null;
+            var x_wm: ?usize = null;
+            if (d.x) |x| {
+                if (x.display_fd >= 0) {
+                    x_display = items.items.len;
+                    items.append(d.gpa, sys.pollIn(x.display_fd)) catch return;
+                }
+                if (!x.wm.dead) {
+                    x_wm = items.items.len;
+                    items.append(d.gpa, sys.pollIn(x.wm.fd)) catch return;
+                }
+            }
 
             var busy = d.srv.framesWaiting() and !(d.srv.frozen and d.srv.step_budget == 0);
             for (d.conns.items) |c| {
@@ -219,10 +369,13 @@ pub const Desk = struct {
             if (d.rec) |rec| {
                 if (rec.last_changes != d.srv.changes) busy = true;
             }
+            if (d.x) |x| {
+                if (x.state == .starting or x.wm.wantsWrite() or x.wm.barrier != null) busy = true;
+            }
             sys.poll(items.items, if (busy) 8 else 500);
 
             if (sys.readable(items.items[0])) {
-                while (sys.accept(d.wayland_fd)) |fd| d.srv.addClient(fd) catch sys.close(fd);
+                while (sys.accept(d.wayland_fd)) |fd| _ = d.srv.addClient(fd) catch sys.close(fd);
             }
             if (sys.readable(items.items[1])) {
                 while (sys.accept(d.control_fd)) |fd| {
@@ -243,6 +396,7 @@ pub const Desk = struct {
             for (0..n_conns) |i| {
                 if (sys.readable(items.items[2 + n_clients + i])) d.readConn(d.conns.items[i]);
             }
+            d.xTurn(if (x_display) |i| sys.readable(items.items[i]) else false, if (x_wm) |i| sys.readable(items.items[i]) else false);
 
             const now = sys.nowMs();
             // frozen, frames come when stepped, as fast as the apps take them
@@ -259,6 +413,10 @@ pub const Desk = struct {
             while (i < d.conns.items.len) {
                 const c = d.conns.items[i];
                 if (c.done) {
+                    // a caller that went away is told nothing later
+                    for (d.x_waiting.items) |*w| {
+                        if (w.conn == c) w.conn = null;
+                    }
                     sys.close(c.fd);
                     c.buf.deinit(d.gpa);
                     d.gpa.destroy(c);
@@ -278,6 +436,11 @@ pub const Desk = struct {
                 .code => |c| d.srv.note("{s} (pid {d}) ended with exit code {d}", .{ a.name, a.pid, c }),
                 .signal => |sig| d.srv.note("{s} (pid {d}) ended by signal {d}", .{ a.name, a.pid, sig }),
             }
+            if (a.exit != .running) {
+                if (d.x) |x| {
+                    if (x.pid == a.pid) x.fail(if (std.meta.eql(a.exit, sys.Exit{ .code = 127 })) "Xwayland is not installed (it could not be run)" else "Xwayland ended; see `headdesk output`");
+                }
+            }
         }
     }
 
@@ -286,6 +449,7 @@ pub const Desk = struct {
             _ = rec.stop(&d.srv);
             d.rec = null;
         }
+        if (d.x) |x| sys.unlink(x.auth_path);
         for (d.apps.items) |a| {
             if (a.exit == .running) sys.killGroup(a.pid, .TERM);
         }
@@ -302,6 +466,10 @@ pub const Desk = struct {
         for (d.apps.items) |a| {
             if (a.exit == .running) sys.killGroup(a.pid, .KILL);
         }
+        // A program in a box that made a process group of its own (Xwayland
+        // does) is not reached above; the box's process 1 takes everything
+        // in the box with it.
+        if (d.box_init) |pid| sys.kill(pid, .KILL);
         var buf: [256]u8 = undefined;
         if (d.opts.sandbox) |spec| boxes.unlock(spec.box_dir);
         for ([_][]const u8{ "rt/wayland-0", "control.sock" }) |f| {
@@ -313,7 +481,7 @@ pub const Desk = struct {
     // Commands
 
     fn readConn(d: *Desk, c: *Conn) void {
-        if (c.wait != null or c.stepping != null) {
+        if (c.wait != null or c.stepping != null or c.x_wait) {
             // nothing more is expected; the caller went away
             var scratch: [64]u8 = undefined;
             const n = sys.read(c.fd, &scratch) catch 0;
@@ -452,13 +620,30 @@ pub const Desk = struct {
         } else if (std.mem.eql(u8, cmd, "a11y")) {
             // where the apps' accessibility bus is, and who to be there
             const inside: u32 = if (d.opts.sandbox) |spec| (if (spec.as_root) 0 else sys.getuid()) else sys.getuid();
+            // with DISPLAY set the bus is named after the display
+            if (d.x) |x| {
+                if (x.state == .ready) {
+                    var buf: [600]u8 = undefined;
+                    const named = std.fmt.bufPrintSentinel(&buf, "{s}/at-spi/bus_{d}", .{ d.rt_dir, x.display }, 0) catch "";
+                    if (named.len > 0 and box.info(named).kind != .none) {
+                        try reply.print(d.gpa, "ok {s} {d}\n", .{ named, inside });
+                        return true;
+                    }
+                }
+            }
             try reply.print(d.gpa, "ok {s}/at-spi/bus {d}\n", .{ d.rt_dir, inside });
         } else if (std.mem.eql(u8, cmd, "hash")) {
             const pixels = try s.render(d.gpa);
             defer d.gpa.free(pixels);
             try reply.print(d.gpa, "ok {x:0>16}\n", .{std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(pixels))});
         } else if (std.mem.eql(u8, cmd, "ping")) {
-            try reply.print(d.gpa, "ok {s} {d}x{d} pid={d}\n", .{ d.opts.name, s.width, s.height, sys.getpid() });
+            try reply.print(d.gpa, "ok {s} {d}x{d} pid={d}", .{ d.opts.name, s.width, s.height, sys.getpid() });
+            if (d.x) |x| switch (x.state) {
+                .starting => try reply.appendSlice(d.gpa, " x11=starting"),
+                .ready => try reply.print(d.gpa, " x11=:{d}", .{x.display}),
+                .failed => try reply.appendSlice(d.gpa, " x11=failed"),
+            };
+            try reply.append(d.gpa, '\n');
         } else if (std.mem.eql(u8, cmd, "windows")) {
             s.layout();
             try reply.appendSlice(d.gpa, "ok\n");
@@ -471,6 +656,7 @@ pub const Desk = struct {
                 if (x.parent) |p| try reply.print(d.gpa, " parent={d}", .{p.win});
                 if (s.keyboard_focus == x.surface) try reply.appendSlice(d.gpa, " keyboard");
                 if (x.app_id.len > 0) try reply.print(d.gpa, " app={s}", .{x.app_id});
+                if (x.x11 != 0) try reply.appendSlice(d.gpa, " x11");
                 if (x.kind == .toplevel) try reply.print(d.gpa, " title=\"{s}\"", .{x.title});
                 try reply.append(d.gpa, '\n');
             }
@@ -604,10 +790,22 @@ pub const Desk = struct {
             }
             if (d.opts.sandbox) |spec| try reply.print(d.gpa, "sandbox box={s} network={s} user={s} shared={d}\n", .{ d.opts.box_name, if (spec.network) "yes" else "no", if (spec.as_root) "root" else "same", spec.shares.len });
             for (s.unknown.items) |u| try reply.print(d.gpa, "unknown {s}\n", .{u});
+            if (d.x) |x| switch (x.state) {
+                .starting => try reply.appendSlice(d.gpa, "x11 starting\n"),
+                .ready => try reply.print(d.gpa, "x11 display=:{d} pid={d} windows={d}\n", .{ x.display, x.pid, x.wm.windowCount() }),
+                .failed => try reply.print(d.gpa, "x11 failed: {s}\n", .{x.why}),
+            };
+            for (s.refused.items) |r| try reply.print(d.gpa, "refused dmabuf: {s}\n", .{r});
         } else if (std.mem.eql(u8, cmd, "exec")) {
             if (args.len < 1) return fail(d, reply, "exec needs a program");
             const pid = d.spawn(args, null) catch return fail(d, reply, "can't start the program");
             try reply.print(d.gpa, "ok pid={d}\n", .{pid});
+        } else if (std.mem.eql(u8, cmd, "exec-x11")) {
+            // X first, if it is not there yet; the answer comes when it is
+            if (args.len < 1) return fail(d, reply, "exec needs a program");
+            d.startX11() catch return fail(d, reply, "can't start Xwayland");
+            const pid = (d.spawnWhenX(args, null, c) catch return fail(d, reply, "can't start the program")) orelse return false;
+            try reply.print(d.gpa, "ok pid={d} x11=:{d}\n", .{ pid, d.x.?.display });
         } else if (std.mem.eql(u8, cmd, "kill")) {
             d.quit = true;
             try reply.appendSlice(d.gpa, "ok\n");
