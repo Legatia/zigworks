@@ -3398,6 +3398,12 @@ fn runElsewhere(r: *Run, a: std.mem.Allocator, tenv: tools.Env, e: *const enviro
         .system_vars = tenv.system_vars,
         .owner_home = r.envs.owner_home,
         .profile = try sandbox.profileName(a, r.envs.data_home, e.name),
+        .data = r.envs.data_home,
+        // `network = hosts`: its door's connections are this run's
+        .log = r.log,
+        .run_label = r.label,
+        .rid = r.rid,
+        .private = r.isPrivate(),
     });
 }
 
@@ -4220,6 +4226,11 @@ fn redirectEnv(r: *Run) tools.Env {
     var env = r.env;
     env.redirect = .{ .ctx = r, .allow = redirectAllow };
     env.deadline_s = r.deadline_s;
+    // a sandbox's door (yt-dlp's) logs its connections as this run's
+    env.net_log = r.log;
+    env.net_run = r.label;
+    env.net_rid = r.rid;
+    env.net_private = r.isPrivate();
     return env;
 }
 

@@ -71,6 +71,7 @@ const documents = @import("documents.zig");
 const telegram_mod = @import("telegram.zig");
 const oauth_mod = @import("oauth.zig");
 const mcpserve = @import("mcpserve.zig");
+const netproxy = @import("netproxy.zig");
 const butler = @import("butler.zig");
 const alerts_mod = @import("alerts.zig");
 const mail_mod = @import("mail.zig");
@@ -6361,7 +6362,20 @@ pub const Core = struct {
             .cookies_from_browser = m.cookies_from_browser,
             .gallerydl = c.findProgram(a, "gallery-dl", m.gallerydl) orelse "",
             .max_items = m.max_items,
+            .box = c.mediaBox(a),
         };
+    }
+
+    /// The sandbox yt-dlp and gallery-dl run in, or null where they run as
+    /// harness does: `[media] sandbox = off`, `cookies_from_browser` (they
+    /// read the browser's store and the Keychain), Windows (its door is not
+    /// built there yet), or no sandbox can be made here.
+    fn mediaBox(c: *Core, a: std.mem.Allocator) ?tools.MediaBox {
+        const m = c.cfg.media;
+        if (!m.sandbox or m.cookies_from_browser.len > 0 or builtin.os.tag == .windows) return null;
+        if ((sandbox.unavailable(c.io, a) catch return null) != null) return null;
+        const dir = std.fs.path.join(a, &.{ c.paths.state, "media" }) catch return null;
+        return .{ .dir = dir, .data = c.paths.home, .owner_home = c.home_var, .profile = sandbox.profileName(a, c.paths.home, "media") catch "" };
     }
 
     // ---- MCP servers ----
@@ -6384,6 +6398,8 @@ pub const Core = struct {
         diag: mcp.Diag = .{},
         /// A server at a url: its token or its sign-in.
         auth: mcp.Auth = .none,
+        /// A program in a sandbox (`environment =`).
+        box: ?mcp.Box = null,
 
         fn run(st: *McpStart) void {
             const c = st.core;
@@ -6399,6 +6415,7 @@ pub const Core = struct {
                 .stop = st.stop,
                 .updated = .{ .ctx = c, .f = resourceUpdated },
                 .auth = st.auth,
+                .box = st.box,
             }) catch |e| {
                 st.err = e;
                 return;
@@ -6487,6 +6504,21 @@ pub const Core = struct {
                 st.skipped = std.fmt.allocPrint(a, "did not start (its folder: {s})", .{@errorName(e)}) catch "did not start";
                 continue;
             };
+            // `environment =`: in that sandbox, or not at all
+            switch (mcp.placement(a, c.io, c.env_list, sc) catch mcp.Placement{ .refused = "not started: out of memory" }) {
+                .host => {},
+                .refused => |why| {
+                    st.skipped = why;
+                    continue;
+                },
+                .box => |e| st.box = .{
+                    .env = e,
+                    .data = c.paths.home,
+                    .owner_home = c.home_var,
+                    .profile = sandbox.profileName(a, c.paths.home, std.fmt.allocPrint(a, "mcp-{s}", .{sc.name}) catch sc.name) catch "",
+                    .log = &c.log,
+                },
+            }
             const left_ms = @divFloor(deadline - Io.Clock.awake.now(c.io).nanoseconds, std.time.ns_per_ms);
             st.timeout_ms = @intCast(std.math.clamp(left_ms, 1, std.math.maxInt(u32)));
             st.deadline_ns = deadline;
@@ -12940,7 +12972,9 @@ pub const Core = struct {
         var never: std.atomic.Value(bool) = .init(false);
         const deadline = acp.nowNs(c.io) + 30 * std.time.ns_per_s;
         var seen: []const u8 = dir_real;
-        const client = c.startWorkerProgram(a, w, env, dir_real, &seen) catch |e|
+        var door: ?*netproxy.Door = null;
+        defer if (door) |d| d.close();
+        const client = c.startWorkerProgram(a, w, env, dir_real, &seen, &door, "worker check") catch |e|
             return std.fmt.allocPrint(a, "{s}: {s}.", .{ name, try workerStartWhy(a, w, env_name, e) });
         defer client.deinit();
         client.initialize(a, &never, deadline) catch |e| {
@@ -12975,8 +13009,11 @@ pub const Core = struct {
     /// Starts a worker's program in `folder` (a real path): inside the
     /// sandbox of `env` when its section says `sandbox = on`, else as
     /// harness itself runs, with a home of its own either way.
-    /// `session_cwd` is `folder` as the program sees it.
-    fn startWorkerProgram(c: *Core, a: std.mem.Allocator, worker: config.Config.Worker, env: ?*const environments_mod.Env, folder: []const u8, session_cwd: *[]const u8) !*acp.Client {
+    /// `session_cwd` is `folder` as the program sees it. A sandbox with
+    /// `network = hosts` (or, on Linux, one without the host's network
+    /// that reaches harness's proxy) gets a door, which `door` holds: close
+    /// it after the client (`label` is whose its connections are).
+    fn startWorkerProgram(c: *Core, a: std.mem.Allocator, worker: config.Config.Worker, env: ?*const environments_mod.Env, folder: []const u8, session_cwd: *[]const u8, door: *?*netproxy.Door, label: []const u8) !*acp.Client {
         session_cwd.* = folder;
         if (!worker.sandbox) {
             const argv = try mcp.splitCommand(a, worker.command);
@@ -12987,13 +13024,12 @@ pub const Core = struct {
         }
         const e = env orelse return error.NoEnvironment;
         if (e.kind != .sandbox) return error.NoEnvironment;
-        // its model is somewhere else
-        if (!e.network) return error.NoNetwork;
+        // its model is somewhere else: all hosts, or those of its list
+        if (!e.reachesOut()) return error.NoNetwork;
         // Linux: the folder is seen at the workspace's own path
         const mount_at: []const u8 = if (builtin.os.tag == .linux) c.workspace else "";
         if (mount_at.len > 0) session_cwd.* = mount_at;
-        var job = proc_mod.Job.create();
-        var child = sandbox.spawnChild(c.io, a, .{
+        var req: sandbox.Request = .{
             .env = e,
             .command = worker.command,
             .workspace = folder,
@@ -13005,7 +13041,19 @@ pub const Core = struct {
             .owner_home = c.home_var,
             .profile = try sandbox.profileName(a, c.paths.home, try std.fmt.allocPrint(a, "worker-{s}", .{worker.name})),
             .interactive = true,
-        }) catch |err| {
+            // the data folder: never, even inside a `read =` folder
+            .data = c.paths.home,
+            // harness's proxy, for `ask`, `note` and the owner's servers
+            .local_ports = if (c.proxy) |px| try a.dupe(u16, &.{px.port}) else &.{},
+            .log = &c.log,
+            .run_label = label,
+        };
+        if (sandbox.openDoor(c.io, c.gpa, req)) |d| {
+            door.* = d;
+            req.door = d;
+        } else |err| return err;
+        var job = proc_mod.Job.create();
+        var child = sandbox.spawnChild(c.io, a, req) catch |err| {
             job.close();
             return err;
         };
@@ -13030,6 +13078,7 @@ pub const Core = struct {
         return switch (e) {
             error.NoSandbox => std.fmt.allocPrint(a, "worker {s} is to run in a sandbox ([worker {s}] sandbox = on), and none can be made here (harness doctor says why)", .{ worker.name, worker.name }),
             error.NoNetwork => std.fmt.allocPrint(a, "worker {s} is to run in the sandbox of environment {s}, which has network = off: its program could not reach its model", .{ worker.name, env_name }),
+            error.NoHostsHere => std.fmt.allocPrint(a, "worker {s} is to run in the sandbox of environment {s}, which has network = hosts, and that is not built on Windows yet", .{ worker.name, env_name }),
             error.NoEnvironment => std.fmt.allocPrint(a, "worker {s} is to run in a sandbox, and its definition names no sandbox environment", .{worker.name}),
             else => std.fmt.allocPrint(a, "worker {s}'s program could not be started ({s}); is it installed and on PATH{s}?", .{ worker.name, @errorName(e), if (worker.sandbox) ", and may its environment read its folder (read = ...)" else "" }),
         };
@@ -13089,7 +13138,9 @@ pub const Core = struct {
 
         // the copy as the program sees it (in a Linux sandbox: at the workspace's path)
         var seen: []const u8 = copy_real;
-        const client = c.startWorkerProgram(a, worker, env, copy_real, &seen) catch |e|
+        var door: ?*netproxy.Door = null;
+        defer if (door) |d| d.close();
+        const client = c.startWorkerProgram(a, worker, env, copy_real, &seen, &door, label) catch |e|
             return c.endJob(a, st, .failed, "", try workerStartWhy(a, worker, env.name, e));
         defer client.deinit();
 
@@ -13103,9 +13154,9 @@ pub const Core = struct {
         var more_text: std.ArrayList(u8) = .empty;
         var turn = blk: {
             client.initialize(a, &flag, deadline) catch |e| break :blk e;
-            // its one MCP server: harness, with a token for this attempt
-            // (a sandbox reaches this machine's own address only on Linux)
-            const servers = if (worker.sandbox and builtin.os.tag != .linux) "[]" else c.serveWorker(a, client, &jc);
+            // its one MCP server: harness, with a token for this attempt (a
+            // sandbox reaches it on macOS and Linux; not yet on Windows)
+            const servers = if (worker.sandbox and builtin.os.tag == .windows) "[]" else c.serveWorker(a, client, &jc);
             // a follow-up goes on in the session the earlier job left, where the worker can
             const resumed = st.follow and earlier.len > 0 and client.load_session and (if (client.loadSession(a, earlier, seen, servers, &flag, deadline)) |_| true else |_| false);
             const sid = if (resumed) earlier else client.newSession(a, seen, servers, &flag, deadline) catch |e| retry: {
@@ -17217,7 +17268,7 @@ pub const Core = struct {
         const missing = try sandbox.unavailable(c.io, a);
         for (c.env_list.envs) |e| switch (e.kind) {
             .sandbox => {
-                try out.print(a, "{s}: sandbox{s}, workspace {s}, network {s}", .{ e.name, if (e.built_in) " (built in)" else "", @tagName(e.workspace), if (e.network) "on" else "off" });
+                try out.print(a, "{s}: sandbox{s}, workspace {s}, network {s}", .{ e.name, if (e.built_in) " (built in)" else "", @tagName(e.workspace), if (e.network) "on" else if (e.hosts.len > 0) try std.fmt.allocPrint(a, "only {s}", .{try std.mem.join(a, ", ", e.hosts)}) else "off" });
                 for (e.read, 0..) |r, i| try out.print(a, "{s}{s}", .{ if (i == 0) ", reads " else ", ", r });
                 try out.print(a, "; {s}\n", .{missing orelse "ready"});
             },
@@ -17509,6 +17560,8 @@ pub const Core = struct {
             .system_vars = c.system_vars,
             .owner_home = c.home_var,
             .profile = try sandbox.profileName(a, c.paths.home, name),
+            .log = &c.log,
+            .run_label = "env check",
         };
         const win = builtin.os.tag == .windows;
         const check_file = try std.fs.path.join(a, &.{ seen, ".harness-env-check" });
@@ -26327,7 +26380,7 @@ test "environments_ini_is_guarded_watched_and_applied_on_reload" {
     }
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.environments, .data = "[box]\nkind = sandbox\nnetwork = maybe\n" });
     const bad = try f.core.reload();
-    try t.expect(std.mem.indexOf(u8, bad, "environments.ini line 3 has an error: network = maybe (network = off or on)") != null);
+    try t.expect(std.mem.indexOf(u8, bad, "environments.ini line 3 has an error: network = maybe (network = off, on or hosts)") != null);
     // what was there before stays
     try t.expect(std.mem.indexOf(u8, try f.core.command(a, "/envs"), "workspace ro") != null);
     // /env rm takes its home away
@@ -29893,7 +29946,7 @@ test "env_save_writes_the_section_and_applies_it_at_once" {
     try t.expect((try f.core.checkEnv(a, "Box", "kind = sandbox")).why != null);
     try t.expect((try f.core.checkEnv(a, "new", "kind = host")).why != null);
     try t.expect((try f.core.checkEnv(a, "new", "kind = sandbox\n[use]\nowner = new")).why != null);
-    try t.expectEqualStrings("network = off or on", (try f.core.checkEnv(a, "new", "kind = sandbox\nnetwork = maybe")).why.?);
+    try t.expectEqualStrings("network = off, on or hosts", (try f.core.checkEnv(a, "new", "kind = sandbox\nnetwork = maybe")).why.?);
     // a change is read against the one it replaces
     const ch = try f.core.checkEnv(a, "box", "kind = sandbox\nnetwork = on\n");
     try t.expectEqual(null, ch.why);
@@ -29915,6 +29968,12 @@ test "env_save_writes_the_section_and_applies_it_at_once" {
     try t.expect(std.mem.endsWith(u8, try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.environments, a, .unlimited), "schedule = box\n\n[far]\nkind = remote\nhost = agent@192.0.2.1\n"));
     const lt = try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.log, a, .unlimited);
     try t.expect(std.mem.indexOf(u8, lt, "\"kind\":\"env\",\"event\":\"saved\",\"name\":\"box\",\"settings\":\"sandbox; workspace rw, network\",\"by\":\"owner\",\"agent\":\"main\",\"item\":7") != null);
+    // only some hosts: said so in the question and the list
+    const only = try f.core.checkEnv(a, "api", "kind = sandbox\nnetwork = hosts\nhosts = api.example.com\n");
+    try t.expectEqual(null, only.why);
+    try expectHas(only.reading, "api: sandbox; workspace rw, hosts api.example.com");
+    try t.expectEqual(null, try f.core.saveEnv(a, "api", only.section, .{ .mark = "saved by agent:main 2026-12-06 (item 8)", .by = "owner", .agent = "main", .item = 8 }));
+    try expectHas(try f.core.command(a, "/envs"), "api: sandbox, workspace rw, network only api.example.com");
 }
 
 test "a_workflow_steps_env_line_runs_its_command_there" {
@@ -30080,6 +30139,16 @@ test "env_check_probes_a_sandbox_and_a_copy_environment" {
             const nul_line = if (sandbox.nulOpen()) "NUL (>nul, 2>nul): yes\n" else "NUL (>nul, 2>nul): no (";
             try t.expect(std.mem.indexOf(u8, said, nul_line) != null);
         }
+    }
+    // only some hosts: example.com is not one, its door refused it, and
+    // the refusal is a line of the log with the run that made it
+    if (builtin.os.tag != .windows) {
+        try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.environments, .data = "[api]\nkind = sandbox\nnetwork = hosts\nhosts = api.example.com\n" });
+        try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+        const api = try f.core.command(a, "/env check api");
+        try expectHas(api, "outside (example.com): no\n");
+        try expectHas(api, "As environments.ini says.");
+        try expectHas(try logText(&f), "\"event\":\"connect\",\"name\":\"api\",\"run\":\"env check\",\"rid\":0,\"host\":\"example.com\",\"port\":443,\"allowed\":false,\"why\":\"not in its hosts\"");
     }
     // nothing of the probes is left in the workspace
     var ws = try Io.Dir.cwd().openDir(t.io, f.core.workspace, .{ .iterate = true });
@@ -44732,13 +44801,14 @@ test "without_a_rule_a_job_is_not_given_into_the_den_and_says_which_rule" {
 // ---- workers in a sandbox ----
 
 /// As `workerSetup`, with the worker's program in the sandbox of `try`
-/// (`network`, and the stand-in's own folder readable).
-fn sandboxedWorkerSetup(f: *Fix, network: bool) !void {
+/// (`network`: on, off, or hosts and a list; and the stand-in's own folder
+/// readable).
+fn sandboxedWorkerSetup(f: *Fix, network: []const u8) !void {
     const a = f.e.arena.allocator();
     const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
     const old = try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.config, a, .limited(1 << 20));
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.fmt.allocPrint(a, "{s}\n[worker fake]\nkind = acp\ncommand = \"{s}\" --acp\nsandbox = on\n", .{ old, fake }), .flags = .{ .permissions = util.private_file } });
-    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.environments, .data = try std.fmt.allocPrint(a, "[try]\nkind = sandbox\nworkspace = copy\nnetwork = {s}\nread = {s}\n", .{ if (network) "on" else "off", std.fs.path.dirname(fake).? }) });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.environments, .data = try std.fmt.allocPrint(a, "[try]\nkind = sandbox\nworkspace = copy\nnetwork = {s}\nread = {s}\n", .{ network, std.fs.path.dirname(fake).? }) });
     try addDefinition(f, "coder", "---\nname: coder\ndescription: Changes code in a copy.\nworker: fake\nenvironment: try\n---\nKeep to the task.\n");
 }
 
@@ -44748,7 +44818,7 @@ test "a_sandboxed_worker_works_in_its_copy_and_can_not_write_outside_it" {
     defer f.deinit();
     const a = f.e.arena.allocator();
     if (try sandbox.unavailable(t.io, a)) |_| return error.SkipZigTest;
-    try sandboxedWorkerSetup(&f, true);
+    try sandboxedWorkerSetup(&f, "on");
     try expectHas(try f.core.command(a, "/workers"), "fake (acp, in its environment's sandbox): ");
     try expectHas(try f.core.command(a, "/worker check fake"), "fake: it answers in the sandbox of try and opened a session");
     // a file in harness's own data folder, which no sandbox may touch
@@ -44782,7 +44852,7 @@ test "a_sandboxed_worker_is_not_started_where_its_environment_has_no_network" {
     defer f.deinit();
     const a = f.e.arena.allocator();
     if (try sandbox.unavailable(t.io, a)) |_| return error.SkipZigTest;
-    try sandboxedWorkerSetup(&f, false);
+    try sandboxedWorkerSetup(&f, "off");
     try f.core.jobsDir().save(a, .{ .n = 1, .task = "x", .agent = "coder" });
     var st = try jobState(&f, 1);
     try f.core.runJob(a, &st);
@@ -44790,6 +44860,41 @@ test "a_sandboxed_worker_is_not_started_where_its_environment_has_no_network" {
     try t.expectEqual(jobs_mod.Status.failed, got.status);
     try t.expectEqualStrings("worker fake is to run in the sandbox of environment try, which has network = off: its program could not reach its model", got.why);
     try expectHas(try f.core.command(a, "/worker check fake"), "which has network = off");
+}
+
+test "a_sandboxed_worker_keeps_ask_note_and_the_owners_servers_through_the_proxy" {
+    // the network on, and only a list of hosts (its door; on Linux the
+    // proxy's port is passed into the box through it)
+    for ([_][]const u8{ "on", "hosts\nhosts = api.example.com" }) |network| {
+        var f: Fix = undefined;
+        try f.init("", "", "");
+        defer f.deinit();
+        const a = f.e.arena.allocator();
+        if (try sandbox.unavailable(t.io, a)) |_| return error.SkipZigTest;
+        if (builtin.os.tag == .windows) return error.SkipZigTest;
+        _ = try withFake(&f, false);
+        try setClients(&f, "");
+        f.core.role = "run";
+        try sandboxedWorkerSetup(&f, network);
+        try addDefinition(&f, "coder", "---\nname: coder\ndescription: Changes code in a copy.\ntools: fake/echo\nworker: fake\nenvironment: try\n---\nKeep to the task.\n");
+        try writeRules(&f, "allow mcp fake/echo *\n");
+        try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+        try t.expect(f.core.proxy != null);
+        try f.e.script(1, model.toolReply("tu_1", "delegate", "{\"tasks\":[{\"task\":\"LIST then NOTE then CALL fake__echo\",\"agent\":\"coder\"}]}"));
+        try f.e.script(2, model.textReply("Started."));
+        try f.e.script(3, model.textReply("Done in its box."));
+        try f.core.startWorker();
+        try f.core.handleText("have the coder do it");
+        try f.rec.waitFor("Started.");
+        f.core.tick();
+        try f.rec.waitFor("Done in its box.");
+        const st = try jobState(&f, 1);
+        try t.expectEqual(jobs_mod.Status.completed, st.status);
+        try expectHas(st.answer, "; tools: ask note fake__echo;");
+        try expectHas(st.answer, "; note: noted");
+        try expectHas(st.answer, "; called: hi");
+        try expectHas(try f.core.jobsDir().readJournal(a, 1, 8192), "halfway");
+    }
 }
 
 // ---- a word to a worker: while it runs, and after it ended ----

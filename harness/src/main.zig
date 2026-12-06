@@ -449,6 +449,8 @@ pub fn main(init: std.process.Init) u8 {
     if (raw.len == 2 and eql(raw[1], @import("proc.zig").launch_arg)) return @import("proc.zig").sandboxLaunch(arena, init.environ_map);
     // macOS and Linux: the minder of a worker's process group (proc.zig)
     if (raw.len == 3 and eql(raw[1], @import("proc.zig").mind_arg)) return @import("proc.zig").mindGroup(init.io, raw[2]);
+    // Linux: inside a sandbox, the relay to its door (netproxy.zig)
+    if (raw.len >= 2 and eql(raw[1], @import("netproxy.zig").relay_arg)) return @import("netproxy.zig").relayMain(init.io, gpa, raw[2..]);
     // Linux: the parent of a worker's program, which ends all it started (proc.zig)
     if (raw.len >= 3 and eql(raw[1], @import("proc.zig").mind_run_arg)) return @import("proc.zig").mindRun(init.io, gpa, raw[2..]);
     var app: App = .{ .gpa = gpa, .arena = arena, .io = init.io, .env = init.environ_map };
@@ -2086,6 +2088,11 @@ fn mcpCmd(app: *App, args: []const []const u8) !Exit {
             .home_var = app.env.get(if (builtin.os.tag == .windows) "USERPROFILE" else "HOME") orelse "",
             .system_vars = util.pickVars(app.arena, app.env, util.system_var_names) catch &.{},
             .reads_path = try std.fs.path.join(app.arena, &.{ app.home, "state", "mcp-reads" }),
+            .envs = envs: {
+                const ep = try std.fs.path.join(app.arena, &.{ app.home, "environments.ini" });
+                const et = Io.Dir.cwd().readFileAlloc(app.io, ep, app.arena, .limited(1 << 20)) catch break :envs .{};
+                break :envs environments.parse(app.arena, et) catch .{};
+            },
         }));
         return .ok;
     }
@@ -2388,6 +2395,9 @@ const McpListEnv = struct {
     /// `state/mcp-reads`: the list shows the owner each server's reads, so
     /// it is what writes them down ("": nothing is written).
     reads_path: []const u8 = "",
+    /// environments.ini: a program with `environment =` starts in that
+    /// sandbox.
+    envs: environments.Environments = .{},
 };
 
 /// One server of `mcp list`, started on a thread of its own.
@@ -2403,6 +2413,7 @@ const McpProbe = struct {
     values: []const []const u8 = &.{},
     auth: mcp.Auth = .none,
     dir: []const u8 = "",
+    box: ?mcp.Box = null,
     srv: ?*mcp.Server = null,
     err: anyerror = error.NotStarted,
     diag: mcp.Diag = .{},
@@ -2417,6 +2428,7 @@ const McpProbe = struct {
             .deadline_ns = p.deadline_ns,
             .diag = &p.diag,
             .auth = p.auth,
+            .box = p.box,
         }) catch |e| {
             p.err = e;
             return;
@@ -2452,6 +2464,17 @@ fn mcpListText(gpa: std.mem.Allocator, a: std.mem.Allocator, io: Io, cfgs: []con
                     p.skipped = try std.fmt.allocPrint(a, "its folder can't be made ({s})", .{@errorName(e)});
                     continue;
                 };
+                switch (try mcp.placement(a, io, env.envs, sc)) {
+                    .host => {},
+                    .refused => |why| {
+                        p.skipped = why;
+                        continue;
+                    },
+                    .box => |e| {
+                        p.label = try std.fmt.allocPrint(a, "program, in sandbox {s}", .{e.name});
+                        p.box = .{ .env = e, .data = env.home, .owner_home = env.home_var, .profile = try @import("sandbox.zig").profileName(a, env.home, try std.fmt.allocPrint(a, "mcp-{s}", .{sc.name})) };
+                    },
+                }
             },
             .token => {
                 const v = (st.get(io, a, sc.token) catch null) orelse {
@@ -3928,6 +3951,7 @@ test {
     _ = @import("snapshots.zig");
     _ = @import("undo.zig");
     _ = @import("sock.zig");
+    _ = @import("netproxy.zig");
     _ = @import("store.zig");
     _ = @import("scrub.zig");
     _ = @import("masks.zig");

@@ -2867,7 +2867,7 @@ more, and says otherwise:
 [box]
 kind = sandbox
 workspace = rw           ; rw | ro | none | copy (see Try in a copy)
-network = off            ; off | on
+network = off            ; off | on | hosts (below)
 read = /opt/tools, ~/go  ; more folders it may read
 
 [default]
@@ -2932,6 +2932,38 @@ them or read their environment). With `network = on` it connects to other
 machines, those on your local network too, never to this one
 (127.0.0.1 or any of its addresses), and it can't listen; names resolve
 through the system's resolver (`dig` and `host` don't work).
+
+**Only some hosts: `network = hosts`.**
+
+```ini
+[api]
+kind = sandbox
+network = hosts
+hosts = api.example.com, *.example.org, git.example.net:8443
+```
+
+The sandbox then has no network of its own. Outside it, harness runs a
+small forward proxy for that one command or program (its door), and
+the programs inside are told about it in `HTTP_PROXY` and `HTTPS_PROXY`
+(lower case too; `NODE_USE_ENV_PROXY=1` for Node's own fetch). The door
+takes `CONNECT host:port` (https) and plain http requests, lets through
+the hosts of the list and refuses the rest with 403 and the reason:
+"harness: x.com (port 443) is not in the hosts of environment api
+(environments.ini)". A program that ignores the proxy variables reaches
+nothing. An entry is a name, `*.name` (the names below it, not the name
+itself) or an address; without `:PORT` it allows ports 443 and 80. `*`
+alone is not taken (that is `network = on`). The door looks up the name
+itself and never connects to this machine, a link-local address (the
+cloud metadata address among them) or a multicast one, whatever the name
+leads to; an address on your local network is reached when you listed
+its name. Each connection is a line in the log: `"kind":"env"`,
+`"event":"connect"`, the environment, the run (`run 41`, `job 3`, `mcp
+weather`), the host and port, and whether it was let through. On macOS
+the door listens on 127.0.0.1 and the sandbox's profile allows that one
+port; on Linux it listens on a unix socket bound into the sandbox, and a
+small relay inside (`harness net-relay`) passes 127.0.0.1:3128 there to
+it. Not built on Windows yet: such an environment's commands are refused
+there.
 
 `/envs` lists them and whether each can run here; `/env check NAME` runs
 a few probes inside a sandbox and says what it can read and write and
@@ -3913,16 +3945,22 @@ network = on                ; its model is somewhere else
 read = D:/tools/agents      ; the folder its program is in
 ```
 
-- A worker whose environment has `network = off` is not started.
+- A worker whose environment has `network = off` is not started;
+  `network = hosts` with its model's API on the list is enough.
 - **Windows.** The program and what it needs to run must be in folders
   you own (`read =` gives the sandbox access; a folder under Program
   Files can't be given). A native program works (Antigravity's ACP
   server was started so). **A program run by Node does not start**: Node
   can't look at a drive's root from inside an AppContainer. Leave
   `sandbox` off for such a worker, or run harness on Linux or macOS.
-- **Your servers.** A sandbox reaches this machine's own address only on
-  Linux. On Windows and macOS a sandboxed worker therefore gets no
-  proxy: it has its own tools only, and neither `ask` nor `note`.
+- **Your servers.** On macOS and Linux a sandboxed worker reaches
+  harness's proxy and gets `ask`, `note` and the servers its definition
+  names, as one outside a sandbox does: on macOS its profile allows the
+  proxy's one port of this machine; on Linux it is the host's network
+  with `network = on`, and with `network = hosts` its door passes the
+  proxy's port into the sandbox. The token made for the attempt is what
+  lets it in. On Windows a sandboxed worker still gets no proxy: its own
+  tools only, and neither `ask` nor `note`.
 - **Its sign-in.** `harness worker login` runs outside the sandbox, in
   the same home. A program that keeps its sign-in in the system's
   keyring instead of its home (Antigravity does on Windows) may not find
@@ -3931,8 +3969,13 @@ read = D:/tools/agents      ; the folder its program is in
 
 Tested with the stand-in on Windows (it wrote to its copy and was
 refused a write into harness's data folder), and `harness worker check`
-started Antigravity's server in the sandbox. The macOS path is written
-and not run.
+started Antigravity's server in the sandbox. On macOS (6 December 2026)
+the stand-in ran in its sandbox with `network = on` and with `network =
+hosts`: it wrote to its copy, was refused a write into harness's data
+folder, and listed, noted and called through the proxy; `harness worker
+check` from the command line started it there. On Linux (Ubuntu 24.04,
+bubblewrap) the same tests passed. Not run with a real worker in a
+sandbox.
 
 - **`auth`.** A worker that is signed in may still want the method
   named (`/worker check NAME` lists its methods' ids). harness then asks
@@ -4243,9 +4286,25 @@ its target) is not followed and not asked when yt-dlp (or, with
 `images`, gallery-dl) is there: the address goes to the program, which
 follows it itself. Without the program it is asked, as a download. What
 yt-dlp or gallery-dl then asks for (the platform's servers for the files, every
-entry of a list) is not asked about. Both run as you, on this machine,
-not in the sandbox, with the variables a shell command gets and no
-stored secret. Neither reads its own configuration files.
+entry of a list) is not asked about. Neither reads its own configuration
+files, and neither gets a stored secret.
+
+**Their sandbox.** On macOS and Linux both run in a sandbox (`[media]
+sandbox = on`, the default): the media folder read-write, a home of
+their own (`state/media/home`), their own folders and ffmpeg's (and,
+where a link leads elsewhere, as Homebrew's and pipx's do, that folder
+and the one above it) and the cookies file read-only, nothing else of
+yours. They reach any outside host through a door (as `network = hosts`
+above), so each connection is a log line of the run, and never this
+machine or your local network. A platform's servers can't be listed in
+advance; what matters is what they can't reach. They run as you, as
+before, with `cookies_from_browser` (they must read the browser's cookie
+store and, on macOS, the Keychain), with `sandbox = off`, where no
+sandbox can be made (Linux without bubblewrap), and on Windows.
+`harness doctor` says which (`Media sandbox`). A yt-dlp installed with
+`pip install --user` keeps its code in a folder the sandbox does not
+read: it does not start, the answer says so, and `sandbox = off` (or a
+Homebrew or pipx install) is the fix.
 
 **Cookies.** Both settings are off unless you set them. `cookies` hands
 yt-dlp and gallery-dl that cookies.txt. With `cookies_from_browser` they
@@ -4506,6 +4565,32 @@ or AUTH in it is refused there (use `secret =`), and so is a server whose
 `env` value is a stored secret. A tool whose `server__tool` name is
 over 64 characters, or that another tool already has, is left out;
 `/status` says which, and what started.
+
+**A server in a sandbox.** A program's section may name a sandbox of
+environments.ini:
+
+```ini
+[weather]
+command = /opt/weather-mcp/server
+secret = WEATHER_KEY:weather
+environment = weatherbox   ; kind = sandbox, network = hosts, hosts = api.weather.example
+```
+
+It then starts inside that sandbox: its own folder (`state/mcp/NAME`)
+read-write, whatever the environment's `workspace` says (a server never
+sees the agent's workspace), its home in that folder (not yours), its
+secrets and `env =` lines, and the environment's `network`, `hosts` and
+`read =` folders (its program's own folder among them, unless it is in
+the system's). Its door's log lines name the run `mcp NAME`. A remote, a
+name environments.ini lacks, or a machine where no sandbox can be made
+leaves the server not started, with the reason in `/status`; it never
+starts outside instead. `harness mcp list` starts it the same way. A
+server at a url takes no `environment =`: harness makes its requests
+itself, no program of the service's runs here; so the connectors below
+need none. A server started with `npx` finds an empty package cache in
+its own home and downloads its package again on its first start, which
+needs `registry.npmjs.org` on the list and may take longer than the 20 s
+a start has; give it its folder with `read =` instead, or install it.
 
 ### Servers at a url
 
@@ -6226,9 +6311,10 @@ only while `harness run` holds the folder and has ticked in the last 90 s;
   API refuses as invalid drops that turn, and you are told.
 - **Feeds** are read up to 4 MiB, fetched pages up to 1 MiB, rendered
   pages up to 4 MiB.
-- **MCP servers and the browser** run as you, like shell commands. An MCP
-  server is a program you chose to run; harness limits its environment,
-  not what it does. The browser gets only PATH, HOME and LANG (on Windows
+- **MCP servers and the browser** run as you, like shell commands, unless
+  a server's section names an environment (`environment =`, MCP). An MCP
+  server is a program you chose to run; outside a sandbox harness limits
+  its environment, not what it does. The browser gets only PATH, HOME and LANG (on Windows
   also the system's own variables), and never the macOS Keychain or a
   desktop keyring.
 - **Money caps** are whole numbers in the units of the tools' amount
