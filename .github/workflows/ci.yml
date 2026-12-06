@@ -75,6 +75,13 @@ jobs:
       # homemcp's Zigbee2MQTT checks need a broker; they are skipped without one
       - if: matrix.project == 'homemcp' && runner.os == 'Linux'
         run: sudo apt-get install -y -qq --no-install-recommends mosquitto
+      # headsight's screen checks (scripts/screen-linux.sh): X11 under Xvfb,
+      # sway headless, a headdesk desktop and tesseract; each part is skipped
+      # without its programs
+      - if: matrix.project == 'headsight' && runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends xvfb xauth xterm x11-apps sway foot tesseract-ocr tesseract-ocr-eng fonts-dejavu-core
+          (cd ../headdesk && zig build)
       # canmcp's bus checks need vcan0; they are skipped without it
       - if: matrix.project == 'canmcp'
         run: sudo modprobe vcan && sudo ip link add dev vcan0 type vcan && sudo ip link set up vcan0 || echo "no vcan on this runner"

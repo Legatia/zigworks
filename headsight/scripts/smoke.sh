@@ -103,11 +103,15 @@ if [ "$(uname)" = Darwin ]; then
 fi
 
 if [ "$(uname)" = Linux ]; then
-    # Linux: the camera only; what needs macOS says so before touching a device.
-    expect 4 "only be captured on macOS" -- snap
-    expect 4 "only be captured on macOS" -- wait --change --window Terminal
-    expect 4 "only be captured on macOS" -- windows
-    expect 4 "text recognition only works on macOS" -- text --source camera
+    # Linux without a display: the screen says which variables it needs, before
+    # touching anything; without tesseract, text says to install it.
+    unset DISPLAY WAYLAND_DISPLAY HEADSIGHT_DESK
+    expect 4 "no display to capture: set DISPLAY" -- snap
+    expect 4 "no display to capture" -- wait --change --window Terminal
+    expect 4 "no display to capture" -- windows
+    export HEADSIGHT_TESSERACT=/nonexistent
+    expect 4 "tesseract, which is not installed" -- text --source camera
+    unset HEADSIGHT_TESSERACT
     expect 4 "no camera matches" -- snap --camera /dev/headsight-no-such-device
     expect 4 "macOS only" -- tree
     expect 4 "macOS only" -- act key Return

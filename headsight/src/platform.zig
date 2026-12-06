@@ -1,6 +1,7 @@
-//! Zig side of the capture layer: src/mac/capture.m on macOS, src/linux/capture.c
-//! (camera only) on Linux, both behind src/mac/capture.h. Elsewhere every
-//! function reports error.Unsupported.
+//! Zig side of the capture layer: src/mac/capture.m on macOS; on Linux
+//! src/linux/capture.c (the camera) and src/linux/screen.zig (the screen,
+//! windows and text), all behind src/mac/capture.h. Elsewhere every function
+//! reports error.Unsupported.
 const std = @import("std");
 const builtin = @import("builtin");
 const frame = @import("frame.zig");
@@ -11,18 +12,41 @@ const Frame = frame.Frame;
 const png = @import("png.zig");
 
 comptime {
-    // src/linux/capture.c calls hs_yuyv_to_bgra, exported from yuv.zig.
-    if (builtin.os.tag == .linux) _ = @import("yuv.zig");
+    // src/linux/capture.c calls hs_yuyv_to_bgra, exported from yuv.zig, and
+    // the screen functions exported from linux/screen.zig.
+    if (builtin.os.tag == .linux) {
+        _ = @import("yuv.zig");
+        _ = linux_screen;
+    }
 }
+const linux_screen = if (builtin.os.tag == .linux) @import("linux/screen.zig") else struct {};
 
 const is_mac = builtin.os.tag == .macos;
 const is_linux = builtin.os.tag == .linux;
 /// Some capture works here.
 pub const supported = is_mac or is_linux;
-/// The screen and windows (macOS only for now).
-pub const screen_supported = is_mac;
-/// Text recognition (Apple Vision; macOS only for now).
-pub const text_supported = is_mac;
+/// The screen and windows (on Linux: X11, wlroots Wayland, headdesk).
+pub const screen_supported = is_mac or is_linux;
+/// Text recognition (Apple Vision; tesseract on Linux).
+pub const text_supported = is_mac or is_linux;
+/// A captured window includes a title bar that changes with focus (macOS).
+pub const window_title_bar = is_mac;
+
+/// Why the screen can't be captured here, known before trying (Linux: no
+/// display set), or null.
+pub fn screenGap() ?[]const u8 {
+    return if (is_linux) linux_screen.gap() else null;
+}
+
+/// Why text can't be read here (Linux: no tesseract), or null.
+pub fn textGap() ?[]const u8 {
+    return if (is_linux) linux_screen.textGap() else null;
+}
+
+/// Linux: why the last screen access failed, or null.
+pub fn screenProblem() ?[]const u8 {
+    return if (is_linux) linux_screen.problem() else null;
+}
 
 pub const OK = 0;
 pub const TIMEOUT = 1;
@@ -213,7 +237,7 @@ test "png_roundtrip_size" {
 }
 
 test "ocr_synthetic" {
-    if (!text_supported) return error.SkipZigTest;
+    if (!is_mac) return error.SkipZigTest;
     const w: u32 = 1200;
     const h: u32 = 300;
     const raw = c.hs_test_render_text(ci(w), ci(h), "Export Done 42") orelse return error.TestUnexpectedResult;
