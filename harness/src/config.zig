@@ -25,7 +25,6 @@ pub const Config = struct {
     memory: Memory = .{},
     agents: Agents = .{},
     jobs: Jobs = .{},
-    errands: Errands = .{},
     browser: Browser = .{},
     media: Media = .{},
     apps: Apps = .{},
@@ -121,13 +120,6 @@ pub const Config = struct {
         /// Input tokens one helper may use, summed over its calls.
         tokens: u32 = 150000,
         answer_bytes: u32 = 4000,
-    };
-    /// A whole errand (errands.zig): how many people one may contact.
-    pub const Errands = struct {
-        /// Contacts one errand makes (`/errand N contacts K` raises one's).
-        contacts: u32 = 8,
-        /// Contacts all errands make in a day.
-        contacts_per_day: u32 = 6,
     };
     /// Jobs: `delegate`'s tasks for later (jobs.zig).
     pub const Jobs = struct {
@@ -463,6 +455,7 @@ const retired = [_]struct { section: []const u8, key: []const u8, why: []const u
     .{ .section = "memory", .key = "keeper_asks", .why = memory_why },
     .{ .section = "butler", .key = "evening", .why = "the evening is a workflow now: triggers.ini [evening-at]" },
     .{ .section = "butler", .key = "flight_status", .why = "no flight-status server exists; ask me and I'll read the airline's page" },
+    .{ .section = "errands", .key = "", .why = "whole errands are no longer built in; the errands skill carries one" },
 };
 
 /// What a line names when it is a setting harness no longer reads, and
@@ -2173,6 +2166,10 @@ test "a_retired_setting_says_its_own_reason" {
     // each reason once, in the order the settings come
     const c = try parse(a, "[butler]\nevening = 21:00\n[memory]\nauto = off\n[route]\nhide = x\n[money]\nscheduled = on\n");
     try t.expectEqualStrings("config.ini: [butler] evening, [memory] auto, [route], [money] are no longer used and can be removed (the evening is a workflow now: triggers.ini [evening-at]; private conversations go to [model] private_model; README: Memory; money tools are asked every time, with no caps or budgets).", unusedNote(a, &c));
+    // whole errands of before: the section, any key and any value, read past
+    const e = try parse(a, "[errands]\ncontacts = 12\ncontacts_per_day = lots\n");
+    try t.expectEqual(1, e.unused.len);
+    try t.expectEqualStrings("config.ini: [errands] is no longer used and can be removed (whole errands are no longer built in; the errands skill carries one).", unusedNote(a, &e));
 }
 
 test "workers_parse_and_one_without_a_command_is_refused" {

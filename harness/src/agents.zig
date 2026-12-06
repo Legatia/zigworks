@@ -290,6 +290,8 @@ fn readList(a: std.mem.Allocator, v: []const u8, diag: *Diag, line: usize, compt
     var it = std.mem.splitScalar(u8, v, ',');
     while (it.next()) |raw| {
         const item = std.mem.trim(u8, raw, " \t");
+        // a tool of before: the definition still loads, without it
+        if (what == .tools and retiredTool(item)) continue;
         const ok = switch (what) {
             .tools => knownTool(item),
             else => skillPattern(item),
@@ -301,6 +303,12 @@ fn readList(a: std.mem.Allocator, v: []const u8, diag: *Diag, line: usize, compt
         try out.append(a, item);
     }
     return out.items;
+}
+
+/// A built-in tool harness no longer has (`errand`: whole errands, now a
+/// skill): read past in `tools`, so a definition of before still loads.
+fn retiredTool(name: []const u8) bool {
+    return std.mem.eql(u8, name, "errand");
 }
 
 /// A tool a definition may name: `*`, a built-in tool, `server/tool` or
@@ -1115,6 +1123,22 @@ test "reads_only_holds_a_definition_to_a_servers_reads_and_lifting_it_widens" {
     try t.expectEqualStrings("reads_only: * → mail (no longer held to reads: every server not named now)", narrowed.widens[0]);
     const kept = try capped.clone(a);
     try t.expect(kept.readsOnly("mail"));
+}
+
+test "a_definition_naming_errand_still_loads" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var diag: Diag = .{};
+    // whole errands are a skill now: the tool's name is read past
+    const d = try parse(a, "fixer", "---\nname: fixer\ndescription: Finds a tradesperson.\ntools: search, errand, fetch\n---\nBody\n", &diag);
+    try t.expectEqual(2, d.tools.len);
+    try t.expectEqualStrings("search", d.tools[0]);
+    try t.expectEqualStrings("fetch", d.tools[1]);
+    const alone = try parse(a, "fixer", "---\nname: fixer\ndescription: Finds a tradesperson.\ntools: errand\n---\n", &diag);
+    try t.expectEqual(0, alone.tools.len);
+    // any other unknown tool still stops it
+    try t.expectError(error.BadDefinition, parse(a, "fixer", "---\nname: fixer\ndescription: Finds a tradesperson.\ntools: errands\n---\n", &diag));
 }
 
 test "a_definition_reads_every_key" {

@@ -848,7 +848,7 @@ fi
 
 # a home butler: init asks (here --butler says yes) and turns quiet hours on
 BH="$T/butler"
-check "init --butler turns quiet hours on and names /setup" 'HARNESS_HOME="$BH" "$H" init --butler >"$T/binit.out" 2>&1 && grep -qE "^quiet = 22:00-07:00 " "$BH/config.ini" && grep -qF "In the chat: /setup home" "$T/binit.out" && grep -qF "harness secret add ha " "$T/binit.out" && grep -qF "personality: alfie" "$BH/persona.md"'
+check "init --butler turns quiet hours on and names /setup" 'HARNESS_HOME="$BH" "$H" init --butler >"$T/binit.out" 2>&1 && grep -qE "^quiet = 22:00-07:00 " "$BH/config.ini" && grep -qF "In the chat: /setup home" "$T/binit.out" && grep -qF "harness secret add ha " "$T/binit.out" && grep -qF "personality: alfie" "$BH/persona.md" && grep -qF "name: errands" "$BH/skills/errands/SKILL.md"'
 
 # the butler, set up in chat against homemcp-sim and carcloud-sim: /setup
 # home through homemcp discover, every routine turned on and run against
@@ -1080,9 +1080,6 @@ url = $URL
 api = $URL
 EOF
 chmod 600 "$EH/config.ini"
-# the stand-in for callmcp and smsmcp with guests = ask: call_guest and sms_guest,
-# which mcp.ini does not list under money =
-printf '[trades]\ncommand = "%s" --mcp --trades guests\n' "$F" >"$EH/mcp.ini"
 HARNESS_HOME="$EH" "$H" run >"$T/erun.out" 2>&1 &
 RPID=$!
 wait_for "$T/erun.out" "running on" 15
@@ -1104,13 +1101,10 @@ reply "$(call_reply tu_p1 household '{"action":"parcel_track","text":"DPD 100012
 reply "$(text_reply 'I am tracking it.')"
 say "track my DPD parcel 1000123456789U"
 check "a parcel named in a message is tracked through the household tool" 'wait_for "$OUT" "I am tracking it." 10 && result $mn tu_p1 "Tracking your DPD parcel 1000123456789U" && grep -qF "\"number\":\"1000123456789U\",\"carrier\":\"dpd\"" "$EH/state/deliveries"'
-# a whole errand: stated once, kept on disk, cancelled by the owner
-say "/errand new find a plumber for the tap; max 300 PLN"
-check "/errand new keeps the errand with its limits" 'wait_for "$OUT" "Errand 1 started: find a plumber for the tap. Limits: at most 300 PLN." 10 && grep -qF "\"state\":\"finding\"" "$EH/state/errand-records/1"'
-check "an errand says that a number in no contact file is a guest, asked every time, when the servers list the guest tools" 'wait_for "$OUT" "A number that is in no contact file can be rung or texted as a guest (call_guest, sms_guest): you are asked every time, with the number." 10'
+# whole errands are a skill now: /errands says so and writes skills/errands/ once
+say "/errands"
+check "/errands says whole errands are a skill now and writes the errands skill" 'wait_for "$OUT" "Whole errands are no longer built in. Ask me in plain words: the errands skill finds, compares and books" 10 && grep -qF "name: errands" "$EH/skills/errands/SKILL.md" && [ ! -e "$EH/state/errand-records" ]'
 check "the stand-in lists the guest tools with the asked mark only when started with guests" 'printf "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n" | "$F" --mcp --trades guests | grep -q "\"name\":\"call_guest\".*requiresUserInteraction\":true.*\"name\":\"sms_guest\".*requiresUserInteraction\":true" && ! printf "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n" | "$F" --mcp --trades | grep -q "guest"'
-say "/errand 1 cancel"
-check "/errand N cancel ends it on disk" 'wait_for "$OUT" "Errand 1 cancelled: nothing more is contacted for it" 10 && grep -qF "\"state\":\"cancelled\"" "$EH/state/errand-records/1"'
 say "/upkeep add Boiler service every year"
 wait_for "$OUT" "Kept: Boiler service: yearly" 10
 reply "$(call_reply tu_u1 household '{"action":"upkeep_done","text":"Boiler service"}')"
@@ -1329,6 +1323,9 @@ printf 'abcdefabcdefabcdefabcdefabcdefabcdefabcd\n' >"$S/repos/acme/skills.commi
 check "skill add OWNER/REPO/PATH installs it from GitHub's archive, pinned" 'HARNESS_HOME="$HH" HARNESS_CODELOAD_URL="$URL/codeload" "$H" skill add acme/skills/skills/hello --yes >"$T/skill.out" 2>&1 && [ -f "$HH/skills/hello/SKILL.md" ] && grep -qF "acme/skills/skills/hello" "$HH/skills/.sources" && grep -qF "abcdefabcdefabcdefabcdefabcdefabcdefabcd" "$HH/skills/.sources"'
 check "skill list names each skill's source" 'HARNESS_HOME="$HH" "$H" skill list >"$T/skills.out" 2>&1 && grep -qF "hello  acme/skills/skills/hello, commit abcdefabcdef" "$T/skills.out"'
 check "skill rm removes the folder and its line" 'HARNESS_HOME="$HH" "$H" skill rm hello >/dev/null 2>&1 && [ ! -e "$HH/skills/hello" ] && ! grep -qF "acme/skills" "$HH/skills/.sources"'
+# the errands skill harness ships, added from a checkout's folder
+ESK=$(cd "$(dirname "$0")/../examples/butler/skills/errands" && { pwd -W 2>/dev/null || pwd; })
+check "skill add installs the shipped errands skill from the checkout" 'HARNESS_HOME="$HH" "$H" skill add "$ESK" --yes >"$T/skill-e.out" 2>&1 && grep -qF "name: errands" "$HH/skills/errands/SKILL.md"'
 # the prompt-injection demo, in check mode: what it shows is what CI checks
 sh "$(dirname "$0")/injection-demo.sh" --check "$H" "$F" >"$T/demo.tap" 2>&1
 demo_n=0

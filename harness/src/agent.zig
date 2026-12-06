@@ -18,7 +18,6 @@ const store_mod = @import("store.zig");
 const masks_mod = @import("masks.zig");
 const who_mod = @import("who.zig");
 const mail_mod = @import("mail.zig");
-const errands_mod = @import("errands.zig");
 const folders_mod = @import("folders.zig");
 const environments = @import("environments.zig");
 const skillsrc = @import("skillsrc.zig");
@@ -927,10 +926,6 @@ pub const Run = struct {
     conv: ?*Conversation = null,
     /// Where `delegate`'s tasks for later become jobs; null: not offered.
     jdesk: ?JobDesk = null,
-    /// The owner's errands (errands.zig): the `errand` tool, and what an
-    /// errand says of a contact tool's call. Only in turns of the owner's
-    /// own conversations.
-    errdesk: ?ErrandDesk = null,
     /// The household's lists, upkeep, medication reminders, parcels and
     /// away mode: the `household` tool. Set for turns in conversations,
     /// the owner's and members' (core.zig); null: not offered.
@@ -1126,15 +1121,13 @@ pub const Run = struct {
         // delegated runs answer the run that started them: they never
         // post, ask, save or move money (helpers since 0.3, the rest since)
         if (r.helper) switch (tool) {
-            .delegate, .job, .errand, .remember, .skill_save, .send, .ask_owner, .money, .web, .agent_save, .trigger, .workflow, .app_draft, .app_save, .env_save => return false,
+            .delegate, .job, .remember, .skill_save, .send, .ask_owner, .money, .web, .agent_save, .trigger, .workflow, .app_draft, .app_save, .env_save => return false,
             else => {},
         };
         switch (tool) {
             .delegate => if (r.model_cfg == null) return false,
             // only where jobs are given: a conversation's turns
             .job => if (r.jdesk == null) return false,
-            // only where the owner can answer, in their own conversation
-            .errand => if (r.errdesk == null or r.scheduled or r.asker == null or !std.mem.eql(u8, r.who.by, "owner")) return false,
             .mcp, .money => if (r.mcp.len == 0) return false,
             .skill, .skill_save => if (r.skills_dir.len == 0) return false,
             // where there is a log to read, in every run, as recall
@@ -1703,7 +1696,6 @@ pub fn toolDefs(r: *const Run, arena: std.mem.Allocator) ![]const model.ToolDef 
     if (r.allows(.web)) try out.append(arena, try web_mod.toolDef(arena, r.logins));
     if (r.allows(.delegate)) try out.append(arena, try delegateDef(r, arena));
     if (r.allows(.job)) try out.append(arena, job_def);
-    if (r.allows(.errand)) try out.append(arena, errand_def);
     for (skill_defs) |d| if (r.allows(gate.Tool.fromName(d.name).?)) try out.append(arena, d);
     if (r.allows(.snapshot)) try out.append(arena, snapshot_def);
     if (r.allows(.agent_save)) try out.append(arena, agent_save_def);
@@ -1868,6 +1860,13 @@ pub const Offer = struct {
     refused: ?[]const u8 = null,
 };
 
+/// Whether an MCP tool, by its own name, is one that reaches a number that
+/// is not a listed contact (callmcp's `call_guest`, smsmcp's `sms_guest`).
+/// harness asks about such a tool every time, whatever mcp.ini says.
+pub fn guestTool(tool: []const u8) bool {
+    return std.mem.eql(u8, tool, "call_guest") or std.mem.eql(u8, tool, "sms_guest");
+}
+
 /// The tools of a started server, as its mcp.ini section `cfg` says;
 /// `taken`: the tools of the servers before it. A name the model would see twice is offered once (the first), so
 /// one name always means one tool.
@@ -1889,7 +1888,7 @@ pub fn mcpTools(arena: std.mem.Allocator, s: *mcp.Server, cfg: mcp.ServerConfig,
         // a tool that reaches a number that is no listed contact (callmcp's
         // call_guest, smsmcp's sms_guest) is asked every time, whether or
         // not mcp.ini lists it: no grant and no allow rule lifts that
-        const guest = errands_mod.guestTool(tl.name);
+        const guest = guestTool(tl.name);
         if (guest) is_money = true;
         // so is one its own server marks as needing a person each time
         var marked = tl.asks and !is_money;
@@ -2808,7 +2807,6 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     if (tool == .app_draft) return appDraft(r, a, input_json);
     if (tool == .app_save) return appSave(r, a, input_json);
     if (tool == .ask_owner) return askOwnerTool(r, a, input_json);
-    if (tool == .errand) return errandTool(r, a, input_json);
     if (tool == .web) {
         // the tool asks the gate itself: for each host and login it uses
         const w = r.web orelse return .{ .text = "this tool is not available here", .is_error = true };
@@ -4261,22 +4259,6 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
             why = w;
         }
     };
-    // an open errand's contact (errands.zig): a cap refuses it, the
-    // owner's "Contact them" for that exact call answers its question;
-    // a deny, the money checks and dry run stand as they are
-    var errand_contact = false;
-    if ((tool == .mcp or tool == .money) and action != .deny and !r.helper) if (r.errdesk) |ed| switch (ed.bind(ed.ctx, a, r.conversation, arg)) {
-        .none => {},
-        .asked => errand_contact = true,
-        .refuse => |w| {
-            action = .deny;
-            why = w;
-        },
-        .permit => |p| if (action == .ask) {
-            action = .allow;
-            why = try std.fmt.allocPrint(a, "the owner's Contact them for errand {d} (item {d})", .{ p.errand, p.item });
-        },
-    };
     // what the gate line says when that is not the action (a question waiting in the inbox)
     var logged: ?@TypeOf(action) = null;
     if (action == .ask) ask: {
@@ -4376,7 +4358,6 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         if (action == .allow) if (wrote) |wr| r.written.?.clear(wr.upto);
     }
     try gateLine(r, name, @tagName(logged orelse action), why, arg, dir, env_logged);
-    if (action == .allow and (tool == .mcp or tool == .money) and !r.helper) if (r.errdesk) |ed| ed.allowed(ed.ctx, a, r.conversation, arg, errand_contact);
     return if (action == .allow) null else why;
 }
 
@@ -5035,72 +5016,6 @@ pub const AlwaysDesk = struct {
     /// Adds `line` to rules; null when it is in force, else why not.
     add: *const fn (ctx: *anyopaque, a: std.mem.Allocator, line: []const u8) ?[]const u8,
 };
-
-/// The owner's errands, as core.zig keeps them (errands.zig).
-pub const ErrandDesk = struct {
-    ctx: *anyopaque,
-    /// One action of the `errand` tool. It may answer with a question for
-    /// the owner; it is then called again with their answer.
-    act: *const fn (ctx: *anyopaque, a: std.mem.Allocator, conversation: []const u8, input_json: []const u8, answer: ?errands_mod.Answer) errands_mod.Said,
-    /// A call the gate does not refuse: whether it is an open errand's
-    /// contact (a cap refuses it; the owner's "Contact them" covers it).
-    bind: *const fn (ctx: *anyopaque, a: std.mem.Allocator, conversation: []const u8, arg: []const u8) errands_mod.Bound,
-    /// An errand's contact the gate allowed without a permit, and any
-    /// allowed call (a `cal_create` at a booking's time is its diary entry).
-    allowed: *const fn (ctx: *anyopaque, a: std.mem.Allocator, conversation: []const u8, arg: []const u8, contact: bool) void,
-};
-
-const errand_def: model.ToolDef = .{
-    .name = "errand",
-    .description = "One errand of the owner's carried from start to finish (find someone, contact a few, get offers, book one, the diary), kept on a page the owner reads with /errand N. do: start (what, and the owner's limits as they said them: by a day, max, currency, days, cheapest_under), candidate (name, and phone, mail, call or text: their name in the call or text tool's contacts; source; a candidate found by search has a phone in full international form and no such name: where call_guest or sms_guest exist they are reached with those, by number, and the owner is asked at every such call), propose (contacts: up to 4 of {candidate, tool, input}, each a whole first call of a call, text or mail tool: the owner approves them at once, and you then make exactly those calls; a call or text to a guest may be listed but is never covered), outcome (candidate, outcome: one line after a contact), offer (candidate, price, currency, when as 2026-12-08 10:00, note), choose (the owner picks, or their standing rule does; you never do), wait (minutes or until, for: a turn starts here then), book (when, note), paid (amount, note: a note only), done, give_up (why), show, list. It grants nothing: every call, text, mail, diary entry and payment is its own tool's call, asked as always. What a callee or a page says goes only into an offer's or an outcome's fields.",
-    .schema_json =
-    \\{"type":"object","properties":{"do":{"type":"string","enum":["start","candidate","propose","outcome","offer","choose","wait","book","paid","done","give_up","show","list"]},"errand":{"type":"integer","description":"The errand's number (not for start and list)."},"what":{"type":"string"},"by":{"type":"string","description":"start: the last day, 2026-12-10."},"max":{"type":"number"},"currency":{"type":"string"},"days":{"type":"string","description":"start: mon,tue or mon-fri."},"cheapest_under":{"type":"number","description":"start: only when the owner said to book the cheapest under this without asking."},"name":{"type":"string"},"phone":{"type":"string"},"mail":{"type":"string"},"call":{"type":"string"},"text":{"type":"string"},"source":{"type":"string"},"contacts":{"type":"array","items":{"type":"object","properties":{"candidate":{"type":"integer"},"tool":{"type":"string"},"input":{"type":"object"}},"required":["candidate","tool","input"]}},"candidate":{"type":"integer"},"outcome":{"type":"string"},"price":{"type":"number"},"when":{"type":"string"},"note":{"type":"string"},"minutes":{"type":"integer"},"until":{"type":"string"},"for":{"type":"string"},"amount":{"type":"number"},"why":{"type":"string"}},"required":["do"]}
-    ,
-};
-
-/// The `errand` tool: through the gate (its `start` is asked once the run
-/// read outside text), then the desk; a question the action has for the
-/// owner (Contact them, which offer) is asked here and its answer given
-/// back to the same action.
-fn errandTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output {
-    const desk = r.errdesk orelse return .{ .text = "errands are not offered in this run", .is_error = true };
-    const arg = errands_mod.gateArg(a, input_json) catch return .{ .text = "errand needs do: start, candidate, propose, outcome, offer, choose, wait, book, paid, done, give_up, show or list", .is_error = true };
-    if (r.isPrivate()) return .{ .text = "errands are not kept in a private conversation", .is_error = true };
-    if (try decideAndAsk(r, a, .errand, "errand", arg, "", r.now())) |why|
-        return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
-    var said = desk.act(desk.ctx, a, r.conversation, input_json, null);
-    if (said.ask) |question| ask: {
-        var ans: errands_mod.Answer = .{};
-        const asker = r.asker orelse break :ask;
-        if (question.len > max_question) {
-            said = .{ .text = "too long to ask the owner: propose fewer, or shorter, contacts", .is_error = true };
-            break :ask;
-        }
-        if (!(r.deadline_s > 0 and r.deadline_s * 1000 - util.nowMs(r.io) < 100)) {
-            const line = try outside_mod.line(a, try r.outside(a));
-            const got = asker.ask(asker.ctx, a, .{
-                .kind = .question,
-                .text = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ question, if (line.len > 0) "\n" else "", line }),
-                .outside = line,
-                .choices = said.choices,
-                .deadline_s = r.deadline_s,
-                .who = r.who,
-                .rid = r.rid,
-                .label = r.label,
-                .private = r.isPrivate(),
-                .stop = r.env.stop,
-            });
-            ans.item = got.item;
-            // only the owner's own press of a choice counts
-            if (got.answer == .answered) ans.choice = std.fmt.parseInt(u32, got.key, 10) catch 0;
-        }
-        said = desk.act(desk.ctx, a, r.conversation, input_json, ans);
-        if (said.ask != null) said = .{ .text = "no answer from the owner", .is_error = true };
-    }
-    if (said.notice) |text| if (r.notice) |n| n.say(n.ctx, text);
-    try r.logRun(.tool, false, .{ .tool = "errand", .arg = arg, .is_error = said.is_error, .output = said.text, .bytes = said.text.len });
-    return .{ .text = said.text, .is_error = said.is_error };
-}
 
 const job_def: model.ToolDef = .{
     .name = "job",
@@ -7101,6 +7016,32 @@ test "a_tool_its_server_marks_as_needing_a_person_is_asked_every_time" {
     try t.expectEqual(mcp.Field.none, offer.tools[0].amount);
     try t.expect(std.mem.indexOf(u8, offer.tools[0].def.description, "The owner approves every call.") != null);
     try t.expect(!offer.tools[1].money);
+}
+
+test "guest_tools_are_money_class" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try t.expect(guestTool("call_guest") and guestTool("sms_guest"));
+    try t.expect(!guestTool("call_start") and !guestTool("sms_send") and !guestTool("guest"));
+    // only the tool list is read; the server marks none of them
+    var srv: mcp.Server = undefined;
+    srv.name = "phone";
+    srv.tool_list = try a.dupe(mcp.Tool, &.{
+        .{ .server = "phone", .name = "call_guest", .description = "Phones a number.", .schema_json = "{}" },
+        .{ .server = "phone", .name = "sms_guest", .description = "Texts a number.", .schema_json = "{}", .read_only = true },
+        .{ .server = "phone", .name = "call_log", .description = "The calls made.", .schema_json = "{}" },
+    });
+    // mcp.ini lists none of them under money =, and calls them reads
+    const cfgs = try mcp.parseConfig(a, "[phone]\ncommand = x\nreads = call_*, sms_*\n");
+    const offer = try mcpTools(a, &srv, cfgs[0], &.{});
+    try t.expectEqual(3, offer.tools.len);
+    for (offer.tools[0..2]) |m| {
+        try t.expect(m.money and !m.read);
+        try t.expectEqual(mcp.Field.none, m.amount);
+        try t.expect(std.mem.indexOf(u8, m.def.description, "(A guest: the owner approves every call, with the number shown.)") != null);
+    }
+    try t.expect(!offer.tools[2].money);
 }
 
 test "private_turns_are_left_out_of_summaries" {

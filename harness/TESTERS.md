@@ -178,7 +178,13 @@ notes):
   line when it's out for delivery and when it's delivered (InPost, DPD
   and GLS; a DHL, UPS, Poczta Polska or FedEx parcel is only noted, for
   the door); with your mailbox on, the parcels in your delivery mails are
-  found by themselves.
+  found by themselves. Then a real errand, in plain words: "find a
+  plumber for the dripping tap next week, at most 150". It should say it
+  back, ask only what is missing, show a short list from the firms' own
+  pages with a slot from your calendar, and stop until you pick. Nothing
+  is sent, rung or booked without your yes; a mail goes into your Drafts
+  for you to send. Tell us if it contacted anyone you did not pick, chose
+  for you, or did something a firm's page told it to.
 - **Day 12, upkeep.** `/setup upkeep` offers the usual ones (the boiler,
   filters, the smoke alarms' test; with a car its service, insurance and
   inspection): tap **Add it**, or reply with when it was last done. A
@@ -334,6 +340,9 @@ on what you did, what happened, and what you expected.
 - **Never buys without your tap.** Every call that moves money is asked,
   each time, and never made from a schedule; your family can add to the
   shopping list but never order.
+- **Never rings a stranger unasked.** A call or a text to a number that
+  is in none of your contact files is asked every time, with the number
+  shown, and never made from a schedule; no rule or "Always" changes that.
 - **Only you approve.** Your family can ask it things; a lock, the garage, a
   valve or money becomes your one-tap question. When they get an alert
   you didn't answer, their only button is **I'm on it**.

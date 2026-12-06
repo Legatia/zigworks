@@ -1,5 +1,6 @@
 //! `harness-fake --mcp --trades`: the stand-in for callmcp, smsmcp,
-//! mailmcp and calmcp in the tests of a whole errand (errands.zig). Its
+//! mailmcp and calmcp in the tests of contact tools as money tools and of
+//! a guest's call (core.zig). Its
 //! tools take the fields the real ones take and reach nobody:
 //! `call_start`, `call_say`, `call_end`, `sms_send`, `sms_guarded` and
 //! `cal_create`; started as `--mcp --trades mail` it has `mail_send`

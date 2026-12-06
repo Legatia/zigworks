@@ -81,10 +81,6 @@ pub const Tool = enum {
     /// `delegate`'s `later`: `list`, `show N`, `answer N` (a worker's
     /// question), `stop N`. Offered only where jobs are.
     job,
-    /// The errand tool (errands.zig): `start …` (asked once the run read
-    /// outside text), `candidate N`, `offer N`, `choose N` and the rest.
-    /// It writes an errand's record and grants nothing.
-    errand,
     /// The household's lists, upkeep, medication reminders, parcels and
     /// away mode (housetool.zig): `ACTION [LIST or what it names]`. Reads
     /// and the owner's changes are allowed; a medicine's change (it writes
@@ -177,9 +173,7 @@ fn keepsText(tool: Tool, arg: []const u8) bool {
         const do = firstWord(arg);
         return std.mem.eql(u8, do, "answer") or std.mem.eql(u8, do, "tell");
     }
-    // outside text never starts an errand by itself
-    if (tool == .errand) return std.mem.eql(u8, firstWord(arg), "start");
-    // nor changes the household's lists, upkeep, parcels or away mode
+    // outside text never changes the household's lists, upkeep, parcels or away mode
     if (tool == .household) return !housetool.isRead(firstWord(arg));
     return false;
 }

@@ -52,7 +52,7 @@ pub fn main(init: std.process.Init) u8 {
     if (args.len == 3 and std.mem.eql(u8, args[1], "--mcp") and std.mem.eql(u8, args[2], "--tesla")) return fake_mcp.runTesla(io, init.gpa, init.environ_map);
     // a shop's server, for the money tests (fake_shop.zig)
     if (args.len == 3 and std.mem.eql(u8, args[1], "--mcp") and std.mem.eql(u8, args[2], "--shop")) return fake_shop.run(io, init.gpa);
-    // calls, texts, mail and the calendar, for a whole errand (fake_trades.zig)
+    // calls, texts, mail and the calendar, for the money and guest-call tests (fake_trades.zig)
     if (args.len >= 3 and std.mem.eql(u8, args[1], "--mcp") and std.mem.eql(u8, args[2], "--trades")) return fake_trades.run(io, init.gpa, if (args.len == 4 and std.mem.eql(u8, args[3], "mail")) .mail else if (args.len == 4 and std.mem.eql(u8, args[3], "guests")) .guests else .trades);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--mcp")) return fake_mcp.runWork(io, init.gpa, init.environ_map, args[2]);
     // calmcp's, for /setup calendar: discover URL USER, check FILE (a calendar file)

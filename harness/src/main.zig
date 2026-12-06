@@ -606,11 +606,7 @@ fn initCmd(app: *App, args: []const []const u8) !Exit {
         const text = Io.Dir.cwd().readFileAlloc(app.io, p.config, app.arena, .limited(1 << 20)) catch "";
         const on = try butlerConfig(app.arena, text);
         if (!std.mem.eql(u8, on, text)) try util.writeReplace(app.io, p.config, on);
-        // the butler's manner: persona.md, unless the owner has one
-        if (Io.Dir.cwd().createFile(app.io, p.persona, .{ .exclusive = true, .permissions = util.private_file })) |f| {
-            defer f.close(app.io);
-            try f.writeStreamingAll(app.io, butler_persona);
-        } else |e| if (e != error.PathAlreadyExists) return e;
+        try butlerFiles(app.io, app.arena, p);
     }
     // the desk app finds harness on a fixed port
     initPort(app) catch |e| complain("note: [apps] port was not written: {s}", .{@errorName(e)});
@@ -751,6 +747,17 @@ fn isYes(answer: []const u8) bool {
 /// persona.md as `init --butler` writes it (when there is none).
 const butler_persona = "---\npersonality: alfie\n---\n";
 
+/// What `init --butler` adds beside config.ini, each only where the owner
+/// has none: the butler's manner (persona.md) and the errands skill
+/// (skills/errands/SKILL.md).
+fn butlerFiles(io: Io, a: std.mem.Allocator, p: core_mod.Paths) !void {
+    if (Io.Dir.cwd().createFile(io, p.persona, .{ .exclusive = true, .permissions = util.private_file })) |f| {
+        defer f.close(io);
+        try f.writeStreamingAll(io, butler_persona);
+    } else |e| if (e != error.PathAlreadyExists) return e;
+    _ = try core_mod.addErrandsSkill(io, a, p.skills);
+}
+
 /// config.ini with quiet hours on (22:00-07:00), as a home butler's are:
 /// init's commented line turned on; a file that says otherwise is left.
 fn butlerConfig(a: std.mem.Allocator, text: []const u8) ![]const u8 {
@@ -842,7 +849,7 @@ fn initText(a: std.mem.Allocator, home: []const u8, butler_on: bool, asked: bool
     if (butler_on) try steps.append(a, "In the chat: /setup home, then /setup car if your car is on Smartcar.") else try steps.append(a, "harness secret add search       (optional: Brave Search API key)");
     var o: std.ArrayList(u8) = .empty;
     try o.print(a, "Data folder: {s}\n", .{home});
-    if (butler_on) try o.appendSlice(a, "A home butler: quiet hours are on, 22:00-07:00 (config.ini, [butler]).\npersona.md: the butler's manner (/persona changes it).\n");
+    if (butler_on) try o.appendSlice(a, "A home butler: quiet hours are on, 22:00-07:00 (config.ini, [butler]).\npersona.md: the butler's manner (/persona changes it).\nskills/errands/: the errands skill (find, compare and book; it asks before contacting anyone).\n");
     try o.appendSlice(a, "Next:\n");
     for (steps.items, 1..) |s, i| try o.print(a, "  {d}. {s}\n", .{ i, s });
     try o.appendSlice(a,
@@ -3793,13 +3800,37 @@ test "init_asks_whether_this_is_a_home_butler" {
         try t.expect(std.mem.indexOf(u8, text[phone..], "harness secret add telegram") != null);
         try t.expect(std.mem.indexOf(u8, text[0..phone], "telegram") == null);
     }
-    // the butler's manner: persona.md
+    // the butler's manner: persona.md; the errands skill
     try t.expectEqualStrings("---\npersonality: alfie\n---\n", butler_persona);
     try t.expect(std.mem.indexOf(u8, said, "persona.md: the butler's manner (/persona changes it).") != null);
+    try t.expect(std.mem.indexOf(u8, said, "skills/errands/: the errands skill (find, compare and book; it asks before contacting anyone).") != null);
+    try t.expect(std.mem.indexOf(u8, plain, "skills/errands/") == null);
     // --butler, and nothing else
     try t.expect(badArgs(&.{ "init", "--butler" }) == null);
     try t.expect(badArgs(&.{ "init", "x" }) != null);
     try t.expect(badArgs(&.{ "init", "--butler", "x" }) != null);
+}
+
+test "init_butler_writes_the_persona_and_the_errands_skill_once" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try tmp.dir.createDirPath(t.io, "home");
+    const home = try tmp.dir.realPathFileAlloc(t.io, "home", a);
+    try core_mod.initHome(t.io, a, home);
+    const p = try core_mod.Paths.init(a, home);
+    try butlerFiles(t.io, a, p);
+    const skill = try std.fs.path.join(a, &.{ p.skills, "errands", "SKILL.md" });
+    try t.expectEqualStrings(butler_persona, try Io.Dir.cwd().readFileAlloc(t.io, p.persona, a, .unlimited));
+    try t.expectEqualStrings(@import("butler.zig").errands_skill, try Io.Dir.cwd().readFileAlloc(t.io, skill, a, .unlimited));
+    // a second init, after the owner changed both: neither is written over
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.persona, .data = "mine" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = skill, .data = "my errands" });
+    try butlerFiles(t.io, a, p);
+    try t.expectEqualStrings("mine", try Io.Dir.cwd().readFileAlloc(t.io, p.persona, a, .unlimited));
+    try t.expectEqualStrings("my errands", try Io.Dir.cwd().readFileAlloc(t.io, skill, a, .unlimited));
 }
 
 test "init_names_the_provider_its_models_and_where_the_key_comes_from" {
@@ -4189,7 +4220,6 @@ test {
     _ = @import("housetool.zig");
     _ = @import("reminders.zig");
     _ = @import("deliveries.zig");
-    _ = @import("errands.zig");
     _ = @import("upkeep.zig");
     _ = @import("taskfiles.zig");
     _ = @import("yaml.zig");
