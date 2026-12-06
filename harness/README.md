@@ -4691,9 +4691,43 @@ file; no links, absolute paths or `..`. A skill over them is listed and
 the rest of a repo still installs. A download stops past 50 MB. Fetching is
 your command, not the agent's: https only (plain http only to this
 machine). An installed skill's scripts run only through `shell`, which
-the gate decides. A skill you installed marks nothing, as your workspace
-files don't: what its text asks for is asked, or refused in a run nobody
-watches, as any call (injection case 32).
+the gate decides. A skill you installed marks the run as outside text
+when it is loaded (questions name its source); one you or the agent
+wrote marks nothing. What its text asks for is asked, or refused in a
+run nobody watches, as any call (injection case 32).
+
+## Planners
+
+[planmcp](../planmcp/README.md) is an MCP server for planning trips and
+days: public transport with live delays (Transitous), walking, cycling
+and driving times (OSRM), sights, offices and their opening hours
+(OpenStreetMap), travel guides (Wikivoyage, Wikipedia), the weather
+(Open-Meteo) and public holidays (Nager.Date), all free services with no
+key or account. Its tools only read. Add it to mcp.ini as `[plan]` with
+`reads = hints`, never with `own = yes`: its answers are other people's
+data, and it sends your place names and dates to those services.
+
+Its skills (`harness skill add PATH/planmcp/skills`) plan a trip, an
+outing, a week of meals, an errand at an office and a visitor's
+arrival, and set up a commute watch: a workflow
+(`examples/butler/workflows/commute.wf`) that checks your usual
+connection each weekday morning with no model call and writes only when
+it is late, cancelled or not running, or when the check failed.
+Bookings, purchases, messages to others and calendar entries stay
+yours: the skills only propose them, and harness asks unless you
+allowed that tool.
+
+The planner skills mark a run as outside text when they are loaded, so
+planmcp's reads ask after them. To let them run unasked in your own runs
+only, add to rules:
+
+    [owner]
+    allow mcp plan/*
+    [all]
+
+and send /reload. Then, in your own runs, words a page or a mail put in
+the run can reach these services through planmcp without a question.
+Still never `own = yes`.
 
 ## Coming from Hermes
 

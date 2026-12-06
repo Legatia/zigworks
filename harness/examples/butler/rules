@@ -46,6 +46,12 @@ allow mcp home/home_set {"action":"temperature","device":"<thermostat>","value":
 allow mcp calendar/cal_agenda *
 [all]
 
+# the commute (planmcp, by hand): its morning check reads the timetable
+# with planmcp's commute_check, and nothing else
+[workflow:commute/check]
+allow mcp plan/commute_check *
+[all]
+
 # the calendar: reading it needs no question; its changes (cal_create,
 # cal_move, cal_cancel, cal_reply) are money tools in mcp.ini, asked every
 # time, and calmcp's file says in which calendars they may be made

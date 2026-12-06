@@ -31,6 +31,7 @@ your devices and times, shows each file, and writes it only when you tap
 | Flights | a travel mail pushed by mailmcp (`mail://mine/new`) | an agent step reads it; a flight's time offered for the calendar with calmcp's `cal_create` (`title`, `start`, `end`, `place`), asked every time |
 | Invitations | an invitation mail pushed by mailmcp | the same, for the event it invites you to |
 | Trips | harness itself (`harness:trips`), the evening before a trip | when to leave, the weather there (an agent step with search, when it is set) and what to pack; trips themselves (`state/trips/`, /trips, check-in, the airport's leave-by) are harness's own |
+| Commute | on weekday mornings at a set time (`[commute-check]`); added by hand, `/setup` doesn't offer it yet | planmcp's `commute_check` reads your usual connection (no model call); a line only when it is late, cancelled or not running, with the next way to go, or when the check failed |
 
 ## What they never do
 
@@ -87,6 +88,15 @@ your devices and times, shows each file, and writes it only when you tap
   changes (`cal_create`, `cal_move`, `cal_cancel`, `cal_reply`) are money
   tools: asked every time, never given to helpers, never run unattended.
 - `files.zig`: how harness carries them (built in).
+- The commute's files are for [planmcp](../../../planmcp/README.md) and
+  are added by hand: `workflows/commute.wf`, the `[commute-check]`
+  section of `triggers.ini`, the commute's group of `rules` and the
+  `[plan]` section of `mcp.ini`. Add the trigger before the workflow
+  (the workflow is checked against it). Fill in `<commute from>` and
+  `<commute to>` (stop names, or stop ids from planmcp's `find_place`),
+  `<commute depart>` (07:42), `<commute line>` (SKA1, or empty for any
+  line), `<commute at>` (07:10; in quiet hours its line comes without a
+  sound) and `<planmcp>`, then send /reload.
 
 ## By hand
 
