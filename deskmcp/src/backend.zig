@@ -1,0 +1,198 @@
+//! The command lines deskmcp runs for each backend, and the seam that runs
+//! them. headdesk's words are the common language:
+//!
+//!   headdesk  headdesk CMD NAME ARGS...
+//!   vm        limactl shell --workdir / VM -- headdesk CMD NAME ARGS...
+//!   mac       headsight CMD ARGS...   (acting commands as `act CMD`)
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+const config = @import("config.zig");
+
+/// What a command did. `code` is its exit code; `failed` says why it did
+/// not run to an end (not found, too slow), and then `code` is 255.
+pub const Ran = struct {
+    code: u8,
+    out: []const u8 = "",
+    err: []const u8 = "",
+    failed: ?[]const u8 = null,
+
+    pub fn ok(r: Ran) bool {
+        return r.failed == null and r.code == 0;
+    }
+
+    /// What went wrong, in the program's own words, without its name in
+    /// front: stderr, else stdout.
+    pub fn why(r: Ran) []const u8 {
+        if (r.failed) |f| return f;
+        var t = std.mem.trim(u8, r.err, " \r\n\t");
+        if (t.len == 0) t = std.mem.trim(u8, r.out, " \r\n\t");
+        for ([_][]const u8{ "headdesk: ", "headsight: " }) |p| {
+            if (std.mem.startsWith(u8, t, p)) t = t[p.len..];
+        }
+        if (t.len > 1500) t = t[0..1500];
+        return if (t.len == 0) "it gave no reason" else t;
+    }
+};
+
+/// Runs a command line. The real one starts a process; tests have their own.
+pub const Runner = struct {
+    ctx: *anyopaque,
+    runFn: *const fn (ctx: *anyopaque, a: Allocator, words: []const []const u8, timeout_ms: u32) Allocator.Error!Ran,
+
+    pub fn run(r: Runner, a: Allocator, words: []const []const u8, timeout_ms: u32) Allocator.Error!Ran {
+        return r.runFn(r.ctx, a, words, timeout_ms);
+    }
+};
+
+/// A picture is at most this many bytes.
+pub const max_bytes = 16 << 20;
+
+pub const Process = struct {
+    io: Io,
+
+    pub fn runner(p: *Process) Runner {
+        return .{ .ctx = p, .runFn = runFn };
+    }
+
+    fn runFn(ctx: *anyopaque, a: Allocator, words: []const []const u8, timeout_ms: u32) Allocator.Error!Ran {
+        const p: *Process = @ptrCast(@alignCast(ctx));
+        const r = std.process.run(a, p.io, .{
+            .argv = words,
+            .stdout_limit = .limited(max_bytes),
+            .stderr_limit = .limited(256 << 10),
+            .timeout = .{ .duration = .{ .raw = .fromMilliseconds(timeout_ms), .clock = .awake } },
+        }) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.Timeout => .{ .code = 255, .failed = try std.fmt.allocPrint(a, "it did not answer within {d} s and was stopped", .{timeout_ms / 1000}) },
+            error.StreamTooLong => .{ .code = 255, .failed = "it wrote more than 16 MB" },
+            error.FileNotFound => .{ .code = 255, .failed = try std.fmt.allocPrint(a, "the program {s} is not there", .{std.fs.path.basename(words[0])}) },
+            else => .{ .code = 255, .failed = try std.fmt.allocPrint(a, "{s} could not be run ({s})", .{ std.fs.path.basename(words[0]), @errorName(e) }) },
+        };
+        return switch (r.term) {
+            .exited => |c| .{ .code = c, .out = r.stdout, .err = r.stderr },
+            else => .{ .code = 255, .out = r.stdout, .err = r.stderr, .failed = "it was ended by a signal" },
+        };
+    }
+};
+
+/// headdesk's commands that headsight has under `act`.
+fn isAct(cmd: []const u8) bool {
+    for ([_][]const u8{ "click", "move", "scroll", "key", "type", "press", "fill", "focus" }) |c| if (std.mem.eql(u8, c, cmd)) return true;
+    return false;
+}
+
+/// The words before headdesk's own: `limactl shell ... --` for a VM.
+fn prefix(a: Allocator, cfg: *const config.Config, d: *const config.Desk, out: *std.ArrayList([]const u8)) !void {
+    if (d.backend != .vm) return;
+    try out.appendSlice(a, &.{ if (cfg.limactl.len > 0) cfg.limactl else "limactl", "shell", "--workdir", "/", d.vm, "--" });
+}
+
+/// `CMD` on desktop `d`, with `rest` after the desktop's name.
+pub fn argv(a: Allocator, cfg: *const config.Config, d: *const config.Desk, cmd: []const u8, rest: []const []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    try prefix(a, cfg, d, &out);
+    try out.append(a, d.prog());
+    if (d.backend == .mac) {
+        if (isAct(cmd)) try out.append(a, "act");
+        try out.append(a, cmd);
+    } else try out.appendSlice(a, &.{ cmd, d.name });
+    try out.appendSlice(a, rest);
+    return out.items;
+}
+
+/// `headdesk box SUB BOX` (headdesk and vm only).
+pub fn boxArgv(a: Allocator, cfg: *const config.Config, d: *const config.Desk, sub: []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    try prefix(a, cfg, d, &out);
+    try out.appendSlice(a, &.{ d.prog(), "box", sub, d.boxName() });
+    return out.items;
+}
+
+/// A command with no desktop: `headdesk check`, `headsight check`, `version`.
+pub fn plainArgv(a: Allocator, cfg: *const config.Config, d: *const config.Desk, cmd: []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    try prefix(a, cfg, d, &out);
+    try out.appendSlice(a, &.{ d.prog(), cmd });
+    return out.items;
+}
+
+/// `headdesk start NAME ...`: frozen, in a box, under dbus-run-session, as
+/// the file says.
+pub fn startArgv(a: Allocator, cfg: *const config.Config, d: *const config.Desk) ![]const []const u8 {
+    var rest: std.ArrayList([]const u8) = .empty;
+    try rest.appendSlice(a, &.{ "--size", try std.fmt.allocPrint(a, "{d}x{d}", .{ d.width, d.height }) });
+    if (d.frozen) try rest.append(a, "--frozen");
+    if (d.sandbox) {
+        try rest.appendSlice(a, &.{ "--sandbox", "--box", d.boxName() });
+        if (!d.network) try rest.append(a, "--no-network");
+    }
+    try rest.append(a, "--");
+    if (d.names) try rest.appendSlice(a, &.{ "dbus-run-session", "--" });
+    try rest.appendSlice(a, d.app);
+    return argv(a, cfg, d, "start", rest.items);
+}
+
+/// The script that takes a picture inside the VM and writes it to
+/// standard output: $1 headdesk, $2 the desktop, $3 the window or "".
+pub const vm_shot_script =
+    \\p=$(mktemp /tmp/deskmcp-shot.XXXXXX) || exit 2
+    \\if [ -n "$3" ]; then "$1" shot "$2" "$p" --window "$3" >/dev/null; else "$1" shot "$2" "$p" >/dev/null; fi
+    \\r=$?
+    \\[ $r -eq 0 ] && cat "$p"
+    \\rm -f "$p"
+    \\exit $r
+;
+
+/// A picture of the desktop (or of one window), written to `file`, or for
+/// a VM to standard output (`file` unused).
+pub fn shotArgv(a: Allocator, cfg: *const config.Config, d: *const config.Desk, window: ?u32, file: []const u8) ![]const []const u8 {
+    const w: []const u8 = if (window) |n| try std.fmt.allocPrint(a, "{d}", .{n}) else "";
+    if (d.backend == .vm) {
+        var out: std.ArrayList([]const u8) = .empty;
+        try prefix(a, cfg, d, &out);
+        try out.appendSlice(a, &.{ "sh", "-c", vm_shot_script, "deskmcp", d.prog(), d.name, w });
+        return out.items;
+    }
+    if (window != null) return argv(a, cfg, d, "shot", &.{ file, "--window", w });
+    return argv(a, cfg, d, "shot", &.{file});
+}
+
+const testing = std.testing;
+
+test "each_backend_says_the_same_words_its_own_way" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var dg: config.Diag = .{};
+    const cfg = try config.parse(a, config.example, &dg);
+    const gtk = cfg.desk("gtk").?;
+    const work = cfg.desk("work").?;
+    const mine = cfg.desk("mine").?;
+    const j = struct {
+        fn f(al: Allocator, v: []const []const u8) ![]const u8 {
+            return std.mem.join(al, " ", v);
+        }
+    }.f;
+    try testing.expectEqualStrings("headdesk click gtk 10 20", try j(a, try argv(a, &cfg, gtk, "click", &.{ "10", "20" })));
+    try testing.expectEqualStrings("limactl shell --workdir / zigtest -- /opt/headdesk/bin/headdesk find work OK --role button", try j(a, try argv(a, &cfg, work, "find", &.{ "OK", "--role", "button" })));
+    try testing.expectEqualStrings("headsight act click --name OK", try j(a, try argv(a, &cfg, mine, "click", &.{ "--name", "OK" })));
+    try testing.expectEqualStrings("headsight tree --max 1500", try j(a, try argv(a, &cfg, mine, "tree", &.{ "--max", "1500" })));
+    try testing.expectEqualStrings("headsight hash", try j(a, try argv(a, &cfg, mine, "hash", &.{})));
+    try testing.expectEqualStrings("headdesk box diff gtk", try j(a, try boxArgv(a, &cfg, gtk, "diff")));
+    try testing.expectEqualStrings("headdesk start gtk --size 1024x700 --frozen --sandbox --box gtk -- dbus-run-session -- env GSK_RENDERER=cairo gtk4-widget-factory", try j(a, try startArgv(a, &cfg, gtk)));
+    try testing.expectEqualStrings("limactl shell --workdir / zigtest -- /opt/headdesk/bin/headdesk start work --size 1280x800 --frozen --sandbox --box work --no-network -- dbus-run-session -- xterm", try j(a, try startArgv(a, &cfg, work)));
+    try testing.expectEqualStrings("headdesk shot gtk /d/f.png --window 2", try j(a, try shotArgv(a, &cfg, gtk, 2, "/d/f.png")));
+    try testing.expectEqualStrings("headsight shot /d/f.png", try j(a, try shotArgv(a, &cfg, mine, null, "/d/f.png")));
+    const vm = try shotArgv(a, &cfg, work, null, "");
+    try testing.expectEqualStrings("sh", vm[6]);
+    try testing.expectEqualStrings("work", vm[vm.len - 2]);
+    try testing.expectEqualStrings("", vm[vm.len - 1]);
+}
+
+test "a_failure_is_said_in_the_program's_own_words" {
+    try testing.expectEqualStrings("no desktop named x (see `headdesk list`)", (Ran{ .code = 4, .err = "headdesk: no desktop named x (see `headdesk list`)\n" }).why());
+    try testing.expectEqualStrings("nothing is called that", (Ran{ .code = 1, .out = "nothing is called that\n" }).why());
+    try testing.expectEqualStrings("too slow", (Ran{ .code = 255, .failed = "too slow" }).why());
+    try testing.expect((Ran{ .code = 0 }).ok());
+}

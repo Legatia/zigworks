@@ -1,0 +1,102 @@
+#!/bin/sh
+# A stand-in for headdesk, headsight and limactl, for scripts/smoke.sh. It
+# answers in their words from a little state in $STANDIN (a folder): a
+# number that grows with every input (the hash and the picture's shade come
+# from it), whether the desktop runs, and every command line it was given
+# (calls.txt). Its pictures are deskmcp's own test frames ($DESKMCP).
+# Usage: standin.sh headdesk|headsight|limactl ARGS...
+set -u
+S=$STANDIN
+AS=$1
+shift
+echo "$AS $*" >>"$S/calls.txt"
+
+if [ "$AS" = limactl ]; then
+	# limactl shell --workdir / VM -- PROGRAM ARGS...
+	[ "$1" = list ] && { [ "$4" = testvm ] && echo Running; exit 0; }
+	while [ "$1" != -- ]; do shift; done
+	shift
+	exec "$@"
+fi
+
+state() { cat "$S/state" 2>/dev/null || echo 1; }
+bump() { echo $(($(state) + 1)) >"$S/state"; }
+cmd=$1
+shift
+if [ "$AS" = headsight ] && [ "$cmd" = act ]; then
+	cmd=$1
+	shift
+fi
+case "$cmd" in
+version) echo "$AS 0.1.0"; exit 0 ;;
+check) [ "$AS" = headdesk ] && echo "sandbox yes" || printf 'host app="Terminal"\naccessibility yes: on\nscreen-recording yes: on\nscreen unlocked: yes\n'; exit 0 ;;
+box)
+	case "$1" in
+	diff) printf 'added   /root/note.txt\n1 changed in box %s\n' "$2" ;;
+	reset) : >"$S/box-reset" ;;
+	esac
+	exit 0
+	;;
+esac
+if [ "$AS" = headdesk ]; then
+	name=$1
+	shift
+	if [ "$cmd" = start ]; then
+		: >"$S/running"
+		echo "started $name pid=1 size=640x400 box=$name"
+		exit 0
+	fi
+	if [ ! -e "$S/running" ]; then
+		echo "headdesk: no desktop named $name (see \`headdesk list\`)" >&2
+		exit 4
+	fi
+fi
+
+tree() {
+	cat <<'TREE'
+app "demo"
+  application "Demo" at=0,0 size=640x400 window=1
+    push button "Pay now" at=10,10 size=100x30 window=1
+      label "Pay now" at=20,15 size=60x20 window=1
+    push button "Open" at=200,10 size=100x30 window=1
+    text box "Name" at=10,100 size=300x30 window=1 focused editable
+TREE
+	[ -e "$S/saved" ] && echo '    label "Saved" at=10,200 size=60x20 window=1'
+	return 0
+}
+
+case "$cmd" in
+status) echo "demo size=640x400 windows=1" ;;
+kill) rm -f "$S/running" ;;
+windows)
+	if [ "$AS" = headsight ]; then echo 'id=7 app="Demo" title="Demo" size=640x400 at=0,0'; else
+		echo 'window 1 toplevel at=0,0 size=640x400 keyboard app=demo title="Demo"'
+	fi
+	;;
+hash) printf '%016x\n' $(($(state) * 7919)) ;;
+shot)
+	"$DESKMCP" test-frame 640x400 $(($(state) % 200)) >"$1" || exit 2
+	echo "shot file=$1 size=640x400 bytes=1"
+	;;
+step) echo "frames=1 quiet=yes" ;;
+wait | record | focus | move | scroll | key | type) [ "$cmd" = wait ] || [ "$cmd" = record ] || bump ;;
+tree) tree ;;
+find)
+	found=$(tree | grep -v '^app ' | grep -v '^ *label "Pay now"' | grep -v application | grep -i "\"[^\"]*$1[^\"]*\"" | sed 's/^ *//')
+	if [ -z "$found" ]; then
+		echo "nothing is called that"
+		exit 1
+	fi
+	echo "$found" | sed 's/^/click=50,25 /'
+	;;
+click)
+	bump
+	# a click on Open saves, after a while (two looks later)
+	[ "${2:-}" = Open ] && : >"$S/saved"
+	echo "at=50,25 window=1"
+	;;
+press) bump; echo "pressed push button \"$1\"" ;;
+fill) bump; echo "filled text box \"$1\"" ;;
+*) echo "$AS: unknown command: $cmd" >&2; exit 2 ;;
+esac
+exit 0
