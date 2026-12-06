@@ -17,12 +17,14 @@ pub const version = "0.1.0";
 const usage =
     \\usage: headdesk <command> [options]
     \\
-    \\  start NAME [--size WxH] [--cwd DIR] [--layout L] [--frozen] [--sandbox ...] -- CMD...
+    \\  start NAME [--size WxH] [--cwd DIR] [--layout L] [--frozen] [--x11] [--sandbox ...] -- CMD...
     \\                        a new desktop with CMD running in it
     \\      --layout L        the keyboard apps get: an XKB layout name (us, de,
     \\                        fr, si, de(nodeadkeys), ...); default us
     \\      --frozen          frozen from the start: the apps draw once and
     \\                        then only when stepped
+    \\      --x11             X11 apps too: starts Xwayland first and gives
+    \\                        every program DISPLAY
     \\      --sandbox         the apps run in a box: they read the system but
     \\                        what they write stays in the box, their home is
     \\                        empty, and they see none of your files
@@ -32,7 +34,9 @@ const usage =
     \\                        a directory of yours the apps may use (or only read)
     \\      --no-network      no network in the box
     \\      --as-root         the apps are root inside the box (to install things)
-    \\  exec NAME -- CMD...   one more program on that desktop
+    \\  exec NAME [--x11] -- CMD...
+    \\                        one more program on that desktop; --x11 starts
+    \\                        Xwayland first if it is not running
     \\  list                  the desktops that are running
     \\  status NAME           its apps, windows, and what apps asked for that
     \\                        this server does not have
@@ -261,6 +265,7 @@ const Parsed = struct {
     settle: bool = false,
     frozen: bool = false,
     until_quiet: bool = false,
+    x11: bool = false,
     sandbox: bool = false,
     no_network: bool = false,
     as_root: bool = false,
@@ -295,6 +300,7 @@ fn parse(args: []const [:0]const u8, flags: []const []const u8) Parsed {
                 .{ .name = "--settle", .at = &p.settle },
                 .{ .name = "--frozen", .at = &p.frozen },
                 .{ .name = "--until-quiet", .at = &p.until_quiet },
+                .{ .name = "--x11", .at = &p.x11 },
                 .{ .name = "--sandbox", .at = &p.sandbox },
                 .{ .name = "--no-network", .at = &p.no_network },
                 .{ .name = "--as-root", .at = &p.as_root },
@@ -406,7 +412,7 @@ fn boxCommand(gpa: std.mem.Allocator, args: []const [:0]const u8) u8 {
 }
 
 fn start(gpa: std.mem.Allocator, args: []const [:0]const u8) u8 {
-    const p = parse(args, &.{ "--size", "--cwd", "--layout", "--frozen", "--sandbox", "--box", "--share", "--share-ro", "--no-network", "--as-root" });
+    const p = parse(args, &.{ "--size", "--cwd", "--layout", "--frozen", "--x11", "--sandbox", "--box", "--share", "--share-ro", "--no-network", "--as-root" });
     const name = p.pos(0, "the desktop's name");
     if (p.rest.len == 0) die(2, "start needs a program after --", .{});
     const boxed = p.sandbox or p.box != null;
@@ -468,18 +474,38 @@ fn start(gpa: std.mem.Allocator, args: []const [:0]const u8) u8 {
         const err_fd = sys.create(err_path) catch null_fd;
         _ = linux.dup2(err_fd, 2);
         sys.ignoreSigpipe();
-        var d = desk.Desk.init(gpa, .{ .name = name, .dir = dir, .width = width, .height = height, .argv = argv, .cwd = cwd, .envp = environ, .sandbox = sandbox, .box_name = box_name, .frozen = p.frozen, .keyboard = keyboard }) catch |err| die(2, "can't set up the desktop: {s}", .{@errorName(err)});
-        _ = d.spawn(argv, cwd) catch |err| die(2, "can't start {s}: {s}", .{ argv[0], @errorName(err) });
+        var d = desk.Desk.init(gpa, .{ .name = name, .dir = dir, .width = width, .height = height, .argv = argv, .cwd = cwd, .envp = environ, .sandbox = sandbox, .box_name = box_name, .frozen = p.frozen, .keyboard = keyboard, .x11 = p.x11 }) catch |err| die(2, "can't set up the desktop: {s}", .{@errorName(err)});
+        if (p.x11) {
+            // the program starts when X is up
+            d.startX11() catch |err| die(2, "can't start Xwayland: {s}", .{@errorName(err)});
+            _ = d.spawnWhenX(argv, cwd, null) catch |err| die(2, "can't start {s}: {s}", .{ argv[0], @errorName(err) });
+        } else _ = d.spawn(argv, cwd) catch |err| die(2, "can't start {s}: {s}", .{ argv[0], @errorName(err) });
         d.run();
         sys.exit(0);
     }
     // wait until the desktop answers
     var tries: u32 = 0;
-    while (tries < 200) : (tries += 1) {
+    // X may take its 10 s
+    while (tries < 600) : (tries += 1) {
         if (request(gpa, name, &.{"ping"})) |answer| {
             defer gpa.free(answer);
+            // with --x11, not before X has said its display (or failed)
+            if (std.mem.find(u8, answer, "x11=starting") != null) {
+                sys.sleepMs(25);
+                continue;
+            }
+            if (std.mem.find(u8, answer, "x11=failed") != null) {
+                const status = request(gpa, name, &.{"status"}) catch "";
+                const at = std.mem.find(u8, status, "x11 failed: ");
+                const why = if (at) |i| std.mem.trimEnd(u8, status[i + 12 .. (std.mem.findScalarPos(u8, status, i, '\n') orelse status.len)], "\n") else "no reason given";
+                _ = request(gpa, name, &.{"kill"}) catch {};
+                die(2, "X did not start: {s}", .{why});
+            }
+            // " x11=:N", one word
+            var x11_word: []const u8 = "";
+            if (std.mem.find(u8, answer, " x11=")) |i| x11_word = answer[i .. std.mem.findScalarPos(u8, answer, i + 1, ' ') orelse std.mem.trimEnd(u8, answer, "\n").len];
             const layout_word = if (p.layout) |l| l else "us";
-            if (boxed) out("started {s} pid={d} size={d}x{d} layout={s} box={s}\n", .{ name, pid, width, height, layout_word, box_name }) else out("started {s} pid={d} size={d}x{d} layout={s}\n", .{ name, pid, width, height, layout_word });
+            if (boxed) out("started {s} pid={d} size={d}x{d} layout={s} box={s}{s}\n", .{ name, pid, width, height, layout_word, box_name, x11_word }) else out("started {s} pid={d} size={d}x{d} layout={s}{s}\n", .{ name, pid, width, height, layout_word, x11_word });
             return 0;
         } else |_| {}
         if (sys.reap(pid) != .running) break;
@@ -915,11 +941,11 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     if (std.mem.eql(u8, cmd, "list")) return list(gpa);
 
     if (std.mem.eql(u8, cmd, "exec")) {
-        const p = parse(rest, &.{});
+        const p = parse(rest, &.{"--x11"});
         const name = p.pos(0, "the desktop's name");
         if (p.rest.len == 0) die(2, "exec needs a program after --", .{});
         var fields: std.ArrayList([]const u8) = .empty;
-        fields.append(gpa, "exec") catch return 2;
+        fields.append(gpa, if (p.x11) "exec-x11" else "exec") catch return 2;
         for (p.rest) |a| fields.append(gpa, a) catch return 2;
         return talk(gpa, name, fields.items);
     }
@@ -1104,6 +1130,10 @@ test {
     _ = @import("record.zig");
     _ = @import("dbus.zig");
     _ = @import("a11y.zig");
+    _ = @import("x11.zig");
+    _ = @import("xwm.zig");
+    _ = @import("xserver.zig");
+    _ = @import("dmabuf.zig");
     _ = @import("xkb.zig");
     _ = @import("datadev.zig");
     _ = @import("keysyms.zig");

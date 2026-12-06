@@ -4,7 +4,8 @@ A headless desktop for AI agents on Linux. headdesk is its own Wayland
 display server: graphical apps run inside it with no monitor and no GPU, and
 an agent lists their windows, takes pictures of them, clicks, types, waits
 until they have stopped drawing, and can freeze them and let single frames
-through. "headterm, but for graphical apps." With `--sandbox` the apps run in
+through. "headterm, but for graphical apps." X11 apps run in it too, through
+Xwayland, each X window a window of its own. With `--sandbox` the apps run in
 a box: they read the system but write only into the box, their home is
 empty, and what they changed can be listed, kept as a snapshot or thrown away.
 
@@ -23,7 +24,7 @@ Firefox drew correctly and opened a menu. See [Limits](#limits).
 Put headdesk on PATH and add one line to the agent's instructions (for Claude Code, `CLAUDE.md`):
 
 ```
-For graphical Linux apps use the headdesk CLI: `headdesk start NAME -- CMD` makes a private desktop with the app in it, then `headdesk wait NAME`, `headdesk windows NAME`, `headdesk shot NAME FILE.png [--window N]`, `headdesk click NAME X Y [--window N]`, `headdesk key NAME ctrl+s`, `headdesk type NAME TEXT`, `headdesk copy NAME TEXT`, `headdesk paste NAME`, `headdesk drag NAME X1 Y1 X2 Y2`, and `headdesk kill NAME` at the end; `headdesk help` has the rest.
+For graphical Linux apps use the headdesk CLI: `headdesk start NAME -- CMD` makes a private desktop with the app in it, then `headdesk wait NAME`, `headdesk windows NAME`, `headdesk shot NAME FILE.png [--window N]`, `headdesk click NAME X Y [--window N]`, `headdesk key NAME ctrl+s`, `headdesk type NAME TEXT`, `headdesk copy NAME TEXT`, `headdesk paste NAME`, `headdesk drag NAME X1 Y1 X2 Y2`, and `headdesk kill NAME` at the end; for X11 apps add `--x11` to `start` or `exec`; `headdesk help` has the rest.
 ```
 
 ## Quick start
@@ -77,12 +78,12 @@ out), 2 a wrong command, 4 no such desktop.
 
 | Command | |
 |---|---|
-| `start NAME [--size WxH] [--cwd DIR] [--layout L] [--frozen] [--sandbox ...] -- CMD...` | A new desktop (default 1280x800) with `CMD` in it. Returns once the desktop answers; it keeps running in the background. `--layout` is the [keyboard layout](#keyboard-clipboard-drag-and-drop) apps get (an XKB name: `de`, `fr`, `si`, `de(nodeadkeys)`; default `us`). With `--frozen` it starts [frozen](#frozen-desktops); with `--sandbox` the apps run in a [box](#boxes). |
-| `exec NAME -- CMD...` | One more program on that desktop. |
+| `start NAME [--size WxH] [--cwd DIR] [--layout L] [--frozen] [--x11] [--sandbox ...] -- CMD...` | A new desktop (default 1280x800) with `CMD` in it. Returns once the desktop answers; it keeps running in the background. `--layout` is the [keyboard layout](#keyboard-clipboard-drag-and-drop) apps get (an XKB name: `de`, `fr`, `si`, `de(nodeadkeys)`; default `us`). With `--frozen` it starts [frozen](#frozen-desktops); with `--x11` it starts [Xwayland](#x11-apps) first and answers `x11=:N`; with `--sandbox` the apps run in a [box](#boxes). |
+| `exec NAME [--x11] -- CMD...` | One more program on that desktop. `--x11` starts Xwayland first if the desktop has none. |
 | `list` | The desktops that are running. |
-| `status NAME` | Size, number of windows and apps, each app's pid or exit code, the box if there is one, and every request an app made that this server does not know (`unknown ...`). |
+| `status NAME` | Size, number of windows and apps, each app's pid or exit code, the box if there is one, X (`x11 display=:N pid=P windows=K`, or `x11 failed: ...`), every request an app made that this server does not know (`unknown ...`), and every GPU buffer it refused (`refused dmabuf: ...`). |
 | `kill NAME` | Ends the apps (SIGTERM, then SIGKILL after half a second) and the desktop; returns when the desktop is gone. |
-| `windows NAME` | Every window, menu and popup: number, kind, place, size, parent, which one has the keyboard, title. |
+| `windows NAME` | Every window, menu and popup: number, kind, place, size, parent, which one has the keyboard, title; `x11` marks an X window. |
 | `shot NAME FILE.png [--window N]` | The whole desktop as a PNG, or window `N` alone at full size, whatever covers it. |
 | `wait NAME [--idle MS] [--timeout MS] [--windows N]` | Until nothing has been drawn for `--idle` (300 ms) and at least `N` windows are open. Says how long it took and the area that changed since the last wait that settled (`changed=X,Y,WxH` or `changed=none`). After `--timeout` (10 s): `timeout`, exit 1. |
 | `tree NAME [--all] [--max N]` | What the apps say is on the desktop, see [Names instead of pixels](#names-instead-of-pixels): every button, field, menu entry and label with its role, name, place and state. `--all` also lists what is not on screen. |
@@ -286,6 +287,60 @@ drag=dropped window=1 type=application/x-gtk-local-dnd action=copy
   type and action goes back to the source, and the data goes from app to
   app through a pipe. `copy` and `drag` are inputs: recorded and replayed.
 
+## X11 apps
+
+```
+$ headdesk start x --x11 --size 1024x700 -- xterm
+started x pid=15116 size=1024x700 layout=us x11=:0
+$ headdesk exec x -- xeyes
+$ headdesk windows x
+window 1 toplevel at=0,0 size=1024x700 app=XTerm x11 title="me@vm: ~"
+window 2 toplevel at=0,0 size=1024x700 keyboard app=XEyes x11 title="xeyes"
+```
+
+With `--x11` (on `start`, or on `exec` for a desktop that has none yet)
+headdesk starts Xwayland, rootless, and is its window manager. Every X window
+an app maps is a window here: `windows`, `shot --window`, `click --window`,
+`focus`, `close`, `wait`, `hash`, the log, freezing, recordings and `tree`
+treat it as a Wayland window. Menus and tooltips (X override-redirect
+windows) are popups with the app's main window as parent.
+
+- **Where X windows go**: as Wayland windows. A main window fills the
+  desktop (and is told it is maximized); a dialog, a window for another
+  (`WM_TRANSIENT_FOR`) or one of fixed size keeps its size and is centred;
+  menus go where the app puts them. No frames are drawn.
+- **Focus and stacking**: a click or `focus` brings an X window to the front
+  in X too and gives it X's keyboard focus. Xwayland's input waits until X
+  has done that (one round trip), so that a click lands on the window shown
+  on top. `close` sends `WM_DELETE_WINDOW`, or ends the app's connection to
+  X when the window does not take that.
+- **DISPLAY**: Xwayland chooses the display number. Its socket is the file
+  in `/tmp/.X11-unix` only (no abstract socket), and a client needs the
+  cookie in `XAUTHORITY`, a file in the desktop's directory. Every program
+  started after X is up gets both; Wayland apps keep to Wayland (`GDK_BACKEND`
+  and `QT_QPA_PLATFORM` say so), so GTK 3 needs `GDK_BACKEND=x11` to run
+  under X.
+- **In a box** Xwayland runs inside the box, its socket in the box's own
+  `/tmp`.
+- **What it costs**: `start --x11` took 52 ms instead of 31, and Xwayland
+  60 MB (VM, arm64).
+
+What does not reach X apps:
+
+- **The keyboard layout.** X apps type on US keys: Xwayland 23.2 kept its
+  own US keymap whatever keymap headdesk sent (also after `setxkbmap`). So
+  `--layout` and characters outside US ASCII do not reach X apps (`type`
+  of `ä` into xterm gave nothing).
+- **The frame clock.** A frozen desktop shows no new picture of an X window
+  until a step (Xwayland waits for frames as Wayland apps do), but X events
+  carry the X server's own time: an X app's animation runs on and jumps.
+- **The clipboard and drag and drop between X and Wayland apps.** Between X
+  apps it is Xwayland's own (not tried).
+- **Window-manager requests**: moving or resizing by the window manager,
+  iconifying, full screen by `_NET_WM_STATE`.
+- **Names**: from toolkits that speak AT-SPI under X (GTK 3: `tree`, `find`,
+  `click --name` worked); xterm, xeyes and other Athena apps are pixels.
+
 ## Recordings
 
 ```
@@ -384,17 +439,30 @@ not tried.
   so nothing of theirs meets another desktop. `GDK_BACKEND`,
   `QT_QPA_PLATFORM` and `MOZ_ENABLE_WAYLAND` are set to Wayland, and
   `GNOME_ACCESSIBILITY` and `QT_LINUX_ACCESSIBILITY_ALWAYS_ON` to 1, unless
-  the caller set them; `DISPLAY` is removed.
+  the caller set them; `DISPLAY` is removed, and set to this desktop's X
+  server once it has one.
 - **The protocol by hand.** No libwayland, no wlroots: messages are parsed
   and built in `src/wire.zig`. Offered to apps: `wl_compositor`,
   `wl_subcompositor`, `wl_shm`, `wl_seat` (pointer and keyboard),
   `wl_output`, `wl_data_device_manager` (clipboard, drag and drop),
   `zwp_primary_selection_device_manager_v1`, `xdg_wm_base` (windows, and
-  popups with grabs) and `wp_viewporter`.
-- **Shared memory only.** Apps hand over pictures in shared memory
-  (`wl_shm`); there are no GPU buffers. On every commit the picture is copied
-  and compared with the one before, which is where `changed=` comes from:
-  what really differs, not what the app said it damaged.
+  popups with grabs), `wp_viewporter`, `zwp_linux_dmabuf_v1`, and to
+  Xwayland alone `xwayland_shell_v1`.
+- **Pictures in memory.** Apps hand over pictures in shared memory
+  (`wl_shm`) or in dma-bufs (`zwp_linux_dmabuf_v1`, version 3). There is no
+  GPU: a dma-buf is read by mapping it, which works for one plane in the
+  LINEAR layout (ARGB, XRGB, ABGR, XBGR 8888) in memory the CPU can map
+  (udmabuf, vgem, a GPU driver asked for LINEAR). Anything else is refused
+  when the buffer is made, and `status` says why (`refused dmabuf: a
+  modifier other than LINEAR ...`); the app can then fall back to shared
+  memory. On every commit the picture is copied and compared with the one
+  before, which is where `changed=` comes from: what really differs, not
+  what the app said it damaged.
+- **X11.** `src/xwm.zig` is a window manager speaking X11 on Xwayland's
+  `-wm` socket, with the wire format in `src/x11.zig` (no libxcb). It
+  redirects the root's children (Composite), so that Xwayland gives each X
+  window a surface and says which by a serial; it never waits on X, and
+  matches replies to requests by their sequence numbers.
 - **Windows.** A window without a parent fills the desktop (it is told it is
   maximized); a window with a parent (a dialog) keeps its own size and is
   centred. Popups go where their positioner says, slid onto the desktop.
@@ -462,9 +530,33 @@ and Z (headdesk's us leaves it out, as before), and si's `TLDE`, which
 headdesk gives four levels where libxkbcommon gives two.
 
 Not tried with these inputs: Qt, Chrome and Firefox (not installed in that
-VM), so the spare key codes are untested in Chrome's own key handling; X11
-apps; a drag from a GTK window to another app's window (a press raises the
+VM), so the spare key codes are untested in Chrome's own key handling; a drag from a GTK window to another app's window (a press raises the
 GTK window, which covered the whole desktop and so the target).
+
+### X11 apps (6 December 2026)
+
+Tried by hand on Ubuntu 24.04 in a Lima VM (aarch64, kernel 6.8), Xwayland
+23.2.6, as an ordinary user; the pictures were looked at.
+
+| App | Started with | Draws | Picture right | Input | Menu | Names |
+|---|---|---|---|---|---|---|
+| xterm 390 | `start --x11` | yes | yes | `type` and `key Return`: the command ran | not tried (needs ctrl+click) | no (no AT-SPI) |
+| xeyes | `exec` on the same desktop | yes | yes | the eyes followed `move` | none | no |
+| xclock | `exec` | yes | yes | | none | no |
+| GTK 3.24, `gtk3-widget-factory` | `dbus-run-session -- env GDK_BACKEND=x11` | yes | yes | clicks on tabs | yes: a combo box's popup (an override-redirect window, a popup here), and `click --name Right --role "menu item"` chose its entry | yes: `tree` (on the bus `at-spi/bus_0`), `find`, `click --name` |
+
+`close` on the GTK window ended the app with exit 0 (`WM_DELETE_WINDOW`);
+`close` on xeyes ended it. Three X apps at once each had their own window
+number, `focus` moved X's keyboard focus with the picture. With `--layout
+de`, xterm got US characters for the keys, see [X11 apps](#x11-apps).
+
+The test client's X mode draws the same picture as its Wayland mode, and the
+tests check that both desktops hash the same, and that a dma-buf (a memfd,
+and a real udmabuf where `/dev/udmabuf` may be opened) hashes the same as
+shared memory.
+
+Not tried under X: Qt, Firefox and Chrome with `--ozone-platform=x11`, OpenGL
+apps, and the clipboard.
 
 - **Boxes** are the namespaces above, set up by hand with system calls (no
   bubblewrap, no container runtime). A directory that has other file systems
@@ -487,8 +579,12 @@ GTK window, which covered the whole desktop and so the target).
 - **"Settled" is not "done".** An app that waits for the network looks idle;
   an app with a blinking caret or a spinner never settles (use `--timeout`,
   or `freeze`).
-- **No GPU buffers** (`linux-dmabuf`): an app that can't draw into shared
-  memory shows nothing.
+- **No GPU.** A dma-buf is read only when it is one LINEAR plane the CPU
+  can map; tiled or compressed buffers, several planes (YUV video) and
+  dma-buf feedback (version 4) are not there. An app that can draw neither
+  into shared memory nor into such a buffer shows nothing, and `status`
+  says what was refused. Tried with udmabuf and the test client only, no
+  real GPU driver.
 - **Typing** is key presses: no input method, and `type` never composes
   with dead keys. A layout is read as group 1, levels 1 to 4 of the main
   block; layout options (`lv3:caps_switch`, ...) and more than one group
@@ -503,8 +599,10 @@ GTK window, which covered the whole desktop and so the target).
 - **Names** only where the app gives them, see [Names instead of
   pixels](#names-instead-of-pixels); elsewhere a window's contents are
   pixels.
-- **No X11 apps** (no Xwayland), no touch, no cursor in pictures, one output
-  at scale 1, no window decorations drawn by the server.
+- **X11 apps** need `--x11` and Xwayland installed; they type on US keys
+  only, and what else does not reach them is under [X11 apps](#x11-apps).
+- No touch, no cursor in pictures, one output at scale 1, no window
+  decorations drawn by the server.
 - **Without `--sandbox`** apps run as the calling user with its files; the
   desktop only gives them their own display.
 - Subsurfaces apply on every commit (no synchronized mode) and are stacked
@@ -531,6 +629,10 @@ zig build test                        # unit tests, then scripts/smoke.sh with t
 | `src/xkb.zig` | Reads XKB symbols files (`--layout`) |
 | `src/keysyms.zig` | Keysym names and their characters, written by `scripts/keysyms.sh` |
 | `src/datadev.zig` | Clipboard, primary selection, drag and drop |
+| `src/dmabuf.zig` | GPU buffers (`zwp_linux_dmabuf_v1`), read by mapping them |
+| `src/xserver.zig` | Starting Xwayland: the cookie, its sockets, its display number |
+| `src/xwm.zig` | The X window manager: X windows as headdesk windows |
+| `src/x11.zig` | The X11 wire format |
 | `src/png.zig` | PNG files |
 | `src/box.zig` | Boxes: namespaces and the file system view an app gets |
 | `src/boxes.zig` | Boxes on disk: snapshots, restore, what changed |
@@ -538,7 +640,8 @@ zig build test                        # unit tests, then scripts/smoke.sh with t
 | `src/dbus.zig` | A small D-Bus client, for the accessibility bus |
 | `src/record.zig` | Recordings: pictures, inputs, log, the page |
 | `src/sys.zig` | Linux system calls |
-| `src/testclient.zig` | The test client: a window, a button, a menu; it prints what it types, copies and pastes, drags and takes drops |
+| `src/testclient.zig` | The test client: a window, a button, a menu; it prints what it types, copies and pastes, drags and takes drops; `--dmabuf`, `--udmabuf` and `--dmabuf-tiled` hand pictures over as dma-bufs |
+| `src/testclient_x11.zig` | The test client's X11 mode (`--x11`) |
 | `scripts/smoke.sh` | The end-to-end test, run by `zig build test` |
 | `scripts/many.sh` | Starts N desktops and measures what they cost |
 | `HANDOFF.md`, `research/` | Where the project came from |

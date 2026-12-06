@@ -364,6 +364,10 @@ pub fn killGroup(pid: pid_t, sig: linux.SIG) void {
     _ = linux.kill(-pid, sig);
 }
 
+pub fn kill(pid: pid_t, sig: linux.SIG) void {
+    _ = linux.kill(pid, sig);
+}
+
 pub fn alive(pid: pid_t) bool {
     return linux.errno(linux.kill(pid, @fromBackingInt(@intCast(0)))) == .SUCCESS;
 }

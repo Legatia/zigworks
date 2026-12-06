@@ -22,6 +22,11 @@ cleanup() {
     "$HD" kill "$D-r" >/dev/null 2>&1
     "$HD" kill "$D-f1" >/dev/null 2>&1
     "$HD" kill "$D-f2" >/dev/null 2>&1
+    "$HD" kill "$D-x" >/dev/null 2>&1
+    "$HD" kill "$D-xf" >/dev/null 2>&1
+    "$HD" kill "$D-xb" >/dev/null 2>&1
+    "$HD" kill "$D-dm" >/dev/null 2>&1
+    "$HD" box delete "$BOX-x" >/dev/null 2>&1
     "$HD" kill "$D-k" >/dev/null 2>&1
     "$HD" kill "$D-d" >/dev/null 2>&1
     "$HD" box delete "$BOX" >/dev/null 2>&1
@@ -307,6 +312,145 @@ expect 0 "replayed inputs=6 picture=same" -- replay "$D-f1" "$WORK/rec" --frozen
 expect 0 "frozen" -- status "$D-f1"
 expect 2 "choose one" -- replay "$D-f1" "$WORK/rec" --frozen --settle
 expect 0 "" -- kill "$D-f1"
+
+# GPU buffers: the same picture handed over as a dma-buf looks the same as in shared memory
+# (a memfd stands in for the dma-buf; a real one from /dev/udmabuf where this system lets us)
+expect 0 "started $D-dm" -- start "$D-dm" --size 320x200 -- "$TC" same
+expect 0 "settled" -- wait "$D-dm" --windows 1
+shm_hash=$("$HD" hash "$D-dm")
+expect 0 "" -- kill "$D-dm"
+expect 0 "started $D-dm" -- start "$D-dm" --size 320x200 -- "$TC" --dmabuf same
+expect 0 "settled" -- wait "$D-dm" --windows 1
+expect 0 "dmabuf 320x200 sent" -- output "$D-dm"
+expect 0 "binds zwp_linux_dmabuf_v1 v3" -- log "$D-dm"
+expect 0 "dmabuf 320x200 format 34325258 taken" -- log "$D-dm"
+if [ "$("$HD" hash "$D-dm")" = "$shm_hash" ]; then echo "ok - a dma-buf shows the same picture as shared memory"; else
+    failed "the dma-buf picture differs from the shared-memory one"
+fi
+expect 0 "at=50,40 window=1" -- click "$D-dm" 50 40
+expect 0 "windows=2 changed=20,60,120x80" -- wait "$D-dm" --windows 2
+lacks "refused" -- status "$D-dm"
+expect 0 "" -- kill "$D-dm"
+# a layout that can't be read without a GPU is refused, and status says why
+expect 0 "started $D-dm" -- start "$D-dm" --size 320x200 -- "$TC" --dmabuf-tiled same
+await "dmabuf failed" -- output "$D-dm"
+expect 0 "dmabuf failed" -- output "$D-dm"
+expect 0 "refused dmabuf: a modifier other than LINEAR" -- status "$D-dm"
+lacks "window 1" -- windows "$D-dm"
+expect 0 "" -- kill "$D-dm"
+expect 0 "started $D-dm" -- start "$D-dm" --size 320x200 -- "$TC" --udmabuf same
+await "udmabuf" -- output "$D-dm"
+if "$HD" output "$D-dm" | grep -q "no udmabuf"; then
+    echo "skip - no udmabuf here: $("$HD" output "$D-dm" | grep "no udmabuf")"
+else
+    expect 0 "settled" -- wait "$D-dm" --windows 1
+    expect 0 "dmabuf 320x200 sent (udmabuf)" -- output "$D-dm"
+    if [ "$("$HD" hash "$D-dm")" = "$shm_hash" ]; then echo "ok - a real dma-buf (udmabuf) shows the same picture"; else
+        failed "the udmabuf picture differs from the shared-memory one"
+    fi
+fi
+expect 0 "" -- kill "$D-dm"
+
+# X11 apps through Xwayland, with headdesk's window manager: the test client's X mode
+if command -v Xwayland >/dev/null 2>&1; then
+    expect 0 "started $D-x pid=" -- start "$D-x" --x11 --size 640x400 -- "$TC" --x11 "x window"
+    expect 0 "settled" -- wait "$D-x" --windows 1
+    expect 0 'window 1 toplevel at=0,0 size=640x400 keyboard app=HeaddeskTest x11 title="x window"' -- windows "$D-x"
+    expect 0 "x11 display=:" -- status "$D-x"
+    expect 0 "x11 configure 640x400 at 0,0" -- output "$D-x"
+    expect 0 "binds xwayland_shell_v1" -- log "$D-x"
+    expect 0 "size=640x400" -- shot "$D-x" "$WORK/x.png" --window 1
+    # the X window looks exactly as the Wayland one
+    expect 0 "started $D-xf" -- start "$D-xf" --size 640x400 -- "$TC" "x window"
+    expect 0 "settled" -- wait "$D-xf" --windows 1
+    if [ "$("$HD" hash "$D-x")" = "$("$HD" hash "$D-xf")" ]; then echo "ok - the X window's picture is the Wayland one's"; else
+        failed "the X window's picture differs from the Wayland window's"
+    fi
+    expect 0 "" -- kill "$D-xf"
+    # a click on the button maps the menu: an override-redirect window, a popup here
+    expect 0 "at=50,40 window=1" -- click "$D-x" 50 40
+    expect 0 "windows=2 changed=20,60,120x80" -- wait "$D-x" --windows 2
+    expect 0 "window 2 popup at=20,60 size=120x80 parent=1 x11" -- windows "$D-x"
+    expect 0 "x11 button 1 down at 50,40 in window" -- output "$D-x"
+    expect 0 "at=60,100 window=2" -- click "$D-x" 40 40 --window 2
+    expect 0 "windows=1 changed=20,20,120x120" -- wait "$D-x"
+    expect 0 "x11 button 1 down at 40,40 in menu" -- output "$D-x"
+    lacks "window 2" -- windows "$D-x"
+    # keys: X key codes are the Linux ones plus 8; in X a shift is a key press too
+    expect 0 "" -- key "$D-x" a
+    expect 0 "" -- type "$D-x" 'Hi'
+    expect 0 "changed=0,0,40x6" -- wait "$D-x"
+    expect 0 "x11 key 38 down" -- output "$D-x"
+    expect 0 "x11 key 50 down" -- output "$D-x"
+    expect 0 "x11 key 31 down" -- output "$D-x"
+    # a second X app: on top with the keyboard; focus and close reach X
+    expect 0 "x11=:" -- exec "$D-x" --x11 -- "$TC" --x11 second
+    expect 0 "windows=2" -- wait "$D-x" --windows 2
+    expect 0 'window 3 toplevel at=0,0 size=640x400 keyboard app=HeaddeskTest x11 title="second"' -- windows "$D-x"
+    expect 0 "" -- focus "$D-x" 1
+    expect 0 'window 1 toplevel at=0,0 size=640x400 keyboard' -- windows "$D-x"
+    expect 0 "x11 window manager ready" -- log "$D-x"
+    expect 0 "" -- close "$D-x" 1
+    expect 0 "settled" -- wait "$D-x"
+    lacks 'title="x window"' -- windows "$D-x"
+    expect 0 "x11 closed by the window manager" -- output "$D-x"
+    expect 0 "exited=0" -- status "$D-x"
+    expect 0 "window 1 opens: toplevel" -- log "$D-x"
+    # a Wayland app on the same desktop gets DISPLAY too, and keeps to Wayland
+    expect 0 "pid=" -- exec "$D-x" -- "$TC" wayland
+    expect 0 "windows=2" -- wait "$D-x" --windows 2
+    expect 0 'title="wayland"' -- windows "$D-x"
+    expect 0 "" -- kill "$D-x"
+    # frozen: X windows' pictures stop with the rest, and a step lets one through
+    expect 0 "started $D-x" -- start "$D-x" --x11 --size 320x200 -- "$TC" --x11 --frames anim
+    expect 1 "timeout" -- wait "$D-x" --windows 1 --idle 100 --timeout 600
+    expect 0 "frozen" -- freeze "$D-x"
+    "$HD" wait "$D-x" --idle 150 >/dev/null
+    h1=$("$HD" hash "$D-x")
+    sleep 0.3
+    h2=$("$HD" hash "$D-x")
+    expect 0 "waiting=yes" -- step "$D-x"
+    "$HD" wait "$D-x" --idle 150 >/dev/null
+    h3=$("$HD" hash "$D-x")
+    if [ "$h1" = "$h2" ] && [ "$h2" != "$h3" ]; then echo "ok - a frozen X window stands still and moves when stepped"; else
+        failed "frozen X window: $h1 $h2 then $h3 after a step"
+    fi
+    expect 0 "" -- kill "$D-x"
+    # recorded on X, replayed on X
+    expect 0 "started $D-x" -- start "$D-x" --x11 --size 320x200 -- "$TC" --x11 rec
+    expect 0 "settled" -- wait "$D-x" --windows 1
+    expect 0 "recording" -- record "$D-x" "$WORK/xrec"
+    expect 0 "window=1" -- click "$D-x" 50 40
+    expect 0 "windows=2" -- wait "$D-x" --windows 2
+    expect 0 "window=2" -- click "$D-x" 40 40 --window 2
+    expect 0 "" -- key "$D-x" a
+    expect 0 "settled" -- wait "$D-x"
+    expect 0 "inputs=3" -- record "$D-x" --stop
+    expect 0 "" -- kill "$D-x"
+    expect 0 "started $D-x" -- start "$D-x" --x11 --size 320x200 -- "$TC" --x11 rec
+    expect 0 "settled" -- wait "$D-x" --windows 1
+    expect 0 "replayed inputs=3 picture=same" -- replay "$D-x" "$WORK/xrec" --settle
+    expect 0 "" -- kill "$D-x"
+    # X in a box: Xwayland runs inside, and the box ends with the desktop
+    if "$HD" check >/dev/null 2>&1; then
+        expect 0 "box=$BOX-x x11=:" -- start "$D-xb" --x11 --sandbox --box "$BOX-x" --size 320x200 --share-ro "$(dirname "$TC")" -- "$TC" --x11 boxed
+        expect 0 "settled" -- wait "$D-xb" --windows 1
+        expect 0 'title="boxed"' -- windows "$D-xb"
+        expect 0 "" -- kill "$D-xb"
+        expect 4 "no desktop named" -- status "$D-xb"
+        expect 0 "" -- box delete "$BOX-x"
+    fi
+    # exec --x11 starts X on a desktop that had none
+    expect 0 "started $D-x" -- start "$D-x" --size 320x200 -- "$TC" first
+    lacks "x11 display" -- status "$D-x"
+    expect 0 "x11=:" -- exec "$D-x" --x11 -- "$TC" --x11 late
+    expect 0 "windows=2" -- wait "$D-x" --windows 2
+    expect 0 'x11 title="late"' -- windows "$D-x"
+    expect 0 "" -- kill "$D-x"
+else
+    echo "skip - no Xwayland here: the X11 checks did not run"
+    expect 2 "X did not start" -- start "$D-x" --x11 -- "$TC" --x11
+fi
 
 # a layout read from the system: its own keys, the third level on right Alt
 if [ -e /usr/share/X11/xkb/symbols/de ]; then
