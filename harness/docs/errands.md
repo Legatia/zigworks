@@ -31,10 +31,10 @@ it is, not onto the shopping list.
   hardware list" makes `hardware`). `/list` shows them, `/list NAME` one,
   `/list [NAME] add ITEM, ITEM`, `/list [NAME] rm ITEM`, `/list [NAME]
   clear`.
-- **Members** (Household, above) add, take off and read, in their own
+- **Members** ([Household](household.md)) add, take off and read, in their own
   chat or a group (`@BOT add milk`), and `/list` works for them; only you
   clear a list or set when it is posted. You aren't told of their adds.
-- **Before a planned shop**: an event in your calendar (The diary, above)
+- **Before a planned shop**: an event in your calendar ([The diary](butler.md#the-diary))
   whose title says shop, shopping, groceries, supermarket, market,
   zakupy, sklep or a list's name gets the list an hour
   before it starts ("Groceries at 17:00. Shopping (3): milk, eggs,
@@ -76,7 +76,7 @@ Butler:  Tracking your DPD parcel 1000123456789U: I'll say when it's out for del
 - **Where parcels come from**: your messages (the model's `household`
   tool, `parcel_track`, with the carrier and the number; a number with no
   carrier is asked about), and, with your
-  mailbox on (Mail, above), the delivery mails of the last 14 days, read
+  mailbox on ([Mail](mail.md)), the delivery mails of the last 14 days, read
   every 30 minutes (`mail_list` and `mail_read`, harness's own reads).
   harness finds the numbers itself, never a model: UPS `1Z…`, DHL `JJD…`,
   postal `RR123456789PL`, DPD's `…U`, and runs of digits next to a word

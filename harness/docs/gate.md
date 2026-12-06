@@ -215,6 +215,6 @@ output as `[secret:NAME]` before anything is cut from it, and before the
 model or the log sees it. A tool call gets at most what is left of the
 turn's time.
 
-Money tools (below), `agent_save` (Agent definitions), the `trigger`
+Money tools ([Money](mcp-and-connectors.md#money)), `agent_save` (Agent definitions), the `trigger`
 tool's `add` (Triggers) and the `workflow` tool's `save` (Workflows) are
 the exception: asked every time, with no Allow 24 h and no Always.

@@ -23,13 +23,19 @@ zig build -Doptimize=ReleaseSafe   # zig-out/bin/harness; put it on your PATH
 harness init                       # asks which model provider, and whether it runs a home
 harness secret add anthropic       # your key, typed and not shown; or set ANTHROPIC_API_KEY
 harness run                        # keep it running
-harness open                       # the desk
+harness open                       # the desk app (harness-desk; see below)
 ```
+
+`zig build` makes harness alone. `harness open` needs the desk app,
+harness-desk, beside it: it is in the release archive, or build it in
+desk-app/ ([Desk apps](docs/desk-app.md)). Until then use `harness chat`
+in the terminal, or Telegram.
 
 `harness init` offers Anthropic, OpenAI, OpenRouter, Ollama on this
 computer and omnigate. Enter takes the one whose key variable is set,
 else Anthropic. Without a terminal it asks nothing: `--provider NAME`
-picks one. It then says the next steps itself.
+picks one (anthropic, openai, openrouter, local for Ollama, omnigate).
+It then says the next steps itself.
 
 The key is stored under the provider's name (`harness secret add openai`
 for OpenAI). With no key stored, harness reads `ANTHROPIC_API_KEY` or
@@ -56,8 +62,10 @@ on the next lines. The `search:` part needs a Brave Search API key:
 `harness secret add search`. More in
 [Triggers and workflows](docs/triggers-and-workflows.md).
 
-**A home butler.** With Home Assistant and
-[homemcp](../homemcp/):
+**A home butler.** With Home Assistant and homemcp: build
+[homemcp](https://github.com/Legatia/zigworks/tree/main/homemcp) (or take
+it from its release archive) and put it next to harness or on your PATH;
+for a car, carcloud the same way.
 
 ```
 harness init --butler     # quiet hours on, the butler's manner, the errands skill
@@ -66,10 +74,10 @@ harness run
 ```
 
 Then send `/setup home` in the chat, and `/setup car` if your car is on
-Smartcar. More in [The home butler](docs/butler.md) and
+Smartcar (after `harness secret add smartcar`). More in [The home butler](docs/butler.md) and
 [TESTERS.md](TESTERS.md).
 
-**Planners.** Build [planmcp](../planmcp/README.md) and put it on your
+**Planners.** Build [planmcp](https://github.com/Legatia/zigworks/blob/main/planmcp/README.md) and put it on your
 PATH. Then:
 
 ```

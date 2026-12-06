@@ -108,7 +108,7 @@ dot for news since you last opened a topic on the desk
 
 - **Appearance:** the theme, and the avatar large or small.
 - **Personality:** which personality answers (Alfie unless you choose
-  another; Persona, above), its name, how it addresses you, its language,
+  another; [Persona](agents.md#persona)), its name, how it addresses you, its language,
   your own words, and the portrait (Avatar packs, below; your own photo is
   JPEG or PNG, up to 10 MB, with the line "This is me, someone who agreed,
   or a made-up character." ticked first, and stays in `avatars/NAME/`).

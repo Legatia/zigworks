@@ -212,7 +212,7 @@ not check.
   go into the job's journal and a `job` log line.
 - **Your servers, through the proxy.** While `harness run` runs and the
   worker takes MCP servers at a url, its session is opened with one MCP
-  server: harness's proxy (README: For other agents), with a token made
+  server: harness's proxy ([For other agents](mcp-and-connectors.md#for-other-agents-the-proxy)), with a token made
   for that attempt, never written down and dead when the attempt ends.
   Through it the worker sees the tools its definition's `tools` name
   (`fake/echo`, `github/*`), never one that moves money. Each call is
@@ -346,7 +346,7 @@ worth:
   sandbox.
 
 With `sandbox = on` the program runs inside the sandbox of its
-definition's environment (README: Environments): it sees its copy of the
+definition's environment ([Environments](folders-and-environments.md#environments)): it sees its copy of the
 workspace, its own home and the system's programs, and not your home or
 harness's data folder. The environment needs:
 

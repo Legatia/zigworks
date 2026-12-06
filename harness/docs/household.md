@@ -47,7 +47,7 @@ A member's memory and reminders are theirs alone: another member's run,
 and yours, never read them, and theirs never reads yours. Speech in a
 room has none of them. Members add to the lists, take things off and read
 them by message ("add milk", through the model's `household` tool) or
-`/list`, never clear them (Errands and upkeep, below).
+`/list`, never clear them ([Errands and upkeep](errands.md)).
 
 **When you are asked.** The member's request doesn't wait for you. You
 get one message in your chat, "Anna asks to unlock the front door." with

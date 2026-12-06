@@ -15,26 +15,26 @@ saved skills, remembers what you ask it to, and can search every earlier
 turn.
 During quiet hours what is not urgent comes without a sound.
 People of your household you add can ask it too, in their own chat with
-the bot or a group, within what you allow (Household, below), anyone
+the bot or a group, within what you allow ([Household](household.md)), anyone
 at home can speak to Home Assistant's voice satellites and hear it
-answer (Home Assistant's voice, below), and with Home Assistant (through
+answer ([Home Assistant's voice](voice.md#home-assistants-voice)), and with Home Assistant (through
 homemcp) and a car on Smartcar (through carcloud) it runs a home: set up
 in the chat, with routines that ask with one tap before a lock or a valve
-(Home butler, below); an urgent alert you don't answer goes to your
-household in turn (Emergencies, below). With your calendar (through
+([Home butler](butler.md#home-butler)); an urgent alert you don't answer goes to your
+household in turn ([Emergencies](butler.md#emergencies)). With your calendar (through
 calmcp) it keeps the day: today's events in the morning summary, when to
 leave, a note before a meeting, and changes
-only when you say (The diary, below). While you're away it watches the
+only when you say ([The diary](butler.md#the-diary)). While you're away it watches the
 doors, makes the house look lived in and says one line at 20:00, and your
 trips get their check-in, the time to leave for the airport and the
-evening before (Away and travel, below); a ring at the door says who it
-probably is (The door, below). It keeps the household's shopping
+evening before ([Away and travel](butler.md#away-and-travel)); a ring at the door says who it
+probably is ([The door](butler.md#the-door)). It keeps the household's shopping
 lists, follows your parcels, and reminds you of the boiler's service and
-the car's insurance (Errands and upkeep, below). It reminds you of your
+the car's insurance ([Errands and upkeep](errands.md)). It reminds you of your
 medication with one tap to mark it taken, suggests at most once a week to
 do by itself what you ask the home for every day at the same time (and
 does it only after your Yes), and in the evening says what tomorrow holds
-(Health, habits and the evening, below).
+([Health, habits and the evening](butler.md#health-habits-and-the-evening)).
 Every action it takes, and every
 action of its helpers, passes one gate and is written to one log you can
 check.
@@ -49,7 +49,7 @@ triggers ──┘    │  ▲  ▲   │           └─ delegate ─► helpe
 
 What the agent is, and what each helper is, is a file you can read and
 change: `agents/main.md`, `agents/helper.md`, and any others you add
-(Agent definitions, below).
+([Agent definitions](agents.md#agent-definitions)).
 
 One binary for macOS, Linux (x86_64, arm64) and Windows (x86_64), about
 8 MB stripped, nothing beyond the Zig
@@ -67,7 +67,7 @@ and login tests against headless Chrome and local pages, and an
 end-to-end script of 183 checks that drives the real binary against
 stand-ins for omnigate and the other model providers, Telegram (voice
 notes and their files too), a transcription service, feeds, search, three
-MCP servers run as programs (one a shop, ordered from on a tap), and MCP
+MCP servers run as programs (one a shop's money tool, asked every time), and MCP
 servers at a url with a token or a sign-in (with a stand-in authorization
 server and browser); with homemcp and carcloud built (HOMEMCP_BIN,
 CARCLOUD_BIN), 28 more: an event pushed by homemcp, and the butler's

@@ -26,9 +26,6 @@
   `mcp_tools_inline` a run sees only the tools it found; what it found
   is kept per conversation in memory (not across a restart: it finds
   them again).
-- **Money caps** are whole numbers in the units of the tools' amount
-  fields, one day total per server: keep each server's money tools in one
-  unit (say USD). They trust the tool to mean what that field says.
 - **The Windows Credential Manager** keeps at most 2560 bytes of a value;
   `secret add` refuses longer ones. A login's passkeys (about 300 bytes
   each) and a mail sign-in's access token are kept there in parts once

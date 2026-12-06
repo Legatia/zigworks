@@ -118,7 +118,7 @@ You:      Someone in Hall asked by voice to unlock the front door.
 the TV), so speech is a room, `room:NAME`, never a person: NAME is the
 area's name in lower case with spaces as `_` (`room:living_room`,
 `room:łazienka`), `room:unknown` without one. It has the household's
-rights (as members, above), decided by `[room]` and `[room:NAME]`
+rights (as members: [Household](household.md)), decided by `[room]` and `[room:NAME]`
 sections:
 
 | | |

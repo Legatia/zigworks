@@ -51,7 +51,7 @@ shows the exact lines Turn on writes (the workflow file, its
 rules syntax is shown unless you ask. Turn on writes them, marked
 `added by /setup routines DATE`; a routine your home has nothing for
 (no lock, no leak sensor, no car) is not offered. They are workflows like
-any other (Workflows, above): `/workflows` lists them, `/workflow rm NAME`
+any other ([Workflows](triggers-and-workflows.md#workflows)): `/workflows` lists them, `/workflow rm NAME`
 turns one off, and the files can be edited and `/reload`ed.
 
 | Routine | Starts | What it does |
@@ -90,7 +90,7 @@ is, `/setup`. Where homemcp and carcloud are: `[butler] homemcp =` and
 `carcloud =` in config.ini, else next to harness, else on PATH. After the
 routines setup offers the evening message, the butler's manner (how
 to address you, asked once; Health, habits and the evening, below) and
-topics (Topics, above). `/setup` alone says where each part is: the
+topics ([Topics](conversations.md#topics)). `/setup` alone says where each part is: the
 home, the car, the calendar, mail, the routines, and a line each for
 emergencies (who an unanswered urgent alert goes to; `/setup escalate`),
 the evening message (on, and when) and the manner (the butler's and how
@@ -308,7 +308,7 @@ name, in turn:
 
 ```ini
 [butler]
-escalate = 5m anna, 15m piotr      ; members (Household, above), each told when nobody is on it yet
+escalate = 5m anna, 15m piotr      ; members ([Household](household.md)), each told when nobody is on it yet
 ```
 
 ```
@@ -398,7 +398,7 @@ is skipped that day. Those 3 hours go on past midnight: a 23:30
 reminder still comes at 00:15 when harness starts then.
 
 - `/med tell Metformin anna` (asked for per medication): not taken an hour
-  after its reminder, Anna (Household, above) reads in her own chat "The
+  after its reminder, Anna ([Household](household.md)) reads in her own chat "The
   owner hasn't marked a medicine as taken. (The reminder went at 08:00.)"
   (a fixed line and the time, never the medicine's name), and you read "I
   told Anna that the 08:00 reminder isn't marked done."; a tap afterwards
@@ -551,8 +551,8 @@ Butler:  Tomorrow: Dentist at 10:30 (Dental clinic, ul. Długa 5, Kraków); leav
 **The butler's manner.** After the routines (and on `/setup butler`),
 setup asks once: "I can answer you here as a butler: courteous, brief and
 discreet. How shall I address you? Reply with the name or title you like
-(Tobias, Mr Nowak), or tap Plainly." [Plainly] [Not now]. Your answer
-shows `persona.md` (`personality: alfie` and the address; Persona, above),
+(Sam, Mr Nowak), or tap Plainly." [Plainly] [Not now]. Your answer
+shows `persona.md` (`personality: alfie` and the address; [Persona](agents.md#persona)),
 then writes it; `main` keeps answering, in its butler's manner, from your
 next message (`/persona plain` goes back). `main` gives no medical
 advice, whatever the persona.

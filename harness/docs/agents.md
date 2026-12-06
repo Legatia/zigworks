@@ -29,7 +29,7 @@ You talk as a pirate. Up to 4 KB.
 ---
 personality: alfie      # alfie | plain | friend | one of your own
 name: Albert            # your name for it; none: no name; left out: the personality's
-address: Tobias         # how it addresses you: a name, "sir", "madam"; none: plainly
+address: Sam            # how it addresses you: a name, "sir", "madam"; none: plainly
 language: en            # the language it writes in unless spoken to in another
 ---
 The character, in your own words. Up to 4 KB.

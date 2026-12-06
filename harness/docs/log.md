@@ -57,4 +57,4 @@ that was changed, removed or reordered, and also lines cut from the end,
 by the last line named in `state/status`. Harness warns at start if the
 log does not end where it left it. Stored secrets are masked in every
 field, what you type included. `harness receipt N` signs one tool call's
-lines so they can be handed to someone else ("Receipts", above).
+lines so they can be handed to someone else ([Receipts](security-and-injection.md#receipts-harness-receipt)).
