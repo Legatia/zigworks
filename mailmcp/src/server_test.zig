@@ -124,6 +124,20 @@ test "mail_list_and_read_across_mime_shapes_and_polish_charsets" {
     const contract = try f.call("mail_read", try std.fmt.allocPrint(a, "{{\"mailbox\":\"mine\",\"uid\":{d}}}", .{jv.int(jv.get(items[5], "uid")).?}));
     try t.expect(std.mem.indexOf(u8, contract.text, "Attachments (not read): umowa łódź.pdf (application/pdf") != null);
     try t.expect(std.mem.indexOf(u8, contract.text, "PDF-1.4") == null);
+    // the attachment itself: a file, as an embedded resource
+    const v_att = try f.rpc("tools/call", try std.fmt.allocPrint(a, "{{\"name\":\"mail_attachment\",\"arguments\":{{\"mailbox\":\"mine\",\"uid\":{d},\"index\":1}}}}", .{jv.int(jv.get(items[5], "uid")).?}));
+    try t.expect(!(jv.boolean(jv.at(v_att, &.{ "result", "isError" })).?));
+    try t.expect(std.mem.startsWith(u8, jv.str(jv.at(v_att, &.{ "result", "content", "0", "text" })).?, "Attachment 1 of mail "));
+    try t.expectEqualStrings("attachment:umowa łódź.pdf", jv.str(jv.at(v_att, &.{ "result", "content", "1", "resource", "uri" })).?);
+    try t.expectEqualStrings("application/pdf", jv.str(jv.at(v_att, &.{ "result", "content", "1", "resource", "mimeType" })).?);
+    const b64 = jv.str(jv.at(v_att, &.{ "result", "content", "1", "resource", "blob" })).?;
+    var dec_buf: [64]u8 = undefined;
+    const dec = dec_buf[0..try std.base64.standard.Decoder.calcSizeForSlice(b64)];
+    try std.base64.standard.Decoder.decode(dec, b64);
+    try t.expectEqualStrings("%PDF-1.4 not a real pdf\n", dec);
+    const none_att = try f.call("mail_attachment", try std.fmt.allocPrint(a, "{{\"mailbox\":\"mine\",\"uid\":{d},\"index\":2}}", .{jv.int(jv.get(items[5], "uid")).?}));
+    try t.expect(none_att.err);
+    try t.expect(std.mem.indexOf(u8, none_att.text, "has no attachment 2") != null);
     const invite = try f.call("mail_read", try std.fmt.allocPrint(a, "{{\"mailbox\":\"mine\",\"uid\":{d},\"format\":\"json\"}}", .{jv.int(jv.get(items[3], "uid")).?}));
     const iv = jv.parse(a, invite.text).?;
     try t.expectEqualStrings("Dinner at Ania's", jv.str(jv.at(iv, &.{ "invite", "summary" })).?);
@@ -163,8 +177,9 @@ test "mail_send_refuses_a_mine_mailbox" {
     // the tool list offers mail_send for the butler's mailbox alone
     const tl = try f.rpc("tools/list", "{}");
     const tools = jv.arr(jv.at(tl, &.{ "result", "tools" })).?;
-    try t.expectEqual(4, tools.len);
-    const enums = jv.arr(jv.at(tools[3], &.{ "inputSchema", "properties", "mailbox", "enum" })).?;
+    try t.expectEqual(5, tools.len);
+    try t.expectEqualStrings("mail_attachment", jv.str(jv.get(tools[2], "name")).?);
+    const enums = jv.arr(jv.at(tools[4], &.{ "inputSchema", "properties", "mailbox", "enum" })).?;
     try t.expectEqual(1, enums.len);
     try t.expectEqualStrings("butler", jv.str(enums[0]).?);
 }

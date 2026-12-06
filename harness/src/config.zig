@@ -15,7 +15,7 @@ pub const Error = error{ BadConfig, OutOfMemory };
 
 /// What `parse` refuses besides a bad line: the `[provider NAME]`
 /// sections' problems, which `reason` says.
-pub const ParseError = Error || error{ BadProvider, BadHeader, ProviderNeedsApiAndUrl, UnknownProvider, BadVoice, BadVoiceAgent, BadDesk, SpeechOnlyModel, BadPrivateModel, BadProxy, BadClient, BadWorker, BadMedia, BadRoute, BadRoutePlace, BadKeeper };
+pub const ParseError = Error || error{ BadProvider, BadHeader, ProviderNeedsApiAndUrl, UnknownProvider, BadVoice, BadVoiceAgent, BadDesk, SpeechOnlyModel, BadPrivateModel, BadProxy, BadClient, BadWorker, BadMedia, BadDocuments, BadRoute, BadRoutePlace, BadKeeper };
 
 pub const Config = struct {
     model: Model = .{},
@@ -29,6 +29,7 @@ pub const Config = struct {
     learned: Learned = .{},
     browser: Browser = .{},
     media: Media = .{},
+    documents: Documents = .{},
     money: Money = .{},
     apps: Apps = .{},
     inbox: Inbox = .{},
@@ -190,6 +191,19 @@ pub const Config = struct {
         gallerydl: []const u8 = "",
         /// Most files one call may save.
         max_items: u32 = 10,
+    };
+    /// PDFs and images read, files received, forms filled (README:
+    /// Documents).
+    pub const Documents = struct {
+        /// Where received, filled and packed files go: a folder in the
+        /// workspace.
+        dir: []const u8 = "documents",
+        /// Most one PDF shown to the model may be, in MiB.
+        max_mb: u32 = 10,
+        /// Most the files one turn shows the model may be, in MiB.
+        turn_mb: u32 = 20,
+        /// pdftotext, for a PDF's text; empty: harness's own reader.
+        pdftotext: []const u8 = "",
     };
     /// For MCP tools listed under `money =` in mcp.ini. Caps are in the
     /// units of the tool's amount field; 0 means no cap.
@@ -632,6 +646,9 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
     // handed to yt-dlp and gallery-dl as arguments, or started: none of
     // them may read as an option
     for ([_][]const u8{ md.ytdlp, md.gallerydl, md.ffmpeg, md.cookies }) |p| if (p.len > 0 and p[0] == '-') return error.BadMedia;
+    const dc = cfg.documents;
+    if (!mediaDir(dc.dir) or dc.max_mb < 1 or dc.max_mb > 20 or dc.turn_mb < 1 or dc.turn_mb > 24) return error.BadDocuments;
+    if (dc.pdftotext.len > 0 and dc.pdftotext[0] == '-') return error.BadDocuments;
     const dk = cfg.desk;
     if (!avatarName(dk.avatar)) return error.BadDesk;
     if (!std.mem.eql(u8, dk.speak, "off") and !std.mem.eql(u8, dk.speak, "browser")) {
@@ -807,7 +824,7 @@ pub fn routeView(arena: std.mem.Allocator, cfg: *const Config, defs: []const Def
 /// What config.ini's errors beyond a bad line mean.
 pub fn reason(e: anyerror) ?[]const u8 {
     return switch (e) {
-        error.BadProvider => "a [provider NAME] section takes api = anthropic, openai or gemini (speech only), url = http(s)://..., auth = x-api-key, x-goog-api-key, bearer or none, key = a stored secret's name, cache = on or off, and header = Name: value; NAME uses a-z, 0-9, - and _",
+        error.BadProvider => "a [provider NAME] section takes api = anthropic, openai or gemini (speech only), url = http(s)://..., auth = x-api-key, x-goog-api-key, bearer or none, key = a stored secret's name, cache = on or off, files = images, pdf (or images, pdf, none), and header = Name: value; NAME uses a-z, 0-9, - and _",
         error.BadHeader => "header = Name: value, at most 8 a provider; not Authorization, x-api-key or x-goog-api-key (the key is the stored secret key = names), nor Host, Connection, Content-Length, Content-Type, Transfer-Encoding or anthropic-version",
         error.ProviderNeedsApiAndUrl => "a provider that is not a preset needs api = (anthropic, openai or gemini) and url =",
         error.UnknownProvider => "no provider has that name: use a preset (omnigate, anthropic, openrouter, opencode, openai) or a [provider NAME] section with api and url",
@@ -820,6 +837,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.BadPrivateModel => "[model] private_model = PROVIDER:MODEL, where PROVIDER is a preset or a [provider NAME] section with api = anthropic or openai (the provider's name is required here, so that a mistyped one is never read as a model of the default provider)",
         error.BadRoute, error.BadRoutePlace => route.reason,
         error.BadKeeper => "[memory] keeper = PROVIDER:MODEL, where PROVIDER has an own place in [route]: the keeper reads all of memory, so a provider with a hosted place, or with no place, is refused (the provider's name is required); keeper_bytes = 100 to 4000; keeper_asks = 1 to 50",
+        error.BadDocuments => "[documents] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 20; turn_mb = 1 to 24; pdftotext is a path (not starting with -)",
         error.BadMedia => "[media] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 4096; max_height = 144 to 4320; seconds = 10 to 7200; max_items = 1 to 100; cookies_from_browser = brave, chrome, chromium, edge, firefox, opera, safari, vivaldi or whale; ytdlp, gallerydl, ffmpeg and cookies are paths (not starting with -)",
         error.BadDesk => "[desk] avatar = a folder name in avatars/ (a-z, 0-9, -); speak = off, browser, openai, gemini, or a [provider NAME] with api = openai or gemini; speak_model and speak_voice are that provider's (unset: its default)",
         else => null,
@@ -979,6 +997,8 @@ fn providerLine(arena: std.mem.Allocator, provs: *std.ArrayList(ProviderLines), 
         p.section.key = v;
     } else if (std.mem.eql(u8, l.key, "cache")) {
         p.section.cache = parseBool(v) orelse return error.BadProvider;
+    } else if (std.mem.eql(u8, l.key, "files")) {
+        p.section.files = model.parseFiles(v) orelse return error.BadProvider;
     } else if (std.mem.eql(u8, l.key, "header")) {
         if (p.headers.items.len >= model.max_headers) return error.BadHeader;
         try p.headers.append(arena, try parseHeader(v));
@@ -1356,6 +1376,12 @@ pub const defaults_ini =
     \\max_items = 10                      ; files per call at most, 1 to 100
     \\; cookies = /path/to/cookies.txt    ; hands yt-dlp and gallery-dl these sign-ins
     \\; cookies_from_browser = firefox    ; they read that browser's cookie store: brave, chrome, chromium, edge, firefox, opera, safari, vivaldi, whale
+    \\
+    \\[documents]                         ; PDFs and images read, files received, forms filled (README: Documents)
+    \\dir = documents                     ; a folder in the workspace
+    \\max_mb = 10                         ; per PDF shown to the model, 1 to 20
+    \\turn_mb = 20                        ; files shown in one turn, 1 to 24
+    \\; pdftotext = /opt/homebrew/bin/pdftotext ; a PDF's text for a model that takes no PDFs; default: harness's own reader
     \\
     \\[money]                             ; MCP tools listed under money = in mcp.ini
     \\max_per_call = 0                    ; in the tool's amount units; 0 = no cap
@@ -1769,6 +1795,25 @@ test "agents_browser_and_money_sections" {
     try t.expectEqual(500, c.money.max_per_day);
     try t.expect(c.money.scheduled);
     _ = try parse(arena.allocator(), defaults_ini);
+}
+
+test "documents_section_and_a_providers_files_are_read_and_checked" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const d = try parse(a, "");
+    try t.expectEqualStrings("documents", d.documents.dir);
+    try t.expectEqual(10, d.documents.max_mb);
+    try t.expectEqual(20, d.documents.turn_mb);
+    try t.expectEqualDeep(d.documents, (try parse(a, defaults_ini)).documents);
+    const c = try parse(a, "[documents]\ndir = case/papers\nmax_mb = 20\nturn_mb = 1\npdftotext = /opt/bin/pdftotext\n");
+    try t.expectEqualStrings("case/papers", c.documents.dir);
+    try t.expectEqualStrings("/opt/bin/pdftotext", c.documents.pdftotext);
+    for ([_][]const u8{ "[documents]\nmax_mb = 21\n", "[documents]\nturn_mb = 0\n", "[documents]\ndir = ../x\n", "[documents]\npdftotext = -x\n" }) |bad|
+        try t.expectError(error.BadDocuments, parse(a, bad));
+    const p = try parse(a, "[provider local]\napi = openai\nurl = http://127.0.0.1:1/v1\nauth = none\nfiles = none\n");
+    try t.expectEqualDeep(model.Files{ .images = false, .pdf = false }, p.providers[0].files.?);
+    try t.expectError(error.BadProvider, parse(a, "[provider local]\napi = openai\nurl = http://127.0.0.1:1/v1\nfiles = video\n"));
 }
 
 test "media_section_reads_its_limits_and_refuses_what_is_out_of_range" {

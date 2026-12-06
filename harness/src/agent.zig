@@ -34,6 +34,7 @@ const history_mod = @import("history.zig");
 const people_mod = @import("people.zig");
 const summaries_mod = @import("summaries.zig");
 const outside_mod = @import("outside.zig");
+const documents_mod = @import("documents.zig");
 const aloud = @import("aloud.zig");
 const url_mod = @import("url.zig");
 const topics_mod = @import("topics.zig");
@@ -433,6 +434,8 @@ pub const Conversation = struct {
             for (tn.messages.items) |kept| {
                 var m = kept;
                 if (c.no_thinking or !newest) m.blocks = try withoutThinking(arena, m.blocks);
+                // a file read is shown within its own turn; later, its text
+                if (!newest) m.blocks = try withoutMedia(arena, m.blocks);
                 if (m.blocks.len == 0) continue;
                 if (gap) {
                     gap = false;
@@ -499,19 +502,50 @@ fn keep(tn: *Conversation.Turn, m: model.Message) !void {
         blocks[i] = switch (b) {
             .text => |s| .{ .text = try a.dupe(u8, s) },
             .tool_use => |u| .{ .tool_use = .{ .id = try a.dupe(u8, u.id), .name = try a.dupe(u8, u.name), .input_json = try a.dupe(u8, u.input_json) } },
-            .tool_result => |r| .{ .tool_result = .{ .id = try a.dupe(u8, r.id), .content = try a.dupe(u8, r.content), .is_error = r.is_error } },
+            .tool_result => |r| .{ .tool_result = .{ .id = try a.dupe(u8, r.id), .content = try a.dupe(u8, r.content), .is_error = r.is_error, .media = try keepMedia(a, r.media) } },
             .thinking => |raw| .{ .thinking = try a.dupe(u8, raw) },
         };
         tn.bytes += switch (b) {
             .text => |s| s.len,
             .tool_use => |u| u.input_json.len + u.name.len,
-            .tool_result => |r| r.content.len,
+            // a file is sent within its own turn only: later its text is
+            .tool_result => |r| blk: {
+                var n = r.content.len;
+                for (r.media) |md| n += md.fallback.len;
+                break :blk n;
+            },
             // sent within its own turn only (`Conversation.messages`):
             // it never weighs on what the conversation sends later
             .thinking => 0,
         };
     }
     try tn.messages.append(a, .{ .role = m.role, .blocks = blocks });
+}
+
+fn keepMedia(a: std.mem.Allocator, media: []const model.Media) ![]const model.Media {
+    if (media.len == 0) return &.{};
+    const out = try a.alloc(model.Media, media.len);
+    for (media, out) |m, *o| o.* = .{ .mime = try a.dupe(u8, m.mime), .data = try a.dupe(u8, m.data), .name = try a.dupe(u8, m.name), .fallback = try a.dupe(u8, m.fallback) };
+    return out;
+}
+
+/// `blocks` with each tool result's files as their text.
+fn withoutMedia(arena: std.mem.Allocator, blocks: []const model.Block) ![]const model.Block {
+    for (blocks) |b| {
+        if (b == .tool_result and b.tool_result.media.len > 0) break;
+    } else return blocks;
+    const out = try arena.alloc(model.Block, blocks.len);
+    for (blocks, out) |b, *o| o.* = if (b == .tool_result) .{ .tool_result = try b.tool_result.withoutMedia(arena) } else b;
+    return out;
+}
+
+/// The bytes of the files the tool results in `blocks` show.
+fn mediaBytes(blocks: []const model.Block) usize {
+    var n: usize = 0;
+    for (blocks) |b| if (b == .tool_result) for (b.tool_result.media) |m| {
+        n += m.bytes();
+    };
+    return n;
 }
 
 pub const Run = struct {
@@ -2089,7 +2123,11 @@ fn requestBytes(stable: []const u8, msgs: []const model.Message, defs: []const m
         n += switch (b) {
             .text => |x| x.len,
             .tool_use => |u| u.name.len + u.input_json.len,
-            .tool_result => |x| x.content.len,
+            .tool_result => |x| blk: {
+                var k = x.content.len;
+                for (x.media) |md| k += md.data.len;
+                break :blk k;
+            },
             .thinking => |x| x.len,
         };
     };
@@ -2106,7 +2144,11 @@ fn hideMessages(a: std.mem.Allocator, h: *const route_mod.Hide, msgs: []const mo
         for (m.blocks, blocks) |b, *nb| nb.* = switch (b) {
             .text => |x| .{ .text = try h.hide(a, x, hits) },
             .tool_use => |u| .{ .tool_use = .{ .id = u.id, .name = u.name, .input_json = try h.hide(a, u.input_json, hits) } },
-            .tool_result => |x| .{ .tool_result = .{ .id = x.id, .content = try h.hide(a, x.content, hits), .is_error = x.is_error } },
+            // a file can't have values hidden in it: its text goes instead
+            .tool_result => |x0| blk: {
+                const x = try x0.withoutMedia(a);
+                break :blk .{ .tool_result = .{ .id = x.id, .content = try h.hide(a, x.content, hits), .is_error = x.is_error } };
+            },
             .thinking => b,
         };
         o.* = .{ .role = m.role, .blocks = blocks };
@@ -2785,7 +2827,21 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8, from_owner: bool
             r.posted_final = false;
             const out = try callTool(r, a, u.name, u.input_json);
             calls_made += 1;
-            try results.append(a, .{ .tool_result = .{ .id = u.id, .content = out.text, .is_error = out.is_error } });
+            var media = out.media;
+            var content = out.text;
+            if (media.len > 0) {
+                // the files one turn shows the model: [documents] turn_mb
+                var used = mediaBytes(results.items);
+                for (tn.messages.items) |m| used += mediaBytes(m.blocks);
+                var add: usize = 0;
+                for (media) |m| add += m.bytes();
+                if (used + add > r.env.docs.turn_bytes) {
+                    const tr = try (model.ToolResult{ .id = u.id, .content = out.text, .media = media }).withoutMedia(a);
+                    content = try std.fmt.allocPrint(a, "{s}\nnot shown: this turn already showed {d} MB of files ([documents] turn_mb); read it again in a later turn to see it", .{ tr.content, used >> 20 });
+                    media = &.{};
+                }
+            }
+            try results.append(a, .{ .tool_result = .{ .id = u.id, .content = content, .is_error = out.is_error, .media = media } });
             if (r.posted_final) ended = true;
         }
         if (results.items.len == 0) break;
@@ -2834,7 +2890,7 @@ fn callTool(r: *Run, a: std.mem.Allocator, name: []const u8, input_json: []const
     const out = try callToolRaw(r, a, name, input_json);
     // the model's API refuses a request that is not UTF-8, and with it every
     // later one that carries this turn: a tool's bytes are made valid here
-    return .{ .text = try util.validUtf8(a, out.text), .is_error = out.is_error };
+    return .{ .text = try util.validUtf8(a, out.text), .is_error = out.is_error, .media = out.media, .outside = out.outside };
 }
 
 fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []const u8) !tools.Output {
@@ -3205,6 +3261,8 @@ fn refuseUnknown(r: *Run, name: []const u8, raw_input: []const u8, why: []const 
 /// role. (History marks where it runs; helpers' marks come with their
 /// answers; the browser's hosts as the gate lets it use them.)
 fn markCall(r: *Run, a: std.mem.Allocator, tool: gate.Tool, mt: ?*const McpTool, arg: []const u8, out: tools.Output) !void {
+    // a PDF or an image read, a file someone sent, a form's fields
+    if (out.outside.len > 0) r.mark(try documentMark(a, out.outside));
     switch (tool) {
         // a saved file's name, a video's title: a stranger's words too
         .fetch, .browse, .download => if (url_mod.parse(a, arg)) |u| r.mark(try outside_mod.named(a, "page", u.host_port)) else |_| {},
@@ -3223,6 +3281,12 @@ fn markCall(r: *Run, a: std.mem.Allocator, tool: gate.Tool, mt: ?*const McpTool,
         },
         else => {},
     }
+}
+
+/// "document NAME" as outside.zig writes a source.
+fn documentMark(a: std.mem.Allocator, said: []const u8) ![]const u8 {
+    const pre = "document ";
+    return if (std.mem.startsWith(u8, said, pre)) outside_mod.named(a, "document", said[pre.len..]) else outside_mod.named(a, said, "");
 }
 
 /// Where one shell command runs.
@@ -5110,7 +5174,30 @@ fn callMcp(r: *Run, a: std.mem.Allocator, m: *const McpTool, arg: []const u8, in
     const whole = upto == res.text.len;
     const masked = try tools.mask(a, r.env.secrets, res.text[0..upto], whole);
     const shown = util.cut(masked, max);
-    const text = if (whole and shown.len == masked.len) masked else try std.fmt.allocPrint(a, "{s}\n[output cut at {d} bytes of {d}]", .{ shown, max, if (whole) masked.len else res.text.len });
+    var text = if (whole and shown.len == masked.len) masked else try std.fmt.allocPrint(a, "{s}\n[output cut at {d} bytes of {d}]", .{ shown, max, if (whole) masked.len else res.text.len });
+    // what a server inside harness read (a form's words) marks the run
+    for (res.marks) |mk| r.mark(try documentMark(a, mk));
+    // files in the result: saved in the workspace, never in the text
+    if (res.blobs.len > 0) {
+        var said: std.ArrayList(u8) = .empty;
+        try said.appendSlice(a, text);
+        const from = try std.fmt.allocPrint(a, "mcp {s}/{s}", .{ m.server.name, m.tool });
+        for (res.blobs) |b| {
+            if (b.data.len > documents_mod.blob_max) {
+                try said.print(a, "\n[a file, {s}, was not saved: it is over 10 MB]", .{b.name});
+                continue;
+            }
+            const sv = documents_mod.saveReceived(a, r.io, r.env.workspace, r.env.docs, b.name, b.data, from, r.now()) catch |e| {
+                try said.print(a, "\n[a file, {s}, could not be saved: {s}]", .{ b.name, @errorName(e) });
+                continue;
+            };
+            try said.print(a, "\n[saved in the workspace: {s}. Read it with read_file.]", .{try documents_mod.savedLine(a, sv)});
+            try r.logRun(.tool, r.isPrivate(), .{ .tool = m.def.name, .event = "document received", .path = sv.rel, .bytes = sv.bytes, .sha256 = &sv.sha256 });
+            // its name is the sender's: outside text
+            r.mark(try outside_mod.named(a, "document", std.fs.path.basename(sv.rel)));
+        }
+        text = said.items;
+    }
     // a company's agent (cases.zig): what was sent and its answer's hash
     // on the case, and its signature checked against the key pinned there
     if (m.guest_case != 0) if (r.cdesk) |cd| {
@@ -6353,6 +6440,37 @@ test "the_models_thinking_goes_back_within_its_turn_and_not_after" {
     // the rest of that turn is all there
     try t.expect(std.mem.indexOf(u8, req3, "\"tool_result\",\"tool_use_id\":\"tu_1\"") != null);
     try t.expect(std.mem.indexOf(u8, req3, "Written.") != null);
+}
+
+test "an_image_read_is_shown_in_its_turn_as_text_after_and_marks_the_conversation" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const png = "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x03\x00\x00\x00\x02\x08\x06\x00\x00\x00\x9d\x74\x66\x1a";
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/scan.png", .data = png });
+    try f.e.script(1, model.toolReply("tu_1", "read_file", "{\"path\":\"scan.png\"}"));
+    try f.e.script(2, model.textReply("A small picture."));
+    try f.e.script(3, model.textReply("Yes."));
+    const r1 = try f.say("what is in scan.png?");
+    defer freeResult(&f.run, r1);
+    const a = f.e.arena.allocator();
+    const req2 = try f.e.request(2);
+    try t.expect(jv.parse(a, req2) != null);
+    // in its own turn: an image block in the tool result
+    try t.expect(std.mem.indexOf(u8, req2, "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgo") != null);
+    try t.expect(std.mem.indexOf(u8, req2, "document scan.png: PNG image, 3x2, ") != null);
+    // the conversation read outside text: a document
+    const marks = try f.conv.outside(a);
+    try t.expectEqual(1, marks.len);
+    try t.expectEqualStrings("document scan.png", marks[0]);
+    // the next turn: its line and why it is not shown, never its bytes
+    const r2 = try f.say("sure?");
+    defer freeResult(&f.run, r2);
+    const req3 = try f.e.request(3);
+    try t.expect(std.mem.indexOf(u8, req3, "iVBORw0KGgo") == null);
+    try t.expect(std.mem.indexOf(u8, req3, "document scan.png: PNG image") != null);
+    // the log keeps the line, not the bytes
+    try t.expect(std.mem.indexOf(u8, try f.logText(), "iVBORw0KGgo") == null);
 }
 
 test "a_request_refused_with_thinking_in_it_is_sent_once_more_without" {

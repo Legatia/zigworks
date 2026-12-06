@@ -660,6 +660,8 @@ fn call(io: Io, a: std.mem.Allocator, v: std.json.Value, env: *const std.process
             send(io, try std.fmt.allocPrint(a, "{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/updated\",\"params\":{{\"uri\":{s}}}}}", .{uri}));
             return textResult(a, "notified", false);
         }
+        // a file, as mailmcp's mail_attachment returns one ("%PDF-1.4 hi")
+        if (std.mem.eql(u8, text, "blob")) return "{\"content\":[{\"type\":\"text\",\"text\":\"Attachment 1 of mail 7: umowa.pdf\"},{\"type\":\"resource\",\"resource\":{\"uri\":\"attachment:umowa.pdf\",\"mimeType\":\"application/pdf\",\"blob\":\"JVBERi0xLjQgaGk=\"}}]}";
         if (std.mem.eql(u8, text, "mixed")) return "{\"content\":[{\"type\":\"text\",\"text\":\"one\"},{\"type\":\"image\",\"data\":\"AAAA\",\"mimeType\":\"image/png\"},{\"type\":\"resource\",\"resource\":{\"uri\":\"file:///x.txt\",\"text\":\"x\"}},{\"type\":\"text\",\"text\":\"two\"}]}";
         return textResult(a, text, false);
     }
