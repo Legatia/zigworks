@@ -153,6 +153,8 @@ not on screen:
   and an app that does not answer its first question is skipped with
   `app "NAME" does not answer` in its place. Cost if wrong: a slow app is
   left out of one call.
+  A hidden app (cmd+h) named with `--app` is one line, `app "NAME" is
+  hidden (--all lists its things)`.
 - **Call: headsight sets `AXManualAccessibility` on each app it reads.**
   Chromium and Electron apps describe their pages only when an assistive
   app asks for it; other apps ignore the attribute. Why: without it the
@@ -189,6 +191,9 @@ Posted with CoreGraphics events (`CGEventPost` at the HID tap):
   instant. Cost if wrong: 10,000 characters take 50 s.
 - **Call: at most 10,000 bytes of text per `type`.** Longer is refused whole.
   Cost if wrong: a longer text is typed in parts.
+- **Call: at most 100 scroll notches each way per `scroll`** (decided while
+  writing the argument checks). Why: a mistyped number should not scroll
+  for minutes. Cost if wrong: a long page takes two calls.
 
 Chords use headdesk's syntax (`Return`, `Tab`, `Escape`, `F5`, `a`,
 `ctrl+s`, `ctrl+shift+t`, `alt+F4`) and its key names, plus the Mac's:

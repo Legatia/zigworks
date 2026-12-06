@@ -8,6 +8,8 @@ const watch = @import("watch.zig");
 const store = @import("store.zig");
 const output = @import("output.zig");
 const platform = @import("platform.zig");
+const hands_cli = @import("hands/cli.zig");
+const hands_run = @import("hands/run.zig");
 const Rect = frame.Rect;
 const Frame = frame.Frame;
 const Writer = std.Io.Writer;
@@ -20,13 +22,17 @@ const usage_text =
     \\  diff     what changed since a reference made with 'snap --name'
     \\  drop     delete a reference
     \\  text     read the text in a region
-    \\  windows  list windows that can be watched
+    \\  windows  list windows that can be watched, with the id --window takes
+    \\
+++ hands_cli.usage_lines ++
     \\  help [command], version
     \\
-    \\Sources: the main display (default), --window TEXT, --source camera, --camera NAME.
+    \\Sources: the main display (default), --window TEXT or ID, --source camera, --camera NAME.
     \\Coordinates are pixels of the source, origin top left: --region X,Y,W,H.
     \\Crops are PNG files under $TMPDIR/headsight (/tmp/headsight-UID without TMPDIR); open them with your image tool.
     \\Exit codes: 0 ok, 1 timeout, 2 usage error, 3 permission missing, 4 capture failed.
+    \\shot, tree, find, act, hash, check: 0 done, 1 not reached (nothing found), 2 a wrong
+    \\command (also a refused chord, or several things fit), 3 permission off, 4 failed.
     \\
     \\Run 'headsight help <command>' for its options.
     \\
@@ -103,8 +109,8 @@ const command_help = [_]Help{
     .{ "windows",
     \\usage: headsight windows [--json]
     \\
-    \\Lists on-screen windows, front to back, with their size and position in
-    \\pixels. Use part of the app name or title with --window.
+    \\Lists on-screen windows, front to back, with their id, size and position
+    \\in pixels. --window takes the id, or part of the app name or title.
     \\
     },
 };
@@ -125,6 +131,13 @@ pub fn main(init: std.process.Init) u8 {
         err.flush() catch {};
     }
     const argv = init.minimal.args.toSlice(init.arena.allocator()) catch return @backingInt(Exit.failed);
+
+    // Hands: shot, tree, find, act, hash, check (src/hands/).
+    if (argv.len >= 2 and hands_cli.isCommand(argv[1])) {
+        const words = init.arena.allocator().alloc([]const u8, argv.len - 1) catch return @backingInt(Exit.failed);
+        for (argv[1..], words) |s, *w| w.* = s;
+        return hands_run.main(alloc, io, words, out, err);
+    }
 
     var diag = args.Diag{};
     var req = args.parse(alloc, argv[1..], &diag) catch {
@@ -188,6 +201,10 @@ const App = struct {
             try a.out.w.writeAll(h[1]);
             return .ok;
         };
+        if (hands_cli.help(topic)) |t| {
+            try a.out.w.writeAll(t);
+            return .ok;
+        }
         try a.err.print("headsight: no help for '{s}'\n", .{topic});
         return .usage;
     }
@@ -250,7 +267,9 @@ const App = struct {
                 var list = try a.listWindows();
                 defer freeWindows(a.alloc, &list);
                 var pick: ?output.WindowInfo = null;
-                if (window_id != 0) for (list.items) |w| if (w.id == window_id) {
+                // a reference's own window, or an id from `headsight windows`
+                const wanted_id = if (window_id != 0) window_id else std.fmt.parseInt(u32, wanted, 10) catch 0;
+                if (wanted_id != 0) for (list.items) |w| if (w.id == wanted_id) {
                     pick = w;
                     break;
                 };
@@ -764,4 +783,9 @@ test {
     _ = @import("platform.zig");
     _ = @import("png.zig");
     _ = @import("yuv.zig");
+    _ = @import("hands/keys.zig");
+    _ = @import("hands/ax.zig");
+    _ = @import("hands/cli.zig");
+    _ = @import("hands/sys.zig");
+    _ = @import("hands/run.zig");
 }
