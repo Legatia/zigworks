@@ -5,6 +5,37 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you: computer use, the sandbox's network by host, cases, documents; what is yours on Windows (2026-12-06)
+
+The owner said "close all" to the gaps in computer use and the sandbox. Nine
+pieces are merged on `harness-logins` and `main`, each with a spec under
+`docs/superpowers/specs/2026-12-06-*`. They were built and tested on macOS
+and in a local Ubuntu 24.04 VM (arm64). None was run on Windows. Yours:
+
+1. **The sandbox on Windows** (spec `2026-12-06-harness-sandbox-network-design.md`,
+   section "For the Windows session"): `network = hosts` is refused on
+   Windows today, never widened. Proposed there, in order:
+   - Node programs in an AppContainer (Gemini CLI, the Claude and Codex
+     adapters, `npx` MCP servers) fail on the drive root; the proposal is a
+     local standard user per worker through the Secondary Logon path
+     proc.zig already uses.
+   - The door for `network = hosts`: a named pipe per door with an ACE for
+     the container's SID plus `harness net-relay` inside (first try), or a
+     loopback exemption per container (fallback). `netproxy.zig` is shared.
+   - Then `serveWorker` on Windows, so a sandboxed worker keeps `ask` and
+     `note`.
+   - `environment =` for MCP servers and `[media] sandbox` go through
+     `spawnChild` and should work with `network = off | on`; not run there.
+2. **kvmmcp** (layouts, drag, frame checks): cross-compiled for Windows,
+   not run; the CI job `windows-latest, kvmmcp` will show it.
+3. **deskmcp** (new project): runs on Linux with headdesk and on macOS (a
+   Lima VM, or the Mac's own screen through headsight). It has no Windows
+   backend; headdesk on Windows means WSL2. A WSL backend like its `vm`
+   backend (`wsl -d DISTRO -- headdesk ...`) would be yours if the owner
+   wants it.
+4. **Documents** (`pdf_form`, `pdf_fill`, `packet`): the cover is printed
+   by headless Chrome; not run on Windows.
+
 ## For you: pull request 16 and `platform/agentic-web` are merged; carside fixed and renamed (2026-12-04)
 
 The owner: "close all the gaps". **Pull before you branch.**
