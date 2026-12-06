@@ -6,6 +6,8 @@ const Allocator = std.mem.Allocator;
 const sys = @import("sys.zig");
 const wire = @import("wire.zig");
 const keymap = @import("keymap.zig");
+const dmabuf = @import("dmabuf.zig");
+const datadev = @import("datadev.zig");
 
 const Iface = enum {
     display,
@@ -24,6 +26,11 @@ const Iface = enum {
     data_device_manager,
     data_source,
     data_device,
+    data_offer,
+    primary_manager,
+    primary_source,
+    primary_device,
+    primary_offer,
     subcompositor,
     subsurface,
     wm_base,
@@ -33,6 +40,10 @@ const Iface = enum {
     popup,
     viewporter,
     viewport,
+    xwayland_shell,
+    xwayland_surface,
+    dmabuf,
+    dmabuf_params,
 };
 
 const Global = struct { iface: Iface, name: []const u8, version: u32 };
@@ -48,9 +59,18 @@ const globals = [_]Global{
     .{ .iface = .data_device_manager, .name = "wl_data_device_manager", .version = 3 },
     .{ .iface = .wm_base, .name = "xdg_wm_base", .version = 3 },
     .{ .iface = .viewporter, .name = "wp_viewporter", .version = 1 },
+    .{ .iface = .primary_manager, .name = "zwp_primary_selection_device_manager_v1", .version = 1 },
+    .{ .iface = .dmabuf, .name = "zwp_linux_dmabuf_v1", .version = 3 },
+    // offered to Xwayland's connection only
+    .{ .iface = .xwayland_shell, .name = "xwayland_shell_v1", .version = 1 },
 };
 
-const Object = struct { iface: Iface, version: u32, data: usize = 0 };
+/// Whether client `c` is told of (and may bind) global `g`.
+fn offered(c: *const Client, g: Global) bool {
+    return g.iface != .xwayland_shell or c.xwayland;
+}
+
+pub const Object = struct { iface: Iface, version: u32, data: usize = 0 };
 
 pub const Rect = struct {
     x: i32 = 0,
@@ -72,21 +92,23 @@ pub const Rect = struct {
     }
 };
 
-const Pool = struct {
+pub const Pool = struct {
     fd: sys.fd_t,
     map: ?sys.Mapping,
     refs: u32 = 1,
+    /// A dma-buf (zwp_linux_dmabuf_v1), read between sync calls.
+    dmabuf: bool = false,
 
     fn unref(p: *Pool, gpa: Allocator) void {
         p.refs -= 1;
         if (p.refs > 0) return;
         if (p.map) |m| sys.unmap(m);
-        sys.close(p.fd);
+        if (p.fd >= 0) sys.close(p.fd);
         gpa.destroy(p);
     }
 };
 
-const Buffer = struct {
+pub const Buffer = struct {
     id: u32,
     pool: *Pool,
     offset: i32,
@@ -163,6 +185,10 @@ pub const Surface = struct {
     scale: i32 = 1,
     view_dst: ?[2]i32 = null,
     view_src: ?[4]f64 = null,
+    /// Xwayland's number for the X window this surface shows
+    /// (xwayland_surface_v1.set_serial), in force from the next commit.
+    pending_xwl_serial: u64 = 0,
+    xwl_serial: u64 = 0,
 
     // in force
     pixels: []u32 = &.{},
@@ -201,9 +227,13 @@ pub const Xdg = struct {
     grab: bool = false,
     configured: bool = false,
     mapped: bool = false,
-    /// A toplevel's window corner on the desktop.
+    /// A toplevel's window corner on the desktop. For an X window, any
+    /// window's: where X has it.
     place_x: i32 = 0,
     place_y: i32 = 0,
+    /// The X window this is (0: a Wayland window). Such a window is made
+    /// and placed by the X window manager (xwm.zig), not by xdg requests.
+    x11: u32 = 0,
 
     pub fn geometry(x: *const Xdg) Rect {
         return x.geom orelse .{ .x = 0, .y = 0, .w = x.surface.w, .h = x.surface.h };
@@ -219,6 +249,32 @@ pub const Client = struct {
     in_fds: std.ArrayList(sys.fd_t) = .empty,
     out: wire.Out = .{},
     dead: bool = false,
+    /// Xwayland's own connection.
+    xwayland: bool = false,
+    /// Nothing is sent while set: input for Xwayland waits until X has
+    /// done what the window manager asked before it (see xwm.zig).
+    hold: bool = false,
+    /// The next id of an object the server makes (a data offer, a dma-buf).
+    next_id: u32 = 0xff000000,
+
+    /// A new id from the server's range, for an object the server makes.
+    pub fn serverId(c: *Client) u32 {
+        defer c.next_id +%= 1;
+        return c.next_id;
+    }
+};
+
+/// What the X window manager is told of. `x11` is an X window, 0 for none.
+pub const WmHooks = struct {
+    ctx: *anyopaque,
+    /// The keyboard went to this X window (or to no X window).
+    focus: *const fn (ctx: *anyopaque, x11: u32) void,
+    /// This X window came to the front.
+    raise: *const fn (ctx: *anyopaque, x11: u32) void,
+    /// The agent asks this X window to close.
+    close: *const fn (ctx: *anyopaque, x11: u32) void,
+    /// The window for this X window is gone (its surface was destroyed).
+    gone: *const fn (ctx: *anyopaque, x: *Xdg) void,
 };
 
 pub const Change = struct { ms: u64, win: u32, rect: Rect };
@@ -236,6 +292,10 @@ pub const Server = struct {
     next_win: u32 = 1,
     keymap_fd: sys.fd_t,
     keymap_size: u32,
+    /// The layout and the spare keys; `keymap_fd` is its text.
+    kb: keymap.Keyboard,
+    /// Clipboard, primary selection, drag and drop.
+    dd: datadev.State = .{},
     start_ms: u64,
 
     pointer_x: f64 = 0,
@@ -265,13 +325,28 @@ pub const Server = struct {
     log_base: u64 = 0,
     /// Requests and interfaces this server does not know, once each.
     unknown: std.ArrayList([]u8) = .empty,
+    /// What was refused and why (a dma-buf that can't be read), once each.
+    refused: std.ArrayList([]u8) = .empty,
+    /// The X window manager, while X runs.
+    wm: ?WmHooks = null,
+    /// A surface of Xwayland's got a serial: the X window manager looks.
+    xwl_changed: bool = false,
 
     pub fn init(gpa: Allocator, width: i32, height: i32) !Server {
-        const text = try keymap.text(gpa);
+        var kb = try keymap.Keyboard.us(gpa);
+        errdefer kb.deinit();
+        const text = try kb.text(gpa);
         defer gpa.free(text);
         const fd = try sys.memfdWith("headdesk-keymap", text);
         const now = sys.nowMs();
-        return .{ .gpa = gpa, .width = width, .height = height, .keymap_fd = fd, .keymap_size = @intCast(text.len), .start_ms = now, .last_change_ms = now };
+        return .{ .gpa = gpa, .width = width, .height = height, .keymap_fd = fd, .keymap_size = @intCast(text.len), .kb = kb, .start_ms = now, .last_change_ms = now };
+    }
+
+    /// Another layout, before any app has connected.
+    pub fn useKeyboard(s: *Server, kb: keymap.Keyboard) !void {
+        s.kb.deinit();
+        s.kb = kb;
+        try s.newKeymap();
     }
 
     // -----------------------------------------------------------------
@@ -291,7 +366,20 @@ pub const Server = struct {
         s.log.append(s.gpa, line) catch s.gpa.free(line);
     }
 
-    fn complain(s: *Server, comptime fmt: []const u8, args: anytype) void {
+    /// Something an app sent that can't be used, said once in `status`
+    /// as `refused dmabuf: ...`.
+    pub fn refuse(s: *Server, comptime fmt: []const u8, args: anytype) void {
+        const line = std.fmt.allocPrint(s.gpa, fmt, args) catch return;
+        for (s.refused.items) |u| {
+            if (std.mem.eql(u8, u, line)) {
+                s.gpa.free(line);
+                return;
+            }
+        }
+        s.refused.append(s.gpa, line) catch s.gpa.free(line);
+    }
+
+    pub fn complain(s: *Server, comptime fmt: []const u8, args: anytype) void {
         const line = std.fmt.allocPrint(s.gpa, fmt, args) catch return;
         for (s.unknown.items) |u| {
             if (std.mem.eql(u8, u, line)) {
@@ -306,7 +394,7 @@ pub const Server = struct {
     // -----------------------------------------------------------------
     // Clients
 
-    pub fn addClient(s: *Server, fd: sys.fd_t) !void {
+    pub fn addClient(s: *Server, fd: sys.fd_t) !*Client {
         const c = try s.gpa.create(Client);
         errdefer s.gpa.destroy(c);
         c.* = .{ .fd = fd, .num = s.next_client };
@@ -314,6 +402,7 @@ pub const Server = struct {
         try c.objects.put(s.gpa, 1, .{ .iface = .display, .version = 1 });
         try s.clients.append(s.gpa, c);
         s.note("client {d} connected", .{c.num});
+        return c;
     }
 
     /// Reads what `c` sent and acts on every whole message.
@@ -359,7 +448,7 @@ pub const Server = struct {
         var i: usize = 0;
         while (i < s.clients.items.len) {
             const c = s.clients.items[i];
-            if (!c.dead and c.out.bytes.items.len > 0) {
+            if (!c.dead and !c.hold and c.out.bytes.items.len > 0) {
                 sys.sendWithFds(c.fd, c.out.bytes.items, c.out.fds.items) catch {
                     c.dead = true;
                 };
@@ -372,6 +461,7 @@ pub const Server = struct {
                 _ = s.clients.orderedRemove(i);
             } else i += 1;
         }
+        datadev.flushed(s);
     }
 
     fn dropClient(s: *Server, c: *Client) void {
@@ -381,6 +471,7 @@ pub const Server = struct {
             i -= 1;
             if (s.surfaces.items[i].client == c) s.destroySurface(s.surfaces.items[i]);
         }
+        datadev.clientGone(s, c);
         var it = c.objects.iterator();
         while (it.next()) |e| switch (e.value_ptr.iface) {
             .shm_pool => @as(*Pool, @ptrFromInt(e.value_ptr.data)).unref(s.gpa),
@@ -390,6 +481,13 @@ pub const Server = struct {
                 s.gpa.destroy(b);
             },
             .positioner => s.gpa.destroy(@as(*Positioner, @ptrFromInt(e.value_ptr.data))),
+            .dmabuf_params => {
+                const p: *dmabuf.Params = @ptrFromInt(e.value_ptr.data);
+                for (p.planes) |pl| {
+                    if (pl) |plane| sys.close(plane.fd);
+                }
+                s.gpa.destroy(p);
+            },
             .region => {
                 const region: *Region = @ptrFromInt(e.value_ptr.data);
                 region.ops.deinit(s.gpa);
@@ -440,21 +538,22 @@ pub const Server = struct {
         s.note("thaw", .{});
     }
 
-    fn send(s: *Server, c: *Client, object: u32, opcode: u16, args: anytype) void {
+    pub fn send(s: *Server, c: *Client, object: u32, opcode: u16, args: anytype) void {
         c.out.msg(s.gpa, object, opcode, args);
     }
 
-    fn add(s: *Server, c: *Client, id: u32, iface: Iface, version: u32, data: usize) !void {
+    pub fn add(s: *Server, c: *Client, id: u32, iface: Iface, version: u32, data: usize) !void {
         try c.objects.put(s.gpa, id, .{ .iface = iface, .version = version, .data = data });
     }
 
-    /// Forgets object `id` and tells the client its number is free again.
-    fn remove(s: *Server, c: *Client, id: u32) void {
+    /// Forgets object `id` and tells the client its number is free again
+    /// (only the client's own numbers: the server's are not given back).
+    pub fn remove(s: *Server, c: *Client, id: u32) void {
         _ = c.objects.remove(id);
-        s.send(c, 1, 1, .{id});
+        if (id < 0xff000000) s.send(c, 1, 1, .{id});
     }
 
-    fn takeFd(c: *Client) ?sys.fd_t {
+    pub fn takeFd(c: *Client) ?sys.fd_t {
         if (c.in_fds.items.len == 0) return null;
         return c.in_fds.orderedRemove(0);
     }
@@ -468,7 +567,7 @@ pub const Server = struct {
     // -----------------------------------------------------------------
     // Requests
 
-    const DispatchError = error{ Malformed, OutOfMemory };
+    pub const DispatchError = error{ Malformed, OutOfMemory };
 
     fn dispatch(s: *Server, c: *Client, object: u32, opcode: u16, r: *wire.Reader) DispatchError!void {
         const o = c.objects.get(object) orelse return; // a request to an object just destroyed
@@ -482,7 +581,9 @@ pub const Server = struct {
                 1 => {
                     const id = try r.uint();
                     try s.add(c, id, .registry, 1, 0);
-                    for (globals, 1..) |g, name| s.send(c, id, 0, .{ @as(u32, @intCast(name)), g.name, g.version });
+                    for (globals, 1..) |g, name| {
+                        if (offered(c, g)) s.send(c, id, 0, .{ @as(u32, @intCast(name)), g.name, g.version });
+                    }
                 },
                 else => s.complain("wl_display request {d}", .{opcode}),
             },
@@ -493,6 +594,7 @@ pub const Server = struct {
                 const id = try r.uint();
                 if (name == 0 or name > globals.len) return s.complain("bind of global {d} ({s})", .{ name, iface });
                 const g = globals[name - 1];
+                if (!offered(c, g)) return s.complain("bind of global {d} ({s})", .{ name, iface });
                 const v = @min(version, g.version);
                 try s.add(c, id, g.iface, v, 0);
                 s.note("client {d} binds {s} v{d}", .{ c.num, g.name, v });
@@ -515,6 +617,7 @@ pub const Server = struct {
                         }
                         if (v >= 2) s.send(c, id, 2, .{});
                     },
+                    .dmabuf => dmabuf.announce(s, c, id),
                     else => {},
                 }
             },
@@ -618,13 +721,7 @@ pub const Server = struct {
             },
             .keyboard, .touch => s.remove(c, object),
             .output => if (opcode == 0) s.remove(c, object),
-            .data_device_manager => switch (opcode) {
-                0 => try s.add(c, try r.uint(), .data_source, o.version, 0),
-                1 => try s.add(c, try r.uint(), .data_device, o.version, 0),
-                else => s.complain("wl_data_device_manager request {d}", .{opcode}),
-            },
-            .data_source => if (opcode == 1) s.remove(c, object),
-            .data_device => if (opcode == 2) s.remove(c, object),
+            .data_device_manager, .data_source, .data_device, .data_offer, .primary_manager, .primary_source, .primary_device, .primary_offer => try datadev.request(s, c, object, o, opcode, r),
             .subcompositor => switch (opcode) {
                 0 => s.remove(c, object),
                 1 => {
@@ -747,6 +844,28 @@ pub const Server = struct {
                 },
                 else => s.complain("wp_viewporter request {d}", .{opcode}),
             },
+            .dmabuf, .dmabuf_params => try dmabuf.request(s, c, o, object, opcode, r),
+            .xwayland_shell => switch (opcode) {
+                0 => s.remove(c, object),
+                1 => {
+                    const id = try r.uint();
+                    const surf = surfaceOf(c, try r.uint()) orelse return error.Malformed;
+                    try s.add(c, id, .xwayland_surface, 1, @intFromPtr(surf));
+                },
+                else => s.complain("xwayland_shell_v1 request {d}", .{opcode}),
+            },
+            .xwayland_surface => {
+                const surf: *Surface = @ptrFromInt(o.data);
+                switch (opcode) {
+                    0 => if (s.alive(surf)) {
+                        const lo = try r.uint();
+                        const hi = try r.uint();
+                        surf.pending_xwl_serial = (@as(u64, hi) << 32) | lo;
+                    },
+                    1 => s.remove(c, object),
+                    else => s.complain("xwayland_surface_v1 request {d}", .{opcode}),
+                }
+            },
             .viewport => {
                 const surf: *Surface = @ptrFromInt(o.data);
                 const live = s.alive(surf);
@@ -866,6 +985,7 @@ pub const Server = struct {
 
     /// The desktop position of the top left corner of `x`'s window.
     fn origin(s: *Server, x: *const Xdg) struct { x: i32, y: i32 } {
+        if (x.x11 != 0) return .{ .x = x.place_x, .y = x.place_y };
         if (x.kind == .popup) {
             if (x.parent) |parent| {
                 const o = s.origin(parent);
@@ -876,6 +996,10 @@ pub const Server = struct {
     }
 
     fn sendConfigure(s: *Server, x: *Xdg) void {
+        if (x.x11 != 0) {
+            x.configured = true;
+            return;
+        }
         const c = x.surface.client;
         switch (x.kind) {
             .toplevel => {
@@ -930,6 +1054,11 @@ pub const Server = struct {
         surf.pending_frames.clearRetainingCapacity();
         surf.commits += 1;
         s.last_commit_ms = sys.nowMs();
+        if (surf.pending_xwl_serial != 0) {
+            surf.xwl_serial = surf.pending_xwl_serial;
+            surf.pending_xwl_serial = 0;
+            s.xwl_changed = true;
+        }
         if (surf.pending_input_set) {
             if (surf.input) |old| s.gpa.free(old);
             surf.input = surf.pending_input;
@@ -997,7 +1126,11 @@ pub const Server = struct {
         if (b.w <= 0 or b.h <= 0 or b.stride < b.w * 4 or b.offset < 0) return error.BadBuffer;
         const need = @as(usize, @intCast(b.offset)) + @as(usize, @intCast(b.stride)) * @as(usize, @intCast(b.h - 1)) + @as(usize, @intCast(b.w)) * 4;
         if (need > map.len) return error.BadBuffer;
-        if (b.format > 1) return error.BadBuffer;
+        // red and blue the other way round in memory
+        const swap_rb = b.format == dmabuf.fourcc.abgr8888 or b.format == dmabuf.fourcc.xbgr8888;
+        if (b.format > 1 and !swap_rb) return error.BadBuffer;
+        if (b.pool.dmabuf) dmabuf.syncRead(b.pool.fd, true);
+        defer if (b.pool.dmabuf) dmabuf.syncRead(b.pool.fd, false);
 
         const scale: f64 = @floatFromInt(surf.scale);
         // the part of the buffer shown, in buffer pixels
@@ -1032,7 +1165,7 @@ pub const Server = struct {
         var max_x: usize = 0;
         var min_y: usize = std.math.maxInt(usize);
         var max_y: usize = 0;
-        const opaque_mask: u32 = if (b.format == 1) 0xff000000 else 0;
+        const opaque_mask: u32 = if (b.format == 1 or b.format == dmabuf.fourcc.xbgr8888) 0xff000000 else 0;
         const bw: usize = @intCast(b.w);
         const bh: usize = @intCast(b.h);
         const base: usize = @intCast(b.offset);
@@ -1047,7 +1180,8 @@ pub const Server = struct {
             var last: usize = 0;
             for (dst, 0..) |*d, x| {
                 const bx: usize = if (same) x else @min(bw - 1, @as(usize, @intFromFloat(@max(0, sx + (@as(f64, @floatFromInt(x)) + 0.5) * sw / @as(f64, @floatFromInt(dw))))));
-                const v = std.mem.readInt(u32, row[bx * 4 ..][0..4], .little) | opaque_mask;
+                const raw = std.mem.readInt(u32, row[bx * 4 ..][0..4], .little);
+                const v = (if (swap_rb) (raw & 0xff00ff00) | ((raw >> 16) & 0xff) | ((raw & 0xff) << 16) else raw) | opaque_mask;
                 if (d.* != v) {
                     d.* = v;
                     if (first == udw) first = x;
@@ -1124,7 +1258,14 @@ pub const Server = struct {
     fn destroySurface(s: *Server, surf: *Surface) void {
         if (surf.xdg) |x| {
             s.unrole(x);
+            if (x.x11 != 0) {
+                // the window manager keeps no pointer to it
+                if (s.wm) |h| h.gone(h.ctx, x);
+                s.freeX11(x);
+                surf.xdg = null;
+            }
         }
+        datadev.surfaceGone(s, surf);
         s.markChanged(s.surfaceRect(surf));
         if (s.pointer_focus == surf) s.pointer_focus = null;
         if (s.keyboard_focus == surf) s.keyboard_focus = null;
@@ -1190,7 +1331,7 @@ pub const Server = struct {
     /// Gives every surface its place on the desktop.
     pub fn layout(s: *Server) void {
         for (s.windows.items) |x| {
-            if (x.kind == .toplevel) {
+            if (x.kind == .toplevel and x.x11 == 0) {
                 const g = x.geometry();
                 if (x.parent != null) {
                     x.place_x = @max(0, @divTrunc(s.width - g.w, 2));
@@ -1316,6 +1457,9 @@ pub const Server = struct {
             if (w.kind == .toplevel and w.mapped) top = w;
         }
         if (top == x) return;
+        if (x.x11 != 0) {
+            if (s.wm) |h| h.raise(h.ctx, x.x11);
+        }
         if (std.mem.findScalar(*Xdg, s.windows.items, x)) |i| {
             _ = s.windows.orderedRemove(i);
             s.windows.appendAssumeCapacity(x);
@@ -1328,9 +1472,121 @@ pub const Server = struct {
 
     /// Asks a toplevel to close, as a close button would.
     pub fn askClose(s: *Server, x: *Xdg) void {
+        if (x.x11 != 0) {
+            if (s.wm) |h| h.close(h.ctx, x.x11);
+            s.note("ask window {d} to close", .{x.win});
+            return;
+        }
         if (x.kind == .toplevel) s.send(x.surface.client, x.role_id, 1, .{});
         if (x.kind == .popup) s.send(x.surface.client, x.role_id, 1, .{});
         s.note("ask window {d} to close", .{x.win});
+    }
+
+    // -----------------------------------------------------------------
+    // X windows, made and moved by the X window manager
+
+    /// The connection Xwayland uses, once it is there.
+    pub fn xwaylandClient(s: *Server) ?*Client {
+        for (s.clients.items) |c| {
+            if (c.xwayland and !c.dead) return c;
+        }
+        return null;
+    }
+
+    /// Xwayland's surface with this serial (or, from an older Xwayland,
+    /// this object id when `serial` is 0).
+    pub fn xwaylandSurface(s: *Server, serial: u64, id: u32) ?*Surface {
+        for (s.surfaces.items) |surf| {
+            if (!surf.client.xwayland or surf.xdg != null) continue;
+            if (serial != 0 and surf.xwl_serial == serial) return surf;
+            if (serial == 0 and id != 0 and surf.id == id) return surf;
+        }
+        return null;
+    }
+
+    pub const X11Window = struct {
+        x11: u32,
+        kind: Kind,
+        x: i32,
+        y: i32,
+        title: []const u8 = "",
+        app: []const u8 = "",
+        parent: ?*Xdg = null,
+    };
+
+    /// Makes `surf` the window for an X window: a new window number, on
+    /// top, at the X window's place.
+    pub fn addX11Window(s: *Server, surf: *Surface, w: X11Window) !*Xdg {
+        const x = try s.gpa.create(Xdg);
+        errdefer s.gpa.destroy(x);
+        const title = try s.gpa.dupe(u8, w.title);
+        errdefer s.gpa.free(title);
+        const app = try s.gpa.dupe(u8, w.app);
+        errdefer s.gpa.free(app);
+        x.* = .{ .surface = surf, .id = 0, .kind = w.kind, .win = s.next_win, .x11 = w.x11, .title = title, .app_id = app, .parent = w.parent, .place_x = w.x, .place_y = w.y, .configured = true };
+        try s.windows.append(s.gpa, x);
+        s.next_win += 1;
+        surf.xdg = x;
+        surf.role = if (w.kind == .popup) .popup else .toplevel;
+        s.note("x11 window 0x{x} is window {d}", .{ w.x11, x.win });
+        if (surf.hasContent()) {
+            s.mapped(x);
+            s.touch(surf);
+        }
+        return x;
+    }
+
+    /// The X window is gone or unmapped: so is its window here.
+    pub fn dropX11Window(s: *Server, x: *Xdg) void {
+        const surf = x.surface;
+        s.unrole(x);
+        if (s.alive(surf) and surf.xdg == x) surf.xdg = null;
+        s.freeX11(x);
+    }
+
+    fn freeX11(s: *Server, x: *Xdg) void {
+        for (s.windows.items) |w| {
+            if (w.parent == x) w.parent = null;
+        }
+        s.gpa.free(x.title);
+        s.gpa.free(x.app_id);
+        s.gpa.destroy(x);
+    }
+
+    /// X moved or resized the window: its picture is somewhere else now.
+    pub fn moveX11Window(s: *Server, x: *Xdg, nx: i32, ny: i32) void {
+        if (x.place_x == nx and x.place_y == ny) return;
+        const before = s.surfaceRect(x.surface);
+        x.place_x = nx;
+        x.place_y = ny;
+        if (!x.mapped) return;
+        s.markChanged(before);
+        s.touch(x.surface);
+        s.note("window {d} moves to {d},{d}", .{ x.win, nx, ny });
+        s.repick();
+    }
+
+    pub fn setX11Title(s: *Server, x: *Xdg, title: []const u8, app: []const u8) void {
+        if (!std.mem.eql(u8, x.title, title)) {
+            const t = s.gpa.dupe(u8, title) catch return;
+            s.gpa.free(x.title);
+            x.title = t;
+            if (x.mapped) s.note("window {d} title \"{s}\"", .{ x.win, x.title });
+        }
+        if (!std.mem.eql(u8, x.app_id, app)) {
+            const a = s.gpa.dupe(u8, app) catch return;
+            s.gpa.free(x.app_id);
+            x.app_id = a;
+        }
+    }
+
+    /// Whether this window is the topmost toplevel.
+    pub fn isTop(s: *Server, x: *const Xdg) bool {
+        var top: ?*Xdg = null;
+        for (s.windows.items) |w| {
+            if (w.kind == .toplevel and w.mapped) top = w;
+        }
+        return top == x;
     }
 
     // -----------------------------------------------------------------
@@ -1359,7 +1615,7 @@ pub const Server = struct {
 
     /// The surface under a desktop point: popups before windows, the
     /// topmost first.
-    fn pick(s: *Server, fx: f64, fy: f64) ?Hit {
+    pub fn pick(s: *Server, fx: f64, fy: f64) ?Hit {
         s.layout();
         const px: i32 = @intFromFloat(@floor(fx));
         const py: i32 = @intFromFloat(@floor(fy));
@@ -1398,6 +1654,17 @@ pub const Server = struct {
     fn pointerTo(s: *Server, x: f64, y: f64, moved: bool) void {
         s.pointer_x = x;
         s.pointer_y = y;
+        if (s.dd.drag != null) return datadev.dragTo(s, x, y, moved);
+        // while a button is held, motion goes to where it went down
+        if (s.dd.buttons > 0) {
+            if (s.pointer_focus) |f| {
+                if (moved) {
+                    s.eachObject(f.client, .pointer, 2, 1, .{ s.timeMs(), wire.Fixed.from(x - @as(f64, @floatFromInt(f.x))), wire.Fixed.from(y - @as(f64, @floatFromInt(f.y))) });
+                    s.eachObject(f.client, .pointer, 5, 5, .{});
+                }
+                return;
+            }
+        }
         const hit = s.pick(x, y);
         const target: ?*Surface = if (hit) |h| h.surface else null;
         if (target != s.pointer_focus) {
@@ -1423,6 +1690,8 @@ pub const Server = struct {
     /// Presses or lets go of a mouse button where the pointer is.
     pub fn pointerButton(s: *Server, button: Button, pressed: bool) void {
         s.note("button {s} {s}", .{ @tagName(button), if (pressed) "down" else "up" });
+        // the end of a drag goes to the drop, not to an app
+        if (datadev.button(s, pressed)) return s.repick();
         const target = s.pointer_focus;
         if (pressed) {
             // A press outside the app that holds a menu open closes the menu.
@@ -1442,6 +1711,8 @@ pub const Server = struct {
         const t = target orelse return;
         s.eachObject(t.client, .pointer, 3, 1, .{ s.nextSerial(), s.timeMs(), @backingInt(button), @as(u32, @intFromBool(pressed)) });
         s.eachObject(t.client, .pointer, 5, 5, .{});
+        // the button's grab is over: the pointer may be over something else
+        if (!pressed and s.dd.buttons == 0) s.repick();
     }
 
     /// Turns the wheel: `steps` notches down (negative: up).
@@ -1457,10 +1728,23 @@ pub const Server = struct {
     fn focusKeyboard(s: *Server, target: ?*Surface) void {
         if (s.keyboard_focus == target) return;
         if (s.keyboard_focus) |old| s.eachObject(old.client, .keyboard, 2, 1, .{ s.nextSerial(), old.id });
+        const old_client: ?*Client = if (s.keyboard_focus) |old| old.client else null;
         s.keyboard_focus = target;
         if (target) |t| {
+            // the selections come just before the keyboard
+            if (old_client != t.client) datadev.focus(s, t.client);
             s.eachObject(t.client, .keyboard, 1, 1, .{ s.nextSerial(), t.id, wire.Array{ .bytes = "" } });
             s.eachObject(t.client, .keyboard, 4, 1, .{ s.nextSerial(), s.mods, @as(u32, 0), @as(u32, 0), @as(u32, 0) });
+        }
+        // X has a keyboard focus of its own, which the window manager sets
+        if (s.wm) |h| {
+            var x11: u32 = 0;
+            if (target) |t| {
+                var root = t;
+                while (root.parent) |p| root = p;
+                if (root.xdg) |x| x11 = x.x11;
+            }
+            h.focus(h.ctx, x11);
         }
     }
 
@@ -1479,13 +1763,56 @@ pub const Server = struct {
         if (s.keyboard_focus) |t| s.eachObject(t.client, .keyboard, 4, 1, .{ s.nextSerial(), mods, @as(u32, 0), @as(u32, 0), @as(u32, 0) });
     }
 
+    /// Sends every app the keymap as it is now: a new layout, or spare
+    /// keys given new characters.
+    pub fn newKeymap(s: *Server) !void {
+        const text = try s.kb.text(s.gpa);
+        defer s.gpa.free(text);
+        const fd = try sys.memfdWith("headdesk-keymap", text);
+        // the old one may still be in a message not sent yet
+        s.dd.closing.append(s.gpa, s.keymap_fd) catch sys.close(s.keymap_fd);
+        s.keymap_fd = fd;
+        s.keymap_size = @intCast(text.len);
+        for (s.clients.items) |c| {
+            s.eachObject(c, .keyboard, 0, 1, .{ @as(u32, 1), wire.Fd{ .fd = fd }, s.keymap_size });
+        }
+        if (s.keyboard_focus) |t| s.eachObject(t.client, .keyboard, 4, 1, .{ s.nextSerial(), s.mods, @as(u32, 0), @as(u32, 0), @as(u32, 0) });
+        s.note("keymap sent: {d} bytes", .{text.len});
+    }
+
+    /// A key at a level: Shift and right Alt held as the level needs.
+    fn stroke(s: *Server, code: u8, level: u2) void {
+        var mods: u32 = 0;
+        if (level & 2 != 0) {
+            _ = s.key(keymap.right_alt, true);
+            mods |= keymap.Mods.level3;
+            s.setMods(mods);
+        }
+        if (level & 1 != 0) {
+            _ = s.key(keymap.left_shift, true);
+            mods |= keymap.Mods.shift;
+            s.setMods(mods);
+        }
+        _ = s.key(code, true);
+        _ = s.key(code, false);
+        if (level & 1 != 0) _ = s.key(keymap.left_shift, false);
+        if (level & 2 != 0) _ = s.key(keymap.right_alt, false);
+        s.setMods(0);
+    }
+
     /// A key with its modifiers, pressed and let go: "ctrl+a", "Return".
     pub fn pressCombo(s: *Server, combo: keymap.Combo) bool {
         if (s.keyboard_focus == null) return false;
+        var code = combo.code;
+        if (combo.spare_cp != 0) {
+            var changed = false;
+            code = s.kb.spareFor(combo.spare_cp, &changed);
+            if (changed) s.newKeymap() catch return false;
+        }
         for (combo.mod_codes[0..combo.mod_count]) |m| _ = s.key(m, true);
         s.setMods(combo.mods);
-        _ = s.key(combo.key.code, true);
-        _ = s.key(combo.key.code, false);
+        _ = s.key(code, true);
+        _ = s.key(code, false);
         var i = combo.mod_count;
         while (i > 0) {
             i -= 1;
@@ -1495,23 +1822,28 @@ pub const Server = struct {
         return true;
     }
 
-    /// Types ASCII text key by key. Returns the first byte that has no
-    /// key, or null when all was typed.
-    pub fn typeText(s: *Server, text: []const u8) ?u8 {
-        for (text) |ch| {
-            const t = keymap.forChar(ch) orelse return ch;
-            if (t.shift) {
-                _ = s.key(42, true);
-                s.setMods(keymap.Mods.shift);
-            }
-            _ = s.key(t.code, true);
-            _ = s.key(t.code, false);
-            if (t.shift) {
-                _ = s.key(42, false);
-                s.setMods(0);
-            }
+    const Typist = struct {
+        s: *Server,
+        failed: bool = false,
+
+        pub fn keymap(t: *Typist) void {
+            t.s.newKeymap() catch {
+                t.failed = true;
+            };
         }
-        return null;
+
+        pub fn stroke(t: *Typist, code: u8, level: u2) void {
+            if (!t.failed) t.s.stroke(code, level);
+        }
+    };
+
+    /// Types any text, on the layout's keys and on spare keys for the
+    /// rest. Says what was wrong with a text that is not typed.
+    pub fn typeText(s: *Server, text: []const u8) !?keymap.Keyboard.Bad {
+        var t: Typist = .{ .s = s };
+        const bad = try s.kb.plan(s.gpa, text, &t);
+        if (t.failed) return error.OutOfMemory;
+        return bad;
     }
 };
 

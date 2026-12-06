@@ -40,10 +40,49 @@ pub const Message = struct {
     reply_to: i64 = 0,
     /// A voice note or an audio file it carries (its text is then "").
     voice: ?voice.Note = null,
+    /// A photo or a file it carries (its text is then its caption).
+    file: ?Attached = null,
     /// The owner forwarded it (`forward_origin`, or an older client's
     /// `forward_date`): someone else's words.
     forwarded: bool = false,
 };
+
+/// A photo or a file (`document`) a message carries.
+pub const Attached = struct {
+    kind: enum { photo, document },
+    file_id: []const u8,
+    /// The sender's name for it ("" for a photo).
+    name: []const u8 = "",
+    mime: []const u8 = "",
+    /// 0: not said.
+    size: u64 = 0,
+};
+
+/// The photo (its largest size) or file a message carries.
+fn attachedOf(m: jv.Value) ?Attached {
+    if (jv.get(m, "document")) |d| return .{
+        .kind = .document,
+        .file_id = jv.str(jv.get(d, "file_id")) orelse return null,
+        .name = jv.str(jv.get(d, "file_name")) orelse "",
+        .mime = jv.str(jv.get(d, "mime_type")) orelse "",
+        .size = @intCast(@max(0, jv.int(jv.get(d, "file_size")) orelse 0)),
+    };
+    const sizes = jv.arr(jv.get(m, "photo")) orelse return null;
+    var best: ?Attached = null;
+    var best_px: i64 = -1;
+    for (sizes) |ps| {
+        const px = (jv.int(jv.get(ps, "width")) orelse 0) * (jv.int(jv.get(ps, "height")) orelse 0);
+        if (px <= best_px) continue;
+        best_px = px;
+        best = .{
+            .kind = .photo,
+            .file_id = jv.str(jv.get(ps, "file_id")) orelse continue,
+            .mime = "image/jpeg",
+            .size = @intCast(@max(0, jv.int(jv.get(ps, "file_size")) orelse 0)),
+        };
+    }
+    return best;
+}
 
 /// Where a file is (`getFile`): its path for `download`, and its size (0:
 /// not said).
@@ -231,13 +270,14 @@ pub const Bot = struct {
                     .update_id = id,
                     .from_id = jv.int(jv.at(m, &.{ "from", "id" })) orelse 0,
                     .chat_id = jv.int(jv.at(m, &.{ "chat", "id" })) orelse 0,
-                    .text = jv.str(jv.get(m, "text")) orelse "",
+                    .text = jv.str(jv.get(m, "text")) orelse jv.str(jv.get(m, "caption")) orelse "",
                     .message_id = jv.int(jv.get(m, "message_id")) orelse 0,
                     .chat_type = jv.str(jv.at(m, &.{ "chat", "type" })) orelse "private",
                     .thread = threadOf(m),
                     .topic = jv.str(jv.at(m, &.{ "forum_topic_created", "name" })) orelse jv.str(jv.at(m, &.{ "reply_to_message", "forum_topic_created", "name" })),
                     .reply_to = if (jv.get(m, "reply_to_message")) |r| (if (jv.get(r, "forum_topic_created") != null) 0 else jv.int(jv.get(r, "message_id")) orelse 0) else 0,
                     .voice = noteOf(m),
+                    .file = if (noteOf(m) == null) attachedOf(m) else null,
                     .forwarded = jv.get(m, "forward_origin") != null or jv.get(m, "forward_date") != null,
                 } });
             } else if (jv.get(u, "callback_query")) |c| {
@@ -651,6 +691,28 @@ test "a_voice_note_and_an_audio_file_are_read" {
     const bare = ups[3].message.voice.?;
     try t.expectEqual(0, bare.seconds);
     try t.expectEqual(0, bare.size);
+}
+
+test "a_photo_and_a_file_are_read_with_their_caption" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    try inbox(&e, 1, "{\"message\":{\"message_id\":5,\"from\":{\"id\":42},\"chat\":{\"id\":42,\"type\":\"private\"},\"caption\":\"the letter\",\"photo\":[{\"file_id\":\"small\",\"width\":90,\"height\":120,\"file_size\":1000},{\"file_id\":\"big\",\"width\":960,\"height\":1280,\"file_size\":90000},{\"file_id\":\"mid\",\"width\":320,\"height\":427}]}}");
+    try inbox(&e, 2, "{\"message\":{\"message_id\":6,\"from\":{\"id\":42},\"chat\":{\"id\":42},\"document\":{\"file_id\":\"BQACAgIAAxk\",\"file_name\":\"transfer form.pdf\",\"mime_type\":\"application/pdf\",\"file_size\":412000},\"forward_origin\":{\"type\":\"hidden_user\"}}}");
+    var b = try Bot.init(t.allocator, t.io, try e.url(), "123:abc");
+    defer b.deinit();
+    const ups = try b.getUpdates(e.arena.allocator(), 0, 0);
+    try t.expectEqual(2, ups.len);
+    const p = ups[0].message.file.?;
+    try t.expectEqualStrings("big", p.file_id);
+    try t.expectEqual(90000, p.size);
+    try t.expectEqualStrings("the letter", ups[0].message.text);
+    const d = ups[1].message.file.?;
+    try t.expectEqualStrings("transfer form.pdf", d.name);
+    try t.expectEqualStrings("application/pdf", d.mime);
+    try t.expectEqual(412000, d.size);
+    try t.expect(ups[1].message.forwarded);
+    try t.expectEqualStrings("", ups[1].message.text);
 }
 
 test "a_voice_file_is_fetched_by_its_path" {

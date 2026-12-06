@@ -69,6 +69,32 @@ newest 100), after the rest so what comes before them stays the same
 for the prompt cache. Their calls are decided by the gate as any MCP
 call, by server and tool; `/reach` says when a run is sent `find_tools`.
 
+**A server in a sandbox.** A program's section may name a sandbox of
+[environments.ini](folders-and-environments.md#environments):
+
+```ini
+[weather]
+command = /opt/weather-mcp/server
+secret = WEATHER_KEY:weather
+environment = weatherbox   ; kind = sandbox, network = hosts, hosts = api.weather.example
+```
+
+It then starts inside that sandbox: its own folder (`state/mcp/NAME`)
+read-write, whatever the environment's `workspace` says (a server never
+sees the agent's workspace), its home in that folder (not yours), its
+secrets and `env =` lines, and the environment's `network`, `hosts` and
+`read =` folders (its program's own folder among them, unless it is in
+the system's). Its door's log lines name the run `mcp NAME`. A remote, a
+name environments.ini lacks, or a machine where no sandbox can be made
+leaves the server not started, with the reason in `/status`; it never
+starts outside instead. `harness mcp list` starts it the same way. A
+server at a url takes no `environment =`: harness makes its requests
+itself, no program of the service's runs here; so the connectors below
+need none. A server started with `npx` finds an empty package cache in
+its own home and downloads its package again on its first start, which
+needs `registry.npmjs.org` on the list and may take longer than the 20 s
+a start has; give it its folder with `read =` instead, or install it.
+
 ## Adding servers: `harness mcp add` and `harness mcp import`
 
 ```
@@ -138,6 +164,9 @@ mcp login atlassian", "github refused the token stored as github: store
 the right one with harness secret add github"; 403 refused, 5xx an
 upstream error, a 429 is waited for as told, once, within the turn's
 time.
+
+A server at a url that is a company's own agent, attached to one case
+(`guest_of`, `company`), is fenced as [Company agents](cases.md#company-agents) says.
 
 ## Signing in
 
@@ -221,6 +250,8 @@ own (`src/connectors.ini`):
 - **With a token you make:** GitHub, Render.
 - **No sign-in:** AWS Knowledge, Cloudflare's docs, Context7, DeepWiki,
   Exa, Hugging Face, Microsoft Learn.
+- **A program on this computer:** deskmcp (desktops, see [Desktop
+  use](desktop.md#desktop-use)). Its section is `command = deskmcp`, with no sign-in.
 
 `harness connect` lists them all. Each address and its sign-in were
 checked on 2026-11-30. `harness
@@ -392,8 +423,8 @@ on.
 
 A tool its own server marks as needing a person each time
 (`_meta["anthropic/requiresUserInteraction"]`, as callmcp's `call_start`,
-smsmcp's `sms_guarded`, calmcp's `cal_reply` and kvmmcp's acting tools
-are) is treated the same way, whether or not mcp.ini lists it: asked
+smsmcp's `sms_guarded`, calmcp's `cal_reply` and kvmmcp's and deskmcp's acting
+tools are) is treated the same way, whether or not mcp.ini lists it: asked
 every time, no "Allow 24 h" or "Always", never for a helper or a run
 nobody watches. The calendar's changes to your own events (`cal_create`,
 `cal_move`, `cal_cancel`) are not: see Home butler.

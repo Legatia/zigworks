@@ -5,8 +5,11 @@ research across several sources, comparisons, anything that splits into
 parts. A task names the definition that does it (`agent`, default
 `helper`); a helper is a run of that definition. Each starts with a clean
 context, gets its definition's tools within those the task names and the
-delegating run has (never `delegate`, `remember`, `skill_save`, `send`,
-`agent_save`, `web` or money tools; a task that names none gets
+delegating run has (never `delegate`, `job`, `remember`,
+`skill_save`, `send`, `ask_owner`, money tools, `web`, `people`,
+`household`, `reminder`, `agent_save`, `trigger`, `workflow`, `app_draft`, `app_save` or
+`env_save`; `case` only for a task that names a case, see [Cases](cases.md); a task
+that names none gets
 `helper`'s six: search, fetch, browse, read_file, recall, skill, or another
 definition's own tools), uses its definition's model, else
 `worker_model` (the strong one when the task asks), and returns a short
@@ -358,16 +361,22 @@ network = on                ; its model is somewhere else
 read = D:/tools/agents      ; the folder its program is in
 ```
 
-- A worker whose environment has `network = off` is not started.
+- A worker whose environment has `network = off` is not started;
+  `network = hosts` with its model's API on the list is enough.
 - **Windows.** The program and what it needs to run must be in folders
   you own (`read =` gives the sandbox access; a folder under Program
   Files can't be given). A native program works (Antigravity's ACP
   server was started so). **A program run by Node does not start**: Node
   can't look at a drive's root from inside an AppContainer. Leave
   `sandbox` off for such a worker, or run harness on Linux or macOS.
-- **Your servers.** A sandbox reaches this machine's own address only on
-  Linux. On Windows and macOS a sandboxed worker therefore gets no
-  proxy: it has its own tools only, and neither `ask` nor `note`.
+- **Your servers.** On macOS and Linux a sandboxed worker reaches
+  harness's proxy and gets `ask`, `note` and the servers its definition
+  names, as one outside a sandbox does: on macOS its profile allows the
+  proxy's one port of this machine; on Linux it is the host's network
+  with `network = on`, and with `network = hosts` its door passes the
+  proxy's port into the sandbox. The token made for the attempt is what
+  lets it in. On Windows a sandboxed worker still gets no proxy: its own
+  tools only, and neither `ask` nor `note`.
 - **Its sign-in.** `harness worker login` runs outside the sandbox, in
   the same home. A program that keeps its sign-in in the system's
   keyring instead of its home (Antigravity does on Windows) may not find
@@ -376,8 +385,13 @@ read = D:/tools/agents      ; the folder its program is in
 
 Tested with the stand-in on Windows (it wrote to its copy and was
 refused a write into harness's data folder), and `harness worker check`
-started Antigravity's server in the sandbox. The macOS path is written
-and not run.
+started Antigravity's server in the sandbox. On macOS (6 December 2026)
+the stand-in ran in its sandbox with `network = on` and with `network =
+hosts`: it wrote to its copy, was refused a write into harness's data
+folder, and listed, noted and called through the proxy; `harness worker
+check` from the command line started it there. On Linux (Ubuntu 24.04,
+bubblewrap) the same tests passed. Not run with a real worker in a
+sandbox.
 
 - **`auth`.** A worker that is signed in may still want the method
   named (`/worker check NAME` lists its methods' ids). harness then asks

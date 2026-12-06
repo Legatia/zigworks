@@ -90,6 +90,10 @@ pub const Tool = enum {
     /// A household member's own reminders (reminders.zig): `add`, `list`,
     /// `remove N`. Offered only in members' runs.
     reminder,
+    /// The case tool (cases.zig): `start …` and `note N` (asked once the
+    /// run read outside text), `show N`, `step N` and the rest. It writes a
+    /// case's record and grants nothing.
+    case,
 
     /// The kind's default, as the rules file's comment names it: a send
     /// asks where others read it, trigger and workflow for some actions
@@ -175,6 +179,8 @@ fn keepsText(tool: Tool, arg: []const u8) bool {
     }
     // outside text never changes the household's lists, upkeep, parcels or away mode
     if (tool == .household) return !housetool.isRead(firstWord(arg));
+    // outside text never starts a case, nor writes a note later runs of the case read
+    if (tool == .case) return oneOf(firstWord(arg), &.{ "start", "note" });
     return false;
 }
 

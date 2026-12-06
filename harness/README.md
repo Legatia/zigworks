@@ -118,6 +118,9 @@ Each file names the sections it holds.
   Connectors: the directory; Services with a client you make; Google;
   Reads that ask no one; Money; For other agents (the proxy).
 - [Research, media and logins](docs/tools.md): Research; Media; Logins.
+- [Documents](docs/documents.md): Documents; Reading; Files that come
+  in; Forms and packets.
+- [Desktop use](docs/desktop.md): Desktop use (deskmcp).
 - [Apps](docs/apps.md): Apps.
 - [The desk](docs/desk.md): Desk; Speech; The desk's paths; Avatar
   packs; Fitting; What the desk's page needs; An eyes-closed version;
@@ -133,6 +136,7 @@ Each file names the sections it holds.
 - [Mail](docs/mail.md): Mail.
 - [Errands](docs/errands.md): Errands and upkeep; Lists; Reorders (from
   before); Deliveries; The errands skill; Upkeep.
+- [Cases](docs/cases.md): Cases; Company agents.
 - [Folders and environments](docs/folders-and-environments.md): Folders;
   Where commands start, and their variables; Snapshots; Undo;
   Environments.

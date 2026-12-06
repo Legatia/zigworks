@@ -45,7 +45,10 @@ A section with a preset's name changes only the fields it sets; any other
 name is a new provider and needs `api` and `url`. A section takes `api`,
 `url`, `auth` (default `x-api-key` for `anthropic`, `bearer` for
 `openai`, `x-goog-api-key` for `gemini`), `key` (the secret's name; default the provider's name), `cache
-= on|off` (default on for `anthropic`, off for `openai`) and `header =
+= on|off` (default on for `anthropic`, off for `openai`), `files =
+images, pdf | images | pdf | none` (the PDFs and images `read_file` may
+send it; default both for `anthropic`, images for `openai`: see
+[Documents](documents.md)) and `header =
 Name: value` (up to 8; not `Authorization`, `x-api-key`, `x-goog-api-key`, `Host`,
 `Connection`, `Content-Length`, `Content-Type`, `Transfer-Encoding` or
 `anthropic-version`). `auth = bearer` with `api = anthropic` is for
@@ -80,7 +83,9 @@ Logging in with a Claude Free, Pro or Max subscription is not supported:
 Anthropic's terms reserve subscription (OAuth) credentials for its own
 apps and forbid third-party apps from using them. Use an API key, or a
 bearer token a gateway issues. Not yet: OpenAI's Responses API, AWS
-Bedrock and Google Vertex sign-in, streaming, images.
+Bedrock and Google Vertex sign-in, streaming, images you send the model
+directly (a photo you send in Telegram is saved and read with
+`read_file`: see [Documents](documents.md)).
 
 ## Private conversations
 

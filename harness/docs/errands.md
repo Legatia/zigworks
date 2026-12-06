@@ -212,6 +212,9 @@ server, only against harness's own stand-in, and it is gone.
   the default rules every MCP tool is asked, and callmcp marks
   `call_start`.
 
+A matter that lasts longer than 30 days, waits on an institution or has
+steps only you can do is a case ([Cases](cases.md)).
+
 ## Upkeep
 
 ```

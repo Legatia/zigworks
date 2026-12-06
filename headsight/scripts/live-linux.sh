@@ -43,11 +43,13 @@ command -v ffmpeg >/dev/null || fail "ffmpeg is not installed"
 [ -e "$DEV" ] || fail "$DEV missing; load v4l2loopback (see the top of this script)"
 ffmpeg -nostdin -loglevel error -y -f lavfi -i "testsrc2=size=1280x720:rate=1" -frames:v 1 "$TMP/still.png" || fail "ffmpeg"
 
-# what needs macOS says so
-run 4 "only be captured on macOS" -- snap
-run 4 "only be captured on macOS" -- windows
-run 4 "text recognition only works on macOS" -- text --camera Loop
-run 4 "text recognition only works on macOS" -- wait --text Done --camera Loop
+# without a display or tesseract, headsight says what is missing
+( unset DISPLAY WAYLAND_DISPLAY HEADSIGHT_DESK
+  run 4 "no display to capture" -- snap
+  run 4 "no display to capture" -- windows
+  export HEADSIGHT_TESSERACT=/nonexistent
+  run 4 "tesseract, which is not installed" -- text --camera Loop
+  run 4 "tesseract, which is not installed" -- wait --text Done --camera Loop ) || exit 1
 
 # a still picture
 feed -loop 1 -framerate 30 -i "$TMP/still.png"

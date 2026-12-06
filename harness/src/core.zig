@@ -67,8 +67,11 @@ const voiceagent = @import("voiceagent.zig");
 const aloud = @import("aloud.zig");
 const markdown = @import("markdown.zig");
 const here_mod = @import("here.zig");
+const documents = @import("documents.zig");
+const telegram_mod = @import("telegram.zig");
 const oauth_mod = @import("oauth.zig");
 const mcpserve = @import("mcpserve.zig");
+const netproxy = @import("netproxy.zig");
 const butler = @import("butler.zig");
 const alerts_mod = @import("alerts.zig");
 const mail_mod = @import("mail.zig");
@@ -80,6 +83,7 @@ const lists_mod = @import("lists.zig");
 const housetool = @import("housetool.zig");
 const reminders_mod = @import("reminders.zig");
 const deliveries_mod = @import("deliveries.zig");
+const cases_mod = @import("cases.zig");
 const upkeep_mod = @import("upkeep.zig");
 const meds_mod = @import("meds.zig");
 const habits_mod = @import("habits.zig");
@@ -333,6 +337,8 @@ pub const Incoming = struct {
     reply_to: i64 = 0,
     /// A voice note or audio file it carries instead of text.
     voice: ?voice_mod.Note = null,
+    /// A photo or a file it carries; `text` is then its caption.
+    file: ?telegram_mod.Attached = null,
     /// The owner forwarded it: someone else's words (never a command).
     forwarded: bool = false,
 };
@@ -913,6 +919,9 @@ pub const Core = struct {
     here_queue: here_mod.Queue = .{},
     here_srv: ?*mcp.Server = null,
     here_taken: bool = false,
+    /// The documents server inside harness (documents.zig); null when
+    /// mcp.ini has a server of its name.
+    docs_srv: ?*mcp.Server = null,
     /// How a player finds the session's sound server (Linux; set by main).
     audio_vars: []const util.Var = &.{},
     mcp_tools: []const agent.McpTool = &.{},
@@ -1191,6 +1200,11 @@ pub const Core = struct {
     /// Whole errands of before (`state/errand-records/`): whether the
     /// open ones were looked at, once a start (`sayOldErrands`).
     old_errands_looked: bool,
+    /// The owner's cases (cases.zig): `state/cases/`.
+    case_book: cases_mod.Store,
+    /// When the tick next looks at them, and when mail is next read for them.
+    case_look: std.atomic.Value(i64) = .init(0),
+    case_mail_next: std.atomic.Value(i64) = .init(0),
     /// Medication reminders are workflows (see Meds): one /med change at
     /// a time; bedtime's night is written under it too.
     meds_mutex: Io.Mutex,
@@ -1481,6 +1495,7 @@ pub const Core = struct {
         c.here_queue = .{};
         c.here_srv = null;
         c.here_taken = false;
+        c.docs_srv = null;
         c.told_settings_changed = false;
         c.pending_warning = null;
         c.exe_dir = "";
@@ -1496,6 +1511,9 @@ pub const Core = struct {
         c.diary.load() catch |e| c.log.write(.config, false, .{ .event = "diary not read", .why = @errorName(e) }) catch {};
         c.errands = try Errands.init(gpa, io, c.paths.state, c.paths_arena.allocator());
         c.old_errands_looked = false;
+        c.case_book = .init(io, try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "cases" }));
+        c.case_look = .init(0);
+        c.case_mail_next = .init(0);
         c.meds_mutex = .init;
         c.meds_moved = false;
         c.habits = .init(gpa, io, try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "habits" }));
@@ -2615,6 +2633,11 @@ pub const Core = struct {
             try c.log.write(.chat, false, .{ .event = "dropped", .from = from_id, .why = "not the owner" });
             return;
         }
+        // files are taken in the owner's own chat only
+        if (!private_chat and m.file != null) {
+            try c.log.write(.chat, false, .{ .event = "dropped", .chat = m.chat, .why = "a file in a group" });
+            return;
+        }
         if (!private_chat) return c.groupMessage(m);
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
@@ -2624,6 +2647,8 @@ pub const Core = struct {
         };
         // after bedtime, the night's first message gets one gentle line
         if (m.voice != null or !std.mem.startsWith(u8, std.mem.trim(u8, text, " \t\r\n"), "/")) Bedtime.message(c, conv);
+        // a photo or a file: saved, then a turn about it (never a command)
+        if (m.file) |f| return c.fileIn(conv, m, f);
         // someone else's words the owner forwarded: never a command, a
         // phrase, a list's words or an answer; a turn marked `forwarded`
         if (m.forwarded and m.voice == null) {
@@ -2714,6 +2739,18 @@ pub const Core = struct {
         // in a group, only one the owner added is read
         var gbuf: [conversations.max_name]u8 = undefined;
         const group: ?[]const u8 = if (private_chat) null else c.groupAt(&gbuf, m.chat, m.thread) orelse return false;
+        // a member's file: files are the owner's for now, as voice notes are
+        if (m.file != null) {
+            const who_f: []const u8 = blk: {
+                c.members.mutex.lockUncancelable(c.io);
+                defer c.members.mutex.unlock(c.io);
+                const mb = c.members.byUser(m.from) orelse return false;
+                break :blk try a.dupe(u8, mb.name);
+            };
+            try c.log.write(.chat, false, .{ .event = "dropped", .member = who_f, .chat = m.chat, .why = "a member's file" });
+            if (group == null) c.memberSay(try c.memberChat(a, who_f, m.from), "I can only read typed messages from you for now; please write it.");
+            return true;
+        }
         // a member's voice note: voice notes are the owner's for now; in
         // their own chat a member is told plainly (in a group a voice note
         // is not addressed to the bot); nothing is transcribed or run
@@ -6216,6 +6253,7 @@ pub const Core = struct {
                 .browser = c.browser,
                 .browser_seconds = c.cfg.browser.seconds,
                 .media = c.media,
+                .docs = c.docsSettings(),
                 .tmp_root = c.paths.state,
             },
             .limits = c.cfg.limits,
@@ -6400,7 +6438,20 @@ pub const Core = struct {
             .cookies_from_browser = m.cookies_from_browser,
             .gallerydl = c.findProgram(a, "gallery-dl", m.gallerydl) orelse "",
             .max_items = m.max_items,
+            .box = c.mediaBox(a),
         };
+    }
+
+    /// The sandbox yt-dlp and gallery-dl run in, or null where they run as
+    /// harness does: `[media] sandbox = off`, `cookies_from_browser` (they
+    /// read the browser's store and the Keychain), Windows (its door is not
+    /// built there yet), or no sandbox can be made here.
+    fn mediaBox(c: *Core, a: std.mem.Allocator) ?tools.MediaBox {
+        const m = c.cfg.media;
+        if (!m.sandbox or m.cookies_from_browser.len > 0 or builtin.os.tag == .windows) return null;
+        if ((sandbox.unavailable(c.io, a) catch return null) != null) return null;
+        const dir = std.fs.path.join(a, &.{ c.paths.state, "media" }) catch return null;
+        return .{ .dir = dir, .data = c.paths.home, .owner_home = c.home_var, .profile = sandbox.profileName(a, c.paths.home, "media") catch "" };
     }
 
     // ---- MCP servers ----
@@ -6423,6 +6474,8 @@ pub const Core = struct {
         diag: mcp.Diag = .{},
         /// A server at a url: its token or its sign-in.
         auth: mcp.Auth = .none,
+        /// A program in a sandbox (`environment =`).
+        box: ?mcp.Box = null,
 
         fn run(st: *McpStart) void {
             const c = st.core;
@@ -6438,6 +6491,7 @@ pub const Core = struct {
                 .stop = st.stop,
                 .updated = .{ .ctx = c, .f = resourceUpdated },
                 .auth = st.auth,
+                .box = st.box,
             }) catch |e| {
                 st.err = e;
                 return;
@@ -6463,6 +6517,8 @@ pub const Core = struct {
         defer c.subscribeResources();
         // this computer's own speaker, after mcp.ini's
         defer c.addHere();
+        // the documents server, after mcp.ini's (deferred last: runs first)
+        defer c.addDocuments();
         c.mcp_arena = .init(c.gpa);
         c.mcp_tools = &.{};
         c.mcp_note = "";
@@ -6524,6 +6580,21 @@ pub const Core = struct {
                 st.skipped = std.fmt.allocPrint(a, "did not start (its folder: {s})", .{@errorName(e)}) catch "did not start";
                 continue;
             };
+            // `environment =`: in that sandbox, or not at all
+            switch (mcp.placement(a, c.io, c.env_list, sc) catch mcp.Placement{ .refused = "not started: out of memory" }) {
+                .host => {},
+                .refused => |why| {
+                    st.skipped = why;
+                    continue;
+                },
+                .box => |e| st.box = .{
+                    .env = e,
+                    .data = c.paths.home,
+                    .owner_home = c.home_var,
+                    .profile = sandbox.profileName(a, c.paths.home, std.fmt.allocPrint(a, "mcp-{s}", .{sc.name}) catch sc.name) catch "",
+                    .log = &c.log,
+                },
+            }
             const left_ms = @divFloor(deadline - Io.Clock.awake.now(c.io).nanoseconds, std.time.ns_per_ms);
             st.timeout_ms = @intCast(std.math.clamp(left_ms, 1, std.math.maxInt(u32)));
             st.deadline_ns = deadline;
@@ -6830,6 +6901,93 @@ pub const Core = struct {
         c.log.write(.config, false, .{ .event = "mcp started", .server = here_mod.name, .tools = offer.tools.len, .notes = "this computer's sound output" }) catch {};
     }
 
+    // ---- documents (documents.zig) ----
+
+    /// `[documents]` as the tools use it.
+    fn docsSettings(c: *const Core) documents.Settings {
+        const d = c.cfg.documents;
+        return .{ .dir = d.dir, .max_bytes = @as(u64, d.max_mb) << 20, .turn_bytes = @as(u64, d.turn_mb) << 20, .pdftotext = d.pdftotext, .path_var = c.path_var };
+    }
+
+    /// The documents server inside harness, named `documents`: a PDF
+    /// form's fields, a filled copy, a printable packet. Added after
+    /// mcp.ini's servers; a server of that name in mcp.ini keeps it.
+    fn addDocuments(c: *Core) void {
+        c.docs_srv = null;
+        const a = c.mcp_arena.allocator();
+        if (c.hasMcpName(documents.server_name)) {
+            c.mcp_note = std.fmt.allocPrint(a, "{s}documents: off, mcp.ini has a server named documents\n", .{c.mcp_note}) catch c.mcp_note;
+            return;
+        }
+        const srv = mcp.Server.startInside(c.gpa, c.io, documents.server_name, &documents.tool_list, .{ .ctx = c, .call = docsCall }) catch return;
+        // pdf_form is a read; filling and packing are asked
+        const offer = agent.mcpTools(a, srv, .{ .name = documents.server_name, .command = "", .secrets = &.{}, .money = &.{}, .reads = .hints }, c.mcp_tools) catch agent.Offer{ .tools = &.{}, .refused = "out of memory" };
+        const all = a.alloc(agent.McpTool, c.mcp_tools.len + offer.tools.len) catch null;
+        if (offer.refused != null or all == null) {
+            srv.deinit();
+            return;
+        }
+        {
+            c.mcp_mutex.lockUncancelable(c.io);
+            defer c.mcp_mutex.unlock(c.io);
+            c.mcp_servers.append(c.gpa, srv) catch {
+                srv.deinit();
+                return;
+            };
+        }
+        @memcpy(all.?[0..c.mcp_tools.len], c.mcp_tools);
+        @memcpy(all.?[c.mcp_tools.len..], offer.tools);
+        c.mcp_tools = all.?;
+        c.docs_srv = srv;
+    }
+
+    /// A call of the documents server: what it works with as the
+    /// settings are now (copied: a /reload meanwhile frees them).
+    fn docsCall(ctx: *anyopaque, a: std.mem.Allocator, tool: []const u8, args_json: []const u8, stop: *std.atomic.Value(bool), timeout_ms: u32) anyerror!mcp.Result {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        var st = c.docsSettings();
+        st.dir = try a.dupe(u8, st.dir);
+        st.pdftotext = try a.dupe(u8, st.pdftotext);
+        const env: documents.Env = .{
+            .gpa = c.gpa,
+            .io = c.io,
+            .workspace = c.workspace,
+            .settings = st,
+            .browser = try a.dupe(u8, c.browser),
+            .tmp_root = c.paths.state,
+            .benv = .{ .path = c.path_var, .home = c.home_var, .system = c.system_vars },
+            .now_s = c.now(),
+        };
+        return documents.call(env, a, tool, args_json, stop, timeout_ms);
+    }
+
+    /// A photo or a file the owner sent in their chat or a topic of it:
+    /// saved in the workspace's received folder with its SHA-256, then a
+    /// turn on a line saying where it is (never a command; a forwarded one
+    /// is someone else's).
+    fn fileIn(c: *Core, conv: []const u8, m: Incoming, file: telegram_mod.Attached) !void {
+        c.touch(conv);
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const private = c.convPrivate(conv);
+        const ch = c.chan orelse return c.sayIn(conv, "Files can't be fetched here.");
+        const fetch = ch.file orelse return c.sayIn(conv, "Files can't be fetched here.");
+        if (file.size > documents.received_max) return c.sayIn(conv, too_large_note);
+        const data = fetch(ch.ctx, a, file.file_id, documents.received_max) catch |e| {
+            c.log.write(.chat, private, .{ .event = "document not received", .why = @errorName(e) }) catch {};
+            return c.sayIn(conv, if (e == error.TooLarge) too_large_note else try std.fmt.allocPrint(a, "The file could not be fetched from Telegram ({s}); send it again.", .{@errorName(e)}));
+        };
+        const name = if (file.name.len > 0) file.name else if (file.kind == .photo) "photo.jpg" else "file";
+        const sv = documents.saveReceived(a, c.io, c.workspace, c.docsSettings(), name, data, "telegram", c.now()) catch |e| {
+            c.log.write(.chat, private, .{ .event = "document not received", .why = @errorName(e) }) catch {};
+            return c.sayIn(conv, try std.fmt.allocPrint(a, "The file could not be saved in the workspace ({s}).", .{@errorName(e)}));
+        };
+        c.log.write(.chat, private, .{ .event = "document received", .from = "telegram", .path = sv.rel, .bytes = sv.bytes, .sha256 = &sv.sha256, .forwarded = m.forwarded }) catch {};
+        var abuf: [agents_name_max]u8 = undefined;
+        return c.queueItem(conv, c.convAgent(&abuf, conv), try documents.telegramText(a, sv, m.text, m.forwarded), null, null, m.forwarded);
+    }
+
     /// Whether `srv` is this computer's speaker.
     fn isHere(c: *const Core, srv: *const mcp.Server) bool {
         return if (c.here_srv) |h| h == srv else false;
@@ -7055,6 +7213,7 @@ pub const Core = struct {
         c.mcp_warn = "";
         c.here_srv = null;
         c.here_taken = false;
+        c.docs_srv = null;
         c.mcp_arena.deinit();
     }
 
@@ -7144,6 +7303,9 @@ pub const Core = struct {
         run.edesk = c.envDesk();
         run.adesk = c.appDesk();
         run.jdesk = c.jobDesk();
+        // a case: only where only the owner reads, never in private; its
+        // helpers get the desk with the run
+        if (c.ownConversation(conv) and !run.private) run.cdesk = c.caseDesk();
         // the people the owner deals with: only where only the owner reads
         if (c.ownConversation(conv)) run.people = &c.people;
         // the household's lists, upkeep, medicines, parcels and away mode
@@ -7980,6 +8142,8 @@ pub const Core = struct {
         Errands.due(c, now_s);
         // whole errands of before still open: said once
         if (c.poller_on) c.sayOldErrands();
+        // a case: the owner's tasks to remind of, deadlines, waits over
+        c.casesDue(now_s);
         // state/meds of before becomes medication workflows, once (Meds)
         if (c.poller_on) Meds.moveOld(c);
         // members' own reminders at their minute
@@ -11177,6 +11341,197 @@ pub const Core = struct {
         };
     }
 
+    // ---- cases (cases.zig) ----
+
+    /// What a case's code is given at a call: the time, the workspace, the
+    /// company agents mcp.ini names, harness's own fetch for their keys,
+    /// and deliveries for a posted letter.
+    fn caseEnv(c: *Core, a: std.mem.Allocator) cases_mod.Env {
+        var guests: std.ArrayList(cases_mod.GuestCfg) = .empty;
+        const cfgs = mcp.parseConfig(a, c.readOr(a, c.paths.mcp)) catch &.{};
+        for (cfgs) |sc| if (sc.guest_of != 0) guests.append(a, .{ .server = sc.name, .case = sc.guest_of, .company = sc.company, .url = sc.url }) catch break;
+        return .{
+            .now = c.now(),
+            .utc_offset = @intCast(c.cfg.chat.utc_offset),
+            .workspace = c.workspace,
+            .guests = guests.items,
+            .fetch = .{ .ctx = c, .get = caseFetch },
+            .track = .{ .ctx = c, .add = caseTrack, .status = caseParcel },
+        };
+    }
+
+    /// A company's key document, read by harness itself (a `deny fetch`
+    /// rule on its address stops it).
+    fn caseFetch(ctx: *anyopaque, a: std.mem.Allocator, url: []const u8) ?[]const u8 {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        const d = blk: {
+            c.lock.lockUncancelable(c.io);
+            defer c.lock.unlock(c.io);
+            break :blk c.gate.decide(a, .fetch, url, c.now(), .{ .who = .{ .by = "harness:cases", .agent = "" } });
+        };
+        if (d.action == .deny) {
+            c.log.write(.gate, false, .{ .run = "cases", .by = "harness:cases", .tool = "fetch", .decision = "deny", .why = d.why, .arg = url }) catch {};
+            return null;
+        }
+        var flag: std.atomic.Value(bool) = .init(false);
+        const g = tools.getUntil(c.gpa, c.io, a, url, &.{}, 64 * 1024, null, .{ .deadline_s = util.nowSeconds(c.io) + 20, .stop = &flag }) catch |err| {
+            c.log.write(.tool, false, .{ .run = "cases", .by = "harness:cases", .tool = "fetch", .arg = url, .is_error = true, .output = @errorName(err) }) catch {};
+            return null;
+        };
+        c.log.write(.tool, false, .{ .run = "cases", .by = "harness:cases", .tool = "fetch", .arg = url, .status = g.status, .bytes = g.body.len }) catch {};
+        return if (g.status == 200) g.body else null;
+    }
+
+    /// "CARRIER NUMBER" from `/case N posted`: tracked with the deliveries.
+    fn caseTrack(ctx: *anyopaque, a: std.mem.Allocator, text: []const u8) cases_mod.Tracked {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        const found = (deliveries_mod.fromMessage(a, text) catch null) orelse return .{ .refused = "Use /case N posted CARRIER NUMBER (DPD 1000123456789U): a carrier's name and its tracking number." };
+        if (found.carrier.len == 0) return .{ .refused = std.fmt.allocPrint(a, "Which carrier is {s} with? Use /case N posted CARRIER {s}.", .{ found.number, found.number }) catch "Which carrier?" };
+        c.errands.mutex.lockUncancelable(c.io);
+        defer c.errands.mutex.unlock(c.io);
+        const got = deliveries_mod.add(a, Errands.parcels(c, a), .{ .number = found.number, .carrier = found.carrier, .from = "you, for a case", .added = c.now() }) catch return .{ .refused = "The parcel could not be added to state/deliveries." };
+        Errands.saveParcels(c, a, got.file) catch |err| return .{ .refused = std.fmt.allocPrint(a, "Not tracked: harness could not write state/deliveries ({s}).", .{@errorName(err)}) catch "Not tracked." };
+        return .{ .ok = .{ .carrier = deliveries_mod.carrierName(found.carrier), .number = found.number } };
+    }
+
+    fn caseParcel(ctx: *anyopaque, a: std.mem.Allocator, number: []const u8) cases_mod.Parcel {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        c.errands.mutex.lockUncancelable(c.io);
+        defer c.errands.mutex.unlock(c.io);
+        for (Errands.parcels(c, a).parcels) |p| if (std.ascii.eqlIgnoreCase(p.number, number))
+            return .{ .line = deliveries_mod.listLine(a, p) catch "", .delivered = if (p.status == .delivered) p.done_at else 0 };
+        return .{};
+    }
+
+    fn caseDesk(c: *Core) agent.CaseDesk {
+        return .{ .ctx = c, .act = caseAct, .guestUse = caseGuestUse, .guestDone = caseGuestDone, .bindFee = caseBindFee, .feePaid = caseFeePaid, .delegable = caseDelegable };
+    }
+
+    fn caseAct(ctx: *anyopaque, a: std.mem.Allocator, conv: []const u8, scope: cases_mod.Scope, input_json: []const u8, answer: ?cases_mod.Answer, fee: ?cases_mod.FeeCall) cases_mod.Said {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        return cases_mod.act(&c.case_book, a, c.caseEnv(a), conv, scope, input_json, answer, fee);
+    }
+
+    fn caseGuestUse(ctx: *anyopaque, a: std.mem.Allocator, id: u32, server: []const u8, input_json: []const u8) cases_mod.GuestUse {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        return cases_mod.guestUse(&c.case_book, a, c.caseEnv(a), id, server, input_json);
+    }
+
+    fn caseGuestDone(ctx: *anyopaque, a: std.mem.Allocator, id: u32, server: []const u8, tool: []const u8, input_json: []const u8, answer: cases_mod.GuestAnswer, item: u64, seq: u64) cases_mod.Checked {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        const st = cases_mod.guestDone(&c.case_book, a, c.caseEnv(a), id, server, tool, input_json, answer, item, seq);
+        c.log.write(.chat, false, .{ .event = "case guest", .case = id, .server = server, .signature = @tagName(st) }) catch {};
+        return st;
+    }
+
+    fn caseBindFee(ctx: *anyopaque, a: std.mem.Allocator, arg: []const u8) cases_mod.Bound {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        const got = cases_mod.bindFee(&c.case_book, a, arg);
+        if (got == .refuse) c.log.write(.chat, false, .{ .event = "case fee refused", .why = got.refuse }) catch {};
+        return got;
+    }
+
+    fn caseFeePaid(ctx: *anyopaque, a: std.mem.Allocator, arg: []const u8, item: u64, seq: u64) void {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        cases_mod.feePaid(&c.case_book, a, c.caseEnv(a), arg, item, seq, false);
+    }
+
+    fn caseDelegable(ctx: *anyopaque, a: std.mem.Allocator, id: u32) ?[]const u8 {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        return cases_mod.delegable(&c.case_book, a, id);
+    }
+
+    /// `/cases` and `/case …`: the owner's, in their own conversations. The
+    /// owner's done starts a turn in the case's conversation.
+    fn caseCommand(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8) ![]const u8 {
+        if (!c.ownConversation(conv)) return "Cases are shown and changed only in your own conversations: send /cases in main.";
+        if (c.convPrivate(conv) and std.mem.startsWith(u8, std.mem.trim(u8, rest, " "), "new")) return "Cases are not kept in a private conversation: start it in main.";
+        const r = try cases_mod.command(&c.case_book, a, c.caseEnv(a), conv, rest);
+        if (r.turn) |text| c.caseTurn(r.conversation, text);
+        return r.text;
+    }
+
+    /// A turn in a case's conversation with harness's note and its page
+    /// (outside text, never the owner's words), as an errand's wake.
+    fn caseTurn(c: *Core, conv: []const u8, text: []const u8) void {
+        var abuf: [agents_name_max]u8 = undefined;
+        const who = c.convAgent(&abuf, conv);
+        const conv_owned = c.gpa.dupe(u8, conv) catch return;
+        const agent_owned = c.gpa.dupe(u8, who) catch {
+            c.gpa.free(conv_owned);
+            return;
+        };
+        const text_owned = c.gpa.dupe(u8, text) catch {
+            c.gpa.free(conv_owned);
+            c.gpa.free(agent_owned);
+            return;
+        };
+        const item: Queued = .{ .conv = conv_owned, .agent = agent_owned, .text = text_owned, .job = true, .private = c.convPrivate(conv) };
+        _ = c.enqueue(item) catch item.deinit(c.gpa);
+        c.log.write(.chat, false, .{ .event = "case wake", .conversation = conv }) catch {};
+    }
+
+    /// Once every 20 s: the owner's tasks to remind of, deadlines near,
+    /// posted letters delivered (lines in the Errands topic), and waits
+    /// over (a turn in the case's conversation).
+    fn casesDue(c: *Core, now_s: i64) void {
+        if (now_s < c.case_look.load(.acquire)) return;
+        c.case_look.store(now_s + 20, .release);
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        for (cases_mod.due(&c.case_book, a, c.caseEnv(a))) |d| {
+            if (d.turn) c.caseTurn(d.conversation, d.text) else c.sayIn(c.subjectConv(a, "errands"), d.text);
+        }
+    }
+
+    /// Whether mail is to be read for the cases now: every 30 minutes,
+    /// while the mailbox is on and an open case names a party with mail.
+    fn caseMailDue(c: *Core, a: std.mem.Allocator, now_s: i64) bool {
+        if (now_s < c.case_mail_next.load(.acquire)) return false;
+        if (cases_mod.wantsMail(&c.case_book, a) and c.mailMineOn(a)) return true;
+        // looked at again in a minute
+        c.case_mail_next.store(now_s + 60, .release);
+        return false;
+    }
+
+    /// The owner's mail of the last 14 days from a case's party, not read
+    /// before: matched to its case by harness (never a model), a letter in
+    /// on it, its wait ended and a turn started there. Kept: the sender,
+    /// the subject, the mailbox's id; never the text.
+    fn readCaseMail(c: *Core, a: std.mem.Allocator, flag: *std.atomic.Value(bool)) void {
+        const now_s = c.now();
+        if (!c.caseMailDue(a, now_s)) return;
+        c.case_mail_next.store(now_s + 30 * 60, .release);
+        const ms = c.mailSet(a) catch return;
+        const srv = c.serverNamed(ms.server) orelse return;
+        const input = std.fmt.allocPrint(a, "{{\"mailbox\":{f},\"since\":\"14d\"}}", .{std.json.fmt(ms.mine, .{})}) catch return;
+        const got = srv.call(a, "mail_list", input, flag, 60_000, 1 << 20) catch |err| {
+            c.log.write(.chat, false, .{ .event = "case mail not read", .why = @errorName(err) }) catch {};
+            return;
+        };
+        if (got.is_error) return;
+        for (deliveries_mod.mailItems(a, got.text)) |it| {
+            if (it.id.len == 0 or it.uid <= 0) continue;
+            if (c.case_book.mailSeen(a, it.id)) continue;
+            c.case_book.markMail(a, it.id);
+            if (!cases_mod.senderKnown(&c.case_book, a, it.from)) continue;
+            const read_in = std.fmt.allocPrint(a, "{{\"mailbox\":{f},\"uid\":{d},\"format\":\"json\"}}", .{ std.json.fmt(ms.mine, .{}), it.uid }) catch continue;
+            const r = srv.call(a, "mail_read", read_in, flag, 60_000, 256 * 1024) catch continue;
+            if (r.is_error) continue;
+            const m = deliveries_mod.mailRead(a, r.text) orelse continue;
+            switch (cases_mod.fileMail(&c.case_book, a, c.caseEnv(a), .{ .id = it.id, .from = if (m.from_addr.len > 0) m.from_addr else m.from, .subject = m.subject, .text = m.text })) {
+                .none => {},
+                .ambiguous => |line| c.sayIn(c.subjectConv(a, "errands"), line),
+                .filed => |f| {
+                    c.log.write(.chat, false, .{ .event = "case mail", .case = f.case, .uid = it.uid }) catch {};
+                    c.sayIn(c.subjectConv(a, "errands"), f.line);
+                    c.caseTurn(f.conversation, f.turn);
+                },
+            }
+        }
+    }
+
     fn jobDesk(c: *Core) agent.JobDesk {
         return .{ .ctx = c, .start = jobDeskStart, .act = jobDeskAct };
     }
@@ -12391,7 +12746,9 @@ pub const Core = struct {
         var never: std.atomic.Value(bool) = .init(false);
         const deadline = acp.nowNs(c.io) + 30 * std.time.ns_per_s;
         var seen: []const u8 = dir_real;
-        const client = c.startWorkerProgram(a, w, env, dir_real, &seen) catch |e|
+        var door: ?*netproxy.Door = null;
+        defer if (door) |d| d.close();
+        const client = c.startWorkerProgram(a, w, env, dir_real, &seen, &door, "worker check") catch |e|
             return std.fmt.allocPrint(a, "{s}: {s}.", .{ name, try workerStartWhy(a, w, env_name, e) });
         defer client.deinit();
         client.initialize(a, &never, deadline) catch |e| {
@@ -12426,8 +12783,11 @@ pub const Core = struct {
     /// Starts a worker's program in `folder` (a real path): inside the
     /// sandbox of `env` when its section says `sandbox = on`, else as
     /// harness itself runs, with a home of its own either way.
-    /// `session_cwd` is `folder` as the program sees it.
-    fn startWorkerProgram(c: *Core, a: std.mem.Allocator, worker: config.Config.Worker, env: ?*const environments_mod.Env, folder: []const u8, session_cwd: *[]const u8) !*acp.Client {
+    /// `session_cwd` is `folder` as the program sees it. A sandbox with
+    /// `network = hosts` (or, on Linux, one without the host's network
+    /// that reaches harness's proxy) gets a door, which `door` holds: close
+    /// it after the client (`label` is whose its connections are).
+    fn startWorkerProgram(c: *Core, a: std.mem.Allocator, worker: config.Config.Worker, env: ?*const environments_mod.Env, folder: []const u8, session_cwd: *[]const u8, door: *?*netproxy.Door, label: []const u8) !*acp.Client {
         session_cwd.* = folder;
         if (!worker.sandbox) {
             const argv = try mcp.splitCommand(a, worker.command);
@@ -12438,13 +12798,12 @@ pub const Core = struct {
         }
         const e = env orelse return error.NoEnvironment;
         if (e.kind != .sandbox) return error.NoEnvironment;
-        // its model is somewhere else
-        if (!e.network) return error.NoNetwork;
+        // its model is somewhere else: all hosts, or those of its list
+        if (!e.reachesOut()) return error.NoNetwork;
         // Linux: the folder is seen at the workspace's own path
         const mount_at: []const u8 = if (builtin.os.tag == .linux) c.workspace else "";
         if (mount_at.len > 0) session_cwd.* = mount_at;
-        var job = proc_mod.Job.create();
-        var child = sandbox.spawnChild(c.io, a, .{
+        var req: sandbox.Request = .{
             .env = e,
             .command = worker.command,
             .workspace = folder,
@@ -12456,7 +12815,19 @@ pub const Core = struct {
             .owner_home = c.home_var,
             .profile = try sandbox.profileName(a, c.paths.home, try std.fmt.allocPrint(a, "worker-{s}", .{worker.name})),
             .interactive = true,
-        }) catch |err| {
+            // the data folder: never, even inside a `read =` folder
+            .data = c.paths.home,
+            // harness's proxy, for `ask`, `note` and the owner's servers
+            .local_ports = if (c.proxy) |px| try a.dupe(u16, &.{px.port}) else &.{},
+            .log = &c.log,
+            .run_label = label,
+        };
+        if (sandbox.openDoor(c.io, c.gpa, req)) |d| {
+            door.* = d;
+            req.door = d;
+        } else |err| return err;
+        var job = proc_mod.Job.create();
+        var child = sandbox.spawnChild(c.io, a, req) catch |err| {
             job.close();
             return err;
         };
@@ -12481,6 +12852,7 @@ pub const Core = struct {
         return switch (e) {
             error.NoSandbox => std.fmt.allocPrint(a, "worker {s} is to run in a sandbox ([worker {s}] sandbox = on), and none can be made here (harness doctor says why)", .{ worker.name, worker.name }),
             error.NoNetwork => std.fmt.allocPrint(a, "worker {s} is to run in the sandbox of environment {s}, which has network = off: its program could not reach its model", .{ worker.name, env_name }),
+            error.NoHostsHere => std.fmt.allocPrint(a, "worker {s} is to run in the sandbox of environment {s}, which has network = hosts, and that is not built on Windows yet", .{ worker.name, env_name }),
             error.NoEnvironment => std.fmt.allocPrint(a, "worker {s} is to run in a sandbox, and its definition names no sandbox environment", .{worker.name}),
             else => std.fmt.allocPrint(a, "worker {s}'s program could not be started ({s}); is it installed and on PATH{s}?", .{ worker.name, @errorName(e), if (worker.sandbox) ", and may its environment read its folder (read = ...)" else "" }),
         };
@@ -12539,7 +12911,9 @@ pub const Core = struct {
 
         // the copy as the program sees it (in a Linux sandbox: at the workspace's path)
         var seen: []const u8 = copy_real;
-        const client = c.startWorkerProgram(a, worker, env, copy_real, &seen) catch |e|
+        var door: ?*netproxy.Door = null;
+        defer if (door) |d| d.close();
+        const client = c.startWorkerProgram(a, worker, env, copy_real, &seen, &door, label) catch |e|
             return c.endJob(a, st, .failed, "", try workerStartWhy(a, worker, env.name, e));
         defer client.deinit();
 
@@ -12553,9 +12927,9 @@ pub const Core = struct {
         var more_text: std.ArrayList(u8) = .empty;
         var turn = blk: {
             client.initialize(a, &flag, deadline) catch |e| break :blk e;
-            // its one MCP server: harness, with a token for this attempt
-            // (a sandbox reaches this machine's own address only on Linux)
-            const servers = if (worker.sandbox and builtin.os.tag != .linux) "[]" else c.serveWorker(a, client, &jc);
+            // its one MCP server: harness, with a token for this attempt (a
+            // sandbox reaches it on macOS and Linux; not yet on Windows)
+            const servers = if (worker.sandbox and builtin.os.tag == .windows) "[]" else c.serveWorker(a, client, &jc);
             // a follow-up goes on in the session the earlier job left, where the worker can
             const resumed = st.follow and earlier.len > 0 and client.load_session and (if (client.loadSession(a, earlier, seen, servers, &flag, deadline)) |_| true else |_| false);
             const sid = if (resumed) earlier else client.newSession(a, seen, servers, &flag, deadline) catch |e| retry: {
@@ -15717,6 +16091,7 @@ pub const Core = struct {
         \\/list [NAME]: the shopping list (or another); /list clear, /list add ITEM; or write "add milk"
         \\/deliveries: the parcels tracked; write "track DPD 1000123456789U" to add one
         \\/errands: whole errands are a skill now (skills/errands/): ask in plain words
+        \\/cases: matters with an institution that last weeks; /case new TITLE; by DAY; fee max AMOUNT CUR; /case N its page; /case N task TEXT; due DAY; /case N done K
         \\/upkeep: the boiler's service, filters, documents and when each is due; /setup upkeep offers the usual ones
         \\/apps: the apps, with their links while the app server runs
         \\/app approve NAME: serve an app as its files are now
@@ -15798,6 +16173,7 @@ pub const Core = struct {
         if (eql(u8, cmd, "/list") or eql(u8, cmd, "/lists")) return Errands.listCommand(c, a, conv, rest);
         if (eql(u8, cmd, "/deliveries")) return Errands.deliveriesCommand(c, a, rest);
         if (eql(u8, cmd, "/errand") or eql(u8, cmd, "/errands")) return c.errandCommand(a);
+        if (eql(u8, cmd, "/case") or eql(u8, cmd, "/cases")) return c.caseCommand(a, conv, rest);
         if (eql(u8, cmd, "/upkeep")) return Errands.upkeepCommand(c, a, rest);
         if (eql(u8, cmd, "/person")) return if (rest.len == 0) "Use /person NAME." else c.people.cardText(a, rest);
         if (eql(u8, cmd, "/setup")) return c.setupCommand(a, conv, rest);
@@ -16709,7 +17085,7 @@ pub const Core = struct {
         const missing = try sandbox.unavailable(c.io, a);
         for (c.env_list.envs) |e| switch (e.kind) {
             .sandbox => {
-                try out.print(a, "{s}: sandbox{s}, workspace {s}, network {s}", .{ e.name, if (e.built_in) " (built in)" else "", @tagName(e.workspace), if (e.network) "on" else "off" });
+                try out.print(a, "{s}: sandbox{s}, workspace {s}, network {s}", .{ e.name, if (e.built_in) " (built in)" else "", @tagName(e.workspace), if (e.network) "on" else if (e.hosts.len > 0) try std.fmt.allocPrint(a, "only {s}", .{try std.mem.join(a, ", ", e.hosts)}) else "off" });
                 for (e.read, 0..) |r, i| try out.print(a, "{s}{s}", .{ if (i == 0) ", reads " else ", ", r });
                 try out.print(a, "; {s}\n", .{missing orelse "ready"});
             },
@@ -17002,6 +17378,8 @@ pub const Core = struct {
             .system_vars = c.system_vars,
             .owner_home = c.home_var,
             .profile = try sandbox.profileName(a, c.paths.home, name),
+            .log = &c.log,
+            .run_label = "env check",
         };
         const win = builtin.os.tag == .windows;
         const check_file = try std.fs.path.join(a, &.{ seen, ".harness-env-check" });
@@ -25354,6 +25732,16 @@ test "an_answer_the_question_does_not_offer_is_not_taken" {
     try t.expect(std.mem.indexOf(u8, try f.e.request(2), "denied by the owner") != null);
 }
 
+/// The servers mcp.ini started (not the documents server inside harness).
+fn iniServers(c: *Core) usize {
+    var n: usize = 0;
+    for (c.mcp_servers.items) |srv| {
+        if (c.docs_srv != null and srv == c.docs_srv.?) continue;
+        n += 1;
+    }
+    return n;
+}
+
 test "caps_and_budgets_in_mcp_ini_are_read_past_and_said" {
     var f: Fix = undefined;
     try f.init("", "", "");
@@ -25363,7 +25751,7 @@ test "caps_and_budgets_in_mcp_ini_are_read_past_and_said" {
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[fake]\ncommand = \"{s}\" --mcp\nmoney = echo\namount = amount\nmax_per_day = 0\nbudget_per_day = 30\n", .{fake}) });
     _ = try f.core.reload();
     // started all the same
-    try t.expectEqual(1, f.core.mcp_servers.items.len);
+    try t.expectEqual(1, iniServers(f.core));
     try expectHas(f.core.mcp_warn, "fake: max_per_day, budget_per_day are no longer used and can be removed (money tools are asked every time, with no caps or budgets)");
     try f.core.handleText("/status");
     try f.rec.waitFor("max_per_day, budget_per_day are no longer used");
@@ -25377,8 +25765,9 @@ test "a_server_whose_money_list_names_a_missing_tool_is_not_started" {
     const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[fake]\ncommand = \"{s}\" --mcp\nmoney = echo, place_order\namount = amount\n", .{fake}) });
     _ = try f.core.reload();
-    try t.expectEqual(0, f.core.mcp_servers.items.len);
-    try t.expectEqual(0, f.core.mcp_tools.len);
+    try t.expectEqual(0, iniServers(f.core));
+    // only the documents server's, inside harness
+    for (f.core.mcp_tools) |m| try t.expect(m.server == f.core.docs_srv.?);
     try f.core.handleText("/status");
     try f.rec.waitFor("fake: not started: money = names \"place_order\", which is not one of its tools");
 }
@@ -25392,7 +25781,7 @@ test "a_server_whose_env_holds_a_stored_secret_is_not_started" {
     const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[fake]\ncommand = \"{s}\" --mcp\nenv = FAKE_PLAIN={s}\n", .{ fake, key }) });
     _ = try f.core.reload();
-    try t.expectEqual(0, f.core.mcp_servers.items.len);
+    try t.expectEqual(0, iniServers(f.core));
     try t.expect(std.mem.indexOf(u8, f.core.mcp_note, "fake: env FAKE_PLAIN holds a stored secret; give it with secret = FAKE_PLAIN:NAME") != null);
     try t.expect(std.mem.indexOf(u8, f.core.mcp_note, key) == null);
 }
@@ -25675,17 +26064,17 @@ test "a_bad_mcp_ini_section_keeps_only_itself_out_and_a_failed_start_is_tried_ag
     try t.expect(std.mem.startsWith(u8, f.core.mcp_warn, "line 6 has an error: start_seconds = 0 ("));
     try expectHas(f.core.mcp_note, "good (3 tools)");
     try expectHas(f.core.mcp_note, "later: did not start (");
-    try t.expectEqual(1, f.core.mcp_servers.items.len);
+    try t.expectEqual(1, iniServers(f.core));
     try t.expect(hasMcpTool(f.core, "good__echo") != null);
     // the program appears: the next try starts it, and its tools are offered
     try writeLater(later[0], fake);
     _ = try tickUntilTool(f.core, "later__echo");
     try expectHas(f.core.mcp_note, "later (3 tools), started on a try again");
-    try t.expectEqual(2, f.core.mcp_servers.items.len);
+    try t.expectEqual(2, iniServers(f.core));
     try t.expect(hasMcpTool(f.core, "good__echo") != null);
     // /reload starts afresh
     _ = try f.core.reload();
-    try t.expectEqual(2, f.core.mcp_servers.items.len);
+    try t.expectEqual(2, iniServers(f.core));
 }
 
 test "a_server_whose_tools_changed_offers_them_with_its_reads_as_first_seen" {
@@ -25707,7 +26096,13 @@ test "a_server_whose_tools_changed_offers_them_with_its_reads_as_first_seen" {
     try expectHas(f.core.mcp_note, "fake: its tools changed (4 tools)");
     try expectHas(f.core.mcp_note, "fake: shout now says it only reads");
     try t.expect(hasMcpTool(f.core, "fake__echo").?.read);
-    try t.expectEqual(4, f.core.mcp_tools.len);
+    // fake's tools (not the documents server's inside harness)
+    var n: usize = 0;
+    for (f.core.mcp_tools) |m| {
+        if (f.core.docs_srv != null and m.server == f.core.docs_srv.?) continue;
+        n += 1;
+    }
+    try t.expectEqual(4, n);
 }
 
 test "http_mcp_tools_list_and_call_through_the_gate" {
@@ -26182,7 +26577,7 @@ test "environments_ini_is_guarded_watched_and_applied_on_reload" {
     }
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.environments, .data = "[box]\nkind = sandbox\nnetwork = maybe\n" });
     const bad = try f.core.reload();
-    try t.expect(std.mem.indexOf(u8, bad, "environments.ini line 3 has an error: network = maybe (network = off or on)") != null);
+    try t.expect(std.mem.indexOf(u8, bad, "environments.ini line 3 has an error: network = maybe (network = off, on or hosts)") != null);
     // what was there before stays
     try t.expect(std.mem.indexOf(u8, try f.core.command(a, "/envs"), "workspace ro") != null);
     // /env rm takes its home away
@@ -30241,7 +30636,7 @@ test "env_save_writes_the_section_and_applies_it_at_once" {
     try t.expect((try f.core.checkEnv(a, "Box", "kind = sandbox")).why != null);
     try t.expect((try f.core.checkEnv(a, "new", "kind = host")).why != null);
     try t.expect((try f.core.checkEnv(a, "new", "kind = sandbox\n[use]\nowner = new")).why != null);
-    try t.expectEqualStrings("network = off or on", (try f.core.checkEnv(a, "new", "kind = sandbox\nnetwork = maybe")).why.?);
+    try t.expectEqualStrings("network = off, on or hosts", (try f.core.checkEnv(a, "new", "kind = sandbox\nnetwork = maybe")).why.?);
     // a change is read against the one it replaces
     const ch = try f.core.checkEnv(a, "box", "kind = sandbox\nnetwork = on\n");
     try t.expectEqual(null, ch.why);
@@ -30263,6 +30658,12 @@ test "env_save_writes_the_section_and_applies_it_at_once" {
     try t.expect(std.mem.endsWith(u8, try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.environments, a, .unlimited), "schedule = box\n\n[far]\nkind = remote\nhost = agent@192.0.2.1\n"));
     const lt = try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.log, a, .unlimited);
     try t.expect(std.mem.indexOf(u8, lt, "\"kind\":\"env\",\"event\":\"saved\",\"name\":\"box\",\"settings\":\"sandbox; workspace rw, network\",\"by\":\"owner\",\"agent\":\"main\",\"item\":7") != null);
+    // only some hosts: said so in the question and the list
+    const only = try f.core.checkEnv(a, "api", "kind = sandbox\nnetwork = hosts\nhosts = api.example.com\n");
+    try t.expectEqual(null, only.why);
+    try expectHas(only.reading, "api: sandbox; workspace rw, hosts api.example.com");
+    try t.expectEqual(null, try f.core.saveEnv(a, "api", only.section, .{ .mark = "saved by agent:main 2026-12-06 (item 8)", .by = "owner", .agent = "main", .item = 8 }));
+    try expectHas(try f.core.command(a, "/envs"), "api: sandbox, workspace rw, network only api.example.com");
 }
 
 test "a_workflow_steps_env_line_runs_its_command_there" {
@@ -30429,6 +30830,16 @@ test "env_check_probes_a_sandbox_and_a_copy_environment" {
             try t.expect(std.mem.indexOf(u8, said, nul_line) != null);
         }
     }
+    // only some hosts: example.com is not one, its door refused it, and
+    // the refusal is a line of the log with the run that made it
+    if (builtin.os.tag != .windows) {
+        try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.environments, .data = "[api]\nkind = sandbox\nnetwork = hosts\nhosts = api.example.com\n" });
+        try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+        const api = try f.core.command(a, "/env check api");
+        try expectHas(api, "outside (example.com): no\n");
+        try expectHas(api, "As environments.ini says.");
+        try expectHas(try logText(&f), "\"event\":\"connect\",\"name\":\"api\",\"run\":\"env check\",\"rid\":0,\"host\":\"example.com\",\"port\":443,\"allowed\":false,\"why\":\"not in its hosts\"");
+    }
     // nothing of the probes is left in the workspace
     var ws = try Io.Dir.cwd().openDir(t.io, f.core.workspace, .{ .iterate = true });
     defer ws.close(t.io);
@@ -30504,6 +30915,33 @@ test "a_voice_note_is_shown_quoted_then_answered" {
     }
     try t.expect(std.mem.indexOf(u8, lt, "OggS-test-audio") == null);
     try t.expect(std.mem.indexOf(u8, lt, "gsk-voice-test-key-1") == null);
+}
+
+test "a_file_the_owner_sends_is_saved_with_its_sha256_and_starts_a_turn" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    f.rec.audio = "%PDF-1.4 a letter";
+    try f.e.script(1, model.textReply("It is a letter."));
+    try f.core.startWorker();
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "/new please file it", .file = .{ .kind = .document, .file_id = "BQAC", .name = "../Transfer Form.pdf", .size = 17 } });
+    try f.rec.waitFor("It is a letter.");
+    try t.expectEqual(1, f.rec.fetched);
+    // the turn: where it is, its hash, and the caption as the owner's words, never a command
+    const req = try f.e.request(1);
+    const sha = documents.sha256Hex("%PDF-1.4 a letter");
+    try t.expect(std.mem.indexOf(u8, req, "[The owner sent a file: documents/received/") != null);
+    try t.expect(std.mem.indexOf(u8, req, "-Transfer_Form.pdf (PDF, 17 bytes, sha256 ") != null);
+    try t.expect(std.mem.indexOf(u8, req, &sha) != null);
+    try t.expect(std.mem.indexOf(u8, req, "Read it with read_file.]\\n/new please file it") != null);
+    // in the workspace, recorded
+    const index = try Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(a, &.{ f.core.workspace, "documents", "received", "received.jsonl" }), a, .unlimited);
+    try t.expect(std.mem.indexOf(u8, index, "\"from\":\"telegram\"") != null);
+    try t.expect(std.mem.indexOf(u8, index, &sha) != null);
+    const lt = try logText(&f);
+    try t.expect(std.mem.indexOf(u8, lt, "\"event\":\"document received\"") != null);
+    try t.expect(std.mem.indexOf(u8, lt, "%PDF-1.4 a letter") == null);
 }
 
 test "a_voice_note_over_two_minutes_or_without_voice_set_is_refused_plainly" {
@@ -35775,6 +36213,12 @@ const Errands = struct {
     }
 
     fn jobDue(c: *Core) bool {
+        // mail for the cases (their own lock)
+        {
+            var ca: std.heap.ArenaAllocator = .init(c.gpa);
+            defer ca.deinit();
+            if (c.caseMailDue(ca.allocator(), c.now())) return true;
+        }
         // deliveries and upkeep: looked at once a minute
         const now_s = c.now();
         if (now_s < c.errands.next_look.load(.acquire)) return false;
@@ -35803,6 +36247,7 @@ const Errands = struct {
         defer c.unregister(&flag);
         readMail(c, a, &flag);
         readPages(c, a, &flag);
+        c.readCaseMail(a, &flag);
         upkeepPass(c, a, &flag);
     }
 };
@@ -41051,6 +41496,13 @@ const Topics = struct {
             if (list.len > 0) try next.append(a, try std.fmt.allocPrint(a, "the list: {s}", .{try std.mem.join(a, ", ", list)}));
             const f = deliveries_mod.prune(a, Errands.parcels(c, a), now_s) catch Errands.parcels(c, a);
             for (f.parcels) |p| if (p.done_at == 0) try next.append(a, try deliveries_mod.listLine(a, p));
+        }
+        // cases: the owner's tasks wait on them; the rest come next (their
+        // own lock, outside the errands')
+        if (eql(u8, subject, "errands")) {
+            const cl = cases_mod.cardLines(&c.case_book, a);
+            try pending.appendSlice(a, cl.pending);
+            try next.appendSlice(a, cl.next);
         } else if (eql(u8, subject, "house")) {
             c.errands.mutex.lockUncancelable(c.io);
             defer c.errands.mutex.unlock(c.io);
@@ -44676,6 +45128,8 @@ test "reads_only_holds_helpers_and_workers_to_a_servers_reads_and_reach_says_who
     const narrowed: Core.JobClient = .{ .n = 9, .attempt = 1, .def = wide, .by = "owner", .from = "main", .conversation = "main", .private = false, .stop = &stop, .narrow = &.{"fake/fail"} };
     var seen: usize = 0;
     for (f.core.mcp_tools) |mt| {
+        // the documents server inside harness is not mcp.ini's
+        if (f.core.docs_srv != null and mt.server == f.core.docs_srv.?) continue;
         seen += 1;
         try t.expectEqual(std.mem.eql(u8, mt.tool, "echo"), Core.workerOffered(&under_boss, mt));
         try t.expectEqual(std.mem.eql(u8, mt.tool, "fail"), Core.workerOffered(&narrowed, mt));
@@ -44803,13 +45257,14 @@ test "the_job_tool_lists_shows_and_stops_and_is_not_a_helpers" {
 // ---- workers in a sandbox ----
 
 /// As `workerSetup`, with the worker's program in the sandbox of `try`
-/// (`network`, and the stand-in's own folder readable).
-fn sandboxedWorkerSetup(f: *Fix, network: bool) !void {
+/// (`network`: on, off, or hosts and a list; and the stand-in's own folder
+/// readable).
+fn sandboxedWorkerSetup(f: *Fix, network: []const u8) !void {
     const a = f.e.arena.allocator();
     const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
     const old = try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.config, a, .limited(1 << 20));
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.fmt.allocPrint(a, "{s}\n[worker fake]\nkind = acp\ncommand = \"{s}\" --acp\nsandbox = on\n", .{ old, fake }), .flags = .{ .permissions = util.private_file } });
-    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.environments, .data = try std.fmt.allocPrint(a, "[try]\nkind = sandbox\nworkspace = copy\nnetwork = {s}\nread = {s}\n", .{ if (network) "on" else "off", std.fs.path.dirname(fake).? }) });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.environments, .data = try std.fmt.allocPrint(a, "[try]\nkind = sandbox\nworkspace = copy\nnetwork = {s}\nread = {s}\n", .{ network, std.fs.path.dirname(fake).? }) });
     try addDefinition(f, "coder", "---\nname: coder\ndescription: Changes code in a copy.\nworker: fake\nenvironment: try\n---\nKeep to the task.\n");
 }
 
@@ -44819,7 +45274,7 @@ test "a_sandboxed_worker_works_in_its_copy_and_can_not_write_outside_it" {
     defer f.deinit();
     const a = f.e.arena.allocator();
     if (try sandbox.unavailable(t.io, a)) |_| return error.SkipZigTest;
-    try sandboxedWorkerSetup(&f, true);
+    try sandboxedWorkerSetup(&f, "on");
     try expectHas(try f.core.command(a, "/workers"), "fake (acp, in its environment's sandbox): ");
     try expectHas(try f.core.command(a, "/worker check fake"), "fake: it answers in the sandbox of try and opened a session");
     // a file in harness's own data folder, which no sandbox may touch
@@ -44853,7 +45308,7 @@ test "a_sandboxed_worker_is_not_started_where_its_environment_has_no_network" {
     defer f.deinit();
     const a = f.e.arena.allocator();
     if (try sandbox.unavailable(t.io, a)) |_| return error.SkipZigTest;
-    try sandboxedWorkerSetup(&f, false);
+    try sandboxedWorkerSetup(&f, "off");
     try f.core.jobsDir().save(a, .{ .n = 1, .task = "x", .agent = "coder" });
     var st = try jobState(&f, 1);
     try f.core.runJob(a, &st);
@@ -44861,6 +45316,41 @@ test "a_sandboxed_worker_is_not_started_where_its_environment_has_no_network" {
     try t.expectEqual(jobs_mod.Status.failed, got.status);
     try t.expectEqualStrings("worker fake is to run in the sandbox of environment try, which has network = off: its program could not reach its model", got.why);
     try expectHas(try f.core.command(a, "/worker check fake"), "which has network = off");
+}
+
+test "a_sandboxed_worker_keeps_ask_note_and_the_owners_servers_through_the_proxy" {
+    // the network on, and only a list of hosts (its door; on Linux the
+    // proxy's port is passed into the box through it)
+    for ([_][]const u8{ "on", "hosts\nhosts = api.example.com" }) |network| {
+        var f: Fix = undefined;
+        try f.init("", "", "");
+        defer f.deinit();
+        const a = f.e.arena.allocator();
+        if (try sandbox.unavailable(t.io, a)) |_| return error.SkipZigTest;
+        if (builtin.os.tag == .windows) return error.SkipZigTest;
+        _ = try withFake(&f, false);
+        try setClients(&f, "");
+        f.core.role = "run";
+        try sandboxedWorkerSetup(&f, network);
+        try addDefinition(&f, "coder", "---\nname: coder\ndescription: Changes code in a copy.\ntools: fake/echo\nworker: fake\nenvironment: try\n---\nKeep to the task.\n");
+        try writeRules(&f, "allow mcp fake/echo *\n");
+        try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+        try t.expect(f.core.proxy != null);
+        try f.e.script(1, model.toolReply("tu_1", "delegate", "{\"tasks\":[{\"task\":\"LIST then NOTE then CALL fake__echo\",\"agent\":\"coder\"}]}"));
+        try f.e.script(2, model.textReply("Started."));
+        try f.e.script(3, model.textReply("Done in its box."));
+        try f.core.startWorker();
+        try f.core.handleText("have the coder do it");
+        try f.rec.waitFor("Started.");
+        f.core.tick();
+        try f.rec.waitFor("Done in its box.");
+        const st = try jobState(&f, 1);
+        try t.expectEqual(jobs_mod.Status.completed, st.status);
+        try expectHas(st.answer, "; tools: ask note fake__echo;");
+        try expectHas(st.answer, "; note: noted");
+        try expectHas(st.answer, "; called: hi");
+        try expectHas(try f.core.jobsDir().readJournal(a, 1, 8192), "halfway");
+    }
 }
 
 // ---- a word to a worker: while it runs, and after it ended ----

@@ -9,10 +9,6 @@ const jv = @import("jv.zig");
 const util = @import("util.zig");
 const Io = std.Io;
 
-/// A picture a tool gave back (an MCP server's `image` content): its
-/// media type and its bytes in base64, as the model APIs take them.
-pub const Image = struct { mime: []const u8, data: []const u8 };
-
 /// The media types both model APIs take.
 pub fn imageTypeOk(mime: []const u8) bool {
     for ([_][]const u8{ "image/png", "image/jpeg", "image/gif", "image/webp" }) |m| if (std.mem.eql(u8, m, mime)) return true;
@@ -22,9 +18,7 @@ pub fn imageTypeOk(mime: []const u8) bool {
 pub const Block = union(enum) {
     text: []const u8,
     tool_use: struct { id: []const u8, name: []const u8, input_json: []const u8 },
-    /// `images`: sent with the result in the turn they came in only (the
-    /// conversation keeps the text).
-    tool_result: struct { id: []const u8, content: []const u8, is_error: bool = false, images: []const Image = &.{} },
+    tool_result: ToolResult,
     /// The model's thinking before an answer, as Anthropic sent it: the
     /// whole block's JSON (`thinking` or `redacted_thinking`; its text
     /// may be empty, its signature is what counts). It goes back as it
@@ -33,6 +27,86 @@ pub const Block = union(enum) {
     /// sends it within its own turn only). Never shown, logged or summed.
     thinking: []const u8,
 };
+
+pub const ToolResult = struct {
+    id: []const u8,
+    content: []const u8,
+    is_error: bool = false,
+    /// Files the result shows the model (a PDF or an image read): sent as
+    /// the provider's own content where it takes them, else as their
+    /// `fallback` text after `content`.
+    media: []const Media = &.{},
+
+    /// The result as text alone: each file's fallback after the content.
+    pub fn withoutMedia(r: ToolResult, arena: std.mem.Allocator) !ToolResult {
+        if (r.media.len == 0) return r;
+        var out: std.ArrayList(u8) = .empty;
+        try out.appendSlice(arena, r.content);
+        for (r.media) |m| try appendFallback(&out, arena, m);
+        return .{ .id = r.id, .content = out.items, .is_error = r.is_error };
+    }
+};
+
+/// A file a tool result carries for the model to see.
+pub const Media = struct {
+    /// image/png, image/jpeg, image/gif, image/webp or application/pdf.
+    mime: []const u8,
+    /// The bytes, base64.
+    data: []const u8,
+    /// The file's name, as shown.
+    name: []const u8 = "",
+    /// What stands in its place where it is not sent: a provider that
+    /// takes no such file, a later turn, values to hide.
+    fallback: []const u8 = "",
+
+    pub fn isPdf(m: Media) bool {
+        return std.mem.eql(u8, m.mime, "application/pdf");
+    }
+
+    /// About how many bytes the file is.
+    pub fn bytes(m: Media) usize {
+        return m.data.len / 4 * 3;
+    }
+};
+
+fn appendFallback(out: *std.ArrayList(u8), arena: std.mem.Allocator, m: Media) !void {
+    if (m.fallback.len == 0) return;
+    if (out.items.len > 0) try out.append(arena, '\n');
+    try out.appendSlice(arena, m.fallback);
+}
+
+/// The files a provider takes in a request (`[provider NAME] files`).
+pub const Files = struct {
+    images: bool = true,
+    pdf: bool = true,
+
+    /// The format's default: Anthropic's takes both, OpenAI's images
+    /// (PDFs as `file` parts only where its section says so).
+    pub fn of(api: Api) Files {
+        return switch (api) {
+            .anthropic => .{},
+            .openai => .{ .pdf = false },
+            .gemini => .{ .images = false, .pdf = false },
+        };
+    }
+
+    pub fn takes(f: Files, m: Media) bool {
+        return if (m.isPdf()) f.pdf else f.images;
+    }
+};
+
+/// "images, pdf", "images", "pdf" or "none".
+pub fn parseFiles(w: []const u8) ?Files {
+    if (std.mem.eql(u8, std.mem.trim(u8, w, " \t"), "none")) return .{ .images = false, .pdf = false };
+    var f: Files = .{ .images = false, .pdf = false };
+    var it = std.mem.tokenizeAny(u8, w, ", \t");
+    var any = false;
+    while (it.next()) |x| {
+        any = true;
+        if (std.mem.eql(u8, x, "images")) f.images = true else if (std.mem.eql(u8, x, "pdf")) f.pdf = true else return null;
+    }
+    return if (any) f else null;
+}
 
 pub const Role = enum { user, assistant };
 
@@ -156,6 +230,8 @@ pub const Section = struct {
     key: ?[]const u8 = null,
     cache: ?bool = null,
     headers: []const Header = &.{},
+    /// The files its requests may carry; null: its format's default.
+    files: ?Files = null,
 };
 
 pub const Preset = struct {
@@ -234,6 +310,8 @@ pub const Provider = struct {
     key: []const u8 = "",
     /// The request's field for the most tokens an answer may have.
     tokens_field: []const u8 = "max_tokens",
+    /// The files its requests may carry; null: its format's default.
+    files: ?Files = null,
 
     /// Whether its calls can be made as far as the key goes.
     pub fn hasKey(p: Provider) bool {
@@ -255,6 +333,7 @@ pub const Provider = struct {
         if (s.key) |v| p.key_name = v;
         if (s.cache) |v| p.cache = v;
         if (s.headers.len > 0) p.headers = s.headers;
+        if (s.files) |v| p.files = v;
     }
 };
 
@@ -396,6 +475,8 @@ pub const Client = struct {
     /// Where requests go, after the address's path.
     path: []const u8 = "/v1/messages",
     tokens_field: []const u8 = "max_tokens",
+    /// The files its requests may carry.
+    files: Files = .{},
     /// The error message the provider gave with the last failure, if any.
     last_error: [256]u8 = undefined,
     last_error_len: usize = 0,
@@ -459,6 +540,7 @@ pub const Client = struct {
                 .gemini => "/models",
             },
             .tokens_field = p.tokens_field,
+            .files = p.files orelse Files.of(p.api),
         };
     }
 
@@ -544,8 +626,8 @@ pub const Client = struct {
         if (c.http == null) return error.NoUrl;
         if (c.auth != .none and c.key.len == 0) return error.NoKey;
         const body = switch (c.api) {
-            .anthropic => try anthropicBody(arena, c.model, c.max_tokens, system, messages, tools, c.cache),
-            .openai => try openaiBody(arena, c.model, c.tokens_field, c.max_tokens, system, messages, tools, c.cache),
+            .anthropic => try anthropicBodyWith(arena, c.model, c.max_tokens, system, messages, tools, c.cache, c.files),
+            .openai => try openaiBodyWith(arena, c.model, c.tokens_field, c.max_tokens, system, messages, tools, c.cache, c.files),
             .gemini => unreachable,
         };
         var tries: u8 = 0;
@@ -718,6 +800,13 @@ pub fn requestBody(arena: std.mem.Allocator, model: []const u8, max_tokens: u32,
 /// the steps before it from cache, and a new turn reads at least the
 /// tools and the instructions.
 pub fn anthropicBody(arena: std.mem.Allocator, model: []const u8, max_tokens: u32, system: System, messages: []const Message, tools: []const ToolDef, marks: bool) ![]u8 {
+    return anthropicBodyWith(arena, model, max_tokens, system, messages, tools, marks, .{});
+}
+
+/// `anthropicBody` for a provider that takes `files`: a tool result's
+/// images and PDFs go inside it as `image` and `document` blocks, the
+/// others as their text.
+pub fn anthropicBodyWith(arena: std.mem.Allocator, model: []const u8, max_tokens: u32, system: System, messages: []const Message, tools: []const ToolDef, marks: bool, files: Files) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(arena, "{\"model\":");
     try util.jsonString(&out, arena, model);
@@ -769,20 +858,7 @@ pub fn anthropicBody(arena: std.mem.Allocator, model: []const u8, max_tokens: u3
                     try out.appendSlice(arena, "{\"type\":\"tool_result\",\"tool_use_id\":");
                     try util.jsonString(&out, arena, r.id);
                     try out.appendSlice(arena, ",\"content\":");
-                    if (r.images.len == 0) try util.jsonString(&out, arena, r.content) else {
-                        // the text, then each picture
-                        try out.appendSlice(arena, "[{\"type\":\"text\",\"text\":");
-                        try util.jsonString(&out, arena, r.content);
-                        try out.append(arena, '}');
-                        for (r.images) |im| {
-                            try out.appendSlice(arena, ",{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":");
-                            try util.jsonString(&out, arena, im.mime);
-                            try out.appendSlice(arena, ",\"data\":");
-                            try util.jsonString(&out, arena, im.data);
-                            try out.appendSlice(arena, "}}");
-                        }
-                        try out.append(arena, ']');
-                    }
+                    try anthropicResult(&out, arena, r, files);
                     try out.print(arena, ",\"is_error\":{s}", .{if (r.is_error) "true" else "false"});
                     if (mark) try out.appendSlice(arena, cache_mark);
                     try out.append(arena, '}');
@@ -812,11 +888,42 @@ pub fn anthropicBody(arena: std.mem.Allocator, model: []const u8, max_tokens: u3
     return out.items;
 }
 
+/// A tool result's content: its text, or with files it takes a list of
+/// the text and each file's block (the rest as their text).
+fn anthropicResult(out: *std.ArrayList(u8), arena: std.mem.Allocator, r: ToolResult, files: Files) !void {
+    var sent: usize = 0;
+    var text: std.ArrayList(u8) = .empty;
+    try text.appendSlice(arena, r.content);
+    for (r.media) |m| {
+        if (files.takes(m)) sent += 1 else try appendFallback(&text, arena, m);
+    }
+    if (sent == 0) return util.jsonString(out, arena, text.items);
+    try out.appendSlice(arena, "[{\"type\":\"text\",\"text\":");
+    try util.jsonString(out, arena, if (text.items.len > 0) text.items else "(a file)");
+    try out.append(arena, '}');
+    for (r.media) |m| if (files.takes(m)) {
+        try out.print(arena, ",{{\"type\":\"{s}\",\"source\":{{\"type\":\"base64\",\"media_type\":", .{if (m.isPdf()) "document" else "image"});
+        try util.jsonString(out, arena, m.mime);
+        try out.appendSlice(arena, ",\"data\":");
+        try util.jsonString(out, arena, m.data);
+        try out.appendSlice(arena, "}}");
+    };
+    try out.append(arena, ']');
+}
+
 /// An OpenAI Chat Completions request. The system prompt is one message,
 /// its stable part first; with `marks` that part carries OpenRouter's
 /// `cache_control` (passed on to Anthropic's models). A tool result has
 /// no error flag in this format: its text says what failed.
 pub fn openaiBody(arena: std.mem.Allocator, model: []const u8, tokens_field: []const u8, max_tokens: u32, system: System, messages: []const Message, tools: []const ToolDef, marks: bool) ![]u8 {
+    return openaiBodyWith(arena, model, tokens_field, max_tokens, system, messages, tools, marks, Files.of(.openai));
+}
+
+/// `openaiBody` for a provider that takes `files`. A tool message carries
+/// text only: the images (and PDFs, as `file` parts) its results show go
+/// in a user message after the tool messages, one line naming the call
+/// before each.
+pub fn openaiBodyWith(arena: std.mem.Allocator, model: []const u8, tokens_field: []const u8, max_tokens: u32, system: System, messages: []const Message, tools: []const ToolDef, marks: bool, files: Files) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(arena, "{\"model\":");
     try util.jsonString(&out, arena, model);
@@ -848,30 +955,47 @@ pub fn openaiBody(arena: std.mem.Allocator, model: []const u8, tokens_field: []c
         switch (m.role) {
             .user => {
                 // the results answer the calls just before them: first
-                var pictures: usize = 0;
+                var shown: usize = 0;
                 for (m.blocks) |b| if (b == .tool_result) {
                     if (!first) try out.append(arena, ',');
                     first = false;
                     try out.appendSlice(arena, "{\"role\":\"tool\",\"tool_call_id\":");
                     try util.jsonString(&out, arena, b.tool_result.id);
                     try out.appendSlice(arena, ",\"content\":");
-                    try util.jsonString(&out, arena, b.tool_result.content);
+                    var tx: std.ArrayList(u8) = .empty;
+                    try tx.appendSlice(arena, b.tool_result.content);
+                    for (b.tool_result.media) |md| {
+                        if (files.takes(md)) shown += 1 else try appendFallback(&tx, arena, md);
+                    }
+                    try util.jsonString(&out, arena, tx.items);
                     try out.append(arena, '}');
-                    pictures += b.tool_result.images.len;
                 };
-                // a tool message holds text only: the pictures follow in a
-                // user message of their own, each said with its call
-                if (pictures > 0) {
+                if (shown > 0) {
                     try out.appendSlice(arena, ",{\"role\":\"user\",\"content\":[");
-                    var n: usize = 0;
-                    for (m.blocks) |b| if (b == .tool_result) for (b.tool_result.images) |im| {
-                        if (n > 0) try out.append(arena, ',');
-                        n += 1;
+                    var k: usize = 0;
+                    for (m.blocks) |b| if (b == .tool_result) for (b.tool_result.media) |md| if (files.takes(md)) {
+                        if (k > 0) try out.append(arena, ',');
+                        k += 1;
                         try out.appendSlice(arena, "{\"type\":\"text\",\"text\":");
-                        try util.jsonString(&out, arena, try std.fmt.allocPrint(arena, "[the picture tool call {s} gave back]", .{b.tool_result.id}));
-                        try out.appendSlice(arena, "},{\"type\":\"image_url\",\"image_url\":{\"url\":");
-                        try util.jsonString(&out, arena, try std.fmt.allocPrint(arena, "data:{s};base64,{s}", .{ im.mime, im.data }));
-                        try out.appendSlice(arena, "}}");
+                        // a picture an MCP tool gave has no file name
+                        const said = if (md.name.len > 0)
+                            try std.fmt.allocPrint(arena, "The file {s} that call {s} read:", .{ md.name, b.tool_result.id })
+                        else
+                            try std.fmt.allocPrint(arena, "[the picture tool call {s} gave back]", .{b.tool_result.id});
+                        try util.jsonString(&out, arena, said);
+                        try out.append(arena, '}');
+                        const url = try std.fmt.allocPrint(arena, "data:{s};base64,{s}", .{ md.mime, md.data });
+                        if (md.isPdf()) {
+                            try out.appendSlice(arena, ",{\"type\":\"file\",\"file\":{\"filename\":");
+                            try util.jsonString(&out, arena, if (md.name.len > 0) md.name else "document.pdf");
+                            try out.appendSlice(arena, ",\"file_data\":");
+                            try util.jsonString(&out, arena, url);
+                            try out.appendSlice(arena, "}}");
+                        } else {
+                            try out.appendSlice(arena, ",{\"type\":\"image_url\",\"image_url\":{\"url\":");
+                            try util.jsonString(&out, arena, url);
+                            try out.appendSlice(arena, "}}");
+                        }
                     };
                     try out.appendSlice(arena, "]}");
                 }
@@ -1625,7 +1749,7 @@ test "a_tool_results_pictures_go_as_each_format_takes_them" {
     const a = arena.allocator();
     const msgs: []const Message = &.{
         .{ .role = .assistant, .blocks = &.{.{ .tool_use = .{ .id = "tu_1", .name = "cam__shot", .input_json = "{}" } }} },
-        .{ .role = .user, .blocks = &.{.{ .tool_result = .{ .id = "tu_1", .content = "the door\n[image]", .images = &.{.{ .mime = "image/png", .data = "AAAA" }} } }} },
+        .{ .role = .user, .blocks = &.{.{ .tool_result = .{ .id = "tu_1", .content = "the door\n[image]", .media = &.{.{ .mime = "image/png", .data = "AAAA" }} } }} },
     };
     const anth = try anthropicBody(a, "claude-test", 1000, .{ .stable = "" }, msgs, &.{}, false);
     try t.expect(std.mem.indexOf(u8, anth, "{\"type\":\"tool_result\",\"tool_use_id\":\"tu_1\",\"content\":[{\"type\":\"text\",\"text\":\"the door\\n[image]\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"AAAA\"}}],\"is_error\":false}") != null);
@@ -1675,6 +1799,50 @@ test "openai_requests_carry_system_messages_tools_and_tool_results" {
     try t.expectEqualStrings(
         \\{"model":"m","max_tokens":10,"messages":[{"role":"user","content":"go"},{"role":"assistant","content":null,"tool_calls":[{"id":"tu_3","type":"function","function":{"name":"shell","arguments":"{}"}}]},{"role":"tool","tool_call_id":"tu_3","content":"done"},{"role":"user","content":"next"}]}
     , next);
+}
+
+test "files_a_tool_read_go_as_the_providers_own_blocks_or_as_their_text" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const media: []const Media = &.{
+        .{ .mime = "image/png", .data = "iVBORw0KGgo=", .name = "photo.png", .fallback = "[an image: this model takes no images]" },
+        .{ .mime = "application/pdf", .data = "JVBERi0=", .name = "form.pdf", .fallback = "[the PDF's text]\nDear holder" },
+    };
+    const msgs: []const Message = &.{
+        .{ .role = .user, .blocks = &.{.{ .text = "read them" }} },
+        .{ .role = .assistant, .blocks = &.{.{ .tool_use = .{ .id = "tu_1", .name = "read_file", .input_json = "{\"path\":\"x\"}" } }} },
+        .{ .role = .user, .blocks = &.{ .{ .tool_result = .{ .id = "tu_1", .content = "document photo.png", .media = media } }, .{ .text = "and?" } } },
+    };
+    // Anthropic: both inside the tool result
+    const body = try anthropicBodyWith(a, "claude-test", 1000, .{ .stable = "sys" }, msgs, &.{}, false, .{});
+    try t.expect(jv.parse(a, body) != null);
+    try t.expect(std.mem.indexOf(u8, body, "{\"type\":\"tool_result\",\"tool_use_id\":\"tu_1\",\"content\":[{\"type\":\"text\",\"text\":\"document photo.png\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgo=\"}},{\"type\":\"document\",\"source\":{\"type\":\"base64\",\"media_type\":\"application/pdf\",\"data\":\"JVBERi0=\"}}],\"is_error\":false}") != null);
+    try t.expect(std.mem.indexOf(u8, body, "Dear holder") == null);
+    // a provider that takes images only: the PDF is its text
+    const imgs = try anthropicBodyWith(a, "claude-test", 1000, .{ .stable = "sys" }, msgs, &.{}, false, .{ .pdf = false });
+    try t.expect(std.mem.indexOf(u8, imgs, "\"text\":\"document photo.png\\n[the PDF's text]\\nDear holder\"},{\"type\":\"image\"") != null);
+    try t.expect(std.mem.indexOf(u8, imgs, "\"document\"") == null);
+    // none: plain text, as before
+    const none = try anthropicBodyWith(a, "claude-test", 1000, .{ .stable = "sys" }, msgs, &.{}, false, .{ .images = false, .pdf = false });
+    try t.expect(std.mem.indexOf(u8, none, "\"content\":\"document photo.png\\n[an image: this model takes no images]\\n[the PDF's text]\\nDear holder\"") != null);
+    // OpenAI: the tool message is text; the image follows in a user message
+    const oa = try openaiBodyWith(a, "gpt-test", "max_tokens", 1000, .{ .stable = "" }, msgs, &.{}, false, Files.of(.openai));
+    try t.expect(jv.parse(a, oa) != null);
+    try t.expect(std.mem.indexOf(u8, oa, "{\"role\":\"tool\",\"tool_call_id\":\"tu_1\",\"content\":\"document photo.png\\n[the PDF's text]\\nDear holder\"},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"The file photo.png that call tu_1 read:\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,iVBORw0KGgo=\"}}]},{\"role\":\"user\",\"content\":\"and?\"}") != null);
+    // with pdf on, a file part
+    const oa2 = try openaiBodyWith(a, "gpt-test", "max_tokens", 1000, .{ .stable = "" }, msgs, &.{}, false, .{});
+    try t.expect(std.mem.indexOf(u8, oa2, "{\"type\":\"file\",\"file\":{\"filename\":\"form.pdf\",\"file_data\":\"data:application/pdf;base64,JVBERi0=\"}}") != null);
+    // the setting's words
+    try t.expectEqualDeep(Files{ .images = true, .pdf = true }, parseFiles("images, pdf").?);
+    try t.expectEqualDeep(Files{ .images = true, .pdf = false }, parseFiles("images").?);
+    try t.expectEqualDeep(Files{ .images = false, .pdf = false }, parseFiles("none").?);
+    try t.expectEqual(null, parseFiles("video"));
+    try t.expectEqual(null, parseFiles(""));
+    // without its files, a result is its text and the fallbacks
+    const plain = try (ToolResult{ .id = "x", .content = "head", .media = media }).withoutMedia(a);
+    try t.expectEqualStrings("head\n[an image: this model takes no images]\n[the PDF's text]\nDear holder", plain.content);
+    try t.expectEqual(0, plain.media.len);
 }
 
 test "openai_replies_become_text_and_tool_uses" {

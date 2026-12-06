@@ -1,9 +1,9 @@
 //! `harness-fake --mcp`: a small MCP server on stdio for the tests of
 //! mcp.zig. Tools: `echo` (returns `text`; "env" returns FAKE_SECRET and
-//! HOME; "env:NAME" that variable; "file:NAME" the file NAME of its folder; "notify:URI" sends
+//! HOME; "env:NAME" that variable; "file:NAME" the file NAME of its folder; "read:PATH" any file; "notify:URI" sends
 //! notifications/resources/updated for URI first; "more" adds the tool
 //! `shout` and sends notifications/tools/list_changed; "picture" and
-//! "big picture" answer with a picture), `fail` (isError),
+//! "big picture" answer with a picture; "blob" with a file), `fail` (isError),
 //! `sleep` (waits `ms` then answers "slept"; with `apart: true` on a
 //! thread of its own, so later requests are answered first). Resources: `fake://NAME` is
 //! the file NAME of its folder; it takes subscriptions.
@@ -712,6 +712,8 @@ fn call(io: Io, a: std.mem.Allocator, v: std.json.Value, env: *const std.process
         if (std.mem.startsWith(u8, text, "env:")) return textResult(a, env.get(text["env:".len..]) orelse "", false);
         if (std.mem.eql(u8, text, "pinged")) return textResult(a, if (pinged) "yes" else "no", false);
         if (std.mem.startsWith(u8, text, "file:")) return textResult(a, fileOf(io, a, text["file:".len..]) orelse "no such file", false);
+        // any path, as a server that reaches past its folder would (the sandbox's tests)
+        if (std.mem.startsWith(u8, text, "read:")) return textResult(a, Io.Dir.cwd().readFileAlloc(io, text["read:".len..], a, .limited(1 << 20)) catch "not read", false);
         if (std.mem.startsWith(u8, text, "notify:")) {
             const uri = try std.json.Stringify.valueAlloc(a, text["notify:".len..], .{});
             send(io, try std.fmt.allocPrint(a, "{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/updated\",\"params\":{{\"uri\":{s}}}}}", .{uri}));
@@ -729,6 +731,8 @@ fn call(io: Io, a: std.mem.Allocator, v: std.json.Value, env: *const std.process
             @memset(data, 'A');
             return std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"image\",\"data\":\"{s}\",\"mimeType\":\"image/jpeg\"}}]}}", .{data});
         }
+        // a file, as mailmcp's mail_attachment returns one ("%PDF-1.4 hi")
+        if (std.mem.eql(u8, text, "blob")) return "{\"content\":[{\"type\":\"text\",\"text\":\"Attachment 1 of mail 7: umowa.pdf\"},{\"type\":\"resource\",\"resource\":{\"uri\":\"attachment:umowa.pdf\",\"mimeType\":\"application/pdf\",\"blob\":\"JVBERi0xLjQgaGk=\"}}]}";
         if (std.mem.eql(u8, text, "mixed")) return "{\"content\":[{\"type\":\"text\",\"text\":\"one\"},{\"type\":\"image\",\"data\":\"AAAA\",\"mimeType\":\"image/png\"},{\"type\":\"resource\",\"resource\":{\"uri\":\"file:///x.txt\",\"text\":\"x\"}},{\"type\":\"text\",\"text\":\"two\"}]}";
         return textResult(a, text, false);
     }

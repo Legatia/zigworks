@@ -8,6 +8,8 @@ const watch = @import("watch.zig");
 const store = @import("store.zig");
 const output = @import("output.zig");
 const platform = @import("platform.zig");
+const hands_cli = @import("hands/cli.zig");
+const hands_run = @import("hands/run.zig");
 const Rect = frame.Rect;
 const Frame = frame.Frame;
 const Writer = std.Io.Writer;
@@ -20,13 +22,18 @@ const usage_text =
     \\  diff     what changed since a reference made with 'snap --name'
     \\  drop     delete a reference
     \\  text     read the text in a region
-    \\  windows  list windows that can be watched
+    \\  windows  list windows that can be watched, with the id --window takes
+    \\
+++ hands_cli.usage_lines ++
     \\  help [command], version
     \\
-    \\Sources: the main display (default), --window TEXT, --source camera, --camera NAME.
+    \\Sources: the main display (default), --window TEXT or ID, --source camera, --camera NAME.
+    \\Linux: the display is HEADSIGHT_DESK (a headdesk desktop), else WAYLAND_DISPLAY, else DISPLAY.
     \\Coordinates are pixels of the source, origin top left: --region X,Y,W,H.
     \\Crops are PNG files under $TMPDIR/headsight (/tmp/headsight-UID without TMPDIR); open them with your image tool.
     \\Exit codes: 0 ok, 1 timeout, 2 usage error, 3 permission missing, 4 capture failed.
+    \\shot, tree, find, act, hash, check: 0 done, 1 not reached (nothing found), 2 a wrong
+    \\command (also a refused chord, or several things fit), 3 permission off, 4 failed.
     \\
     \\Run 'headsight help <command>' for its options.
     \\
@@ -45,8 +52,8 @@ const command_help = [_]Help{
     \\
     \\source: --window TEXT (frontmost window whose app or title contains TEXT)
     \\        --source screen|camera   --camera NAME
-    \\With --window, 'wait' and 'diff' leave out the title bar (top 28 points): it
-    \\changes with focus and shows macOS's recording indicator.
+    \\On macOS, with --window, 'wait' and 'diff' leave out the title bar (top 28
+    \\points): it changes with focus and shows macOS's recording indicator.
     \\
     \\example: headsight snap --window Safari --name before
     \\
@@ -93,9 +100,9 @@ const command_help = [_]Help{
     .{ "text",
     \\usage: headsight text [source] [--region X,Y,W,H] [--accurate] [--json]
     \\
-    \\Reads the text in the region on this Mac (Apple's text recognition) and
-    \\prints each line with its box. --accurate is slower and better on small
-    \\or unusual text.
+    \\Reads the text in the region (Apple's text recognition on macOS,
+    \\tesseract on Linux) and prints each line with its box. --accurate is
+    \\slower and better on small or unusual text.
     \\
     \\example: headsight text --window Preview --region 0,0,1200,300
     \\
@@ -103,8 +110,8 @@ const command_help = [_]Help{
     .{ "windows",
     \\usage: headsight windows [--json]
     \\
-    \\Lists on-screen windows, front to back, with their size and position in
-    \\pixels. Use part of the app name or title with --window.
+    \\Lists on-screen windows, front to back, with their id, size and position
+    \\in pixels. --window takes the id, or part of the app name or title.
     \\
     },
 };
@@ -125,6 +132,13 @@ pub fn main(init: std.process.Init) u8 {
         err.flush() catch {};
     }
     const argv = init.minimal.args.toSlice(init.arena.allocator()) catch return @backingInt(Exit.failed);
+
+    // Hands: shot, tree, find, act, hash, check (src/hands/).
+    if (argv.len >= 2 and hands_cli.isCommand(argv[1])) {
+        const words = init.arena.allocator().alloc([]const u8, argv.len - 1) catch return @backingInt(Exit.failed);
+        for (argv[1..], words) |s, *w| w.* = s;
+        return hands_run.main(alloc, io, words, out, err);
+    }
 
     var diag = args.Diag{};
     var req = args.parse(alloc, argv[1..], &diag) catch {
@@ -165,7 +179,8 @@ const App = struct {
         }
         // With --since the source comes from the reference, made on this system.
         const gap_source: args.Source = if (a.req.since != null) .{ .camera = null } else a.req.source;
-        if (platformGap(.{ .screen = platform.screen_supported, .text = platform.text_supported }, a.req.cmd, gap_source, a.req.mode)) |gap| {
+        const caps = Caps{ .screen = platform.screen_supported, .text = platform.text_supported, .screen_why = platform.screenGap(), .text_why = platform.textGap() };
+        if (platformGap(caps, a.req.cmd, gap_source, a.req.mode)) |gap| {
             try a.err.print("headsight: {s}\n", .{gap});
             return .failed;
         }
@@ -188,6 +203,10 @@ const App = struct {
             try a.out.w.writeAll(h[1]);
             return .ok;
         };
+        if (hands_cli.help(topic)) |t| {
+            try a.out.w.writeAll(t);
+            return .ok;
+        }
         try a.err.print("headsight: no help for '{s}'\n", .{topic});
         return .usage;
     }
@@ -233,6 +252,10 @@ const App = struct {
             if (lockNote(source, platform.screenLocked())) |note| try a.err.print("headsight: note: {s}\n", .{note});
             return null;
         }
+        if (platform.screenProblem()) |why| {
+            try a.err.print("headsight: {s}\n", .{why});
+            return .failed;
+        }
         if (platform.hostApp(&buf)) |name| try output.permission(a.err, .screen, name) else try output.noGuiHost(a.err);
         return .permission;
     }
@@ -250,7 +273,9 @@ const App = struct {
                 var list = try a.listWindows();
                 defer freeWindows(a.alloc, &list);
                 var pick: ?output.WindowInfo = null;
-                if (window_id != 0) for (list.items) |w| if (w.id == window_id) {
+                // a reference's own window, or an id from `headsight windows`
+                const wanted_id = if (window_id != 0) window_id else std.fmt.parseInt(u32, wanted, 10) catch 0;
+                if (wanted_id != 0) for (list.items) |w| if (w.id == wanted_id) {
                     pick = w;
                     break;
                 };
@@ -488,7 +513,7 @@ const App = struct {
         defer a.alloc.free(mask);
         diff.score(&g, ref.frame, cur);
         _ = diff.changedUniform(g, if (ref.meta.source == .camera) watch.camera_min else watch.screen_thresh, mask);
-        if (ref.meta.source == .window) if (titleBar(region, cap.pixel_scale)) |tb| {
+        if (ref.meta.source == .window and platform.window_title_bar) if (titleBar(region, cap.pixel_scale)) |tb| {
             _ = diff.clearRects(g, mask, &.{tb});
         };
         var res = try boxes.find(a.alloc, g, mask, 8);
@@ -618,7 +643,7 @@ const WaitState = struct {
                 const y1 = @min(r.bottom(), st.region.bottom());
                 if (x1 > x0 and y1 > y0) try ig.append(a.alloc, .{ .x = x0 - st.region.x, .y = y0 - st.region.y, .w = x1 - x0, .h = y1 - y0 });
             }
-            if (st.window) if (titleBar(st.region, st.scale)) |tb| try ig.append(a.alloc, tb);
+            if (st.window and platform.window_title_bar) if (titleBar(st.region, st.scale)) |tb| try ig.append(a.alloc, tb);
             st.ignore = try ig.toOwnedSlice(a.alloc);
             const sub_rect = Rect{ .x = 0, .y = 0, .w = st.region.w, .h = st.region.h };
             st.w = try watch.Watch.init(a.alloc, .{ .mode = a.req.mode.?, .region = sub_rect, .ignore = st.ignore, .timeout_ms = a.req.timeout_ms, .camera = st.camera }, ocrRead, null, if (st.ref) |ref| ref.frame else null);
@@ -685,16 +710,20 @@ pub fn errorText(e: anyerror) []const u8 {
     };
 }
 
-pub const Caps = struct { screen: bool, text: bool };
+/// What this system can capture; a `why` says why not here and now (Linux:
+/// no display set, no tesseract).
+pub const Caps = struct { screen: bool, text: bool, screen_why: ?[]const u8 = null, text_why: ?[]const u8 = null };
 
 /// Why this request can't run on a platform with `caps`, or null when it can.
 pub fn platformGap(caps: Caps, cmd: args.Command, source: args.Source, mode: ?watch.Mode) ?[]const u8 {
     const needs_screen = cmd == .windows or source != .camera;
     if (needs_screen and !caps.screen)
         return "the screen and windows can only be captured on macOS so far; on this system use the camera (--source camera or --camera NAME)";
+    if (needs_screen) if (caps.screen_why) |w| return w;
     const needs_text = cmd == .text or (mode != null and mode.? == .text);
     if (needs_text and !caps.text)
         return "text recognition only works on macOS so far; on this system use --change, --still or diff";
+    if (needs_text) if (caps.text_why) |w| return w;
     return null;
 }
 
@@ -728,6 +757,13 @@ test "platform_gap_explains_what_needs_macos" {
     // text recognition
     try std.testing.expect(std.mem.find(u8, platformGap(linux, .text, camera, null).?, "text") != null);
     try std.testing.expect(platformGap(linux, .wait, camera, .{ .text = "Done" }) != null);
+    // supported, but not here and now: the reason is passed on
+    const no_display: Caps = .{ .screen = true, .text = true, .screen_why = "no display", .text_why = "no tesseract" };
+    try std.testing.expectEqualStrings("no display", platformGap(no_display, .snap, .screen, null).?);
+    try std.testing.expectEqualStrings("no display", platformGap(no_display, .windows, camera, null).?);
+    try std.testing.expect(platformGap(no_display, .snap, camera, null) == null);
+    try std.testing.expectEqualStrings("no tesseract", platformGap(no_display, .text, camera, null).?);
+    try std.testing.expectEqualStrings("no tesseract", platformGap(no_display, .wait, camera, .{ .text = "Done" }).?);
 }
 
 test "error_text_is_a_sentence" {
@@ -763,5 +799,11 @@ test {
     _ = @import("output.zig");
     _ = @import("platform.zig");
     _ = @import("png.zig");
+    _ = @import("pngread.zig");
     _ = @import("yuv.zig");
+    _ = @import("hands/keys.zig");
+    _ = @import("hands/ax.zig");
+    _ = @import("hands/cli.zig");
+    _ = @import("hands/sys.zig");
+    _ = @import("hands/run.zig");
 }

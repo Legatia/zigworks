@@ -18,6 +18,10 @@ const jv = @import("jv.zig");
 const util = @import("util.zig");
 const proc = @import("proc.zig");
 const model = @import("model.zig");
+const environments = @import("environments.zig");
+const sandbox = @import("sandbox.zig");
+const netproxy = @import("netproxy.zig");
+const log_mod = @import("log.zig");
 const Io = std.Io;
 
 const is_windows = builtin.os.tag == .windows;
@@ -85,6 +89,14 @@ pub const ServerConfig = struct {
     /// `start_seconds =`: how long it has to start (and list its tools),
     /// 1 to 600.
     start_seconds: u32 = default_start_seconds,
+    /// `guest_of =`: a company's agent, attached to this case (cases.zig);
+    /// 0: none. Its tools reach only that case's helper.
+    guest_of: u32 = 0,
+    /// `company =`: the company a guest is, named in every question.
+    company: []const u8 = "",
+    /// `environment =`: a program starts inside that sandbox of
+    /// environments.ini (`StartOptions.box`); "": as harness runs.
+    environment: []const u8 = "",
 };
 
 pub const default_start_seconds = 60;
@@ -286,6 +298,9 @@ pub fn configReason(e: anyerror) ?[]const u8 {
         error.BadStartSeconds => "start_seconds = how long it has to start, 1 to 600 (default 60)",
         error.EnvWithUrl => "env = gives a program its plain variables; a server at a url takes none",
         error.BadReads => "reads = hints (the tools the server marks read-only), none, or tool names, * for any characters (get_*, list_*)",
+        error.BadGuest => "guest_of = a case's number (/cases) and company = the company's name go together, on a server at a url: a company's agent is no program on this machine",
+        error.EnvironmentWithUrl => "environment = puts a program in a sandbox; a server at a url runs nothing on this machine (harness calls it)",
+        error.BadEnvironmentName => "environment = a sandbox's name in environments.ini: a-z, 0-9, - and _, up to 32",
         else => null,
     };
 }
@@ -309,6 +324,9 @@ pub const ConfigError = error{
     BadStartSeconds,
     EnvWithUrl,
     BadReads,
+    BadGuest,
+    EnvironmentWithUrl,
+    BadEnvironmentName,
     OutOfMemory,
 };
 
@@ -412,7 +430,7 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
         var headers: std.ArrayList(std.http.Header) = .empty;
         var env_vars: std.ArrayList(EnvVar) = .empty;
         var retired: std.ArrayList([]const u8) = .empty;
-        const keys = [_][]const u8{ "command", "secret", "money", "amount", "max_per_call", "max_per_day", "url", "token", "header", "login", "client_id", "scope", "env", "budget_per_day", "budget_per_month", "reads", "client_secret", "sign_in_params", "redirect_port", "own", "start_seconds" };
+        const keys = [_][]const u8{ "command", "secret", "money", "amount", "max_per_call", "max_per_day", "url", "token", "header", "login", "client_id", "scope", "env", "budget_per_day", "budget_per_month", "reads", "client_secret", "sign_in_params", "redirect_port", "own", "start_seconds", "guest_of", "company", "environment" };
         var seen: [keys.len]bool = @splat(false);
         while (i < ls.len and std.mem.eql(u8, ls[i].section, name)) : (i += 1) {
             const l = ls[i];
@@ -438,6 +456,7 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
                     if (seen[0]) return error.CommandAndUrl;
                     if (seen[1]) return error.SecretWithUrl;
                     if (seen[12]) return error.EnvWithUrl;
+                    if (seen[23]) return error.EnvironmentWithUrl;
                     cfg.url = try parseUrl(arena, l.value);
                 },
                 7 => {
@@ -514,6 +533,21 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
                     if (n == 0 or n > 600) return error.BadStartSeconds;
                     cfg.start_seconds = n;
                 },
+                21 => {
+                    const n = std.fmt.parseInt(u32, l.value, 10) catch return error.BadGuest;
+                    if (n == 0) return error.BadGuest;
+                    cfg.guest_of = n;
+                },
+                22 => {
+                    if (l.value.len == 0 or l.value.len > 80) return error.BadGuest;
+                    for (l.value) |c| if (c < 0x20 or c == 0x7f) return error.BadGuest;
+                    cfg.company = l.value;
+                },
+                23 => {
+                    if (seen[6]) return error.EnvironmentWithUrl;
+                    if (!@import("rules.zig").envName(l.value) or std.mem.eql(u8, l.value, "host")) return error.BadEnvironmentName;
+                    cfg.environment = l.value;
+                },
                 else => unreachable,
             }
         }
@@ -521,6 +555,8 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
         // a client and scopes are a sign-in's
         if ((cfg.client_id.len > 0 or cfg.scope.len > 0 or cfg.client_secret.len > 0 or cfg.sign_in_params.len > 0 or cfg.redirect_port != 0) and !cfg.login) return error.SignInOnlyKey;
         if (cfg.client_secret.len > 0 and cfg.client_id.len == 0) return error.ClientSecretAlone;
+        // a company's agent: both keys, at a url
+        if ((cfg.guest_of != 0) != (cfg.company.len > 0) or (cfg.guest_of != 0 and cfg.url.len == 0)) return error.BadGuest;
         cfg.headers = headers.items;
         cfg.env = env_vars.items;
         cfg.retired = retired.items;
@@ -688,15 +724,68 @@ pub const Tool = struct {
 };
 pub const Result = struct {
     text: []const u8,
-    is_error: bool,
+    is_error: bool = false,
+    /// SHA-256 of the text as the server sent it (before masking).
+    sha256: [32]u8 = @splat(0),
+    /// The server's signature on it (`_meta["si.gweyn/signature"]`, a
+    /// company agent's: cases.zig checks it); "": none.
+    sig: []const u8 = "",
+    /// Outside text a server inside harness read for the call ("document
+    /// NAME"); a server elsewhere is marked by its name (outside.zig).
+    marks: []const []const u8 = &.{},
+    /// Files the result carries (embedded resources with a `blob`):
+    /// harness saves them in the workspace, never in the text.
+    blobs: []const Blob = &.{},
     /// The pictures among its content (said in `text` as "[image]"), up
     /// to `max_images_bytes` in all; one past that is said, not kept.
-    images: []const model.Image = &.{},
+    images: []const model.Media = &.{},
 };
 
 /// Most bytes of pictures one call passes on to the model (as sent:
 /// base64), about 5 MB of picture.
 pub const max_images_bytes = 7 << 20;
+
+/// A file an MCP result carries.
+pub const Blob = struct {
+    /// The resource's name: the end of its uri.
+    name: []const u8,
+    mime: []const u8,
+    /// The bytes, decoded.
+    data: []const u8,
+};
+
+/// Most a file in a result may be, decoded.
+pub const blob_max = 12 << 20;
+
+/// An embedded resource's file (`resource.blob`, base64), named by the end
+/// of its uri; null for a text resource, or one that doesn't decode or is
+/// over `blob_max`.
+fn blobOf(arena: std.mem.Allocator, item: jv.Value) ?Blob {
+    const res = jv.get(item, "resource") orelse return null;
+    const b64 = jv.str(jv.get(res, "blob")) orelse return null;
+    const dec = std.base64.standard.Decoder;
+    const n = dec.calcSizeForSlice(b64) catch return null;
+    if (n > blob_max) return null;
+    const data = arena.alloc(u8, n) catch return null;
+    dec.decode(data, b64) catch return null;
+    const uri = jv.str(jv.get(res, "uri")) orelse "";
+    var name = uri;
+    if (std.mem.lastIndexOfAny(u8, name, "/:")) |i| name = name[i + 1 ..];
+    return .{ .name = if (name.len > 0) name else "file", .mime = jv.str(jv.get(res, "mimeType")) orelse "application/octet-stream", .data = data };
+}
+
+/// A result's signature, when it carries one in the form cases.zig reads.
+fn signatureOf(result: ?jv.Value) []const u8 {
+    const s = jv.at(result, &.{ "_meta", "si.gweyn/signature" }) orelse return "";
+    if (!std.mem.eql(u8, jv.str(jv.get(s, "alg")) orelse "", "ed25519")) return "";
+    return jv.str(jv.get(s, "sig")) orelse "";
+}
+
+fn shaOf(text: []const u8) [32]u8 {
+    var out: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(text, &out, .{});
+    return out;
+}
 
 /// The end of a server's stderr, for saying why it failed to start.
 pub const Diag = struct {
@@ -737,7 +826,41 @@ pub const StartOptions = struct {
     /// A server at a url: the first wait before its GET stream is opened
     /// again (it doubles up to a minute).
     stream_backoff_ms: u32 = 1000,
+    /// A program in a sandbox (`environment =`); null: as harness runs.
+    box: ?Box = null,
 };
+
+/// What a program in a sandbox is started with. Its folder (`cwd`) is the
+/// sandbox's workspace, read-write whatever the environment says (it
+/// never sees the agent's), and holds its home; the environment gives
+/// its network, its hosts and the folders it may read.
+pub const Box = struct {
+    env: *const environments.Env,
+    /// The data folder: never, even inside a `read =` folder.
+    data: []const u8,
+    owner_home: []const u8 = "",
+    /// Windows: its AppContainer's name.
+    profile: []const u8 = "",
+    /// Where its door's connections are lines.
+    log: ?*log_mod.Log = null,
+};
+
+/// Where a program of mcp.ini starts: as harness runs (no `environment
+/// =`), in that sandbox, or not at all, with why.
+pub const Placement = union(enum) {
+    host,
+    box: *const environments.Env,
+    refused: []const u8,
+};
+
+pub fn placement(arena: std.mem.Allocator, io: std.Io, envs: environments.Environments, cfg: ServerConfig) !Placement {
+    if (cfg.environment.len == 0 or cfg.url.len > 0) return .host;
+    const e = envs.find(cfg.environment) orelse return .{ .refused = try std.fmt.allocPrint(arena, "not started: its environment {s} is not in environments.ini", .{cfg.environment}) };
+    if (e.kind != .sandbox) return .{ .refused = try std.fmt.allocPrint(arena, "not started: its environment {s} is a remote; a server runs on this machine, in a sandbox or not", .{e.name}) };
+    if (is_windows and e.hosts.len > 0) return .{ .refused = try std.fmt.allocPrint(arena, "not started: its environment {s} has network = hosts, which is not built on Windows yet", .{e.name}) };
+    if (try sandbox.unavailable(io, arena)) |why| return .{ .refused = try std.fmt.allocPrint(arena, "not started: its environment {s} is a sandbox, and none can be made here ({s})", .{ e.name, why }) };
+    return .{ .box = e };
+}
 
 /// How a server at a url signs its requests.
 pub const Auth = mcp_http.Auth;
@@ -806,6 +929,9 @@ pub const Server = struct {
     /// call is a function. The fields for a process are unused.
     inside: ?Inside = null,
 
+    /// A program in a sandbox with a door to the network: closed with it.
+    door: ?*netproxy.Door = null,
+
     /// What a server inside harness does for a call. Calls may come at
     /// the same time: it keeps its own order.
     pub const Inside = struct {
@@ -862,7 +988,34 @@ pub const Server = struct {
 
         // Windows: in a job before it can start anything (see proc.zig)
         var job = proc.Job.create();
-        var child = std.process.spawn(io, .{
+        var door: ?*netproxy.Door = null;
+        var child = (if (opts.box) |box| boxed: {
+            // its own folder is its workspace, read-write; the rest is the
+            // environment's
+            var env = box.env.*;
+            env.workspace = .rw;
+            var extra: std.ArrayList(util.Var) = .empty;
+            for (cfg.env) |v| try extra.append(tmp, .{ .name = v.name, .value = v.value });
+            for (cfg.secrets, opts.secret_values) |sec, val| try extra.append(tmp, .{ .name = sec.env, .value = val });
+            var req: sandbox.Request = .{
+                .env = &env,
+                .command = try sandbox.commandLine(tmp, argv),
+                .workspace = opts.cwd,
+                .dir = opts.cwd,
+                .path_var = opts.path_var,
+                .system_vars = opts.system_vars,
+                .owner_home = box.owner_home,
+                .profile = box.profile,
+                .interactive = true,
+                .extra_vars = extra.items,
+                .data = box.data,
+                .log = box.log,
+                .run_label = try std.fmt.allocPrint(tmp, "mcp {s}", .{cfg.name}),
+            };
+            door = sandbox.openDoor(io, gpa, req) catch |e| break :boxed e;
+            req.door = door;
+            break :boxed sandbox.spawnChild(io, tmp, req);
+        } else std.process.spawn(io, .{
             .argv = argv,
             .cwd = .{ .path = opts.cwd },
             .environ_map = &vars,
@@ -872,7 +1025,8 @@ pub const Server = struct {
             .pgid = if (is_windows) null else 0,
             .start_suspended = is_windows,
             .create_no_window = true,
-        }) catch |e| {
+        })) catch |e| {
+            if (door) |d| d.close();
             job.close();
             return e;
         };
@@ -881,6 +1035,7 @@ pub const Server = struct {
         const s = gpa.create(Server) catch |e| {
             killTree(child.id.?, &job);
             _ = child.wait(io) catch {};
+            if (door) |d| d.close();
             job.close();
             return e;
         };
@@ -895,6 +1050,7 @@ pub const Server = struct {
             .stdout = child.stdout.?,
             .stderr = child.stderr.?,
             .updated = opts.updated,
+            .door = door,
         };
         s.child.stdin = null;
         s.child.stdout = null;
@@ -1067,7 +1223,7 @@ pub const Server = struct {
         if (args != .object) return error.BadInput;
         if (s.inside) |x| {
             const res = try x.call(x.ctx, arena, tool, args_json, stop, timeout_ms);
-            return .{ .text = cap(arena, res.text, max_bytes), .is_error = res.is_error };
+            return .{ .text = cap(arena, res.text, max_bytes), .is_error = res.is_error, .sha256 = shaOf(res.text), .sig = res.sig, .marks = res.marks };
         }
         var params: std.ArrayList(u8) = .empty;
         try params.appendSlice(arena, "{\"name\":");
@@ -1089,8 +1245,9 @@ pub const Server = struct {
         }
         const result = jv.get(v, "result") orelse return error.BadResponse;
         var out: std.ArrayList(u8) = .empty;
-        var images: std.ArrayList(model.Image) = .empty;
+        var images: std.ArrayList(model.Media) = .empty;
         var image_bytes: usize = 0;
+        var blobs: std.ArrayList(Blob) = .empty;
         for (jv.arr(jv.get(result, "content")) orelse &.{}) |item| {
             if (out.items.len > 0) try out.append(arena, '\n');
             const kind = jv.str(jv.get(item, "type")) orelse "unknown";
@@ -1110,7 +1267,14 @@ pub const Server = struct {
                     try out.print(arena, "[image {s}, {d} KB: too big to pass on]", .{ mime, data.len / 4 * 3 / 1024 });
                 } else try out.appendSlice(arena, "[image]");
             } else if (std.mem.eql(u8, kind, "resource")) {
-                try out.print(arena, "[resource {s}]", .{jv.str(jv.at(item, &.{ "resource", "uri" })) orelse ""});
+                const uri = jv.str(jv.at(item, &.{ "resource", "uri" })) orelse "";
+                if (blobOf(arena, item)) |b| {
+                    // saved by the caller; said there
+                    try blobs.append(arena, b);
+                    if (out.items.len > 0) out.items.len -= 1;
+                    continue;
+                }
+                try out.print(arena, "[resource {s}]", .{uri});
             } else if (std.mem.eql(u8, kind, "resource_link")) {
                 try out.print(arena, "[resource {s}]", .{jv.str(jv.get(item, "uri")) orelse ""});
             } else {
@@ -1120,7 +1284,7 @@ pub const Server = struct {
         if (out.items.len == 0) {
             if (jv.get(result, "structuredContent")) |sc| try out.appendSlice(arena, try std.json.Stringify.valueAlloc(arena, sc, .{}));
         }
-        return .{ .text = cap(arena, try s.masked(arena, out.items), max_bytes), .is_error = jv.boolean(jv.get(result, "isError")) orelse false, .images = images.items };
+        return .{ .text = cap(arena, try s.masked(arena, out.items), max_bytes), .is_error = jv.boolean(jv.get(result, "isError")) orelse false, .images = images.items, .sha256 = shaOf(out.items), .sig = signatureOf(result), .blobs = blobs.items };
     }
 
     /// A server at a url: takes `call_mutex` by `deadline`, so a call
@@ -1284,6 +1448,7 @@ pub const Server = struct {
 
     fn free(s: *Server) void {
         if (s.remote) |r| r.destroy();
+        if (s.door) |d| d.close();
         s.job.close();
         var it = s.pending.valueIterator();
         while (it.next()) |v| if (v.*) |g| s.gpa.free(g);
@@ -1755,6 +1920,10 @@ test "parse_config_refuses_bad_remote_lines" {
         .{ "[a]\nurl = https://h.example/mcp\nsign_in_params = a=b\n", error.SignInOnlyKey },
         .{ "[a]\ncommand = x\nclient_secret = c\n", error.UrlOnlyKey },
         .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nclient_secret = c\n", error.ClientSecretAlone },
+        .{ "[a]\ncommand = /bin/agent\nguest_of = 1\ncompany = Co\n", error.BadGuest },
+        .{ "[a]\nurl = https://h.example/mcp\nguest_of = 1\n", error.BadGuest },
+        .{ "[a]\nurl = https://h.example/mcp\ncompany = Co\n", error.BadGuest },
+        .{ "[a]\nurl = https://h.example/mcp\nguest_of = 0\ncompany = Co\n", error.BadGuest },
         .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nclient_id = c1\nclient_secret = ../x\n", error.BadTokenName },
         .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nsign_in_params = access_type\n", error.BadSignInParams },
         .{ "[a]\nurl = https://h.example/mcp\nlogin = oauth\nsign_in_params = scope=everything\n", error.BadSignInParams },
@@ -1882,6 +2051,77 @@ fn nowMs() i64 {
     return @intCast(@divFloor(Io.Clock.awake.now(t.io).nanoseconds, std.time.ns_per_ms));
 }
 
+test "a_program_with_an_environment_starts_in_its_sandbox" {
+    if (is_windows) return error.SkipZigTest;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.a();
+    if (try sandbox.unavailable(t.io, a)) |_| return error.SkipZigTest;
+    // a data folder, the server's own folder in it, and the owner's file
+    try f.tmp.dir.createDirPath(t.io, "data/state/mcp/fake");
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "data/rules", .data = "allow shell *\n" });
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "owner.txt", .data = "the owner's own\n" });
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "data/state/mcp/fake/mine.txt", .data = "its own file\n" });
+    const root = try f.tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const data = try std.fs.path.join(a, &.{ root, "data" });
+    const dir = try std.fs.path.join(a, &.{ data, "state", "mcp", "fake" });
+    // its program's folder may be read (and, as `read = ~` would, the folder holding the data folder)
+    const env: environments.Env = .{ .name = "box", .line = 1, .kind = .sandbox, .read = &.{ std.fs.path.dirname(f.fake).?, root } };
+    const s = try Server.start(t.allocator, t.io, .{ .name = "fake", .command = try std.fmt.allocPrint(a, "\"{s}\" --mcp", .{f.fake}), .secrets = &.{.{ .env = "FAKE_SECRET", .secret = "fake" }}, .money = &.{}, .env = &.{.{ .name = "PLAIN", .value = "plain value" }} }, .{
+        .cwd = dir,
+        .path_var = "/usr/bin:/bin",
+        .home = "/home/tester",
+        .secret_values = &.{"s3cret-value"},
+        .start_timeout_ms = 10000,
+        .box = .{ .env = &env, .data = data },
+    });
+    defer s.deinit();
+    try t.expectEqual(3, s.tools().len);
+    // its secrets and variables reach it; its home is its own
+    try expectContains((try f.call(s, "echo", "{\"text\":\"env\"}", 5000)).text, "s3cret-value");
+    try expectContains((try f.call(s, "echo", "{\"text\":\"env:PLAIN\"}", 5000)).text, "plain value");
+    const home = (try f.call(s, "echo", "{\"text\":\"env:HOME\"}", 5000)).text;
+    try expectContains(home, if (builtin.os.tag == .linux) sandbox.linux_home else "state/mcp/fake/home");
+    // its folder, yes; the data folder around it, no, even inside a read folder
+    try expectContains((try f.call(s, "echo", "{\"text\":\"file:mine.txt\"}", 5000)).text, "its own file");
+    const rules = (try f.call(s, "echo", try std.fmt.allocPrint(a, "{{\"text\":\"read:{s}/rules\"}}", .{data}), 5000)).text;
+    try expectContains(rules, "not read");
+    // a folder the environment lets it read
+    try expectContains((try f.call(s, "echo", try std.fmt.allocPrint(a, "{{\"text\":\"read:{s}/owner.txt\"}}", .{root}), 5000)).text, "the owner's own");
+}
+
+fn expectContains(text: []const u8, part: []const u8) !void {
+    if (std.mem.indexOf(u8, text, part) == null) {
+        std.debug.print("expected {s} in:\n{s}\n", .{ part, text });
+        return error.TestExpectedEqual;
+    }
+}
+
+test "environment_is_for_programs_and_names_a_sandbox" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ok = try parseConfig(a, "[w]\ncommand = /opt/w/server\nenvironment = box\n");
+    try t.expectEqualStrings("box", ok[0].environment);
+    try t.expectError(error.EnvironmentWithUrl, parseConfig(a, "[w]\nurl = https://mcp.example.com/mcp\nenvironment = box\n"));
+    try t.expectError(error.EnvironmentWithUrl, parseConfig(a, "[w]\nenvironment = box\nurl = https://mcp.example.com/mcp\n"));
+    try t.expectError(error.BadEnvironmentName, parseConfig(a, "[w]\ncommand = x\nenvironment = Box!\n"));
+    try t.expectError(error.BadEnvironmentName, parseConfig(a, "[w]\ncommand = x\nenvironment = host\n"));
+    try t.expect(configReason(error.EnvironmentWithUrl) != null);
+    // where it starts: as harness, in the sandbox, or not with why
+    const envs = try environments.parse(a, "[box]\nkind = sandbox\n[far]\nkind = remote\nhost = h\n");
+    try t.expect(try placement(a, t.io, envs, .{ .name = "w", .command = "x", .secrets = &.{}, .money = &.{} }) == .host);
+    const gone = try placement(a, t.io, envs, .{ .name = "w", .command = "x", .secrets = &.{}, .money = &.{}, .environment = "nobox" });
+    try expectContains(gone.refused, "its environment nobox is not in environments.ini");
+    const far = try placement(a, t.io, envs, .{ .name = "w", .command = "x", .secrets = &.{}, .money = &.{}, .environment = "far" });
+    try expectContains(far.refused, "is a remote");
+    if (try sandbox.unavailable(t.io, a) == null) {
+        const p = try placement(a, t.io, envs, .{ .name = "w", .command = "x", .secrets = &.{}, .money = &.{}, .environment = "box" });
+        try t.expectEqualStrings("box", p.box.name);
+    }
+}
+
 test "start_lists_the_tools_with_their_schemas" {
     var f: Fx = undefined;
     try f.init();
@@ -1957,6 +2197,13 @@ test "call_returns_text_and_errors_and_skips_notifications" {
     // the server's ping request (sent with a notification before the tool list) was answered
     try t.expectEqualStrings("yes", (try f.call(s, "echo", "{\"text\":\"pinged\"}", 5000)).text);
     try t.expectEqualStrings("one\n[image]\n[resource file:///x.txt]\ntwo", (try f.call(s, "echo", "{\"text\":\"mixed\"}", 5000)).text);
+    // a file in the result comes apart from its text, decoded
+    const withfile = try f.call(s, "echo", "{\"text\":\"blob\"}", 5000);
+    try t.expectEqualStrings("Attachment 1 of mail 7: umowa.pdf", withfile.text);
+    try t.expectEqual(1, withfile.blobs.len);
+    try t.expectEqualStrings("umowa.pdf", withfile.blobs[0].name);
+    try t.expectEqualStrings("application/pdf", withfile.blobs[0].mime);
+    try t.expectEqualStrings("%PDF-1.4 hi", withfile.blobs[0].data);
     const capped = try s.call(f.a(), "echo", "{\"text\":\"0123456789\"}", &f.stop, 5000, 4);
     try t.expect(std.mem.startsWith(u8, capped.text, "0123\n[output cut at 4 bytes of 10]"));
     try t.expectError(error.BadInput, f.call(s, "echo", "not json", 5000));
@@ -2414,4 +2661,13 @@ test "an_env_value_equal_to_a_stored_secret_is_named" {
     const stored = [_]@import("scrub.zig").Secret{.{ .name = "github", .value = "sk-fixture-stored-0001" }};
     try t.expectEqualStrings("REGION", envHoldsSecret(servers[0], &stored).?);
     try t.expect(envHoldsSecret(servers[0], &.{}) == null);
+}
+
+test "a_company_agent_is_a_server_at_a_url_attached_to_a_case" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const cfgs = try parseConfig(arena.allocator(), "[transferco]\nurl = https://agent.transferco.example/mcp\nguest_of = 3\ncompany = TransferCo\nreads = status\n");
+    try std.testing.expectEqual(@as(u32, 3), cfgs[0].guest_of);
+    try std.testing.expectEqualStrings("TransferCo", cfgs[0].company);
+    try std.testing.expect(configReason(error.BadGuest) != null);
 }

@@ -111,7 +111,7 @@ def flags():
 before = flags()
 m = Mcp(mail_ini)
 tools = [t["name"] for t in m.rpc("tools/list", {})["result"]["tools"]]
-check("the four tools", tools == ["mail_list", "mail_read", "mail_draft", "mail_send"])
+check("the five tools", tools == ["mail_list", "mail_read", "mail_attachment", "mail_draft", "mail_send"])
 text, err = m.call("mail_list", {"mailbox": "mine"})
 items = json.loads(text)
 check("mail_list lists the owner's seven, the bill first", not err and len(items) == 7 and items[0]["kind"] == "bill" and items[0]["amount"] == "249.99 PLN")

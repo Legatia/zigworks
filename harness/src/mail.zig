@@ -19,7 +19,7 @@ pub fn isEmail(name: []const u8) bool {
 }
 
 /// mailmcp's tools, on whatever server name the owner gave it.
-pub const tools = [_][]const u8{ "mail_list", "mail_read", "mail_draft", "mail_send" };
+pub const tools = [_][]const u8{ "mail_list", "mail_read", "mail_attachment", "mail_draft", "mail_send" };
 
 pub fn isMailTool(tool: []const u8) bool {
     for (tools) |x| if (std.mem.eql(u8, x, tool)) return true;

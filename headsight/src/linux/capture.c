@@ -1,7 +1,7 @@
 // headsight's Linux layer: the camera through V4L2 (YUYV frames, memory-mapped
-// buffers). The screen, windows and text recognition are macOS only for now;
-// those entry points report HS_FAIL and main.zig explains before calling them.
-// Same plain C interface as src/mac/capture.h.
+// buffers). The screen, windows and text recognition are in screen.zig, which
+// exports hs_screen_access, hs_windows, hs_shot, hs_ocr and the screen half of
+// hs_stream. Same plain C interface as src/mac/capture.h.
 #include "../mac/capture.h"
 
 #include <errno.h>
@@ -19,6 +19,8 @@
 
 // From src/yuv.zig.
 void hs_yuyv_to_bgra(const uint8_t *src, int w, int h, int src_stride, uint8_t *dst);
+// From src/linux/screen.zig: the screen or a window.
+int hs_linux_screen_stream(const hs_source *src, int timeout_ms, hs_frame_cb cb, void *ctx);
 
 static char last_device[64];
 
@@ -26,18 +28,8 @@ static char last_device[64];
 const char *hs_linux_last_device(void) { return last_device; }
 
 int hs_host_app(char *buf, int len) { (void)buf; (void)len; return 0; }
-int hs_screen_access(int request) { (void)request; return 0; }
 int hs_screen_locked(void) { return 0; }
 int hs_camera_access(void) { return HS_OK; } // checked when the device is opened
-int hs_windows(hs_window_cb cb, void *ctx) { (void)cb; (void)ctx; return HS_FAIL; }
-int hs_shot(const hs_source *src, uint8_t **px, int *w, int *h, int *stride, double *pixel_scale) {
-    (void)src; (void)px; (void)w; (void)h; (void)stride; (void)pixel_scale;
-    return HS_FAIL;
-}
-int hs_ocr(const hs_frame *f, int x, int y, int w, int h, int accurate, hs_text_cb cb, void *ctx) {
-    (void)f; (void)x; (void)y; (void)w; (void)h; (void)accurate; (void)cb; (void)ctx;
-    return HS_FAIL;
-}
 void hs_free(void *p) { free(p); }
 
 static int xioctl(int fd, unsigned long req, void *arg) {
@@ -151,7 +143,7 @@ static int open_camera(const char *name) {
 struct mapped { void *start; size_t len; };
 
 int hs_stream(const hs_source *src, int timeout_ms, hs_frame_cb cb, void *ctx) {
-    if (src->kind != 2) return HS_FAIL;
+    if (src->kind != 2) return hs_linux_screen_stream(src, timeout_ms, cb, ctx);
     int fd = open_camera(src->camera_name);
     if (fd < 0) return -fd;
 

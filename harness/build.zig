@@ -71,6 +71,7 @@ pub fn build(b: *std.Build) void {
         "page.test.render_of_a_download_saves_nothing_and_says_so",
         "page.test.render_example_com_with_a_real_browser",
         "agent.test.web_fill_through_a_turn_keeps_the_value_out_of_requests_and_the_log",
+        "documents.test.a_packet_cover_is_printed_to_pdf_by_the_browser",
     };
 
     // The CLI end to end against a local stand-in upstream; no real keys.

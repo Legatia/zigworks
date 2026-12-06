@@ -161,7 +161,7 @@ sandbox without the network runs without asking you. `environments.ini`
 [box]
 kind = sandbox
 workspace = rw           ; rw | ro | none | copy (see Try in a copy)
-network = off            ; off | on
+network = off            ; off | on | hosts (below)
 read = /opt/tools, ~/go  ; more folders it may read
 
 [default]
@@ -233,6 +233,38 @@ them or read their environment). With `network = on` it connects to other
 machines, those on your local network too, never to this one
 (127.0.0.1 or any of its addresses), and it can't listen; names resolve
 through the system's resolver (`dig` and `host` don't work).
+
+**Only some hosts: `network = hosts`.**
+
+```ini
+[api]
+kind = sandbox
+network = hosts
+hosts = api.example.com, *.example.org, git.example.net:8443
+```
+
+The sandbox then has no network of its own. Outside it, harness runs a
+small forward proxy for that one command or program (its door), and
+the programs inside are told about it in `HTTP_PROXY` and `HTTPS_PROXY`
+(lower case too; `NODE_USE_ENV_PROXY=1` for Node's own fetch). The door
+takes `CONNECT host:port` (https) and plain http requests, lets through
+the hosts of the list and refuses the rest with 403 and the reason:
+"harness: x.com (port 443) is not in the hosts of environment api
+(environments.ini)". A program that ignores the proxy variables reaches
+nothing. An entry is a name, `*.name` (the names below it, not the name
+itself) or an address; without `:PORT` it allows ports 443 and 80. `*`
+alone is not taken (that is `network = on`). The door looks up the name
+itself and never connects to this machine, a link-local address (the
+cloud metadata address among them) or a multicast one, whatever the name
+leads to; an address on your local network is reached when you listed
+its name. Each connection is a line in the log: `"kind":"env"`,
+`"event":"connect"`, the environment, the run (`run 41`, `job 3`, `mcp
+weather`), the host and port, and whether it was let through. On macOS
+the door listens on 127.0.0.1 and the sandbox's profile allows that one
+port; on Linux it listens on a unix socket bound into the sandbox, and a
+small relay inside (`harness net-relay`) passes 127.0.0.1:3128 there to
+it. Not built on Windows yet: such an environment's commands are refused
+there.
 
 `/envs` lists them and whether each can run here; `/env check NAME` runs
 a few probes inside a sandbox and says what it can read and write and

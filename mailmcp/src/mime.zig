@@ -74,6 +74,16 @@ pub fn parse(a: Allocator, raw: []const u8) !Mail {
     return parseDepth(a, raw, 0);
 }
 
+/// Attachment `index` (from 0, in `parse`'s order) with its bytes
+/// decoded; null when the mail has no such attachment.
+pub fn attachment(a: Allocator, raw: []const u8, index: usize) !?struct { att: Attachment, data: []const u8 } {
+    const head = try splitHead(a, raw);
+    var w: Walker = .{ .a = a, .depth = 0, .want = index };
+    try w.walk(head, 0, .all);
+    const data = w.got orelse return null;
+    return .{ .att = w.attachments.items[index], .data = data };
+}
+
 /// Forwarded mail inside forwarded mail is read this deep.
 const max_forward_depth = 5;
 /// Multiparts inside multiparts are read this deep.
@@ -596,6 +606,10 @@ const Walker = struct {
     attachments: std.ArrayList(Attachment) = .empty,
     forwarded: std.ArrayList(Forwarded) = .empty,
     invite: ?Invite = null,
+    /// The attachment whose bytes are wanted (its place in `attachments`).
+    want: ?usize = null,
+    /// Its bytes, decoded.
+    got: ?[]const u8 = null,
 
     fn walk(w: *Walker, head: Head, nest: u32, mode: Mode) Allocator.Error!void {
         const a = w.a;
@@ -638,6 +652,9 @@ const Walker = struct {
         if (attached) {
             // Base64 is only counted: attachments can be large.
             const size = if (std.ascii.eqlIgnoreCase(cte, "base64")) base64Size(head.body) else (try decodeBody(a, cte, head.body)).len;
+            if (w.want) |k| if (k == w.attachments.items.len) {
+                w.got = try decodeBody(a, cte, head.body);
+            };
             try w.attachments.append(a, .{ .name = name, .type = ctype, .size = size });
             return;
         }
@@ -1744,6 +1761,20 @@ test "html_only_mail_reads_as_text" {
     try testing.expect(m.from_html);
     try testing.expectEqualStrings("Powiadomienie o operacji", m.subject);
     try testing.expectEqualStrings("mBank", m.from_name);
+}
+
+test "one_attachment_is_taken_whole_by_its_place" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const raw = "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nhi\r\n--b\r\nContent-Type: application/pdf; name=a.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQgaGk=\r\n--b\r\nContent-Type: image/png\r\nContent-Disposition: attachment; filename=\"b.png\"\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nPNG=3D\r\n--b--\r\n";
+    const first = (try attachment(a, raw, 0)).?;
+    try testing.expectEqualStrings("a.pdf", first.att.name);
+    try testing.expectEqualStrings("%PDF-1.4 hi", first.data);
+    const second = (try attachment(a, raw, 1)).?;
+    try testing.expectEqualStrings("b.png", second.att.name);
+    try testing.expectEqualStrings("PNG=", std.mem.trimEnd(u8, second.data, "\r\n"));
+    try testing.expectEqual(null, try attachment(a, raw, 2));
 }
 
 test "attachments_are_listed_not_read" {

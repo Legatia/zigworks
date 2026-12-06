@@ -33,7 +33,9 @@ pub fn build(b: *std.Build) void {
             mod.addLibraryPath(b.graph.cwdRelativePath(b.pathJoin(&.{ sdk, "usr/lib" })));
         }
         mod.addCSourceFile(.{ .file = b.path("src/mac/capture.m"), .flags = &.{"-fobjc-arc"} });
-        for ([_][]const u8{ "Foundation", "ScreenCaptureKit", "AVFoundation", "CoreMedia", "CoreVideo", "CoreGraphics", "CoreText", "ImageIO", "Vision" }) |f|
+        // hands: Accessibility, input events, the keyboard layout
+        mod.addCSourceFile(.{ .file = b.path("src/mac/hands.m"), .flags = &.{"-fobjc-arc"} });
+        for ([_][]const u8{ "Foundation", "ScreenCaptureKit", "AVFoundation", "CoreMedia", "CoreVideo", "CoreGraphics", "CoreText", "ImageIO", "Vision", "ApplicationServices", "Carbon", "AppKit" }) |f|
             mod.linkFramework(f, .{});
         mod.linkSystemLibrary("objc", .{});
     } else if (target.result.os.tag == .linux) {
@@ -60,9 +62,20 @@ pub fn build(b: *std.Build) void {
     smoke.has_side_effects = true;
     smoke.step.dependOn(&run_unit.step);
 
+    // Linux: the screen and windows, live, under Xvfb, sway and headdesk
+    // (each part skipped when its programs are missing).
+    const screen_tests = if (target.result.os.tag == .linux) blk: {
+        const s = b.addSystemCommand(&.{ "/bin/sh", "scripts/screen-linux.sh" });
+        s.addArtifactArg2(exe, .{});
+        s.has_side_effects = true;
+        s.step.dependOn(&smoke.step);
+        break :blk s;
+    } else null;
+
     const unit_step = b.step("unit", "Run unit tests only");
     unit_step.dependOn(&run_unit.step);
     const test_step = b.step("test", "Run unit tests and the CLI smoke tests");
     test_step.dependOn(&run_unit.step);
     test_step.dependOn(&smoke.step);
+    if (screen_tests) |s| test_step.dependOn(&s.step);
 }

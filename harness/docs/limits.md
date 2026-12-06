@@ -16,9 +16,10 @@
   API refuses as invalid drops that turn, and you are told.
 - **Feeds** are read up to 4 MiB, fetched pages up to 1 MiB, rendered
   pages up to 4 MiB.
-- **MCP servers and the browser** run as you, like shell commands. An MCP
-  server is a program you chose to run; harness limits its environment,
-  not what it does. The browser gets only PATH, HOME and LANG (on Windows
+- **MCP servers and the browser** run as you, like shell commands, unless
+  a server's section names an environment (`environment =`, MCP). An MCP
+  server is a program you chose to run; outside a sandbox harness limits
+  its environment, not what it does. The browser gets only PATH, HOME and LANG (on Windows
   also the system's own variables), and never the macOS Keychain or a
   desktop keyring.
 - **`find_tools` matches words**, not meaning: a tool is found by words
@@ -61,12 +62,18 @@
   folder is 0700; on Windows the data folder's permissions protect it),
   like any browser profile. Anyone who can read the data folder can use
   those sessions.
+- **Documents.** An image is sent as it is: a photo of a stored secret
+  can't be masked. harness's own PDF text reader skips fonts without a
+  usable encoding and text drawn as pictures (no OCR). An encrypted PDF
+  can't be filled. Form scripts (totals, checks) don't run when harness
+  fills a copy. A file read stays in memory with its turn until the
+  conversation drops that turn.
 - **Site binding is by host name.** A login for `example.com` is typed on
   any name below it, and its passkeys are kept only for the site or a name
   below it; a site needs a dot (except `localhost`), but harness doesn't
   know the public suffix list, so set the site no wider than needed.
 
-Not in 0.4.1: the Agent Client Protocol server, desktop use (headdesk), a
+Not in 0.4.1: the Agent Client Protocol server, a
 sandbox per command, email, WhatsApp, Slack and voice as conversations
 (voice notes in Telegram and Home Assistant's voice satellites are in;
 spoken replies in Telegram are not), a reply in the room after you allow

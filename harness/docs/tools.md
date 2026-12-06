@@ -131,9 +131,25 @@ its target) is not followed and not asked when yt-dlp (or, with
 `images`, gallery-dl) is there: the address goes to the program, which
 follows it itself. Without the program it is asked, as a download. What
 yt-dlp or gallery-dl then asks for (the platform's servers for the files, every
-entry of a list) is not asked about. Both run as you, on this machine,
-not in the sandbox, with the variables a shell command gets and no
-stored secret. Neither reads its own configuration files.
+entry of a list) is not asked about. Neither reads its own configuration
+files, and neither gets a stored secret.
+
+**Their sandbox.** On macOS and Linux both run in a sandbox (`[media]
+sandbox = on`, the default): the media folder read-write, a home of
+their own (`state/media/home`), their own folders and ffmpeg's (and,
+where a link leads elsewhere, as Homebrew's and pipx's do, that folder
+and the one above it) and the cookies file read-only, nothing else of
+yours. They reach any outside host through a door (as `network = hosts`
+above), so each connection is a log line of the run, and never this
+machine or your local network. A platform's servers can't be listed in
+advance; what matters is what they can't reach. They run as you, as
+before, with `cookies_from_browser` (they must read the browser's cookie
+store and, on macOS, the Keychain), with `sandbox = off`, where no
+sandbox can be made (Linux without bubblewrap), and on Windows.
+`harness doctor` says which (`Media sandbox`). A yt-dlp installed with
+`pip install --user` keeps its code in a folder the sandbox does not
+read: it does not start, the answer says so, and `sandbox = off` (or a
+Homebrew or pipx install) is the fix.
 
 **Cookies.** Both settings are off unless you set them. `cookies` hands
 yt-dlp and gallery-dl that cookies.txt. With `cookies_from_browser` they

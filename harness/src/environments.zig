@@ -14,7 +14,8 @@
 //! [box]
 //! kind = sandbox
 //! workspace = rw        ; rw | ro | none
-//! network = off         ; off | on
+//! network = off         ; off | on | hosts
+//! hosts = api.example.com, *.example.org   ; with network = hosts
 //! read = /opt/tools     ; more folders it may read
 //! [buildbox]
 //! kind = remote
@@ -30,6 +31,7 @@ const builtin = @import("builtin");
 const ini = @import("ini.zig");
 const rules = @import("rules.zig");
 const who = @import("who.zig");
+const netproxy = @import("netproxy.zig");
 
 pub const Kind = enum { sandbox, remote };
 
@@ -51,6 +53,12 @@ pub const Env = struct {
     workspace: Mode = .rw,
     /// Sandbox: outside hosts reachable.
     network: bool = false,
+    /// Sandbox, `network = hosts`: the only hosts it reaches, through a
+    /// door of harness's (netproxy.zig), as written (`name`, `*.name`, an
+    /// address, each with `:port` or not); empty: `network` says.
+    hosts: []const []const u8 = &.{},
+    /// The section says `network = hosts` (it needs `hosts =`).
+    by_hosts: bool = false,
     /// Sandbox: more folders it may read, as written (absolute, or `~/...`).
     read: []const []const u8 = &.{},
     /// `workspace = copy`: a command run in the copy after the run, in the
@@ -71,6 +79,11 @@ pub const Env = struct {
     copy_keys: bool = false,
     /// The built-in `sandbox`, not a section of the file.
     built_in: bool = false,
+
+    /// It reaches some outside host: all of them, or those of its list.
+    pub fn reachesOut(e: Env) bool {
+        return e.network or e.hosts.len > 0;
+    }
 };
 
 /// The sandbox every install has: what unattended runs run in unless
@@ -325,7 +338,7 @@ pub fn describe(arena: std.mem.Allocator, e: Env) ![]const u8 {
                 .none => "no workspace",
                 .copy => "a copy of the workspace",
             },
-            if (e.network) "network" else "no network",
+            if (e.network) "network" else if (e.hosts.len > 0) try std.fmt.allocPrint(arena, "hosts {s}", .{try std.mem.join(arena, ", ", e.hosts)}) else "no network",
         }),
         .remote => std.fmt.allocPrint(arena, "remote {s}", .{e.host}),
     };
@@ -352,6 +365,11 @@ pub const Error = error{
     BadEnvKind,
     BadWorkspaceMode,
     BadNetwork,
+    /// A `hosts =` entry that is no host name, `*.name` or address (with
+    /// `:port` or not).
+    BadHosts,
+    /// `network = hosts` without `hosts =`, or `hosts =` without it.
+    HostsNeedsBoth,
     BadReadList,
     BadParallel,
     BadCheck,
@@ -380,7 +398,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.BadEnvName => "a section is [default], [use] or an environment's name: a-z, 0-9, - and _, up to 32; keys come after one",
         error.HostIsBuiltIn => "host is built in: it is the workspace on this machine, as without environments.ini",
         error.DuplicateEnv => "this section is there already",
-        error.BadEnvKey => "a sandbox takes kind, workspace, network, read and parallel (and with workspace = copy: check, apply, copy_mb); a remote kind, host, port, dir and parallel; [default] env and unattended; [use] WHO = NAME; each once, as key = value",
+        error.BadEnvKey => "a sandbox takes kind, workspace, network, hosts, read and parallel (and with workspace = copy: check, apply, copy_mb); a remote kind, host, port, dir and parallel; [default] env and unattended; [use] WHO = NAME; each once, as key = value",
         error.BadCheck => "check = a command to run in the copy after the run",
         error.BadApply => "apply = ask or check",
         error.BadCopyMb => "copy_mb = the most the workspace may hold, in MiB, 1 to 1048576",
@@ -389,7 +407,9 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.EnvKindFirst => "an environment's first line is kind = sandbox or kind = remote",
         error.BadEnvKind => "kind = sandbox or kind = remote",
         error.BadWorkspaceMode => "workspace = rw, ro, none or copy",
-        error.BadNetwork => "network = off or on",
+        error.BadNetwork => "network = off, on or hosts",
+        error.BadHosts => "hosts = names it reaches, comma-separated: api.example.com, *.example.org (the names below it), an address, each with :PORT or not (then 443 and 80); * alone is network = on",
+        error.HostsNeedsBoth => "network = hosts and hosts = go together: hosts = names the only hosts the sandbox reaches",
         error.BadReadList => "read = folders it may read, comma-separated, each absolute or starting with ~/",
         error.BadParallel => "parallel = how many commands it runs at once, 1 to 16",
         error.BadRemoteHost => "host = USER@HOST or HOST: letters, digits, . _ - and : (no spaces, not starting with -)",
@@ -429,7 +449,8 @@ pub const example =
     \\; workspace = rw           ; rw | ro | none | copy (each run works in
     \\;                          ; its own copy; you apply or drop its changes;
     \\;                          ; check = COMMAND, apply = ask | check, copy_mb)
-    \\; network = off            ; off | on
+    \\; network = off            ; off | on | hosts (only those of
+    \\;                          ; hosts = api.example.com, *.example.org)
     \\; read = /opt/tools        ; more folders it may read
     \\;
     \\; [buildbox]
@@ -550,7 +571,12 @@ fn setKey(arena: std.mem.Allocator, e: *Env, key: []const u8, value: []const u8)
         .sandbox => if (eql(u8, key, "workspace")) {
             e.workspace = std.meta.stringToEnum(Mode, value) orelse return error.BadWorkspaceMode;
         } else if (eql(u8, key, "network")) {
-            e.network = if (std.ascii.eqlIgnoreCase(value, "on")) true else if (std.ascii.eqlIgnoreCase(value, "off")) false else return error.BadNetwork;
+            if (std.ascii.eqlIgnoreCase(value, "hosts")) {
+                e.network = false;
+                e.by_hosts = true;
+            } else e.network = if (std.ascii.eqlIgnoreCase(value, "on")) true else if (std.ascii.eqlIgnoreCase(value, "off")) false else return error.BadNetwork;
+        } else if (eql(u8, key, "hosts")) {
+            e.hosts = try hostList(arena, value);
         } else if (eql(u8, key, "read")) {
             e.read = try readList(arena, value);
         } else if (eql(u8, key, "check")) {
@@ -585,6 +611,20 @@ fn finish(e: Env) Error!void {
     if (e.kind == .remote and e.host.len == 0) return error.MissingRemoteHost;
     if ((e.copy_keys or e.check.len > 0) and e.workspace != .copy) return error.CopyKeyWithoutCopy;
     if (e.apply == .check and e.check.len == 0) return error.ApplyNeedsCheck;
+    if (e.by_hosts != (e.hosts.len > 0)) return error.HostsNeedsBoth;
+}
+
+fn hostList(arena: std.mem.Allocator, value: []const u8) Error![]const []const u8 {
+    if (value.len == 0) return error.BadHosts;
+    var out: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, value, ',');
+    while (it.next()) |raw| {
+        const item = std.mem.trim(u8, raw, " \t");
+        // `*` alone is everything: network = on says that
+        if (netproxy.Entry.parse(item) == null or std.mem.startsWith(u8, item, "*:") or std.mem.eql(u8, item, "*")) return error.BadHosts;
+        try out.append(arena, item);
+    }
+    return out.items;
 }
 
 fn readList(arena: std.mem.Allocator, value: []const u8) Error![]const []const u8 {
@@ -729,6 +769,26 @@ test "the_owners_runs_default_to_the_sandbox_where_one_runs_here" {
     try t.expectEqualStrings("host", written.pick("owner", null, null));
 }
 
+test "network_hosts_names_the_only_hosts_a_sandbox_reaches" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const e = try parse(a, "[api]\nkind = sandbox\nnetwork = hosts\nhosts = api.example.com, *.example.org ,10.0.0.5, git.example.net:8443, [2001:db8::1]:443\n");
+    const box = e.find("api").?;
+    try t.expect(!box.network);
+    try t.expect(box.reachesOut());
+    try t.expectEqual(5, box.hosts.len);
+    try t.expectEqualStrings("*.example.org", box.hosts[1]);
+    try t.expectEqualStrings("git.example.net:8443", box.hosts[3]);
+    // the order does not matter: hosts before network
+    const later = try parse(a, "[api]\nkind = sandbox\nhosts = api.example.com\nnetwork = hosts\n");
+    try t.expectEqual(1, later.find("api").?.hosts.len);
+    // a question says which
+    try t.expectEqualStrings("sandbox; workspace rw, hosts api.example.com, *.example.org, 10.0.0.5, git.example.net:8443, [2001:db8::1]:443", try describe(a, box.*));
+    try t.expectEqualStrings("sandbox; workspace rw, no network", try describe(a, built_in_sandbox));
+    try t.expect(!built_in_sandbox.reachesOut());
+}
+
 test "unattended_runs_default_to_the_sandbox_and_the_rest_to_the_host" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
@@ -792,6 +852,17 @@ test "environments_ini_refuses_bad_sections" {
         .{ "[box]\nkind = sandbox\nworkspace\n", error.BadEnvKey },
         .{ "[box]\nkind = sandbox\nworkspace = rwx\n", error.BadWorkspaceMode },
         .{ "[box]\nkind = sandbox\nnetwork = yes\n", error.BadNetwork },
+        .{ "[box]\nkind = sandbox\nnetwork = hosts\n", error.HostsNeedsBoth },
+        .{ "[box]\nkind = sandbox\nhosts = api.example.com\n", error.HostsNeedsBoth },
+        .{ "[box]\nkind = sandbox\nnetwork = on\nhosts = api.example.com\n", error.HostsNeedsBoth },
+        .{ "[box]\nkind = sandbox\nnetwork = hosts\nhosts = *\n", error.BadHosts },
+        .{ "[box]\nkind = sandbox\nnetwork = hosts\nhosts = *:443\n", error.BadHosts },
+        .{ "[box]\nkind = sandbox\nnetwork = hosts\nhosts = a b.example\n", error.BadHosts },
+        .{ "[box]\nkind = sandbox\nnetwork = hosts\nhosts = a.example:0\n", error.BadHosts },
+        .{ "[box]\nkind = sandbox\nnetwork = hosts\nhosts = a.example:70000\n", error.BadHosts },
+        .{ "[box]\nkind = sandbox\nnetwork = hosts\nhosts = *a.example\n", error.BadHosts },
+        .{ "[box]\nkind = sandbox\nnetwork = hosts\nhosts = a.example,\n", error.BadHosts },
+        .{ "[box]\nkind = sandbox\nnetwork = hosts\nhosts = http://a.example\n", error.BadHosts },
         .{ "[box]\nkind = sandbox\nread = opt/tools\n", error.BadReadList },
         .{ "[box]\nkind = sandbox\nread = /opt/../etc\n", error.BadReadList },
         .{ "[box]\nkind = sandbox\nread = /opt, \n", error.BadReadList },

@@ -31,7 +31,7 @@ pub fn main(init: std.process.Init) u8 {
     const args = init.minimal.args.toSlice(init.arena.allocator()) catch return 2;
     var dir: ?[]const u8 = null;
     var port: u16 = 0;
-    if (args.len >= 2 and std.mem.eql(u8, args[1], "--ignore-config")) return ytdlp(io, init.arena.allocator(), args);
+    if (args.len >= 2 and std.mem.eql(u8, args[1], "--ignore-config")) return ytdlp(io, init.arena.allocator(), args, init.environ_map);
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--config-ignore")) return gallerydl(io, init.arena.allocator(), args);
     // a sound player's stand-in: it makes no sound (see `player` below)
     if (args.len >= 4 and std.mem.eql(u8, args[1], "--player")) return player(io, init.arena.allocator(), args);
@@ -45,6 +45,8 @@ pub fn main(init: std.process.Init) u8 {
     if ((args.len == 2 or args.len == 3) and std.mem.eql(u8, args[1], "--acp")) return fake_acp.run(io, init.gpa, init.environ_map, if (args.len == 3) args[2] else "");
     // the unit tests' sandboxes: harness's own launcher (proc.zig)
     if (args.len == 2 and std.mem.eql(u8, args[1], "--" ++ proc.launch_arg)) return proc.sandboxLaunch(init.arena.allocator(), init.environ_map);
+    // inside a Linux sandbox: the relay to its door (netproxy.zig)
+    if (args.len >= 2 and std.mem.eql(u8, args[1], "--" ++ @import("netproxy.zig").relay_arg)) return @import("netproxy.zig").relayMain(io, init.gpa, args[2..]);
     // Windows: a program that asks to leave the job it is in (proc.zig)
     if (args.len == 3 and std.mem.eql(u8, args[1], "--breakaway")) return proc.tryBreakaway(init.arena.allocator(), args[2]);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--mcp") and std.mem.eql(u8, args[2], "--home")) return fake_mcp.runHome(io, init.gpa, init.environ_map);
@@ -201,7 +203,7 @@ fn playerNote(io: std.Io, a: std.mem.Allocator, dir: []const u8, event: []const 
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = try std.fmt.allocPrint(a, "{s} {s}\n", .{ event, what }) });
 }
 
-fn ytdlp(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8) u8 {
+fn ytdlp(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8, env: *const std.process.Environ.Map) u8 {
     var dir: []const u8 = "";
     var url: []const u8 = "";
     var audio = false;
@@ -246,6 +248,11 @@ fn ytdlp(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8) u8 {
         return 1;
     }
     if (has(url, "/nothing")) return 0;
+    // what it was given to reach the network with, and its home (the sandbox's tests)
+    if (has(url, "/env")) {
+        std.debug.print("HOME={s} HTTPS_PROXY={s}\n", .{ env.get("HOME") orelse "(unset)", env.get("HTTPS_PROXY") orelse "(unset)" });
+        return 1;
+    }
     if (has(url, "/livenow")) {
         // what `--print pre_process:…%(is_live)j` gives, before the filter
         out.writeStreamingAll(io, "harness-live\ttrue\n") catch {};

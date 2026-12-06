@@ -22,6 +22,13 @@ cleanup() {
     "$HD" kill "$D-r" >/dev/null 2>&1
     "$HD" kill "$D-f1" >/dev/null 2>&1
     "$HD" kill "$D-f2" >/dev/null 2>&1
+    "$HD" kill "$D-x" >/dev/null 2>&1
+    "$HD" kill "$D-xf" >/dev/null 2>&1
+    "$HD" kill "$D-xb" >/dev/null 2>&1
+    "$HD" kill "$D-dm" >/dev/null 2>&1
+    "$HD" box delete "$BOX-x" >/dev/null 2>&1
+    "$HD" kill "$D-k" >/dev/null 2>&1
+    "$HD" kill "$D-d" >/dev/null 2>&1
     "$HD" box delete "$BOX" >/dev/null 2>&1
     rm -rf "$WORK"
 }
@@ -35,6 +42,13 @@ failed() {
     if [ -n "${GITHUB_ACTIONS:-}" ]; then
         echo "::error::$(printf '%s' "$*" | xargs | cut -c1-600)"
     fi
+}
+
+# compiles FILE: libxkbcommon takes the keymap in FILE (xkbcli 1.6 exits 1
+# even for keymaps it compiled, so its output is what counts)
+compiles() {
+    c=$(tr -d '\000' <"$1" | xkbcli compile-keymap --from-xkb 2>&1)
+    case $c in *ERROR*) return 1 ;; *xkb_symbols*) return 0 ;; *) return 1 ;; esac
 }
 
 # expect CODE 'text the output must hold' -- headdesk arguments...
@@ -94,7 +108,7 @@ expect 2 "needs a program" -- start "$D"
 expect 2 "WIDTHxHEIGHT" -- start "$D" --size big -- "$TC"
 
 # a desktop, and the window the test client opens
-expect 0 "started $D pid=" -- start "$D" --size 640x400 -- "$TC" "first window"
+expect 0 "started $D pid=" -- start "$D" --size 640x400 -- "$TC" "first window" --keymap-out "$WORK/keymap-us.xkb"
 expect 2 "already running" -- start "$D" -- "$TC"
 expect 0 "settled" -- wait "$D" --windows 1
 expect 0 'window 1 toplevel at=0,0 size=640x400 keyboard app=headdesk.testclient title="first window"' -- windows "$D"
@@ -143,7 +157,42 @@ expect 0 "" -- type "$D" 'Hi!'
 expect 0 "modifiers 1" -- output "$D"
 expect 0 "key 35 down" -- output "$D"
 expect 2 "no such key" -- key "$D" nosuchkey
-expect 2 "only ASCII" -- type "$D" 'é'
+expect 2 "not UTF-8" -- type "$D" "$(printf 'a\377')"
+expect 2 "control character" -- type "$D" "$(printf 'a\007')"
+
+# any text: characters the layout lacks go on spare keys, with a new keymap first
+expect 0 "" -- key "$D" Escape
+expect 0 "" -- type "$D" 'Grüße ✓ 😀 Привет'
+await 'typed "Grüße ✓ 😀 Привет"' -- output "$D" || failed "the app did not see the text typed: $("$HD" output "$D" | grep typed | tail -1)"
+expect 0 "keymap sent" -- log "$D"
+expect 0 "layout=us" -- status "$D"
+expect 0 "" -- key "$D" ctrl+é
+expect 0 "key 193 down" -- output "$D"
+
+# the clipboard: the app copies and headdesk pastes; headdesk copies and the app pastes
+expect 0 "" -- key "$D" ctrl+c
+await 'copied "Grüße ✓ 😀 Привет"' -- output "$D" || failed "the app did not copy"
+expect 0 "Grüße ✓ 😀 Привет" -- paste "$D"
+expect 0 "text/plain;charset=utf-8" -- paste "$D" --types
+expect 0 "set by client 1" -- log "$D"
+expect 0 "copied bytes=20" -- copy "$D" 'from headdesk ✓ é'
+expect 0 "" -- key "$D" ctrl+v
+await 'pasted "from headdesk ✓ é"' -- output "$D" || failed "the app did not paste: $("$HD" output "$D" | tail -3)"
+expect 0 "from headdesk ✓ é" -- paste "$D"
+expect 2 "not offered as" -- paste "$D" --mime image/png
+expect 1 "primary selection is empty" -- paste "$D" --primary
+expect 0 "copied" -- copy "$D" --primary 'middle'
+expect 0 "middle" -- paste "$D" --primary
+expect 0 "copied" -- copy "$D" --mime text/x-mine 'x'
+expect 0 "text/x-mine" -- paste "$D" --types
+expect 0 "copied" -- copy "$D" 'from headdesk ✓ é'
+if command -v xkbcli >/dev/null 2>&1; then
+    if compiles "$WORK/keymap-us.xkb"; then echo "ok - libxkbcommon compiles the keymap with spare keys"; else
+        failed "libxkbcommon does not compile the keymap: $(tr -d '\000' <"$WORK/keymap-us.xkb" | xkbcli compile-keymap --from-xkb 2>&1 | head -5)"
+    fi
+else
+    echo "skip - no xkbcli to compile the keymap with"
+fi
 expect 0 "" -- scroll "$D" 3
 expect 0 "settled" -- wait "$D"
 expect 0 "scroll axis 0 by 45" -- output "$D"
@@ -204,22 +253,26 @@ expect 0 "windows=2" -- wait "$D-r" --windows 2
 expect 0 "window=2" -- click "$D-r" 40 40 --window 2
 expect 0 "windows=1" -- wait "$D-r"
 expect 0 "" -- key "$D-r" a ctrl+s
-expect 0 "" -- type "$D-r" 'Hi'
+expect 0 "" -- type "$D-r" 'Hü✓'
+expect 0 "copied" -- copy "$D-r" 'recorded ✓'
+expect 0 "drag=dropped window=1" -- drag "$D-r" 30 90 100 150
 expect 0 "settled" -- wait "$D-r"
-expect 0 "inputs=4 dir=$WORK/rec" -- record "$D-r" --stop
-if [ "$(wc -l <"$WORK/rec/inputs.txt")" = 4 ] && [ -s "$WORK/rec/frames/000003.png" ] && grep -q "20,60,120x80" "$WORK/rec/frames.txt" && grep -q "button left down" "$WORK/rec/events.txt" && grep -q "frames/" "$WORK/rec/index.html"; then echo "ok - the recording has its inputs, pictures, log and page"; else
+expect 0 "inputs=6 dir=$WORK/rec" -- record "$D-r" --stop
+if [ "$(wc -l <"$WORK/rec/inputs.txt")" = 6 ] && grep -q "layout us" "$WORK/rec/meta.txt" && [ -s "$WORK/rec/frames/000003.png" ] && grep -q "20,60,120x80" "$WORK/rec/frames.txt" && grep -q "button left down" "$WORK/rec/events.txt" && grep -q "frames/" "$WORK/rec/index.html"; then echo "ok - the recording has its inputs, pictures, log and page"; else
     failed "the recording is incomplete: $(ls "$WORK/rec" "$WORK/rec/frames" | xargs) $(cat "$WORK/rec/frames.txt" | xargs)"
 fi
 expect 0 "" -- kill "$D-r"
 expect 0 "started $D-r" -- start "$D-r" --size 320x200 -- "$TC" again
 expect 0 "settled" -- wait "$D-r" --windows 1
-expect 0 "replayed inputs=4 picture=same" -- replay "$D-r" "$WORK/rec" --settle
+expect 0 "replayed inputs=6 picture=same" -- replay "$D-r" "$WORK/rec" --settle
+await 'dropped "dragged from again"' -- output "$D-r" || failed "the replayed drag was not dropped"
+expect 0 "recorded ✓" -- paste "$D-r"
 expect 0 "" -- kill "$D-r"
 # a desktop that is not as the recording's was ends up looking different
 expect 0 "started $D-r" -- start "$D-r" --size 320x200 -- "$TC" other
 expect 0 "settled" -- wait "$D-r" --windows 1
 expect 0 "" -- key "$D-r" z
-expect 1 "replayed inputs=4 picture=differs" -- replay "$D-r" "$WORK/rec" --settle
+expect 1 "replayed inputs=6 picture=differs" -- replay "$D-r" "$WORK/rec" --settle
 expect 0 "" -- kill "$D-r"
 expect 2 "the recording is of a 320x200 desktop" -- replay "$D" "$WORK/rec"
 expect 2 "no recording in" -- replay "$D" "$WORK/norec"
@@ -255,10 +308,201 @@ expect 0 "" -- kill "$D-f2"
 expect 0 "started $D-f1" -- start "$D-f1" --frozen --size 320x200 -- "$TC" frozen
 expect 0 "settled" -- wait "$D-f1" --windows 1 --idle 150
 expect 0 "frames=0 quiet=yes" -- step "$D-f1" --until-quiet
-expect 0 "replayed inputs=4 picture=same" -- replay "$D-f1" "$WORK/rec" --frozen
+expect 0 "replayed inputs=6 picture=same" -- replay "$D-f1" "$WORK/rec" --frozen
 expect 0 "frozen" -- status "$D-f1"
 expect 2 "choose one" -- replay "$D-f1" "$WORK/rec" --frozen --settle
 expect 0 "" -- kill "$D-f1"
+
+# GPU buffers: the same picture handed over as a dma-buf looks the same as in shared memory
+# (a memfd stands in for the dma-buf; a real one from /dev/udmabuf where this system lets us)
+expect 0 "started $D-dm" -- start "$D-dm" --size 320x200 -- "$TC" same
+expect 0 "settled" -- wait "$D-dm" --windows 1
+shm_hash=$("$HD" hash "$D-dm")
+expect 0 "" -- kill "$D-dm"
+expect 0 "started $D-dm" -- start "$D-dm" --size 320x200 -- "$TC" --dmabuf same
+expect 0 "settled" -- wait "$D-dm" --windows 1
+expect 0 "dmabuf 320x200 sent" -- output "$D-dm"
+expect 0 "binds zwp_linux_dmabuf_v1 v3" -- log "$D-dm"
+expect 0 "dmabuf 320x200 format 34325258 taken" -- log "$D-dm"
+if [ "$("$HD" hash "$D-dm")" = "$shm_hash" ]; then echo "ok - a dma-buf shows the same picture as shared memory"; else
+    failed "the dma-buf picture differs from the shared-memory one"
+fi
+expect 0 "at=50,40 window=1" -- click "$D-dm" 50 40
+expect 0 "windows=2 changed=20,60,120x80" -- wait "$D-dm" --windows 2
+lacks "refused" -- status "$D-dm"
+expect 0 "" -- kill "$D-dm"
+# a layout that can't be read without a GPU is refused, and status says why
+expect 0 "started $D-dm" -- start "$D-dm" --size 320x200 -- "$TC" --dmabuf-tiled same
+await "dmabuf failed" -- output "$D-dm"
+expect 0 "dmabuf failed" -- output "$D-dm"
+expect 0 "refused dmabuf: a modifier other than LINEAR" -- status "$D-dm"
+lacks "window 1" -- windows "$D-dm"
+expect 0 "" -- kill "$D-dm"
+expect 0 "started $D-dm" -- start "$D-dm" --size 320x200 -- "$TC" --udmabuf same
+await "udmabuf" -- output "$D-dm"
+if "$HD" output "$D-dm" | grep -q "no udmabuf"; then
+    echo "skip - no udmabuf here: $("$HD" output "$D-dm" | grep "no udmabuf")"
+else
+    expect 0 "settled" -- wait "$D-dm" --windows 1
+    expect 0 "dmabuf 320x200 sent (udmabuf)" -- output "$D-dm"
+    if [ "$("$HD" hash "$D-dm")" = "$shm_hash" ]; then echo "ok - a real dma-buf (udmabuf) shows the same picture"; else
+        failed "the udmabuf picture differs from the shared-memory one"
+    fi
+fi
+expect 0 "" -- kill "$D-dm"
+
+# X11 apps through Xwayland, with headdesk's window manager: the test client's X mode
+if command -v Xwayland >/dev/null 2>&1; then
+    expect 0 "started $D-x pid=" -- start "$D-x" --x11 --size 640x400 -- "$TC" --x11 "x window"
+    expect 0 "settled" -- wait "$D-x" --windows 1
+    expect 0 'window 1 toplevel at=0,0 size=640x400 keyboard app=HeaddeskTest x11 title="x window"' -- windows "$D-x"
+    expect 0 "x11 display=:" -- status "$D-x"
+    expect 0 "x11 configure 640x400 at 0,0" -- output "$D-x"
+    expect 0 "binds xwayland_shell_v1" -- log "$D-x"
+    expect 0 "size=640x400" -- shot "$D-x" "$WORK/x.png" --window 1
+    # the X window looks exactly as the Wayland one
+    expect 0 "started $D-xf" -- start "$D-xf" --size 640x400 -- "$TC" "x window"
+    expect 0 "settled" -- wait "$D-xf" --windows 1
+    if [ "$("$HD" hash "$D-x")" = "$("$HD" hash "$D-xf")" ]; then echo "ok - the X window's picture is the Wayland one's"; else
+        failed "the X window's picture differs from the Wayland window's"
+    fi
+    expect 0 "" -- kill "$D-xf"
+    # a click on the button maps the menu: an override-redirect window, a popup here
+    expect 0 "at=50,40 window=1" -- click "$D-x" 50 40
+    expect 0 "windows=2 changed=20,60,120x80" -- wait "$D-x" --windows 2
+    expect 0 "window 2 popup at=20,60 size=120x80 parent=1 x11" -- windows "$D-x"
+    expect 0 "x11 button 1 down at 50,40 in window" -- output "$D-x"
+    expect 0 "at=60,100 window=2" -- click "$D-x" 40 40 --window 2
+    expect 0 "windows=1 changed=20,20,120x120" -- wait "$D-x"
+    expect 0 "x11 button 1 down at 40,40 in menu" -- output "$D-x"
+    lacks "window 2" -- windows "$D-x"
+    # keys: X key codes are the Linux ones plus 8; in X a shift is a key press too
+    expect 0 "" -- key "$D-x" a
+    expect 0 "" -- type "$D-x" 'Hi'
+    expect 0 "changed=0,0,40x6" -- wait "$D-x"
+    expect 0 "x11 key 38 down" -- output "$D-x"
+    expect 0 "x11 key 50 down" -- output "$D-x"
+    expect 0 "x11 key 31 down" -- output "$D-x"
+    # a second X app: on top with the keyboard; focus and close reach X
+    expect 0 "x11=:" -- exec "$D-x" --x11 -- "$TC" --x11 second
+    expect 0 "windows=2" -- wait "$D-x" --windows 2
+    expect 0 'window 3 toplevel at=0,0 size=640x400 keyboard app=HeaddeskTest x11 title="second"' -- windows "$D-x"
+    expect 0 "" -- focus "$D-x" 1
+    expect 0 'window 1 toplevel at=0,0 size=640x400 keyboard' -- windows "$D-x"
+    expect 0 "x11 window manager ready" -- log "$D-x"
+    expect 0 "" -- close "$D-x" 1
+    expect 0 "settled" -- wait "$D-x"
+    lacks 'title="x window"' -- windows "$D-x"
+    expect 0 "x11 closed by the window manager" -- output "$D-x"
+    expect 0 "exited=0" -- status "$D-x"
+    expect 0 "window 1 opens: toplevel" -- log "$D-x"
+    # a Wayland app on the same desktop gets DISPLAY too, and keeps to Wayland
+    expect 0 "pid=" -- exec "$D-x" -- "$TC" wayland
+    expect 0 "windows=2" -- wait "$D-x" --windows 2
+    expect 0 'title="wayland"' -- windows "$D-x"
+    expect 0 "" -- kill "$D-x"
+    # frozen: X windows' pictures stop with the rest, and a step lets one through
+    expect 0 "started $D-x" -- start "$D-x" --x11 --size 320x200 -- "$TC" --x11 --frames anim
+    expect 1 "timeout" -- wait "$D-x" --windows 1 --idle 100 --timeout 600
+    expect 0 "frozen" -- freeze "$D-x"
+    "$HD" wait "$D-x" --idle 150 >/dev/null
+    h1=$("$HD" hash "$D-x")
+    sleep 0.3
+    h2=$("$HD" hash "$D-x")
+    expect 0 "waiting=yes" -- step "$D-x"
+    "$HD" wait "$D-x" --idle 150 >/dev/null
+    h3=$("$HD" hash "$D-x")
+    if [ "$h1" = "$h2" ] && [ "$h2" != "$h3" ]; then echo "ok - a frozen X window stands still and moves when stepped"; else
+        failed "frozen X window: $h1 $h2 then $h3 after a step"
+    fi
+    expect 0 "" -- kill "$D-x"
+    # recorded on X, replayed on X
+    expect 0 "started $D-x" -- start "$D-x" --x11 --size 320x200 -- "$TC" --x11 rec
+    expect 0 "settled" -- wait "$D-x" --windows 1
+    expect 0 "recording" -- record "$D-x" "$WORK/xrec"
+    expect 0 "window=1" -- click "$D-x" 50 40
+    expect 0 "windows=2" -- wait "$D-x" --windows 2
+    expect 0 "window=2" -- click "$D-x" 40 40 --window 2
+    expect 0 "" -- key "$D-x" a
+    expect 0 "settled" -- wait "$D-x"
+    expect 0 "inputs=3" -- record "$D-x" --stop
+    expect 0 "" -- kill "$D-x"
+    expect 0 "started $D-x" -- start "$D-x" --x11 --size 320x200 -- "$TC" --x11 rec
+    expect 0 "settled" -- wait "$D-x" --windows 1
+    expect 0 "replayed inputs=3 picture=same" -- replay "$D-x" "$WORK/xrec" --settle
+    expect 0 "" -- kill "$D-x"
+    # X in a box: Xwayland runs inside, and the box ends with the desktop
+    if "$HD" check >/dev/null 2>&1; then
+        expect 0 "box=$BOX-x x11=:" -- start "$D-xb" --x11 --sandbox --box "$BOX-x" --size 320x200 --share-ro "$(dirname "$TC")" -- "$TC" --x11 boxed
+        expect 0 "settled" -- wait "$D-xb" --windows 1
+        expect 0 'title="boxed"' -- windows "$D-xb"
+        expect 0 "" -- kill "$D-xb"
+        expect 4 "no desktop named" -- status "$D-xb"
+        expect 0 "" -- box delete "$BOX-x"
+    fi
+    # exec --x11 starts X on a desktop that had none
+    expect 0 "started $D-x" -- start "$D-x" --size 320x200 -- "$TC" first
+    lacks "x11 display" -- status "$D-x"
+    expect 0 "x11=:" -- exec "$D-x" --x11 -- "$TC" --x11 late
+    expect 0 "windows=2" -- wait "$D-x" --windows 2
+    expect 0 'x11 title="late"' -- windows "$D-x"
+    expect 0 "" -- kill "$D-x"
+else
+    echo "skip - no Xwayland here: the X11 checks did not run"
+    expect 2 "X did not start" -- start "$D-x" --x11 -- "$TC" --x11
+fi
+
+# a layout read from the system: its own keys, the third level on right Alt
+if [ -e /usr/share/X11/xkb/symbols/de ]; then
+    expect 0 "layout=de" -- start "$D-k" --layout de --size 320x200 -- "$TC" keys --keymap-out "$WORK/keymap-de.xkb"
+    expect 0 "settled" -- wait "$D-k" --windows 1
+    expect 0 "layout=de" -- status "$D-k"
+    expect 0 "" -- key "$D-k" ctrl+z
+    expect 0 "key 21 down" -- output "$D-k"
+    expect 0 "" -- key "$D-k" Escape
+    expect 0 "" -- type "$D-k" 'zy@ÄöÜß€<>|{}'
+    await 'typed "zy@ÄöÜß€<>|{}"' -- output "$D-k" || failed "de: the app did not see the text: $("$HD" output "$D-k" | grep typed | tail -1)"
+    expect 0 "modifiers 128" -- output "$D-k"
+    # all of it is on the layout: no keymap after the first
+    n=$("$HD" output "$D-k" | grep -c '^keymap format')
+    if [ "$n" = 1 ]; then echo "ok - de typed without spare keys"; else failed "de: $n keymaps were sent"; fi
+    expect 2 "made on layout us" -- replay "$D-k" "$WORK/rec"
+    expect 0 "" -- kill "$D-k"
+    if command -v xkbcli >/dev/null 2>&1; then
+        for l in de fr si 'de(nodeadkeys)'; do
+            expect 0 "layout=$l" -- start "$D-k" --layout "$l" --size 320x200 -- "$TC" keys --keymap-out "$WORK/keymap-x.xkb"
+            expect 0 "settled" -- wait "$D-k" --windows 1
+            if compiles "$WORK/keymap-x.xkb"; then echo "ok - libxkbcommon compiles the $l keymap"; else
+                failed "libxkbcommon does not compile the $l keymap"
+            fi
+            expect 0 "" -- kill "$D-k"
+        done
+    fi
+else
+    echo "skip - no XKB layouts on this system"
+fi
+expect 2 "no keyboard layout" -- start "$D-x" --layout nosuchlayout -- "$TC"
+expect 2 "XKB layout name" -- start "$D-x" --layout ../x -- "$TC"
+
+# drag and drop between three windows: A refuses everything, B takes a uri-list, C is the source on top
+expect 0 "started $D-d" -- start "$D-d" --size 640x400 -- "$TC" A --refuse
+expect 0 "settled" -- wait "$D-d" --windows 1
+expect 0 "pid=" -- exec "$D-d" -- "$TC" B --size 400x300 --accept-uris
+expect 0 "settled" -- wait "$D-d" --windows 2
+expect 0 "pid=" -- exec "$D-d" -- "$TC" source --size 200x150
+expect 0 "settled" -- wait "$D-d" --windows 3
+expect 0 "drag=dropped window=2 type=text/uri-list action=copy" -- drag "$D-d" 30 90 300 100
+await 'dropped "file:///tmp/source.txt\r\n"' -- output "$D-d" || failed "B did not get the uri-list: $("$HD" output "$D-d" | grep -i drop)"
+await "drag finished" -- output "$D-d" || failed "the source was not told the drop finished"
+expect 0 "drag=cancelled" -- drag "$D-d" 30 90 500 350 --steps 5
+expect 0 "drag cancelled" -- output "$D-d"
+expect 0 "drag=dropped window=3 type=text/plain;charset=utf-8 action=copy" -- drag "$D-d" 30 90 150 130 --window 3 --steps 3
+await 'dropped "dragged from source"' -- output "$D-d" || failed "the source did not get its own drop"
+expect 0 "drag=none" -- drag "$D-d" 150 20 160 30
+expect 0 "drag starts in window 3" -- log "$D-d"
+expect 0 "drop on window 2" -- log "$D-d"
+expect 2 "off the desktop" -- drag "$D-d" 0 0 900 10
+expect 0 "" -- kill "$D-d"
 
 # names instead of pixels need an app that describes itself; the test client does not
 expect 2 "accessibility bus" -- tree "$D"

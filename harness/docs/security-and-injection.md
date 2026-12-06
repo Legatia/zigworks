@@ -27,8 +27,9 @@ What holds:
   brief collected, others' mail and the quoted or forwarded parts of
   yours, the calendar's and other MCP servers' results, a Telegram
   message you forwarded, `history` results with earlier tool results,
-  a skill installed from a repository (`harness skill add`), and
-  helpers' pages. The mark lasts while those words are in the model's
+  a skill installed from a repository (`harness skill add`),
+  helpers' pages, a PDF or an image read and any file in the received
+  folder (`document NAME`), and a form's fields (`documents/pdf_form`). The mark lasts while those words are in the model's
   context: a summary keeps it, trimming drops it with its turn, `/new`
   clears it. A workflow keeps its own in its state. Shell output,
   workspace files, MCP tool descriptions, the home and car servers
@@ -119,7 +120,9 @@ run you watch that has read outside text, and as a run nobody watches.
   machine, and the report says so.
 - **Runs without asking** lists your allow lines, the grants in force and
   each service's reads. A narrow line (`allow fetch
-  https://en.wikipedia.org/*`) is listed and opens nothing.
+  https://en.wikipedia.org/*`) is listed and opens nothing. deskmcp and
+  kvmmcp are named as acting on a screen: the tools they mark ask every
+  time, whatever the rules say.
 
 - **Sections of rules** for a definition, a schedule, a trigger or a
   workflow (`[agent:coder]`, `[schedule:nightly]`) that have an allow line
@@ -244,6 +247,10 @@ What a receipt proves, and what it doesn't:
 - `why` names a rule by its line number in the rules file as it was then.
   The rule's text is not in the log or the receipt.
 - No one else has signed it or dated it. `issued` is this machine's clock.
+- For a desktop action (deskmcp), the output's first line names the
+  pictures before and after: their hash and the SHA-256 of each PNG. The
+  PNGs are in deskmcp's data folder (`~/.local/share/deskmcp/frames`), not
+  in the receipt; `shasum -a 256 FILE` checks one against it.
 
 The key is `state/receipt-key` in the data folder, made the first time a
 receipt or the key is asked for, and readable by you only. A copy of the

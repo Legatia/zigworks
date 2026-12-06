@@ -1,0 +1,181 @@
+[
+[
+"desk_list",
+{},
+"ok"
+],
+[
+"desk_look",
+{
+"desk": "gtk"
+},
+"ok"
+],
+[
+"desk_find",
+{
+"desk": "gtk",
+"text": "togglebutton"
+},
+"ok"
+],
+[
+"desk_click",
+{
+"desk": "gtk",
+"frame": "{frame}",
+"intent": "turn the first toggle button on",
+"name": "togglebutton",
+"role": "toggle button",
+"nth": 1
+},
+"ok"
+],
+[
+"desk_click",
+{
+"desk": "gtk",
+"frame": "{frame0}",
+"intent": "turn it on again",
+"name": "togglebutton",
+"role": "toggle button",
+"nth": 1
+},
+"error"
+],
+[
+"desk_find",
+{
+"desk": "gtk",
+"text": "togglebutton",
+"role": "toggle button"
+},
+"ok"
+],
+[
+"desk_fill",
+{
+"desk": "gtk",
+"frame": "{frame}",
+"intent": "write a greeting into the first field",
+"field": "",
+"role": "text box",
+"nth": 1,
+"text": "héllo wörld"
+},
+"ok"
+],
+[
+"desk_look",
+{
+"desk": "gtk"
+},
+"ok"
+],
+[
+"desk_click",
+{
+"desk": "gtk",
+"frame": "{frame}",
+"intent": "delete the draft",
+"name": "togglebutton",
+"nth": 2
+},
+"error"
+],
+[
+"desk_key",
+{
+"desk": "gtk",
+"frame": "{frame}",
+"intent": "restart",
+"keys": "ctrl+alt+delete"
+},
+"error"
+],
+[
+"desk_click",
+{
+"desk": "gtk",
+"frame": "{frame}",
+"intent": "tick the second check box",
+"x": 67,
+"y": 459
+},
+"ok"
+],
+[
+"desk_type",
+{
+"desk": "gtk",
+"frame": "{frame}",
+"intent": "type into the focused field",
+"text": "abc"
+},
+"ok"
+],
+[
+"desk_click",
+{
+"desk": "gtk",
+"frame": "{frame}",
+"intent": "switch to the second page of the window",
+"name": "Page 2",
+"role": "label"
+},
+"ok"
+],
+[
+"desk_wait",
+{
+"desk": "gtk",
+"text": "Inform",
+"role": "button",
+"timeout_s": 10
+},
+"ok"
+],
+[
+"desk_look",
+{
+"desk": "gtk"
+},
+"ok"
+],
+[
+"desk_scroll",
+{
+"desk": "gtk",
+"frame": "{frame}",
+"intent": "scroll down a little",
+"steps": 2,
+"x": 600,
+"y": 400
+},
+"ok"
+],
+[
+"desk_wait",
+{
+"desk": "gtk",
+"text": "no such thing here",
+"timeout_s": 2
+},
+"error"
+],
+[
+"desk_changes",
+{
+"desk": "gtk"
+},
+"ok"
+],
+[
+"desk_stop",
+{
+"desk": "gtk",
+"discard": true
+},
+"ok"
+]
+]

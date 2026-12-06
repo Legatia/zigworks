@@ -27,6 +27,7 @@ const undo_mod = @import("undo.zig");
 const doctor = @import("doctor.zig");
 const audit = @import("audit.zig");
 const receipt = @import("receipt.zig");
+const cases_mod = @import("cases.zig");
 const gate_mod = @import("gate.zig");
 const environments = @import("environments.zig");
 const rules_mod = @import("rules.zig");
@@ -134,6 +135,11 @@ const usage =
     \\                             given, else the one inside it) and, on the install
     \\                             that issued it, its lines against the log
     \\  receipt key                this install's public key, to give with a receipt
+    \\  case N record [--out FILE] a case's whole record (cases), signed with the
+    \\                             receipts' key: its file, its documents re-hashed,
+    \\                             a receipt for each call it names
+    \\  case verify FILE [--key HEX]
+    \\                             check a case record's signature and its receipts
     \\  health                     exit 0 if `harness run` is running and recent
     \\  doctor                     a line per piece (harness run, the bot, the model, the
     \\                             home, the car, triggers, voice, quiet hours, what your
@@ -470,6 +476,8 @@ pub fn main(init: std.process.Init) u8 {
     // Windows: a sandbox's launcher, in its own logon session (proc.zig);
     // harness starts it, nobody types it
     if (raw.len == 2 and eql(raw[1], @import("proc.zig").launch_arg)) return @import("proc.zig").sandboxLaunch(arena, init.environ_map);
+    // Linux: inside a sandbox, the relay to its door (netproxy.zig)
+    if (raw.len >= 2 and eql(raw[1], @import("netproxy.zig").relay_arg)) return @import("netproxy.zig").relayMain(init.io, gpa, raw[2..]);
     var app: App = .{ .gpa = gpa, .arena = arena, .io = init.io, .env = init.environ_map };
     const cli = parseCli(arena, raw[1..]) catch |e| switch (e) {
         error.Usage => {
@@ -539,6 +547,7 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     if (eql(cmd, "inbox")) return inboxCmd(app, rest);
     if (eql(cmd, "audit")) return auditCmd(app, rest);
     if (eql(cmd, "receipt")) return receiptCmd(app, rest);
+    if (eql(cmd, "case")) return caseCmd(app, rest);
     if (eql(cmd, "health")) return healthCmd(app);
     if (eql(cmd, "stop")) return stopCmd(app);
     if (eql(cmd, "open")) return openCmd(app);
@@ -1414,7 +1423,7 @@ const TgChan = struct {
 /// One update from Telegram: a message (text, or a voice note) or a press.
 fn takeUpdate(c: *Core, tc: *TgChan, u: telegram.Update) void {
     switch (u) {
-        .message => |m| if (m.text.len > 0 or m.voice != null) c.handleIncoming(.{
+        .message => |m| if (m.text.len > 0 or m.voice != null or m.file != null) c.handleIncoming(.{
             .from = m.from_id,
             .chat = m.chat_id,
             .chat_type = m.chat_type,
@@ -1423,6 +1432,7 @@ fn takeUpdate(c: *Core, tc: *TgChan, u: telegram.Update) void {
             .text = m.text,
             .reply_to = m.reply_to,
             .voice = m.voice,
+            .file = m.file,
             .forwarded = m.forwarded,
         }) catch |e| complain("handling a message: {s}", .{@errorName(e)}),
         .callback => |cb| {
@@ -2256,6 +2266,11 @@ fn mcpCmd(app: *App, args: []const []const u8) !Exit {
             .home_var = app.env.get(if (builtin.os.tag == .windows) "USERPROFILE" else "HOME") orelse "",
             .system_vars = util.pickVars(app.arena, app.env, util.system_var_names) catch &.{},
             .reads_path = try std.fs.path.join(app.arena, &.{ app.home, "state", "mcp-reads" }),
+            .envs = envs: {
+                const ep = try std.fs.path.join(app.arena, &.{ app.home, "environments.ini" });
+                const et = Io.Dir.cwd().readFileAlloc(app.io, ep, app.arena, .limited(1 << 20)) catch break :envs .{};
+                break :envs environments.parse(app.arena, et) catch .{};
+            },
         }));
         return .ok;
     }
@@ -2579,7 +2594,7 @@ fn connectCmd(app: *App, rest: []const []const u8) !Exit {
         complain("could not write {s}: {s}", .{ p, @errorName(e) });
         return .failed;
     };
-    try outPrint(app.io, "{s} is in mcp.ini ([{s}], {s}).\n", .{ entry.title, ca.name, entry.url });
+    try outPrint(app.io, "{s} is in mcp.ini ([{s}], {s}).\n", .{ entry.title, ca.name, if (entry.command.len > 0) entry.command else entry.url });
     const ok = switch (entry.sign_in) {
         .oauth => blk: {
             const signed = try signIn(app, cfg);
@@ -2732,6 +2747,9 @@ const McpListEnv = struct {
     /// `state/mcp-reads`: the list shows the owner each server's reads, so
     /// it is what writes them down ("": nothing is written).
     reads_path: []const u8 = "",
+    /// environments.ini: a program with `environment =` starts in that
+    /// sandbox.
+    envs: environments.Environments = .{},
 };
 
 /// One server of `mcp list`, started on a thread of its own.
@@ -2747,6 +2765,7 @@ const McpProbe = struct {
     values: []const []const u8 = &.{},
     auth: mcp.Auth = .none,
     dir: []const u8 = "",
+    box: ?mcp.Box = null,
     srv: ?*mcp.Server = null,
     err: anyerror = error.NotStarted,
     diag: mcp.Diag = .{},
@@ -2761,6 +2780,7 @@ const McpProbe = struct {
             .deadline_ns = p.deadline_ns,
             .diag = &p.diag,
             .auth = p.auth,
+            .box = p.box,
         }) catch |e| {
             p.err = e;
             return;
@@ -2797,6 +2817,17 @@ fn mcpListText(gpa: std.mem.Allocator, a: std.mem.Allocator, io: Io, cfgs: []con
                     p.skipped = try std.fmt.allocPrint(a, "its folder can't be made ({s})", .{@errorName(e)});
                     continue;
                 };
+                switch (try mcp.placement(a, io, env.envs, sc)) {
+                    .host => {},
+                    .refused => |why| {
+                        p.skipped = why;
+                        continue;
+                    },
+                    .box => |e| {
+                        p.label = try std.fmt.allocPrint(a, "program, in sandbox {s}", .{e.name});
+                        p.box = .{ .env = e, .data = env.home, .owner_home = env.home_var, .profile = try @import("sandbox.zig").profileName(a, env.home, try std.fmt.allocPrint(a, "mcp-{s}", .{sc.name})) };
+                    },
+                }
             },
             .token => {
                 const v = (st.get(io, a, sc.token) catch null) orelse {
@@ -3056,6 +3087,53 @@ fn receiptCmd(app: *App, args: []const []const u8) !Exit {
                 };
                 try outPrint(app.io, "Receipt of action {d} written to {s}. Check it: harness receipt verify {s}\n", .{ n, args[2], args[2] });
             } else try outAll(app.io, r.text);
+            return .ok;
+        },
+    }
+}
+
+const case_usage = "usage: harness case N record [--out FILE] | case verify FILE [--key HEX] (N: a case's number, /cases lists them; HEX: a public key, 64 hex characters)";
+
+fn caseArgsOk(rest: []const []const u8) bool {
+    if (rest.len == 0) return false;
+    if (eql(rest[0], "verify")) {
+        if (rest.len == 2) return rest[1].len > 0;
+        return rest.len == 4 and eql(rest[2], "--key") and receipt.parseKey(rest[3]) != null;
+    }
+    const n = std.fmt.parseInt(u32, rest[0], 10) catch return false;
+    if (n == 0 or rest.len < 2 or !eql(rest[1], "record")) return false;
+    return rest.len == 2 or (rest.len == 4 and eql(rest[2], "--out") and rest[3].len > 0);
+}
+
+/// `harness case N record [--out FILE]`, `case verify FILE [--key HEX]`
+/// (cases.zig). They read the case's file, the log and the key, so they
+/// work while harness runs. Exit 1: nothing issued, or a check failed.
+fn caseCmd(app: *App, args: []const []const u8) !Exit {
+    const a = app.arena;
+    const p = try core_mod.Paths.init(a, app.home);
+    if (eql(args[0], "verify")) {
+        const text = Io.Dir.cwd().readFileAlloc(app.io, args[1], a, .limited(32 << 20)) catch |e| {
+            complain("can't read {s}: {s}", .{ args[1], @errorName(e) });
+            return .failed;
+        };
+        const checked = try cases_mod.verifyRecord(a, app.io, text, if (args.len == 4) receipt.parseKey(args[3]) else null);
+        try outAll(app.io, checked.text);
+        return if (checked.ok) .ok else .failed;
+    }
+    const n = std.fmt.parseInt(u32, args[0], 10) catch return .usage;
+    switch (try cases_mod.issueRecord(a, app.io, .{ .state = p.state, .log = p.log, .workspace = p.workspace }, n, util.nowSeconds(app.io))) {
+        .problem => |why| {
+            complain("{s}", .{why});
+            return .failed;
+        },
+        .record => |text| {
+            if (args.len == 4) {
+                Io.Dir.cwd().writeFile(app.io, .{ .sub_path = args[3], .data = text }) catch |e| {
+                    complain("can't write {s}: {s}", .{ args[3], @errorName(e) });
+                    return .failed;
+                };
+                try outPrint(app.io, "Case {d}'s record written to {s}. Check it: harness case verify {s}\n", .{ n, args[3], args[3] });
+            } else try outAll(app.io, text);
             return .ok;
         },
     }
@@ -3620,6 +3698,7 @@ fn badArgs(args: []const []const u8) ?[]const u8 {
         return null;
     }
     if (eql(cmd, "receipt")) return if (receiptArgsOk(rest)) null else receipt_usage;
+    if (eql(cmd, "case")) return if (caseArgsOk(rest)) null else case_usage;
     if (eql(cmd, "trigger")) return if (triggerArgsOk(rest)) null else trigger_usage;
     if (eql(cmd, "workflow")) return if (workflowArgsOk(rest)) null else workflow_usage;
     if (eql(cmd, "mcp")) return if (mcpArgsOk(rest)) null else mcp_usage;
@@ -4176,6 +4255,7 @@ test {
     _ = @import("snapshots.zig");
     _ = @import("undo.zig");
     _ = @import("sock.zig");
+    _ = @import("netproxy.zig");
     _ = @import("store.zig");
     _ = @import("scrub.zig");
     _ = @import("masks.zig");
@@ -4223,6 +4303,7 @@ test {
     _ = @import("housetool.zig");
     _ = @import("reminders.zig");
     _ = @import("deliveries.zig");
+    _ = @import("cases.zig");
     _ = @import("upkeep.zig");
     _ = @import("taskfiles.zig");
     _ = @import("yaml.zig");
@@ -4232,6 +4313,8 @@ test {
     _ = @import("hermes_import.zig");
     _ = @import("targz.zig");
     _ = @import("skill_cmd.zig");
+    _ = @import("pdf.zig");
+    _ = @import("documents.zig");
 }
 
 test "harness_people_takes_list_show_and_import" {
@@ -4485,6 +4568,12 @@ test "harness_inbox_json_prints_v1_without_the_kept_fields" {
     try t.expect(badArgs(&.{ "receipt", "x" }) != null);
     try t.expect(badArgs(&.{ "receipt", "12", "--out" }) != null);
     try t.expect(badArgs(&.{ "receipt", "key", "x" }) != null);
+    try t.expect(badArgs(&.{ "case", "3", "record" }) == null);
+    try t.expect(badArgs(&.{ "case", "3", "record", "--out", "c.json" }) == null);
+    try t.expect(badArgs(&.{ "case", "verify", "c.json" }) == null);
+    try t.expect(badArgs(&.{ "case", "3" }) != null);
+    try t.expect(badArgs(&.{ "case", "0", "record" }) != null);
+    try t.expect(badArgs(&.{ "case", "verify" }) != null);
     try t.expect(badArgs(&.{ "receipt", "verify" }) != null);
     try t.expect(badArgs(&.{ "receipt", "verify", "r.json", "--key", "abc" }) != null);
 }

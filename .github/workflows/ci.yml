@@ -28,7 +28,7 @@ jobs:
         # are not in it: not yet run on a Mac; their macOS code is the libc
         # link, as paymcp's)
         os: [ubuntu-latest]
-        project: [trigrep, headterm, headsight, headsound, llmcheck, keygate, harness, homemcp, carcloud, mailmcp, calmcp, paymcp, blemcp, smsmcp, xmcp, callmcp, kvmmcp, planmcp]
+        project: [trigrep, headterm, headsight, headsound, llmcheck, keygate, harness, homemcp, carcloud, mailmcp, calmcp, paymcp, blemcp, smsmcp, xmcp, callmcp, kvmmcp, planmcp, deskmcp]
         include:
           # Windows: everything but headsight (headsound's file commands, for
           # GoldWave users; headterm on ConPTY)
@@ -67,6 +67,10 @@ jobs:
       # headdesk's boxes need user namespaces, which Ubuntu's runners restrict
       - if: matrix.project == 'headdesk'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      # headdesk's X11 checks run the test client through Xwayland; they are
+      # skipped without it
+      - if: matrix.project == 'headdesk'
+        run: sudo apt-get update -q && sudo apt-get install -y -qq --no-install-recommends xwayland || echo "no Xwayland on this runner"
       # harness's Linux sandboxes are bubblewrap, which needs user namespaces
       # (restricted on Ubuntu's runners, as for headdesk); its remote tests
       # start a sshd of their own on 127.0.0.1
@@ -77,6 +81,13 @@ jobs:
       # homemcp's Zigbee2MQTT checks need a broker; they are skipped without one
       - if: matrix.project == 'homemcp' && runner.os == 'Linux'
         run: sudo apt-get install -y -qq --no-install-recommends mosquitto
+      # headsight's screen checks (scripts/screen-linux.sh): X11 under Xvfb,
+      # sway headless, a headdesk desktop and tesseract; each part is skipped
+      # without its programs
+      - if: matrix.project == 'headsight' && runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends xvfb xauth xterm x11-apps sway foot tesseract-ocr tesseract-ocr-eng fonts-dejavu-core
+          (cd ../headdesk && zig build)
       # canmcp's bus checks need vcan0; they are skipped without it
       - if: matrix.project == 'canmcp'
         run: sudo modprobe vcan && sudo ip link add dev vcan0 type vcan && sudo ip link set up vcan0 || echo "no vcan on this runner"
@@ -131,7 +142,7 @@ jobs:
             done
           }
           failed=""
-          for project in trigrep headterm headsight headsound llmcheck keygate harness blemcp; do
+          for project in trigrep headterm headsight headsound llmcheck keygate harness blemcp deskmcp; do
             flags=""
             # harness's tests that start a browser run in harness-browser
             [ "$project" = harness ] && flags="-Dbrowser-tests=false"

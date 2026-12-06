@@ -7,7 +7,16 @@ environments (gap 2), the open Windows items and the hosted design notes.
 
 ## From the Windows session: `platform/audit-fixes`, the audit's fixes and cuts (2026-12-06)
 
-The branch is local and not pushed. It starts at `3c35b7d` (`main`, which holds `harness-logins`' work) and merges `platform/planners` (`c0c01f5`). 35 commits: `git log 3c35b7d..HEAD --oneline`. Nothing of it is in `main` yet; that is the owner's decision.
+The branch is pull request 17 into `main`. It starts at `3c35b7d` (`main`, which holds `harness-logins`' work) and merges `platform/planners` (`c0c01f5`). Nothing of it is in `main` yet; that is the owner's decision.
+
+**Merged with `main` at `320e636`** (your 39 commits of 2026-12-06: documents, the sandbox's network by host, deskmcp, cases and company agents, headdesk X11, headsight on Linux). All of it is kept. Where this branch had cut what your work builds on, it was fitted to this branch:
+
+- **Cases** stay whole (`cases.zig`, `/case`, the `case` tool, company agents). Errands, learned rules and money budgets are gone here, so: no `errdesk` or `learn` beside `cdesk`; a fee is held to its case's cap by `bindFee` and asked as every money call is (no ledger, no reservation); `amountOf` came back for the fee. The gate kinds are `household`, `reminder` and `case` (no `errand`). `writes()` counts a household change and a reminder's as writes after a company agent's answer. A company agent's call that is asked every time offers neither "Allow 24 h" nor "Always". `/errands` still says errands are a skill; `/cases` is in the help.
+- **Pictures and documents.** This branch passed an MCP tool's pictures to the model (`images`); yours passes the files `read_file` reads (`media`). One type now, `model.Media`; an MCP picture is sent in its own turn only, as before, through your provider formats (OpenAI's label is "[the picture tool call N gave back]" for a picture without a file name). Reads made at once in parallel carry their media and outside marks too. A kept conversation writes a file read as its text.
+- **`read_file`** takes this branch's `offset` and `limit` for text, your PDFs and images, and a received file is outside text; a read outside the workspace the gate allowed is read as before.
+- **mcp.ini** keeps `own` and `start_seconds` and adds your `guest_of`, `company` and `environment`. `mind-group` and `mind-run` stay cut; `net-relay` is in.
+- **Docs.** Your README additions are in `docs/`: Documents in `docs/documents.md`, Cases and Company agents in `docs/cases.md`, Desktop use in `docs/desktop.md`, the rest beside the text they extend. Where a line named something cut here (the `errand` tool, money caps), it was reworded.
+- **Fixed on the way:** `doctor`'s media sandbox line on Windows (it named cookies before "not built on Windows yet", which your test expects first); two tests count only mcp.ini's servers and tools, not the documents server's.
 
 **What the fixes changed**
 
@@ -60,6 +69,37 @@ The branch is local and not pushed. It starts at `3c35b7d` (`main`, which holds 
 - The merge decisions: where `platform/audit-fixes` goes, and when.
 - Before the commute watch is announced: contact Transitous about the automated commute check (one check each weekday morning). planmcp's README says the project asks them first; that has not been done.
 - Whether planmcp's User-Agent contact may stay the GitHub repository URL for OSRM (FOSSGIS).
+
+## For you: computer use, the sandbox's network by host, cases, documents; what is yours on Windows (2026-12-06)
+
+The owner said "close all" to the gaps in computer use and the sandbox. Nine
+pieces are merged on `harness-logins` and `main`, each with a spec under
+`docs/superpowers/specs/2026-12-06-*`. They were built and tested on macOS
+and in a local Ubuntu 24.04 VM (arm64). None was run on Windows. Yours:
+
+1. **The sandbox on Windows** (spec `2026-12-06-harness-sandbox-network-design.md`,
+   section "For the Windows session"): `network = hosts` is refused on
+   Windows today, never widened. Proposed there, in order:
+   - Node programs in an AppContainer (Gemini CLI, the Claude and Codex
+     adapters, `npx` MCP servers) fail on the drive root; the proposal is a
+     local standard user per worker through the Secondary Logon path
+     proc.zig already uses.
+   - The door for `network = hosts`: a named pipe per door with an ACE for
+     the container's SID plus `harness net-relay` inside (first try), or a
+     loopback exemption per container (fallback). `netproxy.zig` is shared.
+   - Then `serveWorker` on Windows, so a sandboxed worker keeps `ask` and
+     `note`.
+   - `environment =` for MCP servers and `[media] sandbox` go through
+     `spawnChild` and should work with `network = off | on`; not run there.
+2. **kvmmcp** (layouts, drag, frame checks): cross-compiled for Windows,
+   not run; the CI job `windows-latest, kvmmcp` will show it.
+3. **deskmcp** (new project): runs on Linux with headdesk and on macOS (a
+   Lima VM, or the Mac's own screen through headsight). It has no Windows
+   backend; headdesk on Windows means WSL2. A WSL backend like its `vm`
+   backend (`wsl -d DISTRO -- headdesk ...`) would be yours if the owner
+   wants it.
+4. **Documents** (`pdf_form`, `pdf_fill`, `packet`): the cover is printed
+   by headless Chrome; not run on Windows.
 
 ## For you: pull request 16 and `platform/agentic-web` are merged; carside fixed and renamed (2026-12-04)
 

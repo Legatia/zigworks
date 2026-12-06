@@ -126,6 +126,7 @@ pub fn check(a: Allocator, env: Env) ![]const Line {
     try out.append(a, try quietLine(a, env, cfg, p));
     try out.append(a, try mediaLine(a, env, cfg));
     try out.append(a, try photoLine(a, env, cfg));
+    try out.append(a, try mediaBoxLine(a, env, cfg));
     return out.items;
 }
 
@@ -140,6 +141,20 @@ fn photoLine(a: Allocator, env: Env, cfg: config.Config) !Line {
     if (util.findProgram(env.io, a, "gallery-dl", set, env.exe_dir, env.path_var)) |g| return .{ .name = name, .text = try std.fmt.allocPrint(a, "gallery-dl at {s}", .{g}), .ok = true };
     if (set.len > 0) return .{ .name = name, .text = try std.fmt.allocPrint(a, "[media] gallerydl = {s} in config.ini is not there. Set where gallery-dl is, or take the line out", .{set}), .ok = false };
     return .{ .name = name, .text = "no gallery-dl: a photo post or a gallery is not saved. Install gallery-dl, or set [media] gallerydl in config.ini", .ok = true };
+}
+
+/// Whether yt-dlp and gallery-dl run in their sandbox, and why not.
+/// Either way is fine: outside it they run as the owner, as before.
+fn mediaBoxLine(a: Allocator, env: Env, cfg: config.Config) !Line {
+    const name = "Media sandbox";
+    const m = cfg.media;
+    const as_you = "yt-dlp and gallery-dl run as you, outside a sandbox";
+    if (!m.sandbox) return .{ .name = name, .text = as_you ++ " ([media] sandbox = off)", .ok = true };
+    // on Windows there is no such sandbox, cookies or not
+    if (builtin.os.tag == .windows) return .{ .name = name, .text = as_you ++ ": their sandbox is not built on Windows yet", .ok = true };
+    if (m.cookies_from_browser.len > 0) return .{ .name = name, .text = as_you ++ ": cookies_from_browser has them read the browser's cookie store (and on macOS the Keychain), which a sandbox refuses", .ok = true };
+    if (try sandbox.unavailable(env.io, a)) |why| return .{ .name = name, .text = try std.fmt.allocPrint(a, as_you ++ ": no sandbox can be made here ({s})", .{why}), .ok = true };
+    return .{ .name = name, .text = "yt-dlp and gallery-dl run in a sandbox: the media folder, a home of their own, outside hosts through harness (each connection logged); [media] sandbox = off runs them as you", .ok = true };
 }
 
 fn mediaLine(a: Allocator, env: Env, cfg: config.Config) !Line {
@@ -729,6 +744,23 @@ test "photo_posts_line_says_whether_gallery_dl_is_there" {
     const cfg_text = try Io.Dir.cwd().readFileAlloc(t.io, f.p.config, a, .limited(1 << 20));
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.p.config, .data = try std.fmt.allocPrint(a, "{s}[media]\ngallerydl = {s}/gone/gallery-dl\n", .{ cfg_text, f.e.dir }) });
     try expectLine(try check(a, f.env), "Photo posts", false, try std.fmt.allocPrint(a, "[media] gallerydl = {s}/gone/gallery-dl in config.ini is not there. Set where gallery-dl is, or take the line out", .{f.e.dir}));
+}
+
+test "media_sandbox_line_says_where_yt_dlp_runs" {
+    var f: Fold = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    if (builtin.os.tag != .windows) {
+        if (try sandbox.unavailable(t.io, a) == null) {
+            try expectLine(try check(a, f.env), "Media sandbox", true, "yt-dlp and gallery-dl run in a sandbox: the media folder");
+        } else try expectLine(try check(a, f.env), "Media sandbox", true, "no sandbox can be made here");
+    }
+    const cfg_text = try Io.Dir.cwd().readFileAlloc(t.io, f.p.config, a, .limited(1 << 20));
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.p.config, .data = try std.fmt.allocPrint(a, "{s}[media]\ncookies_from_browser = firefox\n", .{cfg_text}) });
+    try expectLine(try check(a, f.env), "Media sandbox", true, if (builtin.os.tag == .windows) "not built on Windows yet" else "cookies_from_browser has them read the browser's cookie store");
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.p.config, .data = try std.fmt.allocPrint(a, "{s}[media]\nsandbox = off\n", .{cfg_text}) });
+    try expectLine(try check(a, f.env), "Media sandbox", true, "([media] sandbox = off)");
 }
 
 test "report_holds_no_secret" {
