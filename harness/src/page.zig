@@ -1428,6 +1428,75 @@ pub fn render(gpa: Allocator, io: Io, arena: Allocator, browser: []const u8, url
     return try arena.dupe(u8, col.buf.items);
 }
 
+/// Prints the HTML file `html_path` (harness's own page) to `pdf_path`
+/// with the headless browser: a throwaway profile, every host lookup
+/// refused (nothing loads from anywhere), no header or footer.
+/// error.Stopped, error.Timeout, or error.BrowserFailed when no PDF came.
+pub fn printPdf(gpa: Allocator, io: Io, arena: Allocator, browser: []const u8, html_path: []const u8, pdf_path: []const u8, tmp_root: []const u8, stop: *std.atomic.Value(bool), timeout_ms: u32, benv: BrowserEnv) !void {
+    _ = gpa;
+    const profile = try newProfile(io, arena, tmp_root, "harness-browser-");
+    defer removeProfile(io, profile);
+    try prepareProfile(io, arena, profile);
+    var url: std.ArrayList(u8) = .empty;
+    try url.appendSlice(arena, if (is_windows) "file:///" else "file://");
+    for (html_path) |ch| switch (ch) {
+        '\\' => try url.append(arena, '/'),
+        ' ', '#', '?', '%' => try url.print(arena, "%{X:0>2}", .{ch}),
+        else => try url.append(arena, ch),
+    };
+    var argv: std.ArrayList([]const u8) = .empty;
+    try argv.append(arena, browser);
+    try argv.appendSlice(arena, &browser_flags);
+    try argv.appendSlice(arena, &.{
+        try std.fmt.allocPrint(arena, "--user-data-dir={s}", .{profile}),
+        "--host-resolver-rules=MAP * ~NOTFOUND",
+        "--no-pdf-header-footer",
+        try std.fmt.allocPrint(arena, "--print-to-pdf={s}", .{pdf_path}),
+        url.items,
+    });
+    var vars = try benv.map(arena);
+    var job = proc.Job.create();
+    defer job.close();
+    var child = try std.process.spawn(io, .{
+        .argv = argv.items,
+        .environ_map = &vars,
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+        .pgid = if (is_windows) null else 0,
+        .start_suspended = is_windows,
+        .create_no_window = true,
+    });
+    job.adopt(&child);
+    var watch: Watch = .{
+        .io = io,
+        .id = child.id.?,
+        .job = &job,
+        .stop = stop,
+        .deadline_ns = Io.Clock.awake.now(io).nanoseconds + @as(i128, timeout_ms) * std.time.ns_per_ms,
+    };
+    const th_watch = try std.Thread.spawn(.{}, Watch.run, .{&watch});
+    if (is_windows) {
+        _ = child.wait(io) catch null;
+        watch.done.store(true, .release);
+        th_watch.join();
+        job.kill(null);
+    } else {
+        waitExited(watch.id);
+        watch.done.store(true, .release);
+        th_watch.join();
+        watch.killGroup();
+        _ = child.wait(io) catch null;
+        watch.reaped.store(true, .release);
+    }
+    if (watch.reason) |r| return switch (r) {
+        .stopped => error.Stopped,
+        else => error.Timeout,
+    };
+    const st = Io.Dir.cwd().statFile(io, pdf_path, .{}) catch return error.BrowserFailed;
+    if (st.size == 0) return error.BrowserFailed;
+}
+
 /// The browser's helpers may still be writing as they die: a few tries.
 fn removeProfile(io: Io, path: []const u8) void {
     var tries: u32 = 0;

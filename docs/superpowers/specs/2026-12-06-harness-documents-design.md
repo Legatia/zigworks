@@ -193,6 +193,15 @@ rule or grant allows them; `pdf_form` is a read.
 | `pdf_fill {path, values, out}` | Writes a filled copy; returns its path, SHA-256, what was set, the required fields still empty and where the owner signs. |
 | `packet {name, to, letter, forms, checklist, sign}` | A folder with the cover letter and checklist as PDF and the forms, in order, with a list of SHA-256s. |
 
+- **Call: the server is always there, with no switch; a server named
+  `documents` in mcp.ini keeps the name.** Why: its tools ask before they
+  write, and a switch would be one more step before a form can be filled.
+  Cost if wrong: three more tools in every run's list (`pdf_form`'s
+  description says what the others need); tests that count mcp.ini's
+  servers count around it.
+- **Call: `pdf_fill` reads the form again in the same call rather than
+  trusting the model's copy of `pdf_form`'s list.** Cost: none known.
+
 ### Reading the form
 
 - Pure Zig (`pdf.zig`): the xref table or xref streams with their `/Prev`

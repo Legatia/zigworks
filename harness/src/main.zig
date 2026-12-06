@@ -1298,7 +1298,7 @@ const TgChan = struct {
 /// One update from Telegram: a message (text, or a voice note) or a press.
 fn takeUpdate(c: *Core, tc: *TgChan, u: telegram.Update) void {
     switch (u) {
-        .message => |m| if (m.text.len > 0 or m.voice != null) c.handleIncoming(.{
+        .message => |m| if (m.text.len > 0 or m.voice != null or m.file != null) c.handleIncoming(.{
             .from = m.from_id,
             .chat = m.chat_id,
             .chat_type = m.chat_type,
@@ -1307,6 +1307,7 @@ fn takeUpdate(c: *Core, tc: *TgChan, u: telegram.Update) void {
             .text = m.text,
             .reply_to = m.reply_to,
             .voice = m.voice,
+            .file = m.file,
             .forwarded = m.forwarded,
         }) catch |e| complain("handling a message: {s}", .{@errorName(e)}),
         .callback => |cb| {
@@ -3929,6 +3930,8 @@ test {
     _ = @import("hermes_import.zig");
     _ = @import("targz.zig");
     _ = @import("skill_cmd.zig");
+    _ = @import("pdf.zig");
+    _ = @import("documents.zig");
 }
 
 test "harness_people_takes_list_show_and_import" {

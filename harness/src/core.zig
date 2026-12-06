@@ -67,6 +67,8 @@ const speech = @import("speech.zig");
 const voiceagent = @import("voiceagent.zig");
 const aloud = @import("aloud.zig");
 const here_mod = @import("here.zig");
+const documents = @import("documents.zig");
+const telegram_mod = @import("telegram.zig");
 const oauth_mod = @import("oauth.zig");
 const mcpserve = @import("mcpserve.zig");
 const butler = @import("butler.zig");
@@ -335,6 +337,8 @@ pub const Incoming = struct {
     reply_to: i64 = 0,
     /// A voice note or audio file it carries instead of text.
     voice: ?voice_mod.Note = null,
+    /// A photo or a file it carries; `text` is then its caption.
+    file: ?telegram_mod.Attached = null,
     /// The owner forwarded it: someone else's words (never a command).
     forwarded: bool = false,
 };
@@ -903,6 +907,9 @@ pub const Core = struct {
     here_queue: here_mod.Queue = .{},
     here_srv: ?*mcp.Server = null,
     here_taken: bool = false,
+    /// The documents server inside harness (documents.zig); null when
+    /// mcp.ini has a server of its name.
+    docs_srv: ?*mcp.Server = null,
     /// How a player finds the session's sound server (Linux; set by main).
     audio_vars: []const util.Var = &.{},
     mcp_tools: []const agent.McpTool = &.{},
@@ -1422,6 +1429,7 @@ pub const Core = struct {
         c.here_queue = .{};
         c.here_srv = null;
         c.here_taken = false;
+        c.docs_srv = null;
         c.told_settings_changed = false;
         c.pending_warning = null;
         c.exe_dir = "";
@@ -2436,6 +2444,11 @@ pub const Core = struct {
             try c.log.write(.chat, false, .{ .event = "dropped", .from = from_id, .why = "not the owner" });
             return;
         }
+        // files are taken in the owner's own chat only
+        if (!private_chat and m.file != null) {
+            try c.log.write(.chat, false, .{ .event = "dropped", .chat = m.chat, .why = "a file in a group" });
+            return;
+        }
         if (!private_chat) return c.groupMessage(m);
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
@@ -2445,6 +2458,8 @@ pub const Core = struct {
         };
         // after bedtime, the night's first message gets one gentle line
         if (m.voice != null or !std.mem.startsWith(u8, std.mem.trim(u8, text, " \t\r\n"), "/")) Bedtime.message(c, conv);
+        // a photo or a file: saved, then a turn about it (never a command)
+        if (m.file) |f| return c.fileIn(conv, m, f);
         // someone else's words the owner forwarded: never a command, a
         // phrase, a list's words or an answer; a turn marked `forwarded`
         if (m.forwarded and m.voice == null) {
@@ -2537,6 +2552,18 @@ pub const Core = struct {
         // in a group, only one the owner added is read
         var gbuf: [conversations.max_name]u8 = undefined;
         const group: ?[]const u8 = if (private_chat) null else c.groupAt(&gbuf, m.chat, m.thread) orelse return false;
+        // a member's file: files are the owner's for now, as voice notes are
+        if (m.file != null) {
+            const who_f: []const u8 = blk: {
+                c.members.mutex.lockUncancelable(c.io);
+                defer c.members.mutex.unlock(c.io);
+                const mb = c.members.byUser(m.from) orelse return false;
+                break :blk try a.dupe(u8, mb.name);
+            };
+            try c.log.write(.chat, false, .{ .event = "dropped", .member = who_f, .chat = m.chat, .why = "a member's file" });
+            if (group == null) c.memberSay(try c.memberChat(a, who_f, m.from), "I can only read typed messages from you for now; please write it.");
+            return true;
+        }
         // a member's voice note: voice notes are the owner's for now; in
         // their own chat a member is told plainly (in a group a voice note
         // is not addressed to the bot); nothing is transcribed or run
@@ -6146,6 +6173,7 @@ pub const Core = struct {
                 .browser = c.browser,
                 .browser_seconds = c.cfg.browser.seconds,
                 .media = c.media,
+                .docs = c.docsSettings(),
                 .tmp_root = c.paths.state,
             },
             .limits = c.cfg.limits,
@@ -6387,6 +6415,8 @@ pub const Core = struct {
         defer c.subscribeResources();
         // this computer's own speaker, after mcp.ini's
         defer c.addHere();
+        // the documents server, after mcp.ini's (deferred last: runs first)
+        defer c.addDocuments();
         c.mcp_arena = .init(c.gpa);
         c.mcp_tools = &.{};
         c.mcp_note = "";
@@ -6572,6 +6602,93 @@ pub const Core = struct {
         c.mcp_note = std.fmt.allocPrint(a, "{s}{s} ({d} tools)\n", .{ c.mcp_note, here_mod.name, offer.tools.len }) catch c.mcp_note;
         c.here_srv = srv;
         c.log.write(.config, false, .{ .event = "mcp started", .server = here_mod.name, .tools = offer.tools.len, .notes = "this computer's sound output" }) catch {};
+    }
+
+    // ---- documents (documents.zig) ----
+
+    /// `[documents]` as the tools use it.
+    fn docsSettings(c: *const Core) documents.Settings {
+        const d = c.cfg.documents;
+        return .{ .dir = d.dir, .max_bytes = @as(u64, d.max_mb) << 20, .turn_bytes = @as(u64, d.turn_mb) << 20, .pdftotext = d.pdftotext, .path_var = c.path_var };
+    }
+
+    /// The documents server inside harness, named `documents`: a PDF
+    /// form's fields, a filled copy, a printable packet. Added after
+    /// mcp.ini's servers; a server of that name in mcp.ini keeps it.
+    fn addDocuments(c: *Core) void {
+        c.docs_srv = null;
+        const a = c.mcp_arena.allocator();
+        if (c.hasMcpName(documents.server_name)) {
+            c.mcp_note = std.fmt.allocPrint(a, "{s}documents: off, mcp.ini has a server named documents\n", .{c.mcp_note}) catch c.mcp_note;
+            return;
+        }
+        const srv = mcp.Server.startInside(c.gpa, c.io, documents.server_name, &documents.tool_list, .{ .ctx = c, .call = docsCall }) catch return;
+        // pdf_form is a read; filling and packing are asked
+        const offer = agent.mcpTools(a, srv, .{ .name = documents.server_name, .command = "", .secrets = &.{}, .money = &.{}, .reads = .hints }, c.cfg.money, c.mcp_tools) catch agent.Offer{ .tools = &.{}, .refused = "out of memory" };
+        const all = a.alloc(agent.McpTool, c.mcp_tools.len + offer.tools.len) catch null;
+        if (offer.refused != null or all == null) {
+            srv.deinit();
+            return;
+        }
+        {
+            c.mcp_mutex.lockUncancelable(c.io);
+            defer c.mcp_mutex.unlock(c.io);
+            c.mcp_servers.append(c.gpa, srv) catch {
+                srv.deinit();
+                return;
+            };
+        }
+        @memcpy(all.?[0..c.mcp_tools.len], c.mcp_tools);
+        @memcpy(all.?[c.mcp_tools.len..], offer.tools);
+        c.mcp_tools = all.?;
+        c.docs_srv = srv;
+    }
+
+    /// A call of the documents server: what it works with as the
+    /// settings are now (copied: a /reload meanwhile frees them).
+    fn docsCall(ctx: *anyopaque, a: std.mem.Allocator, tool: []const u8, args_json: []const u8, stop: *std.atomic.Value(bool), timeout_ms: u32) anyerror!mcp.Result {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        var st = c.docsSettings();
+        st.dir = try a.dupe(u8, st.dir);
+        st.pdftotext = try a.dupe(u8, st.pdftotext);
+        const env: documents.Env = .{
+            .gpa = c.gpa,
+            .io = c.io,
+            .workspace = c.workspace,
+            .settings = st,
+            .browser = try a.dupe(u8, c.browser),
+            .tmp_root = c.paths.state,
+            .benv = .{ .path = c.path_var, .home = c.home_var, .system = c.system_vars },
+            .now_s = c.now(),
+        };
+        return documents.call(env, a, tool, args_json, stop, timeout_ms);
+    }
+
+    /// A photo or a file the owner sent in their chat or a topic of it:
+    /// saved in the workspace's received folder with its SHA-256, then a
+    /// turn on a line saying where it is (never a command; a forwarded one
+    /// is someone else's).
+    fn fileIn(c: *Core, conv: []const u8, m: Incoming, file: telegram_mod.Attached) !void {
+        c.touch(conv);
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const private = c.convPrivate(conv);
+        const ch = c.chan orelse return c.sayIn(conv, "Files can't be fetched here.");
+        const fetch = ch.file orelse return c.sayIn(conv, "Files can't be fetched here.");
+        if (file.size > documents.received_max) return c.sayIn(conv, too_large_note);
+        const data = fetch(ch.ctx, a, file.file_id, documents.received_max) catch |e| {
+            c.log.write(.chat, private, .{ .event = "document not received", .why = @errorName(e) }) catch {};
+            return c.sayIn(conv, if (e == error.TooLarge) too_large_note else try std.fmt.allocPrint(a, "The file could not be fetched from Telegram ({s}); send it again.", .{@errorName(e)}));
+        };
+        const name = if (file.name.len > 0) file.name else if (file.kind == .photo) "photo.jpg" else "file";
+        const sv = documents.saveReceived(a, c.io, c.workspace, c.docsSettings(), name, data, "telegram", c.now()) catch |e| {
+            c.log.write(.chat, private, .{ .event = "document not received", .why = @errorName(e) }) catch {};
+            return c.sayIn(conv, try std.fmt.allocPrint(a, "The file could not be saved in the workspace ({s}).", .{@errorName(e)}));
+        };
+        c.log.write(.chat, private, .{ .event = "document received", .from = "telegram", .path = sv.rel, .bytes = sv.bytes, .sha256 = &sv.sha256, .forwarded = m.forwarded }) catch {};
+        var abuf: [agents_name_max]u8 = undefined;
+        return c.queueItem(conv, c.convAgent(&abuf, conv), try documents.telegramText(a, sv, m.text, m.forwarded), null, null, m.forwarded);
     }
 
     /// Whether `srv` is this computer's speaker.
@@ -6795,6 +6912,7 @@ pub const Core = struct {
         c.mcp_warn = "";
         c.here_srv = null;
         c.here_taken = false;
+        c.docs_srv = null;
         c.mcp_arena.deinit();
     }
 
@@ -25283,6 +25401,16 @@ test "status_says_which_money_tools_have_no_amount_field" {
     try f.rec.waitFor("fake: echo has no amount field in mcp.ini");
 }
 
+/// The servers mcp.ini started (not the documents server inside harness).
+fn iniServers(c: *Core) usize {
+    var n: usize = 0;
+    for (c.mcp_servers.items) |srv| {
+        if (c.docs_srv != null and srv == c.docs_srv.?) continue;
+        n += 1;
+    }
+    return n;
+}
+
 test "a_cap_of_0_in_mcp_ini_is_an_error_and_none_lifts_the_cap" {
     var f: Fix = undefined;
     try f.init("[money]\nmax_per_day = 50\n", "", "");
@@ -25292,7 +25420,7 @@ test "a_cap_of_0_in_mcp_ini_is_an_error_and_none_lifts_the_cap" {
     const head = try std.fmt.allocPrint(a, "[fake]\ncommand = \"{s}\" --mcp\nmoney = echo\namount = amount\n", .{fake});
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "{s}max_per_day = 0\n", .{head}) });
     _ = try f.core.reload();
-    try t.expectEqual(0, f.core.mcp_servers.items.len);
+    try t.expectEqual(0, iniServers(f.core));
     // in the start notes and /status: the line, and what to write
     try t.expect(std.mem.startsWith(u8, f.core.mcp_warn, "line 5 has an error: max_per_day = 0 ("));
     try t.expect(std.mem.indexOf(u8, f.core.mcp_note, "mcp.ini line 5 has an error: max_per_day = 0 (") != null);
@@ -25302,7 +25430,7 @@ test "a_cap_of_0_in_mcp_ini_is_an_error_and_none_lifts_the_cap" {
     // none: started, and said
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "{s}max_per_day = none\n", .{head}) });
     _ = try f.core.reload();
-    try t.expectEqual(1, f.core.mcp_servers.items.len);
+    try t.expectEqual(1, iniServers(f.core));
     try t.expect(std.mem.indexOf(u8, f.core.mcp_warn, "fake: max_per_day = none: its money calls have no cap per day (config.ini's 50 does not apply)") != null);
     try f.core.handleText("/status");
     try f.rec.waitFor("config.ini's 50 does not apply");
@@ -25316,8 +25444,9 @@ test "a_server_whose_money_list_names_a_missing_tool_is_not_started" {
     const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[fake]\ncommand = \"{s}\" --mcp\nmoney = echo, place_order\namount = amount\n", .{fake}) });
     _ = try f.core.reload();
-    try t.expectEqual(0, f.core.mcp_servers.items.len);
-    try t.expectEqual(0, f.core.mcp_tools.len);
+    try t.expectEqual(0, iniServers(f.core));
+    // only the documents server's, inside harness
+    for (f.core.mcp_tools) |m| try t.expect(m.server == f.core.docs_srv.?);
     try f.core.handleText("/status");
     try f.rec.waitFor("fake: not started: money = names \"place_order\", which is not one of its tools");
 }
@@ -25331,7 +25460,7 @@ test "a_server_whose_env_holds_a_stored_secret_is_not_started" {
     const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[fake]\ncommand = \"{s}\" --mcp\nenv = FAKE_PLAIN={s}\n", .{ fake, key }) });
     _ = try f.core.reload();
-    try t.expectEqual(0, f.core.mcp_servers.items.len);
+    try t.expectEqual(0, iniServers(f.core));
     try t.expect(std.mem.indexOf(u8, f.core.mcp_note, "fake: env FAKE_PLAIN holds a stored secret; give it with secret = FAKE_PLAIN:NAME") != null);
     try t.expect(std.mem.indexOf(u8, f.core.mcp_note, key) == null);
 }
@@ -29823,6 +29952,33 @@ test "a_voice_note_is_shown_quoted_then_answered" {
     }
     try t.expect(std.mem.indexOf(u8, lt, "OggS-test-audio") == null);
     try t.expect(std.mem.indexOf(u8, lt, "gsk-voice-test-key-1") == null);
+}
+
+test "a_file_the_owner_sends_is_saved_with_its_sha256_and_starts_a_turn" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    f.rec.audio = "%PDF-1.4 a letter";
+    try f.e.script(1, model.textReply("It is a letter."));
+    try f.core.startWorker();
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "/new please file it", .file = .{ .kind = .document, .file_id = "BQAC", .name = "../Transfer Form.pdf", .size = 17 } });
+    try f.rec.waitFor("It is a letter.");
+    try t.expectEqual(1, f.rec.fetched);
+    // the turn: where it is, its hash, and the caption as the owner's words, never a command
+    const req = try f.e.request(1);
+    const sha = documents.sha256Hex("%PDF-1.4 a letter");
+    try t.expect(std.mem.indexOf(u8, req, "[The owner sent a file: documents/received/") != null);
+    try t.expect(std.mem.indexOf(u8, req, "-Transfer_Form.pdf (PDF, 17 bytes, sha256 ") != null);
+    try t.expect(std.mem.indexOf(u8, req, &sha) != null);
+    try t.expect(std.mem.indexOf(u8, req, "Read it with read_file.]\\n/new please file it") != null);
+    // in the workspace, recorded
+    const index = try Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(a, &.{ f.core.workspace, "documents", "received", "received.jsonl" }), a, .unlimited);
+    try t.expect(std.mem.indexOf(u8, index, "\"from\":\"telegram\"") != null);
+    try t.expect(std.mem.indexOf(u8, index, &sha) != null);
+    const lt = try logText(&f);
+    try t.expect(std.mem.indexOf(u8, lt, "\"event\":\"document received\"") != null);
+    try t.expect(std.mem.indexOf(u8, lt, "%PDF-1.4 a letter") == null);
 }
 
 test "a_voice_note_over_two_minutes_or_without_voice_set_is_refused_plainly" {
@@ -44099,6 +44255,8 @@ test "reads_only_holds_helpers_and_workers_to_a_servers_reads_and_reach_says_who
     const narrowed: Core.JobClient = .{ .n = 9, .attempt = 1, .def = wide, .by = "owner", .from = "main", .conversation = "main", .private = false, .stop = &stop, .narrow = &.{"fake/fail"} };
     var seen: usize = 0;
     for (f.core.mcp_tools) |mt| {
+        // the documents server inside harness is not mcp.ini's
+        if (f.core.docs_srv != null and mt.server == f.core.docs_srv.?) continue;
         seen += 1;
         try t.expectEqual(std.mem.eql(u8, mt.tool, "echo"), Core.workerOffered(&under_boss, mt));
         try t.expectEqual(std.mem.eql(u8, mt.tool, "fail"), Core.workerOffered(&narrowed, mt));

@@ -677,7 +677,45 @@ pub const Tool = struct {
     /// no allow rule lifts the question, whatever mcp.ini lists.
     asks: bool = false,
 };
-pub const Result = struct { text: []const u8, is_error: bool };
+pub const Result = struct {
+    text: []const u8,
+    is_error: bool = false,
+    /// Outside text a server inside harness read for the call ("document
+    /// NAME"); a server elsewhere is marked by its name (outside.zig).
+    marks: []const []const u8 = &.{},
+    /// Files the result carries (embedded resources with a `blob`):
+    /// harness saves them in the workspace, never in the text.
+    blobs: []const Blob = &.{},
+};
+
+/// A file an MCP result carries.
+pub const Blob = struct {
+    /// The resource's name: the end of its uri.
+    name: []const u8,
+    mime: []const u8,
+    /// The bytes, decoded.
+    data: []const u8,
+};
+
+/// Most a file in a result may be, decoded.
+pub const blob_max = 12 << 20;
+
+/// An embedded resource's file (`resource.blob`, base64), named by the end
+/// of its uri; null for a text resource, or one that doesn't decode or is
+/// over `blob_max`.
+fn blobOf(arena: std.mem.Allocator, item: jv.Value) ?Blob {
+    const res = jv.get(item, "resource") orelse return null;
+    const b64 = jv.str(jv.get(res, "blob")) orelse return null;
+    const dec = std.base64.standard.Decoder;
+    const n = dec.calcSizeForSlice(b64) catch return null;
+    if (n > blob_max) return null;
+    const data = arena.alloc(u8, n) catch return null;
+    dec.decode(data, b64) catch return null;
+    const uri = jv.str(jv.get(res, "uri")) orelse "";
+    var name = uri;
+    if (std.mem.lastIndexOfAny(u8, name, "/:")) |i| name = name[i + 1 ..];
+    return .{ .name = if (name.len > 0) name else "file", .mime = jv.str(jv.get(res, "mimeType")) orelse "application/octet-stream", .data = data };
+}
 
 /// The end of a server's stderr, for saying why it failed to start.
 pub const Diag = struct {
@@ -1008,7 +1046,7 @@ pub const Server = struct {
         if (args != .object) return error.BadInput;
         if (s.inside) |x| {
             const res = try x.call(x.ctx, arena, tool, args_json, stop, timeout_ms);
-            return .{ .text = cap(arena, res.text, max_bytes), .is_error = res.is_error };
+            return .{ .text = cap(arena, res.text, max_bytes), .is_error = res.is_error, .marks = res.marks };
         }
         var params: std.ArrayList(u8) = .empty;
         try params.appendSlice(arena, "{\"name\":");
@@ -1030,13 +1068,21 @@ pub const Server = struct {
         }
         const result = jv.get(v, "result") orelse return error.BadResponse;
         var out: std.ArrayList(u8) = .empty;
+        var blobs: std.ArrayList(Blob) = .empty;
         for (jv.arr(jv.get(result, "content")) orelse &.{}) |item| {
             if (out.items.len > 0) try out.append(arena, '\n');
             const kind = jv.str(jv.get(item, "type")) orelse "unknown";
             if (std.mem.eql(u8, kind, "text")) {
                 try out.appendSlice(arena, jv.str(jv.get(item, "text")) orelse "");
             } else if (std.mem.eql(u8, kind, "resource")) {
-                try out.print(arena, "[resource {s}]", .{jv.str(jv.at(item, &.{ "resource", "uri" })) orelse ""});
+                const uri = jv.str(jv.at(item, &.{ "resource", "uri" })) orelse "";
+                if (blobOf(arena, item)) |b| {
+                    // saved by the caller; said there
+                    try blobs.append(arena, b);
+                    if (out.items.len > 0) out.items.len -= 1;
+                    continue;
+                }
+                try out.print(arena, "[resource {s}]", .{uri});
             } else if (std.mem.eql(u8, kind, "resource_link")) {
                 try out.print(arena, "[resource {s}]", .{jv.str(jv.get(item, "uri")) orelse ""});
             } else {
@@ -1046,7 +1092,7 @@ pub const Server = struct {
         if (out.items.len == 0) {
             if (jv.get(result, "structuredContent")) |sc| try out.appendSlice(arena, try std.json.Stringify.valueAlloc(arena, sc, .{}));
         }
-        return .{ .text = cap(arena, try s.masked(arena, out.items), max_bytes), .is_error = jv.boolean(jv.get(result, "isError")) orelse false };
+        return .{ .text = cap(arena, try s.masked(arena, out.items), max_bytes), .is_error = jv.boolean(jv.get(result, "isError")) orelse false, .blobs = blobs.items };
     }
 
     /// Takes `call_mutex` by `deadline`: a call waiting for another to end
@@ -1895,6 +1941,13 @@ test "call_returns_text_and_errors_and_skips_notifications" {
     // the server's ping request (sent with a notification before the tool list) was answered
     try t.expectEqualStrings("yes", (try f.call(s, "echo", "{\"text\":\"pinged\"}", 5000)).text);
     try t.expectEqualStrings("one\n[image]\n[resource file:///x.txt]\ntwo", (try f.call(s, "echo", "{\"text\":\"mixed\"}", 5000)).text);
+    // a file in the result comes apart from its text, decoded
+    const withfile = try f.call(s, "echo", "{\"text\":\"blob\"}", 5000);
+    try t.expectEqualStrings("Attachment 1 of mail 7: umowa.pdf", withfile.text);
+    try t.expectEqual(1, withfile.blobs.len);
+    try t.expectEqualStrings("umowa.pdf", withfile.blobs[0].name);
+    try t.expectEqualStrings("application/pdf", withfile.blobs[0].mime);
+    try t.expectEqualStrings("%PDF-1.4 hi", withfile.blobs[0].data);
     const capped = try s.call(f.a(), "echo", "{\"text\":\"0123456789\"}", &f.stop, 5000, 4);
     try t.expect(std.mem.startsWith(u8, capped.text, "0123\n[output cut at 4 bytes of 10]"));
     try t.expectError(error.BadInput, f.call(s, "echo", "not json", 5000));
