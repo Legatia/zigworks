@@ -65,8 +65,8 @@ pub const ServerConfig = struct {
     secrets: []const EnvSecret,
     /// `money = a, b`: tools that move money.
     money: []const []const u8,
-    /// `amount =`: where the money tools' inputs hold their amounts (the
-    /// reorder writes an order's total there).
+    /// `amount =`: where the money tools' inputs hold their amounts (a
+    /// skipped call is offered as Make this payment only with one).
     amount: Amount = .unset,
     /// Keys of before that are read past (`max_per_call`, `max_per_day`,
     /// `budget_per_day`, `budget_per_month`): money tools are asked every

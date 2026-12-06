@@ -373,9 +373,6 @@ pub const Config = struct {
         /// Minutes before a flight to be at the airport (the leave-by
         /// comes this much earlier, and the way there before it).
         airport: u32 = 120,
-        /// A flight-status MCP server's tool, SERVER/TOOL; "": none (no
-        /// status is ever claimed).
-        flight_status: []const u8 = "",
     };
 };
 
@@ -465,6 +462,7 @@ const retired = [_]struct { section: []const u8, key: []const u8, why: []const u
     .{ .section = "memory", .key = "keeper_bytes", .why = memory_why },
     .{ .section = "memory", .key = "keeper_asks", .why = memory_why },
     .{ .section = "butler", .key = "evening", .why = "the evening is a workflow now: triggers.ini [evening-at]" },
+    .{ .section = "butler", .key = "flight_status", .why = "no flight-status server exists; ask me and I'll read the airline's page" },
 };
 
 /// What a line names when it is a setting harness no longer reads, and
@@ -1088,7 +1086,7 @@ fn setField(sec: anytype, l: Line) Error!void {
                 const x = std.fmt.parseInt(u32, l.value, 10) catch return error.BadConfig;
                 if (x < 10 or x > 28) return error.BadConfig;
                 @field(sec.*, fname) = x;
-            } else if (comptime T == Config.Butler and (std.mem.eql(u8, fname, "maps") or std.mem.eql(u8, fname, "flight_status"))) {
+            } else if (comptime T == Config.Butler and std.mem.eql(u8, fname, "maps")) {
                 // SERVER/TOOL
                 const slash = std.mem.indexOfScalar(u8, l.value, '/') orelse return error.BadConfig;
                 if (slash == 0 or slash + 1 == l.value.len or std.mem.indexOfAny(u8, l.value, " \t") != null) return error.BadConfig;
@@ -1443,7 +1441,6 @@ pub const defaults_ini =
     \\; away_temp = 17                    ; the heating while you're away (asked once), °C
     \\; home_temp = 21                    ; the heating to come home to, °C
     \\; airport = 2h                      ; how long before a flight to be at the airport
-    \\; flight_status = flights/flight_status ; a flight-status MCP server's tool; none: no status is claimed
     \\
     \\[voice_agent]                       ; Home Assistant's voice assistant answered by harness (README: Home Assistant's voice)
     \\; listen = 192.168.1.20:8765         ; for Home Assistant on another machine: this one's LAN address (default: this machine only)
@@ -2171,6 +2168,7 @@ test "a_retired_setting_says_its_own_reason" {
     const a = arena.allocator();
     try t.expectEqualStrings("the evening is a workflow now: triggers.ini [evening-at]", removedSetting("butler", "evening").?.why);
     try t.expectEqualStrings("[money]", removedSetting("money", "anything").?.name);
+    try t.expectEqualStrings("[butler] flight_status", removedSetting("butler", "flight_status").?.name);
     try t.expect(removedSetting("butler", "bedtime") == null);
     // each reason once, in the order the settings come
     const c = try parse(a, "[butler]\nevening = 21:00\n[memory]\nauto = off\n[route]\nhide = x\n[money]\nscheduled = on\n");
@@ -2337,22 +2335,30 @@ test "butler_away_and_travel_read" {
     defer arena.deinit();
     const a = arena.allocator();
     // away after 12 hours out, 17 °C while away, 21 °C to come home to, at
-    // the airport 2 hours before a flight; no flight status unless set
+    // the airport 2 hours before a flight
     const d = (try parse(a, "")).butler;
     try t.expectEqual(@as(u32, 12 * 60), d.away_after);
     try t.expectEqual(@as(u32, 17), d.away_temp);
     try t.expectEqual(@as(u32, 21), d.home_temp);
     try t.expectEqual(@as(u32, 120), d.airport);
-    try t.expectEqualStrings("", d.flight_status);
-    for ([_][]const u8{ "; away_after = 12h", "; away_temp = 17", "; home_temp = 21", "; airport = 2h", "; flight_status = flights/flight_status" }) |line| try t.expect(std.mem.indexOf(u8, defaults_ini, line) != null);
-    const c = (try parse(a, "[butler]\naway_after = 8h\naway_temp = 16\nhome_temp = 22\nairport = 1h30m\nflight_status = flights/status\n")).butler;
+    for ([_][]const u8{ "; away_after = 12h", "; away_temp = 17", "; home_temp = 21", "; airport = 2h" }) |line| try t.expect(std.mem.indexOf(u8, defaults_ini, line) != null);
+    try t.expect(std.mem.indexOf(u8, defaults_ini, "flight_status") == null);
+    const full = try parse(a, "[butler]\naway_after = 8h\naway_temp = 16\nhome_temp = 22\nairport = 1h30m\nflight_status = flights/status\n");
+    const c = full.butler;
     try t.expectEqual(@as(u32, 8 * 60), c.away_after);
     try t.expectEqual(@as(u32, 16), c.away_temp);
     try t.expectEqual(@as(u32, 22), c.home_temp);
     try t.expectEqual(@as(u32, 90), c.airport);
-    try t.expectEqualStrings("flights/status", c.flight_status);
-    for ([_][]const u8{ "away_after = soon", "away_temp = 40", "home_temp = 3", "airport = 0m", "flight_status = status" }) |v| {
+    for ([_][]const u8{ "away_after = soon", "away_temp = 40", "home_temp = 3", "airport = 0m" }) |v| {
         try t.expectError(error.BadConfig, parse(a, try std.fmt.allocPrint(a, "[butler]\n{s}\n", .{v})));
+    }
+    // flight status is no longer followed: its key of before is read past,
+    // whatever it says (a value without "/" too), and named with its reason
+    try t.expectEqualStrings("config.ini: [butler] flight_status is no longer used and can be removed (no flight-status server exists; ask me and I'll read the airline's page).", unusedNote(a, &full));
+    for ([_][]const u8{ "flights/status", "status", "", "off" }) |v| {
+        const old = try parse(a, try std.fmt.allocPrint(a, "[butler]\nflight_status = {s}\nflight_status = x/y\n", .{v}));
+        try t.expectEqual(1, old.unused.len);
+        try t.expectEqualStrings("[butler] flight_status", old.unused[0]);
     }
 }
 

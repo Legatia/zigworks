@@ -261,10 +261,10 @@ pub fn showText(a: Allocator, name: []const u8, list: []const []const u8) ![]con
     return std.fmt.allocPrint(a, "{s} ({d}): {s}.", .{ try title(a, name), list.len, try std.mem.join(a, ", ", list) });
 }
 
-// ---- state/errands: shops, weekly posts, what was said, open orders ----
+// ---- state/errands: weekly posts, what was said (and reorders of before) ----
 
-/// A shop the owner set up (`/setup reorder`): its MCP server, its quote
-/// and order tools, the list it orders from, when.
+/// A shop a harness of before ordered from (`/setup reorder`, no longer
+/// built in): read and written back as it is, never used.
 pub const Shop = struct {
     shop: []const u8 = "",
     quote: []const u8 = "",
@@ -286,8 +286,9 @@ pub const Post = struct { list: []const u8 = "", day: i8 = 0, at: i32 = 0 };
 /// Something said once (a key), and when.
 pub const Said = struct { key: []const u8 = "", at: i64 = 0 };
 
-/// An order proposed, waiting for the owner's tap on item `item`: the
-/// exact call it makes (`arg`, "SERVER/TOOL {input}" as the gate reads it).
+/// An order a harness of before proposed for the owner's tap on item
+/// `item`, with the exact call it would make (`arg`): read and written
+/// back as it is, never made (reorders are no longer built in).
 pub const Order = struct {
     item: u64 = 0,
     shop: []const u8 = "",
@@ -312,10 +313,15 @@ pub fn parseState(a: Allocator, text: []const u8) !State {
     return std.json.parseFromSliceLeaky(State, a, t0, .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
 }
 
-/// `st` as written, what was said over 14 days before `now_s` left out.
+/// The key of `said` that main was told the reorders of before are no
+/// longer made: kept for good, so it is said once.
+pub const parked_reorders = "parked reorders";
+
+/// `st` as written, what was said over 14 days before `now_s` left out
+/// (but `parked_reorders`).
 pub fn stateText(a: Allocator, st: State, now_s: i64) ![]const u8 {
     var said: std.ArrayList(Said) = .empty;
-    for (st.said) |x| if (now_s - x.at < 14 * 86400) try said.append(a, x);
+    for (st.said) |x| if (now_s - x.at < 14 * 86400 or std.mem.eql(u8, x.key, parked_reorders)) try said.append(a, x);
     var kept = st;
     kept.said = said.items;
     return std.json.Stringify.valueAlloc(a, kept, .{});
@@ -369,113 +375,20 @@ pub fn weeklyDue(w: Weekly, day: i64, minute: i64) bool {
 const shop_words = [_][]const u8{ "shop", "shopping", "groceries", "grocery", "supermarket", "market", "zakupy", "sklep", "biedronka", "lidl", "auchan", "carrefour", "kaufland" };
 
 /// The list an event titled `title` is a shop for: the one its title
-/// names (a list's or a shop's name; a shop's list is its own), else the
-/// default when the title has a shop word; null: not a shop.
-pub fn shopEvent(a: Allocator, title_text: []const u8, known: []const []const u8, shops: []const []const u8) ?[]const u8 {
+/// names (a list's name), else the default when the title has a shop
+/// word; null: not a shop.
+pub fn shopEvent(a: Allocator, title_text: []const u8, known: []const []const u8) ?[]const u8 {
     const low = a.dupe(u8, title_text) catch return null;
     for (low) |*ch| ch.* = std.ascii.toLower(ch.*);
     var it = std.mem.tokenizeAny(u8, low, " \t,.:;!?()-/");
     var shop = false;
     while (it.next()) |w| {
         for (known) |k| if (!std.mem.eql(u8, k, default_list) and std.mem.eql(u8, w, k)) return k;
-        for (shops) |s| if (std.mem.eql(u8, w, s)) {
-            shop = true;
-        };
         for (shop_words) |s| if (std.mem.eql(u8, w, s)) {
             shop = true;
         };
     }
     return if (shop) default_list else null;
-}
-
-// ---- a shop's quote and order ----
-
-/// What a shop's quote tool answers (JSON): each item's product and price,
-/// the total, what it hasn't got, the delivery.
-pub const Quote = struct {
-    total: f64 = 0,
-    currency: []const u8 = "",
-    lines: []const Line = &.{},
-    missing: []const []const u8 = &.{},
-    delivery: []const u8 = "",
-
-    pub const Line = struct { item: []const u8 = "", product: []const u8 = "", price: ?f64 = null };
-};
-
-/// The quote tool's answer: its JSON object (text around it ignored).
-pub fn parseQuote(a: Allocator, text: []const u8) !Quote {
-    const from = std.mem.indexOfScalar(u8, text, '{') orelse return error.NotAQuote;
-    const to = std.mem.lastIndexOfScalar(u8, text, '}') orelse return error.NotAQuote;
-    if (to < from) return error.NotAQuote;
-    const q = std.json.parseFromSliceLeaky(Quote, a, text[from .. to + 1], .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch return error.NotAQuote;
-    if (!(q.total >= 0) or std.math.isInf(q.total)) return error.NotAQuote;
-    return q;
-}
-
-/// "64.20 PLN" ("64.20" with no currency).
-pub fn amountText(a: Allocator, x: f64, currency: []const u8) ![]const u8 {
-    if (currency.len == 0) return std.fmt.allocPrint(a, "{d:.2}", .{x});
-    return std.fmt.allocPrint(a, "{d:.2} {s}", .{ x, currency });
-}
-
-/// What an order takes from `list`: the items the quote priced (as the
-/// list has them), and those it didn't.
-pub const Plan = struct { order: []const []const u8, lines: []const Quote.Line, missing: []const []const u8 };
-
-pub fn planOrder(a: Allocator, q: Quote, list: []const []const u8) !Plan {
-    var order: std.ArrayList([]const u8) = .empty;
-    var lines: std.ArrayList(Quote.Line) = .empty;
-    var missing: std.ArrayList([]const u8) = .empty;
-    for (list) |item| {
-        const line = for (q.lines) |l| {
-            if (std.ascii.eqlIgnoreCase(l.item, item)) break l;
-        } else null;
-        if (line) |l| {
-            try order.append(a, item);
-            try lines.append(a, l);
-        } else try missing.append(a, item);
-    }
-    return .{ .order = order.items, .lines = lines.items, .missing = missing.items };
-}
-
-/// The quote tool's input: `{"items":[…]}`.
-pub fn quoteInput(a: Allocator, items: []const []const u8) ![]const u8 {
-    return std.json.Stringify.valueAlloc(a, .{ .items = items }, .{});
-}
-
-/// The order tool's input: the items and, in `field`, the total (a
-/// ceiling the shop holds to, and what the money caps check).
-pub fn orderInput(a: Allocator, items: []const []const u8, field: []const u8, total: f64) ![]const u8 {
-    var o: std.ArrayList(u8) = .empty;
-    try o.appendSlice(a, "{\"items\":");
-    try o.appendSlice(a, try std.json.Stringify.valueAlloc(a, items, .{}));
-    try o.append(a, ',');
-    try util.jsonString(&o, a, field);
-    try o.print(a, ":{d:.2}}}", .{total});
-    return o.items;
-}
-
-/// The whole order, as the owner is asked: the shop, the total and the
-/// delivery, a line per item, and what wasn't found.
-pub fn proposal(a: Allocator, shop: []const u8, q: Quote, plan: Plan) ![]const u8 {
-    var o: std.ArrayList(u8) = .empty;
-    try o.print(a, "Order from {s}: {s}", .{ try title(a, shop), try amountText(a, q.total, q.currency) });
-    if (q.delivery.len > 0) try o.print(a, ", delivery {s}", .{util.cut(q.delivery, 80)});
-    try o.append(a, '.');
-    for (plan.order, plan.lines) |item, l| {
-        try o.print(a, "\n- {s}", .{item});
-        const product = util.cut(std.mem.trim(u8, l.product, " \t\r\n"), 80);
-        if (product.len > 0 and !std.ascii.eqlIgnoreCase(product, item)) try o.print(a, ": {s}", .{product});
-        if (l.price) |p| try o.print(a, ", {d:.2}", .{p});
-    }
-    if (plan.missing.len > 0) try o.print(a, "\nNot found: {s} (stays on the list).", .{try andList(a, plan.missing)});
-    return o.items;
-}
-
-/// Whether a tool's name says it prices a basket.
-pub fn quoteName(tool: []const u8) bool {
-    for ([_][]const u8{ "quote", "price", "basket", "cart" }) |w| if (std.ascii.findIgnoreCase(tool, w) != null) return true;
-    return false;
 }
 
 // ---- tests ----
@@ -569,12 +482,13 @@ test "a_shop_in_the_calendar" {
     defer arena.deinit();
     const a = arena.allocator();
     const known = [_][]const u8{ "shopping", "hardware" };
-    try t.expectEqualStrings("shopping", shopEvent(a, "Groceries", &known, &.{}).?);
-    try t.expectEqualStrings("shopping", shopEvent(a, "Zakupy w Lidl", &known, &.{}).?);
-    try t.expectEqualStrings("shopping", shopEvent(a, "Frisco delivery", &known, &.{"frisco"}).?);
-    try t.expectEqualStrings("hardware", shopEvent(a, "Hardware store run", &known, &.{}).?);
-    try t.expect(shopEvent(a, "Dentist", &known, &.{}) == null);
-    try t.expect(shopEvent(a, "Workshop on Zig", &known, &.{}) == null);
+    try t.expectEqualStrings("shopping", shopEvent(a, "Groceries", &known).?);
+    try t.expectEqualStrings("shopping", shopEvent(a, "Zakupy w Lidl", &known).?);
+    try t.expectEqualStrings("hardware", shopEvent(a, "Hardware store run", &known).?);
+    try t.expect(shopEvent(a, "Dentist", &known) == null);
+    try t.expect(shopEvent(a, "Workshop on Zig", &known) == null);
+    // a shop of before's name alone is no shop now (reorders are no longer built in)
+    try t.expect(shopEvent(a, "Frisco delivery", &known) == null);
 }
 
 test "the_errands_file_round_trips" {
@@ -585,43 +499,26 @@ test "the_errands_file_round_trips" {
     const st: State = .{
         .shops = &.{.{ .shop = "frisco", .quote = "shop_quote", .order = "shop_order", .size = 8, .day = 5, .at = 540 }},
         .posts = &.{.{ .list = "shopping", .day = 5, .at = 540 }},
-        .said = &.{ .{ .key = "post shopping 1", .at = now - 86400 }, .{ .key = "old", .at = now - 15 * 86400 } },
+        .said = &.{ .{ .key = "post shopping 1", .at = now - 86400 }, .{ .key = "old", .at = now - 15 * 86400 }, .{ .key = parked_reorders, .at = now - 90 * 86400 } },
         .orders = &.{.{ .item = 12, .shop = "frisco", .arg = "frisco/shop_order {\"items\":[\"milk\"],\"total\":5}", .items = &.{"milk"}, .total = "5.00 PLN" }},
     };
     const text = try stateText(a, st, now);
     const back = try parseState(a, try std.mem.replaceOwned(u8, a, text, "\n", "\r\n"));
+    // the shops and orders of before (reorders are no longer built in) are
+    // written back as they were
     try t.expectEqual(1, back.shops.len);
     try t.expectEqualStrings("frisco", back.shops[0].shop);
+    try t.expectEqualStrings("shop_quote", back.shops[0].quote);
     try t.expectEqual(8, back.shops[0].size);
+    try t.expectEqual(5, back.shops[0].day);
     try t.expectEqual(1, back.posts.len);
-    // what was said over 14 days ago goes
-    try t.expectEqual(1, back.said.len);
+    // what was said over 14 days ago goes, but that the reorders were parked
+    try t.expectEqual(2, back.said.len);
     try t.expectEqualStrings("post shopping 1", back.said[0].key);
+    try t.expectEqualStrings(parked_reorders, back.said[1].key);
     try t.expectEqual(12, back.orders[0].item);
+    try t.expectEqualStrings("frisco/shop_order {\"items\":[\"milk\"],\"total\":5}", back.orders[0].arg);
     try t.expectEqualStrings("milk", back.orders[0].items[0]);
+    try t.expectEqualStrings("5.00 PLN", back.orders[0].total);
     try t.expectError(error.SyntaxError, parseState(a, "{not json"));
-}
-
-test "a_quote_reads_and_is_proposed_in_full" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const q = try parseQuote(a, "Priced:\n{\"total\": 64.2, \"currency\": \"PLN\", \"lines\": [{\"item\": \"Milk\", \"product\": \"Mleko 2% 1 l\", \"price\": 4.2}, {\"item\": \"coffee beans\", \"product\": \"Lavazza Oro 1 kg\", \"price\": 52}, {\"item\": \"eggs\", \"product\": \"eggs\", \"price\": 8}], \"missing\": [\"oat milk\"], \"delivery\": \"Sat 28 Nov, 10:00–12:00\", \"extra\": 1}");
-    const plan = try planOrder(a, q, &.{ "milk", "oat milk", "coffee beans", "eggs" });
-    try t.expectEqual(3, plan.order.len);
-    try t.expectEqualStrings("oat milk", plan.missing[0]);
-    try t.expectEqualStrings(
-        \\Order from Frisco: 64.20 PLN, delivery Sat 28 Nov, 10:00–12:00.
-        \\- milk: Mleko 2% 1 l, 4.20
-        \\- coffee beans: Lavazza Oro 1 kg, 52.00
-        \\- eggs, 8.00
-        \\Not found: oat milk (stays on the list).
-    , try proposal(a, "frisco", q, plan));
-    try t.expectEqualStrings("{\"items\":[\"milk\",\"coffee beans\",\"eggs\"],\"total\":64.20}", try orderInput(a, plan.order, "total", q.total));
-    try t.expectEqualStrings("{\"items\":[\"milk\",\"eggs\"]}", try quoteInput(a, &.{ "milk", "eggs" }));
-    try t.expectEqualStrings("64.20", try amountText(a, 64.2, ""));
-    try t.expectError(error.NotAQuote, parseQuote(a, "sorry, no"));
-    try t.expectError(error.NotAQuote, parseQuote(a, "{\"total\": -1}"));
-    try t.expect(quoteName("shop_quote") and quoteName("price_basket") and quoteName("CartTotal"));
-    try t.expect(!quoteName("shop_order"));
 }

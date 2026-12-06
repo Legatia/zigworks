@@ -28,7 +28,7 @@ pub fn focus(s: Subject) []const u8 {
     return switch (s) {
         .house => "the house: its events, away mode, the doorbell, upkeep, the car's warm-up and readings.",
         .travel => "trips, flights, check-in, leaving for the airport, packing.",
-        .errands => "the shared list, reorders, deliveries.",
+        .errands => "the shared list, deliveries.",
         .mail => "others' mail, drafts, prep notes before meetings, people from the calendar.",
         .work => "the exchange between main and its helpers.",
     };

@@ -1067,9 +1067,8 @@ else
 	echo "# calmcp isn't built next to harness (or CALMCP_BIN): the calendar's setup and an asked change are skipped"
 fi
 
-# errands: a member adds to the shopping list, an order proposed in full and
-# bought on the owner's tap (harness-fake's shop), a parcel named in a
-# message, upkeep and "serviced today"
+# errands: a member adds to the shopping list, a parcel named in a message,
+# upkeep and "serviced today"
 EH="$T/errands"
 HARNESS_HOME="$EH" "$H" init >/dev/null 2>&1
 cat >"$EH/config.ini" <<EOF
@@ -1081,10 +1080,9 @@ url = $URL
 api = $URL
 EOF
 chmod 600 "$EH/config.ini"
-printf '[frisco]\ncommand = "%s" --mcp --shop\nmoney = shop_order\namount = shop_order:total\n' "$F" >"$EH/mcp.ini"
 # the stand-in for callmcp and smsmcp with guests = ask: call_guest and sms_guest,
 # which mcp.ini does not list under money =
-printf '\n[trades]\ncommand = "%s" --mcp --trades guests\n' "$F" >>"$EH/mcp.ini"
+printf '[trades]\ncommand = "%s" --mcp --trades guests\n' "$F" >"$EH/mcp.ini"
 HARNESS_HOME="$EH" "$H" run >"$T/erun.out" 2>&1 &
 RPID=$!
 wait_for "$T/erun.out" "running on" 15
@@ -1102,13 +1100,6 @@ reply "$(call_reply tu_l1 household '{"action":"list_add","items":["milk","eggs"
 reply "$(text_reply 'Milk and eggs are on the list.')"
 member "add milk, eggs"
 check "a member's message adds to the shopping list through the household tool" 'wait_for "$OUT" "Milk and eggs are on the list." 10 && result $mn tu_l1 "Added milk and eggs to shopping (2 items)."'
-say "/setup reorder frisco at 3 items"
-check "/setup reorder takes the shop's quote and money tools" 'wait_for "$OUT" "Reorders from Frisco are on: when shopping reaches 3 items" 10'
-n0=$(asked)
-member "/list add coffee"
-check "the list at its size: the whole order proposed to the owner" 'wait_asked_long $((n0 + 1)) && last_question | grep -qF "Order from Frisco: 15.00 PLN, delivery Sat 28 Nov" && last_question | grep -qF "\\n- coffee: coffee (Shop" && [ ! -e "$EH/state/mcp/frisco/orders.jsonl" ]'
-press order
-check "the owner's tap orders it, once, and the list empties" 'wait_for "$OUT" "Ordered from Frisco: 3 items, 15.00 PLN; off shopping." 20 && grep -qF "\"items\":[\"milk\",\"eggs\",\"coffee\"]" "$EH/state/mcp/frisco/orders.jsonl" && [ "$(wc -l <"$EH/state/mcp/frisco/orders.jsonl" | tr -d " ")" = 1 ]'
 reply "$(call_reply tu_p1 household '{"action":"parcel_track","text":"DPD 1000123456789U"}')"
 reply "$(text_reply 'I am tracking it.')"
 say "track my DPD parcel 1000123456789U"

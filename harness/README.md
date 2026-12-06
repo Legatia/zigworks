@@ -29,9 +29,8 @@ doors, makes the house look lived in and says one line at 20:00, and your
 trips get their check-in, the time to leave for the airport and the
 evening before (Away and travel, below); a ring at the door says who it
 probably is (The door, below). It keeps the household's shopping
-lists, proposes an order from a shop you set up and buys it only when you
-tap, follows your parcels, and reminds you of the boiler's service and the
-car's insurance (Errands and upkeep, below). It reminds you of your
+lists, follows your parcels, and reminds you of the boiler's service and
+the car's insurance (Errands and upkeep, below). It reminds you of your
 medication with one tap to mark it taken, suggests at most once a week to
 do by itself what you ask the home for every day at the same time (and
 does it only after your Yes), and in the evening says what tomorrow holds
@@ -81,13 +80,13 @@ llama.cpp integration sends); with calmcp built (CALMCP_BIN), 5 more:
 `/setup calendar` and a change asked and made, against calmcp-sim (a
 stand-in CalDAV server). The diary has not met a real calendar yet, nor
 mail a real mail server (mailmcp's own tests run it against its
-stand-in); errands and upkeep (lists, reorders, parcels, the car's
-odometer) have met only stand-ins: no real shop, carrier's page or car.
+stand-in); errands and upkeep (lists, parcels, the car's odometer) have
+met only stand-ins: no real carrier's page or car.
 Medication reminders, bedtime, habits, the evening message and the
 butler's manner are tested by unit tests with a fake clock, a written log
 and the stand-ins only: no real household or week of habits yet. Away
 mode, trips and the doorbell are tested against stand-ins only (no real
-doorbell, trip, airline or flight-status server yet). 0.4.1 also passed
+doorbell, trip or airline yet). 0.4.1 also passed
 its tests in CI on Linux and Windows. Emergencies
 (escalation to the household, the leak's fallback, the smoke routine)
 are tested against stand-ins only: no real household, alarm or valve
@@ -523,7 +522,7 @@ every call.
 | `[agent:NAME]` | the calls of definition NAME (`agents/NAME.md`), wherever it runs |
 | `[room]`, `[room:NAME]` | speech in the house, through Home Assistant's voice satellites (see Home Assistant's voice) |
 | `[client]`, `[client:NAME]` | another agent's calls of your MCP servers' tools, through the proxy (see MCP, "For other agents") |
-| `[harness:NAME]` | harness's own jobs, which nobody watches: `away` and `trips` (Away and travel), `warm-car`, `people`, `lists`, `reorder`, `deliveries`, `upkeep`, `habits` (the evening message is a workflow now: its reads are `[workflow:evening/read]`'s). No task, brief, schedule or trigger is ever one, so a task you call `away` never gets `[harness:away]`'s lines |
+| `[harness:NAME]` | harness's own jobs, which nobody watches: `away` and `trips` (Away and travel), `warm-car`, `people`, `lists`, `deliveries`, `upkeep`, `habits` (the evening message is a workflow now: its reads are `[workflow:evening/read]`'s). No task, brief, schedule or trigger is ever one, so a task you call `away` never gets `[harness:away]`'s lines |
 
 A kind alone covers all its names (`[schedule]`), and `*` works as in
 rules (`[schedule:btc-*]`). A section for the call's own definition may
@@ -1171,8 +1170,8 @@ holds now. `main` answers in all of them, with all its tools.
   | Name | Title | What files there |
   |---|---|---|
   | `house` | House | the house's events, away mode's evening line, the doorbell, upkeep, the car's warm-up and readings |
-  | `travel` | Travel | trips, check-in, leaving for the airport, flight status |
-  | `errands` | Errands | the shared list, reorders, deliveries |
+  | `travel` | Travel | trips, check-in, leaving for the airport |
+  | `errands` | Errands | the shared list, deliveries |
   | `mail` | Mail and diary | the daily line on others' mail, prep notes before meetings, people from the calendar |
   | `work` | Work | the exchange between `main` and its helpers (below) |
   | `main` | the chat | the summaries, urgent alerts, medication and bedtime, habits, anything with no subject |
@@ -1188,7 +1187,7 @@ holds now. `main` answers in all of them, with all its tools.
   morning summary setup wrote.
 - **Questions** go to their topic as an inbox item, silently, and `main`
   gets one line pointing there with the same buttons ("Waiting on you in
-  Errands: Order milk from Frisco?"), so it rings once; pressing either
+  House: Boiler service is due today."), so it rings once; pressing either
   answers it, and closing it edits both. (A question from your own turn in
   a topic gets no pointer: you're there.)
 - **Urgent alerts** stay in `main`, with [I'm on it] and reply to
@@ -1867,13 +1866,15 @@ Mon 7 Dec 11:30 Lisbon time LO 3922 Lisbon → Kraków, arrives 17:45
   they start earlier): one line from `trips.wf`: when to leave, the
   weather there (with search set: an agent step, the trip's values as
   data) and what to pack for its length (and its weather).
-- **Flight status** only when `[butler] flight_status = SERVER/TOOL` names
-  a flight-status MCP server's tool (asked `{"date", "flight"}`; a tool
-  that moves money is never called): every 15 minutes from 6 hours before
-  until an hour after landing; its first answer is kept, a change that
-  matters (a delay, a gate, a cancellation) is said at once, through
-  quiet hours. Without it nothing is claimed. A page as a source is not
-  supported yet.
+- **No flight status.** Ask "is LO 3921 on time?" and the model reads the
+  airline's page, as it reads any page. Nothing follows a flight's status
+  by itself.
+- **From before.** Earlier versions followed a flight's status through
+  `[butler] flight_status = SERVER/TOOL`, a flight-status MCP server's
+  tool. No such server exists, so it never ran against a real one, and it
+  is gone. The key is read past and named at start and at `/reload` as no
+  longer used (whatever its value); the statuses kept in
+  `state/trips/state.json` stay there, unread.
 
 ### The door
 
@@ -2095,9 +2096,8 @@ routine.
 
 ## Errands and upkeep
 
-The household's shopping lists, orders from a shop you set up (bought
-only on your tap), parcels on their way, and the house's upkeep: each in a
-small file of `state/`, each said plainly.
+The household's shopping lists, parcels on their way, and the house's
+upkeep: each in a small file of `state/`, each said plainly.
 
 ### Lists
 
@@ -2127,65 +2127,34 @@ it is, not onto the shopping list.
   clear`.
 - **Members** (Household, above) add, take off and read, in their own
   chat or a group (`@BOT add milk`), and `/list` works for them; only you
-  clear a list, set when it is posted or set up a shop. You aren't told
-  of their adds.
+  clear a list or set when it is posted. You aren't told of their adds.
 - **Before a planned shop**: an event in your calendar (The diary, above)
   whose title says shop, shopping, groceries, supermarket, market,
-  zakupy, sklep, a shop's name or a list's name gets the list an hour
+  zakupy, sklep or a list's name gets the list an hour
   before it starts ("Groceries at 17:00. Shopping (3): milk, eggs,
   coffee."); `/list [NAME] every sat 09:00` posts it each week (`every day
   18:30`, `every off`). Neither when the list is empty; in quiet hours
   without a sound.
 - `state/lists/NAME`: a line an item, written whole; you can edit it.
 
-### Reorders
+### Reorders (from before)
 
-A shop you order from online, through its MCP server: add the server to
-mcp.ini as any other, with its order tool a money tool and the field that
-carries the total, then set it up in the chat:
+Earlier versions proposed an order from a shop you set up (`/setup
+reorder SHOP`) when the list reached its size or at a weekly time, priced
+by the shop's own MCP server, and made it on your tap. No shop speaks the
+protocol it needed (a quote tool and an order tool of one made-up shape):
+only harness's own stand-in did, so it never ran against a real shop, and
+it is gone. Your lists stay as they are. To order, ask in plain words: the
+model can use a shop's MCP server like any other, and a money tool is
+asked every time (Money).
 
-```ini
-[frisco]
-command = /path/to/the-shops-mcp-server
-money = shop_order
-amount = shop_order:total
-```
-
-```
-/setup reorder frisco at 10 items          ; or: every sat 09:00, or both; LIST if not shopping
-Butler:  Order from Frisco: 64.20 PLN, delivery Sat 28 Nov, 10:00–12:00.
-         - milk: Mleko 2% 1 l, 4.20
-         - coffee beans: Lavazza Oro 1 kg, 52.00
-         - eggs, 8.00
-         Not found: oat milk (stays on the list).     [Order it] [Not now]
-You:     (taps Order it)
-Butler:  Ordered from Frisco: 3 items, 64.20 PLN; off shopping. The shop says: Order 4471 placed, delivery Sat 28 Nov 10:00–12:00.
-```
-
-- **What the shop's server needs**: a tool that prices a basket (its name
-  has quote, price, basket or cart; not a money tool), given `{"items":
-  ["milk", …]}` and answering JSON `{"total", "currency", "lines":
-  [{"item", "product", "price"}], "missing", "delivery"}`; and its order
-  tool, given `{"items": […], "total": 64.20}` (your amount field), the
-  total a ceiling the shop holds to. No shop has a standard here: a real
-  one needs a small server or adapter that speaks this.
-- **When**: when an add brings the list to its size, or at its weekly
-  time with something on it; one proposal open at a time; after Not now
-  (or no answer in `approval_seconds`) the size proposes again only once
-  the list was under it.
-- **Bought only on your tap.** The proposal is one item in your
-  inbox, the whole order in it; the exact call it would make is kept in
-  `state/errands` under the item's number. Only your **Order it** makes
-  it, once (it is taken off the file before the call), as your own call
-  through the gate: a `deny` rule stops it, `/dryrun on` makes nothing.
-  Not now, no answer, a restart before the tap, a
-  member's or anyone else's press: nothing is ordered. What was ordered
-  comes off the list; what the shop hadn't stays.
-- `/setup reorder SHOP off` stops it. Members' adds can bring a list to
-  its size; the proposal is yours alone.
-
-Not built: ordering through a shop's website with your login (the `web`
-tool).
+`/setup reorder …` now answers "Reorders are no longer built in. Your
+list stays: /list." The shops and the orders kept in `state/errands` stay
+in the file, unread; at the first start after the update main hears once
+"Reorders from Frisco are no longer made. Your shopping list stays
+(/list)." An order item still open from before orders nothing when tapped
+and says so. mcp.ini's `money =` and `amount =` lines for the shop stay
+valid (they decide Make this payment, Money).
 
 ### Deliveries
 
@@ -2208,21 +2177,31 @@ Butler:  Tracking your DPD parcel 1000123456789U: I'll say when it's out for del
   the carrier, the sender's name and the day mailmcp says it comes; never
   the mail's text.
 - **The carrier's page**, from harness's own table (never a link from a
-  mail): InPost's public tracking API, DPD Poland, GLS, DHL, UPS, Poczta
-  Polska, FedEx; every 2 hours from 08:00 to 20:00, every 30 minutes once
-  it's out for delivery. Only its status is kept. A `deny fetch` rule on
-  the address stops it. Pages that need a browser to show the status
-  (DHL's, UPS's, Poczta Polska's, FedEx's today) say nothing: those
-  parcels still count for the doorbell on the day their mail gives.
+  mail): InPost's public tracking API, DPD Poland and GLS; every 2 hours
+  from 08:00 to 20:00, every 30 minutes once it's out for delivery. Only
+  its status is kept. A `deny fetch` rule on the address stops it. A page
+  with none of the words that say where a parcel is says nothing
+  (`/deliveries`: "no news yet").
+- **DHL, UPS, Poczta Polska and FedEx**: their pages need a browser to
+  show anything, so harness never reads them. Their parcels are kept and
+  listed, and count for the doorbell on the day their mail gives: "Noted
+  your DHL parcel JJD0001234567890. I'll mention it at the door on the day
+  it's due; ask me where it is and I'll look at DHL's page."
 - **Lines**: out for delivery, waiting at the parcel locker (InPost),
-  delivered; each once, to main (without a sound in quiet hours). A parcel found
-  in mail says nothing for what its first read finds.
+  delivered; each once, to main (without a sound in quiet hours), for
+  InPost, DPD and GLS. A parcel found in mail says nothing for what its
+  first read finds.
 - **The doorbell**: "probably the DPD parcel" (or "probably the DPD or
   the InPost parcel", "probably a parcel") when one is out for delivery
   or due today, in the door's routine (The door); delivered, and away
   mode on, it is in the 20:00 line.
 - `/deliveries` lists them, `/deliveries rm NUMBER` stops one. Delivered
   ones go after 2 days, others after 30. `state/deliveries` keeps them.
+- **From before.** Earlier versions read DHL's, UPS's, Poczta Polska's
+  and FedEx's pages too: they never showed a status without a browser, and
+  a page that showed none was taken as "on its way". `state/deliveries`
+  loads as it is: their parcels stay listed and hinted, and are no longer
+  read.
 
 ### A whole errand
 
@@ -4602,13 +4581,13 @@ the whole call (and its amount) in the question.
 - **Apps never** move money, nor the runs they start (see Apps); a
   client of the proxy only with its section's `money = on`.
 - A workflow's tool steps' money calls are asked in the inbox (see
-  Workflows); the reorder proposes each order for your tap (see Reorders).
+  Workflows).
 
-`amount =` names the field holding a money tool's amount (the reorder
-writes an order's total there): one field for all, or per tool
-(`place_order:notional_usd, cancel_order:none`). It needs a `money =` line
-in the same section and names only tools listed there. A server whose
-`money =` names a tool it does not have is not started.
+`amount =` names the field holding a money tool's amount (a skipped call
+is offered as Make this payment only with one): one field for all, or
+per tool (`place_order:notional_usd, cancel_order:none`). It needs a
+`money =` line in the same section and names only tools listed there. A
+server whose `money =` names a tool it does not have is not started.
 
 Settings of before are read past and said at start: config.ini's whole
 `[money]` section, and `max_per_call`, `max_per_day`, `budget_per_day` and
@@ -5737,7 +5716,7 @@ check|rm NAME`, `/quiet [on|off|HH:MM-HH:MM]`, `/say here TEXT`, `/dryrun on|off
 `/triggers`, `/trigger NAME`, `/trigger add|rm|pause|resume|run|test`,
 `/apps`, `/app approve|rm|versions NAME`, `/app fork NAME NEW`, `/app revert NAME N`, `/workflows`, `/workflow NAME|NAME#N`,
 `/workflow start|stop|resume|rm`, `/members`, `/member add|rm NAME`,
-`/setup [home|car|calendar|mail|routines|upkeep|reorder|butler|topics|escalate]`, `/med add|rm|tell`, `/meds`,
+`/setup [home|car|calendar|mail|routines|upkeep|butler|topics|escalate]`, `/med add|rm|tell`, `/meds`,
 `/bedtime [HH:MM|off]`, `/evening [HH:MM|off|now]`, `/persona [NAME|name|address|language|write|reset]`,
 `/overview`, `/focus WORDS`, `/card`, `/work`, `/help`. `/new`, `/private`, `/agent`, `/focus`, `/card` and `/work`
 act on the conversation they are sent in; `/stop` and `/dryrun` on

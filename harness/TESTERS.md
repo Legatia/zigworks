@@ -175,11 +175,10 @@ notes):
   reads it back, "got the milk" takes it off. With a calendar, put in
   "Groceries" an hour from now: the list comes before it. Write "track"
   and a parcel's number with its carrier ("track DPD 1000123456789U"): a
-  line when it's out for delivery and when it's delivered; with your
-  mailbox on, the parcels in your delivery mails are found by themselves.
-  If you have a shop's MCP server, `/setup reorder SHOP at 5 items`: the
-  whole order comes to you with its total, and nothing is bought until
-  you tap **Order it**.
+  line when it's out for delivery and when it's delivered (InPost, DPD
+  and GLS; a DHL, UPS, Poczta Polska or FedEx parcel is only noted, for
+  the door); with your mailbox on, the parcels in your delivery mails are
+  found by themselves.
 - **Day 12, upkeep.** `/setup upkeep` offers the usual ones (the boiler,
   filters, the smoke alarms' test; with a car its service, insurance and
   inspection): tap **Add it**, or reply with when it was last done. A
@@ -273,7 +272,8 @@ Tell us about anything like this, with the time it happened:
   set it yourself; a 20:00 line with something wrong in it.
 - A ring that came twice, late, or not at all; a parcel named wrongly; a
   trip with the wrong time or zone, a check-in link that isn't the
-  airline's, a flight status claimed without a source.
+  airline's; a parcel said "on its way" or "delivered" when its page said
+  no such thing.
 
 ## Sending a report
 
@@ -331,9 +331,8 @@ on what you did, what happened, and what you expected.
   cancelling events and answering invitations are asked every time, never
   from a schedule, and only in the calendars you let it change; it never
   accepts or declines an invitation on its own.
-- **Never buys without your tap.** A shop's order is proposed in full
-  (each item, the total, the delivery) and made only when you tap
-  **Order it**, once, within your money caps; your family can add to the
+- **Never buys without your tap.** Every call that moves money is asked,
+  each time, and never made from a schedule; your family can add to the
   shopping list but never order.
 - **Only you approve.** Your family can ask it things; a lock, the garage, a
   valve or money becomes your one-tap question. When they get an alert

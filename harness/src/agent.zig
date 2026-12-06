@@ -1852,8 +1852,9 @@ pub const McpTool = struct {
     /// run unasked after outside text read elsewhere too.
     own: bool = false,
     /// For money tools: the input field holding the amount (mcp.ini's
-    /// `amount =`; the reorder writes an order's total there), `.none` for
-    /// a tool that moves no amount, `.unset` when mcp.ini does not say.
+    /// `amount =`; a skipped call is offered as Make this payment only with
+    /// one), `.none` for a tool that moves no amount, `.unset` when mcp.ini
+    /// does not say.
     amount: mcp.Field = .unset,
 };
 
