@@ -18,6 +18,11 @@ The branch is pull request 17 into `main`. It starts at `3c35b7d` (`main`, which
 - **Docs.** Your README additions are in `docs/`: Documents in `docs/documents.md`, Cases and Company agents in `docs/cases.md`, Desktop use in `docs/desktop.md`, the rest beside the text they extend. Where a line named something cut here (the `errand` tool, money caps), it was reworded.
 - **Fixed on the way:** `doctor`'s media sandbox line on Windows (it named cookies before "not built on Windows yet", which your test expects first); two tests count only mcp.ini's servers and tools, not the documents server's.
 
+**Two CI failures of this branch, fixed:**
+
+- The masking test (`a_value_added_while_a_turn_runs_is_masked_in_every_tool_from_then_on`) failed on Linux and macOS because its command, `echo …$((9000+271))`, holds a `$`: since the gate change an `allow shell echo *` line never covers a command with a join, so the command was refused (nobody to ask) and never ran. The command is now `echo …92''71`, and the test checks the rule let it run. Not a race; masking was right.
+- The injection demo on windows-latest: its temporary folder is `C:\Users\RUNNER~1\…`, a short name. The secret store's folder came to harness by that name and the model's path by its long one; real paths keep the name they are given, so `outsidePath` did not see the store, and the read was asked instead of refused. Every later question of the demo was then one behind (cases 5 to 8 failed). `util.longPath` now gives both their long names before they are compared; a Windows test reads the data folder by both names of `C:\Program Files`.
+
 **What the fixes changed**
 
 - **Tools** (`43e04ed`): `edit_file`; `read_file` takes offset and limit; `write_file` can append. Model calls are retried on 408, 429, 5xx, 529 and a failed connect, up to 5 times, never after a timeout. Turns can be longer by default.

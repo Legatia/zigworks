@@ -26293,12 +26293,13 @@ test "a_value_added_while_a_turn_runs_is_masked_in_every_tool_from_then_on" {
     try windowsPath(&f);
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.rules, .data = "allow shell echo *\n" });
     _ = try f.core.reload();
-    // the command makes the value without spelling it out: $((...)) in sh,
-    // a caret cmd drops on Windows
+    // the command makes the value without spelling it out: quotes sh drops,
+    // a caret cmd drops on Windows (not $((...)): a `$` is a join the
+    // rule's `*` never covers, so that command would be asked, not run)
     try f.e.script(1, model.toolReply("tu_1", "shell", if (builtin.os.tag == .windows)
         "{\"command\":\"echo made-at-signup-Pass-92^71\"}"
     else
-        "{\"command\":\"echo made-at-signup-Pass-$((9000+271))\"}"));
+        "{\"command\":\"echo made-at-signup-Pass-92''71\"}"));
     try f.e.script(2, model.textReply("ok"));
     var flag: std.atomic.Value(bool) = .init(false);
     var run = f.core.baseRun(&f.core.chat_client, "chat", false, &flag);
@@ -26309,6 +26310,8 @@ test "a_value_added_while_a_turn_runs_is_masked_in_every_tool_from_then_on" {
     const res = try agent.turn(&run, &conv, "echo it");
     defer agent.freeResult(&run, res);
     const req2 = try f.e.request(2);
+    // the rule let the command run: its output is what is masked
+    try t.expect(std.mem.indexOf(u8, try logText(&f), "\"tool\":\"shell\",\"decision\":\"allow\"") != null);
     try t.expect(std.mem.indexOf(u8, req2, "made-at-signup-Pass-9271") == null);
     try t.expect(std.mem.indexOf(u8, req2, "[secret:login-new-password]") != null);
 }

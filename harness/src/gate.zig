@@ -647,10 +647,13 @@ pub const Gate = struct {
         const p = try expandHome(arena, g.home, path);
         if (!std.fs.path.isAbsolute(p) or std.mem.indexOfScalar(u8, p, 0) != null) return error.OutsideWorkspace;
         const resolved = try std.fs.path.resolve(arena, &.{p});
-        const real = Io.Dir.cwd().realPathFileAlloc(g.io, resolved, arena) catch resolved;
+        // a real path keeps a Windows short name (C:\Users\RUNNER~1) as
+        // given: both sides go by their long names, or the data folder
+        // named one way would not be found under the other
+        const real = util.longPath(arena, Io.Dir.cwd().realPathFileAlloc(g.io, resolved, arena) catch resolved);
         for ([_][]const u8{ g.data_home, g.store_dir }) |own| {
             if (own.len == 0) continue;
-            const dh = Io.Dir.cwd().realPathFileAlloc(g.io, own, arena) catch own;
+            const dh = util.longPath(arena, Io.Dir.cwd().realPathFileAlloc(g.io, own, arena) catch own);
             if (insideFold(dh, real) or insideFold(own, resolved)) return error.DataFolder;
         }
         return slashes(arena, real);
@@ -2565,6 +2568,38 @@ test "a_read_outside_the_workspace_asks_and_a_rule_naming_its_path_allows_it" {
     try t.expectEqual(.deny, f.act(.read_file, "../../x", .{}));
     // a write outside stays refused
     try t.expectEqual(.deny, f.act(.write_file, dl, .{}));
+}
+
+test "the_data_folder_is_never_read_by_its_short_name_or_its_long_one_windows" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const k32 = struct {
+        extern "kernel32" fn GetShortPathNameW(long: [*:0]const u16, short: [*]u16, len: u32) callconv(.winapi) u32;
+    };
+    var f: Fixture = undefined;
+    try f.init("allow read_file *\n");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    // GitHub's runners keep TEMP under C:\Users\RUNNER~1; here a folder
+    // every Windows has, by both its names (the data folder need not exist)
+    const pf = "C:\\Program Files";
+    var buf: [1024]u16 = undefined;
+    const n = k32.GetShortPathNameW(try std.unicode.utf8ToUtf16LeAllocZ(a, pf), &buf, buf.len);
+    // a volume without short names (8.3 off): nothing to tell apart
+    if (n == 0 or n >= buf.len) return error.SkipZigTest;
+    const short_pf = try std.unicode.utf16LeToUtf8Alloc(a, buf[0..n]);
+    if (std.mem.indexOfScalar(u8, short_pf, '~') == null) return error.SkipZigTest;
+    const long = try std.fs.path.join(a, &.{ pf, "harness-test-data" });
+    const short = try std.fs.path.join(a, &.{ short_pf, "harness-test-data" });
+    for ([_][2][]const u8{ .{ short, long }, .{ long, short } }) |pair| {
+        // the folder named one way, the file asked for by the other
+        f.gate.data_home = pair[0];
+        const file = try std.fs.path.join(a, &.{ pair[1], "secrets", "omnigate" });
+        const d = f.gate.decide(a, .read_file, file, 1000, .{});
+        try t.expectEqual(.deny, d.action);
+        try t.expectEqualStrings(own_files_why, d.why);
+        // a file not there yet, too
+        try t.expectEqual(.deny, f.act(.read_file, try std.fs.path.join(a, &.{ pair[1], "state", "new" }), .{}));
+    }
 }
 
 test "an_own_servers_read_runs_after_outside_text_from_elsewhere" {
