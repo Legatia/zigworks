@@ -2745,6 +2745,33 @@ fn realDownload(f: *Fix, what: []const u8, url: []const u8, more: []const u8) !v
 // yt-dlp and gallery-dl found on PATH. HARNESS_NET_TESTS=1 and any of
 // HARNESS_REAL_VIDEO, HARNESS_REAL_LIST, HARNESS_REAL_PHOTOS,
 // HARNESS_REAL_LIVE (addresses); HARNESS_REAL_FFMPEG: a path, or "none".
+test "download_runs_yt_dlp_in_a_sandbox_with_the_media_folder_and_a_door" {
+    if (is_windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    if (try sandbox.unavailable(t.io, a)) |_| return error.SkipZigTest;
+    const base = try f.e.url();
+    try standIn(&f);
+    try f.e.tmp.dir.createDirPath(t.io, "data/state");
+    const data = try f.e.tmp.dir.realPathFileAlloc(t.io, "data", a);
+    f.env.media.box = .{ .dir = try std.fs.path.join(a, &.{ data, "state", "media" }), .data = data };
+    for ([_][]const u8{ "clip", "outside", "env" }) |name| try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = try std.fmt.allocPrint(a, "pages/{s}", .{name}), .data = "<html><body>a video</body></html>" });
+    // saved into the media folder, as outside a sandbox
+    const o = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/clip", .{base}), "");
+    try t.expect(std.mem.startsWith(u8, o.text, "saved media/fake-clip.mp4 ("));
+    // anywhere else in the workspace: refused by the sandbox, not just found afterwards
+    const out = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/outside", .{base}), "");
+    try t.expect(out.is_error);
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/fake-outside.mp4", .{}));
+    // its own home, and its door named as the proxy
+    const env = try dl(&f, try std.fmt.allocPrint(a, "{s}/page/env", .{base}), "");
+    try t.expect(std.mem.indexOf(u8, env.text, "HOME=" ++ (if (builtin.os.tag == .linux) sandbox.linux_home else "")) != null);
+    if (builtin.os.tag != .linux) try t.expect(std.mem.indexOf(u8, env.text, "state/media/home") != null);
+    try t.expect(std.mem.indexOf(u8, env.text, "HTTPS_PROXY=http://127.0.0.1:") != null);
+}
+
 test "download_with_the_real_programs" {
     if (is_windows) return error.SkipZigTest; // reads the environment the POSIX way
     if (!t.environ.containsUnemptyConstant("HARNESS_NET_TESTS")) return error.SkipZigTest;

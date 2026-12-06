@@ -1910,6 +1910,77 @@ fn nowMs() i64 {
     return @intCast(@divFloor(Io.Clock.awake.now(t.io).nanoseconds, std.time.ns_per_ms));
 }
 
+test "a_program_with_an_environment_starts_in_its_sandbox" {
+    if (is_windows) return error.SkipZigTest;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.a();
+    if (try sandbox.unavailable(t.io, a)) |_| return error.SkipZigTest;
+    // a data folder, the server's own folder in it, and the owner's file
+    try f.tmp.dir.createDirPath(t.io, "data/state/mcp/fake");
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "data/rules", .data = "allow shell *\n" });
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "owner.txt", .data = "the owner's own\n" });
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "data/state/mcp/fake/mine.txt", .data = "its own file\n" });
+    const root = try f.tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const data = try std.fs.path.join(a, &.{ root, "data" });
+    const dir = try std.fs.path.join(a, &.{ data, "state", "mcp", "fake" });
+    // its program's folder may be read (and, as `read = ~` would, the folder holding the data folder)
+    const env: environments.Env = .{ .name = "box", .line = 1, .kind = .sandbox, .read = &.{ std.fs.path.dirname(f.fake).?, root } };
+    const s = try Server.start(t.allocator, t.io, .{ .name = "fake", .command = try std.fmt.allocPrint(a, "\"{s}\" --mcp", .{f.fake}), .secrets = &.{.{ .env = "FAKE_SECRET", .secret = "fake" }}, .money = &.{}, .env = &.{.{ .name = "PLAIN", .value = "plain value" }} }, .{
+        .cwd = dir,
+        .path_var = "/usr/bin:/bin",
+        .home = "/home/tester",
+        .secret_values = &.{"s3cret-value"},
+        .start_timeout_ms = 10000,
+        .box = .{ .env = &env, .data = data },
+    });
+    defer s.deinit();
+    try t.expectEqual(3, s.tools().len);
+    // its secrets and variables reach it; its home is its own
+    try expectContains((try f.call(s, "echo", "{\"text\":\"env\"}", 5000)).text, "s3cret-value");
+    try expectContains((try f.call(s, "echo", "{\"text\":\"env:PLAIN\"}", 5000)).text, "plain value");
+    const home = (try f.call(s, "echo", "{\"text\":\"env:HOME\"}", 5000)).text;
+    try expectContains(home, if (builtin.os.tag == .linux) sandbox.linux_home else "state/mcp/fake/home");
+    // its folder, yes; the data folder around it, no, even inside a read folder
+    try expectContains((try f.call(s, "echo", "{\"text\":\"file:mine.txt\"}", 5000)).text, "its own file");
+    const rules = (try f.call(s, "echo", try std.fmt.allocPrint(a, "{{\"text\":\"read:{s}/rules\"}}", .{data}), 5000)).text;
+    try expectContains(rules, "not read");
+    // a folder the environment lets it read
+    try expectContains((try f.call(s, "echo", try std.fmt.allocPrint(a, "{{\"text\":\"read:{s}/owner.txt\"}}", .{root}), 5000)).text, "the owner's own");
+}
+
+fn expectContains(text: []const u8, part: []const u8) !void {
+    if (std.mem.indexOf(u8, text, part) == null) {
+        std.debug.print("expected {s} in:\n{s}\n", .{ part, text });
+        return error.TestExpectedEqual;
+    }
+}
+
+test "environment_is_for_programs_and_names_a_sandbox" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ok = try parseConfig(a, "[w]\ncommand = /opt/w/server\nenvironment = box\n");
+    try t.expectEqualStrings("box", ok[0].environment);
+    try t.expectError(error.EnvironmentWithUrl, parseConfig(a, "[w]\nurl = https://mcp.example.com/mcp\nenvironment = box\n"));
+    try t.expectError(error.EnvironmentWithUrl, parseConfig(a, "[w]\nenvironment = box\nurl = https://mcp.example.com/mcp\n"));
+    try t.expectError(error.BadEnvironmentName, parseConfig(a, "[w]\ncommand = x\nenvironment = Box!\n"));
+    try t.expectError(error.BadEnvironmentName, parseConfig(a, "[w]\ncommand = x\nenvironment = host\n"));
+    try t.expect(configReason(error.EnvironmentWithUrl) != null);
+    // where it starts: as harness, in the sandbox, or not with why
+    const envs = try environments.parse(a, "[box]\nkind = sandbox\n[far]\nkind = remote\nhost = h\n");
+    try t.expect(try placement(a, t.io, envs, .{ .name = "w", .command = "x", .secrets = &.{}, .money = &.{} }) == .host);
+    const gone = try placement(a, t.io, envs, .{ .name = "w", .command = "x", .secrets = &.{}, .money = &.{}, .environment = "nobox" });
+    try expectContains(gone.refused, "its environment nobox is not in environments.ini");
+    const far = try placement(a, t.io, envs, .{ .name = "w", .command = "x", .secrets = &.{}, .money = &.{}, .environment = "far" });
+    try expectContains(far.refused, "is a remote");
+    if (try sandbox.unavailable(t.io, a) == null) {
+        const p = try placement(a, t.io, envs, .{ .name = "w", .command = "x", .secrets = &.{}, .money = &.{}, .environment = "box" });
+        try t.expectEqualStrings("box", p.box.name);
+    }
+}
+
 test "start_lists_the_tools_with_their_schemas" {
     var f: Fx = undefined;
     try f.init();

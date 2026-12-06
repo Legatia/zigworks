@@ -16946,7 +16946,7 @@ pub const Core = struct {
         const missing = try sandbox.unavailable(c.io, a);
         for (c.env_list.envs) |e| switch (e.kind) {
             .sandbox => {
-                try out.print(a, "{s}: sandbox{s}, workspace {s}, network {s}", .{ e.name, if (e.built_in) " (built in)" else "", @tagName(e.workspace), if (e.network) "on" else "off" });
+                try out.print(a, "{s}: sandbox{s}, workspace {s}, network {s}", .{ e.name, if (e.built_in) " (built in)" else "", @tagName(e.workspace), if (e.network) "on" else if (e.hosts.len > 0) try std.fmt.allocPrint(a, "only {s}", .{try std.mem.join(a, ", ", e.hosts)}) else "off" });
                 for (e.read, 0..) |r, i| try out.print(a, "{s}{s}", .{ if (i == 0) ", reads " else ", ", r });
                 try out.print(a, "; {s}\n", .{missing orelse "ready"});
             },
@@ -17238,6 +17238,8 @@ pub const Core = struct {
             .system_vars = c.system_vars,
             .owner_home = c.home_var,
             .profile = try sandbox.profileName(a, c.paths.home, name),
+            .log = &c.log,
+            .run_label = "env check",
         };
         const win = builtin.os.tag == .windows;
         const check_file = try std.fs.path.join(a, &.{ seen, ".harness-env-check" });
@@ -29633,6 +29635,12 @@ test "env_save_writes_the_section_and_applies_it_at_once" {
     try t.expect(std.mem.endsWith(u8, try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.environments, a, .unlimited), "schedule = box\n\n[far]\nkind = remote\nhost = agent@192.0.2.1\n"));
     const lt = try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.log, a, .unlimited);
     try t.expect(std.mem.indexOf(u8, lt, "\"kind\":\"env\",\"event\":\"saved\",\"name\":\"box\",\"settings\":\"sandbox; workspace rw, network\",\"by\":\"owner\",\"agent\":\"main\",\"item\":7") != null);
+    // only some hosts: said so in the question and the list
+    const only = try f.core.checkEnv(a, "api", "kind = sandbox\nnetwork = hosts\nhosts = api.example.com\n");
+    try t.expectEqual(null, only.why);
+    try expectHas(only.reading, "api: sandbox; workspace rw, hosts api.example.com");
+    try t.expectEqual(null, try f.core.saveEnv(a, "api", only.section, .{ .mark = "saved by agent:main 2026-12-06 (item 8)", .by = "owner", .agent = "main", .item = 8 }));
+    try expectHas(try f.core.command(a, "/envs"), "api: sandbox, workspace rw, network only api.example.com");
 }
 
 test "a_workflow_steps_env_line_runs_its_command_there" {
@@ -29798,6 +29806,16 @@ test "env_check_probes_a_sandbox_and_a_copy_environment" {
             const nul_line = if (sandbox.nulOpen()) "NUL (>nul, 2>nul): yes\n" else "NUL (>nul, 2>nul): no (";
             try t.expect(std.mem.indexOf(u8, said, nul_line) != null);
         }
+    }
+    // only some hosts: example.com is not one, its door refused it, and
+    // the refusal is a line of the log with the run that made it
+    if (builtin.os.tag != .windows) {
+        try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.environments, .data = "[api]\nkind = sandbox\nnetwork = hosts\nhosts = api.example.com\n" });
+        try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+        const api = try f.core.command(a, "/env check api");
+        try expectHas(api, "outside (example.com): no\n");
+        try expectHas(api, "As environments.ini says.");
+        try expectHas(try logText(&f), "\"event\":\"connect\",\"name\":\"api\",\"run\":\"env check\",\"rid\":0,\"host\":\"example.com\",\"port\":443,\"allowed\":false,\"why\":\"not in its hosts\"");
     }
     // nothing of the probes is left in the workspace
     var ws = try Io.Dir.cwd().openDir(t.io, f.core.workspace, .{ .iterate = true });

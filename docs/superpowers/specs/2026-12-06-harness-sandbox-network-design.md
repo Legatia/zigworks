@@ -92,9 +92,10 @@ has no route out (fail closed).
   reach a second host.
 - **Call: `network = hosts` needs `hosts =`, and `hosts =` needs `network
   = hosts`.** Both are reading errors with the reason. `/env check`'s
-  "outside" probe says no for it (example.com is not on a list) and a
-  `hosts:` line lists them.
-- `describe` says "hosts api.example.com, *.example.org" in questions.
+  "outside" probe expects no for it (example.com is not on a list, and
+  the probe's curl gets the door's 403).
+- `describe` says "hosts api.example.com, *.example.org" in questions
+  and in `/envs`.
 
 ## 2. A sandboxed worker keeps `ask` and `note`
 
