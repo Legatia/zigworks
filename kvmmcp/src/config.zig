@@ -5,6 +5,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const ini = @import("ini.zig");
 const keys = @import("keys.zig");
+const layouts = @import("layouts.zig");
 
 pub const default_max_type = 200;
 pub const most_max_type = 2000;
@@ -13,6 +14,12 @@ pub const most_actions_per_minute = 600;
 pub const default_screen_timeout_s = 10;
 pub const most_screen_timeout_s = 60;
 pub const bauds = [_]u32{ 9600, 19200, 38400, 57600, 115200 };
+pub const default_frame_max_age_s = 60;
+pub const most_frame_max_age_s = 600;
+/// In tenths of a percent of a frame's pixels.
+pub const default_frame_change_max = 5;
+pub const default_after_ms = 500;
+pub const most_after_ms = 5000;
 
 pub const Machine = struct {
     name: []const u8,
@@ -28,6 +35,15 @@ pub const Machine = struct {
     actions_per_minute: u32 = default_actions_per_minute,
     /// Guarded chords the owner allows, exactly as listed.
     allow: []const keys.Chord = &.{},
+    /// The keyboard layout the target is set to.
+    layout: *const layouts.Layout = layouts.us,
+    /// How old a frame an act names may be.
+    frame_max_age_s: u32 = default_frame_max_age_s,
+    /// How much of a fresh frame may differ from the one named, in tenths
+    /// of a percent of its pixels.
+    frame_change_max: u32 = default_frame_change_max,
+    /// How long after an act the frame after it is taken.
+    after_ms: u32 = default_after_ms,
 };
 
 pub const Config = struct {
@@ -35,6 +51,8 @@ pub const Config = struct {
     ask: bool = true,
     /// Where actions are written down. Empty: nowhere.
     log_path: []const u8 = "",
+    /// Where every frame taken is kept, by its id. Empty: nowhere.
+    frames_dir: []const u8 = "",
     machines: []Machine = &.{},
 
     pub fn machine(c: *const Config, name: []const u8) ?*const Machine {
@@ -62,6 +80,8 @@ pub fn load(a: Allocator, io: Io, path: []const u8, diag: *Diag) !Config {
     var c = try parse(a, body, diag);
     if (c.log_path.len > 0 and !std.fs.path.isAbsolute(c.log_path))
         c.log_path = try std.fs.path.join(a, &.{ std.fs.path.dirname(path) orelse ".", c.log_path });
+    if (c.frames_dir.len > 0 and !std.fs.path.isAbsolute(c.frames_dir))
+        c.frames_dir = try std.fs.path.join(a, &.{ std.fs.path.dirname(path) orelse ".", c.frames_dir });
     return c;
 }
 
@@ -71,6 +91,8 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
     var cfg: Config = .{};
     var machines: std.ArrayList(Machine) = .empty;
     var first_line: std.ArrayList(usize) = .empty;
+    // allow_keys is read once the machine's layout is known
+    var allow_lines: std.ArrayList(struct { name: []const u8, line: usize, value: []const u8 }) = .empty;
     for (entries) |e| {
         if (eql(e.section, "kvmmcp") and e.name.len == 0) {
             if (eql(e.key, "ask")) {
@@ -78,6 +100,9 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
             } else if (eql(e.key, "log")) {
                 if (e.value.len == 0) return fail(diag, e.line, "log is a file");
                 cfg.log_path = e.value;
+            } else if (eql(e.key, "frames")) {
+                if (e.value.len == 0) return fail(diag, e.line, "frames is a folder");
+                cfg.frames_dir = e.value;
             } else return fail(diag, e.line, try std.fmt.allocPrint(a, "[kvmmcp] has no key called {s}", .{e.key}));
             continue;
         }
@@ -111,18 +136,33 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
         } else if (eql(e.key, "actions_per_minute")) {
             m.actions_per_minute = number(e.value, 1, most_actions_per_minute) orelse return fail(diag, e.line, "actions_per_minute is from 1 to 600");
         } else if (eql(e.key, "allow_keys")) {
-            var list: std.ArrayList(keys.Chord) = .empty;
-            var it = std.mem.splitScalar(u8, e.value, ',');
-            while (it.next()) |raw| {
-                const part = std.mem.trim(u8, raw, " \t");
-                if (part.len == 0) continue;
-                const c = keys.parseChord(part) catch return fail(diag, e.line, try std.fmt.allocPrint(a, "{s} is not a chord such as ctrl+alt+delete", .{part}));
-                // Listing a chord that is never refused would read as if the list were what is allowed.
-                if (keys.guarded(&c) == null) return fail(diag, e.line, try std.fmt.allocPrint(a, "{s} is not refused in the first place; allow_keys lists only chords that are", .{part}));
-                try list.append(a, c);
-            }
-            m.allow = list.items;
+            try allow_lines.append(a, .{ .name = m.name, .line = e.line, .value = e.value });
+        } else if (eql(e.key, "layout")) {
+            m.layout = layouts.find(e.value) orelse return fail(diag, e.line, "layout is one of: " ++ layouts.names);
+        } else if (eql(e.key, "frame_max_age_s")) {
+            m.frame_max_age_s = number(e.value, 1, most_frame_max_age_s) orelse return fail(diag, e.line, "frame_max_age_s is a number of seconds from 1 to 600");
+        } else if (eql(e.key, "frame_change_max")) {
+            m.frame_change_max = tenths(e.value) orelse return fail(diag, e.line, "frame_change_max is a percent of the frame's pixels from 0 to 100, with at most one decimal, such as 0.5");
+        } else if (eql(e.key, "after_ms")) {
+            m.after_ms = number(e.value, 0, most_after_ms) orelse return fail(diag, e.line, "after_ms is a number of milliseconds from 0 to 5000");
         } else return fail(diag, e.line, try std.fmt.allocPrint(a, "a machine has no key called {s}", .{e.key}));
+    }
+    for (allow_lines.items) |al| {
+        const m = for (machines.items) |*x| {
+            if (eql(x.name, al.name)) break x;
+        } else unreachable;
+        var list: std.ArrayList(keys.Chord) = .empty;
+        list.appendSlice(a, m.allow) catch return error.OutOfMemory;
+        var it = std.mem.splitScalar(u8, al.value, ',');
+        while (it.next()) |raw| {
+            const part = std.mem.trim(u8, raw, " \t");
+            if (part.len == 0) continue;
+            const c = keys.parseChord(part, m.layout) catch return fail(diag, al.line, try std.fmt.allocPrint(a, "{s} is not a chord such as ctrl+alt+delete", .{part}));
+            // Listing a chord that is never refused would read as if the list were what is allowed.
+            if (keys.guarded(&c) == null) return fail(diag, al.line, try std.fmt.allocPrint(a, "{s} is not refused in the first place; allow_keys lists only chords that are", .{part}));
+            try list.append(a, c);
+        }
+        m.allow = list.items;
     }
     for (machines.items, first_line.items) |m, line| {
         if (m.screen.len == 0) return fail(diag, line, try std.fmt.allocPrint(a, "{s} has no screen command", .{m.name}));
@@ -161,6 +201,18 @@ pub fn splitWords(a: Allocator, s: []const u8) ![]const []const u8 {
 fn number(s: []const u8, least: u32, most: u32) ?u32 {
     const n = std.fmt.parseInt(u32, s, 10) catch return null;
     return if (n >= least and n <= most) n else null;
+}
+
+/// "0.5" as 5, "12" as 120: tenths, from 0 to 1000.
+fn tenths(s: []const u8) ?u32 {
+    const dot = std.mem.indexOfScalar(u8, s, '.');
+    const whole = number(if (dot) |d| s[0..d] else s, 0, 100) orelse return null;
+    var t = whole * 10;
+    if (dot) |d| {
+        if (s.len != d + 2 or !std.ascii.isDigit(s[d + 1])) return null;
+        t += s[d + 1] - '0';
+    }
+    return if (t <= 1000) t else null;
 }
 
 fn yesNo(s: []const u8) ?bool {
@@ -279,6 +331,47 @@ test "a_machine_needs_a_screen_and_to_act_it_needs_a_port" {
     try expectBad("[machine a]\nport = /dev/ttyUSB0\n", 2, "a has no screen command");
     try expectBad("[machine a]\nscreen = grab\nmay = act\n", 2, "a may act but has no port");
     try expectBad("", 0, "lists no machine");
+}
+
+test "a_machine_has_a_layout_and_frame_limits_with_defaults" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    var d: Diag = .{};
+    const c = try parse(arena_state.allocator(), "[kvmmcp]\nframes = shots\n[machine a]\nscreen = grab\n[machine b]\nscreen = grab\nlayout = de\nframe_max_age_s = 5\nframe_change_max = 2.5\nafter_ms = 0\n", &d);
+    try testing.expectEqualStrings("shots", c.frames_dir);
+    const m = c.machines[0];
+    try testing.expectEqualStrings("us", m.layout.name);
+    try testing.expectEqual(@as(u32, 60), m.frame_max_age_s);
+    try testing.expectEqual(@as(u32, 5), m.frame_change_max);
+    try testing.expectEqual(@as(u32, 500), m.after_ms);
+    const n = c.machines[1];
+    try testing.expectEqualStrings("de", n.layout.name);
+    try testing.expectEqual(@as(u32, 5), n.frame_max_age_s);
+    try testing.expectEqual(@as(u32, 25), n.frame_change_max);
+    try testing.expectEqual(@as(u32, 0), n.after_ms);
+    const bs = try parse(arena_state.allocator(), "[machine a]\nscreen = grab\nlayout = bs\nframe_change_max = 100\n", &d);
+    try testing.expectEqualStrings("ba", bs.machines[0].layout.name);
+    try testing.expectEqual(@as(u32, 1000), bs.machines[0].frame_change_max);
+}
+
+test "allow_keys_is_read_with_the_machine's_layout_wherever_the_layout_line_is" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    var d: Diag = .{};
+    // on fr the key labelled q is the US a
+    const c = try parse(arena_state.allocator(), "[machine a]\nscreen = grab\nallow_keys = alt+sysrq+q\nlayout = fr\n", &d);
+    try testing.expectEqualSlices(u8, &.{ keys.key_printscreen, 0x04 }, c.machines[0].allow[0].slice());
+}
+
+test "a_wrong_layout_or_frame_limit_is_refused" {
+    try expectBad("[machine a]\nscreen = grab\nlayout = dvorak\n", 3, "layout is one of: us, uk, de");
+    try expectBad("[machine a]\nscreen = grab\nframe_max_age_s = 0\n", 3, "from 1 to 600");
+    try expectBad("[machine a]\nscreen = grab\nframe_max_age_s = 601\n", 3, "from 1 to 600");
+    try expectBad("[machine a]\nscreen = grab\nframe_change_max = 100.1\n", 3, "from 0 to 100");
+    try expectBad("[machine a]\nscreen = grab\nframe_change_max = 0.25\n", 3, "at most one decimal");
+    try expectBad("[machine a]\nscreen = grab\nframe_change_max = .5\n", 3, "such as 0.5");
+    try expectBad("[machine a]\nscreen = grab\nafter_ms = 5001\n", 3, "from 0 to 5000");
+    try expectBad("[kvmmcp]\nframes =\n[machine a]\nscreen = grab\n", 2, "frames is a folder");
 }
 
 test "limits_have_a_ceiling_the_file_cannot_lift" {

@@ -61,9 +61,18 @@ fn sniffJpeg(b: []const u8) ?Size {
     return null;
 }
 
+/// A rectangle in pixels.
+pub const Rect = struct { x: u32, y: u32, w: u32, h: u32 };
+
 /// A PNG of the given size: a grey field with a white cross through the
 /// middle and a darker frame. Uncompressed inside, so it is large.
 pub fn testPng(a: Allocator, width: u32, height: u32) ![]u8 {
+    return testPngWith(a, width, height, null);
+}
+
+/// The test picture with a white square where `mark` says: a screen that
+/// changed.
+pub fn testPngWith(a: Allocator, width: u32, height: u32, mark: ?Rect) ![]u8 {
     std.debug.assert(width > 0 and height > 0 and width <= 4096 and height <= 4096);
     const row = @as(usize, width) + 1;
     const raw = try a.alloc(u8, row * height);
@@ -73,7 +82,8 @@ pub fn testPng(a: Allocator, width: u32, height: u32) ![]u8 {
         for (0..width) |x| {
             const edge = x < 4 or y < 4 or x + 4 >= width or y + 4 >= height;
             const cross = x == width / 2 or y == height / 2;
-            raw[y * row + 1 + x] = if (cross) 255 else if (edge) 40 else 128;
+            const marked = if (mark) |m| x >= m.x and x < m.x +| m.w and y >= m.y and y < m.y +| m.h else false;
+            raw[y * row + 1 + x] = if (cross or marked) 255 else if (edge) 40 else 128;
         }
     }
     var o: std.ArrayList(u8) = .empty;
@@ -118,6 +128,100 @@ fn chunk(a: Allocator, o: *std.ArrayList(u8), kind: *const [4]u8, data: []const 
     crc.update(data);
     std.mem.writeInt(u32, &n, crc.final(), .big);
     try o.appendSlice(a, &n);
+}
+
+/// A decoded picture: `channels` bytes a pixel, row after row.
+pub const Pixels = struct { width: u32, height: u32, channels: u8, data: []u8 };
+
+/// Decodes a PNG of 8 or 16 bits a sample (16 is cut to its high byte) or
+/// a palette, not interlaced. Null for anything else or a damaged one:
+/// such a frame is compared by its bytes only. Allocates in `a`.
+pub fn decodePng(a: Allocator, b: []const u8) ?Pixels {
+    return decodePngOrFail(a, b) catch null;
+}
+
+fn decodePngOrFail(a: Allocator, b: []const u8) !Pixels {
+    const size = sniffPng(b) orelse return error.NotPng;
+    if (size.width == 0 or size.height == 0 or size.width > max_side or size.height > max_side) return error.Size;
+    if (b.len < 33) return error.Short;
+    const depth = b[24];
+    const color = b[25];
+    if (b[26] != 0 or b[27] != 0 or b[28] != 0) return error.Unsupported; // compression, filter, interlace
+    const samples: u8 = switch (color) {
+        0 => 1,
+        2 => 3,
+        3 => 1,
+        4 => 2,
+        6 => 4,
+        else => return error.Unsupported,
+    };
+    if (!(depth == 8 or (depth == 16 and color != 3))) return error.Unsupported;
+    const bpp: usize = samples * (depth / 8);
+    var idat: std.ArrayList(u8) = .empty;
+    var palette: []const u8 = "";
+    var at: usize = 8;
+    while (at + 12 <= b.len) {
+        const n = std.mem.readInt(u32, b[at..][0..4], .big);
+        if (n > b.len - at - 12) return error.Short;
+        const kind = b[at + 4 .. at + 8];
+        const data = b[at + 8 .. at + 8 + n];
+        if (std.mem.eql(u8, kind, "IDAT")) try idat.appendSlice(a, data);
+        if (std.mem.eql(u8, kind, "PLTE")) palette = data;
+        if (std.mem.eql(u8, kind, "IEND")) break;
+        at += 12 + n;
+    }
+    const stride = bpp * size.width;
+    const raw = try a.alloc(u8, (stride + 1) * size.height);
+    {
+        var in: std.Io.Reader = .fixed(idat.items);
+        var z: std.compress.flate.Decompress = .init(&in, .zlib, &.{});
+        var out: std.Io.Writer = .fixed(raw);
+        const got = z.reader.streamRemaining(&out) catch return error.Damaged;
+        if (got != raw.len) return error.Damaged;
+    }
+    // undo the filters, row by row, in place
+    const rows = try a.alloc(u8, stride * size.height);
+    for (0..size.height) |y| {
+        const f = raw[y * (stride + 1)];
+        const src = raw[y * (stride + 1) + 1 ..][0..stride];
+        const cur = rows[y * stride ..][0..stride];
+        const up: ?[]const u8 = if (y > 0) rows[(y - 1) * stride ..][0..stride] else null;
+        for (0..stride) |i| {
+            const left: u8 = if (i >= bpp) cur[i - bpp] else 0;
+            const above: u8 = if (up) |u| u[i] else 0;
+            const corner: u8 = if (up != null and i >= bpp) up.?[i - bpp] else 0;
+            cur[i] = src[i] +% switch (f) {
+                0 => 0,
+                1 => left,
+                2 => above,
+                3 => @as(u8, @intCast((@as(u16, left) + above) / 2)),
+                4 => paeth(left, above, corner),
+                else => return error.Damaged,
+            };
+        }
+    }
+    // one byte a sample; a palette becomes red, green, blue
+    const channels: u8 = if (color == 3) 3 else samples;
+    const px = try a.alloc(u8, @as(usize, size.width) * size.height * channels);
+    const count = @as(usize, size.width) * size.height;
+    for (0..count) |i| {
+        if (color == 3) {
+            const k = @as(usize, rows[i]) * 3;
+            if (k + 3 > palette.len) return error.Damaged;
+            @memcpy(px[i * 3 ..][0..3], palette[k..][0..3]);
+        } else for (0..samples) |c| {
+            px[i * samples + c] = rows[i * bpp + c * (depth / 8)];
+        }
+    }
+    return .{ .width = size.width, .height = size.height, .channels = channels, .data = px };
+}
+
+fn paeth(a: u8, b: u8, c: u8) u8 {
+    const p = @as(i16, a) + b - c;
+    const pa = @abs(p - a);
+    const pb = @abs(p - b);
+    const pc = @abs(p - c);
+    return if (pa <= pb and pa <= pc) a else if (pb <= pc) b else c;
 }
 
 /// "1024x600" as two numbers, each 1 to 4096.
@@ -182,4 +286,69 @@ test "a_size_is_written_as_width_x_height" {
     try testing.expect(parseSize("0x600") == null);
     try testing.expect(parseSize("9000x600") == null);
     try testing.expect(parseSize("ax600") == null);
+}
+
+test "the_test_picture_decodes_to_its_own_pixels" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const px = decodePng(a, try testPngWith(a, 40, 30, .{ .x = 2, .y = 3, .w = 4, .h = 5 })).?;
+    try testing.expectEqual(@as(u32, 40), px.width);
+    try testing.expectEqual(@as(u8, 1), px.channels);
+    try testing.expectEqual(@as(u8, 40), px.data[0]); // the darker frame
+    try testing.expectEqual(@as(u8, 255), px.data[3 * 40 + 2]); // the mark
+    try testing.expectEqual(@as(u8, 255), px.data[15 * 40 + 7]); // the cross
+    try testing.expectEqual(@as(u8, 128), px.data[10 * 40 + 10]);
+    try testing.expect(decodePng(a, "not a png") == null);
+}
+
+test "every_filter_is_undone_and_a_palette_is_looked_up" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // 3 x 2 RGB, rows filtered Sub and Paeth; then a 2 x 2 palette picture filtered Up
+    const want = [_]u8{ 10, 20, 30, 15, 25, 35, 20, 30, 40, 1, 2, 3, 200, 100, 50, 255, 255, 255 };
+    var raw: [2 * (1 + 9)]u8 = undefined;
+    raw[0] = 1;
+    for (0..9) |i| raw[1 + i] = want[i] -% (if (i >= 3) want[i - 3] else 0);
+    raw[10] = 4;
+    for (0..9) |i| {
+        const left: u8 = if (i >= 3) want[9 + i - 3] else 0;
+        const corner: u8 = if (i >= 3) want[i - 3] else 0;
+        raw[11 + i] = want[9 + i] -% paeth(left, want[i], corner);
+    }
+    const rgb = try pngOf(a, 3, 2, 2, "", &raw);
+    try testing.expectEqualSlices(u8, &want, decodePng(a, rgb).?.data);
+    const pal = try pngOf(a, 2, 2, 3, &.{ 0, 0, 0, 9, 8, 7 }, &.{ 0, 0, 1, 2, 1, 0 });
+    try testing.expectEqualSlices(u8, &.{ 0, 0, 0, 9, 8, 7, 9, 8, 7, 9, 8, 7 }, decodePng(a, pal).?.data);
+    // an interlaced one is not decoded
+    var inter = try a.dupe(u8, rgb);
+    inter[28] = 1;
+    try testing.expect(decodePng(a, inter) == null);
+}
+
+/// A PNG of 8 bits a sample with the given rows (filter bytes included),
+/// for tests.
+fn pngOf(a: Allocator, w: u32, h: u32, color: u8, palette: []const u8, raw: []const u8) ![]u8 {
+    var o: std.ArrayList(u8) = .empty;
+    try o.appendSlice(a, &png_magic);
+    var ihdr: [13]u8 = undefined;
+    std.mem.writeInt(u32, ihdr[0..4], w, .big);
+    std.mem.writeInt(u32, ihdr[4..8], h, .big);
+    ihdr[8..13].* = .{ 8, color, 0, 0, 0 };
+    try chunk(a, &o, "IHDR", &ihdr);
+    if (palette.len > 0) try chunk(a, &o, "PLTE", palette);
+    var z: std.ArrayList(u8) = .empty;
+    try z.appendSlice(a, &.{ 0x78, 0x01, 1 });
+    var lens: [4]u8 = undefined;
+    std.mem.writeInt(u16, lens[0..2], @intCast(raw.len), .little);
+    std.mem.writeInt(u16, lens[2..4], ~@as(u16, @intCast(raw.len)), .little);
+    try z.appendSlice(a, &lens);
+    try z.appendSlice(a, raw);
+    var adler: [4]u8 = undefined;
+    std.mem.writeInt(u32, &adler, std.hash.Adler32.hash(raw), .big);
+    try z.appendSlice(a, &adler);
+    try chunk(a, &o, "IDAT", z.items);
+    try chunk(a, &o, "IEND", "");
+    return o.items;
 }
