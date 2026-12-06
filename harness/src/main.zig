@@ -2259,7 +2259,7 @@ fn connectCmd(app: *App, rest: []const []const u8) !Exit {
         complain("could not write {s}: {s}", .{ p, @errorName(e) });
         return .failed;
     };
-    try outPrint(app.io, "{s} is in mcp.ini ([{s}], {s}).\n", .{ entry.title, ca.name, entry.url });
+    try outPrint(app.io, "{s} is in mcp.ini ([{s}], {s}).\n", .{ entry.title, ca.name, if (entry.command.len > 0) entry.command else entry.url });
     const ok = switch (entry.sign_in) {
         .oauth => blk: {
             const signed = try signIn(app, cfg);

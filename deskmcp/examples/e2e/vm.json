@@ -1,0 +1,11 @@
+[
+ ["desk_list", {}, "ok"],
+ ["desk_look", {"desk":"gtk"}, "ok"],
+ ["desk_click", {"desk":"gtk","frame":"{frame}","intent":"turn the first toggle button on","name":"togglebutton","role":"toggle button","nth":1}, "ok"],
+ ["desk_click", {"desk":"gtk","frame":"{frame0}","intent":"again","name":"togglebutton","role":"toggle button","nth":1}, "error"],
+ ["desk_fill", {"desk":"gtk","frame":"{frame}","intent":"write a greeting into the first field","field":"","role":"text box","nth":1,"text":"grüße"}, "ok"],
+ ["desk_click", {"desk":"gtk","frame":"{frame}","intent":"switch to the second page of the window","name":"Page 2","role":"label"}, "ok"],
+ ["desk_wait", {"desk":"gtk","text":"Inform","role":"button","timeout_s":10}, "ok"],
+ ["desk_changes", {"desk":"gtk"}, "ok"],
+ ["desk_stop", {"desk":"gtk","discard":true}, "ok"]
+]

@@ -27,6 +27,9 @@ pub const Entry = struct {
     title: []const u8 = "",
     about: []const u8 = "",
     url: []const u8 = "",
+    /// A program on this computer instead of a url (`command =`): a local
+    /// server, such as deskmcp. It takes no sign-in.
+    command: []const u8 = "",
     sign_in: SignIn = .oauth,
     /// Where the token is made (`sign_in = token`).
     token_help: []const u8 = "",
@@ -58,7 +61,7 @@ pub fn parse(arena: std.mem.Allocator, source: []const u8) ![]Entry {
             try out.append(arena, .{ .name = l.section });
         }
         const e = &out.items[out.items.len - 1];
-        const fields = .{ "title", "about", "url", "token_help", "reads", "client_secret", "client_help", "scope", "sign_in_params", "redirect_port" };
+        const fields = .{ "title", "about", "url", "command", "token_help", "reads", "client_secret", "client_help", "scope", "sign_in_params", "redirect_port" };
         if (std.mem.eql(u8, l.key, "sign_in")) {
             e.sign_in = SignIn.parse(l.value) orelse return error.BadConfig;
             continue;
@@ -72,7 +75,9 @@ pub fn parse(arena: std.mem.Allocator, source: []const u8) ![]Entry {
         if (!known) return error.BadConfig;
     }
     for (out.items) |e| {
-        if (e.title.len == 0 or e.about.len == 0 or e.url.len == 0) return error.BadConfig;
+        if (e.title.len == 0 or e.about.len == 0 or (e.url.len == 0) == (e.command.len == 0)) return error.BadConfig;
+        // a program here signs in to nothing
+        if (e.command.len > 0 and e.sign_in != .none) return error.BadConfig;
         if ((e.sign_in == .token) != (e.token_help.len > 0)) return error.BadConfig;
         // a client of the owner's is a sign-in's, said with where it is made
         if (e.client_secret.len > 0 and e.client_help.len == 0) return error.BadConfig;
@@ -98,7 +103,10 @@ pub fn find(entries: []const Entry, name: []const u8) ?Entry {
 /// comment saying where it came from.
 pub fn section(a: std.mem.Allocator, e: Entry, client_id: []const u8, from: []const u8) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
-    try out.print(a, "; {s}\n[{s}]\nurl = {s}\n", .{ from, e.name, e.url });
+    if (e.command.len > 0)
+        try out.print(a, "; {s}\n[{s}]\ncommand = {s}\n", .{ from, e.name, e.command })
+    else
+        try out.print(a, "; {s}\n[{s}]\nurl = {s}\n", .{ from, e.name, e.url });
     switch (e.sign_in) {
         .oauth => try out.appendSlice(a, "login = oauth\n"),
         .token => try out.print(a, "token = {s}\n", .{e.name}),
@@ -190,6 +198,10 @@ test "every_directory_entry_makes_an_mcp_ini_section_harness_reads" {
             return err;
         };
         try t.expectEqual(@as(usize, 1), cfgs.len);
+        if (e.command.len > 0) {
+            try t.expectEqualStrings(e.command, cfgs[0].command);
+            continue;
+        }
         try t.expect(std.mem.startsWith(u8, cfgs[0].url, "https://"));
         try t.expectEqual(e.sign_in == .oauth, cfgs[0].login);
         if (e.sign_in == .token) try t.expectEqualStrings(e.name, cfgs[0].token);
@@ -227,6 +239,11 @@ test "every_directory_entry_makes_an_mcp_ini_section_harness_reads" {
     try t.expect(std.mem.startsWith(u8, find(entries, "pagerduty-eu").?.url, "https://mcp.eu.pagerduty.com/"));
     try t.expectEqualStrings(find(entries, "pagerduty").?.scope, find(entries, "pagerduty-eu").?.scope);
     for ([_][]const u8{ ":write", ":update", ":delete" }) |w| try t.expect(std.mem.indexOf(u8, find(entries, "zoom").?.scope, w) == null);
+    // deskmcp: a program here, its own file says what it may do
+    const desk = find(entries, "deskmcp").?;
+    try t.expectEqualStrings("deskmcp", desk.command);
+    try t.expectEqual(SignIn.none, desk.sign_in);
+    try t.expectEqualStrings("hints", desk.reads);
     // no service that moves money: harness's money work waits
     for ([_][]const u8{ "stripe", "paypal", "square" }) |n| try t.expect(find(entries, n) == null);
 }
@@ -244,6 +261,8 @@ test "a_bad_directory_entry_is_refused" {
         "[x]\ntitle = X\nabout = y\nurl = https://a.example\nsign_in = none\nscope = a\n",
         "[x]\ntitle = X\nabout = y\nurl = https://a.example\nredirect_port = 53682\n", // no client of the owner's
         "[X]\ntitle = X\nabout = y\nurl = https://a.example\n",
+        "[x]\ntitle = X\nabout = y\nurl = https://a.example\ncommand = x\nsign_in = none\n", // both
+        "[x]\ntitle = X\nabout = y\ncommand = x\n", // a program with a sign-in
     }) |src| try t.expectError(error.BadConfig, parse(a, src));
 }
 

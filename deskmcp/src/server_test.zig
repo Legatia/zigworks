@@ -28,6 +28,10 @@ const Fake = struct {
     names: bool = true,
     /// The next hash finds the desktop changed (something else drew).
     change_behind: bool = false,
+    /// Inputs change nothing on screen.
+    still: bool = false,
+    /// The app did not start: no window.
+    no_window: bool = false,
     calls: std.ArrayList([]u8) = .empty,
 
     fn runner(f: *Fake) backend.Runner {
@@ -84,7 +88,8 @@ const Fake = struct {
             if (!f.running) return .{ .code = 4, .err = "headdesk: no desktop named demo (see `headdesk list`)\n" };
             rest = rest[1..]; // the desktop's name
         }
-        if (std.mem.eql(u8, cmd, "status")) return .{ .code = 0, .out = "demo size=640x400 windows=1\n" };
+        if (std.mem.eql(u8, cmd, "status")) return .{ .code = 0, .out = if (f.no_window) "demo size=640x400 windows=0\napp pid=2 exited=127 dbus-run-session\n" else "demo size=640x400 windows=1\n" };
+        if (std.mem.eql(u8, cmd, "windows") and f.no_window) return .{ .code = 0 };
         if (std.mem.eql(u8, cmd, "kill")) {
             f.running = false;
             return .{ .code = 0 };
@@ -123,7 +128,7 @@ const Fake = struct {
             return .{ .code = 0, .out = o.items };
         }
         // an input: the desktop changes
-        f.state += 1;
+        if (!f.still) f.state += 1;
         if (std.mem.eql(u8, cmd, "click")) return .{ .code = 0, .out = "at=50,25 window=1\n" };
         if (std.mem.eql(u8, cmd, "press")) return .{ .code = 0, .out = "pressed push button \"Open\"\n" };
         return .{ .code = 0 };
@@ -497,4 +502,24 @@ test "an_action_over_the_limit_of_a_minute_is_refused" {
         h = try r.afterFrame(got);
     }
     _ = try r.expect("desk_press", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"open\",\"name\":\"Open\"}}", .{h}), true, "demo has had 2 actions in the last minute");
+}
+
+test "an_action_that_changes_nothing_on_screen_says_the_same_frame_twice" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    r.fake.still = true;
+    const h = try r.look("demo");
+    const got = try r.expect("desk_scroll", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"see more\",\"steps\":-2}}", .{h}), false, "The desktop looks the same as before.");
+    try testing.expect(has(got.text, try r.args("as frames/demo/{s}.png and frames/demo/{s}.png", .{ h, h })));
+    // and the frame may be named again
+    _ = try r.expect("desk_scroll", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"see more\",\"steps\":1}}", .{h}), false, "scroll 1 notches down");
+}
+
+test "a_look_at_an_empty_desktop_says_what_became_of_its_app" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    r.fake.no_window = true;
+    _ = try r.expect("desk_look", "{\"desk\":\"demo\"}", false, "No window is open on demo. Its app pid=2 exited=127 dbus-run-session.");
 }

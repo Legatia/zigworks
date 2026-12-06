@@ -1,0 +1,8 @@
+[
+ ["desk_look", {"desk":"tc"}, "ok"],
+ ["desk_click", {"desk":"tc","frame":"{frame}","intent":"open the menu with the red button","x":50,"y":40}, "ok"],
+ ["desk_look", {"desk":"tc","window":2}, "ok"],
+ ["desk_click", {"desk":"tc","frame":"{frame}","intent":"choose the first entry","x":40,"y":40}, "ok"],
+ ["desk_tree", {"desk":"tc"}, "error"],
+ ["desk_stop", {"desk":"tc"}, "ok"]
+]

@@ -185,7 +185,17 @@ pub const Server = struct {
         try about.print(a, "{s}: frame {s}, {d} x {d} pixels, {s}", .{ d.name, &f.frame.hash, f.frame.width, f.frame.height, if (window) |n| try std.fmt.allocPrint(a, "window {d}", .{n}) else "the whole desktop" });
         try about.appendSlice(a, ". Name this frame in acting calls; their points are pixels of this picture, x from the left edge and y from the top, from 0.");
         if (f.changing) try about.appendSlice(a, " The desktop was still changing while it was taken, so an action may be refused as stale.");
-        if (ws) |r| if (r.ok() and std.mem.trim(u8, r.out, " \n").len > 0) try about.print(a, "\nWindows:\n{s}", .{std.mem.trimEnd(u8, r.out, "\n")});
+        if (ws) |r| if (r.ok()) {
+            if (std.mem.trim(u8, r.out, " \n").len > 0) {
+                try about.print(a, "\nWindows:\n{s}", .{std.mem.trimEnd(u8, r.out, "\n")});
+            } else if (d.backend != .mac) {
+                // an app that could not start leaves an empty desktop: say what became of it
+                try about.print(a, "\nNo window is open on {s}.", .{d.name});
+                const st = try s.run(a, d, "status", &.{}, 15_000);
+                var it = std.mem.tokenizeScalar(u8, st.out, '\n');
+                while (it.next()) |l| if (std.mem.startsWith(u8, l, "app ")) try about.print(a, " Its {s}.", .{l});
+            }
+        };
         try about.print(a, "\n{s}", .{outside});
         s.log(a, d, "desk_look", .{ .after = &f.frame });
         return s.picture(a, id, f.bytes, about.items, false);
@@ -281,12 +291,14 @@ pub const Server = struct {
             try s.text(a, id, try std.fmt.allocPrint(a, "say which frame this was decided on (frame): the hash desk_look returned for {s}", .{d.name}), true);
             return null;
         };
-        const frame = for (seat.frames.items) |f| {
+        var frame = for (seat.frames.items) |f| {
             if (eql(&f.hash, frame_name)) break f;
         } else {
             try s.refuse(a, d, tool, intent, try std.fmt.allocPrint(a, "frame {s} is not one deskmcp returned for {s} in this session: call desk_look first", .{ try shown(a, frame_name), d.name }), id);
             return null;
         };
+        // the seat's copy goes when a picture after has the same hash
+        frame.file = try a.dupe(u8, frame.file);
         const now = try s.hashNow(a, d, frame.window);
         switch (now) {
             .problem => |why| {
@@ -464,7 +476,9 @@ pub const Server = struct {
         const r = try s.run(a, x.d, cmd, rest, 60_000);
         if (!r.ok()) return s.failed(a, id, x, what, r);
         try s.settle(a, x.d);
-        const after = try s.takeFrame(a, x.d, x.frame.window);
+        var after = try s.takeFrame(a, x.d, x.frame.window);
+        // the window it was in has gone (a menu chose): the whole desktop
+        if (after == .problem and x.frame.window != null and x.d.backend != .mac) after = try s.takeFrame(a, x.d, null);
         const look_after = jv.boolean(jv.get(args, "look_after")) orelse true;
         var o: std.ArrayList(u8) = .empty;
         switch (after) {

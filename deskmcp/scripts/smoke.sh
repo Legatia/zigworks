@@ -74,6 +74,11 @@ STANDIN=$T/s1 "$B" check "$T/desks.ini" >"$T/check" 2>&1
 rc=$?
 check "check runs each program and says how to make a VM that is missing" '[ $rc -eq 1 ] && grep -q "Lima VM testvm: Running" "$T/check" && grep -q "limactl lists no VM called nosuchvm" "$T/check" && grep -q "limactl create --name=nosuchvm template://ubuntu-lts" "$T/check" && grep -q "headsight 0.1.0, check: host app=" "$T/check"'
 
+# no program of this machine is run: none is on PATH, limactl is named and not there
+{ cat examples/desks.ini; printf '[deskmcp]\nlimactl = %s/no-limactl\n' "$T"; } >"$T/example.ini"
+PATH=$T/empty "$B" check "$T/example.ini" >"$T/example" 2>&1
+check "the example file reads" '! grep -q "example.ini line\|example.ini: " "$T/example" && grep -q "^3 desks" "$T/example" && grep -q "the program headsight is not there" "$T/example"'
+
 # ---- a session on a headdesk desktop ----
 
 session() {

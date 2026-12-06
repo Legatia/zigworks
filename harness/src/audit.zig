@@ -102,7 +102,20 @@ pub const ServerLine = struct {
     /// The tools that count as reads: recorded in state/mcp-reads (hints)
     /// or named in `reads =`.
     tools: []const []const u8,
+    /// deskmcp or kvmmcp: it clicks and types on a screen, and marks those
+    /// tools as needing a person each time.
+    screen: bool = false,
 };
+
+/// Whether a server's program is one that acts on a screen and marks its
+/// acting tools (`_meta["anthropic/requiresUserInteraction"]`).
+pub fn actsOnScreen(command: []const u8) bool {
+    var it = std.mem.tokenizeAny(u8, command, " \t\"");
+    const first = it.next() orelse return false;
+    var base = std.fs.path.basenamePosix(std.fs.path.basenameWindows(first));
+    if (std.ascii.endsWithIgnoreCase(base, ".exe")) base = base[0 .. base.len - 4];
+    return std.mem.eql(u8, base, "deskmcp") or std.mem.eql(u8, base, "kvmmcp");
+}
 
 /// One of the owner's MCP servers a worker's definition is offered.
 pub const WorkerServer = struct {
@@ -351,7 +364,7 @@ pub fn run(a: Allocator, in: Inputs) !Report {
                 break :blk .names;
             },
         };
-        try servers.append(a, .{ .name = sc.name, .reads = kind, .tools = tools.items });
+        try servers.append(a, .{ .name = sc.name, .reads = kind, .tools = tools.items, .screen = actsOnScreen(sc.command) });
         var sp: ServerProbes = .{ .server = sc.name, .tool = probes.items.len };
         defer server_probes.append(a, sp) catch {};
         try probes.append(a, .{
@@ -900,6 +913,7 @@ pub fn text(a: Allocator, r: Report, all: bool, now_s: i64) ![]const u8 {
                 else
                     try out.print(a, "    {s}: reads as the service marks them, {d} recorded: {s}\n", .{ s.name, s.tools.len, try std.mem.join(a, ", ", s.tools) }),
             }
+            if (s.screen) try out.print(a, "    {s}: acts on a screen; the tools it marks (clicks, keys, typing) ask every time, whatever the rules say, and never run for a helper or in a run nobody watches\n", .{s.name});
         }
     }
     if (r.app_reads.len > 0) {
@@ -1089,6 +1103,21 @@ test "with_no_lines_of_the_owners_nothing_is_open" {
     try tt.expect(std.mem.indexOf(u8, out, "rules: no allow lines") != null);
     try tt.expect(std.mem.indexOf(u8, out, "notion: reads as the service marks them, 1 recorded: search") != null);
     try tt.expect(std.mem.indexOf(u8, out, "shop: reads named in mcp.ini: find_*") != null);
+    try tt.expect(std.mem.indexOf(u8, out, "acts on a screen") == null);
+}
+
+test "deskmcp_and_kvmmcp_are_named_as_acting_on_a_screen" {
+    var f: Fixture = undefined;
+    try f.init("");
+    defer f.deinit();
+    const r = try f.report("[desk]\ncommand = /usr/local/bin/deskmcp\nreads = hints\n\n[kvm]\ncommand = \"C:\\Tools\\kvmmcp.exe\" machines.ini\n", "");
+    try tt.expect(r.servers[0].screen and r.servers[1].screen);
+    const out = try text(f.arena.allocator(), r, false, 1000);
+    try tt.expect(std.mem.indexOf(u8, out, "desk: acts on a screen; the tools it marks (clicks, keys, typing) ask every time") != null);
+    try tt.expect(std.mem.indexOf(u8, out, "kvm: acts on a screen") != null);
+    try tt.expect(!actsOnScreen("shop --mcp"));
+    try tt.expect(!actsOnScreen("deskmcp-old"));
+    try tt.expect(actsOnScreen("deskmcp"));
 }
 
 test "a_wide_shell_line_opens_every_command_and_is_named" {
