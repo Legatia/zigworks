@@ -2,7 +2,7 @@
 //! input in a form that can be sent again, a picture whenever the desktop
 //! changed, and a page to look at them.
 //!
-//!   meta.txt     size of the desktop, when it started
+//!   meta.txt     size of the desktop, when it started, its layout
 //!   events.txt   the log, line by line as it was written
 //!   inputs.txt   "MS <tab> command" per input, for `headdesk replay`
 //!   frames.txt   "N MS HASH X,Y,WxH" per picture
@@ -46,7 +46,7 @@ pub const Recorder = struct {
         const frames = try sys.create(try std.fmt.bufPrintSentinel(&buf, "{s}/frames.txt", .{dir}, 0));
         errdefer sys.close(frames);
         const meta = try sys.create(try std.fmt.bufPrintSentinel(&buf, "{s}/meta.txt", .{dir}, 0));
-        sys.writeAll(meta, try std.fmt.bufPrint(&buf, "size {d}x{d}\nstarted {d}\n", .{ srv.width, srv.height, sys.wallMicros() / 1000 })) catch {};
+        sys.writeAll(meta, try std.fmt.bufPrint(&buf, "size {d}x{d}\nstarted {d}\nlayout {s}\n", .{ srv.width, srv.height, sys.wallMicros() / 1000, srv.kb.name })) catch {};
         sys.close(meta);
         const rec = try gpa.create(Recorder);
         const now = sys.nowMs();
