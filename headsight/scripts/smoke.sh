@@ -48,6 +48,54 @@ OUT=$STATE/out.txt
 grep -q 'no reference named "missing"' "$OUT" || fail "stderr into the same file: $(cat "$OUT")"
 echo "ok - output appends to a shared file"
 
+# Hands: every case below is refused while the arguments are read, before
+# any permission check, so nothing is ever clicked or typed here.
+for c in shot tree find act hash check; do
+    expect 0 "usage: headsight $c" -- help $c
+done
+expect 0 "act      click, move" -- help
+expect 2 "the file to write" -- shot
+expect 2 "headsight windows" -- shot a.png --window Safari
+expect 2 "--max is a number" -- tree --max 0
+expect 2 "needs --role" -- find ""
+expect 2 "click, move, scroll" -- act
+expect 2 "unknown act 'drag'" -- act drag
+expect 2 "Y is missing" -- act click 1
+expect 2 "left, right or middle" -- act click 1 2 --button side
+expect 2 "not both" -- act click --name Save 1 2
+expect 2 "logs the owner out" -- act key cmd+shift+q
+expect 2 "logs the owner out" -- act key Return ctrl+cmd+shift+q
+expect 2 "locks the screen" -- act key ctrl+cmd+q
+expect 2 "Force Quit" -- act key cmd+option+esc
+expect 2 "no such key: hyper+x" -- act key hyper+x
+expect 2 "a Mac has no Insert key" -- act key Insert
+expect 2 "nothing was typed" -- act type "$(printf 'a\033b')"
+expect 2 "one text" -- act type a b
+expect 2 "at most 100" -- act scroll 101
+expect 2 "headsight windows" -- act focus Safari
+expect 2 "the text to put in" -- act fill Name
+expect 2 "unexpected argument" -- check now
+
+if [ "$(uname)" = Darwin ]; then
+    # check never asks macOS for a prompt; 0 when both permissions are on, 1 when not
+    out=$("$HS" check 2>&1)
+    got=$?
+    case $got in 0 | 1) ;; *) fail "headsight check: exit $got; output: $out" ;; esac
+    for line in "host " "accessibility " "screen-recording " "screen "; do
+        case $out in *"$line"*) ;; *) fail "headsight check lacks '$line': $out" ;; esac
+    done
+    echo "ok - headsight check (exit $got)"
+    # with a permission off, the commands that need it stop before doing anything
+    case $out in *"accessibility no"*)
+        expect 3 "permission: Accessibility is off" -- tree
+        expect 3 "Accessibility" -- find Save ;;
+    esac
+    case $out in *"screen-recording no"*)
+        expect 3 "Screen Recording" -- shot "$STATE/s.png"
+        expect 3 "Screen Recording" -- hash ;;
+    esac
+fi
+
 if [ "$(uname)" = Darwin ]; then
     minos=$(otool -l "$HS" | awk '/LC_BUILD_VERSION/ {f=1} f && /minos/ {print $2; exit}')
     [ "$minos" = 14.0 ] || fail "binary needs macOS $minos; the README promises 14.0"
@@ -61,6 +109,9 @@ if [ "$(uname)" = Linux ]; then
     expect 4 "only be captured on macOS" -- windows
     expect 4 "text recognition only works on macOS" -- text --source camera
     expect 4 "no camera matches" -- snap --camera /dev/headsight-no-such-device
+    expect 4 "macOS only" -- tree
+    expect 4 "macOS only" -- act key Return
+    expect 4 "macOS only" -- check
     # without TMPDIR the folder is per user and private
     unset TMPDIR
     "$HS" drop missing >/dev/null 2>&1
