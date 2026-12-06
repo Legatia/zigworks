@@ -3822,6 +3822,11 @@ test "init_butler_writes_the_persona_and_the_errands_skill_once" {
     const skill = try std.fs.path.join(a, &.{ p.skills, "errands", "SKILL.md" });
     try t.expectEqualStrings(butler_persona, try Io.Dir.cwd().readFileAlloc(t.io, p.persona, a, .unlimited));
     try t.expectEqualStrings(@import("butler.zig").errands_skill, try Io.Dir.cwd().readFileAlloc(t.io, skill, a, .unlimited));
+    // owner-only, as harness's other skills
+    if (builtin.os.tag != .windows) {
+        const st = try Io.Dir.cwd().statFile(t.io, skill, .{});
+        try t.expectEqual(@as(u32, 0o600), @as(u32, @intCast(st.permissions.toMode() & 0o777)));
+    }
     // a second init, after the owner changed both: neither is written over
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.persona, .data = "mine" });
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = skill, .data = "my errands" });

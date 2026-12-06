@@ -1490,8 +1490,15 @@ fn flagsOf(a: Allocator, p: Picks) ![]const []const u8 {
     if (p.calendar.len > 0) try f.append(a, "calendar");
     if (p.search and p.town.len > 0) try f.append(a, "weather");
     // the evening message has something to read
-    if (p.calendar.len > 0 or (p.search and p.town.len > 0) or p.car or p.mail) try f.append(a, "reads");
+    if (eveningReads(p)) try f.append(a, "reads");
     return f.items;
+}
+
+/// Whether the evening workflow for `p` has something to read (a
+/// calendar, a town for the weather, the car, the owner's mailbox): else
+/// it is step `quiet` alone and says nothing.
+pub fn eveningReads(p: Picks) bool {
+    return p.calendar.len > 0 or (p.search and p.town.len > 0) or p.car or p.mail;
 }
 
 /// Routine `r`'s files for the home and settings `p`, under a mark saying

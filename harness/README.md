@@ -429,7 +429,7 @@ copy carries them. With `HARNESS_STORE=DIR` they are files in DIR.
 | `skills/` | saved skills, one folder each (`NAME/SKILL.md`); `skills/.sources`: where installed ones came from; `errands/`: the skill harness ships, written by `init --butler`, `/errands` and the first start of a home with `state/errand-records/` (see Skills) |
 | `state/imports/` | each Hermes import's copy of `mcp.ini` and report (see Coming from Hermes) |
 | `agents/` | agent definitions, one file each (`NAME.md`) |
-| `memory/` | one file per memory item (Memory) |
+| `memory/` | one file per memory item (Memory); `state/group-memory-told` says a home with groups was told once that they no longer get your memory |
 | `workspace/` | where the agent's files and commands live |
 | `snapshots/` | snapshots of folders: each content once, a file per snapshot |
 | `apps/` | apps shown in your browser, a folder each with `app.ini` (see Apps); what was approved of each is in `state/apps/` |
@@ -1281,7 +1281,7 @@ A member's memory and reminders are theirs alone: another member's run,
 and yours, never read them, and theirs never reads yours. Speech in a
 room has none of them. Members add to the lists, take things off and read
 them by message ("add milk", through the model's `household` tool) or
-`/list`, never clear them or order from them (Errands and upkeep, below).
+`/list`, never clear them (Errands and upkeep, below).
 
 **When you are asked.** The member's request doesn't wait for you. You
 get one message in your chat, "Anna asks to unlock the front door." with
@@ -2377,7 +2377,8 @@ once more; tap **Taken** (or reply "taken" to either) and both say
 yes`): you set that minute. Not taken in 12 hours, the reminder closes
 ("No answer in time."). A time already past when you set it starts the
 next day; one harness couldn't start within 3 hours (it wasn't running)
-is skipped that day.
+is skipped that day. Those 3 hours go on past midnight: a 23:30
+reminder still comes at 00:15 when harness starts then.
 
 - `/med tell Metformin anna` (asked for per medication): not taken an hour
   after its reminder, Anna (Household, above) reads in her own chat "The
@@ -2416,7 +2417,9 @@ is skipped that day.
   file is kept as `state/meds.migrated`, and main hears once, naming no
   medicine: "Your 2 medication reminders are workflows now (/meds lists
   them). A reminder sent before this update no longer answers its Taken
-  button; one not yet taken comes once more." That one comes right away,
+  button; one not yet taken comes once more." (In quiet hours that line
+  comes without a sound; when it doesn't get through, it is kept and sent
+  again.) The reminder not yet taken comes right away,
   if it went less than 12 hours ago, with a Taken that works; its repeat
   and its member's message count from then. If the move fails, harness
   says why, keeps `state/meds`, and tries again at the next start.
@@ -2499,8 +2502,9 @@ Butler:  Tomorrow: Dentist at 10:30 (Dental clinic, ul. Długa 5, Kraków); leav
   {"due_in_days":1,"mailbox":"mine"}` (the gate gets a call's input with
   its keys sorted and no spaces), ask for any other list (with nobody
   there, not made) and deny the butler's own mailbox, mail from others.
-- To main, after it a line per topic with news (Topics); in quiet hours
-  without a sound.
+- To main, when it has something for tomorrow, followed by a line per
+  topic with news (Topics); topic news alone no longer makes an evening
+  message. In quiet hours without a sound.
 - `/evening` says when it runs; `/evening 21:30` writes the workflow and
   its schedule again at that time (the text it replaces is kept in
   `state/workflows/evening/versions/`); `/evening off` takes
@@ -2518,8 +2522,11 @@ Butler:  Tomorrow: Dentist at 10:30 (Dental clinic, ul. Długa 5, Kraków); leav
   section stays and matches nothing). A `workflows/evening.wf` of your
   own (not setup's) is left with nothing copied to it, and main says the
   evening message was not moved: rename yours, then `/evening HH:MM`
-  brings it back. `state/evening` is kept as
-  `state/evening.migrated`; one line in main says so. The key is then
+  brings it back. With nothing to read yet, the workflow written is step
+  `quiet` alone, and main says it stays silent until you connect the car,
+  a calendar, your mailbox or a town. `state/evening` is kept as
+  `state/evening.migrated`; one line in main says so (silent in quiet
+  hours, and sent again when it doesn't get through). The key is then
   named at start and at `/reload` as no longer used and can be removed
   (a failed move is said, and tried again at the next start). The line about what
   waits in `/inbox` went with it: `[inbox] remind` says that.
@@ -4873,7 +4880,11 @@ and providers, Private conversations). A definition with `memory: pinned`
 (helpers') gets no items; a household member's runs have a memory of
 their own (Household). Where others read (a family group, and a
 schedule's, trigger's or workflow's run that posts there) a run gets
-none of your memory: no items, no `recall`, `remember` or `history`. A
+none of your memory: no items, no `recall`, `remember` or `history`.
+Earlier versions gave a group your memory; at the first start after the
+update, a home with a group or a member's chat hears it once (marked in
+`state/group-memory-told`): "In group chats and members' chats I no
+longer use your memory; what you told me stays in your own chat." A
 long conversation is summed up and cut (Conversations).
 
 What you tell about the people you deal with is memory too (`remember`:
@@ -4894,7 +4905,10 @@ and at `/reload` as no longer used; `state/summaries/` is left as it was.
 **From before: people's notes.** A person's file used to keep
 preferences, notes, dates, when you were last in touch and how often you
 wanted to be. At the first start after the update, each person's such
-lines become one memory item, dated when the file last changed: "About
+lines become one memory item, dated when the file last changed but
+before every item memory held. So it only takes the prompt's room left
+over, and nothing that was in every prompt drops out; `recall` with
+their name finds it, and once recalled it comes into the prompt. "About
 Ola Kowalska (sister): name day 06-24; likes Polish poetry; allergic to
 nuts; last in touch 2026-08-02; wanted to keep in touch every 3 months."
 (in parts past about 1,900 bytes). The item names them as you call them
@@ -5091,7 +5105,8 @@ only after a 3% move. A section's keys give its kind:
   that past its time (harness was down, or the section is new), the day's
   run is skipped and logged ("181 minutes late"), and it waits for its
   next day (one with `on` is over; its section stays until you remove
-  it).
+  it). That time goes on past midnight: `at = 23:30` with `late = 3h`
+  still runs yesterday's at 00:15, and today's at 23:30 as ever.
 - **Briefs.** At `at` (default 07:00) harness fetches the `topic` lines'
   feeds (RSS and Atom) and searches, drops links they gave before (60
   days), and only if something is new asks the model once to write the

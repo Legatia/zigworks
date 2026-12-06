@@ -264,8 +264,7 @@ Tell us about anything like this, with the time it happened:
   repeating event on the wrong day, or a change made that you didn't ask
   for.
 - Something put on the list that you didn't mean as a list item (or a
-  list item it missed); an order proposal that wasn't the whole order or
-  its real total; anything ordered without your tap.
+  list item it missed).
 - A parcel line twice, late, or for a parcel that isn't yours; an upkeep
   line on the wrong day, or one that came back after you said it was done.
 - A medication reminder at the wrong minute, twice, or not at all; a

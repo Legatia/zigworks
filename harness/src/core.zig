@@ -1568,10 +1568,41 @@ pub const Core = struct {
         c.browser = "";
         c.store = null;
         if (c.zone_unread) c.sayAtStart(zone_unread_line);
-        // the people's notes moved into memory (or not): in the chat too,
-        // not only on a command's stderr
-        if (people_line.len > 0) c.sayAtStart(people_line);
+        // the people's notes moved into memory (or not), and that groups no
+        // longer get the owner's memory: in the chat too, not only on a
+        // command's stderr
+        const group_line = c.groupMemoryLine(sa);
+        const start_line = if (people_line.len == 0) group_line else if (group_line.len == 0) people_line else std.fmt.allocPrint(sa, "{s} {s}", .{ people_line, group_line }) catch people_line;
+        if (start_line.len > 0) c.sayAtStart(start_line);
         return c;
+    }
+
+    pub const group_memory_line = "In group chats and members' chats I no longer use your memory; what you told me stays in your own chat.";
+
+    /// Runs where others read (a group, a member's chat) used to get the
+    /// owner's memory and no longer do: said once, at the first start
+    /// after the update (state/group-memory-told marks it), when there is
+    /// such a conversation; with the start's notes too (`migrated`). The
+    /// line (in `sa`), or "".
+    fn groupMemoryLine(c: *Core, sa: std.mem.Allocator) []const u8 {
+        var buf: [Io.Dir.max_path_bytes]u8 = undefined;
+        const marker = std.fmt.bufPrint(&buf, "{s}{s}group-memory-told", .{ c.paths.state, std.fs.path.sep_str }) catch return "";
+        if (Io.Dir.cwd().access(c.io, marker, .{})) |_| return "" else |_| {}
+        const shared = blk: {
+            c.convs.mutex.lockUncancelable(c.io);
+            defer c.convs.mutex.unlock(c.io);
+            for (c.convs.items.items) |e| if (e.audience == .shared) break :blk true;
+            break :blk false;
+        };
+        // a home without one is marked too: one made later never had it
+        util.writeReplace(c.io, marker, if (shared) "told\n" else "no group\n") catch |e| {
+            c.log.write(.memory, false, .{ .event = "group-memory-told not written", .why = @errorName(e) }) catch {};
+            return "";
+        };
+        if (!shared) return "";
+        c.log.write(.memory, false, .{ .event = "groups told of memory" }) catch {};
+        c.noteMigrated(sa, group_memory_line);
+        return group_memory_line;
     }
 
     /// `utc_offset = auto`: `cfg.chat.utc_offset` is the computer's offset
@@ -7985,6 +8016,8 @@ pub const Core = struct {
         const key = keyFor("task", tk.name);
         if (c.isPaused(tk.name)) return;
         const last = c.getRan(key.slice());
+        // when the run is due (`ran` keeps it): now, or a day's time
+        var due_s = now_s;
         if (tk.every_minutes) |every| {
             if (last) |l| if (now_s - l < @as(i64, every) * 60) return;
         } else if (tk.at_minutes) |at| {
@@ -7996,16 +8029,27 @@ pub const Core = struct {
                 if (last) |l| if (l >= due) return;
                 if (c.tooLate(tk, key.slice(), @divFloor(now_s - due, 60), now_s)) return;
             } else {
-                if (tk.days & (@as(u7, 1) << util.weekday(today)) == 0) return;
-                if (c.localMinutes(now_s) < at) return;
-                if (last) |l| if (c.localDay(l) >= today) return;
-                if (c.tooLate(tk, key.slice(), @as(i64, c.localMinutes(now_s)) - at, now_s)) return;
+                // today's from its time on; before it, yesterday's while
+                // its `late` lasts (a 23:30 with late = 3h still runs at
+                // 00:15, harness down at 23:30)
+                const minute: i64 = c.localMinutes(now_s);
+                var day = today;
+                if (minute < at) {
+                    const late = tk.late_minutes orelse return;
+                    day = today - 1;
+                    if (minute + 1440 - at > late) return;
+                }
+                if (tk.days & (@as(u7, 1) << util.weekday(day)) == 0) return;
+                if (last) |l| if (c.localDay(l) >= day) return;
+                // `ran` is that day's: today's own run still comes at its time
+                due_s = day * 86400 + @as(i64, at) * 60 - @as(i64, c.cfg.chat.utc_offset) * 60;
+                if (c.tooLate(tk, key.slice(), minute + @as(i64, if (day < today) 1440 else 0) - at, now_s)) return;
             }
         }
         if (c.waitsToBeSent(key.slice())) return;
         // its definition runs at most `parallel` at once
         if (!c.helper_pool.hasRoom(c.io, tk.agent, c.defs.parallelOf(tk.agent))) return;
-        _ = c.startBackground(.{ .task = tk }, key.slice(), now_s);
+        _ = c.startBackground(.{ .task = tk }, key.slice(), due_s);
     }
 
     /// Whether schedule `tk`, due `minutes` ago, is past its `late`: then
@@ -11091,9 +11135,17 @@ pub const Core = struct {
             std.fmt.allocPrint(a, "Whole errands are no longer built in. {s}{s}", .{ errands_ask, tail })
         else
             return) catch return;
-        _ = c.sendTextAs("main", text, c.hushed(by_old_errands)) catch |err| {
-            c.log.write(.chat, false, .{ .event = "not delivered", .by = by_old_errands, .why = whyUndelivered(err) }) catch {};
-            _ = c.keepDelivery(.{ .to = "main", .text = text, .retry = err != error.NoChannel, .who = .{ .by = by_old_errands, .agent = "" }, .label = "errands" });
+        c.sayKept(by_old_errands, "errands", text, false);
+    }
+
+    /// Harness's own line in main from `by` (a move of before, said once):
+    /// as its other lines go, silent in quiet hours, and kept as a delivery
+    /// item (`label`, `private` keeps its text out of the log) that is sent
+    /// again when it doesn't get through.
+    fn sayKept(c: *Core, by: []const u8, label: []const u8, text: []const u8, private: bool) void {
+        _ = c.sendTextAs("main", text, c.hushed(by)) catch |err| {
+            c.log.write(.chat, false, .{ .event = "not delivered", .by = by, .why = whyUndelivered(err) }) catch {};
+            _ = c.keepDelivery(.{ .to = "main", .text = text, .retry = err != error.NoChannel, .who = .{ .by = by, .agent = "" }, .label = label, .private = private });
         };
     }
 
@@ -20788,7 +20840,8 @@ pub fn addErrandsSkill(io: Io, a: std.mem.Allocator, skills_dir: []const u8) !bo
     const folder = try std.fs.path.join(a, &.{ skills_dir, "errands" });
     try Io.Dir.cwd().createDirPath(io, folder);
     const path = try std.fs.path.join(a, &.{ folder, "SKILL.md" });
-    const f = Io.Dir.cwd().createFile(io, path, .{ .exclusive = true }) catch |e| switch (e) {
+    // owner-only, as harness's other skills are written
+    const f = Io.Dir.cwd().createFile(io, path, .{ .exclusive = true, .permissions = util.private_file }) catch |e| switch (e) {
         error.PathAlreadyExists => return false,
         else => return e,
     };
@@ -33768,6 +33821,41 @@ test "a_conversation_others_read_gets_no_owner_memory" {
     try t.expectEqual(1, f.core.mem.items.items.len);
 }
 
+test "a_home_with_a_group_hears_once_it_no_longer_gets_the_owners_memory" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const marker = try std.fs.path.join(a, &.{ f.core.paths.state, "group-memory-told" });
+    // a home without a group at its first start: marked, nothing said (a
+    // group made later never had the owner's memory)
+    try t.expectEqualStrings("no group\n", fileText(&f, marker));
+    try t.expectEqual(0, f.rec.count(Core.group_memory_line));
+    // a home of before with the family group: at the first start after
+    // the update, said once in main, and with the start's notes
+    try addGroup(&f, "family", -100555);
+    try Io.Dir.cwd().deleteFile(t.io, marker);
+    try restart(&f);
+    try t.expectEqualStrings(Core.group_memory_line, f.core.migrated);
+    try f.rec.waitIn("main", Core.group_memory_line);
+    try t.expectEqualStrings("told\n", fileText(&f, marker));
+    try t.expectEqual(0, f.rec.countIn("family", "memory"));
+    // the next start: nothing
+    try restart(&f);
+    try t.expectEqualStrings("", f.core.migrated);
+    try t.expectEqual(1, f.rec.count(Core.group_memory_line));
+    // said with the people's move, one line
+    var g: Fix = undefined;
+    try g.init("", "", "");
+    defer g.deinit();
+    try addGroup(&g, "family", -100555);
+    try Io.Dir.cwd().deleteFile(t.io, try std.fs.path.join(a, &.{ g.core.paths.state, "group-memory-told" }));
+    try sisterOfBefore(&g);
+    const both = "Notes on 1 person are in memory now (/memory). The old file is kept as state/people/ola-kowalska.txt.migrated. Keep-in-touch reminders stopped for Ola. " ++ Core.group_memory_line;
+    try t.expectEqualStrings(both, g.core.migrated);
+    try g.rec.waitIn("main", both);
+}
+
 test "a_members_memory_is_their_own_and_never_the_owners" {
     var f: Fix = undefined;
     try f.init("", "", "");
@@ -35272,9 +35360,13 @@ const Errands = struct {
         return deliveries_mod.statusOf(a, text);
     }
 
-    /// Whether deliveries wait on a server: the mail's time, or a page.
+    /// Whether deliveries wait on a server (the mail's time, or a page), or
+    /// a parcel past its time waits to be written gone.
     fn deliveriesDue(c: *Core, a: std.mem.Allocator, now_s: i64) bool {
         const f = parcels(c, a);
+        // parcels past their time are written gone at any hour, whatever
+        // their carrier
+        if ((deliveries_mod.prune(a, f, now_s) catch f).parcels.len != f.parcels.len) return true;
         if (now_s >= f.mail_next and c.mailMineOn(a)) return true;
         const minute = c.localMinutes(now_s);
         if (minute < 8 * 60 or minute >= 20 * 60) return false;
@@ -36304,6 +36396,27 @@ test "the_parcels_past_their_time_go_whatever_their_carrier" {
     try t.expect(std.mem.indexOf(u8, kept, "JJD0001234567890") == null);
     try expectHas(kept, "\"number\":\"1000123456789U\"");
     try t.expectEqualStrings("DPD 1000123456789U: no news yet.", try f.core.command(a, "/deliveries"));
+    // a home whose parcels are all DHL, with no mailbox and no upkeep: at
+    // 23:00 the job starts for the parcel past its time alone, and writes
+    // it gone
+    var g: Fix = undefined;
+    try g.init("", "", "");
+    defer g.deinit();
+    try trackAt(&g);
+    const g_path = try std.fs.path.join(a, &.{ g.core.paths.state, "deliveries" });
+    try parcelsFile(&g, try std.fmt.allocPrint(a, "{{\"parcels\":[{{\"number\":\"JJD0001234567890\",\"carrier\":\"dhl\",\"added\":{d}}}]}}", .{t0 - 31 * 86400}));
+    g.core.fixed_now = quietDay() + 23 * 3600;
+    try t.expect(Errands.jobDue(g.core));
+    g.core.poller_on = true;
+    g.core.errands.next_look.store(0, .release);
+    g.core.tick();
+    var waited: u32 = 0;
+    while (std.mem.indexOf(u8, fileText(&g, g_path), "JJD0001234567890") != null and waited < 8000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    while (g.core.errands.running.load(.acquire) and waited < 16000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    try t.expect(std.mem.indexOf(u8, fileText(&g, g_path), "JJD0001234567890") == null);
+    // nothing past its time: the job doesn't start at that hour
+    g.core.errands.next_look.store(0, .release);
+    try t.expect(!Errands.jobDue(g.core));
 }
 
 // ---- errands: upkeep ----
@@ -36709,14 +36822,16 @@ const Meds = struct {
             error.BadTrigger => return try std.fmt.allocPrint(a, "Not changed: {s}", .{try triggers.lineProblem(a, "triggers.ini", text, td)}),
         };
         // before its schedules are there: a time already gone today is no
-        // reminder now
+        // reminder now, nor yesterday's of a time still to come today (a
+        // late window goes on past midnight)
         if (past) {
             const now_s = c.now();
             const minute = c.localMinutes(now_s);
-            for (times) |at| if (at <= minute) {
+            const today = meds_mod.dayOf(now_s, c.cfg.chat.utc_offset);
+            for (times) |at| {
                 const key = Core.keyFor("task", try meds_mod.sectionName(a, n, at));
-                c.markRan(key.slice(), now_s);
-            };
+                markGone(c, key.slice(), meds_mod.slotTime(if (at <= minute) today else today - 1, at, c.cfg.chat.utc_offset));
+            }
         }
         c.writeSetting(c.paths.triggers, text) catch |e| return try std.fmt.allocPrint(a, "Not changed: triggers.ini could not be written ({s}).", .{@errorName(e)});
         if (try c.applyTriggers(a, text)) |why| {
@@ -36787,11 +36902,16 @@ const Meds = struct {
         // only now: a move tried again at the next start says none twice
         remindAgain(c, a, again.items);
         if (n == 0) return;
-        c.say(if (n == 1)
+        // silent in quiet hours, and sent again when it doesn't get
+        // through: the file is moved, so it is never said again
+        c.sayKept(by_move, "meds", if (n == 1)
             "Your medication reminder is a workflow now (/meds lists it). A reminder sent before this update no longer answers its Taken button; one not yet taken comes once more."
         else
-            std.fmt.allocPrint(a, "Your {d} medication reminders are workflows now (/meds lists them). A reminder sent before this update no longer answers its Taken button; one not yet taken comes once more.", .{n}) catch return);
+            std.fmt.allocPrint(a, "Your {d} medication reminders are workflows now (/meds lists them). A reminder sent before this update no longer answers its Taken button; one not yet taken comes once more.", .{n}) catch return, false);
     }
+
+    /// Who the lines of the move of state/meds are from.
+    const by_move = "harness:meds";
 
     /// The move's work: each medication of `text` (state/meds) a workflow
     /// and its schedules; one written before a failure is taken as it is.
@@ -36821,16 +36941,18 @@ const Meds = struct {
                 }
                 break :blk free;
             };
-            // today's that went, and those already gone when set: not again today
-            for (m.times) |at| {
+            // today's that went, and those already gone when set: not again
+            // today; yesterday's alike (a late window goes on past midnight)
+            for (m.times) |at| for ([_]i64{ today - 1, today }) |day| {
+                const slot = meds_mod.slotTime(day, at, off);
                 const went = for (old.slots) |s| {
-                    if (s.day == today and s.at == at and s.reminded != 0 and std.ascii.eqlIgnoreCase(s.med, m.name)) break true;
+                    if (s.day == day and s.at == at and s.reminded != 0 and std.ascii.eqlIgnoreCase(s.med, m.name)) break true;
                 } else false;
-                if (!went and meds_mod.slotTime(today, at, off) >= m.from) continue;
-                if (meds_mod.slotTime(today, at, off) > now_s) continue;
+                if (!went and slot >= m.from) continue;
+                if (slot > now_s) continue;
                 const key = Core.keyFor("task", try meds_mod.sectionName(a, n, at));
-                c.markRan(key.slice(), now_s);
-            }
+                markGone(c, key.slice(), slot);
+            };
             // one that went (today or last night) and isn't taken, in its
             // 12 hours: once more, once the move is done
             for (old.slots) |s| {
@@ -36841,6 +36963,13 @@ const Meds = struct {
             }
         }
         return old.meds.len;
+    }
+
+    /// Schedule `key`'s run at `slot` counts as gone (no reminder for
+    /// it): `ran` is set to it, unless it holds a later run already.
+    fn markGone(c: *Core, key: []const u8, slot: i64) void {
+        if ((c.getRan(key) orelse std.math.minInt(i64)) >= slot) return;
+        c.markRan(key, slot);
     }
 
     /// A reminder of before not yet taken: medication `n`'s at minute `at`.
@@ -36861,7 +36990,8 @@ const Meds = struct {
     /// The move failed: `why` said in main, `logged` in the log.
     fn moveFailed(c: *Core, a: std.mem.Allocator, why: []const u8, logged: []const u8) void {
         c.log.write(.config, false, .{ .event = "meds not moved", .why = logged }) catch {};
-        c.say(std.fmt.allocPrint(a, "Your medication reminders could not all be made workflows ({s}). state/meds is kept and harness tries again at its next start; /meds lists what is set now.", .{why}) catch return);
+        // (kept private: `why` may quote a line of a file)
+        c.sayKept(by_move, "meds", std.fmt.allocPrint(a, "Your medication reminders could not all be made workflows ({s}). state/meds is kept and harness tries again at its next start; /meds lists what is set now.", .{why}) catch return, true);
     }
 };
 
@@ -37360,6 +37490,71 @@ test "old_meds_become_medicine_workflows_once" {
     const log = try logText(&f);
     for ([_][]const u8{ "metformin", "vitamin", "zinc", "iron" }) |x| try t.expect(std.ascii.findIgnoreCase(log, x) == null);
     try expectHas(log, "\"event\":\"meds moved\",\"medications\":4,\"kept\":\"meds.migrated\"");
+    try t.expectEqual(false, f.rec.quietOf("Your 4 medication reminders").?);
+    // the channel refuses the line: kept as a delivery item (the file is
+    // moved, so it is never said again), it arrives when sent again
+    const one = "{\"med\":\"Iron\",\"times\":[\"09:00\"],\"tell\":\"\",\"from\":0}\n";
+    const moved_line = "Your medication reminder is a workflow now (/meds lists it).";
+    var h: Fix = undefined;
+    try h.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer h.deinit();
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ h.core.paths.state, "meds" }), .data = one });
+    h.rec.setFail(error.ConnectionClosed);
+    h.core.fixed_now = medAt(8 * 60);
+    h.core.poller_on = true;
+    runWorkflows(&h);
+    try waitInbox(&h, "\"kind\":\"delivery\"");
+    try expectHas(try inboxFile(&h), "\"by\":\"harness:meds\"");
+    try expectHas(try inboxFile(&h), moved_line);
+    try expectHas(try logText(&h), "\"event\":\"not delivered\",\"by\":\"harness:meds\",\"why\":\"ConnectionClosed\"");
+    try t.expectEqual(0, h.rec.count(moved_line));
+    h.rec.setFail(null);
+    h.core.fixed_now = medAt(8 * 60) + 6 * 60;
+    runWorkflows(&h);
+    try h.rec.waitIn("main", moved_line);
+    try t.expectEqual(1, h.rec.count(moved_line));
+    // in quiet hours: at once, without a sound
+    var q: Fix = undefined;
+    try q.init("[chat]\nutc_offset = +01:00\n[butler]\nquiet = 22:00-07:00\n", "", "");
+    defer q.deinit();
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ q.core.paths.state, "meds" }), .data = one });
+    q.core.fixed_now = medAt(23 * 60);
+    q.core.poller_on = true;
+    runWorkflows(&q);
+    try q.rec.waitIn("main", moved_line);
+    try t.expectEqual(true, q.rec.quietOf(moved_line).?);
+}
+
+test "a_reminder_late_past_midnight_still_comes" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const t0 = medAt(23 * 60 + 30);
+    f.core.fixed_now = t0 - 3600;
+    _ = try f.core.command(a, "/med add Melatonin at 23:30");
+    // one set at 00:10, after its time had gone: its first is the next
+    // evening's, not that night's
+    f.core.fixed_now = t0 + 40 * 60;
+    _ = try f.core.command(a, "/med add Zinc at 23:30");
+    // harness was down from 23:20 until 00:15: that night's comes then,
+    // within its 3 hours, once
+    f.core.fixed_now = t0 + 45 * 60;
+    runWorkflows(&f);
+    try f.rec.waitFor("BUTTONS Time for Melatonin (23:30). [i");
+    try f.press("done");
+    f.core.fixed_now = t0 + 50 * 60;
+    runWorkflows(&f);
+    try t.expectEqual(1, f.rec.count("BUTTONS Time for Melatonin (23:30)."));
+    try t.expectEqual(0, f.rec.count("Time for Zinc"));
+    // that evening's at its own time, both
+    f.core.fixed_now = t0 + 86400 - 60;
+    runWorkflows(&f);
+    try t.expectEqual(1, f.rec.count("BUTTONS Time for Melatonin (23:30)."));
+    f.core.fixed_now = t0 + 86400;
+    runWorkflows(&f);
+    try f.rec.waitFor("BUTTONS Time for Zinc (23:30). [i");
+    try t.expectEqual(2, f.rec.count("BUTTONS Time for Melatonin (23:30)."));
 }
 
 test "a_move_that_fails_keeps_state_meds_and_is_tried_again" {
@@ -38070,23 +38265,29 @@ const Evening = struct {
         var said: []const u8 = "";
         const moved = moveTo(c, a, m, &said) catch |e| {
             c.log.write(.config, false, .{ .event = "evening not moved", .why = @errorName(e) }) catch {};
-            c.say(std.fmt.allocPrint(a, "The evening message could not be made a workflow ({s}). harness tries again at its next start; /evening 21:00 sets it by hand.", .{Core.setupWhy(e)}) catch return);
+            c.sayKept(evening_mod.old_who, "evening", std.fmt.allocPrint(a, "The evening message could not be made a workflow ({s}). harness tries again at its next start; /evening 21:00 sets it by hand.", .{Core.setupWhy(e)}) catch return, false);
             return;
         };
         util.writeReplace(c.io, marker, "moved\n") catch |e| c.log.write(.config, false, .{ .event = "evening-moved not written", .why = @errorName(e) }) catch {};
         var b: [5]u8 = undefined;
         const clock = meds_mod.clock(&b, m);
-        c.say(switch (moved) {
+        // silent in quiet hours, and sent again when it doesn't get
+        // through: the marker is written, so it is never said again (with
+        // .own it is the only sign the evening message stopped)
+        const text = switch (moved) {
             .written => std.fmt.allocPrint(a, "The evening message is a workflow now (workflows/evening.wf, triggers.ini [evening-at]), at {s} as before; [butler] evening in config.ini can be removed.{s}{s}", .{ clock, if (said.len > 0) " " else "", said }) catch return,
+            .unread => std.fmt.allocPrint(a, "The evening message is a workflow now (workflows/evening.wf, triggers.ini [evening-at]), at {s}. It has nothing to read yet, so it stays silent until you connect the car, a calendar, your mailbox or a town (/setup); [butler] evening in config.ini can be removed.{s}{s}", .{ clock, if (said.len > 0) " " else "", said }) catch return,
             .there => "[butler] evening in config.ini can be removed: the evening message is workflows/evening.wf and triggers.ini [evening-at] now.",
             .own => std.fmt.allocPrint(a, "The evening message at {s} was not moved: workflows/evening.wf is your own workflow. Rename it, then /evening {s} brings the evening message back; [butler] evening in config.ini can be removed.", .{ clock, clock }) catch return,
-        });
+        };
+        c.sayKept(evening_mod.old_who, "evening", text, false);
     }
 
-    /// What the move found and did: the workflow written; setup's
-    /// workflow or [evening-at] there already; a workflows/evening.wf of
-    /// the owner's own (not setup's), left with nothing carried to it.
-    const Moved = enum { written, there, own };
+    /// What the move found and did: the workflow written (`unread`: with
+    /// nothing to read yet, so it says nothing); setup's workflow or
+    /// [evening-at] there already; a workflows/evening.wf of the owner's
+    /// own (not setup's), left with nothing carried to it.
+    const Moved = enum { written, unread, there, own };
 
     /// The move's work at minute `m`, and in `said` what applying it said
     /// ("": applied).
@@ -38109,19 +38310,26 @@ const Evening = struct {
         const rules_text = if (carried) |lines| try c.withRules(a, lines) else c.readOr(a, c.paths.rules);
         _ = rules.parse(a, rules_text) catch return error.RoutineDoesNotRead;
         if (carried != null) try c.writeSetting(c.paths.rules, rules_text);
+        var reads = true;
         if (!there) {
             var p = try c.setupPicks(a);
             p.evening_at = m;
+            reads = butler.eveningReads(p);
             said.* = (try c.writeRoutine(a, .evening, p)) orelse "";
         } else if (carried != null) {
             said.* = c.applySetup() orelse "";
         }
-        // tonight's went already: not again
+        // tonight's went already: not again (before its minute, the
+        // evening due last is yesterday's: a late window goes on past
+        // midnight)
         const state = try std.fs.path.join(a, &.{ c.paths.state, "evening" });
-        if (evening_mod.readDay(c.readOr(a, state))) |day| if (c.localMinutes(now_s) >= m and day >= c.localDay(now_s)) {
+        if (evening_mod.readDay(c.readOr(a, state))) |day| {
+            const today = c.localDay(now_s);
+            const due_day = if (c.localMinutes(now_s) >= m) today else today - 1;
             const key = Core.keyFor("task", section);
-            c.markRan(key.slice(), now_s);
-        };
+            const slot = meds_mod.slotTime(due_day, m, c.cfg.chat.utc_offset);
+            if (day >= due_day and (c.getRan(key.slice()) orelse std.math.minInt(i64)) < slot) c.markRan(key.slice(), slot);
+        }
         // kept, never read again
         var kept: []const u8 = "";
         if (Io.Dir.cwd().access(c.io, state, .{})) |_| {
@@ -38129,7 +38337,7 @@ const Evening = struct {
             try Io.Dir.cwd().rename(state, Io.Dir.cwd(), kept, c.io);
         } else |_| {}
         c.log.write(.config, false, .{ .event = "evening moved", .written = !there, .own = own, .carried = carried != null, .kept = if (kept.len > 0) std.fs.path.basename(kept) else "" }) catch {};
-        return if (!there) .written else if (own) .own else .there;
+        return if (!there) (if (reads) .written else .unread) else if (own) .own else .there;
     }
 };
 
@@ -38596,6 +38804,78 @@ test "butler_evening_moves_into_triggers_ini_once" {
     try y.rec.waitIn("main", "Car 34 %, 150 km, plugged in.");
     try t.expect(y.e.server.modelRequests() > 0);
     try t.expectEqual(1, y.rec.count("Car 34 %, 150 km, plugged in."));
+    try t.expectEqual(false, y.rec.quietOf("The evening message is a workflow now").?);
+    // nothing to read yet (no car, calendar, mailbox or town): written all
+    // the same, and main told it stays silent until one is connected; in
+    // quiet hours, without a sound
+    var n: Fix = undefined;
+    try n.init("[chat]\nutc_offset = +01:00\n[butler]\nquiet = 21:00-07:00\nevening = 21:00\n", "", "");
+    defer n.deinit();
+    n.core.fixed_now = t0;
+    n.core.poller_on = true;
+    runWorkflows(&n);
+    try expectHas(try medFile(&n, "evening"), "\nlimits steps 5, days 1\n\nstep quiet\nend");
+    const unread = "The evening message is a workflow now (workflows/evening.wf, triggers.ini [evening-at]), at 21:00. It has nothing to read yet, so it stays silent until you connect the car, a calendar, your mailbox or a town (/setup); [butler] evening in config.ini can be removed.";
+    try n.rec.waitIn("main", unread);
+    try t.expectEqual(true, n.rec.quietOf(unread).?);
+    try t.expectEqual(0, n.rec.count("as before"));
+    // the channel refuses the line that the owner's own workflow stopped
+    // it: kept as a delivery item (the marker is written, so it is never
+    // said again), it arrives when sent again
+    var r: Fix = undefined;
+    try r.init("[chat]\nutc_offset = +01:00\n[butler]\nevening = 21:00\n", "", "");
+    defer r.deinit();
+    try writeWorkflow(&r, "evening", "workflow evening\nstep read\ndo Read the news.\n\nstep tell\nsay {read}\n");
+    const not_moved = "The evening message at 21:00 was not moved: workflows/evening.wf is your own workflow.";
+    r.rec.setFail(error.ConnectionClosed);
+    r.core.fixed_now = t0;
+    r.core.poller_on = true;
+    runWorkflows(&r);
+    try waitInbox(&r, "\"kind\":\"delivery\"");
+    try expectHas(try inboxFile(&r), "\"by\":\"harness:evening\"");
+    try expectHas(try inboxFile(&r), not_moved);
+    try expectHas(try logText(&r), "\"event\":\"not delivered\",\"by\":\"harness:evening\",\"why\":\"ConnectionClosed\"");
+    try t.expect(exists(try std.fs.path.join(a, &.{ r.core.paths.state, "evening-moved" })));
+    try t.expectEqual(0, r.rec.count(not_moved));
+    r.rec.setFail(null);
+    r.core.fixed_now = t0 + 6 * 60;
+    runWorkflows(&r);
+    try r.rec.waitIn("main", not_moved);
+    try t.expectEqual(1, r.rec.count(not_moved));
+}
+
+test "an_evening_said_before_the_update_isnt_said_again_past_midnight" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try withButler(&f, true);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.fmt.allocPrint(a, "{s}[butler]\nevening = 23:00\n", .{fileText(&f, f.core.paths.config)}) });
+    _ = try f.core.reload();
+    // harness of before said the 23:00 evening (state/evening: its day);
+    // the update starts at 00:15, in its 2 hours: not said again
+    const t0 = eveningAt() + 2 * 3600;
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.core.paths.state, "evening" }), .data = try std.fmt.allocPrint(a, "{d}\n", .{f.core.localDay(t0)}) });
+    f.core.fixed_now = t0 + 75 * 60;
+    f.core.poller_on = true;
+    runWorkflows(&f);
+    try f.rec.waitIn("main", "The evening message is a workflow now (workflows/evening.wf, triggers.ini [evening-at]), at 23:00 as before;");
+    try t.expectEqual(0, f.e.server.modelRequests());
+    // one not said that night (harness was down at 23:00) comes at 00:15
+    var g: Fix = undefined;
+    try g.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer g.deinit();
+    try withButler(&g, true);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = g.core.paths.config, .data = try std.fmt.allocPrint(a, "{s}[butler]\nevening = 23:00\n", .{fileText(&g, g.core.paths.config)}) });
+    _ = try g.core.reload();
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ g.core.paths.state, "evening" }), .data = try std.fmt.allocPrint(a, "{d}\n", .{g.core.localDay(t0) - 1}) });
+    try g.e.script(1, model.toolReply("c1", "car__car_status", "{}"));
+    try g.e.script(2, try eveningReply(a, "Car 34 %, 150 km, plugged in."));
+    g.core.fixed_now = t0 + 75 * 60;
+    g.core.poller_on = true;
+    runWorkflows(&g);
+    try g.rec.waitIn("main", "Car 34 %, 150 km, plugged in.");
+    try t.expectEqual(1, g.rec.count("Car 34 %, 150 km, plugged in."));
 }
 
 test "harness_evening_deny_lines_follow_the_move" {
