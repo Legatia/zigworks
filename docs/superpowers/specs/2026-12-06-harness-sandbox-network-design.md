@@ -214,8 +214,9 @@ Proposal, in order of preference:
    user SID would limit it, a second step). Cost: an administrator step
    once per worker; a user account per worker on the machine.
 2. *A Node launcher that skips realpath* (`--preserve-symlinks`,
-   `--preserve-symlinks-main`): tried by others, not enough, libuv still
-   walks from the root for `process.cwd()` and the main module.
+   `--preserve-symlinks-main`): not tried here; likely not enough, since
+   libuv's own realpath and Node's start-up still resolve paths from the
+   root.
 3. *Give the AppContainer list access to the drive root* (`icacls C:\
    /grant *S-1-15-2-…:(RD)` for the container's SID): works, needs an
    administrator, and changes the system drive's ACL; not proposed.
