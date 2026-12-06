@@ -5,6 +5,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const config = @import("config.zig");
+const ini_mod = @import("ini.zig");
 const connectors_mod = @import("connectors.zig");
 const rules = @import("rules.zig");
 const gate = @import("gate.zig");
@@ -926,6 +927,8 @@ pub const Core = struct {
     media: tools.Media = .{},
     /// The agent's logins (logins.ini, in the settings arena).
     login_list: []const logins.Login = &.{},
+    /// The keys of logins.ini harness doesn't read, said (settingsNote); "": none.
+    login_note: []const u8 = "",
     /// Where secrets are kept, for the logins' values; set by main.
     store: ?store_mod.Store = null,
     seen: brief.Seen,
@@ -1223,7 +1226,7 @@ pub const Core = struct {
     persona_old: std.ArrayList(std.heap.ArenaAllocator) = .empty,
     persona_mutex: Io.Mutex = .init,
     /// What /reload says when persona.md fell back.
-    reload_buf: [1200]u8 = undefined,
+    reload_buf: [4096]u8 = undefined,
 
     pub fn now(c: *const Core) i64 {
         return c.fixed_now orelse util.nowSeconds(c.io);
@@ -1797,7 +1800,9 @@ pub const Core = struct {
         _ = config.autoProvider(&c.cfg, .{ .anthropic = c.keyAt(a, "anthropic"), .openai = c.keyAt(a, "openai") });
         c.refreshLocalTime(util.nowSeconds(c.io));
         c.rule_list = rules.parse(a, texts[1]) catch return error.BadSettings;
-        c.login_list = logins.parse(a, texts[2]) catch return error.BadSettings;
+        var login_skipped: std.ArrayList([]const u8) = .empty;
+        c.login_list = logins.parseWith(a, texts[2], &login_skipped) catch return error.BadSettings;
+        c.login_note = logins.skippedNote(a, login_skipped.items);
         c.folder_list = folders_mod.parse(a, texts[4]) catch return error.BadSettings;
         c.env_list = environments_mod.parse(a, texts[6]) catch return error.BadSettings;
         c.env_list.sandbox_here = c.sandboxHere();
@@ -1934,6 +1939,7 @@ pub const Core = struct {
         const saved_cfg = c.cfg;
         const saved_rules = c.rule_list;
         const saved_logins = c.login_list;
+        const saved_login_note = c.login_note;
         const saved_folders = c.folder_list;
         const saved_envs = c.env_list;
         const saved_skip = c.copy_skip;
@@ -1947,6 +1953,7 @@ pub const Core = struct {
             c.cfg = saved_cfg;
             c.rule_list = saved_rules;
             c.login_list = saved_logins;
+            c.login_note = saved_login_note;
             c.folder_list = saved_folders;
             c.env_list = saved_envs;
             c.copy_skip = saved_skip;
@@ -1964,6 +1971,7 @@ pub const Core = struct {
             c.cfg = saved_cfg;
             c.rule_list = saved_rules;
             c.login_list = saved_logins;
+            c.login_note = saved_login_note;
             c.folder_list = saved_folders;
             c.env_list = saved_envs;
             c.copy_skip = saved_skip;
@@ -2011,8 +2019,23 @@ pub const Core = struct {
         // the voice agent's address or token changed: it starts again
         if (std.mem.eql(u8, c.role, "run")) c.startVoiceAgent();
         const note = c.settingsNote();
-        if (note.len > 0 or moved.len > 0) return std.fmt.bufPrint(&c.reload_buf, "{s}{s}{s}{s}{s}", .{ said, if (moved.len > 0) " " else "", moved, if (note.len > 0) " " else "", note }) catch said;
+        // what mcp.ini kept out or no longer reads, as start says it
+        const mcp_note = mcpWarnNote(c.settings_arena.allocator(), c.mcp_warn);
+        if (note.len > 0 or moved.len > 0 or mcp_note.len > 0) return std.fmt.bufPrint(&c.reload_buf, "{s}{s}{s}{s}{s}{s}{s}", .{ said, if (moved.len > 0) " " else "", moved, if (note.len > 0) " " else "", note, if (mcp_note.len > 0) " " else "", mcp_note }) catch said;
         return said;
+    }
+
+    /// mcp.ini's warnings (`mcp_warn`, a line each) as sentences: "mcp.ini:
+    /// line 5 has an error: …; [b] is not started."; "" when none.
+    fn mcpWarnNote(a: std.mem.Allocator, warn: []const u8) []const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        var it = std.mem.tokenizeScalar(u8, warn, '\n');
+        while (it.next()) |l| {
+            const line = std.mem.trimEnd(u8, std.mem.trim(u8, l, " \t\r"), ".");
+            if (line.len == 0) continue;
+            out.print(a, "{s}mcp.ini: {s}.", .{ if (out.items.len > 0) " " else "", line }) catch return "";
+        }
+        return out.items;
     }
 
     /// The second half of reload, outside its locks.
@@ -7747,13 +7770,19 @@ pub const Core = struct {
     }
 
     /// What start and /reload say of the settings: why persona.md fell
-    /// back, and config.ini's settings harness no longer reads; "": nothing.
+    /// back or what of it is skipped, config.ini's settings harness no
+    /// longer reads, and the lines of config.ini and logins.ini it doesn't
+    /// read (skipped); "": nothing.
     pub fn settingsNote(c: *Core) []const u8 {
-        const persona = c.personaNote();
-        const unused = config.unusedNote(c.settings_arena.allocator(), &c.cfg);
-        if (unused.len == 0) return persona;
-        if (persona.len == 0) return unused;
-        return std.fmt.allocPrint(c.settings_arena.allocator(), "{s} {s}", .{ persona, unused }) catch persona;
+        const a = c.settings_arena.allocator();
+        const parts = [_][]const u8{ c.personaNote(), config.unusedNote(a, &c.cfg), config.unknownNote(a, &c.cfg), c.login_note };
+        var out: std.ArrayList(u8) = .empty;
+        for (parts) |p| {
+            if (p.len == 0) continue;
+            if (out.items.len > 0) out.append(a, ' ') catch return parts[0];
+            out.appendSlice(a, p) catch return parts[0];
+        }
+        return out.items;
     }
 
     /// Why persona.md fell back ("": it didn't).
@@ -21147,7 +21176,9 @@ pub fn parseProblem(a: std.mem.Allocator, name: []const u8, text: []const u8, co
     for (0..n) |_| line = it.next() orelse "";
     // what the parser says of that line (the lines up to it are fine)
     _ = scratch.reset(.retain_capacity);
-    const why: ?[]const u8 = if (parseFn(scratch.allocator(), text[0 .. it.index orelse text.len])) |_| null else |e| rules.reason(e) orelse mcp.configReason(e) orelse folders_mod.reason(e) orelse environments_mod.reason(e) orelse config.reason(e);
+    const why: ?[]const u8 = if (parseFn(scratch.allocator(), text[0 .. it.index orelse text.len])) |_| null else |e| rules.reason(e) orelse mcp.configReason(e) orelse folders_mod.reason(e) orelse environments_mod.reason(e) orelse config.reason(e) orelse
+        // config.ini's line: what its setting takes
+        if (comptime @TypeOf(parseFn) == @TypeOf(config.parse)) config.lineWhy(text, n) else null;
     var shown = std.mem.trim(u8, line, " \t\r");
     // a header's value is never said back: it may be a token
     if (std.mem.startsWith(u8, shown, "header")) if (std.mem.indexOfScalar(u8, shown, '=')) |eq| if (std.mem.trim(u8, shown["header".len..eq], " \t").len == 0) {
@@ -21279,9 +21310,9 @@ pub fn removeSection(a: std.mem.Allocator, text: []const u8, name: []const u8) !
     var found = false;
     var first = true;
     while (it.next()) |l| {
-        const tl = std.mem.trim(u8, l, " \t\r");
-        if (tl.len > 1 and tl[0] == '[' and tl[tl.len - 1] == ']') {
-            skipping = std.mem.eql(u8, std.mem.trim(u8, tl[1 .. tl.len - 1], " "), name);
+        // a header as logins.ini is read (ini.zig): a comment after it too
+        if (ini_mod.sectionOf(l, .{})) |section| {
+            skipping = std.mem.eql(u8, section, name);
             if (skipping) found = true;
         }
         if (skipping) continue;
@@ -21291,6 +21322,17 @@ pub fn removeSection(a: std.mem.Allocator, text: []const u8, name: []const u8) !
     }
     if (!found) return error.NotFound;
     return out.items;
+}
+
+test "a_section_is_removed_as_it_is_read" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // a comment after the header: the section logins.parse reads
+    const text = "[a]\nsite = a.example\n[bot] ; the agent's own\nsite = b.example\n[c]\nsite = c.example\n";
+    try t.expectEqual(3, (try logins.parse(a, text)).len);
+    try t.expectEqualStrings("[a]\nsite = a.example\n[c]\nsite = c.example\n", try removeSection(a, text, "bot"));
+    try t.expectError(error.NotFound, removeSection(a, text, "nobody"));
 }
 
 /// How long a message that did not get through waits before it is sent
@@ -25245,7 +25287,8 @@ test "a_servers_read_marks_are_kept_as_first_seen_and_a_new_one_asks" {
     try t.expect(std.mem.indexOf(u8, f.core.mcp_note, "now says it only reads") == null);
     // as if the server had marked nothing when it was first seen, and marks echo now
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = kept, .data = "fake\t\n" });
-    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    // /reload says it, as start does
+    try t.expectEqualStrings("Settings reloaded. mcp.ini: fake: echo now says it only reads; it asks until harness mcp list has shown it to you.", try f.core.reload());
     try t.expect(!readOf(f.core, "echo"));
     try t.expect(std.mem.indexOf(u8, f.core.mcp_note, "fake: echo now says it only reads; it asks until harness mcp list has shown it to you") != null);
     // nothing was written down behind the owner's back
@@ -31603,7 +31646,8 @@ fn withHere(f: *Fix, ms: u32, extra: []const u8) !void {
     const p = f.core.paths;
     const player = try here_mod.testPlayer(a, try herePlayedDir(f), ms, 0);
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.config, .data = try std.fmt.allocPrint(a, "{s}\n[provider tts]\napi = openai\nurl = {s}/v1\nauth = none\n[desk]\nspeak = tts\n[voice]\nhere = on\nplayer = {s}\n{s}", .{ f.core.readOr(a, p.config), try f.e.url(), player, extra }) });
-    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    // a second call sets the keys again: the reply names them after this
+    try t.expect(std.mem.startsWith(u8, try f.core.reload(), "Settings reloaded."));
 }
 
 const here_played_well = "played on this computer (harness-fake ended well; harness can't tell whether anyone heard it)";
@@ -31777,7 +31821,9 @@ fn withHereOff(f: *Fix) !void {
     const a = f.e.arena.allocator();
     const p = f.core.paths;
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.config, .data = try std.fmt.allocPrint(a, "{s}\n[voice]\nhere = off\n", .{f.core.readOr(a, p.config)}) });
-    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    // `here` is set again: the last line counts, and the reply says so
+    try expectHas(try f.core.reload(), "Settings reloaded. config.ini: [voice] here (lines ");
+    try t.expect(!f.core.cfg.voice.here);
 }
 
 test "an_urgent_alert_says_it_again_on_this_computer_and_cuts_a_line" {
@@ -31896,7 +31942,8 @@ test "this_computer_without_a_voice_a_player_or_its_name_says_so" {
     // mcp.ini has a server of that name: it keeps it, and this computer says nothing
     const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[here]\ncommand = \"{s}\" --mcp\n", .{fake}) });
-    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    // (config.ini sets keys again by now: named after it)
+    try t.expect(std.mem.startsWith(u8, try f.core.reload(), "Settings reloaded."));
     try expectHas(try f.core.command(a, "/setup"), "\nVoice here: on, but mcp.ini has a server named here, so this computer says nothing. Rename that server.");
     try t.expectEqualStrings("Not said: mcp.ini has a server named here, so this computer says nothing.", try f.core.command(a, "/say here Hello."));
 }
@@ -45402,6 +45449,44 @@ test "a_config_with_errands_loads_and_is_named" {
     try restart(&f);
     try t.expect(f.core.defs.has("fixer"));
     try expectHas(f.core.settingsNote(), "[errands] is no longer used and can be removed");
+}
+
+test "a_settings_line_harness_doesnt_read_is_skipped_and_said_once" {
+    var f: Fix = undefined;
+    // lines 1 to 4 are the fixture's [model] and [search]
+    try f.init("[limits]\nsteps_per_turn = 7\n[nope]\nx = 1\n", "", "");
+    defer f.deinit();
+    // the rest loads, and start says the line (main prints settingsNote)
+    try t.expectEqual(7, f.core.cfg.limits.steps_per_turn);
+    const cfg_note = "config.ini: [nope] (line 7) is not a setting harness reads; it is skipped.";
+    try t.expectEqualStrings(cfg_note, f.core.settingsNote());
+    try t.expectEqualStrings("Settings reloaded. " ++ cfg_note, try f.core.reload());
+    // logins.ini's and persona.md's keys too, each said once
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.logins, .data = "[bot]\nsite = example.com\npassword = x\n", .flags = .{ .permissions = util.private_file } });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.persona, .data = "---\npersonality: plain\ncolour: red\n---\n", .flags = .{ .permissions = util.private_file } });
+    const r = try f.core.reload();
+    try t.expectEqualStrings("Settings reloaded. persona.md: colour (line 3) is not a key harness reads (personality, name, address and language); it is skipped. " ++ cfg_note ++ " logins.ini: [bot] password (line 3) is not a key harness reads (a login takes site and username); it is skipped.", r);
+    try t.expectEqual(1, f.core.login_list.len);
+    try t.expectEqualStrings("plain", f.core.persona.p.personality);
+    // a restart says the same
+    try restart(&f);
+    try t.expectEqual(1, std.mem.count(u8, f.core.settingsNote(), "[nope]"));
+    // a value that doesn't read still stops the file, and says what the setting takes
+    const old_cfg = fileText(&f, f.core.paths.config);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.fmt.allocPrint(f.e.arena.allocator(), "{s}[limits]\nturn_seconds = soon\n", .{old_cfg}) });
+    try expectHas(try f.core.reload(), "nothing changed: config.ini line 10 has an error: turn_seconds = soon ([limits] turn_seconds takes a whole number)");
+    try t.expectEqual(7, f.core.cfg.limits.steps_per_turn);
+}
+
+test "a_reload_says_what_mcp_ini_kept_out" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = "[shop]\ncommand = x\nmony = pay\n" });
+    const r = try f.core.reload();
+    try t.expect(std.mem.startsWith(u8, r, "Settings reloaded. mcp.ini: line 3 has an error: mony = pay"));
+    try t.expect(std.mem.endsWith(u8, r, "; [shop] is not started."));
+    try t.expectEqual(1, std.mem.count(u8, r, "mcp.ini"));
 }
 
 // ---- "Always": a line added to rules from an answer ----

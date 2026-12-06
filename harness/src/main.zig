@@ -4142,6 +4142,7 @@ test "login_add_and_rm_say_exactly_what_they_stored_and_removed" {
 
 test {
     _ = @import("config.zig");
+    _ = @import("ini.zig");
     _ = @import("config_cmd.zig");
     _ = @import("mcp_add.zig");
     _ = @import("rules.zig");

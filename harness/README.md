@@ -448,6 +448,57 @@ is read). Harness names a settings file it
 refuses, and the line of one that does not read. Changes to the settings
 files apply after `/reload`; harness tells you when it notices one.
 
+### How the settings files read
+
+`config.ini`, `mcp.ini`, `logins.ini`, `folders.ini`, `environments.ini`
+and `triggers.ini` are read the same way, and so are the `home.ini` and
+`mail.ini` harness writes for its servers: `[section]` (a word and a name
+too: `[worker grok]`), `key = value` split at the first `=`, blank lines.
+A BOM and Windows line ends read the same. There is no quoting: quotes
+stay in the value for its own reader (`command` in mcp.ini).
+
+| File | A comment is |
+|---|---|
+| `config.ini`, `mcp.ini`, `logins.ini`, `folders.ini`, `environments.ini` | `;` or `#` at the start of a line or after a space: `a;b` and `https://x.example/#part` stay whole, and `x = 1 ; note` is `1` |
+| `triggers.ini` | a whole line starting with `;` or `#`, so `say = PR #{number}; done` keeps both |
+| `rules` | a whole line starting with `#`; a `;` line does not read, and `# …` after a rule is part of its pattern |
+| `persona.md`, `agents/*.md`, skills | a line of the header starting with `#`; in `persona.md` also ` #` after a value |
+| `workflows/*.wf` | a line starting with `#` |
+
+So in `config.ini` and `mcp.ini` a value ends at ` ;` or ` #`: write
+`--tag=#x`, not `--tag #x`. `harness config set` and `harness mcp add`
+refuse such a value.
+
+What harness doesn't read is skipped and named, with its line, at start
+and in `/reload`'s answer; the rest loads:
+
+- `config.ini`: a section harness doesn't have (`[nope]`, a header with
+  no keys too), a key a plain section (`[limits]`, `[chat]`, …) doesn't
+  take, and a key set again further down (the last line counts). A value
+  that doesn't read still stops the file, named with its line and what
+  the setting takes. `harness config set` refuses a key that isn't there.
+- `logins.ini`: a key other than `site` and `username`.
+- `persona.md`: a key other than `personality`, `name`, `address` and
+  `language`.
+
+Where a skipped line could leave something open, harness keeps refusing:
+
+- `rules`: every line must read. A rule for a tool harness doesn't have
+  (`deny shel rm *`, `deny edit_file notes/*`) is refused: it would match
+  nothing and protect nothing. `edit_file` is `write_file` in rules.
+- `folders.ini` and `environments.ini`: a key they don't take (a
+  misspelt `write` would leave the folder open; a misspelt `network` would
+  fall back to a looser default).
+- `config.ini`'s `[worker NAME]`, `[client NAME]` and `[provider NAME]`:
+  a key they don't take.
+- `mcp.ini`: a key a section doesn't take keeps that server out (a
+  misspelt `money` would make a paying tool look ordinary); the others
+  start, and `/reload` names it.
+- `triggers.ini`, `agents/*.md` and `workflows/*.wf`: a key they don't
+  take stops the file.
+- `home.ini` read back by harness: a `guarded` it can't read counts as
+  guarded.
+
 ## The gate
 
 Every tool call is decided in one place, in this order:
@@ -4652,7 +4703,7 @@ mcp_servers:
   definition, no model call and no conversation of its own: hard limits,
   deny rules, grants, the default for MCP tools (ask), allow and ask
   rules. Rules for it go in `[client:NAME]` or `[client]` sections of
-  rules.ini (see The gate); `/access client:NAME` answers as `/access
+  `rules` (see The gate); `/access client:NAME` answers as `/access
   app:NAME` does.
 - **Asking.** A call the gate asks about is an approval in your inbox
   (conversation `main`), its text starting `[client:NAME] `. The other

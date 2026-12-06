@@ -10,6 +10,7 @@ const mcp = @import("mcp.zig");
 const triggers = @import("triggers.zig");
 const alerts = @import("alerts.zig");
 const route = @import("route.zig");
+const ini = @import("ini.zig");
 
 pub const Error = error{ BadConfig, OutOfMemory };
 
@@ -51,6 +52,11 @@ pub const Config = struct {
     /// said at start and at `/reload`, never refused. Not a section of
     /// its own.
     unused: []const []const u8 = &.{},
+    /// What config.ini has that harness doesn't read, by line: an unknown
+    /// section, a key a plain section doesn't take, a key set again
+    /// further down (the last counts). Skipped, and said at start and at
+    /// `/reload` (`unknownNote`). Not a section of its own.
+    unknown: []const Unknown = &.{},
     /// `[chat] utc_offset = auto`: the computer's zone at each use (the
     /// core sets `chat.utc_offset` from it: Core.refreshLocalTime). Not a
     /// section of its own.
@@ -399,39 +405,22 @@ pub fn formatQuiet(buf: *[16]u8, q: Quiet) []const u8 {
 /// One `key = value` line, with the section it is in.
 pub const Line = struct { section: []const u8, key: []const u8, value: []const u8, n: usize };
 
-/// Splits INI text into its lines; section headers become the `section` of
-/// what follows. Lines that are neither are an error.
+/// Splits INI text into its lines (ini.zig reads them); section headers
+/// become the `section` of what follows. Lines that are neither are an
+/// error. config.ini, mcp.ini, logins.ini and connectors.ini read so.
 pub fn lines(arena: std.mem.Allocator, text: []const u8) Error![]Line {
     var out: std.ArrayList(Line) = .empty;
-    var section: []const u8 = "";
-    var it = std.mem.splitScalar(u8, text, '\n');
-    var n: usize = 0;
-    while (it.next()) |raw| {
-        n += 1;
-        const line = std.mem.trim(u8, stripComment(raw), " \t\r");
-        if (line.len == 0) continue;
-        if (line[0] == '[') {
-            if (line[line.len - 1] != ']') return error.BadConfig;
-            section = std.mem.trim(u8, line[1 .. line.len - 1], " \t");
-            if (section.len == 0) return error.BadConfig;
-            continue;
-        }
-        const eq = std.mem.indexOfScalar(u8, line, '=') orelse return error.BadConfig;
-        const key = std.mem.trim(u8, line[0..eq], " \t");
-        if (key.len == 0) return error.BadConfig;
-        try out.append(arena, .{ .section = section, .key = key, .value = std.mem.trim(u8, line[eq + 1 ..], " \t"), .n = n });
-    }
+    var r: ini.Reader = .init(text, .{});
+    while (r.next() catch return error.BadConfig) |item| switch (item) {
+        .header => {},
+        .entry => |e| try out.append(arena, .{ .section = e.section, .key = e.key, .value = e.value, .n = e.line }),
+    };
     return out.items;
 }
 
 /// A comment starts at `;` or `#` at the start of a line or after a space,
-/// so URLs with `#` fragments and values like `a;b` survive.
-pub fn stripComment(raw: []const u8) []const u8 {
-    for (raw, 0..) |c, i| {
-        if ((c == ';' or c == '#') and (i == 0 or raw[i - 1] == ' ' or raw[i - 1] == '\t')) return raw[0..i];
-    }
-    return raw;
-}
+/// so URLs with `#` fragments and values like `a;b` survive (ini.zig).
+pub const stripComment = ini.stripComment;
 
 /// A setting harness no longer reads: how it is named, and why.
 pub const Retired = struct { name: []const u8, why: []const u8 };
@@ -506,6 +495,107 @@ pub fn unusedNote(arena: std.mem.Allocator, cfg: *const Config) []const u8 {
     return std.fmt.allocPrint(arena, "config.ini: {s} {s} no longer used and can be removed ({s}).", .{ list, if (cfg.unused.len == 1) "is" else "are", why }) catch "";
 }
 
+/// The line said at start and at `/reload` when config.ini has lines
+/// harness doesn't read ("config.ini: [nope] (line 3) and [limits] steps
+/// (line 9) are not settings harness reads; they are skipped."), and keys
+/// set more than once; "" when it has none.
+pub fn unknownNote(arena: std.mem.Allocator, cfg: *const Config) []const u8 {
+    return unknownNoteOr(arena, cfg) catch "";
+}
+
+fn unknownNoteOr(arena: std.mem.Allocator, cfg: *const Config) ![]const u8 {
+    if (cfg.unknown.len == 0) return "";
+    var skipped: std.ArrayList([]const u8) = .empty;
+    var again: std.ArrayList([]const u8) = .empty;
+    for (cfg.unknown) |u| {
+        if (u.again.len == 0) {
+            try skipped.append(arena, try std.fmt.allocPrint(arena, "{s} (line {d})", .{ u.name, u.line }));
+            continue;
+        }
+        var nums: std.ArrayList([]const u8) = .empty;
+        try nums.append(arena, try std.fmt.allocPrint(arena, "{d}", .{u.line}));
+        for (u.again) |n| try nums.append(arena, try std.fmt.allocPrint(arena, "{d}", .{n}));
+        try again.append(arena, try std.fmt.allocPrint(arena, "{s} (lines {s})", .{ u.name, try andList(arena, nums.items) }));
+    }
+    var out: std.ArrayList(u8) = .empty;
+    if (skipped.items.len > 0) {
+        const one = skipped.items.len == 1;
+        try out.print(arena, "config.ini: {s} {s} harness reads; {s} skipped.", .{ try andList(arena, skipped.items), if (one) "is not a setting" else "are not settings", if (one) "it is" else "they are" });
+    }
+    if (again.items.len > 0) {
+        if (out.items.len > 0) try out.append(arena, ' ');
+        try out.print(arena, "config.ini: {s} {s} set more than once; the last line counts.", .{ try andList(arena, again.items), if (again.items.len == 1) "is" else "are" });
+    }
+    return out.items;
+}
+
+/// "a", "a and b", "a, b and c".
+pub fn andList(arena: std.mem.Allocator, items: []const []const u8) ![]const u8 {
+    if (items.len == 1) return items[0];
+    return std.fmt.allocPrint(arena, "{s} and {s}", .{ try std.mem.join(arena, ", ", items[0 .. items.len - 1]), items[items.len - 1] });
+}
+
+/// What a config.ini line that doesn't read takes, said with its error:
+/// the line `n` of `text` (a line that is no INI line, or a value its
+/// setting doesn't take); null when there is nothing to add.
+pub fn lineWhy(text: []const u8, n: usize) ?[]const u8 {
+    var r: ini.Reader = .init(text, .{});
+    while (true) {
+        const item = (r.next() catch {
+            if (r.line == n) return r.problem.why();
+            if (r.line > n) return null;
+            continue;
+        }) orelse return null;
+        switch (item) {
+            .header => |h| if (h.line >= n) return null,
+            .entry => |e| {
+                if (e.line > n) return null;
+                if (e.line == n) return keyWhy(e.section, e.key);
+            },
+        }
+    }
+}
+
+/// What the plain setting `[section] key` takes; null for another.
+fn keyWhy(section: []const u8, key: []const u8) ?[]const u8 {
+    inline for (@typeInfo(Config).@"struct".field_names, @typeInfo(Config).@"struct".field_types) |sname, ST| {
+        if (comptime @typeInfo(ST) == .@"struct") if (std.mem.eql(u8, section, sname)) {
+            inline for (@typeInfo(ST).@"struct".field_names, @typeInfo(ST).@"struct".field_types) |fname, FT| {
+                if (std.mem.eql(u8, key, fname)) return comptime "[" ++ sname ++ "] " ++ fname ++ " takes " ++ takes(ST, fname, FT);
+            }
+        };
+    }
+    return null;
+}
+
+/// What a plain setting takes, as `keyWhy` says it.
+fn takes(comptime S: type, comptime name: []const u8, comptime T: type) []const u8 {
+    const eql = std.mem.eql;
+    if (eql(u8, name, "utc_offset")) return "+HH:MM or -HH:MM (like +02:00), or auto";
+    if (eql(u8, name, "remind") or eql(u8, name, "bedtime")) return "a time of day like 07:30, or off";
+    if (eql(u8, name, "quiet")) return "hours like 22:00-07:00, or off";
+    if (eql(u8, name, "escalate")) return "who is called for an urgent alert, in order (README: Emergencies)";
+    if (S == Config.Butler and (eql(u8, name, "travel") or eql(u8, name, "away_after") or eql(u8, name, "airport"))) return "a time like 45m, 2h or 1h30m";
+    if (S == Config.Butler and eql(u8, name, "warm_below")) return "°C from -40 to 25, like 3 or -2.5";
+    if (S == Config.Butler and (eql(u8, name, "away_temp") or eql(u8, name, "home_temp"))) return "whole °C from 10 to 28";
+    if (S == Config.Butler and eql(u8, name, "maps")) return "SERVER/TOOL, with no spaces";
+    if (S == Config.Memory and eql(u8, name, "max_bytes")) return "a whole number from 500 to 200000";
+    if ((S == Config.Inbox and eql(u8, name, "questions")) or (S == Config.Triggers and eql(u8, name, "queue")) or (S == Config.Workflows and eql(u8, name, "instances"))) return "a whole number, 1 or more";
+    return switch (T) {
+        u32 => "a whole number",
+        bool => "on or off",
+        []const u8 => "a value; it can't be empty",
+        else => switch (@typeInfo(T)) {
+            .@"enum" => |e| blk: {
+                var list: []const u8 = "";
+                for (e.field_names, 0..) |f, i| list = list ++ (if (i == 0) "" else if (i + 1 == e.field_names.len) " or " else ", ") ++ f;
+                break :blk list;
+            },
+            else => "a value of its own (README)",
+        },
+    };
+}
+
 /// How a `[worker NAME]` section of before with `kind = den` is named
 /// among the settings no longer read.
 const den_mark = " (kind = den)";
@@ -519,6 +609,39 @@ fn denWorker(all: []const Line, name: []const u8) bool {
     return false;
 }
 
+/// A line of config.ini harness doesn't read: `[nope]`, `[limits] steps`,
+/// a top line's key; `again`: the lines that set the key again (the last
+/// counts; none: not set again).
+pub const Unknown = struct { name: []const u8, line: usize, again: []const usize = &.{} };
+
+/// Whether `section` is one of config.ini's plain sections (`[limits]`).
+fn plainSection(section: []const u8) bool {
+    inline for (@typeInfo(Config).@"struct".field_names, @typeInfo(Config).@"struct".field_types) |sname, ST| {
+        if (comptime @typeInfo(ST) == .@"struct") if (std.mem.eql(u8, section, sname)) return true;
+    }
+    return false;
+}
+
+/// Whether plain section `section` has the setting `key`.
+fn plainKey(section: []const u8, key: []const u8) bool {
+    inline for (@typeInfo(Config).@"struct".field_names, @typeInfo(Config).@"struct".field_types) |sname, ST| {
+        if (comptime @typeInfo(ST) == .@"struct") if (std.mem.eql(u8, section, sname)) {
+            inline for (@typeInfo(ST).@"struct".field_names) |fname| if (std.mem.eql(u8, key, fname)) return true;
+            return false;
+        };
+    }
+    return false;
+}
+
+/// Whether a section of config.ini is one harness reads: a plain one, a
+/// `[worker NAME]`, `[provider NAME]` or `[client NAME]`, or one of
+/// before (read past and said as no longer used).
+fn knownSection(section: []const u8) bool {
+    if (plainSection(section)) return true;
+    for ([_][]const u8{ "worker", "provider", "client" }) |word| if (namedSection(section, word) != null) return true;
+    return removedSetting(section, "") != null;
+}
+
 pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
     var cfg: Config = .{};
     var provs: std.ArrayList(ProviderLines) = .empty;
@@ -526,6 +649,19 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
     const clients = try clientSections(arena, text);
     var workers: std.ArrayList(Config.Worker) = .empty;
     var unused: std.ArrayList([]const u8) = .empty;
+    // what harness doesn't read: skipped and said, never refused (a value
+    // that doesn't read still is)
+    var unknown: std.ArrayList(Unknown) = .empty;
+    for (try ini.headers(arena, text, .{})) |h| {
+        if (knownSection(h.section)) continue;
+        const name = try std.fmt.allocPrint(arena, "[{s}]", .{h.section});
+        for (unknown.items) |u| {
+            if (std.mem.eql(u8, u.name, name)) break;
+        } else try unknown.append(arena, .{ .name = name, .line = h.line });
+    }
+    // the lines each plain setting is set on, for one set again
+    const SetAt = struct { name: []const u8, lines: std.ArrayList(usize) };
+    var set_at: std.ArrayList(SetAt) = .empty;
     for (all) |l| {
         // settings of before: read past, and said
         if (removedSetting(l.section, l.key)) |r| {
@@ -554,6 +690,27 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
             try clientLine(arena, clients, name, l);
             continue;
         }
+        // a section harness doesn't read: named once above, at its header
+        if (!plainSection(l.section)) {
+            // a key before any section
+            if (l.section.len == 0) try unknown.append(arena, .{ .name = l.key, .line = l.n });
+            continue;
+        }
+        const name = try std.fmt.allocPrint(arena, "[{s}] {s}", .{ l.section, l.key });
+        if (!plainKey(l.section, l.key)) {
+            try unknown.append(arena, .{ .name = name, .line = l.n });
+            continue;
+        }
+        // set again: the last line counts, all are named
+        for (set_at.items) |*s| {
+            if (!std.mem.eql(u8, s.name, name)) continue;
+            try s.lines.append(arena, l.n);
+            break;
+        } else {
+            var at: std.ArrayList(usize) = .empty;
+            try at.append(arena, l.n);
+            try set_at.append(arena, .{ .name = name, .lines = at });
+        }
         // the computer's own zone: the offset is the core's to fill in
         if (std.mem.eql(u8, l.section, "chat") and std.mem.eql(u8, l.key, "utc_offset")) {
             cfg.utc_auto = std.ascii.eqlIgnoreCase(l.value, "auto");
@@ -571,17 +728,19 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
             };
             continue;
         }
-        var found = false;
-        inline for (@typeInfo(Config).@"struct".field_names) |sname| {
-            if (comptime !std.mem.eql(u8, sname, "providers") and !std.mem.eql(u8, sname, "clients") and !std.mem.eql(u8, sname, "workers") and !std.mem.eql(u8, sname, "utc_auto") and !std.mem.eql(u8, sname, "unused")) {
-                if (std.mem.eql(u8, l.section, sname)) {
-                    found = true;
-                    try setField(&@field(cfg, sname), l);
-                }
+        inline for (@typeInfo(Config).@"struct".field_names, @typeInfo(Config).@"struct".field_types) |sname, ST| {
+            if (comptime @typeInfo(ST) == .@"struct") {
+                if (std.mem.eql(u8, l.section, sname)) try setField(&@field(cfg, sname), l);
             }
         }
-        if (!found) return error.BadConfig;
     }
+    for (set_at.items) |s| if (s.lines.items.len > 1) try unknown.append(arena, .{ .name = s.name, .line = s.lines.items[0], .again = s.lines.items[1..] });
+    std.mem.sort(Unknown, unknown.items, {}, struct {
+        fn lt(_: void, x: Unknown, y: Unknown) bool {
+            return x.line < y.line;
+        }
+    }.lt);
+    cfg.unknown = unknown.items;
     if (cfg.inbox.questions == 0 or cfg.triggers.queue == 0 or cfg.workflows.instances == 0) return error.BadConfig;
     cfg.providers = try providerSections(arena, text, provs.items);
     if (!model.isPreset(cfg.model.provider)) {
@@ -873,11 +1032,7 @@ fn providerSection(section: []const u8) ?[]const u8 {
 }
 
 /// "WORD NAME" → NAME as written.
-fn namedSection(section: []const u8, word: []const u8) ?[]const u8 {
-    if (section.len <= word.len or !std.mem.startsWith(u8, section, word)) return null;
-    if (section[word.len] != ' ' and section[word.len] != '\t') return null;
-    return std.mem.trim(u8, section[word.len..], " \t");
-}
+const namedSection = ini.named;
 
 /// The most `[client NAME]` sections config.ini holds.
 pub const max_clients = 16;
@@ -901,11 +1056,8 @@ fn clientSection(section: []const u8) ?[]const u8 {
 /// with its default token's name.
 fn clientSections(arena: std.mem.Allocator, text: []const u8) ParseError![]Config.Client {
     var out: std.ArrayList(Config.Client) = .empty;
-    var it = std.mem.splitScalar(u8, text, '\n');
-    while (it.next()) |raw| {
-        const line = std.mem.trim(u8, stripComment(raw), " \t\r");
-        if (line.len < 2 or line[0] != '[' or line[line.len - 1] != ']') continue;
-        const name = clientSection(std.mem.trim(u8, line[1 .. line.len - 1], " \t")) orelse continue;
+    for (try ini.headers(arena, text, .{})) |h| {
+        const name = clientSection(h.section) orelse continue;
         if (!validClientName(name)) return error.BadClient;
         for (out.items) |o| {
             if (std.mem.eql(u8, o.name, name)) break;
@@ -1031,11 +1183,8 @@ fn parseHeader(v: []const u8) error{BadHeader}!model.Header {
 /// missing api or url is named at its header.
 fn providerSections(arena: std.mem.Allocator, text: []const u8, provs: []const ProviderLines) ParseError![]const model.Section {
     var out: std.ArrayList(model.Section) = .empty;
-    var it = std.mem.splitScalar(u8, text, '\n');
-    while (it.next()) |raw| {
-        const line = std.mem.trim(u8, stripComment(raw), " \t\r");
-        if (line.len < 2 or line[0] != '[' or line[line.len - 1] != ']') continue;
-        const name = providerSection(std.mem.trim(u8, line[1 .. line.len - 1], " \t")) orelse continue;
+    for (try ini.headers(arena, text, .{})) |h| {
+        const name = providerSection(h.section) orelse continue;
         if (!model.validName(name)) return error.BadProvider;
         for (out.items) |o| {
             if (std.mem.eql(u8, o.name, name)) break;
@@ -1321,7 +1470,8 @@ pub fn parseDays(v: []const u8) error{BadDays}!u7 {
 
 /// Written by `harness init`.
 pub const defaults_ini =
-    \\; harness settings. Lines starting with ; are comments.
+    \\; harness settings. A comment starts at ; or # at the start of a line or after a space.
+    \\; A section or key harness doesn't read is skipped and named at start and at /reload.
     \\[model]
     \\provider = omnigate                 ; the default provider: omnigate, anthropic, openrouter, opencode, openai or a [provider NAME] section
     \\                                    ; omnigate with no url, and ANTHROPIC_API_KEY or OPENAI_API_KEY set: that provider and its models
@@ -1615,9 +1765,12 @@ test "utc_offset_auto_is_the_computers_zone" {
     try t.expect(!later.utc_auto);
     try t.expectEqual(60, later.chat.utc_offset);
     try t.expect((try parse(a, "[chat]\nutc_offset = +01:00\nutc_offset = auto\n")).utc_auto);
-    // not a section of its own
-    try t.expectError(error.BadConfig, parse(a, "[utc_auto]\nx = 1\n"));
-    try t.expectError(error.BadConfig, parse(a, "[chat]\nutc_auto = on\n"));
+    // not a section of its own, nor a key: skipped and named
+    for ([_][]const u8{ "[utc_auto]\nx = 1\n", "[chat]\nutc_auto = on\n" }) |text| {
+        const c = try parse(a, text);
+        try t.expect(!c.utc_auto);
+        try t.expectEqual(1, c.unknown.len);
+    }
     try t.expect(std.mem.indexOf(u8, defaults_ini, "\nutc_offset = auto ") != null);
 }
 
@@ -1685,21 +1838,61 @@ test "settings_of_before_are_read_past_and_said" {
     // the money section of before, whatever its keys
     const m = try parse(a, "[money]\nmax_per_call = 100\nbudget_per_day = 30\nscheduled = on\nwhatever = 1\n");
     try t.expectEqualStrings("config.ini: [money] is no longer used and can be removed (money tools are asked every time, with no caps or budgets).", unusedNote(a, &m));
-    // other keys of the section are still refused
+    // a bad value of the section is still refused; a key it doesn't take
+    // is skipped and named, not as one of before
     try t.expectError(error.BadConfig, parse(a, "[memory]\nmax_bytes = 10\n"));
-    try t.expectError(error.BadConfig, parse(a, "[memory]\nwhatever = 1\n"));
+    const w = try parse(a, "[memory]\nwhatever = 1\n");
+    try t.expectEqual(0, w.unused.len);
+    try t.expectEqualStrings("[memory] whatever", w.unknown[0].name);
 }
 
-test "config_rejects_unknown_section_and_bad_numbers" {
+test "config_names_unknown_sections_and_keys_and_rejects_bad_values" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    try t.expectError(error.BadConfig, parse(a, "[nope]\nx = 1"));
+    // a section or key harness doesn't read: skipped, the rest read, each named with its line
+    const c = try parse(a, "[limits]\nsteps_per_turn = 7\n[nope]\nx = 1\ny = 2\n[limit]\n[limits]\nsteps = 5\nturn_seconds = 30\ntop = 1\n");
+    try t.expectEqual(7, c.limits.steps_per_turn);
+    try t.expectEqual(30, c.limits.turn_seconds);
+    try t.expectEqual(4, c.unknown.len);
+    try t.expectEqualStrings("[nope]", c.unknown[0].name);
+    try t.expectEqual(3, c.unknown[0].line);
+    // a header with no keys under it counts too
+    try t.expectEqualStrings("[limit]", c.unknown[1].name);
+    try t.expectEqualStrings("[limits] steps", c.unknown[2].name);
+    try t.expectEqual(8, c.unknown[2].line);
+    try t.expectEqualStrings("[limits] top", c.unknown[3].name);
+    try t.expectEqualStrings("config.ini: [nope] (line 3), [limit] (line 6), [limits] steps (line 8) and [limits] top (line 10) are not settings harness reads; they are skipped.", unknownNote(a, &c));
+    try t.expectEqualStrings("config.ini: [nope] (line 1) is not a setting harness reads; it is skipped.", unknownNote(a, &(try parse(a, "[nope]\nx = 1"))));
+    // a key before any section
+    try t.expectEqualStrings("config.ini: top (line 1) is not a setting harness reads; it is skipped.", unknownNote(a, &(try parse(a, "top = 1\n[limits]\nsteps_per_turn = 3\n"))));
+    // set again: the last line counts, and both are named
+    const twice = try parse(a, "[limits]\nsteps_per_turn = 7\n\n[limits]\nsteps_per_turn = 9\n");
+    try t.expectEqual(9, twice.limits.steps_per_turn);
+    try t.expectEqualStrings("config.ini: [limits] steps_per_turn (lines 2 and 5) is set more than once; the last line counts.", unknownNote(a, &twice));
+    const more = try parse(a, "[chat]\nutc_offset = +01:00\n[limits]\nsteps_per_turn = 7\nsteps_per_turn = 8\n[chat]\nutc_offset = auto\n[limits]\nsteps_per_turn = 9\nnope = 1\n");
+    try t.expectEqual(9, more.limits.steps_per_turn);
+    try t.expect(more.utc_auto);
+    try t.expectEqualStrings("config.ini: [limits] nope (line 10) is not a setting harness reads; it is skipped. config.ini: [chat] utc_offset (lines 2 and 7) and [limits] steps_per_turn (lines 4, 5 and 9) are set more than once; the last line counts.", unknownNote(a, &more));
+    try t.expectEqualStrings("", unknownNote(a, &(try parse(a, defaults_ini))));
+    // a value that doesn't read still stops the file, and the line says what the setting takes
     try t.expectError(error.BadConfig, parse(a, "[limits]\nsteps_per_turn = many"));
-    try t.expectError(error.BadConfig, parse(a, "[limits]\nunknown = 1"));
+    try t.expectError(error.BadConfig, parse(a, "[limits]\nsteps = 3\nsteps_per_turn = many"));
     try t.expectError(error.BadConfig, parse(a, "[memory]\nmax_bytes = maybe"));
     try t.expectError(error.BadConfig, parse(a, "[model]\njust words"));
     try t.expectError(error.BadConfig, parse(a, "[chat]\nutc_offset = 1"));
+    try t.expectEqualStrings("[limits] steps_per_turn takes a whole number", lineWhy("[limits]\nsteps_per_turn = many", 2).?);
+    try t.expectEqualStrings("[chat] utc_offset takes +HH:MM or -HH:MM (like +02:00), or auto", lineWhy("[chat]\nutc_offset = 1", 2).?);
+    try t.expectEqualStrings("[desk] theme takes system, bright or dark", lineWhy("[desk]\ntheme = pink\n", 2).?);
+    try t.expectEqualStrings("not a [section] or key = value line", lineWhy("[model]\njust words", 2).?);
+    try t.expect(lineWhy("[limits]\nsteps = 3\n", 1) == null);
+    // comments and quotes as before: quotes stay for the value's reader,
+    // and a comment after a space ends a value (mcp.ini reads so too)
+    const w = try parse(a, "[worker w]\r\ncommand = \"C:/Program Files/w.exe\" acp ; ours\r\n[model]\r\nurl = https://gw.example/#part # mine\r\n");
+    try t.expectEqualStrings("\"C:/Program Files/w.exe\" acp", w.workers[0].command);
+    try t.expectEqualStrings("https://gw.example/#part", w.model.url);
+    try t.expectEqualStrings("shop --tag", (try lines(a, "[shop]\ncommand = shop --tag #x\n"))[0].value);
+    try t.expectEqual(0, w.unknown.len);
 }
 
 test "briefs_parse_topics_with_feeds_and_searches" {
@@ -1881,7 +2074,8 @@ test "media_section_reads_its_limits_and_refuses_what_is_out_of_range" {
         };
     }
     try t.expect(reason(error.BadMedia) != null);
-    try t.expectError(error.BadConfig, parse(a, "[media]\nheight = 720\n"));
+    // max_height is the key: another is skipped and named
+    try t.expectEqualStrings("[media] height", (try parse(a, "[media]\nheight = 720\n")).unknown[0].name);
 }
 
 test "trigger_settings_read" {
@@ -2253,7 +2447,11 @@ test "the_proxy_and_its_clients_parse" {
             return e;
         };
     }
-    try t.expectError(error.BadConfig, parse(a, "[proxy]\nport = 1\n"));
+    // a key [proxy] doesn't take: skipped and named; the proxy stays on
+    // this machine
+    const port = try parse(a, "[proxy]\nport = 1\n");
+    try t.expectEqualStrings("127.0.0.1:8766", port.proxy.listen);
+    try t.expectEqualStrings("[proxy] port", port.unknown[0].name);
     const long: [33]u8 = @splat('a');
     var seventeen: std.ArrayList(u8) = .empty;
     for (0..17) |i| try seventeen.print(a, "[client c{d}]\n", .{i});
@@ -2277,10 +2475,14 @@ test "the_proxy_and_its_clients_parse" {
     try t.expect(validClientName("9_x-y"));
     try t.expect(!validClientName(""));
     try t.expect(!validClientName("_x"));
-    // not a section of their own
-    try t.expectError(error.BadConfig, parse(a, "[client]\nservers = a\n"));
-    try t.expectError(error.BadConfig, parse(a, "[clients]\nx = 1\n"));
-    try t.expectError(error.BadConfig, parse(a, "[clientcc]\nservers = a\n"));
+    // not a section of their own: no client, the section named as one
+    // harness doesn't read
+    for ([_][]const u8{ "[client]\nservers = a\n", "[clients]\nx = 1\n", "[clientcc]\nservers = a\n" }) |text| {
+        const c = try parse(a, text);
+        try t.expectEqual(0, c.clients.len);
+        try t.expectEqual(1, c.unknown.len);
+        try t.expectEqualStrings(text[0 .. std.mem.indexOfScalar(u8, text, ']').? + 1], c.unknown[0].name);
+    }
     const core = @import("core.zig");
     const why = (try core.parseProblem(a, "config.ini", "[proxy]\nlisten = 192.168.1.5:8766\n", parse)).?;
     try t.expect(std.mem.indexOf(u8, why, "the proxy answers on this machine only") != null);

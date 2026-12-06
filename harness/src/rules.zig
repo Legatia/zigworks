@@ -14,6 +14,7 @@
 const std = @import("std");
 const url = @import("url.zig");
 const who = @import("who.zig");
+const gate = @import("gate.zig");
 const Allocator = std.mem.Allocator;
 
 pub const Action = enum { allow, ask, deny };
@@ -43,7 +44,24 @@ pub const Error = error{
     BadRoomSection,
     /// `TOOL@ENV` for a tool that runs in no environment, or a bad name.
     BadEnv,
+    /// A tool harness doesn't have (`shel`, `edit_file`): the rule would
+    /// match nothing.
+    UnknownTool,
     OutOfMemory,
+};
+
+/// Whether a rule may name `tool`: a tool of the gate's, or `errand`, a
+/// tool of before (its rules read past: they match nothing, as it is gone).
+pub fn knownTool(tool: []const u8) bool {
+    return gate.Tool.fromName(tool) != null or std.mem.eql(u8, tool, "errand");
+}
+
+/// The gate's tools, ", " between them, for `reason`.
+const tool_names = blk: {
+    const names = @typeInfo(gate.Tool).@"enum".field_names;
+    var list: []const u8 = "";
+    for (names, 0..) |n, i| list = list ++ (if (i == 0) "" else ", ") ++ n;
+    break :blk list;
 };
 
 /// What is wrong with a rule's line, when more can be said than that it
@@ -55,6 +73,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.BadSection => "a section is [all] or a who: owner, schedule:NAME, trigger:NAME, workflow:NAME/STEP, app:NAME, agent:NAME, member:NAME, room:NAME, client:NAME (an outside agent on the proxy) or harness:NAME (harness's own jobs); a kind alone covers all its names, and * works as in rules",
         error.BadEnv => "only shell takes an environment: shell@NAME, the name in a-z, 0-9, - and _",
         error.BadRoomSection => "a room's section names it as harness does: the area's name in lower case, spaces as _, no apostrophes, like [room:living_room] or [room:łazienka]",
+        error.UnknownTool => "no tool has that name, so the rule would match nothing; the tools are " ++ tool_names ++ " (edit_file is write_file)",
         else => null,
     };
 }
@@ -218,6 +237,9 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) Error![]Rule {
             env = tool_word[at + 1 ..];
             if (!std.mem.eql(u8, tool, "shell") or !envName(env.?)) return error.BadEnv;
         }
+        // a rule for no tool would match nothing: a deny or ask that
+        // protects nothing
+        if (!knownTool(tool)) return error.UnknownTool;
         // the pattern is the rest of the line, inner spaces kept
         const rest = std.mem.trim(u8, words.rest(), " \t");
         if (rest.len == 0) return error.BadRule;
@@ -314,6 +336,27 @@ test "rules_parse_and_keep_spaces_in_patterns" {
     try t.expectEqualStrings("rm -rf *", rs[0].pattern);
     try t.expectError(error.BadRule, parse(arena.allocator(), "permit shell *"));
     try t.expectError(error.BadRule, parse(arena.allocator(), "allow shell"));
+}
+
+test "a_rule_for_a_tool_harness_doesnt_have_is_refused" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // a deny or ask that matches nothing would protect nothing: the file stops
+    for ([_][]const u8{ "deny shel rm -rf *\n", "deny edit_file notes/*\n", "ask fetch *\nask Shell *\n", "[agent:coder]\nallow shel ls\n" }) |text| {
+        t.expectError(error.UnknownTool, parse(a, text)) catch |e| {
+            std.debug.print("read: {s}\n", .{text});
+            return e;
+        };
+    }
+    const why = reason(error.UnknownTool).?;
+    try t.expect(std.mem.indexOf(u8, why, "write_file") != null and std.mem.indexOf(u8, why, "(edit_file is write_file)") != null);
+    // every tool of the gate's, and errand of before (read past: it is gone)
+    inline for (@typeInfo(gate.Tool).@"enum".field_names) |name| _ = try parse(a, "deny " ++ name ++ " x\n");
+    _ = try parse(a, "deny errand *\n");
+    // a pattern's comment is still its own: no comment after a rule
+    try t.expectEqualStrings("echo a # note", (try parse(a, "allow shell echo a # note\n"))[0].pattern);
+    try t.expectError(error.BadRule, parse(a, "; a comment of another file\n"));
 }
 
 test "an_allow_rule_for_an_address_tool_must_be_one_that_matches_by_parts" {

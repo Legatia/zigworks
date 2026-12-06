@@ -11,7 +11,7 @@
 //! `skip = patterns` not kept in snapshots.
 const std = @import("std");
 const builtin = @import("builtin");
-const config = @import("config.zig");
+const ini = @import("ini.zig");
 const who = @import("who.zig");
 const mcp = @import("mcp.zig");
 
@@ -134,26 +134,26 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) Error!Folders {
     var sections: std.ArrayList(Section) = .empty;
     const keys = [_][]const u8{ "read", "write", "run", "vars", "snapshots", "skip" };
     var seen: [keys.len]bool = @splat(false);
-    var it = std.mem.splitScalar(u8, text, '\n');
-    var n: usize = 0;
-    while (it.next()) |raw| {
-        n += 1;
-        const line = std.mem.trim(u8, config.stripComment(raw), " \t\r");
-        if (line.len == 0) continue;
-        if (line[0] == '[') {
-            if (line.len < 2 or line[line.len - 1] != ']') return error.BadFolderName;
-            const name = std.mem.trim(u8, line[1 .. line.len - 1], " \t");
-            const folder = try folderOf(arena, name);
-            for (sections.items) |s| if (eqlPath(s.folder, folder)) return error.DuplicateFolder;
-            try sections.append(arena, .{ .name = name, .folder = folder, .line = n });
-            seen = @splat(false);
-            continue;
-        }
+    // ini.zig reads the lines; an unknown key stays refused (a misspelt
+    // read, write or run would leave the folder open)
+    var r: ini.Reader = .init(text, .{});
+    while (true) {
+        const item = (r.next() catch return if (r.problem.header()) error.BadFolderName else error.BadFolderKey) orelse break;
+        const e = switch (item) {
+            .header => |h| {
+                const name = h.section;
+                const folder = try folderOf(arena, name);
+                for (sections.items) |s| if (eqlPath(s.folder, folder)) return error.DuplicateFolder;
+                try sections.append(arena, .{ .name = name, .folder = folder, .line = h.line });
+                seen = @splat(false);
+                continue;
+            },
+            .entry => |en| en,
+        };
         if (sections.items.len == 0) return error.BadFolderName;
         const s = &sections.items[sections.items.len - 1];
-        const eq = std.mem.indexOfScalar(u8, line, '=') orelse return error.BadFolderKey;
-        const key = std.mem.trim(u8, line[0..eq], " \t");
-        const value = std.mem.trim(u8, line[eq + 1 ..], " \t");
+        const key = e.key;
+        const value = e.value;
         const k = for (keys, 0..) |name, i| {
             if (std.mem.eql(u8, key, name)) break i;
         } else return error.BadFolderKey;

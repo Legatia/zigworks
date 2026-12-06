@@ -40,6 +40,12 @@ pub fn validSite(s: []const u8) bool {
 
 /// `logins.ini`: one section per login with `site` and `username`.
 pub fn parse(arena: std.mem.Allocator, text: []const u8) ![]Login {
+    return parseWith(arena, text, null);
+}
+
+/// `parse`; a key a login doesn't take is skipped, and named in `skipped`
+/// ("[bot] password (line 3)") when given.
+pub fn parseWith(arena: std.mem.Allocator, text: []const u8, skipped: ?*std.ArrayList([]const u8)) ![]Login {
     const ls = config.lines(arena, text) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.BadLogins,
@@ -58,10 +64,20 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ![]Login {
             cur.site = l.value;
         } else if (std.mem.eql(u8, l.key, "username")) {
             cur.username = l.value;
-        } else return error.BadLogins;
+        } else if (skipped) |list| {
+            try list.append(arena, try std.fmt.allocPrint(arena, "[{s}] {s} (line {d})", .{ l.section, l.key, l.n }));
+        }
     }
     for (out.items) |o| if (o.site.len == 0) return error.BadLogins;
     return out.items;
+}
+
+/// The line said at start and at `/reload` for the keys of logins.ini
+/// harness doesn't read; "" when none.
+pub fn skippedNote(arena: std.mem.Allocator, skipped: []const []const u8) []const u8 {
+    if (skipped.len == 0) return "";
+    const list = config.andList(arena, skipped) catch return "";
+    return std.fmt.allocPrint(arena, "logins.ini: {s} {s} harness reads (a login takes site and username); {s} skipped.", .{ list, if (skipped.len == 1) "is not a key" else "are not keys", if (skipped.len == 1) "it is" else "they are" }) catch "";
 }
 
 pub fn find(list: []const Login, name: []const u8) ?Login {
@@ -243,10 +259,18 @@ test "logins_ini_parses_and_refuses_bad_names_and_sites" {
         "[x]\nsite = GitHub.com\n",
         "[x]\nusername = u\n",
         "[x]\nsite = a.com\n[x]\nsite = b.com\n",
-        "[x]\nsite = a.com\npassword = no\n",
         // one label: a top-level name would bind the login to every site in it
         "[x]\nsite = com\n",
+        // a key before any login
+        "site = a.com\n[x]\nsite = a.com\n",
     }) |bad| try t.expectError(error.BadLogins, parse(a, bad));
+    // a key a login doesn't take: skipped (never a secret's place) and named
+    var skipped: std.ArrayList([]const u8) = .empty;
+    const one = try parseWith(a, "[x]\nsite = a.com\npassword = no\n", &skipped);
+    try t.expectEqual(1, one.len);
+    try t.expectEqualStrings("a.com", one[0].site);
+    try t.expectEqualStrings("logins.ini: [x] password (line 3) is not a key harness reads (a login takes site and username); it is skipped.", skippedNote(a, skipped.items));
+    try t.expectEqualStrings("", skippedNote(a, &.{}));
     try t.expect(validSite("localhost") and validSite("a.b.example.com"));
     try t.expect(!validSite("com") and !validSite("intranet"));
 }

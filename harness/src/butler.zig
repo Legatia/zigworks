@@ -5,6 +5,7 @@
 const std = @import("std");
 const files = @import("butler_files");
 const config = @import("config.zig");
+const ini = @import("ini.zig");
 const util = @import("util.zig");
 const alerts = @import("alerts.zig");
 const Allocator = std.mem.Allocator;
@@ -160,13 +161,9 @@ pub fn capital(a: Allocator, s: []const u8) ![]const u8 {
     return out;
 }
 
-/// A comment starts at `;` or `#` at the start of a line or after a space.
-fn stripComment(raw: []const u8) []const u8 {
-    for (raw, 0..) |c, i| {
-        if ((c == ';' or c == '#') and (i == 0 or raw[i - 1] == ' ' or raw[i - 1] == '\t')) return raw[0..i];
-    }
-    return raw;
-}
+/// A comment starts at `;` or `#` at the start of a line or after a
+/// space (ini.zig, as homemcp reads it).
+const stripComment = ini.stripComment;
 
 fn kindOf(word: []const u8) Kind {
     return std.meta.stringToEnum(Kind, word) orelse .other;
@@ -183,22 +180,63 @@ fn listOf(a: Allocator, v: []const u8) ![]const []const u8 {
 }
 
 /// Reads a home file as homemcp writes it (discover's, or one by hand):
-/// `[home]`, `[device NAME]` sections, `[people]`, and discover's "Left
-/// out, and why" comments. What it can't read it skips: homemcp's own
-/// check names a bad line.
+/// `[home]`, `[device NAME]` sections, `[people]` (ini.zig reads them, as
+/// homemcp does), and discover's "Left out, and why" comments. What it
+/// can't read it skips: homemcp's own check names a bad line. A `guarded`
+/// that doesn't read is guarded.
 pub fn parseHome(a: Allocator, text: []const u8) !Home {
     var h: Home = .{};
     var devices: std.ArrayList(Device) = .empty;
     var people: std.ArrayList([]const u8) = .empty;
+    var r: ini.Reader = .init(text, .{});
+    while (true) {
+        const item = (r.next() catch continue) orelse break;
+        const e = switch (item) {
+            .header => |hd| {
+                if (std.mem.startsWith(u8, hd.section, "device ")) {
+                    try devices.append(a, .{ .name = std.mem.trim(u8, hd.section["device ".len..], " \t") });
+                }
+                continue;
+            },
+            .entry => |en| en,
+        };
+        const section = e.section;
+        const key = e.key;
+        const v = e.value;
+        const eql = std.mem.eql;
+        if (eql(u8, section, "home")) {
+            if (eql(u8, key, "name")) h.name = v;
+            if (eql(u8, key, "hub")) h.hub = v;
+            if (eql(u8, key, "url") or eql(u8, key, "mqtt")) h.url = v;
+        } else if (eql(u8, section, "people")) {
+            try people.append(a, key);
+        } else if (std.mem.startsWith(u8, section, "device ") and devices.items.len > 0) {
+            const d = &devices.items[devices.items.len - 1];
+            if (eql(u8, key, "id")) d.id = v;
+            if (eql(u8, key, "kind")) d.kind = kindOf(v);
+            if (eql(u8, key, "room")) d.room = v;
+            if (eql(u8, key, "alias")) d.aliases = try std.mem.concat(a, []const u8, &.{ d.aliases, try listOf(a, v) });
+            if (eql(u8, key, "allow")) d.allow = try listOf(a, v);
+            // one that doesn't read is guarded (homemcp refuses the file)
+            if (eql(u8, key, "guarded")) d.guarded = config.parseBool(v) orelse true;
+            if (eql(u8, key, "note")) d.note = v;
+        }
+    }
+    h.devices = devices.items;
+    h.people = people.items;
+    h.left = try leftOut(a, text);
+    return h;
+}
+
+/// discover's list of what it left out, in the comments of a home file.
+fn leftOut(a: Allocator, text: []const u8) ![]const LeftOut {
     var left: std.ArrayList(LeftOut) = .empty;
-    var section: []const u8 = "";
     var in_left = false;
     var why: Why = .unknown;
     var it = std.mem.splitScalar(u8, text, '\n');
     while (it.next()) |raw_line| {
         const raw = std.mem.trimEnd(u8, raw_line, "\r");
         const trimmed = std.mem.trim(u8, raw, " \t");
-        // discover's list of what it left out, in comments
         if (std.mem.startsWith(u8, trimmed, ";")) {
             const c = std.mem.trimStart(u8, trimmed[1..], " ");
             if (std.mem.startsWith(u8, c, "Left out, and why:")) {
@@ -217,43 +255,9 @@ pub fn parseHome(a: Allocator, text: []const u8) !Home {
                 continue;
             }
             why = if (std.mem.startsWith(u8, c, "cameras")) .camera else if (std.mem.startsWith(u8, c, "smoke")) .safety else if (std.mem.startsWith(u8, c, "settings")) .setting else if (std.mem.startsWith(u8, c, "hidden")) .hidden else if (std.mem.startsWith(u8, c, "not supported")) .unsupported else .unknown;
-            continue;
-        }
-        const line = std.mem.trim(u8, stripComment(raw), " \t");
-        if (line.len == 0) continue;
-        if (line[0] == '[') {
-            const close = std.mem.indexOfScalar(u8, line, ']') orelse continue;
-            section = std.mem.trim(u8, line[1..close], " \t");
-            if (std.mem.startsWith(u8, section, "device ")) {
-                try devices.append(a, .{ .name = std.mem.trim(u8, section["device ".len..], " \t") });
-            }
-            continue;
-        }
-        const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
-        const key = std.mem.trim(u8, line[0..eq], " \t");
-        const v = std.mem.trim(u8, line[eq + 1 ..], " \t");
-        const eql = std.mem.eql;
-        if (eql(u8, section, "home")) {
-            if (eql(u8, key, "name")) h.name = v;
-            if (eql(u8, key, "hub")) h.hub = v;
-            if (eql(u8, key, "url") or eql(u8, key, "mqtt")) h.url = v;
-        } else if (eql(u8, section, "people")) {
-            try people.append(a, key);
-        } else if (std.mem.startsWith(u8, section, "device ") and devices.items.len > 0) {
-            const d = &devices.items[devices.items.len - 1];
-            if (eql(u8, key, "id")) d.id = v;
-            if (eql(u8, key, "kind")) d.kind = kindOf(v);
-            if (eql(u8, key, "room")) d.room = v;
-            if (eql(u8, key, "alias")) d.aliases = try std.mem.concat(a, []const u8, &.{ d.aliases, try listOf(a, v) });
-            if (eql(u8, key, "allow")) d.allow = try listOf(a, v);
-            if (eql(u8, key, "guarded")) d.guarded = config.parseBool(v) orelse false;
-            if (eql(u8, key, "note")) d.note = v;
         }
     }
-    h.devices = devices.items;
-    h.people = people.items;
-    h.left = left.items;
-    return h;
+    return left.items;
 }
 
 /// What `homemcp check` read of each device ("  back_door (…): closed;
@@ -1747,6 +1751,19 @@ pub const sim_check =
     \\People: anna (person.anna) is home, ben (person.ben) is away.
     \\
 ;
+
+test "a_guarded_value_that_does_not_read_is_guarded" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // homemcp refuses such a file; read back here it never acts unasked
+    const h = try parseHome(a, "[home]\r\nname = Flat ; ours\r\n\r\n[device lamp]\r\nid = light.lamp\r\nkind = light\r\nallow = turn_on\r\nguarded = yse\r\n[device fan]\r\nid = fan.fan\r\nkind = fan\r\nallow = turn_on\r\nguarded = no # read\r\n[device heater]\r\nkind = switch\r\nguarded =\r\n");
+    try t.expectEqualStrings("Flat", h.name);
+    try t.expectEqual(3, h.devices.len);
+    try t.expect(h.find("lamp").?.guarded and h.find("lamp").?.isGuarded());
+    try t.expect(!h.find("fan").?.guarded and h.find("fan").?.acts());
+    try t.expect(h.find("heater").?.guarded);
+}
 
 test "the_sims_home_reads" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);

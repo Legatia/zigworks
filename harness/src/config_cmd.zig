@@ -390,7 +390,7 @@ test "a_change_that_does_not_parse_is_refused" {
     const text = "[chat]\nutc_offset = +01:00\n";
     const bad = try setText(x, text, parseKey(x, &.{"chat.utc_offset"}).?, "5");
     try t.expect(bad.text == null);
-    try t.expectEqualStrings("Not changed: config.ini line 2 has an error: utc_offset = 5", bad.refused.?);
+    try t.expectEqualStrings("Not changed: config.ini line 2 has an error: utc_offset = 5 ([chat] utc_offset takes +HH:MM or -HH:MM (like +02:00), or auto)", bad.refused.?);
     try t.expectEqualStrings("config.ini has no setting chat.colour", (try setText(x, text, parseKey(x, &.{"chat.colour"}).?, "red")).refused.?);
     try t.expectEqualStrings("config.ini has no setting garden.size", (try setText(x, text, parseKey(x, &.{"garden.size"}).?, "3")).refused.?);
     try t.expectEqualStrings("config.ini has no setting provider local.colour", (try setText(x, text, parseKey(x, &.{"provider local.colour"}).?, "red")).refused.?);

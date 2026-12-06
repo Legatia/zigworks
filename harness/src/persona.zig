@@ -76,26 +76,31 @@ pub fn shippedText(comptime id: []const u8) []const u8 {
 pub const Error = error{ BadLine, BadPreset, BadName, BadAddress, BadLanguage, TooBig, OutOfMemory };
 
 /// A file's frontmatter (between `---` lines, `\r\n` read as `\n`, a BOM
-/// dropped) as `key: value` pairs, and its body (trimmed).
+/// dropped) as `key: value` pairs with their lines, and its body (trimmed).
 const Parts = struct {
-    pairs: []const [2][]const u8,
+    pairs: []const Pair,
     body: []const u8,
 };
 
+const Pair = struct { key: []const u8, value: []const u8, line: usize };
+
 fn parts(a: std.mem.Allocator, text_in: []const u8) Error!Parts {
     const text = try std.mem.replaceOwned(u8, a, std.mem.trimStart(u8, text_in, "\xEF\xBB\xBF"), "\r\n", "\n");
-    var pairs: std.ArrayList([2][]const u8) = .empty;
+    var pairs: std.ArrayList(Pair) = .empty;
     var rest: []const u8 = text;
     if (std.mem.startsWith(u8, text, "---\n")) {
         const end = std.mem.indexOf(u8, text[3..], "\n---") orelse return error.BadLine;
         rest = text[3 + end + 4 ..];
         if (rest.len > 0 and rest[0] != '\n') return error.BadLine;
         var lines = std.mem.splitScalar(u8, text[4 .. 3 + end + 1], '\n');
+        // the first line is the `---`
+        var n: usize = 1;
         while (lines.next()) |raw| {
+            n += 1;
             const line = std.mem.trim(u8, raw, " \t");
             if (line.len == 0 or line[0] == '#') continue;
             const colon = std.mem.indexOfScalar(u8, line, ':') orelse return error.BadLine;
-            try pairs.append(a, .{ std.mem.trim(u8, line[0..colon], " \t"), valueOf(line[colon + 1 ..]) });
+            try pairs.append(a, .{ .key = std.mem.trim(u8, line[0..colon], " \t"), .value = valueOf(line[colon + 1 ..]), .line = n });
         }
     }
     return .{ .pairs = pairs.items, .body = std.mem.trim(u8, rest, " \t\n") };
@@ -107,7 +112,8 @@ pub fn personality(a: std.mem.Allocator, id: []const u8, text: []const u8) Error
     const f = try parts(a, text);
     var p: Personality = .{ .id = try a.dupe(u8, id) };
     for (f.pairs) |kv| {
-        const key, const value = kv;
+        const key = kv.key;
+        const value = kv.value;
         if (std.mem.eql(u8, key, "name") or std.mem.eql(u8, key, "title")) {
             if (!lineOk(value)) return error.BadName;
             if (key[0] == 'n') p.name = value else p.title = value;
@@ -200,6 +206,9 @@ pub const Persona = struct {
     language: []const u8 = "",
     /// The character in the owner's own words.
     body: []const u8 = "",
+    /// The frontmatter's keys harness doesn't read, with their lines
+    /// ("colour (line 3)"): skipped, and said (`load`'s note).
+    skipped: []const []const u8 = &.{},
 };
 
 /// Reads `text` as persona.md: frontmatter between `---` lines (keys
@@ -216,8 +225,10 @@ pub fn parse(a: std.mem.Allocator, text: []const u8) Error!Persona {
 pub fn parseOpts(a: std.mem.Allocator, text: []const u8, drop_big_body: bool) Error!Persona {
     const f = try parts(a, text);
     var p: Persona = .{};
+    var skipped: std.ArrayList([]const u8) = .empty;
     for (f.pairs) |kv| {
-        const key, const value = kv;
+        const key = kv.key;
+        const value = kv.value;
         const none = std.mem.eql(u8, value, "none");
         if (std.mem.eql(u8, key, "personality") or std.mem.eql(u8, key, "preset")) {
             if (!idOk(value)) return error.BadPreset;
@@ -232,8 +243,9 @@ pub fn parseOpts(a: std.mem.Allocator, text: []const u8, drop_big_body: bool) Er
         } else if (std.mem.eql(u8, key, "language")) {
             if (!none and !languageOk(value)) return error.BadLanguage;
             p.language = if (none) "" else value;
-        } else return error.BadLine;
+        } else try skipped.append(a, try std.fmt.allocPrint(a, "{s} (line {d})", .{ key, kv.line }));
     }
+    p.skipped = skipped.items;
     if (f.body.len > max_body) {
         if (!drop_big_body) return error.TooBig;
     } else p.body = f.body;
@@ -316,8 +328,22 @@ pub fn load(io: Io, a: std.mem.Allocator, path: []const u8, dir: []const u8) Loa
         if (ignored) |why| return fallback(io, a, dir, "", std.fmt.allocPrint(a, ": personalities/{s}.md {s}", .{ alias(p.personality), why }) catch ": no such personality");
         return fallback(io, a, dir, "", std.fmt.allocPrint(a, ": no personality named {s} ({s})", .{ p.personality, ids(io, a, dir) }) catch ": no such personality");
     };
-    const note = if (ignored) |why| std.fmt.allocPrint(a, "personalities/{s}.md {s}; using the shipped {s}.", .{ who.id, why, who.id }) catch "" else "";
+    const own_note = if (ignored) |why| std.fmt.allocPrint(a, "personalities/{s}.md {s}; using the shipped {s}.", .{ who.id, why, who.id }) catch "" else "";
+    const note = if (p.skipped.len == 0) own_note else std.fmt.allocPrint(a, "{s}{s}persona.md: {s} {s} harness reads (personality, name, address and language); {s} skipped.", .{
+        own_note,
+        if (own_note.len > 0) " " else "",
+        skippedList(a, p.skipped),
+        if (p.skipped.len == 1) "is not a key" else "are not keys",
+        if (p.skipped.len == 1) "it is" else "they are",
+    }) catch own_note;
     return .{ .p = p, .who = who, .present = true, .note = note };
+}
+
+/// "a", "a and b", "a, b and c".
+fn skippedList(a: std.mem.Allocator, items: []const []const u8) []const u8 {
+    if (items.len == 1) return items[0];
+    const head = std.mem.join(a, ", ", items[0 .. items.len - 1]) catch return "";
+    return std.fmt.allocPrint(a, "{s} and {s}", .{ head, items[items.len - 1] }) catch "";
 }
 
 /// The personalities' ids, ", " between them.
@@ -464,8 +490,14 @@ test "persona_bad_lines_are_refused" {
     try t.expectError(error.BadName, parse(a, "---\nname: " ++ long41 ++ "\n---\n"));
     try t.expectError(error.BadAddress, parse(a, "---\naddress: {tobias}\n---\n"));
     try t.expectError(error.BadLanguage, parse(a, "---\nlanguage: English please\n---\n"));
-    try t.expectError(error.BadLine, parse(a, "---\ncolour: red\n---\n"));
+    try t.expectError(error.BadLine, parse(a, "---\njust words\n---\n"));
     try t.expectError(error.BadLine, parse(a, "---\npreset: butler\n"));
+    // a key it doesn't take: skipped and named with its line
+    const colour = try parse(a, "---\npersonality: friend\r\ncolour: red  # mine\n---\nWarm.\n");
+    try t.expectEqualStrings("friend", colour.personality);
+    try t.expectEqualStrings("Warm.", colour.body);
+    try t.expectEqual(1, colour.skipped.len);
+    try t.expectEqualStrings("colour (line 3)", colour.skipped[0]);
     try t.expectError(error.TooBig, parse(a, over_body));
     // exactly 4 KB of words is fine; over it, dropped when asked
     _ = try parse(a, &full_body);
@@ -628,10 +660,17 @@ test "persona_load_falls_back_with_a_reason" {
     try t.expectEqualStrings("", big.p.body);
     try t.expectEqualStrings("persona.md is over 4 KB; using alfie.", big.note);
     // a line that does not read: plain when no personality reads
-    try tmp.dir.writeFile(t.io, .{ .sub_path = "persona.md", .data = "---\npreset: pirate\ncolour: red\n---\nArr.\n" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "persona.md", .data = "---\npreset: pirate\njust words\n---\nArr.\n" });
     const bad = load(t.io, a, path, "");
     try t.expectEqualStrings("plain", bad.p.personality);
     try t.expectEqualStrings("persona.md: a line doesn't read (personality, name, address and language between --- lines); using plain.", bad.note);
+    // a key it doesn't take: the rest used, the key named
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "persona.md", .data = "---\npreset: butler\ncolour: red\nmood: dry\naddress: Sam\n---\nDry.\n" });
+    const extra = load(t.io, a, path, "");
+    try t.expectEqualStrings("alfie", extra.p.personality);
+    try t.expectEqualStrings("Sam", extra.p.address);
+    try t.expectEqualStrings("Dry.", extra.p.body);
+    try t.expectEqualStrings("persona.md: colour (line 3) and mood (line 4) are not keys harness reads (personality, name, address and language); they are skipped.", extra.note);
     if (builtin.os.tag == .windows) return;
     // writable by others
     try tmp.dir.writeFile(t.io, .{ .sub_path = "persona.md", .data = "---\npreset: friend\nname: Kai\n---\nWarm.\n" });

@@ -6,6 +6,7 @@
 //! trigger. Pure: no I/O.
 const std = @import("std");
 const config = @import("config.zig");
+const ini = @import("ini.zig");
 const conversations = @import("conversations.zig");
 const agents = @import("agents.zig");
 const rules = @import("rules.zig");
@@ -239,7 +240,7 @@ fn badf(a: Allocator, diag: *Diag, n: usize, comptime fmt: []const u8, args: any
     return bad(diag, n, try std.fmt.allocPrint(a, fmt, args));
 }
 
-/// The sections of `text` in the order they appear, as config.zig reads
+/// The sections of `text` in the order they appear, as ini.zig reads
 /// INI: `[section]`, `key = value`, comments (in triggers.ini only whole
 /// lines starting with `;` or `#`, so free text keeps them: `say = PR
 /// #{number}`; elsewhere also after a space); a line that is neither is
@@ -249,42 +250,20 @@ fn badf(a: Allocator, diag: *Diag, n: usize, comptime fmt: []const u8, args: any
 fn groups(a: Allocator, text: []const u8, file: File, diag: *Diag) Error![]Group {
     var lines: std.ArrayList(Line) = .empty;
     var heads: std.ArrayList(Head) = .empty;
-    var section: []const u8 = "";
-    var mark: []const u8 = "";
-    var mark_n: usize = 0;
-    var n: usize = 0;
-    var it = std.mem.splitScalar(u8, text, '\n');
-    while (it.next()) |raw| {
-        n += 1;
-        const line = std.mem.trim(u8, if (file == .triggers) wholeLineComment(raw) else config.stripComment(raw), " \t\r");
-        if (line.len == 0) {
-            // "; added by …" right above a header marks it
-            const whole = std.mem.trim(u8, raw, " \t\r");
-            mark = "";
-            if (whole.len > 0 and (whole[0] == ';' or whole[0] == '#')) {
-                const c = std.mem.trim(u8, whole[1..], " \t");
-                if (std.mem.startsWith(u8, c, "added by ")) {
-                    mark = c;
-                    mark_n = n;
-                }
-            }
-            continue;
+    var r: ini.Reader = .init(text, .{ .comments = if (file == .triggers) .whole_line else .after_space });
+    while (true) {
+        const item = (r.next() catch return bad(diag, r.line, r.problem.why())) orelse break;
+        switch (item) {
+            .header => |h| {
+                // "; added by …" right above a header marks it
+                const mark = addedBy(r.before);
+                try heads.append(a, .{ .name = h.section, .n = h.line, .mark = mark, .first = if (mark.len > 0) h.line - 1 else h.line });
+            },
+            .entry => |e| {
+                if (e.section.len == 0) return bad(diag, e.line, "a key = value line before the first [section]");
+                try lines.append(a, .{ .section = e.section, .key = e.key, .value = e.value, .n = e.line });
+            },
         }
-        if (line[0] == '[') {
-            if (line[line.len - 1] != ']') return bad(diag, n, "not a [section] or key = value line");
-            section = std.mem.trim(u8, line[1 .. line.len - 1], " \t");
-            if (section.len == 0) return bad(diag, n, "a [section] needs a name");
-            const marked = mark.len > 0 and mark_n + 1 == n;
-            try heads.append(a, .{ .name = section, .n = n, .mark = if (marked) mark else "", .first = if (marked) mark_n else n });
-            mark = "";
-            continue;
-        }
-        mark = "";
-        const eq = std.mem.indexOfScalar(u8, line, '=') orelse return bad(diag, n, "not a [section] or key = value line");
-        const key = std.mem.trim(u8, line[0..eq], " \t");
-        if (key.len == 0) return bad(diag, n, "not a [section] or key = value line");
-        if (section.len == 0) return bad(diag, n, "a key = value line before the first [section]");
-        try lines.append(a, .{ .section = section, .key = key, .value = std.mem.trim(u8, line[eq + 1 ..], " \t"), .n = n });
     }
     var out: std.ArrayList(Group) = .empty;
     var i: usize = 0;
@@ -304,11 +283,13 @@ fn groups(a: Allocator, text: []const u8, file: File, diag: *Diag) Error![]Group
     return out.items;
 }
 
-/// `raw` unless it is a comment line (its first character past spaces `;`
-/// or `#`): "".
-fn wholeLineComment(raw: []const u8) []const u8 {
-    const tl = std.mem.trimStart(u8, raw, " \t");
-    return if (tl.len > 0 and (tl[0] == ';' or tl[0] == '#')) "" else raw;
+/// The mark of a comment line "; added by …" (from "added by"); "" for
+/// any other line.
+fn addedBy(raw: []const u8) []const u8 {
+    const whole = std.mem.trim(u8, raw, " \t\r");
+    if (!ini.isComment(whole)) return "";
+    const c = std.mem.trim(u8, whole[1..], " \t");
+    return if (std.mem.startsWith(u8, c, "added by ")) c else "";
 }
 
 /// Reads a tasks.ini, briefs.ini or triggers.ini: its sections as
