@@ -43,8 +43,16 @@ machine.**
   only its `--sim` half.
 - 105 unit tests (one skipped) and a smoke script of 112 checks, on macOS
   (arm64) on 2026-12-06; the smoke script's 112 also on Ubuntu 24.04
-  (arm64, a VM). Not run on Windows since layouts, dragging and frame ids
-  were added (before: 77 tests and the 46 checks of the `--sim` half).
+  (arm64, a VM). On Windows CI after layouts, dragging and frame ids were
+  added, the 106 unit tests passed and the smoke script failed: a large
+  write into a pipe from Git's bash stopped kvmmcp (see below). The fix
+  has not run on Windows yet.
+- On Windows, standard output may be a handle opened for overlapped I/O (a
+  pipe from Git's bash is one). Zig's standard library writes it as a
+  synchronous one and stops the program when a write is left pending, as a
+  large frame into a full pipe is. kvmmcp asks the handle's mode and writes
+  such a handle itself, waiting for each write. An MCP client that starts
+  kvmmcp with such a pipe would have hit the same stop on the first frame.
 - The ffmpeg lines below are examples and were not run.
 
 One binary, nothing beyond the Zig standard library (and libc on macOS).
