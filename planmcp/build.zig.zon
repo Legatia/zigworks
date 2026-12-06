@@ -1,0 +1,7 @@
+.{
+    .name = .planmcp,
+    .version = "0.1.0",
+    .fingerprint = 0x2f430f926a05f845,
+    .minimum_zig_version = "0.17.1",
+    .paths = .{ "build.zig", "build.zig.zon", "src", "scripts", "examples", "skills", "README.md", "SPEC.md", "LICENSE" },
+}

@@ -1,0 +1,18 @@
+# Recorded answers for planmcp's tests, trimmed and edited.
+# Transit: Transitous (https://transitous.org/sources/) and the agencies
+# listed there. Places, routes, search: © OpenStreetMap contributors (ODbL).
+# Weather: Open-Meteo.com (CC BY 4.0), places from GeoNames (CC BY 4.0).
+# Holidays: Nager.Date. Wiki answers carry made-up text.
+transitous.geocode           text=Wieliczka   transitous.geocode.wieliczka.json
+transitous.stopinfo          stopId=pl-Polish-Trains_241960   transitous.stopinfo.wieliczka.json
+nominatim.search             featureType=city                 nominatim.search.city.json
+open_meteo_geo.search        name=Zakopane    open_meteo_geo.search.zakopane.json
+open_meteo.forecast          hourly=          open_meteo.forecast.hourly.json
+overpass.interpreter         pharmacy         overpass.interpreter.pharmacy.json
+overpass.interpreter         government       overpass.interpreter.offices.json
+nager.holidays               /DE/             nager.holidays.de.json
+nager.holidays               /PL/2027         nager.holidays.2027.json
+# a place no service knows (smoke.sh's "not found" checks)
+transitous.geocode           text=Atlantis    transitous.geocode.none.json
+nominatim.search             q=Atlantis       nominatim.search.none.json
+open_meteo_geo.search        name=Atlantis    open_meteo_geo.search.none.json

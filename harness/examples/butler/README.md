@@ -33,6 +33,7 @@ your devices and times, shows each file, and writes it only when you tap
 | Invitations | an invitation mail pushed by mailmcp | the same, for the event it invites you to |
 | Trips | harness itself (`harness:trips`), the evening before a trip | when to leave, the weather there (an agent step with search, when it is set) and what to pack; trips themselves (`state/trips/`, /trips, check-in, the airport's leave-by) are harness's own |
 | Evening | at 21:00, or 30 minutes before quiet hours that start earlier (`[evening-at]`, `late = 2h`; `/evening HH:MM` writes it at another time) | one message about tomorrow, a line each only when it has something: the first event and when to leave (the calendar), the weather (search and a town), the car, bills due tomorrow (your mailbox); an agent step with only those reads, nothing when none has something; with nothing to read yet, no model call (`/setup car`, `/setup calendar`, `/setup mail mine` or a town write it again with what they connect) |
+| Commute | on weekday mornings at a set time (`[commute-check]`); added by hand, `/setup` doesn't offer it yet | planmcp's `commute_check` reads your usual connection (no model call); a line only when it is late, cancelled or not running, with the next way to go, or when the check failed |
 
 ## What they never do
 
@@ -102,6 +103,15 @@ your devices and times, shows each file, and writes it only when you tap
   there is none, never over one you changed; `harness skill add` with this
   folder installs it too (harness's README: The errands skill).
 - `files.zig`: how harness carries them (built in).
+- The commute's files are for [planmcp](../../../planmcp/README.md) and
+  are added by hand: `workflows/commute.wf`, the `[commute-check]`
+  section of `triggers.ini`, the commute's group of `rules` and the
+  `[plan]` section of `mcp.ini`. Add the trigger before the workflow
+  (the workflow is checked against it). Fill in `<commute from>` and
+  `<commute to>` (stop names, or stop ids from planmcp's `find_place`),
+  `<commute depart>` (07:42), `<commute line>` (SKA1, or empty for any
+  line), `<commute at>` (07:10; in quiet hours its line comes without a
+  sound) and `<planmcp>`, then send /reload.
 
 ## By hand
 

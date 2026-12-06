@@ -1,0 +1,28 @@
+# The commute: on weekday mornings the usual connection is checked
+# (planmcp's commute_check, no model call); a line comes only when it is
+# late, cancelled or not running, with the next way to go, or when the
+# check itself failed. /setup doesn't offer it yet: fill in the
+# <commute ...> parts by hand (see README).
+workflow commute
+subject travel
+about On weekday mornings at <commute at>: checks the <commute depart> departure from <commute from> to <commute to>, and says a line only when it is late, cancelled or not running, or when the check failed.
+start owner, schedule:commute-check
+tag no
+limits steps 6, days 1
+
+step check
+tool plan/commute_check {"from": "<commute from>", "to": "<commute to>", "depart": "<commute depart>", "line": "<commute line>"}
+retry 1 wait 5m
+on fail goto broken
+if check.late is false goto quiet
+
+step tell
+say {check.text} (Transitous: transitous.org/sources)
+end
+
+step broken
+say The commute check didn't work today: {check.error}
+end
+
+step quiet
+end
