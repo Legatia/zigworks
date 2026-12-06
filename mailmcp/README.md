@@ -134,7 +134,7 @@ variable (the password itself) is refused too.
 the conversation `email`, the owner's mailbox gives the morning summary
 its Post part and the bill, delivery, flight and invitation routines.
 `mail_send` is a money tool there, so it is asked every time. See
-harness's README, Mail.
+harness's [Mail](../harness/docs/mail.md).
 
 ## Limits
 
@@ -146,7 +146,8 @@ harness's README, Mail.
   rest.
 - No OAuth sign-in or token refresh: `auth = xoauth2` takes a token from
   the environment as it is. harness does both for
-  it since 2026-12-03 (`/setup mail signin`, harness's README, "Mail").
+  it since 2026-12-03 (`/setup mail signin`, harness's
+  [Mail](../harness/docs/mail.md)).
 - Sent mail isn't copied to a Sent folder.
 
 ## Building

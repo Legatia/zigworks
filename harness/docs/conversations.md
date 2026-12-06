@@ -1,0 +1,322 @@
+# Conversations, topics, the inbox and quiet hours
+
+## Conversations
+
+You and the agent talk in conversations: `main`, your private chat with
+the bot; a topic of that chat per subject; groups you add; and `terminal`
+(`harness chat`). Each of yours has its own context (one per definition
+that answers there), `/new` and `/private`. A conversation's messages
+take turns, one at a time and in order; other conversations' run beside
+them, up to `[limits] concurrent_runs` turns at once.
+
+- **Topics.** A topic you open in your chat with the bot is a conversation
+  from its first message, named after it ("House search" is
+  `house-search`; `-2` when the name is taken, `topic-THREAD` when nothing
+  is left of it). `/conversation new NAME` opens one from the chat.
+  Telegram must have topics in private chats switched on for the bot
+  (@BotFather, Bot API 9.3); a topic Telegram refuses has its posts come
+  to `main` with `[NAME]` in front, and you are told once.
+- **Groups.** In a group harness reads only your `/conversation add NAME`
+  (`/conversation@BOT add NAME` too); from then on the agent may post
+  there, each post asked. Nothing else said in a group reaches the agent,
+  except what household members write there (see Household).
+- **The reply** is the agent's last text when it stops: it is told to
+  answer as usual, and harness posts that text (logged `implicit`); a
+  turn ended by a limit or an error says which. Text it wrote before
+  tool calls is working text, never posted.
+- **`send`** is for a note while it keeps working, or a post to another
+  conversation: text up to 16 KB; up to 4 workspace files up to 20 MB
+  each, as documents (a file holding a stored secret is refused, one with
+  a part starting with "." is asked); up to 4 quick replies of up to 32
+  bytes, in your own conversations (a press is your message there,
+  counted once; one from before a restart answers nothing). `final: true`
+  makes a post the reply and ends the turn, and then nothing more is
+  posted; a last text with the same words as the note just sent there is
+  not posted twice. A post that does not get through is kept and sent
+  again (see Inbox).
+- **Formatting.** The agent may write a little Markdown: `**bold**`,
+  `*italic*`, `` `code` ``, code blocks in ```` ``` ````, lines starting
+  with `-`, and `[text](https://…)`; a `# heading` line comes out bold.
+  Telegram shows it as formatting (message entities over the plain text,
+  never a parse mode, so nothing needs escaping and nothing else becomes
+  markup); a post with quick replies or Undo gets the words without the
+  marks. Speech (the desk's voice, this computer's, the house's speakers)
+  says the words without them. The terminal and the desk show the text as
+  typed. What is not one of these marks (`2 * 3`, `snake_case`) stays as
+  it is.
+- **The gate.** `send` is a gate kind, its argument the conversation:
+  allowed to yours; where others read, asked every time with the whole
+  post and the files' names, with no "Allow 24 h" (an `allow send NAME`
+  rule lifts that, `deny` stops it, and a run nobody watches is refused).
+  The reply passes it too: after `deny send main` harness tells you a rule
+  stopped it.
+- **Limits** (`[limits]` in config.ini): `sends_per_run = 10` posts in one
+  run; `sends_per_hour = 60` to one conversation, all runs counted (past
+  it posts are logged, not sent, and `main` hears once an hour). A turn
+  makes at most `steps_per_turn = 100` model calls in `turn_seconds =
+  600`; one that ends at a limit posts the model's last words with a line
+  after them ("Stopped at the step limit (100). Say continue to go on."),
+  and what it changed with Undo. A conversation keeps `conversation_bytes
+  = 600000` before its oldest turns are summed up, and is summed up too
+  after a turn whose last request the API counted at over 70% of
+  `context_tokens = 200000` (the model's window; down to about half of
+  it). A request the provider refuses as too long for the model (a 413,
+  Anthropic's "prompt is too long", OpenAI's `context_length_exceeded`),
+  or one estimated past `context_tokens` (about 4 bytes a token) before it
+  is sent, makes room once in the turn: the older tool results become
+  "[cut: N bytes]" (the newest stay whole), the conversation is summed up
+  to half its size, and the call is made again; refused again, the turn
+  ends as any refusal does. A helper makes at most `[agents] steps = 40`
+  model calls. A request carries at most 128 tools (OpenAI's format
+  takes no more): past `mcp_tools_inline = 40` MCP tools, the model gets
+  `find_tools` instead of them (see MCP).
+- **Calls at once.** When one answer of the model has two or more calls
+  that only read (`read_file`, `search`, `fetch`, `recall`, `history`, an
+  MCP tool its server marks as reading) and that the gate allows as it
+  stands, with nobody asked, they run at once (up to 8), their results
+  given back in the calls' order. Anything asked, anything that writes,
+  and every call of an answer that has a `send` in it run one after
+  another, in order.
+- **Schedules and briefs** post to `to = NAME` in their triggers.ini
+  section (default `main`; a name that is no conversation yet opens that
+  topic at its first post), with their name in front (`[btc-watch]`).
+  Schedules' runs get `send` too.
+- **Where things go.** A command's reply goes where you sent it; settings
+  notices and the log warning at start to `main`; questions and memory
+  notices to the run's conversation. The agent is told its conversation
+  and the others' names with each message.
+- **Contexts.** One per definition in a conversation, at most 16 kept in
+  memory: for a 17th the least used (never one a turn uses) is let go.
+  Each is kept on disk too, in
+  `state/contexts/NAME.DEFINITION.jsonl`: a JSON line per turn, added as
+  each turn ends (the file written anew after it is summed up or a turn is
+  cut), and read back at its next message after a restart or after it
+  was let go, so the agent goes on where it was. Every string in it is
+  masked against the stored secrets as the log is; the model's thinking
+  is not kept (it goes back within its own turn only), nor any private
+  turn or one the model of private conversations answered, so a private
+  conversation starts fresh after a restart. A line cut short by a crash
+  is left out and the file written anew. `/new` and `/conversation rm`
+  delete the files.
+- **Pairing** another account moves `main` to it and forgets the old
+  account's topics, saying which.
+
+`state/conversations` keeps them, a JSON line each, rewritten whole
+(a new file, then a rename) before harness acts on a change:
+
+```json
+{"name":"house-search","channel":"telegram","chat":123456789,"thread":5012,"audience":"own","private":false,"created":"2026-11-22T09:30:00Z"}
+```
+
+A conversation where another definition than `main` answers (`/agent
+NAME`) has `"agent":"NAME"` at the end of its line.
+
+`/conversations` lists them; `/conversation rename OLD NEW` and
+`/conversation rm NAME` (harness forgets it; a topic stays in Telegram)
+work on any but `main` and `terminal`. `/session [N]` shows the steps
+behind the last answer in the conversation it is sent in (N runs back, up
+to 20): the message, each model call, each tool call with the gate's
+decision, each helper, the posts and how it ended, in one message of up
+to 3,500 bytes, read from the log's last 4 MB. `harness log runs [N]` lists
+the last runs; `harness log session RID [--json]` shows one with its
+helpers, whole or as its log lines. In the terminal every post is
+printed, with `[NAME]` in front when it is for another conversation.
+
+## Topics
+
+One chat with one agent, filed by subject: `main` carries the day's
+summaries, urgent alerts and what waits on you; each subject has a topic
+of the chat for the details; a card at the top of each says what it
+holds now. `main` answers in all of them, with all its tools.
+
+- **Setup.** Once the household's routines are on, setup offers topics
+  (`/setup topics` offers them alone): [Use topics] switches topics in
+  private chats on for the bot (Bot API 10.5's `setMySettings`; where that
+  fails it explains the @BotFather switch instead) and opens five topics;
+  [Keep everything in main] changes nothing. Whether topics are on is read
+  again at setup and on `/reload`.
+
+  | Name | Title | What files there |
+  |---|---|---|
+  | `house` | House | the house's events, away mode's evening line, the doorbell, upkeep, the car's warm-up and readings |
+  | `travel` | Travel | trips, check-in, leaving for the airport |
+  | `errands` | Errands | the shared list, deliveries |
+  | `mail` | Mail and diary | the daily line on others' mail, prep notes before meetings, birthdays |
+  | `work` | Work | the exchange between `main` and its helpers (below) |
+  | `main` | the chat | the summaries, urgent alerts, medication and bedtime, habits, anything with no subject |
+
+  The house's topic is `house` because `home` is speech's conversation.
+- **Filing.** Harness's own posts carry a subject; a routine says
+  `subject house` (workflows) or `subject = house` (triggers.ini), as the
+  shipped ones in [examples/butler](../examples/butler/) do. With topics in
+  use, a post goes to its subject's topic; a routine's own `to` always
+  wins; an urgent routine posts in `main`. Without topics everything goes
+  to `main` as before. [Use topics] adds `subject` to the routines setup
+  wrote where they have no `to` and no `subject`, and `{topics}` to the
+  morning summary setup wrote.
+- **Questions** go to their topic as an inbox item, silently, and `main`
+  gets one line pointing there with the same buttons ("Waiting on you in
+  House: Boiler service is due today."), so it rings once; pressing either
+  answers it, and closing it edits both. (A question from your own turn in
+  a topic gets no pointer: you're there.)
+- **Urgent alerts** stay in `main`, with [I'm on it] and reply to
+  acknowledge; the topic gets a line for the record: "Smoke in the
+  kitchen at 03:12. Alerted in main."
+- **Focus.** A topic's `focus` says what it is about; a turn there gets it
+  in its context ("You're in the Travel topic: trips, flights, …").
+  `/focus WORDS` in a topic sets it. It's your words or setup's.
+- **The card.** Each butler topic has one, posted without a sound and
+  pinned, built from harness's state (never by the model, and never put
+  in a prompt: it holds outside text): its title, `Pending:` (what waits
+  on you there), `Next:` (the list and parcels, upkeep, trips, the next
+  two days' events) and `Lately:` (the last three of harness's own lines
+  there: its posts, a routine's `say`, an alert's record line; never a
+  reply the model wrote). It is edited when what it says changes, at most
+  once a minute; one Telegram no longer has is posted again and pinned;
+  one that can't be posted is tried a minute later. A topic Telegram
+  refused has no card (never one in `main`) until it is back. `/card` in a
+  topic posts and pins a fresh one (an unpinned card can't be told apart).
+- **`/overview`**, in `main`: a line per topic, its title a link, then
+  what waits on you there, else what comes next, else "nothing new"; a
+  topic another definition answers says "Answered by NAME".
+- **The summaries** carry a line per topic with news since the last one,
+  each ending with the topic's title as a link ("Errands: DPD comes today
+  at 14:10. (Errands)"): the evening message when it has something to
+  say, and the morning routine, where their `say` has `{topics}` (the
+  shipped ones do; `{topics}` is a say step's alone, unless a step is
+  called `topics`).
+- **Links** are `https://t.me/<bot_username>/<thread>`, which open only
+  for you; harness sends them as message entities, never with markup, and
+  only in lines it writes itself (a model's text, a question or anything
+  from outside is sent as written).
+
+Not verified in the world (the Bot API documents both, but neither was
+tried against Telegram): that a pinned message shows at the top of its
+topic in a private chat, and whether pins there are limited. If a pin
+doesn't show, the card is still the topic's first message, edited in
+place.
+
+`state/conversations` keeps a topic's `title`, `focus`, `subject` and its
+card's message (`card`), each only where set: older lines read as before.
+A conversation's `agent` stays as it was; nothing harness writes sets it.
+
+## Inbox
+
+What waits for you is one list, kept in `state/inbox`: approvals (the
+gate's `ask`, a workflow step's too), the agent's questions and drafts
+(`ask_owner`, a workflow's `approve` and `review`), a workflow's
+reminders (`remind`: its text and one button), calls a scheduled task
+skipped, posts that did not get through, paused triggers, and a workflow's
+step cut off by a restart (`interrupted`) or failed (`failed`). Each is an
+item with a number, shown as its own message in the conversation it
+belongs to (a task's in its `to`, unless others read that; deliveries in
+`main`):
+
+```
+Allow this? [41]
+shell: git push origin main
+(Reply with text to deny it and say why.)
+```
+
+- **Several at once.** Items wait side by side and are answered in any
+  order: answering 44 leaves 41 waiting, helpers' questions too. At most
+  `[inbox] questions` (20) questions and approvals of runs are open; one
+  more waits for a place until its turn ends, then is refused.
+- **Answering.** Press a button, or reply to the item's message with
+  text: an approval's reason denies it (the agent gets your words), a
+  question's words answer it, a draft's replace it. `/answer ID TEXT` does
+  the same. A reminder takes its button, or a reply saying it is done
+  (other words are a message). A button answers only its own item, once, and only from a
+  message the item was shown in; a later press says how it closed
+  ("Already answered: allowed once, 14:03."), any other that it is out of
+  date. When an item closes, its messages lose their buttons and show the
+  outcome.
+- **Expiry.** A run's item closes as Deny at `approval_seconds` or when
+  its turn ends, a workflow's at its step's `timeout` (7 days unless it
+  says; a reminder's 12 hours), others after 7 days. `/stop` withdraws
+  the items of the runs it stops, and leaving `harness chat` withdraws
+  open questions; after a crash, a run's open items are void.
+- **`/inbox`** lists what waits, oldest first (up to 20), with a Show
+  button each that posts the item again where you are. Once a day at
+  `[inbox] remind` (09:00, your time; `off` for never), if something has
+  waited over 12 hours, harness says how many items wait, without a sound.
+  Items a run waits on make a sound; skipped calls and deliveries don't.
+- **`ask_owner`.** The agent asks a question with up to 4 choices or to
+  be answered in words, or shows a draft to use, drop or replace, and
+  waits as for an approval. It gets "chose: Work", "wrote: …", "draft used
+  as it is", "draft replaced by the owner: …", "dropped" or "no answer in
+  time". It is offered only where you can answer: not to helpers, not in
+  scheduled runs. Gate kind `ask_owner`, allowed by default.
+- **Skipped calls.** Each call a scheduled task, a trigger or a
+  workflow's agent step skipped for want of approval is one item per task
+  (trigger, step) and call (a repeat counts up, also after you dismiss it),
+  posted once, without a sound. "Allow for this task" ("for this trigger",
+  "for this workflow") adds a grant for that call and that task alone, for
+  30 days: its next run makes the call; other tasks and the chat still
+  can't. It is not
+  offered for money, a post others read, a command skipped because the
+  agent wrote files, or a task whose name has a space, `:`, `/` or `*`.
+- **Deliveries.** A post that does not get through (a reply, a `send`, a
+  brief, a task's answer) is kept and sent again after 5 minutes, then 10,
+  20 … 2 hours, also after a restart; meanwhile its brief or task does not
+  run again, and a brief is sent as written, not collected again. Its
+  files and quick replies are not kept. One that can't be sent for another
+  reason (no account paired yet) is posted with Send again and Drop.
+- **Terminal.** Items print the same way, with their keys: `o`, `d` and
+  `n` for an approval, `1` to `4` for other choices, with the item's
+  number when several take the key (`o 41`).
+
+`harness inbox` lists the open items; `harness inbox --json` prints every
+item kept (open, and closed in the last 7 days, at most 500), a JSON
+object a line, as apps will get them (format v1):
+
+```json
+{"v":1,"id":41,"kind":"approval","status":"open","created":"2026-11-22T14:02:11Z","expires":"2026-11-22T14:12:11Z","by":"owner","agent":"main","rid":18234,"run":"chat","conversation":"research","waiter":"run","app":null,"title":"shell: git push origin main","body":"shell: git push origin main","choices":[{"key":"once","label":"Allow once"},{"key":"day","label":"Allow 24 h"},{"key":"deny","label":"Deny"}],"text":"reason","draft":null,"count":1,"answer":null}
+```
+
+`status` is `open`, `answered`, `expired`, `void`, `withdrawn` or `done`
+(a kept post went out); `waiter` is `run`, `harness`, a workflow step's
+label, or `member NAME` (a household member's call, see Household); `answer` is `{"key","text","at","via"}` with `via`
+`telegram`, `terminal`, `harness` or `fallback` (an urgent routine's
+question nobody was on, answered by harness: see Emergencies). Texts are masked as in the log (a
+stored secret shows as `[secret:NAME]`, in the message too); a private
+conversation's item keeps its texts while open, then only their sizes and
+keyed hashes (`{"bytes":N,"hmac":"…"}`). `state/inbox` is rewritten whole
+before anyone acts on a change; its first line keeps the next number.
+Harness 0.3's `state/approvals` gives the first number and is then
+removed.
+
+## Quiet hours
+
+```ini
+[butler]
+quiet = 22:00-07:00              ; your time ([chat] utc_offset); off until set
+```
+
+During quiet hours the posts of runs nobody is waiting on (scheduled
+tasks and briefs, triggers, workflows) and the questions they ask go at
+once, but without a sound: Telegram's silent send. Replies to your
+messages and commands ring as always, `/brief` and `/trigger run` too.
+Mail and the terminal have no silent send: there they go as at any hour.
+
+- **Urgent.** A trigger with `urgent = yes` in its section (a schedule of
+  `triggers.ini` too) or a workflow with `urgent yes` in its head rings:
+  a leak, an alarm. Briefs are never urgent; a
+  workflow an urgent trigger starts is urgent only if it says so.
+  Harness's reading of a proposed trigger or workflow says when it is
+  urgent.
+- **A reminder that rings.** A workflow's `remind` step with `ring yes`
+  rings in quiet hours (a medicine at 23:00) without being urgent: no
+  alert, no escalation, its other posts silent as before (see Workflows).
+- **The house's speakers.** During quiet hours only urgent triggers and
+  workflows speak aloud (homemcp's `announce`, a trigger's `announce`
+  line); the rest of what runs nobody watches says nothing aloud, and
+  the call is refused or the line left unsaid, logged.
+- **`/quiet`** says the hours and whether it is quiet now; `/quiet on`
+  (22:00–07:00 when no hours are set), `/quiet off`, `/quiet 23:00-06:30`
+  for other hours. What `/quiet` sets is kept in `state/quiet` and goes
+  before `config.ini`'s line.
+- **From before.** Earlier versions held such posts for a digest at the
+  end of quiet hours. Posts still held in `state/quiet` are sent once, at
+  the first start after the upgrade (without a sound in quiet hours; a
+  held question is shown), and then dropped from the file.

@@ -1,0 +1,33 @@
+# Commands
+
+`/stop [NAME]`, `/new`, `/status`, `/brief [NAME]`, `/topics`, `/topic add|rm`, `/tasks`,
+`/task add|rm|resume`, `/memory`, `/remember`,
+`/forget`, `/private on|off`, `/skills`, `/skill rm`, `/logins`,
+`/folders`, `/access WHO`, `/snapshots [FOLDER]`, `/snapshot FOLDER
+[LABEL]`, `/changes FOLDER ID`, `/restore FOLDER ID`, `/undo [RUN]`, `/envs`, `/env
+check|rm NAME`, `/quiet [on|off|HH:MM-HH:MM]`, `/say here TEXT`, `/dryrun on|off`,
+`/reload`, `/conversations`, `/conversation new|rename|rm|add`,
+`/session [N]`, `/receipt [N]`, `/history WORDS`, `/people`, `/person NAME`, `/list [NAME]
+[add|rm|clear|every]`, `/deliveries [rm NUMBER]`, `/upkeep [add|done|rm]`,
+`/away [on|until DAY|off|lights NAME…]`, `/trips`, `/inbox`, `/answer ID TEXT`, `/grants`, `/grant rm N`,
+`/agents`, `/reach [NAME]`, `/connect NAME`, `/agent [NAME]`, `/agent show|rm NAME`, `/ask NAME text`,
+`/triggers`, `/trigger NAME`, `/trigger add|rm|pause|resume|run|test`,
+`/apps`, `/app approve|rm|versions NAME`, `/app fork NAME NEW`, `/app revert NAME N`, `/workflows`, `/workflow NAME|NAME#N`,
+`/workflow start|stop|resume|rm`, `/members`, `/member add|rm NAME`,
+`/setup [home|car|calendar|mail|routines|upkeep|butler|topics|escalate]`, `/med add|rm|tell`, `/meds`,
+`/bedtime [HH:MM|off]`, `/evening [HH:MM|off|now]`, `/persona [NAME|name|address|language|write|reset]`,
+`/overview`, `/focus WORDS`, `/card`, `/work`, `/help`. `/new`, `/private`, `/agent`, `/focus`, `/card` and `/work`
+act on the conversation they are sent in; `/stop` and `/dryrun` on
+everything. Household members have `/help`, `/list`
+and `/join CODE`; any other command of theirs is answered with a no.
+
+CLI: `init [--butler]`, `secret add|rm|list`, `login add|list|rm`, `pair`, `run`, `chat`, `brief [NAME]`,
+`task run NAME`, `trigger list|test|run`, `workflow list|check|start|stop`,
+`memory [list|forget ID]`, `people list|show`,
+`snapshot list|take|changes|restore`, `undo RUN`, `env list|check|rm|key`,
+`agent list|show|rm`, `mcp list|login|logout|add|import`, `connect [NAME]`, `disconnect NAME`, `log verify|tail|runs|session|search`, `receipt N|verify|key`, `inbox [--json]`,
+`app list|approve|rm|fork|versions|revert`, `import hermes`, `skill add|list|show|update|rm`, `avatar check NAME`,
+`stop`, `open`, `autostart on|off`, `health`, `doctor`, `report`, `version`. `--home DIR` may come anywhere on
+the line; arguments a command does not take are refused. `health` exits 0
+only while `harness run` holds the folder and has ticked in the last 90 s;
+`doctor` exits 0 when every piece works (Home butler).

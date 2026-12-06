@@ -20,7 +20,7 @@ are helping with.
   looks for homemcp and carcloud next to itself.
 - A model: an omnigate address and key, or an API key of Anthropic,
   OpenRouter, OpenCode Zen or OpenAI. Which one, and its address, go in
-  `config.ini`'s `[model]` (harness's README: Models and providers).
+  `config.ini`'s `[model]` ([Models and providers](docs/models.md)).
 - A Telegram bot of your own: talk to @BotFather, `/newbot`, keep the token.
 - Home Assistant, and a long-lived access token: in Home Assistant, your
   profile, Security, Long-lived access tokens, Create token. Give it a name

@@ -1,0 +1,60 @@
+# The log
+
+One JSON line per action: messages, model calls (tokens), gate decisions
+with the reason, tool calls with their input and output (up to 2 KB each),
+memory changes, briefs, tasks, settings changes, posts. Each line of a
+run (a chat turn, a task, a brief, a helper's task) carries `rid`, the
+run's id (the `seq` of its first line), `conversation`, where it reports
+(a helper's is its parent's), and `run`, its label (`chat`, `task NAME`,
+`brief NAME`, `chat/h1`). Its first line also names who started it,
+`by` (`owner`, or `schedule:NAME` for a task or brief; a helper has its
+parent's), its definition, `agent` (`main`, `helper` or another), and for a
+helper `parent`, the rid of the run that delegated it; gate and tool
+lines carry `agent` too, a `shell` call that names `dir` carries it on
+both, and tool lines carry the output's whole size, `bytes`.
+A post is a line of kind `send`: `to`, `event` (`sent`, `refused`,
+`held`, `kept`, `failed`), `bytes`, `text`, `files`, `buttons`, `final`,
+`implicit`, `delivered`, the first message's id, the number of messages,
+and the item a post that did not get through is kept as. A definition
+saved or removed is a line of kind `agent`: `saved` (`name`, `by`,
+`agent`, `item`, `widens`, `sha256` of the new file) or `removed`
+(`name`, `by`). Inbox items are lines of kind `inbox`: `open` (`item`,
+`type`, `conversation`, `rid`, `title`), `shown`, `answered` (`item`,
+`key`, `via`, the size of its text), `expired`, `void`, `withdrawn`,
+`done`, `remind`; gate lines name the item ("allowed once by the owner
+(item 41)"). Triggers are lines of kind `trigger` (`name`, `event`):
+`poll` (status, bytes, new, queued, why), `check` (events, yes, tokens),
+`start` (the run, event ids), `done`, `dropped`, `paused`, `resumed`,
+`failed`, `saved` (`by`, `agent`, `item`, `sha256` of the section) and
+`removed` (`by`); no event content but ids. Speech in the house is runs
+labelled `speech` in the conversation `home`, by `room:NAME`, and lines
+of kind `chat`: `speech` (`by`, `room`, `language`, `stream`, `ms`,
+`bytes`), `voice agent listening`, `voice agent refused` (`why`,
+`status`; once a minute), `voice agent stopped`; a call you allowed is a
+run labelled `speech call`. A `history` call is a tool line like any other (its argument the
+words, or `run N`). A poll's reads are lines of a
+run labelled `poll NAME`, by `trigger:NAME`, with no definition. Workflows
+are lines of kind `workflow` (`instance` NAME#N, `event`): `start` (by,
+agent, input), `step` (step, try, ok, 200 bytes of result, the step run's
+`rid`, `by`, `conversation`), `wait`, `event`, `inbox` (item, answer),
+`retry`, `resume` (why), `paused`, `end` (status, why), `stopped`, and
+by `name`: `queued` (a start waits in line), `dropped` (a start in line
+its `start` no longer names), `saved` (`by`, `agent`, `item`, `sha256`)
+and `removed` (`by`); a step's calls are lines of a run labelled
+`workflow NAME#N/STEP`, by `workflow:NAME/STEP`, with no definition (an
+agent step's: its definition's). The lines of a workflow whose `to` is
+private are private too. A private run's lines, and a post into a private
+conversation, keep sizes and keyed hashes of what was said, while their
+labels (`run`, `conversation`, `by`, `agent`, `to`, `event`, `tool`,
+`decision`, `why`, `instance`, `step`) stay readable. Snapshots are `files` lines: `snapshot` (folder, id, why
+it was taken, label, files, changed, bytes stored, and the run's rid,
+definition and who started it), `snapshot skipped` (folder, why),
+`restore` (folder, id, the id that undoes it, files written and
+deleted), `undo` (run, folders, files put back, files left) and `prune`
+(snapshots and objects deleted). Each line carries the
+SHA-256 of the line before it; `harness log verify` finds the first line
+that was changed, removed or reordered, and also lines cut from the end,
+by the last line named in `state/status`. Harness warns at start if the
+log does not end where it left it. Stored secrets are masked in every
+field, what you type included. `harness receipt N` signs one tool call's
+lines so they can be handed to someone else ("Receipts", above).

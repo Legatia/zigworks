@@ -1,0 +1,78 @@
+# Limits
+
+- **Same user, same machine.** An approved shell command runs as you and
+  can reach the data folder, including the rules and the log. You see every
+  such command before it runs (shell asks by default), and the log chain
+  shows edits, but it is not a wall. A separate user or a sandbox per
+  instance is the fix, and is planned for the hosted version.
+- **The log is tamper-evident, not tamper-proof.** Someone who can write
+  the file can rewrite the whole chain.
+- **No streaming.** Answers arrive whole. A model call already under way
+  when you send `/stop` is not cut off, but its answer is dropped and
+  nothing it asked for runs. `/stop` waits up to 3 seconds for things to
+  end, then answers and says a model call is still ending. A stopped brief
+  or task waits for its next scheduled time. A model call ends by the
+  turn's time limit; one that timed out is not sent again. A request the
+  API refuses as invalid drops that turn, and you are told.
+- **Feeds** are read up to 4 MiB, fetched pages up to 1 MiB, rendered
+  pages up to 4 MiB.
+- **MCP servers and the browser** run as you, like shell commands. An MCP
+  server is a program you chose to run; harness limits its environment,
+  not what it does. The browser gets only PATH, HOME and LANG (on Windows
+  also the system's own variables), and never the macOS Keychain or a
+  desktop keyring.
+- **`find_tools` matches words**, not meaning: a tool is found by words
+  of its name, its server's name or its description. Past
+  `mcp_tools_inline` a run sees only the tools it found; what it found
+  is kept per conversation in memory (not across a restart: it finds
+  them again).
+- **Money caps** are whole numbers in the units of the tools' amount
+  fields, one day total per server: keep each server's money tools in one
+  unit (say USD). They trust the tool to mean what that field says.
+- **The Windows Credential Manager** keeps at most 2560 bytes of a value;
+  `secret add` refuses longer ones. A login's passkeys (about 300 bytes
+  each) and a mail sign-in's access token are kept there in parts once
+  they don't fit in one (`NAME` holds `#parts N`, the parts are
+  `NAME.1` … `NAME.N`); whatever reads the secret gets it whole, and
+  `secret rm NAME` removes the parts with it.
+- **One turn at a time in a conversation.** A conversation's messages,
+  to any definition, household members' too, wait for its turn going;
+  different conversations run at once up to `concurrent_runs` (a second
+  turn beside the first gets a model client of its own). Background runs
+  keep their own slots (`concurrent_runs` minus one), so chat turns and
+  background runs together can reach almost twice `concurrent_runs`. A
+  context held only in
+  memory meanwhile (a private one) does not survive a restart.
+- **Speech in the house is anyone in the room.** Home Assistant has no
+  speaker ID: a guest, a child, the TV or someone at an open window speak
+  alike, so speech gets the household's rights and never more, and
+  nothing guarded is approved by voice. Its room is what Home Assistant
+  says (the Instructions' `Room:` line); the token keeps out anything
+  but your Home Assistant, not what its microphones hear. Home Assistant
+  waits up to 10 minutes for an answer; harness answers within
+  `[voice_agent] seconds`.
+- **Household members** are Telegram accounts: whoever holds a member's
+  phone is that member. What a member asks you for is said to them as the
+  device or service answered ("done: front_door is unlocked"), without a
+  model call. A member's message has no limit of its own beyond the
+  queue's; each is a model call you pay for.
+- **`web` drives Chrome through pipes**, never a network port: file
+  descriptors 3 and 4 on macOS and Linux; on Windows two pipe handles
+  Chrome inherits alone (`--remote-debugging-io-pipes`), with the browser
+  and its helpers in a job object.
+- **Login cookies are on disk** in `profiles/NAME`, readable by you (the
+  folder is 0700; on Windows the data folder's permissions protect it),
+  like any browser profile. Anyone who can read the data folder can use
+  those sessions.
+- **Site binding is by host name.** A login for `example.com` is typed on
+  any name below it, and its passkeys are kept only for the site or a name
+  below it; a site needs a dot (except `localhost`), but harness doesn't
+  know the public suffix list, so set the site no wider than needed.
+
+Not in 0.4.1: the Agent Client Protocol server, desktop use (headdesk), a
+sandbox per command, email, WhatsApp, Slack and voice as conversations
+(voice notes in Telegram and Home Assistant's voice satellites are in;
+spoken replies in Telegram are not), a reply in the room after you allow
+what speech asked for,
+outside harnesses as helpers, cards and payments for the agent,
+screenshots, and the hosted service.

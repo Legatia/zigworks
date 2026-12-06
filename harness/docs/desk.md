@@ -1,0 +1,433 @@
+# The desk
+
+## Desk
+
+The desk is harness's own window on this computer, and with no Telegram
+bot the only way in: replies, briefs, task results, items, urgent alerts
+all reach it, and a message's own buttons (quick replies,
+Undo, Taken, I'm on it) are pressed there; files a post carries are kept in
+`state/desk-files/` and named on the desk. Posts to a group or a member's
+chat aren't sent while Telegram is off. With a bot token stored and nobody
+paired yet, harness's posts go to the desk once you have written there,
+without a reply's buttons (quick replies, Undo), and a post's files aren't
+delivered until you pair. The avatar takes most
+of it, the chat runs along the bottom, and the side panel holds Needs you,
+Topics and Lately. It's a small app of its own, `harness-desk`, that shows
+harness's pages in the system's web view (WKWebView, WebView2, WebKitGTK);
+harness serves them on the app server's port, on 127.0.0.1 only.
+
+```
+harness open              # start the desk app, or bring it to the front
+harness stop              # ask the running harness to stop, and wait for it
+harness autostart on|off  # start harness run when you log in, or no longer
+```
+
+`harness open` looks for `harness-desk` beside harness (on macOS also
+`harness-desk.app` in Applications) and says so when it isn't there.
+Closing the window leaves harness running. `autostart on` writes a
+LaunchAgent (`~/Library/LaunchAgents/com.legatia.harness.plist`), an XDG
+autostart entry (`~/.config/autostart/harness.desktop`) or the HKCU Run
+key's `harness` value; each runs `harness --home DIR run` at login.
+
+**The port.** `[apps] port` is fixed: `harness init` writes a free one, and
+an install with `port = 0` gets one at its next start. If it's taken at a
+start, harness tries the next ten, writes the one it used and says so. At
+each start `state/desk.json` names the binary, the port, the data folder
+and the version, which is how the app finds harness's port. (The app runs
+its own copy of harness, not the binary named there.)
+
+**Getting in.** The app writes `state/open-request`; harness answers with a
+one-time code in `state/desk-code`, good for 60 s and once, readable only
+by you (on Windows the file gets an access list of its own, with you as
+its one entry, wherever the data folder is), deleted when it's used or
+runs out. The app opens
+`/enter?code=…`, and harness answers with a session cookie (HttpOnly,
+SameSite=Strict, no expiry) that it keeps in memory only: a restart of
+harness ends every session, and the app enters again on its own. Nothing
+reusable is written to disk.
+
+A limit: a program running as you on this computer could read the code
+file within its 60 s, or talk to harness the way the app does. That's the
+same as for any local app. harness's own commands run sandboxed when
+unattended, and on the host only with your approval.
+
+The data folder is trusted: its `config.ini` decides what harness runs,
+and the app runs harness with the PATH recorded in `state/desk.json`.
+Don't open a folder someone else prepared with `--home`.
+
+**What it shows.** The avatar's state comes from harness's facts, never
+from what the model wrote:
+
+| State | When | Frame |
+|---|---|---|
+| urgent | an urgent item or alert is open | red |
+| speaking | the desk is reading a reply aloud | cyan |
+| needs you | an inbox item is open | magenta |
+| working | a run is going | cyan, with a sweep |
+| quiet | quiet hours | dimmed |
+| resting | none of these | grey |
+
+**Theme.** The desk is dark or bright: the sun or moon button in the top
+bar switches, and Settings has System (the computer's own setting), Bright
+and Dark. The choice is kept as `[desk] theme = system | bright | dark` in
+config.ini and applies to the desk, to the pages of apps opened from it and
+to the window (macOS; on Windows and Linux the page changes and the
+window's own frame stays the system's). The stage's frame stays dark in
+both. The change is a short cross-fade; with reduced motion it is instant.
+
+**Avatar size and folding.** The button at the stage's lower right makes
+the avatar small, docked in the window's lower right corner with one line
+of status, and gives the chat the whole column; the same button brings it
+back (`[desk] avatar_size = large | small`). Topics, Apps and Lately fold
+under their headings, "Your own avatar" in Settings starts folded, and a
+long reply shows its first 12 lines with "Show all". Open items never fold.
+
+A run that ends with a reply gives a brief smile; one that ends in an
+error, a look of concern. The status card says what harness knows: the run
+going (your message's first line, or "Routine: NAME"), its helpers and how
+long; how many items are open ("2 open items", "1 urgent item"); the next
+thing coming. When the chosen avatar can't be loaded or drawn, the stage
+says why.
+
+**The chat** is main or a topic, the same conversations as Telegram.
+What you type there is your turn, as if typed in Telegram; Telegram gets a
+quiet "You, on the desk: …" first, so the phone's thread reads right
+(`[desk] echo = off` turns that off). Buttons answer items as Telegram's
+do. The desk keeps each conversation's last 50 messages in memory, filled
+from the log at start; a private conversation's are never on disk, so
+after a restart its history starts empty and the desk says so. The
+microphone ("Record a message") shows when `[voice]` is set: what you say
+is transcribed, shown in quotes, and taken as typed. Under it the desk
+names where recordings go: the `[voice]` provider and its host.
+
+**Needs you** lists every open item, urgent ones first; **Topics** has a
+dot for news since you last opened a topic on the desk
+(`state/desk-seen`); **Lately** is the topics' cards' own lines.
+
+**Settings** (the sliders) has four tabs:
+
+- **Appearance:** the theme, and the avatar large or small.
+- **Personality:** which personality answers (Alfie unless you choose
+  another; Persona, above), its name, how it addresses you, its language,
+  your own words, and the portrait (Avatar packs, below; your own photo is
+  JPEG or PNG, up to 10 MB, with the line "This is me, someone who agreed,
+  or a made-up character." ticked first, and stays in `avatars/NAME/`).
+- **Voice:** reading replies aloud, and whether the microphone is on.
+- **System:** the provider and the three models (the agent's, the
+  helpers', memory's), written to `[model]` in `config.ini` and in use at
+  once (when a run is under way: after `/reload`); quiet hours, as `/quiet`
+  sets them (empty is off); the version and the data folder. A provider
+  whose key isn't stored says so; keys go in with `harness secret add`.
+  Mail, calendar and new providers stay in `/setup` and `config.ini`.
+
+The personality's name stands on the avatar's card and on its replies in
+the chat (`harness` when it has none). `POST /desk/api/personality` takes
+any of `personality`, `name`, `address`, `language` and `words` and writes
+`persona.md`.
+
+```ini
+[desk]
+echo = on            ; a quiet echo in Telegram of what you type on the desk
+avatar = butler      ; a folder in avatars/
+speak = off          ; off, browser, openai, gemini, or a [provider NAME] with api = openai or gemini
+; speak_model =      ; that provider's model and voice; unset: its kind's default
+; speak_voice =
+```
+
+### Speech
+
+Replies in the conversation the desk shows are read aloud once (a long one
+its first two sentences, then "The rest is on screen."); urgent alerts are
+always read while the desk is open and not muted; in quiet hours only
+they are. "Play the message" reads the last one again. A reply that
+couldn't be read aloud says why under the chat. With no avatar chosen the
+replies are read all the same, by the voice alone.
+
+`[desk] speak` picks the voice:
+
+- `off`, the default;
+- `browser`: the system's own voices, on this computer and free; not on
+  Linux, whose web view has none;
+- the name of a provider that can speak. harness fetches the audio with
+  that provider's key, so the key never reaches the page.
+
+Two presets need only a stored key:
+
+| `speak =` | Format | Address | Key sent as | Key's secret | Model, voice when unset |
+|---|---|---|---|---|---|
+| `openai` | OpenAI's `POST {url}/audio/speech`, MP3 back | `https://api.openai.com/v1` | `Authorization: Bearer` | `openai` | `tts-1`, `alloy` |
+| `gemini` | Gemini's `POST {url}/models/MODEL:generateContent`, audio out, a prebuilt voice | `https://generativelanguage.googleapis.com/v1beta` | `x-goog-api-key` | `gemini` | `gemini-3.8-flash-lite-tts`, `Schedar` |
+
+```ini
+[desk]
+speak = gemini
+; speak_model = gemini-3.8-flash-tts
+; speak_voice = Charon
+```
+
+Then `harness secret add gemini` (a key from Google AI Studio) and
+`/reload`, or choose it in the desk's settings. An older `harness init`
+wrote `speak_model = tts-1` and `speak_voice = alloy`: those two count as
+unset for a Gemini-format voice, so it gets its own defaults.
+
+Any `[provider NAME]` with `api = openai` or `api = gemini` can speak too,
+with the lines providers take (Models and providers): `url`, `key`,
+`auth` and `header`. That covers your own key, a proxy, a gateway, or a
+speech server on this computer:
+
+```ini
+[provider gemini-proxy]          ; Gemini's format through your own proxy
+api = gemini
+url = https://gemini-proxy.example.com/v1beta
+auth = bearer                    ; the proxy takes a bearer token
+key = gemini-proxy
+
+[provider litellm]               ; a gateway: LiteLLM's proxy, OpenAI's format
+api = openai
+url = http://127.0.0.1:4000/v1
+key = litellm
+
+[provider kokoro]                ; a speech server on this computer
+api = openai
+url = http://127.0.0.1:8880/v1
+auth = none
+
+[desk]
+speak = litellm
+speak_model = tts                ; the model name the gateway routes
+```
+
+A chat preset (`openrouter`, `opencode`) isn't a voice unless its section
+says `api = openai` itself. `api = gemini` is for speech only for now.
+
+**Model and voice.** `speak_model` and `speak_voice` are the chosen
+provider's; unset, its kind's default (the table). The desk's settings
+show both, the defaults greyed in, and write what you type to config.ini.
+Choosing a provider of another kind there clears them. By hand, change or
+delete them when you switch kinds (an older init's `tts-1` and `alloy` are
+ignored for Gemini's format). Gemini has
+30 prebuilt voices (Kore, Charon, Schedar, Sulafat, …; Google's speech
+generation docs list them); `Schedar` is even and unhurried, for the
+butler.
+
+**The defaults were checked on 2026-11-25.** Speech models are renamed and
+retired:
+
+- Gemini: `gemini-3.8-flash-lite-tts` and `gemini-3.8-flash-tts`; the
+  older `gemini-3.1-flash-tts-preview` and `gemini-2.5-pro-preview-tts`
+  still answer.
+- OpenAI marks `tts-1`, `tts-1-hd` and `gpt-4o-mini-tts` deprecated and
+  shuts them down on 2027-01-06. After that the `openai` preset's speech
+  stops until harness changes; a gateway or a local server keeps working.
+
+**Gemini's free tier.** On Gemini's free tier, Google may use the spoken
+text to improve its products. A key on a paid plan keeps it out. harness
+can't tell which tier a key is on, so the desk says this whenever a
+Gemini-format provider is chosen.
+
+**What the page gets.** `POST /desk/api/speech` answers with the audio:
+MP3 (`audio/mpeg`) from OpenAI's format; WAV (`audio/wav`) from Gemini's.
+Gemini 3.8 sends WAV, passed on as it is; older Gemini models send raw
+16-bit PCM (`audio/L16;codec=pcm;rate=24000`), which harness wraps in a
+WAV header (mono, 16-bit, the rate the type names, else 24 kHz). The
+avatar plays either and moves the mouth with it.
+
+**When it fails**, the line under the chat names the provider: its key
+refused (401, 403), its budget used up (402), rate limited (429), the
+request refused with its message (400), or no audio in its answer (with
+Google's reason when it gave one).
+
+### The desk's paths
+
+For the desk apps (harness's side, on the app server's port):
+
+- `GET /alive`: 200 and the word `harness` while harness runs.
+- `GET /enter?code=CODE`: 303 to `/desk` with the session cookie, or 403.
+- `/desk` (the page), `/desk/static/F` (its files, in the binary),
+  `/desk/avatars/NAME/F` (`avatars/`), `/desk/assets/P` (the fit's
+  files, from the first `desk-assets/` that has P: see Fitting),
+  `/desk/apps/NAME` (an app in its frame); the files of
+  `avatars/` and `desk-assets/` up to 20 MB, kept by the web view for a
+  day.
+- `/desk/api/…`, the session's only and never a framed app's: `GET state`,
+  `GET history?conv=`, `GET events?after=N&wait=25`, `POST send`,
+  `POST answer`, `POST seen`, `POST settings`, `POST voice?conv=` and
+  `POST upload?avatar=&part=&consent=yes` (10 MB), `POST speech`. A lost
+  session answers 401 `{"error":"signed out"}`.
+- The page tells the app `{"badge": N}`, `{"attention": "urgent"}` and
+  `{"reenter": true}` through `window.webkit.messageHandlers.harness` or
+  `window.chrome.webview`.
+
+## Avatar packs
+
+The desk's avatar is a live 3D head: a portrait projected onto a rigged
+head with the 52 standard (ARKit) expression shapes, so it blinks, looks
+about, breathes, nods, smiles and moves its mouth with the voice. An
+avatar is a folder, `avatars/NAME/` in the data folder, with `avatar.ini`
+naming its files:
+
+| Key | File |
+|---|---|
+| `still` | the portrait: eyes open, facing the camera, mouth closed (JPEG or PNG) |
+| `closed` | optional: the same portrait with the eyes closed, nothing else changed |
+| `head` | the fitted head, `head.bin` |
+| `eyes` | the eyes' texture, `eyes.png` |
+| `eyemask` | where the eyes-closed portrait blends in, `eyemask.png` |
+
+```ini
+# avatars/butler/avatar.ini
+[avatar]
+still = still.jpg
+closed = closed.jpg
+head = head.bin
+eyes = eyes.png
+eyemask = eyemask.png
+```
+
+The keys sit in an `[avatar]` section (as the desk's upload writes it);
+other sections are refused by `avatar check` and skipped by the desk.
+Values are file names in the pack's own folder. `head`, `eyes` and
+`eyemask` come together: a pack with only a still hasn't been fitted yet,
+and the desk shows the still, breathing, and offers to fit it. The desk
+serves pack files up to 20 MB each.
+
+### Fitting
+
+The desk fits a portrait itself, in its window, in a few seconds: it
+finds the face's landmarks (MediaPipe's face landmarker), maps a neutral
+base head onto them and carries every expression shape along. It refuses
+a photo with the reason, and a refused photo isn't saved: the page keeps a
+new portrait to itself until the fit takes it, then uploads the portrait
+and what was fitted to it. A new portrait for a name that has one replaces
+it, and harness drops the head, the eyes and the eyes-closed version made
+for the one before (`POST upload?part=still`).
+
+| Check | Message |
+|---|---|
+| no face found | No face found. Use a clear photo of one face. |
+| more than one face | There's more than one face. Use a photo of one person. |
+| turned more than 8° | The face is turned. Use a photo facing the camera. |
+| mouth open | The mouth is open. Use a photo with the mouth closed. |
+| eyes closed | The eyes are closed. Use a photo with the eyes open; add an eyes-closed version after. |
+| face under 250 px wide | The face is too small. Use a larger photo. |
+
+and warns without refusing: a face under 500 px wide ("This will look
+soft. A larger photo looks sharper."), a photo taller than wide ("A photo
+wider than tall fills the window; this one leaves bands at the sides.").
+
+The fit needs its files: MediaPipe tasks-vision 0.10.14 and its face
+landmarker model (Apache 2.0), and the base head, `base-head.bin`.
+harness's release archives hold them in `desk-assets/` beside the
+binary, with MediaPipe's licence (`LICENSE-mediapipe.txt`), the
+libraries its WebAssembly links (`THIRD-PARTY-mediapipe.txt`), the base
+head's notice (`base-head-NOTICE.txt`) and a `NOTICE.txt` naming each
+file. harness serves each file from the first
+of these that has it:
+
+1. `desk-assets/` beside harness's binary;
+2. `../Resources/desk-assets/` from the binary, when it is in an app
+   bundle's `Contents/MacOS/`;
+3. the data folder's `desk-assets/`.
+
+What harness ships comes first: the fit's script runs in the desk's own
+page, so a file put in the data folder never stands in for a shipped one.
+
+Without them the desk's Settings says "The fit files aren't installed.",
+names the data folder's `desk-assets/`, and turns the upload off. Built
+from source, `sh tools/fetch-desk-assets.sh DATA/desk-assets` fetches
+MediaPipe's files and checks each by SHA-256; copy
+`desk-assets/base-head.bin` from the repository beside them.
+`sh scripts/pack-desk-assets.sh DEST` makes the release's folder (the
+release job runs it, and CI's desk jobs).
+
+The base head is in this repository, `desk-assets/base-head.bin` (3.3 MB),
+made from USC ICT's ICT-FaceKit (MIT; its notice and how the file was made
+are in `desk-assets/base-head-NOTICE.txt`): ICT's neutral head with its face, the back
+of its head and its mouth's inside (no neck, no ears: the portrait's own
+pixels carry those), simplified to 4,500 vertices, its expressions mapped
+onto the 52 ARKit shapes, its real teeth, gums and tongue, and the 478
+landmarks found on it. `node tools/make-base-head.mjs DATA OUT` makes it
+again from ICT-FaceKit's files at a pinned commit (tools/README); the
+result is the same file, byte for byte. A fitted head is about 3.3 MB.
+A data folder that still has an older `desk-assets/base-head.bin` (one made
+from Face Cap before 2026-11-25) fits on that one: copy this one over it.
+A head fitted on this base names it (`"base": "ICT-FaceKit"` in its
+header).
+
+With no avatar chosen, or its pack not there, the desk's stage shows the
+outline of a head and shoulders and Add a portrait, which opens Settings
+at the avatar part.
+
+### What the desk's page needs
+
+The avatar module (`src/desk/avatar.js`) and the fit (`src/desk/fit.js`)
+run under the desk's Content-Security-Policy with every load on harness's
+own server. They need, besides `'self'`:
+
+- `script-src 'wasm-unsafe-eval'`: the face landmarker is WebAssembly
+  (without it the fit can't start). No `'unsafe-eval'`, no `'unsafe-inline'`,
+  no worker. The landmarker adds a `<script src>` for its loader
+  (`/desk/assets/mediapipe/wasm/…`, same origin) to the page's body.
+- `img-src blob:`: images are decoded from fetched bytes (a pack's files,
+  an uploaded File) through `blob:` URLs.
+- `.wasm` served as `application/wasm` and `.mjs` as `text/javascript`
+  (else a slower fallback with a console error).
+
+Pack files are fetched with `no-cache`, so a refit shows at once while the
+server's `Cache-Control: private, max-age=86400` and ETag keep reloads
+cheap. The fit records the still's SHA-256 in the head: the desk saves as
+the still exactly the bytes it gave the fit (re-encoding it, or stripping
+its EXIF, makes the head read as fitted to another photo, and the still
+shows instead).
+
+### An eyes-closed version
+
+The avatar rests with its eyes closed, and a blink lands on the
+eyes-closed portrait, so adding one is recommended. Make it with an image
+tool (any that edits a photo from a prompt): give it the portrait and ask
+"Close the eyes. Change nothing else." It's one image edit, not a video.
+It must line up with the portrait: the landmarks outside the eyes may
+move 12 px at most, else "This eyes-closed photo doesn't line up with the
+portrait. Change only the eyes." Without one, the closed eyes are drawn in
+the skin's own tone.
+
+### Checking a pack
+
+`harness avatar check NAME` checks `avatars/NAME/`: `avatar.ini`, each
+file's type by its first bytes and its size, that the eyes-closed photo
+and the head match the still's size (as shown, a phone photo's rotation
+applied) and that the head was fitted to these very bytes, and the head
+file's header: its version, its vertex count, the
+52 shapes, and that every array lies inside the file. It exits 0 when the
+pack is good, 1 with the problems listed.
+
+### The head file
+
+`head.bin`, format version 1: 8 bytes `\x89HEAD\r\n\x1a`, a 32-bit
+little-endian version (1), a 32-bit little-endian header length (a
+multiple of 4), the header as JSON padded with spaces, then the arrays.
+The header's `arrays` maps each name to `[TYPE, OFFSET, COUNT]` (`f32`,
+`i16`, `u16`, `u32` or `u8`; the offset from the arrays' start, a
+multiple of 4; the count in values). A fitted head (`"kind": "head"`)
+has `vertices`, `image` (the still's width and height), `still` (its
+bytes and SHA-256, when the fit had them), `shapes` and `shapeScale`,
+the photo's `face`, `mouth` and `eyes` (outlines, irises, reflections,
+lid tones) and `eyeCrop`; its arrays are `head.pos`,
+`head.nrm`, `head.uv`, `head.uvC` (the eyes-closed projection),
+`head.idx`, a `shape.NAME.pos` and `shape.NAME.nrm` per shape (16-bit,
+scaled by `shapeScale`), `teeth.pos` and `teeth.idx`. Coordinates are
+the photo's pixels, x right, y up. A head fitted on the ICT-FaceKit base
+also has `teeth.jaw` (f32, each mouth part's motion as the jaw opens),
+`teeth.show` (f32, the upper teeth's 2 mm down as the lips part; shut lips
+hide them), `teeth.kind` (u8: 0 a tooth, 1 gums or tongue) and `head.part` (u8: 1 the
+mouth's inside), and `base` names the base it was fitted on; a head
+without them (fitted on an older base) still draws, with its teeth as
+before. The base head is the same container with `"kind": "base"`, the
+model's own units (cm), and the 478 landmarks.
+
+### What isn't shipped yet
+
+The built-in butler (its portraits and its fitted files) isn't in the
+repository or the release yet: the portraits' licensing isn't cleared. The
+base head is (above), so fitting your own portrait works wherever the
+desk's assets are installed.

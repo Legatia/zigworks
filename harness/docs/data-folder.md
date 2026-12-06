@@ -1,0 +1,141 @@
+# The data folder
+
+Everything for one instance is in one folder (`--home DIR`,
+`HARNESS_HOME`, or `$XDG_DATA_HOME/harness`, by default
+`~/.local/share/harness`; `%LOCALAPPDATA%\harness` on Windows). Copy it to
+move the instance. On macOS and Windows the secrets are in the system's
+key store under a name kept in `state/store-id`: `harness` for the
+default folder and for a folder an earlier harness used, a name of its
+own for a folder made since. So a copy keeps them, and each folder made
+apart has its own. A copy you run as a second instance shares them; to
+give it secrets of its own, make its folder with `harness init --home
+DIR`, copy everything but `state/store-id` into it, and add its secrets
+there. On Linux they are in `secrets/`, files only you can read, so a
+copy carries them. With `HARNESS_STORE=DIR` they are files in DIR.
+
+| Path | What |
+|---|---|
+| `config.ini` | models and providers, search, Telegram, limits, memory switches, the inbox, triggers, Home Assistant's voice agent |
+| `rules` | gate rules |
+| `triggers.ini` | what runs by itself: schedules, briefs, feeds, searches, pages, folders, MCP sources (see Triggers) |
+| `tasks/` | a schedule's instructions in a file of their own (`do_file = NAME.md`); writable by you alone, like `workflows/` |
+| `workflows/` | workflows, one file each (`NAME.wf`, see Workflows) |
+| `mcp.ini` | MCP servers (optional) |
+| `folders.ini` | roles on workspace folders: who may read, write and start commands there, their variables, snapshots (see Folders) |
+| `environments.ini` | where commands can run: sandboxes on this machine, remote machines (see Environments) |
+| `logins.ini` | the agent's own logins: name, site, username (no secrets) |
+| `profiles/` | each login's browser profile (its cookies) |
+| `skills/` | saved skills, one folder each (`NAME/SKILL.md`); `skills/.sources`: where installed ones came from; `errands/`: the skill harness ships, written by `init --butler`, `/errands` and the first start of a home with `state/errand-records/` (see Skills) |
+| `state/imports/` | each Hermes import's copy of `mcp.ini` and report (see Coming from Hermes) |
+| `agents/` | agent definitions, one file each (`NAME.md`) |
+| `memory/` | one file per memory item (Memory); `state/group-memory-told` says a home with groups was told once that they no longer get your memory |
+| `workspace/` | where the agent's files and commands live |
+| `snapshots/` | snapshots of folders: each content once, a file per snapshot |
+| `apps/` | apps shown in your browser, a folder each with `app.ini` (see Apps); what was approved of each is in `state/apps/` |
+| `log/actions.jsonl` | the action log |
+| `secrets/` | Linux: the stored secrets, a file each |
+| `state/people/` | the people you deal with, for their birthdays, a file each (`NAME.txt`, see Birthdays); what of them was said, in `state/people-told`; a file of before kept as `NAME.txt.migrated` once its notes moved into memory, and that they moved, in `state/people-moved` |
+| `state/errand-records/` | whole errands of before, a file each, no longer read; `.parked` says the open ones were named once (see The errands skill) |
+| `state/meds.migrated`, `state/bedtime`, `state/habits`, `state/evening.migrated`, `state/evening-moved` | the medication reminders of before, kept once they became workflows (`workflows/med-N.wf`), the night bedtime's line was said, the week's look at your habits and its suggestions, the evening last said before it became a workflow, and that `[butler] evening` was moved (see Health, habits and the evening) |
+| `state/` | grants, seen feed items, owner, the conversations (`conversations`), what waits for you (`inbox`), speech's calls waiting for you (`room-asks`), quiet hours' switch (`quiet`), status, lock, `upgrades/` (what a first start after an upgrade did), the log's key, `store-id`, files the agent wrote since you last allowed a command, and who wrote them (`written`), `mcp/NAME` (each MCP server's own folder), `agents/NAME/versions/` (each definition's earlier files), `triggers/NAME/` (each trigger's state, seen items and queue), `env/NAME` (each environment's own: a sandbox's home and, on macOS, its temp; a remote's key), `workflows/NAME/` (each workflow's instances, `N/`, its starts waiting in line, earlier files in `versions/`, a removed file as `removed.wf`), `workflows/day.json` (today's agent steps), `mail/` (the butler's mail already handled, others' mail for the day's line) |
+
+On macOS and Linux, `config.ini`, `rules`, `logins.ini`, `mcp.ini`,
+`folders.ini`, `triggers.ini`, `environments.ini`, the folders `agents/` and `workflows/` and
+their files are refused if any user can write them (world-writable; one
+only its group can write, as Ubuntu's and Fedora's umask 002 makes them,
+is read). Harness names a settings file it
+refuses, and the line of one that does not read. Changes to the settings
+files apply after `/reload`; harness tells you when it notices one.
+
+## How the settings files read
+
+`config.ini`, `mcp.ini`, `logins.ini`, `folders.ini`, `environments.ini`
+and `triggers.ini` are read the same way, and so are the `home.ini` and
+`mail.ini` harness writes for its servers: `[section]` (a word and a name
+too: `[worker grok]`), `key = value` split at the first `=`, blank lines.
+A BOM and Windows line ends read the same. There is no quoting: quotes
+stay in the value for its own reader (`command` in mcp.ini).
+
+| File | A comment is |
+|---|---|
+| `config.ini`, `mcp.ini`, `logins.ini`, `folders.ini`, `environments.ini` | `;` or `#` at the start of a line or after a space: `a;b` and `https://x.example/#part` stay whole, and `x = 1 ; note` is `1` |
+| `triggers.ini` | a whole line starting with `;` or `#`, so `say = PR #{number}; done` keeps both |
+| `rules` | a whole line starting with `#`; a `;` line does not read, and `# …` after a rule is part of its pattern |
+| `persona.md`, `agents/*.md`, skills | a line of the header starting with `#`; in `persona.md` also ` #` after a value |
+| `workflows/*.wf` | a line starting with `#` |
+
+So in `config.ini` and `mcp.ini` a value ends at ` ;` or ` #`: write
+`--tag=#x`, not `--tag #x`. `harness config set` and `harness mcp add`
+refuse such a value.
+
+What harness doesn't read is skipped and named, with its line, at start
+and in `/reload`'s answer; the rest loads:
+
+- `config.ini`: a section harness doesn't have (`[nope]`, a header with
+  no keys too), a key a plain section (`[limits]`, `[chat]`, …) doesn't
+  take, and a key set again further down (the last line counts). A value
+  that doesn't read still stops the file, named with its line and what
+  the setting takes. `harness config set` refuses a key that isn't there.
+- `logins.ini`: a key other than `site` and `username` (but a password's
+  or code's, see below).
+- `persona.md`: a key other than `personality`, `name`, `address` and
+  `language`.
+
+A name that isn't a plain word (a pasted credential, say) is not said
+back: the note says "a line" and its number.
+
+Where a skipped line could leave something open, harness keeps refusing:
+
+- `rules`: every line must read. A rule for a tool harness doesn't have
+  (`deny shel rm *`, `deny edit_file notes/*`) is refused: it would match
+  nothing and protect nothing. `edit_file` is `write_file` in rules.
+- `folders.ini` and `environments.ini`: a key they don't take (a
+  misspelt `write` would leave the folder open; a misspelt `network` would
+  fall back to a looser default).
+- `config.ini`'s `[worker NAME]`, `[client NAME]` and `[provider NAME]`:
+  a key they don't take.
+- `config.ini`'s `[model]`: a key it doesn't take, and a `[model]` key
+  anywhere else (under a misspelt `[Model]`, another section or no
+  section). A misspelt `private_model` or `[Model]` would send
+  conversations to another provider.
+- `config.ini`: a near miss of a setting (`[butler] escalte`, `[desk]
+  ehco`, `[proxy] lisen`, `[Butler]`): one letter added, dropped, changed
+  or two swapped, or another case, `_` or `-`. The error says which
+  setting was meant.
+- `logins.ini`: a password, code, token or secret key. It is stored with
+  `harness login add NAME --site SITE`, never in the file.
+- `mcp.ini`: a key a section doesn't take keeps that server out (a
+  misspelt `money` would make a paying tool look ordinary); the others
+  start, and `/reload` names it.
+- `triggers.ini`, `agents/*.md` and `workflows/*.wf`: a key they don't
+  take stops the file.
+- `home.ini` read back by harness: a `guarded` it can't read counts as
+  guarded.
+
+## Settings from the command line
+
+```
+harness config set chat.utc_offset +02:00
+harness config set provider local.url https://llm.example/v1
+harness config get model.model
+```
+
+`config set SECTION.KEY VALUE` writes one setting in `config.ini`: the line
+in use is changed where it is, with its comment; a key the section lacks
+goes under it, a section the file lacks at its end. A named section is
+`provider NAME.KEY`, as one quoted argument or two words. The
+result is read first: a change that doesn't read is refused with one line,
+exit 1, and the file stays as it was. Several `KEY VALUE` pairs in one call
+go in together, for settings that only read together (a new provider's
+`api` and `url`). A setting that names a secret (`model.key`,
+`chat.token`) takes the secret's name; the secret itself goes in with
+`harness secret add`. When harness is running, it says whether the change
+waits for `/reload` or a restart (`chat.telegram`, `chat.token`,
+`apps.on`, `apps.port`). `config get SECTION.KEY` prints the value in use,
+harness's default when the file doesn't set it.
+
+**Local time.** `[chat] utc_offset = auto` (what `harness init` writes)
+is this computer's time zone, daylight saving included, read again each
+minute; `+HH:MM` is that offset always. When the zone can't be read, times
+are UTC and harness says so once at start. A file without the line is UTC,
+as before.

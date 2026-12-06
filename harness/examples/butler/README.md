@@ -73,8 +73,8 @@ your devices and times, shows each file, and writes it only when you tap
 - `workflows/medicine.wf`: no routine of setup's. `/med add NAME at
   08:00, 20:00` fills it in for each medication as `workflows/med-N.wf`
   (the name only in its first line and its reminder's text) and writes a
-  `[med-N-HHMM]` schedule per time into `triggers.ini` (harness's README:
-  Health, habits and the evening).
+  `[med-N-HHMM]` schedule per time into `triggers.ini`
+  ([Health, habits and the evening](../../docs/butler.md#health-habits-and-the-evening)).
 - `triggers.ini`: a section per routine; `[leak-<leak>]`, `[smoke-<smoke>]`
   and `[door-<door>]` are written once for each leak sensor, smoke alarm,
   door and window.
@@ -101,7 +101,8 @@ your devices and times, shows each file, and writes it only when you tap
 - `skills/errands/SKILL.md`: the errands skill. `harness init --butler`
   and `/errands` write it to your data folder's `skills/errands/` when
   there is none, never over one you changed; `harness skill add` with this
-  folder installs it too (harness's README: The errands skill).
+  folder installs it too
+  ([The errands skill](../../docs/errands.md#the-errands-skill)).
 - `files.zig`: how harness carries them (built in).
 - The commute's files are for [planmcp](../../../planmcp/README.md) and
   are added by hand: `workflows/commute.wf`, the `[commute-check]`
