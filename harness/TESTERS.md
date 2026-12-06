@@ -178,7 +178,8 @@ notes):
   line when it's out for delivery and when it's delivered (InPost, DPD
   and GLS; a DHL, UPS, Poczta Polska or FedEx parcel is only noted, for
   the door); with your mailbox on, the parcels in your delivery mails are
-  found by themselves. Then a real errand, in plain words: "find a
+  found by themselves. Set up before this version? Send /errands once:
+  it writes the errands skill. Then a real errand, in plain words: "find a
   plumber for the dripping tap next week, at most 150". It should say it
   back, ask only what is missing, show a short list from the firms' own
   pages with a slot from your calendar, and stop until you pick. Nothing

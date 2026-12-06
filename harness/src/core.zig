@@ -11065,10 +11065,21 @@ pub const Core = struct {
         return errands_gone ++ " It is in skills/errands/SKILL.md now; you can change it there.";
     }
 
+    /// Who the line about whole errands of before is from.
+    const by_old_errands = "harness:errands";
+
+    /// What the line about whole errands of before ends with.
+    const errands_ask = "Ask me in plain words: the errands skill finds, compares and books.";
+    const errands_added = " It is in skills/errands/SKILL.md now.";
+
     /// Whole errands of before, once: each record of
     /// `state/errand-records/` not done, given up or cancelled is named in
-    /// main. `.parked` there marks it said; no record is changed or
+    /// main, and the errands skill is written to skills/errands/ when none
+    /// is there (this home used whole errands; one there is never written
+    /// over). `.parked` there marks it said; no record is changed or
     /// removed. A failure is logged and looked at again at the next start.
+    /// The line goes as harness's other lines: silent in quiet hours, kept
+    /// as a delivery item and sent again when it doesn't get through.
     fn sayOldErrands(c: *Core) void {
         if (c.old_errands_looked) return;
         c.old_errands_looked = true;
@@ -11087,7 +11098,22 @@ pub const Core = struct {
             return;
         };
         c.log.write(.config, false, .{ .event = "old errands", .open = old.open }) catch {};
-        if (old.open > 0) c.say(old.text);
+        const added = addErrandsSkill(c.io, a, c.paths.skills) catch |e| blk: {
+            c.log.write(.config, false, .{ .event = "errands skill not written", .why = @errorName(e) }) catch {};
+            break :blk false;
+        };
+        if (added) c.log.write(.config, false, .{ .event = "skill added", .skill = "errands", .by = "old errands" }) catch {};
+        const tail = if (added) errands_added else "";
+        const text = (if (old.open > 0)
+            std.fmt.allocPrint(a, "{s}\n{s}{s}", .{ old.text, errands_ask, tail })
+        else if (added)
+            std.fmt.allocPrint(a, "Whole errands are no longer built in. {s}{s}", .{ errands_ask, tail })
+        else
+            return) catch return;
+        _ = c.sendTextAs("main", text, c.hushed(by_old_errands)) catch |err| {
+            c.log.write(.chat, false, .{ .event = "not delivered", .by = by_old_errands, .why = whyUndelivered(err) }) catch {};
+            _ = c.keepDelivery(.{ .to = "main", .text = text, .retry = err != error.NoChannel, .who = .{ .by = by_old_errands, .agent = "" }, .label = "errands" });
+        };
     }
 
     fn jobDesk(c: *Core) agent.JobDesk {
@@ -44948,13 +44974,25 @@ test "errands_command_installs_the_skill_once" {
     try expectHas(req, "- errands: Carry one household errand");
 }
 
+/// state/errand-records as a harness of before left it, a file a record;
+/// the folder.
+fn oldErrandRecords(f: *Fix, records: []const [2][]const u8) ![]const u8 {
+    const a = f.e.arena.allocator();
+    const dir = try std.fs.path.join(a, &.{ f.core.paths.state, "errand-records" });
+    try Io.Dir.cwd().createDirPath(t.io, dir);
+    for (records) |r| try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ dir, r[0] }), .data = r[1] });
+    return dir;
+}
+
+/// One open errand of before, and the line that names it.
+const old_plumber = [2][]const u8{ "7", "{\"id\":7,\"what\":\"find a plumber\",\"state\":\"waiting\"}" };
+const old_plumber_said = "Errand 7 (find a plumber) was open. Whole errands are no longer built in; its page stays in state/errand-records/7.";
+
 test "old_open_errands_are_said_once" {
     var f: Fix = undefined;
     try f.init("", "", "");
     defer f.deinit();
     const a = f.e.arena.allocator();
-    const dir = try std.fs.path.join(a, &.{ f.core.paths.state, "errand-records" });
-    try Io.Dir.cwd().createDirPath(t.io, dir);
     const records = [_][2][]const u8{
         .{ "1", "{\"id\":1,\"what\":\"find a plumber for the dripping tap\",\"state\":\"waiting\",\"waits_for\":\"a callback\"}" },
         .{ "2", "{\"id\":2,\"what\":\"book a window cleaner\",\"state\":\"done\"}" },
@@ -44963,16 +45001,23 @@ test "old_open_errands_are_said_once" {
         .{ "5", "not a record" },
         .{ "12", "{\"id\":12,\"what\":\"a gardener\",\"state\":\"given_up\",\"why\":\"its day passed\"}" },
     };
-    for (records) |r| try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ dir, r[0] }), .data = r[1] });
+    const dir = try oldErrandRecords(&f, &records);
     const marker = try std.fs.path.join(a, &.{ dir, ".parked" });
+    const skill = try std.fs.path.join(a, &.{ f.core.paths.skills, "errands", "SKILL.md" });
     // only where harness runs
     f.core.tick();
     waitIdle(f.core);
     try t.expectEqualStrings("", fileText(&f, marker));
+    try t.expectEqualStrings("", fileText(&f, skill));
     f.core.poller_on = true;
     f.core.tick();
     waitIdle(f.core);
-    try f.rec.waitIn("main", "Errand 1 (find a plumber for the dripping tap) was open. Whole errands are no longer built in; its page stays in state/errand-records/1.\nErrand 4 (get three quotes for painting the hall, the stairs and the l…) was open. Whole errands are no longer built in; its page stays in state/errand-records/4.");
+    try f.rec.waitIn("main", "Errand 1 (find a plumber for the dripping tap) was open. Whole errands are no longer built in; its page stays in state/errand-records/1.\nErrand 4 (get three quotes for painting the hall, the stairs and the l…) was open. Whole errands are no longer built in; its page stays in state/errand-records/4.\nAsk me in plain words: the errands skill finds, compares and books. It is in skills/errands/SKILL.md now.");
+    // outside quiet hours, with a sound
+    try t.expectEqual(false, f.rec.quietOf("Errand 1 (").?);
+    // the skill that carries an errand now, as harness ships it
+    try t.expectEqualStrings(butler.errands_skill, fileText(&f, skill));
+    try expectHas(try logText(&f), "\"event\":\"skill added\",\"skill\":\"errands\",\"by\":\"old errands\"");
     // every record stays as it was; the marker says it was said
     for (records) |r| try t.expectEqualStrings(r[1], fileText(&f, try std.fs.path.join(a, &.{ dir, r[0] })));
     try expectHas(fileText(&f, marker), ": 2 open\n");
@@ -44995,6 +45040,87 @@ test "old_open_errands_are_said_once" {
     waitIdle(g.core);
     try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, try std.fs.path.join(a, &.{ g.core.paths.state, "errand-records" }), .{}));
     try t.expectEqual(0, g.rec.count("was open"));
+    try t.expectEqualStrings("", fileText(&g, try std.fs.path.join(a, &.{ g.core.paths.skills, "errands", "SKILL.md" })));
+    // the channel refuses it: kept as a delivery item, it arrives when
+    // it is sent again
+    var h: Fix = undefined;
+    try h.init("", "", "");
+    defer h.deinit();
+    _ = try oldErrandRecords(&h, &.{old_plumber});
+    h.rec.setFail(error.ConnectionClosed);
+    h.core.poller_on = true;
+    h.core.tick();
+    waitIdle(h.core);
+    try waitInbox(&h, "\"kind\":\"delivery\"");
+    const kept = try inboxFile(&h);
+    try expectHas(kept, "\"by\":\"harness:errands\"");
+    try expectHas(kept, old_plumber_said);
+    try expectHas(try logText(&h), "\"event\":\"not delivered\",\"by\":\"harness:errands\",\"why\":\"ConnectionClosed\"");
+    try t.expectEqual(0, h.rec.count("was open"));
+    h.rec.setFail(null);
+    h.core.fixed_now = util.nowSeconds(t.io) + 6 * 60;
+    h.core.tick();
+    try h.rec.waitIn("main", old_plumber_said ++ "\nAsk me in plain words: the errands skill finds, compares and books. It is in skills/errands/SKILL.md now.");
+    waitIdle(h.core);
+    try t.expectEqual(1, h.rec.count("was open"));
+    // in quiet hours: at once, without a sound
+    var q: Fix = undefined;
+    try q.init("[butler]\nquiet = 22:00-07:00\n", "", "");
+    defer q.deinit();
+    _ = try oldErrandRecords(&q, &.{old_plumber});
+    q.core.fixed_now = quietDay() + 3 * 3600;
+    q.core.poller_on = true;
+    q.core.tick();
+    try q.rec.waitIn("main", old_plumber_said);
+    try t.expectEqual(true, q.rec.quietOf(old_plumber_said).?);
+}
+
+test "a_home_of_whole_errands_gets_the_errands_skill" {
+    // every record ended, no skill: it is written, and that is said once
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const ended = [2][]const u8{ "2", "{\"id\":2,\"what\":\"book a window cleaner\",\"state\":\"done\"}" };
+    _ = try oldErrandRecords(&f, &.{ended});
+    f.core.poller_on = true;
+    f.core.tick();
+    try f.rec.waitIn("main", "Whole errands are no longer built in. Ask me in plain words: the errands skill finds, compares and books. It is in skills/errands/SKILL.md now.");
+    try t.expectEqualStrings(butler.errands_skill, fileText(&f, try std.fs.path.join(a, &.{ f.core.paths.skills, "errands", "SKILL.md" })));
+    try restart(&f);
+    try f.core.setOwner(42);
+    f.core.poller_on = true;
+    f.core.tick();
+    waitIdle(f.core);
+    try t.expectEqual(1, f.rec.count("Whole errands are no longer built in."));
+    // one the owner wrote is never written over, nor said to be written
+    const mine = "---\nname: errands\ndescription: Mine.\n---\nMy own steps.\n";
+    var g: Fix = undefined;
+    try g.init("", "", "");
+    defer g.deinit();
+    const own = try std.fs.path.join(a, &.{ g.core.paths.skills, "errands" });
+    try Io.Dir.cwd().createDirPath(t.io, own);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ own, "SKILL.md" }), .data = mine });
+    _ = try oldErrandRecords(&g, &.{old_plumber});
+    g.core.poller_on = true;
+    g.core.tick();
+    try g.rec.waitIn("main", old_plumber_said ++ "\nAsk me in plain words: the errands skill finds, compares and books.");
+    try t.expectEqual(0, g.rec.count("SKILL.md"));
+    try t.expectEqualStrings(mine, fileText(&g, try std.fs.path.join(a, &.{ own, "SKILL.md" })));
+    // every record ended and a skill there: nothing to say
+    var h: Fix = undefined;
+    try h.init("", "", "");
+    defer h.deinit();
+    const theirs = try std.fs.path.join(a, &.{ h.core.paths.skills, "errands" });
+    try Io.Dir.cwd().createDirPath(t.io, theirs);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ theirs, "SKILL.md" }), .data = mine });
+    const dir = try oldErrandRecords(&h, &.{ended});
+    h.core.poller_on = true;
+    h.core.tick();
+    waitIdle(h.core);
+    try t.expectEqual(0, h.rec.count("Whole errands") + h.rec.count("errands skill"));
+    try expectHas(fileText(&h, try std.fs.path.join(a, &.{ dir, ".parked" })), ": 0 open\n");
+    try t.expectEqualStrings(mine, fileText(&h, try std.fs.path.join(a, &.{ theirs, "SKILL.md" })));
 }
 
 test "a_config_with_errands_loads_and_is_named" {

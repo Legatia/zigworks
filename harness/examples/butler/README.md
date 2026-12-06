@@ -97,6 +97,10 @@ your devices and times, shows each file, and writes it only when you tap
   `/setup car` and `/setup calendar` write. `home_guarded` and calmcp's
   changes (`cal_create`, `cal_move`, `cal_cancel`, `cal_reply`) are money
   tools: asked every time, never given to helpers, never run unattended.
+- `skills/errands/SKILL.md`: the errands skill. `harness init --butler`
+  and `/errands` write it to your data folder's `skills/errands/` when
+  there is none, never over one you changed; `harness skill add` with this
+  folder installs it too (harness's README: The errands skill).
 - `files.zig`: how harness carries them (built in).
 
 ## By hand

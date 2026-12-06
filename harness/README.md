@@ -426,7 +426,7 @@ copy carries them. With `HARNESS_STORE=DIR` they are files in DIR.
 | `environments.ini` | where commands can run: sandboxes on this machine, remote machines (see Environments) |
 | `logins.ini` | the agent's own logins: name, site, username (no secrets) |
 | `profiles/` | each login's browser profile (its cookies) |
-| `skills/` | saved skills, one folder each (`NAME/SKILL.md`); `skills/.sources`: where installed ones came from; `errands/`: the skill harness ships, written by `init --butler` and `/errands` (see Skills) |
+| `skills/` | saved skills, one folder each (`NAME/SKILL.md`); `skills/.sources`: where installed ones came from; `errands/`: the skill harness ships, written by `init --butler`, `/errands` and the first start of a home with `state/errand-records/` (see Skills) |
 | `state/imports/` | each Hermes import's copy of `mcp.ini` and report (see Coming from Hermes) |
 | `agents/` | agent definitions, one file each (`NAME.md`) |
 | `memory/` | one file per memory item (Memory) |
@@ -2290,8 +2290,15 @@ server, only against harness's own stand-in, and it is gone.
   removed. At the first start after the update, each errand still open is
   named once in main: "Errand 3 (find a plumber for the dripping tap) was
   open. Whole errands are no longer built in; its page stays in
-  state/errand-records/3." (`.parked` in that folder marks it said). The
-  folder is no longer read and can be deleted.
+  state/errand-records/3." and then "Ask me in plain words: the errands
+  skill finds, compares and books." (`.parked` in that folder marks it
+  said). The folder is no longer read and can be deleted.
+- A home with that folder gets the errands skill then too, in
+  `skills/errands/`, when there is none (never over one you changed); the
+  line ends "It is in skills/errands/SKILL.md now." With no errand open,
+  that is said by itself. Like harness's other lines it goes without a
+  sound in quiet hours, and is kept and sent again when it doesn't get
+  through.
 - config.ini's `[errands]` (`contacts`, `contacts_per_day`) is read past
   and named at start and at `/reload` as no longer used.
 - `deny errand *` in rules still loads and matches nothing; an agent
@@ -4697,8 +4704,9 @@ save replaces is kept in `state/skills/NAME/versions/`, the last 10). `/skills`
 lists them, `/skill rm NAME` removes one.
 
 harness ships one: `errands` (Errands and upkeep: The errands skill),
-written to `skills/errands/` by `harness init --butler` and by `/errands`
-when there is none, and never over one you changed. Its source is
+written to `skills/errands/` by `harness init --butler`, by `/errands` and
+at the first start of a home that kept whole errands before, when there is
+none, and never over one you changed. Its source is
 `examples/butler/skills/errands/` in the repository. Written so, it has
 no source to update from: `harness skill list` shows it as saved by the
 agent.
