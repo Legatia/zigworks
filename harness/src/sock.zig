@@ -330,6 +330,104 @@ pub const Listener = struct {
     }
 };
 
+// ---- a sandbox's door (netproxy.zig) ----
+
+/// The addresses of `host`: itself when it is written as one, else what the
+/// system's name lookup says; at most `out.len`.
+pub fn addresses(io: Io, host: []const u8, port: u16, out: []net.IpAddress) !usize {
+    return resolve(io, host, port, out);
+}
+
+/// Opens a TCP connection to exactly `ip`, within `timeout_ms`.
+pub fn connectIp(io: Io, ip: *const net.IpAddress, timeout_ms: u32, stop: ?*const std.atomic.Value(bool)) !Handle {
+    const addr: Addr = .from(ip);
+    const h = try sys.socket(addr.family(), true);
+    errdefer sys.close(h);
+    try connectOne(io, h, &addr, timeout_ms, stop);
+    sys.setOption(h, sys.IPPROTO_TCP, sys.TCP_NODELAY, 1) catch {};
+    return h;
+}
+
+/// Stops sending on `h`: the other side reads its end, and may still send.
+pub fn shutdownSend(h: Handle) void {
+    sys.shutdownSend(h);
+}
+
+/// What `h` has to read, waiting for it at most `timeout_ms` (null: nothing
+/// came; 0: the other side ended its sending).
+pub fn recvWithin(h: Handle, buf: []u8, timeout_ms: u32) !?usize {
+    while (true) {
+        if (!try sys.poll(h, .in, @intCast(timeout_ms))) return null;
+        return sys.recv(h, buf) catch |e| switch (e) {
+            error.WouldBlock => continue,
+            else => return e,
+        };
+    }
+}
+
+/// Sends all of `bytes`, each wait for room at most `idle_ms`.
+pub fn sendAll(h: Handle, bytes: []const u8, idle_ms: u32) !void {
+    var rest = bytes;
+    while (rest.len > 0) {
+        const n = sys.send(h, rest) catch |e| switch (e) {
+            error.WouldBlock => {
+                if (!try sys.poll(h, .out, @intCast(idle_ms))) return error.Timeout;
+                continue;
+            },
+            else => return e,
+        };
+        rest = rest[n..];
+    }
+}
+
+/// Passes bytes both ways between `a` and `b` until both have ended their
+/// sending (each end is passed on as one), one of them breaks, or `stop`
+/// is set. Each way has a thread of its own, so a side that does not read
+/// holds up only what is sent to it.
+pub fn pump(a: Handle, b: Handle, stop: *const std.atomic.Value(bool)) void {
+    const th = std.Thread.spawn(.{}, oneWay, .{ b, a, stop }) catch {
+        oneWay(a, b, stop);
+        return;
+    };
+    oneWay(a, b, stop);
+    th.join();
+}
+
+fn oneWay(from: Handle, to: Handle, stop: *const std.atomic.Value(bool)) void {
+    var buf: [16 << 10]u8 = undefined;
+    while (!stop.load(.acquire)) {
+        const got = recvWithin(from, &buf, 200) catch break;
+        const n = got orelse continue;
+        if (n == 0) {
+            sys.shutdownSend(to);
+            return;
+        }
+        // a side that reads nothing for a minute is given up on
+        sendAll(to, buf[0..n], 60_000) catch break;
+    }
+    // broken or stopped: both ends, so the other way ends too
+    sys.shutdown(from);
+    sys.shutdown(to);
+}
+
+/// A listening unix socket at `path` (macOS and Linux), which must not be
+/// there yet. Its `port` is 0.
+pub fn listenUnix(path: []const u8) !Listener {
+    const h = try sys.unixSocket();
+    errdefer sys.close(h);
+    try sys.unixBind(h, path);
+    try sys.listen(h, 128);
+    return .{ .handle = h, .port = 0 };
+}
+
+/// A connection to the unix socket at `path` (macOS and Linux).
+pub fn connectUnix(path: []const u8) !Handle {
+    const h = try sys.unixSocket();
+    errdefer sys.close(h);
+    try sys.unixConnect(h, path);
+    return h;
+}
+
 const Ready = enum { in, out };
 
 /// An address the way the system calls take it.
@@ -429,6 +527,38 @@ const unix = struct {
 
     fn shutdown(fd: Handle) void {
         _ = if (is_linux) linux.shutdown(fd, posix.SHUT.RDWR) else c.shutdown(fd, posix.SHUT.RDWR);
+    }
+
+    fn shutdownSend(fd: Handle) void {
+        _ = if (is_linux) linux.shutdown(fd, posix.SHUT.WR) else c.shutdown(fd, posix.SHUT.WR);
+    }
+
+    fn unixAddr(path: []const u8) Err!posix.sockaddr.un {
+        var addr: posix.sockaddr.un = undefined;
+        @memset(std.mem.asBytes(&addr), 0);
+        addr.family = posix.AF.UNIX;
+        if (@hasField(posix.sockaddr.un, "len")) addr.len = @sizeOf(posix.sockaddr.un);
+        if (path.len >= addr.path.len) return error.Unexpected;
+        @memcpy(addr.path[0..path.len], path);
+        return addr;
+    }
+
+    fn unixBind(fd: Handle, path: []const u8) Err!void {
+        const addr = try unixAddr(path);
+        _ = try result(if (is_linux) linux.bind(fd, @ptrCast(&addr), @sizeOf(posix.sockaddr.un)) else c.bind(fd, @ptrCast(&addr), @sizeOf(posix.sockaddr.un)));
+    }
+
+    fn unixConnect(fd: Handle, path: []const u8) Err!void {
+        const addr = try unixAddr(path);
+        _ = try result(if (is_linux) linux.connect(fd, @ptrCast(&addr), @sizeOf(posix.sockaddr.un)) else c.connect(fd, @ptrCast(&addr), @sizeOf(posix.sockaddr.un)));
+    }
+
+    fn unixSocket() Err!Handle {
+        if (is_linux) return @intCast(try result(linux.socket(posix.AF.UNIX, posix.SOCK.STREAM | posix.SOCK.CLOEXEC, 0)));
+        const fd: Handle = @intCast(try result(c.socket(posix.AF.UNIX, posix.SOCK.STREAM, 0)));
+        errdefer close(fd);
+        try prepare(fd);
+        return fd;
     }
 
     fn connect(fd: Handle, addr: *const Addr) Err!void {
@@ -674,6 +804,23 @@ const winsock = struct {
 
     fn shutdown(s: Handle) void {
         _ = ws.shutdown(s, SD_BOTH);
+    }
+
+    fn shutdownSend(s: Handle) void {
+        // SD_SEND
+        _ = ws.shutdown(s, 1);
+    }
+
+    fn unixSocket() Error!Handle {
+        return error.Unexpected;
+    }
+
+    fn unixBind(_: Handle, _: []const u8) Error!void {
+        return error.Unexpected;
+    }
+
+    fn unixConnect(_: Handle, _: []const u8) Error!void {
+        return error.Unexpected;
     }
 
     fn connect(s: Handle, addr: *const Addr) Error!void {

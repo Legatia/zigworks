@@ -12,6 +12,9 @@ const util = @import("util.zig");
 const page = @import("page.zig");
 const proc = @import("proc.zig");
 const url_mod = @import("url.zig");
+const sandbox = @import("sandbox.zig");
+const environments = @import("environments.zig");
+const log_mod = @import("log.zig");
 const Io = std.Io;
 
 const is_windows = builtin.os.tag == .windows;
@@ -51,6 +54,23 @@ pub const Env = struct {
     deadline_s: i64 = 0,
     /// What `download` works with ([media] in config.ini).
     media: Media = .{},
+    /// Where a sandbox's door logs its connections (yt-dlp's, gallery-dl's),
+    /// and whose they are.
+    net_log: ?*log_mod.Log = null,
+    net_run: []const u8 = "",
+    net_rid: u64 = 0,
+    net_private: bool = false,
+};
+
+/// The sandbox yt-dlp and gallery-dl run in.
+pub const MediaBox = struct {
+    /// Its own folder (state/media): its home and temp are in it.
+    dir: []const u8,
+    /// The data folder: never, even inside a folder it may read.
+    data: []const u8,
+    owner_home: []const u8 = "",
+    /// Windows: its AppContainer's name.
+    profile: []const u8 = "",
 };
 
 pub const Media = struct {
@@ -74,6 +94,10 @@ pub const Media = struct {
     gallerydl: []const u8 = "",
     /// Most files one call may save.
     max_items: u32 = 10,
+    /// The sandbox yt-dlp and gallery-dl run in; null: as harness runs
+    /// (`[media] sandbox = off`, `cookies_from_browser`, or no sandbox
+    /// can be made here).
+    box: ?MediaBox = null,
 };
 
 pub const Output = struct { text: []const u8, is_error: bool = false };
@@ -1130,6 +1154,7 @@ fn runMedia(env: Env, arena: std.mem.Allocator, argv: []const []const u8, cwd: [
     // enough for all it prints without a progress bar
     run_env.tool_output_bytes = 256 << 10;
 
+    if (env.media.box) |box| return runMediaBoxed(env, run_env, arena, argv, cwd, box, seconds, by_turn);
     var vars = std.process.Environ.Map.init(arena);
     for (env.system_vars) |x| try vars.put(x.name, x.value);
     try vars.put("PATH", env.path_var);
@@ -1154,6 +1179,56 @@ fn runMedia(env: Env, arena: std.mem.Allocator, argv: []const []const u8, cwd: [
     // runChild's first line says how it ended
     const nl = std.mem.indexOfScalar(u8, out.text, '\n') orelse out.text.len;
     return .{ .ran = .{ .ended = out.text[0..nl], .printed = out.text[@min(nl + 1, out.text.len)..], .seconds = seconds, .by_turn = by_turn } };
+}
+
+/// `runMedia` in the media sandbox: the media folder read-write, a home of
+/// its own, the programs' folders and the cookies file read-only, and any
+/// outside host through a door (never this machine or the local network),
+/// each connection logged with the run.
+fn runMediaBoxed(env: Env, run_env: Env, arena: std.mem.Allocator, argv: []const []const u8, cwd: []const u8, box: MediaBox, seconds: u32, by_turn: bool) !Run {
+    var read: std.ArrayList([]const u8) = .empty;
+    try programFolders(env.io, arena, &read, argv[0]);
+    if (env.media.ffmpeg.len > 0) try programFolders(env.io, arena, &read, env.media.ffmpeg);
+    if (env.media.cookies.len > 0) try read.append(arena, env.media.cookies);
+    const box_env: environments.Env = .{ .name = "media", .line = 0, .kind = .sandbox, .workspace = .rw, .hosts = &.{"*"}, .by_hosts = true, .read = read.items };
+    var req: sandbox.Request = .{
+        .env = &box_env,
+        .command = try sandbox.commandLine(arena, argv),
+        .workspace = cwd,
+        .dir = box.dir,
+        .path_var = env.path_var,
+        .system_vars = env.system_vars,
+        .owner_home = box.owner_home,
+        .profile = box.profile,
+        .data = box.data,
+        .log = env.net_log,
+        .run_label = if (env.net_run.len > 0) env.net_run else "download",
+        .rid = env.net_rid,
+        .private = env.net_private,
+    };
+    const door = sandbox.openDoor(env.io, env.gpa, req) catch |e| return .{ .not_started = e };
+    defer if (door) |d| d.close();
+    req.door = door;
+    var job = proc.Job.create();
+    defer job.close();
+    var child = sandbox.spawnChild(env.io, arena, req) catch |e| return .{ .not_started = e };
+    job.adopt(&child);
+    const out = try runChild(run_env, arena, &child, &job);
+    const nl = std.mem.indexOfScalar(u8, out.text, '\n') orelse out.text.len;
+    return .{ .ran = .{ .ended = out.text[0..nl], .printed = out.text[@min(nl + 1, out.text.len)..], .seconds = seconds, .by_turn = by_turn } };
+}
+
+/// The folders a program needs to run, for its sandbox to read: its own,
+/// and where its link leads (Homebrew's Cellar, a pipx environment) with
+/// the folder above that, which holds the rest of it.
+fn programFolders(io: Io, arena: std.mem.Allocator, out: *std.ArrayList([]const u8), program: []const u8) !void {
+    const dir = std.fs.path.dirname(program) orelse return;
+    try out.append(arena, dir);
+    const real = Io.Dir.cwd().realPathFileAlloc(io, program, arena) catch return;
+    const real_dir = std.fs.path.dirname(real) orelse return;
+    if (std.mem.eql(u8, real_dir, dir)) return;
+    try out.append(arena, real_dir);
+    if (std.fs.path.dirname(real_dir)) |up| if (up.len > 1) try out.append(arena, up);
 }
 
 /// `[media] max_mb` as yt-dlp and gallery-dl take it.

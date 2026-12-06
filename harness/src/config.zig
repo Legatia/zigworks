@@ -190,6 +190,9 @@ pub const Config = struct {
         gallerydl: []const u8 = "",
         /// Most files one call may save.
         max_items: u32 = 10,
+        /// yt-dlp and gallery-dl run in a sandbox (README: Media); off:
+        /// as harness runs.
+        sandbox: bool = true,
     };
     /// For MCP tools listed under `money =` in mcp.ini. Caps are in the
     /// units of the tool's amount field; 0 means no cap.
@@ -1356,6 +1359,7 @@ pub const defaults_ini =
     \\max_items = 10                      ; files per call at most, 1 to 100
     \\; cookies = /path/to/cookies.txt    ; hands yt-dlp and gallery-dl these sign-ins
     \\; cookies_from_browser = firefox    ; they read that browser's cookie store: brave, chrome, chromium, edge, firefox, opera, safari, vivaldi, whale
+    \\; sandbox = on                       ; yt-dlp and gallery-dl run in a sandbox: the media folder, outside hosts only; off: as you
     \\
     \\[money]                             ; MCP tools listed under money = in mcp.ini
     \\max_per_call = 0                    ; in the tool's amount units; 0 = no cap

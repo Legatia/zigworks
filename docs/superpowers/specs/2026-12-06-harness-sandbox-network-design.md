@@ -39,7 +39,7 @@ hosts = api.example.com, *.example.org, git.example.net:8443
 The box has no network of its own. Outside it, harness runs a small
 forward proxy for that one sandboxed process (a **door**). The box's
 programs are told about it in the variables every HTTP client reads
-(`HTTP_PROXY`, `HTTPS_PROXY`, lower case too, `NO_PROXY=localhost,127.0.0.1`,
+(`HTTP_PROXY`, `HTTPS_PROXY`, lower case too, `NO_PROXY=127.0.0.1`, where harness's own proxy is,
 and `NODE_USE_ENV_PROXY=1` for Node's own fetch). The door:
 
 - takes `CONNECT host:port` (https and anything else in a tunnel) and

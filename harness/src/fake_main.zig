@@ -48,6 +48,8 @@ pub fn main(init: std.process.Init) u8 {
     if (args.len == 2 and std.mem.eql(u8, args[1], "--" ++ proc.launch_arg)) return proc.sandboxLaunch(init.arena.allocator(), init.environ_map);
     // the unit tests' workers: the minder of a process group (proc.zig)
     if (args.len == 3 and std.mem.eql(u8, args[1], "--" ++ proc.mind_arg)) return proc.mindGroup(io, args[2]);
+    // inside a Linux sandbox: the relay to its door (netproxy.zig)
+    if (args.len >= 2 and std.mem.eql(u8, args[1], "--" ++ @import("netproxy.zig").relay_arg)) return @import("netproxy.zig").relayMain(io, init.gpa, args[2..]);
     // on Linux: the parent of a worker's program (proc.zig)
     if (args.len >= 3 and std.mem.eql(u8, args[1], "--" ++ proc.mind_run_arg)) return proc.mindRun(io, init.gpa, args[2..]);
     // Windows: a program that asks to leave the job it is in (proc.zig)

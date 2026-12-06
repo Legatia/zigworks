@@ -3,7 +3,9 @@
 //! all), a home of its own kept between commands and the system's
 //! programs; never the data folder, the owner's home, a secret, or the
 //! network unless switched on. What it starts ends with it, by a stop, the
-//! time limit or its own end, as on the host.
+//! time limit or its own end, as on the host. With `network = hosts` it
+//! reaches the network only through a door of harness's (netproxy.zig),
+//! which lets through the hosts of its list.
 //!
 //! Linux: bubblewrap (namespaces, a PID namespace that ends with the
 //! command). Windows: an AppContainer, with ACEs for its SID on the folders
@@ -18,6 +20,8 @@ const environments = @import("environments.zig");
 const tools = @import("tools.zig");
 const proc = @import("proc.zig");
 const util = @import("util.zig");
+const netproxy = @import("netproxy.zig");
+const log_mod = @import("log.zig");
 
 const is_windows = builtin.os.tag == .windows;
 const is_linux = builtin.os.tag == .linux;
@@ -54,7 +58,96 @@ pub const Request = struct {
     /// A program that is talked to (`spawnChild`): its standard input is a
     /// pipe, not nothing.
     interactive: bool = false,
+    /// The door its programs reach the network through (`openDoor`), when
+    /// `needsDoor`: `spawnChild` needs one then; `run` opens its own.
+    door: ?*netproxy.Door = null,
+    /// Ports of this machine (127.0.0.1) it may connect to: harness's MCP
+    /// proxy, for a worker. macOS: allowed in its profile; Linux without
+    /// the host's network: passed through its door.
+    local_ports: []const u16 = &.{},
+    /// More variables: an MCP server's secrets and plain variables.
+    extra_vars: []const util.Var = &.{},
+    /// The data folder, refused even inside a `read =` folder; "": found
+    /// from `dir` when that is `DATA/state/env/NAME`.
+    data: []const u8 = "",
+    /// The door `run` opens: where each connection is a line, and whose.
+    log: ?*log_mod.Log = null,
+    run_label: []const u8 = "",
+    rid: u64 = 0,
+    private: bool = false,
 };
+
+/// Whether `req` needs a door: its list of hosts, or (Linux, without the
+/// host's network) this machine's ports it may reach.
+pub fn needsDoor(req: Request) bool {
+    return req.env.hosts.len > 0 or (is_linux and !req.env.network and req.local_ports.len > 0);
+}
+
+/// The door for `req`'s sandbox, when it needs one (else null): on
+/// 127.0.0.1 at a free port (macOS), or on unix sockets bound into the box
+/// (Linux). Close it once the sandbox's process has ended.
+pub fn openDoor(io: Io, gpa: std.mem.Allocator, req: Request) !?*netproxy.Door {
+    if (!needsDoor(req)) return null;
+    if (is_windows) return error.NoHostsHere;
+    var o: netproxy.Options = .{
+        .hosts = req.env.hosts,
+        .env = req.env.name,
+        .run = req.run_label,
+        .rid = req.rid,
+        .private = req.private,
+        .log = req.log,
+        .this_machine = builtin.is_test and door_reaches_this_machine,
+    };
+    var pb: [64]u8 = undefined;
+    if (is_linux) {
+        // short: a unix socket's path has room for about 100 bytes
+        var rnd: [8]u8 = undefined;
+        io.random(&rnd);
+        o.unix_dir = try std.fmt.bufPrint(&pb, "/tmp/harness-door-{s}", .{std.fmt.bytesToHex(rnd, .lower)});
+        if (!req.env.network) o.forwards = req.local_ports;
+    }
+    return try netproxy.Door.open(gpa, io, o);
+}
+
+/// `argv` as one command line for the sandbox's shell (/bin/sh; cmd's on
+/// Windows), each word quoted.
+pub fn commandLine(arena: std.mem.Allocator, argv: []const []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (argv, 0..) |word, i| {
+        if (i > 0) try out.append(arena, ' ');
+        if (is_windows) {
+            try out.print(arena, "\"{s}\"", .{word});
+            continue;
+        }
+        try out.append(arena, '\'');
+        for (word) |c| {
+            if (c == '\'') try out.appendSlice(arena, "'\\''") else try out.append(arena, c);
+        }
+        try out.append(arena, '\'');
+    }
+    return out.items;
+}
+
+/// Tests: a door reaches this machine's addresses too (the stand-ins').
+pub var door_reaches_this_machine = false;
+
+/// What a program in the box is told about its door.
+fn proxyVars(vars: *std.process.Environ.Map, req: Request) !void {
+    const d = req.door orelse return;
+    if (d.entries.len == 0) return;
+    var buf: [40]u8 = undefined;
+    const url = try std.fmt.bufPrint(&buf, "http://127.0.0.1:{d}", .{if (is_linux) netproxy.inside_port else d.tcpPort()});
+    for ([_][]const u8{ "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy" }) |k| try vars.put(k, url);
+    try vars.put("NO_PROXY", "127.0.0.1");
+    try vars.put("no_proxy", "127.0.0.1");
+    // Node's own fetch reads them only when told to
+    try vars.put("NODE_USE_ENV_PROXY", "1");
+}
+
+fn extraVars(vars: *std.process.Environ.Map, req: Request) !void {
+    for (req.extra_vars) |v| try vars.put(v.name, v.value);
+    try proxyVars(vars, req);
+}
 
 /// Tests: where bwrap is, instead of looking for it.
 pub var bwrap_override: ?[]const u8 = null;
@@ -139,15 +232,23 @@ pub fn profileName(arena: std.mem.Allocator, data_home: []const u8, name: []cons
 pub fn run(tenv: tools.Env, arena: std.mem.Allocator, req: Request) !tools.Output {
     std.debug.assert(req.env.kind == .sandbox);
     if (try unavailable(tenv.io, arena)) |why| return .{ .text = try std.fmt.allocPrint(arena, "not run: {s}", .{why}), .is_error = true };
+    if (is_windows and req.env.hosts.len > 0) return .{ .text = "not run: network = hosts is not built on Windows yet; use network = on or off for this environment", .is_error = true };
     const home = try std.fs.path.join(arena, &.{ req.dir, "home" });
     try Io.Dir.cwd().createDirPath(tenv.io, home);
+    var r = req;
+    var own_door: ?*netproxy.Door = null;
+    defer if (own_door) |d| d.close();
+    if (r.door == null) {
+        own_door = openDoor(tenv.io, tenv.gpa, r) catch |e| return .{ .text = try std.fmt.allocPrint(arena, "not run: its door to the network could not be opened ({s})", .{@errorName(e)}), .is_error = true };
+        r.door = own_door;
+    }
     var own_job = proc.Job.create();
     defer own_job.close();
-    const job = req.job orelse &own_job;
+    const job = r.job orelse &own_job;
     var child = switch (builtin.os.tag) {
-        .linux => try spawnBwrap(tenv.io, arena, req, home),
-        .windows => try spawnAppContainer(tenv.io, arena, req, home),
-        .macos => try spawnSandboxExec(tenv.io, arena, req, home),
+        .linux => try spawnBwrap(tenv.io, arena, r, home),
+        .windows => try spawnAppContainer(tenv.io, arena, r, home),
+        .macos => try spawnSandboxExec(tenv.io, arena, r, home),
         else => unreachable,
     };
     // Windows: in the job before it runs (it was started suspended)
@@ -163,6 +264,8 @@ pub fn run(tenv: tools.Env, arena: std.mem.Allocator, req: Request) !tools.Outpu
 pub fn spawnChild(io: Io, arena: std.mem.Allocator, req: Request) !std.process.Child {
     std.debug.assert(req.env.kind == .sandbox);
     if (try unavailable(io, arena) != null) return error.NoSandbox;
+    if (is_windows and req.env.hosts.len > 0) return error.NoHostsHere;
+    if (needsDoor(req) and req.door == null) return error.NoDoor;
     const home = try std.fs.path.join(arena, &.{ req.dir, "home" });
     try Io.Dir.cwd().createDirPath(io, home);
     return switch (builtin.os.tag) {
@@ -213,6 +316,7 @@ fn spawnBwrap(io: Io, arena: std.mem.Allocator, req: Request, home: []const u8) 
     try vars.put("HOME", linux_home);
     try vars.put("LANG", "C.UTF-8");
     try vars.put("TERM", "dumb");
+    try extraVars(&vars, req);
     return std.process.spawn(io, .{
         .argv = argv,
         .cwd = .{ .path = "/" },
@@ -253,7 +357,7 @@ pub fn bwrapArgv(io: Io, arena: std.mem.Allocator, req: Request, bwrap: []const 
     try a.appendSlice(arena, &.{ "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp" });
     // `read =` folders first: the workspace and the data folder's cover go
     // over them (a later mount covers an earlier one)
-    const data = dataFolder(req.dir);
+    const data = if (req.data.len > 0) req.data else dataFolder(req.dir);
     var covers_data = false;
     for (req.env.read) |r| {
         const p = try expandHome(arena, r, req.owner_home);
@@ -271,8 +375,39 @@ pub fn bwrapArgv(io: Io, arena: std.mem.Allocator, req: Request, bwrap: []const 
     }
     try a.appendSlice(arena, &.{ "--bind", home, linux_home });
     const cwd = if (req.env.workspace == .none) linux_home else if (req.cwd.len > 0) req.cwd else at;
-    try a.appendSlice(arena, &.{ "--chdir", cwd, "--", "/bin/sh", "-c", req.command });
+    try a.appendSlice(arena, &.{ "--chdir", cwd, "--" });
+    // a door: the relay first, which passes 127.0.0.1:3128 (and this
+    // machine's ports it may reach) to the door's sockets bound in here,
+    // and runs the command as its child
+    if (req.door) |d| {
+        const relay = try relayProgram(io, arena);
+        var pairs: std.ArrayList([]const u8) = .empty;
+        var binds: std.ArrayList([]const u8) = .empty;
+        try binds.appendSlice(arena, &.{ "--ro-bind", relay[0], "/run/harness/relay" });
+        if (d.proxy_path.len > 0) {
+            try binds.appendSlice(arena, &.{ "--bind", d.proxy_path, "/run/harness/door" });
+            try pairs.append(arena, try std.fmt.allocPrint(arena, "{d}=/run/harness/door", .{netproxy.inside_port}));
+        }
+        for (d.fwds) |f| {
+            const inside = try std.fmt.allocPrint(arena, "/run/harness/port{d}", .{f.port});
+            try binds.appendSlice(arena, &.{ "--bind", f.path, inside });
+            try pairs.append(arena, try std.fmt.allocPrint(arena, "{d}={s}", .{ f.port, inside }));
+        }
+        // the mounts go before `--chdir`
+        try a.insertSlice(arena, a.items.len - 3, binds.items);
+        try a.appendSlice(arena, &.{ "/run/harness/relay", relay[1] });
+        try a.appendSlice(arena, pairs.items);
+        try a.append(arena, "--");
+    }
+    try a.appendSlice(arena, &.{ "/bin/sh", "-c", req.command });
     return a.items;
+}
+
+/// The relay inside a Linux box (netproxy.relayMain): harness itself; in
+/// the unit tests, harness-fake.
+fn relayProgram(io: Io, arena: std.mem.Allocator) ![2][]const u8 {
+    if (builtin.is_test) return .{ try Io.Dir.cwd().realPathFileAlloc(io, @import("build_options").fake_path, arena), "--" ++ netproxy.relay_arg };
+    return .{ try std.process.executablePathAlloc(io, arena), netproxy.relay_arg };
 }
 
 // ---- macOS: sandbox-exec ----
@@ -300,6 +435,9 @@ pub const MacPaths = struct {
     /// The developer folder xcode-select names, when /Library doesn't hold
     /// it (Xcode's .app); "": none.
     developer: []const u8 = "",
+    /// Ports of this machine it may connect to: its door's, harness's MCP
+    /// proxy for a worker.
+    local_ports: []const u16 = &.{},
 };
 
 /// The system's folders a sandbox reads and runs programs from: what
@@ -401,6 +539,8 @@ pub fn macProfile(arena: std.mem.Allocator, p: MacPaths) ![]const u8 {
             \\
         );
     } else try o.appendSlice(arena, "(deny network*)\n");
+    // of this machine, only these ports: its door, harness's MCP proxy
+    for (p.local_ports) |port| try o.print(arena, "(allow network-outbound (remote ip \"localhost:{d}\"))\n", .{port});
     // the Keychain: its services and its files, whatever came before
     try o.appendSlice(arena,
         \\(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.secd") (global-name-prefix "com.apple.securityd") (global-name-prefix "com.apple.security.") (global-name-prefix "com.apple.ctkd"))
@@ -486,6 +626,9 @@ fn macPaths(io: Io, arena: std.mem.Allocator, req: Request, home: []const u8, tm
         if (std.fs.path.isAbsolute(p)) try read.append(arena, realOr(io, arena, p));
     }
     const env_dir = realOr(io, arena, req.dir);
+    var ports: std.ArrayList(u16) = .empty;
+    if (req.door) |d| if (d.tcpPort() != 0) try ports.append(arena, d.tcpPort());
+    try ports.appendSlice(arena, req.local_ports);
     return .{
         .workspace = realOr(io, arena, req.workspace),
         .mode = req.env.workspace,
@@ -493,9 +636,10 @@ fn macPaths(io: Io, arena: std.mem.Allocator, req: Request, home: []const u8, tm
         .home = realOr(io, arena, home),
         .tmp = realOr(io, arena, tmp),
         .read = read.items,
-        .data = dataFolder(env_dir),
+        .data = if (req.data.len > 0) realOr(io, arena, req.data) else dataFolder(env_dir),
         .owner_home = if (req.owner_home.len > 0) realOr(io, arena, req.owner_home) else "",
         .developer = developerFolder(io, arena),
+        .local_ports = ports.items,
     };
 }
 
@@ -519,6 +663,7 @@ fn spawnSandboxExec(io: Io, arena: std.mem.Allocator, req: Request, home: []cons
     try vars.put("TMPDIR", p.tmp);
     try vars.put("LANG", "C.UTF-8");
     try vars.put("TERM", "dumb");
+    try extraVars(&vars, req);
     return std.process.spawn(io, .{
         .argv = &.{ sandboxExec(), "-p", profile, "/bin/sh", "-c", req.command },
         .cwd = .{ .path = if (req.env.workspace == .none) p.home else if (req.cwd.len > 0) req.cwd else p.workspace },
@@ -558,7 +703,7 @@ fn wantedGrants(arena: std.mem.Allocator, req: Request, home: []const u8) ![]con
         .none => {},
     }
     try out.append(arena, .{ .path = home, .access = modify_access });
-    const data = dataFolder(req.dir);
+    const data = if (req.data.len > 0) req.data else dataFolder(req.dir);
     var covers_data = false;
     for (req.env.read) |r| {
         const p = try expandHome(arena, r, req.owner_home);
@@ -717,6 +862,7 @@ fn windowsVars(arena: std.mem.Allocator, req: Request, home: []const u8) !std.pr
     try m.put("HOME", home);
     try m.put("LANG", "C.UTF-8");
     try m.put("TERM", "dumb");
+    for (req.extra_vars) |v| try m.put(v.name, v.value);
     return m;
 }
 
@@ -1095,6 +1241,24 @@ test "sandbox_cannot_read_the_data_folder_inside_a_read_folder" {
     try expectOk(try f.run(if (is_windows) "echo kept> \"%USERPROFILE%\\k.txt\" && echo new> new.txt" else "echo kept > ~/k.txt && echo new > new.txt"));
 }
 
+test "sandbox_refuses_the_data_folder_the_request_names_inside_a_read_folder" {
+    var f: Fix = undefined;
+    try f.init(.{ .name = "box", .line = 1, .kind = .sandbox });
+    defer f.deinit();
+    try need(&f);
+    const a = f.a;
+    // a worker's folder is state/workers/NAME, not state/env/NAME
+    f.dir = try std.fs.path.join(a, &.{ f.data, "state", "workers", "w" });
+    f.env.read = &.{f.root};
+    var req = f.request(try readCmd(a, try std.fs.path.join(a, &.{ f.data, "rules" })));
+    req.data = f.data;
+    const o = try sandboxRun(&f, req);
+    try t.expect(o.is_error);
+    try expectNot(o.text, "allow shell");
+    req.command = try readCmd(a, try std.fs.path.join(a, &.{ f.ws, "a.txt" }));
+    try expectHas((try sandboxRun(&f, req)).text, "in the workspace");
+}
+
 test "sandbox_workspace_modes" {
     var f: Fix = undefined;
     try f.init(.{ .name = "box", .line = 1, .kind = .sandbox });
@@ -1278,6 +1442,121 @@ test "sandbox_network_off" {
         }
         f.env.network = true;
         try expectNot((try f.run(outside)).text, "not permitted");
+    }
+}
+
+/// A stand-in web server on 127.0.0.1 that answers "hello from the stand-in"
+/// and counts its connections.
+const Web = struct {
+    l: @import("sock.zig").Listener,
+    hits: std.atomic.Value(u32) = .init(0),
+    done: std.atomic.Value(bool) = .init(false),
+    th: ?std.Thread = null,
+
+    fn start(w: *Web) !void {
+        w.th = try std.Thread.spawn(.{}, serve, .{w});
+    }
+
+    fn stop(w: *Web) void {
+        w.done.store(true, .release);
+        if (w.th) |th| th.join();
+        w.l.close();
+    }
+
+    fn serve(w: *Web) void {
+        const sock = @import("sock.zig");
+        while (!w.done.load(.acquire)) {
+            const h = (w.l.acceptWithin(t.io, 100, &w.done) catch return) orelse continue;
+            defer sock.closeHandle(h);
+            _ = w.hits.fetchAdd(1, .acq_rel);
+            var buf: [2048]u8 = undefined;
+            var len: usize = 0;
+            while (len < buf.len and std.mem.indexOf(u8, buf[0..len], "\r\n\r\n") == null) {
+                const n = (sock.recvWithin(h, buf[len..], 3000) catch break) orelse break;
+                if (n == 0) break;
+                len += n;
+            }
+            sock.sendAll(h, "HTTP/1.1 200 OK\r\nContent-Length: 23\r\nConnection: close\r\n\r\nhello from the stand-in", 2000) catch {};
+        }
+    }
+};
+
+test "sandbox_with_network_hosts_reaches_its_hosts_through_its_door_and_nothing_else" {
+    if (is_windows) return error.SkipZigTest;
+    var web: Web = .{ .l = try @import("sock.zig").Listener.open(0) };
+    try web.start();
+    defer web.stop();
+    var f: Fix = undefined;
+    const entry = try std.fmt.allocPrint(t.allocator, "localhost:{d}", .{web.l.port});
+    defer t.allocator.free(entry);
+    try f.init(.{ .name = "box", .line = 1, .kind = .sandbox, .hosts = &.{entry}, .by_hosts = true });
+    defer f.deinit();
+    try need(&f);
+    door_reaches_this_machine = true;
+    defer door_reaches_this_machine = false;
+    const a = f.a;
+    if (has((try f.run("command -v curl || echo NOCURL")).text, "NOCURL")) return error.SkipZigTest;
+    var req = f.request("");
+    req.run_label = "run 7";
+    const door = (try openDoor(t.io, t.allocator, req)).?;
+    defer door.close();
+    req.door = door;
+    // a listed host, through the door the variables name
+    req.command = try std.fmt.allocPrint(a, "curl -s -m 5 http://localhost:{d}/x", .{web.l.port});
+    const yes = try sandboxRun(&f, req);
+    try expectOk(yes);
+    try expectHas(yes.text, "hello from the stand-in");
+    try t.expect(door.saw("localhost", true));
+    // https goes through it too (CONNECT): the stand-in speaks no TLS, but
+    // the door let the tunnel through
+    req.command = try std.fmt.allocPrint(a, "curl -s -m 5 https://localhost:{d}/ ; true", .{web.l.port});
+    _ = try sandboxRun(&f, req);
+    // another host: refused by the door, in words
+    req.command = "curl -s -m 5 http://blocked.example/";
+    const no = try sandboxRun(&f, req);
+    try expectHas(no.text, "harness: blocked.example (port 80) is not in the hosts of environment box (environments.ini)");
+    try t.expect(door.saw("blocked.example", false));
+    // past the door, straight to the stand-in: no route out of the box
+    const before = web.hits.load(.acquire);
+    req.command = try std.fmt.allocPrint(a, "curl -s -m 3 --noproxy '*' http://127.0.0.1:{d}/ && echo REACHED || echo BLOCKED", .{web.l.port});
+    const past = try sandboxRun(&f, req);
+    try expectHas(past.text, "BLOCKED");
+    try t.expectEqual(before, web.hits.load(.acquire));
+    // a command `run` is given without a door opens its own
+    const own = try f.run(try std.fmt.allocPrint(a, "curl -s -m 5 http://localhost:{d}/y", .{web.l.port}));
+    try expectHas(own.text, "hello from the stand-in");
+}
+
+test "sandbox_reaches_this_machines_ports_it_is_given_and_no_others" {
+    if (is_windows) return error.SkipZigTest;
+    var web: Web = .{ .l = try @import("sock.zig").Listener.open(0) };
+    try web.start();
+    defer web.stop();
+    var other: Web = .{ .l = try @import("sock.zig").Listener.open(0) };
+    try other.start();
+    defer other.stop();
+    var f: Fix = undefined;
+    try f.init(.{ .name = "box", .line = 1, .kind = .sandbox, .network = true });
+    defer f.deinit();
+    try need(&f);
+    const a = f.a;
+    if (has((try f.run("command -v curl || echo NOCURL")).text, "NOCURL")) return error.SkipZigTest;
+    for ([_]bool{ true, false }) |net_on| {
+        f.env.network = net_on;
+        var req = f.request("");
+        req.local_ports = &.{web.l.port};
+        const door = try openDoor(t.io, t.allocator, req);
+        defer if (door) |d| d.close();
+        req.door = door;
+        req.command = try std.fmt.allocPrint(a, "curl -s -m 5 http://127.0.0.1:{d}/", .{web.l.port});
+        const yes = try sandboxRun(&f, req);
+        try expectHas(yes.text, "hello from the stand-in");
+        if (!is_linux or !net_on) {
+            // (Linux with the network on has the host's own: all its ports)
+            req.command = try std.fmt.allocPrint(a, "curl -s -m 3 http://127.0.0.1:{d}/ && echo REACHED || echo BLOCKED", .{other.l.port});
+            try expectHas((try sandboxRun(&f, req)).text, "BLOCKED");
+            try t.expectEqual(0, other.hits.load(.acquire));
+        }
     }
 }
 
@@ -1466,6 +1745,23 @@ test "the_bwrap_command_shows_only_what_the_environment_says" {
     try t.expectEqualStrings("make test", argv[argv.len - 1]);
     // the data folder around the workspace is not shown
     try expectNot(line, try std.fmt.allocPrint(f.a, "bind {s} ", .{f.data}));
+    // a door: no network of the host's, the relay first, the command its child
+    f.env.hosts = &.{"api.example.com"};
+    var req = f.request("make test");
+    req.local_ports = &.{8766};
+    var rnd: [4]u8 = undefined;
+    t.io.random(&rnd);
+    const dir = try std.fmt.allocPrint(f.a, "/tmp/harness-door-test-{s}", .{std.fmt.bytesToHex(rnd, .lower)});
+    const door = try netproxy.Door.open(t.allocator, t.io, .{ .hosts = f.env.hosts, .unix_dir = dir, .forwards = req.local_ports });
+    defer door.close();
+    req.door = door;
+    const with = try std.mem.join(f.a, " ", try bwrapArgv(t.io, f.a, req, "/usr/bin/bwrap", "/data/state/env/box/home"));
+    try expectNot(with, "--share-net");
+    try expectHas(with, try std.fmt.allocPrint(f.a, "--bind {s}/p /run/harness/door", .{dir}));
+    try expectHas(with, try std.fmt.allocPrint(f.a, "--bind {s}/f8766 /run/harness/port8766", .{dir}));
+    try expectHas(with, "/run/harness/relay --net-relay 3128=/run/harness/door 8766=/run/harness/port8766 -- /bin/sh -c make test");
+    try t.expect(std.mem.indexOf(u8, with, "--ro-bind").? < std.mem.indexOf(u8, with, "--chdir").?);
+    try t.expect(std.mem.indexOf(u8, with, "/run/harness/relay ").? < std.mem.indexOf(u8, with, "--chdir").?);
 }
 
 test "the_macos_profile_shows_only_what_the_environment_says" {
@@ -1533,6 +1829,22 @@ test "the_macos_profile_shows_only_what_the_environment_says" {
     try expectHas(on, not_here);
     try t.expect(std.mem.indexOf(u8, on, out_any).? < std.mem.indexOf(u8, on, not_here).?);
     try expectNot(on, "(deny network*)");
+    // network = hosts: none, but its door's port of this machine (and
+    // harness's MCP proxy for a worker), after the deny
+    var door_net = base;
+    door_net.local_ports = &.{ 4321, 8766 };
+    const d = try macProfile(a, door_net);
+    const i_deny = std.mem.indexOf(u8, d, "(deny network*)").?;
+    const door_line = "(allow network-outbound (remote ip \"localhost:4321\"))";
+    try expectHas(d, door_line);
+    try expectHas(d, "(allow network-outbound (remote ip \"localhost:8766\"))");
+    try t.expect(i_deny < std.mem.indexOf(u8, d, door_line).?);
+    try expectNot(d, "(remote ip \"*:*\")");
+    try expectNot(d, "mDNSResponder");
+    // with the network on, a given port of this machine after the deny of all of it
+    door_net.network = true;
+    const on_too = try macProfile(a, door_net);
+    try t.expect(std.mem.indexOf(u8, on_too, not_here).? < std.mem.indexOf(u8, on_too, door_line).?);
     // read-write: the workspace written too
     var rw = base;
     rw.mode = .rw;
