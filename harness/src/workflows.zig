@@ -19,6 +19,10 @@ pub const max_value = 16 * 1024;
 pub const max_values = 1 << 20;
 /// Waits and inbox items, unless `timeout` says otherwise.
 pub const default_timeout_s: u32 = 7 * 86400;
+/// A reminder's, unless `timeout` says otherwise: well within the
+/// instance's days, so its missed path runs (and a daily one is over
+/// before the next day's).
+pub const remind_timeout_s: u32 = 12 * 3600;
 /// The longest wait between two tries.
 pub const max_retry_wait_s: u32 = 6 * 3600;
 
@@ -82,7 +86,7 @@ pub const Step = struct {
     /// The lines of `goto` and the `on` lines (fail, deny, timeout).
     goto_line: usize = 0,
     on_lines: [3]usize = .{ 0, 0, 0 },
-    /// Waits and inbox items; null: 7 days.
+    /// Waits and inbox items; null: 7 days, a reminder's 12 hours.
     timeout_s: ?u32 = null,
     /// Where its commands run: `env NAME` (`host`, `sandbox` or an
     /// environment of environments.ini); "": as its run decides.
@@ -124,7 +128,7 @@ pub const Step = struct {
     private_line: usize = 0,
 
     pub fn timeout(s: Step) u32 {
-        return s.timeout_s orelse default_timeout_s;
+        return s.timeout_s orelse if (s.action == .remind) remind_timeout_s else default_timeout_s;
     }
 };
 
@@ -404,6 +408,10 @@ pub fn parse(a: Allocator, name: []const u8, text: []const u8, diag: *Diag) Erro
     if (steps.items.len == 0) return bad(diag, lines[lines.len - 1].n, "a workflow has at least one step");
     w.steps = steps.items;
     for (steps.items, step_lines.items) |*s, sl| try stepLines(a, s, sl.items, w, diag);
+    // a reminder not done is missed within the instance's days: past them
+    // the instance fails instead, and its missed path never runs
+    for (steps.items) |s| if (s.action == .remind and @as(u64, s.timeout()) >= @as(u64, w.limits.days) * 86400)
+        return badf(a, diag, s.action_line, "a reminder's timeout ({s}) comes before limits days ({d}): past them the instance fails, never missed", .{ try triggers.fmtDuration(a, s.timeout()), w.limits.days });
     // a yes tap makes the next step's call: that step is a tool step, and
     // nothing leads elsewhere from the approve
     for (steps.items, 0..) |s, i| if (s.yes.len > 0) {
@@ -1884,6 +1892,15 @@ test "a_remind_step_reads_with_its_button_again_tell_ring_and_private" {
     try refused(a, "x", base ++ "timeout 1h\ntell 1h anna: x\n", 5, "tell comes before the reminder's timeout (1 h)");
     try refused(a, "x", base ++ "tell 2h anna: x\ntimeout 1h\n", 4, "tell comes before the reminder's timeout");
     try refused(a, "x", base ++ "timeout 1h\nagain 30m x2\n", 5, "again comes before the reminder's timeout");
+    // its own default is 12 hours, well within the instance's days
+    try t.expectEqual(12 * 3600, plain.timeout());
+    try t.expectEqual(12 * 3600, (try parse(a, "x", "workflow x\nlimits days 1\nstep a\nremind Go.\n", &d)).steps[0].timeout());
+    try refused(a, "x", base ++ "tell 13h anna: x\n", 4, "tell comes before the reminder's timeout (12 h)");
+    // a timeout at or past the instance's days: it would fail, never missed
+    try refused(a, "x", "workflow x\nlimits days 1\nstep a\nremind Go.\ntimeout 2d\n", 4, "a reminder's timeout (2 days) comes before limits days (1)");
+    try refused(a, "x", "workflow x\nlimits days 1\nstep a\nremind Go.\ntimeout 1d\n", 4, "a reminder's timeout (1 day) comes before limits days (1)");
+    try refused(a, "x", base ++ "timeout 7d\n", 3, "a reminder's timeout (7 days) comes before limits days (7)");
+    try t.expectEqual(6 * 86400, (try parse(a, "x", base ++ "timeout 6d\n", &d)).steps[0].timeout());
     try refused(a, "x", base ++ "ring loud\n", 4, "ring yes or no");
     try refused(a, "x", base ++ "retry 2 wait 1m\n", 4, "retry goes with tool, do, say and wait event");
     try refused(a, "x", "workflow x\nurgent yes\nstep a\nremind Go.\n", 4, "remind goes in a workflow that isn't urgent");
@@ -1910,7 +1927,7 @@ test "the_reading_says_what_a_reminder_does" {
         return error.TestUnexpectedResult;
     }
     const once = try reading(a, try parse(a, "x", "workflow x\nstep a\nremind Water the plants.\nagain 1h\n", &d), null, null);
-    if (std.mem.indexOf(u8, once, "\n1. a: reminds you: Water the plants. [Done]; again after 1 h if not done; not done in 7 days: missed") == null) {
+    if (std.mem.indexOf(u8, once, "\n1. a: reminds you: Water the plants. [Done]; again after 1 h if not done; not done in 12 h: missed") == null) {
         std.debug.print("{s}\n", .{once});
         return error.TestUnexpectedResult;
     }

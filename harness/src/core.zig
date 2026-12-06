@@ -10510,7 +10510,11 @@ pub const Core = struct {
         const inst = try d.instance(a, n);
         try inst.create(a, w.text, st);
         inst.journal(a, .{ .at = now_s, .event = "start", .text = s.by }) catch {};
-        c.log.write(.workflow, c.convPrivate(w.to), .{ .instance = id, .event = "start", .by = s.by, .agent = if (s.agent.len > 0) @as(?[]const u8, s.agent) else null, .input = util.cut(input, 200) }) catch {};
+        // a private step's text may hold {input}: then the log keeps it out
+        const private = c.convPrivate(w.to) or for (w.steps) |step| {
+            if (step.private) break true;
+        } else false;
+        c.log.write(.workflow, private, .{ .instance = id, .event = "start", .by = s.by, .agent = if (s.agent.len > 0) @as(?[]const u8, s.agent) else null, .input = util.cut(input, 200) }) catch {};
         const info = try c.keepInfo(id, st);
         info.due = true;
         return n;
@@ -15731,6 +15735,26 @@ pub const Core = struct {
         return c.commandIn(a, "main", text);
     }
 
+    /// `/workflow`'s words as the log keeps them: a start's text is left
+    /// out when the workflow has a `private yes` step (its text may hold
+    /// `{input}`).
+    fn workflowLoggedArgs(c: *Core, a: std.mem.Allocator, rest: []const u8) []const u8 {
+        var words = std.mem.tokenizeAny(u8, rest, " \t\r\n");
+        if (!std.mem.eql(u8, words.next() orelse "", "start")) return rest;
+        const name = words.next() orelse return rest;
+        if (std.mem.trim(u8, words.rest(), " \t\r\n").len == 0) return rest;
+        const private = blk: {
+            c.settings_mutex.lockUncancelable(c.io);
+            defer c.settings_mutex.unlock(c.io);
+            for (c.wf_defs) |w| if (std.mem.eql(u8, w.name, name)) {
+                for (w.steps) |s| if (s.private) break :blk true;
+            };
+            break :blk false;
+        };
+        if (!private) return rest;
+        return std.fmt.allocPrint(a, "start {s} (withheld)", .{name}) catch "start (withheld)";
+    }
+
     /// A command sent in conversation `conv`; returns its reply.
     fn commandIn(c: *Core, a: std.mem.Allocator, conv: []const u8, text: []const u8) ![]const u8 {
         var words = std.mem.tokenizeAny(u8, text, " \t");
@@ -15738,7 +15762,7 @@ pub const Core = struct {
         const rest = std.mem.trim(u8, words.rest(), " \t");
         // a token pasted into /setup is not kept, in the log either
         // nor a medication's name (Meds)
-        const logged = if (std.mem.eql(u8, cmd, "/setup") and butler.anyTokenLike(rest)) "(withheld: it looks like a token)" else if (std.mem.eql(u8, cmd, "/med")) meds_mod.loggedArgs(rest) else rest;
+        const logged = if (std.mem.eql(u8, cmd, "/setup") and butler.anyTokenLike(rest)) "(withheld: it looks like a token)" else if (std.mem.eql(u8, cmd, "/med")) meds_mod.loggedArgs(rest) else if (std.mem.eql(u8, cmd, "/workflow")) c.workflowLoggedArgs(a, rest) else rest;
         try c.log.write(.chat, c.convPrivate(conv), .{ .event = "command", .command = cmd, .args = logged });
         const eql = std.mem.eql;
         if (eql(u8, cmd, "/help") or eql(u8, cmd, "/start")) return help_text;
@@ -28668,8 +28692,9 @@ test "a_private_reminder_keeps_its_text_out_of_the_log" {
     defer f.deinit();
     const a = f.e.arena.allocator();
     f.core.fixed_now = remindAt(8 * 60);
-    try setWorkflow(&f, "pills", "workflow pills\ntag no\nstep take\nremind Time for the blue pill.\nprivate yes\nagain 30m\nstep after\nsay Pills: {take}.\n");
-    _ = try f.core.command(a, "/workflow start pills");
+    // its text names the pill by {input}: the start line keeps that out too
+    try setWorkflow(&f, "pills", "workflow pills\ntag no\nstep take\nremind Time for the {input}.\nprivate yes\nagain 30m\nstep after\nsay Pills: {take}.\n");
+    _ = try f.core.command(a, "/workflow start pills blue pill");
     runWorkflows(&f);
     try f.rec.waitFor("BUTTONS Time for the blue pill. [i");
     f.core.fixed_now = remindAt(8 * 60 + 30);
@@ -28680,7 +28705,10 @@ test "a_private_reminder_keeps_its_text_out_of_the_log" {
     try f.rec.waitFor("Pills: done.");
     // the log, the journal and the inbox keep no word of it
     const lt = try logText(&f);
-    try t.expect(std.mem.indexOf(u8, lt, "blue pill") == null);
+    if (std.mem.indexOf(u8, lt, "blue pill") != null) {
+        std.debug.print("the log holds the private text:\n{s}\n", .{lt});
+        return error.TestUnexpectedResult;
+    }
     try expectHas(lt, "\"tool\":\"ask_owner\"");
     try expectHas(lt, "\"event\":\"step\",\"step\":\"take\"");
     const journal = try std.fs.path.join(a, &.{ f.core.paths.workflows_state, "pills", "1", "journal" });
@@ -28688,7 +28716,10 @@ test "a_private_reminder_keeps_its_text_out_of_the_log" {
     try t.expect(std.mem.indexOf(u8, j, "blue pill") == null);
     try expectHas(j, "\"step\":\"take\",\"try\":1,\"event\":\"end\",\"ok\":true,\"text\":\"done\"");
     try t.expect(std.mem.indexOf(u8, try inboxFile(&f), "blue pill") == null);
-    try t.expect(std.mem.indexOf(u8, (try instState(&f, "pills#1")).values, "blue pill") == null);
+    try expectHas(lt, "\"instance\":\"pills#1\",\"event\":\"start\"");
+    try expectHas(lt, "\"command\":\"/workflow\",\"args\":\"start pills (withheld)\"");
+    // its value is done, never its text (the state keeps {input} itself)
+    try t.expectEqualStrings("done", jv.str(jv.get(jv.parse(a, (try instState(&f, "pills#1")).values), "take")).?);
 }
 
 test "a_reminder_survives_a_restart_without_saying_anything_twice" {
@@ -28789,6 +28820,90 @@ test "a_schedule_more_than_late_is_skipped_until_tomorrow" {
     waitIdle(f.core);
     try f.rec.waitFor("Pills at 08:00.");
     try t.expectEqual(1, f.rec.count("Vitamins at 09:00."));
+}
+
+test "a_one_day_schedule_more_than_late_is_skipped_for_good" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const t0 = remindAt(8 * 60);
+    const day = util.civil(f.core.localDay(t0));
+    // set up at 09:31: its 08:00 that day is 91 minutes late, past its hour
+    f.core.fixed_now = t0 + 91 * 60;
+    try setTriggers(&f, try std.fmt.allocPrint(a, "[once]\nat = 08:00\non = {d:0>4}-{d:0>2}-{d:0>2}\nlate = 1h\nsay = Once.\n", .{ @as(u32, @intCast(day.y)), day.m, day.d }));
+    f.core.tick();
+    waitIdle(f.core);
+    try expectHas(try logText(&f), "\"kind\":\"task\",\"name\":\"once\",\"event\":\"skipped\",\"why\":\"91 minutes late\"");
+    // not later that day, nor the next
+    f.core.fixed_now = t0 + 6 * 3600;
+    f.core.tick();
+    waitIdle(f.core);
+    f.core.fixed_now = t0 + 86400 + 60;
+    f.core.tick();
+    waitIdle(f.core);
+    try t.expectEqual(0, f.rec.count("Once."));
+}
+
+test "a_reminder_cut_off_after_its_item_was_made_keeps_its_times" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const t0 = remindAt(8 * 60);
+    f.core.fixed_now = t0;
+    try setWorkflow(&f, "tablets", tablets_wf);
+    _ = try f.core.command(a, "/workflow start tablets 08:00");
+    runWorkflows(&f);
+    try f.rec.waitFor("BUTTONS Time for your tablets (08:00). [i");
+    // harness stopped after its item was made, before its state said so
+    var st = try instState(&f, "tablets#1");
+    st.status = .running;
+    st.under_way = true;
+    st.wait = .{};
+    try putState(&f, "tablets#1", st);
+    try restart(&f);
+    try f.core.setOwner(42);
+    // half an hour after it first went: taken up, then shown again on time
+    f.core.fixed_now = t0 + 31 * 60;
+    runWorkflows(&f);
+    st = try instState(&f, "tablets#1");
+    try t.expectEqual(wstate.Status.waiting, st.status);
+    try t.expectEqualStrings("remind", st.wait.phase);
+    try t.expectEqual(t0, st.wait.since);
+    try t.expectEqual(1, st.wait.again);
+    try t.expectEqual(t0 + 3600, st.wait.until);
+    try t.expectEqual(2, f.rec.count("BUTTONS Time for your tablets"));
+    // the one item, not a second
+    try t.expectEqual(1, std.mem.count(u8, try inboxFile(&f), "\"kind\":\"reminder\""));
+    try f.press("done");
+    runWorkflows(&f);
+    try f.rec.waitFor("Thanks: done.");
+}
+
+test "a_reminder_done_before_its_tell_time_tells_no_one" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try joinMember(&f, "anna", 77);
+    const t0 = remindAt(8 * 60);
+    f.core.fixed_now = t0;
+    try setWorkflow(&f, "tablets", "workflow tablets\ntag no\nstep take\nremind Time for your tablets.\ntell 1h anna: The owner hasn't marked a reminder done yet.\nstep thanks\nsay Thanks: {take}.\n");
+    _ = try f.core.command(a, "/workflow start tablets");
+    runWorkflows(&f);
+    try f.rec.waitFor("BUTTONS Time for your tablets. [i");
+    f.core.fixed_now = t0 + 30 * 60;
+    try f.press("done");
+    runWorkflows(&f);
+    try f.rec.waitFor("Thanks: done.");
+    // past its tell time: nobody hears of it
+    f.core.fixed_now = t0 + 2 * 3600;
+    runWorkflows(&f);
+    try t.expectEqual(0, f.rec.countIn("anna", "The owner hasn't marked"));
+    try t.expectEqual(0, f.rec.countIn("anna", "It's marked done now"));
+    try t.expectEqual(0, f.rec.count("I told Anna"));
+    try t.expect(std.mem.indexOf(u8, try logText(&f), "\"event\":\"told") == null);
 }
 
 // ---- routines: the one-tap approve, phrases, a trigger's start text ----

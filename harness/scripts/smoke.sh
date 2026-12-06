@@ -604,7 +604,7 @@ step thanks
 say Thanks: {take}.
 EOF
 chmod 600 "$HARNESS_HOME/workflows/tablets.wf"
-check "harness's reading says what a reminder does" '"$H" workflow check "$HARNESS_HOME/workflows/tablets.wf" >"$T/tablets-check.out" 2>&1 && grep -qF "1. take: reminds you: Time for your tablets ({input}). [Taken]; again after 30 min if not done; not done in 7 days: missed" "$T/tablets-check.out"'
+check "harness's reading says what a reminder does" '"$H" workflow check "$HARNESS_HOME/workflows/tablets.wf" >"$T/tablets-check.out" 2>&1 && grep -qF "1. take: reminds you: Time for your tablets ({input}). [Taken]; again after 30 min if not done; not done in 12 h: missed" "$T/tablets-check.out"'
 tries=0
 while [ $tries -lt 5 ]; do
 	r0=$(reloaded)

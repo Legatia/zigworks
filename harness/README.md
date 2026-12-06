@@ -3245,9 +3245,9 @@ shell: git push origin main
   outcome.
 - **Expiry.** A run's item closes as Deny at `approval_seconds` or when
   its turn ends, a workflow's at its step's `timeout` (7 days unless it
-  says), others after 7 days. `/stop` withdraws the items of the
-  runs it stops, and leaving `harness chat` withdraws open questions;
-  after a crash, a run's open items are void.
+  says; a reminder's 12 hours), others after 7 days. `/stop` withdraws
+  the items of the runs it stops, and leaving `harness chat` withdraws
+  open questions; after a crash, a run's open items are void.
 - **`/inbox`** lists what waits, oldest first (up to 20), with a Show
   button each that posts the item again where you are. Once a day at
   `[inbox] remind` (09:00, your time; `off` for never), if something has
@@ -5247,7 +5247,8 @@ tries after a failure, the waits doubling from D up to 6 h; not after a
 refusal), `on fail goto`, `on deny goto` (without it a Deny ends the
 instance), `on timeout goto` (for `wait event`, without it the step
 fails; and for `remind`, without it the instance ends done: "not done in
-time at step NAME"), `timeout D` (waits and inbox items, default 7 days),
+time at step NAME"), `timeout D` (waits and inbox items, default 7 days;
+a reminder's 12 hours),
 `env NAME` (where a step's commands run, unless a `[use]` pin says
 otherwise), `goto STEP` and `end`.
 
@@ -5287,11 +5288,15 @@ otherwise), `goto STEP` and `end`.
   hours (without it they go without a sound, as any workflow post); it is
   no alert: no "I'm on it", no escalation. `private yes` keeps its text
   out of the log (its gate and inbox lines hold a mark, its journal and
-  step lines the value only). Each showing and each member told is
-  counted in the instance's state before it is sent, so a restart says
-  nothing twice. Refused when read: `remind` in an `urgent yes` workflow;
-  `button`, `again`, `tell`, `ring` or `private` on another step; an
-  `again` or `tell` time at or past its `timeout`; `retry` on it.
+  step lines the value only; its instance's start line and the
+  `/workflow start` line leave out the start's text). Each showing and
+  each member told is counted in the instance's state before it is
+  sent, so a restart says nothing twice. Refused when read: `remind` in
+  an `urgent yes` workflow; `button`, `again`, `tell`, `ring` or
+  `private` on another step; an `again` or `tell` time at or past its
+  `timeout` (12 hours unless it says); a `timeout` at or past
+  the workflow's `limits days` (past them the instance fails, never
+  missed); `retry` on it.
 
 - **Values.** Each step leaves `{STEP}`, `{STEP.ok}`, after a failure
   `{STEP.error}`, and an agent step `{STEP.skipped}`; every instance has
