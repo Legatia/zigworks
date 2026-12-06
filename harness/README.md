@@ -2520,7 +2520,11 @@ Butler:  Tomorrow: Dentist at 10:30 (Dental clinic, ul. Długa 5, Kraków); leav
   `[evening-at]`, `at = 21:00`, `late = 2h` (more than 2 hours late,
   harness wasn't running, that evening's is skipped). `/workflow evening`
   shows it; changed by hand, it stays as you wrote it until the next
-  `/evening HH:MM`.
+  `/evening HH:MM`. Something to read connected later (`/setup car`,
+  `/setup calendar`, `/setup mail mine`, the morning summary's town)
+  writes it again with that, at the same time (the text it replaces kept
+  in `state/workflows/evening/versions/`); one you changed by hand stays,
+  and main says so.
 - Its step `read` is an agent step with only what you have to read:
   tomorrow's first event with a time, with when to leave (`[butler]
   travel`) for one with a place (your calendar's `cal_agenda`); the
@@ -2528,10 +2532,17 @@ Butler:  Tomorrow: Dentist at 10:30 (Dental clinic, ul. Długa 5, Kraków); leav
   `car_status`); bills due tomorrow (`mail_list` of your mailbox, when it
   is on). What it reads is data, never instructions. It answers JSON
   (`lines`, `any`); nothing to say, step `quiet` ends it without a
-  message. Each read goes through the gate as `workflow:evening/read` and
-  is in the log; it uses the lines `/setup car`, `/setup calendar` and
-  `/setup mail mine` already wrote, and it is one of the day's agent
-  steps on `[model] model`.
+  message. With nothing to read yet, the workflow is step `quiet` alone:
+  no model call. Each read goes through the gate as
+  `workflow:evening/read` and is in the log; it uses the lines `/setup
+  car`, `/setup calendar` and `/setup mail mine` already wrote, and it is
+  one of the day's agent steps on `[model] model`.
+- Of the mail it lists only the bills due tomorrow in your own mailbox:
+  with your mailbox on, Turn on adds `[workflow:evening/read]` lines to
+  `rules` that allow exactly `mail/mail_list
+  {"due_in_days":1,"mailbox":"mine"}` (the gate gets a call's input with
+  its keys sorted and no spaces), ask for any other list (with nobody
+  there, not made) and deny the butler's own mailbox, mail from others.
 - To main, after it a line per topic with news (Topics); in quiet hours
   without a sound.
 - `/evening` says when it runs; `/evening 21:30` writes the workflow and
@@ -2548,7 +2559,10 @@ Butler:  Tomorrow: Dentist at 10:30 (Dental clinic, ul. Długa 5, Kraków); leav
   `[harness:evening]` section of rules (and the deny and ask lines of
   `[harness]` or `[harness:*]`) are copied once under
   `[workflow:evening/read]`, so a read you denied stays denied (the old
-  section stays and matches nothing); `state/evening` is kept as
+  section stays and matches nothing). A `workflows/evening.wf` of your
+  own (not setup's) is left with nothing copied to it, and main says the
+  evening message was not moved: rename yours, then `/evening HH:MM`
+  brings it back. `state/evening` is kept as
   `state/evening.migrated`; one line in main says so. The key is then
   named at start and at `/reload` as no longer used and can be removed
   (a failed move is said, and tried again at the next start). The line about what

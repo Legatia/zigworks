@@ -32,7 +32,7 @@ your devices and times, shows each file, and writes it only when you tap
 | Flights | a travel mail pushed by mailmcp (`mail://mine/new`) | an agent step reads it; a flight's time offered for the calendar with calmcp's `cal_create` (`title`, `start`, `end`, `place`), asked every time |
 | Invitations | an invitation mail pushed by mailmcp | the same, for the event it invites you to |
 | Trips | harness itself (`harness:trips`), the evening before a trip | when to leave, the weather there (an agent step with search, when it is set) and what to pack; trips themselves (`state/trips/`, /trips, check-in, the airport's leave-by) are harness's own |
-| Evening | at 21:00, or 30 minutes before quiet hours that start earlier (`[evening-at]`, `late = 2h`; `/evening HH:MM` writes it at another time) | one message about tomorrow, a line each only when it has something: the first event and when to leave (the calendar), the weather (search and a town), the car, bills due tomorrow (your mailbox); an agent step with only those reads, nothing when none has something |
+| Evening | at 21:00, or 30 minutes before quiet hours that start earlier (`[evening-at]`, `late = 2h`; `/evening HH:MM` writes it at another time) | one message about tomorrow, a line each only when it has something: the first event and when to leave (the calendar), the weather (search and a town), the car, bills due tomorrow (your mailbox); an agent step with only those reads, nothing when none has something; with nothing to read yet, no model call (`/setup car`, `/setup calendar`, `/setup mail mine` or a town write it again with what they connect) |
 
 ## What they never do
 
@@ -79,14 +79,18 @@ your devices and times, shows each file, and writes it only when you tap
   door and window.
 - `rules`: what `/setup home` and `/setup car` add (reading needs no
   question; your own requests switch what home.ini and car.ini allow, and
-  nothing else: those files are what bound the allow lines), and what three
+  nothing else: those files are what bound the allow lines), and what four
   routines need (goodnight's agent step may use `home_set`; arriving's one
   exact call; the morning summary may read the calendar with calmcp's
-  `cal_agenda`, never change it), and what `/setup calendar` adds (its
-  reads need no question).
+  `cal_agenda`, never change it; the evening message, with your mailbox
+  on, lists only your bills due tomorrow), and what `/setup calendar` adds
+  (its reads need no question).
   None of them pairs an `ask` or `deny` for part of a tool with an `allow`
   for all of it: the gate matches a call's JSON as written, so another key
-  order or a space would slip past the narrower line. To keep a device or a
+  order or a space would slip past the narrower line. The evening's lines
+  go the other way: one exact call allowed, an `ask` for the rest of the
+  tool (a call written another way is asked, never let through), and the
+  butler's own mailbox denied. To keep a device or a
   command asked, leave it out of home.ini's or car.ini's `allow`, or mark it
   `guarded = yes` (`/setup home ask NAME`).
 - `mcp.ini`: the `[home]`, `[car]` and `[calendar]` sections `/setup home`,

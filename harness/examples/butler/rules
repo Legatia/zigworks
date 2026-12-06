@@ -46,6 +46,16 @@ allow mcp home/home_set {"action":"temperature","device":"<thermostat>","value":
 allow mcp calendar/cal_agenda *
 [all]
 
+# the evening message: of the mail, only the bills due tomorrow in your
+# own mailbox (the gate gets a call's input with its keys sorted and no
+# spaces); another mail_list is asked, so with nobody there it isn't
+# made, and the butler's own mailbox (mail from others) never
+[workflow:evening/read]
+deny mcp mail/mail_list *"mailbox":"butler"*
+allow mcp mail/mail_list {"due_in_days":1,"mailbox":"mine"}
+ask mcp mail/mail_list *
+[all]
+
 # the calendar: reading it needs no question; its changes (cal_create,
 # cal_move, cal_cancel, cal_reply) are money tools in mcp.ini, asked every
 # time, and calmcp's file says in which calendars they may be made
