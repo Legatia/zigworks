@@ -13,9 +13,12 @@ model turns. With headsight it is one command that blocks, and the model does
 nothing until there is something to look at.
 
 macOS 14 or later on Apple Silicon: the screen, windows and the camera, with
-text recognition. Linux (x86_64, arm64): the camera only, so far. Zig standard
-library, libc and, on the Mac, Apple's frameworks (ScreenCaptureKit,
-AVFoundation, Vision, ImageIO); one binary.
+text recognition. Linux (x86_64, arm64): the screen and windows on X11, on
+sway and other wlroots Wayland compositors and on headdesk desktops, the
+camera, and text recognition through tesseract when it is installed. Not
+GNOME or KDE on Wayland (see Linux). Zig standard library, libc and, on the
+Mac, Apple's frameworks (ScreenCaptureKit, AVFoundation, Vision, ImageIO);
+one binary.
 
 ## Using it from an agent
 
@@ -70,6 +73,7 @@ convert crop pixels back to source pixels: source = origin + crop / scale.
 - Sources: the main display (default), `--window TEXT` (the frontmost window
   on the current desktop whose app name or title contains TEXT, including
   always-on-top windows; it is followed when it moves or is covered), `--source camera`, `--camera NAME`.
+  On Linux the display comes from the environment; see Linux.
 - Regions are `X,Y,W,H` in pixels of the source, origin top left. Every box
   headsight prints uses the same coordinates, so a box can be passed back as
   `--region`.
@@ -122,9 +126,41 @@ launchd have no app to hold the permission and get a message saying so.
 
 ## Linux
 
-On Linux headsight watches cameras (V4L2): `snap`, `wait --change`,
-`wait --still`, `diff` and references work as on the Mac. The screen, windows
-and text recognition need macOS for now, and say so.
+Every command works on Linux with the same output as on the Mac. The
+display is chosen from the environment, in this order:
+
+| variable | display | windows |
+|---|---|---|
+| `HEADSIGHT_DESK=NAME` | the headdesk desktop NAME (its control socket) | headdesk's windows, each captured alone |
+| `WAYLAND_DISPLAY` | a Wayland compositor with wlroots screencopy (sway, Hyprland, river, Wayfire, labwc): the first output | sway only, through its IPC (`SWAYSOCK`) |
+| `DISPLAY` | an X server on this machine (`:N`): the whole X screen | `_NET_CLIENT_LIST_STACKING`, or the top-level windows without a window manager |
+
+With none set, headsight says so. To watch through X on a desktop that has
+both, unset `WAYLAND_DISPLAY`.
+
+- **GNOME and KDE on Wayland are not supported.** They offer no screencopy;
+  capture there goes through the xdg-desktop-portal ScreenCast, which asks a
+  person to pick a screen and streams through PipeWire. headsight doesn't
+  use it yet and says so. It doesn't fall back to XWayland, which shows only
+  X11 apps. An X11 session of GNOME or KDE works through `DISPLAY`.
+- X11: the protocol is spoken over the local socket, with the
+  `MIT-MAGIC-COOKIE-1` from `$XAUTHORITY` or `~/.Xauthority`, and MIT-SHM
+  when the server has it. TCP displays (`host:0`, ssh's X forwarding) are
+  refused. Depth 24 or 32 only.
+- A window on X11 is the client window without the window manager's frame;
+  a window on sway is its rectangle of the output, without sway's title bar;
+  a window on headdesk is captured alone at full size. No title bar is left
+  out of `wait` and `diff` on Linux.
+- While waiting: X11 and headdesk are read at `--fps` (default 30; headdesk
+  only when its `hash` changes); Wayland frames come from the compositor only
+  when something changed.
+- Text: `text` and `wait --text` run `tesseract` (`sudo apt install
+  tesseract-ocr`; `HEADSIGHT_TESSERACT` names another program). The region is
+  scaled up 3 times (4 with `--accurate`) and inverted when it is dark. Lines
+  tesseract is less than 30% sure of are left out. Without tesseract these
+  commands say to install it.
+
+The camera (V4L2):
 
 - `--source camera` takes the first camera; `--camera NAME` matches the
   device's name (`v4l2-ctl --list-devices`) or takes a path like `/dev/video2`.
@@ -136,6 +172,12 @@ and text recognition need macOS for now, and say so.
   model sees is the same.
 - Tested on Ubuntu 24.04 (arm64) with the kernel's test camera (vivid) and
   v4l2loopback; not yet on a physical camera on a Raspberry Pi or Jetson.
+
+Tested on Ubuntu 24.04 (arm64, in a VM): X11 under Xvfb 21 with xterm and
+xlogo; Wayland under sway 1.9 headless (wlroots 0.17, pixman renderer) with
+foot; a headdesk desktop with its test client; tesseract 5.3.4. Not run: a
+real X11 desktop with a compositor, a HiDPI or multi-monitor setup, Wayland
+compositors other than sway, an x86_64 machine.
 
 ## Privacy
 
@@ -156,7 +198,13 @@ and text recognition need macOS for now, and say so.
 - Text recognition mixes up similar characters (`0`/`O`) like any OCR;
   `--accurate` is slower and better on small text.
 - It sees and reads; it doesn't click or type.
-- On Linux, the camera only (see Linux above). Other systems are not supported.
+- On Linux, not GNOME or KDE on Wayland (see Linux above). Other systems are
+  not supported.
+- On an X server without a compositor, the covered part of a window shows
+  what covers it: X keeps no hidden pixels. The part off screen is black.
+- On Wayland the screen source is the first output only.
+- tesseract is slower than Apple's recognition (0.1 to 1 s a read) and
+  weaker on small or styled text.
 
 ## Speed
 
@@ -170,6 +218,11 @@ On a MacBook Pro (Apple Silicon, built-in Retina display 3024x1964):
 | `text` on a window | 0.15 s |
 | watching the whole screen at 30 fps (measured with the prototype, same capture and comparison code) | about 5% of one core, 84 MB |
 | `snap --source camera` (includes warm-up) | about 1.9 s |
+
+On Linux (VM on the same Mac, ReleaseFast, 1920x1080): `snap` 0.05 s on X11
+(Xvfb), 0.01 s on sway; `wait` with nothing changing uses about 2% of one
+core on X11 at 30 fps and nothing measurable on sway; `text` on an xterm
+window 0.1 s.
 
 ## Evaluation
 
@@ -213,6 +266,7 @@ zig build                          # zig-out/bin/headsight
 zig build test                     # unit tests and CLI checks (no capture needed)
 scripts/live.sh                    # live check against a test window (needs Screen Recording)
 scripts/live-linux.sh              # Linux: live check against virtual cameras (v4l2loopback, ffmpeg)
+scripts/screen-linux.sh            # Linux: X11 (Xvfb), sway headless, headdesk, tesseract; part of zig build test
 ```
 
 ## License
