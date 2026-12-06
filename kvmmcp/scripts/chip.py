@@ -9,9 +9,12 @@ Then RECORD gets one line for everything it was sent:
 
   info                 it was asked what it is
   typed: hello         keys that give text on a US keyboard, one after another
-  key: ctrl+alt+t      any other press
+  key: ctrl+alt+t      any other press; the right Alt is named altgr
   move to 514,515      the absolute pointer, in the chip's 0 to 4095
   click at 514,515     a left press there (right click at, middle click at)
+  drag to 600,515      the pointer moved with a button held
+  release at 700,515   the button let go after it was dragged
+  shift+click at 1,2   a mouse line while modifiers are held alone
   move by -30,12       the relative pointer
   scroll -3            the wheel
   bad frame            a frame whose sum was wrong
@@ -65,6 +68,10 @@ def key_name(code):
 
 typed = []
 buttons = 0
+held = 0          # modifiers held with no other key
+held_used = False # whether a mouse line was written while they were held
+at = (0, 0)       # the absolute pointer
+dragged = False
 out = open(args.record, "a", encoding="ascii")
 
 
@@ -84,32 +91,64 @@ def signed(b):
     return b - 256 if b > 127 else b
 
 
+def mod_names(mods):
+    """The modifiers by name; the right Alt (AltGr) has its own."""
+    names = []
+    for bits, n in ((0x11, "ctrl"), (0x22, "shift"), (0x04, "alt"), (0x40, "altgr"), (0x88, "gui")):
+        if mods & bits:
+            names.append(n)
+    return names
+
+
+def prefix():
+    global held_used
+    if not held:
+        return ""
+    held_used = True
+    return "+".join(mod_names(held)) + "+"
+
+
 def take(cmd, data):
-    global buttons
+    global buttons, held, held_used, at, dragged
     if cmd == 0x01:
         flush()
         line("info")
     elif cmd == 0x02 and len(data) == 8:
-        mods, held = data[0], [k for k in data[2:] if k]
-        if not mods and not held:
+        mods, keys = data[0], [k for k in data[2:] if k]
+        if not keys:
+            if mods:
+                held, held_used = mods, False
+                return
+            if held and not held_used:
+                flush()
+                line("key: " + "+".join(mod_names(held)))
+            held = 0
             return
-        sides = (mods | (mods >> 4)) & 0x0F
-        if sides in (0, 2) and len(held) == 1:
-            c = char_of(held[0], sides == 2)
+        held = 0
+        if (mods & ~0x22) == 0 and len(keys) == 1:
+            c = char_of(keys[0], mods != 0)
             if c is not None:
                 typed.append(c)
                 return
         flush()
-        parts = [n for bit, n in ((1, "ctrl"), (2, "shift"), (4, "alt"), (8, "gui")) if sides & bit]
-        line("key: " + "+".join(parts + [key_name(k) for k in held]))
+        line("key: " + "+".join(mod_names(mods) + [key_name(k) for k in keys]))
     elif cmd == 0x04 and len(data) == 7 and data[0] == 0x02:
         flush()
         b, x, y = data[1], data[2] | data[3] << 8, data[4] | data[5] << 8
+        pre = prefix()
         if not b and not buttons:
-            line("move to %d,%d" % (x, y))
+            line("%smove to %d,%d" % (pre, x, y))
         elif b and not buttons:
             which = {1: "click", 2: "right click", 4: "middle click"}.get(b, "several buttons")
-            line("%s at %d,%d" % (which, x, y))
+            line("%s%s at %d,%d" % (pre, which, x, y))
+            dragged = False
+        elif b and (x, y) != at:
+            line("%sdrag to %d,%d" % (pre, x, y))
+            dragged = True
+        elif not b and dragged:
+            line("%srelease at %d,%d" % (pre, x, y))
+            dragged = False
+        at = (x, y)
         buttons = b
         if data[6]:
             line("scroll %d" % signed(data[6]))

@@ -184,4 +184,20 @@ counts characters, not bytes, against `max_type`.
 
 ## Built
 
-(filled in after the build)
+2026-12-06: all of the above. `src/layouts.zig`, `src/layout_tables.zig`
+(generated, 17 layouts, 95 to 333 characters each), `scripts/layouts.py`,
+`src/frame.zig`, PNG decoding in `src/image.zig`, `kvm_drag`, `mods`,
+`frame` on every acting tool, `kvmmcp layout`, `test-frame --count`.
+105 unit tests (one skipped) and 112 smoke checks pass on macOS; the smoke
+script's 112 also on Ubuntu 24.04 (arm64) in a VM, pty half included.
+
+Changed from the plan above, or found while building:
+
+- An age is given to a tenth of a second ("1.3 s old"), so a limit of 1 s
+  does not read "1 s old, and its file allows 1 s".
+- `--sim` had one stand-in for all machines: a port opened later took over
+  the record's machine name for earlier ones. Each machine now has its own.
+- The PNG decoder was checked against five PNGs that ffmpeg wrote (grey,
+  palette, RGB, RGBA, 16-bit RGB) and a decoder written in Python for it.
+- xkb's `si`, `hr` and `ba` differ in a few keys; the task said they are
+  the same, which holds for Windows. Three tables.
