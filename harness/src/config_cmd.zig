@@ -5,6 +5,7 @@
 const std = @import("std");
 const config = @import("config.zig");
 const core = @import("core.zig");
+const ini = @import("ini.zig");
 const mail = @import("mail.zig");
 
 const model = @import("model.zig");
@@ -166,7 +167,8 @@ fn apply(a: std.mem.Allocator, text: []const u8, k: Key, value_in: []const u8) !
 
 /// The section of a header line (`[provider  local]` → "provider local").
 fn headerSection(a: std.mem.Allocator, line: []const u8) !?[]const u8 {
-    const tl = std.mem.trim(u8, config.stripComment(line), " \t\r");
+    // a header after the file's BOM is one, as config.ini's reader reads it
+    const tl = std.mem.trim(u8, config.stripComment(ini.dropBom(line)), " \t\r");
     if (tl.len < 2 or tl[0] != '[' or tl[tl.len - 1] != ']') return null;
     var sec: std.ArrayList(u8) = .empty;
     var words = std.mem.tokenizeAny(u8, tl[1 .. tl.len - 1], " \t");
@@ -439,6 +441,12 @@ test "get_prints_the_value_in_use" {
     try t.expectEqualStrings("", (try getValue(x, "", parseKey(x, &.{"model.url"}).?)).value.?);
     try t.expectEqualStrings("config.ini has no setting model.colour", (try getValue(x, text, parseKey(x, &.{"model.colour"}).?)).refused.?);
     try t.expect((try getValue(x, "[chat]\nutc_offset = 5\n", parseKey(x, &.{"chat.telegram"}).?)).refused != null);
+    // a file that starts with a BOM: its first header is found, as harness reads it
+    const bommed = "\xEF\xBB\xBF[model]\nmodel = claude-opus\n";
+    try t.expectEqualStrings("claude-opus", (try getValue(x, bommed, parseKey(x, &.{"model.model"}).?)).value.?);
+    const set = try mail.setKey(x, bommed, "model", "max_tokens", "100");
+    try t.expectEqual(1, std.mem.count(u8, set, "[model]"));
+    try t.expect(std.mem.indexOf(u8, try mail.unsetKey(x, bommed, "model", "model"), "claude-opus") == null);
 }
 
 test "a_running_harness_needs_reload_or_restart" {

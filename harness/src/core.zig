@@ -1225,8 +1225,6 @@ pub const Core = struct {
     persona_arena: std.heap.ArenaAllocator = undefined,
     persona_old: std.ArrayList(std.heap.ArenaAllocator) = .empty,
     persona_mutex: Io.Mutex = .init,
-    /// What /reload says when persona.md fell back.
-    reload_buf: [4096]u8 = undefined,
 
     pub fn now(c: *const Core) i64 {
         return c.fixed_now orelse util.nowSeconds(c.io);
@@ -2021,7 +2019,8 @@ pub const Core = struct {
         const note = c.settingsNote();
         // what mcp.ini kept out or no longer reads, as start says it
         const mcp_note = mcpWarnNote(c.settings_arena.allocator(), c.mcp_warn);
-        if (note.len > 0 or moved.len > 0 or mcp_note.len > 0) return std.fmt.bufPrint(&c.reload_buf, "{s}{s}{s}{s}{s}{s}{s}", .{ said, if (moved.len > 0) " " else "", moved, if (note.len > 0) " " else "", note, if (mcp_note.len > 0) " " else "", mcp_note }) catch said;
+        // in the settings' arena: the notes can be long, and none is dropped
+        if (note.len > 0 or moved.len > 0 or mcp_note.len > 0) return std.fmt.allocPrint(c.settings_arena.allocator(), "{s}{s}{s}{s}{s}{s}{s}", .{ said, if (moved.len > 0) " " else "", moved, if (note.len > 0) " " else "", note, if (mcp_note.len > 0) " " else "", mcp_note }) catch said;
         return said;
     }
 
@@ -21176,15 +21175,24 @@ pub fn parseProblem(a: std.mem.Allocator, name: []const u8, text: []const u8, co
     for (0..n) |_| line = it.next() orelse "";
     // what the parser says of that line (the lines up to it are fine)
     _ = scratch.reset(.retain_capacity);
-    const why: ?[]const u8 = if (parseFn(scratch.allocator(), text[0 .. it.index orelse text.len])) |_| null else |e| rules.reason(e) orelse mcp.configReason(e) orelse folders_mod.reason(e) orelse environments_mod.reason(e) orelse config.reason(e) orelse
+    const why: ?[]const u8 = if (parseFn(scratch.allocator(), text[0 .. it.index orelse text.len])) |_| null else |e| rules.reason(e) orelse mcp.configReason(e) orelse folders_mod.reason(e) orelse environments_mod.reason(e) orelse config.reason(e) orelse logins.reason(e) orelse
         // config.ini's line: what its setting takes
         if (comptime @TypeOf(parseFn) == @TypeOf(config.parse)) config.lineWhy(text, n) else null;
     var shown = std.mem.trim(u8, line, " \t\r");
-    // a header's value is never said back: it may be a token
-    if (std.mem.startsWith(u8, shown, "header")) if (std.mem.indexOfScalar(u8, shown, '=')) |eq| if (std.mem.trim(u8, shown["header".len..eq], " \t").len == 0) {
-        const colon = std.mem.indexOfScalarPos(u8, shown, eq, ':') orelse eq;
-        shown = try std.fmt.allocPrint(a, "{s} …", .{shown[0 .. colon + 1]});
-    };
+    // a value that can hold a secret is never said back: a header's past
+    // its name, an env's past its name, a token's, key's or password's
+    // whole; nor a line whose key is no plain word (a pasted credential)
+    if (std.mem.indexOfScalar(u8, shown, '=')) |eq| {
+        const key = std.mem.trim(u8, shown[0..eq], " \t");
+        const keep: ?usize = if (std.mem.eql(u8, key, "header"))
+            (std.mem.indexOfScalarPos(u8, shown, eq, ':') orelse eq)
+        else if (std.mem.eql(u8, key, "env"))
+            (std.mem.indexOfScalarPos(u8, shown, eq + 1, '=') orelse eq)
+        else if (ini_mod.secretKey(key)) eq else null;
+        if (keep) |k| {
+            shown = try std.fmt.allocPrint(a, "{s} …", .{shown[0 .. k + 1]});
+        } else if (!ini_mod.sayable(key, false)) shown = "…";
+    }
     return try std.fmt.allocPrint(a, "{s} line {d} has an error: {s}{s}{s}{s}", .{ name, n, util.cut(shown, 80), if (why != null) " (" else "", why orelse "", if (why != null) ")" else "" });
 }
 
@@ -21333,6 +21341,10 @@ test "a_section_is_removed_as_it_is_read" {
     try t.expectEqual(3, (try logins.parse(a, text)).len);
     try t.expectEqualStrings("[a]\nsite = a.example\n[c]\nsite = c.example\n", try removeSection(a, text, "bot"));
     try t.expectError(error.NotFound, removeSection(a, text, "nobody"));
+    // a header after the file's BOM is found, as logins.parse finds it
+    const bommed = "\xEF\xBB\xBF[bot]\nsite = a.example\n[c]\nsite = c.example\n";
+    try t.expectEqual(2, (try logins.parse(a, bommed)).len);
+    try t.expectEqualStrings("[c]\nsite = c.example\n", try removeSection(a, bommed, "bot"));
 }
 
 /// How long a message that did not get through waits before it is sent
@@ -45462,10 +45474,10 @@ test "a_settings_line_harness_doesnt_read_is_skipped_and_said_once" {
     try t.expectEqualStrings(cfg_note, f.core.settingsNote());
     try t.expectEqualStrings("Settings reloaded. " ++ cfg_note, try f.core.reload());
     // logins.ini's and persona.md's keys too, each said once
-    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.logins, .data = "[bot]\nsite = example.com\npassword = x\n", .flags = .{ .permissions = util.private_file } });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.logins, .data = "[bot]\nsite = example.com\nnote = x\n", .flags = .{ .permissions = util.private_file } });
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.persona, .data = "---\npersonality: plain\ncolour: red\n---\n", .flags = .{ .permissions = util.private_file } });
     const r = try f.core.reload();
-    try t.expectEqualStrings("Settings reloaded. persona.md: colour (line 3) is not a key harness reads (personality, name, address and language); it is skipped. " ++ cfg_note ++ " logins.ini: [bot] password (line 3) is not a key harness reads (a login takes site and username); it is skipped.", r);
+    try t.expectEqualStrings("Settings reloaded. persona.md: colour (line 3) is not a key harness reads (personality, name, address and language); it is skipped. " ++ cfg_note ++ " logins.ini: [bot] note (line 3) is not a key harness reads (a login takes site and username); it is skipped.", r);
     try t.expectEqual(1, f.core.login_list.len);
     try t.expectEqualStrings("plain", f.core.persona.p.personality);
     // a restart says the same
@@ -45476,6 +45488,15 @@ test "a_settings_line_harness_doesnt_read_is_skipped_and_said_once" {
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.fmt.allocPrint(f.e.arena.allocator(), "{s}[limits]\nturn_seconds = soon\n", .{old_cfg}) });
     try expectHas(try f.core.reload(), "nothing changed: config.ini line 10 has an error: turn_seconds = soon ([limits] turn_seconds takes a whole number)");
     try t.expectEqual(7, f.core.cfg.limits.steps_per_turn);
+    // where conversations go is never guessed: a misspelt [model] key stops the file
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.fmt.allocPrint(f.e.arena.allocator(), "{s}[model]\nprivat_model = local:x\n", .{old_cfg}) });
+    try expectHas(try f.core.reload(), "nothing changed: config.ini line 10 has an error: privat_model = local:x (did you mean [model] private_model?)");
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = old_cfg });
+    // a password in logins.ini is refused, and never said back
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.logins, .data = "[bot]\nsite = example.com\npassword = hunter2\n", .flags = .{ .permissions = util.private_file } });
+    const pw = try f.core.reload();
+    try expectHas(pw, "logins.ini line 3 has an error: password = … (a login's password or code is stored with harness login add NAME --site SITE, never in logins.ini)");
+    try t.expect(std.mem.indexOf(u8, pw, "hunter2") == null);
 }
 
 test "a_reload_says_what_mcp_ini_kept_out" {

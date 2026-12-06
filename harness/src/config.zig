@@ -550,7 +550,11 @@ pub fn lineWhy(text: []const u8, n: usize) ?[]const u8 {
             .header => |h| if (h.line >= n) return null,
             .entry => |e| {
                 if (e.line > n) return null;
-                if (e.line == n) return keyWhy(e.section, e.key);
+                if (e.line != n) continue;
+                if (keyWhy(e.section, e.key)) |why| return why;
+                // a key that stops the file though harness doesn't read it
+                if (plainSection(e.section) or !knownSection(e.section)) return refusedKey(e.section, e.key);
+                return null;
             },
         }
     }
@@ -633,6 +637,92 @@ fn plainKey(section: []const u8, key: []const u8) bool {
     return false;
 }
 
+/// `word` in lower case without `_` and `-`, for comparing names; null
+/// when it is longer than `buf`.
+fn squash(buf: []u8, word: []const u8) ?[]const u8 {
+    var n: usize = 0;
+    for (word) |c| {
+        if (c == '_' or c == '-') continue;
+        if (n == buf.len) return null;
+        buf[n] = std.ascii.toLower(c);
+        n += 1;
+    }
+    return buf[0..n];
+}
+
+/// Whether `typed` is a near miss of `name`: the same but for case, `_`
+/// and `-`, or one letter added, dropped or changed, or two side by side
+/// swapped.
+fn nearMiss(typed: []const u8, name: []const u8) bool {
+    var b1: [64]u8 = undefined;
+    var b2: [64]u8 = undefined;
+    const x = squash(&b1, typed) orelse return false;
+    const y = squash(&b2, name) orelse return false;
+    if (x.len == 0) return false;
+    if (std.mem.eql(u8, x, y)) return true;
+    if (x.len == y.len) {
+        var i: usize = 0;
+        while (x[i] == y[i]) i += 1;
+        if (std.mem.eql(u8, x[i + 1 ..], y[i + 1 ..])) return true;
+        return i + 1 < x.len and x[i] == y[i + 1] and x[i + 1] == y[i] and std.mem.eql(u8, x[i + 2 ..], y[i + 2 ..]);
+    }
+    const long, const short = if (x.len > y.len) .{ x, y } else .{ y, x };
+    if (long.len != short.len + 1) return false;
+    var i: usize = 0;
+    while (i < short.len and long[i] == short[i]) i += 1;
+    return std.mem.eql(u8, long[i + 1 ..], short[i..]);
+}
+
+/// "did you mean [butler] escalate?" when `key` is a near miss of a key
+/// plain section `section` takes; null otherwise.
+fn nearKey(section: []const u8, key: []const u8) ?[]const u8 {
+    inline for (@typeInfo(Config).@"struct".field_names, @typeInfo(Config).@"struct".field_types) |sname, ST| {
+        if (comptime @typeInfo(ST) == .@"struct") if (std.mem.eql(u8, section, sname)) {
+            inline for (@typeInfo(ST).@"struct".field_names) |fname| if (nearMiss(key, fname)) return comptime "did you mean [" ++ sname ++ "] " ++ fname ++ "?";
+            return null;
+        };
+    }
+    return null;
+}
+
+/// "did you mean [model]?" when `section` is a near miss of a plain
+/// section (`[Model]`, `[modle]`) and `key` is one of its keys or a near
+/// miss of one; null otherwise.
+fn nearSection(section: []const u8, key: []const u8) ?[]const u8 {
+    inline for (@typeInfo(Config).@"struct".field_names, @typeInfo(Config).@"struct".field_types) |sname, ST| {
+        if (comptime @typeInfo(ST) == .@"struct") if (nearMiss(section, sname)) {
+            inline for (@typeInfo(ST).@"struct".field_names) |fname| if (nearMiss(key, fname)) return comptime "did you mean [" ++ sname ++ "]?";
+        };
+    }
+    return null;
+}
+
+/// "[model] takes provider, url, …": the keys of [model].
+const model_takes = blk: {
+    const names = @typeInfo(Config.Model).@"struct".field_names;
+    var list: []const u8 = "[model] takes ";
+    for (names, 0..) |f, i| list = list ++ (if (i == 0) "" else if (i + 1 == names.len) " and " else ", ") ++ f;
+    break :blk list;
+};
+
+/// "[model] provider is read only under [model]" for a key of [model];
+/// null for another.
+fn modelOnly(key: []const u8) ?[]const u8 {
+    inline for (@typeInfo(Config.Model).@"struct".field_names) |fname| if (std.mem.eql(u8, key, fname)) return comptime "[model] " ++ fname ++ " is read only under [model]";
+    return null;
+}
+
+/// Why a key harness doesn't read stops config.ini rather than being
+/// skipped; null when it is skipped. Where conversations go is never
+/// guessed ([model]'s keys are read only under [model], and a key [model]
+/// doesn't take is a typo of one), and a near miss of a setting is a typo
+/// of it ([butler] escalte, [desk] ehco, [Butler]).
+fn refusedKey(section: []const u8, key: []const u8) ?[]const u8 {
+    if (std.mem.eql(u8, section, "model")) return nearKey(section, key) orelse model_takes;
+    if (plainSection(section)) return nearKey(section, key) orelse modelOnly(key);
+    return nearSection(section, key) orelse modelOnly(key);
+}
+
 /// Whether a section of config.ini is one harness reads: a plain one, a
 /// `[worker NAME]`, `[provider NAME]` or `[client NAME]`, or one of
 /// before (read past and said as no longer used).
@@ -654,7 +744,8 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
     var unknown: std.ArrayList(Unknown) = .empty;
     for (try ini.headers(arena, text, .{})) |h| {
         if (knownSection(h.section)) continue;
-        const name = try std.fmt.allocPrint(arena, "[{s}]", .{h.section});
+        // a name that is no plain word (a pasted credential) is not said back
+        const name = if (ini.sayable(h.section, true)) try std.fmt.allocPrint(arena, "[{s}]", .{h.section}) else "a [section] line";
         for (unknown.items) |u| {
             if (std.mem.eql(u8, u.name, name)) break;
         } else try unknown.append(arena, .{ .name = name, .line = h.line });
@@ -692,15 +783,21 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
         }
         // a section harness doesn't read: named once above, at its header
         if (!plainSection(l.section)) {
+            // a key of [model] or of a misspelt header ([Model]): never skipped
+            if (refusedKey(l.section, l.key) != null) return error.BadConfig;
             // a key before any section
-            if (l.section.len == 0) try unknown.append(arena, .{ .name = l.key, .line = l.n });
+            if (l.section.len == 0) try unknown.append(arena, .{ .name = if (ini.sayable(l.key, false)) l.key else "a line", .line = l.n });
+            continue;
+        }
+        if (!plainKey(l.section, l.key)) {
+            // a key [model] doesn't take, or a near miss of a setting: never skipped
+            if (refusedKey(l.section, l.key) != null) return error.BadConfig;
+            // a key that is no plain word (a pasted credential) is not said back
+            const said = if (ini.sayable(l.key, false)) try std.fmt.allocPrint(arena, "[{s}] {s}", .{ l.section, l.key }) else try std.fmt.allocPrint(arena, "a line under [{s}]", .{l.section});
+            try unknown.append(arena, .{ .name = said, .line = l.n });
             continue;
         }
         const name = try std.fmt.allocPrint(arena, "[{s}] {s}", .{ l.section, l.key });
-        if (!plainKey(l.section, l.key)) {
-            try unknown.append(arena, .{ .name = name, .line = l.n });
-            continue;
-        }
         // set again: the last line counts, all are named
         for (set_at.items) |*s| {
             if (!std.mem.eql(u8, s.name, name)) continue;
@@ -1886,6 +1983,43 @@ test "config_names_unknown_sections_and_keys_and_rejects_bad_values" {
     try t.expectEqualStrings("[desk] theme takes system, bright or dark", lineWhy("[desk]\ntheme = pink\n", 2).?);
     try t.expectEqualStrings("not a [section] or key = value line", lineWhy("[model]\njust words", 2).?);
     try t.expect(lineWhy("[limits]\nsteps = 3\n", 1) == null);
+    // where conversations go is never guessed: a key [model] doesn't take,
+    // a [model] key under another section or none, and a misspelt [model]
+    // stop the file (a skipped one would send them to another provider)
+    for ([_][]const u8{
+        "[model]\nprivat_model = local:x\n",
+        "[model]\nprovider = local\ncolour = red\n",
+        "[Model]\nprovider = local\n",
+        "[modle]\nprivate_model = local:x\n",
+        "[llm]\nprovider = local\n",
+        "private_model = local:x\n[limits]\nsteps_per_turn = 3\n",
+        "[limits]\nprivate_model = local:x\n",
+    }) |text| try t.expectError(error.BadConfig, parse(a, text));
+    try t.expectEqualStrings("did you mean [model] private_model?", lineWhy("[model]\nprivat_model = local:x\n", 2).?);
+    try t.expectEqualStrings("[model] takes provider, url, model, memory_model, worker_model, private_model, key and max_tokens", lineWhy("[model]\ncolour = red\n", 2).?);
+    try t.expectEqualStrings("did you mean [model]?", lineWhy("[Model]\nprovider = local\n", 2).?);
+    try t.expectEqualStrings("[model] private_model is read only under [model]", lineWhy("[limits]\nprivate_model = local:x\n", 2).?);
+    try t.expectEqualStrings("[model] provider is read only under [model]", lineWhy("provider = local\n", 1).?);
+    // a near miss of a setting is a typo of it: refused, and said
+    for ([_][]const u8{
+        "[butler]\nescalte = 5m anna\n",
+        "[proxy]\nlisen = off\n",
+        "[voice_agent]\nlisen = off\n",
+        "[desk]\nehco = off\n",
+        "[apps]\nonn = off\n",
+        "[chat]\nTelegram = off\n",
+        "[Butler]\nescalate = 5m anna\n",
+        "[desks]\necho = off\n",
+    }) |text| try t.expectError(error.BadConfig, parse(a, text));
+    try t.expectEqualStrings("did you mean [butler] escalate?", lineWhy("[butler]\nescalte = 5m anna\n", 2).?);
+    try t.expectEqualStrings("did you mean [desk]?", lineWhy("[desks]\necho = off\n", 2).?);
+    // what is no near miss is still skipped
+    _ = try parse(a, "[nope]\nx = 1\n");
+    _ = try parse(a, "[media]\nheight = 3\n[proxy]\nport = 1\n[chat]\nutc_auto = 1\n");
+    // a name that is no plain word (a pasted credential) is not said back
+    const pasted = unknownNote(a, &(try parse(a, "[limits]\nAuthorization: Basic dXNlcjpwYXNzd29yZA==\n[Bearer dXNlcjpw==]\n")));
+    try t.expect(std.mem.indexOf(u8, pasted, "dXNl") == null);
+    try t.expectEqualStrings("config.ini: a line under [limits] (line 2) and a [section] line (line 3) are not settings harness reads; they are skipped.", pasted);
     // comments and quotes as before: quotes stay for the value's reader,
     // and a comment after a space ends a value (mcp.ini reads so too)
     const w = try parse(a, "[worker w]\r\ncommand = \"C:/Program Files/w.exe\" acp ; ours\r\n[model]\r\nurl = https://gw.example/#part # mine\r\n");

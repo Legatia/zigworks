@@ -10,6 +10,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const evening = @import("evening.zig");
+const ini = @import("ini.zig");
 const Io = std.Io;
 
 /// A character: what harness ships, or a file of the owner's.
@@ -243,7 +244,12 @@ pub fn parseOpts(a: std.mem.Allocator, text: []const u8, drop_big_body: bool) Er
         } else if (std.mem.eql(u8, key, "language")) {
             if (!none and !languageOk(value)) return error.BadLanguage;
             p.language = if (none) "" else value;
-        } else try skipped.append(a, try std.fmt.allocPrint(a, "{s} (line {d})", .{ key, kv.line }));
+        } else if (ini.sayable(key, false)) {
+            try skipped.append(a, try std.fmt.allocPrint(a, "{s} (line {d})", .{ key, kv.line }));
+        } else {
+            // a key that is no plain word (a pasted credential) is not said back
+            try skipped.append(a, try std.fmt.allocPrint(a, "a line (line {d})", .{kv.line}));
+        }
     }
     p.skipped = skipped.items;
     if (f.body.len > max_body) {
@@ -498,6 +504,9 @@ test "persona_bad_lines_are_refused" {
     try t.expectEqualStrings("Warm.", colour.body);
     try t.expectEqual(1, colour.skipped.len);
     try t.expectEqualStrings("colour (line 3)", colour.skipped[0]);
+    // a key that is no plain word is not said back (it may be a pasted credential)
+    const pasted = try parse(a, "---\nBearer dXNlcjpwYXNzd29yZA: x\n---\n");
+    try t.expectEqualStrings("a line (line 2)", pasted.skipped[0]);
     try t.expectError(error.TooBig, parse(a, over_body));
     // exactly 4 KB of words is fine; over it, dropped when asked
     _ = try parse(a, &full_body);

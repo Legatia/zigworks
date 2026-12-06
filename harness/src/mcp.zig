@@ -1815,6 +1815,10 @@ test "bad_mcp_ini_sections_name_their_line" {
         .{ "[ok]\nurl = http://127.0.0.1:9/mcp\n[a]\nurl = http://mcp.example.com/mcp\n", "mcp.ini line 4 has an error: url = http://mcp.example.com/mcp (url is https, or http only to this machine" },
         // a header harness sets itself
         .{ "[a]\nurl = https://mcp.example.com/mcp\nheader = X-Toolsets: issues\nheader = Authorization: Bearer sk-live-4417aa\n", "mcp.ini line 4 has an error: header = Authorization: … (harness sets this header itself" },
+        // a pasted token, not a stored secret's name: never said back
+        .{ "[a]\nurl = https://mcp.example.com/mcp\ntoken = sk-live-4417aa_AbC\n", "mcp.ini line 3 has an error: token = … (token = the name of a stored secret" },
+        // a program's variable with its value pasted in
+        .{ "[a]\ncommand = x\nenv = api-key=sk-live-4417aa\n", "mcp.ini line 3 has an error: env = api-key= …" },
     }) |c| {
         const why = (try parseProblem(a, "mcp.ini", c[0], parseConfig)) orelse return error.TestUnexpectedResult;
         if (!std.mem.startsWith(u8, why, c[1])) std.debug.print("said: {s}\n", .{why});

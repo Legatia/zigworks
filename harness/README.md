@@ -477,9 +477,13 @@ and in `/reload`'s answer; the rest loads:
   take, and a key set again further down (the last line counts). A value
   that doesn't read still stops the file, named with its line and what
   the setting takes. `harness config set` refuses a key that isn't there.
-- `logins.ini`: a key other than `site` and `username`.
+- `logins.ini`: a key other than `site` and `username` (but a password's
+  or code's, see below).
 - `persona.md`: a key other than `personality`, `name`, `address` and
   `language`.
+
+A name that isn't a plain word (a pasted credential, say) is not said
+back: the note says "a line" and its number.
 
 Where a skipped line could leave something open, harness keeps refusing:
 
@@ -491,6 +495,16 @@ Where a skipped line could leave something open, harness keeps refusing:
   fall back to a looser default).
 - `config.ini`'s `[worker NAME]`, `[client NAME]` and `[provider NAME]`:
   a key they don't take.
+- `config.ini`'s `[model]`: a key it doesn't take, and a `[model]` key
+  anywhere else (under a misspelt `[Model]`, another section or no
+  section). A misspelt `private_model` or `[Model]` would send
+  conversations to another provider.
+- `config.ini`: a near miss of a setting (`[butler] escalte`, `[desk]
+  ehco`, `[proxy] lisen`, `[Butler]`): one letter added, dropped, changed
+  or two swapped, or another case, `_` or `-`. The error says which
+  setting was meant.
+- `logins.ini`: a password, code, token or secret key. It is stored with
+  `harness login add NAME --site SITE`, never in the file.
 - `mcp.ini`: a key a section doesn't take keeps that server out (a
   misspelt `money` would make a paying tool look ordinary); the others
   start, and `/reload` names it.

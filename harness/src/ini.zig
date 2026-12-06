@@ -62,6 +62,12 @@ pub const Diag = struct { line: usize = 0, why: []const u8 = "" };
 
 const bom = "\xEF\xBB\xBF";
 
+/// `text` without the BOM it may start with: the reader drops it, and so
+/// does whatever looks for a header on a file's first line.
+pub fn dropBom(text: []const u8) []const u8 {
+    return if (std.mem.startsWith(u8, text, bom)) text[bom.len..] else text;
+}
+
 /// The lines of a text, one header or key line at a time; blank lines
 /// and comments are passed over. After error.BadIni, `line` and `problem`
 /// say where and why, and `next` goes on with the line after it.
@@ -78,8 +84,7 @@ pub const Reader = struct {
     before: []const u8 = "",
 
     pub fn init(text: []const u8, opts: Options) Reader {
-        const body = if (std.mem.startsWith(u8, text, bom)) text[bom.len..] else text;
-        return .{ .rest = std.mem.splitScalar(u8, body, '\n'), .comments = opts.comments };
+        return .{ .rest = std.mem.splitScalar(u8, dropBom(text), '\n'), .comments = opts.comments };
     }
 
     /// The next header or key line; null at the end.
@@ -91,9 +96,17 @@ pub const Reader = struct {
             const line = std.mem.trim(u8, uncomment(r.raw, r.comments), " \t\r");
             if (line.len == 0) continue;
             if (line[0] == '[') {
-                if (line[line.len - 1] != ']' or line.len < 2) return r.fail(.unclosed);
+                // the keys under a header that doesn't read are no section's
+                // a reader asks for (none starts with `[`), never the one before
+                if (line[line.len - 1] != ']' or line.len < 2) {
+                    r.section = line;
+                    return r.fail(.unclosed);
+                }
                 const section = std.mem.trim(u8, line[1 .. line.len - 1], " \t");
-                if (section.len == 0) return r.fail(.unnamed);
+                if (section.len == 0) {
+                    r.section = line;
+                    return r.fail(.unnamed);
+                }
                 r.section = section;
                 return .{ .header = .{ .section = section, .line = r.line } };
             }
@@ -169,10 +182,31 @@ fn uncomment(raw: []const u8, comments: Comments) []const u8 {
 /// The section a line starts, as the reader reads it (comment dropped,
 /// name trimmed); null when it is no header.
 pub fn sectionOf(raw: []const u8, opts: Options) ?[]const u8 {
-    const line = std.mem.trim(u8, uncomment(raw, opts.comments), " \t\r");
+    // the file's first line may start with a BOM, which the reader drops
+    const line = std.mem.trim(u8, uncomment(dropBom(raw), opts.comments), " \t\r");
     if (line.len < 2 or line[0] != '[' or line[line.len - 1] != ']') return null;
     const section = std.mem.trim(u8, line[1 .. line.len - 1], " \t");
     return if (section.len == 0) null else section;
+}
+
+/// Whether a key or section name can be said back in a note: 1 to 40 of
+/// A-Z, a-z, 0-9, `_`, `-` and `.` (and inner spaces when `spaces`). A
+/// line whose only `=` ends a pasted credential has it as its key.
+pub fn sayable(word: []const u8, spaces: bool) bool {
+    if (word.len == 0 or word.len > 40) return false;
+    for (word) |c| if (!(std.ascii.isAlphanumeric(c) or c == '_' or c == '-' or c == '.' or (spaces and c == ' '))) return false;
+    return true;
+}
+
+/// Whether a key names a place for a secret (`token`, `password`,
+/// `api_key`, …), in any case: its value is never said back.
+pub fn secretKey(key: []const u8) bool {
+    var buf: [64]u8 = undefined;
+    if (key.len > buf.len) return false;
+    const k = std.ascii.lowerString(&buf, key);
+    for ([_][]const u8{ "key", "token", "secret", "password", "pass", "passwd", "otp", "totp" }) |w| if (std.mem.eql(u8, k, w)) return true;
+    for ([_][]const u8{ "_key", "_token", "_secret", "_password", "-key", "-token", "-secret", "-password" }) |w| if (std.mem.endsWith(u8, k, w)) return true;
+    return false;
 }
 
 /// "WORD NAME" → NAME as written (`[worker grok]`); null for another word
@@ -267,6 +301,27 @@ test "ini_names_the_line_that_does_not_read_and_why" {
     try t.expectEqual(2, r.line);
     try t.expectEqualStrings("v", (try r.next()).?.entry.value);
     try t.expect((try r.next()) == null);
+    // the keys under a header that doesn't read are not the section's before
+    for ([_][]const u8{ "[a]\nk = 1\n[b] x\nk = 2\n", "[a]\nk = 1\n[b\nk = 2\n", "[a]\nk = 1\n[]\nk = 2\n" }) |text| {
+        var rb: Reader = .init(text, .{});
+        try t.expect((try rb.next()).? == .header);
+        try t.expectEqualStrings("a", (try rb.next()).?.entry.section);
+        try t.expectError(error.BadIni, rb.next());
+        const after = (try rb.next()).?.entry;
+        try t.expectEqualStrings("2", after.value);
+        try t.expect(after.section.len > 0 and after.section[0] == '[');
+    }
+}
+
+test "ini_names_what_can_be_said_back" {
+    try t.expect(sayable("private_model", false) and sayable("worker grok", true) and sayable("a.b-c", false));
+    try t.expect(!sayable("worker grok", false) and !sayable("", false) and !sayable("Authorization: Basic dXNlcjpwYXNzd29yZA", false));
+    try t.expect(sayable("a234567890123456789012345678901234567890", false));
+    try t.expect(!sayable("a2345678901234567890123456789012345678901", false));
+    try t.expect(secretKey("token") and secretKey("Password") and secretKey("client_secret") and secretKey("api_key") and secretKey("TOTP"));
+    try t.expect(!secretKey("max_tokens") and !secretKey("site") and !secretKey("passkeys"));
+    // a header after the file's BOM is found as the reader finds it
+    try t.expectEqualStrings("model", sectionOf("\xEF\xBB\xBF[model]", .{}).?);
 }
 
 test "ini_reader_keeps_the_line_before_a_header" {

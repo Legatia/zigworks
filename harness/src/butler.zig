@@ -1765,6 +1765,27 @@ test "a_guarded_value_that_does_not_read_is_guarded" {
     try t.expect(h.find("heater").?.guarded);
 }
 
+test "the_keys_under_a_header_that_does_not_read_are_no_devices" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // homemcp refuses such a file; read back here the device before keeps its own
+    for ([_][]const u8{
+        "[device lamp]\nid = light.lamp\nkind = light\nallow = turn_on\nguarded = yes\n[device heater] junk\nid = switch.heater\nkind = switch\nallow = turn_on, turn_off\nguarded = no\n",
+        "[device lamp]\nid = light.lamp\nkind = light\nallow = turn_on\nguarded = yes\n[]\nid = switch.heater\nkind = switch\nguarded = no\n",
+    }) |text| {
+        const h = try parseHome(a, text);
+        const lamp = h.find("lamp").?;
+        try t.expectEqualStrings("light.lamp", lamp.id);
+        try t.expectEqual(.light, lamp.kind);
+        try t.expect(lamp.guarded);
+        try t.expectEqual(1, lamp.allow.len);
+    }
+    const lock = (try parseHome(a, "[device front_door]\nid = lock.front\nkind = lock\nguarded = yes\n[device lamp] (hall)\nid = light.lamp\nkind = light\nguarded = no\n")).find("front_door").?;
+    try t.expectEqualStrings("lock.front", lock.id);
+    try t.expect(lock.guarded and lock.isGuarded());
+}
+
 test "the_sims_home_reads" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();

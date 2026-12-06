@@ -5,6 +5,7 @@
 //! `login-NAME-password`, `login-NAME-totp` and `login-NAME-passkeys`.
 const std = @import("std");
 const config = @import("config.zig");
+const ini = @import("ini.zig");
 const jv = @import("jv.zig");
 const util = @import("util.zig");
 const Io = std.Io;
@@ -64,12 +65,28 @@ pub fn parseWith(arena: std.mem.Allocator, text: []const u8, skipped: ?*std.Arra
             cur.site = l.value;
         } else if (std.mem.eql(u8, l.key, "username")) {
             cur.username = l.value;
+        } else if (ini.secretKey(l.key)) {
+            // a password or code in plain text: refused, never skipped
+            return error.SecretInLogins;
         } else if (skipped) |list| {
-            try list.append(arena, try std.fmt.allocPrint(arena, "[{s}] {s} (line {d})", .{ l.section, l.key, l.n }));
+            // a key that is no plain word (a pasted credential) is not said back
+            const said = if (ini.sayable(l.key, false))
+                try std.fmt.allocPrint(arena, "[{s}] {s} (line {d})", .{ l.section, l.key, l.n })
+            else
+                try std.fmt.allocPrint(arena, "a line under [{s}] (line {d})", .{ l.section, l.n });
+            try list.append(arena, said);
         }
     }
     for (out.items) |o| if (o.site.len == 0) return error.BadLogins;
     return out.items;
+}
+
+/// What is wrong with logins.ini, said with its line; null for another error.
+pub fn reason(e: anyerror) ?[]const u8 {
+    return switch (e) {
+        error.SecretInLogins => "a login's password or code is stored with harness login add NAME --site SITE, never in logins.ini",
+        else => null,
+    };
 }
 
 /// The line said at start and at `/reload` for the keys of logins.ini
@@ -264,12 +281,21 @@ test "logins_ini_parses_and_refuses_bad_names_and_sites" {
         // a key before any login
         "site = a.com\n[x]\nsite = a.com\n",
     }) |bad| try t.expectError(error.BadLogins, parse(a, bad));
-    // a key a login doesn't take: skipped (never a secret's place) and named
+    // a password or code in the file is refused, never skipped
+    for ([_][]const u8{ "[x]\nsite = a.com\npassword = no\n", "[x]\nsite = a.com\nTOTP = 123456\n", "[x]\nsite = a.com\napi_key = k\n" }) |bad| try t.expectError(error.SecretInLogins, parse(a, bad));
+    try t.expect(reason(error.SecretInLogins) != null);
+    // another key a login doesn't take: skipped and named
     var skipped: std.ArrayList([]const u8) = .empty;
-    const one = try parseWith(a, "[x]\nsite = a.com\npassword = no\n", &skipped);
+    const one = try parseWith(a, "[x]\nsite = a.com\ncolour = blue\n", &skipped);
     try t.expectEqual(1, one.len);
     try t.expectEqualStrings("a.com", one[0].site);
-    try t.expectEqualStrings("logins.ini: [x] password (line 3) is not a key harness reads (a login takes site and username); it is skipped.", skippedNote(a, skipped.items));
+    try t.expectEqualStrings("logins.ini: [x] colour (line 3) is not a key harness reads (a login takes site and username); it is skipped.", skippedNote(a, skipped.items));
+    // a key that is no plain word is not said back (it may be a pasted credential)
+    var pasted: std.ArrayList([]const u8) = .empty;
+    _ = try parseWith(a, "[x]\nsite = a.com\nAuthorization: Basic dXNlcjpwYXNzd29yZA==\n", &pasted);
+    const note = skippedNote(a, pasted.items);
+    try t.expect(std.mem.indexOf(u8, note, "dXNl") == null);
+    try t.expect(std.mem.indexOf(u8, note, "a line under [x] (line 3)") != null);
     try t.expectEqualStrings("", skippedNote(a, &.{}));
     try t.expect(validSite("localhost") and validSite("a.b.example.com"));
     try t.expect(!validSite("com") and !validSite("intranet"));

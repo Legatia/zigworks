@@ -385,7 +385,8 @@ pub fn setKey(a: Allocator, text: []const u8, section: []const u8, key: []const 
     var head: ?usize = null;
     var last_in: usize = 0;
     for (lines.items, 0..) |l, i| {
-        const tl = std.mem.trim(u8, l, " \t");
+        // a header after the file's BOM is one, as the reader reads it
+        const tl = std.mem.trim(u8, ini.dropBom(l), " \t");
         if (tl.len > 0 and tl[0] == '[') {
             in = std.mem.eql(u8, std.mem.trim(u8, tl[1 .. std.mem.indexOfScalar(u8, tl, ']') orelse tl.len], " \t"), section);
             if (in) {
@@ -422,7 +423,7 @@ pub fn unsetKey(a: Allocator, text: []const u8, section: []const u8, key: []cons
     var in = false;
     while (it.next()) |raw| {
         const l = std.mem.trimEnd(u8, raw, "\r");
-        const tl = std.mem.trim(u8, l, " \t");
+        const tl = std.mem.trim(u8, ini.dropBom(l), " \t");
         if (tl.len > 0 and tl[0] == '[') {
             in = std.mem.eql(u8, std.mem.trim(u8, tl[1 .. std.mem.indexOfScalar(u8, tl, ']') orelse tl.len], " \t"), section);
         } else if (in and tl.len > 0 and tl[0] != ';' and tl[0] != '#') {
