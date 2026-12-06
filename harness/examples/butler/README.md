@@ -67,6 +67,11 @@ your devices and times, shows each file, and writes it only when you tap
   `<valve>`, `<night temp>`, `<goodnight at>` and the like are filled from
   your home file and quiet hours; `#if lock` … `#end` blocks stay or go with
   what your home has.
+- `workflows/medicine.wf`: no routine of setup's. `/med add NAME at
+  08:00, 20:00` fills it in for each medication as `workflows/med-N.wf`
+  (the name only in its first line and its reminder's text) and writes a
+  `[med-N-HHMM]` schedule per time into `triggers.ini` (harness's README:
+  Health, habits and the evening).
 - `triggers.ini`: a section per routine; `[leak-<leak>]`, `[smoke-<smoke>]`
   and `[door-<door>]` are written once for each leak sensor, smoke alarm,
   door and window.

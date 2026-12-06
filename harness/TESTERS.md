@@ -187,10 +187,11 @@ notes):
   Write "the boiler was serviced today" when it was. `/upkeep` lists them.
 - **Day 13, health.** `/med add Vitamin D at` a time a minute from now:
   the reminder comes with **Taken**; leave it, and half an hour later it
-  comes once more. Tap Taken (or reply "taken"): both say when. With Anna
-  in, `/med tell Vitamin D anna`: an hour after a reminder nobody tapped,
-  she reads the time, never the medicine. `/bedtime 23:30`: your first
-  message after it gets one gentle line, once a night.
+  comes once more. Tap Taken (or reply "taken"): both say when. It is a
+  workflow `/med` wrote: `/meds` lists it, `/workflow med-1` shows it.
+  With Anna in, `/med tell Vitamin D anna`: an hour after a reminder
+  nobody tapped, she reads the time, never the medicine. `/bedtime
+  23:30`: your first message after it gets one gentle line, once a night.
 - **Day 14, the evening.** Turn on the evening (`/setup routines` offers
   it, or `/evening 21:00`); `/evening now` tries it: tomorrow's first
   event and when to leave, the weather, the car, a bill due tomorrow, what

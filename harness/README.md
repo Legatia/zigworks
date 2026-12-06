@@ -437,7 +437,7 @@ copy carries them. With `HARNESS_STORE=DIR` they are files in DIR.
 | `log/actions.jsonl` | the action log |
 | `secrets/` | Linux: the stored secrets, a file each |
 | `state/people/` | the people you deal with, a file each (`NAME.txt`, see People); what of them was said, in `state/people-told` |
-| `state/meds`, `state/bedtime`, `state/habits`, `state/evening` | medication reminders (the schedule, today's and yesterday's reminders), the night bedtime's line was said, the week's look at your habits and its suggestions, the evening last said (see Health, habits and the evening) |
+| `state/meds.migrated`, `state/bedtime`, `state/habits`, `state/evening` | the medication reminders of before, kept once they became workflows (`workflows/med-N.wf`), the night bedtime's line was said, the week's look at your habits and its suggestions, the evening last said (see Health, habits and the evening) |
 | `state/` | grants, seen feed items, owner, the conversations (`conversations`), what waits for you (`inbox`), speech's calls waiting for you (`room-asks`), quiet hours' switch (`quiet`), status, lock, `upgrades/` (what a first start after an upgrade did), the log's key, `store-id`, files the agent wrote since you last allowed a command, and who wrote them (`written`), `mcp/NAME` (each MCP server's own folder), `agents/NAME/versions/` (each definition's earlier files), `triggers/NAME/` (each trigger's state, seen items and queue), `env/NAME` (each environment's own: a sandbox's home and, on macOS, its temp; a remote's key), `workflows/NAME/` (each workflow's instances, `N/`, its starts waiting in line, earlier files in `versions/`, a removed file as `removed.wf`), `workflows/day.json` (today's agent steps), `mail/` (the butler's mail already handled, others' mail for the day's line) |
 
 On macOS and Linux, `config.ini`, `rules`, `logins.ini`, `mcp.ini`,
@@ -2398,28 +2398,71 @@ Butler:  Boiler service done today; next due 23 Nov 2027.
 /med add Metformin at 08:00, 20:00
 ```
 
-At each time a line in your chat with the bot, "Time for Metformin
-(08:00)." with [Taken]; not taken 30 minutes later, once more, "Still to
-take: Metformin (08:00)."; tap **Taken** (or reply "taken" to either) and
-both say "Metformin (08:00): taken at 08:05." They ring at their minute,
-in quiet hours too: you set that minute. A time already
-past when you set it starts the next day; one harness couldn't send
-within 3 hours (it wasn't running) is skipped.
+Each medication is a workflow harness writes for you:
+`workflows/med-1.wf` (numbered, never named after the medicine), filled in
+from `examples/butler/workflows/medicine.wf`, and a schedule per time in
+`triggers.ini`:
+
+```ini
+; added by /med 2026-12-06: med-1 at 08:00
+[med-1-0800]
+at = 08:00
+late = 3h
+start = workflow med-1 08:00
+```
+
+Both are read as harness reads them before anything is written, then
+applied at once (no `/reload`). At each time the workflow's remind step
+(Workflows, Reminders) puts "Time for Metformin (08:00)." in your chat
+with the bot, with [Taken]; not taken 30 minutes later, the same line
+once more; tap **Taken** (or reply "taken" to either) and both say
+"Taken, 08:05". They ring at their minute, in quiet hours too (`ring
+yes`): you set that minute. Not taken in 12 hours, the reminder closes
+("No answer in time."). A time already past when you set it starts the
+next day; one harness couldn't start within 3 hours (it wasn't running)
+is skipped that day.
 
 - `/med tell Metformin anna` (asked for per medication): not taken an hour
   after its reminder, Anna (Household, above) reads in her own chat "The
-  owner hasn't marked the 08:00 medicine as taken; the reminder went an
-  hour ago." (the time, never the medicine's name), and you read "I told
-  Anna that Metformin (08:00) isn't marked as taken."; a tap afterwards
-  tells her it was taken. `/med tell Metformin off` stops it.
-- `/meds` lists them with today's taken or not; `/med rm NAME`; `/med add`
-  again with the same name sets other times. Members can't use them.
-- **What is kept:** `state/meds`, the schedule (names, times, who hears)
-  and the reminders of today and yesterday (their time, whether taken, the
-  messages they went in); older ones are dropped. The log never names a
-  medication: `/med`'s line keeps its first word ("add (withheld)"), and the
-  reminders are `med` lines (kind `chat`: `reminded`, `again`, `told`,
-  `taken`, with the time). No health data from devices is read.
+  owner hasn't marked a medicine as taken. (The reminder went at 08:00.)"
+  (a fixed line and the time, never the medicine's name), and you read "I
+  told Anna that the 08:00 reminder isn't marked done."; a tap afterwards
+  tells her "It's marked done now (the 08:00 reminder)." `/med tell
+  Metformin off` stops it.
+- `/meds` lists them from the first line `/med` writes in each file ("#
+  added by /med 2026-12-06: Metformin at 08:00 and 20:00; tell anna"):
+  "Metformin: 08:00, 20:00. Anna hears if one isn't taken in an hour." A
+  file changed by hand is listed as "med-3: changed by hand (/workflow
+  med-3)." `/med rm NAME` removes its workflow as `/workflow rm` does (a
+  reminder still open is withdrawn) and its schedules; `/med add` again
+  with the same name sets other times, keeping its number and who hears.
+  Each time `/med` writes a file again, the text it replaces is kept in
+  `state/workflows/med-N/versions/` (the last 10), and a reply says so
+  when that text had been changed by hand. `/trigger rm med-1-0800` is
+  refused: a schedule a workflow starts from goes with that workflow
+  (`/med add` with other times, or `/med rm`). At most 20. Members can't
+  use them; the `household` tool's `meds_add` and `meds_remove` are asked
+  every time, whatever the rules.
+- **What is kept:** the workflow and its `triggers.ini` sections, each
+  reminder's instance in `state/workflows/med-N/`, and its inbox item. The
+  log never names a medication: `/med`'s line keeps its first word ("add
+  (withheld)"), the `med` lines (kind `config`) carry a count, the workflow
+  and its schedules are `med-N`, and `private yes` keeps the reminder's text
+  out of the log and the journal (the inbox keeps it only while the
+  reminder is open). A message of yours that names one is logged as any
+  message is, with the `household` tool's answer to it. No health data
+  from devices is read.
+- **From before.** Earlier versions kept medications in `state/meds` and
+  reminded by code of their own. At the first start of `harness run` after
+  the update, each is written as `/med add` would (its member kept), a
+  reminder that already went today is not sent again at its time, the
+  file is kept as `state/meds.migrated`, and main hears once, naming no
+  medicine: "Your 2 medication reminders are workflows now (/meds lists
+  them). A reminder sent before this update no longer answers its Taken
+  button; one not yet taken comes once more." That one comes right away,
+  if it went less than 12 hours ago, with a Taken that works; its repeat
+  and its member's message count from then. If the move fails, harness
+  says why, keeps `state/meds`, and tries again at the next start.
 
 **Bedtime** (off until set): `/bedtime 23:30` (or `[butler] bedtime =
 23:30`; `/bedtime off`). From then until quiet hours end (06:00 without
@@ -5130,7 +5173,8 @@ only after a 3% move. A section's keys give its kind:
 - **Commands.** `/triggers` lists them; `/trigger NAME` shows one with
   harness's reading; `/trigger add` with the section on the next lines
   adds one of yours (not asked); `/trigger rm|pause|resume|run|test NAME`.
-  Shorter ways to the same: `/tasks`, `/task add NAME | every 15m |
+  `rm` refuses a section a workflow's `start` line names: take it out of
+  that line, or remove the workflow, first. Shorter ways to the same: `/tasks`, `/task add NAME | every 15m |
   instruction` (or `at 07:00`), `/task rm|resume NAME` for schedules;
   `/brief [NAME]` (one now), `/topics`, `/topic add NAME | feed URL |
   search: words` and `/topic rm NAME` for briefs. These apply at once;
@@ -5296,7 +5340,8 @@ otherwise), `goto STEP` and `end`.
   `private` on another step; an `again` or `tell` time at or past its
   `timeout` (12 hours unless it says); a `timeout` at or past
   the workflow's `limits days` (past them the instance fails, never
-  missed); `retry` on it.
+  missed); `retry` on it. `/med add` writes one for each medicine (Health,
+  habits and the evening).
 
 - **Values.** Each step leaves `{STEP}`, `{STEP.ok}`, after a failure
   `{STEP.error}`, and an agent step `{STEP.skipped}`; every instance has

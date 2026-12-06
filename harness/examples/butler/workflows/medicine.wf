@@ -1,0 +1,17 @@
+# added by /med <date>: <name> at <times>; tell <member or nobody>
+workflow med-<n>
+about A medication reminder at <times>, with Taken.
+start owner, <schedules>
+tag no
+limits steps 3, days 1, at-once 8
+
+step take
+remind Time for <name> ({input}).
+button Taken
+private yes
+ring yes
+again 30m
+#if tell
+tell 1h <member>: The owner hasn't marked a medicine as taken.
+#end
+timeout 12h

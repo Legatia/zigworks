@@ -3,6 +3,9 @@
 pub const triggers_ini = @embedFile("triggers.ini");
 pub const rules = @embedFile("rules");
 pub const mcp_ini = @embedFile("mcp.ini");
+/// A medication reminder's workflow, filled in by `/med add` (meds.zig)
+/// for each medication as `workflows/med-N.wf`: no routine of setup's.
+pub const medicine = @embedFile("workflows/medicine.wf");
 
 /// Each routine's workflow, by its name.
 pub const workflows = [_]struct { name: []const u8, text: []const u8 }{

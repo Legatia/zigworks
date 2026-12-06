@@ -87,8 +87,9 @@ pub const Tool = enum {
     errand,
     /// The household's lists, upkeep, medication reminders, parcels and
     /// away mode (housetool.zig): `ACTION [LIST or what it names]`. Reads
-    /// and the owner's changes are allowed; a medicine's change asks;
-    /// after outside text a change asks.
+    /// and the owner's changes are allowed; a medicine's change (it writes
+    /// a workflow and its schedules) asks every time; after outside text a
+    /// change asks.
     household,
     /// A household member's own reminders (reminders.zig): `add`, `list`,
     /// `remove N`. Offered only in members' runs.
@@ -112,6 +113,8 @@ pub const Tool = enum {
             .agent_save, .app_save, .env_save => true,
             .trigger => std.mem.eql(u8, firstWord(arg), "add"),
             .workflow => std.mem.eql(u8, firstWord(arg), "save"),
+            // a medicine's reminder writes a workflow and its schedules
+            .household => oneOf(firstWord(arg), &.{ "meds_add", "meds_remove" }),
             else => false,
         };
     }
@@ -156,7 +159,8 @@ fn defaultFor(tool: Tool, arg: []const u8, ctx: Ctx) rules.Action {
         .workflow => if (oneOf(firstWord(arg), &.{ "check", "list", "show" })) .allow else .ask,
         // main's own plain helper (agent.zig checked it)
         .agent_save => if (ctx.own_helper) .allow else .ask,
-        // a medicine's reminders are set by the owner, asked
+        // a medicine's reminders are set by the owner, asked (meds_add and
+        // meds_remove every time, as setup calls)
         .household => if (std.mem.startsWith(u8, arg, "meds_") and !housetool.isRead(firstWord(arg))) .ask else .allow,
         else => tool.default(),
     };
@@ -2104,9 +2108,10 @@ test "the_household_tool_for_the_owner" {
         try t.expectEqual(.allow, f.act(.household, arg, .{}));
         try t.expectEqual(.allow, f.act(.household, arg, .{ .scheduled = true }));
     }
-    // a medicine's reminders are asked
+    // a medicine's reminders are asked, every time
     try t.expectEqual(.ask, f.act(.household, "meds_add", .{}));
     try t.expectEqual(.ask, f.act(.household, "meds_remove", .{}));
+    try t.expect(!f.gate.decide(a, .household, "meds_add", 1000, .{}).allow_day);
     // after outside text: a change asks, a read doesn't; unattended, refused
     const d = f.gate.decide(a, .household, "list_add shopping", 1000, .{ .outside = true });
     try t.expectEqual(.ask, d.action);
@@ -2118,6 +2123,34 @@ test "the_household_tool_for_the_owner" {
     try t.expect(!f.gate.memberOffers(.household, .{ .by = "room:kitchen" }));
     // the reminder tool is a member's own: speech has none
     try t.expect(!f.gate.memberOffers(.reminder, .{ .by = "room:kitchen" }));
+}
+
+test "household_meds_add_is_asked_every_time_whatever_the_rules" {
+    // a medicine's reminder writes workflows/med-N.wf and its schedules:
+    // a setup call, like a workflow save
+    var f: Fixture = undefined;
+    try f.init("allow household *\nallow household meds_add\n[agent:main]\nallow household meds_*\n");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.grants.add(.household, "meds_add", 5000);
+    try f.grants.add(.household, "meds_remove", 5000);
+    for ([_][]const u8{ "meds_add", "meds_remove" }) |arg| {
+        const d = f.gate.decide(a, .household, arg, 1000, .{ .who = .{ .agent = "main" } });
+        try t.expectEqual(.ask, d.action);
+        try t.expectEqualStrings("asked every time: it changes what runs without you watching", d.why);
+        try t.expect(!d.allow_day);
+        try t.expect(d.always == null);
+        // nobody to ask: refused
+        try t.expectEqual(.deny, f.act(.household, arg, .{ .scheduled = true }));
+    }
+    // a deny still wins; the reads and the lists stay as the rules say
+    f.gate.rules = try rules.parse(a, "deny household meds_add\nallow household *\n");
+    try t.expectEqual(.deny, f.act(.household, "meds_add", .{}));
+    try t.expectEqual(.ask, f.act(.household, "meds_remove", .{}));
+    try t.expectEqual(.allow, f.act(.household, "meds_show", .{}));
+    try t.expectEqual(.allow, f.act(.household, "list_add shopping", .{}));
+    // a member never: not a member's action at all
+    try t.expectEqual(.deny, f.act(.household, "meds_add", .{ .who = .{ .by = "member:anna" } }));
 }
 
 test "people_is_never_for_members_or_rooms" {

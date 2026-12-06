@@ -1444,7 +1444,8 @@ pub const rules_example =
     \\# through); fetch and browse read unasked, but once the run read outside
     \\# text an address with a path or query asks; money tools are asked every
     \\# time, whatever the rules; household asks for a medicine's reminders
-    \\# (meds_add, meds_remove); the others are allowed.
+    \\# every time, whatever the rules (meds_add, meds_remove: they write a
+    \\# workflow and its schedules); the others are allowed.
     \\# send (a post) to a conversation others read is asked every time
     \\# unless an allow rule names it (allow send family).
     \\# agent_save (a new agent definition, or a change to the agent's own),

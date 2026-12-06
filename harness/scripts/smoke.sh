@@ -622,11 +622,23 @@ say "/workflow start hello the plan"
 check "a workflow's approve waits in the inbox, its state on disk" 'wait_asked $((before + 1)) && last_question | grep -qF "[hello#1] Go ahead with the plan?" && wait_for "$HARNESS_HOME/state/workflows/hello/1/state" "\"status\":\"waiting\"" 5'
 kill "$RPID" 2>/dev/null
 wait "$RPID" 2>/dev/null
+# a medication reminder as harness of before kept it, at a time half a day
+# away (never due while this runs): a workflow from the next start on
+mh=$(date +%H)
+mh=${mh#0}
+MT=$(printf '%02d:00' $(((mh + 12) % 24)))
+MS=$(printf '%s' "$MT" | tr -d :)
+printf '{"med":"Vitamin D","times":["%s"],"tell":"","from":0}\n' "$MT" >"$HARNESS_HOME/state/meds"
 "$H" run >"$T/run3.out" 2>&1 &
 RPID=$!
 wait_for "$T/run3.out" "running on" 5
 press approve
 check "after a restart the press arrives and the instance ends done" 'wait_for "$OUT" "[hello#1] went ahead with the plan" 15 && wait_for "$HARNESS_HOME/state/workflows/hello/1/state" "\"status\":\"done\"" 5'
+check "old medication reminders become workflows at the first start, the file kept" 'wait_for "$OUT" "Your medication reminder is a workflow now (/meds lists it)." 10 && [ -f "$HARNESS_HOME/state/meds.migrated" ] && [ ! -e "$HARNESS_HOME/state/meds" ] && grep -qF "remind Time for Vitamin D ({input})." "$HARNESS_HOME/workflows/med-1.wf" && grep -qxF "[med-1-$MS]" "$HARNESS_HOME/triggers.ini" && grep -qxF "late = 3h" "$HARNESS_HOME/triggers.ini"'
+say "/med add Metformin at $MT"
+check "/med add writes a medicine's workflow and a schedule per time" 'wait_for "$OUT" "Metformin: a reminder at $MT, each with Taken." 10 && grep -qxF "workflow med-2" "$HARNESS_HOME/workflows/med-2.wf" && grep -qxF "start = workflow med-2 $MT" "$HARNESS_HOME/triggers.ini"'
+say "/meds"
+check "/meds lists them, and the log names no medicine" 'wait_for "$OUT" "Vitamin D: $MT." 10 && wait_for "$OUT" "Metformin: $MT." 5 && ! grep -qiE "metformin|vitamin" "$HARNESS_HOME/log/actions.jsonl"'
 before=$(asked)
 say "/workflow start tablets 08:00"
 check "a remind step shows its text alone with its one button, and waits" 'wait_asked $((before + 1)) && last_question | grep -qF "\"text\":\"Time for your tablets (08:00).\"" && last_question | grep -qF "\"inline_keyboard\":[[{\"text\":\"Taken\",\"callback_data\":\"i" && wait_for "$HARNESS_HOME/state/workflows/tablets/1/state" "\"phase\":\"remind\"" 5'

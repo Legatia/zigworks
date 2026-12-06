@@ -1190,9 +1190,12 @@ pub const Core = struct {
     errand_book: errands_mod.Store,
     /// When the tick next looks at them.
     errand_look: std.atomic.Value(i64) = .init(0),
-    /// Medication reminders: the schedule and today's reminders
-    /// (state/meds; see Meds).
-    meds: meds_mod.Store,
+    /// Medication reminders are workflows (see Meds): one /med change at
+    /// a time; bedtime's night is written under it too.
+    meds_mutex: Io.Mutex,
+    /// state/meds of before was looked at to move it (once a process:
+    /// a move that failed is tried again at the next start).
+    meds_moved: bool,
     /// Habits: the week's look and what was suggested (state/habits; see
     /// Habits), and whether a look is going, on a thread of its own.
     habits: habits_mod.State,
@@ -1490,9 +1493,8 @@ pub const Core = struct {
         c.diary.load() catch |e| c.log.write(.config, false, .{ .event = "diary not read", .why = @errorName(e) }) catch {};
         c.errands = try Errands.init(gpa, io, c.paths.state, c.paths_arena.allocator());
         c.errand_book = .init(io, try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "errand-records" }));
-        c.meds = .init(gpa, io, try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "meds" }));
-        errdefer c.meds.deinit();
-        c.meds.load() catch |e| c.log.write(.config, false, .{ .event = "meds not read", .why = @errorName(e) }) catch {};
+        c.meds_mutex = .init;
+        c.meds_moved = false;
         c.habits = .init(gpa, io, try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "habits" }));
         errdefer c.habits.deinit();
         c.habits.load() catch |e| c.log.write(.config, false, .{ .event = "habits not read", .why = @errorName(e) }) catch {};
@@ -1637,7 +1639,6 @@ pub const Core = struct {
         c.group_posts.deinit(c.gpa);
         c.diary.deinit();
         c.errands.deinit();
-        c.meds.deinit();
         c.habits.deinit();
         c.away.deinit();
         c.defs.deinit();
@@ -2579,8 +2580,6 @@ pub const Core = struct {
         const is_command = std.mem.startsWith(u8, std.mem.trim(u8, text, " \t\r\n"), "/");
         // a reply to an urgent alert: the owner is on it
         if (m.reply_to != 0) Emergency.touched(c, m.chat, m.reply_to, "reply");
-        // a reply to a medication reminder saying it was taken
-        if (m.reply_to != 0 and !is_command and Meds.reply(c, m.chat, m.reply_to, text)) return;
         if (m.reply_to != 0 and !is_command and c.replyAnswer(conv, m.chat, m.reply_to, text)) return;
         return c.handleTextIn(conv, text);
     }
@@ -4412,8 +4411,8 @@ pub const Core = struct {
     fn ownerPress(c: *Core, chat: i64, thread: i64, message_id: i64, data: []const u8, text: []const u8) void {
         if (data.len > 0 and data[0] == 'e') return Emergency.pressBy(c, 0, true, chat, message_id, data);
         Emergency.touched(c, chat, message_id, "button");
-        // a medication reminder's [Taken]
-        if (data.len > 0 and data[0] == 'm') return Meds.press(c, chat, thread, message_id, data);
+        // a medication reminder's [Taken] of before (`m…`) answers nothing
+        // now: it falls through to "out of date"
         if (data.len > 0 and data[0] == 'r') {
             if (!c.quickPress(message_id, data)) c.tellOutOfDate(chat, thread, message_id);
             return;
@@ -7894,8 +7893,8 @@ pub const Core = struct {
         Errands.due(c, now_s);
         // a whole errand's wait is over, or its day has passed
         c.errandsDue(now_s);
-        // medication reminders at their minute (Meds)
-        Meds.due(c, now_s);
+        // state/meds of before becomes medication workflows, once (Meds)
+        if (c.poller_on) Meds.moveOld(c);
         // members' own reminders at their minute
         MemberReminders.due(c, now_s);
         // trips: the calendar's and travel mail's, their lines
@@ -9746,6 +9745,13 @@ pub const Core = struct {
         const tr = for (list) |x| {
             if (std.mem.eql(u8, x.name, name)) break x;
         } else return try std.fmt.allocPrint(a, "No trigger called {s} in triggers.ini.", .{name});
+        // a workflow that starts from it would no longer read, nor would
+        // harness start (even a one-day schedule that has run stays then)
+        if (try c.workflowStartingFrom(a, name)) |wf| {
+            if (meds_mod.numberOf(try std.fmt.allocPrint(a, "{s}.wf", .{wf})) != null)
+                return try std.fmt.allocPrint(a, "{s} is a time of a medication reminder ({s}). /med add NAME at the times you want sets its times again; /med rm NAME removes it.", .{ name, wf });
+            return try std.fmt.allocPrint(a, "Workflow {s} starts from {s}. Take it out of its start line, or /workflow rm {s}, first.", .{ wf, name, wf });
+        }
         const new = try withoutLines(a, text, tr.first, tr.last);
         try util.writeReplace(c.io, c.paths.triggers, new);
         if (try c.applyTriggers(a, new)) |why| {
@@ -9759,6 +9765,18 @@ pub const Core = struct {
             (try c.trigDir(a, name)).remove();
         }
         c.log.write(.trigger, false, .{ .name = name, .event = "removed", .by = by }) catch {};
+        return null;
+    }
+
+    /// The loaded workflow whose start line names trigger or schedule
+    /// `name` (in `a`); null: none does.
+    fn workflowStartingFrom(c: *Core, a: std.mem.Allocator, name: []const u8) !?[]const u8 {
+        c.settings_mutex.lockUncancelable(c.io);
+        defer c.settings_mutex.unlock(c.io);
+        for (c.wf_defs) |w| for (w.start) |s| {
+            const from = if (std.mem.startsWith(u8, s, "schedule:")) s["schedule:".len..] else if (std.mem.startsWith(u8, s, "trigger:")) s["trigger:".len..] else continue;
+            if (std.mem.eql(u8, from, name)) return try a.dupe(u8, w.name);
+        };
         return null;
     }
 
@@ -36729,13 +36747,6 @@ test {
     _ = @import("meds.zig");
 }
 
-/// Medication reminders (Rulings 1–6 in
-/// docs/superpowers/plans/2026-11-23-habits.md): at each minute a
-/// reminder with [Taken] to main, ringing even in quiet hours; once more
-/// after 30 minutes; the member asked for told after an hour, by the time
-/// alone. The owner's tap or reply marks it taken. `state/meds` changes
-/// before anything is sent (a crash never says one twice); the log's
-/// `med` lines carry the time, never the name.
 /// A household member's own reminders (reminders.zig): kept in
 /// `state/member-reminders/NAME`, said in the conversation each was set
 /// from, under the errands' lock.
@@ -36841,231 +36852,305 @@ const MemberReminders = struct {
     }
 };
 
+/// Medication reminders (Rulings 1–6 in
+/// docs/superpowers/plans/2026-11-23-habits.md) are workflows: `/med`
+/// writes `workflows/med-N.wf` from examples/butler/workflows/medicine.wf
+/// and a `[med-N-HHMM]` schedule per time in triggers.ini (meds.zig), both
+/// read as harness reads them before anything is written, then applied at
+/// once. The remind step does the rest: [Taken] in main, once more after
+/// 30 minutes, ringing in quiet hours, the member asked for told after an
+/// hour by the time alone, its text kept out of the log. `/med` is the
+/// owner's alone; its log line keeps its first word, and the `med` lines
+/// carry counts, never a name.
 const Meds = struct {
-    const label = "Taken";
+    /// A med-N.wf of workflows/: its N, what its first line says (null:
+    /// no mark), and whether the file is as /med wrote it.
+    const Entry = struct { n: u32, mark: ?meds_mod.Mark, as_written: bool };
+
+    /// The medications workflows/ has, by N.
+    fn entries(c: *Core, a: std.mem.Allocator) ![]Entry {
+        var out: std.ArrayList(Entry) = .empty;
+        var d = Io.Dir.cwd().openDir(c.io, c.paths.workflows, .{ .iterate = true }) catch return out.items;
+        defer d.close(c.io);
+        var it = d.iterate();
+        while (it.next(c.io) catch null) |e| {
+            if (e.kind != .file) continue;
+            const n = meds_mod.numberOf(e.name) orelse continue;
+            const path = try std.fs.path.join(a, &.{ c.paths.workflows, e.name });
+            const text = Io.Dir.cwd().readFileAlloc(c.io, path, a, .limited(workflows.max_file + 1)) catch continue;
+            const mark = meds_mod.markOf(a, text);
+            try out.append(a, .{ .n = n, .mark = mark, .as_written = if (mark) |m| meds_mod.asWritten(a, n, m, text) else false });
+        }
+        std.mem.sort(Entry, out.items, {}, struct {
+            fn lt(_: void, x: Entry, y: Entry) bool {
+                return x.n < y.n;
+            }
+        }.lt);
+        return out.items;
+    }
+
+    /// The medication whose mark names `name` (any case).
+    fn find(list: []const Entry, name: []const u8) ?Entry {
+        for (list) |e| if (e.mark) |m| if (std.ascii.eqlIgnoreCase(m.name, name)) return e;
+        return null;
+    }
+
+    /// The first N from 1 that `taken` hasn't; null: all 20 are.
+    fn freeNumber(taken: []const u32) ?u32 {
+        var n: u32 = 1;
+        while (n <= meds_mod.max_meds) : (n += 1) {
+            if (std.mem.indexOfScalar(u32, taken, n) == null) return n;
+        }
+        return null;
+    }
 
     /// `/med …` and `/meds`.
     fn command(c: *Core, a: std.mem.Allocator, cmd: []const u8, rest: []const u8) ![]const u8 {
         const got = try meds_mod.parseCommand(a, cmd, rest);
-        const now_s = c.now();
-        const today = meds_mod.dayOf(now_s, c.cfg.chat.utc_offset);
-        switch (got) {
-            .usage => |u| return u,
-            .list => {
-                c.meds.mutex.lockUncancelable(c.io);
-                defer c.meds.mutex.unlock(c.io);
-                return meds_mod.listText(a, try c.meds.data.clone(a), today);
-            },
-            else => {},
-        }
-        // a member named must be one (checked before the lock)
+        if (got == .usage) return got.usage;
+        // a member named must be one
         if (got == .tell and got.tell.member.len > 0 and !c.isMember(got.tell.member))
             return std.fmt.allocPrint(a, "{s} isn't a member of your household (/members).", .{got.tell.member});
-        c.meds.mutex.lockUncancelable(c.io);
-        defer c.meds.mutex.unlock(c.io);
-        var d = try c.meds.data.clone(a);
-        var list: std.ArrayList(meds_mod.Med) = .empty;
-        try list.appendSlice(a, d.meds);
-        var said: []const u8 = "";
-        var what: []const u8 = "";
+        c.meds_mutex.lockUncancelable(c.io);
+        defer c.meds_mutex.unlock(c.io);
+        const list = try entries(c, a);
         switch (got) {
+            .usage => unreachable,
+            .list => return listText(a, list),
             .add => |x| {
-                const set: meds_mod.Med = .{ .name = x.name, .times = x.times, .from = now_s };
-                if (d.find(x.name)) |i| {
-                    list.items[i] = set;
-                    list.items[i].tell = d.meds[i].tell;
-                } else {
-                    if (list.items.len >= meds_mod.max_meds) return "At most 20 medications: /med rm NAME one first.";
-                    try list.append(a, set);
-                }
-                said = try std.fmt.allocPrint(a, "{s}: a reminder at {s}, each with {s}.", .{ x.name, try meds_mod.timesText(a, x.times), label });
-                what = "set";
+                // set again: its number and its member stay
+                const had = find(list, x.name);
+                const n = if (had) |e| e.n else blk: {
+                    var taken: std.ArrayList(u32) = .empty;
+                    for (list) |e| try taken.append(a, e.n);
+                    break :blk freeNumber(taken.items) orelse return "At most 20 medications: /med rm NAME one first.";
+                };
+                if (try write(c, a, n, x.name, x.times, if (had) |e| e.mark.?.tell else "", true)) |why| return why;
+                c.log.write(.config, false, .{ .event = "med", .what = "set", .medications = list.len + @intFromBool(had == null) }) catch {};
+                return std.fmt.allocPrint(a, "{s}: a reminder at {s}, each with Taken.{s}", .{ x.name, try meds_mod.timesText(a, x.times), try byHand(a, had) });
             },
             .rm => |name| {
-                const i = d.find(name) orelse return std.fmt.allocPrint(a, "No medication called {s}. /meds lists them.", .{name});
-                said = try std.fmt.allocPrint(a, "{s}: no more reminders.", .{d.meds[i].name});
-                _ = list.orderedRemove(i);
-                what = "removed";
+                const e = find(list, name) orelse return std.fmt.allocPrint(a, "No medication called {s}. /meds lists them.", .{name});
+                if (try remove(c, a, e.n)) |why| return why;
+                c.log.write(.config, false, .{ .event = "med", .what = "removed", .medications = list.len - 1 }) catch {};
+                return std.fmt.allocPrint(a, "{s}: no more reminders.", .{e.mark.?.name});
             },
             .tell => |x| {
-                const i = d.find(x.name) orelse return std.fmt.allocPrint(a, "No medication called {s}. /meds lists them.", .{x.name});
-                list.items[i].tell = x.member;
-                said = if (x.member.len == 0)
-                    try std.fmt.allocPrint(a, "{s}: no one else hears of it.", .{d.meds[i].name})
-                else
-                    try std.fmt.allocPrint(a, "If {s} isn't taken an hour after its reminder, {s} hears of it: the time, not the medicine's name.", .{ d.meds[i].name, Emergency.display(a, x.member) });
-                what = if (x.member.len == 0) "nobody told" else "member told";
+                const e = find(list, x.name) orelse return std.fmt.allocPrint(a, "No medication called {s}. /meds lists them.", .{x.name});
+                const m = e.mark.?;
+                if (try write(c, a, e.n, m.name, m.times, x.member, false)) |why| return why;
+                c.log.write(.config, false, .{ .event = "med", .what = if (x.member.len == 0) "nobody told" else "member told", .medications = list.len }) catch {};
+                if (x.member.len == 0) return std.fmt.allocPrint(a, "{s}: no one else hears of it.{s}", .{ m.name, try byHand(a, e) });
+                return std.fmt.allocPrint(a, "If {s} isn't taken an hour after its reminder, {s} hears of it: the time, not the medicine's name.{s}", .{ m.name, Emergency.display(a, x.member), try byHand(a, e) });
             },
-            else => unreachable,
         }
-        d.meds = list.items;
-        d = try meds_mod.pruned(a, d, today);
-        c.meds.put(d) catch |e| return std.fmt.allocPrint(a, "Not changed: state/meds could not be written ({s}).", .{@errorName(e)});
-        c.log.write(.config, false, .{ .event = "med", .what = what, .medications = d.meds.len }) catch {};
-        return said;
     }
 
-    /// From the tick: what is due now, each written before it is sent.
-    fn due(c: *Core, now_s: i64) void {
-        if (c.chan == null) return;
-        var arena: std.heap.ArenaAllocator = .init(c.gpa);
-        defer arena.deinit();
-        const a = arena.allocator();
-        const list = blk: {
-            c.meds.mutex.lockUncancelable(c.io);
-            defer c.meds.mutex.unlock(c.io);
-            if (c.meds.data.meds.len == 0) return;
-            break :blk meds_mod.due(a, c.meds.data.clone(a) catch return, now_s, c.cfg.chat.utc_offset) catch return;
-        };
-        for (list) |x| switch (x.kind) {
-            .remind, .again => remind(c, a, x, now_s),
-            .tell => tell(c, a, x, now_s),
-        };
+    /// What a reply adds when the file /med replaced had been changed by
+    /// hand: where that text is kept ("": it hadn't).
+    fn byHand(a: std.mem.Allocator, had: ?Entry) ![]const u8 {
+        const e = had orelse return "";
+        if (e.as_written) return "";
+        return std.fmt.allocPrint(a, " Its file had been changed by hand; that text is kept in state/workflows/med-{d}/versions/.", .{e.n});
     }
 
-    /// The reminder (or its second), with [Taken].
-    fn remind(c: *Core, a: std.mem.Allocator, x: meds_mod.Due, now_s: i64) void {
-        const first = x.kind == .remind;
-        // marked first: a crash never sends it twice
-        const token = blk: {
-            c.meds.mutex.lockUncancelable(c.io);
-            defer c.meds.mutex.unlock(c.io);
-            var d = c.meds.data.clone(a) catch return;
-            var tok: []const u8 = "";
-            if (first) {
-                if (d.slot(x.med, x.day, x.at) != null) return;
-                tok = a.dupe(u8, &c.newToken()) catch return;
-                var slots: std.ArrayList(meds_mod.Slot) = .empty;
-                slots.appendSlice(a, d.slots) catch return;
-                slots.append(a, .{ .med = x.med, .day = x.day, .at = x.at, .token = tok, .reminded = now_s }) catch return;
-                d.slots = slots.items;
-            } else {
-                const s = d.slot(x.med, x.day, x.at) orelse return;
-                if (s.again or s.taken) return;
-                s.again = true;
-                tok = s.token;
-            }
-            d = meds_mod.pruned(a, d, meds_mod.dayOf(now_s, c.cfg.chat.utc_offset)) catch return;
-            c.meds.put(d) catch |e| {
-                c.log.write(.chat, false, .{ .event = "med not written", .why = @errorName(e) }) catch {};
-                return;
-            };
-            break :blk tok;
-        };
-        var cb: [5]u8 = undefined;
-        const at = meds_mod.clock(&cb, x.at);
-        const text = (if (first) meds_mod.remindText(a, x.med, x.at) else meds_mod.againText(a, x.med, x.at)) catch return;
-        const sent = send(c, a, text, token);
-        c.log.write(.chat, false, .{ .event = "med", .what = if (first) "reminded" else "again", .at = at, .delivered = sent != null }) catch {};
-        const where = sent orelse return;
-        c.meds.mutex.lockUncancelable(c.io);
-        defer c.meds.mutex.unlock(c.io);
-        var d = c.meds.data.clone(a) catch return;
-        const s = d.byToken(token) orelse return;
-        s.chat = where.chat;
-        s.thread = where.thread;
-        if (first) s.msg = where.msg else s.msg2 = where.msg;
-        c.meds.put(d) catch {};
-    }
-
-    const Where = struct { chat: i64, thread: i64, msg: i64 };
-
-    /// `text` to main with [Taken]: where it went, or null.
-    fn send(c: *Core, a: std.mem.Allocator, text: []const u8, token: []const u8) ?Where {
-        const ch = c.chan orelse return null;
-        const r = c.placeOf(a, "main") catch return null;
-        const data = std.fmt.allocPrint(a, "m{s}:taken", .{token}) catch return null;
-        const msg = ch.buttons(ch.ctx, r.place, text, &.{.{ label, data }}) orelse return null;
-        c.touch("main");
-        return .{ .chat = r.place.chat, .thread = r.place.thread, .msg = msg };
-    }
-
-    /// Whether `now_s` is in quiet hours.
-    fn quietNow(c: *Core, now_s: i64) bool {
-        const hours = c.quiet.effective(c.cfg.butler.quiet) orelse return false;
-        return hours.inside(quiet_mod.minuteOf(now_s, c.cfg.chat.utc_offset));
-    }
-
-    /// The member asked for, an hour after a reminder not taken: the time
-    /// alone, in their own chat (without a sound in quiet hours); the
-    /// owner hears who was told.
-    fn tell(c: *Core, a: std.mem.Allocator, x: meds_mod.Due, now_s: i64) void {
-        {
-            c.meds.mutex.lockUncancelable(c.io);
-            defer c.meds.mutex.unlock(c.io);
-            var d = c.meds.data.clone(a) catch return;
-            const s = d.slot(x.med, x.day, x.at) orelse return;
-            if (s.told.len > 0 or s.taken) return;
-            s.told = x.tell;
-            c.meds.put(d) catch |e| {
-                c.log.write(.chat, false, .{ .event = "med not written", .why = @errorName(e) }) catch {};
-                return;
-            };
-        }
-        var cb: [5]u8 = undefined;
-        const at = meds_mod.clock(&cb, x.at);
-        const silent = quietNow(c, now_s);
-        const why = c.toMember(a, x.tell, meds_mod.memberText(a, x.at) catch return, silent);
-        c.log.write(.chat, false, .{ .event = "med", .what = "told", .at = at, .member = x.tell, .delivered = why == null, .why = why }) catch {};
-        const owner_line = if (why) |w|
-            std.fmt.allocPrint(a, "I couldn't tell {s} that {s} ({s}) isn't marked as taken: {s}.", .{ Emergency.display(a, x.tell), x.med, at, w }) catch return
+    /// `/meds`: a line for each, from its mark; a file changed by hand
+    /// says so.
+    fn listText(a: std.mem.Allocator, list: []const Entry) ![]const u8 {
+        if (list.len == 0) return "No medication reminders. /med add NAME at 08:00, 20:00 sets one, with Taken each time.";
+        var lines: std.ArrayList([]const u8) = .empty;
+        for (list) |e| try lines.append(a, if (e.mark != null and e.as_written)
+            try meds_mod.listLine(a, e.mark.?)
         else
-            meds_mod.ownerToldText(a, x.tell, x.med, x.at) catch return;
-        _ = c.sendTextAs("main", owner_line, silent) catch {};
+            try std.fmt.allocPrint(a, "med-{d}: changed by hand (/workflow med-{d}).", .{ e.n, e.n }));
+        return std.mem.join(a, "\n", lines.items);
     }
 
-    /// A press of [Taken] (`m<token>:taken`) in message `message`.
-    fn press(c: *Core, chat: i64, thread: i64, message: i64, data: []const u8) void {
-        const colon = std.mem.lastIndexOfScalar(u8, data, ':') orelse return c.tellOutOfDate(chat, thread, message);
-        if (!taken(c, data[1..colon], chat, message)) c.tellOutOfDate(chat, thread, message);
-    }
-
-    /// A reply to a reminder (`reply_to` in `chat`) saying it was taken:
-    /// marked. False: no such reminder, or other words.
-    fn reply(c: *Core, chat: i64, reply_to: i64, text: []const u8) bool {
-        if (!meds_mod.saysTaken(text)) return false;
-        var arena: std.heap.ArenaAllocator = .init(c.gpa);
-        defer arena.deinit();
-        const tok = blk: {
-            c.meds.mutex.lockUncancelable(c.io);
-            defer c.meds.mutex.unlock(c.io);
-            const s = c.meds.data.byMessage(chat, reply_to) orelse return false;
-            break :blk arena.allocator().dupe(u8, s.token) catch return false;
+    /// Medication `n` as `name` at `times`, `tell` told ("": nobody): its
+    /// workflow and its schedules, both read as harness reads them before
+    /// anything is written; the file it replaces kept in
+    /// state/workflows/med-N/versions/; triggers.ini first (the workflow's
+    /// start names its sections), each applied at once. `past`: today's times already
+    /// gone wait for tomorrow, as when set. Null when done, else what to
+    /// say.
+    fn write(c: *Core, a: std.mem.Allocator, n: u32, name: []const u8, times: []const u16, tell: []const u8, past: bool) !?[]const u8 {
+        const f = try meds_mod.files(a, n, name, times, tell, try c.setupDate(a));
+        const wf = try meds_mod.workflowName(a, n);
+        var wd: workflows.Diag = .{};
+        _ = workflows.parse(a, wf, f.workflow, &wd) catch |e| switch (e) {
+            error.OutOfMemory => return e,
+            error.BadWorkflow => return try std.fmt.allocPrint(a, "Not changed: its workflow doesn't read (line {d}: {s}).", .{ wd.line, wd.why }),
         };
-        return taken(c, tok, chat, reply_to);
+        // the file it replaces is kept first, as /workflow save keeps it
+        // (a hand's changes too)
+        const path = try std.fs.path.join(a, &.{ c.paths.workflows, try std.fmt.allocPrint(a, "{s}.wf", .{wf}) });
+        const before: ?[]const u8 = Io.Dir.cwd().readFileAlloc(c.io, path, a, .limited(workflows.max_file + 1)) catch null;
+        if (before) |o| if (!std.mem.eql(u8, o, f.workflow))
+            agents.keepVersionIn(c.io, c.gpa, try std.fs.path.join(a, &.{ c.paths.workflows_state, wf, "versions" }), o) catch |e|
+                return try std.fmt.allocPrint(a, "Not changed: the file it replaces could not be kept ({s}).", .{@errorName(e)});
+        c.trig_write_mutex.lockUncancelable(c.io);
+        defer c.trig_write_mutex.unlock(c.io);
+        const old = c.readOr(a, c.paths.triggers);
+        const text = try meds_mod.withSections(a, old, n, f.triggers);
+        var td: triggers.Diag = .{};
+        _ = triggers.parse(a, text, .triggers, &td) catch |e| switch (e) {
+            error.OutOfMemory => return e,
+            error.BadTrigger => return try std.fmt.allocPrint(a, "Not changed: {s}", .{try triggers.lineProblem(a, "triggers.ini", text, td)}),
+        };
+        // before its schedules are there: a time already gone today is no
+        // reminder now
+        if (past) {
+            const now_s = c.now();
+            const minute = c.localMinutes(now_s);
+            for (times) |at| if (at <= minute) {
+                const key = Core.keyFor("task", try meds_mod.sectionName(a, n, at));
+                c.markRan(key.slice(), now_s);
+            };
+        }
+        c.writeSetting(c.paths.triggers, text) catch |e| return try std.fmt.allocPrint(a, "Not changed: triggers.ini could not be written ({s}).", .{@errorName(e)});
+        if (try c.applyTriggers(a, text)) |why| {
+            util.writeReplace(c.io, c.paths.triggers, old) catch {};
+            return try std.fmt.allocPrint(a, "Not changed: {s}", .{why});
+        }
+        Io.Dir.cwd().createDirPath(c.io, c.paths.workflows) catch {};
+        c.writeSetting(path, f.workflow) catch |e| {
+            // as it was
+            util.writeReplace(c.io, c.paths.triggers, old) catch {};
+            _ = c.applyTriggers(a, old) catch {};
+            return try std.fmt.allocPrint(a, "Not changed: workflows/{s}.wf could not be written ({s}).", .{ wf, @errorName(e) });
+        };
+        if (try c.applyWorkflows(a)) |why| return try std.fmt.allocPrint(a, "workflows/{s}.wf and triggers.ini are written, but the workflows did not read again: {s}", .{ wf, why });
+        return null;
     }
 
-    /// Reminder `token` taken, told from message `message` in `chat` (one
-    /// of its own): written, its messages say so, the member told hears.
-    /// False: it answers nothing.
-    fn taken(c: *Core, token: []const u8, chat: i64, message: i64) bool {
+    /// Medication `n` gone: its workflow as `/workflow rm` removes it (its
+    /// instances stopped, its last text kept in state/workflows/med-N/),
+    /// then its schedules. Null when done, else what to say.
+    fn remove(c: *Core, a: std.mem.Allocator, n: u32) !?[]const u8 {
+        const wf = try meds_mod.workflowName(a, n);
+        const said = try c.removeWorkflow(a, wf, "owner");
+        c.trig_write_mutex.lockUncancelable(c.io);
+        defer c.trig_write_mutex.unlock(c.io);
+        const old = c.readOr(a, c.paths.triggers);
+        const text = try meds_mod.withSections(a, old, n, "");
+        c.writeSetting(c.paths.triggers, text) catch |e| return try std.fmt.allocPrint(a, "Its workflow is removed, but triggers.ini could not be written ({s}).", .{@errorName(e)});
+        if (try c.applyTriggers(a, text)) |why| {
+            util.writeReplace(c.io, c.paths.triggers, old) catch {};
+            return try std.fmt.allocPrint(a, "Its workflow is removed, but triggers.ini did not read again: {s}", .{why});
+        }
+        if (std.mem.startsWith(u8, said, "Removed the file")) return said;
+        return null;
+    }
+
+    /// state/meds of before, once a start (the first tick where harness
+    /// runs): each medication written as `/med add` would, its member
+    /// kept; today's reminders that went (and times set after they had
+    /// gone) marked run, so none is said twice; one that went and isn't
+    /// taken, in its 12 hours, once more with a Taken that answers (its old
+    /// button no longer does); the file kept as state/meds.migrated; one
+    /// line in main that names no medicine.
+    /// Anything failing: logged and said, the file left, tried again at the
+    /// next start.
+    fn moveOld(c: *Core) void {
+        if (c.meds_moved) return;
+        c.meds_moved = true;
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        const now_s = c.now();
-        const s = blk: {
-            c.meds.mutex.lockUncancelable(c.io);
-            defer c.meds.mutex.unlock(c.io);
-            var d = c.meds.data.clone(a) catch return false;
-            const s = d.byToken(token) orelse return false;
-            if (s.chat != chat or (message != s.msg and message != s.msg2)) return false;
-            if (s.taken) return true;
-            s.taken = true;
-            c.meds.put(d) catch |e| {
-                c.log.write(.chat, false, .{ .event = "med not written", .why = @errorName(e) }) catch {};
-                return true;
-            };
-            break :blk s.*;
+        const path = std.fs.path.join(a, &.{ c.paths.state, "meds" }) catch return;
+        const text = Io.Dir.cwd().readFileAlloc(c.io, path, a, .limited(1 << 20)) catch |e| switch (e) {
+            error.FileNotFound => return,
+            else => return moveFailed(c, a, @errorName(e), @errorName(e)),
         };
-        var cb: [5]u8 = undefined;
-        const at = meds_mod.clock(&cb, s.at);
-        c.log.write(.chat, false, .{ .event = "med", .what = "taken", .at = at }) catch {};
-        const text = meds_mod.takenText(a, s.med, s.at, quiet_mod.minuteOf(now_s, c.cfg.chat.utc_offset)) catch return true;
-        const ch = c.chan orelse return true;
-        if (ch.edit == null) c.sayIn("main", text);
-        for ([_]i64{ s.msg, s.msg2 }) |m| if (m != 0) Emergency.edit(c, s.chat, s.thread, m, text);
-        if (s.told.len > 0) _ = c.toMember(a, s.told, meds_mod.memberTakenText(a, s.at) catch return true, quietNow(c, now_s));
-        return true;
+        c.meds_mutex.lockUncancelable(c.io);
+        defer c.meds_mutex.unlock(c.io);
+        var why: []const u8 = "";
+        var again: std.ArrayList(Again) = .empty;
+        // (the log gets no more than that it failed: a file's words may
+        // name a medicine)
+        const n = moveMeds(c, a, text, &why, &again) catch |e| return moveFailed(c, a, if (e == error.NotMoved) why else @errorName(e), if (e == error.NotMoved) "not written" else @errorName(e));
+        // kept, never read again
+        const kept = freeKeep(c.io, a, path) catch |e| return moveFailed(c, a, @errorName(e), @errorName(e));
+        Io.Dir.cwd().rename(path, Io.Dir.cwd(), kept, c.io) catch |e| return moveFailed(c, a, @errorName(e), @errorName(e));
+        c.log.write(.config, false, .{ .event = "meds moved", .medications = n, .kept = std.fs.path.basename(kept) }) catch {};
+        // only now: a move tried again at the next start says none twice
+        remindAgain(c, a, again.items);
+        if (n == 0) return;
+        c.say(if (n == 1)
+            "Your medication reminder is a workflow now (/meds lists it). A reminder sent before this update no longer answers its Taken button; one not yet taken comes once more."
+        else
+            std.fmt.allocPrint(a, "Your {d} medication reminders are workflows now (/meds lists them). A reminder sent before this update no longer answers its Taken button; one not yet taken comes once more.", .{n}) catch return);
+    }
+
+    /// The move's work: each medication of `text` (state/meds) a workflow
+    /// and its schedules; one written before a failure is taken as it is.
+    /// How many there were, and in `again` the reminders that went and
+    /// aren't taken; error.NotMoved with `why`.
+    fn moveMeds(c: *Core, a: std.mem.Allocator, text: []const u8, why: *[]const u8, again: *std.ArrayList(Again)) !usize {
+        const old = try meds_mod.readOld(a, text);
+        const now_s = c.now();
+        const off = c.cfg.chat.utc_offset;
+        const today = meds_mod.dayOf(now_s, off);
+        const had = try entries(c, a);
+        var taken: std.ArrayList(u32) = .empty;
+        for (had) |e| try taken.append(a, e.n);
+        for (old.meds) |m| {
+            const name = try meds_mod.plainName(a, m.name);
+            const n = if (find(had, name)) |e| e.n else blk: {
+                const free = freeNumber(taken.items) orelse {
+                    why.* = "more than 20 medications";
+                    return error.NotMoved;
+                };
+                try taken.append(a, free);
+                // a member's name as /members has them, or no one
+                const tell = if (household.validName(m.tell)) m.tell else "";
+                if (try write(c, a, free, name, m.times, tell, false)) |w| {
+                    why.* = w;
+                    return error.NotMoved;
+                }
+                break :blk free;
+            };
+            // today's that went, and those already gone when set: not again today
+            for (m.times) |at| {
+                const went = for (old.slots) |s| {
+                    if (s.day == today and s.at == at and s.reminded != 0 and std.ascii.eqlIgnoreCase(s.med, m.name)) break true;
+                } else false;
+                if (!went and meds_mod.slotTime(today, at, off) >= m.from) continue;
+                if (meds_mod.slotTime(today, at, off) > now_s) continue;
+                const key = Core.keyFor("task", try meds_mod.sectionName(a, n, at));
+                c.markRan(key.slice(), now_s);
+            }
+            // one that went (today or last night) and isn't taken, in its
+            // 12 hours: once more, once the move is done
+            for (old.slots) |s| {
+                if (s.taken or s.reminded == 0 or now_s - s.reminded >= 12 * 3600) continue;
+                if ((s.day != today and s.day != today - 1) or !std.ascii.eqlIgnoreCase(s.med, m.name)) continue;
+                if (std.mem.indexOfScalar(u16, m.times, s.at) == null) continue;
+                try again.append(a, .{ .n = n, .at = s.at });
+            }
+        }
+        return old.meds.len;
+    }
+
+    /// A reminder of before not yet taken: medication `n`'s at minute `at`.
+    const Again = struct { n: u32, at: u16 };
+
+    /// Each of `again` once more now, with a Taken that answers; its
+    /// repeat and its member's message count from now.
+    fn remindAgain(c: *Core, a: std.mem.Allocator, again: []const Again) void {
+        for (again) |x| {
+            const wf = meds_mod.workflowName(a, x.n) catch return;
+            var cb: [5]u8 = undefined;
+            const begun = c.startInstance(a, wf, .{ .at = c.now(), .by = "owner", .input = meds_mod.clock(&cb, x.at) }) catch |e| Core.Begun{ .refused = @errorName(e) };
+            // (its why is not logged: a start line changed by hand may name a medicine)
+            if (begun == .refused) c.log.write(.workflow, false, .{ .name = wf, .event = "not started", .why = "a reminder of before, once more" }) catch {};
+        }
+    }
+
+    /// The move failed: `why` said in main, `logged` in the log.
+    fn moveFailed(c: *Core, a: std.mem.Allocator, why: []const u8, logged: []const u8) void {
+        c.log.write(.config, false, .{ .event = "meds not moved", .why = logged }) catch {};
+        c.say(std.fmt.allocPrint(a, "Your medication reminders could not all be made workflows ({s}). state/meds is kept and harness tries again at its next start; /meds lists what is set now.", .{why}) catch return);
     }
 };
 
@@ -37088,8 +37173,8 @@ const Bedtime = struct {
         const path = std.fs.path.join(a, &.{ c.paths.state, "bedtime" }) catch return;
         {
             // one at a time: two messages at once say it once
-            c.meds.mutex.lockUncancelable(c.io);
-            defer c.meds.mutex.unlock(c.io);
+            c.meds_mutex.lockUncancelable(c.io);
+            defer c.meds_mutex.unlock(c.io);
             if (meds_mod.readNight(c.readOr(a, path)) == night) return;
             util.writeReplace(c.io, path, std.fmt.allocPrint(a, "{d}\n", .{night}) catch return) catch |e| {
                 c.log.write(.chat, false, .{ .event = "bedtime not written", .why = @errorName(e) }) catch {};
@@ -37134,6 +37219,24 @@ fn medAt(m: u16) i64 {
     return meds_mod.slotTime(@divFloor(quietDay(), 86400), m, 60);
 }
 
+/// workflows/NAME.wf as it is on disk ("": none).
+fn medFile(f: *Fix, name: []const u8) ![]const u8 {
+    const a = f.e.arena.allocator();
+    return fileText(f, try std.fs.path.join(a, &.{ f.core.paths.workflows, try std.fmt.allocPrint(a, "{s}.wf", .{name}) }));
+}
+
+/// The texts kept in state/workflows/NAME/versions/, one after another.
+fn versionsText(f: *Fix, name: []const u8) ![]const u8 {
+    const a = f.e.arena.allocator();
+    const dir = try std.fs.path.join(a, &.{ f.core.paths.workflows_state, name, "versions" });
+    var d = Io.Dir.cwd().openDir(t.io, dir, .{ .iterate = true }) catch return "";
+    defer d.close(t.io);
+    var out: std.ArrayList(u8) = .empty;
+    var it = d.iterate();
+    while (try it.next(t.io)) |e| try out.appendSlice(a, fileText(f, try std.fs.path.join(a, &.{ dir, e.name })));
+    return out.items;
+}
+
 test "a_medication_reminder_with_taken" {
     var f: Fix = undefined;
     try f.init("[chat]\nutc_offset = +01:00\n", "", "");
@@ -37142,34 +37245,53 @@ test "a_medication_reminder_with_taken" {
     const t0 = medAt(8 * 60);
     f.core.fixed_now = t0 - 3600;
     try t.expectEqualStrings("Metformin: a reminder at 08:00 and 20:00, each with Taken.", try f.core.command(a, "/med add Metformin at 08:00, 20:00"));
-    f.core.tick();
+    // a workflow, and a schedule for each time, applied at once
+    const wf = try medFile(&f, "med-1");
+    try expectHas(wf, "Metformin at 08:00 and 20:00; tell nobody\nworkflow med-1\n");
+    try expectHas(wf, "\nremind Time for Metformin ({input}).\nbutton Taken\nprivate yes\nring yes\nagain 30m\ntimeout 12h\n");
+    const trig = fileText(&f, f.core.paths.triggers);
+    try expectHas(trig, "[med-1-0800]\nat = 08:00\nlate = 3h\nstart = workflow med-1 08:00\n");
+    try expectHas(trig, "[med-1-2000]\nat = 20:00\nlate = 3h\nstart = workflow med-1 20:00\n");
+    try t.expectEqualStrings("Metformin: 08:00, 20:00.", try f.core.command(a, "/meds"));
+    runWorkflows(&f);
     try t.expectEqual(0, f.rec.count("Time for"));
     // at its minute, once, with one button
     f.core.fixed_now = t0;
-    f.core.tick();
-    try f.rec.waitFor("BUTTONS Time for Metformin (08:00). [m");
-    f.core.tick();
-    try t.expectEqual(1, f.rec.count("Time for"));
-    try t.expect(f.lastButtons().n == 1);
-    const msg = f.lastButtons().msg;
+    runWorkflows(&f);
+    try f.rec.waitFor("BUTTONS Time for Metformin (08:00). [i");
+    runWorkflows(&f);
+    try t.expectEqual(1, f.rec.count("BUTTONS Time for"));
+    const b = f.lastButtons();
+    try t.expectEqual(1, b.n);
     // the owner's tap: the message says so, its button gone
     f.core.fixed_now = t0 + 5 * 60;
-    try f.press("taken");
-    try f.rec.waitFor(try std.fmt.allocPrint(a, "EDIT {d}: Metformin (08:00): taken at 08:05.", .{msg}));
+    try f.press("done");
+    try f.rec.waitFor(try std.fmt.allocPrint(a, "EDIT {d}: Time for Metformin (08:00).\nTaken, 08:05", .{b.msg}));
+    runWorkflows(&f);
+    try t.expectEqual(wstate.Status.done, (try instState(&f, "med-1#1")).status);
     // nothing more for it
     f.core.fixed_now = t0 + 2 * 3600;
-    f.core.tick();
-    try t.expectEqual(0, f.rec.count("Still to take"));
-    try t.expectEqualStrings("Metformin: 08:00 (taken), 20:00.", try f.core.command(a, "/meds"));
+    runWorkflows(&f);
+    try t.expectEqual(1, f.rec.count("BUTTONS Time for"));
     // a restart keeps it: nothing is said again
     try restart(&f);
     try f.core.setOwner(42);
     f.core.fixed_now = t0 + 2 * 3600 + 60;
-    f.core.tick();
-    try t.expectEqual(1, f.rec.count("Time for"));
-    try t.expectEqualStrings("Metformin: 08:00 (taken), 20:00.", try f.core.command(a, "/meds"));
+    runWorkflows(&f);
+    try t.expectEqual(1, f.rec.count("BUTTONS Time for"));
+    // the evening's at its own
+    f.core.fixed_now = medAt(20 * 60);
+    runWorkflows(&f);
+    try f.rec.waitFor("BUTTONS Time for Metformin (20:00). [i");
+    const evening = f.lastButtons();
+    // gone: its reminder withdrawn, its files and sections too
     try t.expectEqualStrings("Metformin: no more reminders.", try f.core.command(a, "/med rm metformin"));
+    try f.rec.waitFor(try std.fmt.allocPrint(a, "EDIT {d}: Time for Metformin (20:00).\nWithdrawn: its instance stopped.", .{evening.msg}));
     try t.expectEqualStrings("No medication reminders. /med add NAME at 08:00, 20:00 sets one, with Taken each time.", try f.core.command(a, "/meds"));
+    try t.expectEqualStrings("", try medFile(&f, "med-1"));
+    try t.expect(std.mem.indexOf(u8, fileText(&f, f.core.paths.triggers), "med-1") == null);
+    try t.expectEqual(0, f.core.wf_defs.len);
+    try t.expectEqualStrings("No medication called Metformin. /meds lists them.", try f.core.command(a, "/med rm Metformin"));
 }
 
 test "not_taken_once_more_after_30_minutes_then_nothing" {
@@ -37181,31 +37303,42 @@ test "not_taken_once_more_after_30_minutes_then_nothing" {
     f.core.fixed_now = t0 - 60;
     _ = try f.core.command(a, "/med add Metformin at 08:00");
     f.core.fixed_now = t0;
-    f.core.tick();
-    try f.rec.waitFor("BUTTONS Time for Metformin (08:00).");
+    runWorkflows(&f);
+    try f.rec.waitFor("BUTTONS Time for Metformin (08:00). [i");
     const first = f.lastButtons().msg;
     f.core.fixed_now = t0 + 29 * 60;
-    f.core.tick();
-    try t.expectEqual(0, f.rec.count("Still to take"));
+    runWorkflows(&f);
+    try t.expectEqual(1, f.rec.count("BUTTONS Time for Metformin (08:00)."));
+    // half an hour on: the same reminder once more
     f.core.fixed_now = t0 + 30 * 60;
-    f.core.tick();
-    try f.rec.waitFor("BUTTONS Still to take: Metformin (08:00). [m");
+    runWorkflows(&f);
+    try t.expectEqual(2, f.rec.count("BUTTONS Time for Metformin (08:00)."));
     const second = f.lastButtons().msg;
+    try t.expect(second != first);
     for ([_]i64{ 2 * 3600, 3 * 3600 + 30 * 60, 6 * 3600 }) |later| {
         f.core.fixed_now = t0 + later;
-        f.core.tick();
+        runWorkflows(&f);
     }
-    try t.expectEqual(1, f.rec.count("Still to take"));
-    try t.expectEqual(1, f.rec.count("Time for"));
-    try t.expectEqualStrings("Metformin: 08:00 (not taken).", try f.core.command(a, "/meds"));
+    try t.expectEqual(2, f.rec.count("BUTTONS Time for Metformin"));
+    try t.expectEqual(wstate.Status.waiting, (try instState(&f, "med-1#1")).status);
     // the second's button answers it, and both messages say so
     f.core.fixed_now = t0 + 6 * 3600 + 60;
-    try f.press("taken");
-    try f.rec.waitFor(try std.fmt.allocPrint(a, "EDIT {d}: Metformin (08:00): taken at 14:01.", .{first}));
-    try f.rec.waitFor(try std.fmt.allocPrint(a, "EDIT {d}: Metformin (08:00): taken at 14:01.", .{second}));
-    // a press of another message's button with its data answers nothing
-    f.core.handleCallback(42, second + 99, f.lastButtons().get("taken").?);
-    try f.rec.waitFor(out_of_date);
+    try f.press("done");
+    try f.rec.waitFor(try std.fmt.allocPrint(a, "EDIT {d}: Time for Metformin (08:00).\nTaken, 14:01", .{first}));
+    try f.rec.waitFor(try std.fmt.allocPrint(a, "EDIT {d}: Time for Metformin (08:00).\nTaken, 14:01", .{second}));
+    // the next day's, not taken in 12 hours: closed, nothing more
+    const t1 = t0 + 86400;
+    f.core.fixed_now = t1;
+    runWorkflows(&f);
+    try f.rec.waitFor("BUTTONS Time for Metformin (08:00). [i");
+    const next = f.lastButtons().msg;
+    f.core.fixed_now = t1 + 12 * 3600 + 5;
+    runWorkflows(&f);
+    try f.rec.waitFor(try std.fmt.allocPrint(a, "EDIT {d}: Time for Metformin (08:00).\nNo answer in time.", .{next}));
+    const st = try instState(&f, "med-1#2");
+    try t.expectEqual(wstate.Status.done, st.status);
+    try t.expectEqualStrings("not done in time at step take", st.why);
+    try t.expectEqual(3, f.rec.count("BUTTONS Time for Metformin"));
 }
 
 test "a_member_is_told_after_an_hour_when_asked" {
@@ -37219,27 +37352,33 @@ test "a_member_is_told_after_an_hour_when_asked" {
     _ = try f.core.command(a, "/med add Metformin at 08:00");
     try t.expectEqualStrings("bob isn't a member of your household (/members).", try f.core.command(a, "/med tell Metformin bob"));
     try t.expectEqualStrings("No medication called Aspirin. /meds lists them.", try f.core.command(a, "/med tell Aspirin anna"));
-    try t.expectEqualStrings("If Metformin isn't taken an hour after its reminder, Anna hears of it: the time, not the medicine's name.", try f.core.command(a, "/med tell Metformin anna"));
+    try t.expectEqualStrings("If Metformin isn't taken an hour after its reminder, Anna hears of it: the time, not the medicine's name.", try f.core.command(a, "/med tell Metformin Anna"));
     try t.expectEqualStrings("Metformin: 08:00. Anna hears if one isn't taken in an hour.", try f.core.command(a, "/meds"));
+    try expectHas(try medFile(&f, "med-1"), "\ntell 1h anna: The owner hasn't marked a medicine as taken.\n");
     for ([_]i64{ 0, 30 * 60, 59 * 60 }) |at| {
         f.core.fixed_now = t0 + at;
-        f.core.tick();
+        runWorkflows(&f);
     }
-    try f.rec.waitFor("Still to take");
+    try t.expectEqual(2, f.rec.count("BUTTONS Time for Metformin (08:00)."));
     try t.expectEqual(0, f.rec.countIn("anna", "medicine"));
+    // an hour on, not taken: the file's fixed line and the time, in her chat
     f.core.fixed_now = t0 + 60 * 60;
-    f.core.tick();
-    try f.rec.waitIn("anna", "The owner hasn't marked the 08:00 medicine as taken; the reminder went an hour ago.");
-    try f.rec.waitIn("main", "I told Anna that Metformin (08:00) isn't marked as taken.");
+    runWorkflows(&f);
+    try f.rec.waitIn("anna", "The owner hasn't marked a medicine as taken. (The reminder went at 08:00.)");
+    try f.rec.waitIn("main", "I told Anna that the 08:00 reminder isn't marked done.");
     f.core.fixed_now = t0 + 3 * 3600;
-    f.core.tick();
+    runWorkflows(&f);
     try t.expectEqual(1, f.rec.countIn("anna", "medicine"));
-    // a tap afterwards: Anna hears it was taken; she never reads its name
-    try f.press("taken");
-    try f.rec.waitIn("anna", "The owner has taken the 08:00 medicine now.");
+    // a tap afterwards: Anna hears it is done; she never reads its name
+    try f.press("done");
+    runWorkflows(&f);
+    try f.rec.waitIn("anna", "It's marked done now (the 08:00 reminder).");
     try t.expectEqual(0, f.rec.countIn("anna", "Metformin"));
+    try t.expectEqual(0, f.rec.countIn("anna", "BUTTONS"));
     // off again
     try t.expectEqualStrings("Metformin: no one else hears of it.", try f.core.command(a, "/med tell Metformin off"));
+    try t.expect(std.mem.indexOf(u8, try medFile(&f, "med-1"), "\ntell ") == null);
+    try t.expectEqualStrings("Metformin: 08:00.", try f.core.command(a, "/meds"));
 }
 
 test "a_reply_saying_taken_marks_it" {
@@ -37251,17 +37390,19 @@ test "a_reply_saying_taken_marks_it" {
     f.core.fixed_now = t0 - 60;
     _ = try f.core.command(a, "/med add Vitamin D at 08:00");
     f.core.fixed_now = t0;
-    f.core.tick();
-    try f.rec.waitFor("BUTTONS Time for Vitamin D (08:00).");
+    runWorkflows(&f);
+    try f.rec.waitFor("BUTTONS Time for Vitamin D (08:00). [i");
     const msg = f.lastButtons().msg;
     // other words in reply are a message like any
     f.core.fixed_now = t0 + 10 * 60;
     try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "later, after breakfast", .reply_to = msg });
-    try t.expectEqualStrings("Vitamin D: 08:00 (not taken).", try f.core.command(a, "/meds"));
     try t.expectEqual(1, f.core.queue.items.len);
+    runWorkflows(&f);
+    try t.expectEqual(wstate.Status.waiting, (try instState(&f, "med-1#1")).status);
     try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "Taken.", .reply_to = msg });
-    try f.rec.waitFor(try std.fmt.allocPrint(a, "EDIT {d}: Vitamin D (08:00): taken at 08:10.", .{msg}));
-    try t.expectEqualStrings("Vitamin D: 08:00 (taken).", try f.core.command(a, "/meds"));
+    try f.rec.waitFor(try std.fmt.allocPrint(a, "EDIT {d}: Time for Vitamin D (08:00).\nTaken, 08:10", .{msg}));
+    runWorkflows(&f);
+    try t.expectEqual(wstate.Status.done, (try instState(&f, "med-1#1")).status);
     try t.expectEqual(1, f.core.queue.items.len);
 }
 
@@ -37278,19 +37419,27 @@ test "the_log_never_names_a_medication" {
     _ = try f.core.command(a, "/meds");
     for ([_]i64{ 0, 30 * 60, 60 * 60 }) |at| {
         f.core.fixed_now = t0 + at;
-        f.core.tick();
+        runWorkflows(&f);
     }
-    try f.rec.waitIn("anna", "medicine");
-    try f.press("taken");
-    try f.rec.waitIn("anna", "has taken");
+    try f.rec.waitIn("anna", "The owner hasn't marked");
+    try f.press("done");
+    runWorkflows(&f);
+    try f.rec.waitIn("anna", "It's marked done now");
     _ = try f.core.command(a, "/med rm Metformin");
     const log = try logText(&f);
     try t.expect(std.ascii.findIgnoreCase(log, "metformin") == null);
     try expectHas(log, "\"command\":\"/med\",\"args\":\"add (withheld)\"");
-    try expectHas(log, "\"event\":\"med\",\"what\":\"reminded\",\"at\":\"08:00\"");
-    try expectHas(log, "\"event\":\"med\",\"what\":\"again\",\"at\":\"08:00\"");
-    try expectHas(log, "\"event\":\"med\",\"what\":\"told\",\"at\":\"08:00\",\"member\":\"anna\"");
-    try expectHas(log, "\"event\":\"med\",\"what\":\"taken\",\"at\":\"08:00\"");
+    try expectHas(log, "\"command\":\"/med\",\"args\":\"tell (withheld)\"");
+    try expectHas(log, "\"event\":\"med\",\"what\":\"set\",\"medications\":1");
+    try expectHas(log, "\"event\":\"med\",\"what\":\"member told\",\"medications\":1");
+    try expectHas(log, "\"event\":\"med\",\"what\":\"removed\",\"medications\":0");
+    try expectHas(log, "\"name\":\"med-1-0800\",\"event\":\"start\",\"workflow\":\"med-1\"");
+    try expectHas(log, "\"event\":\"told\",\"step\":\"take\",\"member\":\"anna\",\"delivered\":true");
+    // nor the instance's journal and state, nor the inbox
+    const journal = try std.fs.path.join(a, &.{ f.core.paths.workflows_state, "med-1", "1", "journal" });
+    try t.expect(std.ascii.findIgnoreCase(fileText(&f, journal), "metformin") == null);
+    try t.expect(std.ascii.findIgnoreCase(fileText(&f, try std.fs.path.join(a, &.{ f.core.paths.workflows_state, "med-1", "1", "state" })), "metformin") == null);
+    try t.expect(std.ascii.findIgnoreCase(try inboxFile(&f), "metformin") == null);
 }
 
 test "a_reminder_rings_in_quiet_hours" {
@@ -37302,9 +37451,237 @@ test "a_reminder_rings_in_quiet_hours" {
     f.core.fixed_now = t0 - 3600;
     _ = try f.core.command(a, "/med add Melatonin at 23:00");
     f.core.fixed_now = t0;
-    f.core.tick();
+    runWorkflows(&f);
     try f.rec.waitFor("BUTTONS Time for Melatonin (23:00).");
     try t.expectEqual(false, f.rec.quietOf("Time for Melatonin").?);
+    // and once more, ringing too
+    f.core.fixed_now = t0 + 30 * 60;
+    runWorkflows(&f);
+    try t.expectEqual(Sounds{ .loud = 2 }, soundsOf(&f, "BUTTONS Time for Melatonin (23:00)."));
+}
+
+test "a_medication_reminder_hours_late_is_skipped" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    f.core.fixed_now = medAt(7 * 60);
+    _ = try f.core.command(a, "/med add Metformin at 08:00");
+    _ = try f.core.command(a, "/med add Iron at 09:00");
+    // harness wasn't running from 07:00 to 11:01: 08:00 is over 3 hours
+    // late and skipped, 09:00 isn't
+    f.core.fixed_now = medAt(11 * 60 + 1);
+    runWorkflows(&f);
+    try f.rec.waitFor("BUTTONS Time for Iron (09:00). [i");
+    try t.expectEqual(0, f.rec.count("Time for Metformin"));
+    try expectHas(try logText(&f), "\"name\":\"med-1-0800\",\"event\":\"skipped\",\"why\":\"181 minutes late\"");
+    f.core.fixed_now = medAt(15 * 60);
+    runWorkflows(&f);
+    try t.expectEqual(0, f.rec.count("Time for Metformin"));
+    // the next day, at its time
+    f.core.fixed_now = medAt(8 * 60) + 86400;
+    runWorkflows(&f);
+    try f.rec.waitFor("BUTTONS Time for Metformin (08:00). [i");
+}
+
+test "med_add_again_keeps_its_number_and_member" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try joinMember(&f, "anna", 77);
+    f.core.fixed_now = medAt(9 * 60);
+    _ = try f.core.command(a, "/med add Iron at 07:00");
+    _ = try f.core.command(a, "/med add Metformin at 08:00");
+    _ = try f.core.command(a, "/med tell Metformin anna");
+    try expectHas(try medFile(&f, "med-2"), "Metformin at 08:00; tell anna\nworkflow med-2\n");
+    // set again: the same number, Anna still told, the old time's section gone
+    try t.expectEqualStrings("METFORMIN: a reminder at 10:00 and 20:00, each with Taken.", try f.core.command(a, "/med add METFORMIN at 10:00, 20:00"));
+    const wf = try medFile(&f, "med-2");
+    try expectHas(wf, "METFORMIN at 10:00 and 20:00; tell anna\nworkflow med-2\n");
+    try expectHas(wf, "\ntell 1h anna: ");
+    try t.expectEqualStrings("", try medFile(&f, "med-3"));
+    const trig = fileText(&f, f.core.paths.triggers);
+    try t.expect(std.mem.indexOf(u8, trig, "[med-2-0800]") == null);
+    for ([_][]const u8{ "[med-1-0700]", "[med-2-1000]", "[med-2-2000]" }) |x| try expectHas(trig, x);
+    try t.expectEqualStrings("Iron: 07:00.\nMETFORMIN: 10:00, 20:00. Anna hears if one isn't taken in an hour.", try f.core.command(a, "/meds"));
+    // set at 09:00: 07:00 and 08:00 were gone, so they start tomorrow
+    runWorkflows(&f);
+    try t.expectEqual(0, f.rec.count("Time for"));
+    f.core.fixed_now = medAt(10 * 60);
+    runWorkflows(&f);
+    try f.rec.waitFor("BUTTONS Time for METFORMIN (10:00). [i");
+    try t.expectEqual(0, f.rec.count("Time for Iron"));
+    // a number freed is taken again
+    try t.expectEqualStrings("Iron: no more reminders.", try f.core.command(a, "/med rm iron"));
+    _ = try f.core.command(a, "/med add Zinc at 21:00");
+    try expectHas(try medFile(&f, "med-1"), "Zinc at 21:00; tell nobody\nworkflow med-1\n");
+    // a file changed by hand is said so
+    try writeWorkflow(&f, "med-1", try std.mem.replaceOwned(u8, a, try medFile(&f, "med-1"), "again 30m", "again 45m"));
+    try t.expectEqualStrings("med-1: changed by hand (/workflow med-1).\nMETFORMIN: 10:00, 20:00. Anna hears if one isn't taken in an hour.", try f.core.command(a, "/meds"));
+    // written again by /med: the hand's text is kept, and the reply says where
+    try t.expectEqualStrings("Zinc: no one else hears of it. Its file had been changed by hand; that text is kept in state/workflows/med-1/versions/.", try f.core.command(a, "/med tell Zinc off"));
+    try expectHas(try medFile(&f, "med-1"), "\nagain 30m\n");
+    try expectHas(try versionsText(&f, "med-1"), "\nagain 45m\n");
+    // as written again: nothing more said
+    try t.expectEqualStrings("Zinc: a reminder at 21:30, each with Taken.", try f.core.command(a, "/med add Zinc at 21:30"));
+    // at most 20
+    var n: u32 = 3;
+    while (n <= meds_mod.max_meds) : (n += 1) _ = try f.core.command(a, try std.fmt.allocPrint(a, "/med add Med {d} at 12:00", .{n}));
+    try t.expectEqualStrings("At most 20 medications: /med rm NAME one first.", try f.core.command(a, "/med add One more at 12:00"));
+}
+
+test "a_schedule_a_workflow_starts_from_isnt_removed_alone" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    f.core.fixed_now = medAt(7 * 60);
+    _ = try f.core.command(a, "/med add Metformin at 08:00");
+    // a medicine's time: /med changes it, not /trigger rm, /task rm or the tool
+    const line = "med-1-0800 is a time of a medication reminder (med-1). /med add NAME at the times you want sets its times again; /med rm NAME removes it.";
+    try t.expectEqualStrings(line, try f.core.command(a, "/trigger rm med-1-0800"));
+    try t.expectEqualStrings(line, try f.core.command(a, "/task rm med-1-0800"));
+    try t.expectEqualStrings(line, Core.deskRemove(f.core, a, "med-1-0800", "agent").?);
+    try expectHas(fileText(&f, f.core.paths.triggers), "[med-1-0800]\n");
+    try t.expectEqual(1, f.core.wf_defs.len);
+    // the workflows still read, and harness starts
+    try t.expectEqualStrings("Settings reloaded.", try reloadIdle(&f));
+    try restart(&f);
+    try f.core.setOwner(42);
+    f.core.fixed_now = medAt(8 * 60);
+    runWorkflows(&f);
+    try f.rec.waitFor("BUTTONS Time for Metformin (08:00). [i");
+    // a workflow of the owner's alike
+    try writeTriggers(&f, try std.fmt.allocPrint(a, "{s}\n[nightly]\nevery = 5m\nstart = workflow report\n", .{fileText(&f, f.core.paths.triggers)}));
+    try setWorkflow(&f, "report", "workflow report\nstart schedule:nightly\nstep tell\nsay report\n");
+    try t.expectEqualStrings("Workflow report starts from nightly. Take it out of its start line, or /workflow rm report, first.", try f.core.command(a, "/trigger rm nightly"));
+    try expectHas(fileText(&f, f.core.paths.triggers), "[nightly]\n");
+    // once the workflow is gone, its schedule goes
+    _ = try f.core.command(a, "/workflow rm report");
+    try t.expectEqualStrings("Removed nightly.", try f.core.command(a, "/trigger rm nightly"));
+}
+
+test "old_meds_become_medicine_workflows_once" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try joinMember(&f, "anna", 77);
+    const t0 = medAt(8 * 60);
+    // as harness of before kept it: four medications, Anna told of one;
+    // today's 08:00 reminded, not taken, its [Taken] in main; Iron's 07:00
+    // set at 07:30, after it had gone; a name and a member's that can't be
+    // now
+    const old = try std.fmt.allocPrint(a, "{{\"med\":\"Metformin\",\"times\":[\"08:00\",\"20:00\"],\"tell\":\"anna\",\"from\":0}}\n" ++
+        "{{\"med\":\"Vitamin D\",\"times\":[\"09:00\"],\"tell\":\"\",\"from\":0}}\n" ++
+        "{{\"med\":\"Zinc [x]; y\",\"times\":[\"21:00\"],\"tell\":\"Bob!\",\"from\":0}}\n" ++
+        "{{\"med\":\"Iron\",\"times\":[\"07:00\"],\"tell\":\"\",\"from\":{d}}}\n" ++
+        "{{\"slot\":\"Metformin\",\"day\":{d},\"at\":\"08:00\",\"token\":\"0123456789abcdef\",\"reminded\":{d},\"again\":false,\"told\":\"\",\"taken\":false,\"chat\":42,\"thread\":0,\"msg\":101,\"msg2\":0}}\n", .{ t0 - 30 * 60, meds_mod.dayOf(t0, 60), t0 });
+    const path = try std.fs.path.join(a, &.{ f.core.paths.state, "meds" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = old });
+    // only where harness runs
+    f.core.fixed_now = t0 + 20 * 60;
+    runWorkflows(&f);
+    try t.expectEqualStrings("", try medFile(&f, "med-1"));
+    // the upgrade: harness runs at 08:20
+    f.core.poller_on = true;
+    runWorkflows(&f);
+    try expectHas(try medFile(&f, "med-1"), "Metformin at 08:00 and 20:00; tell anna\nworkflow med-1\n");
+    try expectHas(try medFile(&f, "med-1"), "\ntell 1h anna: ");
+    try expectHas(try medFile(&f, "med-2"), "Vitamin D at 09:00; tell nobody\nworkflow med-2\n");
+    // as plainName gives it, and no one told
+    const zinc = try medFile(&f, "med-3");
+    try t.expect(std.mem.startsWith(u8, zinc, "# added by /med "));
+    try expectHas(zinc, ": Zinc x y at 21:00; tell nobody\nworkflow med-3\n");
+    try t.expect(std.mem.indexOf(u8, zinc, "\ntell ") == null);
+    try expectHas(try medFile(&f, "med-4"), "Iron at 07:00; tell nobody\nworkflow med-4\n");
+    const trig = fileText(&f, f.core.paths.triggers);
+    for ([_][]const u8{ "[med-1-0800]", "[med-1-2000]", "[med-2-0900]", "[med-3-2100]", "[med-4-0700]" }) |x| try expectHas(trig, x);
+    try t.expectEqualStrings("Metformin: 08:00, 20:00. Anna hears if one isn't taken in an hour.\nVitamin D: 09:00.\nZinc x y: 21:00.\nIron: 07:00.", try f.core.command(a, "/meds"));
+    // kept as it was, never read again
+    try t.expectEqualStrings(old, fileText(&f, try std.fmt.allocPrint(a, "{s}.migrated", .{path})));
+    try t.expectEqualStrings("", fileText(&f, path));
+    // said once, naming no medicine
+    try f.rec.waitIn("main", "Your 4 medication reminders are workflows now (/meds lists them). A reminder sent before this update no longer answers its Taken button; one not yet taken comes once more.");
+    // 08:00 went before the update and isn't taken: once more now, with a
+    // Taken that answers; Iron's 07:00, set after it had gone, not late now
+    try f.rec.waitFor("BUTTONS Time for Metformin (08:00). [i");
+    try t.expectEqual(1, f.rec.count("Time for"));
+    try t.expectEqual(0, f.rec.count("Time for Iron"));
+    // its repeat and Anna's message count from now
+    f.core.fixed_now = t0 + 50 * 60;
+    runWorkflows(&f);
+    try t.expectEqual(2, f.rec.count("BUTTONS Time for Metformin (08:00)."));
+    f.core.fixed_now = medAt(9 * 60);
+    runWorkflows(&f);
+    try f.rec.waitFor("BUTTONS Time for Vitamin D (09:00). [i");
+    try t.expectEqual(0, f.rec.countIn("anna", "medicine"));
+    f.core.fixed_now = t0 + 80 * 60;
+    runWorkflows(&f);
+    try f.rec.waitIn("anna", "The owner hasn't marked a medicine as taken. (The reminder went at 08:20.)");
+    f.core.fixed_now = medAt(20 * 60);
+    runWorkflows(&f);
+    try f.rec.waitFor("BUTTONS Time for Metformin (20:00). [i");
+    try t.expectEqual(2, f.rec.count("Time for Metformin (08:00)"));
+    try t.expectEqual(0, f.rec.count("Time for Iron"));
+    // the old [Taken] answers nothing
+    f.core.handleCallback(42, 101, "m0123456789abcdef:taken");
+    try f.rec.waitFor(out_of_date);
+    // the next start: nothing written, nothing said
+    const wf_before = try medFile(&f, "med-1");
+    const trig_before = fileText(&f, f.core.paths.triggers);
+    try restart(&f);
+    try f.core.setOwner(42);
+    f.core.fixed_now = medAt(20 * 60) + 60;
+    f.core.poller_on = true;
+    runWorkflows(&f);
+    try t.expectEqual(1, f.rec.count("medication reminders are workflows now"));
+    try t.expectEqual(2, f.rec.count("Time for Metformin (08:00)"));
+    try t.expectEqualStrings(wf_before, try medFile(&f, "med-1"));
+    try t.expectEqualStrings(trig_before, fileText(&f, f.core.paths.triggers));
+    try t.expectEqualStrings("", try medFile(&f, "med-5"));
+    // Iron at its time, from the next day
+    f.core.fixed_now = medAt(7 * 60) + 86400;
+    runWorkflows(&f);
+    try f.rec.waitFor("BUTTONS Time for Iron (07:00). [i");
+    // the log names none
+    const log = try logText(&f);
+    for ([_][]const u8{ "metformin", "vitamin", "zinc", "iron" }) |x| try t.expect(std.ascii.findIgnoreCase(log, x) == null);
+    try expectHas(log, "\"event\":\"meds moved\",\"medications\":4,\"kept\":\"meds.migrated\"");
+}
+
+test "a_move_that_fails_keeps_state_meds_and_is_tried_again" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const path = try std.fs.path.join(a, &.{ f.core.paths.state, "meds" });
+    const old = "{\"med\":\"Iron\",\"times\":[\"09:00\"],\"tell\":\"\",\"from\":0}\n";
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = old });
+    // triggers.ini doesn't read: nothing can be added to it
+    try writeTriggers(&f, "[broken]\nat = 25:00\nsay = x\n");
+    f.core.fixed_now = medAt(8 * 60);
+    f.core.poller_on = true;
+    runWorkflows(&f);
+    try f.rec.waitIn("main", "Your medication reminders could not all be made workflows (");
+    try t.expectEqualStrings(old, fileText(&f, path));
+    try t.expectEqualStrings("", try medFile(&f, "med-1"));
+    try expectHas(try logText(&f), "\"event\":\"meds not moved\",\"why\":\"not written\"");
+    // once a start
+    runWorkflows(&f);
+    try t.expectEqual(1, f.rec.count("could not all be made workflows"));
+    // fixed, the next start moves it
+    try writeTriggers(&f, "");
+    try restart(&f);
+    try f.core.setOwner(42);
+    f.core.fixed_now = medAt(8 * 60) + 60;
+    f.core.poller_on = true;
+    runWorkflows(&f);
+    try f.rec.waitIn("main", "Your medication reminder is a workflow now (/meds lists it).");
+    try expectHas(try medFile(&f, "med-1"), "Iron at 09:00; tell nobody\n");
+    try t.expectEqualStrings("", fileText(&f, path));
+    try t.expect(std.ascii.findIgnoreCase(try logText(&f), "iron") == null);
 }
 
 test "members_cant_use_med" {
@@ -37318,7 +37695,62 @@ test "members_cant_use_med" {
     try f.core.handleIncoming(fromAccount(77, "/meds"));
     try t.expectEqual(2, f.rec.countIn("anna", household.owner_only));
     try t.expectEqualStrings("No medication reminders. /med add NAME at 08:00, 20:00 sets one, with Taken each time.", try f.core.command(a, "/meds"));
+    try t.expectEqualStrings("", try medFile(&f, "med-1"));
     try t.expect(std.ascii.findIgnoreCase(try logText(&f), "sleeping") == null);
+}
+
+test "the_household_tool_sets_a_medicine_asked_every_time" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer f.deinit();
+    // an allow line for all of household lifts nothing of it
+    try writeRules(&f, "allow household *\n");
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    f.core.fixed_now = medAt(7 * 60);
+    try f.e.script(1, model.toolReply("tu_1", "household", "{\"action\":\"meds_add\",\"text\":\"Metformin at 08:00, 20:00\"}"));
+    try f.e.script(2, model.textReply("It's set."));
+    try f.core.startWorker();
+    try f.core.handleText("remind me to take Metformin at 8 and 20");
+    try f.rec.waitFor("BUTTONS Allow this?");
+    // asked, with no Allow 24 h, the action alone in its line
+    const b = f.lastButtons();
+    try t.expect(b.get("once") != null and b.get("day") == null and b.get("always") == null);
+    try t.expectEqual(0, f.core.wf_defs.len);
+    try f.press("once");
+    try f.rec.waitFor("It's set.");
+    // written and applied at once, inside the run
+    try expectHas(try f.e.request(2), "Metformin: a reminder at 08:00 and 20:00, each with Taken.");
+    try expectHas(try medFile(&f, "med-1"), "remind Time for Metformin ({input}).\n");
+    try t.expectEqual(1, f.core.wf_defs.len);
+    // the gate's line names the action alone
+    try expectHas(try logText(&f), "\"tool\":\"household\",\"decision\":\"allow\",\"why\":\"allowed once by the owner (item 1)\",\"arg\":\"meds_add\"");
+}
+
+test "the_household_tool_removes_a_medicine_asked" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    f.core.fixed_now = medAt(7 * 60);
+    _ = try f.core.command(a, "/med add Metformin at 08:00, 20:00");
+    _ = try f.core.command(a, "/med add Iron at 09:00");
+    try f.e.script(1, model.toolReply("tu_1", "household", "{\"action\":\"meds_remove\",\"text\":\"Metformin\"}"));
+    try f.e.script(2, model.textReply("It's gone."));
+    try f.core.startWorker();
+    try f.core.handleText("stop the Metformin reminders");
+    try f.rec.waitFor("BUTTONS Allow this?");
+    try t.expectEqual(2, f.core.wf_defs.len);
+    try f.press("once");
+    try f.rec.waitFor("It's gone.");
+    try expectHas(try f.e.request(2), "Metformin: no more reminders.");
+    // its file and its sections gone, the other's kept
+    try t.expectEqualStrings("", try medFile(&f, "med-1"));
+    const trig = fileText(&f, f.core.paths.triggers);
+    try t.expect(std.mem.indexOf(u8, trig, "[med-1-") == null);
+    try expectHas(trig, "[med-2-0900]");
+    try t.expectEqual(1, f.core.wf_defs.len);
+    try t.expectEqualStrings("Iron: 09:00.", try f.core.command(a, "/meds"));
+    try expectHas(try logText(&f), "\"tool\":\"household\",\"decision\":\"allow\",\"why\":\"allowed once by the owner (item 1)\",\"arg\":\"meds_remove\"");
 }
 
 fn ownerSays(f: *Fix, text: []const u8) !void {
@@ -37813,7 +38245,7 @@ const Evening = struct {
             if (by_hand) c.say("Nothing for this evening: no event tomorrow, nothing waiting.");
             return;
         }
-        const silent = Meds.quietNow(c, now_s);
+        const silent = c.quietAt(now_s);
         const sent = c.sendLinked("main", msg, silent) catch |e| {
             const item = c.keepDelivery(.{ .to = "main", .text = text, .retry = worthRetry(e), .who = .{ .by = by, .agent = "" }, .label = "evening", .private = c.convPrivate("main") });
             c.log.write(.chat, false, .{ .event = "evening", .lines = lines, .delivered = false, .why = whyUndelivered(e), .item = item }) catch {};
