@@ -34845,9 +34845,9 @@ const Errands = struct {
     }
 
     /// Reorders of before, once (the first tick where harness runs with
-    /// shops in `state/errands`, keyed in `said` forever): main is told
-    /// they are no longer made. The shops and their orders stay in the
-    /// file as they are.
+    /// shops in `state/errands`, keyed in `said` forever): the Errands
+    /// topic (main without topics) is told they are no longer made. The
+    /// shops and their orders stay in the file as they are.
     fn sayParked(c: *Core) void {
         if (c.errands.parked_looked.swap(true, .acq_rel)) return;
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
@@ -34863,7 +34863,9 @@ const Errands = struct {
         for (st.shops) |s| shops.append(a, lists_mod.title(a, s.shop) catch s.shop) catch return;
         if (once(c, a, lists_mod.parked_reorders)) return;
         c.log.write(.config, false, .{ .event = "reorders parked", .shops = st.shops.len }) catch {};
-        c.say(std.fmt.allocPrint(a, "Reorders from {s} are no longer made. Your shopping list stays (/list).", .{lists_mod.andList(a, shops.items) catch return}) catch return);
+        // as the lists' lines: silent in quiet hours, kept and sent again
+        // when it doesn't get through (the key is noted already)
+        post(c, a, by_lists, "lists", std.fmt.allocPrint(a, "Reorders from {s} are no longer made. Your shopping list stays (/list).", .{lists_mod.andList(a, shops.items) catch return}) catch return);
     }
 
     /// `/setup`'s line of the errands: upkeep.
@@ -35012,7 +35014,8 @@ const Errands = struct {
     fn deliveriesCommand(c: *Core, a: std.mem.Allocator, rest: []const u8) ![]const u8 {
         c.errands.mutex.lockUncancelable(c.io);
         defer c.errands.mutex.unlock(c.io);
-        var f = parcels(c, a);
+        // the parcels past their time are not listed (rm writes them gone)
+        var f = deliveries_mod.prune(a, parcels(c, a), c.now()) catch parcels(c, a);
         if (std.mem.startsWith(u8, rest, "rm ")) {
             const number = std.mem.trim(u8, rest[3..], " \t");
             var kept: std.ArrayList(deliveries_mod.Parcel) = .empty;
@@ -35035,7 +35038,7 @@ const Errands = struct {
         const f = blk: {
             c.errands.mutex.lockUncancelable(c.io);
             defer c.errands.mutex.unlock(c.io);
-            break :blk parcels(c, a);
+            break :blk deliveries_mod.prune(a, parcels(c, a), c.now()) catch parcels(c, a);
         };
         return deliveries_mod.hint(a, f.parcels, c.localDay(c.now())) catch null;
     }
@@ -35104,14 +35107,21 @@ const Errands = struct {
     /// time), each read by harness itself; a change of status said once
     /// (Rulings 13 and 14). Only the carriers whose page harness can read
     /// (InPost, DPD, GLS); the others' parcels are listed and hinted only.
+    /// First, at any hour, the parcels past their time are dropped.
     fn readPages(c: *Core, a: std.mem.Allocator, flag: *std.atomic.Value(bool)) void {
         const now_s = c.now();
-        const minute = c.localMinutes(now_s);
-        if (minute < 8 * 60 or minute >= 20 * 60) return;
         const to_read = blk: {
             c.errands.mutex.lockUncancelable(c.io);
             defer c.errands.mutex.unlock(c.io);
-            const f = deliveries_mod.prune(a, parcels(c, a), now_s) catch return;
+            // the parcels past their time go, at any hour and of every
+            // carrier (the ones whose page isn't read too)
+            const all = parcels(c, a);
+            const f = deliveries_mod.prune(a, all, now_s) catch return;
+            if (f.parcels.len != all.parcels.len) saveParcels(c, a, f) catch |err| {
+                c.log.write(.chat, false, .{ .event = "deliveries not written", .why = @errorName(err) }) catch {};
+            };
+            const minute = c.localMinutes(now_s);
+            if (minute < 8 * 60 or minute >= 20 * 60) return;
             var list: std.ArrayList(deliveries_mod.Parcel) = .empty;
             for (f.parcels) |p| if (deliveries_mod.hasPage(p.carrier) and now_s >= p.next_read) list.append(a, p) catch return;
             break :blk list.items;
@@ -35120,7 +35130,8 @@ const Errands = struct {
             if (flag.load(.acquire) or c.stop.load(.acquire)) return;
             const url = (deliveries_mod.pageUrl(a, p.carrier, p.number, c.errands.track_url) catch null) orelse continue;
             // null: not read; .unknown: read, saying nothing of where it is
-            const status = readPage(c, a, url, flag) orelse .unknown;
+            const got = readPage(c, a, url, flag);
+            const status = got orelse .unknown;
             var said: ?[]const u8 = null;
             {
                 c.errands.mutex.lockUncancelable(c.io);
@@ -35133,6 +35144,9 @@ const Errands = struct {
                     // nothing learnt: read again in 2 hours, nothing said or changed
                     if (s == .unknown) {
                         x.next_read = now_s + 2 * 3600;
+                        // read all the same: its first read is done, so a
+                        // status that comes later is news (a parcel from mail)
+                        if (got != null) x.quiet = false;
                         break;
                     }
                     x.next_read = deliveries_mod.nextRead(s, now_s);
@@ -36183,6 +36197,54 @@ test "a_page_with_no_status_words_says_nothing" {
     try t.expectEqual(0, f.rec.count("Your DPD parcel"));
     // read again two hours on
     try expectHas(fileText(&f, try std.fs.path.join(a, &.{ f.core.paths.state, "deliveries" })), try std.fmt.allocPrint(a, "\"next_read\":{d}", .{t0 + 5 * 3600}));
+}
+
+test "a_parcel_from_mail_whose_first_page_says_nothing_is_said_later" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try withMail(&f);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try dataFile(&f, "mail.ini"), .data = "[mine]\naddress = me@example.com\n" });
+    try trackAt(&f);
+    const t0 = deliveryDay();
+    f.core.fixed_now = t0;
+    try mailFile(&f, "list-mine.json", "[{\"id\":\"mine/INBOX/7/8\",\"uid\":8,\"from\":\"Zalando <info@example.com>\",\"subject\":\"Twoja paczka jest w drodze\",\"kind\":\"delivery\"}]");
+    try mailFile(&f, "read-mine-8.json", "{\"uid\":8,\"from\":\"Zalando <info@example.com>\",\"from_addr\":\"info@example.com\",\"subject\":\"Twoja paczka jest w drodze\",\"text\":\"Paczka DPD nr 1000123456789U jest w drodze.\"}");
+    // its first read: the page says nothing of where it is yet
+    try writePage(&f, "track-dpd-1000123456789U", "<html><body><p>Parcel data received</p></body></html>");
+    Errands.work(f.core);
+    try expectHas(pageAsks(&f), "track-dpd-1000123456789U");
+    try t.expectEqualStrings("DPD 1000123456789U from Zalando: no news yet.", try f.core.command(a, "/deliveries"));
+    // two hours on, out for delivery: news, and said
+    try writePage(&f, "track-dpd-1000123456789U", "<html><body><p>Out for delivery</p></body></html>");
+    f.core.fixed_now = t0 + 2 * 3600;
+    Errands.work(f.core);
+    try f.rec.waitFor("Your DPD parcel from Zalando is out for delivery.");
+    try t.expectEqual(1, f.rec.count("is out for delivery."));
+}
+
+test "the_parcels_past_their_time_go_whatever_their_carrier" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try trackAt(&f);
+    const t0 = deliveryDay();
+    f.core.fixed_now = t0;
+    const path = try std.fs.path.join(a, &.{ f.core.paths.state, "deliveries" });
+    // a DHL parcel noted 31 days ago: its page is never read, and it isn't listed
+    try parcelsFile(&f, try std.fmt.allocPrint(a, "{{\"parcels\":[{{\"number\":\"JJD0001234567890\",\"carrier\":\"dhl\",\"day\":{d},\"added\":{d}}}]}}", .{ @divFloor(t0, 86400), t0 - 31 * 86400 }));
+    try expectHas(try f.core.command(a, "/deliveries"), "No parcels tracked.");
+    try t.expect(f.core.deliveryHint(a) == null);
+    // the errands' job writes it gone, at any hour; a parcel of today stays
+    try parcelsFile(&f, try std.fmt.allocPrint(a, "{{\"parcels\":[{{\"number\":\"JJD0001234567890\",\"carrier\":\"dhl\",\"added\":{d}}},{{\"number\":\"1000123456789U\",\"carrier\":\"dpd\",\"added\":{d},\"next_read\":4000000000}}]}}", .{ t0 - 31 * 86400, t0 }));
+    f.core.fixed_now = t0 + 12 * 3600;
+    Errands.work(f.core);
+    const kept = fileText(&f, path);
+    try t.expect(std.mem.indexOf(u8, kept, "JJD0001234567890") == null);
+    try expectHas(kept, "\"number\":\"1000123456789U\"");
+    try t.expectEqualStrings("DPD 1000123456789U: no news yet.", try f.core.command(a, "/deliveries"));
 }
 
 // ---- errands: upkeep ----
@@ -38730,7 +38792,7 @@ test "the_parcel_hint_names_only_a_known_carrier" {
     try f.rec.waitFor("Someone's at the front door, probably the DPD parcel.");
     try t.expectEqual(0, f.rec.count("nlock"));
     // three carriers today: a parcel
-    try parcelsFile(&f, "{\"parcels\":[{\"number\":\"1000123456789U\",\"carrier\":\"dpd\",\"status\":\"out\",\"added\":1795424400,\"next_read\":4000000000},{\"number\":\"JJD000390007846851\",\"carrier\":\"dhl\",\"status\":\"out\",\"added\":1795424400,\"next_read\":4000000000},{\"number\":\"602677439331630337653846\",\"carrier\":\"inpost\",\"status\":\"out\",\"added\":1795424400,\"next_read\":4000000000}]}");
+    try parcelsFile(&f, "{\"parcels\":[{\"number\":\"1000123456789U\",\"carrier\":\"dpd\",\"status\":\"out\",\"added\":1795424400,\"next_read\":4000000000},{\"number\":\"12345678901\",\"carrier\":\"gls\",\"status\":\"out\",\"added\":1795424400,\"next_read\":4000000000},{\"number\":\"602677439331630337653846\",\"carrier\":\"inpost\",\"status\":\"out\",\"added\":1795424400,\"next_read\":4000000000}]}");
     try homeFile(&f, "device-front_door_bell.json", try deviceJson(a, "front_door_bell", "Hall", "doorbell", "ring", "ring", "2026-11-23T14:25:00Z"));
     try t.expectEqual(1, (try f.core.pollNow("doorbell-front_door_bell")).queued);
     f.core.tick();
@@ -40614,7 +40676,7 @@ const Topics = struct {
             defer c.errands.mutex.unlock(c.io);
             const list = c.errands.lists.items(a, lists_mod.default_list) catch &.{};
             if (list.len > 0) try next.append(a, try std.fmt.allocPrint(a, "the list: {s}", .{try std.mem.join(a, ", ", list)}));
-            const f = Errands.parcels(c, a);
+            const f = deliveries_mod.prune(a, Errands.parcels(c, a), now_s) catch Errands.parcels(c, a);
             for (f.parcels) |p| if (p.done_at == 0) try next.append(a, try deliveries_mod.listLine(a, p));
             // whole errands that are open
             for (errands_mod.openLines(&c.errand_book, a)) |l| try pending.append(a, l);

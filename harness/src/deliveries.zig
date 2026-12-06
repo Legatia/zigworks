@@ -389,7 +389,7 @@ pub fn lineFor(a: Allocator, p: Parcel, s: Status) !?[]const u8 {
 /// (ask me and I'll look at DHL's page)."
 pub fn listLine(a: Allocator, p: Parcel) ![]const u8 {
     const name = carrierName(p.carrier);
-    const state: []const u8 = switch (p.status) {
+    const state: []const u8 = switch (knownStatus(p)) {
         .unknown => if (name.len > 0 and !hasPage(p.carrier)) try std.fmt.allocPrint(a, "noted (ask me and I'll look at {s}'s page)", .{name}) else "no news yet",
         .transit => "on its way",
         .out => "out for delivery",
@@ -398,6 +398,16 @@ pub fn listLine(a: Allocator, p: Parcel) ![]const u8 {
     };
     const from = if (p.from.len > 0) try std.fmt.allocPrint(a, " from {s}", .{util.cut(p.from, 60)}) else "";
     return std.fmt.allocPrint(a, "{s}{s}{s}{s}: {s}.", .{ name, if (name.len > 0) " " else "", p.number, from, state });
+}
+
+/// What is known of parcel `p`'s status. A carrier whose page harness no
+/// longer reads (DHL, UPS, Poczta Polska, FedEx) can only have "on its
+/// way" or "out for delivery" from an earlier version's read: mostly a
+/// page that showed nothing, and never read again, so not known now.
+fn knownStatus(p: Parcel) Status {
+    const stale = carrierName(p.carrier).len > 0 and !hasPage(p.carrier);
+    if (stale and (p.status == .transit or p.status == .out)) return .unknown;
+    return p.status;
 }
 
 /// The doorbell's hint: "probably the DPD parcel" when one is out for
@@ -409,7 +419,9 @@ pub fn hint(a: Allocator, parcels: []const Parcel, today: i64) !?[]const u8 {
     var unknown = false;
     for (parcels) |p| {
         if (p.status == .delivered or p.status == .ready) continue;
-        if (p.status != .out and p.day != today) continue;
+        // out for delivery as last read (an earlier version's read of a
+        // page no longer read is not: only its day counts)
+        if (knownStatus(p) != .out and p.day != today) continue;
         const n = carrierName(p.carrier);
         if (n.len == 0) {
             unknown = true;
@@ -559,6 +571,12 @@ test "parcels_round_trip_and_lines" {
     try t.expectEqualStrings("DPD 1000123456789U from Zalando: no news yet.", try listLine(a, back.parcels[0]));
     try t.expectEqualStrings("DHL JJD0001234567890: noted (ask me and I'll look at DHL's page).", try listLine(a, .{ .number = "JJD0001234567890", .carrier = "dhl" }));
     try t.expectEqualStrings("1234567890: no news yet.", try listLine(a, .{ .number = "1234567890" }));
+    // a DHL parcel an earlier version read: "on its way" and "out for
+    // delivery" are not known now; delivered stays delivered
+    try t.expectEqualStrings("DHL JJD0001234567890: noted (ask me and I'll look at DHL's page).", try listLine(a, .{ .number = "JJD0001234567890", .carrier = "dhl", .status = .transit }));
+    try t.expectEqualStrings("UPS 1Z999AA10123456784: noted (ask me and I'll look at UPS's page).", try listLine(a, .{ .number = "1Z999AA10123456784", .carrier = "ups", .status = .out }));
+    try t.expectEqualStrings("DHL JJD0001234567890: delivered.", try listLine(a, .{ .number = "JJD0001234567890", .carrier = "dhl", .status = .delivered }));
+    try t.expectEqualStrings("GLS 12345678901: on its way.", try listLine(a, .{ .number = "12345678901", .carrier = "gls", .status = .transit }));
     try t.expectEqual(now + 1800, nextRead(.out, now));
     try t.expectEqual(now + 7200, nextRead(.transit, now));
     // delivered over 2 days ago, added over 30 days ago: dropped
@@ -584,4 +602,8 @@ test "the_hint" {
     // delivered, or in a locker: not at the door
     try t.expect((try hint(a, &.{ .{ .number = "x", .carrier = "dpd", .status = .delivered, .day = today }, .{ .number = "y", .carrier = "inpost", .status = .ready, .day = today } }, today)) == null);
     try t.expectEqualStrings("probably a parcel", (try hint(a, &.{.{ .number = "x", .status = .out }}, today)).?);
+    // a DHL parcel out for delivery as an earlier version read it: only its day counts
+    try t.expect((try hint(a, &.{.{ .number = "x", .carrier = "dhl", .status = .out, .day = today - 3 }}, today)) == null);
+    try t.expect((try hint(a, &.{.{ .number = "x", .carrier = "dhl", .status = .transit }}, today)) == null);
+    try t.expectEqualStrings("probably the DHL parcel", (try hint(a, &.{.{ .number = "x", .carrier = "dhl", .status = .out, .day = today }}, today)).?);
 }

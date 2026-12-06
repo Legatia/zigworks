@@ -2150,7 +2150,8 @@ asked every time (Money).
 
 `/setup reorder …` now answers "Reorders are no longer built in. Your
 list stays: /list." The shops and the orders kept in `state/errands` stay
-in the file, unread; at the first start after the update main hears once
+in the file, unread; at the first start after the update the Errands
+topic (main without topics) hears once, without a sound in quiet hours,
 "Reorders from Frisco are no longer made. Your shopping list stays
 (/list)." An order item still open from before orders nothing when tapped
 and says so. mcp.ini's `money =` and `amount =` lines for the shop stay
@@ -2190,7 +2191,8 @@ Butler:  Tracking your DPD parcel 1000123456789U: I'll say when it's out for del
 - **Lines**: out for delivery, waiting at the parcel locker (InPost),
   delivered; each once, to main (without a sound in quiet hours), for
   InPost, DPD and GLS. A parcel found in mail says nothing for what its
-  first read finds.
+  first read finds (also when that page says nothing yet); what comes
+  after is said.
 - **The doorbell**: "probably the DPD parcel" (or "probably the DPD or
   the InPost parcel", "probably a parcel") when one is out for delivery
   or due today, in the door's routine (The door); delivered, and away
@@ -2200,8 +2202,10 @@ Butler:  Tracking your DPD parcel 1000123456789U: I'll say when it's out for del
 - **From before.** Earlier versions read DHL's, UPS's, Poczta Polska's
   and FedEx's pages too: they never showed a status without a browser, and
   a page that showed none was taken as "on its way". `state/deliveries`
-  loads as it is: their parcels stay listed and hinted, and are no longer
-  read.
+  loads as it is: their parcels stay, are no longer read, and are listed
+  as "noted" (an old "on its way" or "out for delivery" is not trusted);
+  they count for the doorbell only on the day their mail gave, and go
+  after 30 days like the others.
 
 ### A whole errand
 
