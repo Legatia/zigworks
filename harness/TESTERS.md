@@ -194,8 +194,9 @@ notes):
   23:30`: your first message after it gets one gentle line, once a night.
 - **Day 14, the evening.** Turn on the evening (`/setup routines` offers
   it, or `/evening 21:00`); `/evening now` tries it: tomorrow's first
-  event and when to leave, the weather, the car, a bill due tomorrow, what
-  waits in `/inbox`, each only when there is something. `/setup butler`
+  event and when to leave, the weather, the car, a bill due tomorrow,
+  each only when there is something. It is a workflow: `/workflow
+  evening` shows it, `/evening off` takes its schedule out. `/setup butler`
   asks how to address you, once, and the bot answers as a butler from
   then on.
 - **Day 15, away.** Turn on the Away routine (`/setup routines`), then

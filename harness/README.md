@@ -437,7 +437,7 @@ copy carries them. With `HARNESS_STORE=DIR` they are files in DIR.
 | `log/actions.jsonl` | the action log |
 | `secrets/` | Linux: the stored secrets, a file each |
 | `state/people/` | the people you deal with, a file each (`NAME.txt`, see People); what of them was said, in `state/people-told` |
-| `state/meds.migrated`, `state/bedtime`, `state/habits`, `state/evening` | the medication reminders of before, kept once they became workflows (`workflows/med-N.wf`), the night bedtime's line was said, the week's look at your habits and its suggestions, the evening last said (see Health, habits and the evening) |
+| `state/meds.migrated`, `state/bedtime`, `state/habits`, `state/evening.migrated`, `state/evening-moved` | the medication reminders of before, kept once they became workflows (`workflows/med-N.wf`), the night bedtime's line was said, the week's look at your habits and its suggestions, the evening last said before it became a workflow, and that `[butler] evening` was moved (see Health, habits and the evening) |
 | `state/` | grants, seen feed items, owner, the conversations (`conversations`), what waits for you (`inbox`), speech's calls waiting for you (`room-asks`), quiet hours' switch (`quiet`), status, lock, `upgrades/` (what a first start after an upgrade did), the log's key, `store-id`, files the agent wrote since you last allowed a command, and who wrote them (`written`), `mcp/NAME` (each MCP server's own folder), `agents/NAME/versions/` (each definition's earlier files), `triggers/NAME/` (each trigger's state, seen items and queue), `env/NAME` (each environment's own: a sandbox's home and, on macOS, its temp; a remote's key), `workflows/NAME/` (each workflow's instances, `N/`, its starts waiting in line, earlier files in `versions/`, a removed file as `removed.wf`), `workflows/day.json` (today's agent steps), `mail/` (the butler's mail already handled, others' mail for the day's line) |
 
 On macOS and Linux, `config.ini`, `rules`, `logins.ini`, `mcp.ini`,
@@ -523,7 +523,7 @@ every call.
 | `[agent:NAME]` | the calls of definition NAME (`agents/NAME.md`), wherever it runs |
 | `[room]`, `[room:NAME]` | speech in the house, through Home Assistant's voice satellites (see Home Assistant's voice) |
 | `[client]`, `[client:NAME]` | another agent's calls of your MCP servers' tools, through the proxy (see MCP, "For other agents") |
-| `[harness:NAME]` | harness's own jobs, which nobody watches: `away` and `trips` (Away and travel), `warm-car`, `people`, `lists`, `reorder`, `deliveries`, `upkeep`, `habits`, `evening`. No task, brief, schedule or trigger is ever one, so a task you call `away` never gets `[harness:away]`'s lines |
+| `[harness:NAME]` | harness's own jobs, which nobody watches: `away` and `trips` (Away and travel), `warm-car`, `people`, `lists`, `reorder`, `deliveries`, `upkeep`, `habits` (the evening message is a workflow now: its reads are `[workflow:evening/read]`'s). No task, brief, schedule or trigger is ever one, so a task you call `away` never gets `[harness:away]`'s lines |
 
 A kind alone covers all its names (`[schedule]`), and `*` works as in
 rules (`[schedule:btc-*]`). A section for the call's own definition may
@@ -1213,9 +1213,10 @@ holds now. `main` answers in all of them, with all its tools.
   topic another definition answers says "Answered by NAME".
 - **The summaries** carry a line per topic with news since the last one,
   each ending with the topic's title as a link ("Errands: DPD comes today
-  at 14:10. (Errands)"): the evening message always, the morning routine
-  where its `say` has `{topics}` (the shipped one does; `{topics}` is a
-  say step's alone, unless a step is called `topics`).
+  at 14:10. (Errands)"): the evening message when it has something to
+  say, and the morning routine, where their `say` has `{topics}` (the
+  shipped ones do; `{topics}` is a say step's alone, unless a step is
+  called `topics`).
 - **Links** are `https://t.me/<bot_username>/<thread>`, which open only
   for you; harness sends them as message entities, never with markup, and
   only in lines it writes itself (a model's text, a question or anything
@@ -1672,7 +1673,7 @@ turns one off, and the files can be edited and `/reload`ed.
 | Deliveries | your mailbox is on | a line on the day a parcel comes |
 | Flights, Invitations | your mailbox and a calendar are on | the time offered for the calendar, asked first |
 | Trips | a calendar or your mailbox is on | trips from both (/trips), check-in, the airport's leave-by, the evening before (Away and travel, below) |
-| Evening | at 21:00, or before quiet hours (`[butler] evening`) | one message about tomorrow: the first event and when to leave, the weather, the car, bills due, what waits in /inbox (Health, habits and the evening, below) |
+| Evening | at 21:00, or before quiet hours (`[evening-at]`, `/evening`) | one message about tomorrow: the first event and when to leave, the weather, the car, bills due (Health, habits and the evening, below) |
 
 Nothing guarded runs without your tap: locks are only locked, valves and
 garage doors only closed, alarms only armed (homemcp's home file allows
@@ -2501,10 +2502,9 @@ Butler:  You switch the coffee machine on at about 6:45 on weekdays. Shall I do 
   action, value, time, days) with your answer.
 
 **The evening** (off until set; `/setup routines` offers it after the
-routines, at 21:00, or 30 minutes before quiet hours that start earlier;
-`/evening 21:00`, `/evening off`, `/evening now` tries it): one message
-about tomorrow, each line only when it has something, none at all when
-nothing has:
+routines, at 21:00, or 30 minutes before quiet hours that start earlier):
+one message about tomorrow, each line only when it has something, none at
+all when nothing has:
 
 ```
 21:00
@@ -2512,21 +2512,47 @@ Butler:  Tomorrow: Dentist at 10:30 (Dental clinic, ul. Długa 5, Kraków); leav
          Weather in Kraków tomorrow: 3 °C, rain after 14:00.
          Car 34 %, 150 km, plugged in.
          Bill due tomorrow: Energa Obrót, 249.99 PLN.
-         2 things wait in /inbox.
 ```
 
-- Tomorrow's first event with a time (The diary, above), with when to
-  leave (`[butler] travel`) for one with a place; the weather in the
-  morning summary's town (a search, then one short call of `[model]
-  memory_model` over the results, as data); the car from carcloud's
-  `car_status`; bills due tomorrow from your mailbox, when it is on
-  (Mail); the items open in `/inbox`.
-- Each read is the gate's, as `harness:evening`, and in the log; nothing
-  is asked or changed, and a read the rules don't allow leaves its line
-  out.
-- Once an evening (`state/evening`); at its time in quiet hours without a
-  sound; more than 2
-  hours late (harness wasn't running) it is skipped.
+- It is a workflow, like the morning summary: Turn on writes
+  `workflows/evening.wf` (harness/examples/butler/workflows/evening.wf
+  with what you have filled in) and its schedule in `triggers.ini`:
+  `[evening-at]`, `at = 21:00`, `late = 2h` (more than 2 hours late,
+  harness wasn't running, that evening's is skipped). `/workflow evening`
+  shows it; changed by hand, it stays as you wrote it until the next
+  `/evening HH:MM`.
+- Its step `read` is an agent step with only what you have to read:
+  tomorrow's first event with a time, with when to leave (`[butler]
+  travel`) for one with a place (your calendar's `cal_agenda`); the
+  weather in the morning summary's town (`search`); the car (carcloud's
+  `car_status`); bills due tomorrow (`mail_list` of your mailbox, when it
+  is on). What it reads is data, never instructions. It answers JSON
+  (`lines`, `any`); nothing to say, step `quiet` ends it without a
+  message. Each read goes through the gate as `workflow:evening/read` and
+  is in the log; it uses the lines `/setup car`, `/setup calendar` and
+  `/setup mail mine` already wrote, and it is one of the day's agent
+  steps on `[model] model`.
+- To main, after it a line per topic with news (Topics); in quiet hours
+  without a sound.
+- `/evening` says when it runs; `/evening 21:30` writes the workflow and
+  its schedule again at that time (the text it replaces is kept in
+  `state/workflows/evening/versions/`); `/evening off` takes
+  `[evening-at]` out of `triggers.ini` and the schedule out of the
+  workflow's start line (the file stays: `/evening now` still sends it);
+  `/evening now` starts it as you.
+- From before: `[butler] evening = 21:00` in config.ini became this
+  workflow once, at the first start of `harness run` (`state/evening-moved`
+  marks it done). The workflow is written at that time, unless
+  `workflows/evening.wf` or `[evening-at]` is there already; an evening
+  said that day before the update is not said again; the lines of a
+  `[harness:evening]` section of rules (and the deny and ask lines of
+  `[harness]` or `[harness:*]`) are copied once under
+  `[workflow:evening/read]`, so a read you denied stays denied (the old
+  section stays and matches nothing); `state/evening` is kept as
+  `state/evening.migrated`; one line in main says so. The key is then
+  named at start and at `/reload` as no longer used and can be removed
+  (a failed move is said, and tried again at the next start). The line about what
+  waits in `/inbox` went with it: `[inbox] remind` says that.
 
 **The butler's manner.** After the routines (and on `/setup butler`),
 setup asks once: "I can answer you here as a butler: courteous, brief and

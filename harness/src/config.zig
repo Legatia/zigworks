@@ -48,8 +48,9 @@ pub const Config = struct {
     /// appear (not a section of its own: `parse` reads them apart).
     providers: []const model.Section = &.{},
     /// Settings harness no longer reads that config.ini still has (an old
-    /// `[route]` section, removed `[memory]` keys): said at start and at
-    /// `/reload`, never refused. Not a section of its own.
+    /// `[route]` section, removed `[memory]` keys, `[butler] evening`):
+    /// said at start and at `/reload`, never refused. Not a section of
+    /// its own.
     unused: []const []const u8 = &.{},
     /// `[chat] utc_offset = auto`: the computer's zone at each use (the
     /// core sets `chat.utc_offset` from it: Core.refreshLocalTime). Not a
@@ -364,8 +365,6 @@ pub const Config = struct {
         /// After it (the owner's time), the owner's first message of the
         /// night gets one gentle line; null: off.
         bedtime: ?u16 = null,
-        /// The evening message's time (the owner's); null: off.
-        evening: ?u16 = null,
         /// Away mode: everyone out this many minutes and it comes on.
         away_after: u32 = 12 * 60,
         /// The heating while away, and to come home to, °C (10 to 28).
@@ -445,39 +444,75 @@ pub fn stripComment(raw: []const u8) []const u8 {
     return raw;
 }
 
-/// The `[memory]` keys of before: memory is now one capped set of items
-/// in every prompt (README: Memory).
-const removed_memory = [_][]const u8{ "auto", "top_size", "summaries", "summary_model", "keeper", "keeper_bytes", "keeper_asks" };
+/// A setting harness no longer reads: how it is named, and why.
+pub const Retired = struct { name: []const u8, why: []const u8 };
 
-/// What a line names when it is a setting harness no longer reads: the
-/// whole `[route]` or `[money]` section (money tools are asked every time,
-/// with no caps or budgets), or a removed `[memory]` key; null otherwise.
-fn removedSetting(section: []const u8, key: []const u8) ?[]const u8 {
-    if (std.mem.eql(u8, section, "route")) return "[route]";
-    if (std.mem.eql(u8, section, "money")) return "[money]";
-    if (!std.mem.eql(u8, section, "memory")) return null;
-    inline for (removed_memory) |k| if (std.mem.eql(u8, k, key)) return "[memory] " ++ k;
+const memory_why = "private conversations go to [model] private_model; README: Memory";
+const den_why = "den workers are no longer used: den can be added as an MCP server in mcp.ini";
+
+/// The settings of before, read past and named: a whole section (`key`
+/// "") or one key of it, and why it is no longer read. The `[memory]`
+/// keys: memory is now one capped set of items in every prompt (README:
+/// Memory).
+const retired = [_]struct { section: []const u8, key: []const u8, why: []const u8 }{
+    .{ .section = "route", .key = "", .why = memory_why },
+    .{ .section = "money", .key = "", .why = "money tools are asked every time, with no caps or budgets" },
+    .{ .section = "memory", .key = "auto", .why = memory_why },
+    .{ .section = "memory", .key = "top_size", .why = memory_why },
+    .{ .section = "memory", .key = "summaries", .why = memory_why },
+    .{ .section = "memory", .key = "summary_model", .why = memory_why },
+    .{ .section = "memory", .key = "keeper", .why = memory_why },
+    .{ .section = "memory", .key = "keeper_bytes", .why = memory_why },
+    .{ .section = "memory", .key = "keeper_asks", .why = memory_why },
+    .{ .section = "butler", .key = "evening", .why = "the evening is a workflow now: triggers.ini [evening-at]" },
+};
+
+/// What a line names when it is a setting harness no longer reads, and
+/// why; null otherwise.
+fn removedSetting(section: []const u8, key: []const u8) ?Retired {
+    inline for (retired) |r| {
+        if (std.mem.eql(u8, section, r.section) and (r.key.len == 0 or std.mem.eql(u8, key, r.key))) return .{ .name = comptime retiredName(r.section, r.key), .why = r.why };
+    }
     return null;
 }
 
+/// "[route]", "[memory] auto": how a setting of before is named.
+fn retiredName(comptime section: []const u8, comptime key: []const u8) []const u8 {
+    return if (key.len == 0) "[" ++ section ++ "]" else "[" ++ section ++ "] " ++ key;
+}
+
+/// Why setting `name` (as `removedSetting` names it) is no longer read.
+fn retiredWhy(name: []const u8) []const u8 {
+    if (std.mem.endsWith(u8, name, den_mark)) return den_why;
+    inline for (retired) |r| if (std.mem.eql(u8, name, comptime retiredName(r.section, r.key))) return r.why;
+    return memory_why;
+}
+
+/// The value config.ini's `text` gives a setting harness no longer reads
+/// (its last line); null when it has none. For moving it elsewhere once.
+pub fn retiredValue(arena: std.mem.Allocator, text: []const u8, section: []const u8, key: []const u8) ?[]const u8 {
+    const all = lines(arena, text) catch return null;
+    var found: ?[]const u8 = null;
+    for (all) |l| if (std.mem.eql(u8, l.section, section) and std.mem.eql(u8, l.key, key)) {
+        found = l.value;
+    };
+    return found;
+}
+
 /// The line said at start and at `/reload` when config.ini has settings
-/// harness no longer reads; "" when it has none.
+/// harness no longer reads, each reason once; "" when it has none.
 pub fn unusedNote(arena: std.mem.Allocator, cfg: *const Config) []const u8 {
     if (cfg.unused.len == 0) return "";
     const list = std.mem.join(arena, ", ", cfg.unused) catch return "";
-    var memory = false;
-    var money = false;
-    var den = false;
+    var whys: std.ArrayList([]const u8) = .empty;
     for (cfg.unused) |u| {
-        if (std.mem.endsWith(u8, u, den_mark)) den = true else if (std.mem.eql(u8, u, "[money]")) money = true else memory = true;
+        const why = retiredWhy(u);
+        for (whys.items) |w| {
+            if (std.mem.eql(u8, w, why)) break;
+        } else whys.append(arena, why) catch return "";
     }
-    var why: std.ArrayList(u8) = .empty;
-    for ([_]struct { bool, []const u8 }{
-        .{ memory, "private conversations go to [model] private_model; README: Memory" },
-        .{ money, "money tools are asked every time, with no caps or budgets" },
-        .{ den, "den workers are no longer used: den can be added as an MCP server in mcp.ini" },
-    }) |p| if (p[0]) why.print(arena, "{s}{s}", .{ if (why.items.len > 0) "; " else "", p[1] }) catch return "";
-    return std.fmt.allocPrint(arena, "config.ini: {s} {s} no longer used and can be removed ({s}).", .{ list, if (cfg.unused.len == 1) "is" else "are", why.items }) catch "";
+    const why = std.mem.join(arena, "; ", whys.items) catch return "";
+    return std.fmt.allocPrint(arena, "config.ini: {s} {s} no longer used and can be removed ({s}).", .{ list, if (cfg.unused.len == 1) "is" else "are", why }) catch "";
 }
 
 /// How a `[worker NAME]` section of before with `kind = den` is named
@@ -502,10 +537,10 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
     var unused: std.ArrayList([]const u8) = .empty;
     for (all) |l| {
         // settings of before: read past, and said
-        if (removedSetting(l.section, l.key)) |name| {
+        if (removedSetting(l.section, l.key)) |r| {
             for (unused.items) |u| {
-                if (std.mem.eql(u8, u, name)) break;
-            } else try unused.append(arena, name);
+                if (std.mem.eql(u8, u, r.name)) break;
+            } else try unused.append(arena, r.name);
             continue;
         }
         if (namedSection(l.section, "worker")) |name| {
@@ -1033,7 +1068,7 @@ fn setField(sec: anytype, l: Line) Error!void {
         if (std.mem.eql(u8, l.key, fname)) {
             if (comptime std.mem.eql(u8, fname, "utc_offset")) {
                 @field(sec.*, fname) = parseOffset(l.value) catch return error.BadConfig;
-            } else if (comptime std.mem.eql(u8, fname, "remind") or std.mem.eql(u8, fname, "bedtime") or std.mem.eql(u8, fname, "evening")) {
+            } else if (comptime std.mem.eql(u8, fname, "remind") or std.mem.eql(u8, fname, "bedtime")) {
                 @field(sec.*, fname) = if (std.ascii.eqlIgnoreCase(l.value, "off")) null else parseClock(l.value) catch return error.BadConfig;
             } else if (comptime std.mem.eql(u8, fname, "quiet")) {
                 @field(sec.*, fname) = if (std.ascii.eqlIgnoreCase(l.value, "off")) null else parseQuiet(l.value) catch return error.BadConfig;
@@ -1404,7 +1439,6 @@ pub const defaults_ini =
     \\; maps = maps/travel_time           ; a maps MCP server's tool that gives the travel time instead
     \\; warm_below = 5                    ; °C at the car: below it, the warm-car routine asks to warm it before a morning leave-by
     \\; bedtime = 23:30                   ; after it, your first message of the night gets one gentle line (/bedtime)
-    \\; evening = 21:00                   ; one message about tomorrow (/evening): the first event, the weather, the car, bills, the inbox
     \\; away_after = 12h                  ; everyone out this long and away mode comes on (README: Away and travel)
     \\; away_temp = 17                    ; the heating while you're away (asked once), °C
     \\; home_temp = 21                    ; the heating to come home to, °C
@@ -2106,22 +2140,41 @@ test "butler_bedtime_and_evening_read" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    // both off until set; harness init's file has them as comments
+    // bedtime off until set; harness init's file has it as a comment
     const d = try parse(a, "");
     try t.expect(d.butler.bedtime == null);
-    try t.expect(d.butler.evening == null);
     try t.expectEqualDeep(d.butler, (try parse(a, defaults_ini)).butler);
     try t.expect(std.mem.indexOf(u8, defaults_ini, "; bedtime = 23:30") != null);
-    try t.expect(std.mem.indexOf(u8, defaults_ini, "; evening = 21:00") != null);
+    try t.expect(std.mem.indexOf(u8, defaults_ini, "evening") == null);
     const c = try parse(a, "[butler]\nbedtime = 23:30\nevening = 21:00\n");
     try t.expectEqual(@as(?u16, 23 * 60 + 30), c.butler.bedtime);
-    try t.expectEqual(@as(?u16, 21 * 60), c.butler.evening);
-    const off = try parse(a, "[butler]\nbedtime = off\nevening = off\n");
-    try t.expect(off.butler.bedtime == null and off.butler.evening == null);
-    for ([_][]const u8{ "24:00", "23.30", "11pm", "" }) |v| {
+    try t.expect((try parse(a, "[butler]\nbedtime = off\n")).butler.bedtime == null);
+    for ([_][]const u8{ "24:00", "23.30", "11pm", "" }) |v|
         try t.expectError(error.BadConfig, parse(a, try std.fmt.allocPrint(a, "[butler]\nbedtime = {s}\n", .{v})));
-        try t.expectError(error.BadConfig, parse(a, try std.fmt.allocPrint(a, "[butler]\nevening = {s}\n", .{v})));
+    // the evening is a workflow now: its old key is read past, whatever
+    // it says, and named with its own reason
+    try t.expectEqualStrings("config.ini: [butler] evening is no longer used and can be removed (the evening is a workflow now: triggers.ini [evening-at]).", unusedNote(a, &c));
+    for ([_][]const u8{ "off", "24:00", "" }) |v| {
+        const old = try parse(a, try std.fmt.allocPrint(a, "[butler]\nevening = {s}\n", .{v}));
+        try t.expectEqual(1, old.unused.len);
+        try t.expectEqualStrings("[butler] evening", old.unused[0]);
     }
+    // its value, for the move into triggers.ini (the last line's)
+    try t.expectEqualStrings("21:30", retiredValue(a, "[butler]\nevening = 21:00\nquiet = 22:00-07:00\n[butler]\nevening = 21:30 ; later\n", "butler", "evening").?);
+    try t.expect(retiredValue(a, "[butler]\nbedtime = 23:30\n[other]\nevening = 21:00\n", "butler", "evening") == null);
+    try t.expect(retiredValue(a, "not ini", "butler", "evening") == null);
+}
+
+test "a_retired_setting_says_its_own_reason" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try t.expectEqualStrings("the evening is a workflow now: triggers.ini [evening-at]", removedSetting("butler", "evening").?.why);
+    try t.expectEqualStrings("[money]", removedSetting("money", "anything").?.name);
+    try t.expect(removedSetting("butler", "bedtime") == null);
+    // each reason once, in the order the settings come
+    const c = try parse(a, "[butler]\nevening = 21:00\n[memory]\nauto = off\n[route]\nhide = x\n[money]\nscheduled = on\n");
+    try t.expectEqualStrings("config.ini: [butler] evening, [memory] auto, [route], [money] are no longer used and can be removed (the evening is a workflow now: triggers.ini [evening-at]; private conversations go to [model] private_model; README: Memory; money tools are asked every time, with no caps or budgets).", unusedNote(a, &c));
 }
 
 test "workers_parse_and_one_without_a_command_is_refused" {

@@ -25,4 +25,5 @@ pub const workflows = [_]struct { name: []const u8, text: []const u8 }{
     .{ .name = "flight", .text = @embedFile("workflows/flight.wf") },
     .{ .name = "invitation", .text = @embedFile("workflows/invitation.wf") },
     .{ .name = "trips", .text = @embedFile("workflows/trips.wf") },
+    .{ .name = "evening", .text = @embedFile("workflows/evening.wf") },
 };

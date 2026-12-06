@@ -5,8 +5,9 @@ Ten routines for a home run by Home Assistant (through
 [carcloud](../../../carcloud/)); one to warm a car that can (a Tesla
 through carcloud, with a calendar); four more for your mail (through
 [mailmcp](../../../mailmcp/), once `/setup mail mine` is on; the last two
-with a calendar, through [calmcp](../../../calmcp/)); and Trips, with a
-calendar or your mailbox. Each is a workflow
+with a calendar, through [calmcp](../../../calmcp/)); Trips, with a
+calendar or your mailbox; and the evening message, offered after them.
+Each is a workflow
 (`workflows/NAME.wf`), the section of `triggers.ini` that starts it, and
 sometimes a few lines of `rules`. harness carries these files inside its
 binary: after `/setup home` in chat, it offers them one at a time, fills in
@@ -31,6 +32,7 @@ your devices and times, shows each file, and writes it only when you tap
 | Flights | a travel mail pushed by mailmcp (`mail://mine/new`) | an agent step reads it; a flight's time offered for the calendar with calmcp's `cal_create` (`title`, `start`, `end`, `place`), asked every time |
 | Invitations | an invitation mail pushed by mailmcp | the same, for the event it invites you to |
 | Trips | harness itself (`harness:trips`), the evening before a trip | when to leave, the weather there (an agent step with search, when it is set) and what to pack; trips themselves (`state/trips/`, /trips, check-in, the airport's leave-by) are harness's own |
+| Evening | at 21:00, or 30 minutes before quiet hours that start earlier (`[evening-at]`, `late = 2h`; `/evening HH:MM` writes it at another time) | one message about tomorrow, a line each only when it has something: the first event and when to leave (the calendar), the weather (search and a town), the car, bills due tomorrow (your mailbox); an agent step with only those reads, nothing when none has something |
 
 ## What they never do
 
