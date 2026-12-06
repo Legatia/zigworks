@@ -1228,6 +1228,9 @@ pub const Task = struct {
     /// since 1970, the owner's time): it runs once, at `at_minutes` or the
     /// first moment after it harness is up, and its section is removed.
     on_day: ?i64 = null,
+    /// `late = 3h`: more than this many minutes past `at_minutes`, that
+    /// day's run is skipped (marked run, logged); null: never skipped.
+    late_minutes: ?u32 = null,
     do: []const u8 = "",
     /// The conversation it posts to (`to =`).
     to: []const u8 = "main",

@@ -592,6 +592,19 @@ step tell
 say went ahead with {input}
 EOF
 chmod 600 "$HARNESS_HOME/workflows/hello.wf"
+# a reminder that waits for its one button
+cat >"$HARNESS_HOME/workflows/tablets.wf" <<'EOF'
+workflow tablets
+tag no
+step take
+remind Time for your tablets ({input}).
+button Taken
+again 30m
+step thanks
+say Thanks: {take}.
+EOF
+chmod 600 "$HARNESS_HOME/workflows/tablets.wf"
+check "harness's reading says what a reminder does" '"$H" workflow check "$HARNESS_HOME/workflows/tablets.wf" >"$T/tablets-check.out" 2>&1 && grep -qF "1. take: reminds you: Time for your tablets ({input}). [Taken]; again after 30 min if not done; not done in 7 days: missed" "$T/tablets-check.out"'
 tries=0
 while [ $tries -lt 5 ]; do
 	r0=$(reloaded)
@@ -614,6 +627,11 @@ RPID=$!
 wait_for "$T/run3.out" "running on" 5
 press approve
 check "after a restart the press arrives and the instance ends done" 'wait_for "$OUT" "[hello#1] went ahead with the plan" 15 && wait_for "$HARNESS_HOME/state/workflows/hello/1/state" "\"status\":\"done\"" 5'
+before=$(asked)
+say "/workflow start tablets 08:00"
+check "a remind step shows its text alone with its one button, and waits" 'wait_asked $((before + 1)) && last_question | grep -qF "\"text\":\"Time for your tablets (08:00).\"" && last_question | grep -qF "\"inline_keyboard\":[[{\"text\":\"Taken\",\"callback_data\":\"i" && wait_for "$HARNESS_HOME/state/workflows/tablets/1/state" "\"phase\":\"remind\"" 5'
+press done
+check "its tap is the value done, and the next step runs" 'wait_for "$OUT" "Thanks: done." 15 && wait_for "$HARNESS_HOME/state/workflows/tablets/1/state" "\"status\":\"done\"" 5 && grep -qF "\"kind\":\"reminder\"" "$HARNESS_HOME/state/inbox"'
 
 kill "$RPID" 2>/dev/null
 wait "$RPID" 2>/dev/null

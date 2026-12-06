@@ -643,11 +643,21 @@ fn parseItem(gpa: std.mem.Allocator, v: jv.Value) !*Item {
 // ---- what the owner reads ----
 
 /// Kinds whose message is their text alone, under no head: a routine's
-/// one-tap question (`confirm`, an approve step with yes), setup's
-/// questions (`setup`) and the routines offered (`routine`). Their buttons
-/// name what they do.
+/// one-tap question (`confirm`, an approve step with yes), a workflow's
+/// reminder (`reminder`, a remind step: one button), setup's questions
+/// (`setup`) and the routines offered (`routine`). Their buttons name what
+/// they do.
 pub fn plain(kind: []const u8) bool {
-    for ([_][]const u8{ "confirm", "setup", "routine" }) |k| if (std.mem.eql(u8, k, kind)) return true;
+    for ([_][]const u8{ "confirm", "reminder", "setup", "routine" }) |k| if (std.mem.eql(u8, k, kind)) return true;
+    return false;
+}
+
+/// Whether a reply to a reminder says it is done: taken, took it, I took
+/// it, done, did it, yes, ok or okay, in any case, a `.` or `!` after
+/// allowed. Any other words are a message like any.
+pub fn saysDone(text: []const u8) bool {
+    const w = std.mem.trim(u8, std.mem.trimEnd(u8, std.mem.trim(u8, text, " \t\r\n"), ".!"), " \t");
+    for ([_][]const u8{ "taken", "took it", "i took it", "done", "did it", "yes", "ok", "okay" }) |x| if (std.ascii.eqlIgnoreCase(w, x)) return true;
     return false;
 }
 
@@ -1223,4 +1233,20 @@ test "plain_kinds_show_their_text_alone" {
     // a question keeps its head
     const q = try b.add(.{ .kind = "question", .title = "Which?", .body = "Which?" }, test_now, test_token);
     try t.expect(std.mem.startsWith(u8, (try messageParts(a, q))[0], "Question ["));
+    // a workflow's reminder: its text, its one button; its outcome the button's words
+    const r = try b.add(.{ .kind = "reminder", .title = "Time for your tablets.", .body = "Time for your tablets.", .choices = &.{.{ .key = "done", .label = "Taken" }} }, test_now, test_token);
+    try t.expectEqualStrings("Time for your tablets.", (try messageParts(a, r))[0]);
+    b.close(r, .answered, .{ .key = "done", .at = test_now + 9 * 60, .via = .telegram });
+    try t.expectEqualStrings("taken, 14:12", try outcome(a, r, 0));
+}
+
+test "says_done_takes_the_plain_words_only" {
+    for ([_][]const u8{ "done", "Done.", "DONE!", " taken ", "Taken.", "took it", "I took it!", "did it", "yes", "Yes!", "ok", "OK.", "okay", "Okay!!", "done ." }) |w| if (!saysDone(w)) {
+        std.debug.print("not taken as done: {s}\n", .{w});
+        return error.TestUnexpectedResult;
+    };
+    for ([_][]const u8{ "", "not yet", "done?", "later, after breakfast", "I'll take it later", "yes please remind me again", "ok but", "nope", "don", "!done", "taken it" }) |w| if (saysDone(w)) {
+        std.debug.print("taken as done: {s}\n", .{w});
+        return error.TestUnexpectedResult;
+    };
 }

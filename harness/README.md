@@ -3216,7 +3216,8 @@ lasts.
 
 What waits for you is one list, kept in `state/inbox`: approvals (the
 gate's `ask`, a workflow step's too), the agent's questions and drafts
-(`ask_owner`, a workflow's `approve` and `review`), calls a scheduled task
+(`ask_owner`, a workflow's `approve` and `review`), a workflow's
+reminders (`remind`: its text and one button), calls a scheduled task
 skipped, posts that did not get through, paused triggers, and a workflow's
 step cut off by a restart (`interrupted`) or failed (`failed`). Each is an
 item with a number, shown as its own message in the conversation it
@@ -3236,7 +3237,8 @@ shell: git push origin main
 - **Answering.** Press a button, or reply to the item's message with
   text: an approval's reason denies it (the agent gets your words), a
   question's words answer it, a draft's replace it. `/answer ID TEXT` does
-  the same. A button answers only its own item, once, and only from a
+  the same. A reminder takes its button, or a reply saying it is done
+  (other words are a message). A button answers only its own item, once, and only from a
   message the item was shown in; a later press says how it closed
   ("Already answered: allowed once, 14:03."), any other that it is out of
   date. When an item closes, its messages lose their buttons and show the
@@ -4984,7 +4986,7 @@ only after a 3% move. A section's keys give its kind:
 | page | `page = URL`, with `json = PATH` for a value | text, removed, value, change, move | 1h (5m) |
 | file | `file = FOLDER/PATTERN` | path, change, size | 1m (30s) |
 | mcp | `mcp = SERVER/TOOL {json}` (`key = FIELD`), or `SERVER resource URI` | an item's fields, or text | 15m (1m) |
-| schedule | `every` or `at` alone (`at` with `days`, or with `on = DATE` for one day), with `do` (or `do_file`), `say` or `start` | none | (5m) |
+| schedule | `every` or `at` alone (`at` with `days`, or with `on = DATE` for one day, and `late = D`), with `do` (or `do_file`), `say` or `start` | none | (5m) |
 | brief | `topic` lines | none | daily at `at` |
 
 - **Sources.** A feed or search gives an event per link not seen before
@@ -5021,7 +5023,12 @@ only after a 3% move. A section's keys give its kind:
   a time ("every weekday at
   8:00, the weather", "remind me tomorrow at 10:00 to call the dentist"),
   and you approve the section. A new schedule whose time today has passed
-  runs once right away, as a missed one does.
+  runs once right away, as a missed one does. `late = 3h` beside `at` (a
+  minute to 23 hours) says how late that run may still start: more than
+  that past its time (harness was down, or the section is new), the day's
+  run is skipped and logged ("181 minutes late"), and it waits for its
+  next day (one with `on` is over; its section stays until you remove
+  it).
 - **Briefs.** At `at` (default 07:00) harness fetches the `topic` lines'
   feeds (RSS and Atom) and searches, drops links they gave before (60
   days), and only if something is new asks the model once to write the
@@ -5232,14 +5239,59 @@ unless `if`, `goto` or `end` say otherwise; each takes one action:
 | `approve TEXT` | an inbox question: Approve, Deny (with `yes LABEL` and `no LABEL`: those two buttons, see The gate) | `approve` or `deny` |
 | `review TEXT` | an inbox draft: Use it, Drop; a reply is your version | the text to use |
 | `say TEXT` | a message to `to`, `[NAME#N]` in front | none |
+| `remind TEXT` (+ `button`, `again`, `tell`, `ring`, `private`) | an inbox reminder: its text alone and one button, waiting for your tap (see Reminders) | `done`, or `missed` when its `timeout` passed |
 
 Modifiers: `if FIELD OP VALUE goto STEP` (the triggers' filters, a value's
 name as the field; the first that holds wins), `retry N wait D` (N more
 tries after a failure, the waits doubling from D up to 6 h; not after a
 refusal), `on fail goto`, `on deny goto` (without it a Deny ends the
-instance), `on timeout goto` (for `wait event`; without it the step
-fails), `timeout D` (waits and inbox items, default 7 days), `env NAME`
-(where a step's commands run, unless a `[use]` pin says otherwise), `goto STEP` and `end`.
+instance), `on timeout goto` (for `wait event`, without it the step
+fails; and for `remind`, without it the instance ends done: "not done in
+time at step NAME"), `timeout D` (waits and inbox items, default 7 days),
+`env NAME` (where a step's commands run, unless a `[use]` pin says
+otherwise), `goto STEP` and `end`.
+
+- **Reminders.** A `remind` step waits for you to say a thing is done,
+  which `approve` can't (there no answer and Deny are one path):
+
+  ```
+  step take
+  remind Time for your tablets ({input}).
+  button Taken
+  again 30m
+  tell 1h anna: The owner hasn't marked a reminder done yet.
+  ring yes
+  private yes
+  timeout 12h
+  on timeout goto missed
+  ```
+
+  Its item (a `reminder` in `to`, main when others read `to`) is its text
+  alone (values allowed) with one button, `button LABEL` (1 to 32 bytes,
+  no values; Done by default). A reply to one of its messages saying done
+  (taken, took it, I took it, done, did it, yes, ok, okay; any case, a `.`
+  or `!` after) is the tap; other words are a message like any. `again D`
+  or `again D xN`: not done, the same item is shown again every D (at
+  least 5m), up to N times (1 to 3; once without `xN`); showings missed
+  while harness was down are one. `tell STEPS: TEXT`: STEPS as `escalate`
+  writes them (`1h anna, 2h piotr`: members only, each once, at most 5,
+  from a minute to 24 hours, each later than the one before); TEXT is
+  fixed, one line of 1 to 300 bytes with no values, so nothing a step read
+  or wrote reaches a member. Each member, the reminder not done by then,
+  gets TEXT and "(The reminder went at 08:00.)" in their own chat, plain,
+  with no buttons, and you hear "I told Anna that the 08:00 reminder isn't
+  marked done." (or why harness couldn't: a member who hasn't joined);
+  a tap after that tells each of them "It's marked done now (the 08:00
+  reminder)." Both are without a sound in quiet hours, and the log names
+  the member, never the text. `ring yes` lets its messages ring in quiet
+  hours (without it they go without a sound, as any workflow post); it is
+  no alert: no "I'm on it", no escalation. `private yes` keeps its text
+  out of the log (its gate and inbox lines hold a mark, its journal and
+  step lines the value only). Each showing and each member told is
+  counted in the instance's state before it is sent, so a restart says
+  nothing twice. Refused when read: `remind` in an `urgent yes` workflow;
+  `button`, `again`, `tell`, `ring` or `private` on another step; an
+  `again` or `tell` time at or past its `timeout`; `retry` on it.
 
 - **Values.** Each step leaves `{STEP}`, `{STEP.ok}`, after a failure
   `{STEP.error}`, and an agent step `{STEP.skipped}`; every instance has
@@ -5280,7 +5332,7 @@ and an answer in the inbox wakes the instance it is for.
 
 - **Restarts.** A step under way when harness stopped runs again if it
   only reads (`fetch`, `search`, `browse`, `read_file`, `recall`, a wait,
-  a question still open); any other asks first, an `interrupted` item:
+  a question or reminder still open); any other asks first, an `interrupted` item:
   "Step post of issue-reply#7 was under way when harness stopped and may
   have been done: …", with Run again, Skip (as if it failed) and Stop.
   `/stop` pauses a running instance the same way. An instance waits on one
@@ -5389,6 +5441,9 @@ Mail and the terminal have no silent send: there they go as at any hour.
   workflow an urgent trigger starts is urgent only if it says so.
   Harness's reading of a proposed trigger or workflow says when it is
   urgent.
+- **A reminder that rings.** A workflow's `remind` step with `ring yes`
+  rings in quiet hours (a medicine at 23:00) without being urgent: no
+  alert, no escalation, its other posts silent as before (see Workflows).
 - **The house's speakers.** During quiet hours only urgent triggers and
   workflows speak aloud (homemcp's `announce`, a trigger's `announce`
   line); the rest of what runs nobody watches says nothing aloud, and

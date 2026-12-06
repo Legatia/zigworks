@@ -196,12 +196,10 @@ fn capital(a: Allocator, s: []const u8) ![]const u8 {
     return out;
 }
 
-/// Whether a reply to a reminder says it was taken: taken, took it, done,
-/// yes, ok (any case, a full stop or "!" after).
+/// Whether a reply to a reminder says it was taken: the words a workflow's
+/// reminder takes as done (taken, took it, done, yes, ok …; inbox.zig).
 pub fn saysTaken(text: []const u8) bool {
-    const w = std.mem.trim(u8, text, " \t\r\n.!");
-    for ([_][]const u8{ "taken", "took it", "i took it", "done", "yes", "ok", "okay" }) |x| if (std.ascii.eqlIgnoreCase(w, x)) return true;
-    return false;
+    return @import("inbox.zig").saysDone(text);
 }
 
 // ---- the commands ----

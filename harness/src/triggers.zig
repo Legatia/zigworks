@@ -67,6 +67,10 @@ pub const Trigger = struct {
     /// `on = 2026-11-28` (a schedule with `at`): that day alone, the owner's
     /// time, as days since 1970. It runs once and its section is removed.
     on: ?i64 = null,
+    /// `late = 3h` (a schedule with `at`): more than this past its time
+    /// (harness was down, or the section is new), that day's run is
+    /// skipped; null: it runs however late.
+    late_s: ?u32 = null,
     /// Feed addresses, search words, the page's address or the file pattern.
     sources: []const []const u8 = &.{},
     /// A page's value: a path of names and `[N]`.
@@ -393,7 +397,7 @@ fn briefSection(a: Allocator, g: Group, diag: *Diag) Error!Trigger {
 }
 
 const source_keys = [_][]const u8{ "topic", "feed", "search", "page", "file", "mcp" };
-const other_keys = [_][]const u8{ "every", "at", "days", "on", "match", "skip", "check", "do", "do_file", "say", "start", "agent", "tools", "to", "subject", "max_runs", "max_events", "checks_per_day", "json", "key", "urgent", "announce", "speakers", "room", "escalate", "while", "tag", "from" };
+const other_keys = [_][]const u8{ "every", "at", "days", "on", "late", "match", "skip", "check", "do", "do_file", "say", "start", "agent", "tools", "to", "subject", "max_runs", "max_events", "checks_per_day", "json", "key", "urgent", "announce", "speakers", "room", "escalate", "while", "tag", "from" };
 
 fn kindOfKey(key: []const u8) ?Kind {
     if (std.mem.eql(u8, key, "topic")) return .brief;
@@ -413,7 +417,7 @@ fn oneOf(word: []const u8, words: []const []const u8) bool {
 /// Whether a key goes with a trigger of `kind`.
 fn keyFits(kind: Kind, key: []const u8) bool {
     return switch (kind) {
-        .schedule => oneOf(key, &.{ "every", "at", "days", "on", "do", "do_file", "say", "start", "to", "subject", "agent", "urgent", "escalate", "tag", "announce", "speakers", "room" }),
+        .schedule => oneOf(key, &.{ "every", "at", "days", "on", "late", "do", "do_file", "say", "start", "to", "subject", "agent", "urgent", "escalate", "tag", "announce", "speakers", "room" }),
         .brief => oneOf(key, &.{ "topic", "at", "to" }),
         else => blk: {
             if (oneOf(key, &.{ "every", "at", "days", "match", "skip", "check", "do", "say", "start", "agent", "tools", "to", "subject", "max_runs", "max_events", "checks_per_day", "urgent", "announce", "speakers", "escalate", "while", "tag", "from" })) break :blk true;
@@ -453,6 +457,7 @@ fn triggerSection(a: Allocator, g: Group, diag: *Diag) Error!Trigger {
     var tag_line: usize = 0;
     var days_line: usize = 0;
     var on_line: usize = 0;
+    var late_line: usize = 0;
     var from_line: usize = 0;
     for (g.lines) |l| {
         const v = l.value;
@@ -477,6 +482,11 @@ fn triggerSection(a: Allocator, g: Group, diag: *Diag) Error!Trigger {
         } else if (std.mem.eql(u8, l.key, "on")) {
             on_line = l.n;
             tr.on = parseDate(v) orelse return bad(diag, l.n, "on is a day, like 2026-11-28");
+        } else if (std.mem.eql(u8, l.key, "late")) {
+            late_line = l.n;
+            const s = parseDuration(v) orelse 0;
+            if (s < 60 or s > 23 * 3600) return bad(diag, l.n, "late is like 30m or 3h (1 minute to 23 hours): more than that past its time, the day's run is skipped");
+            tr.late_s = s;
         } else if (std.mem.eql(u8, l.key, "match") or std.mem.eql(u8, l.key, "skip")) {
             var why: []const u8 = "";
             const c = condOf(a, v, k, &why) catch |e| switch (e) {
@@ -608,6 +618,7 @@ fn triggerSection(a: Allocator, g: Group, diag: *Diag) Error!Trigger {
         if (at_line == 0) return bad(diag, on_line, "on needs at: the time on that day");
         if (days_line != 0) return bad(diag, @max(on_line, days_line), "on or days, not both: on is one day");
     }
+    if (late_line != 0 and at_line == 0) return bad(diag, late_line, "late goes with at: how late that day's run may still start");
     if (tools_line != 0 and tr.action != .do) return bad(diag, tools_line, "tools go with do");
     if (speakers_line != 0 and tr.announce.len == 0) return bad(diag, speakers_line, "speakers goes with announce: where it is said");
     if (room_line != 0 and tr.announce.len == 0) return bad(diag, room_line, "room goes with announce: where it is said");
@@ -1099,6 +1110,7 @@ pub fn reading(a: Allocator, tr: Trigger, check_model: []const u8) ![]const u8 {
                 },
                 .none => {},
             }
+            if (tr.late_s) |s| try out.print(a, "; skipped that day when more than {s} late", .{try fmtDuration(a, s)});
             if (!std.mem.eql(u8, tr.to, "main")) try out.print(a, "; posts to {s}", .{tr.to});
             if (tr.urgent) try out.appendSlice(a, urgent_words);
             try out.appendSlice(a, try alerts.readingWords(a, tr.escalate));
@@ -1257,6 +1269,7 @@ pub fn tasksOf(a: Allocator, list: []const Trigger) ![]config.Task {
             .every_minutes = if (tr.every_s) |s| s / 60 else null,
             .days = tr.days,
             .on_day = tr.on,
+            .late_minutes = if (tr.late_s) |s| s / 60 else null,
             .do = switch (tr.action) {
                 .do => |x| x,
                 else => "",
@@ -1549,6 +1562,31 @@ test "a_schedule_for_one_day_is_read_and_said_in_words" {
     try refused(a, "[x]\nevery = 15m\non = 2026-11-28\nsay = x\n", 3, "on needs at");
     try refused(a, "[x]\nat = 10:00\ndays = mon\non = 2026-11-28\nsay = x\n", 4, "on or days, not both");
     try refused(a, "[x]\nfeed = https://example.com/f.xml\non = 2026-11-28\nsay = x\n", 3, "on is not a key of a feed trigger");
+}
+
+test "late_goes_with_at_on_a_schedule" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const med = try parseOne(a, "[med-1-0800]\nat = 08:00\nlate = 3h\nstart = workflow med-1 08:00\n");
+    try t.expectEqual(3 * 3600, med.late_s.?);
+    try t.expectEqual(180, (try tasksOf(a, &.{med}))[0].late_minutes.?);
+    try t.expect(std.mem.indexOf(u8, try reading(a, med, "claude-haiku"), "; skipped that day when more than 3 h late") != null);
+    // a cloned section keeps it
+    try t.expectEqual(3 * 3600, (try med.clone(a)).late_s.?);
+    // without it: it runs however late
+    const plain = try parseOne(a, "[p]\nat = 08:00\nsay = x\n");
+    try t.expectEqual(null, plain.late_s);
+    try t.expectEqual(null, (try tasksOf(a, &.{plain}))[0].late_minutes);
+    // one day, too
+    try t.expectEqual(90, (try parseOne(a, "[d]\nat = 10:00\non = 2026-11-28\nlate = 90m\nsay = x\n")).late_s.? / 60);
+    // with at, on a schedule, from a minute to 23 hours
+    try refused(a, "[x]\nevery = 15m\nlate = 1h\nsay = x\n", 3, "late goes with at");
+    try refused(a, "[x]\nlate = 1h\nsay = x\n", 2, "late goes with at");
+    try refused(a, "[x]\nfeed = https://example.com/f.xml\nat = 08:00\nlate = 1h\nsay = x\n", 4, "late is not a key of a feed trigger");
+    try refused(a, "[x]\nat = 08:00\nlate = 0m\nsay = x\n", 3, "late is like 30m or 3h");
+    try refused(a, "[x]\nat = 08:00\nlate = 2d\nsay = x\n", 3, "1 minute to 23 hours");
+    try refused(a, "[x]\nat = 08:00\nlate = 30s\nsay = x\n", 3, "late is like 30m or 3h");
 }
 
 test "in_triggers_ini_only_whole_lines_are_comments" {
