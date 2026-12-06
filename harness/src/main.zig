@@ -27,6 +27,7 @@ const undo_mod = @import("undo.zig");
 const doctor = @import("doctor.zig");
 const audit = @import("audit.zig");
 const receipt = @import("receipt.zig");
+const cases_mod = @import("cases.zig");
 const gate_mod = @import("gate.zig");
 const environments = @import("environments.zig");
 const rules_mod = @import("rules.zig");
@@ -130,6 +131,11 @@ const usage =
     \\                             given, else the one inside it) and, on the install
     \\                             that issued it, its lines against the log
     \\  receipt key                this install's public key, to give with a receipt
+    \\  case N record [--out FILE] a case's whole record (cases), signed with the
+    \\                             receipts' key: its file, its documents re-hashed,
+    \\                             a receipt for each call it names
+    \\  case verify FILE [--key HEX]
+    \\                             check a case record's signature and its receipts
     \\  health                     exit 0 if `harness run` is running and recent
     \\  doctor                     a line per piece (harness run, the bot, the model, the
     \\                             home, the car, triggers, voice, quiet hours, what your
@@ -515,6 +521,7 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     if (eql(cmd, "audit")) return auditCmd(app, rest);
     if (eql(cmd, "route")) return routeCmd(app, rest);
     if (eql(cmd, "receipt")) return receiptCmd(app, rest);
+    if (eql(cmd, "case")) return caseCmd(app, rest);
     if (eql(cmd, "health")) return healthCmd(app);
     if (eql(cmd, "stop")) return stopCmd(app);
     if (eql(cmd, "open")) return openCmd(app);
@@ -2815,6 +2822,53 @@ fn receiptCmd(app: *App, args: []const []const u8) !Exit {
     }
 }
 
+const case_usage = "usage: harness case N record [--out FILE] | case verify FILE [--key HEX] (N: a case's number, /cases lists them; HEX: a public key, 64 hex characters)";
+
+fn caseArgsOk(rest: []const []const u8) bool {
+    if (rest.len == 0) return false;
+    if (eql(rest[0], "verify")) {
+        if (rest.len == 2) return rest[1].len > 0;
+        return rest.len == 4 and eql(rest[2], "--key") and receipt.parseKey(rest[3]) != null;
+    }
+    const n = std.fmt.parseInt(u32, rest[0], 10) catch return false;
+    if (n == 0 or rest.len < 2 or !eql(rest[1], "record")) return false;
+    return rest.len == 2 or (rest.len == 4 and eql(rest[2], "--out") and rest[3].len > 0);
+}
+
+/// `harness case N record [--out FILE]`, `case verify FILE [--key HEX]`
+/// (cases.zig). They read the case's file, the log and the key, so they
+/// work while harness runs. Exit 1: nothing issued, or a check failed.
+fn caseCmd(app: *App, args: []const []const u8) !Exit {
+    const a = app.arena;
+    const p = try core_mod.Paths.init(a, app.home);
+    if (eql(args[0], "verify")) {
+        const text = Io.Dir.cwd().readFileAlloc(app.io, args[1], a, .limited(32 << 20)) catch |e| {
+            complain("can't read {s}: {s}", .{ args[1], @errorName(e) });
+            return .failed;
+        };
+        const checked = try cases_mod.verifyRecord(a, app.io, text, if (args.len == 4) receipt.parseKey(args[3]) else null);
+        try outAll(app.io, checked.text);
+        return if (checked.ok) .ok else .failed;
+    }
+    const n = std.fmt.parseInt(u32, args[0], 10) catch return .usage;
+    switch (try cases_mod.issueRecord(a, app.io, .{ .state = p.state, .log = p.log, .workspace = p.workspace }, n, util.nowSeconds(app.io))) {
+        .problem => |why| {
+            complain("{s}", .{why});
+            return .failed;
+        },
+        .record => |text| {
+            if (args.len == 4) {
+                Io.Dir.cwd().writeFile(app.io, .{ .sub_path = args[3], .data = text }) catch |e| {
+                    complain("can't write {s}: {s}", .{ args[3], @errorName(e) });
+                    return .failed;
+                };
+                try outPrint(app.io, "Case {d}'s record written to {s}. Check it: harness case verify {s}\n", .{ n, args[3], args[3] });
+            } else try outAll(app.io, text);
+            return .ok;
+        },
+    }
+}
+
 /// What `harness inbox` prints: a line per open item (or that nothing
 /// waits); with `json`, every item kept in format v1, a line each.
 fn inboxText(a: std.mem.Allocator, box: *const inbox_mod.Box, json: bool, now_s: i64) ![]const u8 {
@@ -3374,6 +3428,7 @@ fn badArgs(args: []const []const u8) ?[]const u8 {
     }
     if (eql(cmd, "route")) return if (routeFacts(rest) != null) null else route_usage;
     if (eql(cmd, "receipt")) return if (receiptArgsOk(rest)) null else receipt_usage;
+    if (eql(cmd, "case")) return if (caseArgsOk(rest)) null else case_usage;
     if (eql(cmd, "trigger")) return if (triggerArgsOk(rest)) null else trigger_usage;
     if (eql(cmd, "workflow")) return if (workflowArgsOk(rest)) null else workflow_usage;
     if (eql(cmd, "mcp")) return if (mcpArgsOk(rest)) null else mcp_usage;
@@ -3919,6 +3974,7 @@ test {
     _ = @import("lists.zig");
     _ = @import("deliveries.zig");
     _ = @import("errands.zig");
+    _ = @import("cases.zig");
     _ = @import("learned.zig");
     _ = @import("upkeep.zig");
     _ = @import("taskfiles.zig");
@@ -4181,6 +4237,12 @@ test "harness_inbox_json_prints_v1_without_the_kept_fields" {
     try t.expect(badArgs(&.{ "receipt", "x" }) != null);
     try t.expect(badArgs(&.{ "receipt", "12", "--out" }) != null);
     try t.expect(badArgs(&.{ "receipt", "key", "x" }) != null);
+    try t.expect(badArgs(&.{ "case", "3", "record" }) == null);
+    try t.expect(badArgs(&.{ "case", "3", "record", "--out", "c.json" }) == null);
+    try t.expect(badArgs(&.{ "case", "verify", "c.json" }) == null);
+    try t.expect(badArgs(&.{ "case", "3" }) != null);
+    try t.expect(badArgs(&.{ "case", "0", "record" }) != null);
+    try t.expect(badArgs(&.{ "case", "verify" }) != null);
     try t.expect(badArgs(&.{ "receipt", "verify" }) != null);
     try t.expect(badArgs(&.{ "receipt", "verify", "r.json", "--key", "abc" }) != null);
 }

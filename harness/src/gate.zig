@@ -83,6 +83,10 @@ pub const Tool = enum {
     /// outside text), `candidate N`, `offer N`, `choose N` and the rest.
     /// It writes an errand's record and grants nothing.
     errand,
+    /// The case tool (cases.zig): `start …` and `note N` (asked once the
+    /// run read outside text), `show N`, `step N` and the rest. It writes a
+    /// case's record and grants nothing.
+    case,
 
     /// The kind's default, as the rules file's comment names it: a send
     /// asks where others read it, trigger and workflow for some actions
@@ -155,6 +159,8 @@ fn keepsText(tool: Tool, arg: []const u8) bool {
     }
     // outside text never starts an errand by itself
     if (tool == .errand) return std.mem.eql(u8, firstWord(arg), "start");
+    // nor starts a case, or writes a note later runs of the case read
+    if (tool == .case) return oneOf(firstWord(arg), &.{ "start", "note" });
     return false;
 }
 
