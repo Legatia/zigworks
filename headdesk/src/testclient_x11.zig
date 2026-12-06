@@ -51,6 +51,7 @@ fn fill(drawable: u32, x: i32, y: i32, w: i32, h: i32, color: u32) void {
 fn draw() void {
     fill(win, 0, 0, width, height, 0x2040c0);
     fill(win, 20, 20, 100, 40, if (button_yellow) 0xe0d020 else 0xc02020);
+    fill(win, 20, 80, 40, 40, 0x9020c0);
     fill(win, 0, 0, @intCast(@min(@as(u32, @intCast(width)), keys_seen * 10)), 6, 0xffffff);
     const notches: u32 = @intCast(@max(1, @divTrunc(width, 10)));
     fill(win, @intCast((frames_seen % notches) * 10), height - 6, 10, 6, 0x20e0e0);

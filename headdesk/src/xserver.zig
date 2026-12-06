@@ -23,6 +23,8 @@ pub const XServer = struct {
     /// Xwayland has said its display number; ready once the window
     /// manager is too.
     display_said: bool = false,
+    /// The desktop has acted on `state` being ready or failed.
+    settled: bool = false,
     /// Where Xwayland writes its display number, until it has.
     display_fd: sys.fd_t = -1,
     said: [16]u8 = undefined,

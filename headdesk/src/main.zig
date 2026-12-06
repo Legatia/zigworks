@@ -9,14 +9,18 @@ const box = @import("box.zig");
 const boxes = @import("boxes.zig");
 const dbus = @import("dbus.zig");
 const a11y = @import("a11y.zig");
+const keymap = @import("keymap.zig");
+const xkb = @import("xkb.zig");
 
 pub const version = "0.1.0";
 
 const usage =
     \\usage: headdesk <command> [options]
     \\
-    \\  start NAME [--size WxH] [--cwd DIR] [--frozen] [--x11] [--sandbox ...] -- CMD...
+    \\  start NAME [--size WxH] [--cwd DIR] [--layout L] [--frozen] [--x11] [--sandbox ...] -- CMD...
     \\                        a new desktop with CMD running in it
+    \\      --layout L        the keyboard apps get: an XKB layout name (us, de,
+    \\                        fr, si, de(nodeadkeys), ...); default us
     \\      --frozen          frozen from the start: the apps draw once and
     \\                        then only when stepped
     \\      --x11             X11 apps too: starts Xwayland first and gives
@@ -63,8 +67,16 @@ const usage =
     \\  click NAME X Y [--window N] [--button left|right|middle] [--double]
     \\  move NAME X Y [--window N]
     \\  scroll NAME STEPS     wheel notches down (negative: up)
-    \\  key NAME KEY...       Return, Tab, Escape, F5, a, ctrl+s, ctrl+shift+t
-    \\  type NAME TEXT        ASCII text, key by key
+    \\  key NAME KEY...       Return, Tab, Escape, F5, a, ctrl+s, ctrl+shift+t, ä;
+    \\                        a character is the key that types it on the layout
+    \\  type NAME TEXT        any text, key by key, on the desktop's layout
+    \\  drag NAME X1 Y1 X2 Y2 [--window N] [--steps K]
+    \\                        press at X1 Y1, move to X2 Y2 in K steps (10),
+    \\                        let go; says whether an app's drag was dropped
+    \\  copy NAME TEXT [--mime TYPE] [--primary]
+    \\                        put TEXT on the clipboard (or primary selection)
+    \\  paste NAME [--mime TYPE] [--primary] [--types]
+    \\                        print what is on the clipboard; --types: its types
     \\  focus NAME N          bring window N to the front
     \\  close NAME N          ask window N to close
     \\
@@ -244,6 +256,11 @@ const Parsed = struct {
     nth: ?[]const u8 = null,
     all: bool = false,
     speed: ?[]const u8 = null,
+    layout: ?[]const u8 = null,
+    mime: ?[]const u8 = null,
+    steps: ?[]const u8 = null,
+    primary: bool = false,
+    types: bool = false,
     stop: bool = false,
     settle: bool = false,
     frozen: bool = false,
@@ -287,6 +304,8 @@ fn parse(args: []const [:0]const u8, flags: []const []const u8) Parsed {
                 .{ .name = "--sandbox", .at = &p.sandbox },
                 .{ .name = "--no-network", .at = &p.no_network },
                 .{ .name = "--as-root", .at = &p.as_root },
+                .{ .name = "--primary", .at = &p.primary },
+                .{ .name = "--types", .at = &p.types },
             };
             var was_switch = false;
             for (switches) |sw| {
@@ -314,6 +333,9 @@ fn parse(args: []const [:0]const u8, flags: []const []const u8) Parsed {
             if (std.mem.eql(u8, a, "--max")) p.max = v;
             if (std.mem.eql(u8, a, "--nth")) p.nth = v;
             if (std.mem.eql(u8, a, "--speed")) p.speed = v;
+            if (std.mem.eql(u8, a, "--layout")) p.layout = v;
+            if (std.mem.eql(u8, a, "--mime")) p.mime = v;
+            if (std.mem.eql(u8, a, "--steps")) p.steps = v;
             if (std.mem.eql(u8, a, "--share") or std.mem.eql(u8, a, "--share-ro")) {
                 if (p.share_count == p.shares.len) die(2, "too many shared directories", .{});
                 p.shares[p.share_count] = .{ .path = v, .read_only = std.mem.eql(u8, a, "--share-ro") };
@@ -390,7 +412,7 @@ fn boxCommand(gpa: std.mem.Allocator, args: []const [:0]const u8) u8 {
 }
 
 fn start(gpa: std.mem.Allocator, args: []const [:0]const u8) u8 {
-    const p = parse(args, &.{ "--size", "--cwd", "--frozen", "--x11", "--sandbox", "--box", "--share", "--share-ro", "--no-network", "--as-root" });
+    const p = parse(args, &.{ "--size", "--cwd", "--layout", "--frozen", "--x11", "--sandbox", "--box", "--share", "--share-ro", "--no-network", "--as-root" });
     const name = p.pos(0, "the desktop's name");
     if (p.rest.len == 0) die(2, "start needs a program after --", .{});
     const boxed = p.sandbox or p.box != null;
@@ -415,6 +437,16 @@ fn start(gpa: std.mem.Allocator, args: []const [:0]const u8) u8 {
         width = std.fmt.parseInt(i32, sz[0..x], 10) catch die(2, "--size is WIDTHxHEIGHT, as in 1280x800", .{});
         height = std.fmt.parseInt(i32, sz[x + 1 ..], 10) catch die(2, "--size is WIDTHxHEIGHT, as in 1280x800", .{});
         if (width < 64 or height < 64 or width > 8192 or height > 8192) die(2, "--size is between 64x64 and 8192x8192", .{});
+    }
+    // the layout is read here, so that a wrong name is said at once
+    var keyboard: ?keymap.Keyboard = null;
+    if (p.layout) |l| {
+        const root = getenv("XKB_CONFIG_ROOT") orelse "/usr/share/X11/xkb";
+        keyboard = keymap.Keyboard.load(gpa, root, l) catch |err| switch (err) {
+            error.BadName => die(2, "--layout is an XKB layout name, as in de or de(nodeadkeys): {s}", .{l}),
+            error.NoSuchLayout => die(2, "no keyboard layout {s} in {s}/symbols (the xkb-data package has them)", .{ l, root }),
+            error.OutOfMemory => die(2, "out of memory", .{}),
+        };
     }
     var dir_buf: [512]u8 = undefined;
     const dir = gpa.dupe(u8, deskDir(&dir_buf, name)) catch die(2, "out of memory", .{});
@@ -442,7 +474,7 @@ fn start(gpa: std.mem.Allocator, args: []const [:0]const u8) u8 {
         const err_fd = sys.create(err_path) catch null_fd;
         _ = linux.dup2(err_fd, 2);
         sys.ignoreSigpipe();
-        var d = desk.Desk.init(gpa, .{ .name = name, .dir = dir, .width = width, .height = height, .argv = argv, .cwd = cwd, .envp = environ, .sandbox = sandbox, .box_name = box_name, .frozen = p.frozen, .x11 = p.x11 }) catch |err| die(2, "can't set up the desktop: {s}", .{@errorName(err)});
+        var d = desk.Desk.init(gpa, .{ .name = name, .dir = dir, .width = width, .height = height, .argv = argv, .cwd = cwd, .envp = environ, .sandbox = sandbox, .box_name = box_name, .frozen = p.frozen, .keyboard = keyboard, .x11 = p.x11 }) catch |err| die(2, "can't set up the desktop: {s}", .{@errorName(err)});
         if (p.x11) {
             // the program starts when X is up
             d.startX11() catch |err| die(2, "can't start Xwayland: {s}", .{@errorName(err)});
@@ -469,9 +501,11 @@ fn start(gpa: std.mem.Allocator, args: []const [:0]const u8) u8 {
                 _ = request(gpa, name, &.{"kill"}) catch {};
                 die(2, "X did not start: {s}", .{why});
             }
+            // " x11=:N", one word
             var x11_word: []const u8 = "";
-            if (std.mem.find(u8, answer, " x11=")) |i| x11_word = std.mem.trimEnd(u8, answer[i..], "\n");
-            if (boxed) out("started {s} pid={d} size={d}x{d} box={s}{s}\n", .{ name, pid, width, height, box_name, x11_word }) else out("started {s} pid={d} size={d}x{d}{s}\n", .{ name, pid, width, height, x11_word });
+            if (std.mem.find(u8, answer, " x11=")) |i| x11_word = answer[i .. std.mem.findScalarPos(u8, answer, i + 1, ' ') orelse std.mem.trimEnd(u8, answer, "\n").len];
+            const layout_word = if (p.layout) |l| l else "us";
+            if (boxed) out("started {s} pid={d} size={d}x{d} layout={s} box={s}{s}\n", .{ name, pid, width, height, layout_word, box_name, x11_word }) else out("started {s} pid={d} size={d}x{d} layout={s}{s}\n", .{ name, pid, width, height, layout_word, x11_word });
             return 0;
         } else |_| {}
         if (sys.reap(pid) != .running) break;
@@ -776,6 +810,14 @@ fn replay(gpa: std.mem.Allocator, name: []const u8, dir: []const u8, pace: Pace,
         const size_then = meta[5 .. std.mem.findScalar(u8, meta, '\n') orelse meta.len];
         if (!std.mem.eql(u8, size_then, size_now)) die(2, "the recording is of a {s} desktop and {s} is {s}", .{ size_then, name, size_now });
     }
+    // the same keys are other characters on another layout
+    if (std.mem.find(u8, meta, "\nlayout ")) |at| {
+        const rest = meta[at + "\nlayout ".len ..];
+        const then = rest[0 .. std.mem.findScalar(u8, rest, '\n') orelse rest.len];
+        const now_at = std.mem.find(u8, ping, "layout=");
+        const now_layout = if (now_at) |i| std.mem.trim(u8, ping[i + 7 ..], " \n") else "us";
+        if (!std.mem.eql(u8, then, now_layout)) die(2, "the recording was made on layout {s} and {s} has {s}", .{ then, name, now_layout });
+    }
     if (pace == .frozen) _ = request(gpa, name, &.{"freeze"}) catch {};
     const begun = sys.nowMs();
     var sent: u32 = 0;
@@ -956,10 +998,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
             return 0;
         }
         // The app does not take text directly: click the field, select what
-        // it holds and type over it, which only ASCII can do.
-        for (text) |ch| {
-            if (ch >= 0x80) die(1, "{s} \"{s}\" does not take text directly, and typing can only do ASCII", .{ n.role, n.name });
-        }
+        // it holds and type over it.
         const w = s.window(n, index) orelse die(1, "{s} \"{s}\" does not take text directly, and its window can't be told", .{ n.role, n.name });
         if (!n.has_rect) die(1, "{s} \"{s}\" does not take text directly, and the app does not say where it is", .{ n.role, n.name });
         var xb: [16]u8 = undefined;
@@ -1030,6 +1069,21 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         if (rest.len != 2) die(2, "type needs a desktop and one text", .{});
         return talk(gpa, rest[0], &.{ "type", rest[1] });
     }
+    if (std.mem.eql(u8, cmd, "copy")) {
+        const p = parse(rest, &.{ "--mime", "--primary" });
+        const name = p.pos(0, "the desktop's name");
+        return talk(gpa, name, &.{ "copy", if (p.primary) "primary" else "clipboard", p.pos(1, "the text to copy"), p.mime orelse "" });
+    }
+    if (std.mem.eql(u8, cmd, "paste")) {
+        const p = parse(rest, &.{ "--mime", "--primary", "--types" });
+        const name = p.pos(0, "the desktop's name");
+        return talk(gpa, name, &.{ "paste", if (p.primary) "primary" else "clipboard", p.mime orelse "", if (p.types) "types" else "" });
+    }
+    if (std.mem.eql(u8, cmd, "drag")) {
+        const p = parse(rest, &.{ "--window", "--steps" });
+        const name = p.pos(0, "the desktop's name");
+        return talk(gpa, name, &.{ "drag", p.pos(1, "X1"), p.pos(2, "Y1"), p.pos(3, "X2"), p.pos(4, "Y2"), p.window orelse "", p.steps orelse "" });
+    }
     if (std.mem.eql(u8, cmd, "scroll")) {
         if (rest.len != 2) die(2, "scroll needs a desktop and a number of steps", .{});
         return talk(gpa, rest[0], &.{ "scroll", rest[1] });
@@ -1080,6 +1134,9 @@ test {
     _ = @import("xwm.zig");
     _ = @import("xserver.zig");
     _ = @import("dmabuf.zig");
+    _ = @import("xkb.zig");
+    _ = @import("datadev.zig");
+    _ = @import("keysyms.zig");
 }
 
 test "desktop names" {

@@ -7,6 +7,7 @@ const sys = @import("sys.zig");
 const wire = @import("wire.zig");
 const keymap = @import("keymap.zig");
 const dmabuf = @import("dmabuf.zig");
+const datadev = @import("datadev.zig");
 
 const Iface = enum {
     display,
@@ -25,6 +26,11 @@ const Iface = enum {
     data_device_manager,
     data_source,
     data_device,
+    data_offer,
+    primary_manager,
+    primary_source,
+    primary_device,
+    primary_offer,
     subcompositor,
     subsurface,
     wm_base,
@@ -53,6 +59,7 @@ const globals = [_]Global{
     .{ .iface = .data_device_manager, .name = "wl_data_device_manager", .version = 3 },
     .{ .iface = .wm_base, .name = "xdg_wm_base", .version = 3 },
     .{ .iface = .viewporter, .name = "wp_viewporter", .version = 1 },
+    .{ .iface = .primary_manager, .name = "zwp_primary_selection_device_manager_v1", .version = 1 },
     .{ .iface = .dmabuf, .name = "zwp_linux_dmabuf_v1", .version = 3 },
     // offered to Xwayland's connection only
     .{ .iface = .xwayland_shell, .name = "xwayland_shell_v1", .version = 1 },
@@ -247,12 +254,13 @@ pub const Client = struct {
     /// Nothing is sent while set: input for Xwayland waits until X has
     /// done what the window manager asked before it (see xwm.zig).
     hold: bool = false,
-    next_server_id: u32 = 0xff000000,
+    /// The next id of an object the server makes (a data offer, a dma-buf).
+    next_id: u32 = 0xff000000,
 
     /// A new id from the server's range, for an object the server makes.
     pub fn serverId(c: *Client) u32 {
-        defer c.next_server_id +%= 1;
-        return c.next_server_id;
+        defer c.next_id +%= 1;
+        return c.next_id;
     }
 };
 
@@ -284,6 +292,10 @@ pub const Server = struct {
     next_win: u32 = 1,
     keymap_fd: sys.fd_t,
     keymap_size: u32,
+    /// The layout and the spare keys; `keymap_fd` is its text.
+    kb: keymap.Keyboard,
+    /// Clipboard, primary selection, drag and drop.
+    dd: datadev.State = .{},
     start_ms: u64,
 
     pointer_x: f64 = 0,
@@ -321,11 +333,20 @@ pub const Server = struct {
     xwl_changed: bool = false,
 
     pub fn init(gpa: Allocator, width: i32, height: i32) !Server {
-        const text = try keymap.text(gpa);
+        var kb = try keymap.Keyboard.us(gpa);
+        errdefer kb.deinit();
+        const text = try kb.text(gpa);
         defer gpa.free(text);
         const fd = try sys.memfdWith("headdesk-keymap", text);
         const now = sys.nowMs();
-        return .{ .gpa = gpa, .width = width, .height = height, .keymap_fd = fd, .keymap_size = @intCast(text.len), .start_ms = now, .last_change_ms = now };
+        return .{ .gpa = gpa, .width = width, .height = height, .keymap_fd = fd, .keymap_size = @intCast(text.len), .kb = kb, .start_ms = now, .last_change_ms = now };
+    }
+
+    /// Another layout, before any app has connected.
+    pub fn useKeyboard(s: *Server, kb: keymap.Keyboard) !void {
+        s.kb.deinit();
+        s.kb = kb;
+        try s.newKeymap();
     }
 
     // -----------------------------------------------------------------
@@ -440,6 +461,7 @@ pub const Server = struct {
                 _ = s.clients.orderedRemove(i);
             } else i += 1;
         }
+        datadev.flushed(s);
     }
 
     fn dropClient(s: *Server, c: *Client) void {
@@ -449,6 +471,7 @@ pub const Server = struct {
             i -= 1;
             if (s.surfaces.items[i].client == c) s.destroySurface(s.surfaces.items[i]);
         }
+        datadev.clientGone(s, c);
         var it = c.objects.iterator();
         while (it.next()) |e| switch (e.value_ptr.iface) {
             .shm_pool => @as(*Pool, @ptrFromInt(e.value_ptr.data)).unref(s.gpa),
@@ -698,13 +721,7 @@ pub const Server = struct {
             },
             .keyboard, .touch => s.remove(c, object),
             .output => if (opcode == 0) s.remove(c, object),
-            .data_device_manager => switch (opcode) {
-                0 => try s.add(c, try r.uint(), .data_source, o.version, 0),
-                1 => try s.add(c, try r.uint(), .data_device, o.version, 0),
-                else => s.complain("wl_data_device_manager request {d}", .{opcode}),
-            },
-            .data_source => if (opcode == 1) s.remove(c, object),
-            .data_device => if (opcode == 2) s.remove(c, object),
+            .data_device_manager, .data_source, .data_device, .data_offer, .primary_manager, .primary_source, .primary_device, .primary_offer => try datadev.request(s, c, object, o, opcode, r),
             .subcompositor => switch (opcode) {
                 0 => s.remove(c, object),
                 1 => {
@@ -1248,6 +1265,7 @@ pub const Server = struct {
                 surf.xdg = null;
             }
         }
+        datadev.surfaceGone(s, surf);
         s.markChanged(s.surfaceRect(surf));
         if (s.pointer_focus == surf) s.pointer_focus = null;
         if (s.keyboard_focus == surf) s.keyboard_focus = null;
@@ -1597,7 +1615,7 @@ pub const Server = struct {
 
     /// The surface under a desktop point: popups before windows, the
     /// topmost first.
-    fn pick(s: *Server, fx: f64, fy: f64) ?Hit {
+    pub fn pick(s: *Server, fx: f64, fy: f64) ?Hit {
         s.layout();
         const px: i32 = @intFromFloat(@floor(fx));
         const py: i32 = @intFromFloat(@floor(fy));
@@ -1636,6 +1654,17 @@ pub const Server = struct {
     fn pointerTo(s: *Server, x: f64, y: f64, moved: bool) void {
         s.pointer_x = x;
         s.pointer_y = y;
+        if (s.dd.drag != null) return datadev.dragTo(s, x, y, moved);
+        // while a button is held, motion goes to where it went down
+        if (s.dd.buttons > 0) {
+            if (s.pointer_focus) |f| {
+                if (moved) {
+                    s.eachObject(f.client, .pointer, 2, 1, .{ s.timeMs(), wire.Fixed.from(x - @as(f64, @floatFromInt(f.x))), wire.Fixed.from(y - @as(f64, @floatFromInt(f.y))) });
+                    s.eachObject(f.client, .pointer, 5, 5, .{});
+                }
+                return;
+            }
+        }
         const hit = s.pick(x, y);
         const target: ?*Surface = if (hit) |h| h.surface else null;
         if (target != s.pointer_focus) {
@@ -1661,6 +1690,8 @@ pub const Server = struct {
     /// Presses or lets go of a mouse button where the pointer is.
     pub fn pointerButton(s: *Server, button: Button, pressed: bool) void {
         s.note("button {s} {s}", .{ @tagName(button), if (pressed) "down" else "up" });
+        // the end of a drag goes to the drop, not to an app
+        if (datadev.button(s, pressed)) return s.repick();
         const target = s.pointer_focus;
         if (pressed) {
             // A press outside the app that holds a menu open closes the menu.
@@ -1680,6 +1711,8 @@ pub const Server = struct {
         const t = target orelse return;
         s.eachObject(t.client, .pointer, 3, 1, .{ s.nextSerial(), s.timeMs(), @backingInt(button), @as(u32, @intFromBool(pressed)) });
         s.eachObject(t.client, .pointer, 5, 5, .{});
+        // the button's grab is over: the pointer may be over something else
+        if (!pressed and s.dd.buttons == 0) s.repick();
     }
 
     /// Turns the wheel: `steps` notches down (negative: up).
@@ -1695,8 +1728,11 @@ pub const Server = struct {
     fn focusKeyboard(s: *Server, target: ?*Surface) void {
         if (s.keyboard_focus == target) return;
         if (s.keyboard_focus) |old| s.eachObject(old.client, .keyboard, 2, 1, .{ s.nextSerial(), old.id });
+        const old_client: ?*Client = if (s.keyboard_focus) |old| old.client else null;
         s.keyboard_focus = target;
         if (target) |t| {
+            // the selections come just before the keyboard
+            if (old_client != t.client) datadev.focus(s, t.client);
             s.eachObject(t.client, .keyboard, 1, 1, .{ s.nextSerial(), t.id, wire.Array{ .bytes = "" } });
             s.eachObject(t.client, .keyboard, 4, 1, .{ s.nextSerial(), s.mods, @as(u32, 0), @as(u32, 0), @as(u32, 0) });
         }
@@ -1727,13 +1763,56 @@ pub const Server = struct {
         if (s.keyboard_focus) |t| s.eachObject(t.client, .keyboard, 4, 1, .{ s.nextSerial(), mods, @as(u32, 0), @as(u32, 0), @as(u32, 0) });
     }
 
+    /// Sends every app the keymap as it is now: a new layout, or spare
+    /// keys given new characters.
+    pub fn newKeymap(s: *Server) !void {
+        const text = try s.kb.text(s.gpa);
+        defer s.gpa.free(text);
+        const fd = try sys.memfdWith("headdesk-keymap", text);
+        // the old one may still be in a message not sent yet
+        s.dd.closing.append(s.gpa, s.keymap_fd) catch sys.close(s.keymap_fd);
+        s.keymap_fd = fd;
+        s.keymap_size = @intCast(text.len);
+        for (s.clients.items) |c| {
+            s.eachObject(c, .keyboard, 0, 1, .{ @as(u32, 1), wire.Fd{ .fd = fd }, s.keymap_size });
+        }
+        if (s.keyboard_focus) |t| s.eachObject(t.client, .keyboard, 4, 1, .{ s.nextSerial(), s.mods, @as(u32, 0), @as(u32, 0), @as(u32, 0) });
+        s.note("keymap sent: {d} bytes", .{text.len});
+    }
+
+    /// A key at a level: Shift and right Alt held as the level needs.
+    fn stroke(s: *Server, code: u8, level: u2) void {
+        var mods: u32 = 0;
+        if (level & 2 != 0) {
+            _ = s.key(keymap.right_alt, true);
+            mods |= keymap.Mods.level3;
+            s.setMods(mods);
+        }
+        if (level & 1 != 0) {
+            _ = s.key(keymap.left_shift, true);
+            mods |= keymap.Mods.shift;
+            s.setMods(mods);
+        }
+        _ = s.key(code, true);
+        _ = s.key(code, false);
+        if (level & 1 != 0) _ = s.key(keymap.left_shift, false);
+        if (level & 2 != 0) _ = s.key(keymap.right_alt, false);
+        s.setMods(0);
+    }
+
     /// A key with its modifiers, pressed and let go: "ctrl+a", "Return".
     pub fn pressCombo(s: *Server, combo: keymap.Combo) bool {
         if (s.keyboard_focus == null) return false;
+        var code = combo.code;
+        if (combo.spare_cp != 0) {
+            var changed = false;
+            code = s.kb.spareFor(combo.spare_cp, &changed);
+            if (changed) s.newKeymap() catch return false;
+        }
         for (combo.mod_codes[0..combo.mod_count]) |m| _ = s.key(m, true);
         s.setMods(combo.mods);
-        _ = s.key(combo.key.code, true);
-        _ = s.key(combo.key.code, false);
+        _ = s.key(code, true);
+        _ = s.key(code, false);
         var i = combo.mod_count;
         while (i > 0) {
             i -= 1;
@@ -1743,23 +1822,28 @@ pub const Server = struct {
         return true;
     }
 
-    /// Types ASCII text key by key. Returns the first byte that has no
-    /// key, or null when all was typed.
-    pub fn typeText(s: *Server, text: []const u8) ?u8 {
-        for (text) |ch| {
-            const t = keymap.forChar(ch) orelse return ch;
-            if (t.shift) {
-                _ = s.key(42, true);
-                s.setMods(keymap.Mods.shift);
-            }
-            _ = s.key(t.code, true);
-            _ = s.key(t.code, false);
-            if (t.shift) {
-                _ = s.key(42, false);
-                s.setMods(0);
-            }
+    const Typist = struct {
+        s: *Server,
+        failed: bool = false,
+
+        pub fn keymap(t: *Typist) void {
+            t.s.newKeymap() catch {
+                t.failed = true;
+            };
         }
-        return null;
+
+        pub fn stroke(t: *Typist, code: u8, level: u2) void {
+            if (!t.failed) t.s.stroke(code, level);
+        }
+    };
+
+    /// Types any text, on the layout's keys and on spare keys for the
+    /// rest. Says what was wrong with a text that is not typed.
+    pub fn typeText(s: *Server, text: []const u8) !?keymap.Keyboard.Bad {
+        var t: Typist = .{ .s = s };
+        const bad = try s.kb.plan(s.gpa, text, &t);
+        if (t.failed) return error.OutOfMemory;
+        return bad;
     }
 };
 
