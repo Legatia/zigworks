@@ -809,7 +809,9 @@ run you watch that has read outside text, and as a run nobody watches.
   machine, and the report says so.
 - **Runs without asking** lists your allow lines, the grants in force and
   each service's reads. A narrow line (`allow fetch
-  https://en.wikipedia.org/*`) is listed and opens nothing.
+  https://en.wikipedia.org/*`) is listed and opens nothing. deskmcp and
+  kvmmcp are named as acting on a screen: the tools they mark ask every
+  time, whatever the rules say.
 
 - **Sections of rules** for a definition, a schedule, a trigger or a
   workflow (`[agent:coder]`, `[schedule:nightly]`) that have an allow line
@@ -940,6 +942,10 @@ What a receipt proves, and what it doesn't:
 - `why` names a rule by its line number in the rules file as it was then.
   The rule's text is not in the log or the receipt.
 - No one else has signed it or dated it. `issued` is this machine's clock.
+- For a desktop action (deskmcp), the output's first line names the
+  pictures before and after: their hash and the SHA-256 of each PNG. The
+  PNGs are in deskmcp's data folder (`~/.local/share/deskmcp/frames`), not
+  in the receipt; `shasum -a 256 FILE` checks one against it.
 
 The key is `state/receipt-key` in the data folder, made the first time a
 receipt or the key is asked for, and readable by you only. A copy of the
@@ -4501,6 +4507,8 @@ own (`src/connectors.ini`):
 - **With a token you make:** GitHub, Render.
 - **No sign-in:** AWS Knowledge, Cloudflare's docs, Context7, DeepWiki,
   Exa, Hugging Face, Microsoft Learn.
+- **A program on this computer:** deskmcp (desktops, see [Desktop
+  use](#desktop-use)). Its section is `command = deskmcp`, with no sign-in.
 
 `harness connect` lists them all. Each address and its sign-in were
 checked on 2026-11-30. `harness
@@ -4663,8 +4671,8 @@ on.
 
 A tool its own server marks as needing a person each time
 (`_meta["anthropic/requiresUserInteraction"]`, as callmcp's `call_start`,
-smsmcp's `sms_guarded`, calmcp's `cal_create` and kvmmcp's acting tools
-are) is treated the same way, whether or not mcp.ini lists it: asked
+smsmcp's `sms_guarded`, calmcp's `cal_create` and kvmmcp's and deskmcp's acting
+tools are) is treated the same way, whether or not mcp.ini lists it: asked
 every time, no "Allow 24 h", never for a helper or a run nobody watches.
 It moves no amount unless `amount =` names a field for it. The mark can
 only make harness ask more; a server cannot use it to be asked less.
@@ -6146,13 +6154,40 @@ only while `harness run` holds the folder and has ticked in the last 90 s;
   below it; a site needs a dot (except `localhost`), but harness doesn't
   know the public suffix list, so set the site no wider than needed.
 
-Not in 0.4.1: the Agent Client Protocol server, desktop use (headdesk), a
+Not in 0.4.1: the Agent Client Protocol server, a
 sandbox per command, email, WhatsApp, Slack and voice as conversations
 (voice notes in Telegram and Home Assistant's voice satellites are in;
 spoken replies in Telegram are not), a reply in the room after you allow
 what speech asked for,
 outside harnesses as helpers, cards and payments for the agent,
 screenshots, and the hosted service.
+
+## Desktop use
+
+harness uses desktops through [deskmcp](../deskmcp/), an MCP server of its
+own: a headless Linux desktop (headdesk) on Linux or in a Lima VM on a Mac,
+or the Mac's own screen (headsight). deskmcp's file
+(`~/.config/deskmcp/desks.ini`) lists the desktops and what may be done on
+each; looking only is the default.
+
+```
+$ harness connect deskmcp       # [deskmcp] in mcp.ini: command = deskmcp, reads = hints
+```
+
+- Its looks, finds and waits are reads: they run unasked when you are
+  there.
+- Its clicks, keys and typing are marked by deskmcp
+  (`_meta["anthropic/requiresUserInteraction"]`), as kvmmcp's acting tools
+  are: asked every time, no "Allow 24 h", never for a helper or in a run
+  nobody watches. `harness audit` lists both servers as acting on a
+  screen.
+- Each acting call names the frame it was decided on and says its intent;
+  the question shows both. A target whose name holds one of deskmcp's
+  irreversible words (pay, send, delete...) is refused until the call says
+  `irreversible: true`, so the question says that too.
+- The result's first line names the pictures before and after (hash and
+  SHA-256); harness's log keeps it, so `harness receipt N` covers what was
+  on screen. The pictures are in deskmcp's data folder.
 
 ## Desk app (macOS)
 

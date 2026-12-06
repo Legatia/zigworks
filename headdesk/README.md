@@ -27,6 +27,10 @@ Put headdesk on PATH and add one line to the agent's instructions (for Claude Co
 For graphical Linux apps use the headdesk CLI: `headdesk start NAME -- CMD` makes a private desktop with the app in it, then `headdesk wait NAME`, `headdesk windows NAME`, `headdesk shot NAME FILE.png [--window N]`, `headdesk click NAME X Y [--window N]`, `headdesk key NAME ctrl+s`, `headdesk type NAME TEXT`, `headdesk copy NAME TEXT`, `headdesk paste NAME`, `headdesk drag NAME X1 Y1 X2 Y2`, and `headdesk kill NAME` at the end; for X11 apps add `--x11` to `start` or `exec`; `headdesk help` has the rest.
 ```
 
+As MCP tools, with a picture named by its hash before every action and
+the owner's file saying what may be done: [deskmcp](../deskmcp/) drives
+this CLI, here or in a Lima VM.
+
 ## Quick start
 
 Real output, with the test client as the app (a blue window with a red

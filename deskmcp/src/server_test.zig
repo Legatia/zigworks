@@ -1,0 +1,525 @@
+//! Every tool against a stand-in desktop that answers as headdesk (and
+//! headsight, and limactl in front of headdesk) does.
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const testing = std.testing;
+const config = @import("config.zig");
+const backend = @import("backend.zig");
+const server = @import("server.zig");
+const png = @import("png.zig");
+const jv = @import("jv.zig");
+const when = @import("when.zig");
+
+const tree_text =
+    \\app "demo"
+    \\  application "Demo" at=0,0 size=640x400 window=1
+    \\    push button "Pay now" at=10,10 size=100x30 window=1
+    \\      label "Pay now" at=20,15 size=60x20 window=1
+    \\    push button "Open" at=200,10 size=100x30 window=1
+    \\    text box "Name" at=10,100 size=300x30 window=1 focused editable
+    \\
+;
+
+/// A desktop that answers as headdesk does, and remembers what it was asked.
+const Fake = struct {
+    gpa: Allocator,
+    state: u64 = 1,
+    running: bool = false,
+    names: bool = true,
+    /// The next hash finds the desktop changed (something else drew).
+    change_behind: bool = false,
+    /// Inputs change nothing on screen.
+    still: bool = false,
+    /// The app did not start: no window.
+    no_window: bool = false,
+    calls: std.ArrayList([]u8) = .empty,
+
+    fn runner(f: *Fake) backend.Runner {
+        return .{ .ctx = f, .runFn = runFn };
+    }
+
+    fn deinit(f: *Fake) void {
+        for (f.calls.items) |c| f.gpa.free(c);
+        f.calls.deinit(f.gpa);
+    }
+
+    fn note(f: *Fake, words: []const []const u8) !void {
+        try f.calls.append(f.gpa, try std.mem.join(f.gpa, " ", words));
+    }
+
+    /// Whether some call so far starts with `prefix`.
+    fn asked(f: *const Fake, prefix: []const u8) bool {
+        for (f.calls.items) |c| if (std.mem.startsWith(u8, c, prefix)) return true;
+        return false;
+    }
+
+    fn hash(f: *Fake, a: Allocator) ![]const u8 {
+        return std.fmt.allocPrint(a, "{x:0>16}\n", .{f.state *% 0x9E3779B97F4A7C15});
+    }
+
+    fn runFn(ctx: *anyopaque, a: Allocator, words: []const []const u8, _: u32) Allocator.Error!backend.Ran {
+        const f: *Fake = @ptrCast(@alignCast(ctx));
+        var i: usize = 0;
+        if (std.mem.eql(u8, words[0], "limactl")) {
+            while (!std.mem.eql(u8, words[i], "--")) i += 1;
+            i += 1;
+        }
+        if (std.mem.eql(u8, words[i], "sh")) {
+            // the VM's picture over standard output
+            try f.note(&.{ "vm-shot", words[words.len - 2], words[words.len - 1] });
+            return .{ .code = 0, .out = try png.testPng(a, 640, 400, @intCast(f.state % 200)) };
+        }
+        const mac = std.mem.eql(u8, std.fs.path.basename(words[i]), "headsight");
+        var cmd = words[i + 1];
+        var rest = words[i + 2 ..];
+        if (mac and std.mem.eql(u8, cmd, "act")) {
+            cmd = words[i + 2];
+            rest = words[i + 3 ..];
+        }
+        try f.note(words[i..]);
+        if (std.mem.eql(u8, cmd, "box")) return .{ .code = 0, .out = if (std.mem.eql(u8, rest[0], "diff")) "added   /root/note.txt\n1 changed in box demo\n" else "" };
+        if (std.mem.eql(u8, cmd, "version")) return .{ .code = 0, .out = "headdesk 0.1.0\n" };
+        if (std.mem.eql(u8, cmd, "check")) return .{ .code = 0, .out = "sandbox yes\n" };
+        if (!mac) {
+            if (std.mem.eql(u8, cmd, "start")) {
+                f.running = true;
+                return .{ .code = 0, .out = "started demo pid=1 size=640x400 box=demo\n" };
+            }
+            if (!f.running) return .{ .code = 4, .err = "headdesk: no desktop named demo (see `headdesk list`)\n" };
+            rest = rest[1..]; // the desktop's name
+        }
+        if (std.mem.eql(u8, cmd, "status")) return .{ .code = 0, .out = if (f.no_window) "demo size=640x400 windows=0\napp pid=2 exited=127 dbus-run-session\n" else "demo size=640x400 windows=1\n" };
+        if (std.mem.eql(u8, cmd, "windows") and f.no_window) return .{ .code = 0 };
+        if (std.mem.eql(u8, cmd, "kill")) {
+            f.running = false;
+            return .{ .code = 0 };
+        }
+        if (std.mem.eql(u8, cmd, "windows")) return .{ .code = 0, .out = if (mac) "id=7 app=\"Demo\" title=\"Demo\" size=640x400 at=0,0\n" else "window 1 toplevel at=0,0 size=640x400 keyboard app=demo title=\"Demo\"\nwindow 2 popup at=20,60 size=120x80 parent=1\n" };
+        if (std.mem.eql(u8, cmd, "hash")) {
+            if (f.change_behind) {
+                f.change_behind = false;
+                f.state += 1;
+            }
+            return .{ .code = 0, .out = try f.hash(a) };
+        }
+        if (std.mem.eql(u8, cmd, "shot")) {
+            const small = rest.len >= 3 and std.mem.eql(u8, rest[1], "--window") and std.mem.eql(u8, rest[2], "2");
+            const bytes = try png.testPng(a, if (small) 120 else 640, if (small) 80 else 400, @intCast(f.state % 200));
+            std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = rest[0], .data = bytes }) catch return .{ .code = 2, .err = "headdesk: can't write the file\n" };
+            return .{ .code = 0, .out = "shot file=x size=640x400 bytes=1\n" };
+        }
+        if (std.mem.eql(u8, cmd, "step")) return .{ .code = 0, .out = "frames=1 quiet=yes\n" };
+        if (std.mem.eql(u8, cmd, "wait") or std.mem.eql(u8, cmd, "record")) return .{ .code = 0, .out = "ok\n" };
+        if (std.mem.eql(u8, cmd, "tree") or std.mem.eql(u8, cmd, "find")) {
+            if (!f.names) return .{ .code = 2, .err = "headdesk: no app on demo has an accessibility bus\n" };
+            if (std.mem.eql(u8, cmd, "tree")) return .{ .code = 0, .out = tree_text };
+            var o: std.ArrayList(u8) = .empty;
+            var it = std.mem.splitScalar(u8, tree_text, '\n');
+            while (it.next()) |l| {
+                const t = std.mem.trim(u8, l, " ");
+                if (std.mem.startsWith(u8, t, "app ") or t.len == 0) continue;
+                const q = std.mem.indexOfScalar(u8, t, '"').?;
+                const name = t[q + 1 .. q + 1 + std.mem.indexOfScalar(u8, t[q + 1 ..], '"').?];
+                if (std.ascii.findIgnoreCase(name, rest[0]) == null) continue;
+                if (std.mem.startsWith(u8, t, "label") or std.mem.startsWith(u8, t, "application")) continue;
+                try o.print(a, "click=50,25 {s}\n", .{t});
+            }
+            if (o.items.len == 0) return .{ .code = 1, .out = "nothing is called that\n" };
+            return .{ .code = 0, .out = o.items };
+        }
+        // an input: the desktop changes
+        if (!f.still) f.state += 1;
+        if (std.mem.eql(u8, cmd, "click")) return .{ .code = 0, .out = "at=50,25 window=1\n" };
+        if (std.mem.eql(u8, cmd, "press")) return .{ .code = 0, .out = "pressed push button \"Open\"\n" };
+        return .{ .code = 0 };
+    }
+};
+
+const Got = struct { text: []const u8, is_error: bool, image: ?[]const u8 = null };
+
+const Rig = struct {
+    arena: std.heap.ArenaAllocator,
+    tmp: testing.TmpDir,
+    cfg: config.Config,
+    fake: Fake,
+    server: server.Server,
+    out: std.ArrayList(u8) = .empty,
+    n: u32 = 0,
+
+    const file =
+        \\[desk demo]
+        \\app = demo-app --flag
+        \\size = 640x400
+        \\may = act
+        \\max_type = 20
+        \\actions_per_minute = 30
+        \\
+        \\[desk wall]
+        \\app = demo-app
+        \\
+        \\[desk far]
+        \\backend = vm
+        \\vm = testvm
+        \\app = demo-app
+        \\may = act
+        \\
+        \\[desk mine]
+        \\backend = mac
+        \\may = act
+        \\
+    ;
+
+    fn make(r: *Rig, body: []const u8) !void {
+        r.arena = std.heap.ArenaAllocator.init(testing.allocator);
+        const a = r.arena.allocator();
+        r.tmp = testing.tmpDir(.{});
+        var d: config.Diag = .{};
+        r.cfg = try config.parse(a, body, &d);
+        r.cfg.data = try r.tmp.dir.realPathFileAlloc(testing.io, ".", a);
+        r.cfg.limactl = "limactl";
+        r.fake = .{ .gpa = testing.allocator };
+        r.out = .empty;
+        r.n = 0;
+        try r.serve();
+    }
+
+    fn serve(r: *Rig) !void {
+        r.server = try server.Server.init(testing.allocator, testing.io, &r.cfg, r.fake.runner());
+        r.server.captured = &r.out;
+        r.server.clock_ms = when.parseMs("2026-12-06T10:00:00Z").?;
+        r.server.no_pause = true;
+    }
+
+    fn done(r: *Rig) void {
+        r.server.deinit();
+        r.out.deinit(testing.allocator);
+        r.fake.deinit();
+        r.tmp.cleanup();
+        r.arena.deinit();
+    }
+
+    fn call(r: *Rig, name: []const u8, args_json: []const u8) !Got {
+        const a = r.arena.allocator();
+        r.n += 1;
+        r.out.clearRetainingCapacity();
+        try r.server.handleLine(try std.fmt.allocPrint(a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"tools/call\",\"params\":{{\"name\":\"{s}\",\"arguments\":{s}}}}}", .{ r.n, name, args_json }));
+        const v = jv.parse(a, try a.dupe(u8, r.out.items)).?;
+        var got: Got = .{ .text = "", .is_error = jv.boolean(jv.at(v, &.{ "result", "isError" })).? };
+        for (jv.arr(jv.at(v, &.{ "result", "content" })).?) |c| {
+            const kind = jv.str(jv.get(c, "type")).?;
+            if (std.mem.eql(u8, kind, "text")) got.text = jv.str(jv.get(c, "text")).?;
+            if (std.mem.eql(u8, kind, "image")) got.image = jv.str(jv.get(c, "data")).?;
+        }
+        return got;
+    }
+
+    fn expect(r: *Rig, name: []const u8, args_json: []const u8, is_error: bool, needle: []const u8) !Got {
+        const got = try r.call(name, args_json);
+        if (got.is_error != is_error or std.mem.indexOf(u8, got.text, needle) == null) {
+            std.debug.print("{s} {s}\n  wanted {s}\"{s}\"\n  got    {s}\"{s}\"\n", .{ name, args_json, if (is_error) "error " else "", needle, if (got.is_error) "error " else "", got.text });
+            return error.TestUnexpectedResult;
+        }
+        return got;
+    }
+
+    /// A look, and its frame's hash.
+    fn look(r: *Rig, desk: []const u8) ![]const u8 {
+        const a = r.arena.allocator();
+        const got = try r.expect("desk_look", try std.fmt.allocPrint(a, "{{\"desk\":\"{s}\"}}", .{desk}), false, ": frame ");
+        const at = std.mem.indexOf(u8, got.text, ": frame ").? + 8;
+        return a.dupe(u8, got.text[at .. at + 16]);
+    }
+
+    fn args(r: *Rig, comptime fmt: []const u8, values: anytype) ![]const u8 {
+        return std.fmt.allocPrint(r.arena.allocator(), fmt, values);
+    }
+
+    fn log(r: *Rig) ![]const u8 {
+        return r.tmp.dir.readFileAlloc(testing.io, "actions.log", r.arena.allocator(), .unlimited) catch "";
+    }
+
+    fn calls(r: *Rig, prefix: []const u8) usize {
+        var n: usize = 0;
+        for (r.fake.calls.items) |c| n += @intFromBool(std.mem.startsWith(u8, c, prefix));
+        return n;
+    }
+
+    fn afterFrame(r: *Rig, got: Got) ![]const u8 {
+        const at = std.mem.indexOf(u8, got.text, "The picture after is frame ").? + 27;
+        return r.arena.allocator().dupe(u8, got.text[at .. at + 16]);
+    }
+};
+
+fn has(hay: []const u8, needle: []const u8) bool {
+    return std.mem.indexOf(u8, hay, needle) != null;
+}
+
+test "reading_tools_are_marked_read_only_and_acting_ones_ask_a_person" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    const a = r.arena.allocator();
+    r.out.clearRetainingCapacity();
+    try r.server.handleLine("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}");
+    const t = jv.arr(jv.at(jv.parse(a, try a.dupe(u8, r.out.items)).?, &.{ "result", "tools" })).?;
+    const want = [_][]const u8{ "desk_list", "desk_look", "desk_tree", "desk_find", "desk_wait", "desk_changes", "desk_click", "desk_press", "desk_fill", "desk_type", "desk_key", "desk_scroll", "desk_stop" };
+    try testing.expectEqual(want.len, t.len);
+    for (t, want, 0..) |tool, name, i| {
+        try testing.expectEqualStrings(name, jv.str(jv.get(tool, "name")).?);
+        if (i < 6) {
+            try testing.expect(jv.boolean(jv.at(tool, &.{ "annotations", "readOnlyHint" })).?);
+            try testing.expect(jv.get(tool, "_meta") == null);
+        } else {
+            try testing.expect(jv.boolean(jv.at(tool, &.{ "annotations", "destructiveHint" })).?);
+            try testing.expect(jv.boolean(jv.at(tool, &.{ "_meta", "anthropic/requiresUserInteraction" })).?);
+            const names = jv.arr(jv.at(tool, &.{ "inputSchema", "properties", "desk", "enum" })).?;
+            try testing.expectEqual(@as(usize, 3), names.len); // not wall
+        }
+        if (i >= 6 and i < 12) {
+            const req = jv.arr(jv.at(tool, &.{ "inputSchema", "required" })).?;
+            try testing.expectEqualStrings("frame", req[1].string);
+            try testing.expectEqualStrings("intent", req[2].string);
+        }
+    }
+    try testing.expect(has(jv.str(jv.get(t[6], "description")).?, "Prefer its name"));
+    // ask = no: the second marking goes, the first stays
+    r.cfg.ask = false;
+    r.server.deinit();
+    try r.serve();
+    r.out.clearRetainingCapacity();
+    try r.server.handleLine("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}");
+    try testing.expect(!has(r.out.items, "requiresUserInteraction"));
+    try testing.expect(has(r.out.items, "destructiveHint"));
+}
+
+test "a_look_starts_the_owner's_app_frozen_in_a_box_and_keeps_the_picture" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    const got = try r.call("desk_look", "{\"desk\":\"demo\"}");
+    try testing.expect(!got.is_error);
+    try testing.expect(got.image != null);
+    try testing.expect(r.fake.asked("headdesk start demo --size 640x400 --frozen --sandbox --box demo -- dbus-run-session -- demo-app --flag"));
+    try testing.expect(r.fake.asked("headdesk step demo 60 --until-quiet"));
+    try testing.expect(has(got.text, "640 x 400 pixels, the whole desktop"));
+    try testing.expect(has(got.text, "window 1 toplevel"));
+    try testing.expect(has(got.text, server.outside));
+    const h = try r.look("demo");
+    const kept = try r.tmp.dir.readFileAlloc(testing.io, try r.args("frames/demo/{s}.png", .{h}), r.arena.allocator(), .unlimited);
+    try testing.expectEqual(@as(u32, 640), png.sniff(kept).?.width);
+    try testing.expect(has(try r.log(), "\"tool\":\"start\""));
+    // started once only
+    try testing.expectEqual(@as(usize, 1), r.calls("headdesk start"));
+    _ = try r.expect("desk_list", "{}", false, "demo: a headless desktop on this machine, started by deskmcp with the owner's app in a box");
+    _ = try r.expect("desk_look", "{\"desk\":\"attic\"}", true, "no desktop called \"attic\"; there are: demo, wall, far, mine");
+}
+
+test "an_action_names_a_frame_that_is_current_and_says_the_frames_before_and_after" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    // no click before a look
+    _ = try r.expect("desk_click", "{\"desk\":\"demo\",\"frame\":\"0000000000000000\",\"intent\":\"open it\",\"name\":\"Open\"}", true, "is not one deskmcp returned for demo in this session: call desk_look first");
+    const h = try r.look("demo");
+    _ = try r.expect("desk_click", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"name\":\"Open\"}}", .{h}), true, "say in a short sentence what this does (intent)");
+    _ = try r.expect("desk_click", "{\"desk\":\"demo\",\"intent\":\"x\",\"name\":\"Open\"}", true, "say which frame");
+    const got = try r.expect("desk_click", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"open the file\",\"name\":\"Open\"}}", .{h}), false, "Done on demo: click on push button \"Open\". Intent: open the file");
+    try testing.expect(std.mem.startsWith(u8, got.text, try r.args("frames: before {s} (png sha256 ", .{h})));
+    try testing.expect(got.image != null);
+    try testing.expect(r.fake.asked("headdesk click demo --name Open"));
+    const log = try r.log();
+    try testing.expect(has(log, try r.args("\"tool\":\"desk_click\",\"intent\":\"open the file\",\"target\":\"push button \\\"Open\\\"\",\"what\":\"click on push button \\\"Open\\\"\",\"before\":\"{s}\"", .{h})));
+    try testing.expect(has(log, "\"after_file\":\"frames/demo/"));
+    // the frame before is stale now: the desktop changed
+    _ = try r.expect("desk_click", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"open again\",\"name\":\"Open\"}}", .{h}), true, try r.args("stale look: demo has changed since frame {s}", .{h}));
+    try testing.expectEqual(@as(usize, 1), r.calls("headdesk click"));
+    // the picture after may be named
+    const after = try r.afterFrame(got);
+    _ = try r.expect("desk_click", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"open again\",\"name\":\"Open\"}}", .{after}), false, "Done on demo");
+    // something else drew in between
+    const h2 = try r.look("demo");
+    r.fake.change_behind = true;
+    _ = try r.expect("desk_press", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"open\",\"name\":\"Open\"}}", .{h2}), true, "stale look");
+    try testing.expect(has(try r.log(), "\"not_done\":\"stale look"));
+}
+
+test "an_irreversible_target_is_refused_until_the_call_says_so" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    const h = try r.look("demo");
+    _ = try r.expect("desk_click", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"settle the bill\",\"name\":\"Pay now\"}}", .{h}), true, "push button \"Pay now\" holds \"pay\", which the owner's list marks as irreversible: nothing was done. If this is meant, call again with irreversible: true");
+    // by pixels too: what is under the point is read first
+    _ = try r.expect("desk_click", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"settle the bill\",\"x\":30,\"y\":20}}", .{h}), true, "push button \"Pay now\" holds \"pay\"");
+    // the intent's words count
+    _ = try r.expect("desk_click", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"delete the draft\",\"name\":\"Open\"}}", .{h}), true, "the intent holds \"delete\"");
+    try testing.expectEqual(@as(usize, 0), r.calls("headdesk click"));
+    _ = try r.expect("desk_click", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"settle the bill\",\"name\":\"Pay now\",\"irreversible\":true}}", .{h}), false, "Marked irreversible (\"pay\"), and the call said irreversible: true");
+    try testing.expect(has(try r.log(), "\"irreversible\":\"pay\""));
+    // a point on nothing irreversible goes, and says what was there
+    const h2 = try r.look("demo");
+    _ = try r.expect("desk_click", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"open it\",\"x\":250,\"y\":20,\"button\":\"right\",\"double\":true}}", .{h2}), false, "right double click at 250,20 on push button \"Open\"");
+    try testing.expect(r.fake.asked("headdesk click demo 250 20 --button right --double"));
+    // with ask = no nobody is asked: refused outright
+    r.cfg.ask = false;
+    const h3 = try r.look("demo");
+    _ = try r.expect("desk_click", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"pay\",\"name\":\"Pay now\",\"irreversible\":true}}", .{h3}), true, "set to ask nobody (ask = no): refused");
+}
+
+test "points_typing_and_keys_are_checked_before_anything_is_sent" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    const h = try r.look("demo");
+    _ = try r.expect("desk_click", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"x\",\"x\":640,\"y\":5}}", .{h}), true, "640,5 is outside frame");
+    _ = try r.expect("desk_type", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"name it\",\"text\":\"caf\\u00e9\"}}", .{h}), true, "byte 4 of the text (0xc3) has no key");
+    _ = try r.expect("desk_type", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"name it\",\"text\":\"123456789012345678901\"}}", .{h}), true, "at most 20 may be typed on demo");
+    _ = try r.expect("desk_key", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"restart\",\"keys\":\"ctrl+alt+Delete\"}}", .{h}), true, "ctrl+alt+Delete was not pressed on demo: Ctrl+Alt with Delete or Backspace");
+    _ = try r.expect("desk_key", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"x\",\"keys\":\"hyper+x\"}}", .{h}), true, "is not a chord");
+    _ = try r.expect("desk_scroll", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"x\",\"steps\":0}}", .{h}), true, "steps is from -20 to 20");
+    try testing.expectEqual(@as(usize, 0), r.calls("headdesk type") + r.calls("headdesk key") + r.calls("headdesk click"));
+    _ = try r.expect("desk_type", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"name it\",\"text\":\"Hello\"}}", .{h}), false, "type 5 characters into text box \"Name\"");
+    try testing.expect(r.fake.asked("headdesk type demo Hello"));
+    try testing.expect(!has(try r.log(), "Hello"));
+    const h2 = try r.look("demo");
+    _ = try r.expect("desk_key", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"save\",\"keys\":\"ctrl+s Return\",\"look_after\":false}}", .{h2}), false, "Call desk_look to see what came of it");
+    try testing.expect(r.fake.asked("headdesk key demo ctrl+s Return"));
+    const h3 = try r.look("demo");
+    _ = try r.expect("desk_fill", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"name it\",\"field\":\"Name\",\"text\":\"h\\u00e9llo\"}}", .{h3}), false, "fill text box \"Name\" with 6 bytes");
+    try testing.expect(r.fake.asked("headdesk fill demo Name h\xc3\xa9llo"));
+    const h4 = try r.look("demo");
+    _ = try r.expect("desk_scroll", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"see more\",\"steps\":3,\"x\":20,\"y\":110}}", .{h4}), false, "scroll 3 notches down over text box \"Name\"");
+    try testing.expect(r.fake.asked("headdesk move demo 20 110"));
+    try testing.expect(r.fake.asked("headdesk scroll demo 3"));
+}
+
+test "a_picture_after_that_was_not_shown_cannot_be_named" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    const h = try r.look("demo");
+    const got = try r.expect("desk_press", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"open\",\"name\":\"Open\",\"look_after\":false}}", .{h}), false, "Call desk_look");
+    try testing.expect(got.image == null);
+    const at = std.mem.indexOf(u8, got.text, " after ").? + 7;
+    const after = got.text[at .. at + 16];
+    _ = try r.expect("desk_press", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"open\",\"name\":\"Open\"}}", .{after}), true, "call desk_look first");
+}
+
+test "a_desktop_that_may_only_be_looked_at_gets_no_action" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    const h = try r.look("wall");
+    _ = try r.expect("desk_click", try r.args("{{\"desk\":\"wall\",\"frame\":\"{s}\",\"intent\":\"x\",\"name\":\"Open\"}}", .{h}), true, "wall may only be looked at");
+    _ = try r.expect("desk_stop", "{\"desk\":\"wall\"}", true, "wall may only be looked at");
+    try testing.expectEqual(@as(usize, 0), r.calls("headdesk click"));
+}
+
+test "a_wait_returns_when_a_name_appears_or_goes_or_says_it_did_not" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    _ = try r.expect("desk_wait", "{\"desk\":\"demo\",\"text\":\"Open\"}", false, "\"Open\" is on demo (after 0 ms):\nclick=50,25 push button \"Open\"");
+    _ = try r.expect("desk_wait", "{\"desk\":\"demo\",\"text\":\"Saved\",\"gone\":true}", false, "nothing on demo is called \"Saved\" any more");
+    _ = try r.expect("desk_wait", "{\"desk\":\"demo\",\"text\":\"Saved\",\"timeout_s\":2}", true, "after 2 s \"Saved\" is not on demo");
+    _ = try r.expect("desk_wait", "{\"desk\":\"demo\",\"text\":\"Open\",\"gone\":true,\"timeout_s\":1}", true, "is still on demo");
+    _ = try r.expect("desk_wait", "{\"desk\":\"demo\",\"text\":\"Open\",\"timeout_s\":61}", true, "timeout_s is from 1 to 60");
+    _ = try r.expect("desk_find", "{\"desk\":\"demo\",\"text\":\"pay\"}", false, "click=50,25 push button \"Pay now\"");
+    _ = try r.expect("desk_find", "{\"desk\":\"demo\",\"text\":\"zzz\"}", false, "nothing on demo is called \"zzz\"");
+    _ = try r.expect("desk_tree", "{\"desk\":\"demo\"}", false, "text box \"Name\" at=10,100");
+    r.fake.names = false;
+    _ = try r.expect("desk_wait", "{\"desk\":\"demo\",\"text\":\"Open\"}", true, "no app on demo has an accessibility bus");
+}
+
+test "an_app_that_names_nothing_is_acted_on_by_pixels" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    r.fake.names = false;
+    const h = try r.look("demo");
+    _ = try r.expect("desk_click", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"press the left button\",\"x\":30,\"y\":20}}", .{h}), false, "click at 30,20 on nothing the app names");
+    const h2 = try r.look("demo");
+    _ = try r.expect("desk_click", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"x\",\"name\":\"Open\"}}", .{h2}), true, "no app on demo has an accessibility bus; nothing was done");
+}
+
+test "stop_ends_the_desktop_and_discard_empties_its_box" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    const h = try r.look("demo");
+    _ = try r.expect("desk_changes", "{\"desk\":\"demo\"}", false, "added   /root/note.txt");
+    _ = try r.expect("desk_stop", "{\"desk\":\"demo\",\"discard\":true}", false, "demo was ended. Its box was emptied");
+    try testing.expect(r.fake.asked("headdesk box reset demo"));
+    // its frames went with it
+    _ = try r.expect("desk_click", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"x\",\"name\":\"Open\"}}", .{h}), true, "call desk_look first");
+    _ = try r.look("demo");
+    try testing.expectEqual(@as(usize, 2), r.calls("headdesk start"));
+    // deskmcp ends what it started when it ends
+    r.server.endStarted();
+    try testing.expect(!r.fake.running);
+}
+
+test "a_vm_desktop_is_the_same_words_through_limactl_and_its_picture_comes_over_stdout" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    const h = try r.look("far");
+    try testing.expect(r.fake.asked("vm-shot far "));
+    _ = try r.expect("desk_press", try r.args("{{\"desk\":\"far\",\"frame\":\"{s}\",\"intent\":\"open it\",\"name\":\"Open\"}}", .{h}), false, "press push button \"Open\"");
+    try testing.expect(r.fake.asked("headdesk press far Open"));
+}
+
+test "the_mac_is_headsight_with_act_and_a_window's_own_hash" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    _ = try r.expect("desk_stop", "{\"desk\":\"mine\"}", true, "this Mac's own screen: deskmcp does not end it");
+    const got = try r.expect("desk_look", "{\"desk\":\"mine\",\"window\":7}", false, "mine: frame ");
+    try testing.expect(r.fake.asked("headsight hash --window 7"));
+    try testing.expect(r.fake.asked("headsight shot "));
+    try testing.expect(!r.fake.asked("headsight start"));
+    try testing.expect(!r.fake.asked("headsight step"));
+    const at = std.mem.indexOf(u8, got.text, ": frame ").? + 8;
+    const h = got.text[at .. at + 16];
+    _ = try r.expect("desk_click", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"open it\",\"x\":250,\"y\":20}}", .{h}), false, "click at 250,20 on push button \"Open\"");
+    try testing.expect(r.fake.asked("headsight act click 250 20 --window 7"));
+    _ = try r.expect("desk_changes", "{\"desk\":\"mine\"}", true, "it has no box");
+}
+
+test "an_action_over_the_limit_of_a_minute_is_refused" {
+    var r: Rig = undefined;
+    try r.make(
+        \\[desk demo]
+        \\app = demo-app
+        \\may = act
+        \\actions_per_minute = 2
+        \\
+    );
+    defer r.done();
+    var h = try r.look("demo");
+    for (0..2) |_| {
+        const got = try r.expect("desk_press", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"open\",\"name\":\"Open\"}}", .{h}), false, "Done");
+        h = try r.afterFrame(got);
+    }
+    _ = try r.expect("desk_press", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"open\",\"name\":\"Open\"}}", .{h}), true, "demo has had 2 actions in the last minute");
+}
+
+test "an_action_that_changes_nothing_on_screen_says_the_same_frame_twice" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    r.fake.still = true;
+    const h = try r.look("demo");
+    const got = try r.expect("desk_scroll", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"see more\",\"steps\":-2}}", .{h}), false, "The desktop looks the same as before.");
+    try testing.expect(has(got.text, try r.args("as frames/demo/{s}.png and frames/demo/{s}.png", .{ h, h })));
+    // and the frame may be named again
+    _ = try r.expect("desk_scroll", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"see more\",\"steps\":1}}", .{h}), false, "scroll 1 notches down");
+}
+
+test "a_look_at_an_empty_desktop_says_what_became_of_its_app" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    r.fake.no_window = true;
+    _ = try r.expect("desk_look", "{\"desk\":\"demo\"}", false, "No window is open on demo. Its app pid=2 exited=127 dbus-run-session.");
+}

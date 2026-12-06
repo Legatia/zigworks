@@ -27,7 +27,7 @@ jobs:
         # macOS: one job for all of these, test-macos below (xmcp is not in
         # it: not yet run on a Mac; its macOS code is the libc link, as paymcp)
         os: [ubuntu-latest]
-        project: [trigrep, headterm, headsight, headsound, llmcheck, keygate, harness, homemcp, carcloud, mailmcp, calmcp, paymcp, blemcp, smsmcp, xmcp, callmcp, kvmmcp]
+        project: [trigrep, headterm, headsight, headsound, llmcheck, keygate, harness, homemcp, carcloud, mailmcp, calmcp, paymcp, blemcp, smsmcp, xmcp, callmcp, kvmmcp, deskmcp]
         include:
           # Windows: everything but headsight (headsound's file commands, for
           # GoldWave users; headterm on ConPTY)
@@ -140,7 +140,7 @@ jobs:
             done
           }
           failed=""
-          for project in trigrep headterm headsight headsound llmcheck keygate harness blemcp; do
+          for project in trigrep headterm headsight headsound llmcheck keygate harness blemcp deskmcp; do
             flags=""
             # harness's tests that start a browser run in harness-browser
             [ "$project" = harness ] && flags="-Dbrowser-tests=false"
