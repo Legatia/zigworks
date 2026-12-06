@@ -5492,7 +5492,9 @@ fn caseTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output
 /// to the owner are not.
 fn writes(tool: gate.Tool, arg: []const u8, read: bool) bool {
     return switch (tool) {
-        .read_file, .search, .fetch, .browse, .recall, .history, .skill, .ask_owner, .delegate, .snapshot, .mail, .app_read, .login, .web => false,
+        // a post to the owner is how Alfie answers; one others read is asked
+        // every time already
+        .read_file, .search, .fetch, .browse, .recall, .history, .skill, .ask_owner, .delegate, .snapshot, .mail, .app_read, .login, .web, .send => false,
         .mcp => !read,
         .case, .job, .errand => !(std.mem.startsWith(u8, arg, "show") or std.mem.startsWith(u8, arg, "list")),
         else => true,

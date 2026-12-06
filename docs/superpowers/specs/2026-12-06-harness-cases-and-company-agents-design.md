@@ -297,8 +297,8 @@ owner's program. Its fence:
 23. **Call: after a guest's reply, every write in that run is asked.**
     Its reply is outside text (`mcp NAME`, as other servers' results).
     While a run has read it, a write the gate would allow (a file write,
-    a command, an MCP call that isn't a read, money, a post, `remember`,
-    a `people` note, `case` changes) is asked instead, naming the
+    a command, an MCP call that isn't a read, money, `remember`, a
+    `people` note, `case` changes; not a post to the owner) is asked instead, naming the
     company; unattended it is refused. The mark passes from the helper to
     Alfie with its answer, as helpers' marks do today. Why: the lead's
     point 5. Cost: more questions in a turn that read a company's answer.

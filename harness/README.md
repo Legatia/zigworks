@@ -2558,8 +2558,8 @@ reads = status, documents_needed
   rule still refuses). A run nobody watches never reaches it.
 - **After its answer.** Its answer is outside text (`mcp transferco`, as
   other servers'). While a run has read it, every write the gate would
-  allow (a file, a command, an MCP call that isn't a read, money, a post,
-  `remember`, `case` changes) is asked every time instead, and the
+  allow (a file, a command, an MCP call that isn't a read, money,
+  `remember`, `case` changes; not a post to you) is asked every time instead, and the
   question says why; unattended it is refused. The mark passes from the
   helper to Alfie with its answer.
 - **Code it ships.** harness never runs a company's file by itself. In a
