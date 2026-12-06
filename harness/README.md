@@ -435,7 +435,7 @@ copy carries them. With `HARNESS_STORE=DIR` they are files in DIR.
 | `apps/` | apps shown in your browser, a folder each with `app.ini` (see Apps); what was approved of each is in `state/apps/` |
 | `log/actions.jsonl` | the action log |
 | `secrets/` | Linux: the stored secrets, a file each |
-| `state/people/` | the people you deal with, a file each (`NAME.txt`, see People); what of them was said, in `state/people-told` |
+| `state/people/` | the people you deal with, for their birthdays, a file each (`NAME.txt`, see Birthdays); what of them was said, in `state/people-told`; a file of before kept as `NAME.txt.migrated` once its notes moved into memory, and that they moved, in `state/people-moved` |
 | `state/errand-records/` | whole errands of before, a file each, no longer read; `.parked` says the open ones were named once (see The errands skill) |
 | `state/meds.migrated`, `state/bedtime`, `state/habits`, `state/evening.migrated`, `state/evening-moved` | the medication reminders of before, kept once they became workflows (`workflows/med-N.wf`), the night bedtime's line was said, the week's look at your habits and its suggestions, the evening last said before it became a workflow, and that `[butler] evening` was moved (see Health, habits and the evening) |
 | `state/` | grants, seen feed items, owner, the conversations (`conversations`), what waits for you (`inbox`), speech's calls waiting for you (`room-asks`), quiet hours' switch (`quiet`), status, lock, `upgrades/` (what a first start after an upgrade did), the log's key, `store-id`, files the agent wrote since you last allowed a command, and who wrote them (`written`), `mcp/NAME` (each MCP server's own folder), `agents/NAME/versions/` (each definition's earlier files), `triggers/NAME/` (each trigger's state, seen items and queue), `env/NAME` (each environment's own: a sandbox's home and, on macOS, its temp; a remote's key), `workflows/NAME/` (each workflow's instances, `N/`, its starts waiting in line, earlier files in `versions/`, a removed file as `removed.wf`), `workflows/day.json` (today's agent steps), `mail/` (the butler's mail already handled, others' mail for the day's line) |
@@ -523,7 +523,7 @@ every call.
 | `[agent:NAME]` | the calls of definition NAME (`agents/NAME.md`), wherever it runs |
 | `[room]`, `[room:NAME]` | speech in the house, through Home Assistant's voice satellites (see Home Assistant's voice) |
 | `[client]`, `[client:NAME]` | another agent's calls of your MCP servers' tools, through the proxy (see MCP, "For other agents") |
-| `[harness:NAME]` | harness's own jobs, which nobody watches: `away` and `trips` (Away and travel), `warm-car`, `people`, `lists`, `deliveries`, `upkeep`, `habits` (the evening message is a workflow now: its reads are `[workflow:evening/read]`'s). No task, brief, schedule or trigger is ever one, so a task you call `away` never gets `[harness:away]`'s lines |
+| `[harness:NAME]` | harness's own jobs, which nobody watches: `away` and `trips` (Away and travel), `warm-car`, `lists`, `deliveries`, `upkeep`, `habits` (the evening message is a workflow now: its reads are `[workflow:evening/read]`'s; the birthday lines, `people`, make no call a rule decides). No task, brief, schedule or trigger is ever one, so a task you call `away` never gets `[harness:away]`'s lines |
 
 A kind alone covers all its names (`[schedule]`), and `*` works as in
 rules (`[schedule:btc-*]`). A section for the call's own definition may
@@ -1173,7 +1173,7 @@ holds now. `main` answers in all of them, with all its tools.
   | `house` | House | the house's events, away mode's evening line, the doorbell, upkeep, the car's warm-up and readings |
   | `travel` | Travel | trips, check-in, leaving for the airport |
   | `errands` | Errands | the shared list, deliveries |
-  | `mail` | Mail and diary | the daily line on others' mail, prep notes before meetings, people from the calendar |
+  | `mail` | Mail and diary | the daily line on others' mail, prep notes before meetings, birthdays |
   | `work` | Work | the exchange between `main` and its helpers (below) |
   | `main` | the chat | the summaries, urgent alerts, medication and bedtime, habits, anything with no subject |
 
@@ -1735,10 +1735,11 @@ events.
   `[butler] maps = SERVER/TOOL`, a maps MCP server's travel time to that
   place, asked with `{"destination", "arrival"}`, instead.
 - **Before a meeting.** 30 minutes before an event with people: when and
-  where, who, what harness knows of each (People, below: "Piotr Nowak
-  (colleague): prefers short meetings."), the last time each came up in
-  your own conversations (long memory's search of the log; never
-  members', schedules' or private turns), and the event's links.
+  where, who, what harness keeps of each (Birthdays, below: the relation
+  and a birthday within two weeks, "Piotr Nowak (colleague): birthday
+  30 November, in 6 days."), the last time each came up in your own
+  conversations (long memory's search of the log; never members',
+  schedules' or private turns), and the event's links.
 - **Changes are asked.** For "move the dentist to Friday" the model reads
   the event and proposes the change; the question is the exact call (the
   event's id, its title and its start now, and the new start), which
@@ -1764,9 +1765,9 @@ The diary reads calmcp's `cal://upcoming` (today and tomorrow, as data)
 every 10 minutes and after `/reload`. Its lines go to main at their
 minute, through quiet hours (without a sound), once each:
 `state/diary` keeps the ones said for two days, and each is a `diary` line
-(kind `chat`) in the log. The events' attendees who are new go to People
-(below). Where calmcp is: `[butler] calmcp =`, else next to harness, else
-on PATH.
+(kind `chat`) in the log. Its attendees are not added to the people you
+deal with. Where calmcp is: `[butler] calmcp =`, else next to harness,
+else on PATH.
 
 **`harness doctor`** says, a line each, whether `harness run` runs, the
 settings files read, the bot answers and you are paired, the model answers
@@ -4870,8 +4871,15 @@ only sizes and hashes keyed with `state/log-key`; `[model]
 private_model` gives private conversations a model of their own: Models
 and providers, Private conversations). A definition with `memory: pinned`
 (helpers') gets no items; a household member's runs have a memory of
-their own (Household). A long conversation is summed up and cut
-(Conversations).
+their own (Household). Where others read (a family group, and a
+schedule's, trigger's or workflow's run that posts there) a run gets
+none of your memory: no items, no `recall`, `remember` or `history`. A
+long conversation is summed up and cut (Conversations).
+
+What you tell about the people you deal with is memory too (`remember`:
+"Ola likes Polish poetry"); their birthdays are the `people` tool's
+(Birthdays). Your items go to the model provider with each request, up
+to `[memory] max_bytes`.
 
 **From before.** Item files with `mentions:`, `pinned:` and `terms:`
 lines are read at start and written again in the new form, their text
@@ -4882,6 +4890,22 @@ keeper (`memory_ask`) and the summaries by day, week and month. Their
 settings (`[memory] auto`, `top_size`, `summaries`, `summary_model`,
 `keeper`, `keeper_bytes`, `keeper_asks`) are read past and named at start
 and at `/reload` as no longer used; `state/summaries/` is left as it was.
+
+**From before: people's notes.** A person's file used to keep
+preferences, notes, dates, when you were last in touch and how often you
+wanted to be. At the first start after the update, each person's such
+lines (and any line harness did not read) become one memory item, dated
+when the file last changed: "About Ola Kowalska (sister): name day
+06-24; likes Polish poetry; allergic to nuts; last in touch 2026-08-02;
+wanted to keep in touch every 3 months." (in parts past about 1,900
+bytes). The old file is kept whole as `state/people/NAME.txt.migrated`,
+and the file keeps the facts the `people` tool notes. That happens once
+(`state/people-moved`), also while `/private` is on; you get one line at
+that start: "Notes on 3 people are in memory now (/memory). The old files
+are kept as state/people/NAME.txt.migrated. Keep-in-touch reminders
+stopped for Marek, Celina." A stored secret in a note is masked in
+memory, and whole in the kept file. If the move fails, nothing is
+changed, and the next start tries again.
 
 **`history`.** A tool the agent has wherever it has `recall` (allowed by
 default; `deny history *` in `rules` stops it). It searches every earlier
@@ -4896,7 +4920,8 @@ that run's steps (16 KB, as `/session` does). What a run may search:
 | The run | Searches |
 |---|---|
 | started by you in a conversation only you read (main, the terminal, your topics) | every conversation |
-| of a schedule, a trigger or a workflow, or where others read | only its own (its `to`) |
+| of a schedule, a trigger or a workflow | only its own (its `to`) |
+| where others read (a group) | nothing: it has no `history` |
 
 What was said with `/private on` keeps only sizes and hashes in the log,
 so it is never found, and a private run's steps are not shown. You search
@@ -4906,11 +4931,11 @@ while harness runs). A `delegate` task gets `history` when it names it
 (a task that names no tools keeps `helper`'s six). There are no
 embeddings and no index of the log: a search reads the log from its end.
 
-## People
+## Birthdays
 
-A small file for each person you deal with, in `state/people/`
-(`NAME.txt`, a fact a line; edit them as you like, harness keeps the
-lines it doesn't read):
+A small file for each person whose birthday harness keeps, in
+`state/people/` (`NAME.txt`, a fact a line; edit them as you like,
+harness keeps the lines it doesn't read):
 
 ```
 name = Ola Kowalska
@@ -4918,76 +4943,54 @@ called = Ola
 called = my sister
 relation = sister
 birthday = 1989-11-28
-preference = likes Polish poetry
-preference = allergic to nuts
+anniversary = 2015-06-20
 email = ola@example.com
 phone = +48 600 100 200
-in touch = 2026-08-02
-keep in touch = 3 months
 ```
 
 The facts: `name`, `called` (what you call them, several), `relation`,
 `birthday` and `anniversary` (`YYYY-MM-DD`, or `MM-DD` without the
-year), `date` (a label and a date: `date = name day 06-24`),
-`preference`, `note`, `email`, `phone`, `in touch` (the last day you
-mentioned being in touch), `keep in touch` (`3 months`, `2 weeks`, `a
-year`), `added`.
+year), `email`, `phone`. Anything else about a person is memory: "Ola
+likes Polish poetry" is saved with `remember` (Memory).
 
-**Where they come from.**
-- What you say in your own conversations: the agent notes people's facts
-  with the `people` tool, and you get one line: "Noted about Ola:
-  birthday 28 November. (/person Ola)".
-- Your calendar: the diary's read of calmcp's `cal://upcoming` (The
-  diary, above; every 10 minutes) adds the events' attendees who are new,
-  with their email, and you get one line ("From your calendar, now in
-  people: …", without a sound in quiet hours). Not you (an attendee marked `self`),
-  not someone with an email alone, not events of more than 10 people, and
-  no one while main is private.
-- A contacts file: `harness people import FILE.vcf` (vCard 3 or 4, as
-  Apple Contacts, Google Contacts and Outlook export them; `FN`, `N`,
-  `NICKNAME`, `BDAY`, `ANNIVERSARY`, `EMAIL`, `TEL`). A card is someone
-  known with one of its emails, its whole name, or (someone known by a
-  first name alone) its first name; else someone new. What is known
-  stays; a card adds what is missing. Nothing reads your mail or phone.
+**The `people` tool.** What you say in your own conversations: the agent
+notes these facts with `people` (find, show, note), and you get one
+line: "Noted for Ola: birthday 28 November 1989. (/person Ola)". It is
+offered only in runs you start in a conversation only you read (main,
+the terminal, your topics). Household members, speech in the house,
+schedules, triggers, workflows and helpers never get it, and nothing of
+a group, a member's chat or speech is read for it. In a private
+conversation the tool reads but notes nothing. After a run has read
+outside text, `people note` is asked (Prompt injection). `deny people
+note*` in `rules` stops notes; `deny people *` the tool.
 
-**Who sees them.** The `people` tool (find, show, note) is offered only
-in runs you start in a conversation only you read (main, the terminal,
-your topics). Household members, speech in the house, schedules,
-triggers, workflows and helpers never get it, and nothing of a group, a
-member's chat or speech is read for it. In a private conversation the
-tool reads but notes nothing, and the calendar adds no one. `deny people note*` in `rules` stops notes;
-`deny people *` the tool.
-
-**Birthdays and keeping in touch.** Once a day, from 09:00 your time
-(where `harness run` or `harness chat` runs):
-
-- a week before a birthday or an anniversary, one line; with a gift idea
-  when one of the person's preferences says what they like (`likes …`,
-  `loves …`, `fan of …`): harness searches the web for that preference
-  alone (never the name, an allergy or anything else), and the memory
-  model picks one idea from the results, told the preferences but not
-  who it is for. Nothing is bought.
-- on the day, a reminder, with their phone or email;
-- with `keep in touch`, a line once that long has passed since you were
-  last in touch (or since you asked), and again after each further
-  stretch.
-
-At most one such post a day: the day's own birthdays and anniversaries
-first, then the nearest week line, then the longest wait; the rest come
-on the following days (a week line not said by the day before is left
-for the day's reminder). They go to main as `harness:people`, so in quiet
-hours without a sound. What was said is kept in
-`state/people-told`.
+**The lines.** Once a day, from 09:00 your time (where `harness run` or
+`harness chat` runs): a week before a birthday or an anniversary, one
+line; on the day, a reminder, with their phone or email. The day's own
+first, else the nearest week line; the rest come on the following days
+(a week line not said by the day before is left for the day's
+reminder). They go to main (or the `mail` topic) as `harness:people`, so
+in quiet hours without a sound. No search and no model call is made for
+them. What was said is kept in `state/people-told`.
 
 ```
 09:00
 Butler:  Ola's birthday is in a week, on Saturday 28 November (turns 37).
-         Gift idea: Szymborska's "Map: Collected and Last Poems",
-         https://…
 ```
 
-Commands: `/people`, `/person NAME`; `harness people list | show NAME |
-import FILE.vcf` (with `harness run` stopped, as `harness memory`).
+Before a meeting, the diary's preparation names the relation and a
+birthday within two weeks of the people harness keeps (The diary).
+
+**What stopped.** The gift ideas (a web search and a model call a week
+before a birthday), keep-in-touch lines, calendar attendees becoming
+people, and `harness people import FILE.vcf` (it now says "vCard import
+is no longer built in: tell me a birthday, or /person NAME."). The notes
+people's files kept went into memory once (Memory, From before: people's
+notes). A `[harness:people]` section in `rules` still loads and matches
+nothing.
+
+Commands: `/people`, `/person NAME`; `harness people list | show NAME`
+(with `harness run` stopped, as `harness memory`).
 
 ## Triggers
 
@@ -5719,7 +5722,7 @@ and `/join CODE`; any other command of theirs is answered with a no.
 
 CLI: `init [--butler]`, `secret add|rm|list`, `login add|list|rm`, `pair`, `run`, `chat`, `brief [NAME]`,
 `task run NAME`, `trigger list|test|run`, `workflow list|check|start|stop`,
-`memory [list|forget ID]`, `people list|show|import`,
+`memory [list|forget ID]`, `people list|show`,
 `snapshot list|take|changes|restore`, `undo RUN`, `env list|check|rm|key`,
 `agent list|show|rm`, `mcp list|login|logout|add|import`, `connect [NAME]`, `disconnect NAME`, `log verify|tail|runs|session|search`, `receipt N|verify|key`, `inbox [--json]`,
 `app list|approve|rm|fork|versions|revert`, `import hermes`, `skill add|list|show|update|rm`, `avatar check NAME`,

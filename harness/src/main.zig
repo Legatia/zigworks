@@ -83,9 +83,8 @@ const usage =
     \\                             reading of a file; an instance started and run
     \\                             here until it waits; one stopped
     \\  memory [list|forget ID]
-    \\  people list | show NAME | import FILE.vcf
-    \\                             the people you deal with (state/people/): a line
-    \\                             each, one in full, a contacts file (vCard 3 or 4)
+    \\  people list | show NAME    the people you deal with, for their birthdays
+    \\                             (state/people/): a line each, one in full
     \\  snapshot list FOLDER | take FOLDER [LABEL] | changes FOLDER ID | restore FOLDER ID
     \\                             a folder's snapshots, one now, what changed, put it back
     \\  undo RUN                   take back the files run RUN changed
@@ -1746,40 +1745,38 @@ fn memoryCmd(app: *App, args: []const []const u8) !Exit {
     return .ok;
 }
 
-const people_usage = "usage: harness people list | people show NAME | people import FILE.vcf";
+const people_usage = "usage: harness people list | people show NAME";
 
-/// Whether a `harness people` line has what its action takes.
+/// What `harness people import` of before says now.
+const people_import_gone = "vCard import is no longer built in: tell me a birthday, or /person NAME.";
+
+/// Whether a `harness people` line has what its action takes (`import`
+/// of before: any, it says it is gone).
 fn peopleArgsOk(rest: []const []const u8) bool {
     if (rest.len == 0) return false;
     if (eql(rest[0], "list")) return rest.len == 1;
     if (eql(rest[0], "show")) return rest.len >= 2;
-    if (eql(rest[0], "import")) return rest.len == 2;
+    if (eql(rest[0], "import")) return true;
     return false;
 }
 
-/// `harness people list | show NAME | import FILE.vcf`: the chat's
-/// /people (every line) and /person; an import reads the file here
-/// (`\r\n` or `\n` line ends) into the book.
+/// `harness people list | show NAME`: the chat's /people (every line)
+/// and /person.
 fn peopleCmd(app: *App, args: []const []const u8) !Exit {
     if (!peopleArgsOk(args)) {
         complain(people_usage, .{});
         return .usage;
     }
-    var text: []const u8 = "";
     if (eql(args[0], "import")) {
-        text = Io.Dir.cwd().readFileAlloc(app.io, args[1], app.arena, .limited(32 << 20)) catch |e| {
-            complain("can't read {s}: {s}", .{ args[1], @errorName(e) });
-            return .failed;
-        };
+        complain(people_import_gone, .{});
+        return .failed;
     }
     const c = try app.open(.people);
     defer c.close();
     const out = if (eql(args[0], "list"))
         try c.people.listing(app.arena, std.math.maxInt(usize))
-    else if (eql(args[0], "show"))
-        try c.people.cardText(app.arena, try std.mem.join(app.arena, " ", args[1..]))
     else
-        try c.peopleImport(app.arena, std.fs.path.basename(args[1]), text);
+        try c.people.cardText(app.arena, try std.mem.join(app.arena, " ", args[1..]));
     try outPrint(app.io, "{s}\n", .{out});
     return .ok;
 }
@@ -4232,8 +4229,13 @@ test {
 }
 
 test "harness_people_takes_list_show_and_import" {
-    for ([_][]const []const u8{ &.{ "people", "list" }, &.{ "people", "show", "Ola" }, &.{ "people", "show", "Ola", "Kowalska" }, &.{ "people", "import", "contacts.vcf" } }) |ok| try std.testing.expect(badArgs(ok) == null);
-    for ([_][]const []const u8{ &.{"people"}, &.{ "people", "list", "x" }, &.{ "people", "show" }, &.{ "people", "import" }, &.{ "people", "import", "a.vcf", "b.vcf" }, &.{ "people", "rm", "Ola" } }) |bad| try std.testing.expectEqualStrings(people_usage, badArgs(bad).?);
+    for ([_][]const []const u8{ &.{ "people", "list" }, &.{ "people", "show", "Ola" }, &.{ "people", "show", "Ola", "Kowalska" } }) |ok| try std.testing.expect(badArgs(ok) == null);
+    for ([_][]const []const u8{ &.{"people"}, &.{ "people", "list", "x" }, &.{ "people", "show" }, &.{ "people", "rm", "Ola" } }) |bad| try std.testing.expectEqualStrings(people_usage, badArgs(bad).?);
+    // import of before reaches the line that says it is gone, whatever follows
+    for ([_][]const []const u8{ &.{ "people", "import", "contacts.vcf" }, &.{ "people", "import" }, &.{ "people", "import", "a.vcf", "b.vcf" } }) |old| try std.testing.expect(badArgs(old) == null);
+    try std.testing.expect(std.mem.indexOf(u8, people_usage, "import") == null);
+    try std.testing.expect(std.mem.indexOf(u8, usage, "import FILE.vcf") == null);
+    try std.testing.expectEqualStrings("vCard import is no longer built in: tell me a birthday, or /person NAME.", people_import_gone);
 }
 
 test "a_line_of_ctrl_d_leaves_the_chat_in_a_windows_console" {

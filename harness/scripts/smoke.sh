@@ -664,10 +664,16 @@ check "the log chain verifies" '"$H" log verify | grep -qF "chain intact"'
 check "no secret value in the log, typed by the owner or not" '! grep -qE "og-smoke-key-123|telegram-smoke-token|brave-smoke-key|smoke-login-pass" "$HARNESS_HOME/log/actions.jsonl"'
 check "a login is removed with its secrets" '"$H" login rm bot >/dev/null && "$H" login list | grep -qF "No logins." && [ ! -e "$HARNESS_STORE/login-bot-password" ] && ! grep -qF "[bot]" "$HARNESS_HOME/logins.ini"'
 check "memory list works offline" '"$H" memory list 2>/dev/null | grep -qF "I prefer short briefs"'
-# people: a contacts file with Windows line ends and a folded line
-printf 'BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ola Kowalska\r\nNICKNAME:Ola\r\nBDAY:1989-11-28\r\nTEL;TYPE=CELL:+48 600 100 200\r\nEND:VCARD\r\nBEGIN:VCARD\r\nVERSION:4.0\r\nN:Nowak;Marek;;;\r\nEMAIL:marek@exam\r\n ple.com\r\nEND:VCARD\r\n' >"$T/contacts.vcf"
-check "people import reads a vCard file with Windows line ends" '"$H" people import "$T/contacts.vcf" 2>/dev/null | grep -qF "From contacts.vcf: 2 new, 0 updated, 0 already known." && [ -f "$HARNESS_HOME/state/people/ola-kowalska.txt" ]'
-check "people list and show work offline" '"$H" people list 2>/dev/null | grep -qF "Ola Kowalska: birthday 28 November" && "$H" people show Marek Nowak 2>/dev/null | grep -qF "Email: marek@example.com"'
+# people: a file as harness of before wrote it, Windows line ends, with a
+# note that is memory's now; vCard import is gone
+mkdir -p "$HARNESS_HOME/state/people"
+printf 'name = Ola Kowalska\r\ncalled = Ola\r\nbirthday = 1989-11-28\r\nphone = +48 600 100 200\r\npreference = likes Polish poetry\r\nkeep in touch = 3 months\r\n' >"$HARNESS_HOME/state/people/ola-kowalska.txt"
+rm -f "$HARNESS_HOME/state/people-moved"
+check "people list and show work offline, after the notes moved into memory" '"$H" people list 2>"$T/people.err" | grep -qF "Ola Kowalska: birthday 28 November" && grep -qF "note: Notes on 1 person are in memory now (/memory). The old file is kept as state/people/ola-kowalska.txt.migrated. Keep-in-touch reminders stopped for Ola." "$T/people.err" && "$H" people show Ola 2>/dev/null | grep -qF "Phone: +48 600 100 200" && ! "$H" people show Ola 2>/dev/null | grep -qF "Polish"'
+check "the moved note is in memory list, the old file kept whole" '"$H" memory list 2>/dev/null | grep -qF "About Ola Kowalska: likes Polish poetry;" && grep -qF "preference = likes Polish poetry" "$HARNESS_HOME/state/people/ola-kowalska.txt.migrated" && ! grep -qF "preference" "$HARNESS_HOME/state/people/ola-kowalska.txt" && [ -f "$HARNESS_HOME/state/people-moved" ]'
+n_mem=$(ls "$HARNESS_HOME/memory" | wc -l)
+check "the notes move once" '"$H" people list 2>"$T/people2.err" >/dev/null && ! grep -qF "Notes on" "$T/people2.err" && [ "$(ls "$HARNESS_HOME/memory" | wc -l)" -eq "$n_mem" ] && [ ! -e "$HARNESS_HOME/state/people/ola-kowalska.txt.migrated-2" ]'
+check "people import says vCard import is gone" '! "$H" people import "$T/contacts.vcf" 2>"$T/import.err" && grep -qF "vCard import is no longer built in: tell me a birthday, or /person NAME." "$T/import.err"'
 check "snapshot list works offline" '"$H" snapshot list notes 2>/dev/null | grep -qF "Snapshots of notes:"'
 check "agent list works offline" '"$H" agent list 2>/dev/null | grep -qF "researcher: Research across several sources"'
 check "log search finds an earlier turn, offline" '"$H" log search "disk is FINE" 2>/dev/null | grep -qF "(task disk)" && "$H" log search "disk is FINE" 2>/dev/null | grep -qF "Agent: Disk is fine."'

@@ -214,6 +214,13 @@ pub const Store = struct {
         s.gpa.free(s.dir);
     }
 
+    /// A store with no folder: what a run gets where the owner's memory
+    /// must not be (a conversation others read, a member's call, speech).
+    /// It holds nothing, and nothing is written to it.
+    pub fn isNone(s: *const Store) bool {
+        return s.dir.len == 0;
+    }
+
     pub fn find(s: *Store, id: []const u8) ?*Item {
         for (s.items.items) |it| if (std.mem.eql(u8, it.id, id)) return it;
         return null;
@@ -232,12 +239,33 @@ pub const Store = struct {
             try s.touch(it, now_s);
             return .{ .id = it.id, .merged = true };
         }
+        return s.newItem(body, now_s);
+    }
+
+    /// Writes an item of its own, made and touched at `when_s` (a fact
+    /// moved from before keeps its time): never merged into one it nearly
+    /// repeats, as `add` would (that drops the new words). A text equal,
+    /// byte for byte, to an item's is that item (`merged`), nothing
+    /// written: a move tried again doubles nothing.
+    pub fn keep(s: *Store, body_in: []const u8, when_s: i64) !AddResult {
+        var arena: std.heap.ArenaAllocator = .init(s.gpa);
+        defer arena.deinit();
+        const body = try s.cleaned(arena.allocator(), body_in);
+        if (body.len == 0) return error.EmptyMemory;
+        for (s.items.items) |it| if (std.mem.eql(u8, it.body, body)) return .{ .id = it.id, .merged = true };
+        return s.newItem(body, when_s);
+    }
+
+    fn newItem(s: *Store, body: []const u8, when_s: i64) !AddResult {
         const item = try s.gpa.create(Item);
         errdefer s.gpa.destroy(item);
-        const id = try s.newId(now_s);
+        const id = try s.newId(when_s);
         errdefer s.gpa.free(id);
-        item.* = .{ .id = id, .created_s = now_s, .touched_s = now_s, .body = try s.gpa.dupe(u8, body) };
+        const owned = try s.gpa.dupe(u8, body);
+        errdefer s.gpa.free(owned);
+        item.* = .{ .id = id, .created_s = when_s, .touched_s = when_s, .body = owned };
         try s.items.append(s.gpa, item);
+        errdefer _ = s.items.pop();
         try s.save(item);
         return .{ .id = item.id, .merged = false };
     }
@@ -576,6 +604,46 @@ test "a_secret_in_an_item_is_masked" {
     try t.expectEqualStrings("my omnigate key is [secret:omnigate]", f.store.find(r.id).?.body);
     const file = try f.file(try std.fmt.allocPrint(f.arena.allocator(), "{s}.md", .{r.id}));
     try t.expect(std.mem.indexOf(u8, file, "og-secret-value-123") == null);
+}
+
+test "kept_items_are_never_merged_or_doubled" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    f.store.secrets = &.{.{ .name = "wifi", .value = "wifi-pass-8812-secret" }};
+    const first = try f.store.add("User follows Zig compiler releases", now - day);
+    // a near repeat add would merge (its new words dropped) is an item of its own
+    const kept = try f.store.keep("The user follows zig compiler releases closely", now - 30 * day);
+    try t.expect(!kept.merged);
+    try t.expect(!std.mem.eql(u8, first.id, kept.id));
+    try t.expectEqual(2, f.store.items.items.len);
+    // made and touched when it was written first, not now
+    const it = f.store.find(kept.id).?;
+    try t.expectEqual(now - 30 * day, it.created_s);
+    try t.expectEqual(now - 30 * day, it.touched_s);
+    try t.expect(std.mem.startsWith(u8, it.id, "20261101-"));
+    // the same text again: that item, nothing written, nothing touched
+    const file_before = try f.file(try std.fmt.allocPrint(a, "{s}.md", .{kept.id}));
+    const again = try f.store.keep("The user follows zig compiler releases closely", now);
+    try t.expect(again.merged);
+    try t.expectEqualStrings(kept.id, again.id);
+    try t.expectEqual(2, f.store.items.items.len);
+    try t.expectEqual(now - 30 * day, f.store.find(kept.id).?.touched_s);
+    try t.expectEqualStrings(file_before, try f.file(try std.fmt.allocPrint(a, "{s}.md", .{kept.id})));
+    // masked, cut and trimmed as add keeps a text
+    const secret = try f.store.keep("  the wifi password is wifi-pass-8812-secret\n", now);
+    try t.expectEqualStrings("the wifi password is [secret:wifi]", f.store.find(secret.id).?.body);
+    const big = try a.alloc(u8, 3000);
+    @memset(big, 'x');
+    try t.expectEqual(max_body, f.store.find((try f.store.keep(big, now)).id).?.body.len);
+    // read back the same
+    var s2 = try Store.load(t.allocator, t.io, f.store.dir);
+    defer s2.deinit();
+    try t.expectEqual(now - 30 * day, s2.find(kept.id).?.created_s);
+    try t.expectEqualStrings("The user follows zig compiler releases closely", s2.find(kept.id).?.body);
+    try t.expect(!(try f.store.keep("nothing here", now)).merged);
+    try t.expectError(error.EmptyMemory, f.store.keep(" \n ", now));
 }
 
 test "files_round_trip" {

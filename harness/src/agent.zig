@@ -1132,6 +1132,9 @@ pub const Run = struct {
             .skill, .skill_save => if (r.skills_dir.len == 0) return false,
             // where there is a log to read, in every run, as recall
             .history => if (r.history == null) return false,
+            // the owner's memory: not where the run was given none (a
+            // conversation others read, a member's call, speech)
+            .remember, .recall => if (r.mem.isNone()) return false,
             // the owner's own runs in their own conversations (core.zig sets
             // the book only there); never a helper's
             .people => if (r.people == null or r.helper or !std.mem.eql(u8, r.who.by, "owner")) return false,
@@ -3042,9 +3045,8 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
             break :blk .{ .text = got.text, .is_error = got.is_error };
         },
         .snapshot => try snapshotTool(r, a, arg, jv.str(jv.get(jv.parse(a, input_json), "label")) orelse ""),
-        // the owner's day: "today" is theirs
         .people => blk: {
-            const got = try people_mod.call(r.people.?, a, input_json, @divFloor(now_s + @as(i64, r.utc_offset) * 60, 86400), r.isPrivate());
+            const got = try people_mod.call(r.people.?, a, input_json, r.isPrivate());
             if (got.notice) |text| if (r.notice) |n| n.say(n.ctx, text);
             break :blk .{ .text = got.text, .is_error = got.is_error };
         },
@@ -7403,10 +7405,10 @@ test "people_note_in_a_private_conversation_is_not_saved" {
     defer book.deinit();
     f.run.people = book;
     f.run.private = true;
-    try f.e.script(1, model.toolReply("tu_1", "people", "{\"action\":\"note\",\"name\":\"Ola\",\"field\":\"preference\",\"value\":\"likes Polish poetry\"}"));
+    try f.e.script(1, model.toolReply("tu_1", "people", "{\"action\":\"note\",\"name\":\"Ola\",\"field\":\"birthday\",\"value\":\"1989-11-28\"}"));
     try f.e.script(2, model.toolReply("tu_2", "people", "{\"action\":\"find\",\"name\":\"\"}"));
     try f.e.script(3, model.textReply("ok"));
-    const r = try f.say("Ola likes Polish poetry");
+    const r = try f.say("Ola's birthday is on 28 November 1989");
     freeResult(&f.run, r);
     try t.expect(std.mem.indexOf(u8, try f.e.request(2), "not saved: this conversation is private") != null);
     try t.expect(std.mem.indexOf(u8, try f.e.request(3), "No people yet.") != null);

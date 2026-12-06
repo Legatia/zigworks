@@ -140,14 +140,13 @@ notes):
   on, the water main closes after 5 minutes if nobody is on it, and you
   read "No one answered in 5 minutes: …".
 - **Day 8.** Tell it about someone: "my sister Ola's birthday is on 28
-  November, she loves Polish poetry". Half an hour after you stop
-  writing you get one line, "Noted about Ola: …"; `/person Ola` shows
-  what it keeps, `/people` everyone. For your address book: export it as
-  a vCard file, stop `harness run`, `harness people import
-  contacts.vcf`, start it again. A week before a birthday you get one
-  line with a gift idea (nothing is bought); on the day, a reminder. Say
-  "keep in touch with Marek every month" to get a line when a month
-  passes without you mentioning him.
+  November, she loves Polish poetry". You get a line for each thing it
+  keeps: "Noted for Ola: birthday 28 November." and "Saved to memory: …"
+  for what she loves. `/person Ola` shows her birthday and how to reach
+  her, `/people` everyone, `/memory` the rest. A week before a birthday
+  you get one line; on the day, a reminder. If an earlier version kept
+  notes on people, the first start after the update moves them into
+  memory and says so in one line.
 - **Day 9, mail.** Give harness its own address (`/setup mail`, after
   `harness secret add mail-butler`) and write to it from your own: "remind
   me to call the dentist tomorrow at 9". The answer comes back as a reply
@@ -255,6 +254,9 @@ Tell us about anything like this, with the time it happened:
   the house's speaker heard (only your own chats with the bot count).
 - A birthday line on the wrong day, more than one such line a day, or
   one during quiet hours.
+- A note on someone from an earlier version that is missing from
+  `/memory` after the update (the old file is kept as
+  `state/people/NAME.txt.migrated`).
 - Mail in your own mailbox that shows as read, moved or flagged after
   harness read it; a draft you didn't ask for; a mail sent that you weren't
   asked about; a stranger's mail that started anything.
@@ -354,8 +356,8 @@ on what you did, what happened, and what you expected.
   schedule and today's "taken"; your household hears the time, never the
   medicine, and only when you asked.
 - **The people you know stay yours.** Your family, the house's speakers
-  and family groups never see the people harness keeps for you, and
-  nothing they say is noted about anyone.
+  and family groups never see the people harness keeps for you, nor its
+  memory of what you told it, and nothing they say is noted about anyone.
 - **Everything is written down.** Every action is a line in a log on your
   computer (`harness log runs` lists them), and your tokens stay in your
   system's key store: never in a chat, a log or a report.
