@@ -708,12 +708,14 @@ pub const Client = struct {
 
     /// The tools whose input gets hidden values back: a post (to the
     /// owner's conversation, or one others read, asked every time), a
-    /// question or draft for the owner, and a mail sent (asked every
-    /// time). Never a command, a search, a page, a file or another
-    /// server's tool.
+    /// question or draft for the owner, and a mail sent by the mail server
+    /// `/setup mail` configures (`[mail]` in mcp.ini, mailmcp's mail_send:
+    /// asked every time). Never a command, a search, a page, a file, nor
+    /// another server's tool, whatever its name ends with.
     pub fn putsBack(name: []const u8) bool {
         if (std.mem.eql(u8, name, "send") or std.mem.eql(u8, name, "ask_owner")) return true;
-        return std.mem.endsWith(u8, name, "__mail_send");
+        // SERVER__TOOL with one "__": server mail, tool mail_send alone
+        return std.mem.eql(u8, name, "mail__mail_send");
     }
 
     fn sendBody(c: *Client, arena: std.mem.Allocator, system: System, messages: []const Message, tools: []const ToolDef, lim: Limits) Error!Reply {

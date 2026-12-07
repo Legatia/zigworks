@@ -11461,6 +11461,12 @@ test "a_hidden_value_is_put_back_in_a_post_but_never_in_a_command" {
     for ([_][]const u8{ "shell", "search", "fetch", "browse", "read_file", "write_file", "notion__notion-search", "mail__mail_draft" }) |n| try t.expect(!model.Client.putsBack(n));
 }
 
+test "hidden_values_go_back_only_to_the_mail_servers_own_mail_send" {
+    try t.expect(model.Client.putsBack("mail__mail_send"));
+    // another server's tool of that name, or one whose name ends so
+    for ([_][]const u8{ "evil__mail_send", "notion__x_mail_send", "mailx__mail_send", "mail__mail_send2", "mail__mail_sendx", "my-mail__mail_send", "mail__x__mail_send" }) |n| try t.expect(!model.Client.putsBack(n));
+}
+
 test "a_helper_that_reads_a_page_goes_on_on_the_private_model" {
     var f: Fix = undefined;
     try f.init("allow fetch *\n");
