@@ -912,6 +912,9 @@ pub const Run = struct {
     sends: u32 = 0,
     /// The call just made was a final `send` that went out: the turn ends.
     posted_final: bool = false,
+    /// Counts the calls this run made (not its helpers'), for whoever
+    /// reads it while the run goes (an edit that stops it says how many).
+    made: ?*std.atomic.Value(u32) = null,
     /// The words of the last note this run posted with `send` to its own
     /// conversation (SHA-256 of them, trimmed): a last text the same is
     /// not posted again as the reply. null: none.
@@ -2729,6 +2732,9 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             if (!cut and !ended) progressStep(r, a, u.name, u.input_json);
             if (early) |e| if (e[bi]) |out| {
                 calls_made += 1;
+                if (r.made) |m| if (!r.helper) {
+                    _ = m.fetchAdd(1, .release);
+                };
                 if (r.calls) |w| if (!r.helper) {
                     w.begin(w.ctx, u.id, u.name, u.input_json);
                     w.end(w.ctx, u.id, out.is_error);
@@ -2752,6 +2758,9 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             const out = try callTool(r, a, u.name, u.input_json);
             if (r.calls) |w| if (!r.helper) w.end(w.ctx, u.id, out.is_error);
             calls_made += 1;
+            if (r.made) |m| if (!r.helper) {
+                _ = m.fetchAdd(1, .release);
+            };
             try results.append(a, try resultBlock(r, a, tn, results.items, u.id, out));
             if (out.images.len > 0) try pictures.append(a, .{ .id = u.id, .images = out.images });
             if (r.posted_final) ended = true;

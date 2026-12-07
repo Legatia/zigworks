@@ -41,6 +41,9 @@ pub const Message = struct {
     /// An edit of message `message_id` (`edited_message`): `text` is its
     /// new text. Telegram says nothing when a message is deleted.
     edited: bool = false,
+    /// When it was sent, in Unix seconds (an edit's is its message's, not
+    /// the edit's); 0: not said.
+    date: i64 = 0,
     /// A voice note or an audio file it carries (its text is then "").
     voice: ?voice.Note = null,
     /// A photo or a file it carries (its text is then its caption).
@@ -274,6 +277,7 @@ pub const Bot = struct {
                 try out.append(arena, .{ .message = .{
                     .update_id = id,
                     .edited = edited,
+                    .date = jv.int(jv.get(m, "date")) orelse 0,
                     .from_id = jv.int(jv.at(m, &.{ "from", "id" })) orelse 0,
                     .chat_id = jv.int(jv.at(m, &.{ "chat", "id" })) orelse 0,
                     .text = jv.str(jv.get(m, "text")) orelse jv.str(jv.get(m, "caption")) orelse "",
@@ -1059,7 +1063,7 @@ test "an_edited_message_comes_as_its_message_marked_edited" {
     try e.init();
     defer e.deinit();
     try inbox(&e, 1, "{\"message\":{\"message_id\":80,\"from\":{\"id\":42},\"chat\":{\"id\":42,\"type\":\"private\"},\"text\":\"book the 7 pm table\"}}");
-    try inbox(&e, 2, "{\"edited_message\":{\"message_id\":80,\"from\":{\"id\":42},\"chat\":{\"id\":42,\"type\":\"private\"},\"edit_date\":1764000000,\"text\":\"book the 8 pm table\"}}");
+    try inbox(&e, 2, "{\"edited_message\":{\"message_id\":80,\"from\":{\"id\":42},\"chat\":{\"id\":42,\"type\":\"private\"},\"date\":1763999000,\"edit_date\":1764000000,\"text\":\"book the 8 pm table\"}}");
     var b = try Bot.init(t.allocator, t.io, try e.url(), "123:abc");
     defer b.deinit();
     const ups = try b.getUpdates(e.arena.allocator(), 0, 0);
@@ -1069,4 +1073,6 @@ test "an_edited_message_comes_as_its_message_marked_edited" {
     try t.expectEqual(80, ups[1].message.message_id);
     try t.expectEqual(42, ups[1].message.from_id);
     try t.expectEqualStrings("book the 8 pm table", ups[1].message.text);
+    // when the message was sent, not when it was edited
+    try t.expectEqual(1763999000, ups[1].message.date);
 }
