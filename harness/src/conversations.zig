@@ -27,7 +27,23 @@ pub fn validName(name: []const u8) bool {
 pub const Audience = enum { own, shared };
 
 /// Where it is (`channel` in the file).
-pub const Kind = enum { telegram, terminal };
+pub const Kind = enum { telegram, terminal, whatsapp };
+
+/// The chat id of WhatsApp number `number` (its digits): the number with
+/// bit 60 set, apart from every Telegram chat (whose ids fit in 52 bits).
+pub fn whatsappChat(number: u64) i64 {
+    return @intCast(whatsapp_bit | (number & (whatsapp_bit - 1)));
+}
+
+/// The WhatsApp number of chat `chat`; null for a Telegram chat.
+pub fn whatsappNumber(chat: i64) ?u64 {
+    if (chat <= 0) return null;
+    const u: u64 = @intCast(chat);
+    if (u & whatsapp_bit == 0) return null;
+    return u & (whatsapp_bit - 1);
+}
+
+const whatsapp_bit: u64 = 1 << 60;
 
 pub const Entry = struct {
     name: []u8,
@@ -115,6 +131,7 @@ pub const Entry = struct {
     /// What kind of place it is, for the model and /conversations.
     pub fn where(e: *const Entry) []const u8 {
         if (e.channel == .terminal) return "terminal";
+        if (e.channel == .whatsapp) return if (e.audience == .shared) "WhatsApp chat, others read it" else "WhatsApp chat";
         if (e.audience == .shared) return if (e.thread != 0) "Telegram group topic, others read it" else "Telegram group, others read it";
         return if (e.thread != 0) "Telegram topic" else "Telegram chat";
     }
@@ -194,7 +211,9 @@ pub const List = struct {
         errdefer l.gpa.free(focus);
         const subject = try l.gpa.dupe(u8, n.subject);
         errdefer l.gpa.free(subject);
-        e.* = .{ .name = name, .channel = n.channel, .chat = n.chat, .thread = n.thread, .audience = n.audience, .private = .init(n.private), .created = n.created, .agent = agent, .title = title, .focus = focus, .subject = subject, .card = n.card };
+        // a WhatsApp number's chat (a member's, made as Telegram's are) is WhatsApp's
+        const channel: Kind = if (n.channel == .telegram and whatsappNumber(n.chat) != null) .whatsapp else n.channel;
+        e.* = .{ .name = name, .channel = channel, .chat = n.chat, .thread = n.thread, .audience = n.audience, .private = .init(n.private), .created = n.created, .agent = agent, .title = title, .focus = focus, .subject = subject, .card = n.card };
         try l.items.append(l.gpa, e);
         return e;
     }
@@ -272,9 +291,10 @@ pub const List = struct {
         return null;
     }
 
-    /// The Telegram conversation in `chat`, topic `thread` (0: the chat).
+    /// The Telegram or WhatsApp conversation in `chat`, topic `thread` (0:
+    /// the chat); their chats never share an id (`whatsappChat`).
     pub fn at(l: *const List, chat: i64, thread: i64) ?*Entry {
-        for (l.items.items) |e| if (e.channel == .telegram and e.chat == chat and e.thread == thread) return e;
+        for (l.items.items) |e| if (e.channel != .terminal and e.chat == chat and e.thread == thread) return e;
         return null;
     }
 

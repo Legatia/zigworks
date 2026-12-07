@@ -44,6 +44,8 @@
 //!   If-None-Match or If-Modified-Since gets 304. Each page request is
 //!   appended to `page-requests.jsonl` with its headers.
 //! - Telegram: see `telegram` below.
+//! - WhatsApp (the Graph API): `POST /graph/VERSION/ID/messages`, see
+//!   `whatsapp` below.
 //! - MCP servers over HTTP and an authorization server: `/mcp/FLAVOR`,
 //!   `/.well-known/…`, `/auth/…` (fake_mcp.zig's `Http`, steered by tests
 //!   through `mcp`); each such request is appended to `mcp-requests.jsonl`
@@ -82,6 +84,9 @@ pub const Server = struct {
     tg_topics: std.atomic.Value(u8) = .init(0),
     /// Telegram calls answered with `telegram/fail.json`'s error so far.
     tg_failed: std.atomic.Value(i64) = .init(0),
+    /// WhatsApp messages sent, and calls answered with `whatsapp/fail.json`.
+    wa_n: std.atomic.Value(u32) = .init(0),
+    wa_failed: std.atomic.Value(i64) = .init(0),
     mutex: Io.Mutex = .init,
     open: std.ArrayList(sock.Handle) = .empty,
     /// The MCP servers over HTTP.
@@ -96,7 +101,7 @@ pub const Server = struct {
         const s = try gpa.create(Server);
         errdefer gpa.destroy(s);
         s.* = .{ .io = io, .dir = try gpa.dupe(u8, dir), .listener = listener, .port = listener.port, .mcp = .{ .io = io } };
-        inline for (.{ "requests", "model", "pages", "telegram/in", "telegram/files", "transcribe", "transcribe-requests", "speech-requests", "gemini", "gemini-requests" }) |sub| {
+        inline for (.{ "requests", "model", "pages", "telegram/in", "telegram/files", "transcribe", "transcribe-requests", "speech-requests", "gemini", "gemini-requests", "whatsapp" }) |sub| {
             const p = try std.fs.path.join(gpa, &.{ dir, sub });
             defer gpa.free(p);
             try Io.Dir.cwd().createDirPath(io, p);
@@ -254,6 +259,8 @@ pub const Server = struct {
             return s.mcp.handle(.{ .io = s.io, .dir = s.dir, .port = s.port, .stopping = &s.stopping }, a, req, method, target, all.items, body);
         }
 
+        // before the models' `…/messages`
+        if (std.mem.startsWith(u8, route, "/graph/")) return s.whatsapp(a, req, method, route, body, key);
         if (method == .POST and !std.mem.startsWith(u8, route, "/page/") and !std.mem.startsWith(u8, route, "/bot")) {
             if (std.mem.endsWith(u8, route, "/messages")) return s.model(a, req, .anthropic, target, body, headers.items, key);
             if (std.mem.endsWith(u8, route, "/chat/completions")) return s.model(a, req, .openai, target, body, headers.items, key);
@@ -640,6 +647,38 @@ pub const Server = struct {
             return json(req, .ok, try std.fmt.allocPrint(a, "{{\"ok\":true,\"result\":{{\"message_thread_id\":{d},\"name\":\"topic\"}}}}", .{5000 + n}));
         const out = try std.fmt.allocPrint(a, "{{\"ok\":true,\"result\":{{\"message_id\":{d}}}}}", .{n});
         return json(req, .ok, out);
+    }
+
+    /// The Graph API's WhatsApp messages (`POST /graph/VERSION/ID/messages`):
+    /// each is appended to `whatsapp/out.jsonl` with its target, the bearer
+    /// key it came with, the wamid it is answered with (`wamid.fakeN`) and
+    /// its body (`{"target":…,"key":…,"wamid":…,"body":{…}}`). With
+    /// `whatsapp/fail.json` (`{"status":400,"code":131047,"count":N}`) the
+    /// first N calls of the server's life answer that error instead, and are
+    /// not recorded.
+    fn whatsapp(s: *Server, a: std.mem.Allocator, req: *std.http.Server.Request, method: std.http.Method, route: []const u8, body: []const u8, key: []const u8) !void {
+        if (method != .POST or !std.mem.endsWith(u8, route, "/messages"))
+            return json(req, .bad_request, "{\"error\":{\"message\":\"Unsupported request\",\"type\":\"GraphMethodException\",\"code\":100}}");
+        if (s.readScript(a, &.{ "whatsapp", "fail.json" })) |script| {
+            const v = jv.parse(a, script);
+            const count = jv.int(jv.get(v, "count")) orelse 1;
+            if (s.wa_failed.fetchAdd(1, .acq_rel) < count) {
+                const st = jv.int(jv.get(v, "status")) orelse 400;
+                const code = jv.int(jv.get(v, "code")) orelse 100;
+                return json(req, @fromBackingInt(@as(u10, @intCast(st))), try std.fmt.allocPrint(a, "{{\"error\":{{\"message\":\"scripted\",\"type\":\"OAuthException\",\"code\":{d}}}}}", .{code}));
+            }
+        }
+        const v = jv.parse(a, body) orelse return json(req, .bad_request, "{\"error\":{\"message\":\"not JSON\",\"code\":100}}");
+        const to = jv.str(jv.get(v, "to")) orelse "";
+        const n = blk: {
+            s.mutex.lockUncancelable(s.io);
+            defer s.mutex.unlock(s.io);
+            const id = s.wa_n.fetchAdd(1, .acq_rel) + 1;
+            const line = try std.fmt.allocPrint(a, "{{\"target\":{f},\"key\":{f},\"wamid\":\"wamid.fake{d}\",\"body\":{s}}}\n", .{ std.json.fmt(route, .{}), std.json.fmt(key, .{}), id, body });
+            try s.appendRecord(a, try s.path(a, &.{ "whatsapp", "out.jsonl" }), line);
+            break :blk id;
+        };
+        return json(req, .ok, try std.fmt.allocPrint(a, "{{\"messaging_product\":\"whatsapp\",\"contacts\":[{{\"input\":{f},\"wa_id\":{f}}}],\"messages\":[{{\"id\":\"wamid.fake{d}\"}}]}}", .{ std.json.fmt(to, .{}), std.json.fmt(to, .{}), n }));
     }
 
     /// Updates with id ≥ offset, as a JSON list body (no brackets).
