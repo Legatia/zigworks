@@ -11306,3 +11306,33 @@ test "what_a_sandbox_command_left_running_writes_later_is_a_written_file" {
     freeResult(&f.run, r2);
     try t.expectEqual(null, try written.list(a));
 }
+
+fn hideJan(_: *anyopaque, arena: std.mem.Allocator) anyerror![]const @import("hide.zig").Item {
+    return @import("hide.zig").listed(arena, &.{"Jan Kowalski"});
+}
+
+test "a_hidden_value_is_put_back_in_a_post_but_never_in_a_command" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.init("allow shell *\n");
+    defer f.deinit();
+    var dummy: u8 = 0;
+    f.client.hide = .{ .ctx = &dummy, .items = hideJan };
+    // the command gets the label: what it does to it can't hand back the value
+    try f.e.script(1, model.toolReply("tu_1", "shell", "{\"command\":\"echo [hidden-1] | rev\"}"));
+    try f.e.script(2, model.toolReply("tu_2", "send", "{\"conversation\":\"chat\",\"text\":\"Wrote to [hidden-1].\"}"));
+    try f.e.script(3, model.textReply("Done for [hidden-1]."));
+    f.run.conversation = "chat";
+    const r = try f.say("write to Jan Kowalski");
+    defer freeResult(&f.run, r);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(1), "Kowalski") == null);
+    const req2 = try f.e.request(2);
+    try t.expect(std.mem.indexOf(u8, req2, "ikslawoK naJ") == null);
+    try t.expect(std.mem.indexOf(u8, req2, "]1-neddih[") != null);
+    // the owner reads the value: in the reply
+    try t.expectEqualStrings("Done for Jan Kowalski.", r.text);
+    try t.expect(model.Client.putsBack("send"));
+    try t.expect(model.Client.putsBack("ask_owner"));
+    try t.expect(model.Client.putsBack("mail__mail_send"));
+    for ([_][]const u8{ "shell", "search", "fetch", "browse", "read_file", "write_file", "notion__notion-search", "mail__mail_draft" }) |n| try t.expect(!model.Client.putsBack(n));
+}

@@ -691,12 +691,29 @@ pub const Client = struct {
             }
         }
         const reply = try c.sendBody(arena, system, messages, tools, lim);
+        // the values go back in what the owner reads (the reply's text) and
+        // in the calls the owner is asked about or reads (`putsBack`); a
+        // command, an address, a file or a server's input keeps the label,
+        // so nothing the model writes turns a value into something else
+        // (`echo [hidden-1] | rev`) and hands it back
         if (hidden) |*h| for (reply.blocks) |*b| switch (b.*) {
             .text => |x| b.* = .{ .text = try h.restore(arena, x, false) },
-            .tool_use => |u| b.* = .{ .tool_use = .{ .id = u.id, .name = u.name, .input_json = try h.restore(arena, u.input_json, true) } },
+            .tool_use => |u| if (putsBack(u.name)) {
+                b.* = .{ .tool_use = .{ .id = u.id, .name = u.name, .input_json = try h.restore(arena, u.input_json, true) } };
+            },
             else => {},
         };
         return reply;
+    }
+
+    /// The tools whose input gets hidden values back: a post (to the
+    /// owner's conversation, or one others read, asked every time), a
+    /// question or draft for the owner, and a mail sent (asked every
+    /// time). Never a command, a search, a page, a file or another
+    /// server's tool.
+    pub fn putsBack(name: []const u8) bool {
+        if (std.mem.eql(u8, name, "send") or std.mem.eql(u8, name, "ask_owner")) return true;
+        return std.mem.endsWith(u8, name, "__mail_send");
     }
 
     fn sendBody(c: *Client, arena: std.mem.Allocator, system: System, messages: []const Message, tools: []const ToolDef, lim: Limits) Error!Reply {
