@@ -1281,7 +1281,15 @@ pub fn briefsOf(a: Allocator, list: []const Trigger) ![]config.Brief {
 
 /// An old tasks.ini or briefs.ini as triggers.ini sections (`migrate`):
 /// the text to append, and a line for each name it had to change.
-pub const Migrated = struct { text: []const u8, renamed: []const []const u8 };
+pub const Migrated = struct {
+    text: []const u8,
+    renamed: []const []const u8,
+    /// Each name it changed, old and new (their run state goes with them).
+    moves: []const Rename = &.{},
+};
+
+/// A section's name in an old file, and its name in triggers.ini.
+pub const Rename = struct { from: []const u8, to: []const u8 };
 
 /// Reads `old`, a tasks.ini or briefs.ini (`file`), and writes its
 /// sections as triggers.ini takes them: the same times, days, topics,
@@ -1295,10 +1303,14 @@ pub fn migrate(a: Allocator, old: []const u8, file: File, taken: []const []const
     try names.appendSlice(a, taken);
     var out: std.ArrayList(u8) = .empty;
     var renamed: std.ArrayList([]const u8) = .empty;
+    var moves: std.ArrayList(Rename) = .empty;
     for (list) |tr| {
         const name = try freeName(a, tr.name, file, names.items);
         try names.append(a, name);
-        if (!std.mem.eql(u8, name, tr.name)) try renamed.append(a, try std.fmt.allocPrint(a, "[{s}] of {s} is [{s}] now", .{ tr.name, file.fileName(), name }));
+        if (!std.mem.eql(u8, name, tr.name)) {
+            try renamed.append(a, try std.fmt.allocPrint(a, "[{s}] of {s} is [{s}] now", .{ tr.name, file.fileName(), name }));
+            try moves.append(a, .{ .from = tr.name, .to = name });
+        }
         try out.print(a, "\n[{s}]\n", .{name});
         if (tr.at) |m| try out.print(a, "at = {d:0>2}:{d:0>2}\n", .{ m / 60, m % 60 });
         if (tr.every_s) |s| try out.print(a, "every = {d}m\n", .{s / 60});
@@ -1318,7 +1330,7 @@ pub fn migrate(a: Allocator, old: []const u8, file: File, taken: []const []const
         if (!std.mem.eql(u8, tr.to, "main")) try out.print(a, "to = {s}\n", .{tr.to});
         if (!std.mem.eql(u8, tr.agent, "main")) try out.print(a, "agent = {s}\n", .{tr.agent});
     }
-    return .{ .text = out.items, .renamed = renamed.items };
+    return .{ .text = out.items, .renamed = renamed.items, .moves = moves.items };
 }
 
 /// `name` when the rule holds it and it is free; else it in a-z, 0-9, `-`

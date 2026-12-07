@@ -807,6 +807,13 @@ pub fn runImport(r: Run, args: Args) !u8 {
     const s = try hermes.read(r.io, a, home);
     var store = try memory.Store.load(r.gpa, r.io, paths.memory);
     defer store.deinit();
+    // items of before written in the new form here: the owner is told at
+    // the next start, as there (kept in state/notices until then)
+    const moved = try store.movedNote(a);
+    if (moved.len > 0) {
+        var pending: @import("notices.zig").Pending = .{ .io = r.io, .path = try std.fs.path.join(a, &.{ paths.state, "notices" }), .told_path = try std.fs.path.join(a, &.{ paths.state, "notices-told" }) };
+        _ = pending.add(a, .{ .by = "harness:upgrade", .label = "memory", .text = moved, .private = true }) catch {};
+    }
     store.secrets = r.stored;
     const h = try loadHarness(r.io, a, paths, &store, r.stored);
     var tb: [20]u8 = undefined;

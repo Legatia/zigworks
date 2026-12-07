@@ -1441,7 +1441,8 @@ test "where_model_calls_go_names_the_models_and_the_private_one" {
     try tmp.dir.createDirPath(tt.io, "workspace");
     try tmp.dir.createDirPath(tt.io, "state");
     try tmp.dir.createDirPath(tt.io, "agents");
-    // an old [route] section reads and is not used
+    // an old [route] section reads as it is carried over: its unattended
+    // runs on private_model, its value hidden
     try tmp.dir.writeFile(tt.io, .{ .sub_path = "config.ini", .data = "[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\nauth = none\n[model]\nprivate_model = local:small\n[route]\nplace = local:small own\nunattended = own\nhide = Jan Kowalski\n" });
     try tmp.dir.writeFile(tt.io, .{ .sub_path = "agents/coder.md", .data = "---\nname: coder\ndescription: Writes code.\nmodel: openrouter:x/y\ntools: recall\n---\nWrite code.\n" });
     const r = (try ofHome(tt.allocator, a, tt.io, p, 1000)).report;
@@ -1450,7 +1451,8 @@ test "where_model_calls_go_names_the_models_and_the_private_one" {
     for ([_][]const u8{
         "Where model calls go\n  every run's calls go to [model] model (",
         "; definition coder: openrouter:x/y\n",
-        "  private conversations: local:small (private_model), and no other\n",
+        "  private conversations; private_for: unattended: local:small (private_model), and no other\n",
+        "  kept from every other model: 1 [model] hide value\n",
     }) |part| if (std.mem.indexOf(u8, out, part) == null) {
         std.debug.print("no {s} in:\n{s}\n", .{ part, out });
         return error.TestUnexpectedResult;

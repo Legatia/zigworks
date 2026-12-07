@@ -7,7 +7,9 @@
 //! text. Files of before (with `mentions:`, `pinned:` and `terms:` lines)
 //! are read and written again in this form when the folder is loaded:
 //! nothing of their text is lost, the last mention becomes `touched`, and
-//! a pinned item counts as touched at that moment.
+//! a pinned item counts as touched at that moment. Each such file is kept
+//! first as `ID.md.migrated`, whole; the items that were pinned are listed
+//! (`was_pinned`) for the owner to be told once.
 const std = @import("std");
 const util = @import("util.zig");
 const scrub = @import("scrub.zig");
@@ -168,6 +170,10 @@ pub const Store = struct {
     items: std.ArrayList(*Item) = .empty,
     /// Stored secrets: masked as `[secret:NAME]` in every item written.
     secrets: []const scrub.Secret = &.{},
+    /// Items `load` found in the form of before and wrote in this one.
+    moved: usize = 0,
+    /// Of those, the ones that were pinned (pins are no more), in id order.
+    was_pinned: std.ArrayList(*const Item) = .empty,
 
     /// Reads every item of `dir` (made if missing); an item in the form of
     /// before is written again in this one, its text as it was.
@@ -189,9 +195,15 @@ pub const Store = struct {
             const text = d.readFileAlloc(io, e.name, gpa, .limited(64 * 1024)) catch continue;
             defer gpa.free(text);
             var was_old = false;
-            const item = parseItem(gpa, id, text, now_s, &was_old) catch continue;
+            var pinned = false;
+            const item = parseItem(gpa, id, text, now_s, &was_old, &pinned) catch continue;
             try s.items.append(gpa, item);
-            if (was_old) try old.append(gpa, item);
+            if (!was_old) continue;
+            // the file of before kept whole, once: an item whose copy can't
+            // be written is not written again (read the same way next time)
+            if (!keepOld(io, d, e.name, text)) continue;
+            try old.append(gpa, item);
+            if (pinned) try s.was_pinned.append(gpa, item);
         }
         // a stable order for ties
         std.mem.sort(*Item, s.items.items, {}, struct {
@@ -199,10 +211,37 @@ pub const Store = struct {
                 return std.mem.order(u8, a.id, b.id) == .lt;
             }
         }.lt);
+        std.mem.sort(*const Item, s.was_pinned.items, {}, struct {
+            fn lt(_: void, a: *const Item, b: *const Item) bool {
+                return std.mem.order(u8, a.id, b.id) == .lt;
+            }
+        }.lt);
         // the form of before, once: a file that can't be written now is
         // read the same way next time
-        for (old.items) |item| s.save(item) catch {};
+        for (old.items) |item| {
+            s.save(item) catch continue;
+            s.moved += 1;
+        }
         return s;
+    }
+
+    /// The line the owner is told once when `load` wrote items of before
+    /// in this form ("" when it wrote none): where the old files are, and
+    /// which items were pinned.
+    pub fn movedNote(s: *const Store, a: std.mem.Allocator) ![]const u8 {
+        if (s.moved == 0) return "";
+        var out: std.ArrayList(u8) = .empty;
+        try out.print(a, "{d} memory item{s} {s} in the new form now: items have no pins or mention counts any more, and those touched longest ago leave the prompt first past [memory] max_bytes. The old files are kept as memory/ID.md.migrated.", .{ s.moved, if (s.moved == 1) "" else "s", if (s.moved == 1) "is" else "are" });
+        if (s.was_pinned.items.len > 0) {
+            try out.appendSlice(a, " These were pinned:");
+            for (s.was_pinned.items, 0..) |it, i| {
+                const line = try std.mem.replaceOwned(u8, a, util.cut(firstLine(it.body), 60), "\n", " ");
+                try out.print(a, "{s} {s} ({s}{s})", .{ if (i == 0) "" else ";", it.id, line, if (line.len < firstLine(it.body).len) "…" else "" });
+            }
+            try out.append(a, '.');
+        }
+        try out.appendSlice(a, " /memory lists what is in the prompt.");
+        return out.items;
     }
 
     pub fn deinit(s: *Store) void {
@@ -211,6 +250,7 @@ pub const Store = struct {
             s.gpa.destroy(it);
         }
         s.items.deinit(s.gpa);
+        s.was_pinned.deinit(s.gpa);
         s.gpa.free(s.dir);
     }
 
@@ -440,9 +480,25 @@ fn parseTime(v: []const u8) ?i64 {
     return if (x >= 0) x else null;
 }
 
+/// `name`'s text of before kept beside it as `name`.migrated: false when
+/// it could not be (then the file is left as it is). A copy there already
+/// is the same file of before (a move stopped half way): kept.
+fn keepOld(io: Io, d: Io.Dir, name: []const u8, text: []const u8) bool {
+    var buf: [80]u8 = undefined;
+    const copy = std.fmt.bufPrint(&buf, "{s}.migrated", .{name}) catch return false;
+    const f = d.createFile(io, copy, .{ .exclusive = true, .permissions = util.private_file }) catch |e| return e == error.PathAlreadyExists;
+    defer f.close(io);
+    f.writeStreamingAll(io, text) catch {
+        d.deleteFile(io, copy) catch {};
+        return false;
+    };
+    return true;
+}
+
 /// An item's file, in this form or the one of before (`was_old` set: its
-/// last mention is when it was touched, `now_s` when it was pinned).
-fn parseItem(gpa: std.mem.Allocator, id_s: []const u8, text: []const u8, now_s: i64, was_old: *bool) !*Item {
+/// last mention is when it was touched, `now_s` when it was pinned; `pinned`
+/// set when it was).
+fn parseItem(gpa: std.mem.Allocator, id_s: []const u8, text: []const u8, now_s: i64, was_old: *bool, was_pinned: *bool) !*Item {
     if (!validId(id_s)) return error.BadItem;
     const sep = std.mem.indexOf(u8, text, "\n---\n") orelse return error.BadItem;
     var created: ?i64 = null;
@@ -469,6 +525,7 @@ fn parseItem(gpa: std.mem.Allocator, id_s: []const u8, text: []const u8, now_s: 
             pinned = std.mem.eql(u8, val, "yes");
         } else if (std.mem.eql(u8, key, "terms")) was_old.* = true;
     }
+    was_pinned.* = pinned;
     const created_s = created orelse 0;
     const body = try gpa.dupe(u8, std.mem.trim(u8, text[sep + 5 ..], " \t\r\n"));
     errdefer gpa.free(body);
@@ -680,9 +737,28 @@ test "items_of_before_are_kept_and_written_again_in_the_new_form" {
     // written again, once, in the new form, the text whole
     const text = try f.file("20261101-0001.md");
     try t.expectEqualStrings("id: 20261101-0001\ncreated: 2026-11-01T08:00:00Z\ntouched: 2026-11-20T09:30:00Z\n---\nKayak trip to the Norway fjords\nin July.\n", text);
+    // the files of before kept whole, beside; the pinned one named
+    const old_pinned = "id: 20261102-0001\ncreated: 2026-11-02T08:00:00Z\nmentions: 2026-11-02T08:00:00Z\npinned: yes\nterms: ask deleting\n---\nAsk before deleting anything.\n";
+    try t.expectEqualStrings(old_pinned, try f.file("20261102-0001.md.migrated"));
+    try expectHasM(try f.file("20261101-0001.md.migrated"), "mentions: 2026-11-01T08:00:00Z 2026-11-20T09:30:00Z 2026-11-10T00:00:00Z\npinned: no\n");
+    try t.expectEqual(2, s2.moved);
+    try t.expectEqual(1, s2.was_pinned.items.len);
+    try t.expectEqualStrings("2 memory items are in the new form now: items have no pins or mention counts any more, and those touched longest ago leave the prompt first past [memory] max_bytes. The old files are kept as memory/ID.md.migrated. These were pinned: 20261102-0001 (Ask before deleting anything.). /memory lists what is in the prompt.", try s2.movedNote(f.arena.allocator()));
     var s3 = try Store.load(t.allocator, t.io, f.store.dir);
     defer s3.deinit();
     try t.expectEqual(kayak.touched_s, s3.find("20261101-0001").?.touched_s);
+    // once: the copies are no items, and nothing is moved again
+    try t.expectEqual(2, s3.items.items.len);
+    try t.expectEqual(0, s3.moved);
+    try t.expectEqualStrings("", try s3.movedNote(f.arena.allocator()));
+    try t.expectEqualStrings(old_pinned, try f.file("20261102-0001.md.migrated"));
+}
+
+fn expectHasM(hay: []const u8, needle: []const u8) !void {
+    if (std.mem.indexOf(u8, hay, needle) == null) {
+        std.debug.print("no {s} in:\n{s}\n", .{ needle, hay });
+        return error.TestUnexpectedResult;
+    }
 }
 
 test "an_items_id_is_its_file_name" {

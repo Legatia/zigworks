@@ -7,7 +7,15 @@ const std = @import("std");
 const http = @import("http.zig");
 const jv = @import("jv.zig");
 const util = @import("util.zig");
+const hide_mod = @import("hide.zig");
 const Io = std.Io;
+
+/// Where a client gets the values it keeps from the model (hide.zig):
+/// asked at each call, so a value added since counts.
+pub const HideSource = struct {
+    ctx: *anyopaque,
+    items: *const fn (ctx: *anyopaque, arena: std.mem.Allocator) anyerror![]const hide_mod.Item,
+};
 
 /// The media types both model APIs take.
 pub fn imageTypeOk(mime: []const u8) bool {
@@ -367,6 +375,11 @@ pub const Providers = struct {
     list: []const Provider,
     /// The provider of a model value without a known prefix.
     default: usize = 0,
+    /// The values kept from every model but `private_value`'s (config.ini's
+    /// `[model] hide`); null: none.
+    hide: ?HideSource = null,
+    /// `[model] private_model`: its clients get no `hide`.
+    private_value: []const u8 = "",
 
     /// The presets, each overridden by its section, and the other
     /// sections; each one's key looked up unless it needs none.
@@ -422,7 +435,20 @@ pub const Providers = struct {
     /// A client for a model value (see `pick`).
     pub fn client(p: *const Providers, gpa: std.mem.Allocator, io: Io, value: []const u8, max_tokens: u32) http.Error!Client {
         const ch = p.pick(value);
-        return Client.open(gpa, io, ch.provider.*, ch.model, max_tokens);
+        var c = try Client.open(gpa, io, ch.provider.*, ch.model, max_tokens);
+        if (p.hide) |h| if (!p.isPrivate(value)) {
+            c.hide = h;
+        };
+        return c;
+    }
+
+    /// Whether `value` names the model of private conversations (as
+    /// `pick` reads both).
+    pub fn isPrivate(p: *const Providers, value: []const u8) bool {
+        if (p.private_value.len == 0) return false;
+        const a = p.pick(value);
+        const b = p.pick(p.private_value);
+        return a.provider == b.provider and std.mem.eql(u8, a.model, b.model);
     }
 
     /// The providers `values` pick, as /status says them: "omnigate
@@ -454,6 +480,27 @@ pub const Providers = struct {
         return out.items;
     }
 };
+
+/// `msgs` with the values hidden in every text, tool argument and tool
+/// result (the model's thinking goes back as it came; a file a result
+/// carries can't have values hidden in it, so its text goes instead).
+fn hideMessages(a: std.mem.Allocator, h: *const hide_mod.Hide, msgs: []const Message, hits: *usize) ![]const Message {
+    const out = try a.alloc(Message, msgs.len);
+    for (msgs, out) |m, *o| {
+        const blocks = try a.alloc(Block, m.blocks.len);
+        for (m.blocks, blocks) |b, *nb| nb.* = switch (b) {
+            .text => |x| .{ .text = try h.hide(a, x, hits) },
+            .tool_use => |u| .{ .tool_use = .{ .id = u.id, .name = u.name, .input_json = try h.hide(a, u.input_json, hits) } },
+            .tool_result => |x0| blk: {
+                const x = try x0.withoutMedia(a);
+                break :blk .{ .tool_result = .{ .id = x.id, .content = try h.hide(a, x.content, hits), .is_error = x.is_error } };
+            },
+            .thinking => b,
+        };
+        o.* = .{ .role = m.role, .blocks = blocks };
+    }
+    return out;
+}
 
 pub const Client = struct {
     gpa: std.mem.Allocator,
@@ -499,6 +546,9 @@ pub const Client = struct {
     retry_ms: u32 = 1000,
     /// Longest one call may take (ms), whatever the deadline.
     call_ms: u32 = 900_000,
+    /// Values replaced by labels in what is sent, and put back in the
+    /// answer (hide.zig); null: none.
+    hide: ?HideSource = null,
 
     /// omnigate as 0.3 reached it: `url` (its path before an optional
     /// /v1), then /v1/messages, the key as x-api-key. An empty `url` or
@@ -621,10 +671,35 @@ pub const Client = struct {
         return c.sendSystem(arena, .{ .stable = stable, .changing = changing }, messages, tools, lim);
     }
 
-    fn sendSystem(c: *Client, arena: std.mem.Allocator, system: System, messages: []const Message, tools: []const ToolDef, lim: Limits) Error!Reply {
+    fn sendSystem(c: *Client, arena: std.mem.Allocator, system_in: System, messages_in: []const Message, tools: []const ToolDef, lim: Limits) Error!Reply {
         if (c.api == .gemini) return error.SpeechOnly;
         if (c.http == null) return error.NoUrl;
         if (c.auth != .none and c.key.len == 0) return error.NoKey;
+        // the values kept from this model: labels instead, put back below
+        var system = system_in;
+        var messages = messages_in;
+        var hidden: ?hide_mod.Hide = null;
+        if (c.hide) |src| {
+            const items = src.items(src.ctx, arena) catch return error.OutOfMemory;
+            const h = try hide_mod.Hide.init(arena, items);
+            if (h.items.len > 0) {
+                var hits: usize = 0;
+                system.stable = try h.hide(arena, system.stable, &hits);
+                system.changing = try h.hide(arena, system.changing, &hits);
+                messages = try hideMessages(arena, &h, messages, &hits);
+                hidden = h;
+            }
+        }
+        const reply = try c.sendBody(arena, system, messages, tools, lim);
+        if (hidden) |*h| for (reply.blocks) |*b| switch (b.*) {
+            .text => |x| b.* = .{ .text = try h.restore(arena, x, false) },
+            .tool_use => |u| b.* = .{ .tool_use = .{ .id = u.id, .name = u.name, .input_json = try h.restore(arena, u.input_json, true) } },
+            else => {},
+        };
+        return reply;
+    }
+
+    fn sendBody(c: *Client, arena: std.mem.Allocator, system: System, messages: []const Message, tools: []const ToolDef, lim: Limits) Error!Reply {
         const body = switch (c.api) {
             .anthropic => try anthropicBodyWith(arena, c.model, c.max_tokens, system, messages, tools, c.cache, c.files),
             .openai => try openaiBodyWith(arena, c.model, c.tokens_field, c.max_tokens, system, messages, tools, c.cache, c.files),

@@ -1083,6 +1083,16 @@ pub const Run = struct {
 
     /// Switched on now, or when the run started: on either way (its
     /// conversation's switch, or before conversations the instance's).
+    /// Whether `[model] private_for` sends this run's turns to the
+    /// private model: a run nobody watches (a schedule's, a trigger's, a
+    /// workflow's, harness's own), a member's, a room's, the owner's.
+    pub fn privateFor(r: *const Run, p: config.PrivateFor) bool {
+        if (p.unattended and (r.scheduled or r.who.unattended())) return true;
+        if (p.members and who_mod.isMember(r.who.by)) return true;
+        if (p.rooms and who_mod.isRoom(r.who.by)) return true;
+        return p.owner and std.mem.eql(u8, r.who.by, "owner");
+    }
+
     pub fn isPrivate(r: *const Run) bool {
         if (r.conv_private) |p| if (p.load(.acquire)) return true;
         return r.private or r.switches.private.load(.acquire);
@@ -2093,6 +2103,9 @@ pub const ModelCfg = struct {
     /// The model of private conversations, as "PROVIDER:MODEL"; "": the
     /// same models as elsewhere.
     private: []const u8 = "",
+    /// The runs besides private conversations whose turns go to `private`
+    /// (`[model] private_for`).
+    private_for: config.PrivateFor = .{},
 };
 
 /// A counting limit on helpers running at once, across the process, and
@@ -2423,25 +2436,31 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
     // a private turn is asked of the model of private conversations, when
     // one is set: this call, its helpers' (they are copies of this run) and
     // its summary's. No other model is asked if that one fails.
+    // The runs `[model] private_for` names are asked of it too (a turn that
+    // reads outside text, from its first step after that: below).
     const private_model = if (r.model_cfg) |cfg| cfg.private else "";
+    const private_for: config.PrivateFor = if (r.model_cfg) |cfg| cfg.private_for else .{};
     const usual_client = r.client;
     var private_client: model.Client = undefined;
     // a helper is on the model its parent's turn started with
-    const own_private = !r.helper and private_now and private_model.len > 0;
-    if (own_private) {
-        r.on_private = true;
-        errdefer r.on_private = false;
-        private_client = try r.modelClient(private_model, usual_client.max_tokens);
-        r.client = &private_client;
-    }
+    var own_private = false;
     defer if (own_private) {
         r.client = usual_client;
         r.on_private = false;
         private_client.deinit();
     };
+    if (!r.helper and private_model.len > 0 and (private_now or r.privateFor(private_for))) {
+        r.on_private = true;
+        private_client = r.modelClient(private_model, usual_client.max_tokens) catch |e| {
+            r.on_private = false;
+            return e;
+        };
+        r.client = &private_client;
+        own_private = true;
+    }
     // what the private model was asked stays with it, also when the
     // setting is taken away later
-    const leave_private = !r.helper and !r.on_private;
+    var leave_private = !r.helper and !r.on_private;
     // the folders it changes are snapshotted before their first change and
     // when it ends; its helpers share this
     // a run in a `workspace = copy` environment works in its own copy,
@@ -2552,6 +2571,20 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             break;
         }
         result.steps += 1;
+        // `private_for = outside`: once outside text is in what the model
+        // reads, the rest of the turn is asked of the private model
+        if (!r.helper and !r.on_private and private_for.outside and private_model.len > 0 and (try r.outside(a)).len > 0) {
+            r.on_private = true;
+            private_client = r.modelClient(private_model, usual_client.max_tokens) catch |e| {
+                r.on_private = false;
+                return e;
+            };
+            r.client = &private_client;
+            own_private = true;
+            leave_private = false;
+            tn.on_private = true;
+            try r.logRun(.model, false, .{ .event = "on the private model from here: outside text was read", .provider = r.client.provider });
+        }
         const msgs = if (pictures.items.len > 0 and !conv.no_images)
             try withPictures(a, try conv.messagesFor(a, leave_private), pictures.items)
         else
@@ -9191,6 +9224,39 @@ test "a_private_turn_is_asked_of_the_private_model" {
     try sayAs(&f, false, "and the weather?");
     try t.expectEqualStrings(at_usual, try targetOf(&f, 2));
     try t.expectEqual(2, f.e.server.modelRequests());
+}
+
+test "private_for_sends_unattended_members_and_outside_runs_to_the_private_model" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try withPrivateModel(&f);
+    f.run.model_cfg.?.private_for = .{ .unattended = true, .members = true, .outside = true };
+    var n: u32 = 0;
+    const Case = struct { scheduled: bool = false, by: []const u8 = "owner", marks: []const []const u8 = &.{}, private: bool };
+    const cases = [_]Case{
+        .{ .scheduled = true, .private = true },
+        .{ .by = "schedule:watch", .private = true },
+        .{ .by = "member:ola", .private = true },
+        // the owner's own, with nothing outside read: the usual model
+        .{ .private = false },
+        .{ .by = "room:kitchen", .private = false },
+        // outside text in what the model reads: from then on
+        .{ .marks = &.{"page elsewhere.example"}, .private = true },
+        .{ .private = true },
+    };
+    for (cases) |c| {
+        n += 1;
+        f.run.scheduled = c.scheduled;
+        f.run.who = .{ .by = c.by };
+        f.run.start_marks = c.marks;
+        try f.e.script(n, if (c.private) model.oaTextReply("Kept here.") else model.textReply("Usual."));
+        const r = try f.say("look at the house");
+        defer freeResult(&f.run, r);
+        try t.expectEqualStrings(if (c.private) at_private else at_usual, try targetOf(&f, n));
+        try t.expect(!f.run.on_private);
+        try t.expect(f.run.client == &f.client);
+    }
 }
 
 test "a_private_turns_helpers_are_on_the_private_model" {

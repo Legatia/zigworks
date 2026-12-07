@@ -10,8 +10,11 @@ passes its filters. A `briefs.ini` or `tasks.ini` of an older harness is
 read once, at start or `/reload`: its sections are appended to
 triggers.ini (a name the rule below can't hold, or one in use, gets a
 free one, and you are told which), and the file is kept as
-`briefs.ini.migrated`. One that doesn't read stays where it is and runs
-nothing; `/reload` and `harness doctor` name its line until it is fixed.
+`briefs.ini.migrated`. A renamed one keeps its last run and its pause: a
+brief that went today is not sent again today, and a paused task stays
+paused under its new name. One that doesn't read stays where it is and
+runs nothing; `/reload` and `harness doctor` name its line until it is
+fixed, and main is told once.
 
 ```ini
 [morning]
