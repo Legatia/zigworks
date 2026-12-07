@@ -3488,12 +3488,8 @@ fn runSandboxed(r: *Run, a: std.mem.Allocator, tenv: tools.Env, e: *const enviro
     if (!where.writesWorkspace() or r.copy_run != null) return runElsewhere(r, a, tenv, e, command, dir, "");
     // what the last one left running wrote since, first
     w.lookAgain(a, tenv.workspace);
-    // the workspace as the command finds it, all it is given in place (on
-    // Windows its ACEs change every file's change time first)
-    var before: Before = .{ .io = r.io, .a = a, .root = tenv.workspace };
-    const out = try runElsewhereReady(r, a, tenv, e, command, dir, "", before.ready());
-    // not run: nothing changed
-    if (!before.taken) return out;
+    const before = copies.look(r.io, a, tenv.workspace, compare_max) catch null;
+    const out = try runElsewhere(r, a, tenv, e, command, dir, "");
     const after = copies.look(r.io, a, tenv.workspace, compare_max) catch null;
     const who = try writerOf(r, a);
     // the run had read such text before: written after it. Else its own
@@ -3501,7 +3497,7 @@ fn runSandboxed(r: *Run, a: std.mem.Allocator, tenv: tools.Env, e: *const enviro
     // a dependency the owner's words ran could print a page's words
     const not_owners = try r.readNotOwners(a);
     const printed = !not_owners and commandPrinted(out.text);
-    const changed: []const []const u8 = if (before.look != null and after != null) try copies.differ(a, before.look.?, after.?) else &.{Written.too_many};
+    const changed: []const []const u8 = if (before != null and after != null) try copies.differ(a, before.?, after.?) else &.{Written.too_many};
     if (printed) w.addByCommandPrinted(changed, who, r.label) else w.addByCommandAfter(changed, who, r.label, not_owners);
     // what it left running could write later: looked at again before the
     // next command on this machine, when ending it could not confirm that
@@ -3583,36 +3579,12 @@ fn shellWhere(r: *Run, a: std.mem.Allocator, input_json: []const u8, dir: []cons
     return .{ .in = .{ .name = e.name, .env = e, .note = try environments.describe(a, e.*) } };
 }
 
-/// The look at the workspace a sandbox command finds (`sandbox.Ready`).
-const Before = struct {
-    io: Io,
-    a: std.mem.Allocator,
-    root: []const u8,
-    look: ?copies.Look = null,
-    taken: bool = false,
-
-    fn ready(b: *Before) sandbox.Ready {
-        return .{ .ctx = b, .f = take };
-    }
-
-    fn take(ctx: *anyopaque) void {
-        const b: *Before = @ptrCast(@alignCast(ctx));
-        b.look = copies.look(b.io, b.a, b.root, compare_max) catch null;
-        b.taken = true;
-    }
-};
-
 /// Runs a shell command in a sandbox or on a remote, under the tool's own
 /// limits, holding one of the environment's places (`parallel`) meanwhile.
 /// `real`: the workspace whose copy `tenv.workspace` is, for a command
 /// in a copy of its own (on Linux it sees the copy at the workspace's own
 /// path); "" for none.
 fn runElsewhere(r: *Run, a: std.mem.Allocator, tenv: tools.Env, e: *const environments.Env, command: []const u8, dir: []const u8, real: []const u8) !tools.Output {
-    return runElsewhereReady(r, a, tenv, e, command, dir, real, null);
-}
-
-/// `runElsewhere`, `ready` called as a sandbox command is about to start.
-fn runElsewhereReady(r: *Run, a: std.mem.Allocator, tenv: tools.Env, e: *const environments.Env, command: []const u8, dir: []const u8, real: []const u8, ready: ?sandbox.Ready) !tools.Output {
     const edir = try std.fs.path.join(a, &.{ r.envs.root, e.name });
     const place = try std.fmt.allocPrint(a, "env:{s}", .{e.name});
     if (r.pool) |pool| if (!pool.takeUntil(r.io, place, e.parallel, r.env.stop, r.deadline_s))
@@ -3653,7 +3625,6 @@ fn runElsewhereReady(r: *Run, a: std.mem.Allocator, tenv: tools.Env, e: *const e
         .run_label = r.label,
         .rid = r.rid,
         .private = r.isPrivate(),
-        .ready = ready,
     });
 }
 
@@ -4624,6 +4595,10 @@ const AskExtra = struct {
     in_copy: ?*bool = null,
 };
 
+/// Why, on Windows, a sandbox command after text the owner did not type
+/// is asked rather than run in a copy of the workspace.
+const windows_copy_why = "this run read text the owner did not type, and on Windows a sandbox command then is asked (its copy of the workspace is not checked there yet)";
+
 /// Why a sandbox command that would run in a copy is asked: the model
 /// asked to keep what it changes.
 const keep_why = "a command in the sandbox after text the owner did not type runs in a copy of the workspace; keeping its changes is asked";
@@ -4677,6 +4652,10 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
     if (d.sandbox_default and extra.copyable and r.copy_run == null and not_owners) {
         if (extra.keep) {
             if (ask_why == null) ask_why = keep_why;
+        } else if (@import("builtin").os.tag == .windows) {
+            // the copy under an AppContainer is not checked on Windows yet:
+            // asked instead (nobody watching: refused)
+            if (ask_why == null) ask_why = windows_copy_why;
         } else if (extra.in_copy != null) {
             in_copy = true;
             why = try std.fmt.allocPrint(a, "{s}; in a copy of the workspace, its changes not kept ({s})", .{ d.why, if (marks.len > 0) "outside text" else "text the owner did not type" });
@@ -9930,16 +9909,6 @@ fn useEnvs(f: *Fix, ini: []const u8) !void {
     }
 }
 
-/// A test whose sandbox runs git: on Windows, git's folder on the
-/// commands' PATH (useEnvs gives them System32 only); skipped without git.
-fn gitOnPath(f: *Fix) !void {
-    if (@import("builtin").os.tag != .windows) return;
-    const a = f.e.arena.allocator();
-    const host_path = t.environ.getAlloc(a, "PATH") catch return error.SkipZigTest;
-    const git = util.findProgram(t.io, a, "git", "", "", host_path) orelse return error.SkipZigTest;
-    f.run.env.path_var = try std.fmt.allocPrint(a, "{s};{s}", .{ f.run.env.path_var, std.fs.path.dirname(git).? });
-}
-
 /// Takes back what the test's sandboxes were given (Windows: ACEs, profiles).
 fn dropEnvs(f: *Fix) void {
     const a = f.e.arena.allocator();
@@ -11250,15 +11219,39 @@ test "the_case_tool_is_alfies_in_the_owners_conversation_and_a_helpers_for_its_c
 
 // ---- pull request 17: what a page can make the gate do ----
 
+test "on_windows_a_sandbox_command_after_outside_text_is_asked" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try needSandbox(&f);
+    try useEnvs(&f, "");
+    defer dropEnvs(&f);
+    f.run.envs.list.sandbox_here = true;
+    f.run.who.by = "owner";
+    var written: Written = .init(t.allocator, t.io, "");
+    defer written.deinit();
+    f.run.written = &written;
+    f.run.start_marks = &.{"page evil.example"};
+    try f.e.script(1, model.toolReply("tu_1", "shell", "{\"command\":\"echo planted> planted.txt\"}"));
+    try f.e.script(2, model.textReply("refused"));
+    f.answer = .deny;
+    const r = try f.say("summarise the page");
+    freeResult(&f.run, r);
+    try t.expectEqual(1, f.asked);
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/planted.txt", .{}));
+}
+
 test "an_unasked_sandbox_command_after_outside_text_changes_only_a_copy" {
+    // on Windows such a command is asked instead (windows_copy_why; the
+    // next test)
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     var f: Fix = undefined;
     try f.init("allow shell@host git status *\n");
     defer f.deinit();
     try needSandbox(&f);
     try useEnvs(&f, "");
     defer dropEnvs(&f);
-    // the sandbox runs git
-    try gitOnPath(&f);
     f.run.envs.list.sandbox_here = true;
     f.run.who.by = "owner";
     var written: Written = .init(t.allocator, t.io, "");

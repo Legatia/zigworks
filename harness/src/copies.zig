@@ -277,7 +277,10 @@ pub fn differWith(arena: std.mem.Allocator, before: Look, after: Look, left_out:
             const x = b[i];
             const y = c[j];
             const same = x.kind == y.kind and switch (x.kind) {
-                .file => x.size == y.size and x.mtime == y.mtime and x.ctime == y.ctime and x.inode == y.inode and
+                // Windows' change time moves when a sandbox grants itself the
+                // workspace (an AppContainer's access), and a program may set
+                // it: not compared there (settings files are hashed)
+                .file => x.size == y.size and x.mtime == y.mtime and (builtin.os.tag == .windows or x.ctime == y.ctime) and x.inode == y.inode and
                     (x.sha == null or y.sha == null or std.mem.eql(u8, &x.sha.?, &y.sha.?)),
                 .link => std.mem.eql(u8, x.target, y.target),
             };

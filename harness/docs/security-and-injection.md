@@ -23,7 +23,9 @@ What holds:
   what it changes is not kept: a page can't have it plant a
   `.git/config`, a hook, a Makefile or a bare repository that a command
   on this machine then runs. Keeping the changes is asked (refused when
-  nobody watches). A run nobody watches is treated like yours until it
+  nobody watches). On Windows such a command is asked instead (refused
+  when nobody watches): the copy under an AppContainer is not checked
+  there yet. A run nobody watches is treated like yours until it
   reads such text. The files a sandbox command changes in the workspace
   itself (one a rule allows, one you let keep its changes, or one before
   any such text) count as files the agent wrote: compared by size,
