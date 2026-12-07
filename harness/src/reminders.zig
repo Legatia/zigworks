@@ -39,9 +39,39 @@ pub fn gateArg(a: Allocator, input_json: []const u8) ![]const u8 {
     return error.BadInput;
 }
 
-/// "2026-12-24 09:30" in the household's time (`utc_offset`, minutes east)
-/// as Unix seconds; null when it isn't one.
-pub fn parseWhen(text_in: []const u8, utc_offset: i32) ?i64 {
+/// The household's offset from UTC, in minutes east, at a moment: its
+/// zone's (`[chat] utc_offset = auto`: `at`), daylight saving included,
+/// or `fixed` (`utc_offset = +HH:MM`, or when there is no `at`).
+pub const Zone = struct {
+    fixed: i32 = 0,
+    ctx: ?*anyopaque = null,
+    at: ?*const fn (ctx: ?*anyopaque, at_s: i64) i32 = null,
+
+    pub fn offsetAt(z: Zone, at_s: i64) i32 {
+        return if (z.at) |f| f(z.ctx, at_s) else z.fixed;
+    }
+
+    /// The moment local time `local_s` (seconds since 1970 on the
+    /// household's clock) is, with the offset in effect then. A time the
+    /// clocks skip is taken with the offset before the change (02:30 is
+    /// 03:30 after it); a time they show twice is the first.
+    pub fn moment(z: Zone, local_s: i64) i64 {
+        // the offsets a day either side: the same unless the clocks change near it
+        const before = z.offsetAt(local_s - 86400);
+        const after = z.offsetAt(local_s + 86400);
+        const t_before = local_s - @as(i64, before) * 60;
+        const t_after = local_s - @as(i64, after) * 60;
+        const ok_before = z.offsetAt(t_before) == before;
+        const ok_after = z.offsetAt(t_after) == after;
+        if (ok_before and ok_after) return @min(t_before, t_after);
+        if (ok_after) return t_after;
+        return t_before;
+    }
+};
+
+/// "2026-12-24 09:30" in the household's time as Unix seconds, with the
+/// offset in effect on that day; null when it isn't one.
+pub fn parseWhen(text_in: []const u8, zone: Zone) ?i64 {
     const text = std.mem.trim(u8, text_in, " \t");
     if (text.len != 16 or (text[10] != ' ' and text[10] != 'T')) return null;
     const y = std.fmt.parseInt(u16, text[0..4], 10) catch return null;
@@ -54,12 +84,12 @@ pub fn parseWhen(text_in: []const u8, utc_offset: i32) ?i64 {
     const day = util.daysFromCivil(y, m, d);
     const back = util.civil(day);
     if (back.m != m or back.d != d) return null;
-    return day * 86400 + @as(i64, hh) * 3600 + @as(i64, mm) * 60 - @as(i64, utc_offset) * 60;
+    return zone.moment(day * 86400 + @as(i64, hh) * 3600 + @as(i64, mm) * 60);
 }
 
-/// "Tue 24 Dec 09:30" in the household's time.
-pub fn whenText(a: Allocator, at: i64, utc_offset: i32) ![]const u8 {
-    const local = at + @as(i64, utc_offset) * 60;
+/// "Tue 24 Dec 09:30" in the household's time on that day.
+pub fn whenText(a: Allocator, at: i64, zone: Zone) ![]const u8 {
+    const local = at + @as(i64, zone.offsetAt(at)) * 60;
     const day = @divFloor(local, 86400);
     const c = util.civil(day);
     const months = [_][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
@@ -106,10 +136,10 @@ pub fn fileText(a: Allocator, list: []const Reminder) ![]const u8 {
 }
 
 /// The list as the member reads it, numbered.
-pub fn listText(a: Allocator, list: []const Reminder, utc_offset: i32) ![]const u8 {
+pub fn listText(a: Allocator, list: []const Reminder, zone: Zone) ![]const u8 {
     if (list.len == 0) return "No reminders.";
     var o: std.ArrayList(u8) = .empty;
-    for (list, 1..) |r, i| try o.print(a, "{s}{d}. {s}: {s}", .{ if (i > 1) "\n" else "", i, try whenText(a, r.at, utc_offset), r.text });
+    for (list, 1..) |r, i| try o.print(a, "{s}{d}. {s}: {s}", .{ if (i > 1) "\n" else "", i, try whenText(a, r.at, zone), r.text });
     return o.items;
 }
 
@@ -119,17 +149,58 @@ test "a_members_reminders_read_round_trip_and_list" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const at = parseWhen("2026-12-24 09:30", 60).?;
-    try t.expectEqual(parseWhen("2026-12-24 08:30", 0).?, at);
-    try t.expectEqualStrings("Thu 24 Dec 09:30", try whenText(a, at, 60));
-    for ([_][]const u8{ "2026-02-30 09:00", "tomorrow 9", "2026-12-24 24:00", "2026-12-24" }) |x| try t.expect(parseWhen(x, 0) == null);
+    const at = parseWhen("2026-12-24 09:30", .{ .fixed = 60 }).?;
+    try t.expectEqual(parseWhen("2026-12-24 08:30", .{}).?, at);
+    try t.expectEqualStrings("Thu 24 Dec 09:30", try whenText(a, at, .{ .fixed = 60 }));
+    for ([_][]const u8{ "2026-02-30 09:00", "tomorrow 9", "2026-12-24 24:00", "2026-12-24" }) |x| try t.expect(parseWhen(x, .{}) == null);
     const list = [_]Reminder{ .{ .at = at + 60, .text = "call \"Ola\"", .conv = "anna" }, .{ .at = at, .text = "dentist", .conv = "home" } };
     const back = try parseFile(a, try fileText(a, &list));
     try t.expectEqual(2, back.len);
     try t.expectEqualStrings("dentist", back[0].text);
     try t.expectEqualStrings("call \"Ola\"", back[1].text);
     try t.expectEqualStrings("anna", back[1].conv);
-    try t.expectEqualStrings("1. Thu 24 Dec 09:30: dentist\n2. Thu 24 Dec 09:31: call \"Ola\"", try listText(a, back, 60));
+    try t.expectEqualStrings("1. Thu 24 Dec 09:30: dentist\n2. Thu 24 Dec 09:31: call \"Ola\"", try listText(a, back, .{ .fixed = 60 }));
     try t.expectEqualStrings("remove 2", try gateArg(a, "{\"action\":\"remove\",\"number\":2}"));
     try t.expectError(error.BadInput, gateArg(a, "{\"action\":\"remove\"}"));
+}
+
+test "a_reminder_across_a_clock_change_keeps_its_local_time" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const zones = @import("zones.zig");
+    const Rules = struct {
+        // Europe/Warsaw and America/New_York as their zone files end
+        fn warsaw(_: ?*anyopaque, at_s: i64) i32 {
+            return zones.footerOffset("CET-1CEST,M3.5.0,M10.5.0/3", at_s).?;
+        }
+        fn newYork(_: ?*anyopaque, at_s: i64) i32 {
+            return zones.footerOffset("EST5EDT,M3.2.0,M11.1.0", at_s).?;
+        }
+    };
+    const utc = struct {
+        fn at(y: i64, m: u8, d: u8, hh: i64, mm: i64) i64 {
+            return util.daysFromCivil(y, m, d) * 86400 + hh * 3600 + mm * 60;
+        }
+    }.at;
+    const warsaw: Zone = .{ .fixed = 60, .at = Rules.warsaw };
+    // set in winter for a summer day: that day's offset (+02:00), not today's
+    try t.expectEqual(utc(2027, 4, 2, 7, 0), parseWhen("2027-04-02 09:00", warsaw).?);
+    try t.expectEqualStrings("Fri 2 Apr 09:00", try whenText(a, utc(2027, 4, 2, 7, 0), warsaw));
+    try t.expectEqual(utc(2027, 1, 10, 8, 0), parseWhen("2027-01-10 09:00", warsaw).?);
+    try t.expectEqualStrings("Sun 10 Jan 09:00", try whenText(a, utc(2027, 1, 10, 8, 0), warsaw));
+    // the morning of the change itself
+    try t.expectEqual(utc(2027, 3, 28, 3, 0), parseWhen("2027-03-28 05:00", warsaw).?);
+    // a time the clocks skip (02:30 on 28 March): the same moment as 03:30 after it
+    try t.expectEqual(utc(2027, 3, 28, 1, 30), parseWhen("2027-03-28 02:30", warsaw).?);
+    // a time the clocks show twice (02:30 on 31 October): the first
+    try t.expectEqual(utc(2027, 10, 31, 0, 30), parseWhen("2027-10-31 02:30", warsaw).?);
+    try t.expectEqual(utc(2027, 10, 31, 2, 30), parseWhen("2027-10-31 03:30", warsaw).?);
+    const ny: Zone = .{ .fixed = -300, .at = Rules.newYork };
+    try t.expectEqual(utc(2027, 3, 20, 13, 0), parseWhen("2027-03-20 09:00", ny).?);
+    try t.expectEqual(utc(2027, 3, 10, 14, 0), parseWhen("2027-03-10 09:00", ny).?);
+    const list = [_]Reminder{ .{ .at = utc(2027, 3, 10, 14, 0), .text = "x", .conv = "c" }, .{ .at = utc(2027, 3, 20, 13, 0), .text = "y", .conv = "c" } };
+    try t.expectEqualStrings("1. Wed 10 Mar 09:00: x\n2. Sat 20 Mar 09:00: y", try listText(a, &list, ny));
+    // a fixed offset (utc_offset = +HH:MM) is that offset on every day
+    try t.expectEqual(utc(2027, 4, 2, 8, 0), parseWhen("2027-04-02 09:00", .{ .fixed = 60 }).?);
 }

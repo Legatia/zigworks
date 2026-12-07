@@ -312,7 +312,7 @@ fn edit(env: Env, arena: std.mem.Allocator, input_json: []const u8) !Output {
         const got = std.mem.count(u8, data, crlf_old);
         if (got > 0) {
             old = crlf_old;
-            new = try std.mem.replaceOwned(u8, arena, new, "\n", "\r\n");
+            new = try crlfLines(arena, new);
             n = got;
         }
     }
@@ -321,6 +321,17 @@ fn edit(env: Env, arena: std.mem.Allocator, input_json: []const u8) !Output {
     const changed = try std.mem.replaceOwned(u8, arena, data, old, new);
     try writeNoFollow(env.io, p, changed, false);
     return .{ .text = try std.fmt.allocPrint(arena, "replaced {d} occurrence{s} in {s}", .{ n, if (n == 1) "" else "s", arg }) };
+}
+
+/// `text` with each bare `\n` (not after a `\r`) as `\r\n`.
+fn crlfLines(arena: std.mem.Allocator, text: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.ensureTotalCapacity(arena, text.len + std.mem.count(u8, text, "\n"));
+    for (text, 0..) |c, i| {
+        if (c == '\n' and (i == 0 or text[i - 1] != '\r')) out.appendAssumeCapacity('\r');
+        out.appendAssumeCapacity(c);
+    }
+    return out.items;
 }
 
 /// Writes `p` as a new file, or over the regular file that is there (with
@@ -1913,6 +1924,9 @@ test "edit_file_replaces_exact_text_once_or_everywhere" {
     try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/w.txt", .data = "a\r\nb\r\nc\r\n" });
     try t.expect(!(try ed(&f, "{\"path\":\"w.txt\",\"old\":\"a\\nb\",\"new\":\"a\\nB\\nb\"}")).is_error);
     try t.expectEqualStrings("a\r\nB\r\nb\r\nc\r\n", try f.e.tmp.dir.readFileAlloc(t.io, "ws/w.txt", a, .unlimited));
+    // new with Windows line ends already: kept as they are (no \r\r\n); its bare \n becomes \r\n
+    try t.expect(!(try ed(&f, "{\"path\":\"w.txt\",\"old\":\"B\\nb\",\"new\":\"X\\r\\nY\\nZ\"}")).is_error);
+    try t.expectEqualStrings("a\r\nX\r\nY\r\nZ\r\nc\r\n", try f.e.tmp.dir.readFileAlloc(t.io, "ws/w.txt", a, .unlimited));
     // no such file, an empty old, a path outside the workspace
     try t.expect(std.mem.startsWith(u8, (try ed(&f, "{\"path\":\"nope.txt\",\"old\":\"a\",\"new\":\"b\"}")).text, "no file nope.txt"));
     try t.expect((try ed(&f, "{\"path\":\"a.zig\",\"old\":\"\",\"new\":\"b\"}")).is_error);
