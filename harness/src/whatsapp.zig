@@ -480,7 +480,10 @@ pub const Hook = struct {
         sk.init(h.io, conn, &rbuf, &wbuf, h.head_ms);
         var server = std.http.Server.init(&sk.reader, &sk.writer);
         var first = true;
-        while (!h.stopping.load(.acquire)) {
+        // stopping, a request already here is still answered (a post: 503,
+        // for Meta to send again); waiting for one ends within 100 ms (the
+        // socket's stop flag), and the connection with it
+        while (true) {
             const wait = if (first) h.head_ms else h.idle_ms;
             sk.setLimits(wait, wait, &h.stopping);
             var req = server.receiveHead() catch return;
@@ -1979,4 +1982,78 @@ test "whatsapp_a_removed_members_conversation_gets_no_more_posts" {
     }
     try t.expect(std.mem.indexOf(u8, try f.logText(), "\"event\":\"conversation removed\",\"name\":\"cleo\"") != null);
     try t.expect(std.mem.indexOf(u8, try f.logText(), "\"event\":\"conversation removed\",\"name\":\"anna\"") == null);
+}
+
+/// A sink whose first take waits until it is let go.
+const Blocking = struct {
+    entered: std.atomic.Value(bool) = .init(false),
+    release: std.atomic.Value(bool) = .init(false),
+    n: std.atomic.Value(u32) = .init(0),
+
+    fn sink(k: *Blocking) Sink {
+        return .{ .ctx = k, .take = takeIt };
+    }
+
+    fn takeIt(ctx: *anyopaque, a: std.mem.Allocator, events: []const Event) void {
+        _ = a;
+        const k: *Blocking = @ptrCast(@alignCast(ctx));
+        _ = k.n.fetchAdd(@intCast(events.len), .acq_rel);
+        k.entered.store(true, .release);
+        while (!k.release.load(.acquire)) t.io.sleep(.fromMilliseconds(5), .awake) catch {};
+    }
+};
+
+test "whatsapp_a_post_while_the_webhook_stops_is_answered_503_and_not_taken" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var k: Blocking = .{};
+    const h = try Hook.start(t.allocator, t.io, .{ .listen = "127.0.0.1:0", .path = "/whatsapp", .app_secret = test_secret, .verify_token = test_verify, .phone_id = test_phone_id, .sink = k.sink() });
+    const port = h.port;
+    const conn = try sock.connect(t.io, "127.0.0.1", port, 2000);
+    const rbuf = try a.alloc(u8, 64 * 1024);
+    var wbuf: [16 * 1024]u8 = undefined;
+    var sk: sock.Socket = undefined;
+    sk.init(t.io, conn, rbuf, &wbuf, 30_000);
+    defer sk.close();
+    const Req = struct {
+        fn post(w: *Io.Writer, p: u16, body: []const u8, sig: []const u8) !void {
+            try w.print("POST /whatsapp HTTP/1.1\r\nHost: 127.0.0.1:{d}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nX-Hub-Signature-256: {s}\r\n\r\n{s}", .{ p, body.len, sig, body });
+        }
+    };
+    // a post on a connection kept open; its messages are being taken
+    const body1 = try post(a, owner_a, "wamid.stop1", "\"type\":\"text\",\"text\":{\"body\":\"first\"}");
+    try Req.post(&sk.writer, port, body1, try sign(a, test_secret, body1));
+    try sk.writer.flush();
+    var waited: u32 = 0;
+    while (!k.entered.load(.acquire) and waited < 5000) : (waited += 5) t.io.sleep(.fromMilliseconds(5), .awake) catch {};
+    try t.expect(k.entered.load(.acquire));
+    // meanwhile the handshake and another signed post come on it
+    try sk.writer.print("GET /whatsapp?hub.mode=subscribe&hub.challenge=4242&hub.verify_token=" ++ test_verify ++ " HTTP/1.1\r\nHost: 127.0.0.1:{d}\r\n\r\n", .{port});
+    const body2 = try post(a, owner_a, "wamid.stop2", "\"type\":\"text\",\"text\":{\"body\":\"second\"}");
+    try Req.post(&sk.writer, port, body2, try sign(a, test_secret, body2));
+    try sk.writer.flush();
+    t.io.sleep(.fromMilliseconds(100), .awake) catch {};
+    // harness stops; then the first post's take ends
+    const Stopper = struct {
+        fn run(hk: *Hook) void {
+            hk.stop();
+        }
+    };
+    const th = try std.Thread.spawn(.{}, Stopper.run, .{h});
+    waited = 0;
+    // (the hook stays until its posts end: not before `release`)
+    while (!h.stopping.load(.acquire) and waited < 5000) : (waited += 5) t.io.sleep(.fromMilliseconds(5), .awake) catch {};
+    k.release.store(true, .release);
+    const all = try sk.reader.allocRemaining(a, .limited(1 << 20));
+    th.join();
+    // the first post: 200; the handshake as ever: 200 with its challenge;
+    // the second post: 503, for Meta to send again, and not taken
+    var statuses: std.ArrayList(u16) = .empty;
+    var it = std.mem.splitSequence(u8, all, "HTTP/1.1 ");
+    _ = it.next();
+    while (it.next()) |r| try statuses.append(a, try std.fmt.parseInt(u16, r[0..3], 10));
+    try t.expectEqualSlices(u16, &.{ 200, 200, 503 }, statuses.items);
+    try t.expect(std.mem.indexOf(u8, all, "4242") != null);
+    try t.expectEqual(1, k.n.load(.acquire));
 }
