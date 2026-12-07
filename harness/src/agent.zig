@@ -4450,9 +4450,16 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         // company's agent (asked every time)
         const always: ?[]const u8 = if (r.always == null or wrote != null or extra.ask_why != null or forced != null) null else d.always;
         const always_note: []const u8 = if (always) |l| try std.fmt.allocPrint(a, "\nAlways adds to rules: {s}", .{l}) else "";
+        // what "Allow 24 h" grants: a command's first words or the whole
+        // of it, an address's host, an MCP tool
+        const day_key = gate.grantKeyIn(a, tool, d.subject);
+        const day_note: []const u8 = if (!allow_day or (tool != .shell and std.mem.eql(u8, day_key, d.subject))) "" else if (tool == .shell)
+            try std.fmt.allocPrint(a, "\nAllow 24 h grants: shell@{s} {s}", .{ ctx.env, day_key })
+        else
+            try std.fmt.allocPrint(a, "\nAllow 24 h grants: {s} {s}", .{ name, day_key });
         // why a company agent's call, or a write after its answer, is asked
         const forced_line: []const u8 = if (forced) |w| try std.fmt.allocPrint(a, "\nAsked every time: {s}.", .{w}) else "";
-        const what = try std.fmt.allocPrint(a, "{s}{s}{s}: {s}{s}{s}{s}{s}{s}{s}{s}{s}{s}{s}", .{ who, name, in_env, d.subject, in_dir, given, if (detail.len > 0) ", " else "", detail, dry, files, always_note, forced_line, if (outside_line.len > 0) "\n" else "", outside_line });
+        const what = try std.fmt.allocPrint(a, "{s}{s}{s}: {s}{s}{s}{s}{s}{s}{s}{s}{s}{s}{s}{s}", .{ who, name, in_env, d.subject, in_dir, given, if (detail.len > 0) ", " else "", detail, dry, files, day_note, always_note, forced_line, if (outside_line.len > 0) "\n" else "", outside_line });
         if (what.len > max_question) {
             why = try std.fmt.allocPrint(a, "too long to ask the owner ({d} bytes; a question is at most {d}): make the call smaller", .{ what.len, max_question });
             break :ask;
@@ -7683,13 +7690,16 @@ test "a_day_grant_covers_the_definition_that_asked" {
     try f.e.script(6, model.textReply("done"));
     const r = try f.say("say hi");
     freeResult(&f.run, r);
-    // main's grant covers main's next call, and its helper's in a run the
-    // owner started: one question, one grant, of the command's first words
-    try t.expectEqual(1, f.asked);
-    try t.expectEqual(1, f.grants.items.items.len);
+    // main's grant covers main's next call, not its helper's; a command
+    // that is not a known read is granted whole
+    try t.expectEqual(2, f.asked);
+    try t.expectEqual(2, f.grants.items.items.len);
     try t.expectEqualStrings("agent:main", f.grants.items.items[0].who);
     try t.expectEqualStrings("host", f.grants.items.items[0].env);
-    try t.expectEqualStrings("echo hi *", f.grants.items.items[0].key);
+    try t.expectEqualStrings("echo hi", f.grants.items.items[0].key);
+    try t.expectEqualStrings("agent:helper", f.grants.items.items[1].who);
+    // the question says what the day grants
+    try t.expect(std.mem.endsWith(u8, f.last_what, "\nAllow 24 h grants: shell@host echo hi"));
 }
 
 test "a_setup_call_offers_no_day_and_a_day_answer_grants_nothing" {
@@ -9515,7 +9525,7 @@ test "shell_rules_and_grants_per_environment_and_questions_and_log_lines_name_it
     const r1 = try f.say("run them");
     freeResult(&f.run, r1);
     try t.expectEqual(1, f.asked);
-    try t.expectEqualStrings("shell: echo ruled-on-host", f.last_what);
+    try t.expectEqualStrings("shell: echo ruled-on-host\nAllow 24 h grants: shell@host echo ruled-on-host", f.last_what);
     try t.expect(std.mem.indexOf(u8, try f.e.request(3), "ruled-in-box") != null);
     // the day's grant is for the host: the same command in box is asked,
     // and the question says where

@@ -27409,7 +27409,7 @@ test "a_definitions_task_keeps_it_on_its_skipped_item_and_the_grant_is_the_tasks
     f.core.handleCallback(42, b.msg, b.get("allow").?);
     try f.rec.waitFor("\nAllowed for this task for 30 days, ");
     const grants = try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.grants, a, .unlimited);
-    const want = try std.fmt.allocPrint(a, "shell@host\t{d}\techo scout-watch *\tschedule:watch\n", .{t0 + 30 * 86400});
+    const want = try std.fmt.allocPrint(a, "shell@host\t{d}\techo scout-watch\tschedule:watch\n", .{t0 + 30 * 86400});
     if (std.mem.indexOf(u8, grants, want) == null) std.debug.print("{s}\n", .{grants});
     try t.expect(std.mem.indexOf(u8, grants, want) != null);
     // its next run, of scout, makes the call
