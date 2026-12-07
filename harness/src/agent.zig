@@ -2571,9 +2571,11 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             break;
         }
         result.steps += 1;
-        // `private_for = outside`: once outside text is in what the model
-        // reads, the rest of the turn is asked of the private model
-        if (!r.helper and !r.on_private and private_for.outside and private_model.len > 0 and (try r.outside(a)).len > 0) {
+        // `private_for = outside`: once outside text, or other text the
+        // owner did not type (a file, a command's output, a list), is in
+        // what the model reads, the rest of the turn is asked of the
+        // private model; a helper's too
+        if (!r.on_private and private_for.outside and private_model.len > 0 and ((try r.outside(a)).len > 0 or try r.unmarkedText(a))) {
             r.on_private = true;
             private_client = r.modelClient(private_model, usual_client.max_tokens) catch |e| {
                 r.on_private = false;
@@ -2583,7 +2585,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             own_private = true;
             leave_private = false;
             tn.on_private = true;
-            try r.logRun(.model, false, .{ .event = "on the private model from here: outside text was read", .provider = r.client.provider });
+            try r.logRun(.model, false, .{ .event = "on the private model from here: text the owner did not type was read", .provider = r.client.provider });
         }
         const msgs = if (pictures.items.len > 0 and !conv.no_images)
             try withPictures(a, try conv.messagesFor(a, leave_private), pictures.items)
@@ -6079,11 +6081,18 @@ fn summarise(r: *Run, conv: *Conversation, n: usize) !Summary {
     const a = arena_state.allocator();
     // each turn as text, so that the newest are the ones kept
     const parts = try a.alloc([]const u8, n);
+    const cfg = r.model_cfg orelse return error.NoModelSettings;
+    // turns the private model answered go to no other: the summary is
+    // asked of it then; without one set now, they are left out as private
+    // turns are
+    var any_on_private = false;
+    for (conv.turns.items[0..n]) |tn| any_on_private = any_on_private or (tn.on_private and !tn.private);
+    const to_private = any_on_private and cfg.private.len > 0;
     for (conv.turns.items[0..n], parts) |tn, *part| {
         var turn_text: std.ArrayList(u8) = .empty;
         for (tn.messages.items) |m| for (m.blocks) |b| {
             // private turns never leave their turn: not into memory, not here
-            if (tn.private) {
+            if (tn.private or (tn.on_private and !to_private)) {
                 if (m.role == .user and b == .text and !std.mem.startsWith(u8, b.text, context_mark)) try turn_text.appendSlice(a, "(a private part of the conversation, left out)\n");
                 continue;
             }
@@ -6112,8 +6121,7 @@ fn summarise(r: *Run, conv: *Conversation, n: usize) !Summary {
         // not even the newest fits: its start, rather than nothing
         try text.appendSlice(a, util.cut(parts[n - 1], summary_input_max -| text.items.len));
     } else for (parts[first..]) |part| try text.appendSlice(a, part);
-    const cfg = r.model_cfg orelse return error.NoModelSettings;
-    var client = try r.modelClient(cfg.memory, 1024);
+    var client = try r.modelClient(if (to_private) cfg.private else cfg.memory, 1024);
     defer client.deinit();
     const reply = try client.send(a, summary_prompt, &.{.{ .role = .user, .blocks = &.{.{ .text = text.items }} }}, &.{});
     try r.logRun(.model, false, .{ .result = "ok", .provider = client.provider, .purpose = "summary", .input_tokens = reply.input_tokens, .output_tokens = reply.output_tokens });
@@ -11335,4 +11343,62 @@ test "a_hidden_value_is_put_back_in_a_post_but_never_in_a_command" {
     try t.expect(model.Client.putsBack("ask_owner"));
     try t.expect(model.Client.putsBack("mail__mail_send"));
     for ([_][]const u8{ "shell", "search", "fetch", "browse", "read_file", "write_file", "notion__notion-search", "mail__mail_draft" }) |n| try t.expect(!model.Client.putsBack(n));
+}
+
+test "a_helper_that_reads_a_page_goes_on_on_the_private_model" {
+    var f: Fix = undefined;
+    try f.init("allow fetch *\n");
+    defer f.deinit();
+    try withPrivateModel(&f);
+    f.run.model_cfg.?.private_for = .{ .outside = true };
+    const a = f.e.arena.allocator();
+    try f.e.script(1, model.toolReply("tu_1", "delegate", "{\"tasks\":[{\"task\":\"read the page\",\"tools\":[\"fetch\"]}]}"));
+    // the helper reads a page on the usual model, then goes on privately
+    try f.e.script(2, try fetchOf(&f, "h_1", "127.0.0.1", "p.html", "<p>a page</p>"));
+    try f.e.script(3, model.oaTextReply("read"));
+    // main has the helper's mark: private too
+    try f.e.script(4, model.oaTextReply("Done."));
+    const r = try f.say("read it with a helper");
+    defer freeResult(&f.run, r);
+    try t.expectEqualStrings("Done.", r.text);
+    try t.expectEqualStrings(at_usual, try targetOf(&f, 1));
+    try t.expectEqualStrings(at_usual, try targetOf(&f, 2));
+    try t.expectEqualStrings(at_private, try targetOf(&f, 3));
+    try t.expectEqualStrings(at_private, try targetOf(&f, 4));
+    _ = a;
+}
+
+test "private_for_outside_switches_on_text_the_owner_did_not_type" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try withPrivateModel(&f);
+    f.run.model_cfg.?.private_for = .{ .outside = true };
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/notes.txt", .data = "a cloned repository's README" });
+    try f.e.script(1, model.toolReply("tu_1", "read_file", "{\"path\":\"notes.txt\"}"));
+    try f.e.script(2, model.oaTextReply("Read."));
+    const r = try f.say("read my notes");
+    defer freeResult(&f.run, r);
+    try t.expectEqualStrings("Read.", r.text);
+    try t.expectEqualStrings(at_usual, try targetOf(&f, 1));
+    try t.expectEqualStrings(at_private, try targetOf(&f, 2));
+}
+
+test "a_summary_of_turns_the_private_model_answered_is_asked_of_it" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try withPrivateModel(&f);
+    f.run.model_cfg.?.private_for = .{ .outside = true };
+    f.run.limits.conversation_bytes = 1000;
+    // turns made private by outside text (not private conversations)
+    f.run.start_marks = &.{"page elsewhere.example"};
+    for (1..8) |n| try f.e.script(@intCast(n), model.oaTextReply("It will be sunny and mild with light wind in the afternoon."));
+    for (0..6) |_| try sayAs(&f, false, "tell me about the weather in the mountains this weekend please");
+    try t.expectEqual(7, f.e.server.modelRequests());
+    try t.expect(f.conv.summary != null);
+    // the summary too: never the hosted memory model
+    try t.expectEqualStrings(at_private, try targetOf(&f, 7));
+    try t.expect(std.mem.indexOf(u8, try f.e.request(7), "Summarise this conversation") != null);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(7), "sunny and mild") != null);
 }
