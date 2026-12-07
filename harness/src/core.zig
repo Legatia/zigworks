@@ -34432,6 +34432,37 @@ test "a_members_reminders_are_theirs_and_said_to_them" {
     try t.expectEqual(0, f.rec.countIn("main", "dentist"));
 }
 
+var test_dst_from: i64 = 0;
+fn testDstZone(_: Io, _: std.mem.Allocator, at_s: i64) ?i32 {
+    return if (at_s >= test_dst_from) 120 else 60;
+}
+
+test "a_members_reminder_past_a_clock_change_takes_that_days_offset" {
+    local_reader = testDstZone;
+    defer local_reader = zones.localNow;
+    // the clocks go forward tomorrow: +01:00 today, +02:00 from then
+    const now_s = util.nowSeconds(t.io);
+    test_dst_from = now_s + 86400;
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = auto\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try t.expectEqual(60, f.core.cfg.chat.utc_offset);
+    try joinMember(&f, "anna", 77);
+    // 09:00 three days on, on the household's clock: 07:00 UTC
+    const day = @divFloor(now_s, 86400) + 3;
+    const c = util.civil(day);
+    const when = try std.fmt.allocPrint(a, "{d}-{d:0>2}-{d:0>2} 09:00", .{ @as(u64, @intCast(c.y)), c.m, c.d });
+    try f.e.script(1, try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"reminder\",\"input\":{{\"action\":\"add\",\"when\":\"{s}\",\"text\":\"call the dentist\"}}}}],\"stop_reason\":\"tool_use\"}}", .{when}));
+    try f.e.script(2, model.textReply("I'll remind you."));
+    try f.core.startWorker();
+    try f.core.handleIncoming(fromAccount(77, "remind me to call the dentist"));
+    try f.rec.waitIn("anna", "I'll remind you.");
+    try expectHas(try f.e.request(2), "09:00: call the dentist.");
+    const kept = try Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(a, &.{ f.core.paths.state, "member-reminders", "anna" }), a, .limited(1 << 16));
+    try expectHas(kept, try std.fmt.allocPrint(a, "{{\"at\":{d},", .{day * 86400 + 7 * 3600}));
+}
+
 test "people_and_person_commands" {
     var f: Fix = undefined;
     try f.init("", "", "");
@@ -37078,6 +37109,24 @@ test {
     _ = @import("meds.zig");
 }
 
+/// The household's offset at a moment, for members' reminders: with
+/// `utc_offset = auto` the computer's zone at that moment (daylight saving
+/// on that day, not today's), else the fixed offset.
+const ReminderZone = struct {
+    c: *Core,
+    a: std.mem.Allocator,
+
+    fn zone(z: *ReminderZone) reminders_mod.Zone {
+        if (!z.c.cfg.utc_auto) return .{ .fixed = z.c.cfg.chat.utc_offset };
+        return .{ .fixed = z.c.cfg.chat.utc_offset, .ctx = z, .at = at };
+    }
+
+    fn at(ctx: ?*anyopaque, at_s: i64) i32 {
+        const z: *ReminderZone = @ptrCast(@alignCast(ctx.?));
+        return local_reader(z.c.io, z.a, at_s) orelse z.c.cfg.chat.utc_offset;
+    }
+};
+
 /// A household member's own reminders (reminders.zig): kept in
 /// `state/member-reminders/NAME`, said in the conversation each was set
 /// from, under the errands' lock.
@@ -37115,7 +37164,8 @@ const MemberReminders = struct {
         const c = m.core;
         const v = jv.parse(a, input_json) orelse return .{ .text = "the input must be JSON", .is_error = true };
         const action = jv.str(jv.get(v, "action")) orelse "";
-        const off = c.cfg.chat.utc_offset;
+        var zc: ReminderZone = .{ .c = c, .a = a };
+        const off = zc.zone();
         c.errands.mutex.lockUncancelable(c.io);
         defer c.errands.mutex.unlock(c.io);
         const list = load(c, a, m.member);
