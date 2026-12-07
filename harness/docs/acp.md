@@ -30,8 +30,8 @@ you type there is your message, as in your own Telegram chat, and the
 definition that answers is the one a new conversation gets (`main`).
 ACP has no message that closes a session, so a session lasts until the
 editor disconnects or quits; 32 can be open at once, and a new one past
-that closes the one used longest ago that has no turn going (it is told
-so). A closed session's context is dropped; the editor can't open an old
+that closes the one used longest ago with no turn going and no question
+open (it is told so). A closed session's context is dropped; the editor can't open an old
 one again. Commands (`/new`, `/stop`) are not read there: use the
 editor's own buttons. Names starting with `acp-` are kept for sessions:
 no other conversation can take one.
@@ -82,7 +82,11 @@ connection that gives the code is served. As with the desk, a program
 running as you could read the code in that time. Up to 8 editors are
 served at once; at most 4 connections may wait to give their code, and
 a new one past that closes the oldest of them, so a program that
-connects and says nothing keeps no editor out. Without `harness run`,
+connects and says nothing keeps no editor out. A program running as you
+can still keep a new editor from connecting by opening 4 connections
+in the moment between its connect and its code (an editor already
+connected is never closed for them); like reading the code, that takes
+a program running as you. Without `harness run`,
 `harness acp` opens the folder itself, as `harness chat` does, until the
 editor closes it: no schedules run then, and `harness run` can't start
 meanwhile. So start `harness run` first.

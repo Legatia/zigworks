@@ -74,6 +74,8 @@ const reply_hint = "\n(Reply with text to deny it and say why.)";
 
 /// Tests: a prompt's thread can't be started.
 var test_no_thread = false;
+/// Tests: the writes under way to editors.
+var test_writes_waiting: std.atomic.Value(u32) = .init(0);
 
 /// Message ids this file gives the posts it takes: above any Telegram or
 /// desk id, so `clear` and `edit` know them.
@@ -91,6 +93,8 @@ pub const Backend = struct {
     /// The owner's answer `key` ("once", "always", "deny") to item `item`;
     /// false: it was not taken (closed already).
     answer: *const fn (ctx: *anyopaque, item: u64, key: []const u8) bool,
+    /// Whether item `item` is still open.
+    open: *const fn (ctx: *anyopaque, item: u64) bool,
     /// `text` with the stored secrets masked, in `a`.
     mask: *const fn (ctx: *anyopaque, a: Allocator, text: []const u8) []const u8,
     /// A line for the log.
@@ -172,6 +176,9 @@ const Session = struct {
     call_len: usize = 0,
     /// The prompt going (the peer's reference); under the hub's lock.
     wait: ?*Wait = null,
+    /// The last prompt's turn (a reference of its own): it may still run
+    /// in harness after its prompt was answered as cancelled.
+    last: ?*Wait = null,
     /// Questions asked with no tool call going (their own ids).
     asks: u32 = 0,
     /// When it was last opened or prompted (Hub.uses then).
@@ -179,6 +186,23 @@ const Session = struct {
 
     fn name(s: *const Session) []const u8 {
         return &s.id;
+    }
+
+    fn destroy(s: *Session, gpa: Allocator) void {
+        if (s.last) |w| w.release();
+        gpa.destroy(s);
+    }
+
+    /// Whether it may be closed for a new session: no prompt going, its
+    /// last turn over, no question of it open (under the hub's lock).
+    fn idle(s: *Session) bool {
+        if (s.wait != null) return false;
+        if (s.last) |w| if (!w.done.load(.acquire)) return false;
+        const p = s.peer;
+        p.pend_mutex.lockUncancelable(p.hub.io);
+        defer p.pend_mutex.unlock(p.hub.io);
+        for (p.pending.items) |q| if (std.mem.eql(u8, &q.sid, &s.id)) return false;
+        return true;
     }
 };
 
@@ -329,6 +353,15 @@ pub const Hub = struct {
     /// such question.
     fn settled(h: *Hub, msg: i64, text: ?[]const u8) bool {
         if (msg < msg_base) return false;
+        // the item still open: only a showing of it went (the oldest, when
+        // it is shown again elsewhere); the editor's question stands
+        const item = blk: {
+            h.mutex.lockUncancelable(h.io);
+            defer h.mutex.unlock(h.io);
+            for (h.sessions.items) |s| if (s.peer.askedItem(msg)) |i| break :blk i;
+            return false;
+        };
+        if (h.backend) |b| if (b.open(b.ctx, item)) return true;
         var arena: std.heap.ArenaAllocator = .init(h.gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -705,7 +738,9 @@ pub const Peer = struct {
             if (p.broken.load(.acquire) or p.out.items.len == 0) break;
             std.mem.swap(std.ArrayList(u8), &sending, &p.out);
             p.out_mutex.unlock(io);
+            if (builtin.is_test) _ = test_writes_waiting.fetchAdd(1, .acq_rel);
             const ok = p.wire.send(p.wire.ctx, sending.items);
+            if (builtin.is_test) _ = test_writes_waiting.fetchSub(1, .acq_rel);
             if (sending.capacity > 1 << 20) sending.clearAndFree(gpa) else sending.clearRetainingCapacity();
             p.out_mutex.lockUncancelable(io);
             if (!ok) {
@@ -741,6 +776,14 @@ pub const Peer = struct {
         }
         th.join();
         p.writer = null;
+    }
+
+    /// The item of the question asked as message `msg`.
+    fn askedItem(p: *Peer, msg: i64) ?u64 {
+        p.pend_mutex.lockUncancelable(p.hub.io);
+        defer p.pend_mutex.unlock(p.hub.io);
+        for (p.pending.items) |q| if (q.msg == msg) return q.item;
+        return null;
     }
 
     /// The question asked as message `msg`, taken off the list.
@@ -837,7 +880,7 @@ pub const Peer = struct {
             if (p.hub.sessions.items.len >= max_sessions) {
                 var oldest: ?usize = null;
                 for (p.hub.sessions.items, 0..) |x, i| {
-                    if (x.wait != null) continue;
+                    if (!x.idle()) continue;
                     if (oldest == null or x.used < p.hub.sessions.items[oldest.?].used) oldest = i;
                 }
                 const i = oldest orelse {
@@ -856,7 +899,7 @@ pub const Peer = struct {
         if (closed) |g| {
             b.note(b.ctx, "acp session ended", g.name());
             b.ended(b.ctx, g.name());
-            p.hub.gpa.destroy(g);
+            g.destroy(p.hub.gpa);
         }
         // the editor's MCP servers are not used: harness has its own (mcp.ini)
         const servers = if (jv.arr(jv.get(params, "mcpServers"))) |x| x.len else 0;
@@ -913,6 +956,8 @@ pub const Peer = struct {
             hub.gpa.free(id_owned);
             return p.fail(a, id_json, -32603, "out of memory");
         };
+        // the session's last turn before this one
+        var prev: ?*Wait = null;
         const s = blk: {
             hub.mutex.lockUncancelable(hub.io);
             defer hub.mutex.unlock(hub.io);
@@ -921,6 +966,9 @@ pub const Peer = struct {
             s.wait = w;
             hub.uses += 1;
             s.used = hub.uses;
+            prev = s.last;
+            _ = w.refs.fetchAdd(1, .acq_rel);
+            s.last = w;
             break :blk s;
         };
         if (s == null) {
@@ -941,13 +989,16 @@ pub const Peer = struct {
                 hub.mutex.lockUncancelable(hub.io);
                 defer hub.mutex.unlock(hub.io);
                 s.?.wait = null;
+                s.?.last = prev;
             }
+            w.release();
             w.release();
             w.release();
             hub.gpa.free(text);
             hub.gpa.free(id_owned);
             return p.fail(a, id_json, -32603, "no thread for the prompt: try again");
         }
+        if (prev) |x| x.release();
         p.reap();
         p.pend_mutex.lockUncancelable(hub.io);
         p.threads.append(hub.gpa, .{ .th = th.?, .done = done.? }) catch {
@@ -1088,7 +1139,7 @@ pub const Peer = struct {
                 x.note(x.ctx, "acp session ended", s.name());
                 x.ended(x.ctx, s.name());
             }
-            hub.gpa.destroy(s);
+            s.destroy(hub.gpa);
         }
         p.pending.deinit(hub.gpa);
         p.out.deinit(hub.gpa);
@@ -2297,13 +2348,19 @@ test "acp_the_door_stops_at_once_with_an_editor_that_does_not_read" {
     defer f.deinit();
     var cl = try f.connect();
     defer cl.close();
-    _ = try cl.open();
+    const sid = try cl.open();
     // many requests, their answers never read: harness's writes wait
     var lines: std.ArrayList(u8) = .empty;
     var i: usize = 0;
-    while (i < 200_000) : (i += 1) try lines.print(f.a(), "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"initialize\",\"params\":{{}}}}\n", .{100 + i});
+    // about 20 MB of answers: more than the sockets hold, less than max_queued
+    while (i < 60_000) : (i += 1) try lines.print(f.a(), "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"initialize\",\"params\":{{}}}}\n", .{100 + i});
     sock.sendAll(cl.h, lines.items, 3000) catch {};
+    // a write waits on the editor, and the editor is still served
+    var waited: u32 = 0;
+    while (test_writes_waiting.load(.acquire) == 0 and waited < 5000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
     t.io.sleep(.fromMilliseconds(500), .awake) catch {};
+    try t.expect(test_writes_waiting.load(.acquire) > 0);
+    try t.expect(f.hub.has(sid));
     const began = Io.Clock.awake.now(t.io).toMilliseconds();
     f.door.stop();
     f.stopped = true;
@@ -2361,4 +2418,121 @@ test "acp_a_write_the_editor_does_not_read_ends_in_time" {
     began = Io.Clock.awake.now(t.io).toMilliseconds();
     try t.expect(!sendBounded(t.io, w, big, 60_000, &abort));
     try t.expect(Io.Clock.awake.now(t.io).toMilliseconds() - began < 1000);
+}
+
+test "acp_a_question_shown_again_elsewhere_stays_open_in_the_editor" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    var cl = try f.connect();
+    defer cl.close();
+    const sid = try cl.open();
+    try f.e.script(1, model.toolReply("tu_1", "write_file", "{\"path\":\".notes/a.txt\",\"content\":\"one\"}"));
+    try f.e.script(2, model.textReply("Written."));
+    try cl.send(try promptLine(f.a(), 10, sid, "note it"));
+    const ask = while (true) {
+        const line = try cl.next();
+        if (std.mem.indexOf(u8, line, "session/request_permission") != null) break jv.parse(f.a(), line).?;
+    };
+    // the item shown a fifth time elsewhere: its oldest message, the
+    // editor's, is taken away while the item stays open
+    // (noted as shown once the request went)
+    var waited: u32 = 0;
+    const msg = while (waited < 5000) : (waited += 20) {
+        {
+            f.c.inbox.mutex.lockUncancelable(t.io);
+            defer f.c.inbox.mutex.unlock(t.io);
+            const shown = f.c.inbox.find(1).?.shown.items;
+            if (shown.len > 0) break shown[0].message;
+        }
+        t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    } else return error.NotShown;
+    const ch = f.hub.route.channel();
+    ch.clear(ch.ctx, .{}, msg);
+    // the editor's answer still counts
+    try cl.send(try std.fmt.allocPrint(f.a(), "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"outcome\":{{\"outcome\":\"selected\",\"optionId\":\"once\"}}}}}}", .{jv.int(jv.get(ask, "id")).?}));
+    const seen = try shape(f.a(), try cl.until(10));
+    try t.expect(std.mem.indexOf(u8, seen, "no longer counts") == null);
+    try t.expect(std.mem.indexOf(u8, seen, "tool_call_update tu_1 completed") != null);
+    try t.expectEqualStrings("one", f.workspaceFile(".notes/a.txt").?);
+}
+
+/// Sessions of `p`'s up to max_sessions, from request `id` on.
+fn fillSessions(tw: *TestWire, p: *Peer, a: Allocator, id: i64) !void {
+    var n = blk: {
+        p.hub.mutex.lockUncancelable(t.io);
+        defer p.hub.mutex.unlock(t.io);
+        break :blk p.hub.sessions.items.len;
+    };
+    var next = id;
+    while (n < max_sessions) : (n += 1) {
+        _ = try tw.open(p, a, next);
+        next += 1;
+    }
+}
+
+test "acp_a_session_whose_turn_still_runs_or_asks_is_not_closed_for_a_new_one" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    var tw: TestWire = .{};
+    defer tw.got.deinit(t.allocator);
+    var p: Peer = .{ .hub = &f.hub, .wire = tw.wire() };
+    try p.start();
+    defer p.end();
+    const running = try f.a().dupe(u8, try tw.open(&p, f.a(), 1));
+    const asking = try f.a().dupe(u8, try tw.open(&p, f.a(), 2));
+    const idle = try f.a().dupe(u8, try tw.open(&p, f.a(), 3));
+    try fillSessions(&tw, &p, f.a(), 4);
+    // the first's prompt was answered (cancelled) while its turn still
+    // runs in harness; the second has a question open
+    const w = try Wait.create(t.allocator, &f.hub, running, &.{});
+    {
+        f.hub.mutex.lockUncancelable(t.io);
+        defer f.hub.mutex.unlock(t.io);
+        f.hub.find(running).?.last = w;
+    }
+    var sid: [conv_prefix.len + 16]u8 = undefined;
+    @memcpy(&sid, asking);
+    {
+        p.pend_mutex.lockUncancelable(t.io);
+        defer p.pend_mutex.unlock(t.io);
+        try p.pending.append(t.allocator, .{ .id = 99, .item = 7, .keys = key_once | key_deny, .msg = msg_base + 999, .own = 0, .sid = sid });
+    }
+    _ = try tw.open(&p, f.a(), 100);
+    try t.expect(f.hub.has(running));
+    try t.expect(f.hub.has(asking));
+    try t.expect(!f.hub.has(idle));
+    w.finish();
+}
+
+test "acp_a_new_session_is_refused_when_every_session_has_a_turn_going" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    var tw: TestWire = .{};
+    defer tw.got.deinit(t.allocator);
+    var p: Peer = .{ .hub = &f.hub, .wire = tw.wire() };
+    try p.start();
+    defer p.end();
+    try fillSessions(&tw, &p, f.a(), 1);
+    const w = try Wait.create(t.allocator, &f.hub, "acp-0000000000000000", &.{});
+    defer {
+        w.release();
+        w.release();
+    }
+    {
+        f.hub.mutex.lockUncancelable(t.io);
+        defer f.hub.mutex.unlock(t.io);
+        for (f.hub.sessions.items) |x| x.wait = w;
+    }
+    p.handle(f.a(), "{\"jsonrpc\":\"2.0\",\"id\":100,\"method\":\"session/new\",\"params\":{\"cwd\":\"/x\",\"mcpServers\":[]}}");
+    const refused = try tw.answer(f.a(), 100);
+    try t.expectEqualStrings("too many sessions open, each with a turn going", jv.str(jv.at(refused, &.{ "error", "message" })) orelse "");
+    {
+        f.hub.mutex.lockUncancelable(t.io);
+        defer f.hub.mutex.unlock(t.io);
+        try t.expectEqual(@as(usize, max_sessions), f.hub.sessions.items.len);
+        for (f.hub.sessions.items) |x| x.wait = null;
+    }
 }
