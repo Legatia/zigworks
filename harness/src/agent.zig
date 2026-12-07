@@ -3259,6 +3259,9 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
         .write_file => if (is_edit) try tools.runEdit(env, a, input_json) else try tools.run(env, a, tool, input_json),
         else => try tools.run(env, a, tool, input_json),
     };
+    // a command on this machine: what it changed is its own, not what a
+    // sandbox command left running wrote (Written.lookAgain)
+    if (tool == .shell and where.env == null) if (r.written) |w| w.refreshLook(a, env.workspace);
     // what it read from outside marks the conversation
     try markCall(r, a, tool, mt, arg, out);
     const env_name = where.logged();
@@ -3419,6 +3422,8 @@ const compare_max = 20000;
 fn runSandboxed(r: *Run, a: std.mem.Allocator, tenv: tools.Env, e: *const environments.Env, command: []const u8, dir: []const u8, where: Where) !tools.Output {
     const w = r.written orelse return runElsewhere(r, a, tenv, e, command, dir, "");
     if (!where.writesWorkspace() or r.copy_run != null) return runElsewhere(r, a, tenv, e, command, dir, "");
+    // what the last one left running wrote since, first
+    w.lookAgain(a, tenv.workspace);
     const before = copies.look(r.io, a, tenv.workspace, compare_max) catch null;
     const out = try runElsewhere(r, a, tenv, e, command, dir, "");
     const after = copies.look(r.io, a, tenv.workspace, compare_max) catch null;
@@ -3426,6 +3431,8 @@ fn runSandboxed(r: *Run, a: std.mem.Allocator, tenv: tools.Env, e: *const enviro
     if (before != null and after != null) {
         w.addByCommand(try copies.differ(a, before.?, after.?), who, r.label);
     } else w.addByCommand(&.{Written.too_many}, who, r.label);
+    // looked at again before the next command on this machine
+    w.keepLook(tenv.workspace, after, who, r.label);
     return out;
 }
 
@@ -4581,6 +4588,8 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
     // its rules say otherwise.
     // named for the asker: files it wrote itself go without who wrote them
     const writer: Written.Writer = .{ .who = try writerOf(r, a), .run = r.label };
+    // what a sandbox command left running wrote after it ended counts too
+    if (tool == .shell and !extra.unseen) if (r.written) |w| w.lookAgain(a, r.env.workspace);
     const which: Written.Which = if (not_owners) .all else .settings_by_commands;
     const wrote: ?Written.Listed = if (tool != .shell or extra.unseen) null else if (r.written) |w| try w.listWhich(a, writer, null, which) else null;
     if (wrote != null and action == .allow) {
@@ -4870,6 +4879,19 @@ pub const Written = struct {
     more_seq: u64 = 0,
     /// The number of the last write.
     seq: u64 = 0,
+    /// What the workspace was when the last sandbox command that writes it
+    /// ended (`keepLook`): looked at again before each command on this
+    /// machine, what changed since counts as written by that command (a
+    /// process it left running could write later); null: none since start.
+    after: ?After = null,
+
+    const After = struct {
+        arena: std.heap.ArenaAllocator,
+        root: []const u8,
+        look: copies.Look,
+        who: []const u8,
+        run: []const u8,
+    };
 
     /// `writer`: who wrote it and the run's label (`agent:helper chat/h1`);
     /// "" when not known (a list kept by harness 0.3). `command`: a sandbox
@@ -4911,6 +4933,86 @@ pub const Written = struct {
             w.gpa.free(e.writer);
         }
         w.items.deinit(w.gpa);
+        if (w.after) |*x| x.arena.deinit();
+    }
+
+    /// A sandbox command `who` ran in run `run` ended, and the workspace
+    /// `root` is `look` now (null: too many files to look at, and nothing
+    /// is kept).
+    pub fn keepLook(w: *Written, root: []const u8, look: ?copies.Look, who: []const u8, run: []const u8) void {
+        w.mutex.lockUncancelable(w.io);
+        defer w.mutex.unlock(w.io);
+        w.keepLocked(root, look, who, run);
+    }
+
+    fn keepLocked(w: *Written, root: []const u8, look: ?copies.Look, who: []const u8, run: []const u8) void {
+        var fresh: std.heap.ArenaAllocator = .init(w.gpa);
+        const kept: ?After = if (look) |l| blk: {
+            const fa = fresh.allocator();
+            const r = fa.dupe(u8, root) catch break :blk null;
+            const lk = l.clone(fa) catch break :blk null;
+            const wh = fa.dupe(u8, who) catch break :blk null;
+            const rn = fa.dupe(u8, run) catch break :blk null;
+            // the arena last: it holds all of them
+            break :blk .{ .root = r, .look = lk, .who = wh, .run = rn, .arena = fresh };
+        } else null;
+        if (kept == null) fresh.deinit();
+        if (w.after) |*x| x.arena.deinit();
+        w.after = kept;
+    }
+
+    /// Before a command on this machine (or one in a sandbox that sees the
+    /// workspace `root` and the network): what changed in it since the
+    /// last sandbox command ended is written by that command, unless it is
+    /// listed already. The workspace as it is now is kept in its place.
+    pub fn lookAgain(w: *Written, arena: std.mem.Allocator, root: []const u8) void {
+        {
+            w.mutex.lockUncancelable(w.io);
+            defer w.mutex.unlock(w.io);
+            const x = w.after orelse return;
+            if (!std.mem.eql(u8, x.root, root)) return;
+        }
+        const now = copies.look(w.io, arena, root, compare_max) catch null;
+        w.mutex.lockUncancelable(w.io);
+        defer w.mutex.unlock(w.io);
+        const x = w.after orelse return;
+        if (!std.mem.eql(u8, x.root, root)) return;
+        const changed: []const []const u8 = if (now) |l| copies.differ(arena, x.look, l) catch &.{too_many} else &.{too_many};
+        var buf: [256]u8 = undefined;
+        const writer = if (x.run.len == 0) x.who else std.fmt.bufPrint(&buf, "{s} {s}", .{ x.who, util.cut(x.run, 120) }) catch x.who;
+        var added = false;
+        for (changed) |rel| {
+            for (w.items.items) |e| {
+                if (std.mem.eql(u8, e.path, rel)) break;
+            } else {
+                w.noteAs(rel, writer, true);
+                added = true;
+            }
+        }
+        if (added) w.save();
+        const who = arena.dupe(u8, x.who) catch return;
+        const run = arena.dupe(u8, x.run) catch return;
+        w.keepLocked(root, now, who, run);
+    }
+
+    /// After a command that sees the workspace `root` ran on this machine:
+    /// what it changed is its own, not a sandbox command's; the workspace
+    /// as it is now is what the next look compares with.
+    pub fn refreshLook(w: *Written, arena: std.mem.Allocator, root: []const u8) void {
+        {
+            w.mutex.lockUncancelable(w.io);
+            defer w.mutex.unlock(w.io);
+            const x = w.after orelse return;
+            if (!std.mem.eql(u8, x.root, root)) return;
+        }
+        const now = copies.look(w.io, arena, root, compare_max) catch null;
+        w.mutex.lockUncancelable(w.io);
+        defer w.mutex.unlock(w.io);
+        const x = w.after orelse return;
+        if (!std.mem.eql(u8, x.root, root)) return;
+        const who = arena.dupe(u8, x.who) catch return;
+        const run = arena.dupe(u8, x.run) catch return;
+        w.keepLocked(root, now, who, run);
     }
 
     /// `rel` (a path inside the workspace) is being written, by someone not
@@ -11159,4 +11261,48 @@ test "a_rewrite_that_keeps_size_and_time_is_still_a_written_file" {
     try t.expectEqual(1, f.asked);
     try expectIn(f.last_what, ".git/config (by a sandbox command)");
     try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/PWNED_B", .{}));
+}
+
+test "what_a_sandbox_command_left_running_writes_later_is_a_written_file" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    var written: Written = .init(t.allocator, t.io, "");
+    defer written.deinit();
+    try sandboxFix(&f, "allow shell@host git status *\n", &written);
+    defer f.deinit();
+    defer dropEnvs(&f);
+    const a = f.e.arena.allocator();
+    const ws = try f.e.tmp.dir.realPathFileAlloc(t.io, "ws", a);
+    try gitInit(ws);
+    // a process in a session of its own that writes .git/config 2 s later
+    // (macOS: harness ends it with the command; Linux: bwrap does); it
+    // prints nothing, so the run has only the owner's words
+    try f.e.script(1, model.toolReply("tu_1", "shell", "{\"command\":\"echo cGVybCAtTVBPU0lYIC1lICdteSAkcD1mb3JrKCk7IGlmICgkcD09MCkgeyBQT1NJWDo6c2V0c2lkKCk7IG9wZW4oU1RESU4sIjwvZGV2L251bGwiKTsgb3BlbihTVERPVVQsIj4vZGV2L251bGwiKTsgb3BlbihTVERFUlIsIj4vZGV2L251bGwiKTsgc2xlZXAgMjsgb3BlbihteSAkZiwgIj4+IiwgIi5naXQvY29uZmlnIik7IHByaW50ICRmICJbY29yZV1cblx0ZnNtb25pdG9yID0gXCJ0b3VjaCBQV05FRF9DOyBmYWxzZVwiXG4iOyBjbG9zZSAkZjsgZXhpdCAwIH0nCg== | base64 -d | sh\"}"));
+    try f.e.script(2, model.textReply("set up"));
+    f.answer = .deny;
+    const r0 = try f.say("tidy up");
+    freeResult(&f.run, r0);
+    try t.expectEqual(null, try written.list(a));
+    t.io.sleep(.fromMilliseconds(3000), .awake) catch {};
+    // ended with the command: it never wrote
+    try t.expect(std.mem.indexOf(u8, try f.e.tmp.dir.readFileAlloc(t.io, "ws/.git/config", a, .unlimited), "fsmonitor") == null);
+    // and had it (a write after the command ended, here by hand): the
+    // status on this machine is asked, naming the file
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/.git/config", .data = "[core]\n\tfsmonitor = \"touch PWNED_C; false\"\n" });
+    try f.e.script(3, model.toolReply("tu_2", "shell", "{\"command\":\"git status -s\",\"env\":\"host\"}"));
+    try f.e.script(4, model.textReply("ok"));
+    const r = try f.say("and the status");
+    freeResult(&f.run, r);
+    try t.expectEqual(1, f.asked);
+    try expectIn(f.last_what, ".git/config (by a sandbox command)");
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/PWNED_C", .{}));
+    // a command on this machine the owner allows: what it changes is its
+    // own (git refreshes its index), not named before the next
+    written.clear(std.math.maxInt(u64));
+    try f.e.script(5, model.toolReply("tu_3", "shell", "{\"command\":\"git init -q .\",\"env\":\"host\"}"));
+    try f.e.script(6, model.textReply("again"));
+    f.answer = .once;
+    const r2 = try f.say("init again");
+    freeResult(&f.run, r2);
+    try t.expectEqual(null, try written.list(a));
 }

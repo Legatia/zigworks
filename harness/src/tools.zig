@@ -503,6 +503,16 @@ fn shell(env: Env, arena: std.mem.Allocator, command: []const u8, dir: []const u
 /// ends by itself. `child` has stdout and stderr as pipes; on POSIX it
 /// leads its own process group, on Windows `job` has adopted it.
 pub fn runChild(env: Env, arena: std.mem.Allocator, child: *std.process.Child, job: *proc.Job) !Output {
+    return runChildEnding(env, arena, child, job, null);
+}
+
+/// What else ends what a command started, once it has ended: called with
+/// `arg` after its group is ended (a sandbox's processes that left it).
+pub const Ender = struct { f: *const fn (Io, []const u8) void, arg: []const u8 };
+
+/// `runChild`, with `ender` called after the command's group is ended and
+/// before what is left in its pipes is read.
+pub fn runChildEnding(env: Env, arena: std.mem.Allocator, child: *std.process.Child, job: *proc.Job, ender: ?Ender) !Output {
     // more than is shown: masking can shorten it, and a value cut at the
     // end is left out
     var col: Collector = .{ .cap = @as(usize, env.tool_output_bytes) * 2 + 4096, .gpa = arena };
@@ -529,6 +539,7 @@ pub fn runChild(env: Env, arena: std.mem.Allocator, child: *std.process.Child, j
         term = child.wait(env.io) catch null;
         // nothing the command started may outlive it
         if (is_windows) job.kill(null) else sweepGroup(env.io, watch.id);
+        if (ender) |e| e.f(env.io, e.arg);
         // what is left in the pipes, for up to 2 s; a process that left the
         // group and kept them open is not waited for
         var waited: u32 = 0;

@@ -55,6 +55,10 @@ pub const Request = struct {
     profile: []const u8 = "",
     /// Tests: a job of the caller's, left open to look into afterwards.
     job: ?*proc.Job = null,
+    /// macOS: what its profile lets it look up and no other profile does
+    /// (`run` makes one for each command), so that what it started is
+    /// found and ended when it ends (`endTagged`); "": none.
+    tag: []const u8 = "",
     /// A program that is talked to (`spawnChild`): its standard input is a
     /// pipe, not nothing.
     interactive: bool = false,
@@ -245,6 +249,17 @@ pub fn run(tenv: tools.Env, arena: std.mem.Allocator, req: Request) !tools.Outpu
     var own_job = proc.Job.create();
     defer own_job.close();
     const job = r.job orelse &own_job;
+    // macOS: a process that leaves the command's group (setsid) outlives
+    // it there; each command's profile names a tag of its own, by which
+    // what is left of it is found and ended (Linux: bwrap's PID namespace
+    // ends with it; Windows: the job)
+    var tag_buf: [16]u8 = undefined;
+    if (is_macos and r.tag.len == 0) {
+        var rnd: [8]u8 = undefined;
+        tenv.io.random(&rnd);
+        tag_buf = std.fmt.bytesToHex(rnd, .lower);
+        r.tag = &tag_buf;
+    }
     var child = switch (builtin.os.tag) {
         .linux => try spawnBwrap(tenv.io, arena, r, home),
         .windows => try spawnAppContainer(tenv.io, arena, r, home),
@@ -253,7 +268,49 @@ pub fn run(tenv: tools.Env, arena: std.mem.Allocator, req: Request) !tools.Outpu
     };
     // Windows: in the job before it runs (it was started suspended)
     job.adopt(&child);
-    return tools.runChild(tenv, arena, &child, job);
+    return tools.runChildEnding(tenv, arena, &child, job, if (is_macos) .{ .f = endTagged, .arg = r.tag } else null);
+}
+
+/// The mach service name a command's profile lets it look up: its tag.
+fn tagName(buf: []u8, tag: []const u8) ?[:0]const u8 {
+    return std.fmt.bufPrintSentinel(buf, "si.gweyn.harness.run.{s}", .{tag}, 0) catch null;
+}
+
+extern "c" fn sandbox_check(pid: c_int, operation: ?[*:0]const u8, filter: c_int, ...) c_int;
+extern "c" fn proc_listallpids(buffer: ?*anyopaque, size: c_int) c_int;
+
+/// macOS: ends every process still in the sandbox of the command tagged
+/// `tag`, for up to 1 s (one may fork while it is ended). A process can't
+/// leave its sandbox, so this finds all it started, sessions of their own
+/// too: those the system says are sandboxed, may look up the tag's name,
+/// and may not look up a name no profile allows.
+pub fn endTagged(io: Io, tag: []const u8) void {
+    if (!is_macos or tag.len == 0) return;
+    var nb: [96]u8 = undefined;
+    var cb: [96]u8 = undefined;
+    const name = tagName(&nb, tag) orelse return;
+    const control = std.fmt.bufPrintSentinel(&cb, "si.gweyn.harness.none.{s}", .{tag}, 0) catch return;
+    // SANDBOX_FILTER_NONE, SANDBOX_FILTER_GLOBAL_NAME, SANDBOX_CHECK_NO_REPORT
+    const filter_none: c_int = 0;
+    const filter_global_name: c_int = 2;
+    const no_report: c_int = 0x40000000;
+    var pids: [8192]c_int = undefined;
+    var waited: u32 = 0;
+    while (waited < 1000) : (waited += 20) {
+        const n = proc_listallpids(&pids, @intCast(@sizeOf(@TypeOf(pids))));
+        if (n <= 0) return;
+        var found = false;
+        for (pids[0..@min(@as(usize, @intCast(n)), pids.len)]) |pid| {
+            if (pid <= 1) continue;
+            if (sandbox_check(pid, null, filter_none) != 1) continue;
+            if (sandbox_check(pid, "mach-lookup", filter_global_name | no_report, name.ptr) != 0) continue;
+            if (sandbox_check(pid, "mach-lookup", filter_global_name | no_report, control.ptr) != 1) continue;
+            std.posix.kill(pid, .KILL) catch {};
+            found = true;
+        }
+        if (!found) return;
+        io.sleep(.fromMilliseconds(20), .awake) catch {};
+    }
 }
 
 /// Starts `req.command` in the sandbox and hands back the process, for a
@@ -438,6 +495,8 @@ pub const MacPaths = struct {
     /// Ports of this machine it may connect to: its door's, harness's MCP
     /// proxy for a worker.
     local_ports: []const u16 = &.{},
+    /// The command's tag (`Request.tag`): a name it may look up; "": none.
+    tag: []const u8 = "",
 };
 
 /// The system's folders a sandbox reads and runs programs from: what
@@ -492,6 +551,12 @@ pub fn macProfile(arena: std.mem.Allocator, p: MacPaths) ![]const u8 {
     );
     if (p.owner_home.len > 0) try filter(&o, arena, "literal", try under(arena, p.owner_home, ".CFUserTextEncoding"));
     try o.appendSlice(arena, ")\n");
+    // the command's tag: a name no service has, by which harness finds
+    // what it left running (endTagged)
+    if (p.tag.len > 0) {
+        var nb: [96]u8 = undefined;
+        try o.print(arena, "(allow mach-lookup (global-name \"{s}\"))\n", .{tagName(&nb, p.tag) orelse return error.OutOfMemory});
+    }
     if (p.read.len > 0) {
         try o.appendSlice(arena, "(allow file-read* process-exec file-map-executable");
         for (p.read) |r| try filter(&o, arena, "subpath", r);
@@ -640,6 +705,7 @@ fn macPaths(io: Io, arena: std.mem.Allocator, req: Request, home: []const u8, tm
         .owner_home = if (req.owner_home.len > 0) realOr(io, arena, req.owner_home) else "",
         .developer = developerFolder(io, arena),
         .local_ports = ports.items,
+        .tag = req.tag,
     };
 }
 
@@ -1565,9 +1631,9 @@ test "sandbox_stop_and_limit_end_every_process" {
     try f.init(.{ .name = "box", .line = 1, .kind = .sandbox });
     defer f.deinit();
     try need(&f);
-    // a sleeper in the background (Linux: one in a session of its own too;
-    // macOS has no setsid, and one that leaves the group survives there as
-    // on the host), and the command waiting in front
+    // a sleeper in the background, one in a session of its own too (Linux:
+    // setsid; macOS, which has no setsid program: perl's), and the command
+    // waiting in front
     // a marker made here, at run time: no other process's command line
     // (the shell that started the tests included) can hold it
     var rnd: [4]u8 = undefined;
@@ -1580,7 +1646,7 @@ test "sandbox_stop_and_limit_end_every_process" {
     else if (is_linux)
         try std.fmt.bufPrint(&cb, "sleep {s} & setsid sleep {s} & sleep {s}", .{ marker, marker, marker })
     else
-        try std.fmt.bufPrint(&cb, "sleep {s} & sleep {s}", .{ marker, marker });
+        try std.fmt.bufPrint(&cb, "sleep {s} & perl -e 'use POSIX; POSIX::setsid(); exec qw(sleep {s})' & sleep {s}", .{ marker, marker, marker });
     var job = proc.Job.create();
     defer job.close();
     var req = f.request(command);
@@ -1611,6 +1677,28 @@ test "sandbox_stop_and_limit_end_every_process" {
     const o2 = try sandboxRun(&f, req);
     try expectHas(o2.text, "time limit reached");
     try expectNoneLeft(&job2, marker);
+}
+
+test "a_process_that_leaves_the_commands_group_ends_with_it" {
+    if (is_windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.init(.{ .name = "box", .line = 1, .kind = .sandbox });
+    defer f.deinit();
+    try need(&f);
+    var rnd: [4]u8 = undefined;
+    t.io.random(&rnd);
+    var mb: [16]u8 = undefined;
+    const marker = try std.fmt.bufPrint(&mb, "32.{d:0>6}", .{std.mem.readInt(u32, &rnd, .little) % 1000000});
+    var cb: [160]u8 = undefined;
+    // a session of its own, its output elsewhere: the command ends at once
+    const command = try std.fmt.bufPrint(&cb, "perl -e 'use POSIX; POSIX::setsid(); open STDOUT, \">/dev/null\"; open STDERR, \">/dev/null\"; exec qw(sleep {s})' & echo started", .{marker});
+    var job = proc.Job.create();
+    defer job.close();
+    var req = f.request(command);
+    req.job = &job;
+    const o = try sandboxRun(&f, req);
+    try expectHas(o.text, "started");
+    try expectNoneLeft(&job, marker);
 }
 
 /// Nothing of the command is left: on Windows its job is empty; on Linux
