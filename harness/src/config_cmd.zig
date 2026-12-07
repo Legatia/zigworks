@@ -577,7 +577,7 @@ test "a_route_of_before_is_written_into_model_once_and_kept_as_comments" {
     const x = arena_state.allocator();
     const old = "[model]\nmodel = claude-sonnet\n\n[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\nauth = none\n\n[route]\nplace = local:llama3.1:8b own\nunattended = own ; at night too\nhide = Jan Kowalski\n";
     const got = (try carryRoute(x, old, "2026-12-07")).?.done;
-    const want = "[model]\nmodel = claude-sonnet\nprivate_model = local:llama3.1:8b\nprivate_for = private, unattended\nhide = Jan Kowalski\n\n[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\nauth = none\n\n; [route] was carried over on 2026-12-07: its own place is [model] private_model, the runs it kept there are\n; [model] private_for, its hidden values [model] hide. harness no longer reads it; it is kept here as comments.\n; [route]\n; place = local:llama3.1:8b own\n; unattended = own ; at night too\n; hide = Jan Kowalski\n";
+    const want = "[model]\nmodel = claude-sonnet\nprivate_model = local:llama3.1:8b\nprivate_for = private, unattended, members, rooms, owner, outside\nhide = Jan Kowalski\n\n[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\nauth = none\n\n; [route] was carried over on 2026-12-07: its own place is [model] private_model, the runs it kept there are\n; [model] private_for, its hidden values [model] hide. harness no longer reads it; it is kept here as comments.\n; [route]\n; place = local:llama3.1:8b own\n; unattended = own ; at night too\n; hide = Jan Kowalski\n";
     try t.expectEqualStrings(want, got.text);
     // it reads as [route] did, and says nothing is unused
     const c = try config.parse(x, got.text);

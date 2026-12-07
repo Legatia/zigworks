@@ -21490,9 +21490,12 @@ fn routeLine(a: std.mem.Allocator, d: config_cmd.RouteCarried) ![]const u8 {
         if (d.private_for.rooms) try kinds.append(a, "speech in rooms");
         if (d.private_for.owner) try kinds.append(a, "your own runs");
         if (d.private_for.outside) try kinds.append(a, "turns after outside text was read");
+        // its places were tried in the order written: an own place first
+        // took every run no rule sent elsewhere
+        if (d.carry.own_first) try out.appendSlice(a, " Its places were tried in the order written, the own place first, so every run no rule sent to a hosted place went there.");
         try out.print(a, " These go to {s} and no other model: ", .{model_now});
         for (kinds.items, 0..) |k, i| try out.print(a, "{s}{s}", .{ if (i == 0) "" else if (i + 1 == kinds.items.len) " and " else ", ", k });
-        try out.appendSlice(a, ".");
+        try out.appendSlice(a, "; if it fails, the turn ends there.");
     }
     if (d.carry.hide.len > 0) try out.print(a, " The {d} value{s} it hid {s} [model] hide now, kept from every other model.", .{ d.carry.hide.len, if (d.carry.hide.len == 1) "" else "s", if (d.carry.hide.len == 1) "is" else "are" });
     if (d.carry.hide_people) try out.appendSlice(a, " hide_people = on is under [model] now.");
@@ -25542,15 +25545,17 @@ test "a_route_of_before_is_carried_over_once_and_its_runs_stay_on_the_own_place"
     defer f.deinit();
     const a = f.e.arena.allocator();
     const url = try f.e.url();
-    // what a harness of before wrote: an own place, routines kept on it,
-    // a name hidden from the hosted one
-    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.fmt.allocPrint(a, "[model]\nurl = {s}\n[search]\nurl = {s}\n[provider local]\napi = openai\nurl = {s}/v1\nauth = none\n[route]\nplace = local:gpt-private own\nplace = omnigate:claude-sonnet hosted\nunattended = own\nhide = Jan Kowalski\n", .{ url, url, url }) });
+    // what a harness of before wrote: an own place first, routines kept
+    // on it, the owner's runs on the hosted one, a name hidden from that
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.fmt.allocPrint(a, "[model]\nurl = {s}\n[search]\nurl = {s}\n[provider local]\napi = openai\nurl = {s}/v1\nauth = none\n[route]\nplace = local:gpt-private own\nplace = omnigate:claude-sonnet hosted\nunattended = own\nowner = hosted\nhide = Jan Kowalski\n", .{ url, url, url }) });
     try expectHas(try f.core.reload(), "Settings reloaded.");
     const text = fileText(&f, f.core.paths.config);
-    try expectHas(text, "private_model = local:gpt-private\nprivate_for = private, unattended\nhide = Jan Kowalski\n");
+    // the own place came first: members, rooms and outside text (left on
+    // `listed`) went to it first, and go there now; the owner's did not
+    try expectHas(text, "private_model = local:gpt-private\nprivate_for = private, unattended, members, rooms, outside\nhide = Jan Kowalski\n");
     try expectHas(text, "\n; [route]\n; place = local:gpt-private own\n");
     try t.expectEqual(0, f.core.cfg.unused.len);
-    try f.rec.waitIn("main", "config.ini's [route] is no longer read as such: it is carried over to [model]. Its own place local:gpt-private is private_model now. These go to local:gpt-private and no other model: private conversations and schedules, triggers and workflows. The 1 value it hid is [model] hide now, kept from every other model. The old lines are kept in config.ini as comments.");
+    try f.rec.waitIn("main", "config.ini's [route] is no longer read as such: it is carried over to [model]. Its own place local:gpt-private is private_model now. Its places were tried in the order written, the own place first, so every run no rule sent to a hosted place went there. These go to local:gpt-private and no other model: private conversations, schedules, triggers and workflows, members' messages, speech in rooms and turns after outside text was read; if it fails, the turn ends there. The 1 value it hid is [model] hide now, kept from every other model. The old lines are kept in config.ini as comments.");
     // a schedule's run: on the own place
     try f.e.script(1, model.oaTextReply("Nothing moved."));
     _ = try f.core.runTask(f.core.tasks[0]);

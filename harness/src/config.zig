@@ -515,6 +515,9 @@ fn hideOk(v: []const u8) bool {
 pub const RouteCarry = struct {
     /// The first `place = PROVIDER:MODEL own`; "": none.
     own: []const u8 = "",
+    /// The first place written was an own one: the runs no rule sent
+    /// elsewhere went to it first (and are in `private_for`).
+    own_first: bool = false,
     private_for: PrivateFor = .{},
     hide: []const []const u8 = &.{},
     hide_people: bool = false,
@@ -531,32 +534,46 @@ pub fn routeCarry(arena: std.mem.Allocator, text: []const u8) !RouteCarry {
     return routeCarryOf(arena, all);
 }
 
+/// A `[route]` rule's key and the `private_for` word for the same runs:
+/// every kind of run a rule could pick places for has one.
+const route_kinds = [_][2][]const u8{ .{ "unattended", "unattended" }, .{ "member", "members" }, .{ "room", "rooms" }, .{ "owner", "owner" }, .{ "outside", "outside" } };
+
 fn routeCarryOf(arena: std.mem.Allocator, all: []const Line) !RouteCarry {
     var r: RouteCarry = .{};
     var hide: std.ArrayList([]const u8) = .empty;
-    var rules: PrivateFor = .{};
+    // each kind's value: `listed` (the default) is the places in the order
+    // written, `own` own places only, `hosted` hosted ones first
+    var picks: [route_kinds.len][]const u8 = @splat("listed");
+    // the kind of the first place written: with an own place first, every
+    // run on `listed` went to it first
+    var first_own: ?bool = null;
     for (all) |l| {
         if (!std.mem.eql(u8, l.section, "route")) continue;
         if (std.mem.eql(u8, l.key, "place")) {
             var it = std.mem.tokenizeAny(u8, l.value, " \t");
             const value = it.next() orelse continue;
             const kind = it.next() orelse continue;
+            if (first_own == null) first_own = std.mem.eql(u8, kind, "own");
             if (std.mem.eql(u8, kind, "own") and r.own.len == 0) r.own = value;
         } else if (std.mem.eql(u8, l.key, "hide")) {
             for (try hideValues(arena, l.value)) |v| if (v.len >= min_hide) try hide.append(arena, v);
         } else if (std.mem.eql(u8, l.key, "hide_people")) {
             r.hide_people = parseBool(l.value) orelse false;
         } else {
-            const own = std.mem.eql(u8, l.value, "own");
-            const names = [_][2][]const u8{ .{ "unattended", "unattended" }, .{ "member", "members" }, .{ "room", "rooms" }, .{ "owner", "owner" }, .{ "outside", "outside" } };
-            inline for (names) |n| if (std.mem.eql(u8, l.key, n[0])) {
-                @field(rules, n[1]) = own;
+            for (route_kinds, 0..) |n, i| if (std.mem.eql(u8, l.key, n[0])) {
+                picks[i] = l.value;
             };
         }
     }
     // private conversations went to an own place when one was listed; the
-    // rules sent runs only to own places that were there
+    // rules sent runs to own places that were there: `own` always, `listed`
+    // when an own place came first
+    var rules: PrivateFor = .{};
+    inline for (route_kinds, 0..) |n, i| {
+        @field(rules, n[1]) = std.mem.eql(u8, picks[i], "own") or (std.mem.eql(u8, picks[i], "listed") and first_own == true);
+    }
     if (r.own.len > 0) r.private_for = rules;
+    r.own_first = first_own == true;
     r.hide = hide.items[0..@min(hide.items.len, max_hide)];
     return r;
 }
@@ -2038,6 +2055,14 @@ test "a_route_of_before_is_read_as_private_model_private_for_and_hide" {
     try t.expectEqualStrings("", hosted.model.private_model);
     try t.expect(!hosted.model.private_for.any());
     try t.expectEqualStrings("Jan Kowalski", hosted.model.hide);
+    // an own place first: every rule left on `listed` (the default) went
+    // to it first, so those runs are private_for too; `hosted` is not
+    const own_first = try parse(a, "[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\nauth = none\n[route]\nplace = local:llama3.1:8b own\nplace = omnigate:claude-sonnet hosted\nroom = hosted\n");
+    try t.expectEqualStrings("local:llama3.1:8b", own_first.model.private_model);
+    const pf = own_first.model.private_for;
+    try t.expect(pf.owner and pf.unattended and pf.members and pf.outside and !pf.rooms);
+    // every kind a rule could name has a private_for word
+    inline for (route_kinds) |n| try t.expect(@hasField(PrivateFor, n[1]));
     // as config.ini writes it now
     const now = try parse(a, "[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\nauth = none\n[model]\nprivate_model = local:x\nprivate_for = private, unattended, outside\nhide = Jan Kowalski\nhide_people = on\n");
     try t.expect(now.model.private_for.unattended and now.model.private_for.outside and !now.model.private_for.members);
