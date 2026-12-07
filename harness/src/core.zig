@@ -1337,10 +1337,12 @@ pub const Core = struct {
         c.notices_waiting = .init(true);
         c.notices_busy = .init(false);
         c.notices_retry_s = .init(0);
+        // set again below; read by a notice from here on
+        c.chan = null;
+        c.pending_warning = null;
         // briefs.ini and tasks.ini of before: into triggers.ini, once
         const old_moved = try migrateOld(io, sa, c.paths);
         c.migrated = old_moved.said;
-        if (c.migrated.len > 0) c.notice(upgrade_by, "triggers", c.migrated, false);
         try c.loadSettings(sa, c.secret_list);
         c.masks = .init(gpa, io);
         errdefer c.masks.deinit();
@@ -1366,8 +1368,19 @@ pub const Core = struct {
         // without it private lines keep only sizes
         c.log.useKey(io, try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "log-key" })) catch {};
         c.history_src = .{ .log_path = c.paths.log, .ctx = c, .shared = sharedConversation };
+        // the start's notices, once the log is open (each kept until it
+        // reaches main): the move of briefs.ini and tasks.ini above
+        if (c.migrated.len > 0) c.notice(upgrade_by, "triggers", c.migrated, false);
         c.mem = try memory.Store.load(gpa, io, c.paths.memory);
         errdefer c.mem.deinit();
+        // memory items of before, in the new form: where the old files are
+        // and which were pinned (their text kept out of the log)
+        const mem_line = c.mem.movedNote(sa) catch "";
+        if (mem_line.len > 0) {
+            c.log.write(.memory, false, .{ .event = "items moved to the new form", .items = c.mem.moved, .pinned = c.mem.was_pinned.items.len }) catch {};
+            c.noteMigrated(sa, mem_line);
+            c.notice(upgrade_by, "memory", mem_line, true);
+        }
         c.mem.secrets = c.secret_list;
         c.no_mem = .{ .gpa = gpa, .io = io, .dir = &.{} };
         // values added later (a sign-up password, a secret found on
@@ -1516,7 +1529,6 @@ pub const Core = struct {
         c.here_taken = false;
         c.docs_srv = null;
         c.told_settings_changed = false;
-        c.pending_warning = null;
         c.exe_dir = "";
         c.setup_mutex = .init;
         c.signin_thread = null;
