@@ -197,8 +197,14 @@ pub fn look(io: Io, arena: std.mem.Allocator, root: []const u8, max: usize) !Loo
 /// both looks hashed it) content, a link by its target, one turned into
 /// the other; and each folder either look left out (`notCompared`).
 pub fn differ(arena: std.mem.Allocator, before: Look, after: Look) ![]const []const u8 {
+    return differWith(arena, before, after, true);
+}
+
+/// `differ`; without `left_out`, the folders either look left out are not
+/// named (a look again, whose own command named them already).
+pub fn differWith(arena: std.mem.Allocator, before: Look, after: Look, left_out: bool) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
-    for ([_][]const []const u8{ before.skipped, after.skipped }) |list| for (list) |folder| {
+    if (left_out) for ([_][]const []const u8{ before.skipped, after.skipped }) |list| for (list) |folder| {
         const name = try notCompared(arena, folder);
         for (out.items) |o| {
             if (std.mem.eql(u8, o, name)) break;
@@ -1017,6 +1023,10 @@ test "past_the_most_files_generated_folders_are_left_out_and_count_as_changed" {
     try t.expectEqual(2, changed.len);
     try t.expectEqualStrings("node_modules/* (not compared: too many files)", changed[0]);
     try t.expectEqualStrings("build", changed[1]);
+    // a look again names only what it compared
+    const again = try differWith(f.a, before, try look(t.io, f.a, f.ws, 5), false);
+    try t.expectEqual(1, again.len);
+    try t.expectEqualStrings("build", again[0]);
     // still too many without them: too many
     for (0..6) |i| try f.put(try std.fmt.allocPrint(f.a, "ws/notes/n{d}.md", .{i}), "x");
     try t.expectError(error.TooMany, look(t.io, f.a, f.ws, 5));

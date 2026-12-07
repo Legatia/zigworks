@@ -4998,7 +4998,10 @@ pub const Written = struct {
         defer w.mutex.unlock(w.io);
         const x = w.after orelse return;
         if (!std.mem.eql(u8, x.root, root)) return;
-        const changed: []const []const u8 = if (now) |l| copies.differ(arena, x.look, l) catch &.{too_many} else &.{too_many};
+        // the folders a look leaves out, and a workspace too large to look
+        // at, were named by the command itself: not again before each
+        // command (what it left running was ended with it)
+        const changed: []const []const u8 = if (now) |l| copies.differWith(arena, x.look, l, false) catch &.{too_many} else &.{};
         var buf: [256]u8 = undefined;
         const writer = if (x.run.len == 0) x.who else std.fmt.bufPrint(&buf, "{s} {s}", .{ x.who, util.cut(x.run, 120) }) catch x.who;
         var added = false;
