@@ -166,5 +166,8 @@ version on this folder, stop harness, copy the folder, then edit the copy:
 - `memory/`, `rules`, `state/people/`: `ID.md.migrated`,
   `rules.migrated` and `NAME.txt.migrated` are the files as they were;
   rename them back for pins, mention counts and people's notes.
+- `state/written` needs no edit: an older version reads a file marked
+  `outside` (or `command outside`) as one the agent wrote, named before
+  a command only after outside text.
 
 When you start the new version again, it moves them again.

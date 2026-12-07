@@ -142,16 +142,30 @@ private_for = private, unattended, members   ; default: private
 ```
 
 `unattended` is the runs of schedules, triggers, workflows and harness's
-own jobs (and the writing of briefs), `members` household members'
-messages, `rooms` speech in a room of the house, `owner` every run you
-start, `outside` the rest of a turn from its first step after outside text
-(a page, a mail, a file from elsewhere) is in what the model reads.
-Private conversations always go there. A `private_for` without
+own jobs (and the writing of briefs, a trigger's `check` and the trips'
+reading of travel mail), `members` household members' messages, `rooms`
+speech in a room of the house, `owner` every run you start, `outside` the
+rest of a turn from its first step after outside text (a page, a mail, a
+file from elsewhere) or any text you did not type (a file read, a
+command's output, a household list) is in what the model reads; a
+helper that reads such text moves on its own. Private conversations
+always go there. A summary of turns the private model answered is made
+by it too, never by `memory_model`; if `private_model` is cleared later,
+those turns are left out of the summary. A `private_for` without
 `private_model` is refused when the file is read.
+
+A job given to an outside worker program (`[worker NAME]`: Claude Code,
+Codex, Gemini CLI …) is not routed: the program calls its own models with
+its own settings, and neither `private_model` nor `hide` reaches it.
 
 **Values kept from the other models.** `hide` lists values (names,
 addresses) that are replaced by `[hidden-1]`, `[hidden-2]` … in every call
-to a model other than `private_model`, and put back in its answer;
+to a model other than `private_model`, and put back in the answer you
+read and in what goes to you or is asked of you every time (`send`,
+`ask_owner`, a server's `mail_send`). A command, a search, a page, a file
+or another server's tool gets the label as it is, so the model can't
+change the value into another form and read it back (`echo [hidden-1] |
+rev`);
 `hide_people = on` does the same with the people file's names, mail
 addresses and phone numbers (`[name-N]`, `[mail-N]`, `[phone-N]`):
 
@@ -182,7 +196,10 @@ model is carried over at the first start (or `/reload`) that finds an old
 
 - its first `own` place becomes `private_model` (unless one is set);
 - each rule set to `own` (`unattended`, `member`, `room`, `owner`,
-  `outside`) becomes a word of `private_for`;
+  `outside`) becomes a word of `private_for`; when the first place
+  written was `own`, so does each rule left on `listed` (the default:
+  the places in order, so those runs went to the own place first). A rule
+  set to `hosted` does not;
 - its `hide` values become `[model] hide`, and `hide_people` moves to
   `[model]`.
 

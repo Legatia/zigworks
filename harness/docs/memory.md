@@ -9,8 +9,9 @@ when it is written, said again (a repeat is not saved twice) or found by
 
 Items are written by you (`/remember TEXT`) and by the agent
 (`remember`; you get one line: "Saved to memory: … (/forget ID)"). After
-a run has read outside text, `remember` is asked, and refused when nobody
-watches (Prompt injection). Commands: `/memory` (touched last first, and
+a run has read outside text, or any text you did not type (a file, a
+command's output, a household list, a job's report), `remember` is
+asked, and refused when nobody watches (Prompt injection). Commands: `/memory` (touched last first, and
 which are left out), `/forget ID`, `harness memory [list|forget ID]`,
 `/private on|off` (on: nothing is written to memory, and the log keeps
 only sizes and hashes keyed with `state/log-key`; `[model]
@@ -34,7 +35,10 @@ to `[memory] max_bytes`.
 **From before.** Item files with `mentions:`, `pinned:` and `terms:`
 lines are read at start and written again in the new form, their text
 whole: the last mention becomes `touched`, and a pinned item counts as
-touched then, so it stays in the prompt. Gone: the ranking by mentions,
+touched then, so it stays in the prompt. The old file is kept beside it
+as `memory/ID.md.migrated` until the item is forgotten (`/forget ID`
+removes both). You are told once, in main, which items were pinned and
+what they say; a command's start prints only their count and ids. Gone: the ranking by mentions,
 pinning, `/memory auto`, the memory writer of quiet conversations, the
 keeper (`memory_ask`) and the summaries by day, week and month. Their
 settings (`[memory] auto`, `top_size`, `summaries`, `summary_model`,

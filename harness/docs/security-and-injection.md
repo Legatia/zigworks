@@ -16,16 +16,23 @@ What holds:
   agent wrote files; a read of another MCP server than the one that
   answered asks, unless it is your own (`own = yes`). A page read asks
   too once the run has read any text you did not type, marked or not: a
-  file, a command's output, a household list, an MCP server's result
-  unless the server is your own.
-- In a marked conversation, and in a run nobody watches, a command the
-  sandbox runs unasked works in a copy of the workspace, and what it
-  changes is not kept: a page can't have it plant a `.git/config`, a hook
-  or a Makefile that a command on this machine then runs. Keeping the
-  changes is asked. The files a sandbox command changes in the workspace
-  itself (one a rule allows, or before any outside text) count as files
-  the agent wrote, and one programs read as settings (`.git/config`,
-  `.envrc`) makes the next command on this machine ask in any run.
+  file, a command's output, a household list, a job's report, a workflow
+  instance shown, an MCP server's result unless the server is your own.
+- Once a run has read outside text or any text you did not type, a
+  command the sandbox runs unasked works in a copy of the workspace, and
+  what it changes is not kept: a page can't have it plant a
+  `.git/config`, a hook, a Makefile or a bare repository that a command
+  on this machine then runs. Keeping the changes is asked (refused when
+  nobody watches). A run nobody watches is treated like yours until it
+  reads such text. The files a sandbox command changes in the workspace
+  itself (one a rule allows, one you let keep its changes, or one before
+  any such text) count as files the agent wrote: compared by size,
+  times, inode and, for settings files, content, and looked at again
+  before each command on this machine. After such text every file
+  written is named before a command on this machine that a rule allows,
+  in that run and later ones; otherwise one programs read as settings
+  (`.git/config`, `.envrc`) makes the next command on this machine ask
+  in any run. What a sandbox command leaves running ends with it.
 - A run nobody watches (a schedule, a trigger, a workflow) can't wait for
   an answer: whatever would be asked is refused, and you get a skipped
   item.
@@ -44,17 +51,23 @@ What holds:
   clears it. A workflow keeps its own in its state. Shell output,
   workspace files, MCP tool descriptions, the home and car servers
   (`[home]`, `[car]`) and household messages don't mark; reading them
-  still makes a page read ask (kept the same way as the mark).
+  sets a flag that is never named but is kept the same way as the mark:
+  after it a page read asks, a sandbox command runs in a copy, memory
+  and notes ask (below), Always is offered for no page and no file
+  outside the workspace, and `private_for = outside` moves the turn to
+  the private model.
 - In a marked conversation every question, one-tap item and gate line
   names up to three sources: "This run read outside text first: page
   blog.example, mail from x@y.example." in the question,
   `"outside":["page blog.example", …]` (and `"outside_more":N`) in the
   log, never the text itself.
-- In a marked conversation `remember` and `people note` are asked, showing
-  the whole memory, or the name, field and value; never for 24 hours.
-  Unattended they are refused ("outside text, unattended") and kept as
-  skipped items. Your own lines decide: `allow remember *` lifts it, a
-  `deny` still refuses.
+- After outside text or any text you did not type, `remember`, `people
+  note`, household changes, a case's `start` and `note`, and a job's
+  `tell` and `answer` are asked, showing the whole memory, or the name,
+  field and value; never for 24 hours. Unattended they are refused
+  ("outside text, unattended", or "text the owner did not type,
+  unattended") and kept as skipped items. Your own lines decide: `allow
+  remember *` lifts it, a `deny` still refuses.
 - A fact from outside reaches memory only through an asked `remember`.
   `history` shows a forwarded message or a
   mail's outside parts as such, never as your words, and a run that
@@ -97,10 +110,17 @@ What the gate can't hold:
   marked conversations too. Always adds its line in the section of the
   definition that asked, and a day's grant covers that definition alone.
 - A command in the sandbox runs unasked: it reaches no other machine and
-  none of your secrets. Before any outside text, or when a rule allows
-  it, it can change the workspace (Undo takes that back).
+  none of your secrets. Before any text you did not type, or when a rule
+  allows it, it can change the workspace (Undo takes that back).
 - A file an earlier run saved from a page carries no mark when a later run
-  reads it: only page reads ask after it.
+  reads it: it sets the unmarked flag, and the checks above that follow
+  it hold, but the questions don't name a source.
+- `[model] hide` keeps values from hosted models as labels
+  (`[hidden-1]`). The values go back in the reply you read and in `send`,
+  `ask_owner` and `mail_send` (asked or shown to you); a command, a
+  search, a page, a file or another server's tool gets the label, so the
+  model can't turn the value into something else and read it back. The
+  model can still write a label where you will read the value.
 - Workspace writes are allowed; Undo takes them back.
 
 ## Your own settings: `harness audit`

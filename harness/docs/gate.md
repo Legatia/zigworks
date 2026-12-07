@@ -20,12 +20,20 @@ Every tool call is decided in one place, in this order:
      own runs' commands run by default when a sandbox can run here, and
      routines' always; see Environments); on this machine (`host`), in a
      sandbox with the network on, or on a remote, it asks. Once the run
-     has read outside text, and in a run nobody watches, such a command
-     runs in a copy of the workspace made for it: what it changes is not
-     kept, and when it changed files its output ends with a line that
-     says so. The agent can run it again with `keep: true`: then you are
-     asked, and if you allow it, it runs in the workspace. A command a
-     rule or a grant allows runs in the workspace as before.
+     has read outside text, or any text you did not type (a file with
+     `read_file`, a command's output, a household list, a job's report, a
+     workflow instance shown), such a command runs in a copy of the
+     workspace made for it: what it changes is not kept, and when it
+     changed files its output ends with a line that says so. The agent
+     can run it again with `keep: true`: then you are asked, and if you
+     allow it, it runs in the workspace (a run nobody watches can't ask,
+     so it is refused). A run nobody watches starts with your words (a
+     schedule's task) and is treated like yours until it reads such
+     text. A command a rule or a grant allows runs in the workspace as
+     before. A command that prints nothing gives the agent nothing to
+     read. What a sandbox command leaves running ends with it (Linux: its
+     PID namespace; macOS: harness finds and ends every process still in
+     that command's sandbox, sessions of their own too; Windows: its job).
    - `fetch` and `browse` read unasked. Once the run has read outside
      text, or any text you did not type (a file with `read_file`, a
      command's output, a household list, an MCP server's result unless
@@ -47,8 +55,10 @@ Every tool call is decided in one place, in this order:
      calls pass the gate like any other).
    - `agent_save`, `trigger` `add` and `workflow` `save` are asked every
      time; `trigger` `rm`, `workflow` `start` and `workflow` `stop` ask.
-     Once a run has read outside text, `remember` and `people note` ask
-     too (see Prompt injection).
+     Once a run has read outside text or any text you did not type,
+     `remember`, `people note`, household changes, a case's `start` and
+     `note`, and a job's `tell` and `answer` ask too, with no Allow 24 h
+     (see Prompt injection).
 
 The agent's file tools: `read_file` (`offset`, the line to start at, and
 `limit`, how many lines; a file longer than `tool_output_bytes` comes back
@@ -114,23 +124,35 @@ covers every environment. `host` is the workspace on this machine and
 `allow shell@host make*` allows `make` on this machine only. Other tools
 take no `@`.
 
-In a run that has read outside text, after the agent writes a file in
-the workspace, a shell command that a rule or a grant allows is asked
-first, naming the files written since you last allowed a command (a page
-could have had it write a `pkg.py` or `Makefile` that changes what a
-command runs), until you allow one; a scheduled run that read outside
-text skips it. A run with no outside text in it runs its commands as its
-rules say. Each file written by another definition or run than the one
-asking says who wrote it: `notes/a.md (agent:helper, chat/h1)`. The files
-a command in a sandbox changes in the workspace count as written too
-(`.git/config (by a sandbox command)`; harness compares the workspace
-before and after, up to 20000 files, and past that names the change
-without its files). One whose name has a part starting with "."
+In a run that has read outside text or any text you did not type, after
+the agent writes a file in the workspace, a shell command that a rule or
+a grant allows is asked first, naming every file written since you last
+allowed a command (a page could have had it write a `pkg.py`, a
+`Makefile` or a bare repository's `sub/config` that changes what a
+command runs), until you allow one; a scheduled run skips it. A file
+written by a run that had read such text is named so in every later run
+too, until you allow a command. Otherwise a run with only your words in
+it runs its commands as its rules say. Each file written by another
+definition or run than the one asking says who wrote it: `notes/a.md
+(agent:helper, chat/h1)`. The files a command in a sandbox changes in
+the workspace count as written too (`.git/config (by a sandbox
+command)`): harness compares the workspace before and after by each
+file's size, times and inode, and the content of files under a dot
+folder, with a dot name or named as build or repository settings
+(`Makefile`, `package.json`, `config`, `HEAD`, a hook), so `touch -r`
+can't hide a rewrite. It looks again before each command on this
+machine, so what such a command left running wrote later counts too. Up
+to 20000 files are compared; past that `node_modules`, `.zig-cache`,
+`zig-out`, `target`, `.venv`, `__pycache__`, `dist` and `build` folders
+are left out and named as changed (`node_modules/* (not compared: too
+many files)`), and if it is still too many the change is named without
+its files, which asks. One whose name has a part starting with "."
 (`.git/config`, a hook, `.npmrc`, `.envrc`) makes the next command on
 this machine or in a sandbox with the network ask in any run, as
 `write_file` asks for such a file. The list is kept in `state/written`
-(a path, who and the run a line, and `command` for a sandbox command's;
-one from harness 0.3 lists its files as `(who unknown)`).
+(a path, who and the run a line, then `command` for a sandbox command's
+and `outside` for one a run wrote after text you did not type; one from
+harness 0.3 lists its files as `(who unknown)`).
 
 File rules and grants see the path inside the workspace: `./notes/a`,
 `x/../notes/a`, its absolute path or a symlink to it count as `notes/a`,
@@ -143,9 +165,9 @@ A `*` in a `shell` allow line never stands for what joins or redirects
 commands (`;`, `&`, `|`, a backquote, `$`, `<`, `>`, a line break):
 `allow shell git status *` covers `git status -s`, not `git status; rm
 -rf ~`. Nor does it stand for an option that makes `git` run or write
-more than its words say (`-c`, `-C`, `--config`, `--exec-path`,
-`--git-dir`, `--work-tree`, `--output`, `--no-index`, `--ext-diff`,
-`--textconv`), for `wc`'s and `du`'s `--files0-from`, or, after those
+more than its words say or read a file named anywhere (`-c`, `-C`,
+`-O`, `--config`, `--exec-path`, `--git-dir`, `--work-tree`, `--output`,
+`--no-index`, `--ext-diff`, `--textconv`), for `wc`'s and `du`'s `--files0-from`, or, after those
 three programs, for a quote, a backslash, a brace or a glob character
 that could spell one: `allow shell git *` covers `git log -5`, not `git
 -c alias.x=!sh x`. `allow shell *` alone covers every command, and a
@@ -191,9 +213,11 @@ helper, it covers helpers (`agent:helper`); given to `researcher`, it
 covers `researcher`. For a command it covers the exact command, except
 for a few that only read, whose first words it covers with any words
 after them (`git status *` for `git status -s`): `git status`, `git
-log`, `git diff`, `git show`, `ls`, `pwd`, `wc`, `du`, `df`, `whoami`,
-`uname` and `zig version`, with no option before git's subcommand and
-none of the options a `*` never stands for (above). When the day grants
+log`, `git show`, `ls`, `pwd`, `wc`, `du`, `df`, `whoami`, `uname` and
+`zig version`, with no option before git's subcommand and none of the
+options a `*` never stands for (above). Not `git diff`: given a path
+outside the repository it compares any file (`git diff /etc/hosts
+/dev/null`), so it is covered exactly. When the day grants
 more than the call shown, the question says what ("Allow 24 h grants:
 shell@host git status *"; for a page, its host; for an MCP tool, the
 tool with any input). A question names a
@@ -223,8 +247,9 @@ is offered wherever Allow 24 h is and a line can name the call, never
 for money, setup calls, a post where others read, the owner's mail, a
 tool its server marks as needing a person each time, an MCP tool that
 neither mcp.ini's `reads =` nor its server marks as a read (it may post
-or send), a page read once the run has read outside text or text you did
-not type (the page chose the host), a file whose name has a part
+or send), a page read or a file outside the workspace once the run has read
+outside text or text you did not type (that text chose the host or the
+folder), a file whose name has a part
 starting with "." (`.git/config`, `.npmrc`), a command asked because
 files were written or to keep a sandbox command's changes, a household
 member's or a room's call, or another agent's call through the proxy
