@@ -217,7 +217,9 @@ with the buttons Allow once, Allow 24 h, Always and Deny. The question
 shows what will be sent or run, not a summary:
 
 - `shell`: the whole command, and where it runs ("Runs on this machine
-  (host), in the workspace.", or the environment and the folder);
+  (host), in the workspace.", or the environment and what it sees: the
+  workspace, the workspace read-only, a copy of it, no workspace, or on
+  a remote the folder it starts in there);
 - `fetch`, `browse`, `download`: the whole address, and "Method: GET, no
   body." (they send nothing else);
 - `write_file` and `edit_file`: the path and the new text whole (for an
@@ -232,8 +234,16 @@ shows what will be sent or run, not a summary:
   An input that holds a key twice is shown as it came, in JSON.
 
 Stored secrets are masked in it as in all output. A character that can
-hide or reorder text (a direction override, a zero-width or tag
-character, a control character) is shown as its code (`\u{202E}`). You
+hide or reorder text is shown as its code (`\u{202E}`): a control
+character (C0 but the line break and the tab, DEL, C1), a carriage return
+(also one before a line break), a line or paragraph separator (U+2028,
+U+2029), a direction mark, embedding, override or isolate, a zero-width
+or invisible character (U+200B–U+200F, U+2060–U+2064, U+FEFF, the soft
+hyphen, U+034F, U+180E), a Hangul filler (U+115F, U+1160, U+3164,
+U+FFA0), the blank Braille pattern (U+2800), a variation selector
+(U+180B–U+180F, U+FE00–U+FE0F, U+E0100–U+E01EF) and a tag character
+(U+E0000–U+E007F). A key that holds any of them, or a quote, is shown in
+quotes. You
 may instead answer in words: reply to the question with text, or, while
 it is the one approval waiting in that conversation, just send a message
 there. The call is not made, and the agent gets your words as your

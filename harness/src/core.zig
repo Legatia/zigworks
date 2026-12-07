@@ -24356,6 +24356,11 @@ test "words_answer_only_their_own_conversations_one_question" {
     try expectHas(try inboxFile(&f), "\"answer\":{\"key\":\"deny\",\"text\":\"use the other door\",");
 }
 
+test {
+    _ = @import("askshow.zig");
+    _ = @import("edits.zig");
+}
+
 test "an_edit_changes_a_waiting_turn_stops_a_running_one_or_comes_as_new" {
     var f: Fix = undefined;
     try f.init("", "", "");
