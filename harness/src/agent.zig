@@ -7372,9 +7372,13 @@ test "mcp_tool_names_never_collide" {
     const long: [62]u8 = @splat('x'); // a__ and this: 65
     // only the tool list is read
     var one: mcp.Server = undefined;
+    one.io = t.io;
+    one.state_mutex = .init;
     one.name = "a_";
     one.tool_list = try a.dupe(mcp.Tool, &.{ tool("a_", "b"), tool("a_", "b") });
     var two: mcp.Server = undefined;
+    two.io = t.io;
+    two.state_mutex = .init;
     two.name = "a";
     two.tool_list = try a.dupe(mcp.Tool, &.{ tool("a", "_b"), tool("a", &long), tool("a", "c") });
     const cfg: mcp.ServerConfig = .{ .name = "a", .command = "x", .secrets = &.{}, .money = &.{} };
@@ -7396,6 +7400,8 @@ test "a_tool_its_server_marks_as_needing_a_person_is_asked_every_time" {
     const a = arena.allocator();
     // only the tool list is read
     var srv: mcp.Server = undefined;
+    srv.io = t.io;
+    srv.state_mutex = .init;
     srv.name = "calls";
     srv.tool_list = try a.dupe(mcp.Tool, &.{
         .{ .server = "calls", .name = "call_start", .description = "Phones a contact.", .schema_json = "{}", .asks = true },
@@ -7418,6 +7424,8 @@ test "guest_tools_are_money_class" {
     try t.expect(!guestTool("call_start") and !guestTool("sms_send") and !guestTool("guest"));
     // only the tool list is read; the server marks none of them
     var srv: mcp.Server = undefined;
+    srv.io = t.io;
+    srv.state_mutex = .init;
     srv.name = "phone";
     srv.tool_list = try a.dupe(mcp.Tool, &.{
         .{ .server = "phone", .name = "call_guest", .description = "Phones a number.", .schema_json = "{}" },
