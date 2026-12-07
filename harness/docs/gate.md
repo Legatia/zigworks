@@ -271,8 +271,10 @@ options a `*` never stands for (above). Not `git diff`: given a path
 outside the repository it compares any file (`git diff /etc/hosts
 /dev/null`), so it is covered exactly. When the day grants
 more than the call shown, the question says what ("Allow 24 h grants:
-shell@host git status *"; for a page, its host; for an MCP tool, the
-tool with any input). A question names a
+shell@host git status *"; for a page "Allow 24 h grants: fetch
+example.com, any address on that host"; for an MCP tool "Allow 24 h
+grants: mcp mail/mail_send with any arguments", whatever the arguments
+the question shows). A question names a
 definition other than `main` and `helper` (`[researcher] shell: …`,
 `[chat/h1 researcher] …`). A grant kept without a who, as harness 0.3
 kept them, covers every run. `state/grants` holds one a line: the tool

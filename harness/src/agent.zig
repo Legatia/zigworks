@@ -4768,12 +4768,15 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         const always: ?[]const u8 = if (r.always == null or wrote != null or ask_why != null or forced != null) null else d.always;
         const always_note: []const u8 = if (always) |l| try std.fmt.allocPrint(a, "\nAlways adds to rules: {s}", .{l}) else "";
         // what "Allow 24 h" grants when that is more than the call shown:
-        // a command's first words, an address's host, an MCP tool
+        // a command's first words, every address on a host, an MCP tool
+        // with any arguments (the question shows one call's)
         const day_key = gate.grantKeyIn(a, tool, d.subject);
-        const day_note: []const u8 = if (!allow_day or std.mem.eql(u8, day_key, d.subject)) "" else if (tool == .shell)
-            try std.fmt.allocPrint(a, "\nAllow 24 h grants: shell@{s} {s}", .{ ctx.env, day_key })
-        else
-            try std.fmt.allocPrint(a, "\nAllow 24 h grants: {s} {s}", .{ @tagName(tool), day_key });
+        const day_note: []const u8 = if (!allow_day or std.mem.eql(u8, day_key, d.subject)) "" else switch (tool) {
+            .shell => try std.fmt.allocPrint(a, "\nAllow 24 h grants: shell@{s} {s}", .{ ctx.env, day_key }),
+            .fetch, .browse, .download => try std.fmt.allocPrint(a, "\nAllow 24 h grants: {s} {s}, any address on that host", .{ @tagName(tool), day_key }),
+            .mcp, .money => try std.fmt.allocPrint(a, "\nAllow 24 h grants: {s} {s} with any arguments", .{ @tagName(tool), day_key }),
+            else => try std.fmt.allocPrint(a, "\nAllow 24 h grants: {s} {s}", .{ @tagName(tool), day_key }),
+        };
         // why a company agent's call, or a write after its answer, is asked
         const forced_line: []const u8 = if (forced) |w| try std.fmt.allocPrint(a, "\nAsked every time: {s}.", .{w}) else "";
         // what is sent or run, whole: where a command runs, an MCP tool's
