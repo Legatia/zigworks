@@ -1627,3 +1627,34 @@ test "whatsapp_a_question_with_more_than_ten_choices_sends_them_all" {
     try t.expectEqual(12, rows);
     for (1..13) |i| try t.expect(std.mem.indexOf(u8, try outbox(&f.e), try std.fmt.allocPrint(f.a, "\"id\":\"s{d}\"", .{i})) != null);
 }
+
+test "whatsapp_a_member_joins_with_a_code_and_gets_a_shared_conversation" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    // the owner asks for a code on WhatsApp
+    try f.text(owner_a, "/member add anna");
+    try f.waitOut("Code for anna: ");
+    const out = try outbox(&f.e);
+    const at = std.mem.indexOf(u8, out, "Code for anna: ").? + "Code for anna: ".len;
+    const code = out[at..][0..8];
+    // a wrong code first, then the right one, from the member's number
+    try f.text(member_n, "/join ABCDEFGH");
+    try f.waitOut("That code is wrong or has expired.");
+    try f.text(member_n, try std.fmt.allocPrint(f.a, "/join {s}", .{code}));
+    try f.waitOut("Hi Anna, you're in.");
+    try t.expectEqual(1, (try f.lines(member_n, "Hi Anna, you're in.")).len);
+    {
+        f.core.convs.mutex.lockUncancelable(t.io);
+        defer f.core.convs.mutex.unlock(t.io);
+        const e = f.core.convs.find("anna") orelse return error.TestUnexpectedResult;
+        try t.expectEqual(conversations.Kind.whatsapp, e.channel);
+        try t.expectEqual(conversations.Audience.shared, e.audience);
+        try t.expectEqual(chatOf(member_n), e.chat);
+    }
+    // her message is hers now: a turn in her conversation
+    try f.e.script(1, model.textReply("Milk is on the list."));
+    try f.text(member_n, "add milk");
+    try f.waitOut("Milk is on the list.");
+    try t.expectEqual(1, (try f.lines(member_n, "Milk is on the list.")).len);
+}
