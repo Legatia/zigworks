@@ -1045,8 +1045,20 @@ pub const Run = struct {
 
     /// The sources of the outside text this run's model has seen: its
     /// start's, its conversation's and those of the run that delegated it,
-    /// once each.
+    /// once each (`outside_mod.unmarked` is no source: see `unmarkedText`).
     pub fn outside(r: *const Run, a: std.mem.Allocator) ![]const []const u8 {
+        return outside_mod.visible(a, try r.outsideAll(a));
+    }
+
+    /// Whether this run's model has seen text the owner did not type that
+    /// no outside mark names (`outside_mod.unmarked`): a page read asks.
+    pub fn unmarkedText(r: *const Run, a: std.mem.Allocator) !bool {
+        return outside_mod.hasUnmarked(try r.outsideAll(a));
+    }
+
+    /// `outside` with `outside_mod.unmarked` kept: what a job or a
+    /// workflow started from this run starts with.
+    pub fn outsideAll(r: *const Run, a: std.mem.Allocator) ![]const []const u8 {
         // the run that delegated it first: what it read came before
         var chain: std.ArrayList(*const Run) = .empty;
         var x: ?*const Run = r;
@@ -1087,7 +1099,7 @@ pub const Run = struct {
         defer arena.deinit();
         const marks: []const []const u8 = switch (kind) {
             .gate => r.outside(arena.allocator()) catch &.{},
-            .turn => if (first) r.start_marks else r.outside(arena.allocator()) catch &.{},
+            .turn => if (first) outside_mod.visible(arena.allocator(), r.start_marks) catch r.start_marks else r.outside(arena.allocator()) catch &.{},
             else => &.{},
         };
         const sp = outside_mod.split(marks);
@@ -2835,7 +2847,7 @@ fn readsUnasked(r: *Run, a: std.mem.Allocator, name: []const u8, input_json: []c
     if (tool != .mcp and !r.allows(tool)) return false;
     const marks = try r.outside(a);
     const read = tool == .mcp;
-    const ctx: gate.Ctx = .{ .scheduled = r.scheduled, .who = r.who, .outside = marks.len > 0, .mcp_read = read, .outside_elsewhere = read and outsideElsewhere(marks, read_server), .mcp_own = own };
+    const ctx: gate.Ctx = .{ .scheduled = r.scheduled, .who = r.who, .outside = marks.len > 0, .mcp_read = read, .outside_elsewhere = read and outsideElsewhere(marks, read_server), .mcp_own = own, .unmarked = try r.unmarkedText(a) };
     r.lock.lockUncancelable(r.io);
     defer r.lock.unlock(r.io);
     return r.gate.decide(a, tool, arg, r.now(), ctx).action == .allow;
@@ -3227,6 +3239,19 @@ fn refuseUnknown(r: *Run, name: []const u8, raw_input: []const u8, why: []const 
 fn markCall(r: *Run, a: std.mem.Allocator, tool: gate.Tool, mt: ?*const McpTool, arg: []const u8, out: tools.Output) !void {
     // a PDF or an image read, a file someone sent, a form's fields
     if (out.outside.len > 0) r.mark(try documentMark(a, out.outside));
+    // text the owner did not type that no mark names: a file (anyone may
+    // have written it: a page saved earlier, a cloned repository), a
+    // command's output, what household members added to a list, a server's
+    // result. A page read asks after it (gate.zig `Ctx.unmarked`).
+    const unmarked = switch (tool) {
+        .read_file => !out.is_error,
+        .shell => out.text.len > 0,
+        .household => housetool.isRead(arg[0 .. std.mem.indexOfScalar(u8, arg, ' ') orelse arg.len]),
+        // a server inside harness answers in harness's own words
+        .mcp, .money => if (mt) |m| !m.own and m.server.inside == null else false,
+        else => false,
+    };
+    if (unmarked) r.mark(outside_mod.unmarked);
     switch (tool) {
         // a saved file's name, a video's title: a stranger's words too
         .fetch, .browse, .download => if (url_mod.parse(a, arg)) |u| r.mark(try outside_mod.named(a, "page", u.host_port)) else |_| {},
@@ -3781,7 +3806,7 @@ fn workflowTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Ou
             if (desk.startable(desk.ctx, a, name)) |why| break :out .{ .text = why, .is_error = true };
             if (try decideAndAsk(r, a, .workflow, "workflow", try std.fmt.allocPrint(a, "start {s}", .{name}), if (text.len > 0) try std.fmt.allocPrint(a, "input: {s}", .{text}) else "", r.now())) |why|
                 break :out .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
-            break :out .{ .text = desk.start(desk.ctx, a, name, text, r.who.by, r.who.agent, try r.outside(a)) };
+            break :out .{ .text = desk.start(desk.ctx, a, name, text, r.who.by, r.who.agent, try r.outsideAll(a)) };
         }
         if (eql(u8, action, "show")) {
             if (try decideAndAsk(r, a, .workflow, "workflow", try std.fmt.allocPrint(a, "show {s}", .{name}), "", r.now())) |why|
@@ -4337,6 +4362,17 @@ const AskExtra = struct {
     /// "Always" lifts it; a deny stands): a company agent's call that is
     /// not a read.
     every_time: ?[]const u8 = null,
+    /// The MCP tool is marked read-only by its server.
+    mcp_read_only: bool = false,
+    /// A shell command's environment is a sandbox that writes the workspace
+    /// itself (`workspace = rw`).
+    copyable: bool = false,
+    /// The model asked for the command's workspace changes to be kept
+    /// (shell's `keep`).
+    keep: bool = false,
+    /// Set when the command is to run in a copy of the workspace, its
+    /// changes dropped (see `decideAndAskWith`).
+    in_copy: ?*bool = null,
 };
 
 /// Whether `marks` (the outside text a run has read) holds anything that
@@ -4364,7 +4400,7 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
     // the outside text this run's model has seen: named in the question
     const marks = try r.outside(a);
     const outside_line = try outside_mod.line(a, marks);
-    const ctx: gate.Ctx = .{ .scheduled = r.scheduled, .who = r.who, .shared = extra.shared, .dir = dir, .env = extra.env, .here = tool == .send and std.mem.eql(u8, arg, r.conversation), .outside = marks.len > 0 or extra.hop, .own_helper = extra.own_helper, .mcp_read = extra.read, .outside_elsewhere = extra.read and outsideElsewhere(marks, extra.read_server), .mcp_own = extra.own_server, .sandboxed = extra.sandboxed };
+    const ctx: gate.Ctx = .{ .scheduled = r.scheduled, .who = r.who, .shared = extra.shared, .dir = dir, .env = extra.env, .here = tool == .send and std.mem.eql(u8, arg, r.conversation), .outside = marks.len > 0 or extra.hop, .own_helper = extra.own_helper, .mcp_read = extra.read, .outside_elsewhere = extra.read and outsideElsewhere(marks, extra.read_server), .mcp_own = extra.own_server, .sandboxed = extra.sandboxed, .unmarked = try r.unmarkedText(a), .mcp_read_only = extra.mcp_read_only };
     const env_logged: []const u8 = if (extra.env_note.len > 0) extra.env else "";
     const d = blk: {
         r.lock.lockUncancelable(r.io);
@@ -5471,7 +5507,7 @@ fn delegate(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output
                 .conversation = r.conversation,
                 .private = r.isPrivate(),
                 .parent = r.rid,
-                .outside = try r.outside(a),
+                .outside = try r.outsideAll(a),
                 .race = race_n,
             })) {
                 .started => |n| {
@@ -5494,7 +5530,7 @@ fn delegate(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output
             .conversation = r.conversation,
             .private = r.isPrivate(),
             .parent = r.rid,
-            .outside = try r.outside(a),
+            .outside = try r.outsideAll(a),
         })) {
             .started => |n| try out.print(a, "(started as job {d}. It runs after this turn; its answer comes to this conversation when it is done. Do not wait for it: tell the owner it is under way.)\n\n", .{n}),
             .refused => |why| try out.print(a, "(not started: {s})\n\n", .{why}),

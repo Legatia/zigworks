@@ -21008,7 +21008,7 @@ const InstRun = struct {
             break :blk r.c.gate.decide(r.a, .ask_owner, r.st.call, r.c.now(), .{ .who = who });
         };
         // what the instance had read, as a run's gate line says it
-        const sp = outside_mod.split(r.st.outside);
+        const sp = outside_mod.split(outside_mod.visible(r.a, r.st.outside) catch r.st.outside);
         if (sp.shown.len == 0)
             r.c.log.write(.gate, private, .{ .run = lbl, .by = who.by, .conversation = r.w.to, .tool = "ask_owner", .decision = @tagName(d.action), .why = d.why, .arg = util.cut(r.st.call, 500) }) catch {}
         else if (sp.more == 0)

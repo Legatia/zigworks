@@ -148,12 +148,13 @@ pub const Decision = struct {
 /// only the owner reads, a trigger's test and list, a workflow's check,
 /// list and show, and a command in a sandbox without the network are
 /// allowed, and a page read is allowed until the run has read outside
-/// text: after that any address could carry what was read (in its path,
-/// its query or its host's name), so it asks unless a rule or grant allows it.
+/// text, or any text the owner did not type (`Ctx.unmarked`): after that
+/// any address could carry what was read (in its path, its query or its
+/// host's name), so it asks unless a rule or grant allows it.
 fn defaultFor(tool: Tool, arg: []const u8, ctx: Ctx) rules.Action {
     return switch (tool) {
         .shell => if (ctx.sandboxed) .allow else .ask,
-        .fetch, .browse => if (ctx.outside) .ask else .allow,
+        .fetch, .browse => if (ctx.outside or ctx.unmarked) .ask else .allow,
         .send => if (ctx.shared) .ask else .allow,
         .trigger => if (oneOf(firstWord(arg), &.{ "test", "list" })) .allow else .ask,
         .workflow => if (oneOf(firstWord(arg), &.{ "check", "list", "show" })) .allow else .ask,
@@ -380,6 +381,14 @@ pub const Ctx = struct {
     /// default (what it changes stays in the workspace, and it reaches no
     /// other machine).
     sandboxed: bool = false,
+    /// The run has read text the owner did not type that no outside mark
+    /// names (a file, a command's output, a household list, an MCP
+    /// server's result): a page read asks by default, as after outside
+    /// text. Nothing else changes with it.
+    unmarked: bool = false,
+    /// The MCP tool is marked read-only by its server (`readOnlyHint`, and
+    /// not destructive): "Always" may be offered for it.
+    mcp_read_only: bool = false,
 };
 
 /// What a grant covers: the exact argument, or for `fetch`, `browse` and
