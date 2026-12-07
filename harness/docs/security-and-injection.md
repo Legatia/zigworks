@@ -11,11 +11,21 @@ What holds:
 - Money and setup calls (`agent_save`, `env_save`, `app_save`, `trigger`
   `add`, `workflow` `save`) are asked every time while you're there,
   with no "Allow 24 h" and no "Always".
-- In a marked conversation (below) a page whose address has a path or a
-  query is asked before it is read (the address could carry what was
-  read), and so is a command after the agent wrote files; a read of
-  another MCP server than the one that answered asks, unless it is your
-  own (`own = yes`).
+- In a marked conversation (below) a page is asked before it is read
+  (the address could carry what was read), and so is a command after the
+  agent wrote files; a read of another MCP server than the one that
+  answered asks, unless it is your own (`own = yes`). A page read asks
+  too once the run has read any text you did not type, marked or not: a
+  file, a command's output, a household list, an MCP server's result
+  unless the server is your own.
+- In a marked conversation, and in a run nobody watches, a command the
+  sandbox runs unasked works in a copy of the workspace, and what it
+  changes is not kept: a page can't have it plant a `.git/config`, a hook
+  or a Makefile that a command on this machine then runs. Keeping the
+  changes is asked. The files a sandbox command changes in the workspace
+  itself (one a rule allows, or before any outside text) count as files
+  the agent wrote, and one programs read as settings (`.git/config`,
+  `.envrc`) makes the next command on this machine ask in any run.
 - A run nobody watches (a schedule, a trigger, a workflow) can't wait for
   an answer: whatever would be asked is refused, and you get a skipped
   item.
@@ -33,7 +43,8 @@ What holds:
   context: a summary keeps it, trimming drops it with its turn, `/new`
   clears it. A workflow keeps its own in its state. Shell output,
   workspace files, MCP tool descriptions, the home and car servers
-  (`[home]`, `[car]`) and household messages don't mark.
+  (`[home]`, `[car]`) and household messages don't mark; reading them
+  still makes a page read ask (kept the same way as the mark).
 - In a marked conversation every question, one-tap item and gate line
   names up to three sources: "This run read outside text first: page
   blog.example, mail from x@y.example." in the question,
@@ -83,12 +94,13 @@ What the gate can't hold:
   or spaced gets past the masking once approved: the protection there is
   the question and the sandbox.
 - Grants and allow lines you wrote, and those Always added, apply in
-  marked conversations too.
+  marked conversations too. Always adds its line in the section of the
+  definition that asked, and a day's grant covers that definition alone.
 - A command in the sandbox runs unasked: it reaches no other machine and
-  none of your secrets, but it can change the workspace (Undo takes that
-  back).
+  none of your secrets. Before any outside text, or when a rule allows
+  it, it can change the workspace (Undo takes that back).
 - A file an earlier run saved from a page carries no mark when a later run
-  reads it.
+  reads it: only page reads ask after it.
 - Workspace writes are allowed; Undo takes them back.
 
 ## Your own settings: `harness audit`
