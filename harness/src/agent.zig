@@ -8254,13 +8254,13 @@ test "a_day_grant_covers_the_definition_that_asked" {
     try t.expectEqualStrings("echo hi", f.grants.items.items[0].key);
     try t.expectEqualStrings("agent:helper", f.grants.items.items[1].who);
     // a grant of the call as shown: the question needs no more
-    try t.expectEqualStrings("[chat/h1] shell: echo hi", f.last_what);
+    try t.expectEqualStrings("[chat/h1] shell: echo hi\nRuns on this machine (host), in the workspace.", f.last_what);
     // one of more than the call: the question says what it grants
     try f.e.script(7, model.toolReply("tu_4", "shell", "{\"command\":\"git log -3\"}"));
     try f.e.script(8, model.textReply("logged"));
     const r2 = try f.say("log");
     freeResult(&f.run, r2);
-    try t.expectEqualStrings("shell: git log -3\nAllow 24 h grants: shell@host git log *", f.last_what);
+    try t.expectEqualStrings("shell: git log -3\nRuns on this machine (host), in the workspace.\nAllow 24 h grants: shell@host git log *", f.last_what);
 }
 
 test "a_setup_call_offers_no_day_and_a_day_answer_grants_nothing" {

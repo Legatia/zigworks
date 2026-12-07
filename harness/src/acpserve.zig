@@ -1478,9 +1478,10 @@ test "acp_a_call_the_gate_asks_about_asks_the_editor_and_runs_only_when_allowed"
     // the exact call is shown, as Telegram shows it, without the reply in
     // words there is no way to give here
     const shown = jv.arr(jv.at(ask, &.{ "params", "toolCall", "content" })).?[0];
-    try t.expectEqualStrings("Allow this? [1]\nwrite_file: .notes/a.txt, 3 bytes:\none\nAlways adds to rules: allow write_file .notes/*", jv.str(jv.at(shown, &.{ "content", "text" })).?);
-    // Always as the gate offers it; Allow 24 h is never offered here
-    try t.expectEqualStrings("once=allow_once always=allow_always deny=reject_once ", try optionsOf(f.a(), ask));
+    try t.expectEqualStrings("Allow this? [1]\nwrite_file: .notes/a.txt, 3 bytes:\none", jv.str(jv.at(shown, &.{ "content", "text" })).?);
+    // the gate offers no Always for a dot path; Allow 24 h is never
+    // offered here (Always is below, for a file outside the workspace)
+    try t.expectEqualStrings("once=allow_once deny=reject_once ", try optionsOf(f.a(), ask));
     const req = jv.int(jv.get(ask, "id")).?;
     try cl.send(try std.fmt.allocPrint(f.a(), "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"outcome\":{{\"outcome\":\"selected\",\"optionId\":\"deny\"}}}}}}", .{req}));
     try lines.appendSlice(f.a(), try cl.until(10));

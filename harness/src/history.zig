@@ -456,6 +456,14 @@ pub fn search(a: std.mem.Allocator, io: Io, path: []const u8, scope: Scope, q: Q
     return searchIn(a, io, path, scope, q, block_size);
 }
 
+/// The newest runs (at most `q.max`) in `scope` that have every term of
+/// `q`, newest first, read from the log itself (no ranking): for "when was
+/// this last said" (diary.zig).
+pub fn searchNewest(a: std.mem.Allocator, io: Io, path: []const u8, scope: Scope, q: Query) !Found {
+    if (q.terms.len == 0 or q.terms.len > max_terms) return .{ .hits = &.{} };
+    return searchIn(a, io, path, scope, q, block_size);
+}
+
 /// `search`, reading `block` bytes at a time.
 fn searchIn(a: std.mem.Allocator, io: Io, path: []const u8, scope: Scope, q: Query, block: usize) !Found {
     if (q.terms.len == 0 or q.terms.len > max_terms) return .{ .hits = &.{} };

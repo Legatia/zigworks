@@ -24406,7 +24406,7 @@ test "an_mcp_question_shows_each_argument_whole_recipients_first" {
     try f.e.script(2, model.textReply("Not sent."));
     try f.core.startWorker();
     try f.core.handleText("tell Ann about dinner");
-    try f.rec.waitFor("BUTTONS Allow this? [1]\nfake__echo: fake/echo\nto: ann@example.com\ncc: ben\\u{202E}@example.com\nsubject: Dinner\ntext:\n  Hi Ann,\n  see you at 7.\n(Reply with text");
+    try f.rec.waitFor("BUTTONS Allow this? [1]\nfake__echo: fake/echo\nto: ann@example.com\ncc: ben\\u{202E}@example.com\nsubject: Dinner\ntext:\n  Hi Ann,\n  see you at 7.\nAllow 24 h grants: mcp fake/echo\n(Reply with text");
     try f.press("deny");
     try f.rec.waitFor("Not sent.");
 }
