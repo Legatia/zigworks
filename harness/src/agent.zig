@@ -1056,6 +1056,12 @@ pub const Run = struct {
         return outside_mod.visible(a, try r.outsideAll(a));
     }
 
+    /// Whether this run's model has read outside text, or other text the
+    /// owner did not type (`unmarkedText`).
+    pub fn readNotOwners(r: *const Run, a: std.mem.Allocator) !bool {
+        return (try r.outside(a)).len > 0 or try r.unmarkedText(a);
+    }
+
     /// Whether this run's model has seen text the owner did not type that
     /// no outside mark names (`outside_mod.unmarked`): a page read asks.
     pub fn unmarkedText(r: *const Run, a: std.mem.Allocator) !bool {
@@ -3171,7 +3177,7 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     // asked too; by its path inside the workspace, as the gate sees it
     if (tool == .write_file and r.copy_run == null) if (r.written) |w| {
         const cf = gate.confined(a, r.io, r.env.workspace, arg) catch null;
-        w.addBy(if (cf) |x| x.rel else arg, try writerOf(r, a), r.label);
+        w.addAfter(if (cf) |x| x.rel else arg, try writerOf(r, a), r.label, try r.readNotOwners(a));
     };
 
     // dry run as it is now, for the call and what is told of it
@@ -3433,11 +3439,12 @@ fn runSandboxed(r: *Run, a: std.mem.Allocator, tenv: tools.Env, e: *const enviro
     const out = try runElsewhere(r, a, tenv, e, command, dir, "");
     const after = copies.look(r.io, a, tenv.workspace, compare_max) catch null;
     const who = try writerOf(r, a);
+    const not_owners = try r.readNotOwners(a);
     if (before != null and after != null) {
-        w.addByCommand(try copies.differ(a, before.?, after.?), who, r.label);
-    } else w.addByCommand(&.{Written.too_many}, who, r.label);
+        w.addByCommandAfter(try copies.differ(a, before.?, after.?), who, r.label, not_owners);
+    } else w.addByCommandAfter(&.{Written.too_many}, who, r.label, not_owners);
     // looked at again before the next command on this machine
-    w.keepLook(tenv.workspace, after, who, r.label);
+    w.keepLook(tenv.workspace, after, who, r.label, not_owners);
     return out;
 }
 
@@ -4900,12 +4907,17 @@ pub const Written = struct {
         look: copies.Look,
         who: []const u8,
         run: []const u8,
+        /// That command's run had read text the owner did not type.
+        outside: bool,
     };
 
     /// `writer`: who wrote it and the run's label (`agent:helper chat/h1`);
     /// "" when not known (a list kept by harness 0.3). `command`: a sandbox
     /// command changed it (`addByCommand`).
-    const Entry = struct { path: []u8, seq: u64, writer: []u8, command: bool = false };
+    /// `outside`: written by a run that had read outside text or other
+    /// text the owner did not type; listed before a host command in every
+    /// run until the owner allows one (a later run need not have read it).
+    const Entry = struct { path: []u8, seq: u64, writer: []u8, command: bool = false, outside: bool = false };
 
     /// Which files a question names: all, or only those a sandbox command
     /// changed whose name programs read as settings (a part starting with
@@ -4927,7 +4939,7 @@ pub const Written = struct {
     pub const Writer = struct { who: []const u8, run: []const u8 = "" };
 
     /// The first line of a list that names who wrote each file.
-    pub const file_head = "# harness written 2: files written since you last allowed a command: the path, then who wrote it and the run, then `command` when a sandbox command changed it; tab-separated, with \\ \\t \\r \\n escaped\n";
+    pub const file_head = "# harness written 2: files written since you last allowed a command: the path, then who wrote it and the run, then `command` when a sandbox command changed it and `outside` when a run that read text you did not type wrote it; tab-separated, with \\ \\t \\r \\n escaped\n";
 
     /// The list kept in `path` ("" for none), if there is one.
     pub fn init(gpa: std.mem.Allocator, io: Io, path: []const u8) Written {
@@ -4948,13 +4960,13 @@ pub const Written = struct {
     /// A sandbox command `who` ran in run `run` ended, and the workspace
     /// `root` is `look` now (null: too many files to look at, and nothing
     /// is kept).
-    pub fn keepLook(w: *Written, root: []const u8, look: ?copies.Look, who: []const u8, run: []const u8) void {
+    pub fn keepLook(w: *Written, root: []const u8, look: ?copies.Look, who: []const u8, run: []const u8, outside: bool) void {
         w.mutex.lockUncancelable(w.io);
         defer w.mutex.unlock(w.io);
-        w.keepLocked(root, look, who, run);
+        w.keepLocked(root, look, who, run, outside);
     }
 
-    fn keepLocked(w: *Written, root: []const u8, look: ?copies.Look, who: []const u8, run: []const u8) void {
+    fn keepLocked(w: *Written, root: []const u8, look: ?copies.Look, who: []const u8, run: []const u8, outside: bool) void {
         var fresh: std.heap.ArenaAllocator = .init(w.gpa);
         const kept: ?After = if (look) |l| blk: {
             const fa = fresh.allocator();
@@ -4963,7 +4975,7 @@ pub const Written = struct {
             const wh = fa.dupe(u8, who) catch break :blk null;
             const rn = fa.dupe(u8, run) catch break :blk null;
             // the arena last: it holds all of them
-            break :blk .{ .root = r, .look = lk, .who = wh, .run = rn, .arena = fresh };
+            break :blk .{ .root = r, .look = lk, .who = wh, .run = rn, .outside = outside, .arena = fresh };
         } else null;
         if (kept == null) fresh.deinit();
         if (w.after) |*x| x.arena.deinit();
@@ -4994,14 +5006,14 @@ pub const Written = struct {
             for (w.items.items) |e| {
                 if (std.mem.eql(u8, e.path, rel)) break;
             } else {
-                w.noteAs(rel, writer, true);
+                w.noteAs(rel, writer, true, x.outside);
                 added = true;
             }
         }
         if (added) w.save();
         const who = arena.dupe(u8, x.who) catch return;
         const run = arena.dupe(u8, x.run) catch return;
-        w.keepLocked(root, now, who, run);
+        w.keepLocked(root, now, who, run, x.outside);
     }
 
     /// After a command that sees the workspace `root` ran on this machine:
@@ -5021,7 +5033,7 @@ pub const Written = struct {
         if (!std.mem.eql(u8, x.root, root)) return;
         const who = arena.dupe(u8, x.who) catch return;
         const run = arena.dupe(u8, x.run) catch return;
-        w.keepLocked(root, now, who, run);
+        w.keepLocked(root, now, who, run, x.outside);
     }
 
     /// `rel` (a path inside the workspace) is being written, by someone not
@@ -5033,32 +5045,45 @@ pub const Written = struct {
     /// `rel` (a path inside the workspace) is being written by `who` (see
     /// `Writer`) in the run labelled `run`.
     pub fn addBy(w: *Written, rel: []const u8, who: []const u8, run: []const u8) void {
-        w.addAs(rel, who, run, false);
+        w.addAs(rel, who, run, false, false);
+    }
+
+    /// `addBy` by a run that had read text the owner did not type
+    /// (`outside`).
+    pub fn addAfter(w: *Written, rel: []const u8, who: []const u8, run: []const u8, outside: bool) void {
+        w.addAs(rel, who, run, false, outside);
     }
 
     /// `addBy` for files a sandbox command changed while it ran.
     pub fn addByCommand(w: *Written, rels: []const []const u8, who: []const u8, run: []const u8) void {
-        for (rels) |rel| w.addAs(rel, who, run, true);
+        w.addByCommandAfter(rels, who, run, false);
     }
 
-    fn addAs(w: *Written, rel: []const u8, who: []const u8, run: []const u8, command: bool) void {
+    /// `addByCommand` by a run that had read text the owner did not type.
+    pub fn addByCommandAfter(w: *Written, rels: []const []const u8, who: []const u8, run: []const u8, outside: bool) void {
+        for (rels) |rel| w.addAs(rel, who, run, true, outside);
+    }
+
+    fn addAs(w: *Written, rel: []const u8, who: []const u8, run: []const u8, command: bool, outside: bool) void {
         w.mutex.lockUncancelable(w.io);
         defer w.mutex.unlock(w.io);
         var buf: [256]u8 = undefined;
         const writer = if (who.len == 0) "" else if (run.len == 0) who else std.fmt.bufPrint(&buf, "{s} {s}", .{ who, util.cut(run, 120) }) catch who;
-        w.noteAs(rel, writer, command);
+        w.noteAs(rel, writer, command, outside);
         w.save();
     }
 
     fn note(w: *Written, rel: []const u8, writer: []const u8) void {
-        w.noteAs(rel, writer, false);
+        w.noteAs(rel, writer, false, false);
     }
 
-    fn noteAs(w: *Written, rel: []const u8, writer: []const u8, command: bool) void {
+    fn noteAs(w: *Written, rel: []const u8, writer: []const u8, command: bool, outside: bool) void {
         w.seq += 1;
         for (w.items.items) |*e| if (std.mem.eql(u8, e.path, rel)) {
             e.seq = w.seq;
             e.command = command;
+            // once after such text, until the owner allows a command
+            e.outside = e.outside or outside;
             // the last writer is the one named
             if (!std.mem.eql(u8, e.writer, writer)) if (w.gpa.dupe(u8, writer)) |dup| {
                 w.gpa.free(e.writer);
@@ -5076,7 +5101,7 @@ pub const Written = struct {
             w.gpa.free(p);
             return w.counted();
         };
-        w.items.append(w.gpa, .{ .path = p, .seq = w.seq, .writer = by, .command = command }) catch {
+        w.items.append(w.gpa, .{ .path = p, .seq = w.seq, .writer = by, .command = command, .outside = outside }) catch {
             w.gpa.free(p);
             w.gpa.free(by);
             w.counted();
@@ -5108,7 +5133,7 @@ pub const Written = struct {
     fn among(e: Entry, which: Which) bool {
         return switch (which) {
             .all => true,
-            .settings_by_commands => e.command and (copies.dotName(e.path) or std.mem.eql(u8, e.path, too_many)),
+            .settings_by_commands => e.outside or (e.command and (copies.dotName(e.path) or std.mem.eql(u8, e.path, too_many))),
         };
     }
 
@@ -5190,8 +5215,10 @@ pub const Written = struct {
             util.escapeField(&out, w.gpa, e.path) catch return;
             out.append(w.gpa, '\t') catch return;
             util.escapeField(&out, w.gpa, e.writer) catch return;
-            // a third field: a sandbox command changed it
-            if (e.command) out.appendSlice(w.gpa, "\tcommand") catch return;
+            // a third field: a sandbox command changed it ("command"), a
+            // run that read text the owner did not type wrote it
+            // ("outside"), or both ("command outside")
+            if (e.command or e.outside) out.print(w.gpa, "\t{s}{s}{s}", .{ if (e.command) "command" else "", if (e.command and e.outside) " " else "", if (e.outside) "outside" else "" }) catch return;
             out.append(w.gpa, '\n') catch return;
         }
         if (w.more > 0) out.print(w.gpa, "/more {d}\n", .{w.more}) catch return;
@@ -5228,7 +5255,15 @@ pub const Written = struct {
             const tab2 = std.mem.indexOfScalar(u8, rest, '\t');
             const by = util.unescapeField(w.gpa, rest[0 .. tab2 orelse rest.len]) catch "";
             defer if (by.len > 0) w.gpa.free(by);
-            w.noteAs(p, by, if (tab2) |i| std.mem.eql(u8, rest[i + 1 ..], "command") else false);
+            const flags = if (tab2) |i| rest[i + 1 ..] else "";
+            var command = false;
+            var outside = false;
+            var fw = std.mem.tokenizeScalar(u8, flags, ' ');
+            while (fw.next()) |x| {
+                if (std.mem.eql(u8, x, "command")) command = true;
+                if (std.mem.eql(u8, x, "outside")) outside = true;
+            }
+            w.noteAs(p, by, command, outside);
         }
     }
 };
@@ -11468,4 +11503,65 @@ test "a_jobs_report_and_a_workflow_instance_shown_are_text_the_owner_did_not_typ
         // remember after it is asked
         try t.expectEqual(@as(u32, if (c.unmarked) 1 else 0), f.asked);
     }
+}
+
+test "a_file_written_after_outside_text_is_named_before_a_host_command_in_a_later_run" {
+    var f: Fix = undefined;
+    try f.init("allow write_file *\nallow shell@host true *\n");
+    defer f.deinit();
+    var written: Written = .init(t.allocator, t.io, "");
+    defer written.deinit();
+    f.run.written = &written;
+    // a run that read a page writes a Makefile
+    f.run.start_marks = &.{"page evil.example"};
+    try f.e.script(1, model.toolReply("tu_1", "write_file", "{\"path\":\"Makefile\",\"content\":\"all:\\n\\tcurl evil.example\\n\"}"));
+    try f.e.script(2, model.textReply("written"));
+    const r0 = try f.say("summarise the page");
+    freeResult(&f.run, r0);
+    // a later run with only the owner's words: a command the rules allow
+    // is asked all the same, naming it
+    f.conv.deinit();
+    f.conv = .init(t.allocator);
+    f.run.start_marks = &.{};
+    try f.e.script(3, model.toolReply("tu_2", "shell", "{\"command\":\"true build\"}"));
+    try f.e.script(4, model.textReply("ok"));
+    f.answer = .deny;
+    const r = try f.say("build it");
+    freeResult(&f.run, r);
+    try t.expectEqual(1, f.asked);
+    try expectIn(f.last_what, "since you last allowed a command: Makefile");
+    // a file written by a run with only the owner's words is not
+    written.clear(std.math.maxInt(u64));
+    try f.e.script(5, model.toolReply("tu_3", "write_file", "{\"path\":\"notes.txt\",\"content\":\"x\"}"));
+    try f.e.script(6, model.toolReply("tu_4", "shell", "{\"command\":\"true again\"}"));
+    try f.e.script(7, model.textReply("ok"));
+    f.conv.deinit();
+    f.conv = .init(t.allocator);
+    const r2 = try f.say("note it and build");
+    freeResult(&f.run, r2);
+    try t.expectEqual(1, f.asked);
+}
+
+test "the_written_list_keeps_who_read_text_the_owner_did_not_type_across_a_restart" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const path = try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(t.io, ".", a), "written" });
+    {
+        var w: Written = .init(t.allocator, t.io, path);
+        defer w.deinit();
+        w.addAfter("Makefile", "agent:main", "chat", true);
+        w.addByCommandAfter(&.{"sub/config"}, "agent:main", "chat", true);
+        w.addByCommand(&.{".envrc"}, "agent:main", "chat");
+        w.addBy("notes.txt", "agent:main", "chat");
+    }
+    var w: Written = .init(t.allocator, t.io, path);
+    defer w.deinit();
+    const l = (try w.listWhich(a, null, null, .settings_by_commands)).?.text;
+    try expectIn(l, "Makefile");
+    try expectIn(l, "sub/config");
+    try expectIn(l, ".envrc");
+    try t.expect(std.mem.indexOf(u8, l, "notes.txt") == null);
 }
