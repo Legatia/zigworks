@@ -326,6 +326,23 @@ pub fn alwaysLine(arena: std.mem.Allocator, tool: Tool, subject: []const u8, env
     return line;
 }
 
+/// Whether "Always" may be offered for a call the gate asks: never to an
+/// outside agent on the proxy (`client:NAME`), for the owner's mail, for a
+/// page read once the run has read outside text or text the owner did not
+/// type (the page chose the host), for a file written under a name
+/// starting with "." (`.git/hooks`, `.npmrc`), nor for an MCP tool that
+/// neither mcp.ini's `reads =` nor its server marks as a read (it may post
+/// or send).
+fn alwaysOffered(tool: Tool, subject: []const u8, ctx: Ctx) bool {
+    if (ctx.who) |w| if (std.mem.startsWith(u8, w.by, "client:") or std.mem.eql(u8, w.by, "client")) return false;
+    return switch (tool) {
+        .mcp => !mail_mod.isMailCall(subject) and (ctx.mcp_read or ctx.mcp_read_only),
+        .fetch, .browse => !(ctx.outside or ctx.unmarked),
+        .write_file => !dotPart(subject),
+        else => true,
+    };
+}
+
 fn firstWord(arg: []const u8) []const u8 {
     return arg[0 .. std.mem.indexOfScalar(u8, arg, ' ') orelse arg.len];
 }
@@ -672,8 +689,9 @@ pub const Gate = struct {
         // varies with what was read
         const varies = ctx.outside and (keepsText(tool, arg) or (tool == .workflow and std.mem.eql(u8, firstWord(arg), "start")));
         d.allow_day = !(tool == .money or tool.setup(arg) or (tool == .send and ctx.shared) or member or varies);
-        // "Always" where a day could be given, never for the owner's mail
-        if (d.allow_day and d.action == .ask and !(tool == .mcp and mail_mod.isMailCall(d.subject)))
+        // "Always" where a day could be given and a lasting line is no
+        // wider than the question
+        if (d.allow_day and d.action == .ask and alwaysOffered(tool, d.subject, ctx))
             d.always = alwaysLine(arena, tool, d.subject, ctx.env, g.home);
         d.dir = dir;
         return d;
@@ -2560,14 +2578,25 @@ test "always_offers_a_line_that_names_the_call" {
     const Case = struct { tool: Tool, arg: []const u8, ctx: Ctx = .{}, line: ?[]const u8 };
     for ([_]Case{
         .{ .tool = .shell, .arg = "git status -s", .line = "allow shell@host git status *" },
-        .{ .tool = .shell, .arg = "make test", .ctx = .{ .env = "box" }, .line = "allow shell@box make test *" },
+        // a command that is not a known read: the whole of it
+        .{ .tool = .shell, .arg = "make test", .ctx = .{ .env = "box" }, .line = "allow shell@box make test" },
         .{ .tool = .shell, .arg = "python3 x.py", .line = "allow shell@host python3 x.py" },
-        .{ .tool = .shell, .arg = "rm *.log", .line = "allow shell@host rm *" },
-        .{ .tool = .fetch, .arg = "https://Docs.Example.com/a/b?q=1", .ctx = .{ .outside = true }, .line = "allow fetch https://docs.example.com/*" },
-        .{ .tool = .browse, .arg = "http://localhost:8080/x", .ctx = .{ .outside = true }, .line = "allow browse http://localhost:8080/*" },
-        .{ .tool = .mcp, .arg = "github/list_issues {\"repo\":\"x\"}", .line = "allow mcp github/list_issues *" },
-        .{ .tool = .write_file, .arg = ".git/config", .line = "allow write_file .git/*" },
-        .{ .tool = .write_file, .arg = ".npmrc", .line = "allow write_file .npmrc" },
+        .{ .tool = .shell, .arg = "cat notes.txt", .line = "allow shell@host cat notes.txt" },
+        // a `*` in it would read as more: none
+        .{ .tool = .shell, .arg = "rm *.log", .line = null },
+        .{ .tool = .mcp, .arg = "github/list_issues {\"repo\":\"x\"}", .ctx = .{ .mcp_read_only = true }, .line = "allow mcp github/list_issues *" },
+        .{ .tool = .mcp, .arg = "github/list_issues {\"repo\":\"x\"}", .ctx = .{ .mcp_read = true, .outside_elsewhere = true }, .line = "allow mcp github/list_issues *" },
+        // a tool nothing marks as a read may post: none
+        .{ .tool = .mcp, .arg = "slack/post_message {\"text\":\"x\"}", .line = null },
+        // a page read asked after outside text: the page chose the host
+        .{ .tool = .fetch, .arg = "https://Docs.Example.com/a/b?q=1", .ctx = .{ .outside = true }, .line = null },
+        .{ .tool = .browse, .arg = "http://localhost:8080/x", .ctx = .{ .unmarked = true }, .line = null },
+        // a file programs read as settings: none (`.git/*` covers hooks)
+        .{ .tool = .write_file, .arg = ".git/config", .line = null },
+        .{ .tool = .write_file, .arg = ".npmrc", .line = null },
+        .{ .tool = .write_file, .arg = "a/.envrc", .line = null },
+        // an outside agent on the proxy: none
+        .{ .tool = .mcp, .arg = "github/list_issues {}", .ctx = .{ .mcp_read_only = true, .who = .{ .by = "client:claude" } }, .line = null },
         // the owner's mail, money, setup calls, a post others read: never
         .{ .tool = .mcp, .arg = "mail/mail_read {}", .line = null },
         .{ .tool = .money, .arg = "shop/pay {}", .line = null },
@@ -2582,6 +2611,12 @@ test "always_offers_a_line_that_names_the_call" {
     }
     // nothing asked, nothing offered
     try t.expect(f.gate.decide(a, .search, "zig", 1000, .{}).always == null);
+    // a page read the owner's own line asks, before any outside text: its host
+    var p: Fixture = undefined;
+    try p.init("ask fetch *\nask browse *\n");
+    defer p.deinit();
+    try t.expectEqualStrings("allow fetch https://docs.example.com/*", p.gate.decide(a, .fetch, "https://Docs.Example.com/a/b?q=1", 1000, .{}).always.?);
+    try t.expectEqualStrings("allow browse http://localhost:8080/*", p.gate.decide(a, .browse, "http://localhost:8080/x", 1000, .{}).always.?);
     // what Always writes allows the call, and nothing joined to it
     var g: Fixture = undefined;
     try g.init("allow shell@host git status *\nallow mcp github/list_issues *\nallow fetch https://docs.example.com/*\n");

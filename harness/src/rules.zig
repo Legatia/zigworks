@@ -258,20 +258,30 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) Error![]Rule {
 /// file had stays as it was, comments too; its line ends (CRLF or LF) are
 /// kept. `note`, when not "", is a comment line put before it.
 pub fn withLine(arena: Allocator, text: []const u8, note: []const u8, line: []const u8) ![]const u8 {
+    return withLineIn(arena, text, note, null, line);
+}
+
+/// `withLine`, with the line in section `[section]` (`agent:main`; null:
+/// the shared part): at the file's end, after a `[section]` line unless the
+/// file ends in that section already.
+pub fn withLineIn(arena: Allocator, text: []const u8, note: []const u8, section: ?[]const u8, line: []const u8) ![]const u8 {
     const crlf = std.mem.indexOf(u8, text, "\r\n") != null;
     const nl: []const u8 = if (crlf) "\r\n" else "\n";
-    // the section the file ends in
-    var in_section = false;
+    // the section the file ends in (null: the shared part)
+    var last: ?[]const u8 = null;
     var it = std.mem.splitScalar(u8, text, '\n');
     while (it.next()) |raw| {
         const l = std.mem.trim(u8, raw, " \t\r");
         if (l.len < 2 or l[0] != '[' or l[l.len - 1] != ']') continue;
-        in_section = !std.mem.eql(u8, std.mem.trim(u8, l[1 .. l.len - 1], " \t"), "all");
+        const inner = std.mem.trim(u8, l[1 .. l.len - 1], " \t");
+        last = if (std.mem.eql(u8, inner, "all")) null else inner;
     }
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(arena, text);
     if (text.len > 0 and text[text.len - 1] != '\n') try out.appendSlice(arena, nl);
-    if (in_section) try out.print(arena, "[all]{s}", .{nl});
+    if (section) |want| {
+        if (last == null or !std.mem.eql(u8, last.?, want)) try out.print(arena, "[{s}]{s}", .{ want, nl });
+    } else if (last != null) try out.print(arena, "[all]{s}", .{nl});
     if (note.len > 0) try out.print(arena, "# {s}{s}", .{ note, nl });
     try out.print(arena, "{s}{s}", .{ line, nl });
     return out.items;
@@ -466,6 +476,20 @@ test "a_line_is_added_in_the_shared_part_keeping_the_file" {
     // CRLF stays CRLF; an empty file gets the line alone
     try t.expectEqualStrings("allow shell ls\r\nallow mcp a/b *\r\n", try withLine(a, "allow shell ls\r\n", "", "allow mcp a/b *"));
     try t.expectEqualStrings("allow mcp a/b *\n", try withLine(a, "", "", "allow mcp a/b *"));
+}
+
+test "a_line_is_added_in_its_section_once" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const one = try withLineIn(a, "deny shell rm -rf *\n[agent:helper]\ndeny shell *\n", "added", "agent:main", "allow shell@host ls *");
+    try t.expectEqualStrings("deny shell rm -rf *\n[agent:helper]\ndeny shell *\n[agent:main]\n# added\nallow shell@host ls *\n", one);
+    // a file that ends in that section: no second header
+    const two = try withLineIn(a, one, "", "agent:main", "allow shell@host pwd");
+    try t.expectEqualStrings("deny shell rm -rf *\n[agent:helper]\ndeny shell *\n[agent:main]\n# added\nallow shell@host ls *\nallow shell@host pwd\n", two);
+    const rs = try parse(a, two);
+    try t.expectEqualStrings("agent:main", rs[2].section.?);
+    try t.expectEqualStrings("agent:main", rs[3].section.?);
 }
 
 test "member_sections_parse" {

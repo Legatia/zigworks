@@ -4551,7 +4551,7 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
                 // call is made whatever came of writing it
                 const line = always.?;
                 const desk = r.always.?;
-                why = if (desk.add(desk.ctx, a, line)) |failed|
+                why = if (desk.add(desk.ctx, a, try dayWho(r, a), line)) |failed|
                     try ownerSaid(a, try std.fmt.allocPrint(a, "allowed once by the owner (Always: {s})", .{failed}), "", got.item)
                 else
                     try ownerSaid(a, try std.fmt.allocPrint(a, "allowed by the owner, always: {s}", .{line}), "", got.item);
@@ -5268,8 +5268,9 @@ test "a_rooms_speech_says_one_line_a_minute" {
 /// force at once.
 pub const AlwaysDesk = struct {
     ctx: *anyopaque,
-    /// Adds `line` to rules; null when it is in force, else why not.
-    add: *const fn (ctx: *anyopaque, a: std.mem.Allocator, line: []const u8) ?[]const u8,
+    /// Adds `line` to rules in `section` (the asking definition's,
+    /// `agent:main`); null when it is in force, else why not.
+    add: *const fn (ctx: *anyopaque, a: std.mem.Allocator, section: []const u8, line: []const u8) ?[]const u8,
 };
 
 /// The owner's cases, as core.zig keeps them (cases.zig).

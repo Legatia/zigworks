@@ -1898,11 +1898,12 @@ pub const Core = struct {
         return .{ .ctx = c, .add = alwaysAdd };
     }
 
-    /// Adds `line` (gate.alwaysLine's) to rules, in the shared part with
-    /// a dated comment, and puts the rules read again in force at once:
-    /// the file must read before and after, with exactly that one more
-    /// rule. Null when done, else why not.
-    fn alwaysAdd(ctx: *anyopaque, a: std.mem.Allocator, line: []const u8) ?[]const u8 {
+    /// Adds `line` (gate.alwaysLine's) to rules, in the section of the
+    /// definition that asked (`agent:main`) with a dated comment, and puts
+    /// the rules read again in force at once: the file must read before and
+    /// after, with exactly that one more rule, in that section. Null when
+    /// done, else why not.
+    fn alwaysAdd(ctx: *anyopaque, a: std.mem.Allocator, section: []const u8, line: []const u8) ?[]const u8 {
         const c: *Core = @ptrCast(@alignCast(ctx));
         c.setup_mutex.lockUncancelable(c.io);
         defer c.setup_mutex.unlock(c.io);
@@ -1910,9 +1911,10 @@ pub const Core = struct {
         const before = rules.parse(a, old) catch return "rules does not read as it is: fix it, then /reload";
         var day_buf: [20]u8 = undefined;
         const day = localStamp(&day_buf, c.now(), c.cfg.chat.utc_offset)[0..10];
-        const new = rules.withLine(a, old, std.fmt.allocPrint(a, "added with Always, {s}", .{day}) catch return "out of memory", line) catch return "out of memory";
+        const new = rules.withLineIn(a, old, std.fmt.allocPrint(a, "added with Always, {s}", .{day}) catch return "out of memory", section, line) catch return "out of memory";
         const after = rules.parse(a, new) catch return "the line did not read as a rule";
-        if (after.len != before.len + 1 or after[after.len - 1].section != null) return "the line did not read as one rule for every run";
+        const in = after[after.len - 1].section orelse "";
+        if (after.len != before.len + 1 or !std.mem.eql(u8, in, section)) return "the line did not read as one rule in its section";
         c.writeSetting(c.paths.rules, new) catch |e| return @errorName(e);
         // in force now: the same rules, read again where they outlive this
         // run; /reload reads the file (the line is in it) as ever
@@ -1926,7 +1928,7 @@ pub const Core = struct {
             c.gate.rules = kept;
         }
         std.crypto.hash.sha2.Sha256.hash(new, &c.settings_hashes[1], .{});
-        c.log.write(.config, false, .{ .event = "rule added", .line = line, .by = "always" }) catch {};
+        c.log.write(.config, false, .{ .event = "rule added", .line = line, .section = section, .by = "always" }) catch {};
         return null;
     }
 
@@ -46014,34 +46016,34 @@ test "always_adds_the_line_to_rules_and_it_holds_at_once" {
     try writeRules(&f, "# mine\ndeny shell rm -rf /\n[agent:helper]\ndeny shell curl *\n");
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
     try f.core.startWorker();
-    try f.e.script(1, model.toolReply("tu", "shell", "{\"command\":\"echo hi there\"}"));
+    try f.e.script(1, model.toolReply("tu", "shell", "{\"command\":\"ls -a\"}"));
     try f.e.script(2, model.textReply("Done 1."));
     try f.core.handleText("run it");
-    try f.rec.waitFor("BUTTONS Allow this? [1]\nshell: echo hi there\nAlways adds to rules: allow shell@host echo hi *");
+    try f.rec.waitFor("BUTTONS Allow this? [1]\nshell: ls -a\nAllow 24 h grants: shell@host ls *\nAlways adds to rules: allow shell@host ls *");
     try t.expect(f.lastButtons().get("always") != null);
     try f.press("always");
     try f.rec.waitFor("Done 1.");
-    // the file keeps what it had; the line goes in the shared part
+    // the file keeps what it had; the line goes in main's own section
     const text = fileText(&f, f.core.paths.rules);
-    try expectHas(text, "# mine\ndeny shell rm -rf /\n[agent:helper]\ndeny shell curl *\n[all]\n# added with Always, ");
-    try expectHas(text, "\nallow shell@host echo hi *\n");
+    try expectHas(text, "# mine\ndeny shell rm -rf /\n[agent:helper]\ndeny shell curl *\n[agent:main]\n# added with Always, ");
+    try expectHas(text, "\nallow shell@host ls *\n");
     // in force at once: the next one is not asked, a joined one is
-    try f.e.script(3, model.toolReply("tu", "shell", "{\"command\":\"echo hi again\"}"));
+    try f.e.script(3, model.toolReply("tu", "shell", "{\"command\":\"ls -l\"}"));
     try f.e.script(4, model.textReply("Done 2."));
     try f.core.handleText("again");
     try f.rec.waitFor("Done 2.");
     try t.expectEqual(1, f.rec.count("BUTTONS Allow this?"));
-    try f.e.script(5, model.toolReply("tu", "shell", "{\"command\":\"echo hi; rm x\"}"));
+    try f.e.script(5, model.toolReply("tu", "shell", "{\"command\":\"ls; rm x\"}"));
     try f.e.script(6, model.textReply("Done 3."));
     try f.core.handleText("joined");
-    try f.rec.waitFor("BUTTONS Allow this? [2]\nshell: echo hi; rm x");
+    try f.rec.waitFor("BUTTONS Allow this? [2]\nshell: ls; rm x");
     try f.press("deny");
     try f.rec.waitFor("Done 3.");
     // /reload reads the file as written
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
     const lt = try logText(&f);
-    try expectHas(lt, "\"event\":\"rule added\",\"line\":\"allow shell@host echo hi *\",\"by\":\"always\"");
-    try expectHas(lt, "allowed by the owner, always: allow shell@host echo hi *");
+    try expectHas(lt, "\"event\":\"rule added\",\"line\":\"allow shell@host ls *\",\"section\":\"agent:main\",\"by\":\"always\"");
+    try expectHas(lt, "allowed by the owner, always: allow shell@host ls *");
 }
 
 test "always_is_not_offered_for_money_or_a_post_others_read" {
