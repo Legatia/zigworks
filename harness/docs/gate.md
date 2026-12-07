@@ -198,8 +198,9 @@ others read, the owner's mail, a tool its server marks as needing a person
 each time, a command asked because files were written, a household
 member's or a room's call. In the terminal its key is `a`.
 
-`/stop` stops everything at once: the running turn, any shell command and
-everything it started, and background runs. (On Windows, which has no
+`/stop` stops everything at once: the running turn (a model call under
+way too: its request is closed), any shell command and everything it
+started, and background runs. (On Windows, which has no
 process groups, each shell command, MCP server and browser runs in a job
 object of its own, so what it started ends with it, harness's own end
 included.) `/new` starts a fresh

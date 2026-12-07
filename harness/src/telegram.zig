@@ -506,6 +506,29 @@ pub const Bot = struct {
         _ = try b.call(a, "editMessageText", body.items, 30_000);
     }
 
+    /// Deletes a message the bot sent (a turn's progress).
+    pub fn deleteMessage(b: *Bot, chat_id: i64, message_id: i64) !void {
+        var arena: std.heap.ArenaAllocator = .init(b.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const body = try std.fmt.allocPrint(a, "{{\"chat_id\":{d},\"message_id\":{d}}}", .{ chat_id, message_id });
+        _ = try b.call(a, "deleteMessage", body, 30_000);
+    }
+
+    /// Shows `action` ("typing") in the chat or topic for about 5 s, or
+    /// until the bot's next message there.
+    pub fn chatAction(b: *Bot, chat_id: i64, thread: i64, action: []const u8) !void {
+        var arena: std.heap.ArenaAllocator = .init(b.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var body: std.ArrayList(u8) = .empty;
+        try where(&body, a, chat_id, thread);
+        try body.appendSlice(a, ",\"action\":");
+        try util.jsonString(&body, a, action);
+        try body.append(a, '}');
+        _ = try b.call(a, "sendChatAction", body.items, 10_000);
+    }
+
     /// Where file `file_id` is: its path for `download`, and its size.
     pub fn getFile(b: *Bot, arena: std.mem.Allocator, file_id: []const u8) !File {
         var body: std.ArrayList(u8) = .empty;
@@ -808,6 +831,22 @@ test "replies_quiet_sends_edits_and_rows" {
     try t.expect(std.mem.indexOf(u8, out, "\"callback_data\":\"s4\"}],[{\"text\":\"S5\"") != null);
     try t.expect(std.mem.indexOf(u8, out, "\"method\":\"editMessageText\",\"message_id\":") != null);
     try t.expect(std.mem.indexOf(u8, out, "{\"chat_id\":42,\"message_id\":9,\"text\":\"done\",\"link_preview_options\":{\"is_disabled\":true}}") != null);
+}
+
+test "progress_calls_delete_a_message_and_show_typing" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    var b = try Bot.init(t.allocator, t.io, try e.url(), "123:abc");
+    defer b.deinit();
+    const sent = try b.sendTo(42, 0, "Working…", .{ .quiet = true });
+    try b.editText(42, sent.first, "Working… 1 step: read_file notes.md");
+    try b.chatAction(42, 5012, "typing");
+    try b.deleteMessage(42, sent.first);
+    const out = try outbox(&e);
+    try t.expect(std.mem.indexOf(u8, out, "\"method\":\"sendChatAction\",\"message_id\":3,\"body\":{\"chat_id\":42,\"message_thread_id\":5012,\"action\":\"typing\"}") != null);
+    const del = try std.fmt.allocPrint(e.arena.allocator(), "\"method\":\"deleteMessage\",\"message_id\":4,\"body\":{{\"chat_id\":42,\"message_id\":{d}}}", .{sent.first});
+    try t.expect(std.mem.indexOf(u8, out, del) != null);
 }
 
 test "documents_are_sent_as_multipart" {
