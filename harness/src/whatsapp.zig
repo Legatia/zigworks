@@ -151,7 +151,7 @@ pub const Api = struct {
     http: http.Client,
     /// The address, its own copy (the settings are replaced on /reload).
     base: []u8,
-    /// "/v23.0/ID/messages".
+    /// "/v27.0/ID/messages".
     path: []u8,
     token: []const u8,
     mutex: Io.Mutex = .init,
@@ -1255,7 +1255,7 @@ test "whatsapp_numbers_and_the_section_read" {
 }
 
 test "whatsapp_tests_never_reach_meta" {
-    try t.expectError(error.RealApiInTest, Api.init(t.allocator, t.io, "https://graph.facebook.com", "v23.0", test_phone_id, test_token));
+    try t.expectError(error.RealApiInTest, Api.init(t.allocator, t.io, "https://graph.facebook.com", "v27.0", test_phone_id, test_token));
 }
 
 // -- end to end: a core, the webhook, the stand-in Graph API --

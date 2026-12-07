@@ -31,7 +31,7 @@ Telegram's are.
    ; members = +15550100002              ; numbers household members write from
    ; listen = 127.0.0.1:8771             ; the webhook (default)
    ; path = /whatsapp                     ; its path (default)
-   ; version = v23.0                      ; the Graph API's version (default v27.0)
+   ; version = v27.0                      ; the Graph API's version (default)
    ```
 
    `token`, `app_secret` and `verify_token` name other stored secrets if
@@ -52,9 +52,10 @@ not at `/reload`.
 
 ## How it works
 
-- **Only your numbers are answered.** A message from any other number is
-  dropped and logged (its last four digits only), never answered, and
-  opens nothing. Nobody can pair over WhatsApp.
+- **Only your numbers and your members' are answered.** A message from
+  any other number is dropped and logged (its last four digits only),
+  never answered, and opens nothing. Nobody can become the owner over
+  WhatsApp (there is no `/pair` there); members join with `/join` (below).
 - **One conversation per number:** `whatsapp` for the first of your
   numbers, `whatsapp-NNNN` (its last four digits) for the others, made at
   the first message. Commands work there as in Telegram.
