@@ -74,6 +74,8 @@ const reply_hint = "\n(Reply with text to deny it and say why.)";
 
 /// Tests: a prompt's thread can't be started.
 var test_no_thread = false;
+/// Tests: shutting a waiting connection wakes nothing, as on Windows.
+var test_quiet_shutdown = false;
 /// Tests: the writes under way to editors.
 var test_writes_waiting: std.atomic.Value(u32) = .init(0);
 
@@ -1508,7 +1510,7 @@ pub const Door = struct {
         if (waiting >= max_waiting) {
             const o = &d.conns[oldest.?];
             o.cut = true;
-            sock.shutdown(o.h);
+            if (!test_quiet_shutdown) sock.shutdown(o.h);
             waiting -= 1;
             shut += 1;
         }
@@ -1519,6 +1521,13 @@ pub const Door = struct {
             return i;
         };
         return null;
+    }
+
+    /// Whether connection `slot` was shut for a newer one.
+    fn wasCut(d: *Door, slot: usize) bool {
+        d.mutex.lockUncancelable(d.hub.io);
+        defer d.mutex.unlock(d.hub.io);
+        return d.conns[slot].cut;
     }
 
     /// Connection `slot` gave its code: false when max_peers are served
@@ -1564,7 +1573,9 @@ pub const Door = struct {
         const until = Io.Clock.awake.now(io).toMilliseconds() + 5000;
         const nl = while (true) {
             if (std.mem.indexOfScalar(u8, buf[0..n], '\n')) |i| break i;
-            if (n == buf.len or d.stopping.load(.acquire) or Io.Clock.awake.now(io).toMilliseconds() > until) return;
+            // shut by `admit` for a newer one: its place is left at once (on
+            // Windows a shutdown doesn't end the wait for its bytes)
+            if (n == buf.len or d.stopping.load(.acquire) or d.wasCut(slot) or Io.Clock.awake.now(io).toMilliseconds() > until) return;
             const got = (sock.recvWithin(h, buf[n..], 200) catch return) orelse continue;
             if (got == 0) return;
             n += got;
@@ -2323,6 +2334,17 @@ test "acp_a_prompt_with_no_thread_for_it_is_refused_not_run_on_the_reading_threa
 }
 
 test "acp_silent_connections_do_not_keep_the_owner_out" {
+    try silentConnections();
+}
+
+test "acp_silent_connections_leave_their_places_where_a_shutdown_wakes_nothing" {
+    // Windows: a shut connection's wait for its code goes on
+    test_quiet_shutdown = true;
+    defer test_quiet_shutdown = false;
+    try silentConnections();
+}
+
+fn silentConnections() !void {
     var f: Fx = undefined;
     try f.init();
     defer f.deinit();
