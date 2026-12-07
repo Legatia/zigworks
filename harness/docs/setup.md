@@ -11,7 +11,7 @@ harness open                      # the desk
 
 `harness init` asks which provider: Anthropic, OpenAI, OpenRouter, Ollama
 on this computer, or omnigate. It writes that provider and models it has
-into `config.ini` (for Anthropic `claude-opus-5-5`, with
+into `config.ini` (for Anthropic `claude-haiku-5-5`, with
 `claude-haiku-4-5` for helpers and memory: their calls are small and
 capped, and it thinks only when asked) and
 says what comes next. Without a terminal it asks nothing: `harness init
