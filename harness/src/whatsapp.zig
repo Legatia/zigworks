@@ -672,6 +672,7 @@ pub const Bridge = struct {
         };
         b.load();
         b.loadSeen();
+        b.retire();
         return b;
     }
 
@@ -831,6 +832,42 @@ pub const Bridge = struct {
         util.writeReplace(b.io, b.seen_path, out.items) catch |e|
             b.core.log.write(.chat, false, .{ .event = "whatsapp seen not written", .why = @errorName(e) }) catch {};
         return false;
+    }
+
+    /// At start: a conversation of a number that moved between `owner` and
+    /// `members` goes, as an old account's topics go when another account
+    /// pairs in Telegram. An owner's conversation (only the owner reads it)
+    /// of a number that is no owner's any more would send the owner's posts
+    /// to whoever has that number now; a member's (others read it) of a
+    /// number that is the owner's now would be taken for the owner's.
+    fn retire(b: *Bridge) void {
+        const c = b.core;
+        var arena: std.heap.ArenaAllocator = .init(b.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var gone: std.ArrayList([]const u8) = .empty;
+        {
+            c.convs.mutex.lockUncancelable(c.io);
+            defer c.convs.mutex.unlock(c.io);
+            var names: std.ArrayList([]const u8) = .empty;
+            for (c.convs.items.items) |e| {
+                if (e.channel != .whatsapp) continue;
+                const n = numberOf(e.chat) orelse continue;
+                const moved = switch (e.audience) {
+                    .own => !b.isOwner(n),
+                    .shared => b.isOwner(n),
+                };
+                if (moved) names.append(a, a.dupe(u8, e.name) catch continue) catch continue;
+            }
+            for (names.items) |name| {
+                c.convs.remove(name) catch |e| {
+                    c.log.write(.chat, false, .{ .event = "conversation not removed", .name = name, .channel = "whatsapp", .why = @errorName(e) }) catch {};
+                    continue;
+                };
+                gone.append(a, name) catch {};
+            }
+        }
+        for (gone.items) |name| c.log.write(.chat, false, .{ .event = "conversation removed", .name = name, .channel = "whatsapp", .why = "its number moved between owner and members" }) catch {};
     }
 
     // -- what comes in --
@@ -1746,6 +1783,41 @@ test "whatsapp_a_message_sent_over_an_hour_ago_is_not_taken" {
     // a few seconds of clock difference are fine
     try t.expectEqual(200, try f.fromAt(owner_b, now + 30, try f.textJson("now words")));
     try f.waitOut("taken");
+}
+
+test "whatsapp_a_number_moved_between_owner_and_members_keeps_no_old_conversation" {
+    var f: Fix = undefined;
+    var buf: [1024]u8 = undefined;
+    // member_n was an owner's number, owner_b a member's
+    const convs = try std.fmt.bufPrint(&buf,
+        \\{{"name":"whatsapp-0103","channel":"whatsapp","chat":{d},"thread":0,"audience":"own","private":false,"created":"2026-11-22T09:00:00Z"}}
+        \\{{"name":"bea","channel":"whatsapp","chat":{d},"thread":0,"audience":"shared","private":false,"created":"2026-11-22T09:00:00Z"}}
+        \\
+    , .{ chatOf(member_n), chatOf(owner_b) });
+    try f.initWith("", .{ .convs = convs });
+    defer f.deinit();
+    {
+        f.core.convs.mutex.lockUncancelable(t.io);
+        defer f.core.convs.mutex.unlock(t.io);
+        try t.expect(f.core.convs.find("whatsapp-0103") == null);
+        try t.expect(f.core.convs.find("bea") == null);
+    }
+    try t.expect(std.mem.indexOf(u8, try f.logText(), "\"event\":\"conversation removed\",\"name\":\"whatsapp-0103\"") != null);
+    // a member's conversation made for that number later is never the
+    // owner's: the owner's number gets one of its own
+    {
+        f.core.convs.mutex.lockUncancelable(t.io);
+        defer f.core.convs.mutex.unlock(t.io);
+        _ = try f.core.convs.add(.{ .name = "bea", .chat = chatOf(owner_b), .audience = .shared });
+    }
+    try f.e.script(1, model.textReply("hello, owner"));
+    try f.text(owner_b, "hi");
+    try f.waitOut("hello, owner");
+    f.core.convs.mutex.lockUncancelable(t.io);
+    defer f.core.convs.mutex.unlock(t.io);
+    const e = f.core.convs.find("whatsapp-0102") orelse return error.TestUnexpectedResult;
+    try t.expectEqual(conversations.Audience.own, e.audience);
+    try t.expectEqual(chatOf(owner_b), e.chat);
 }
 
 test "whatsapp_a_question_with_more_than_ten_choices_sends_them_all" {

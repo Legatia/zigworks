@@ -72,6 +72,10 @@ not at `/reload`.
   minutes ahead of this machine's clock) is not taken; the log says
   `dropped`, `not sent within the last hour`, without its words. After
   harness was down for longer than that, send what you wrote again.
+- **Moving a number** between `owner` and `members` takes effect at the
+  next start: its old conversation is removed then (the log says
+  `conversation removed`), so the owner's posts never go to a member's
+  number, and a member's conversation never becomes the owner's.
 - **Questions** come as reply buttons: Allow once and Deny, and Allow 24 h
   or Always where the gate offers them. WhatsApp allows three buttons, so
   when the gate offers all four, Always is left out (make such a rule on
