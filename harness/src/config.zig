@@ -1030,7 +1030,17 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
     // a [route] of before, until config.ini says it itself: its own place
     // is the model of private conversations (unless one is set), and the
     // runs it kept there go there still; its values are hidden still
-    const carry = try routeCarryOf(arena, all);
+    var carry = try routeCarryOf(arena, all);
+    // an own place at a provider config.ini doesn't have could never be
+    // reached (harness of before refused it too): nothing to carry there
+    if (carry.own.len > 0) {
+        const colon = std.mem.indexOfScalar(u8, carry.own, ':').?;
+        const api = providerApi(cfg, carry.own[0..colon]);
+        if (api == null or api.? == .gemini) {
+            carry.own = "";
+            carry.private_for = .{};
+        }
+    }
     if (carry.own.len > 0) {
         if (cfg.model.private_model.len == 0) cfg.model.private_model = carry.own;
         cfg.model.private_for = cfg.model.private_for.with(carry.private_for);
@@ -2176,6 +2186,10 @@ test "settings_of_before_are_read_past_and_said" {
     try t.expectEqual(8, c.unused.len);
     try t.expectEqualStrings("[memory] auto", c.unused[0]);
     try t.expectEqualStrings("[route]", c.unused[7]);
+    // its own place names no provider config.ini has: not carried; its
+    // hidden value is
+    try t.expectEqualStrings("", c.model.private_model);
+    try t.expectEqualStrings("Jan Kowalski", c.model.hide);
     const note = unusedNote(a, &c);
     try t.expect(std.mem.startsWith(u8, note, "config.ini: [memory] auto, [memory] top_size, "));
     try t.expect(std.mem.indexOf(u8, note, "[memory] keeper_asks, [route] are no longer used and can be removed") != null);

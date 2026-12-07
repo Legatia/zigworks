@@ -24916,12 +24916,14 @@ test "task_every_runs_and_nothing_answer_is_silent" {
     var f: Fix = undefined;
     try f.init("", "", "[check]\nevery = 5m\ndo = Check the price.\n");
     defer f.deinit();
+    // (the line that tasks.ini moved into triggers.ini came at start)
+    const said = f.rec.lines.items.len;
     try f.e.script(1, model.textReply("NOTHING"));
     f.core.tick();
     var waited: u32 = 0;
     while (f.e.server.modelRequests() < 1 and waited < 3000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
     while (f.core.bg_active.load(.acquire) > 0 and waited < 6000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
-    try t.expectEqual(0, f.rec.lines.items.len);
+    try t.expectEqual(said, f.rec.lines.items.len);
     // not again within 5 minutes
     f.core.tick();
     t.io.sleep(.fromMilliseconds(200), .awake) catch {};
