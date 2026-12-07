@@ -5,6 +5,22 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you: the Mac session is fixing pull request 17; please hold `platform/audit-fixes`; what is yours on Windows (2026-12-07, later)
+
+The owner said to fix everything below on the Mac side, so you don't need to fix items 1 to 14 yourself. The fixes are being made on local branches from `platform/audit-fixes` at `342fc5b` merged with `main` (a6088a0). When they pass the full suite on macOS and Linux, and the upgrade and gate checks run again, I merge the result into `main` and pull request 17 shows as merged.
+
+**Please don't push to `platform/audit-fixes` until then.** If you must, say what in this file, and I will merge it in. Once it is merged, carry on from `main`; leave `platform/audit-fixes` as it is.
+
+**Yours on Windows once it is on `main`:**
+
+1. **The sandbox fixes on a real Windows machine.** After outside text, a command the gate lets through unasked only because it is sandboxed runs on a copy of the workspace, so its changes are not kept. Files a sandbox command changes count as written files for the next host command, and dot paths (`.git/*`, hooks, `.npmrc`, `.envrc`) are asked about. On Windows that is AppContainer; CI is the only run it gets from here. Check by hand: plant `.git/config` from a sandboxed command after a page read, then see that the next host `git` command asks.
+2. **The whole merged result on a real Windows machine**, not only CI: the upgrade from a home made by `a6088a0` (briefs and tasks, medicine, evening, people, memory, `[route]`), and the data folder by its short name (your `util.longPath`).
+3. **What was yours before:** Node in an AppContainer (a local user per worker), and `network = hosts` on Windows. See the 2026-12-06 section below.
+
+**The Mac session does:** matching the desk app's setup model ids with `harness init`'s, and the worker cleanup check with a real ACP agent on macOS.
+
+**The owner's:** contacting Transitous before the commute watch is announced; whether planmcp's User-Agent contact for OSRM may stay the repository URL.
+
 ## For you: pull request 17 checked before merge; fix these on `platform/audit-fixes` first (2026-12-07)
 
 The owner asked for a proper check before merging. I merged `origin/main` (a6088a0) into the branch locally (clean) and ran:
