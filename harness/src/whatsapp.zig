@@ -893,10 +893,7 @@ pub const Bridge = struct {
         const c = b.core;
         const owner = b.isOwner(ev.from);
         // nobody else is answered, nor does their message open a window
-        if (!owner and !b.isMember(ev.from)) {
-            c.log.write(.chat, false, .{ .event = "dropped", .channel = "whatsapp", .from = lastDigits(a, ev.from), .why = "not an allowed number" }) catch {};
-            return;
-        }
+        if (!owner and !b.isMember(ev.from)) return b.stranger(a, ev.from);
         // an old post (perhaps a captured one sent again): nothing of it
         if (!b.timely(ev.at)) {
             c.log.write(.chat, false, .{ .event = "dropped", .channel = "whatsapp", .from = lastDigits(a, ev.from), .why = "not sent within the last hour" }) catch {};
@@ -929,6 +926,25 @@ pub const Bridge = struct {
                 _ = b.sendText(ev.from, "I can only read typed messages on WhatsApp for now; please write it.") catch {};
             },
         }
+    }
+
+    /// A message from a number in neither list, logged with its last four
+    /// digits and how many it has. One whose last four are those of a
+    /// listed number is likely that number as WhatsApp sends it (Mexico's
+    /// 52 1…, an older Brazilian one): the log says so, for `owner` or
+    /// `members` to be written that way. Nothing is matched loosely.
+    fn stranger(b: *Bridge, a: std.mem.Allocator, n: u64) void {
+        const last = lastDigits(a, n);
+        const digits = std.fmt.count("{d}", .{n});
+        const like = blk: {
+            for ([_][]const u64{ b.owners, b.members }) |list| for (list) |x| {
+                if (std.mem.eql(u8, lastDigits(a, x), last)) break :blk true;
+            };
+            break :blk false;
+        };
+        if (like) {
+            b.core.log.write(.chat, false, .{ .event = "dropped", .channel = "whatsapp", .from = last, .digits = digits, .why = "not an allowed number", .hint = "the last four digits of a number in [whatsapp]: write it there exactly as WhatsApp sends it (its wa_id), with this many digits" }) catch {};
+        } else b.core.log.write(.chat, false, .{ .event = "dropped", .channel = "whatsapp", .from = last, .digits = digits, .why = "not an allowed number" }) catch {};
     }
 
     /// A member's number: as their Telegram account would be.
@@ -1921,4 +1937,22 @@ test "whatsapp_a_member_joins_with_a_code_and_gets_a_shared_conversation" {
     try f.text(member_n, "add milk");
     try f.waitOut("Milk is on the list.");
     try t.expectEqual(1, (try f.lines(member_n, "Milk is on the list.")).len);
+}
+
+test "whatsapp_a_number_like_an_owners_is_logged_with_its_length" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    // owner_a as WhatsApp might send it with a digit more (as Mexico's 52 1)
+    const like: u64 = 115550100101;
+    try f.text(like, "hello");
+    t.io.sleep(.fromMilliseconds(300), .awake) catch {};
+    try t.expectEqualStrings("", try outbox(&f.e));
+    const log = try f.logText();
+    try t.expect(std.mem.indexOf(u8, log, "\"from\":\"0101\",\"digits\":12,\"why\":\"not an allowed number\",\"hint\":") != null);
+    try t.expect(std.mem.indexOf(u8, log, "115550100101") == null);
+    // a stranger's: no hint
+    try f.text(stranger, "hello");
+    t.io.sleep(.fromMilliseconds(300), .awake) catch {};
+    try t.expect(std.mem.indexOf(u8, try f.logText(), "\"from\":\"0199\",\"digits\":11,\"why\":\"not an allowed number\",\"prev\"") != null);
 }

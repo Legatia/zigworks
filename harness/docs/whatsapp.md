@@ -36,6 +36,14 @@ Telegram's are.
 
    `token`, `app_secret` and `verify_token` name other stored secrets if
    you keep them under other names.
+
+   Write each number in `owner` and `members` exactly as WhatsApp reports
+   it (the `wa_id` in a webhook post), not as you dial it: they can differ,
+   as for Mexican numbers (52 1 …) and some older Brazilian ones. harness
+   compares the digits exactly. A message from a number in neither list is
+   logged with its last four digits and how many digits it has; when its
+   last four match a listed number, the log line has a `hint`, so you can
+   write that number in the form WhatsApp uses.
 4. **The webhook through a tunnel.** Meta posts messages to a public https
    address. harness doesn't open one: it listens on 127.0.0.1:8771 only.
    Put it behind your own tunnel or reverse proxy (Cloudflare Tunnel,
