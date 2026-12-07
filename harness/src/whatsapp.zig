@@ -847,11 +847,13 @@ pub const Bridge = struct {
     }
 
     /// At start: a conversation of a number that moved between `owner` and
-    /// `members` goes, as an old account's topics go when another account
-    /// pairs in Telegram. An owner's conversation (only the owner reads it)
-    /// of a number that is no owner's any more would send the owner's posts
-    /// to whoever has that number now; a member's (others read it) of a
-    /// number that is the owner's now would be taken for the owner's.
+    /// `members`, or left `members`, goes, as an old account's topics go
+    /// when another account pairs in Telegram. An owner's conversation
+    /// (only the owner reads it) of a number that is no owner's any more
+    /// would send the owner's posts to whoever has that number now; a
+    /// member's (others read it) of a number that is the owner's now would
+    /// be taken for the owner's, and one of a number in neither list would
+    /// still send posts to a phone no longer allowed.
     fn retire(b: *Bridge) void {
         const c = b.core;
         var arena: std.heap.ArenaAllocator = .init(b.gpa);
@@ -867,7 +869,7 @@ pub const Bridge = struct {
                 const n = numberOf(e.chat) orelse continue;
                 const moved = switch (e.audience) {
                     .own => !b.isOwner(n),
-                    .shared => b.isOwner(n),
+                    .shared => !b.isMember(n),
                 };
                 if (moved) names.append(a, a.dupe(u8, e.name) catch continue) catch continue;
             }
@@ -879,7 +881,7 @@ pub const Bridge = struct {
                 gone.append(a, name) catch {};
             }
         }
-        for (gone.items) |name| c.log.write(.chat, false, .{ .event = "conversation removed", .name = name, .channel = "whatsapp", .why = "its number moved between owner and members" }) catch {};
+        for (gone.items) |name| c.log.write(.chat, false, .{ .event = "conversation removed", .name = name, .channel = "whatsapp", .why = "its number is no longer in owner or members as before" }) catch {};
     }
 
     // -- what comes in --
@@ -1955,4 +1957,26 @@ test "whatsapp_a_number_like_an_owners_is_logged_with_its_length" {
     try f.text(stranger, "hello");
     t.io.sleep(.fromMilliseconds(300), .awake) catch {};
     try t.expect(std.mem.indexOf(u8, try f.logText(), "\"from\":\"0199\",\"digits\":11,\"why\":\"not an allowed number\",\"prev\"") != null);
+}
+
+test "whatsapp_a_removed_members_conversation_gets_no_more_posts" {
+    var f: Fix = undefined;
+    var buf: [1024]u8 = undefined;
+    // stranger's number was a member's and is in neither list now;
+    // member_n's still is
+    const convs = try std.fmt.bufPrint(&buf,
+        \\{{"name":"cleo","channel":"whatsapp","chat":{d},"thread":0,"audience":"shared","private":false,"created":"2026-11-22T09:00:00Z"}}
+        \\{{"name":"anna","channel":"whatsapp","chat":{d},"thread":0,"audience":"shared","private":false,"created":"2026-11-22T09:00:00Z"}}
+        \\
+    , .{ chatOf(stranger), chatOf(member_n) });
+    try f.initWith("", .{ .convs = convs });
+    defer f.deinit();
+    {
+        f.core.convs.mutex.lockUncancelable(t.io);
+        defer f.core.convs.mutex.unlock(t.io);
+        try t.expect(f.core.convs.find("cleo") == null);
+        try t.expect(f.core.convs.find("anna") != null);
+    }
+    try t.expect(std.mem.indexOf(u8, try f.logText(), "\"event\":\"conversation removed\",\"name\":\"cleo\"") != null);
+    try t.expect(std.mem.indexOf(u8, try f.logText(), "\"event\":\"conversation removed\",\"name\":\"anna\"") == null);
 }
