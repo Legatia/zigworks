@@ -88,6 +88,7 @@ const upkeep_mod = @import("upkeep.zig");
 const meds_mod = @import("meds.zig");
 const habits_mod = @import("habits.zig");
 const evening_mod = @import("evening.zig");
+const notices_mod = @import("notices.zig");
 const away_mod = @import("away.zig");
 const trips_mod = @import("trips.zig");
 const taskfiles = @import("taskfiles.zig");
@@ -818,6 +819,14 @@ pub const Core = struct {
     /// What moving the old briefs.ini and tasks.ini into triggers.ini did
     /// at start (`migrateOld`), said once; "": nothing.
     migrated: []const u8,
+    /// One-time notices of an upgrade, kept until delivered to main
+    /// (notices.zig).
+    notices: notices_mod.Pending,
+    /// Some may be waiting: the tick and `attach` deliver them.
+    notices_waiting: std.atomic.Value(bool),
+    notices_busy: std.atomic.Value(bool),
+    /// When the tick tries again after a notice did not get through.
+    notices_retry_s: std.atomic.Value(i64),
     trig_arena: std.heap.ArenaAllocator,
     /// Guards `trig_info` and the files in state/triggers.
     trig_mutex: Io.Mutex = .init,
@@ -1320,8 +1329,18 @@ pub const Core = struct {
         // main sets the store after open (the settings read below look at
         // the keys read at start until then)
         c.store = null;
+        c.notices = .{
+            .io = io,
+            .path = try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "notices" }),
+            .told_path = try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "notices-told" }),
+        };
+        c.notices_waiting = .init(true);
+        c.notices_busy = .init(false);
+        c.notices_retry_s = .init(0);
         // briefs.ini and tasks.ini of before: into triggers.ini, once
-        c.migrated = try migrateOld(io, sa, c.paths);
+        const old_moved = try migrateOld(io, sa, c.paths);
+        c.migrated = old_moved.said;
+        if (c.migrated.len > 0) c.notice(upgrade_by, "triggers", c.migrated, false);
         try c.loadSettings(sa, c.secret_list);
         c.masks = .init(gpa, io);
         errdefer c.masks.deinit();
@@ -1553,6 +1572,9 @@ pub const Core = struct {
         c.pruneMemberAsks();
         c.pruneRoomAsks();
         c.loadRan();
+        // a brief or task renamed by the move: its last run and its pause
+        // go with it
+        c.carryRenamed(old_moved);
         c.syncTrigInfo();
         // the workflow instances going, and items of none void
         c.loadInstances();
@@ -1592,7 +1614,7 @@ pub const Core = struct {
         // command's stderr
         const group_line = c.groupMemoryLine(sa);
         const start_line = if (people_line.len == 0) group_line else if (group_line.len == 0) people_line else std.fmt.allocPrint(sa, "{s} {s}", .{ people_line, group_line }) catch people_line;
-        if (start_line.len > 0) c.sayAtStart(start_line);
+        if (start_line.len > 0) c.notice(upgrade_by, "memory", start_line, false);
         return c;
     }
 
@@ -1939,9 +1961,16 @@ pub const Core = struct {
         const moved = blk: {
             c.trig_write_mutex.lockUncancelable(c.io);
             defer c.trig_write_mutex.unlock(c.io);
-            break :blk migrateOld(c.io, moved_arena.allocator(), c.paths) catch |e| std.fmt.allocPrint(moved_arena.allocator(), "briefs.ini and tasks.ini were not moved into triggers.ini ({s}).", .{@errorName(e)}) catch "briefs.ini and tasks.ini were not moved into triggers.ini.";
+            const m = migrateOld(c.io, moved_arena.allocator(), c.paths) catch |e| break :blk std.fmt.allocPrint(moved_arena.allocator(), "briefs.ini and tasks.ini were not moved into triggers.ini ({s}).", .{@errorName(e)}) catch "briefs.ini and tasks.ini were not moved into triggers.ini.";
+            c.carryRenamed(m);
+            break :blk m.said;
         };
-        if (moved.len > 0) c.log.write(.config, false, .{ .event = "moved into triggers.ini", .why = moved }) catch {};
+        if (moved.len > 0) {
+            c.log.write(.config, false, .{ .event = "moved into triggers.ini", .why = moved }) catch {};
+            // in the reply, and to main once, kept until it gets there (a
+            // reload by setup, or one refused below, says no reply)
+            c.notice(upgrade_by, "triggers", moved, false);
+        }
         // nothing may start while the settings are replaced: the scheduler
         // waits on settings_mutex, the chat worker on queue_mutex
         c.settings_mutex.lockUncancelable(c.io);
@@ -2146,6 +2175,43 @@ pub const Core = struct {
         defer c.gpa.free(ptext);
         var pit = std.mem.splitScalar(u8, ptext, '\n');
         while (pit.next()) |line| if (line.len > 0) putKey(c.gpa, &c.paused, line, {}) catch {};
+    }
+
+    /// The briefs and tasks `migrateOld` renamed: their last run
+    /// (`brief:NAME`, `task:NAME` in state/ran) and a task's pause (by its
+    /// name in state/paused) move to the new name, so a brief that ran
+    /// today is not sent again and a paused task stays paused, never
+    /// another section that now has its old name. Every old key is taken
+    /// first, then put under its new name (one may take a name another
+    /// gave up). briefs.ini's briefs could not be paused: a pause of their
+    /// old name was a task's.
+    fn carryRenamed(c: *Core, m: OldMoved) void {
+        if (m.briefs.len == 0 and m.tasks.len == 0) return;
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const LastRun = struct { key: []const u8, v: i64 };
+        var ran: std.ArrayList(LastRun) = .empty;
+        var paused: std.ArrayList([]const u8) = .empty;
+        c.state_mutex.lockUncancelable(c.io);
+        defer c.state_mutex.unlock(c.io);
+        const groups = [_]struct { kind: []const u8, list: []const triggers.Rename }{ .{ .kind = "brief", .list = m.briefs }, .{ .kind = "task", .list = m.tasks } };
+        for (groups) |g| for (g.list) |r| {
+            const from = keyFor(g.kind, r.from);
+            if (c.ran.fetchRemove(from.slice())) |kv| {
+                c.gpa.free(kv.key);
+                const to = keyFor(g.kind, r.to);
+                ran.append(a, .{ .key = a.dupe(u8, to.slice()) catch continue, .v = kv.value }) catch {};
+            }
+            if (std.mem.eql(u8, g.kind, "task")) if (c.paused.fetchRemove(r.from)) |kv| {
+                c.gpa.free(kv.key);
+                paused.append(a, r.to) catch {};
+            };
+        };
+        for (ran.items) |x| putKey(c.gpa, &c.ran, x.key, x.v) catch {};
+        for (paused.items) |name| putKey(c.gpa, &c.paused, name, {}) catch {};
+        c.saveRan();
+        c.log.write(.config, false, .{ .event = "run state moved to new names", .ran = ran.items.len, .paused = paused.items.len }) catch {};
     }
 
     fn saveRan(c: *Core) void {
@@ -2479,7 +2545,7 @@ pub const Core = struct {
         const line = environments_mod.upgradeLine(a, c.env_list, c.rule_list, whos.items) catch null;
         if (line) |l| {
             c.log.write(.config, false, .{ .event = "sandbox default upgrade", .unattended = c.env_list.unattended }) catch {};
-            c.sayAtStart(l);
+            c.notice(upgrade_by, "sandbox", l, false);
         }
         Io.Dir.cwd().createDirPath(c.io, dir) catch return;
         util.writeReplace(c.io, marker, if (line != null) "said\n" else "nothing to do\n") catch {};
@@ -2527,6 +2593,8 @@ pub const Core = struct {
             c.say(w);
             c.pending_warning = null;
         }
+        // the notices of an upgrade still waiting
+        c.deliverNotices();
         // the messages of items voided at start
         c.applyEdits(c.start_edits.items, null);
         for (c.start_edits.items) |e| {
@@ -8181,6 +8249,8 @@ pub const Core = struct {
         c.noteUrgent();
         // posts that did not get through go again when their wait is over
         c.resendDue(now_s);
+        // an upgrade's notices that did not get through yet (a minute apart)
+        if (now_s >= c.notices_retry_s.load(.acquire)) c.deliverNotices();
         // triggers.ini's briefs and schedules (/trigger pause holds one)
         for (c.briefs) |b| c.briefIfDue(b, now_s);
         for (c.tasks) |tk| c.taskIfDue(tk, now_s);
@@ -11327,18 +11397,63 @@ pub const Core = struct {
             std.fmt.allocPrint(a, "Whole errands are no longer built in. {s}{s}", .{ errands_ask, tail })
         else
             return) catch return;
-        c.sayKept(by_old_errands, "errands", text, false);
+        c.notice(by_old_errands, "errands", text, false);
     }
 
-    /// Harness's own line in main from `by` (a move of before, said once):
-    /// as its other lines go, silent in quiet hours, and kept as a delivery
-    /// item (`label`, `private` keeps its text out of the log) that is sent
-    /// again when it doesn't get through.
-    fn sayKept(c: *Core, by: []const u8, label: []const u8, text: []const u8, private: bool) void {
-        _ = c.sendTextAs("main", text, c.hushed(by)) catch |err| {
-            c.log.write(.chat, false, .{ .event = "not delivered", .by = by, .why = whyUndelivered(err) }) catch {};
-            _ = c.keepDelivery(.{ .to = "main", .text = text, .retry = err != error.NoChannel, .who = .{ .by = by, .agent = "" }, .label = label, .private = private });
+    /// Who the one-time notices of an upgrade are from.
+    pub const upgrade_by = "harness:upgrade";
+
+    /// A one-time notice of an upgrade (what was moved, or could not be):
+    /// kept in state/notices until it reaches main (and the desk through
+    /// it), so a stop or a failed send loses none, and said once. Sent now
+    /// when a channel is attached; else at `attach`, or by the tick.
+    fn notice(c: *Core, by: []const u8, label: []const u8, text: []const u8, private: bool) void {
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const added = c.notices.add(arena.allocator(), .{ .by = by, .label = label, .text = text, .private = private }) catch |e| {
+            c.log.write(.chat, false, .{ .event = "notice not kept", .by = by, .run = label, .why = @errorName(e) }) catch {};
+            // said at least once, as before
+            c.sayAtStart(text);
+            return;
         };
+        if (!added) return;
+        c.notices_waiting.store(true, .release);
+        c.deliverNotices();
+    }
+
+    /// The notices waiting, sent to main in order: each one that got
+    /// through is logged as sent (the desk's history is rebuilt from that
+    /// line at the next start) and no longer waits. The first that does
+    /// not get through stops it; it is tried again at the next tick.
+    fn deliverNotices(c: *Core) void {
+        if (c.chan == null) return;
+        // one sender at a time (the tick, attach, a move): none twice
+        if (c.notices_busy.swap(true, .acq_rel)) return;
+        defer c.notices_busy.store(false, .release);
+        // one added meanwhile sets it again, and is sent by the next round
+        while (c.notices_waiting.swap(false, .acq_rel)) {
+            var arena: std.heap.ArenaAllocator = .init(c.gpa);
+            defer arena.deinit();
+            const a = arena.allocator();
+            const waiting = c.notices.list(a) catch {
+                c.notices_waiting.store(true, .release);
+                return;
+            };
+            for (waiting) |n| {
+                _ = c.sendTextAs("main", n.text, c.hushed(n.by)) catch |err| {
+                    c.log.write(.chat, false, .{ .event = "not delivered", .by = n.by, .run = n.label, .why = whyUndelivered(err) }) catch {};
+                    c.notices_waiting.store(true, .release);
+                    c.notices_retry_s.store(c.now() + 60, .release);
+                    return;
+                };
+                c.log.write(.send, n.private, .{ .to = "main", .event = "sent", .by = n.by, .run = n.label, .text = n.text }) catch {};
+                c.notices.done(a, n.text) catch |e| {
+                    c.log.write(.chat, false, .{ .event = "notice not marked told", .by = n.by, .run = n.label, .why = @errorName(e) }) catch {};
+                    c.notices_waiting.store(true, .release);
+                    return;
+                };
+            }
+        }
     }
 
     // ---- cases (cases.zig) ----
@@ -21167,8 +21282,10 @@ fn upgradeMainFile(io: Io, p: Paths) void {
 /// runs nothing until it is fixed; the next start or /reload moves it.
 /// What was done or not, for the owner ("": nothing to do). Not while
 /// triggers.ini doesn't read (its error is said as the settings' error).
-pub fn migrateOld(io: Io, a: std.mem.Allocator, p: Paths) ![]const u8 {
+pub fn migrateOld(io: Io, a: std.mem.Allocator, p: Paths) !OldMoved {
     var said: std.ArrayList(u8) = .empty;
+    var briefs_moved: []const triggers.Rename = &.{};
+    var tasks_moved: []const triggers.Rename = &.{};
     const olds = [_]struct { path: []const u8, file: triggers.File }{ .{ .path = p.briefs, .file = .briefs }, .{ .path = p.tasks, .file = .tasks } };
     for (olds) |o| {
         const name = o.file.fileName();
@@ -21186,7 +21303,7 @@ pub fn migrateOld(io: Io, a: std.mem.Allocator, p: Paths) ![]const u8 {
         var d: triggers.Diag = .{};
         const have = triggers.parse(a, trig, .triggers, &d) catch |e| switch (e) {
             error.OutOfMemory => return e,
-            error.BadTrigger => return said.items,
+            error.BadTrigger => return .{ .said = std.mem.trimEnd(u8, said.items, " "), .briefs = briefs_moved, .tasks = tasks_moved },
         };
         var taken: std.ArrayList([]const u8) = .empty;
         for (have) |tr| try taken.append(a, tr.name);
@@ -21225,9 +21342,22 @@ pub fn migrateOld(io: Io, a: std.mem.Allocator, p: Paths) ![]const u8 {
         };
         if (m.text.len > 0) try said.print(a, "{s} is in triggers.ini now (the old file kept as {s}). ", .{ name, std.fs.path.basename(kept) });
         for (m.renamed) |r| try said.print(a, "{s}. ", .{r});
+        switch (o.file) {
+            .briefs => briefs_moved = m.moves,
+            else => tasks_moved = m.moves,
+        }
     }
-    return std.mem.trimEnd(u8, said.items, " ");
+    return .{ .said = std.mem.trimEnd(u8, said.items, " "), .briefs = briefs_moved, .tasks = tasks_moved };
 }
+
+/// What `migrateOld` did: what the owner is told ("": nothing), and the
+/// sections whose names changed, whose run state (state/ran, state/paused)
+/// goes to the new name (`Core.carryRenamed`).
+pub const OldMoved = struct {
+    said: []const u8 = "",
+    briefs: []const triggers.Rename = &.{},
+    tasks: []const triggers.Rename = &.{},
+};
 
 /// `path`.migrated, or the first of .migrated-2 … that is not there.
 fn freeKeep(io: Io, a: std.mem.Allocator, path: []const u8) ![]const u8 {
@@ -24192,6 +24322,19 @@ fn waitInbox(f: *Fix, needle: []const u8) !void {
         t.io.sleep(.fromMilliseconds(20), .awake) catch {};
     }
     std.debug.print("state/inbox never held {s}\n", .{needle});
+    return error.TestTimedOut;
+}
+
+/// Waits until state/notices (an upgrade's notices not yet delivered)
+/// holds `needle`.
+fn waitNotice(f: *Fix, needle: []const u8) !void {
+    var waited: u32 = 0;
+    while (waited < 8000) : (waited += 20) {
+        const text = fileText(f, f.core.notices.path);
+        if (std.mem.indexOf(u8, text, needle) != null) return;
+        t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    }
+    std.debug.print("state/notices never held {s}\n", .{needle});
     return error.TestTimedOut;
 }
 
@@ -27689,6 +27832,72 @@ test "old_briefs_and_tasks_ini_move_into_triggers_ini_once" {
     try t.expectEqualStrings("Removed.", try f.core.command(a, "/topic rm Rust"));
     try t.expectEqualStrings("Removed, and the brief morning with it (it had no other topic).", try f.core.command(a, "/topic rm Zig"));
     try t.expectEqual(1, f.core.briefs.len);
+}
+
+test "renamed_briefs_and_tasks_keep_their_last_run_and_their_pause" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // what a harness of before left: a brief and a task of one name, a
+    // brief whose name the rule can't hold that ran today, the task paused
+    const p = try Paths.init(a, f.home);
+    f.core.close();
+    const today: i64 = @divFloor(util.nowSeconds(t.io), 86400);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.briefs, .data = "[morning]\ntopic = Zig | https://z.org/f\n[Evening News]\nat = 19:00\ntopic = Zag | https://z.org/g\n" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.tasks, .data = "[morning]\nat = 07:00\ndo = Wake up.\n[check]\nevery = 5m\ndo = Check.\n" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.ran, .data = try std.fmt.allocPrint(a, "brief:Evening News\t{d}\ntask:morning\t1796083200\ntask:check\t1796083000\nbrief:morning\t{d}\n", .{ today, today - 1 }) });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.paused, .data = "morning\n" });
+    f.core = try Core.open(t.allocator, t.io, f.home, .{ .omnigate = "og-key-for-tests", .search = "search-key-123" });
+    f.core.attach(f.rec.channel());
+    try expectHas(f.core.migrated, "[Evening News] of briefs.ini is [evening-news] now.");
+    try expectHas(f.core.migrated, "[morning] of tasks.ini is [morning-2] now.");
+    // the brief that went today is not sent again today
+    try t.expectEqual(today, f.core.getRan("brief:evening-news").?);
+    try t.expectEqual(null, f.core.getRan("brief:Evening News"));
+    // the task's last run and pause went with it; the brief that kept the
+    // name is not paused, and keeps its own last run
+    try t.expectEqual(1796083200, f.core.getRan("task:morning-2").?);
+    try t.expectEqual(null, f.core.getRan("task:morning"));
+    try t.expectEqual(today - 1, f.core.getRan("brief:morning").?);
+    try t.expectEqual(1796083000, f.core.getRan("task:check").?);
+    try t.expect(f.core.isPaused("morning-2"));
+    try t.expect(!f.core.isPaused("morning"));
+    // on disk too: a restart reads the same
+    const ran = fileText(&f, f.core.paths.ran);
+    try expectHas(ran, "task:morning-2\t1796083200\n");
+    try t.expect(std.mem.indexOf(u8, ran, "Evening News") == null);
+    try t.expectEqualStrings("morning-2\n", fileText(&f, f.core.paths.paused));
+    // the owner is told in main, once
+    try f.rec.waitIn("main", "[Evening News] of briefs.ini is [evening-news] now.");
+    try restart(&f);
+    try t.expectEqual(1, f.rec.count("[Evening News] of briefs.ini is [evening-news] now."));
+    try t.expect(f.core.isPaused("morning-2"));
+}
+
+test "an_upgrade_notice_waits_for_the_chat_and_stays_on_the_desk" {
+    var f: Fix = undefined;
+    // opened with no channel (a command, or a stop before the chat starts)
+    try f.open("", "[Evening News]\nat = 19:00\ntopic = Zag | https://z.org/g\n", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const said = "[Evening News] of briefs.ini is [evening-news] now.";
+    try expectHas(fileText(&f, f.core.notices.path), said);
+    try t.expectEqual(0, f.rec.count(said));
+    // stopped before it was said: the next start says it
+    f.core.close();
+    f.core = try Core.open(t.allocator, t.io, f.home, .{ .omnigate = "og-key-for-tests", .search = "search-key-123" });
+    try t.expectEqualStrings("", f.core.migrated);
+    f.core.attach(f.rec.channel());
+    try f.core.setOwner(42);
+    try f.rec.waitIn("main", said);
+    try t.expectEqualStrings("", fileText(&f, f.core.notices.path));
+    try expectHas(try logText(&f), "\"kind\":\"send\"");
+    // after a restart: on the desk, and not said again
+    try restart(&f);
+    const hist = try f.core.deskHistoryOf(a, "main");
+    try expectHas(hist.body, "of briefs.ini is [evening-news] now.");
+    try t.expectEqual(1, f.rec.count(said));
 }
 
 test "triggers_ini_is_guarded_watched_and_applied_on_reload" {
@@ -37411,7 +37620,7 @@ const Meds = struct {
         if (n == 0) return;
         // silent in quiet hours, and sent again when it doesn't get
         // through: the file is moved, so it is never said again
-        c.sayKept(by_move, "meds", if (n == 1)
+        c.notice(by_move, "meds", if (n == 1)
             "Your medication reminder is a workflow now (/meds lists it). A reminder sent before this update no longer answers its Taken button; one not yet taken comes once more."
         else
             std.fmt.allocPrint(a, "Your {d} medication reminders are workflows now (/meds lists them). A reminder sent before this update no longer answers its Taken button; one not yet taken comes once more.", .{n}) catch return, false);
@@ -37498,7 +37707,7 @@ const Meds = struct {
     fn moveFailed(c: *Core, a: std.mem.Allocator, why: []const u8, logged: []const u8) void {
         c.log.write(.config, false, .{ .event = "meds not moved", .why = logged }) catch {};
         // (kept private: `why` may quote a line of a file)
-        c.sayKept(by_move, "meds", std.fmt.allocPrint(a, "Your medication reminders could not all be made workflows ({s}). state/meds is kept and harness tries again at its next start; /meds lists what is set now.", .{why}) catch return, true);
+        c.notice(by_move, "meds", std.fmt.allocPrint(a, "Your medication reminders could not all be made workflows ({s}). state/meds is kept and harness tries again at its next start; /meds lists what is set now.", .{why}) catch return, true);
     }
 };
 
@@ -37998,7 +38207,7 @@ test "old_meds_become_medicine_workflows_once" {
     for ([_][]const u8{ "metformin", "vitamin", "zinc", "iron" }) |x| try t.expect(std.ascii.findIgnoreCase(log, x) == null);
     try expectHas(log, "\"event\":\"meds moved\",\"medications\":4,\"kept\":\"meds.migrated\"");
     try t.expectEqual(false, f.rec.quietOf("Your 4 medication reminders").?);
-    // the channel refuses the line: kept as a delivery item (the file is
+    // the channel refuses the line: kept in state/notices (the file is
     // moved, so it is never said again), it arrives when sent again
     const one = "{\"med\":\"Iron\",\"times\":[\"09:00\"],\"tell\":\"\",\"from\":0}\n";
     const moved_line = "Your medication reminder is a workflow now (/meds lists it).";
@@ -38010,10 +38219,9 @@ test "old_meds_become_medicine_workflows_once" {
     h.core.fixed_now = medAt(8 * 60);
     h.core.poller_on = true;
     runWorkflows(&h);
-    try waitInbox(&h, "\"kind\":\"delivery\"");
-    try expectHas(try inboxFile(&h), "\"by\":\"harness:meds\"");
-    try expectHas(try inboxFile(&h), moved_line);
-    try expectHas(try logText(&h), "\"event\":\"not delivered\",\"by\":\"harness:meds\",\"why\":\"ConnectionClosed\"");
+    try waitNotice(&h, moved_line);
+    try expectHas(fileText(&h, h.core.notices.path), "\"by\":\"harness:meds\"");
+    try expectHas(try logText(&h), "\"event\":\"not delivered\",\"by\":\"harness:meds\",\"run\":\"meds\",\"why\":\"ConnectionClosed\"");
     try t.expectEqual(0, h.rec.count(moved_line));
     h.rec.setFail(null);
     h.core.fixed_now = medAt(8 * 60) + 6 * 60;
@@ -38772,10 +38980,9 @@ const Evening = struct {
         var said: []const u8 = "";
         const moved = moveTo(c, a, m, &said) catch |e| {
             c.log.write(.config, false, .{ .event = "evening not moved", .why = @errorName(e) }) catch {};
-            c.sayKept(evening_mod.old_who, "evening", std.fmt.allocPrint(a, "The evening message could not be made a workflow ({s}). harness tries again at its next start; /evening 21:00 sets it by hand.", .{Core.setupWhy(e)}) catch return, false);
+            c.notice(evening_mod.old_who, "evening", std.fmt.allocPrint(a, "The evening message could not be made a workflow ({s}). harness tries again at its next start; /evening 21:00 sets it by hand.", .{Core.setupWhy(e)}) catch return, false);
             return;
         };
-        util.writeReplace(c.io, marker, "moved\n") catch |e| c.log.write(.config, false, .{ .event = "evening-moved not written", .why = @errorName(e) }) catch {};
         var b: [5]u8 = undefined;
         const clock = meds_mod.clock(&b, m);
         // silent in quiet hours, and sent again when it doesn't get
@@ -38787,7 +38994,9 @@ const Evening = struct {
             .there => "[butler] evening in config.ini can be removed: the evening message is workflows/evening.wf and triggers.ini [evening-at] now.",
             .own => std.fmt.allocPrint(a, "The evening message at {s} was not moved: workflows/evening.wf is your own workflow. Rename it, then /evening {s} brings the evening message back; [butler] evening in config.ini can be removed.", .{ clock, clock }) catch return,
         };
-        c.sayKept(evening_mod.old_who, "evening", text, false);
+        // kept until it is delivered, then marked moved
+        c.notice(evening_mod.old_who, "evening", text, false);
+        util.writeReplace(c.io, marker, "moved\n") catch |e| c.log.write(.config, false, .{ .event = "evening-moved not written", .why = @errorName(e) }) catch {};
     }
 
     /// What the move found and did: the workflow written (`unread`: with
@@ -38929,8 +39138,8 @@ const Manner = struct {
         const addr = (evening_mod.presetAddress(a, text) catch null) orelse {
             const told = std.fs.path.join(a, &.{ c.paths.state, "persona-told" }) catch return;
             if (Io.Dir.cwd().statFile(c.io, told, .{})) |_| return else |_| {}
+            c.notice(Core.upgrade_by, "persona", "agents/butler.md answers here as you wrote it. /persona now sets a character on top of harness's own instructions instead.", false);
             util.writeReplace(c.io, told, "butler\n") catch return;
-            c.sayAtStart("agents/butler.md answers here as you wrote it. /persona now sets a character on top of harness's own instructions instead.");
             return;
         };
         var p = (Persona.current(c, a) catch null) orelse return;
@@ -38947,7 +39156,7 @@ const Manner = struct {
         // the question setup asks is answered by the old one
         if (c.setupPath(a, "manner")) |mp| util.writeReplace(c.io, mp, "asked\n") catch {} else |_| {}
         c.log.write(.config, false, .{ .event = "persona", .set = "migrated", .preset = "butler" }) catch {};
-        c.sayAtStart(std.fmt.allocPrint(a, "Your butler's manner is now persona.md (preset: butler, {s}{s}); main answers here again. /persona shows it.", .{ if (addr.name != null) "address: " else "plainly", addr.name orelse "" }) catch return);
+        c.notice(Core.upgrade_by, "persona", std.fmt.allocPrint(a, "Your butler's manner is now persona.md (preset: butler, {s}{s}); main answers here again. /persona shows it.", .{ if (addr.name != null) "address: " else "plainly", addr.name orelse "" }) catch return, false);
     }
 };
 
@@ -39327,7 +39536,7 @@ test "butler_evening_moves_into_triggers_ini_once" {
     try t.expectEqual(true, n.rec.quietOf(unread).?);
     try t.expectEqual(0, n.rec.count("as before"));
     // the channel refuses the line that the owner's own workflow stopped
-    // it: kept as a delivery item (the marker is written, so it is never
+    // it: kept in state/notices (the marker is written, so it is never
     // said again), it arrives when sent again
     var r: Fix = undefined;
     try r.init("[chat]\nutc_offset = +01:00\n[butler]\nevening = 21:00\n", "", "");
@@ -39338,10 +39547,9 @@ test "butler_evening_moves_into_triggers_ini_once" {
     r.core.fixed_now = t0;
     r.core.poller_on = true;
     runWorkflows(&r);
-    try waitInbox(&r, "\"kind\":\"delivery\"");
-    try expectHas(try inboxFile(&r), "\"by\":\"harness:evening\"");
-    try expectHas(try inboxFile(&r), not_moved);
-    try expectHas(try logText(&r), "\"event\":\"not delivered\",\"by\":\"harness:evening\",\"why\":\"ConnectionClosed\"");
+    try waitNotice(&r, not_moved);
+    try expectHas(fileText(&r, r.core.notices.path), "\"by\":\"harness:evening\"");
+    try expectHas(try logText(&r), "\"event\":\"not delivered\",\"by\":\"harness:evening\",\"run\":\"evening\",\"why\":\"ConnectionClosed\"");
     try t.expect(exists(try std.fs.path.join(a, &.{ r.core.paths.state, "evening-moved" })));
     try t.expectEqual(0, r.rec.count(not_moved));
     r.rec.setFail(null);
@@ -45855,7 +46063,7 @@ test "old_open_errands_are_said_once" {
     try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, try std.fs.path.join(a, &.{ g.core.paths.state, "errand-records" }), .{}));
     try t.expectEqual(0, g.rec.count("was open"));
     try t.expectEqualStrings("", fileText(&g, try std.fs.path.join(a, &.{ g.core.paths.skills, "errands", "SKILL.md" })));
-    // the channel refuses it: kept as a delivery item, it arrives when
+    // the channel refuses it: kept in state/notices, it arrives when
     // it is sent again
     var h: Fix = undefined;
     try h.init("", "", "");
@@ -45865,11 +46073,9 @@ test "old_open_errands_are_said_once" {
     h.core.poller_on = true;
     h.core.tick();
     waitIdle(h.core);
-    try waitInbox(&h, "\"kind\":\"delivery\"");
-    const kept = try inboxFile(&h);
-    try expectHas(kept, "\"by\":\"harness:errands\"");
-    try expectHas(kept, old_plumber_said);
-    try expectHas(try logText(&h), "\"event\":\"not delivered\",\"by\":\"harness:errands\",\"why\":\"ConnectionClosed\"");
+    try waitNotice(&h, "\"by\":\"harness:errands\"");
+    try expectHas(fileText(&h, h.core.notices.path), "find a plumber");
+    try expectHas(try logText(&h), "\"event\":\"not delivered\",\"by\":\"harness:errands\",\"run\":\"errands\",\"why\":\"ConnectionClosed\"");
     try t.expectEqual(0, h.rec.count("was open"));
     h.rec.setFail(null);
     h.core.fixed_now = util.nowSeconds(t.io) + 6 * 60;
