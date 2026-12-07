@@ -53,6 +53,11 @@ fn slashes(arena: std.mem.Allocator, p: []const u8) ![]const u8 {
 
 /// The files and links under `root` (`/` between parts), and its folders.
 fn walk(io: Io, arena: std.mem.Allocator, root_path: []const u8, skip: []const []const u8, dirs: ?*std.ArrayList([]const u8)) ![]Found {
+    return walkAtMost(io, arena, root_path, skip, dirs, std.math.maxInt(usize));
+}
+
+/// `walk`, stopping with error.TooMany past `max` files and links.
+fn walkAtMost(io: Io, arena: std.mem.Allocator, root_path: []const u8, skip: []const []const u8, dirs: ?*std.ArrayList([]const u8), max: usize) ![]Found {
     var out: std.ArrayList(Found) = .empty;
     var root = try Io.Dir.cwd().openDir(io, root_path, .{ .iterate = true });
     defer root.close(io);
@@ -78,6 +83,52 @@ fn walk(io: Io, arena: std.mem.Allocator, root_path: []const u8, skip: []const [
                 try out.append(arena, .{ .rel = rel, .kind = .link, .target = try arena.dupe(u8, buf[0..n]) });
             },
             else => {},
+        }
+        if (out.items.len > max) return error.TooMany;
+    }
+    return out.items;
+}
+
+/// What the workspace holds now, to compare with `differ`: each file's
+/// size and time, each link's target. error.TooMany past `max` of them.
+pub const Look = struct { found: []const Found };
+
+pub fn look(io: Io, arena: std.mem.Allocator, root: []const u8, max: usize) !Look {
+    const found = try walkAtMost(io, arena, root, &.{}, null, max);
+    std.mem.sort(Found, found, {}, struct {
+        fn less(_: void, x: Found, y: Found) bool {
+            return std.mem.lessThan(u8, x.rel, y.rel);
+        }
+    }.less);
+    return .{ .found = found };
+}
+
+/// The paths (`/` between parts) added, changed or removed between two
+/// looks at the same folder: a file by its size or time, a link by its
+/// target, one turned into the other.
+pub fn differ(arena: std.mem.Allocator, before: Look, after: Look) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var i: usize = 0;
+    var j: usize = 0;
+    const b = before.found;
+    const c = after.found;
+    while (i < b.len or j < c.len) {
+        if (j == c.len or (i < b.len and std.mem.lessThan(u8, b[i].rel, c[j].rel))) {
+            try out.append(arena, b[i].rel);
+            i += 1;
+        } else if (i == b.len or std.mem.lessThan(u8, c[j].rel, b[i].rel)) {
+            try out.append(arena, c[j].rel);
+            j += 1;
+        } else {
+            const x = b[i];
+            const y = c[j];
+            const same = x.kind == y.kind and switch (x.kind) {
+                .file => x.size == y.size and x.mtime == y.mtime,
+                .link => std.mem.eql(u8, x.target, y.target),
+            };
+            if (!same) try out.append(arena, y.rel);
+            i += 1;
+            j += 1;
         }
     }
     return out.items;
@@ -795,4 +846,24 @@ test "copy_is_a_clone_where_it_can_be" {
         try t.expectEqual(0, (try changes(t.io, a, copy)).len);
     }
     if (n == 0) return error.SkipZigTest;
+}
+
+test "two_looks_name_what_changed_between_them" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const before = try look(t.io, f.a, f.ws, 100);
+    try f.put("ws/a.txt", "one\ntwo\nthree and more\n");
+    try f.tmp.dir.createDirPath(t.io, "ws/.git/hooks");
+    try f.put("ws/.git/config", "[core]\n");
+    try f.tmp.dir.deleteFile(t.io, "ws/gone.txt");
+    const after = try look(t.io, f.a, f.ws, 100);
+    const changed = try differ(f.a, before, after);
+    try t.expectEqual(3, changed.len);
+    try t.expectEqualStrings(".git/config", changed[0]);
+    try t.expectEqualStrings("a.txt", changed[1]);
+    try t.expectEqualStrings("gone.txt", changed[2]);
+    try t.expectEqual(0, (try differ(f.a, after, try look(t.io, f.a, f.ws, 100))).len);
+    // past the most it looks at: none
+    try t.expectError(error.TooMany, look(t.io, f.a, f.ws, 2));
 }

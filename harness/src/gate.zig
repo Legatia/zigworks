@@ -142,6 +142,10 @@ pub const Decision = struct {
     /// Where a shell command starts: a folder inside the workspace, `/`
     /// between parts; "" the workspace.
     dir: []const u8 = "",
+    /// A shell command allowed only by the default for a sandbox without
+    /// the network (no rule or grant): after outside text it runs in a
+    /// copy of the workspace (agent.zig).
+    sandbox_default: bool = false,
 };
 
 /// A call's default: the kind's, except that a send to a conversation
@@ -851,6 +855,8 @@ pub const Gate = struct {
             break;
         };
         if (d.action == .ask and ctx.scheduled) return .{ .action = .deny, .why = if (from == null and by_mark) "outside text, unattended" else "no one to ask in a scheduled run", .subject = subject };
+        // no rule or grant: only the sandbox's default lets it run
+        d.sandbox_default = tool == .shell and ctx.sandboxed and from == null and d.action == .allow;
         return d;
     }
 
