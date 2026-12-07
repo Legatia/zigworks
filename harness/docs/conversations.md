@@ -40,10 +40,13 @@ them, up to `[limits] concurrent_runs` turns at once.
   fetch example.com · shell git status". It is deleted when the turn
   ends; the reply comes as a message of its own. While a model call is
   under way Telegram shows "typing". The terminal prints the same first
-  line, then one short line per step; the desk gets each step in its
-  feed. A step is the tool's name and a short form of its argument (a
-  path, a command, a query, the host of an address; nothing for the
-  others), with stored secrets masked; never a tool's output.
+  line, then one short line per step (the steps since its last line are
+  printed when the turn ends); the desk gets each step in its feed. A
+  step is the tool's name and a short form of its argument (a path, a
+  command, a query, the host of an address; nothing for the others),
+  with stored secrets masked and `[model] hide`'s values (and with
+  `hide_people` the people's) shown as their labels (`[hidden-1]`);
+  never a tool's output.
   A step shows as the call is made, before the gate decides on it, so
   a call that is then asked about or refused shows too. Progress is
   information only: it asks and allows nothing.

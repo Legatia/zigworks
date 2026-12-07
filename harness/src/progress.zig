@@ -22,6 +22,7 @@ const tools = @import("tools.zig");
 const util = @import("util.zig");
 const core = @import("core.zig");
 const deskwin = @import("deskwin.zig");
+const hide_mod = @import("hide.zig");
 const Io = std.Io;
 
 /// What the agent tells a turn's progress.
@@ -54,6 +55,12 @@ pub const line_max = 96;
 /// the host of an address (its path and query may carry tokens). Stored
 /// secrets are masked in the whole argument before it is cut. In `a`.
 pub fn stepLine(a: std.mem.Allocator, name: []const u8, input_json: []const u8, secrets: []const scrub.Secret) ![]const u8 {
+    return stepLineHidden(a, name, input_json, secrets, &.{});
+}
+
+/// `stepLine`, and `[model] hide`'s values (`hidden`) shown as their
+/// labels, as a model other than the private one is sent them.
+pub fn stepLineHidden(a: std.mem.Allocator, name: []const u8, input_json: []const u8, secrets: []const scrub.Secret, hidden: []const hide_mod.Item) ![]const u8 {
     const shown_name = util.cut(name, 40);
     const arg = argOf(a, name, input_json) orelse return a.dupe(u8, shown_name);
     // one line: breaks and tabs become spaces
@@ -64,10 +71,16 @@ pub fn stepLine(a: std.mem.Allocator, name: []const u8, input_json: []const u8, 
     if (flat.len == 0) return a.dupe(u8, shown_name);
     var s = try scrub.Scrubber.init(a, secrets);
     defer s.deinit();
-    const masked = try s.scrubAlloc(a, flat);
+    var masked: []const u8 = try s.scrubAlloc(a, flat);
+    if (hidden.len > 0) {
+        const h = try hide_mod.Hide.init(a, hidden);
+        var hits: usize = 0;
+        masked = try h.hide(a, masked, &hits);
+    }
     const short = util.cut(masked, arg_max);
     return std.fmt.allocPrint(a, "{s} {s}{s}", .{ shown_name, short, if (short.len < masked.len) "…" else "" });
 }
+
 
 /// The argument shown for a call of `name`; null: the name alone.
 fn argOf(a: std.mem.Allocator, name: []const u8, input_json: []const u8) ?[]const u8 {
@@ -105,7 +118,16 @@ pub const Sink = struct {
     feed: ?*const fn (ctx: *anyopaque, text: []const u8) void = null,
 };
 
+/// Where a turn's progress reads the time (tests set one of their own).
+pub const Clock = struct {
+    ctx: *anyopaque,
+    /// Nanoseconds, from any fixed point.
+    now: *const fn (ctx: *anyopaque) i96,
+};
+
 pub const Timing = struct {
+    /// Null: the system's monotonic clock.
+    clock: ?Clock = null,
     /// Nothing is shown before the turn has run this long.
     show_after_ms: u32 = 4000,
     /// The most often the progress message is edited.
@@ -155,24 +177,32 @@ pub const Turn = struct {
     /// Starts the clock and the turn's thread (none: nothing is shown
     /// but the desk's lines).
     pub fn start(p: *Turn) void {
-        p.started_ns = p.nowNs();
+        p.begin();
         p.thread = std.Thread.spawn(.{}, loop, .{p}) catch null;
+    }
+
+    /// Starts the clock only: `tick` is then called by the caller (tests).
+    pub fn begin(p: *Turn) void {
+        p.started_ns = p.nowNs();
     }
 
     pub fn hook(p: *Turn) Hook {
         return .{ .ctx = p, .event = onEvent };
     }
 
-    /// The turn ended: the thread stops and the progress message goes.
+    /// The turn ended: the thread stops, the steps said since its last
+    /// look are printed (where lines are), and the progress message goes.
     pub fn finish(p: *Turn) void {
         p.done.store(true, .release);
         if (p.thread) |th| th.join();
         p.thread = null;
+        p.flushLines();
         if (p.msg) |id| if (p.sink.remove) |rm| rm(p.sink.ctx, id);
         p.msg = null;
     }
 
     fn nowNs(p: *const Turn) i96 {
+        if (p.timing.clock) |c| return c.now(c.ctx);
         return Io.Clock.awake.now(p.io).nanoseconds;
     }
 
@@ -210,6 +240,32 @@ pub const Turn = struct {
             p.tick();
             p.io.sleep(.fromMilliseconds(p.timing.tick_ms), .awake) catch {};
         }
+    }
+
+    /// Where lines are printed and the first went out: the steps not
+    /// printed yet.
+    fn flushLines(p: *Turn) void {
+        var lines_buf: [kept * (line_max + 4) + 32]u8 = undefined;
+        const text = blk: {
+            p.mutex.lockUncancelable(p.io);
+            defer p.mutex.unlock(p.io);
+            if (p.sink.post != null or p.sink.line == null or !p.announced) return;
+            break :blk p.pending(&lines_buf) orelse return;
+        };
+        p.sink.line.?(p.sink.ctx, text);
+    }
+
+    /// The steps since the last printed, one line each (the last `kept` of
+    /// them), counted as printed; null: none. Under the lock.
+    fn pending(p: *Turn, buf: []u8) ?[]const u8 {
+        if (p.printed >= p.steps) return null;
+        var w: Io.Writer = .fixed(buf);
+        const from = @max(p.printed, p.steps -| kept);
+        if (from > p.printed) w.print("· … {d} more\n", .{from - p.printed}) catch {};
+        var i = from;
+        while (i < p.steps) : (i += 1) w.print("· {s}\n", .{p.lineAt(i)}) catch break;
+        p.printed = p.steps;
+        return std.mem.trimEnd(u8, buf[0..w.end], "\n");
     }
 
     /// Step `i`'s line (under the lock; one of the last `kept`).
@@ -275,15 +331,8 @@ pub const Turn = struct {
                     p.printed = p.steps;
                     text = p.summary(&buf);
                     act = .line;
-                } else if (p.printed < p.steps) {
-                    // the steps since, one line each (the last `kept` of them)
-                    var w: Io.Writer = .fixed(&lines_buf);
-                    const from = @max(p.printed, p.steps -| kept);
-                    if (from > p.printed) w.print("· … {d} more\n", .{from - p.printed}) catch {};
-                    var i = from;
-                    while (i < p.steps) : (i += 1) w.print("· {s}\n", .{p.lineAt(i)}) catch break;
-                    p.printed = p.steps;
-                    text = std.mem.trimEnd(u8, lines_buf[0..w.end], "\n");
+                } else if (p.pending(&lines_buf)) |x| {
+                    text = x;
                     act = .line;
                 }
             }
@@ -385,19 +434,37 @@ pub const Chat = struct {
 
 const t = std.testing;
 
-/// A sink that writes down what it was asked, with when.
+/// The time a test's turn reads: moved on only by the test.
+const Fake = struct {
+    ns: i96 = 0,
+
+    fn clock(f: *Fake) Clock {
+        return .{ .ctx = f, .now = now };
+    }
+
+    fn now(ctx: *anyopaque) i96 {
+        const f: *Fake = @ptrCast(@alignCast(ctx));
+        return f.ns;
+    }
+
+    fn ms(f: *const Fake) i64 {
+        return @intCast(@divFloor(f.ns, std.time.ns_per_ms));
+    }
+};
+
+/// A sink that writes down what it was asked, with when (the fake time).
 const Seen = struct {
     mutex: Io.Mutex = .init,
     arena: std.heap.ArenaAllocator,
     calls: std.ArrayList([]const u8) = .empty,
-    /// When each call came (ms since `t0`).
+    /// When each call came (ms of the fake time).
     at: std.ArrayList(i64) = .empty,
-    t0: i96,
+    time: *Fake,
     next_id: i64 = 500,
     typed: u32 = 0,
 
-    fn init() Seen {
-        return .{ .arena = .init(t.allocator), .t0 = Io.Clock.awake.now(t.io).nanoseconds };
+    fn init(time: *Fake) Seen {
+        return .{ .arena = .init(t.allocator), .time = time };
     }
 
     fn deinit(s: *Seen) void {
@@ -409,7 +476,7 @@ const Seen = struct {
         defer s.mutex.unlock(t.io);
         const a = s.arena.allocator();
         s.calls.append(a, std.fmt.allocPrint(a, f, args) catch return) catch return;
-        s.at.append(a, @intCast(@divFloor(Io.Clock.awake.now(t.io).nanoseconds - s.t0, std.time.ns_per_ms))) catch return;
+        s.at.append(a, s.time.ms()) catch return;
     }
 
     fn of(ctx: *anyopaque) *Seen {
@@ -460,8 +527,13 @@ const Seen = struct {
     }
 };
 
-fn sleepMs(ms: i64) void {
-    t.io.sleep(.fromMilliseconds(ms), .awake) catch {};
+/// The turn's thread, by hand: `ms` of fake time, a look every `tick_ms`.
+fn run(p: *Turn, time: *Fake, ms: u32) void {
+    var left = ms;
+    while (left >= p.timing.tick_ms) : (left -= p.timing.tick_ms) {
+        time.ns += @as(i96, p.timing.tick_ms) * std.time.ns_per_ms;
+        p.tick();
+    }
 }
 
 test "progress_step_lines_are_short_and_masked" {
@@ -484,77 +556,124 @@ test "progress_step_lines_are_short_and_masked" {
 }
 
 test "progress_shows_nothing_for_a_short_turn" {
-    var seen: Seen = .init();
+    var time: Fake = .{};
+    var seen: Seen = .init(&time);
     defer seen.deinit();
-    var p: Turn = .init(t.io, seen.message(), .{ .show_after_ms = 400, .edit_every_ms = 200, .typing_every_ms = 10_000, .tick_ms = 20 });
-    p.start();
+    var p: Turn = .init(t.io, seen.message(), .{ .clock = time.clock(), .show_after_ms = 400, .edit_every_ms = 200, .typing_every_ms = 10_000, .tick_ms = 20 });
+    p.begin();
     const h = p.hook();
     h.say(.model_start);
-    sleepMs(100);
+    p.tick();
+    run(&p, &time, 100);
     h.say(.model_end);
     h.say(.{ .step = "read_file notes.md" });
-    sleepMs(100);
+    run(&p, &time, 100);
     p.finish();
     // the desk's line and "typing" only: no message posted, none deleted
     try t.expectEqual(0, seen.count("POST"));
     try t.expectEqual(0, seen.count("EDIT"));
     try t.expectEqual(0, seen.count("DELETE"));
     try t.expectEqual(1, seen.count("FEED read_file notes.md"));
+    try t.expectEqual(1, seen.calls.items.len);
     try t.expectEqual(1, seen.typed);
 }
 
 test "progress_of_a_long_turn_is_one_message_edited_at_most_every_interval_then_deleted" {
-    var seen: Seen = .init();
+    var time: Fake = .{};
+    var seen: Seen = .init(&time);
     defer seen.deinit();
-    var p: Turn = .init(t.io, seen.message(), .{ .show_after_ms = 300, .edit_every_ms = 250, .typing_every_ms = 200, .tick_ms = 20 });
-    p.start();
+    var p: Turn = .init(t.io, seen.message(), .{ .clock = time.clock(), .show_after_ms = 300, .edit_every_ms = 250, .typing_every_ms = 200, .tick_ms = 20 });
+    p.begin();
     const h = p.hook();
     h.say(.model_start);
-    // a long model call: "typing" again and again; the message after 0.3 s
-    sleepMs(450);
+    p.tick();
+    // a long model call: "typing" at 0, 0.2 and 0.4 s; the message at 0.3 s
+    run(&p, &time, 450);
     h.say(.model_end);
     try t.expectEqual(1, seen.count("POST Working…"));
-    try t.expect(seen.typed >= 2);
-    // ten steps in quick succession: few edits, never closer than 250 ms
+    try t.expectEqual(3, seen.typed);
+    // ten steps 60 ms apart: an edit at most every 250 ms
     for (0..10) |i| {
         var buf: [32]u8 = undefined;
         h.say(.{ .step = std.fmt.bufPrint(&buf, "shell step {d}", .{i}) catch unreachable });
-        sleepMs(60);
+        run(&p, &time, 60);
     }
-    sleepMs(400);
+    run(&p, &time, 400);
     p.finish();
-    const edits = seen.count("EDIT");
-    try t.expect(edits >= 1 and edits <= 4);
-    var last_at: ?i64 = null;
-    var last_edit: []const u8 = "";
+    var shown: std.ArrayList([]const u8) = .empty;
+    var when: std.ArrayList(i64) = .empty;
     for (seen.calls.items, seen.at.items) |c, at| {
         if (!std.mem.startsWith(u8, c, "EDIT") and !std.mem.startsWith(u8, c, "POST")) continue;
-        if (last_at) |l| try t.expect(at - l >= 240);
-        last_at = at;
-        last_edit = c;
+        try shown.append(seen.arena.allocator(), c);
+        try when.append(seen.arena.allocator(), at);
     }
+    try t.expectEqualSlices(i64, &.{ 300, 560, 820, 1080 }, when.items);
+    try t.expectEqual(4, shown.items.len);
+    try t.expectEqualStrings("POST Working…", shown.items[0]);
+    try t.expectEqualStrings("EDIT 501 Working… 2 steps: shell step 0 · shell step 1", shown.items[1]);
+    try t.expectEqualStrings("EDIT 501 Working… 7 steps: … · shell step 4 · shell step 5 · shell step 6", shown.items[2]);
     // the last edit has every step counted, the last three named
-    try t.expectEqualStrings("EDIT 501 Working… 10 steps: … · shell step 7 · shell step 8 · shell step 9", last_edit);
+    try t.expectEqualStrings("EDIT 501 Working… 10 steps: … · shell step 7 · shell step 8 · shell step 9", shown.items[3]);
     try t.expectEqual(10, seen.count("FEED shell step"));
     // the turn ended: its message is gone
     try t.expectEqualStrings("DELETE 501", seen.calls.items[seen.calls.items.len - 1]);
+    try t.expectEqual(1, seen.count("DELETE"));
 }
 
 test "progress_where_messages_cant_change_is_a_line_per_step" {
-    var seen: Seen = .init();
+    var time: Fake = .{};
+    var seen: Seen = .init(&time);
     defer seen.deinit();
-    var p: Turn = .init(t.io, seen.lines(), .{ .show_after_ms = 200, .edit_every_ms = 100, .tick_ms = 20 });
-    p.start();
+    var p: Turn = .init(t.io, seen.lines(), .{ .clock = time.clock(), .show_after_ms = 200, .edit_every_ms = 100, .tick_ms = 20 });
+    p.begin();
     const h = p.hook();
     h.say(.{ .step = "read_file notes.md" });
-    sleepMs(300);
+    run(&p, &time, 300);
     h.say(.{ .step = "fetch example.com" });
-    sleepMs(100);
+    run(&p, &time, 100);
     h.say(.{ .step = "shell git status" });
-    sleepMs(100);
+    run(&p, &time, 100);
     p.finish();
     try t.expectEqual(3, seen.calls.items.len);
     try t.expectEqualStrings("LINE Working… 1 step: read_file notes.md", seen.calls.items[0]);
     try t.expectEqualStrings("LINE · fetch example.com", seen.calls.items[1]);
     try t.expectEqualStrings("LINE · shell git status", seen.calls.items[2]);
+    try t.expectEqualSlices(i64, &.{ 200, 320, 420 }, seen.at.items);
+}
+
+test "progress_lines_said_in_the_last_moment_are_printed_when_the_turn_ends" {
+    var time: Fake = .{};
+    var seen: Seen = .init(&time);
+    defer seen.deinit();
+    var p: Turn = .init(t.io, seen.lines(), .{ .clock = time.clock(), .show_after_ms = 200, .edit_every_ms = 100, .tick_ms = 20 });
+    p.begin();
+    const h = p.hook();
+    h.say(.{ .step = "read_file notes.md" });
+    run(&p, &time, 300);
+    // said after the last look: printed when the turn ends
+    h.say(.{ .step = "fetch example.com" });
+    h.say(.{ .step = "shell git status" });
+    p.finish();
+    try t.expectEqual(2, seen.calls.items.len);
+    try t.expectEqualStrings("LINE Working… 1 step: read_file notes.md", seen.calls.items[0]);
+    try t.expectEqualStrings("LINE · fetch example.com\n· shell git status", seen.calls.items[1]);
+    // a short turn still shows nothing at its end
+    var seen2: Seen = .init(&time);
+    defer seen2.deinit();
+    var q: Turn = .init(t.io, seen2.lines(), .{ .clock = time.clock(), .show_after_ms = 200, .tick_ms = 20 });
+    q.begin();
+    q.hook().say(.{ .step = "read_file notes.md" });
+    run(&q, &time, 100);
+    q.finish();
+    try t.expectEqual(0, seen2.calls.items.len);
+}
+
+test "progress_step_lines_hide_the_values_kept_from_models" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const hidden = try hide_mod.listed(a, &.{ "Jan Kowalski", "Kowalski-Docs" });
+    const got = try stepLineHidden(a, "read_file", "{\"path\":\"Kowalski-Docs/jan kowalski tax.pdf\"}", &.{}, hidden);
+    try t.expectEqualStrings("read_file [hidden-2]/[hidden-1] tax.pdf", got);
+    try t.expectEqualStrings("shell ls", try stepLineHidden(a, "shell", "{\"command\":\"ls\"}", &.{}, hidden));
 }
