@@ -38,6 +38,19 @@
   `mcp_tools_inline` a run sees only the tools it found; what it found
   is kept per conversation in memory (not across a restart: it finds
   them again).
+- **Memory and `history` rank by words.** Words are made alike in a
+  small way: lower case, no punctuation, English plurals; another
+  language's endings only as far as a word's start finds longer words
+  ("krakow" finds "krakowie", "kraków" does not find "krakow"). Meaning
+  counts only with `[memory] embeddings` set, and only for memory items,
+  never `history`. Each turn reads `memory/index.txt` (and
+  `memory/vectors.txt` with embeddings) whole, and each `history` search
+  the log's index whole (smaller than the log; the first search after
+  the index is gone reads the whole log, a few seconds for 50 MB): fine
+  for thousands of items and a log of some hundred MB, not made for much
+  more. The prompt
+  changes with each message's items, so the prompt cache holds less
+  across turns than with the same items every time.
 - **The Windows Credential Manager** keeps at most 2560 bytes of a value;
   `secret add` refuses longer ones. A login's passkeys (about 300 bytes
   each) and a mail sign-in's access token are kept there in parts once

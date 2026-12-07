@@ -29,6 +29,7 @@ const snapshots_mod = @import("snapshots.zig");
 const undo_mod = @import("undo.zig");
 const agents = @import("agents.zig");
 const history_mod = @import("history.zig");
+const recall_mod = @import("recall.zig");
 const people_mod = @import("people.zig");
 const housetool = @import("housetool.zig");
 const reminders_mod = @import("reminders.zig");
@@ -814,6 +815,8 @@ pub const Run = struct {
     base_limits: config.Config.Limits = .{},
     /// `[memory] max_bytes`: the memory items in its prompt, at most.
     memory_bytes: u32 = 8000,
+    /// `[memory] embeddings`: off unless set.
+    embeddings: recall_mod.Options = .{},
     utc_offset: i32 = 0,
     asker: ?Asker = null,
     scheduled: bool = false,
@@ -2743,11 +2746,15 @@ fn progressStep(r: *Run, a: std.mem.Allocator, name: []const u8, input_json: []c
 /// The turn's instructions: made once a turn, and again only when the
 /// conversation was compacted in it (its summary is in them).
 fn turnSystem(r: *Run, a: std.mem.Allocator, conv: *const Conversation, user_text: []const u8, started: i64) !Prompt {
-    _ = user_text;
+    // a definition with `memory: pinned` (helpers') gets no items
+    const shared = r.def.memory == .shared;
+    // with embeddings, the vectors before the lock (the service may be
+    // slow); a private message is never sent
+    const near = if (shared and !r.isPrivate()) recall_mod.embedFor(a, r.io, r.mem, r.lock, r.embeddings, user_text) else null;
     r.lock.lockUncancelable(r.io);
     defer r.lock.unlock(r.io);
-    // a definition with `memory: pinned` (helpers') gets no items
-    const shown: memory.Shown = if (r.def.memory == .shared) try r.mem.inPrompt(a, r.memory_bytes) else .{ .items = &.{}, .left_out = 0 };
+    // the items the message is about first, within the cap
+    const shown: memory.Shown = if (shared) (try recall_mod.inPrompt(a, r.mem, .{ .max_bytes = r.memory_bytes, .message = user_text, .near = if (near) |*n| n else null, .note = !r.isPrivate() })).shown() else .{ .items = &.{}, .left_out = 0 };
     return systemParts(a, r, shown, .of(conv), started);
 }
 
@@ -3160,16 +3167,15 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     const dry = tool == .money and r.dryRun();
     const out: tools.Output = switch (tool) {
         .recall => blk: {
+            const near = if (r.isPrivate()) null else recall_mod.embedFor(a, r.io, r.mem, r.lock, r.embeddings, arg);
             r.lock.lockUncancelable(r.io);
             defer r.lock.unlock(r.io);
-            const found = try r.mem.search(a, arg);
-            var s: std.ArrayList(u8) = .empty;
-            for (found) |it| {
-                try s.print(a, "- [{s}] {s}\n", .{ it.id, it.body });
-                // found, it is touched: back among those in the prompt
-                if (!r.isPrivate()) r.mem.touch(it, now_s) catch {};
-            }
-            break :blk .{ .text = if (s.items.len > 0) s.items else "nothing found" };
+            // most relevant first
+            const found = try recall_mod.search(a, r.mem, arg, if (near) |*n| n else null);
+            const text = try recall_mod.recallText(a, found);
+            // found, it is touched: back among those in the prompt
+            if (!r.isPrivate()) for (found) |it| r.mem.touch(it, now_s) catch {};
+            break :blk .{ .text = text };
         },
         .remember => blk: {
             if (r.isPrivate()) break :blk tools.Output{ .text = "not saved: this conversation is private" };

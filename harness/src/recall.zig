@@ -1,0 +1,1272 @@
+//! Finding by words: a ranked word index (BM25) over the memory items, the
+//! prompt's pick by what the message is about, and, when
+//! `[memory] embeddings` names a service, one vector per item mixed in.
+//!
+//! Every file here is made from the items and may be deleted at any time:
+//! the items stay the only source of truth. Next to the items, in the
+//! memory folder:
+//!
+//! - `index.txt`: each item's words and how often each comes up, with a
+//!   hash of the item's text. A line that no longer matches its item, an
+//!   item without a line or a line without an item makes the whole file
+//!   again.
+//! - `vectors.txt`: with embeddings on, each item's vector, with the same
+//!   hash and the model's name; an item without one gets it at the next
+//!   turn (64 a turn).
+//! - `last-prompt.txt`: what the last prompt got and why (`/memory`).
+//!
+//! A store is one folder (the owner's, a member's): its index never holds
+//! another's items, and a store with no folder writes nothing.
+const std = @import("std");
+const util = @import("util.zig");
+const memory = @import("memory.zig");
+const http = @import("http.zig");
+const jv = @import("jv.zig");
+const Io = std.Io;
+
+/// Words longer than this (in bytes) are not words: hashes, keys, data.
+pub const max_word = 48;
+/// A query word of this many bytes or more also finds the words it
+/// begins ("krakow" finds "krakowie", "zuri" finds "zurich").
+pub const prefix_min = 4;
+/// Words a query takes at most.
+pub const max_query = 32;
+/// BM25's usual constants.
+const k1: f64 = 1.2;
+const b: f64 = 0.75;
+/// With embeddings: an item counts as relevant by meaning alone when it
+/// is among the `memory.max_recalled` closest and at least this close.
+pub const min_cosine: f64 = 0.35;
+/// Items that get their vector in one turn, at most.
+pub const max_embed = 64;
+
+const index_name = "index.txt";
+const index_head = "harness memory index 1\n";
+const vectors_name = "vectors.txt";
+const vectors_head = "harness memory vectors 1 ";
+const note_name = "last-prompt.txt";
+const note_head = "harness last prompt 1 ";
+
+// ---- words ----
+
+const stop_words = [_][]const u8{
+    "the",   "and",  "for",  "are",  "but",    "not",    "you",   "your",  "all",   "any",  "can",   "had",
+    "has",   "have", "her",  "his",  "him",    "she",    "they",  "them",  "their", "this", "that",  "these",
+    "those", "with", "from", "into", "about",  "what",   "when",  "where", "which", "who",  "whom",  "why",
+    "how",   "was",  "were", "will", "would",  "should", "could", "there", "here",  "then", "than",  "also",
+    "just",  "very", "some", "such", "only",   "own",    "same",  "too",   "out",   "off",  "over",  "under",
+    "again", "once", "more", "most", "other",  "each",   "few",   "both",  "does",  "did",  "doing", "being",
+    "been",  "our",  "ours", "its",  "please", "thanks", "an",    "as",    "at",    "be",   "by",    "do",
+    "if",    "in",   "is",   "it",   "me",     "my",     "no",    "of",    "on",    "or",   "so",    "to",
+    "up",    "us",   "we",   "am",   "im",     "ive",    "dont",  "youre", "isnt",  "let",  "get",   "got",
+    // Polish
+    "się",
+    "jest",  "na",   "do",
+    "że",
+    "to",    "ten",  "ta",   "jak",  "czy",    "ale",    "od",    "po",    "za",    "co",   "mi",    "mnie",
+    "jego",  "jej",  "tak",
+};
+
+const stop_map = blk: {
+    var kvs: [stop_words.len]struct { []const u8 } = undefined;
+    for (stop_words, &kvs) |w, *kv| kv.* = .{w};
+    break :blk std.StaticStringMap(void).initComptime(kvs);
+};
+
+fn isStop(w: []const u8) bool {
+    return w.len <= 6 and stop_map.has(w);
+}
+
+const Cp = struct { cp: u21, len: u3 };
+
+fn cpAt(s: []const u8, i: usize) Cp {
+    const c = s[i];
+    if (c < 0x80) return .{ .cp = c, .len = 1 };
+    const l = std.unicode.utf8ByteSequenceLength(c) catch return .{ .cp = 0xFFFD, .len = 1 };
+    if (i + l > s.len) return .{ .cp = 0xFFFD, .len = 1 };
+    const cp = std.unicode.utf8Decode(s[i..][0..l]) catch return .{ .cp = 0xFFFD, .len = 1 };
+    return .{ .cp = cp, .len = l };
+}
+
+/// A letter or a digit: ASCII ones, and any other character but
+/// punctuation, symbols, spaces and emoji (so Polish, Greek or Cyrillic
+/// words are words).
+fn isWordCp(cp: u21) bool {
+    if (cp < 0x80) return std.ascii.isAlphanumeric(@intCast(cp));
+    return switch (cp) {
+        0xAA, 0xB5, 0xBA => true,
+        0x80...0xA9, 0xAB...0xB4, 0xB6...0xB9, 0xBB...0xBF, 0xD7, 0xF7 => false,
+        0x2000...0x2BFF, 0x3000...0x303F, 0xFE00...0xFE0F, 0xFE30...0xFE4F, 0xFF00...0xFF0F, 0xFF1A...0xFF20, 0xFFF0...0xFFFF, 0x1F000...0x1FAFF => false,
+        else => true,
+    };
+}
+
+/// Lower case for ASCII, Latin-1, Latin Extended-A (Polish, Czech, …),
+/// Greek and Cyrillic capitals.
+fn lowerCp(cp: u21) u21 {
+    return switch (cp) {
+        'A'...'Z' => cp + 32,
+        0xC0...0xD6, 0xD8...0xDE => cp + 0x20,
+        0x100...0x137, 0x14A...0x177 => cp | 1,
+        0x139...0x148, 0x179...0x17E => if (cp & 1 == 1) cp + 1 else cp,
+        0x178 => 0xFF,
+        0x391...0x3A1, 0x3A3...0x3A9 => cp + 0x20,
+        0x410...0x42F => cp + 0x20,
+        0x400...0x40F => cp + 0x50,
+        else => cp,
+    };
+}
+
+fn isApostrophe(cp: u21) bool {
+    return cp == '\'' or cp == 0x2019;
+}
+
+/// English plurals, in a small way: "flights" → "flight", "parties" →
+/// "party", "boxes" → "box", "classes" → "class". Only ASCII words.
+fn stem(w: []u8) []u8 {
+    const n = w.len;
+    const ends = std.mem.endsWith;
+    if (n > 4 and ends(u8, w, "ies")) {
+        w[n - 3] = 'y';
+        return w[0 .. n - 2];
+    }
+    if (n > 4 and ends(u8, w, "sses")) return w[0 .. n - 2];
+    if (n > 4 and (ends(u8, w, "xes") or ends(u8, w, "zes") or ends(u8, w, "ches") or ends(u8, w, "shes"))) return w[0 .. n - 2];
+    if (n > 3 and w[n - 1] == 's' and !ends(u8, w, "ss") and !ends(u8, w, "us") and !ends(u8, w, "is")) return w[0 .. n - 1];
+    return w;
+}
+
+/// The words of a text, one at a time: lower case, punctuation left out,
+/// English plurals made singular, stop words and words of one letter
+/// left out (a number of one digit stays). A word is only valid until
+/// the next call.
+pub const Words = struct {
+    text: []const u8,
+    i: usize = 0,
+    buf: [max_word]u8 = undefined,
+
+    pub fn init(text: []const u8) Words {
+        return .{ .text = text };
+    }
+
+    pub fn next(w: *Words) ?[]const u8 {
+        const s = w.text;
+        while (w.i < s.len) {
+            // to the next word
+            while (w.i < s.len) {
+                const ch = s[w.i];
+                if (ch < 0x80) {
+                    if (std.ascii.isAlphanumeric(ch)) break;
+                    w.i += 1;
+                    continue;
+                }
+                const c = cpAt(s, w.i);
+                if (isWordCp(c.cp)) break;
+                w.i += c.len;
+            }
+            if (w.i >= s.len) return null;
+            var n: usize = 0;
+            var too_long = false;
+            var ascii = true;
+            var letters: usize = 0;
+            var digits = true;
+            var apostrophe: ?usize = null;
+            while (w.i < s.len) {
+                // ASCII letters and digits, the most of any text, at once
+                const ch = s[w.i];
+                if (ch < 0x80 and std.ascii.isAlphanumeric(ch)) {
+                    w.i += 1;
+                    if (ch < '0' or ch > '9') digits = false;
+                    letters += 1;
+                    if (n >= w.buf.len) {
+                        too_long = true;
+                        continue;
+                    }
+                    w.buf[n] = std.ascii.toLower(ch);
+                    n += 1;
+                    continue;
+                }
+                const c = cpAt(s, w.i);
+                if (isApostrophe(c.cp)) {
+                    // inside a word ("don't", "owner's"): kept out, the word goes on
+                    const after = w.i + c.len;
+                    if (n == 0 or after >= s.len or !isWordCp(cpAt(s, after).cp)) break;
+                    apostrophe = n;
+                    w.i = after;
+                    continue;
+                }
+                if (!isWordCp(c.cp)) break;
+                w.i += c.len;
+                const lc = lowerCp(c.cp);
+                if (lc >= 0x80) ascii = false;
+                if (lc < '0' or lc > '9') digits = false;
+                letters += 1;
+                var enc: [4]u8 = undefined;
+                const el = std.unicode.utf8Encode(lc, &enc) catch continue;
+                if (n + el > w.buf.len) {
+                    too_long = true;
+                    continue;
+                }
+                @memcpy(w.buf[n..][0..el], enc[0..el]);
+                n += el;
+            }
+            if (too_long) continue;
+            var word = w.buf[0..n];
+            // "owner's" is "owner"
+            if (apostrophe) |at| if (n - at == 1 and word[at] == 's') {
+                word = word[0..at];
+            };
+            if (word.len == 0) continue;
+            if (letters < 2 and !digits) continue;
+            if (isStop(word)) continue;
+            if (ascii and !digits) word = stem(word);
+            return word;
+        }
+        return null;
+    }
+};
+
+/// The words of `text` for a query: each once, at most `max_query`.
+pub fn queryWords(a: std.mem.Allocator, text: []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var it: Words = .init(text);
+    while (it.next()) |w| {
+        if (out.items.len >= max_query) break;
+        const known = for (out.items) |o| {
+            if (std.mem.eql(u8, o, w)) break true;
+        } else false;
+        if (!known) try out.append(a, try a.dupe(u8, w));
+    }
+    return out.items;
+}
+
+/// A word and how often it comes up.
+pub const Count = struct { w: []const u8, n: u32 };
+
+/// A text as the index keeps it: its words, and how many there are in all.
+pub const Doc = struct { total: u32 = 0, words: []const Count = &.{} };
+
+/// Counts words over one or more texts (`add`), then gives them (`doc`).
+pub const Counter = struct {
+    a: std.mem.Allocator,
+    map: std.StringHashMapUnmanaged(u32) = .empty,
+    total: u32 = 0,
+
+    pub fn add(c: *Counter, text: []const u8) !void {
+        var it: Words = .init(text);
+        while (it.next()) |w| {
+            const gop = try c.map.getOrPut(c.a, w);
+            if (!gop.found_existing) {
+                gop.key_ptr.* = try c.a.dupe(u8, w);
+                gop.value_ptr.* = 0;
+            }
+            gop.value_ptr.* += 1;
+            c.total += 1;
+        }
+    }
+
+    /// The words counted, in byte order.
+    pub fn doc(c: *Counter) !Doc {
+        const out = try c.a.alloc(Count, c.map.count());
+        var it = c.map.iterator();
+        var i: usize = 0;
+        while (it.next()) |e| : (i += 1) out[i] = .{ .w = e.key_ptr.*, .n = e.value_ptr.* };
+        std.mem.sort(Count, out, {}, struct {
+            fn lt(_: void, x: Count, y: Count) bool {
+                return std.mem.order(u8, x.w, y.w) == .lt;
+            }
+        }.lt);
+        return .{ .total = c.total, .words = out };
+    }
+};
+
+pub fn countWords(a: std.mem.Allocator, text: []const u8) !Doc {
+    var c: Counter = .{ .a = a };
+    try c.add(text);
+    return c.doc();
+}
+
+/// Whether a text's word `w` is query word `q`: the same, or `q` long
+/// enough and `w` begins with it.
+pub fn matches(w: []const u8, q: []const u8) bool {
+    if (std.mem.eql(u8, w, q)) return true;
+    return q.len >= prefix_min and std.mem.startsWith(u8, w, q);
+}
+
+/// How rare a word is among `n` texts when `df` of them have it.
+pub fn idf(n: usize, df: usize) f64 {
+    const nf: f64 = @floatFromInt(n);
+    const d: f64 = @floatFromInt(df);
+    return @log(1.0 + (nf - d + 0.5) / (d + 0.5));
+}
+
+/// One query word's part of a text's score: it comes up `tf` times in a
+/// text of `dl` words, where texts have `avg` words on average.
+pub fn termScore(word_idf: f64, tf: u32, dl: u32, avg: f64) f64 {
+    const f: f64 = @floatFromInt(tf);
+    const l: f64 = @floatFromInt(dl);
+    return word_idf * f * (k1 + 1) / (f + k1 * (1 - b + b * l / @max(avg, 1)));
+}
+
+/// BM25 scores of `docs` for `terms`, and in `hit` (docs × terms) whether
+/// each doc has each term.
+pub fn bm25(a: std.mem.Allocator, docs: []const Doc, terms: []const []const u8, hit: ?*[]bool) ![]f64 {
+    const out = try a.alloc(f64, docs.len);
+    @memset(out, 0);
+    const tfs = try a.alloc(u32, docs.len * terms.len);
+    @memset(tfs, 0);
+    if (hit) |h| h.* = try a.alloc(bool, docs.len * terms.len);
+    if (docs.len == 0 or terms.len == 0) return out;
+    var total: u64 = 0;
+    for (docs, 0..) |d, i| {
+        total += d.total;
+        for (d.words) |c| for (terms, 0..) |q, j| if (matches(c.w, q)) {
+            tfs[i * terms.len + j] += c.n;
+        };
+    }
+    const avg = @as(f64, @floatFromInt(total)) / @as(f64, @floatFromInt(docs.len));
+    for (terms, 0..) |_, j| {
+        var df: usize = 0;
+        for (docs, 0..) |_, i| if (tfs[i * terms.len + j] > 0) {
+            df += 1;
+        };
+        if (df == 0) continue;
+        const w = idf(docs.len, df);
+        for (docs, 0..) |d, i| {
+            const tf = tfs[i * terms.len + j];
+            if (tf > 0) out[i] += termScore(w, tf, d.total, avg);
+        }
+    }
+    if (hit) |h| for (tfs, 0..) |tf, k| {
+        h.*[k] = tf > 0;
+    };
+    return out;
+}
+
+// ---- the memory folder's index ----
+
+fn bodyHash(body: []const u8) u64 {
+    return std.hash.Wyhash.hash(0, body);
+}
+
+/// An item and its words.
+pub const ItemDoc = struct { item: *memory.Item, doc: Doc };
+
+fn parseDoc(a: std.mem.Allocator, total_s: []const u8, words_s: []const u8) !Doc {
+    const total = try std.fmt.parseInt(u32, total_s, 10);
+    var list: std.ArrayList(Count) = .empty;
+    var it = std.mem.tokenizeScalar(u8, words_s, ' ');
+    while (it.next()) |p| {
+        const colon = std.mem.lastIndexOfScalar(u8, p, ':') orelse return error.BadIndex;
+        try list.append(a, .{ .w = p[0..colon], .n = try std.fmt.parseInt(u32, p[colon + 1 ..], 10) });
+    }
+    return .{ .total = total, .words = list.items };
+}
+
+fn writeDocLine(out: *std.ArrayList(u8), a: std.mem.Allocator, d: Doc) !void {
+    try out.print(a, "{d}\t", .{d.total});
+    for (d.words, 0..) |c, i| try out.print(a, "{s}{s}:{d}", .{ if (i > 0) " " else "", c.w, c.n });
+    try out.append(a, '\n');
+}
+
+/// Every item of `s` with its words, read from `index.txt` next to the
+/// items; the file is made again when it is missing or does not match
+/// them (a file that can't be written is made again next time). The
+/// caller holds the memory lock.
+pub fn itemDocs(a: std.mem.Allocator, s: *memory.Store) ![]ItemDoc {
+    if (s.isNone()) return &.{};
+    const path = try std.fs.path.join(a, &.{ s.dir, index_name });
+    const text: []const u8 = Io.Dir.cwd().readFileAlloc(s.io, path, a, .limited(256 << 20)) catch "";
+    const Entry = struct { hash: u64, total: []const u8, words: []const u8 };
+    var known: std.StringHashMapUnmanaged(Entry) = .empty;
+    var lines_seen: usize = 0;
+    const good = std.mem.startsWith(u8, text, index_head);
+    if (good) {
+        var it = std.mem.splitScalar(u8, text[index_head.len..], '\n');
+        while (it.next()) |line| {
+            if (line.len == 0) continue;
+            lines_seen += 1;
+            var f = std.mem.splitScalar(u8, line, '\t');
+            const id = f.next() orelse continue;
+            const h = std.fmt.parseInt(u64, f.next() orelse continue, 16) catch continue;
+            const total = f.next() orelse continue;
+            try known.put(a, id, .{ .hash = h, .total = total, .words = f.rest() });
+        }
+    }
+    const items = s.items.items;
+    const out = try a.alloc(ItemDoc, items.len);
+    var stale = !good or lines_seen != items.len or known.count() != items.len;
+    for (items, out) |it, *o| {
+        const h = bodyHash(it.body);
+        if (known.get(it.id)) |e| if (e.hash == h) {
+            if (parseDoc(a, e.total, e.words)) |d| {
+                o.* = .{ .item = it, .doc = d };
+                continue;
+            } else |_| {}
+        };
+        stale = true;
+        o.* = .{ .item = it, .doc = try countWords(a, it.body) };
+    }
+    if (stale) {
+        var file: std.ArrayList(u8) = .empty;
+        try file.appendSlice(a, index_head);
+        for (out) |d| {
+            try file.print(a, "{s}\t{x:0>16}\t", .{ d.item.id, bodyHash(d.item.body) });
+            try writeDocLine(&file, a, d.doc);
+        }
+        util.writeReplace(s.io, path, file.items) catch {};
+    }
+    return out;
+}
+
+// ---- embeddings ----
+
+/// `[memory] embeddings`: an OpenAI-compatible /v1/embeddings service and
+/// a model; off when empty. A key is sent when one is stored
+/// (`harness secret add embeddings`); a service on this computer needs
+/// none.
+pub const Options = struct {
+    url: []const u8 = "",
+    model: []const u8 = "",
+    key: ?[]const u8 = null,
+
+    /// From the setting's value "URL MODEL" ("" or "off": off).
+    pub fn of(setting: []const u8, key: ?[]const u8) Options {
+        var it = std.mem.tokenizeAny(u8, setting, " \t");
+        const url = it.next() orelse return .{};
+        const model = it.next() orelse return .{};
+        if (std.ascii.eqlIgnoreCase(url, "off")) return .{};
+        return .{ .url = url, .model = model, .key = key };
+    }
+
+    pub fn on(o: Options) bool {
+        return o.url.len > 0 and o.model.len > 0;
+    }
+};
+
+/// Whether `setting` is a value `[memory] embeddings` takes: off, or an
+/// http(s) address and a model name.
+pub fn validSetting(setting: []const u8) bool {
+    var it = std.mem.tokenizeAny(u8, setting, " \t");
+    const url = it.next() orelse return false;
+    if (std.ascii.eqlIgnoreCase(url, "off") and it.next() == null) return true;
+    if (!std.mem.startsWith(u8, url, "http://") and !std.mem.startsWith(u8, url, "https://")) return false;
+    _ = http.Target.parse(url) catch return false;
+    _ = it.next() orelse return false;
+    return it.next() == null;
+}
+
+/// An item's vector, for the text whose hash it has.
+pub const Vec = struct { hash: u64, v: []const f32 };
+
+/// The message's vector and the items'.
+pub const Near = struct {
+    query: []const f32,
+    vecs: std.StringHashMapUnmanaged(Vec) = .empty,
+
+    fn cosine(n: *const Near, it: *const memory.Item) ?f64 {
+        const v = n.vecs.get(it.id) orelse return null;
+        if (v.hash != bodyHash(it.body) or v.v.len != n.query.len or v.v.len == 0) return null;
+        var dot: f64 = 0;
+        var na: f64 = 0;
+        var nb: f64 = 0;
+        for (v.v, n.query) |x, y| {
+            dot += @as(f64, x) * y;
+            na += @as(f64, x) * x;
+            nb += @as(f64, y) * y;
+        }
+        if (na == 0 or nb == 0) return null;
+        return dot / (@sqrt(na) * @sqrt(nb));
+    }
+};
+
+/// The vectors file's lines whose items are still there, as they are.
+fn readVectors(a: std.mem.Allocator, s: *memory.Store, model: []const u8) !std.StringHashMapUnmanaged(Vec) {
+    var out: std.StringHashMapUnmanaged(Vec) = .empty;
+    const path = try std.fs.path.join(a, &.{ s.dir, vectors_name });
+    const text = Io.Dir.cwd().readFileAlloc(s.io, path, a, .limited(512 << 20)) catch return out;
+    const nl = std.mem.indexOfScalar(u8, text, '\n') orelse return out;
+    // another model's vectors are not these
+    if (!std.mem.startsWith(u8, text, vectors_head) or !std.mem.eql(u8, text[vectors_head.len..nl], model)) return out;
+    var lines = std.mem.splitScalar(u8, text[nl + 1 ..], '\n');
+    while (lines.next()) |line| {
+        var f = std.mem.splitScalar(u8, line, '\t');
+        const id = f.next() orelse continue;
+        const h = std.fmt.parseInt(u64, f.next() orelse continue, 16) catch continue;
+        var list: std.ArrayList(f32) = .empty;
+        var nums = std.mem.tokenizeScalar(u8, f.rest(), ' ');
+        const ok = while (nums.next()) |x| {
+            try list.append(a, std.fmt.parseFloat(f32, x) catch break false);
+        } else true;
+        if (ok and list.items.len > 0) try out.put(a, id, .{ .hash = h, .v = list.items });
+    }
+    return out;
+}
+
+fn writeVectors(a: std.mem.Allocator, s: *memory.Store, model: []const u8, vecs: *const std.StringHashMapUnmanaged(Vec)) !void {
+    var file: std.ArrayList(u8) = .empty;
+    try file.print(a, "{s}{s}\n", .{ vectors_head, model });
+    // in the items' order, only theirs, only for their text as it is
+    for (s.items.items) |it| {
+        const v = vecs.get(it.id) orelse continue;
+        if (v.hash != bodyHash(it.body)) continue;
+        try file.print(a, "{s}\t{x:0>16}\t", .{ it.id, v.hash });
+        for (v.v, 0..) |x, i| try file.print(a, "{s}{d:.6}", .{ if (i > 0) " " else "", x });
+        try file.append(a, '\n');
+    }
+    try util.writeReplace(s.io, try std.fs.path.join(a, &.{ s.dir, vectors_name }), file.items);
+}
+
+/// The vectors of `inputs`, from the service `o` names.
+fn embed(a: std.mem.Allocator, io: Io, o: Options, inputs: []const []const u8) ![]const []const f32 {
+    const target = try http.Target.parse(o.url);
+    var c = http.Client.init(a, io, target);
+    defer c.deinit();
+    var body: std.ArrayList(u8) = .empty;
+    try body.appendSlice(a, "{\"model\":");
+    try util.jsonString(&body, a, o.model);
+    try body.appendSlice(a, ",\"input\":[");
+    for (inputs, 0..) |x, i| {
+        if (i > 0) try body.append(a, ',');
+        try util.jsonString(&body, a, x);
+    }
+    try body.appendSlice(a, "]}");
+    const ans = try http.fetch(&c, a, .{ .path = "/v1/embeddings", .body = body.items, .key = o.key, .limits = .{ .idle_ms = 10_000, .total_ms = 30_000 } });
+    if (ans.status != 200) return error.EmbeddingsRefused;
+    const v = jv.parse(a, ans.body) orelse return error.BadEmbeddings;
+    const data = jv.arr(jv.get(v, "data")) orelse return error.BadEmbeddings;
+    if (data.len != inputs.len) return error.BadEmbeddings;
+    const out = try a.alloc([]const f32, inputs.len);
+    @memset(out, &.{});
+    for (data, 0..) |d, i| {
+        const at: usize = if (jv.int(jv.get(d, "index"))) |x| @intCast(@max(x, 0)) else i;
+        if (at >= out.len) return error.BadEmbeddings;
+        const nums = jv.arr(jv.get(d, "embedding")) orelse return error.BadEmbeddings;
+        const vec = try a.alloc(f32, nums.len);
+        for (nums, vec) |x, *y| y.* = @floatCast(jv.num(x) orelse return error.BadEmbeddings);
+        out[at] = vec;
+    }
+    for (out) |x| if (x.len == 0) return error.BadEmbeddings;
+    return out;
+}
+
+/// With embeddings on: the vector of `text` and the items', those the
+/// items lack fetched first (at most `max_embed` a call). Called before
+/// the memory lock is taken: it takes it itself, but not while the
+/// service is asked. Null when embeddings are off, the store has no
+/// folder, or the service fails (the words alone rank then).
+pub fn embedFor(a: std.mem.Allocator, io: Io, s: *memory.Store, lock: *Io.Mutex, o: Options, text: []const u8) ?Near {
+    return embedForErr(a, io, s, lock, o, text) catch null;
+}
+
+fn embedForErr(a: std.mem.Allocator, io: Io, s: *memory.Store, lock: *Io.Mutex, o: Options, text: []const u8) !?Near {
+    if (!o.on() or s.isNone() or std.mem.trim(u8, text, " \t\r\n").len == 0) return null;
+    const Missing = struct { id: []const u8, hash: u64, body: []const u8 };
+    var vecs: std.StringHashMapUnmanaged(Vec) = undefined;
+    var missing: std.ArrayList(Missing) = .empty;
+    var stale = false;
+    {
+        lock.lockUncancelable(io);
+        defer lock.unlock(io);
+        vecs = try readVectors(a, s, o.model);
+        var have: usize = 0;
+        for (s.items.items) |it| {
+            const h = bodyHash(it.body);
+            if (vecs.get(it.id)) |v| if (v.hash == h) {
+                have += 1;
+                continue;
+            };
+            if (missing.items.len < max_embed) try missing.append(a, .{ .id = try a.dupe(u8, it.id), .hash = h, .body = try a.dupe(u8, util.cut(it.body, 8000)) });
+        }
+        stale = have != vecs.count();
+    }
+    const inputs = try a.alloc([]const u8, missing.items.len + 1);
+    inputs[0] = util.cut(text, 8000);
+    for (missing.items, inputs[1..]) |m, *x| x.* = m.body;
+    const got = try embed(a, io, o, inputs);
+    for (missing.items, got[1..]) |m, v| try vecs.put(a, m.id, .{ .hash = m.hash, .v = v });
+    if (missing.items.len > 0 or stale) {
+        lock.lockUncancelable(io);
+        defer lock.unlock(io);
+        writeVectors(a, s, o.model, &vecs) catch {};
+    }
+    return .{ .query = got[0], .vecs = vecs };
+}
+
+// ---- relevance, the prompt's pick and recall ----
+
+/// How an item stands for a message: its score, whether it counts as
+/// relevant, and the message's words it has.
+pub const Rel = struct { score: f64 = 0, relevant: bool = false, words: []const []const u8 = &.{} };
+
+/// Each item's standing for `text`: BM25 over the words; with `near`,
+/// half of it the words (scaled to the best) and half the cosine.
+pub fn relevance(a: std.mem.Allocator, docs: []const ItemDoc, text: []const u8, near: ?*const Near) ![]Rel {
+    const out = try a.alloc(Rel, docs.len);
+    @memset(out, .{});
+    const terms = try queryWords(a, text);
+    const ds = try a.alloc(Doc, docs.len);
+    for (docs, ds) |d, *x| x.* = d.doc;
+    var hit: []bool = &.{};
+    const bm = try bm25(a, ds, terms, &hit);
+    var best: f64 = 0;
+    for (bm) |x| best = @max(best, x);
+    for (out, 0..) |*r, i| {
+        if (bm[i] <= 0) continue;
+        r.relevant = true;
+        r.score = bm[i];
+        var ws: std.ArrayList([]const u8) = .empty;
+        for (terms, 0..) |q, j| if (hit[i * terms.len + j]) try ws.append(a, q);
+        r.words = ws.items;
+    }
+    const n = near orelse return out;
+    const cos = try a.alloc(f64, docs.len);
+    for (docs, cos) |d, *c| c.* = n.cosine(d.item) orelse -2;
+    // the closest by meaning count as relevant too
+    const order = try a.alloc(usize, docs.len);
+    for (order, 0..) |*o, i| o.* = i;
+    std.mem.sort(usize, order, cos, struct {
+        fn lt(cs: []f64, x: usize, y: usize) bool {
+            return cs[x] > cs[y];
+        }
+    }.lt);
+    for (order[0..@min(order.len, memory.max_recalled)]) |i| if (cos[i] >= min_cosine) {
+        out[i].relevant = true;
+    };
+    for (out, 0..) |*r, i| {
+        const words_part = if (best > 0) bm[i] / best else 0;
+        r.score = 0.5 * words_part + 0.5 * @max(cos[i], 0);
+    }
+    return out;
+}
+
+/// Whether an item is pinned: memory items hold no pin yet; when
+/// `memory.Item` gets a `pinned` field, it is read here.
+pub fn pinnedOf(it: *const memory.Item) bool {
+    if (comptime @hasField(memory.Item, "pinned")) {
+        const v = it.pinned;
+        return switch (@typeInfo(@TypeOf(v))) {
+            .bool => v,
+            .optional => v != null,
+            .int => v != 0,
+            else => @compileError("recall.pinnedOf: say how a pinned item is told"),
+        };
+    }
+    return false;
+}
+
+pub const Why = enum { pinned, relevant, recent };
+
+/// What the prompt gets: the items in id order (as memory.Store.inPrompt
+/// gives them), why each, and how many were left out.
+pub const Picked = struct {
+    items: []*memory.Item,
+    why: []const Why,
+    /// For a relevant item: the message's words it has.
+    words: []const []const []const u8,
+    left_out: usize,
+
+    pub fn shown(p: Picked) memory.Shown {
+        return .{ .items = p.items, .left_out = p.left_out };
+    }
+};
+
+/// Touched last first; among equals, the newer id first.
+fn touchedFirst(items: []const *memory.Item, x: usize, y: usize) bool {
+    const a = items[x];
+    const c = items[y];
+    if (a.touched_s != c.touched_s) return a.touched_s > c.touched_s;
+    return std.mem.order(u8, a.id, c.id) == .gt;
+}
+
+/// The pick, from what is known of each item: pinned ones first, then the
+/// relevant ones best first, each that fits in `max_bytes` (an item counts
+/// its text and 3 bytes); then those touched last, up to the first that
+/// does not fit.
+pub fn choose(a: std.mem.Allocator, items: []const *memory.Item, pinned: []const bool, rels: []const Rel, max_bytes: usize) !Picked {
+    const n = items.len;
+    const taken = try a.alloc(?Why, n);
+    @memset(taken, null);
+    var size: usize = 0;
+    const Ctx = struct { items: []const *memory.Item, rels: []const Rel };
+    const ctx: Ctx = .{ .items = items, .rels = rels };
+    const order = try a.alloc(usize, n);
+    for (order, 0..) |*o, i| o.* = i;
+    // pinned, touched last first
+    std.mem.sort(usize, order, ctx, struct {
+        fn lt(c: Ctx, x: usize, y: usize) bool {
+            return touchedFirst(c.items, x, y);
+        }
+    }.lt);
+    for (order) |i| if (pinned[i]) {
+        const need = items[i].body.len + 3;
+        if (size + need <= max_bytes) {
+            size += need;
+            taken[i] = .pinned;
+        }
+    };
+    // relevant, best first
+    const rel_order = try a.dupe(usize, order);
+    std.mem.sort(usize, rel_order, ctx, struct {
+        fn lt(c: Ctx, x: usize, y: usize) bool {
+            if (c.rels[x].score != c.rels[y].score) return c.rels[x].score > c.rels[y].score;
+            return touchedFirst(c.items, x, y);
+        }
+    }.lt);
+    for (rel_order) |i| if (taken[i] == null and rels[i].relevant) {
+        const need = items[i].body.len + 3;
+        if (size + need <= max_bytes) {
+            size += need;
+            taken[i] = .relevant;
+        }
+    };
+    // the room left: touched last first, as before
+    for (order) |i| if (taken[i] == null) {
+        const need = items[i].body.len + 3;
+        if (size + need > max_bytes) break;
+        size += need;
+        taken[i] = .recent;
+    };
+    var kept: std.ArrayList(usize) = .empty;
+    for (taken, 0..) |w, i| if (w != null) try kept.append(a, i);
+    // in id order: the prompt changes no byte while the same items are in
+    std.mem.sort(usize, kept.items, items, struct {
+        fn lt(its: []const *memory.Item, x: usize, y: usize) bool {
+            return std.mem.order(u8, its[x].id, its[y].id) == .lt;
+        }
+    }.lt);
+    const out_items = try a.alloc(*memory.Item, kept.items.len);
+    const out_why = try a.alloc(Why, kept.items.len);
+    const out_words = try a.alloc([]const []const u8, kept.items.len);
+    for (kept.items, 0..) |i, k| {
+        out_items[k] = items[i];
+        out_why[k] = taken[i].?;
+        out_words[k] = if (taken[i].? == .relevant) rels[i].words else &.{};
+    }
+    return .{ .items = out_items, .why = out_why, .words = out_words, .left_out = n - kept.items.len };
+}
+
+pub const PickOptions = struct {
+    max_bytes: usize,
+    /// What the turn is about: the message.
+    message: []const u8 = "",
+    near: ?*const Near = null,
+    /// Write what was picked and why to `last-prompt.txt` (not for a
+    /// private run: the words of its message would be kept).
+    note: bool = false,
+};
+
+/// The items for a prompt (see `choose`), by what `o.message` is about.
+/// The caller holds the memory lock.
+pub fn inPrompt(a: std.mem.Allocator, s: *memory.Store, o: PickOptions) !Picked {
+    const docs = try itemDocs(a, s);
+    const rels = try relevance(a, docs, o.message, o.near);
+    const items = try a.alloc(*memory.Item, docs.len);
+    const pinned = try a.alloc(bool, docs.len);
+    for (docs, items, pinned) |d, *it, *p| {
+        it.* = d.item;
+        p.* = pinnedOf(d.item);
+    }
+    const p = try choose(a, items, pinned, rels, o.max_bytes);
+    if (o.note and !s.isNone()) writeNote(a, s, p) catch {};
+    return p;
+}
+
+fn writeNote(a: std.mem.Allocator, s: *memory.Store, p: Picked) !void {
+    var out: std.ArrayList(u8) = .empty;
+    try out.print(a, "{s}{d}\n", .{ note_head, util.nowSeconds(s.io) });
+    for (p.items, p.why, p.words) |it, why, ws| {
+        try out.print(a, "{s}\t{s}", .{ it.id, @tagName(why) });
+        if (ws.len > 0) {
+            try out.append(a, '\t');
+            for (ws, 0..) |w, i| try out.print(a, "{s}{s}", .{ if (i > 0) " " else "", w });
+        }
+        try out.append(a, '\n');
+    }
+    try util.writeReplace(s.io, try std.fs.path.join(a, &.{ s.dir, note_name }), out.items);
+}
+
+/// The `recall` tool: the items most relevant to `text`, best first, at
+/// most `memory.max_recalled`. The caller holds the memory lock.
+pub fn search(a: std.mem.Allocator, s: *memory.Store, text: []const u8, near: ?*const Near) ![]*memory.Item {
+    const docs = try itemDocs(a, s);
+    const rels = try relevance(a, docs, text, near);
+    var found: std.ArrayList(usize) = .empty;
+    for (rels, 0..) |r, i| if (r.relevant) try found.append(a, i);
+    const Ctx = struct { docs: []const ItemDoc, rels: []const Rel };
+    std.mem.sort(usize, found.items, Ctx{ .docs = docs, .rels = rels }, struct {
+        fn lt(c: Ctx, x: usize, y: usize) bool {
+            if (c.rels[x].score != c.rels[y].score) return c.rels[x].score > c.rels[y].score;
+            const p = c.docs[x].item;
+            const q = c.docs[y].item;
+            if (p.touched_s != q.touched_s) return p.touched_s > q.touched_s;
+            return std.mem.order(u8, p.id, q.id) == .gt;
+        }
+    }.lt);
+    const n = @min(found.items.len, memory.max_recalled);
+    const out = try a.alloc(*memory.Item, n);
+    for (found.items[0..n], out) |i, *o| o.* = docs[i].item;
+    return out;
+}
+
+/// What `recall` answers: each item with its id and the day it was saved.
+pub fn recallText(a: std.mem.Allocator, found: []const *memory.Item) ![]const u8 {
+    if (found.len == 0) return "nothing found";
+    var out: std.ArrayList(u8) = .empty;
+    for (found) |it| {
+        var tb: [20]u8 = undefined;
+        try out.print(a, "- [{s}, memory, saved {s}] {s}\n", .{ it.id, util.isoTime(&tb, it.created_s)[0..10], it.body });
+    }
+    return out.items;
+}
+
+/// `/memory`: the listing, then what the last prompt got and why.
+pub fn render(a: std.mem.Allocator, s: *memory.Store, max_bytes: usize) ![]const u8 {
+    const listing = try s.render(a, max_bytes);
+    if (s.isNone() or s.items.items.len == 0) return listing;
+    const text = Io.Dir.cwd().readFileAlloc(s.io, try std.fs.path.join(a, &.{ s.dir, note_name }), a, .limited(1 << 20)) catch return listing;
+    if (!std.mem.startsWith(u8, text, note_head)) return listing;
+    var lines = std.mem.splitScalar(u8, text[note_head.len..], '\n');
+    const when = std.fmt.parseInt(i64, lines.next() orelse return listing, 10) catch return listing;
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(a, listing);
+    if (out.items.len > 0 and out.items[out.items.len - 1] != '\n') try out.append(a, '\n');
+    var body: std.ArrayList(u8) = .empty;
+    var n: usize = 0;
+    while (lines.next()) |line| {
+        var f = std.mem.splitScalar(u8, line, '\t');
+        const id = f.next() orelse continue;
+        const why = std.meta.stringToEnum(Why, f.next() orelse continue) orelse continue;
+        // an item forgotten since is not named
+        if (s.find(id) == null) continue;
+        n += 1;
+        switch (why) {
+            .pinned => try body.print(a, "{s}  pinned\n", .{id}),
+            .recent => try body.print(a, "{s}  touched lately\n", .{id}),
+            .relevant => {
+                const ws = f.next() orelse "";
+                if (ws.len == 0) try body.print(a, "{s}  close in meaning to the message\n", .{id}) else {
+                    const list = try std.mem.replaceOwned(u8, a, ws, " ", ", ");
+                    try body.print(a, "{s}  the message's words: {s}\n", .{ id, list });
+                }
+            },
+        }
+    }
+    var tb: [20]u8 = undefined;
+    try out.print(a, "\nThe last prompt ({s} UTC) had {d} item{s}:\n{s}", .{ util.isoTime(&tb, when)[0..16], n, if (n == 1) "" else "s", body.items });
+    return out.items;
+}
+
+// ---- tests ----
+
+const t = std.testing;
+const sock = @import("sock.zig");
+const day: i64 = 86400;
+const now: i64 = 1796083200; // 2026-12-01
+
+const Fix = struct {
+    tmp: t.TmpDir,
+    arena: std.heap.ArenaAllocator,
+    store: memory.Store,
+
+    fn init(f: *Fix) !void {
+        f.tmp = t.tmpDir(.{});
+        f.arena = .init(t.allocator);
+        const dir = try f.tmp.dir.realPathFileAlloc(t.io, ".", f.arena.allocator());
+        f.store = try memory.Store.load(t.allocator, t.io, try std.fs.path.join(f.arena.allocator(), &.{ dir, "memory" }));
+    }
+
+    fn deinit(f: *Fix) void {
+        f.store.deinit();
+        f.arena.deinit();
+        f.tmp.cleanup();
+    }
+
+    fn add(f: *Fix, body: []const u8, when: i64) !*memory.Item {
+        const r = try f.store.keep(body, when);
+        return f.store.find(r.id).?;
+    }
+
+    fn file(f: *Fix, name: []const u8) ![]u8 {
+        return Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(f.arena.allocator(), &.{ f.store.dir, name }), f.arena.allocator(), .unlimited);
+    }
+};
+
+fn wordsOf(a: std.mem.Allocator, text: []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var it: Words = .init(text);
+    while (it.next()) |w| try out.append(a, try a.dupe(u8, w));
+    return out.items;
+}
+
+fn expectWords(text: []const u8, want: []const []const u8) !void {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const got = try wordsOf(arena.allocator(), text);
+    if (got.len != want.len) std.debug.print("got {any}\n", .{got});
+    try t.expectEqual(want.len, got.len);
+    for (got, want) |g, w| try t.expectEqualStrings(w, g);
+}
+
+test "recall_words_are_lowered_stemmed_and_keep_polish_letters" {
+    try expectWords("The owner's FLIGHTS to Oslo, (two parties!) boxes & classes.", &.{ "owner", "flight", "oslo", "two", "party", "box", "class" });
+    try expectWords("Zażółć gęślą jaźń — ŁÓDŹ, Kraków; “Spotkanie” w Łodzi…", &.{ "zażółć", "gęślą", "jaźń", "łódź", "kraków", "spotkanie", "łodzi" });
+    try expectWords("Standup at 9:30, room 7 🎉 don't", &.{ "standup", "9", "30", "room", "7" });
+    // a hash or a key is not a word
+    try expectWords("id 0123456789abcdef0123456789abcdef0123456789abcdef0123 end", &.{ "id", "end" });
+}
+
+test "recall_ranks_a_relevant_old_item_above_an_irrelevant_recent_one" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const kayak = try f.add("Kayak trip planning in the Norway fjords next summer", now - 300 * day);
+    _ = try f.add("Prefers tea to coffee in the morning", now - day);
+    _ = try f.add("Standing order: ask before deleting anything", now - 2 * day);
+    const fjords = try f.add("Booked a cabin near the fjords for the kayak week; paddles rented", now - 200 * day);
+    const found = try search(a, &f.store, "what about my kayaks in Norway?", null);
+    try t.expectEqual(2, found.len);
+    try t.expectEqual(kayak, found[0]);
+    try t.expectEqual(fjords, found[1]);
+    // nothing in common: nothing
+    try t.expectEqual(0, (try search(a, &f.store, "the and of", null)).len);
+    // a word's start finds it ("kaya" → "kayak")
+    try t.expectEqual(2, (try search(a, &f.store, "kaya", null)).len);
+    const text = try recallText(a, found);
+    try t.expect(std.mem.startsWith(u8, text, try std.fmt.allocPrint(a, "- [{s}, memory, saved 2026-02-04] Kayak trip", .{kayak.id})));
+}
+
+test "recall_finds_polish_words" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const mama = try f.add("Mama lubi pierogi z kapustą i grzybami", now - 40 * day);
+    const lodz = try f.add("Spotkanie w Łodzi w piątek o 10", now - 30 * day);
+    _ = try f.add("Prefers tea to coffee", now);
+    try t.expectEqual(mama, (try search(a, &f.store, "pierogi z kapustą", null))[0]);
+    try t.expectEqual(lodz, (try search(a, &f.store, "ŁODZI", null))[0]);
+    try t.expectEqual(lodz, (try search(a, &f.store, "piątek", null))[0]);
+    // and in the prompt, picked for the message
+    const p = try inPrompt(a, &f.store, .{ .max_bytes = mama.body.len + 3, .message = "co z kapustą?" });
+    try t.expectEqual(1, p.items.len);
+    try t.expectEqual(mama, p.items[0]);
+}
+
+test "recall_prompt_picks_by_relevance_within_the_cap" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const kayak = try f.add("Kayak trip planning in the Norway fjords next summer", now - 300 * day);
+    const tea = try f.add("Prefers tea to coffee in the morning", now - day);
+    const order = try f.add("Standing order: ask before deleting anything", now - 2 * day);
+    // without a message: the two touched last
+    const room = kayak.body.len + tea.body.len + 6;
+    var p = try inPrompt(a, &f.store, .{ .max_bytes = room });
+    try t.expectEqual(2, p.items.len);
+    try t.expectEqual(1, p.left_out);
+    for (p.items) |it| try t.expect(it != kayak);
+    try t.expect(p.items[0] == order or p.items[1] == order);
+    // the same as memory.Store.inPrompt then
+    const plain = try f.store.inPrompt(a, room);
+    try t.expectEqualSlices(*memory.Item, plain.items, p.items);
+    // a message about the kayak: the old item comes in first, the room
+    // left goes to the one touched last
+    p = try inPrompt(a, &f.store, .{ .max_bytes = room, .message = "Is the kayak booked?" });
+    try t.expectEqual(2, p.items.len);
+    try t.expectEqual(kayak, p.items[0]);
+    try t.expectEqual(Why.relevant, p.why[0]);
+    try t.expectEqualStrings("kayak", p.words[0][0]);
+    try t.expectEqual(tea, p.items[1]);
+    try t.expectEqual(Why.recent, p.why[1]);
+    // the cap holds: a relevant item that does not fit stays out
+    p = try inPrompt(a, &f.store, .{ .max_bytes = tea.body.len + 3, .message = "kayak" });
+    try t.expectEqual(1, p.items.len);
+    try t.expectEqual(tea, p.items[0]);
+    var size: usize = 0;
+    p = try inPrompt(a, &f.store, .{ .max_bytes = 600, .message = "kayak norway tea order" });
+    for (p.items) |it| size += it.body.len + 3;
+    try t.expect(size <= 600);
+    // a store far past the cap keeps what the message is about
+    for (0..300) |i| _ = try f.add(try std.fmt.allocPrint(a, "Note {d}: groceries list with milk, bread and apples for the week", .{i}), now - @as(i64, @intCast(i)) * 60);
+    p = try inPrompt(a, &f.store, .{ .max_bytes = 8000, .message = "the fjords in Norway" });
+    try t.expect(p.left_out > 150);
+    var kept = false;
+    for (p.items, p.why) |it, w| if (it == kayak and w == .relevant) {
+        kept = true;
+    };
+    try t.expect(kept);
+}
+
+test "recall_pinned_items_come_first" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const kayak = try f.add("Kayak trip planning in the Norway fjords next summer", now - 300 * day);
+    const tea = try f.add("Prefers tea to coffee in the morning", now - day);
+    const order = try f.add("Standing order: ask before deleting anything", now - 200 * day);
+    // memory items hold no pin yet
+    try t.expect(!pinnedOf(order));
+    const docs = try itemDocs(a, &f.store);
+    const items = try a.alloc(*memory.Item, docs.len);
+    for (docs, items) |d, *it| it.* = d.item;
+    const pinned = try a.alloc(bool, docs.len);
+    for (items, pinned) |it, *p| p.* = it == order;
+    const rels = try relevance(a, docs, "kayak", null);
+    // room for one: the pinned one, though the message is about another
+    var p = try choose(a, items, pinned, rels, order.body.len + 3);
+    try t.expectEqual(1, p.items.len);
+    try t.expectEqual(order, p.items[0]);
+    try t.expectEqual(Why.pinned, p.why[0]);
+    // room for two: pinned, then relevant; the recent one is out
+    p = try choose(a, items, pinned, rels, order.body.len + kayak.body.len + 6);
+    try t.expectEqual(2, p.items.len);
+    try t.expectEqual(1, p.left_out);
+    for (p.items, p.why) |it, w| try t.expect((it == order and w == .pinned) or (it == kayak and w == .relevant));
+    try t.expect(tea != p.items[0] and tea != p.items[1]);
+}
+
+test "recall_index_is_a_plain_file_rebuilt_after_a_change_or_deletion" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const kayak = try f.add("Kayak trip to the Norway fjords", now - 10 * day);
+    _ = try f.add("Prefers tea to coffee", now - day);
+    _ = try itemDocs(a, &f.store);
+    const first = try f.file(index_name);
+    try t.expect(std.mem.startsWith(u8, first, index_head));
+    try t.expect(std.mem.indexOf(u8, first, "\tfjord:1 kayak:1 norway:1 trip:1\n") != null);
+    // read again unchanged: the same file
+    _ = try itemDocs(a, &f.store);
+    try t.expectEqualStrings(first, try f.file(index_name));
+    // an item changed behind its back (its file edited): its line is made again
+    const kayak_id = try a.dupe(u8, kayak.id);
+    var d = try Io.Dir.cwd().openDir(t.io, f.store.dir, .{});
+    defer d.close(t.io);
+    try d.writeFile(t.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}.md", .{kayak_id}), .data = "id: x\ncreated: 2026-11-21T00:00:00Z\ntouched: 2026-11-21T00:00:00Z\n---\nCanoe trip to Sweden\n" });
+    var s2 = try memory.Store.load(t.allocator, t.io, f.store.dir);
+    defer s2.deinit();
+    try t.expectEqual(0, (try search(a, &s2, "kayak", null)).len);
+    try t.expectEqualStrings(kayak_id, (try search(a, &s2, "canoe sweden", null))[0].id);
+    try t.expect(std.mem.indexOf(u8, try f.file(index_name), "kayak") == null);
+    // forgotten: out of the index too
+    try t.expect(try s2.forget(kayak_id));
+    try t.expectEqual(0, (try search(a, &s2, "canoe", null)).len);
+    try t.expect(std.mem.indexOf(u8, try f.file(index_name), kayak_id) == null);
+    // the index deleted, or spoiled: made again, the same
+    const good = try f.file(index_name);
+    try d.deleteFile(t.io, index_name);
+    try t.expectEqual(1, (try search(a, &s2, "tea", null)).len);
+    try t.expectEqualStrings(good, try f.file(index_name));
+    try d.writeFile(t.io, .{ .sub_path = index_name, .data = "harness memory index 1\nnonsense\tzz\n" });
+    try t.expectEqual(1, (try search(a, &s2, "coffee", null)).len);
+    try t.expectEqualStrings(good, try f.file(index_name));
+    // and never read as an item
+    var s3 = try memory.Store.load(t.allocator, t.io, f.store.dir);
+    defer s3.deinit();
+    try t.expectEqual(1, s3.items.items.len);
+}
+
+test "recall_keeps_each_stores_items_to_itself" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    _ = try f.add("The owner's bank PIN hint is the cat's birthday", now - day);
+    // a member's memory is a folder of its own, with an index of its own
+    const home = try f.tmp.dir.realPathFileAlloc(t.io, ".", a);
+    var member = try memory.Store.load(t.allocator, t.io, try std.fs.path.join(a, &.{ home, "member-memory", "anna" }));
+    defer member.deinit();
+    _ = try member.add("Anna takes the 7:40 bus to school", now);
+    try t.expectEqual(0, (try search(a, &member, "bank PIN hint", null)).len);
+    try t.expectEqual(0, (try search(a, &f.store, "bus school", null)).len);
+    const mp = try inPrompt(a, &member, .{ .max_bytes = 8000, .message = "bank PIN birthday", .note = true });
+    try t.expectEqual(1, mp.items.len);
+    try t.expect(std.mem.indexOf(u8, mp.items[0].body, "bus") != null);
+    const mine = try f.file(index_name);
+    try t.expect(std.mem.indexOf(u8, mine, "bus") == null);
+    // where others read: no folder, nothing found, nothing written
+    var none: memory.Store = .{ .gpa = t.allocator, .io = t.io, .dir = &.{} };
+    try t.expectEqual(0, (try search(a, &none, "bank PIN", null)).len);
+    try t.expectEqual(0, (try inPrompt(a, &none, .{ .max_bytes = 8000, .message = "bank", .note = true })).items.len);
+    var lock: Io.Mutex = .init;
+    try t.expect(embedFor(a, t.io, &none, &lock, .{ .url = "http://127.0.0.1:9", .model = "m" }, "bank") == null);
+}
+
+test "recall_memory_command_says_what_the_last_prompt_got" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const kayak = try f.add("Kayak trip planning in the Norway fjords next summer", now - 300 * day);
+    const tea = try f.add("Prefers tea to coffee in the morning", now - day);
+    _ = try f.add("Standing order: ask before deleting anything", now - 2 * day);
+    // a private turn writes nothing
+    _ = try inPrompt(a, &f.store, .{ .max_bytes = 8000, .message = "kayak norway" });
+    try t.expectEqualStrings(try f.store.render(a, 8000), try render(a, &f.store, 8000));
+    _ = try inPrompt(a, &f.store, .{ .max_bytes = kayak.body.len + tea.body.len + 6, .message = "kayak norway", .note = true });
+    const shown = try render(a, &f.store, 8000);
+    try t.expect(std.mem.indexOf(u8, shown, " UTC) had 2 items:\n") != null);
+    try t.expect(std.mem.indexOf(u8, shown, try std.fmt.allocPrint(a, "{s}  the message's words: kayak, norway\n", .{kayak.id})) != null);
+    try t.expect(std.mem.indexOf(u8, shown, try std.fmt.allocPrint(a, "{s}  touched lately\n", .{tea.id})) != null);
+}
+
+/// A stand-in for an OpenAI-compatible /v1/embeddings service: a text's
+/// vector says how much it is about boats, about food, and a little of
+/// anything.
+const Stand = struct {
+    io: Io,
+    listener: sock.Listener,
+    thread: ?std.Thread = null,
+    stopping: std.atomic.Value(bool) = .init(false),
+    calls: std.atomic.Value(u32) = .init(0),
+    inputs: std.atomic.Value(u32) = .init(0),
+
+    fn start(io: Io) !*Stand {
+        const s = try t.allocator.create(Stand);
+        s.* = .{ .io = io, .listener = try sock.Listener.open(0) };
+        s.thread = try std.Thread.spawn(.{}, loop, .{s});
+        return s;
+    }
+
+    fn stop(s: *Stand) void {
+        s.stopping.store(true, .release);
+        if (sock.connect(s.io, "127.0.0.1", s.listener.port, 1000)) |c| sock.closeHandle(c) else |_| {}
+        if (s.thread) |th| th.join();
+        s.listener.close();
+        t.allocator.destroy(s);
+    }
+
+    fn url(s: *Stand, a: std.mem.Allocator) ![]const u8 {
+        return std.fmt.allocPrint(a, "http://127.0.0.1:{d}/v1", .{s.listener.port});
+    }
+
+    fn loop(s: *Stand) void {
+        while (true) {
+            const conn = s.listener.accept() catch {
+                if (s.stopping.load(.acquire)) return;
+                continue;
+            };
+            if (s.stopping.load(.acquire)) {
+                sock.closeHandle(conn);
+                return;
+            }
+            s.serve(conn);
+        }
+    }
+
+    fn serve(s: *Stand, conn: sock.Handle) void {
+        defer sock.closeHandle(conn);
+        var rbuf: [64 * 1024]u8 = undefined;
+        var wbuf: [16 * 1024]u8 = undefined;
+        var sk: sock.Socket = undefined;
+        sk.init(s.io, conn, &rbuf, &wbuf, 5000);
+        var hs = std.http.Server.init(&sk.reader, &sk.writer);
+        while (true) {
+            var req = hs.receiveHead() catch return;
+            var arena: std.heap.ArenaAllocator = .init(t.allocator);
+            defer arena.deinit();
+            const a = arena.allocator();
+            var body_buf: [8192]u8 = undefined;
+            const r = req.readerExpectContinue(&body_buf) catch return;
+            const body = r.allocRemaining(a, .limited(16 << 20)) catch return;
+            _ = s.calls.fetchAdd(1, .acq_rel);
+            const v = jv.parse(a, body);
+            const inputs = jv.arr(jv.get(v, "input")) orelse &.{};
+            var out: std.ArrayList(u8) = .empty;
+            out.appendSlice(a, "{\"data\":[") catch return;
+            for (inputs, 0..) |x, i| {
+                _ = s.inputs.fetchAdd(1, .acq_rel);
+                const text = std.ascii.allocLowerString(a, jv.str(x) orelse "") catch return;
+                var boats: f32 = 0;
+                for ([_][]const u8{ "kayak", "canoe", "paddl", "boat", "fjord", "rowing" }) |w| if (std.mem.indexOf(u8, text, w) != null) {
+                    boats += 1;
+                };
+                var food: f32 = 0;
+                for ([_][]const u8{ "pierogi", "dinner", "soup", "cook", "lunch" }) |w| if (std.mem.indexOf(u8, text, w) != null) {
+                    food += 1;
+                };
+                out.print(a, "{s}{{\"object\":\"embedding\",\"index\":{d},\"embedding\":[{d},{d},0.1]}}", .{ if (i > 0) "," else "", i, boats, food }) catch return;
+            }
+            out.appendSlice(a, "],\"model\":\"stand-in\"}") catch return;
+            req.respond(out.items, .{ .extra_headers = &.{.{ .name = "content-type", .value = "application/json" }} }) catch return;
+        }
+    }
+};
+
+test "recall_embeddings_mix_meaning_into_the_ranking" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const stand = try Stand.start(t.io);
+    defer stand.stop();
+    const o: Options = .of(try std.fmt.allocPrint(a, "{s} stand-in-model", .{try stand.url(a)}), null);
+    try t.expect(o.on());
+    // no word in common with the question, close in meaning
+    const kayak = try f.add("Kayak trip to the Norway fjords", now - 300 * day);
+    const tea = try f.add("Prefers tea to coffee in the morning", now - day);
+    const order = try f.add("Standing order: ask before deleting anything", now - 2 * day);
+    var lock: Io.Mutex = .init;
+    const near = embedFor(a, t.io, &f.store, &lock, o, "Should I rent a canoe for the holiday?").?;
+    try t.expectEqual(1, stand.calls.load(.acquire));
+    try t.expectEqual(4, stand.inputs.load(.acquire));
+    // words alone find nothing; with meaning, the kayak
+    try t.expectEqual(0, (try search(a, &f.store, "Should I rent a canoe for the holiday?", null)).len);
+    const found = try search(a, &f.store, "Should I rent a canoe for the holiday?", &near);
+    try t.expectEqual(kayak, found[0]);
+    // and in the prompt: the kayak first, though touched longest ago
+    const p = try inPrompt(a, &f.store, .{ .max_bytes = kayak.body.len + tea.body.len + 6, .message = "Should I rent a canoe for the holiday?", .near = &near });
+    try t.expectEqual(kayak, p.items[0]);
+    try t.expectEqual(Why.relevant, p.why[0]);
+    try t.expect(p.items[1] == tea);
+    _ = order;
+    // vectors kept as plain lines next to the items
+    const vf = try f.file(vectors_name);
+    try t.expect(std.mem.startsWith(u8, vf, "harness memory vectors 1 stand-in-model\n"));
+    try t.expect(std.mem.indexOf(u8, vf, try std.fmt.allocPrint(a, "{s}\t", .{kayak.id})) != null);
+    // the next turn asks only for the message's vector
+    _ = embedFor(a, t.io, &f.store, &lock, o, "dinner plans").?;
+    try t.expectEqual(5, stand.inputs.load(.acquire));
+    // a changed item gets a new one; another model's vectors are not used
+    _ = try f.add("Pierogi for dinner on Friday", now);
+    _ = embedFor(a, t.io, &f.store, &lock, o, "lunch").?;
+    try t.expectEqual(7, stand.inputs.load(.acquire));
+    const other: Options = .of(try std.fmt.allocPrint(a, "{s} other-model", .{try stand.url(a)}), null);
+    _ = embedFor(a, t.io, &f.store, &lock, other, "lunch").?;
+    try t.expectEqual(12, stand.inputs.load(.acquire));
+    // the service down: no vectors, the words alone rank
+    const down: Options = .of("http://127.0.0.1:1/v1 m", null);
+    try t.expect(embedFor(a, t.io, &f.store, &lock, down, "kayak") == null);
+}
+
+test "recall_calls_no_service_without_the_setting" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const stand = try Stand.start(t.io);
+    defer stand.stop();
+    _ = try f.add("Kayak trip to the Norway fjords", now - 300 * day);
+    var lock: Io.Mutex = .init;
+    for ([_][]const u8{ "", "off", "off stand-in", try stand.url(a) }) |setting| {
+        const o: Options = .of(setting, "key");
+        try t.expect(!o.on());
+        try t.expect(embedFor(a, t.io, &f.store, &lock, o, "canoe") == null);
+    }
+    _ = try inPrompt(a, &f.store, .{ .max_bytes = 8000, .message = "canoe" });
+    _ = try search(a, &f.store, "canoe", null);
+    try t.expectEqual(0, stand.calls.load(.acquire));
+    try t.expectError(error.FileNotFound, Io.Dir.cwd().access(t.io, try std.fs.path.join(a, &.{ f.store.dir, vectors_name }), .{}));
+    // what the setting takes
+    try t.expect(validSetting("http://127.0.0.1:11434/v1 nomic-embed-text"));
+    try t.expect(validSetting("https://api.example.com/v1 text-embedding-3-small"));
+    try t.expect(validSetting("off"));
+    try t.expect(!validSetting("http://127.0.0.1:11434/v1"));
+    try t.expect(!validSetting("ftp://x.example.com m"));
+    try t.expect(!validSetting("http://127.0.0.1:11434/v1 a b"));
+}

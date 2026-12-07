@@ -1,10 +1,13 @@
 //! Long memory, part one: `history`, a search of every earlier turn in the
-//! action log, newest first. A turn is a run: the message it started with,
-//! its posts and its answer, its tool calls with their results (the first
-//! 2 KB, what the log keeps). A private run keeps only sizes and hashes in
-//! the log, so its words are never found. There is no index: the log is
-//! read from its end a block at a time, and a run is complete when its
-//! first line is reached, so the first matches found are the newest.
+//! action log. A turn is a run: the message it started with, its posts and
+//! its answer, its tool calls with their results (the first 2 KB, what the
+//! log keeps). A private run keeps only sizes and hashes in the log, so its
+//! words are never found. The runs are ranked by the log's word index
+//! (logindex.zig), most relevant first. When that finds nothing (or the
+//! words are too short or common for it), the log itself is read from its
+//! end a block at a time for every word, part of a word counting, and a run
+//! is complete when its first line is reached, so the first matches found
+//! are the newest.
 const std = @import("std");
 const util = @import("util.zig");
 const jv = @import("jv.zig");
@@ -12,6 +15,7 @@ const session = @import("session.zig");
 const model = @import("model.zig");
 const scrub = @import("scrub.zig");
 const outside_mod = @import("outside.zig");
+const logindex = @import("logindex.zig");
 const Io = std.Io;
 
 /// Turns a search returns at most.
@@ -56,6 +60,8 @@ pub const Term = struct {
     text: []const u8,
     /// As the log's bytes hold it: JSON-escaped, ASCII letters in lower case.
     scan: []const u8,
+    /// It was in double quotes: found as written.
+    phrase: bool = false,
 };
 
 /// The words of `words`, and the phrases in it between double quotes ("…"
@@ -68,7 +74,7 @@ pub fn parseTerms(a: std.mem.Allocator, words_in: []const u8) ![]const Term {
             const start = i + q;
             var j = start;
             while (j < words_in.len and quoteAt(words_in, j) == null) j += 1;
-            try addTerm(a, &out, words_in[start..j]);
+            try addTerm(a, &out, words_in[start..j], true);
             i = if (j < words_in.len) j + quoteAt(words_in, j).? else j;
             continue;
         }
@@ -78,7 +84,7 @@ pub fn parseTerms(a: std.mem.Allocator, words_in: []const u8) ![]const Term {
         }
         const start = i;
         while (i < words_in.len and !std.ascii.isWhitespace(words_in[i]) and quoteAt(words_in, i) == null) i += 1;
-        try addTerm(a, &out, words_in[start..i]);
+        try addTerm(a, &out, words_in[start..i], false);
     }
     return out.items;
 }
@@ -90,7 +96,7 @@ fn quoteAt(s: []const u8, i: usize) ?usize {
     return null;
 }
 
-fn addTerm(a: std.mem.Allocator, out: *std.ArrayList(Term), raw: []const u8) !void {
+fn addTerm(a: std.mem.Allocator, out: *std.ArrayList(Term), raw: []const u8, phrase: bool) !void {
     const text = std.mem.trim(u8, raw, " \t\r\n");
     if (text.len == 0) return;
     var esc: std.ArrayList(u8) = .empty;
@@ -98,7 +104,7 @@ fn addTerm(a: std.mem.Allocator, out: *std.ArrayList(Term), raw: []const u8) !vo
     const scan = esc.items[1 .. esc.items.len - 1];
     for (scan) |*c| c.* = std.ascii.toLower(c.*);
     for (out.items) |o| if (std.mem.eql(u8, o.scan, scan)) return;
-    try out.append(a, .{ .text = text, .scan = scan });
+    try out.append(a, .{ .text = text, .scan = scan, .phrase = phrase });
 }
 
 /// Boyer-Moore-Horspool for one term, its table made once.
@@ -176,13 +182,13 @@ fn stringEnd(s: []const u8, from: usize) ?usize {
 /// string's without its quotes, still escaped; a private value's
 /// `{"bytes":…}` whole). Lines are flat: strings, numbers, booleans, null,
 /// and those private objects.
-const Walker = struct {
+pub const Walker = struct {
     line: []const u8,
     i: usize = 1,
 
-    const Field = struct { name: []const u8, raw: []const u8, string: bool = false };
+    pub const Field = struct { name: []const u8, raw: []const u8, string: bool = false };
 
-    fn next(w: *Walker) ?Field {
+    pub fn next(w: *Walker) ?Field {
         const s = w.line;
         if (w.i >= s.len or s[w.i] != '"') return null;
         const name_end = std.mem.indexOfScalarPos(u8, s, w.i + 1, '"') orelse return null;
@@ -214,7 +220,7 @@ const Walker = struct {
     }
 };
 
-fn leadingInt(s: []const u8) ?u64 {
+pub fn leadingInt(s: []const u8) ?u64 {
     var n: u64 = 0;
     var i: usize = 0;
     while (i < s.len and std.ascii.isDigit(s[i]) and i < 19) : (i += 1) n = n * 10 + (s[i] - '0');
@@ -304,7 +310,12 @@ pub const LineRef = struct { off: u64, len: u32 };
 /// the tool calls with a term in them (newest first).
 pub const Hit = struct { rid: u64, first: LineRef, lines: []const LineRef };
 
-pub const Found = struct { hits: []const Hit, more: bool = false };
+pub const Found = struct {
+    hits: []const Hit,
+    more: bool = false,
+    /// Most relevant first (the word index); else newest first.
+    ranked: bool = false,
+};
 
 /// What the backward read keeps of a run whose first line it has not
 /// reached yet.
@@ -429,9 +440,19 @@ const Scan = struct {
     }
 };
 
-/// The newest runs (at most `q.max`) in `scope` that have every term of
-/// `q`, read from the log at `path`; `more` when there are older ones.
+/// The runs (at most `q.max`) in `scope` most relevant to the words of
+/// `q`, by the log's word index; when it finds none, the newest runs that
+/// have every term of `q`, read from the log at `path`. `more` when there
+/// are others.
 pub fn search(a: std.mem.Allocator, io: Io, path: []const u8, scope: Scope, q: Query) !Found {
+    if (q.terms.len == 0 or q.terms.len > max_terms) return .{ .hits = &.{} };
+    if (logindex.search(a, io, path, scope, q)) |got| {
+        if (got) |f| if (f.hits.len > 0) return f;
+    } else |e| switch (e) {
+        error.FileNotFound => return e,
+        // the log itself still answers
+        else => {},
+    }
     return searchIn(a, io, path, scope, q, block_size);
 }
 
@@ -618,7 +639,8 @@ fn renderSeen(a: std.mem.Allocator, io: Io, path: []const u8, found: Found, term
     } else {
         var f = try Io.Dir.cwd().openFile(io, path, .{});
         defer f.close(io);
-        try out.print(a, "{d} turn{s}, newest first (the owner's time):\n", .{ found.hits.len, if (found.hits.len == 1) "" else "s" });
+        const order = if (found.ranked) "most relevant first" else "newest first";
+        try out.print(a, "{d} turn{s}, {s} (the owner's time):\n", .{ found.hits.len, if (found.hits.len == 1) "" else "s", order });
         const title_len = out.items.len;
         var shown: usize = 0;
         var oldest: i64 = 0;
@@ -632,7 +654,7 @@ fn renderSeen(a: std.mem.Allocator, io: Io, path: []const u8, found: Found, term
             oldest = part.start_s;
         }
         if (shown < found.hits.len) {
-            const title = try std.fmt.allocPrint(a, "{d} of the turns found, newest first (the owner's time):\n", .{shown});
+            const title = try std.fmt.allocPrint(a, "{d} of the turns found, {s} (the owner's time):\n", .{ shown, order });
             try out.replaceRange(a, 0, title_len, title);
         }
         if (shown < found.hits.len or found.more) {
@@ -717,7 +739,7 @@ pub fn searchText(a: std.mem.Allocator, io: Io, path: []const u8, args: []const 
 
 pub const tool_def: model.ToolDef = .{
     .name = "history",
-    .description = "Search every earlier turn in the log: the owner's messages, your replies and posts, and tool results (their first 2 KB). Every word must be in the turn (case does not matter, part of a word counts); a phrase in double quotes is found as written. Up to 20 turns, newest first, each with its date, conversation and run. With run, that run's steps. What was said where private mode was on is not in the log.",
+    .description = "Search every earlier turn in the log: the owner's messages, your replies and posts, and tool results (their first 2 KB). Up to 20 turns, the most relevant to the words first (case and plurals do not matter, a word's start finds longer words; a phrase in double quotes must be there as written), each with its date, conversation and run. When no turn has the words, the turns with every word as part of a word, newest first. With run, that run's steps. What was said where private mode was on is not in the log.",
     .schema_json =
     \\{"type":"object","properties":{"words":{"type":"string","description":"the words a turn must have; a phrase in double quotes"},"conversation":{"type":"string","description":"only this conversation"},"before":{"type":"string","description":"only turns before this, in the owner's time: YYYY-MM-DD or YYYY-MM-DD HH:MM"},"run":{"type":"integer","description":"a run's number, as a result names it: that run's steps"}},"required":["words"]}
     ,
@@ -888,16 +910,17 @@ test "history_finds_old_turns_by_words_and_phrase" {
     const prices = try l.start("2026-11-05T08:00:00Z", "main", "chat", "owner", "Compare Oslo prices for a flight");
     const path = try l.save(&tmp);
     const all: Scope = .{ .all = true, .conversation = "main" };
-    // every word, in any case, anywhere in the run
-    try expectHits(a, path, all, try words(a, "zurich FLATS balcony"), &.{flats});
-    // part of a word counts; newest first
+    // the most relevant first: words in any case, anywhere in the run; a
+    // run with some of them after
+    try expectHits(a, path, all, try words(a, "zurich FLATS balcony"), &.{ flats, weather });
+    try expectHits(a, path, all, try words(a, "zurich balcony"), &.{ flats, weather });
+    // a word's start finds it; among those, the shorter run ranks first
     try expectHits(a, path, all, try words(a, "zuri"), &.{ weather, flats });
     // a phrase as it was written; its words alone in any order
     try expectHits(a, path, all, try words(a, "\"flight to oslo\""), &.{flight});
     try expectHits(a, path, all, try words(a, "\u{201c}Flight to Oslo\u{201d}"), &.{flight});
     try expectHits(a, path, all, try words(a, "oslo flight"), &.{ prices, flight });
-    // a word missing from the turn, or only in a label, finds nothing
-    try expectHits(a, path, all, try words(a, "zurich oslo"), &.{});
+    // a word only in a label finds nothing
     for ([_][]const u8{ "owner", "chat", "fetch", "turn", "sent" }) |w| try expectHits(a, path, all, try words(a, w), &.{});
     // shown with its date (the owner's time), conversation and run: what
     // was said, and the result the word is in
@@ -937,7 +960,7 @@ test "history_shows_20_turns_and_where_the_older_ones_are" {
     // where the rest are
     const terms = try parseTerms(a, "kayak");
     const shown = try render(a, t.io, path, found, terms, 0, max_view, all);
-    try expectIn(shown, "20 turns, newest first");
+    try expectIn(shown, "20 turns, most relevant first");
     try expectIn(shown, "More turns match. For older ones: before = 2026-11-01 10:05:00.");
     // before: only the older ones
     var q = try words(a, "kayak");
@@ -977,9 +1000,10 @@ test "search_keeps_to_its_scope" {
     const asked = try l.start("2026-11-02T13:00:00Z", "main", "chat", "owner", "what did we say?");
     try l.tool("2026-11-02T13:00:01Z", asked, "main", "history", "flats", "2026-11-02 09:00, main, run 2 (chat)\nOwner: flats in Zurich");
     const path = try l.save(&tmp);
-    // the owner's own runs: every conversation, and 0.3's lines
+    // the owner's own runs: every conversation, and 0.3's lines (the
+    // shorter runs first, the newer among equals)
     const all: Scope = .{ .all = true, .conversation = "main" };
-    try expectHits(a, path, all, try words(a, "flats"), &.{ family, house, main_run, legacy });
+    try expectHits(a, path, all, try words(a, "flats"), &.{ house, main_run, family, legacy });
     // a conversation asked for
     var q = try words(a, "flats");
     q.conversation = "house-search";
@@ -1050,9 +1074,12 @@ test "log_search_takes_words_and_phrases_from_the_command_line" {
     const path = try l.save(&tmp);
     // an argument the shell kept whole, spaces and all, is a phrase
     const one = (try searchText(a, t.io, path, &.{"flight to oslo"}, 60)).?;
-    try expectIn(one, "1 turn, newest first (the owner's time):\n\n2026-11-04 09:00, house-search, run 1 (chat)\n");
+    try expectIn(one, "1 turn, most relevant first (the owner's time):\n\n2026-11-04 09:00, house-search, run 1 (chat)\n");
     const two = (try searchText(a, t.io, path, &.{ "oslo", "flight" }, 0)).?;
-    try expectIn(two, "2 turns, newest first");
+    try expectIn(two, "2 turns, most relevant first");
+    // part of a word, where no word is: the turns with all, newest first
+    const part = (try searchText(a, t.io, path, &.{ "osl", "fli" }, 0)).?;
+    try expectIn(part, "2 turns, newest first");
     try t.expectEqual(null, try searchText(a, t.io, path, &.{"  "}, 0));
 }
 
@@ -1088,15 +1115,20 @@ test "a_search_over_a_50_mb_log_stays_fast" {
     f.close(t.io);
     const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
     const path = try std.fs.path.join(a, &.{ dir, "actions.jsonl" });
-    const started = Io.Clock.awake.now(t.io);
-    const found = try search(a, t.io, path, .{ .all = true }, .{ .terms = try parseTerms(a, "quokka") });
-    const ms = started.durationTo(Io.Clock.awake.now(t.io)).toMilliseconds();
-    try t.expectEqual(1, found.hits.len);
-    try t.expectEqual(first, found.hits[0].rid);
-    // a busy machine and a debug build get a wide margin
-    const bound: i64 = if (@import("builtin").mode == .debug) 20_000 else 5_000;
-    if (ms > bound) std.debug.print("a search over {d} MB took {d} ms (bound {d} ms)\n", .{ size >> 20, ms, bound });
-    try t.expect(ms <= bound);
+    // the first search reads the whole log into its word index, once (about
+    // 11 s in a debug build here); the next reads the index (under 1 s)
+    for ([_][]const u8{ "the first", "the next" }, [_]i64{ 2, 1 }) |which, times| {
+        const started = Io.Clock.awake.now(t.io);
+        const found = try search(a, t.io, path, .{ .all = true }, .{ .terms = try parseTerms(a, "quokka") });
+        const ms = started.durationTo(Io.Clock.awake.now(t.io)).toMilliseconds();
+        try t.expect(found.ranked);
+        try t.expectEqual(1, found.hits.len);
+        try t.expectEqual(first, found.hits[0].rid);
+        // a busy machine and a debug build get a wide margin
+        const bound: i64 = times * @as(i64, if (@import("builtin").mode == .debug) 20_000 else 5_000);
+        if (ms > bound) std.debug.print("{s} search over {d} MB took {d} ms (bound {d} ms)\n", .{ which, size >> 20, ms, bound });
+        try t.expect(ms <= bound);
+    }
 }
 
 test "a_line_longer_than_a_block_is_passed_over" {

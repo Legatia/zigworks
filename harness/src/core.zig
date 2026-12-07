@@ -37,6 +37,7 @@ const jv = @import("jv.zig");
 const session = @import("session.zig");
 const receipt_mod = @import("receipt.zig");
 const history_mod = @import("history.zig");
+const recall_mod = @import("recall.zig");
 const folders_mod = @import("folders.zig");
 const environments_mod = @import("environments.zig");
 const copies = @import("copies.zig");
@@ -6463,6 +6464,7 @@ pub const Core = struct {
             .limits = c.cfg.limits,
             .base_limits = c.cfg.limits,
             .memory_bytes = c.cfg.memory.max_bytes,
+            .embeddings = .of(c.cfg.memory.embeddings, c.secrets.get("embeddings")),
             .utc_offset = c.cfg.chat.utc_offset,
             .scheduled = scheduled,
             // on from the start stays on for the run; the switches are read again when used
@@ -16403,7 +16405,7 @@ pub const Core = struct {
         \\/conversation add NAME: sent in a group, the agent may post there
         \\/session [N]: the steps behind the last answer here (N runs back)
         \\/receipt [N]: a signed record of the last tool call here (or of log line N)
-        \\/history WORDS: earlier turns with every word, newest first
+        \\/history WORDS: earlier turns, the most relevant first
         \\/people: the people you deal with, for their birthdays; /person NAME: what is kept of one
         \\/list [NAME]: the shopping list (or another); /list clear, /list add ITEM; or write "add milk"
         \\/deliveries: the parcels tracked; write "track DPD 1000123456789U" to add one
@@ -16547,7 +16549,8 @@ pub const Core = struct {
             if (rest.len > 0) return "Use /memory: it lists what is remembered.";
             c.lock.lockUncancelable(c.io);
             defer c.lock.unlock(c.io);
-            return c.mem.render(a, c.cfg.memory.max_bytes);
+            // and what the last prompt had, and why
+            return recall_mod.render(a, &c.mem, c.cfg.memory.max_bytes);
         }
         if (eql(u8, cmd, "/private")) {
             const v = config.parseBool(rest) orelse return "Use /private on or /private off.";
@@ -16717,12 +16720,12 @@ pub const Core = struct {
         return got.text;
     }
 
-    /// `/history WORDS`: the turns that have every word (or a phrase in
-    /// double quotes), newest first, as the owner's runs here may see
-    /// them, in one message.
+    /// `/history WORDS`: the turns most relevant to the words (a phrase in
+    /// double quotes as written), as the owner's runs here may see them,
+    /// in one message.
     fn historyText(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8) ![]const u8 {
         const terms = try history_mod.parseTerms(a, rest);
-        if (terms.len == 0) return "Use /history WORDS: the turns that have every word, newest first; a phrase goes in double quotes.";
+        if (terms.len == 0) return "Use /history WORDS: the turns with those words, the most relevant first; a phrase goes in double quotes.";
         const scope = c.history_src.scopeOf("owner", conv);
         const found = history_mod.search(a, c.io, c.paths.log, scope, .{ .terms = terms }) catch |e| switch (e) {
             error.FileNotFound => history_mod.Found{ .hits = &.{} },
@@ -23776,7 +23779,7 @@ test "the_history_command_finds_old_turns" {
     const rid = (try session.lastRunIn(f.e.arena.allocator(), try logText(&f), "house-search", 1)).?;
     // the owner's command: every conversation, newest first, in one message
     try f.core.handleTextIn("main", "/history seefeld FLATS");
-    try f.rec.waitIn("main", "1 turn, newest first (the owner's time):");
+    try f.rec.waitIn("main", "1 turn, most relevant first (the owner's time):");
     try t.expectEqual(1, f.rec.countIn("main", try std.fmt.allocPrint(f.e.arena.allocator(), ", house-search, run {d} (chat)\nOwner: flats in Seefeld?\nAgent: Seefeld has two flats.\n", .{rid})));
     try f.core.handleTextIn("main", "/history \"two flats in\"");
     try f.rec.waitIn("main", "No turn has all of: two flats in.");
