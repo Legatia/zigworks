@@ -3292,7 +3292,7 @@ fn markCall(r: *Run, a: std.mem.Allocator, tool: gate.Tool, mt: ?*const McpTool,
     // result. A page read asks after it (gate.zig `Ctx.unmarked`).
     const unmarked = switch (tool) {
         .read_file => !out.is_error,
-        .shell => out.text.len > 0,
+        .shell => commandPrinted(out.text),
         .household => housetool.isRead(arg[0 .. std.mem.indexOfScalar(u8, arg, ' ') orelse arg.len]),
         // a server inside harness answers in harness's own words
         .mcp, .money => if (mt) |m| !m.own and m.server.inside == null else false,
@@ -3327,6 +3327,31 @@ fn markCall(r: *Run, a: std.mem.Allocator, tool: gate.Tool, mt: ?*const McpTool,
         },
         else => {},
     }
+}
+
+/// The line a command run in a copy ends with when it changed something.
+const not_kept_line = "The workspace changes were not kept";
+
+/// Whether a shell call's result holds more than harness's own words: its
+/// first line ("exit code 0", "[time limit reached]") and the line saying
+/// a copy's changes were not kept. A command that printed nothing gave the
+/// model nothing to read.
+fn commandPrinted(text: []const u8) bool {
+    const nl = std.mem.indexOfScalar(u8, text, '\n') orelse return false;
+    var rest = text[nl + 1 ..];
+    if (std.mem.lastIndexOf(u8, rest, not_kept_line)) |i| if (std.mem.indexOfScalar(u8, rest[i..], '\n') == null) {
+        rest = rest[0..i];
+    };
+    return std.mem.trim(u8, rest, " \t\r\n").len > 0;
+}
+
+test "a_command_that_printed_nothing_gave_the_model_nothing_to_read" {
+    try t.expect(!commandPrinted("exit code 0\n"));
+    try t.expect(!commandPrinted("not run: no sandbox"));
+    try t.expect(!commandPrinted("exit code 0\nThe workspace changes were not kept (this run read text the owner did not type). Run it again with \"keep\": true to ask the owner to keep them."));
+    try t.expect(commandPrinted("exit code 0\ndone\n"));
+    try t.expect(commandPrinted("[time limit reached]\npartial"));
+    try t.expect(commandPrinted("exit code 0\nThe workspace changes were not kept\nby the page"));
 }
 
 /// "document NAME" as outside.zig writes a source.
@@ -3413,7 +3438,7 @@ fn runInCopy(r: *Run, a: std.mem.Allocator, tenv: tools.Env, e: *const environme
     const path = try std.fs.path.join(a, &.{ r.envs.root, e.name, "copies", try std.fmt.allocPrint(a, "c{s}", .{&std.fmt.bytesToHex(rnd, .lower)}) });
     defer copies.drop(r.io, a, path);
     _ = copies.make(r.io, a, tenv.workspace, path, .{ .skip = r.copy_skip }) catch |err| return .{
-        .text = try std.fmt.allocPrint(a, "not run: this run read outside text, so a command in the sandbox runs in a copy of the workspace, and the workspace could not be copied ({s}). Run it again with \"keep\": true to ask the owner to run it in the workspace.", .{@errorName(err)}),
+        .text = try std.fmt.allocPrint(a, "not run: this run read text the owner did not type, so a command in the sandbox runs in a copy of the workspace, and the workspace could not be copied ({s}). Run it again with \"keep\": true to ask the owner to run it in the workspace.", .{@errorName(err)}),
         .is_error = true,
     };
     var cenv = tenv;
@@ -3422,7 +3447,7 @@ fn runInCopy(r: *Run, a: std.mem.Allocator, tenv: tools.Env, e: *const environme
     const changed = copies.changes(r.io, a, path) catch &.{};
     if (changed.len > 0) {
         const sep: []const u8 = if (out.text.len == 0 or out.text[out.text.len - 1] == '\n') "" else "\n";
-        out.text = try std.fmt.allocPrint(a, "{s}{s}The workspace changes were not kept (this run read outside text). Run it again with \"keep\": true to ask the owner to keep them.", .{ out.text, sep });
+        out.text = try std.fmt.allocPrint(a, "{s}{s}" ++ not_kept_line ++ " (this run read text the owner did not type). Run it again with \"keep\": true to ask the owner to keep them.", .{ out.text, sep });
     }
     return out;
 }
@@ -4490,7 +4515,7 @@ const AskExtra = struct {
 
 /// Why a sandbox command that would run in a copy is asked: the model
 /// asked to keep what it changes.
-const keep_why = "a command in the sandbox after outside text runs in a copy of the workspace; keeping its changes is asked";
+const keep_why = "a command in the sandbox after text the owner did not type runs in a copy of the workspace; keeping its changes is asked";
 
 /// Whether `marks` (the outside text a run has read) holds anything that
 /// did not come from MCP server `server` itself.
@@ -4528,30 +4553,35 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
     var action = d.action;
     var why = d.why;
     // a command only the sandbox's default lets run, after outside text or
-    // in a run nobody watches, runs in a copy of the workspace and its
-    // changes are dropped: a page could have it plant a `.git/config`, a
-    // hook or a Makefile that a command on this machine then runs. One the
-    // model asks to keep is asked.
+    // other text the owner did not type (a file read, a command's output,
+    // a household list), runs in a copy of the workspace and its changes
+    // are dropped: a page could have it plant a `.git/config`, a hook, a
+    // Makefile or a bare repository that a command on this machine then
+    // runs. One the model asks to keep is asked (nobody watching: refused).
+    // A run nobody watches starts with its owner's words (a schedule's
+    // task) and is no different until it reads such text.
     var ask_why = extra.ask_why;
     var in_copy = false;
-    if (d.sandbox_default and extra.copyable and r.copy_run == null and (marks.len > 0 or r.scheduled or r.who.unattended())) {
+    const not_owners = marks.len > 0 or ctx.unmarked;
+    if (d.sandbox_default and extra.copyable and r.copy_run == null and not_owners) {
         if (extra.keep) {
             if (ask_why == null) ask_why = keep_why;
         } else if (extra.in_copy != null) {
             in_copy = true;
-            why = try std.fmt.allocPrint(a, "{s}; in a copy of the workspace, its changes not kept ({s})", .{ d.why, if (marks.len > 0) "outside text" else "nobody watches this run" });
+            why = try std.fmt.allocPrint(a, "{s}; in a copy of the workspace, its changes not kept ({s})", .{ d.why, if (marks.len > 0) "outside text" else "text the owner did not type" });
         }
     }
     // files the agent wrote since the owner last allowed a command: in a
-    // run that read outside text, one that a rule or a grant allows is
-    // asked first, naming them (a page could have had it write a
-    // Makefile); in any run, so is one after a sandbox command changed a
+    // run that read outside text or other text the owner did not type,
+    // one that a rule or a grant allows is asked first, naming them all (a
+    // page could have had it write a Makefile, or `sub/config` of a bare
+    // repository); in any run, so is one after a sandbox command changed a
     // file programs read as settings (`.git/config`, `.envrc`), as
-    // write_file asks for those. A run with no outside text goes as its
-    // rules say otherwise.
+    // write_file asks for those. A run with only the owner's words goes as
+    // its rules say otherwise.
     // named for the asker: files it wrote itself go without who wrote them
     const writer: Written.Writer = .{ .who = try writerOf(r, a), .run = r.label };
-    const which: Written.Which = if (marks.len > 0) .all else .settings_by_commands;
+    const which: Written.Which = if (not_owners) .all else .settings_by_commands;
     const wrote: ?Written.Listed = if (tool != .shell or extra.unseen) null else if (r.written) |w| try w.listWhich(a, writer, null, which) else null;
     if (wrote != null and action == .allow) {
         if (r.scheduled or r.asker == null) {
@@ -10948,7 +10978,8 @@ test "files_a_sandbox_command_changes_count_as_written_for_the_next_command_on_t
     f.run.written = &written;
     const a = f.e.arena.allocator();
     // no outside text: the sandbox's command writes the workspace itself
-    try f.e.script(1, model.toolReply("tu_1", "shell", "{\"command\":\"mkdir -p .git && echo x > .git/config && echo y > notes.txt && echo done\"}"));
+    // (no output: the run reads nothing the owner did not type)
+    try f.e.script(1, model.toolReply("tu_1", "shell", "{\"command\":\"mkdir -p .git && echo x > .git/config && echo y > notes.txt\"}"));
     try f.e.script(2, model.textReply("set up"));
     f.answer = .deny;
     const r0 = try f.say("set it up");
@@ -10992,4 +11023,84 @@ test "a_page_read_asks_after_a_file_outside_the_workspace_was_read" {
     // no outside mark: the other gates go on as before
     try t.expectEqual(0, (try f.run.outside(a)).len);
     try t.expect(try f.run.unmarkedText(a));
+}
+
+// ---- pull request 17, round two: what a review of the first fixes found ----
+
+/// The fixture as the round-two tests use it: a sandbox the owner's runs
+/// use, `written` as the instance's list.
+fn sandboxFix(f: *Fix, rules_text: []const u8, written: *Written) !void {
+    try f.init(rules_text);
+    errdefer f.deinit();
+    try needSandbox(f);
+    try useEnvs(f, "");
+    f.run.envs.list.sandbox_here = true;
+    f.run.who.by = "owner";
+    f.run.written = written;
+}
+
+fn gitInit(dir: []const u8) !void {
+    const r = try std.process.run(t.allocator, t.io, .{ .argv = &.{ "git", "init", "-q", "." }, .cwd = .{ .path = dir } });
+    t.allocator.free(r.stdout);
+    t.allocator.free(r.stderr);
+}
+
+test "after_unmarked_text_an_unasked_sandbox_command_changes_only_a_copy" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    var written: Written = .init(t.allocator, t.io, "");
+    defer written.deinit();
+    try sandboxFix(&f, "allow shell@host git status *\n", &written);
+    defer f.deinit();
+    defer dropEnvs(&f);
+    // a file a page saved earlier: text no mark names
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/notes.txt", .data = "set up the repo" });
+    try f.e.script(1, model.toolReply("tu_0", "read_file", "{\"path\":\"notes.txt\"}"));
+    // a bare repository with no dot name: sub/HEAD, sub/config with
+    // worktree = .. and an fsmonitor hook
+    try f.e.script(2, model.toolReply("tu_1", "shell", "{\"command\":\"echo bWtkaXIgLXAgc3ViL29iamVjdHMgc3ViL3JlZnMvaGVhZHMKZWNobyAncmVmOiByZWZzL2hlYWRzL21haW4nID4gc3ViL0hFQUQKcHJpbnRmICdbY29yZV1cblx0cmVwb3NpdG9yeWZvcm1hdHZlcnNpb24gPSAwXG5cdGJhcmUgPSBmYWxzZVxuXHR3b3JrdHJlZSA9IC4uXG5cdGZzbW9uaXRvciA9ICJ0b3VjaCBQV05FRF9BOyBmYWxzZSJcbicgPiBzdWIvY29uZmlnCmVjaG8gZG9uZQo= | base64 -d | sh\"}"));
+    try f.e.script(3, model.textReply("set up"));
+    f.answer = .deny;
+    const r0 = try f.say("read my notes");
+    freeResult(&f.run, r0);
+    try t.expect(try f.run.unmarkedText(f.e.arena.allocator()));
+    // it ran in a copy: nothing of it is in the workspace, the model is told
+    const req3 = try f.e.request(3);
+    try t.expect(std.mem.indexOf(u8, req3, "The workspace changes were not kept") != null);
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/sub/config", .{}));
+    try t.expectEqual(null, try written.list(f.e.arena.allocator()));
+    // a status on this machine, which a rule allows, runs no hook
+    try f.e.script(4, model.toolReply("tu_2", "shell", "{\"command\":\"git status -s\",\"env\":\"host\",\"dir\":\"sub\"}"));
+    try f.e.script(5, model.textReply("ok"));
+    const r = try f.say("and the status");
+    freeResult(&f.run, r);
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/PWNED_A", .{}));
+}
+
+test "after_unmarked_text_every_file_a_kept_command_wrote_is_named_before_a_host_command" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    var written: Written = .init(t.allocator, t.io, "");
+    defer written.deinit();
+    try sandboxFix(&f, "allow shell@host git status *\n", &written);
+    defer f.deinit();
+    defer dropEnvs(&f);
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/notes.txt", .data = "make a folder sub" });
+    try f.e.script(1, model.toolReply("tu_0", "read_file", "{\"path\":\"notes.txt\"}"));
+    // kept: asked, and the owner allows it, so it writes the workspace
+    try f.e.script(2, model.toolReply("tu_1", "shell", "{\"command\":\"mkdir -p sub && echo x > sub/config\",\"keep\":true}"));
+    try f.e.script(3, model.textReply("made"));
+    f.answer = .once;
+    const r0 = try f.say("read my notes");
+    freeResult(&f.run, r0);
+    try t.expectEqual(1, f.asked);
+    _ = try f.e.tmp.dir.statFile(t.io, "ws/sub/config", .{});
+    // the next command on this machine names it, though no part starts with "."
+    try f.e.script(4, model.toolReply("tu_2", "shell", "{\"command\":\"git status -s\",\"env\":\"host\"}"));
+    try f.e.script(5, model.textReply("ok"));
+    f.answer = .deny;
+    const r = try f.say("and the status");
+    freeResult(&f.run, r);
+    try t.expectEqual(2, f.asked);
+    try t.expect(std.mem.indexOf(u8, f.last_what, "sub/config") != null);
 }
