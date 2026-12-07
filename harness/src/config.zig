@@ -343,7 +343,7 @@ pub const Config = struct {
         listen: []const u8 = "127.0.0.1:8771",
         /// The webhook's path.
         path: []const u8 = "/whatsapp",
-        /// The Graph API's version, as `v23.0`.
+        /// The Graph API's version, as `v27.0`.
         version: []const u8 = "v27.0",
         /// The Graph API's address.
         api: []const u8 = "https://graph.facebook.com",
@@ -1203,7 +1203,7 @@ pub fn parsePhones(list: []const u8, out: []u64) ?[]const u64 {
 
 /// `[whatsapp]`: off (no phone_number_id) with its other lines well
 /// formed, or on with at least one owner's number, no number both the
-/// owner's and a member's, a listen address, a path, a version like v23.0,
+/// owner's and a member's, a listen address, a path, a version like v27.0,
 /// an http(s) api and the secrets' names.
 fn validWhatsApp(w: Config.WhatsApp) bool {
     for (w.phone_number_id) |ch| if (!std.ascii.isDigit(ch)) return false;
@@ -1437,7 +1437,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.PrivateForWithoutModel => "[model] private_for sends runs to private_model: set private_model = PROVIDER:MODEL too",
         error.BadDocuments => "[documents] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 20; turn_mb = 1 to 24; pdftotext is a path (not starting with -)",
         error.BadMedia => "[media] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 4096; max_height = 144 to 4320; seconds = 10 to 7200; max_items = 1 to 100; cookies_from_browser = brave, chrome, chromium, edge, firefox, opera, safari, vivaldi or whale; ytdlp, gallerydl, ffmpeg and cookies are paths (not starting with -)",
-        error.BadWhatsApp => "[whatsapp] phone_number_id = the number's id in Meta's app (digits), or not set (off); owner = your own numbers, like +15550100001, comma-separated (at least one when it is on, at most 16); members = numbers household members write from (none of yours); listen = an IP address of this machine and a port, like 127.0.0.1:8771; path = like /whatsapp; version = like v23.0; api = http(s)://...; token, app_secret and verify_token = stored secrets' names (a-z, 0-9, - and _)",
+        error.BadWhatsApp => "[whatsapp] phone_number_id = the number's id in Meta's app (digits), or not set (off); owner = your own numbers, like +15550100001, comma-separated (at least one when it is on, at most 16); members = numbers household members write from (none of yours); listen = an IP address of this machine and a port, like 127.0.0.1:8771; path = like /whatsapp; version = like v27.0; api = http(s)://...; token, app_secret and verify_token = stored secrets' names (a-z, 0-9, - and _)",
         error.BadDesk => "[desk] avatar = a folder name in avatars/ (a-z, 0-9, -); speak = off, browser, openai, gemini, or a [provider NAME] with api = openai or gemini; speak_model and speak_voice are that provider's (unset: its default)",
         else => null,
     };
@@ -2043,7 +2043,7 @@ pub const defaults_ini =
     \\; phone_number_id = 123456789012345  ; the number's id in Meta's app; not set: off
     \\; owner = +15550100001                ; your own numbers: no other is answered
     \\; members = +15550100002              ; numbers household members write from (they /join as in Telegram)
-    \\; listen = [::1]:8771                ; the webhook, behind your own tunnel or reverse proxy (default: this machine only, port 8771)
+    \\; listen = 127.0.0.1:8771            ; the webhook, behind your own tunnel or reverse proxy (default: this machine only, port 8771)
     \\; path = /whatsapp
     \\; version = v27.0                     ; the Graph API's
     \\
@@ -2188,7 +2188,9 @@ test "config_defaults_when_empty" {
     // no omnigate address until the owner sets one: a default could hand the key to whatever listens there
     try t.expectEqualStrings("", c.model.url);
     try t.expectEqualStrings("", (try parse(arena.allocator(), "[model]\nurl =\n")).model.url);
-    try t.expect(std.mem.indexOf(u8, defaults_ini, "127.0.0.1") == null);
+    // (the one 127.0.0.1 is WhatsApp's webhook's own default, where it listens)
+    try t.expectEqual(1, std.mem.count(u8, defaults_ini, "127.0.0.1"));
+    try t.expect(std.mem.indexOf(u8, defaults_ini, "; listen = 127.0.0.1:8771 ") != null);
     try t.expectError(error.BadConfig, parse(arena.allocator(), "[model]\nmodel =\n"));
     try t.expectError(error.BadConfig, parse(arena.allocator(), "[search]\nurl =\n"));
     try t.expectEqual(100, c.limits.steps_per_turn);

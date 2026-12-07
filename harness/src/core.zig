@@ -2899,12 +2899,13 @@ pub const Core = struct {
 
     /// The conversation of one of the owner's WhatsApp numbers (chat
     /// `chat`): made, and written down, at its first message, named
-    /// `base` (`base-2`… when that is taken).
+    /// `base` (`base-2`… when that is taken). A member's conversation of
+    /// the same number (others read it) is never taken for it.
     pub fn whatsappConv(c: *Core, a: std.mem.Allocator, chat: i64, base: []const u8) ![]const u8 {
         const chosen = blk: {
             c.convs.mutex.lockUncancelable(c.io);
             defer c.convs.mutex.unlock(c.io);
-            if (c.convs.at(chat, 0)) |e| return a.dupe(u8, e.name);
+            for (c.convs.items.items) |e| if (e.channel == .whatsapp and e.chat == chat and e.thread == 0 and e.audience == .own) return a.dupe(u8, e.name);
             var n: u32 = 1;
             const name = while (n < 100) : (n += 1) {
                 const cand = if (n == 1) base else try std.fmt.allocPrint(a, "{s}-{d}", .{ base, n });
