@@ -118,6 +118,17 @@ fn lowerCp(cp: u21) u21 {
     };
 }
 
+/// A letter of a script written without spaces between words: Chinese,
+/// Japanese kana, Thai, Lao, Myanmar, Khmer. A run of them is read as its
+/// pairs of letters ("東京タワー": 東京, 京タ, タワ, ワー), the same way
+/// in a text and in a query; a letter alone is itself.
+fn isUnspaced(cp: u21) bool {
+    return switch (cp) {
+        0x0E00...0x0EFF, 0x1000...0x109F, 0x1780...0x17FF, 0x3040...0x30FF, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF, 0xFF66...0xFF9F, 0x20000...0x2FFFF => true,
+        else => false,
+    };
+}
+
 fn isApostrophe(cp: u21) bool {
     return cp == '\'' or cp == 0x2019;
 }
@@ -139,19 +150,38 @@ fn stem(w: []u8) []u8 {
 
 /// The words of a text, one at a time: lower case, punctuation left out,
 /// English plurals made singular, stop words and words of one letter
-/// left out (a number of one digit stays). A word is only valid until
+/// left out (a number of one digit stays); a run of letters written
+/// without spaces, its pairs (`isUnspaced`). A word is only valid until
 /// the next call.
 pub const Words = struct {
     text: []const u8,
     i: usize = 0,
     buf: [max_word]u8 = undefined,
+    /// In a run of `isUnspaced` letters: where its next pair starts, and
+    /// where the run ends.
+    pair_at: ?usize = null,
+    run_end: usize = 0,
 
     pub fn init(text: []const u8) Words {
         return .{ .text = text };
     }
 
+    /// The run's next pair of letters, if there is one.
+    fn nextPair(w: *Words) ?[]const u8 {
+        const p = w.pair_at orelse return null;
+        const e1 = p + cpAt(w.text, p).len;
+        if (e1 >= w.run_end) {
+            w.pair_at = null;
+            return null;
+        }
+        const e2 = e1 + cpAt(w.text, e1).len;
+        w.pair_at = e1;
+        return w.text[p..e2];
+    }
+
     pub fn next(w: *Words) ?[]const u8 {
         const s = w.text;
+        if (w.nextPair()) |pair| return pair;
         while (w.i < s.len) {
             // to the next word
             while (w.i < s.len) {
@@ -166,6 +196,24 @@ pub const Words = struct {
                 w.i += c.len;
             }
             if (w.i >= s.len) return null;
+            if (s[w.i] >= 0x80) {
+                const first = cpAt(s, w.i);
+                if (isUnspaced(first.cp)) {
+                    var j = w.i;
+                    while (j < s.len) {
+                        const c = cpAt(s, j);
+                        if (c.cp < 0x80 or !isUnspaced(c.cp)) break;
+                        j += c.len;
+                    }
+                    const at = w.i;
+                    w.i = j;
+                    // one letter alone: itself
+                    if (at + first.len >= j) return s[at..j];
+                    w.pair_at = at;
+                    w.run_end = j;
+                    return w.nextPair().?;
+                }
+            }
             var n: usize = 0;
             var too_long = false;
             var ascii = true;
@@ -196,7 +244,7 @@ pub const Words = struct {
                     w.i = after;
                     continue;
                 }
-                if (!isWordCp(c.cp)) break;
+                if (!isWordCp(c.cp) or isUnspaced(c.cp)) break;
                 w.i += c.len;
                 const lc = lowerCp(c.cp);
                 if (lc >= 0x80) ascii = false;
@@ -1522,4 +1570,23 @@ test "recall_forgetting_an_item_takes_it_out_of_the_index_and_vectors_at_once" {
     const before = stand.inputs.load(.acquire);
     _ = embedFor(a, t.io, &f.store, &lock, o, "tea", .{}).?;
     try t.expectEqual(before + 1, stand.inputs.load(.acquire));
+}
+
+test "recall_finds_chinese_japanese_and_thai_text_without_spaces" {
+    // a run of such letters is its pairs of letters; one alone is itself
+    try expectWords("東京タワー", &.{ "東京", "京タ", "タワ", "ワー" });
+    try expectWords("Tokyo東京 2026 猫", &.{ "tokyo", "東京", "2026", "猫" });
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const zh = try f.add("我们下周去北京看长城然后坐高铁到上海参加朋友的婚礼", now - 30 * day);
+    const ja = try f.add("来週は東京で友達の結婚式に出席します新幹線で大阪にも行きます", now - 20 * day);
+    const th = try f.add("พรุ่งนี้ฉันจะไปเชียงใหม่กับครอบครัวเพื่อเที่ยวดอยสุเทพ", now - 10 * day);
+    _ = try f.add("Prefers tea to coffee", now);
+    try t.expectEqual(zh, (try search(a, &f.store, "长城", null))[0]);
+    try t.expectEqual(zh, (try search(a, &f.store, "上海的婚礼", null))[0]);
+    try t.expectEqual(ja, (try search(a, &f.store, "結婚式はいつ?", null))[0]);
+    try t.expectEqual(th, (try search(a, &f.store, "เชียงใหม่", null))[0]);
+    try t.expectEqual(0, (try search(a, &f.store, "広島", null)).len);
 }

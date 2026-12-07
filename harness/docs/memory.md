@@ -38,7 +38,11 @@ punctuation, English plurals made singular ("flights" is "flight");
 letters beyond ASCII (Polish ą, ł, ż, …) are letters ("ŁÓDŹ" finds
 "łódź"); words like "the", and single letters (not digits), are left out.
 A word of 4 letters or more also finds the words it begins ("krakow"
-finds "krakowie"). `recall` answers up to 8 items, the most relevant
+finds "krakowie"). Chinese, Japanese kana, Thai, Lao, Myanmar and Khmer
+are written without spaces: a run of their letters is read as its pairs
+of letters ("東京タワー": 東京, 京タ, タワ, ワー), in an item and in what
+is searched alike, so "長城" finds a long sentence that has it.
+`recall` answers up to 8 items, the most relevant
 first, each with its id and the day it was saved. Each item's words are
 kept in `memory/index.txt` with a hash of its text: a line that no longer
 matches its item makes the file again, and so does a missing file, so
