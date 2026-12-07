@@ -143,7 +143,8 @@ private_for = private, unattended, members   ; default: private
 
 `unattended` is the runs of schedules, triggers, workflows and harness's
 own jobs (and the writing of briefs, a trigger's `check` and the trips'
-reading of travel mail), `members` household members' messages, `rooms`
+reading of travel mail; `outside` sends those last two there too, as
+both read outside text), `members` household members' messages, `rooms`
 speech in a room of the house, `owner` every run you start, `outside` the
 rest of a turn from its first step after outside text (a page, a mail, a
 file from elsewhere) or any text you did not type (a file read, a
@@ -162,8 +163,10 @@ its own settings, and neither `private_model` nor `hide` reaches it.
 addresses) that are replaced by `[hidden-1]`, `[hidden-2]` … in every call
 to a model other than `private_model`, and put back in the answer you
 read and in what goes to you or is asked of you every time (`send`,
-`ask_owner`, a server's `mail_send`). A command, a search, a page, a file
-or another server's tool gets the label as it is, so the model can't
+`ask_owner`, and `mail_send` of the mail server `/setup mail` writes,
+`[mail]`). A command, a search, a page, a file or another server's tool,
+whatever its name (another server's `mail_send` too), gets the label as
+it is, so the model can't
 change the value into another form and read it back (`echo [hidden-1] |
 rev`);
 `hide_people = on` does the same with the people file's names, mail

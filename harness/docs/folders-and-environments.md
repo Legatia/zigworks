@@ -334,17 +334,23 @@ kept unless a rule allows the command; in one with the network on, on a
 remote or on the host, without a rule that allows one, a command is kept
 as a skipped item with "Allow for this task". In a run that read outside
 text or any text you did not type, files the agent wrote, and the files
-a sandbox command changed in the workspace, make the next command ask on
-the host and in a sandbox with the network on (in later runs too, until
+a sandbox command changed in the workspace, make the next command ask
+on the host and in a sandbox with the network on (in later runs too, until
 you allow one); not in a sandbox without it (what it wrote reaches
 neither the data folder nor the network), nor on a remote. A file a
-sandbox command changed whose name has a part starting with "."
-(`.git/config`) makes it ask in any run. The workspace is compared
-before and after a sandbox command, and again before each command on
-this machine, up to 20000 files; past that the folders tools fill
-(`node_modules`, `.zig-cache`, `zig-out`, `target`, `.venv`,
-`__pycache__`, `dist`, `build`) are left out and count as changed. An
-environment runs `parallel` commands at once (2 unless set).
+sandbox command changed that programs read as settings (`.git/config`,
+`Makefile`, a bare repository's `HEAD` or `config`) makes it ask in any
+run. The workspace is compared before and after a sandbox command, up
+to 20000 files; past that the folders tools fill (`node_modules`,
+`.zig-cache`, `zig-out`, `target`, `.venv`, `__pycache__`, `dist`,
+`build`) are left out and count as changed, and a workspace still past
+20000 files counts as changed whole: every command on this machine
+after a sandbox command then asks (one nobody watches is refused) until
+you allow one. Each look costs about 0.2 to 0.5 s for 10000 files; it
+is looked at again before each command on this machine only when ending
+what the sandbox command started could not be confirmed (macOS, a
+process still there after 1 s). An environment runs `parallel` commands
+at once (2 unless set).
 
 The agent can propose an environment, or a change to one, with
 `env_save` (in runs you started from a conversation): you see the whole

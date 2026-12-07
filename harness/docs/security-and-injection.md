@@ -27,12 +27,21 @@ What holds:
   reads such text. The files a sandbox command changes in the workspace
   itself (one a rule allows, one you let keep its changes, or one before
   any such text) count as files the agent wrote: compared by size,
-  times, inode and, for settings files, content, and looked at again
-  before each command on this machine. After such text every file
-  written is named before a command on this machine that a rule allows,
-  in that run and later ones; otherwise one programs read as settings
-  (`.git/config`, `.envrc`) makes the next command on this machine ask
-  in any run. What a sandbox command leaves running ends with it.
+  times, inode and, for settings files, content. Any output after a
+  command's first line counts as text you did not type, harness's own
+  line about a copy's changes too. After such text every file written is
+  named before a command on this machine that a rule allows, in that run
+  and later ones, and so are the files of the command whose own output
+  was the first such text (in a run nobody watches, only those programs
+  read as settings). Otherwise one programs read as settings makes the
+  next command on this machine ask in any run: a part starting with "."
+  (`.git/config`, `.envrc`), a build's or repository's settings by name
+  (`Makefile`, `package.json`), and a bare repository's files anywhere
+  (`HEAD`, `config`, `packed-refs`, `objects/info/alternates`,
+  `info/attributes`, a file under `hooks/`). What a sandbox command
+  leaves running ends with it; where that can't be confirmed (macOS,
+  when a process is still there after 1 s), the workspace is looked at
+  again before each command on this machine.
 - A run nobody watches (a schedule, a trigger, a workflow) can't wait for
   an answer: whatever would be asked is refused, and you get a skipped
   item.
@@ -51,6 +60,7 @@ What holds:
   clears it. A workflow keeps its own in its state. Shell output,
   workspace files, MCP tool descriptions, the home and car servers
   (`[home]`, `[car]`) and household messages don't mark; reading them
+  (and the run of a file trigger, or of a trigger on the home's server)
   sets a flag that is never named but is kept the same way as the mark:
   after it a page read asks, a sandbox command runs in a copy, memory
   and notes ask (below), Always is offered for no page and no file
@@ -112,12 +122,18 @@ What the gate can't hold:
 - A command in the sandbox runs unasked: it reaches no other machine and
   none of your secrets. Before any text you did not type, or when a rule
   allows it, it can change the workspace (Undo takes that back).
+- A test or dependency that a command in the sandbox runs can change an
+  ordinary source file (not one programs read as settings) that a
+  command on this machine a rule allows then runs unasked: in a run
+  with only your words, and in a run nobody watches even when that test
+  printed something.
 - A file an earlier run saved from a page carries no mark when a later run
   reads it: it sets the unmarked flag, and the checks above that follow
   it hold, but the questions don't name a source.
 - `[model] hide` keeps values from hosted models as labels
   (`[hidden-1]`). The values go back in the reply you read and in `send`,
-  `ask_owner` and `mail_send` (asked or shown to you); a command, a
+  `ask_owner` and the mail server's `mail_send` (`[mail]`, which `/setup
+  mail` writes; asked or shown to you); a command, a
   search, a page, a file or another server's tool gets the label, so the
   model can't turn the value into something else and read it back. The
   model can still write a label where you will read the value.

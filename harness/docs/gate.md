@@ -131,8 +131,13 @@ allowed a command (a page could have had it write a `pkg.py`, a
 `Makefile` or a bare repository's `sub/config` that changes what a
 command runs), until you allow one; a scheduled run skips it. A file
 written by a run that had read such text is named so in every later run
-too, until you allow a command. Otherwise a run with only your words in
-it runs its commands as its rules say. Each file written by another
+too, until you allow a command. So are the files of a sandbox command
+whose own output was the run's first such text (any output after its
+first line counts): in every later run you can be asked in; in a run
+nobody watches, only those programs read as settings, so a schedule
+that builds in the sandbox and then runs a command on this machine
+isn't refused. Otherwise a run with only your words in it runs its
+commands as its rules say. Each file written by another
 definition or run than the one asking says who wrote it: `notes/a.md
 (agent:helper, chat/h1)`. The files a command in a sandbox changes in
 the workspace count as written too (`.git/config (by a sandbox
@@ -140,19 +145,33 @@ command)`): harness compares the workspace before and after by each
 file's size, times and inode, and the content of files under a dot
 folder, with a dot name or named as build or repository settings
 (`Makefile`, `package.json`, `config`, `HEAD`, a hook), so `touch -r`
-can't hide a rewrite. It looks again before each command on this
-machine, so what such a command left running wrote later counts too. Up
-to 20000 files are compared; past that `node_modules`, `.zig-cache`,
-`zig-out`, `target`, `.venv`, `__pycache__`, `dist` and `build` folders
-are left out and named as changed (`node_modules/* (not compared: too
-many files)`), and if it is still too many the change is named without
-its files, which asks. One whose name has a part starting with "."
-(`.git/config`, a hook, `.npmrc`, `.envrc`) makes the next command on
-this machine or in a sandbox with the network ask in any run, as
-`write_file` asks for such a file. The list is kept in `state/written`
-(a path, who and the run a line, then `command` for a sandbox command's
-and `outside` for one a run wrote after text you did not type; one from
-harness 0.3 lists its files as `(who unknown)`).
+can't hide a rewrite. What a sandbox command left running ends with it
+(Linux: its PID namespace; Windows: its job; macOS: each process of its
+sandbox is found and ended). When that can't be confirmed (macOS, a
+process still there after 1 s) harness looks again before each command
+on this machine, so what it wrote later counts too; otherwise your own
+changes in between (Finder's `.DS_Store`, your git, an editor's files)
+are not counted. Up to 20000 files are compared; past that
+`node_modules`, `.zig-cache`, `zig-out`, `target`, `.venv`,
+`__pycache__`, `dist` and `build` folders are left out and named as
+changed (`node_modules/* (not compared: too many files)`), and if it is
+still too many the change is named without its files, which asks. One
+that programs read as settings makes the next command on this machine
+or in a sandbox with the network ask in any run, as `write_file` asks
+for a dot file: a name with a part starting with "." (`.git/config`, a
+hook, `.npmrc`, `.envrc`), a build's or repository's settings by name
+(`Makefile`, `package.json`, `conftest.py`, `*.mk`), or a bare
+repository's files anywhere in the tree (`HEAD`, `config`,
+`packed-refs`, `objects/info/alternates`, `info/attributes`, a file
+under `hooks/`). The list is kept in `state/written` (a path, who and
+the run a line, then `command` for a sandbox command's, `outside` for
+one a run wrote after text you did not type and `printed` for one a
+command changed whose own output was its run's first such text; one
+from harness 0.3 lists its files as `(who unknown)`).
+
+`git`'s `-O` (a file it reads) is guarded inside bundled short options
+too: `git log -pO/etc/hosts` is named whole, and no grant for `git log`
+covers it.
 
 File rules and grants see the path inside the workspace: `./notes/a`,
 `x/../notes/a`, its absolute path or a symlink to it count as `notes/a`,

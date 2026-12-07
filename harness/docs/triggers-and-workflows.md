@@ -180,7 +180,10 @@ only after a 3% move. A section's keys give its kind:
   and polls are by `trigger:NAME` (rules sections `[trigger:NAME]`), and
   nobody can answer there: `ask` is deny, and each skipped call is an item
   you can allow for that trigger alone. A file trigger's run writes no
-  file in the folder it watches. Money: see Money below.
+  file in the folder it watches. A file trigger's run, and the run of a
+  trigger on the home's server, starts as one that has read text you
+  did not type (a file's name, a device's): its sandbox commands work
+  in a copy of the workspace and a page read asks. Money: see Money below.
 - **Names** use a-z, 0-9, `-` and `_` (up to 64), none of add, rm, pause,
   resume, run, test, list and show, each once. Only whole lines are
   comments:
