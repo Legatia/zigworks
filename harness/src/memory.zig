@@ -482,9 +482,11 @@ const t = std.testing;
 const day: i64 = 86400;
 const now: i64 = 1796083200; // 2026-12-01
 
-// long memory's own file: the search of the log
+// long memory's own files: the search of the log, and the word indexes
 test {
     _ = @import("history.zig");
+    _ = @import("recall.zig");
+    _ = @import("logindex.zig");
 }
 
 const Fix = struct {

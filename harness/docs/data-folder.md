@@ -28,11 +28,11 @@ copy carries them. With `HARNESS_STORE=DIR` they are files in DIR.
 | `skills/` | saved skills, one folder each (`NAME/SKILL.md`); `skills/.sources`: where installed ones came from; `errands/`: the skill harness ships, written by `init --butler`, `/errands` and the first start of a home with `state/errand-records/` (see Skills) |
 | `state/imports/` | each Hermes import's copy of `mcp.ini` and report (see Coming from Hermes) |
 | `agents/` | agent definitions, one file each (`NAME.md`) |
-| `memory/` | one file per memory item (Memory); `state/group-memory-told` says a home with groups was told once that they no longer get your memory |
+| `memory/` | one file per memory item (Memory), and what is made from them and may be deleted: `index.txt` (their words), `vectors.txt` (with embeddings), `last-prompt.txt`; `state/group-memory-told` says a home with groups was told once that they no longer get your memory |
 | `workspace/` | where the agent's files and commands live |
 | `snapshots/` | snapshots of folders: each content once, a file per snapshot |
 | `apps/` | apps shown in your browser, a folder each with `app.ini` (see Apps); what was approved of each is in `state/apps/` |
-| `log/actions.jsonl` | the action log |
+| `log/actions.jsonl` | the action log; `actions.jsonl.index`, its words for `history` (made again when deleted) |
 | `secrets/` | Linux: the stored secrets, a file each |
 | `state/people/` | the people you deal with, for their birthdays, a file each (`NAME.txt`, see Birthdays); what of them was said, in `state/people-told`; a file of before kept as `NAME.txt.migrated` once its notes moved into memory, and that they moved, in `state/people-moved` |
 | `state/errand-records/` | whole errands of before, a file each, no longer read; `.parked` says the open ones were named once (see The errands skill) |

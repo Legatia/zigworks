@@ -118,6 +118,9 @@ pub const Config = struct {
         /// The memory items in every prompt, at most this many bytes; past
         /// it the least recently touched are left out (and kept on disk).
         max_bytes: u32 = 8000,
+        /// "URL MODEL": an OpenAI-compatible /v1/embeddings service whose
+        /// vectors help rank the items; "" (or off): none is called.
+        embeddings: []const u8 = "",
     };
     /// Helpers started with `delegate`.
     pub const Agents = struct {
@@ -601,6 +604,7 @@ fn takes(comptime S: type, comptime name: []const u8, comptime T: type) []const 
     if (S == Config.Butler and (eql(u8, name, "away_temp") or eql(u8, name, "home_temp"))) return "whole °C from 10 to 28";
     if (S == Config.Butler and eql(u8, name, "maps")) return "SERVER/TOOL, with no spaces";
     if (S == Config.Memory and eql(u8, name, "max_bytes")) return "a whole number from 500 to 200000";
+    if (S == Config.Memory and eql(u8, name, "embeddings")) return "an embeddings service's address and a model, like http://127.0.0.1:11434/v1 nomic-embed-text, or off";
     if ((S == Config.Inbox and eql(u8, name, "questions")) or (S == Config.Triggers and eql(u8, name, "queue")) or (S == Config.Workflows and eql(u8, name, "instances"))) return "a whole number, 1 or more";
     return switch (T) {
         u32 => "a whole number",
@@ -1348,6 +1352,9 @@ fn setField(sec: anytype, l: Line) Error!void {
                 const x = std.fmt.parseInt(u32, l.value, 10) catch return error.BadConfig;
                 if (x < 10 or x > 28) return error.BadConfig;
                 @field(sec.*, fname) = x;
+            } else if (comptime T == Config.Memory and std.mem.eql(u8, fname, "embeddings")) {
+                if (!@import("recall.zig").validSetting(l.value)) return error.BadConfig;
+                @field(sec.*, fname) = if (std.ascii.eqlIgnoreCase(l.value, "off")) "" else l.value;
             } else if (comptime T == Config.Butler and std.mem.eql(u8, fname, "maps")) {
                 // SERVER/TOOL
                 const slash = std.mem.indexOfScalar(u8, l.value, '/') orelse return error.BadConfig;
@@ -1629,7 +1636,8 @@ pub const defaults_ini =
     \\mcp_tools_inline = 40               ; MCP tools sent whole; past it the model finds them (find_tools)
     \\
     \\[memory]
-    \\max_bytes = 8000                   ; memory items in every prompt, at most; past it the least recently touched are left out
+    \\max_bytes = 8000                   ; memory items in every prompt, at most: those the message is about first, then the most recently touched
+    \\; embeddings = URL MODEL            ; an OpenAI-compatible /v1/embeddings service whose vectors help rank the items (off unless set)
     \\
     \\[agents]                            ; helpers started with delegate
     \\parallel = 4                        ; most running at once
@@ -1946,6 +1954,17 @@ test "config_reads_every_section" {
     try t.expectEqual(1, c.limits.concurrent_runs);
     try t.expectEqual(5, c.limits.approval_seconds);
     try t.expectEqual(4000, c.memory.max_bytes);
+}
+
+test "recall_memory_embeddings_setting_is_an_address_and_a_model_or_off" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try t.expectEqualStrings("", (try parse(a, "")).memory.embeddings);
+    try t.expectEqualStrings("http://127.0.0.1:11434/v1 nomic-embed-text", (try parse(a, "[memory]\nembeddings = http://127.0.0.1:11434/v1 nomic-embed-text\n")).memory.embeddings);
+    try t.expectEqualStrings("", (try parse(a, "[memory]\nembeddings = off\n")).memory.embeddings);
+    for ([_][]const u8{ "nomic-embed-text", "http://127.0.0.1:11434/v1", "127.0.0.1:11434 m", "http://127.0.0.1:11434/v1 a b" }) |bad|
+        try t.expectError(error.BadConfig, parse(a, try std.fmt.allocPrint(a, "[memory]\nembeddings = {s}\n", .{bad})));
 }
 
 test "settings_of_before_are_read_past_and_said" {

@@ -100,7 +100,7 @@ const usage =
     \\  log tail [N]               print the last N log lines (default 20)
     \\  log runs [N]               a line per run, the last N (default 20)
     \\  log session RID [--json]   a run and its helpers, step by step
-    \\  log search WORDS           earlier turns with every word, newest first
+    \\  log search WORDS           earlier turns, the most relevant first
     \\                             (an argument with spaces is a phrase)
     \\  app list | approve NAME | rm NAME
     \\                             the apps in apps/: list them, serve one as its files
@@ -273,11 +273,16 @@ const App = struct {
         const s = app.store();
         // the providers' key names ([provider omnigate] may rename omnigate's)
         const set = model.Providers.resolve(app.arena, config.providerSettings(cfg), model.no_keys) catch model.Providers{ .list = &.{} };
+        var named = app.namedSecrets(s, set);
+        // the key of [memory] embeddings' service, when one is stored
+        if (cfg.memory.embeddings.len > 0) if (s.get(app.io, app.arena, "embeddings") catch null) |v| {
+            named = std.mem.concat(app.arena, core_mod.Secrets.Named, &.{ named, &.{.{ .name = "embeddings", .value = v }} }) catch named;
+        };
         return .{
             .omnigate = s.get(app.io, app.arena, if (set.find("omnigate")) |p| p.key_name else cfg.model.key) catch null,
             .telegram = s.get(app.io, app.arena, cfg.chat.token) catch null,
             .search = s.get(app.io, app.arena, cfg.search.key) catch null,
-            .named = app.namedSecrets(s, set),
+            .named = named,
         };
     }
 
