@@ -150,13 +150,36 @@ address written as `0x7f.1` or `2130706433`. `.` and `..` in a path are
 resolved before the rules see it, and a path that hides one from them
 (`..%2F`, `..;`) is refused.
 
-`ask` makes an item in your inbox (see Inbox): you get the whole call (a
-file's content, a skill's description and body too) with the buttons
-Allow once, Allow 24 h, Always and Deny, and may instead reply to it with text,
-which denies it and gives the agent your reason. A long one comes in
-several messages with the buttons on the last; a call over 12 KB is
-refused, and so is one whose question, or any part of it, could not be
-sent. A button answers only its own item; one from before a restart, or
+`ask` makes an item in your inbox (see Inbox): you get the whole call
+with the buttons Allow once, Allow 24 h, Always and Deny. The question
+shows what will be sent or run, not a summary:
+
+- `shell`: the whole command, and where it runs ("Runs on this machine
+  (host), in the workspace.", or the environment and the folder);
+- `fetch`, `browse`, `download`: the whole address, and "Method: GET, no
+  body." (they send nothing else);
+- `write_file` and `edit_file`: the path and the new text whole (for an
+  edit, the text replaced and the text put in);
+- `send`: the conversation, the whole post, its files and quick replies;
+- an MCP tool (mail, texts, calls, Slack or GitHub posts, money, any
+  other): the server and tool, then each argument on a line of its own
+  as `key: value`, every string whole. Who it goes to comes first (`to`,
+  `cc`, `bcc`, `contact`, `number`, `channel`, … and `subject`, `title`),
+  the text last (`text`, `body`, `message`, `content`, `comment`), a text
+  of several lines indented under its key, a nested value as `key.part`.
+  An input that holds a key twice is shown as it came, in JSON.
+
+Stored secrets are masked in it as in all output. A character that can
+hide or reorder text (a direction override, a zero-width or tag
+character, a control character) is shown as its code (`\u{202E}`). You
+may instead answer in words: reply to the question with text, or, while
+it is the one approval waiting in that conversation, just send a message
+there. The call is not made, and the agent gets your words as your
+instruction ("The owner did not allow this call and said: …") and goes on
+with the task changed. Words never allow a call. A long question comes in
+several messages with the buttons on the last, nothing cut; a call over
+12 KB is refused, and so is one whose question, or any part of it, could
+not be sent. A button answers only its own item; one from before a restart, or
 of another item, answers nothing, and harness says why. No answer in
 `approval_seconds` (default 10 minutes), or before the turn's time
 (`turn_seconds`) is up, counts as Deny. In a scheduled run nobody can
