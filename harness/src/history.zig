@@ -301,6 +301,8 @@ pub const Query = struct {
     /// Only runs that started before this (Unix seconds).
     before_s: ?i64 = null,
     max: usize = max_hits,
+    /// Ranked: the most relevant runs passed over (shown before).
+    skip: usize = 0,
 };
 
 /// A line of the log, by where it is.
@@ -315,6 +317,8 @@ pub const Found = struct {
     more: bool = false,
     /// Most relevant first (the word index); else newest first.
     ranked: bool = false,
+    /// Ranked: the most relevant runs passed over before these.
+    skip: usize = 0,
 };
 
 /// What the backward read keeps of a run whose first line it has not
@@ -441,13 +445,14 @@ const Scan = struct {
 };
 
 /// The runs (at most `q.max`) in `scope` most relevant to the words of
-/// `q`, by the log's word index; when it finds none, the newest runs that
-/// have every term of `q`, read from the log at `path`. `more` when there
-/// are others.
+/// `q`, by the log's word index, past the `q.skip` most relevant; when it
+/// finds none (and none were skipped), the newest runs that have every
+/// term of `q`, read from the log at `path`. `more` when there are others.
 pub fn search(a: std.mem.Allocator, io: Io, path: []const u8, scope: Scope, q: Query) !Found {
     if (q.terms.len == 0 or q.terms.len > max_terms) return .{ .hits = &.{} };
     if (logindex.search(a, io, path, scope, q)) |got| {
-        if (got) |f| if (f.hits.len > 0) return f;
+        // a page past the first: the ranked answer, empty or not
+        if (got) |f| if (f.hits.len > 0 or q.skip > 0) return f;
     } else |e| switch (e) {
         error.FileNotFound => return e,
         // the log itself still answers
@@ -630,8 +635,8 @@ fn hitText(a: std.mem.Allocator, io: Io, f: Io.File, h: Hit, terms: []const Term
 }
 
 /// What a search found, as the agent or the owner reads it: each run with
-/// its date (the owner's time), conversation and run, newest first, within
-/// `max_bytes` (0: no limit), then where older ones are.
+/// its date (the owner's time), conversation and run, in the order found,
+/// within `max_bytes` (0: no limit), then how to get the next ones.
 pub fn render(a: std.mem.Allocator, io: Io, path: []const u8, found: Found, terms: []const Term, utc_offset: i32, max_bytes: usize, scope: Scope) ![]const u8 {
     var seen = false;
     return renderSeen(a, io, path, found, terms, utc_offset, max_bytes, scope, &seen);
@@ -640,7 +645,9 @@ pub fn render(a: std.mem.Allocator, io: Io, path: []const u8, found: Found, term
 /// `render`; `saw_tools` is set when a turn shown had tool calls.
 fn renderSeen(a: std.mem.Allocator, io: Io, path: []const u8, found: Found, terms: []const Term, utc_offset: i32, max_bytes: usize, scope: Scope, saw_tools: *bool) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
-    if (found.hits.len == 0) {
+    if (found.hits.len == 0 and found.skip > 0) {
+        try out.print(a, "No more turns match after the first {d}.", .{found.skip});
+    } else if (found.hits.len == 0) {
         var said: std.ArrayList(u8) = .empty;
         for (terms, 0..) |tm, i| try said.print(a, "{s}{s}", .{ if (i > 0) " " else "", tm.text });
         try out.print(a, "No turn has all of: {s}.", .{said.items});
@@ -666,8 +673,13 @@ fn renderSeen(a: std.mem.Allocator, io: Io, path: []const u8, found: Found, term
             try out.replaceRange(a, 0, title_len, title);
         }
         if (shown < found.hits.len or found.more) {
+            // ranked: the next most relevant, past those shown; newest
+            // first: those older than the oldest shown
             var tb: [20]u8 = undefined;
-            try out.print(a, "\nMore turns match. For older ones: before = {s}.", .{localStamp(&tb, oldest, utc_offset, true)});
+            if (found.ranked)
+                try out.print(a, "\nMore turns match. For the next ones: skip = {d}.", .{found.skip + shown})
+            else
+                try out.print(a, "\nMore turns match. For older ones: before = {s}.", .{localStamp(&tb, oldest, utc_offset, true)});
         }
     }
     if (!scope.all) try out.print(a, "\nOnly {s} is searched from here.", .{scope.conversation});
@@ -747,9 +759,9 @@ pub fn searchText(a: std.mem.Allocator, io: Io, path: []const u8, args: []const 
 
 pub const tool_def: model.ToolDef = .{
     .name = "history",
-    .description = "Search every earlier turn in the log: the owner's messages, your replies and posts, and tool results (their first 2 KB). Up to 20 turns, the most relevant to the words first (case and plurals do not matter, a word's start finds longer words; a phrase in double quotes must be there as written), each with its date, conversation and run. When no turn has the words, the turns with every word as part of a word, newest first. With run, that run's steps. What was said where private mode was on is not in the log.",
+    .description = "Search every earlier turn in the log: the owner's messages, your replies and posts, and tool results (their first 2 KB). Up to 20 turns, the most relevant to the words first (case and plurals do not matter, a word's start finds longer words; a phrase in double quotes must be there as written), each with its date, conversation and run. When no turn has the words, the turns with every word as part of a word, newest first. More than shown: the answer says how to get the next ones (skip for the most relevant, before for the newest). With run, that run's steps. What was said where private mode was on is not in the log.",
     .schema_json =
-    \\{"type":"object","properties":{"words":{"type":"string","description":"the words a turn must have; a phrase in double quotes"},"conversation":{"type":"string","description":"only this conversation"},"before":{"type":"string","description":"only turns before this, in the owner's time: YYYY-MM-DD or YYYY-MM-DD HH:MM"},"run":{"type":"integer","description":"a run's number, as a result names it: that run's steps"}},"required":["words"]}
+    \\{"type":"object","properties":{"words":{"type":"string","description":"the words a turn must have; a phrase in double quotes"},"conversation":{"type":"string","description":"only this conversation"},"before":{"type":"string","description":"only turns before this, in the owner's time: YYYY-MM-DD or YYYY-MM-DD HH:MM"},"skip":{"type":"integer","description":"the most relevant turns to pass over, as an answer says: those it showed"},"run":{"type":"integer","description":"a run's number, as a result names it: that run's steps"}},"required":["words"]}
     ,
 };
 
@@ -808,6 +820,10 @@ fn callRaw(a: std.mem.Allocator, io: Io, src: *const Source, view: View, input_j
         return .{ .text = try std.fmt.allocPrint(a, "Only {s} is searched from here.", .{view.scope.conversation}), .is_error = true };
     if (jv.str(jv.get(v, "before"))) |b| q.before_s = parseBefore(b, view.utc_offset) orelse
         return .{ .text = "before is a date in the owner's time: YYYY-MM-DD, or YYYY-MM-DD HH:MM", .is_error = true };
+    if (jv.get(v, "skip")) |x| {
+        const n = jv.int(x) orelse return .{ .text = "skip is a number of turns", .is_error = true };
+        q.skip = @intCast(std.math.clamp(n, 0, 1_000_000));
+    }
     const found = search(a, io, src.log_path, view.scope, q) catch |e| switch (e) {
         error.FileNotFound => Found{ .hits = &.{} },
         else => return e,
@@ -969,7 +985,7 @@ test "history_shows_20_turns_and_where_the_older_ones_are" {
     const terms = try parseTerms(a, "kayak");
     const shown = try render(a, t.io, path, found, terms, 0, max_view, all);
     try expectIn(shown, "20 turns, most relevant first");
-    try expectIn(shown, "More turns match. For older ones: before = 2026-11-01 10:05:00.");
+    try expectIn(shown, "More turns match. For the next ones: skip = 20.");
     // before: only the older ones
     var q = try words(a, "kayak");
     q.before_s = parseBefore("2026-11-01 10:05:00", 0).?;
@@ -982,7 +998,72 @@ test "history_shows_20_turns_and_where_the_older_ones_are" {
     // an answer cut to a size says the same
     const short = try render(a, t.io, path, found, terms, 0, 1000, all);
     try t.expect(short.len <= 1000);
-    try expectIn(short, "More turns match. For older ones: before = ");
+    try expectIn(short, "More turns match. For the next ones: skip = ");
+    // part of a word, no word of the index: the newest first, and older
+    // ones before the oldest shown
+    const part = try parseTerms(a, "aya");
+    const scanned = try search(a, t.io, path, all, .{ .terms = part });
+    try t.expect(!scanned.ranked);
+    try t.expectEqual(rids[24], scanned.hits[0].rid);
+    try t.expectEqual(rids[5], scanned.hits[19].rid);
+    const scanned_text = try render(a, t.io, path, scanned, part, 0, max_view, all);
+    try expectIn(scanned_text, "20 turns, newest first");
+    try expectIn(scanned_text, "More turns match. For older ones: before = 2026-11-01 10:05:00.");
+    try expectHits(a, path, all, .{ .terms = part, .before_s = parseBefore("2026-11-01 10:05:00", 0).? }, &.{ rids[4], rids[3], rids[2], rids[1], rids[0] });
+}
+
+test "history_pages_ranked_turns_by_how_many_were_shown" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var l: Lines = .{ .a = a };
+    // the most relevant run is the oldest
+    const old = try l.start("2026-10-01T09:00:00Z", "main", "chat", "owner", "Plan the kayak trip: kayak rental, kayak racks, kayak paddles");
+    var newer: [5]u64 = undefined;
+    for (&newer, 0..) |*r, i| {
+        r.* = try l.start(try std.fmt.allocPrint(a, "2026-11-{d:0>2}T09:00:00Z", .{i + 1}), "main", "chat", "owner", "Groceries: milk, bread, apples, cheese, rice, beans, coffee, tea, and a kayak magnet");
+    }
+    const path = try l.save(&tmp);
+    const all: Scope = .{ .all = true, .conversation = "main" };
+    const terms = try parseTerms(a, "kayak");
+    var q: Query = .{ .terms = terms, .max = 2 };
+    var seen: std.ArrayList(u64) = .empty;
+    const want = [_][]const u64{ &.{ old, newer[4] }, &.{ newer[3], newer[2] }, &.{ newer[1], newer[0] } };
+    for (want, 0..) |page, i| {
+        const found = try search(a, t.io, path, all, q);
+        try t.expect(found.ranked);
+        var got: std.ArrayList(u64) = .empty;
+        for (found.hits) |h| try got.append(a, h.rid);
+        try t.expectEqualSlices(u64, page, got.items);
+        try seen.appendSlice(a, got.items);
+        const text = try render(a, t.io, path, found, terms, 0, max_view, all);
+        try t.expect(std.mem.indexOf(u8, text, "before =") == null);
+        if (i < 2) {
+            try t.expect(found.more);
+            try expectIn(text, try std.fmt.allocPrint(a, "More turns match. For the next ones: skip = {d}.", .{q.skip + 2}));
+        } else {
+            try t.expect(!found.more);
+            try t.expect(std.mem.indexOf(u8, text, "More turns match") == null);
+        }
+        q.skip += 2;
+    }
+    // every run once
+    try t.expectEqual(6, seen.items.len);
+    for (seen.items, 0..) |x, i| for (seen.items[i + 1 ..]) |y| try t.expect(x != y);
+    // past the last: none, and no newest-first read in their place
+    const past = try search(a, t.io, path, all, q);
+    try t.expectEqual(0, past.hits.len);
+    try expectIn(try render(a, t.io, path, past, terms, 0, max_view, all), "No more turns match");
+    // an answer cut short counts what it showed
+    q.skip = 0;
+    const first = try search(a, t.io, path, all, q);
+    const one = try render(a, t.io, path, first, terms, 0, 400, all);
+    try expectIn(one, "1 of the turns found");
+    try expectIn(one, "For the next ones: skip = 1.");
+    // the tool takes it
+    try t.expect(std.mem.indexOf(u8, tool_def.schema_json, "\"skip\"") != null);
 }
 
 test "search_keeps_to_its_scope" {

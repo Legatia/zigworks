@@ -127,8 +127,10 @@ words (Finding by words; a run is one text), the most relevant first, the
 newer among equals; a phrase in double quotes must be in the turn as
 written. When no turn has the words, every word must be in the turn, part
 of a word counting, newest first. It answers up to 20 turns, each with
-its date (your time), conversation and run, then where the older ones start
-(`before = DATE TIME`); `conversation` keeps to one; with `run` it shows
+its date (your time), conversation and run, then how to get the next
+ones: for ranked turns `skip = N` (the N most relevant are passed over:
+those shown), for newest-first turns `before = DATE TIME` (where the
+older ones start); `conversation` keeps to one; with `run` it shows
 that run's steps (16 KB, as `/session` does). What a run may search:
 
 | The run | Searches |

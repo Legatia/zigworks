@@ -361,7 +361,7 @@ pub fn search(a: std.mem.Allocator, io: Io, log_path: []const u8, scope: history
         try run.lines.append(a, .{ .off = off, .len = len, .kind = kind_s[0], .hit = hit });
     }
     const all = runs.values();
-    if (all.len == 0) return .{ .hits = &.{}, .ranked = true };
+    if (all.len == 0) return .{ .hits = &.{}, .ranked = true, .skip = q.skip };
     var sum: u64 = 0;
     for (all) |r| sum += r.total;
     const avg = @as(f64, @floatFromInt(sum)) / @as(f64, @floatFromInt(all.len));
@@ -394,8 +394,14 @@ pub fn search(a: std.mem.Allocator, io: Io, log_path: []const u8, scope: history
     if (phrases.items.len > 0) f = try Io.Dir.cwd().openFile(io, log_path, .{});
     var hits: std.ArrayList(history.Hit) = .empty;
     var more = false;
+    // those shown before (`skip`) passed over, counted as they were
+    var passed: usize = 0;
     for (scored.items) |r| {
         if (f) |fl| if (!try hasPhrases(a, io, fl, r, phrases.items)) continue;
+        if (passed < q.skip) {
+            passed += 1;
+            continue;
+        }
         if (hits.items.len == q.max) {
             more = true;
             break;
@@ -410,7 +416,7 @@ pub fn search(a: std.mem.Allocator, io: Io, log_path: []const u8, scope: history
         }
         try hits.append(a, .{ .rid = r.rid, .first = r.first.?, .lines = shown.items });
     }
-    return .{ .hits = hits.items, .more = more, .ranked = true };
+    return .{ .hits = hits.items, .more = more, .ranked = true, .skip = q.skip };
 }
 
 const t = std.testing;
