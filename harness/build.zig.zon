@@ -9,6 +9,7 @@
         "src",
         "scripts",
         "README.md",
+        "docs",
         "LICENSE",
     },
 }

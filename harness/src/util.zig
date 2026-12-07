@@ -5,6 +5,32 @@ const Io = std.Io;
 /// Files only the owner can read (POSIX); the default on Windows.
 pub const private_file: Io.File.Permissions = if (@import("builtin").os.tag == .windows) .default_file else .fromMode(0o600);
 
+/// `p` (absolute) with each Windows short name (`RUNNER~1`, `PROGRA~1`)
+/// as its long name, for the parts that exist; the rest as written.
+/// Real paths keep the names they were given, so two names of one folder
+/// compare equal only after this. Elsewhere `p` as it is.
+pub fn longPath(arena: std.mem.Allocator, p: []const u8) []const u8 {
+    if (@import("builtin").os.tag != .windows) return p;
+    if (std.mem.indexOfScalar(u8, p, '~') == null) return p;
+    return longPathWindows(arena, p, 0) catch p;
+}
+
+fn longPathWindows(arena: std.mem.Allocator, p: []const u8, depth: u32) ![]const u8 {
+    const k32 = struct {
+        extern "kernel32" fn GetLongPathNameW(short: [*:0]const u16, long: [*]u16, len: u32) callconv(.winapi) u32;
+    };
+    if (depth > 64 or p.len == 0) return error.NotFound;
+    const wide = try std.unicode.utf8ToUtf16LeAllocZ(arena, p);
+    const buf = try arena.alloc(u16, std.os.windows.PATH_MAX_WIDE + 1);
+    const n = k32.GetLongPathNameW(wide.ptr, buf.ptr, @intCast(buf.len));
+    if (n > 0 and n < buf.len) return std.unicode.utf16LeToUtf8Alloc(arena, buf[0..n]);
+    // not there (a file not made yet): its folder's long name, then the rest
+    const sep = std.mem.lastIndexOfAny(u8, std.mem.trimEnd(u8, p, "/\\"), "/\\") orelse return error.NotFound;
+    if (sep == 0 or p[sep - 1] == ':') return error.NotFound;
+    const head = try longPathWindows(arena, p[0..sep], depth + 1);
+    return std.mem.concat(arena, u8, &.{ head, p[sep..] });
+}
+
 /// Writes `data` as the file `path` (readable by the owner only), whole or
 /// not at all: into a new file beside it, synced to disk, then renamed over
 /// it. A reader, in this process or another, gets the old content or the

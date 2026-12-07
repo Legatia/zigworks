@@ -11,7 +11,7 @@
 //! `skip = patterns` not kept in snapshots.
 const std = @import("std");
 const builtin = @import("builtin");
-const config = @import("config.zig");
+const ini = @import("ini.zig");
 const who = @import("who.zig");
 const mcp = @import("mcp.zig");
 
@@ -94,18 +94,28 @@ pub fn reason(e: anyerror) ?[]const u8 {
     };
 }
 
-/// Written by `harness init`: comments only, so nothing changes until the
-/// owner writes a section.
+/// What a folders.ini without a section (or none at all) is read as: the
+/// whole workspace keeps snapshots, so a run's changes can be undone; no
+/// roles.
+const workspace_section = [_]Section{.{ .name = "/", .folder = "", .line = 0, .snapshots = default_keep }};
+pub const workspace_snapshots: Folders = .{ .sections = &workspace_section };
+
+/// Written by `harness init`: the whole workspace keeps snapshots (as with
+/// no section at all); roles only once the owner writes them.
 pub const example =
     \\; Roles on workspace folders: who may read, write and start commands in
     \\; each folder and below it, the variables its commands get, and the
-    \\; folders that keep snapshots. Without a section the rules alone decide.
+    \\; folders that keep snapshots. Without a section the whole workspace
+    \\; keeps snapshots and the rules alone decide.
     \\; A folder without a key takes the nearest folder above that has it.
-    \\; Who: owner, schedule:NAME, agent:main, agent:helper (and trigger:NAME,
-    \\; workflow:NAME/STEP, app:NAME once those exist), or none. A run you or
+    \\; Who: owner, schedule:NAME, agent:main, agent:helper, trigger:NAME,
+    \\; workflow:NAME/STEP, app:NAME, or none. A run you or
     \\; a schedule started passes if owner or its schedule is listed; else
     \\; its definition and those that delegated it must be. Changes apply
     \\; after /reload.
+    \\
+    \\[/]
+    \\snapshots = on                       ; a run's changes can be undone; off: none kept
     \\;
     \\; [notes]
     \\; write = agent:main                 ; the agent itself, not its helpers
@@ -113,7 +123,6 @@ pub const example =
     \\; [work/shop]
     \\; run = agent:main                   ; who may start commands here
     \\; vars = STRIPE_KEY:stripe-test      ; variable : stored secret, for commands started here
-    \\; snapshots = on                     ; before and after runs that change it; the newest 50
     \\; skip = node_modules, *.log         ; not kept in snapshots
     \\;
     \\; [private]
@@ -125,26 +134,26 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) Error!Folders {
     var sections: std.ArrayList(Section) = .empty;
     const keys = [_][]const u8{ "read", "write", "run", "vars", "snapshots", "skip" };
     var seen: [keys.len]bool = @splat(false);
-    var it = std.mem.splitScalar(u8, text, '\n');
-    var n: usize = 0;
-    while (it.next()) |raw| {
-        n += 1;
-        const line = std.mem.trim(u8, config.stripComment(raw), " \t\r");
-        if (line.len == 0) continue;
-        if (line[0] == '[') {
-            if (line.len < 2 or line[line.len - 1] != ']') return error.BadFolderName;
-            const name = std.mem.trim(u8, line[1 .. line.len - 1], " \t");
-            const folder = try folderOf(arena, name);
-            for (sections.items) |s| if (eqlPath(s.folder, folder)) return error.DuplicateFolder;
-            try sections.append(arena, .{ .name = name, .folder = folder, .line = n });
-            seen = @splat(false);
-            continue;
-        }
+    // ini.zig reads the lines; an unknown key stays refused (a misspelt
+    // read, write or run would leave the folder open)
+    var r: ini.Reader = .init(text, .{});
+    while (true) {
+        const item = (r.next() catch return if (r.problem.header()) error.BadFolderName else error.BadFolderKey) orelse break;
+        const e = switch (item) {
+            .header => |h| {
+                const name = h.section;
+                const folder = try folderOf(arena, name);
+                for (sections.items) |s| if (eqlPath(s.folder, folder)) return error.DuplicateFolder;
+                try sections.append(arena, .{ .name = name, .folder = folder, .line = h.line });
+                seen = @splat(false);
+                continue;
+            },
+            .entry => |en| en,
+        };
         if (sections.items.len == 0) return error.BadFolderName;
         const s = &sections.items[sections.items.len - 1];
-        const eq = std.mem.indexOfScalar(u8, line, '=') orelse return error.BadFolderKey;
-        const key = std.mem.trim(u8, line[0..eq], " \t");
-        const value = std.mem.trim(u8, line[eq + 1 ..], " \t");
+        const key = e.key;
+        const value = e.value;
         const k = for (keys, 0..) |name, i| {
             if (std.mem.eql(u8, key, name)) break i;
         } else return error.BadFolderKey;
@@ -522,8 +531,13 @@ test "folders_ini_reads_sections_lists_vars_snapshots_and_skip" {
     try t.expectEqual(7, g.sections[1].snapshots.?);
     try t.expectEqual(0, g.sections[2].snapshots.?);
     if (@import("builtin").os.tag == .windows) try t.expectEqualStrings("notes/sub", (try parse(a, "[notes\\sub]\nread = owner\n")).sections[0].folder);
-    // what init writes has no section
-    try t.expectEqual(0, (try parse(a, example)).sections.len);
+    // what init writes: the whole workspace keeps snapshots, as with no section
+    const init_written = try parse(a, example);
+    try t.expectEqual(1, init_written.sections.len);
+    try t.expectEqualStrings("", init_written.sections[0].folder);
+    try t.expectEqual(default_keep, init_written.sections[0].snapshots.?);
+    try t.expectEqual(null, init_written.sections[0].write);
+    try t.expectEqual(default_keep, workspace_snapshots.sections[0].snapshots.?);
 }
 
 test "folders_ini_refuses_bad_lines" {

@@ -520,10 +520,10 @@ pub fn yesLabel(a: std.mem.Allocator, arg: []const u8) ![]const u8 {
 /// A member's run's instructions: harness's own, not the owner's
 /// definition's body (it may hold personal details).
 pub const instructions =
-    \\You are the home's assistant, talking with members of the household, not with its owner; each message says who wrote it. You can read the home's devices and switch lights, plugs, heating and blinds when asked, and search the web.
+    \\You are the home's assistant, talking with members of the household, not with its owner; each message says who wrote it. You can read the home's devices and switch lights, plugs, heating and blinds when asked, search the web and read pages, read the calendar (not change it), keep the shared lists, and keep this member's own notes and reminders.
     \\Answer in the member's language, in a sentence or two, with units; after a change, say what the device reports ("The hall light is on, 30 %."). Never name tools or show JSON.
     \\Some actions (locks, the garage, the alarm, valves, money, anything else the owner keeps) wait for the owner. When a call waits, harness has already told the member that the owner was asked: don't say it again, and don't try another way around it.
-    \\You can't see the owner's files, memory or other conversations, and you can't change harness's settings.
+    \\The notes and reminders here are this member's own. You can't see the owner's files, memory, mail or other conversations, and you can't change harness's settings.
 ;
 
 /// What the context block says of where a member's run is and who wrote.
@@ -537,7 +537,8 @@ pub fn contextNote(a: std.mem.Allocator, conversation: []const u8, group: bool, 
 /// A member's `/help`, and what any other command of theirs gets.
 pub const help =
     \\Write what you need, like "is the front door locked?", "turn off the kitchen light" or "set the heating to 20".
-    \\Lights, plugs, heating and blinds I switch myself. Locks, the garage, the alarm and anything that costs money need the owner's OK: I ask them for you.
+    \\Lights, plugs, heating and blinds I switch myself. I keep the shopping list, your own notes and reminders ("remind me at 7 to call the dentist"), and read the calendar.
+    \\Locks, the garage, the alarm and anything that costs money need the owner's OK: I ask them for you.
 ;
 pub const owner_only = "Commands are for the owner. Just write what you need, like \"turn off the kitchen light\".";
 

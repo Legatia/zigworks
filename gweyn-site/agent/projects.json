@@ -27,8 +27,8 @@
     },
     "harness": {
       "readme": "https://github.com/Legatia/zigworks/blob/main/harness/README.md",
-      "summary": "By Gweyn Research. The command, its settings and its folders are named harness, and the text below calls it that. A personal agent you talk to in Telegram (or the terminal), in your chat with the bot or in a topic of it per subject, in writing or with voice notes.",
-      "build": "zig build",
+      "summary": "A personal agent you talk to on the desk, in Telegram or in the terminal, in writing or with voice notes. It does research, sends a morning brief on the topics you follow, runs scheduled tasks, triggers and workflows, uses MCP servers and skills, and remembers what you ask it to. Every action it takes passes one gate and is written to one log you can check. It is one binary for macOS, Linux and Windows, by Gweyn Research. The command, its settings and its folders are named harness.",
+      "build": "zig build -Doptimize=ReleaseSafe",
       "zig": "0.17.1"
     },
     "keygate": {

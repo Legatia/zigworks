@@ -122,7 +122,8 @@ pub const Entity = struct {
     /// A text_link's address.
     url: []const u8 = "",
 
-    pub const Kind = enum { text_link, expandable_blockquote };
+    /// bold to pre: the agent's own Markdown (markdown.zig).
+    pub const Kind = enum { text_link, expandable_blockquote, bold, italic, code, pre };
 };
 
 /// How many UTF-16 units `s` is (a byte that isn't UTF-8: one).

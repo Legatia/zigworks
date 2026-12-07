@@ -18,10 +18,10 @@ const remote = @import("remote.zig");
 const folders = @import("folders.zig");
 const inbox_mod = @import("inbox.zig");
 const model = @import("model.zig");
-const route_mod = @import("route.zig");
 const agents = @import("agents.zig");
 const oauth = @import("oauth.zig");
 const connectors = @import("connectors.zig");
+const mcp_add = @import("mcp_add.zig");
 const scrub = @import("scrub.zig");
 const undo_mod = @import("undo.zig");
 const doctor = @import("doctor.zig");
@@ -48,8 +48,10 @@ const usage =
     \\
     \\Usage: harness [--home DIR] COMMAND
     \\
-    \\  init [--butler]            write the data folder with commented defaults; asks
-    \\                             (--butler: says yes) whether it is a home butler
+    \\  init [--butler] [--provider NAME]
+    \\                             write the data folder with commented defaults; asks
+    \\                             which model provider (anthropic, openai, openrouter,
+    \\                             local, omnigate) and whether it is a home butler
     \\  config set SECTION.KEY VALUE
     \\                             write one setting in config.ini (comments kept; a
     \\                             value that doesn't read is refused, the file untouched)
@@ -72,7 +74,7 @@ const usage =
     \\  brief [NAME]               collect and print a brief now
     \\  task run NAME              run a scheduled task now and print its answer
     \\  trigger list | test NAME | run NAME
-    \\                             the triggers (triggers.ini, tasks, briefs); a poll
+    \\                             the triggers (triggers.ini); a poll
     \\                             now that keeps nothing; a poll now and its action
     \\  trigger add CARD [--yes]   a website's card (a file or an https link): one
     \\                             triggers.ini section, shown first; what it reads
@@ -81,10 +83,9 @@ const usage =
     \\                             the workflows and their instances; harness's
     \\                             reading of a file; an instance started and run
     \\                             here until it waits; one stopped
-    \\  memory [list|pin|unpin|forget ID]
-    \\  people list | show NAME | import FILE.vcf
-    \\                             the people you deal with (state/people/): a line
-    \\                             each, one in full, a contacts file (vCard 3 or 4)
+    \\  memory [list|forget ID]
+    \\  people list | show NAME    the people you deal with, for their birthdays
+    \\                             (state/people/): a line each, one in full
     \\  snapshot list FOLDER | take FOLDER [LABEL] | changes FOLDER ID | restore FOLDER ID
     \\                             a folder's snapshots, one now, what changed, put it back
     \\  undo RUN                   take back the files run RUN changed
@@ -107,6 +108,13 @@ const usage =
     \\  mcp list                   the MCP servers in mcp.ini: kind, sign-in and tools
     \\  mcp login NAME             sign in to a server with login = oauth (prints a link)
     \\  mcp logout NAME            forget a server's sign-in
+    \\  mcp add NAME [--env K=V]... [--secret ENV:STORED]... -- CMD [ARGS...]
+    \\                             a program's server into mcp.ini (like claude mcp add)
+    \\  mcp add NAME --url URL [--sign-in oauth|token|none]
+    \\                             a server at a url (as connect --url)
+    \\  mcp import FILE.json [--replace]
+    \\                             the servers of Claude Desktop's config, .mcp.json or
+    \\                             Cursor's mcp.json into mcp.ini, no secret written
     \\  connect [NAME]             the directory of services to connect; one set up in
     \\                             mcp.ini and signed in to (its reads then ask no one)
     \\  connect NAME --client-id ID
@@ -119,10 +127,6 @@ const usage =
     \\                             rules, grants and mcp.ini: which would run without
     \\                             asking, and your own allow lines; nothing is run or
     \\                             sent; exit 1 when a tried call is open
-    \\  route [WORDS]              where a kind of run's model calls go, by [route] in
-    \\                             config.ini; words: private, outside, unattended,
-    \\                             member, room, agent NAME, size TOKENS; no words:
-    \\                             every kind of run; nothing is called
     \\  receipt N [--out FILE]     a signed record of action N of the log (N: the number
     \\                             of a tool call's line, as harness log tail shows it):
     \\                             who asked, the gate's decision and why, the result
@@ -144,9 +148,9 @@ const usage =
     \\  report                     one file for a bug report, secrets masked: the version,
     \\                             the settings, the log's last 200 lines, doctor's lines
     \\  import hermes [--from DIR] [--profile NAME] [--dry-run] [--yes] [--bundled]
-    \\                             bring over a Hermes setup: memory, skills, scheduled
-    \\                             jobs, MCP servers, deny rules, the model; the plan
-    \\                             first, no key copied (README: Coming from Hermes)
+    \\                             bring over a Hermes setup's memory, skills and MCP
+    \\                             servers, the rest as a checklist; the plan first, no
+    \\                             key copied (README: Coming from Hermes)
     \\  skill add SOURCE [--skill NAME] [--yes]
     \\                             install a skill: a folder, OWNER/REPO[/PATH][@REF]
     \\                             from GitHub, or an https link to a SKILL.md; what it
@@ -235,11 +239,34 @@ const App = struct {
             },
             else => return e,
         };
-        return config.parse(app.arena, text) catch {
+        var cfg = config.parse(app.arena, text) catch {
             const why = (core_mod.parseProblem(app.arena, p, text, config.parse) catch null) orelse "it has an error";
             complain("{s}", .{why});
             return error.Reported;
         };
+        // no provider set up and a key at hand: that provider
+        _ = config.autoProvider(&cfg, app.keysAt());
+        return cfg;
+    }
+
+    /// A provider's key from the environment (ANTHROPIC_API_KEY,
+    /// OPENAI_API_KEY), used when none is stored; null: not set.
+    fn envKey(app: *App, provider: []const u8) ?[]const u8 {
+        const s = config.starterFor(provider) orelse return null;
+        if (s.env_key.len == 0) return null;
+        const v = std.mem.trim(u8, app.env.get(s.env_key) orelse return null, " \t\r\n");
+        return if (v.len > 0) v else null;
+    }
+
+    /// Whether `provider`'s key is stored or in the environment.
+    fn keyAt(app: *App, provider: []const u8) bool {
+        if (app.envKey(provider) != null) return true;
+        const s = app.store_cache orelse return false;
+        return (s.get(app.io, app.arena, provider) catch null) != null;
+    }
+
+    fn keysAt(app: *App) config.KeysAt {
+        return .{ .anthropic = app.keyAt("anthropic"), .openai = app.keyAt("openai") };
     }
 
     fn secrets(app: *App, cfg: config.Config) core_mod.Secrets {
@@ -266,7 +293,8 @@ const App = struct {
                 if (std.mem.eql(u8, n.name, p.key_name)) break true;
             } else false;
             if (known) continue;
-            const v = (s.get(app.io, app.arena, p.key_name) catch null) orelse continue;
+            // stored, else the environment's (masked like a stored one)
+            const v = (s.get(app.io, app.arena, p.key_name) catch null) orelse app.envKey(p.name) orelse continue;
             out.append(app.arena, .{ .name = p.key_name, .value = v }) catch {};
         }
         out.appendSlice(app.arena, app.mcpSecrets(s)) catch {};
@@ -390,6 +418,8 @@ const App = struct {
         } else |_| {}
         c.writeStatus() catch {};
         if (c.zone_unread) complain("note: {s}", .{core_mod.zone_unread_line});
+        if (c.migrated.len > 0) complain("note: {s}", .{c.migrated});
+
         // Ctrl-C and kill end it the way /stop and close do (from here on,
         // so a slow start of the MCP servers can be ended too)
         catchSignals();
@@ -406,7 +436,6 @@ const App = struct {
         }
         var warns = std.mem.tokenizeScalar(u8, c.mcp_warn, '\n');
         while (warns.next()) |w| app.note("note: mcp.ini: {s}", .{w});
-        if (c.money_ledger.trouble()) |why| app.note("note: {s}; money calls are refused until it is fixed", .{why});
         return c;
     }
 };
@@ -447,12 +476,8 @@ pub fn main(init: std.process.Init) u8 {
     // Windows: a sandbox's launcher, in its own logon session (proc.zig);
     // harness starts it, nobody types it
     if (raw.len == 2 and eql(raw[1], @import("proc.zig").launch_arg)) return @import("proc.zig").sandboxLaunch(arena, init.environ_map);
-    // macOS and Linux: the minder of a worker's process group (proc.zig)
-    if (raw.len == 3 and eql(raw[1], @import("proc.zig").mind_arg)) return @import("proc.zig").mindGroup(init.io, raw[2]);
     // Linux: inside a sandbox, the relay to its door (netproxy.zig)
     if (raw.len >= 2 and eql(raw[1], @import("netproxy.zig").relay_arg)) return @import("netproxy.zig").relayMain(init.io, gpa, raw[2..]);
-    // Linux: the parent of a worker's program, which ends all it started (proc.zig)
-    if (raw.len >= 3 and eql(raw[1], @import("proc.zig").mind_run_arg)) return @import("proc.zig").mindRun(init.io, gpa, raw[2..]);
     var app: App = .{ .gpa = gpa, .arena = arena, .io = init.io, .env = init.environ_map };
     const cli = parseCli(arena, raw[1..]) catch |e| switch (e) {
         error.Usage => {
@@ -521,7 +546,6 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     if (eql(cmd, "app")) return appCmd(app, rest);
     if (eql(cmd, "inbox")) return inboxCmd(app, rest);
     if (eql(cmd, "audit")) return auditCmd(app, rest);
-    if (eql(cmd, "route")) return routeCmd(app, rest);
     if (eql(cmd, "receipt")) return receiptCmd(app, rest);
     if (eql(cmd, "case")) return caseCmd(app, rest);
     if (eql(cmd, "health")) return healthCmd(app);
@@ -545,13 +569,41 @@ fn initCmd(app: *App, args: []const []const u8) !Exit {
         complain("can't tell where the secrets of {s} are kept: {s} (state/store-id)", .{ app.home, @errorName(e) });
         return .failed;
     };
+    const opts = initArgs(args).?;
+    const paths = try core_mod.Paths.init(app.arena, app.home);
+    const fresh = if (Io.Dir.cwd().statFile(app.io, paths.config, .{})) |_| false else |_| true;
     try core_mod.initHome(app.io, app.arena, app.home);
+    const at_terminal = Io.File.stdin().isTty(app.io) catch false;
+    // the model's provider: --provider, else asked at a terminal, else the
+    // one whose key is in the environment; a config.ini there already is
+    // changed only by --provider
+    var choice: ?config.Starter = if (opts.provider.len > 0) config.starterFor(opts.provider).? else null;
+    var url: []const u8 = "";
+    if (choice == null and fresh) {
+        if (at_terminal) choice = try askProvider(app) else if (app.envKey("anthropic") != null) {
+            choice = config.starterFor("anthropic").?;
+        } else if (app.envKey("openai") != null) choice = config.starterFor("openai").?;
+    }
+    if (choice) |s| {
+        if (std.mem.eql(u8, s.provider, "omnigate") and at_terminal) {
+            try errAll(app.io, "omnigate's address (like https://omnigate.example.com; Enter: later): ");
+            const got = std.mem.trim(u8, readLine(app, Io.File.stdin()) catch "", " \t\r\n");
+            if (got.len > 0 and model.validUrl(got)) url = got else if (got.len > 0) complain("{s} isn't an http:// or https:// address; set it later: harness config set model.url URL", .{got});
+        }
+        const text = Io.Dir.cwd().readFileAlloc(app.io, paths.config, app.arena, .limited(1 << 20)) catch "";
+        const got = try config_cmd.withStarter(app.arena, text, s, url);
+        if (got.refused) |why| {
+            complain("{s}", .{why});
+            return .failed;
+        }
+        try util.writeReplace(app.io, paths.config, got.text.?);
+    }
     // a home butler? `--butler` says yes; at a terminal it is asked
-    var butler_on = args.len == 1;
+    var butler_on = opts.butler;
     var asked = false;
     if (!butler_on) {
         const stdin = Io.File.stdin();
-        if (stdin.isTty(app.io) catch false) {
+        if (at_terminal) {
             asked = true;
             try errAll(app.io, "Is this a home butler (Home Assistant, the household, maybe a car on Smartcar)? [y/N] ");
             butler_on = isYes(readLine(app, stdin) catch "");
@@ -562,15 +614,15 @@ fn initCmd(app: *App, args: []const []const u8) !Exit {
         const text = Io.Dir.cwd().readFileAlloc(app.io, p.config, app.arena, .limited(1 << 20)) catch "";
         const on = try butlerConfig(app.arena, text);
         if (!std.mem.eql(u8, on, text)) try util.writeReplace(app.io, p.config, on);
-        // the butler's manner: persona.md, unless the owner has one
-        if (Io.Dir.cwd().createFile(app.io, p.persona, .{ .exclusive = true, .permissions = util.private_file })) |f| {
-            defer f.close(app.io);
-            try f.writeStreamingAll(app.io, butler_persona);
-        } else |e| if (e != error.PathAlreadyExists) return e;
+        try butlerFiles(app.io, app.arena, p);
     }
     // the desk app finds harness on a fixed port
     initPort(app) catch |e| complain("note: [apps] port was not written: {s}", .{@errorName(e)});
-    try outAll(app.io, try initText(app.arena, app.home, butler_on, asked));
+    // the model as harness will use it: what was written, or a key at hand
+    const cfg = app.settings() catch return .failed;
+    const prov = config.starterFor(cfg.model.provider);
+    const steps = try modelSteps(app.arena, cfg, if (prov) |s| (if (s.env_key.len > 0 and app.envKey(s.provider) != null) s.env_key else "") else "");
+    try outAll(app.io, try initText(app.arena, app.home, butler_on, asked, steps));
     // a Hermes setup to bring over: said, never done
     if (hermes_import.noticeFor(app.io, app.arena, app.env)) |line| try outPrint(app.io, "{s}\n", .{line});
     return .ok;
@@ -652,7 +704,6 @@ fn importCmd(app: *App, args: []const []const u8) !Exit {
         .env = app.env,
         .term = .{ .ctx = &term, .print = ImportTerm.print, .ask = if (Io.File.stdin().isTty(app.io) catch false) ImportTerm.ask else null },
         .now_s = util.nowSeconds(app.io),
-        .zone_dirs = try zoneDirs(app),
         .stored = stored,
     }, parsed);
     return @enumFromInt(code);
@@ -677,15 +728,6 @@ fn skillCmd(app: *App, args: []const []const u8) !Exit {
         .now_s = util.nowSeconds(app.io),
     }, parsed);
     return @enumFromInt(code);
-}
-
-/// Where zone files are: TZDIR first, then the usual folders.
-fn zoneDirs(app: *App) ![]const []const u8 {
-    const tz = app.env.get("TZDIR") orelse return &@import("zones.zig").default_dirs;
-    var list: std.ArrayList([]const u8) = .empty;
-    try list.append(app.arena, tz);
-    try list.appendSlice(app.arena, &@import("zones.zig").default_dirs);
-    return list.items;
 }
 
 /// The import's plan to stdout, its question at the terminal.
@@ -713,6 +755,17 @@ fn isYes(answer: []const u8) bool {
 /// persona.md as `init --butler` writes it (when there is none).
 const butler_persona = "---\npersonality: alfie\n---\n";
 
+/// What `init --butler` adds beside config.ini, each only where the owner
+/// has none: the butler's manner (persona.md) and the errands skill
+/// (skills/errands/SKILL.md).
+fn butlerFiles(io: Io, a: std.mem.Allocator, p: core_mod.Paths) !void {
+    if (Io.Dir.cwd().createFile(io, p.persona, .{ .exclusive = true, .permissions = util.private_file })) |f| {
+        defer f.close(io);
+        try f.writeStreamingAll(io, butler_persona);
+    } else |e| if (e != error.PathAlreadyExists) return e;
+    _ = try core_mod.addErrandsSkill(io, a, p.skills);
+}
+
 /// config.ini with quiet hours on (22:00-07:00), as a home butler's are:
 /// init's commented line turned on; a file that says otherwise is left.
 fn butlerConfig(a: std.mem.Allocator, text: []const u8) ![]const u8 {
@@ -721,40 +774,100 @@ fn butlerConfig(a: std.mem.Allocator, text: []const u8) ![]const u8 {
     return std.mem.concat(a, u8, &.{ text[0..at], commented[2..], text[at + commented.len ..] });
 }
 
+/// What `harness init` was given: `--butler`, `--provider NAME`.
+const InitArgs = struct { butler: bool = false, provider: []const u8 = "" };
+
+/// init's arguments; null when one is unknown or a provider init doesn't offer.
+fn initArgs(args: []const []const u8) ?InitArgs {
+    var out: InitArgs = .{};
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        if (eql(args[i], "--butler") and !out.butler) {
+            out.butler = true;
+        } else if (eql(args[i], "--provider") and out.provider.len == 0 and i + 1 < args.len) {
+            i += 1;
+            if (config.starterFor(args[i]) == null) return null;
+            out.provider = args[i];
+        } else return null;
+    }
+    return out;
+}
+
+const init_usage = "usage: harness init [--butler] [--provider anthropic|openai|openrouter|local|omnigate]";
+
+/// init's question at a terminal: which provider. Enter takes the one
+/// whose key is in the environment, else Anthropic.
+fn askProvider(app: *App) !config.Starter {
+    var default: usize = 0;
+    for (config.starters, 0..) |s, i| if (s.env_key.len > 0 and app.envKey(s.provider) != null) {
+        default = i;
+        break;
+    };
+    var q: std.ArrayList(u8) = .empty;
+    try q.appendSlice(app.arena, "Which model provider?\n");
+    for (config.starters, 0..) |s, i| {
+        const set = s.env_key.len > 0 and app.envKey(s.provider) != null;
+        try q.print(app.arena, "  {d}. {s}{s}{s}{s}\n", .{ i + 1, s.label, if (set) " (" else "", if (set) s.env_key else "", if (set) " is set)" else "" });
+    }
+    try q.print(app.arena, "Number [{d}]: ", .{default + 1});
+    try errAll(app.io, q.items);
+    const got = std.mem.trim(u8, readLine(app, Io.File.stdin()) catch "", " \t\r\n.");
+    if (got.len == 0) return config.starters[default];
+    const n = std.fmt.parseInt(usize, got, 10) catch 0;
+    if (n >= 1 and n <= config.starters.len) return config.starters[n - 1];
+    for (config.starters) |s| if (std.ascii.eqlIgnoreCase(got, s.provider) or std.ascii.eqlIgnoreCase(got, s.label)) return s;
+    complain("{s} is none of them; {s} it is (harness init --provider NAME changes it)", .{ got, config.starters[default].label });
+    return config.starters[default];
+}
+
+/// init's steps for the model, as harness will use `cfg`: the models, and
+/// where the key comes from (`env_key`: the variable that holds it, ""
+/// none); never a key's value.
+fn modelSteps(a: std.mem.Allocator, cfg: config.Config, env_key: []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    const p = cfg.model.provider;
+    const s = config.starterFor(p);
+    if (std.mem.eql(u8, p, "omnigate")) {
+        if (cfg.model.url.len == 0) try out.append(a, "The model: set the omnigate url (there is none by default) and route names in config.ini,\n     or another provider: harness init --provider anthropic (README: Models and providers).");
+        try out.append(a, "harness secret add omnigate     (your omnigate key)");
+        return out.items;
+    }
+    try out.append(a, try std.fmt.allocPrint(a, "The model: {s} at {s}; helpers {s}, memory {s}.\n     harness config set model.model NAME changes it.", .{ cfg.model.model, p, cfg.model.worker_model, cfg.model.memory_model }));
+    if (s != null and !s.?.keyed) {
+        try out.append(a, try std.fmt.allocPrint(a, "ollama pull {s}           (and keep Ollama running)", .{cfg.model.model}));
+        return out.items;
+    }
+    if (env_key.len > 0) {
+        try out.append(a, try std.fmt.allocPrint(a, "The key: read from {s} (or store one: harness secret add {s})", .{ env_key, p }));
+        return out.items;
+    }
+    const var_note = if (s != null and s.?.env_key.len > 0) try std.fmt.allocPrint(a, "; or set {s}", .{s.?.env_key}) else "";
+    try out.append(a, try std.fmt.allocPrint(a, "harness secret add {s}    (your {s} key{s})", .{ p, p, var_note }));
+    return out.items;
+}
+
 /// What `harness init` says: the folder, and the steps that come next
-/// (a home butler's have the token and /setup).
-fn initText(a: std.mem.Allocator, home: []const u8, butler_on: bool, asked: bool) ![]const u8 {
-    if (butler_on) return std.fmt.allocPrint(a,
-        \\Data folder: {s}
-        \\A home butler: quiet hours are on, 22:00-07:00 (config.ini, [butler]).
-        \\persona.md: the butler's manner (/persona changes it).
-        \\Next:
-        \\  1. The model: set the omnigate url (there is none by default) and route names in config.ini,
-        \\     or another provider: [model] provider (README: Models and providers).
-        \\  2. harness secret add omnigate     (your omnigate key; another provider's under its name)
-        \\  3. harness secret add ha           (a long-lived access token: in Home Assistant, your profile, Security)
-        \\  4. harness run                     (keep it running)
-        \\  5. harness open                    (the desk)
-        \\  6. In the chat: /setup home, then /setup car if your car is on Smartcar.
+/// (`model`: the model's; a home butler's have the token and /setup).
+fn initText(a: std.mem.Allocator, home: []const u8, butler_on: bool, asked: bool, model_steps: []const []const u8) ![]const u8 {
+    var steps: std.ArrayList([]const u8) = .empty;
+    try steps.appendSlice(a, model_steps);
+    if (butler_on) try steps.append(a, "harness secret add ha           (a long-lived access token: in Home Assistant, your profile, Security)");
+    try steps.append(a, "harness run                     (keep it running)");
+    try steps.append(a, "harness open                    (the desk)");
+    if (butler_on) try steps.append(a, "In the chat: /setup home, then /setup car if your car is on Smartcar.") else try steps.append(a, "harness secret add search       (optional: Brave Search API key)");
+    var o: std.ArrayList(u8) = .empty;
+    try o.print(a, "Data folder: {s}\n", .{home});
+    if (butler_on) try o.appendSlice(a, "A home butler: quiet hours are on, 22:00-07:00 (config.ini, [butler]).\npersona.md: the butler's manner (/persona changes it).\nskills/errands/: the errands skill (find, compare and book; it asks before contacting anyone).\n");
+    try o.appendSlice(a, "Next:\n");
+    for (steps.items, 1..) |s, i| try o.print(a, "  {d}. {s}\n", .{ i, s });
+    try o.appendSlice(a,
         \\Telegram, for your phone (optional): harness secret add telegram (the bot token from @BotFather),
         \\  restart harness run, then harness pair and send /pair CODE to the bot.
         \\harness doctor says what is still missing.
-        \\
-    , .{home});
-    return std.fmt.allocPrint(a,
-        \\Data folder: {s}
-        \\Next:
-        \\  1. Set the omnigate url (there is none by default) and route names in config.ini,
-        \\     or another provider: [model] provider (README: Models and providers).
-        \\  2. harness secret add omnigate     (your omnigate key; another provider's under its name)
-        \\  3. harness run                     (keep it running)
-        \\  4. harness open                    (the desk)
-        \\  5. harness secret add search       (optional: Brave Search API key)
-        \\Telegram, for your phone (optional): harness secret add telegram (the bot token from @BotFather),
-        \\  restart harness run, then harness pair and send /pair CODE to the bot.
-        \\harness doctor says what is still missing.{s}
-        \\
-    , .{ home, if (asked) "" else "\n(A home butler, with Home Assistant? harness init --butler)" });
+    );
+    if (!butler_on and !asked) try o.appendSlice(a, "\n(A home butler, with Home Assistant? harness init --butler)");
+    try o.append(a, '\n');
+    return o.items;
 }
 
 /// a-z, 0-9, - and _, starting with a letter or digit (so an option like
@@ -792,7 +905,10 @@ fn secretCmd(app: *App, args: []const []const u8) !Exit {
             } else false;
             if (std.mem.indexOfScalar(*const model.Provider, used, p) == null and !has_section and voice_service != p and desk_voice != p) continue;
             const v = s.get(app.io, app.arena, p.key_name) catch null;
-            try outPrint(app.io, "{s} ({s} key): {s}\n", .{ p.key_name, p.name, if (v != null) "stored" else "not stored" });
+            // a key from the environment: its variable's name, never its value
+            const from_env = v == null and app.envKey(p.name) != null;
+            const said = if (v != null) "stored" else if (from_env) try std.fmt.allocPrint(app.arena, "not stored; read from {s}", .{config.starterFor(p.name).?.env_key}) else "not stored";
+            try outPrint(app.io, "{s} ({s} key): {s}\n", .{ p.key_name, p.name, said });
         }
         const p = try std.fs.path.join(app.arena, &.{ app.home, "mcp.ini" });
         if (Io.Dir.cwd().readFileAlloc(app.io, p, app.arena, .limited(1 << 20))) |text| {
@@ -1363,7 +1479,7 @@ fn runCmd(app: *App) !Exit {
     const tick_thread = try std.Thread.spawn(.{}, ticker, .{c});
     defer tick_thread.join();
     defer c.beginQuit();
-    const persona_note = c.personaNote();
+    const persona_note = c.settingsNote();
     try errPrint(app.io, "harness {s}: running on {s}{s}{s}{s}\n", .{ build_options.version, app.home, if (c.owner == null) "; not paired yet: run harness pair" else "", if (persona_note.len > 0) "; " else "", persona_note });
 
     var offset = telegram.Offset.load(app.io, c.paths.telegram);
@@ -1429,7 +1545,7 @@ fn runAlone(app: *App, c: *Core) !Exit {
     const tick_thread = try std.Thread.spawn(.{}, ticker, .{c});
     defer tick_thread.join();
     defer c.beginQuit();
-    const persona_note = c.personaNote();
+    const persona_note = c.settingsNote();
     try errPrint(app.io, "harness {s}: running on {s}{s}{s}\n", .{ build_options.version, app.home, if (persona_note.len > 0) "; " else "", persona_note });
     // a signal or harness stop ends the process (watchSignals)
     while (!c.waitQuit(60_000)) {}
@@ -1524,7 +1640,7 @@ fn keysLine(buf: []u8, bs: []const [2][]const u8) []const u8 {
     const places = "1234";
     for (bs, 0..) |b, i| {
         if (b[0].len == 0) continue;
-        const key: []const u8 = if (std.mem.endsWith(u8, b[1], ":once")) "o" else if (std.mem.endsWith(u8, b[1], ":day")) "d" else if (std.mem.endsWith(u8, b[1], ":deny")) "n" else places[@min(i, 3) .. @min(i, 3) + 1];
+        const key: []const u8 = if (std.mem.endsWith(u8, b[1], ":once")) "o" else if (std.mem.endsWith(u8, b[1], ":day")) "d" else if (std.mem.endsWith(u8, b[1], ":always")) "a" else if (std.mem.endsWith(u8, b[1], ":deny")) "n" else places[@min(i, 3) .. @min(i, 3) + 1];
         const part = std.fmt.bufPrint(buf[n..], "{s}[{s}] {c}{s}", .{ if (n > 0) "  " else "", key, std.ascii.toLower(b[0][0]), b[0][1..] }) catch break;
         n += part.len;
     }
@@ -1558,7 +1674,7 @@ fn chatCmd(app: *App) !Exit {
         const line = try readLineEof(app, stdin, &ended);
         if (leaves(line)) break;
         if (line.len == 0) continue;
-        // an item's answer: o, d, n or 1 to 4, with its id when several wait
+        // an item's answer: o, d, a, n or 1 to 4, with its id when several wait
         var said_arena: std.heap.ArenaAllocator = .init(app.gpa);
         defer said_arena.deinit();
         if (c.terminalAnswer(said_arena.allocator(), line)) |said| {
@@ -1588,7 +1704,7 @@ fn briefCmd(app: *App, args: []const []const u8) !Exit {
     defer c.close();
     var tc: TermChan = .{ .io = app.io };
     if (c.briefs.len == 0) {
-        complain("no briefs in briefs.ini", .{});
+        complain("no briefs in triggers.ini", .{});
         return .failed;
     }
     const b = for (c.briefs) |b| {
@@ -1611,15 +1727,11 @@ fn taskCmd(app: *App, args: []const []const u8) !Exit {
     const c = try app.open(.task);
     defer c.close();
     var tc: TermChan = .{ .io = app.io };
+    // a schedule of triggers.ini (as harness trigger run runs it)
     const tk = for (c.tasks) |tk| {
         if (eql(tk.name, args[1])) break tk;
     } else {
-        // the agent's own schedules are in triggers.ini (its trigger tool)
-        for (c.trig_tasks) |tk| if (eql(tk.name, args[1])) {
-            complain("{s} is a schedule in triggers.ini: harness trigger run {s}", .{ args[1], args[1] });
-            return .failed;
-        };
-        complain("no task called {s}", .{args[1]});
+        complain("no schedule called {s} in triggers.ini", .{args[1]});
         return .failed;
     };
     tc.home = tk.to;
@@ -1631,10 +1743,10 @@ fn taskCmd(app: *App, args: []const []const u8) !Exit {
 fn memoryCmd(app: *App, args: []const []const u8) !Exit {
     const text = if (args.len == 0 or eql(args[0], "list"))
         "/memory"
-    else if (args.len == 2 and (eql(args[0], "pin") or eql(args[0], "unpin") or eql(args[0], "forget")))
+    else if (args.len == 2 and eql(args[0], "forget"))
         try std.fmt.allocPrint(app.arena, "/{s} {s}", .{ args[0], args[1] })
     else {
-        complain("usage: harness memory [list|pin|unpin|forget ID]", .{});
+        complain("usage: harness memory [list|forget ID]", .{});
         return .usage;
     };
     const c = try app.open(.memory);
@@ -1643,40 +1755,38 @@ fn memoryCmd(app: *App, args: []const []const u8) !Exit {
     return .ok;
 }
 
-const people_usage = "usage: harness people list | people show NAME | people import FILE.vcf";
+const people_usage = "usage: harness people list | people show NAME";
 
-/// Whether a `harness people` line has what its action takes.
+/// What `harness people import` of before says now.
+const people_import_gone = "vCard import is no longer built in: tell me a birthday, or /person NAME.";
+
+/// Whether a `harness people` line has what its action takes (`import`
+/// of before: any, it says it is gone).
 fn peopleArgsOk(rest: []const []const u8) bool {
     if (rest.len == 0) return false;
     if (eql(rest[0], "list")) return rest.len == 1;
     if (eql(rest[0], "show")) return rest.len >= 2;
-    if (eql(rest[0], "import")) return rest.len == 2;
+    if (eql(rest[0], "import")) return true;
     return false;
 }
 
-/// `harness people list | show NAME | import FILE.vcf`: the chat's
-/// /people (every line) and /person; an import reads the file here
-/// (`\r\n` or `\n` line ends) into the book.
+/// `harness people list | show NAME`: the chat's /people (every line)
+/// and /person.
 fn peopleCmd(app: *App, args: []const []const u8) !Exit {
     if (!peopleArgsOk(args)) {
         complain(people_usage, .{});
         return .usage;
     }
-    var text: []const u8 = "";
     if (eql(args[0], "import")) {
-        text = Io.Dir.cwd().readFileAlloc(app.io, args[1], app.arena, .limited(32 << 20)) catch |e| {
-            complain("can't read {s}: {s}", .{ args[1], @errorName(e) });
-            return .failed;
-        };
+        complain(people_import_gone, .{});
+        return .failed;
     }
     const c = try app.open(.people);
     defer c.close();
     const out = if (eql(args[0], "list"))
         try c.people.listing(app.arena, std.math.maxInt(usize))
-    else if (eql(args[0], "show"))
-        try c.people.cardText(app.arena, try std.mem.join(app.arena, " ", args[1..]))
     else
-        try c.peopleImport(app.arena, std.fs.path.basename(args[1]), text);
+        try c.people.cardText(app.arena, try std.mem.join(app.arena, " ", args[1..]));
     try outPrint(app.io, "{s}\n", .{out});
     return .ok;
 }
@@ -2051,10 +2161,74 @@ fn workflowCmd(app: *App, args: []const []const u8) !Exit {
 
 // ---- MCP servers ----
 
-const mcp_usage = "usage: harness mcp list | mcp login NAME | mcp logout NAME";
+const mcp_usage = "usage: harness mcp list | mcp login NAME | mcp logout NAME | mcp add NAME [--env K=V]... [--secret ENV:STORED]... -- CMD [ARGS...] | mcp add NAME --url URL [--sign-in oauth|token|none] | mcp import FILE.json [--replace]";
+
+/// `mcp add NAME ...` as given.
+const AddArgs = struct {
+    name: []const u8,
+    env: []const mcp_add.Pair = &.{},
+    /// `--secret ENV:STORED`, as mcp.ini's `secret =` takes them.
+    secrets: []const []const u8 = &.{},
+    /// After `--`: the program and its arguments.
+    argv: []const []const u8 = &.{},
+    url: []const u8 = "",
+    /// For a url: what `connect` takes after the name.
+    connect: []const []const u8 = &.{},
+};
+
+fn addArgs(a: std.mem.Allocator, rest: []const []const u8) ?AddArgs {
+    if (rest.len < 3 or !eql(rest[0], "add")) return null;
+    if (!mcp.validName(rest[1]) or rest[1][0] == '-') return null;
+    var out: AddArgs = .{ .name = rest[1] };
+    var env: std.ArrayList(mcp_add.Pair) = .empty;
+    var secrets: std.ArrayList([]const u8) = .empty;
+    var i: usize = 2;
+    while (i < rest.len) : (i += 1) {
+        const w = rest[i];
+        if (eql(w, "--")) {
+            out.argv = rest[i + 1 ..];
+            if (out.argv.len == 0 or out.url.len > 0) return null;
+            break;
+        }
+        if (i + 1 >= rest.len) return null;
+        if (eql(w, "--env")) {
+            const kv = rest[i + 1];
+            const eq = std.mem.indexOfScalar(u8, kv, '=') orelse return null;
+            if (eq == 0) return null;
+            env.append(a, .{ .name = kv[0..eq], .value = kv[eq + 1 ..] }) catch return null;
+        } else if (eql(w, "--secret")) {
+            const s = rest[i + 1];
+            const colon = std.mem.indexOfScalar(u8, s, ':') orelse return null;
+            if (colon == 0 or !mcp.validSecretName(s[colon + 1 ..])) return null;
+            secrets.append(a, s) catch return null;
+        } else if (eql(w, "--url") and out.url.len == 0) {
+            out.url = rest[i + 1];
+        } else if (eql(w, "--sign-in")) {
+            // connect's (checked there): a url's
+        } else return null;
+        i += 1;
+    }
+    out.env = env.items;
+    out.secrets = secrets.items;
+    // a program, or a url: one of them
+    if ((out.argv.len == 0) == (out.url.len == 0)) return null;
+    if (out.url.len > 0) {
+        if (env.items.len > 0 or secrets.items.len > 0) return null;
+        // the rest is connect's: --url URL [--sign-in KIND]
+        out.connect = rest[1..];
+        if (connectArgs(out.connect) == null) return null;
+    }
+    return out;
+}
 
 fn mcpArgsOk(rest: []const []const u8) bool {
     if (rest.len == 1 and eql(rest[0], "list")) return true;
+    if (rest.len >= 1 and eql(rest[0], "add")) {
+        var buf: [4096]u8 = undefined;
+        var fba = std.heap.FixedBufferAllocator.init(&buf);
+        return addArgs(fba.allocator(), rest) != null;
+    }
+    if (rest.len >= 2 and eql(rest[0], "import")) return rest.len == 2 or (rest.len == 3 and eql(rest[2], "--replace"));
     // an option is never a server's name
     if (rest.len == 2 and (eql(rest[0], "login") or eql(rest[0], "logout"))) return mcp.validName(rest[1]) and rest[1][0] != '-';
     return false;
@@ -2071,11 +2245,15 @@ fn mcpCmd(app: *App, args: []const []const u8) !Exit {
         error.FileNotFound => "",
         else => return e,
     };
+    // a server at a url: as connect --url sets one up
+    if (eql(args[0], "add")) if (addArgs(app.arena, args)) |aa| if (aa.url.len > 0) return connectCmd(app, aa.connect);
     const cfgs = mcp.parseConfig(app.arena, text) catch {
         const why = (core_mod.parseProblem(app.arena, "mcp.ini", text, mcp.parseConfig) catch null) orelse "mcp.ini has an error";
-        complain("{s}", .{why});
+        complain("{s}{s}", .{ why, if (eql(args[0], "list")) "" else " (fix it first: this adds to it)" });
         return .failed;
     };
+    if (eql(args[0], "add")) return mcpAdd(app, p, text, cfgs, addArgs(app.arena, args).?);
+    if (eql(args[0], "import")) return mcpImport(app, p, text, cfgs, args[1], args.len == 3);
     if (eql(args[0], "list")) {
         if (cfgs.len == 0) {
             try outAll(app.io, "No MCP servers: mcp.ini has none.\n");
@@ -2118,6 +2296,154 @@ fn mcpCmd(app: *App, args: []const []const u8) !Exit {
         return .failed;
     }
     return if (try signIn(app, sc)) .ok else .failed;
+}
+
+/// `harness mcp add NAME ... -- CMD ARGS`: a program's section, its
+/// variables plain or named stored secrets; a value that looks like a
+/// secret is refused, never written.
+fn mcpAdd(app: *App, p: []const u8, current: []const u8, cfgs: []const mcp.ServerConfig, aa: AddArgs) !Exit {
+    const a = app.arena;
+    if (mcp_add.keptName(aa.name)) {
+        complain("{s} is the name of the mail server /setup mail sets up: give this one another name", .{aa.name});
+        return .failed;
+    }
+    for (cfgs) |c| if (eql(c.name, aa.name)) {
+        complain("{s} is in mcp.ini already: harness disconnect {s} takes it out first", .{ aa.name, aa.name });
+        return .failed;
+    };
+    const stored = doctor.storedSecrets(a, doctorEnv(app)) catch &.{};
+    for (aa.env) |e| if (mcp_add.valueIsSecret(e.value, stored)) {
+        const sname = hermes_import.secretName(a, try std.fmt.allocPrint(a, "{s}-{s}", .{ aa.name, e.name }));
+        complain("--env {s}: its value looks like a secret, and mcp.ini is no place for one. Store it (it is asked for, not shown) and name it instead:\n  harness secret add {s}\n  harness mcp add {s} --secret {s}:{s} -- ...", .{ e.name, sname, aa.name, e.name, sname });
+        return .failed;
+    };
+    for (aa.argv) |arg| if (mcp_add.valueIsSecret(arg, stored)) {
+        complain("an argument looks like a secret; harness gives a program secrets only as variables: harness secret add NAME, then --secret VARIABLE:NAME", .{});
+        return .failed;
+    };
+    const cmd = (try hermes_import.quoteArgs(a, aa.argv[0], aa.argv[1..])) orelse {
+        complain("the command can't be written in mcp.ini (a \", ; or # in an argument, or a new line)", .{});
+        return .failed;
+    };
+    var sec: std.ArrayList(u8) = .empty;
+    try sec.print(a, "; added with harness mcp add {s}\n[{s}]\ncommand = {s}\n", .{ aa.name, aa.name, cmd });
+    if (aa.secrets.len > 0) try sec.print(a, "secret = {s}\n", .{try std.mem.join(a, ", ", aa.secrets)});
+    for (aa.env) |e| try sec.print(a, "env = {s}={s}\n", .{ e.name, e.value });
+    const cfg = blk: {
+        const got = mcp.parseConfig(a, sec.items) catch |e| {
+            complain("{s}: {s}", .{ aa.name, mcp.configReason(e) orelse "that doesn't read as mcp.ini (a variable's name is letters, digits and _)" });
+            return .failed;
+        };
+        break :blk got[0];
+    };
+    // it is read back as written: the arguments as given
+    const back = try mcp.splitCommand(a, cfg.command);
+    const same = back.len == aa.argv.len and for (back, aa.argv) |x, y| {
+        if (!eql(x, y)) break false;
+    } else true;
+    if (!same) {
+        complain("the command can't be written in mcp.ini as given (an empty argument, or quotes)", .{});
+        return .failed;
+    }
+    const next = try connectors.appended(a, current, sec.items);
+    util.writeReplace(app.io, p, next) catch |e| {
+        complain("could not write {s}: {s}", .{ p, @errorName(e) });
+        return .failed;
+    };
+    try outPrint(app.io, "{s} is in mcp.ini ([{s}], {s}).\n", .{ aa.name, aa.name, cmd });
+    try outAll(app.io, try mcp.envWarnings(a, cfg));
+    for (cfg.secrets) |es| if ((app.store().get(app.io, a, es.secret) catch null) == null)
+        try outPrint(app.io, "Store {s} before it starts (it is asked for, not shown): harness secret add {s}\n", .{ es.secret, es.secret });
+    try outAll(app.io, "Each of its tools asks before it runs (reads = in its section names those that only read). harness mcp list starts it and shows its tools; a running harness takes it at /reload.\n");
+    return .ok;
+}
+
+/// `harness mcp import FILE.json`: each server of the file into mcp.ini
+/// (a name it has already is left as it is, or replaced with
+/// `--replace`); the secrets it needs are named, never written.
+fn mcpImport(app: *App, p: []const u8, current: []const u8, cfgs: []const mcp.ServerConfig, file: []const u8, replace: bool) !Exit {
+    const a = app.arena;
+    const json = Io.Dir.cwd().readFileAlloc(app.io, file, a, .limited(4 << 20)) catch |e| {
+        complain("can't read {s}: {s}", .{ file, @errorName(e) });
+        return .failed;
+    };
+    const servers = mcp_add.readJson(a, json) catch |e| {
+        complain("{s}: {s}", .{ file, switch (e) {
+            error.NotJson => "not JSON",
+            error.NoServers => "no mcpServers (or servers) object in it",
+            else => @errorName(e),
+        } });
+        return .failed;
+    };
+    const stored = doctor.storedSecrets(a, doctorEnv(app)) catch &.{};
+    const base = std.fs.path.basename(file);
+    var next: []const u8 = current;
+    var added: usize = 0;
+    var needs: std.ArrayList(mcp_add.Need) = .empty;
+    var taken: std.ArrayList([]const u8) = .empty;
+    for (servers) |s| {
+        const name = (try mcp_add.localName(a, s.name)) orelse {
+            try outPrint(app.io, "{s}: skipped: no name mcp.ini takes can be made of it\n", .{s.name});
+            continue;
+        };
+        const shown = if (eql(name, s.name)) name else try std.fmt.allocPrint(a, "{s} (as {s})", .{ s.name, name });
+        if (mcp_add.keptName(name)) {
+            try outPrint(app.io, "{s}: skipped: {s} is the name of the mail server /setup mail sets up (harness mcp add NAME with another name adds it)\n", .{ shown, name });
+            continue;
+        }
+        const twice = for (taken.items) |x| {
+            if (eql(x, name)) break true;
+        } else false;
+        if (twice) {
+            try outPrint(app.io, "{s}: skipped: another server of the file has that name\n", .{shown});
+            continue;
+        }
+        const there = for (cfgs) |c| {
+            if (eql(c.name, name)) break true;
+        } else false;
+        if (there and !replace) {
+            try outPrint(app.io, "{s}: skipped: mcp.ini has {s} already (--replace puts this one in its place)\n", .{ shown, name });
+            continue;
+        }
+        const pl = try mcp_add.plan(a, s, name, try std.fmt.allocPrint(a, "imported from {s} with harness mcp import", .{base}), base, stored);
+        if (pl.skipped) |why| {
+            try outPrint(app.io, "{s}: skipped: {s}\n", .{ shown, why });
+            continue;
+        }
+        const without = if (there) connectors.without(a, next, name) catch next else next;
+        const candidate = try connectors.appended(a, without, pl.section);
+        _ = mcp.parseConfig(a, candidate) catch {
+            try outPrint(app.io, "{s}: skipped: mcp.ini would not read with it\n", .{shown});
+            continue;
+        };
+        next = candidate;
+        try taken.append(a, name);
+        added += 1;
+        try outPrint(app.io, "{s}: {s} mcp.ini ({s})\n", .{ shown, if (there) "replaced in" else "into", if (s.url.len > 0) s.url else s.command });
+        for (pl.notes) |n| try outPrint(app.io, "  note: {s}\n", .{n});
+        for (pl.needs) |nd| {
+            const dup = for (needs.items) |x| {
+                if (eql(x.name, nd.name)) break true;
+            } else false;
+            if (!dup) try needs.append(a, nd);
+        }
+    }
+    if (added == 0) {
+        try outAll(app.io, "Nothing was written to mcp.ini.\n");
+        return if (servers.len == 0) .failed else .ok;
+    }
+    util.writeReplace(app.io, p, next) catch |e| {
+        complain("could not write {s}: {s}", .{ p, @errorName(e) });
+        return .failed;
+    };
+    var missing: usize = 0;
+    for (needs.items) |nd| if ((app.store().get(app.io, a, nd.name) catch null) == null) {
+        if (missing == 0) try outAll(app.io, "Store these secrets (each is asked for, not shown; mcp.ini only names them):\n");
+        missing += 1;
+        try outPrint(app.io, "  harness secret add {s}    ({s})\n", .{ nd.name, nd.why });
+    };
+    try outPrint(app.io, "{d} server{s} written. Each of their tools asks before it runs (reads = in a section names those that only read). harness mcp list starts them and shows their tools; a running harness takes them at /reload.\n", .{ added, if (added == 1) "" else "s" });
+    return .ok;
 }
 
 /// Signs in to the server of `sc` (login = oauth) as MCP's authorization
@@ -2215,10 +2541,16 @@ fn connectCmd(app: *App, rest: []const []const u8) !Exit {
         complain("{s} (fix it first: connect adds to it)", .{why});
         return .failed;
     };
-    const entries = try connectors.all(a);
+    const dir = try connectors.forHome(a, app.io, app.home);
+    if (dir.note.len > 0) complain("note: {s}", .{dir.note});
+    const entries = dir.entries;
     if (ca.name.len == 0) {
         try outAll(app.io, try connectListText(a, app.io, s, entries, cfgs));
         return .ok;
+    }
+    if (ca.url.len > 0 and mcp_add.keptName(ca.name)) {
+        complain("{s} is the name of the mail server /setup mail sets up: give this one another name", .{ca.name});
+        return .failed;
     }
     for (cfgs) |c| if (eql(c.name, ca.name)) {
         complain("{s} is in mcp.ini already: harness mcp login {s} signs in again, harness disconnect {s} takes it out", .{ ca.name, ca.name, ca.name });
@@ -2371,7 +2703,8 @@ fn disconnectCmd(app: *App, name: []const u8) !Exit {
     return .ok;
 }
 
-/// Prints the sign-in's link (never opens it).
+/// Prints the sign-in's link, and opens it in the browser where this is a
+/// desktop session (`openerArgv`).
 const LinkShow = struct {
     app: *App,
     name: []const u8,
@@ -2379,8 +2712,39 @@ const LinkShow = struct {
     fn f(ctx: ?*anyopaque, link: []const u8, port: u16) void {
         const ls: *LinkShow = @ptrCast(@alignCast(ctx.?));
         outPrint(ls.app.io, "To sign in to {s}, open this link in a browser on this machine within 15 minutes:\n\n{s}\n\nNo browser here? Forward the port first (ssh -L {d}:127.0.0.1:{d} to this machine), then open the link where you are.\n", .{ ls.name, link, port, port }) catch {};
+        const env = ls.app.env;
+        const argv = openerArgv(ls.app.arena, builtin.os.tag, .{
+            .display = env.get("DISPLAY") != null or env.get("WAYLAND_DISPLAY") != null,
+            .ssh = env.get("SSH_CONNECTION") != null or env.get("SSH_TTY") != null,
+            .off = env.get("HARNESS_NO_BROWSER") != null,
+        }, link) orelse return;
+        var child = std.process.spawn(ls.app.io, .{ .argv = argv, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return;
+        // they hand the link to the browser and end
+        const term = child.wait(ls.app.io) catch return;
+        if (term == .exited and term.exited == 0) outAll(ls.app.io, "(It was opened in your browser.)\n") catch {};
     }
 };
+
+/// What the session here has: a display (Linux), a login over SSH, the
+/// owner's `HARNESS_NO_BROWSER`.
+const Desktop = struct { display: bool = false, ssh: bool = false, off: bool = false };
+
+/// The command that opens `link` in the default browser, where there is a
+/// desktop to show it on: Windows' url.dll (no shell reads the link),
+/// macOS's open, xdg-open with a display; null over SSH, without a
+/// display, or with HARNESS_NO_BROWSER set (the link is printed anyway).
+fn openerArgv(a: std.mem.Allocator, os: std.Target.Os.Tag, d: Desktop, link: []const u8) ?[]const []const u8 {
+    if (d.off or d.ssh) return null;
+    // only a link of its own: http(s), no spaces or quotes
+    if (!(std.mem.startsWith(u8, link, "https://") or std.mem.startsWith(u8, link, "http://"))) return null;
+    if (std.mem.indexOfAny(u8, link, " \t\r\n\"") != null) return null;
+    const argv: []const []const u8 = switch (os) {
+        .windows => &.{ "rundll32.exe", "url.dll,FileProtocolHandler", link },
+        .macos => &.{ "open", link },
+        else => if (d.display) &.{ "xdg-open", link } else return null,
+    };
+    return a.dupe([]const u8, argv) catch null;
+}
 
 /// What `mcp list` starts the servers with.
 const McpListEnv = struct {
@@ -2390,8 +2754,8 @@ const McpListEnv = struct {
     path_var: []const u8,
     home_var: []const u8,
     system_vars: []const util.Var,
-    /// All the starts end by then.
-    start_ms: u32 = 20_000,
+    /// The most any start may take (tests); 0: each its own `start_seconds`.
+    start_ms: u32 = 0,
     /// `state/mcp-reads`: the list shows the owner each server's reads, so
     /// it is what writes them down ("": nothing is written).
     reads_path: []const u8 = "",
@@ -2444,9 +2808,10 @@ fn mcpListText(gpa: std.mem.Allocator, a: std.mem.Allocator, io: Io, cfgs: []con
     var shown: std.ArrayList(scrub.Secret) = .empty;
     const probes = try a.alloc(McpProbe, cfgs.len);
     const threads = try a.alloc(?std.Thread, cfgs.len);
-    const deadline = Io.Clock.awake.now(io).nanoseconds + @as(i96, env.start_ms) * std.time.ns_per_ms;
+    const began = Io.Clock.awake.now(io).nanoseconds;
     for (cfgs, probes, threads) |sc, *p, *th| {
-        p.* = .{ .gpa = gpa, .io = io, .cfg = sc, .env = &env, .deadline_ns = deadline };
+        const limit_ms: u32 = if (env.start_ms > 0) @min(env.start_ms, sc.start_seconds * 1000) else sc.start_seconds * 1000;
+        p.* = .{ .gpa = gpa, .io = io, .cfg = sc, .env = &env, .deadline_ns = began + @as(i96, limit_ms) * std.time.ns_per_ms };
         th.* = null;
         switch (mcp.kindOf(sc)) {
             .program => {
@@ -2513,6 +2878,9 @@ fn mcpListText(gpa: std.mem.Allocator, a: std.mem.Allocator, io: Io, cfgs: []con
     var seen_now = seen_before;
     for (probes) |*p| {
         const name = p.cfg.name;
+        // a variable named like a secret's: read, and pointed out
+        var warns = std.mem.tokenizeScalar(u8, try mcp.envWarnings(a, p.cfg), '\n');
+        while (warns.next()) |w| try out.print(a, "note: {s}\n", .{w});
         if (p.skipped) |why| {
             try out.print(a, "{s} ({s}): {s}\n", .{ name, p.label, why });
             continue;
@@ -2681,116 +3049,6 @@ fn auditCmd(app: *App, args: []const []const u8) !Exit {
     return if (report.openCount() == 0) .ok else .failed;
 }
 
-const route_usage = "usage: harness route [private] [outside] [unattended] [member | room] [agent NAME] [size TOKENS]";
-
-/// The run `harness route`'s words describe.
-const RouteAsk = struct {
-    facts: route_mod.Facts = .{},
-    agent: []const u8 = "",
-    any: bool = false,
-};
-
-/// The words of `harness route`, each once; null: not understood.
-fn routeFacts(rest: []const []const u8) ?RouteAsk {
-    var ask: RouteAsk = .{};
-    var who_set = false;
-    var size_set = false;
-    var i: usize = 0;
-    while (i < rest.len) : (i += 1) {
-        const w = rest[i];
-        ask.any = true;
-        if (eql(w, "private") and !ask.facts.private) {
-            ask.facts.private = true;
-        } else if (eql(w, "outside") and !ask.facts.outside) {
-            ask.facts.outside = true;
-        } else if (eql(w, "unattended") and !ask.facts.unattended and !who_set) {
-            ask.facts.unattended = true;
-            ask.facts.who = .other;
-            who_set = true;
-        } else if ((eql(w, "member") or eql(w, "room")) and !who_set) {
-            ask.facts.who = if (eql(w, "member")) .member else .room;
-            who_set = true;
-        } else if (eql(w, "agent") and ask.agent.len == 0 and i + 1 < rest.len and agents.validName(rest[i + 1])) {
-            i += 1;
-            ask.agent = rest[i];
-        } else if (eql(w, "size") and !size_set and i + 1 < rest.len) {
-            i += 1;
-            ask.facts.tokens = std.fmt.parseInt(u32, rest[i], 10) catch return null;
-            size_set = true;
-        } else return null;
-    }
-    return ask;
-}
-
-/// `harness route [WORDS]`: where a kind of run's model calls would go,
-/// by config.ini's `[route]` (route.zig). It reads config.ini and the
-/// definitions and calls nothing, so it works while harness runs.
-fn routeCmd(app: *App, args: []const []const u8) !Exit {
-    const a = app.arena;
-    const ask = routeFacts(args).?;
-    const p = try core_mod.Paths.init(a, app.home);
-    const text = Io.Dir.cwd().readFileAlloc(app.io, p.config, a, .limited(4 << 20)) catch |e| {
-        complain("can't read {s}: {s}{s}", .{ p.config, @errorName(e), if (e == error.FileNotFound) " (run: harness init)" else "" });
-        return .usage;
-    };
-    const cfg = try a.create(config.Config);
-    cfg.* = config.parse(a, text) catch |e| switch (e) {
-        error.OutOfMemory => return e,
-        else => {
-            complain("{s}", .{(try core_mod.parseProblem(a, "config.ini", text, config.parse)) orelse @errorName(e)});
-            return .usage;
-        },
-    };
-    var def_models: std.ArrayList(config.DefModel) = .empty;
-    {
-        var set: agents.Set = .init(a, app.io, p.agents, "");
-        var adiag: agents.Diag = .{};
-        if (set.read(a, &adiag)) |loaded_const| {
-            var loaded = loaded_const;
-            defer loaded.deinit();
-            for (loaded.items.items) |it| if (it.def.model.len > 0) try def_models.append(a, .{ .name = try a.dupe(u8, it.def.name), .model = try a.dupe(u8, it.def.model) });
-        } else |_| {}
-    }
-    const view = try config.routeView(a, cfg, def_models.items);
-    if (!ask.any or !cfg.route.on()) {
-        try outAll(app.io, try route_mod.overview(a, view));
-        return .ok;
-    }
-    var facts = ask.facts;
-    var named_value: []const u8 = "";
-    var out: std.ArrayList(u8) = .empty;
-    try out.appendSlice(a, "A run");
-    if (ask.agent.len > 0) {
-        try out.print(a, " of definition {s}", .{ask.agent});
-        for (view.defs) |d| if (std.mem.eql(u8, d.what["definition ".len..], ask.agent)) {
-            facts.named = .definition;
-            facts.named_provider = d.provider;
-            named_value = d.value;
-        };
-    }
-    try out.appendSlice(a, switch (facts.who) {
-        .owner => ", started by you",
-        .member => ", started by a household member's message",
-        .room => ", started by speech in a room",
-        .other => ", started by a schedule, a trigger or a workflow (nobody watching)",
-    });
-    if (facts.private) try out.appendSlice(a, ", in a private conversation");
-    if (facts.outside) try out.appendSlice(a, ", after it has read outside text");
-    if (facts.tokens > 0) try out.print(a, ", with a request of about {d} tokens", .{facts.tokens});
-    try out.appendSlice(a, ":\n");
-    if (facts.private and cfg.model.private_model.len > 0) {
-        try out.print(a, "  rule: private_model\n  1. {s}  (no other place is tried)\n", .{cfg.model.private_model});
-    } else {
-        try out.appendSlice(a, try route_mod.explain(a, &cfg.route, facts, named_value));
-        if (route_mod.reachesHosted(&cfg.route, facts)) {
-            if (cfg.route.hides()) try out.appendSlice(a, "  Before a hosted call the listed values are replaced with placeholders (harness route, with no words, says which lists).\n");
-        } else try out.appendSlice(a, "  No hosted place is tried for this run.\n");
-    }
-    try out.appendSlice(a, "Nothing was called: whether a place is up shows in the log's model lines.\n");
-    try outAll(app.io, out.items);
-    return .ok;
-}
-
 const receipt_usage = "usage: harness receipt N [--out FILE] | receipt verify FILE [--key HEX] | receipt key (N: a tool call's line number in the log; HEX: a public key, 64 hex characters)";
 
 fn receiptArgsOk(rest: []const []const u8) bool {
@@ -2919,6 +3177,7 @@ fn doctorEnv(app: *App) doctor.Env {
         .system_vars = util.pickVars(app.arena, app.env, util.system_var_names) catch &.{},
         .exe_dir = std.process.executableDirPathAlloc(app.io, app.arena) catch "",
         .now_s = util.nowSeconds(app.io),
+        .env_keys = .{ .anthropic = app.envKey("anthropic"), .openai = app.envKey("openai") },
     };
 }
 
@@ -3410,7 +3669,7 @@ fn badArgs(args: []const []const u8) ?[]const u8 {
     if (args.len == 0) return null;
     const cmd = args[0];
     const rest = args[1..];
-    if (eql(cmd, "init")) return if (rest.len == 0 or (rest.len == 1 and eql(rest[0], "--butler"))) null else "usage: harness init [--butler]";
+    if (eql(cmd, "init")) return if (initArgs(rest) != null) null else init_usage;
     if (eql(cmd, "autostart")) return if (rest.len == 0 or (rest.len == 1 and (eql(rest[0], "on") or eql(rest[0], "off")))) null else "usage: harness autostart [on|off]";
     inline for (.{ "help", "--help", "-h", "version", "pair", "run", "chat", "health", "doctor", "report", "stop", "open" }) |c| {
         if (eql(cmd, c)) return if (rest.len == 0) null else "usage: harness " ++ c ++ " (it takes no arguments)";
@@ -3420,8 +3679,8 @@ fn badArgs(args: []const []const u8) ?[]const u8 {
     if (eql(cmd, "task")) return if (rest.len == 2 and eql(rest[0], "run")) null else "usage: harness task run NAME";
     if (eql(cmd, "memory")) {
         if (rest.len == 0 or (rest.len == 1 and eql(rest[0], "list"))) return null;
-        if (rest.len == 2) for ([_][]const u8{ "pin", "unpin", "forget" }) |op| if (eql(rest[0], op)) return null;
-        return "usage: harness memory [list|pin|unpin|forget ID]";
+        if (rest.len == 2 and eql(rest[0], "forget")) return null;
+        return "usage: harness memory [list|forget ID]";
     }
     if (eql(cmd, "log")) {
         if (rest.len == 1 and eql(rest[0], "verify")) return null;
@@ -3450,7 +3709,6 @@ fn badArgs(args: []const []const u8) ?[]const u8 {
         }
         return null;
     }
-    if (eql(cmd, "route")) return if (routeFacts(rest) != null) null else route_usage;
     if (eql(cmd, "receipt")) return if (receiptArgsOk(rest)) null else receipt_usage;
     if (eql(cmd, "case")) return if (caseArgsOk(rest)) null else case_usage;
     if (eql(cmd, "trigger")) return if (triggerArgsOk(rest)) null else trigger_usage;
@@ -3611,13 +3869,14 @@ test "init_asks_whether_this_is_a_home_butler" {
     const on = try butlerConfig(a, config.defaults_ini);
     try t.expectEqual(22 * 60, (try config.parse(a, on)).butler.quiet.?.start);
     try t.expectEqualStrings(on, try butlerConfig(a, on));
-    const said = try initText(a, "/data", true, true);
+    const omni = try modelSteps(a, try config.parse(a, config.defaults_ini), "");
+    const said = try initText(a, "/data", true, true, omni);
     for ([_][]const u8{ "A home butler: quiet hours are on, 22:00-07:00 (config.ini, [butler]).", "harness secret add ha ", "In the chat: /setup home, then /setup car", "harness doctor says what is still missing." }) |w| try t.expect(std.mem.indexOf(u8, said, w) != null);
     // not a butler: as before, and how to say yes later
-    const plain = try initText(a, "/data", false, false);
+    const plain = try initText(a, "/data", false, false, omni);
     try t.expect(std.mem.indexOf(u8, plain, "secret add ha") == null);
     try t.expect(std.mem.indexOf(u8, plain, "harness init --butler") != null);
-    try t.expect(std.mem.indexOf(u8, try initText(a, "/data", false, true), "harness init --butler") == null);
+    try t.expect(std.mem.indexOf(u8, try initText(a, "/data", false, true, omni), "harness init --butler") == null);
     // the desk first: the provider and its key, harness run, harness open;
     // Telegram after it, optional, for the phone
     for ([_][]const u8{ said, plain }) |text| {
@@ -3629,13 +3888,67 @@ test "init_asks_whether_this_is_a_home_butler" {
         try t.expect(std.mem.indexOf(u8, text[phone..], "harness secret add telegram") != null);
         try t.expect(std.mem.indexOf(u8, text[0..phone], "telegram") == null);
     }
-    // the butler's manner: persona.md
+    // the butler's manner: persona.md; the errands skill
     try t.expectEqualStrings("---\npersonality: alfie\n---\n", butler_persona);
     try t.expect(std.mem.indexOf(u8, said, "persona.md: the butler's manner (/persona changes it).") != null);
+    try t.expect(std.mem.indexOf(u8, said, "skills/errands/: the errands skill (find, compare and book; it asks before contacting anyone).") != null);
+    try t.expect(std.mem.indexOf(u8, plain, "skills/errands/") == null);
     // --butler, and nothing else
     try t.expect(badArgs(&.{ "init", "--butler" }) == null);
     try t.expect(badArgs(&.{ "init", "x" }) != null);
     try t.expect(badArgs(&.{ "init", "--butler", "x" }) != null);
+}
+
+test "init_butler_writes_the_persona_and_the_errands_skill_once" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try tmp.dir.createDirPath(t.io, "home");
+    const home = try tmp.dir.realPathFileAlloc(t.io, "home", a);
+    try core_mod.initHome(t.io, a, home);
+    const p = try core_mod.Paths.init(a, home);
+    try butlerFiles(t.io, a, p);
+    const skill = try std.fs.path.join(a, &.{ p.skills, "errands", "SKILL.md" });
+    try t.expectEqualStrings(butler_persona, try Io.Dir.cwd().readFileAlloc(t.io, p.persona, a, .unlimited));
+    try t.expectEqualStrings(@import("butler.zig").errands_skill, try Io.Dir.cwd().readFileAlloc(t.io, skill, a, .unlimited));
+    // owner-only, as harness's other skills
+    if (builtin.os.tag != .windows) {
+        const st = try Io.Dir.cwd().statFile(t.io, skill, .{});
+        try t.expectEqual(@as(u32, 0o600), @as(u32, @intCast(st.permissions.toMode() & 0o777)));
+    }
+    // a second init, after the owner changed both: neither is written over
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.persona, .data = "mine" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = skill, .data = "my errands" });
+    try butlerFiles(t.io, a, p);
+    try t.expectEqualStrings("mine", try Io.Dir.cwd().readFileAlloc(t.io, p.persona, a, .unlimited));
+    try t.expectEqualStrings("my errands", try Io.Dir.cwd().readFileAlloc(t.io, skill, a, .unlimited));
+}
+
+test "init_names_the_provider_its_models_and_where_the_key_comes_from" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // --provider with a provider init offers, with --butler or not
+    try t.expectEqualStrings("anthropic", initArgs(&.{ "--provider", "anthropic" }).?.provider);
+    try t.expect(initArgs(&.{ "--butler", "--provider", "local" }).?.butler);
+    for ([_][]const []const u8{ &.{"--provider"}, &.{ "--provider", "nope" }, &.{ "--provider", "openai", "--provider", "openai" }, &.{ "--butler", "--butler" } }) |args| try t.expect(initArgs(args) == null);
+    try t.expect(badArgs(&.{ "init", "--provider", "openrouter" }) == null);
+    // Anthropic: its models, the key stored or from the environment (its name only)
+    const an = (try config_cmd.withStarter(a, config.defaults_ini, config.starterFor("anthropic").?, "")).text.?;
+    const cfg = try config.parse(a, an);
+    const stored = try std.mem.join(a, "\n", try modelSteps(a, cfg, ""));
+    try t.expect(std.mem.indexOf(u8, stored, "The model: claude-haiku-5-5 at anthropic; helpers claude-haiku-4-5, memory claude-haiku-4-5.") != null);
+    try t.expect(std.mem.indexOf(u8, stored, "harness secret add anthropic    (your anthropic key; or set ANTHROPIC_API_KEY)") != null);
+    const env = try std.mem.join(a, "\n", try modelSteps(a, cfg, "ANTHROPIC_API_KEY"));
+    try t.expect(std.mem.indexOf(u8, env, "The key: read from ANTHROPIC_API_KEY") != null);
+    try t.expect(std.mem.indexOf(u8, env, "secret add anthropic)") != null);
+    // Ollama: no key, the model pulled
+    const lo = try config.parse(a, (try config_cmd.withStarter(a, config.defaults_ini, config.starterFor("local").?, "")).text.?);
+    const local = try std.mem.join(a, "\n", try modelSteps(a, lo, ""));
+    try t.expect(std.mem.indexOf(u8, local, "ollama pull llama3.1:8b") != null);
+    try t.expect(std.mem.indexOf(u8, local, "secret add") == null);
 }
 
 test "names_start_with_a_letter_or_digit" {
@@ -3920,11 +4233,15 @@ test "login_add_and_rm_say_exactly_what_they_stored_and_removed" {
 
 test {
     _ = @import("config.zig");
+    _ = @import("ini.zig");
     _ = @import("config_cmd.zig");
+    _ = @import("mcp_add.zig");
     _ = @import("rules.zig");
     _ = @import("gate.zig");
     _ = @import("audit.zig");
     _ = @import("route.zig");
+    _ = @import("notices.zig");
+    _ = @import("hide.zig");
     _ = @import("receipt.zig");
     _ = @import("util.zig");
     _ = @import("log.zig");
@@ -3935,6 +4252,7 @@ test {
     _ = @import("feeds.zig");
     _ = @import("brief.zig");
     _ = @import("telegram.zig");
+    _ = @import("markdown.zig");
     _ = @import("core.zig");
     _ = @import("http.zig");
     _ = @import("jv.zig");
@@ -3961,7 +4279,6 @@ test {
     _ = @import("topics.zig");
     _ = @import("card.zig");
     _ = @import("work.zig");
-    _ = @import("money.zig");
     _ = @import("mcp.zig");
     _ = @import("mcp_http.zig");
     _ = @import("oauth.zig");
@@ -3997,10 +4314,10 @@ test {
     _ = @import("outside.zig");
     _ = @import("inject.zig");
     _ = @import("lists.zig");
+    _ = @import("housetool.zig");
+    _ = @import("reminders.zig");
     _ = @import("deliveries.zig");
-    _ = @import("errands.zig");
     _ = @import("cases.zig");
-    _ = @import("learned.zig");
     _ = @import("upkeep.zig");
     _ = @import("taskfiles.zig");
     _ = @import("yaml.zig");
@@ -4015,8 +4332,13 @@ test {
 }
 
 test "harness_people_takes_list_show_and_import" {
-    for ([_][]const []const u8{ &.{ "people", "list" }, &.{ "people", "show", "Ola" }, &.{ "people", "show", "Ola", "Kowalska" }, &.{ "people", "import", "contacts.vcf" } }) |ok| try std.testing.expect(badArgs(ok) == null);
-    for ([_][]const []const u8{ &.{"people"}, &.{ "people", "list", "x" }, &.{ "people", "show" }, &.{ "people", "import" }, &.{ "people", "import", "a.vcf", "b.vcf" }, &.{ "people", "rm", "Ola" } }) |bad| try std.testing.expectEqualStrings(people_usage, badArgs(bad).?);
+    for ([_][]const []const u8{ &.{ "people", "list" }, &.{ "people", "show", "Ola" }, &.{ "people", "show", "Ola", "Kowalska" } }) |ok| try std.testing.expect(badArgs(ok) == null);
+    for ([_][]const []const u8{ &.{"people"}, &.{ "people", "list", "x" }, &.{ "people", "show" }, &.{ "people", "rm", "Ola" } }) |bad| try std.testing.expectEqualStrings(people_usage, badArgs(bad).?);
+    // import of before reaches the line that says it is gone, whatever follows
+    for ([_][]const []const u8{ &.{ "people", "import", "contacts.vcf" }, &.{ "people", "import" }, &.{ "people", "import", "a.vcf", "b.vcf" } }) |old| try std.testing.expect(badArgs(old) == null);
+    try std.testing.expect(std.mem.indexOf(u8, people_usage, "import") == null);
+    try std.testing.expect(std.mem.indexOf(u8, usage, "import FILE.vcf") == null);
+    try std.testing.expectEqualStrings("vCard import is no longer built in: tell me a birthday, or /person NAME.", people_import_gone);
 }
 
 test "a_line_of_ctrl_d_leaves_the_chat_in_a_windows_console" {
@@ -4145,6 +4467,7 @@ test "the_terminal_offers_only_the_answers_the_question_has" {
     var buf: [128]u8 = undefined;
     try std.testing.expectEqualStrings("[o] allow once  [n] deny", keysLine(&buf, &.{ .{ "Allow once", "a3:once" }, .{ "Deny", "a3:deny" } }));
     try std.testing.expectEqualStrings("[o] allow once  [d] allow 24 h  [n] deny", keysLine(&buf, &.{ .{ "Allow once", "a4:once" }, .{ "Allow 24 h", "a4:day" }, .{ "Deny", "a4:deny" } }));
+    try std.testing.expectEqualStrings("[o] allow once  [d] allow 24 h  [a] always  [n] deny", keysLine(&buf, &.{ .{ "Allow once", "a5:once" }, .{ "Allow 24 h", "a5:day" }, .{ "Always", "a5:always" }, .{ "Deny", "a5:deny" } }));
 }
 
 test "snapshot_arguments_are_checked" {
@@ -4250,11 +4573,6 @@ test "harness_inbox_json_prints_v1_without_the_kept_fields" {
     try t.expect(badArgs(&.{ "audit", "--json", "--all" }) == null);
     try t.expect(badArgs(&.{ "audit", "--all", "--all" }) != null);
     try t.expect(badArgs(&.{ "audit", "x" }) != null);
-    try t.expect(badArgs(&.{"route"}) == null);
-    try t.expect(badArgs(&.{ "route", "private", "outside", "member", "agent", "coder", "size", "9000" }) == null);
-    try t.expect(badArgs(&.{ "route", "unattended" }) == null);
-    for ([_][]const []const u8{ &.{ "route", "private", "private" }, &.{ "route", "member", "room" }, &.{ "route", "unattended", "member" }, &.{ "route", "size", "big" }, &.{ "route", "agent" }, &.{ "route", "nonsense" } }) |bad|
-        try t.expect(badArgs(bad) != null);
     try t.expect(badArgs(&.{ "receipt", "12" }) == null);
     try t.expect(badArgs(&.{ "receipt", "12", "--out", "r.json" }) == null);
     try t.expect(badArgs(&.{ "receipt", "key" }) == null);
@@ -4321,7 +4639,36 @@ test "a_voice_service_without_its_key_is_named_at_start" {
     try t.expect((try voiceStartNote(a, &ds, d.voice.provider)) == null);
 }
 
+test "a_sign_in_link_opens_where_there_is_a_desktop" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const link = "https://auth.example/authorize?a=1&b=2";
+    try t.expectEqualStrings("url.dll,FileProtocolHandler", openerArgv(a, .windows, .{}, link).?[1]);
+    try t.expectEqualStrings(link, openerArgv(a, .windows, .{}, link).?[2]);
+    try t.expectEqualStrings("open", openerArgv(a, .macos, .{}, link).?[0]);
+    try t.expectEqualStrings("xdg-open", openerArgv(a, .linux, .{ .display = true }, link).?[0]);
+    // no display, a login over SSH, the owner's say: printed only
+    try t.expect(openerArgv(a, .linux, .{}, link) == null);
+    try t.expect(openerArgv(a, .macos, .{ .ssh = true }, link) == null);
+    try t.expect(openerArgv(a, .windows, .{ .off = true }, link) == null);
+    try t.expect(openerArgv(a, .windows, .{}, "file:///etc/passwd") == null);
+    try t.expect(openerArgv(a, .windows, .{}, "https://a.example/x\" & calc") == null);
+}
+
 test "mcp_commands_take_their_arguments" {
+    for ([_][]const []const u8{ &.{ "mcp", "add", "notes", "--", "npx", "-y", "notes-mcp" }, &.{ "mcp", "add", "notes", "--env", "A=b", "--secret", "TOKEN:notes", "--", "notes-mcp" }, &.{ "mcp", "add", "mine", "--url", "https://a.example/mcp", "--sign-in", "token" }, &.{ "mcp", "import", "claude_desktop_config.json" }, &.{ "mcp", "import", "x.json", "--replace" } }) |line| if (badArgs(line)) |why| {
+        std.debug.print("{s}: {s}\n", .{ line[2], why });
+        return error.TestUnexpectedResult;
+    };
+    for ([_][]const []const u8{ &.{ "mcp", "add", "notes", "--" }, &.{ "mcp", "add", "Notes", "--", "x" }, &.{ "mcp", "add", "notes", "x" }, &.{ "mcp", "add", "notes", "--env", "=b", "--", "x" }, &.{ "mcp", "add", "notes", "--secret", "TOKEN:Bad", "--", "x" }, &.{ "mcp", "add", "mine", "--url", "u", "--", "x" }, &.{ "mcp", "add", "mine", "--url", "https://a.example/mcp", "--env", "A=b" }, &.{ "mcp", "import" }, &.{ "mcp", "import", "a", "b" } }) |line|
+        try std.testing.expect(badArgs(line) != null);
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const aa = addArgs(arena.allocator(), &.{ "add", "notes", "--env", "A=b=c", "--", "notes-mcp", "--flag" }) orelse return error.TestUnexpectedResult;
+    try t.expectEqualStrings("A", aa.env[0].name);
+    try t.expectEqualStrings("b=c", aa.env[0].value);
+    try t.expectEqual(2, aa.argv.len);
     for ([_][]const []const u8{ &.{ "mcp", "list" }, &.{ "mcp", "login", "atlassian" }, &.{ "mcp", "logout", "my_server-2" } }) |line| if (badArgs(line)) |why| {
         std.debug.print("{s}: {s}\n", .{ line[1], why });
         return error.TestUnexpectedResult;

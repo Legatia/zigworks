@@ -3,6 +3,12 @@
 pub const triggers_ini = @embedFile("triggers.ini");
 pub const rules = @embedFile("rules");
 pub const mcp_ini = @embedFile("mcp.ini");
+/// A medication reminder's workflow, filled in by `/med add` (meds.zig)
+/// for each medication as `workflows/med-N.wf`: no routine of setup's.
+pub const medicine = @embedFile("workflows/medicine.wf");
+/// The errands skill, written as skills/errands/SKILL.md by `harness init
+/// --butler` and `/errands` when none is there (core.zig addErrandsSkill).
+pub const errands_skill = @embedFile("skills/errands/SKILL.md");
 
 /// Each routine's workflow, by its name.
 pub const workflows = [_]struct { name: []const u8, text: []const u8 }{
@@ -22,4 +28,5 @@ pub const workflows = [_]struct { name: []const u8, text: []const u8 }{
     .{ .name = "flight", .text = @embedFile("workflows/flight.wf") },
     .{ .name = "invitation", .text = @embedFile("workflows/invitation.wf") },
     .{ .name = "trips", .text = @embedFile("workflows/trips.wf") },
+    .{ .name = "evening", .text = @embedFile("workflows/evening.wf") },
 };

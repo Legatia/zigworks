@@ -7,7 +7,21 @@ const std = @import("std");
 const http = @import("http.zig");
 const jv = @import("jv.zig");
 const util = @import("util.zig");
+const hide_mod = @import("hide.zig");
 const Io = std.Io;
+
+/// Where a client gets the values it keeps from the model (hide.zig):
+/// asked at each call, so a value added since counts.
+pub const HideSource = struct {
+    ctx: *anyopaque,
+    items: *const fn (ctx: *anyopaque, arena: std.mem.Allocator) anyerror![]const hide_mod.Item,
+};
+
+/// The media types both model APIs take.
+pub fn imageTypeOk(mime: []const u8) bool {
+    for ([_][]const u8{ "image/png", "image/jpeg", "image/gif", "image/webp" }) |m| if (std.mem.eql(u8, m, mime)) return true;
+    return false;
+}
 
 pub const Block = union(enum) {
     text: []const u8,
@@ -131,7 +145,7 @@ pub const Error = error{
     /// 402: the key's budget or credits at the provider are spent. Never
     /// retried.
     BudgetSpent,
-    /// 429 twice in a row.
+    /// 429, still after every retry.
     RateLimited,
     /// 400 or 413: the request itself was refused (invalid, or too
     /// large); sent again unchanged it would be refused again.
@@ -361,6 +375,11 @@ pub const Providers = struct {
     list: []const Provider,
     /// The provider of a model value without a known prefix.
     default: usize = 0,
+    /// The values kept from every model but `private_value`'s (config.ini's
+    /// `[model] hide`); null: none.
+    hide: ?HideSource = null,
+    /// `[model] private_model`: its clients get no `hide`.
+    private_value: []const u8 = "",
 
     /// The presets, each overridden by its section, and the other
     /// sections; each one's key looked up unless it needs none.
@@ -416,7 +435,20 @@ pub const Providers = struct {
     /// A client for a model value (see `pick`).
     pub fn client(p: *const Providers, gpa: std.mem.Allocator, io: Io, value: []const u8, max_tokens: u32) http.Error!Client {
         const ch = p.pick(value);
-        return Client.open(gpa, io, ch.provider.*, ch.model, max_tokens);
+        var c = try Client.open(gpa, io, ch.provider.*, ch.model, max_tokens);
+        if (p.hide) |h| if (!p.isPrivate(value)) {
+            c.hide = h;
+        };
+        return c;
+    }
+
+    /// Whether `value` names the model of private conversations (as
+    /// `pick` reads both).
+    pub fn isPrivate(p: *const Providers, value: []const u8) bool {
+        if (p.private_value.len == 0) return false;
+        const a = p.pick(value);
+        const b = p.pick(p.private_value);
+        return a.provider == b.provider and std.mem.eql(u8, a.model, b.model);
     }
 
     /// The providers `values` pick, as /status says them: "omnigate
@@ -449,6 +481,27 @@ pub const Providers = struct {
     }
 };
 
+/// `msgs` with the values hidden in every text, tool argument and tool
+/// result (the model's thinking goes back as it came; a file a result
+/// carries can't have values hidden in it, so its text goes instead).
+fn hideMessages(a: std.mem.Allocator, h: *const hide_mod.Hide, msgs: []const Message, hits: *usize) ![]const Message {
+    const out = try a.alloc(Message, msgs.len);
+    for (msgs, out) |m, *o| {
+        const blocks = try a.alloc(Block, m.blocks.len);
+        for (m.blocks, blocks) |b, *nb| nb.* = switch (b) {
+            .text => |x| .{ .text = try h.hide(a, x, hits) },
+            .tool_use => |u| .{ .tool_use = .{ .id = u.id, .name = u.name, .input_json = try h.hide(a, u.input_json, hits) } },
+            .tool_result => |x0| blk: {
+                const x = try x0.withoutMedia(a);
+                break :blk .{ .tool_result = .{ .id = x.id, .content = try h.hide(a, x.content, hits), .is_error = x.is_error } };
+            },
+            .thinking => b,
+        };
+        o.* = .{ .role = m.role, .blocks = blocks };
+    }
+    return out;
+}
+
 pub const Client = struct {
     gpa: std.mem.Allocator,
     io: Io,
@@ -480,10 +533,22 @@ pub const Client = struct {
     /// it is not one of `[model] model` and its like: what `failure` says
     /// to change when the provider has no such model.
     named_by: []const u8 = "",
-    /// Longest wait on a 429 (seconds).
+    /// Longest wait before a call is sent again (seconds).
     max_retry_wait: u32 = 60,
+    /// Times a call is sent again after an answer that may go through
+    /// later (408, 429, 500, 502, 503, 504, 529) or a connection that
+    /// failed before anything was sent. None in tests: there the stand-in
+    /// answers 500 to a request with no script, and a call sent again would
+    /// take the answer meant for the next one.
+    retries: u8 = if (@import("builtin").is_test) 0 else 5,
+    /// The first wait before a call is sent again (ms), doubled each time,
+    /// with up to a quarter more at random; a Retry-After is waited instead.
+    retry_ms: u32 = 1000,
     /// Longest one call may take (ms), whatever the deadline.
     call_ms: u32 = 900_000,
+    /// Values replaced by labels in what is sent, and put back in the
+    /// answer (hide.zig); null: none.
+    hide: ?HideSource = null,
 
     /// omnigate as 0.3 reached it: `url` (its path before an optional
     /// /v1), then /v1/messages, the key as x-api-key. An empty `url` or
@@ -606,18 +671,61 @@ pub const Client = struct {
         return c.sendSystem(arena, .{ .stable = stable, .changing = changing }, messages, tools, lim);
     }
 
-    fn sendSystem(c: *Client, arena: std.mem.Allocator, system: System, messages: []const Message, tools: []const ToolDef, lim: Limits) Error!Reply {
+    fn sendSystem(c: *Client, arena: std.mem.Allocator, system_in: System, messages_in: []const Message, tools: []const ToolDef, lim: Limits) Error!Reply {
         if (c.api == .gemini) return error.SpeechOnly;
         if (c.http == null) return error.NoUrl;
         if (c.auth != .none and c.key.len == 0) return error.NoKey;
+        // the values kept from this model: labels instead, put back below
+        var system = system_in;
+        var messages = messages_in;
+        var hidden: ?hide_mod.Hide = null;
+        if (c.hide) |src| {
+            const items = src.items(src.ctx, arena) catch return error.OutOfMemory;
+            const h = try hide_mod.Hide.init(arena, items);
+            if (h.items.len > 0) {
+                var hits: usize = 0;
+                system.stable = try h.hide(arena, system.stable, &hits);
+                system.changing = try h.hide(arena, system.changing, &hits);
+                messages = try hideMessages(arena, &h, messages, &hits);
+                hidden = h;
+            }
+        }
+        const reply = try c.sendBody(arena, system, messages, tools, lim);
+        // the values go back in what the owner reads (the reply's text) and
+        // in the calls the owner is asked about or reads (`putsBack`); a
+        // command, an address, a file or a server's input keeps the label,
+        // so nothing the model writes turns a value into something else
+        // (`echo [hidden-1] | rev`) and hands it back
+        if (hidden) |*h| for (reply.blocks) |*b| switch (b.*) {
+            .text => |x| b.* = .{ .text = try h.restore(arena, x, false) },
+            .tool_use => |u| if (putsBack(u.name)) {
+                b.* = .{ .tool_use = .{ .id = u.id, .name = u.name, .input_json = try h.restore(arena, u.input_json, true) } };
+            },
+            else => {},
+        };
+        return reply;
+    }
+
+    /// The tools whose input gets hidden values back: a post (to the
+    /// owner's conversation, or one others read, asked every time), a
+    /// question or draft for the owner, and a mail sent by the mail server
+    /// `/setup mail` configures (`[mail]` in mcp.ini, mailmcp's mail_send:
+    /// asked every time). Never a command, a search, a page, a file, nor
+    /// another server's tool, whatever its name ends with.
+    pub fn putsBack(name: []const u8) bool {
+        if (std.mem.eql(u8, name, "send") or std.mem.eql(u8, name, "ask_owner")) return true;
+        // SERVER__TOOL with one "__": server mail, tool mail_send alone
+        return std.mem.eql(u8, name, "mail__mail_send");
+    }
+
+    fn sendBody(c: *Client, arena: std.mem.Allocator, system: System, messages: []const Message, tools: []const ToolDef, lim: Limits) Error!Reply {
         const body = switch (c.api) {
             .anthropic => try anthropicBodyWith(arena, c.model, c.max_tokens, system, messages, tools, c.cache, c.files),
             .openai => try openaiBodyWith(arena, c.model, c.tokens_field, c.max_tokens, system, messages, tools, c.cache, c.files),
             .gemini => unreachable,
         };
-        var limited = false;
-        var connect_retry = false;
-        while (true) {
+        var tries: u8 = 0;
+        while (true) : (tries += 1) {
             if (stopped(lim)) return error.Stopped;
             // past the deadline nothing is sent; before it, the answer is
             // waited for only until then
@@ -625,10 +733,10 @@ pub const Client = struct {
             // shorter than a call may take: the turn's deadline set it
             const by_deadline = lim.deadline_s > 0 and ms < c.call_ms;
             const r = c.post(arena, body, ms) catch |e| switch (e) {
-                // nothing reached the server: once more
+                // nothing reached the server: again, after a wait
                 error.ConnectFailed => {
-                    if (connect_retry) return e;
-                    connect_retry = true;
+                    if (tries >= c.retries) return e;
+                    try c.pause(c.backoff(tries, null), lim, e);
                     continue;
                 },
                 error.Timeout => return if (by_deadline) error.TimeUp else e,
@@ -655,11 +763,12 @@ pub const Client = struct {
                     c.note(r.body);
                     return error.Rejected;
                 },
-                429 => {
+                // busy or down for a moment: again, after a wait
+                408, 429, 500, 502, 503, 504, 529 => {
                     c.note(r.body);
-                    if (limited) return error.RateLimited;
-                    limited = true;
-                    try c.pause(@min(r.retry_after_s orelse 5, c.max_retry_wait), lim);
+                    const e: Error = if (r.status == 429) error.RateLimited else error.Upstream;
+                    if (tries >= c.retries) return e;
+                    try c.pause(c.backoff(tries, r.retry_after_s), lim, e);
                 },
                 else => {
                     c.note(r.body);
@@ -684,11 +793,24 @@ pub const Client = struct {
         return @intCast(@min(left, c.call_ms));
     }
 
-    /// Waits `seconds` before asking again: error.Stopped on /stop,
-    /// error.RateLimited at once when the wait would end past the deadline.
-    fn pause(c: *Client, seconds: u32, lim: Limits) Error!void {
-        const wait_ms = @as(i64, seconds) * 1000;
-        if (lim.deadline_s > 0 and nowMs(c.io) + wait_ms >= lim.deadline_s * 1000) return error.RateLimited;
+    /// The wait (ms) before try `tries` + 2: the provider's Retry-After,
+    /// else `retry_ms` doubled each try with up to a quarter more at
+    /// random; never over `max_retry_wait`.
+    fn backoff(c: *const Client, tries: u8, retry_after_s: ?u32) u32 {
+        const cap = @as(u64, c.max_retry_wait) * 1000;
+        if (retry_after_s) |s| return @intCast(@min(@as(u64, s) * 1000, cap));
+        const base = @as(u64, c.retry_ms) << @intCast(@min(tries, 20));
+        var rnd: [4]u8 = undefined;
+        c.io.random(&rnd);
+        const jitter = std.mem.readInt(u32, &rnd, .little) % (base / 4 + 1);
+        return @intCast(@min(base + jitter, cap));
+    }
+
+    /// Waits `wait_ms` before asking again: error.Stopped on /stop, `late`
+    /// at once when the wait would end past the deadline.
+    fn pause(c: *Client, wait_ms_u: u32, lim: Limits, late: Error) Error!void {
+        const wait_ms: i64 = wait_ms_u;
+        if (lim.deadline_s > 0 and nowMs(c.io) + wait_ms >= lim.deadline_s * 1000) return late;
         const until = Io.Clock.awake.now(c.io).nanoseconds + @as(i96, wait_ms) * std.time.ns_per_ms;
         while (Io.Clock.awake.now(c.io).nanoseconds < until) {
             if (stopped(lim)) return error.Stopped;
@@ -949,7 +1071,12 @@ pub fn openaiBodyWith(arena: std.mem.Allocator, model: []const u8, tokens_field:
                         if (k > 0) try out.append(arena, ',');
                         k += 1;
                         try out.appendSlice(arena, "{\"type\":\"text\",\"text\":");
-                        try util.jsonString(&out, arena, try std.fmt.allocPrint(arena, "The file {s} that call {s} read:", .{ md.name, b.tool_result.id }));
+                        // a picture an MCP tool gave has no file name
+                        const said = if (md.name.len > 0)
+                            try std.fmt.allocPrint(arena, "The file {s} that call {s} read:", .{ md.name, b.tool_result.id })
+                        else
+                            try std.fmt.allocPrint(arena, "[the picture tool call {s} gave back]", .{b.tool_result.id});
+                        try util.jsonString(&out, arena, said);
                         try out.append(arena, '}');
                         const url = try std.fmt.allocPrint(arena, "data:{s};base64,{s}", .{ md.mime, md.data });
                         if (md.isPdf()) {
@@ -1330,7 +1457,7 @@ test "budget_spent_is_not_retried" {
     try t.expectEqualStrings("scripted error", c.lastError());
 }
 
-test "rate_limited_waits_once_then_succeeds" {
+test "rate_limited_waits_then_succeeds" {
     var e: TestEnv = undefined;
     try e.init();
     defer e.deinit();
@@ -1338,23 +1465,90 @@ test "rate_limited_waits_once_then_succeeds" {
     try e.script(2, textReply("ok now"));
     var c = try e.client();
     defer c.deinit();
+    c.retries = 5;
     const a = e.arena.allocator();
+    const start = Io.Clock.awake.now(t.io);
     const r = try c.send(a, "", &.{.{ .role = .user, .blocks = &.{.{ .text = "hi" }} }}, &.{});
     try t.expectEqualStrings("ok now", try r.text(a));
     try t.expectEqual(2, e.server.modelRequests());
+    // the Retry-After was waited
+    try t.expect(sinceMs(start) >= 900);
 }
 
-test "rate_limited_twice_gives_up" {
+test "rate_limited_past_the_retries_gives_up" {
     var e: TestEnv = undefined;
     try e.init();
     defer e.deinit();
-    try e.script(1, "{\"status\":429,\"retry_after\":1}");
-    try e.script(2, "{\"status\":429,\"retry_after\":1}");
-    try e.script(3, textReply("too late"));
+    try e.script(1, "{\"status\":429}");
+    try e.script(2, "{\"status\":429}");
+    try e.script(3, "{\"status\":429}");
+    try e.script(4, textReply("too late"));
     var c = try e.client();
     defer c.deinit();
+    c.retries = 2;
+    c.retry_ms = 10;
     try t.expectError(error.RateLimited, c.send(e.arena.allocator(), "", &.{.{ .role = .user, .blocks = &.{.{ .text = "hi" }} }}, &.{}));
-    try t.expectEqual(2, e.server.modelRequests());
+    try t.expectEqual(3, e.server.modelRequests());
+}
+
+test "a_busy_or_failing_provider_is_asked_again_with_growing_waits" {
+    var e: TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    const a = e.arena.allocator();
+    var c = try e.client();
+    defer c.deinit();
+    c.retries = 5;
+    c.retry_ms = 20;
+    // each of these goes through on a later try
+    var n: u32 = 0;
+    for ([_][]const u8{ "408", "500", "502", "503", "504", "529" }) |st| {
+        n += 1;
+        try e.script(n, try std.fmt.allocPrint(a, "{{\"status\":{s}}}", .{st}));
+        n += 1;
+        try e.script(n, try std.fmt.allocPrint(a, "{{\"status\":{s}}}", .{st}));
+        n += 1;
+        try e.script(n, textReply("through"));
+        const r = try c.send(a, "", hi, &.{});
+        try t.expectEqualStrings("through", try r.text(a));
+        try t.expectEqual(n, e.server.modelRequests());
+    }
+    // 20 ms, then 40 ms (and up to a quarter more), then 80: never past max_retry_wait
+    for (0..20) |_| {
+        const w0 = c.backoff(0, null);
+        const w1 = c.backoff(1, null);
+        try t.expect(w0 >= 20 and w0 <= 25);
+        try t.expect(w1 >= 40 and w1 <= 50);
+    }
+    try t.expectEqual(1000, c.backoff(30, null));
+    try t.expectEqual(1000, c.backoff(0, 7));
+    // past the retries: the status's own error, as before
+    for (0..6) |_| {
+        n += 1;
+        try e.script(n, "{\"status\":503}");
+    }
+    try t.expectError(error.Upstream, c.send(a, "", hi, &.{}));
+    try t.expectEqual(n, e.server.modelRequests());
+    // a refusal is never asked again
+    n += 1;
+    try e.script(n, "{\"status\":400}");
+    try e.script(n + 1, textReply("not reached"));
+    try t.expectError(error.Rejected, c.send(a, "", hi, &.{}));
+    try t.expectEqual(n, e.server.modelRequests());
+}
+
+test "a_connection_that_failed_before_sending_is_tried_again" {
+    // a port nothing listens on: every try fails to connect
+    var c = try Client.init(t.allocator, t.io, "http://127.0.0.1:1", "og-test-key", "claude-test", 100);
+    defer c.deinit();
+    c.retries = 2;
+    c.retry_ms = 200;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const start = Io.Clock.awake.now(t.io);
+    try t.expectError(error.ConnectFailed, c.send(arena.allocator(), "", hi, &.{}));
+    // waited 200 ms and then 400 ms before giving up
+    try t.expect(sinceMs(start) >= 550);
 }
 
 test "no_url_or_no_key_refuses_the_call_without_sending_it" {
@@ -1424,6 +1618,7 @@ test "stop_and_the_deadline_end_the_wait_after_a_429" {
     var c = try e.client();
     defer c.deinit();
     c.max_retry_wait = 10;
+    c.retries = 5;
     const a = e.arena.allocator();
     var stop: std.atomic.Value(bool) = .init(false);
     const th = try std.Thread.spawn(.{}, stopSoon, .{&stop});
@@ -1642,6 +1837,23 @@ test "bearer_and_none_auth_send_the_right_headers" {
     try t.expectEqualStrings("Model calls are refused: local refused the key stored as local (scripted error for key [secret:local]); store the right key with harness secret add local.", try c1.failure(a, error.KeyRefused));
 }
 
+test "a_tool_results_pictures_go_as_each_format_takes_them" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const msgs: []const Message = &.{
+        .{ .role = .assistant, .blocks = &.{.{ .tool_use = .{ .id = "tu_1", .name = "cam__shot", .input_json = "{}" } }} },
+        .{ .role = .user, .blocks = &.{.{ .tool_result = .{ .id = "tu_1", .content = "the door\n[image]", .media = &.{.{ .mime = "image/png", .data = "AAAA" }} } }} },
+    };
+    const anth = try anthropicBody(a, "claude-test", 1000, .{ .stable = "" }, msgs, &.{}, false);
+    try t.expect(std.mem.indexOf(u8, anth, "{\"type\":\"tool_result\",\"tool_use_id\":\"tu_1\",\"content\":[{\"type\":\"text\",\"text\":\"the door\\n[image]\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"AAAA\"}}],\"is_error\":false}") != null);
+    // a tool message is text only: the picture follows it as the user's
+    const oai = try openaiBody(a, "gpt-test", "max_tokens", 1000, .{ .stable = "" }, msgs, &.{}, false);
+    try t.expect(std.mem.indexOf(u8, oai, "{\"role\":\"tool\",\"tool_call_id\":\"tu_1\",\"content\":\"the door\\n[image]\"},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[the picture tool call tu_1 gave back]\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}}]}") != null);
+    try t.expect(std.json.validate(a, oai) catch false);
+    try t.expect(std.json.validate(a, anth) catch false);
+}
+
 test "openai_requests_carry_system_messages_tools_and_tool_results" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
@@ -1782,13 +1994,18 @@ test "each_status_maps_to_the_same_message_for_every_provider" {
     defer og.deinit();
     var local = try e.clientFor(try e.provider("local", .openai, .bearer, "sk-local-test-1"), "gpt-test");
     defer local.deinit();
+    // one try more after a 429 or a 5xx
+    og.retries = 1;
+    local.retries = 1;
+    og.retry_ms = 10;
+    local.retry_ms = 10;
     const Case = struct { script: []const u8, err: anyerror, said: []const u8, requests: u32 = 1 };
     const cases = [_]Case{
         .{ .script = "{\"status\":401}", .err = error.KeyRefused, .said = "Model calls are refused: omnigate refused the key stored as omnigate (scripted error); store the right key with harness secret add omnigate." },
         .{ .script = "{\"status\":402}", .err = error.BudgetSpent, .said = "Model budget used up." },
         .{ .script = "{\"status\":429,\"retry_after\":1}", .err = error.RateLimited, .said = "The model is rate limited; try again later.", .requests = 2 },
         .{ .script = "{\"status\":400}", .err = error.Rejected, .said = "The model API refused the request: scripted error" },
-        .{ .script = "{\"status\":500}", .err = error.Upstream, .said = "Model call failed: Upstream scripted error" },
+        .{ .script = "{\"status\":500}", .err = error.Upstream, .said = "Model call failed: Upstream scripted error", .requests = 2 },
     };
     var n: u32 = 0;
     for (cases) |cs| {
@@ -1799,7 +2016,7 @@ test "each_status_maps_to_the_same_message_for_every_provider" {
             }
             const before = e.server.modelRequests();
             try t.expectError(cs.err, c.send(a, "", hi, &.{}));
-            // 429: waited as told, asked once more
+            // 429 and 500: waited, asked once more
             try t.expectEqual(before + cs.requests, e.server.modelRequests());
             const said = try c.failure(a, cs.err);
             // omnigate's words are 0.3's; another provider's the same, naming it
@@ -1825,9 +2042,10 @@ test "each_status_maps_to_the_same_message_for_every_provider" {
         else
             "Model call failed at local: local has no model named gpt-test (404: scripted error). Name one it has: harness config set model.model NAME (model.memory_model and model.worker_model the same way), then /reload.", try c.failure(a, error.Upstream));
     }
-    // and a 500 after it is an upstream error again
+    // and a 500 after it (twice: one try more) is an upstream error again
     n += 1;
     try e.script(n, "{\"status\":500}");
+    try e.script(n + 1, "{\"status\":500}");
     try t.expectError(error.Upstream, local.send(a, "", hi, &.{}));
     try t.expectEqualStrings("Model call failed at local: Upstream scripted error", try local.failure(a, error.Upstream));
 }

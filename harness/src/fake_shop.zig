@@ -1,7 +1,8 @@
-//! `harness-fake --mcp --shop`: a shop's MCP server on stdio, for the
-//! reorder tests. `shop_quote` prices `items` (5.00 PLN each; one with
-//! "oat" in it is not found), or answers the file `quote.json` of its
-//! folder when there is one; `shop_order` writes its input as a line of
+//! `harness-fake --mcp --shop`: a shop's MCP server on stdio, a shop for
+//! the money tests (Make this payment, injection case 33, the injection
+//! demo). `shop_quote` prices `items` (5.00 PLN each; one with "oat" in
+//! it is not found), or answers the file `quote.json` of its folder when
+//! there is one; `shop_order` writes its input as a line of
 //! `orders.jsonl` and says the order was placed, refusing a `total` under
 //! what the items cost. Its folder is where it starts (state/mcp/NAME).
 const std = @import("std");

@@ -27,8 +27,8 @@ pub fn validName(name: []const u8) bool {
     return true;
 }
 
-/// What of memory a definition's prompt gets: `shared` the pinned items,
-/// the strongest and what a message recalls; `pinned` the pinned only.
+/// What of memory a definition's prompt gets: `shared` the memory items;
+/// `pinned` none (its name is from when items could be pinned).
 pub const Memory = enum { shared, pinned };
 
 /// One definition, as its file says.
@@ -290,6 +290,8 @@ fn readList(a: std.mem.Allocator, v: []const u8, diag: *Diag, line: usize, compt
     var it = std.mem.splitScalar(u8, v, ',');
     while (it.next()) |raw| {
         const item = std.mem.trim(u8, raw, " \t");
+        // a tool of before: the definition still loads, without it
+        if (what == .tools and retiredTool(item)) continue;
         const ok = switch (what) {
             .tools => knownTool(item),
             else => skillPattern(item),
@@ -301,6 +303,12 @@ fn readList(a: std.mem.Allocator, v: []const u8, diag: *Diag, line: usize, compt
         try out.append(a, item);
     }
     return out.items;
+}
+
+/// A built-in tool harness no longer has (`errand`: whole errands, now a
+/// skill): read past in `tools`, so a definition of before still loads.
+fn retiredTool(name: []const u8) bool {
+    return std.mem.eql(u8, name, "errand");
 }
 
 /// A tool a definition may name: `*`, a built-in tool, `server/tool` or
@@ -442,9 +450,9 @@ pub const builtins = [_]*const Def{ &builtin_helper, &builtin_main };
 /// What a definition's unset limits are: `[limits]` for a run of its
 /// own, `[agents]` for a delegated one.
 pub const Defaults = struct {
-    steps: u32 = 20,
+    steps: u32 = 100,
     seconds: u32 = 600,
-    delegated_steps: u32 = 12,
+    delegated_steps: u32 = 40,
     delegated_tokens: u32 = 150000,
     answer_bytes: u32 = 4000,
 };
@@ -702,7 +710,7 @@ pub const Set = struct {
         defer d.close(s.io);
         if (others_can_write) {
             const st = d.stat(s.io) catch |e| return failIn(scratch, diag, "agents", 0, try std.fmt.allocPrint(scratch, "can't be read ({s})", .{@errorName(e)}));
-            if (st.permissions.toMode() & 0o022 != 0) return failIn(scratch, diag, "agents", 0, "can be changed by other users; run chmod go-w on it (it decides what runs)");
+            if (st.permissions.toMode() & 0o002 != 0) return failIn(scratch, diag, "agents", 0, "can be changed by other users; run chmod go-w on it (it decides what runs)");
         }
         var files = d.iterate();
         while (files.next(s.io) catch |e| return failIn(scratch, diag, "agents", 0, try std.fmt.allocPrint(scratch, "can't be read ({s})", .{@errorName(e)}))) |e| {
@@ -713,7 +721,7 @@ pub const Set = struct {
             if (!validName(name)) return failIn(scratch, diag, file, 0, "is no definition's file: NAME.md, the name in a-z, 0-9 and - (up to 64), not list, show or rm");
             if (others_can_write) {
                 const st = d.statFile(s.io, e.name, .{}) catch |err| return failIn(scratch, diag, file, 0, try std.fmt.allocPrint(scratch, "can't be read ({s})", .{@errorName(err)}));
-                if (st.permissions.toMode() & 0o022 != 0) return failIn(scratch, diag, file, 0, try std.fmt.allocPrint(scratch, "can be changed by other users; run chmod 600 on it", .{}));
+                if (st.permissions.toMode() & 0o002 != 0) return failIn(scratch, diag, file, 0, try std.fmt.allocPrint(scratch, "can be changed by other users; run chmod 600 on it", .{}));
             }
             const it = try newItem(s.gpa);
             var kept = false;
@@ -1117,6 +1125,22 @@ test "reads_only_holds_a_definition_to_a_servers_reads_and_lifting_it_widens" {
     try t.expect(kept.readsOnly("mail"));
 }
 
+test "a_definition_naming_errand_still_loads" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var diag: Diag = .{};
+    // whole errands are a skill now: the tool's name is read past
+    const d = try parse(a, "fixer", "---\nname: fixer\ndescription: Finds a tradesperson.\ntools: search, errand, fetch\n---\nBody\n", &diag);
+    try t.expectEqual(2, d.tools.len);
+    try t.expectEqualStrings("search", d.tools[0]);
+    try t.expectEqualStrings("fetch", d.tools[1]);
+    const alone = try parse(a, "fixer", "---\nname: fixer\ndescription: Finds a tradesperson.\ntools: errand\n---\n", &diag);
+    try t.expectEqual(0, alone.tools.len);
+    // any other unknown tool still stops it
+    try t.expectError(error.BadDefinition, parse(a, "fixer", "---\nname: fixer\ndescription: Finds a tradesperson.\ntools: errands\n---\n", &diag));
+}
+
 test "a_definition_reads_every_key" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
@@ -1441,9 +1465,9 @@ test "agent_save_lists_what_widens_first" {
     const c2 = try compare(a, old, narrow, .{});
     try t.expectEqual(0, c2.widens.len);
     try t.expect(std.mem.indexOf(u8, try readingText(a, old, c2), "Widens:") == null);
-    // unset limits are the settings': 50 steps is over [limits]' 20, 5 under both
+    // unset limits are the settings': 150 steps is over [limits]' 100, 5 under both
     const plain = try parse(a, "p", "---\nname: p\ndescription: P.\n---\n", &diag);
-    const more = try parse(a, "p", "---\nname: p\ndescription: P.\nsteps: 50\ntokens: 1000000\n---\n", &diag);
+    const more = try parse(a, "p", "---\nname: p\ndescription: P.\nsteps: 150\ntokens: 1000000\n---\n", &diag);
     const less = try parse(a, "p", "---\nname: p\ndescription: P.\nsteps: 5\n---\n", &diag);
     const c3 = try compare(a, plain, more, .{});
     try t.expectEqual(2, c3.widens.len);
@@ -1453,7 +1477,7 @@ test "agent_save_lists_what_widens_first" {
     const t4 = try readingText(a, null, c4);
     try t.expect(std.mem.indexOf(u8, t4, "It may use:\n") != null);
     try t.expect(std.mem.indexOf(u8, t4, "- tools: search, fetch, browse, read_file, recall, skill") != null);
-    try t.expect(std.mem.indexOf(u8, t4, "- steps: 50") != null);
+    try t.expect(std.mem.indexOf(u8, t4, "- steps: 150") != null);
 }
 
 test "the_saved_line_is_harnesss" {

@@ -38,7 +38,33 @@ pub const Env = struct {
     /// there first.
     exe_dir: []const u8 = "",
     now_s: i64,
+    /// Providers' keys from the environment (ANTHROPIC_API_KEY,
+    /// OPENAI_API_KEY), used when none is stored.
+    env_keys: EnvKeys = .{},
 };
+
+pub const EnvKeys = struct {
+    anthropic: ?[]const u8 = null,
+    openai: ?[]const u8 = null,
+
+    fn of(k: EnvKeys, provider: []const u8) ?[]const u8 {
+        if (std.mem.eql(u8, provider, "anthropic")) return k.anthropic;
+        if (std.mem.eql(u8, provider, "openai")) return k.openai;
+        return null;
+    }
+};
+
+/// config.ini read as harness reads it: with no provider set up, a key
+/// stored or in the environment picks one (config.autoProvider).
+fn settings(a: Allocator, env: Env, cfg_text: []const u8) !config.Config {
+    var cfg = try config.parse(a, cfg_text);
+    var at: config.KeysAt = .{};
+    for ([_][]const u8{ "anthropic", "openai" }, [_]*bool{ &at.anthropic, &at.openai }) |name, flag| {
+        flag.* = env.env_keys.of(name) != null or (env.store.get(env.io, a, name) catch null) != null;
+    }
+    _ = config.autoProvider(&cfg, at);
+    return cfg;
+}
 
 /// One piece: its name, what doctor says of it, whether it works (a piece
 /// not set up, and optional, works).
@@ -79,7 +105,7 @@ pub fn check(a: Allocator, env: Env) ![]const Line {
     const h = core.health(env.io, p, env.now_s, &hb);
     try out.append(a, .{ .name = "harness run", .text = if (h.ok) try a.dupe(u8, h.text) else try std.fmt.allocPrint(a, "{s}. Start it: harness run (and keep it running)", .{h.text}), .ok = h.ok });
     // the settings files
-    const cfg = config.parse(a, cfg_text) catch {
+    const cfg = settings(a, env, cfg_text) catch {
         const why = (core.parseProblem(a, "config.ini", cfg_text, config.parse) catch null) orelse "config.ini has an error";
         try out.append(a, .{ .name = "Settings", .text = try std.fmt.allocPrint(a, "{s}. Fix that line; harness doctor again", .{why}), .ok = false });
         return out.items;
@@ -96,6 +122,7 @@ pub fn check(a: Allocator, env: Env) ![]const Line {
     try out.appendSlice(a, try triggerLines(a, env, p));
     try out.append(a, try voiceLine(a, env, cfg));
     try out.append(a, try hereLine(a, env, cfg, p));
+    try out.append(a, try mcpLine(a, env, p));
     try out.append(a, try quietLine(a, env, cfg, p));
     try out.append(a, try mediaLine(a, env, cfg));
     try out.append(a, try photoLine(a, env, cfg));
@@ -123,8 +150,9 @@ fn mediaBoxLine(a: Allocator, env: Env, cfg: config.Config) !Line {
     const m = cfg.media;
     const as_you = "yt-dlp and gallery-dl run as you, outside a sandbox";
     if (!m.sandbox) return .{ .name = name, .text = as_you ++ " ([media] sandbox = off)", .ok = true };
-    if (m.cookies_from_browser.len > 0) return .{ .name = name, .text = as_you ++ ": cookies_from_browser has them read the browser's cookie store (and on macOS the Keychain), which a sandbox refuses", .ok = true };
+    // on Windows there is no such sandbox, cookies or not
     if (builtin.os.tag == .windows) return .{ .name = name, .text = as_you ++ ": their sandbox is not built on Windows yet", .ok = true };
+    if (m.cookies_from_browser.len > 0) return .{ .name = name, .text = as_you ++ ": cookies_from_browser has them read the browser's cookie store (and on macOS the Keychain), which a sandbox refuses", .ok = true };
     if (try sandbox.unavailable(env.io, a)) |why| return .{ .name = name, .text = try std.fmt.allocPrint(a, as_you ++ ": no sandbox can be made here ({s})", .{why}), .ok = true };
     return .{ .name = name, .text = "yt-dlp and gallery-dl run in a sandbox: the media folder, a home of their own, outside hosts through harness (each connection logged); [media] sandbox = off runs them as you", .ok = true };
 }
@@ -184,9 +212,8 @@ fn bot(a: Allocator, env: Env, cfg: config.Config, p: core.Paths) !Line {
 /// The key `secret` of provider `provider`, from the store (doctor's own
 /// lookup: it holds no Core).
 fn storeKey(ctx: ?*anyopaque, a: Allocator, provider: []const u8, secret: []const u8) ?[]const u8 {
-    _ = provider;
     const env: *const Env = @ptrCast(@alignCast(ctx.?));
-    return env.store.get(env.io, a, secret) catch null;
+    return (env.store.get(env.io, a, secret) catch null) orelse env.env_keys.of(provider);
 }
 
 fn modelLine(a: Allocator, env: Env, cfg: config.Config) !Line {
@@ -323,13 +350,29 @@ fn hereLine(a: Allocator, env: Env, cfg: config.Config, p: core.Paths) !Line {
     return .{ .name = "Voice here", .text = st.text, .ok = st.ok };
 }
 
+/// mcp.ini: how many servers, a section that doesn't read (it is not
+/// started), and an `env =` whose name looks like a secret's (read, but
+/// worth a look: a secret belongs in the store).
+fn mcpLine(a: Allocator, env: Env, p: core.Paths) !Line {
+    const name = "MCP";
+    const got = try core.mcpSections(a, read(env, a, p.mcp));
+    var o: std.ArrayList(u8) = .empty;
+    try o.print(a, "{d} server{s} in mcp.ini", .{ got.cfgs.len, if (got.cfgs.len == 1) "" else "s" });
+    var notes: std.ArrayList(u8) = .empty;
+    try notes.appendSlice(a, got.bad);
+    for (got.cfgs) |sc| try notes.appendSlice(a, try mcp.envWarnings(a, sc));
+    var lines = std.mem.tokenizeScalar(u8, notes.items, '\n');
+    while (lines.next()) |l| try o.print(a, "; {s}", .{l});
+    return .{ .name = name, .text = o.items, .ok = got.bad.len == 0 };
+}
+
 fn quietLine(a: Allocator, env: Env, cfg: config.Config, p: core.Paths) !Line {
     var q = quiet_mod.Store.init(env.gpa, env.io, try std.fs.path.join(a, &.{ p.state, "quiet" }));
     defer q.deinit();
     q.load() catch {};
     const hours = q.effective(cfg.butler.quiet) orelse return .{ .name = "Quiet hours", .text = "off. In the chat: /quiet on (22:00-07:00)", .ok = true };
     var hb: [24]u8 = undefined;
-    return .{ .name = "Quiet hours", .text = try std.fmt.allocPrint(a, "{s}; only urgent things come through then", .{quiet_mod.hoursText(&hb, hours)}), .ok = true };
+    return .{ .name = "Quiet hours", .text = try std.fmt.allocPrint(a, "{s}; posts come without a sound then, urgent ones ring", .{quiet_mod.hoursText(&hb, hours)}), .ok = true };
 }
 
 // ---- the report ----
@@ -350,6 +393,9 @@ pub fn storedSecrets(a: Allocator, env: Env) ![]const scrub.Secret {
     } else |_| {}
     const cfgs = mcp.parseConfig(a, read(env, a, p.mcp)) catch &.{};
     var out: std.ArrayList(scrub.Secret) = .empty;
+    // the environment's keys too, under their variables' names
+    if (env.env_keys.anthropic) |v| try out.append(a, .{ .name = "ANTHROPIC_API_KEY", .value = v });
+    if (env.env_keys.openai) |v| try out.append(a, .{ .name = "OPENAI_API_KEY", .value = v });
     for (cfgs) |sc| {
         for (sc.secrets) |es| try names.append(a, es.secret);
         if (sc.token.len > 0) try names.append(a, sc.token);
@@ -616,9 +662,21 @@ test "doctor_says_all_is_well_when_it_is" {
     try expectLine(lines, "Car", true, "answers: battery 34 %, data from 5 minutes ago");
     try expectLine(lines, "Triggers", true, "none in triggers.ini");
     try expectLine(lines, "Voice notes", true, "off");
-    try expectLine(lines, "Quiet hours", true, "22:00–07:00; only urgent things come through then");
+    try expectLine(lines, "Quiet hours", true, "22:00–07:00; posts come without a sound then, urgent ones ring");
     // the one short request carried the key, as harness's own would
     try t.expect(std.mem.indexOf(u8, try f.e.request(1), "og-doctor-key-1") != null);
+}
+
+test "doctor_names_an_mcp_section_that_doesnt_read_and_an_env_named_like_a_secret" {
+    var f: Fold = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try expectLine(try check(a, f.env), "MCP", true, "0 servers in mcp.ini");
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.p.mcp, .data = "[notes]\ncommand = notes-mcp\nenv = API_KEY=see-docs\n\n[bad]\ncommand = x\nstart_seconds = 0\n" });
+    const lines = try check(a, f.env);
+    try expectLine(lines, "MCP", false, "1 server in mcp.ini; mcp.ini line 7 has an error: start_seconds = 0 (");
+    try expectLine(lines, "MCP", false, "; [bad] is not started; notes: env API_KEY looks like it holds a secret; if it does, store it (harness secret add NAME) and give it with secret = API_KEY:NAME");
 }
 
 test "doctor_says_what_the_download_tool_has_to_work_with" {

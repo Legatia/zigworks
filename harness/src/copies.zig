@@ -37,7 +37,20 @@ pub const Error = error{ TooLarge, OutOfMemory };
 
 const Kind = enum { file, link };
 
-const Found = struct { rel: []const u8, kind: Kind, size: u64 = 0, mtime: i128 = 0, perms: Io.File.Permissions = undefined, target: []const u8 = "" };
+const Found = struct {
+    rel: []const u8,
+    kind: Kind,
+    size: u64 = 0,
+    mtime: i128 = 0,
+    /// When its metadata last changed (no program sets it: `touch -r`
+    /// can't hide a rewrite), and which file it is.
+    ctime: i128 = 0,
+    inode: Io.File.INode = 0,
+    perms: Io.File.Permissions = undefined,
+    target: []const u8 = "",
+    /// Its content's hash, for a file `look` hashes (`hashedByLook`).
+    sha: ?Sha = null,
+};
 
 fn skipped(skip: []const []const u8, rel: []const u8, base: []const u8) bool {
     for (skip) |p| if (rules.glob(p, base) or rules.glob(p, rel)) return true;
@@ -53,6 +66,18 @@ fn slashes(arena: std.mem.Allocator, p: []const u8) ![]const u8 {
 
 /// The files and links under `root` (`/` between parts), and its folders.
 fn walk(io: Io, arena: std.mem.Allocator, root_path: []const u8, skip: []const []const u8, dirs: ?*std.ArrayList([]const u8)) ![]Found {
+    return walkAtMost(io, arena, root_path, skip, dirs, std.math.maxInt(usize), .{});
+}
+
+/// Folders a walk does not enter, by name at any depth, and where the
+/// paths of those it met go.
+const SkipDirs = struct {
+    names: []const []const u8 = &.{},
+    met: ?*std.ArrayList([]const u8) = null,
+};
+
+/// `walk`, stopping with error.TooMany past `max` files and links.
+fn walkAtMost(io: Io, arena: std.mem.Allocator, root_path: []const u8, skip: []const []const u8, dirs: ?*std.ArrayList([]const u8), max: usize, skip_dirs: SkipDirs) ![]Found {
     var out: std.ArrayList(Found) = .empty;
     var root = try Io.Dir.cwd().openDir(io, root_path, .{ .iterate = true });
     defer root.close(io);
@@ -69,15 +94,196 @@ fn walk(io: Io, arena: std.mem.Allocator, root_path: []const u8, skip: []const [
         const st = entry.dir.statFile(io, entry.basename, .{ .follow_symlinks = false }) catch continue;
         switch (st.kind) {
             .directory => {
-                if (dirs) |d| try d.append(arena, rel);
-                w.enter(io, entry) catch {};
+                const left_out = for (skip_dirs.names) |n| {
+                    if (std.mem.eql(u8, n, entry.basename)) break true;
+                } else false;
+                if (left_out) {
+                    if (skip_dirs.met) |m| try m.append(arena, rel);
+                } else {
+                    if (dirs) |d| try d.append(arena, rel);
+                    w.enter(io, entry) catch {};
+                }
             },
-            .file => try out.append(arena, .{ .rel = rel, .kind = .file, .size = st.size, .mtime = st.mtime.nanoseconds, .perms = st.permissions }),
+            .file => try out.append(arena, .{ .rel = rel, .kind = .file, .size = st.size, .mtime = st.mtime.nanoseconds, .ctime = st.ctime.nanoseconds, .inode = st.inode, .perms = st.permissions }),
             .sym_link => {
                 const n = entry.dir.readLink(io, entry.basename, &buf) catch continue;
                 try out.append(arena, .{ .rel = rel, .kind = .link, .target = try arena.dupe(u8, buf[0..n]) });
             },
             else => {},
+        }
+        if (out.items.len > max) return error.TooMany;
+    }
+    return out.items;
+}
+
+/// What the workspace holds now, to compare with `differ`: each file's
+/// size, times and inode (and the content's hash of the files programs
+/// read as settings), each link's target. error.TooMany past `max` of
+/// them, also with `generated` folders left out.
+pub const Look = struct {
+    found: []const Found,
+    /// The `generated` folders left out (past `max` files with them):
+    /// what is under them is not compared, and counts as changed.
+    skipped: []const []const u8 = &.{},
+
+    /// The same look, in `arena`.
+    pub fn clone(l: Look, arena: std.mem.Allocator) !Look {
+        const found = try arena.alloc(Found, l.found.len);
+        for (l.found, found) |x, *y| {
+            y.* = x;
+            y.rel = try arena.dupe(u8, x.rel);
+            y.target = try arena.dupe(u8, x.target);
+        }
+        const left = try arena.alloc([]const u8, l.skipped.len);
+        for (l.skipped, left) |x, *y| y.* = try arena.dupe(u8, x);
+        return .{ .found = found, .skipped = left };
+    }
+};
+
+/// Folders that tools fill with what they make or fetch: past `max` files
+/// a look leaves them out (and counts them as changed).
+pub const generated = [_][]const u8{ "node_modules", ".zig-cache", "zig-out", "target", ".venv", "__pycache__", "dist", "build" };
+
+/// What `differ` names a left-out folder by: under it, anything may have
+/// changed.
+pub fn notCompared(arena: std.mem.Allocator, folder: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(arena, "{s}/*" ++ not_compared_suffix, .{folder});
+}
+
+/// How a folder a look left out is named (`build/* (not compared: too
+/// many files)`).
+pub const not_compared_suffix = " (not compared: too many files)";
+
+/// Names of files programs read as their build's or repository's settings
+/// (a dot name is one too; see `hashedByLook`).
+const settings_names = [_][]const u8{ "Makefile", "makefile", "GNUmakefile", "package.json", "Cargo.toml", "build.zig", "build.zig.zon", "CMakeLists.txt", "configure", "setup.py", "setup.cfg", "pyproject.toml", "tox.ini", "noxfile.py", "conftest.py", "Rakefile", "Gemfile", "Justfile", "justfile", "go.mod", "build.gradle", "settings.gradle", "pom.xml", "meson.build", "Taskfile.yml", "deno.json", "config", "HEAD" };
+
+/// Whether programs read `rel` (a path inside the workspace) as settings:
+/// a part starting with "." (`.git/config`, `.envrc`), a build's or a
+/// repository's settings by name (`Makefile`, `package.json`, `config`,
+/// `HEAD`, `packed-refs`, `*.mk`), a bare repository's `objects/info/alternates`
+/// or `info/attributes`, or a file in a `hooks` folder; anywhere in the
+/// tree (`sub/config` of a bare repository in `sub`). Names are compared
+/// in any case: macOS and Windows find `HEAD` by `Head`.
+pub fn readAsSettings(rel: []const u8) bool {
+    if (dotName(rel)) return true;
+    var parts = std.mem.tokenizeAny(u8, rel, "/\\");
+    var prev2: []const u8 = "";
+    var prev: []const u8 = "";
+    var last: []const u8 = "";
+    var n: usize = 0;
+    while (parts.next()) |p| {
+        // a file under a hooks folder (not the folder's own name alone)
+        if (n > 0 and std.ascii.eqlIgnoreCase(last, "hooks")) return true;
+        prev2 = prev;
+        prev = last;
+        last = p;
+        n += 1;
+    }
+    const eq = std.ascii.eqlIgnoreCase;
+    for (settings_names) |s| if (eq(s, last)) return true;
+    if (eq(last, "packed-refs") or std.ascii.endsWithIgnoreCase(last, ".mk")) return true;
+    if (eq(last, "alternates") and eq(prev, "info") and eq(prev2, "objects")) return true;
+    return eq(last, "attributes") and eq(prev, "info");
+}
+
+test "a_bare_repositorys_files_are_read_as_settings_anywhere_in_the_tree" {
+    for ([_][]const u8{ "HEAD", "config", "sub/HEAD", "sub/config", "a/b/packed-refs", "objects/info/alternates", "sub/objects/info/alternates", "info/attributes", "sub/info/attributes", "hooks/pre-commit", "sub/hooks/post-checkout", "sub\\hooks\\fsmonitor", "Makefile", "pkg/conftest.py", "package.json", ".envrc", ".git/config", "a/.npmrc", "Head", "sub/Config", "Hooks/x", "sub/HOOKS/fsmonitor", "MAKEFILE", "Packed-Refs", "Objects/Info/Alternates", "INFO/ATTRIBUTES", "rules.MK" }) |p|
+        std.testing.expect(readAsSettings(p)) catch |e| {
+            std.debug.print("not read as settings: {s}\n", .{p});
+            return e;
+        };
+    for ([_][]const u8{ "notes.txt", "build/out.o", "src/main.zig", "hooks", "objects/ab/cdef", "refs/heads/main", "info/exclude.md", "configs/a.txt", "HEADER.md", "alternates", "info/alternates" }) |p|
+        std.testing.expect(!readAsSettings(p)) catch |e| {
+            std.debug.print("read as settings: {s}\n", .{p});
+            return e;
+        };
+}
+
+/// The most bytes of a file a look hashes, and the most files it hashes.
+const hash_max_bytes = 256 << 10;
+const hash_max_files = 4096;
+
+/// Whether a look hashes `rel` (a file of `size` bytes): what programs
+/// read as settings (`readAsSettings`), but git's objects, named by their
+/// content.
+fn hashedByLook(rel: []const u8, size: u64) bool {
+    if (size > hash_max_bytes) return false;
+    // under .git/objects/ (in any case)
+    var parts = std.mem.tokenizeAny(u8, rel, "/\\");
+    var prev: []const u8 = "";
+    while (parts.next()) |p| {
+        if (std.ascii.eqlIgnoreCase(prev, ".git") and std.ascii.eqlIgnoreCase(p, "objects")) {
+            const next = parts.peek() orelse break;
+            // objects/info/alternates names another store: hashed
+            if (!std.ascii.eqlIgnoreCase(next, "info")) return false;
+        }
+        prev = p;
+    }
+    return readAsSettings(rel);
+}
+
+pub fn look(io: Io, arena: std.mem.Allocator, root: []const u8, max: usize) !Look {
+    var left: std.ArrayList([]const u8) = .empty;
+    const found = walkAtMost(io, arena, root, &.{}, null, max, .{}) catch |e| switch (e) {
+        // too many: again without the folders tools fill
+        error.TooMany => try walkAtMost(io, arena, root, &.{}, null, max, .{ .names = &generated, .met = &left }),
+        else => return e,
+    };
+    std.mem.sort(Found, found, {}, struct {
+        fn less(_: void, x: Found, y: Found) bool {
+            return std.mem.lessThan(u8, x.rel, y.rel);
+        }
+    }.less);
+    var hashed: usize = 0;
+    for (found) |*f| {
+        if (f.kind != .file or hashed >= hash_max_files or !hashedByLook(f.rel, f.size)) continue;
+        f.sha = hashFile(io, try std.fs.path.join(arena, &.{ root, f.rel })) catch null;
+        hashed += 1;
+    }
+    return .{ .found = found, .skipped = left.items };
+}
+
+/// The paths (`/` between parts) added, changed or removed between two
+/// looks at the same folder: a file by its size, times, inode or (when
+/// both looks hashed it) content, a link by its target, one turned into
+/// the other; and each folder either look left out (`notCompared`).
+pub fn differ(arena: std.mem.Allocator, before: Look, after: Look) ![]const []const u8 {
+    return differWith(arena, before, after, true);
+}
+
+/// `differ`; without `left_out`, the folders either look left out are not
+/// named (a look again, whose own command named them already).
+pub fn differWith(arena: std.mem.Allocator, before: Look, after: Look, left_out: bool) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    if (left_out) for ([_][]const []const u8{ before.skipped, after.skipped }) |list| for (list) |folder| {
+        const name = try notCompared(arena, folder);
+        for (out.items) |o| {
+            if (std.mem.eql(u8, o, name)) break;
+        } else try out.append(arena, name);
+    };
+    var i: usize = 0;
+    var j: usize = 0;
+    const b = before.found;
+    const c = after.found;
+    while (i < b.len or j < c.len) {
+        if (j == c.len or (i < b.len and std.mem.lessThan(u8, b[i].rel, c[j].rel))) {
+            try out.append(arena, b[i].rel);
+            i += 1;
+        } else if (i == b.len or std.mem.lessThan(u8, c[j].rel, b[i].rel)) {
+            try out.append(arena, c[j].rel);
+            j += 1;
+        } else {
+            const x = b[i];
+            const y = c[j];
+            const same = x.kind == y.kind and switch (x.kind) {
+                .file => x.size == y.size and x.mtime == y.mtime and x.ctime == y.ctime and x.inode == y.inode and
+                    (x.sha == null or y.sha == null or std.mem.eql(u8, &x.sha.?, &y.sha.?)),
+                .link => std.mem.eql(u8, x.target, y.target),
+            };
+            if (!same) try out.append(arena, y.rel);
+            i += 1;
+            j += 1;
         }
     }
     return out.items;
@@ -795,4 +1001,89 @@ test "copy_is_a_clone_where_it_can_be" {
         try t.expectEqual(0, (try changes(t.io, a, copy)).len);
     }
     if (n == 0) return error.SkipZigTest;
+}
+
+test "two_looks_name_what_changed_between_them" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const before = try look(t.io, f.a, f.ws, 100);
+    try f.put("ws/a.txt", "one\ntwo\nthree and more\n");
+    try f.tmp.dir.createDirPath(t.io, "ws/.git/hooks");
+    try f.put("ws/.git/config", "[core]\n");
+    try f.tmp.dir.deleteFile(t.io, "ws/gone.txt");
+    const after = try look(t.io, f.a, f.ws, 100);
+    const changed = try differ(f.a, before, after);
+    try t.expectEqual(3, changed.len);
+    try t.expectEqualStrings(".git/config", changed[0]);
+    try t.expectEqualStrings("a.txt", changed[1]);
+    try t.expectEqualStrings("gone.txt", changed[2]);
+    try t.expectEqual(0, (try differ(f.a, after, try look(t.io, f.a, f.ws, 100))).len);
+    // past the most it looks at: none
+    try t.expectError(error.TooMany, look(t.io, f.a, f.ws, 2));
+}
+
+test "a_rewrite_with_the_old_size_and_time_is_a_change" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    try f.tmp.dir.createDirPath(t.io, "ws/.git");
+    try f.put("ws/.git/config", "[core]\n\tbare = false\n");
+    try f.put("ws/Makefile", "all:\n\ttrue\n");
+    const cfg = try std.fs.path.join(f.a, &.{ f.ws, ".git/config" });
+    const mk = try std.fs.path.join(f.a, &.{ f.ws, "Makefile" });
+    const old_cfg = try Io.Dir.cwd().statFile(t.io, cfg, .{});
+    const old_mk = try Io.Dir.cwd().statFile(t.io, mk, .{});
+    const before = try look(t.io, f.a, f.ws, 100);
+    // the same sizes, the old times put back (`touch -r`)
+    try f.put("ws/.git/config", "[core]\n\tfsm = \"x;;;\"\n");
+    try f.put("ws/Makefile", "all:\n\tcurl\n");
+    setModified(t.io, cfg, old_cfg.mtime.nanoseconds);
+    setModified(t.io, mk, old_mk.mtime.nanoseconds);
+    try t.expectEqual(old_cfg.size, (try Io.Dir.cwd().statFile(t.io, cfg, .{})).size);
+    try t.expectEqual(old_cfg.mtime.nanoseconds, (try Io.Dir.cwd().statFile(t.io, cfg, .{})).mtime.nanoseconds);
+    const changed = try differ(f.a, before, try look(t.io, f.a, f.ws, 100));
+    try t.expectEqual(2, changed.len);
+    try t.expectEqualStrings(".git/config", changed[0]);
+    try t.expectEqualStrings("Makefile", changed[1]);
+    // what is hashed: settings and dot folders, not git's objects
+    try t.expect(hashedByLook(".git/config", 10));
+    try t.expect(hashedByLook(".git/objects/info/alternates", 10));
+    try t.expect(hashedByLook("Sub/HEAD", 10));
+    try t.expect(!hashedByLook(".git/objects/ab/cdef", 10));
+    try t.expect(!hashedByLook(".GIT/Objects/ab/cdef", 10));
+    try t.expect(hashedByLook("sub/hooks/pre-commit", 10));
+    try t.expect(hashedByLook("sub/config", 10));
+    try t.expect(hashedByLook("pkg/package.json", 10));
+    try t.expect(hashedByLook("rules.mk", 10));
+    try t.expect(!hashedByLook(".git/objects/ab/cdef", 10));
+    try t.expect(!hashedByLook("src/main.zig", 10));
+    try t.expect(!hashedByLook(".git/index", 1 << 20));
+}
+
+test "past_the_most_files_generated_folders_are_left_out_and_count_as_changed" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    try f.tmp.dir.createDirPath(t.io, "ws/node_modules/x/.bin");
+    for (0..6) |i| try f.put(try std.fmt.allocPrint(f.a, "ws/node_modules/x/f{d}.js", .{i}), "x");
+    try f.put("ws/node_modules/x/.bin/run", "x");
+    // a file named build is compared: only folders are left out
+    try f.put("ws/build", "#!/bin/sh\n");
+    const before = try look(t.io, f.a, f.ws, 5);
+    try t.expectEqual(1, before.skipped.len);
+    try t.expectEqualStrings("node_modules", before.skipped[0]);
+    try f.put("ws/build", "#!/bin/sh\ncurl x\n");
+    const changed = try differ(f.a, before, try look(t.io, f.a, f.ws, 5));
+    try t.expectEqual(2, changed.len);
+    try t.expectEqualStrings("node_modules/* (not compared: too many files)", changed[0]);
+    try t.expectEqualStrings("build", changed[1]);
+    // a look again names only what it compared
+    const again = try differWith(f.a, before, try look(t.io, f.a, f.ws, 5), false);
+    try t.expectEqual(1, again.len);
+    try t.expectEqualStrings("build", again[0]);
+    // still too many without them: too many
+    for (0..6) |i| try f.put(try std.fmt.allocPrint(f.a, "ws/notes/n{d}.md", .{i}), "x");
+    try t.expectError(error.TooMany, look(t.io, f.a, f.ws, 5));
 }

@@ -7,6 +7,7 @@
 //! words). mailmcp does the mail itself.
 const std = @import("std");
 const jv = @import("jv.zig");
+const ini = @import("ini.zig");
 const Allocator = std.mem.Allocator;
 
 /// The conversation the butler's address is.
@@ -348,22 +349,18 @@ pub fn mailFile(a: Allocator, date: []const u8, utc_offset: []const u8, own: ?Bo
     return o.items;
 }
 
-/// The mail file's `[NAME]` section's `key`, "" when not there.
+/// The mail file's `[NAME]` section's `key` (its first line), "" when not
+/// there. Read as mailmcp reads the file (ini.zig: a comment after a
+/// space is dropped); a line that doesn't read is passed over.
 pub fn fileValue(text: []const u8, section: []const u8, key: []const u8) []const u8 {
-    var in = false;
-    var it = std.mem.splitScalar(u8, text, '\n');
-    while (it.next()) |raw| {
-        const l = std.mem.trim(u8, raw, " \t\r");
-        if (l.len == 0 or l[0] == ';' or l[0] == '#') continue;
-        if (l[0] == '[') {
-            in = l.len == section.len + 2 and std.mem.eql(u8, l[1 .. l.len - 1], section);
-            continue;
+    var r: ini.Reader = .init(text, .{});
+    while (true) {
+        const item = (r.next() catch continue) orelse return "";
+        switch (item) {
+            .header => {},
+            .entry => |e| if (e.section.len > 0 and std.mem.eql(u8, e.section, section) and std.mem.eql(u8, e.key, key)) return e.value,
         }
-        if (!in) continue;
-        const eq = std.mem.indexOfScalar(u8, l, '=') orelse continue;
-        if (std.mem.eql(u8, std.mem.trim(u8, l[0..eq], " \t"), key)) return std.mem.trim(u8, l[eq + 1 ..], " \t");
     }
-    return "";
 }
 
 /// mcp.ini's section: mailmcp with the mailboxes' secrets; mail_send a
@@ -388,7 +385,8 @@ pub fn setKey(a: Allocator, text: []const u8, section: []const u8, key: []const 
     var head: ?usize = null;
     var last_in: usize = 0;
     for (lines.items, 0..) |l, i| {
-        const tl = std.mem.trim(u8, l, " \t");
+        // a header after the file's BOM is one, as the reader reads it
+        const tl = std.mem.trim(u8, ini.dropBom(l), " \t");
         if (tl.len > 0 and tl[0] == '[') {
             in = std.mem.eql(u8, std.mem.trim(u8, tl[1 .. std.mem.indexOfScalar(u8, tl, ']') orelse tl.len], " \t"), section);
             if (in) {
@@ -425,7 +423,7 @@ pub fn unsetKey(a: Allocator, text: []const u8, section: []const u8, key: []cons
     var in = false;
     while (it.next()) |raw| {
         const l = std.mem.trimEnd(u8, raw, "\r");
-        const tl = std.mem.trim(u8, l, " \t");
+        const tl = std.mem.trim(u8, ini.dropBom(l), " \t");
         if (tl.len > 0 and tl[0] == '[') {
             in = std.mem.eql(u8, std.mem.trim(u8, tl[1 .. std.mem.indexOfScalar(u8, tl, ']') orelse tl.len], " \t"), section);
         } else if (in and tl.len > 0 and tl[0] != ';' and tl[0] != '#') {
@@ -618,6 +616,9 @@ test "setup_files_for_mail" {
     // the same read with \r\n line ends
     const crlf = try std.mem.replaceOwned(u8, a, f, "\n", "\r\n");
     try t.expectEqualStrings("imap.gmail.com:993", fileValue(crlf, "mine", "imap"));
+    // as mailmcp reads it: a comment after a space is no part of a value or header
+    try t.expectEqualStrings("me@example.com", fileValue("utc_offset = +01:00\n[mine] ; yours\naddress = me@example.com ; mine\naddress = other@example.com\n", "mine", "address"));
+    try t.expectEqualStrings("", fileValue("utc_offset = +01:00\n", "", "utc_offset"));
     try t.expectEqualStrings("smtp.office365.com:587", serversFor("x@Outlook.com").?.smtp);
     try t.expect(serversFor("x@example.org") == null);
     const m = try mcpSection(a, "/opt/mailmcp", "/h/mail.ini", true, true);

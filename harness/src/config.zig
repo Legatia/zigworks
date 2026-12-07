@@ -1,7 +1,7 @@
 //! The instance's settings: config.ini (models and providers, chat,
-//! limits, memory, voice notes, quiet hours), briefs.ini (topics and their sources) and tasks.ini
-//! (scheduled instructions). All three are small INI files: `[section]`,
-//! `key = value`, comments after `;` or `#`.
+//! limits, memory, voice notes, quiet hours), and the old briefs.ini and
+//! tasks.ini, read once to be moved into triggers.ini. Small INI files:
+//! `[section]`, `key = value`, comments after `;` or `#`.
 const std = @import("std");
 const conversations = @import("conversations.zig");
 const agents = @import("agents.zig");
@@ -10,12 +10,13 @@ const mcp = @import("mcp.zig");
 const triggers = @import("triggers.zig");
 const alerts = @import("alerts.zig");
 const route = @import("route.zig");
+const ini = @import("ini.zig");
 
 pub const Error = error{ BadConfig, OutOfMemory };
 
 /// What `parse` refuses besides a bad line: the `[provider NAME]`
 /// sections' problems, which `reason` says.
-pub const ParseError = Error || error{ BadProvider, BadHeader, ProviderNeedsApiAndUrl, UnknownProvider, BadVoice, BadVoiceAgent, BadDesk, SpeechOnlyModel, BadPrivateModel, BadProxy, BadClient, BadWorker, BadMedia, BadDocuments, BadRoute, BadRoutePlace, BadKeeper };
+pub const ParseError = Error || error{ BadProvider, BadHeader, ProviderNeedsApiAndUrl, UnknownProvider, BadVoice, BadVoiceAgent, BadDesk, SpeechOnlyModel, BadPrivateModel, PrivateForWithoutModel, BadProxy, BadClient, BadWorker, BadMedia, BadDocuments };
 
 pub const Config = struct {
     model: Model = .{},
@@ -25,12 +26,9 @@ pub const Config = struct {
     memory: Memory = .{},
     agents: Agents = .{},
     jobs: Jobs = .{},
-    errands: Errands = .{},
-    learned: Learned = .{},
     browser: Browser = .{},
     media: Media = .{},
     documents: Documents = .{},
-    money: Money = .{},
     apps: Apps = .{},
     inbox: Inbox = .{},
     triggers: Triggers = .{},
@@ -50,10 +48,16 @@ pub const Config = struct {
     /// The `[provider NAME]` sections, in the order their names first
     /// appear (not a section of its own: `parse` reads them apart).
     providers: []const model.Section = &.{},
-    /// The `[route]` section: the places model calls go to and the rules
-    /// that pick one (route.zig). No place: nothing is routed. Read apart
-    /// by `parse`; edited in the file, not with `harness config set`.
-    route: route.Table = .{},
+    /// Settings harness no longer reads that config.ini still has (an old
+    /// `[route]` section, removed `[memory]` keys, `[butler] evening`):
+    /// said at start and at `/reload`, never refused. Not a section of
+    /// its own.
+    unused: []const []const u8 = &.{},
+    /// What config.ini has that harness doesn't read, by line: an unknown
+    /// section, a key a plain section doesn't take, a key set again
+    /// further down (the last counts). Skipped, and said at start and at
+    /// `/reload` (`unknownNote`). Not a section of its own.
+    unknown: []const Unknown = &.{},
     /// `[chat] utc_offset = auto`: the computer's zone at each use (the
     /// core sets `chat.utc_offset` from it: Core.refreshLocalTime). Not a
     /// section of its own.
@@ -73,8 +77,17 @@ pub const Config = struct {
         /// The model of private conversations (`/private on`), as
         /// PROVIDER:MODEL; "": the same models as elsewhere.
         private_model: []const u8 = "",
+        /// The runs besides private conversations whose turns go to
+        /// `private_model` and to no other model (`PrivateFor`).
+        private_for: PrivateFor = .{},
+        /// Values (names, addresses) replaced by `[hidden-N]` in every call
+        /// to a model other than `private_model`, and put back in its
+        /// answer; separated by commas, each 3 bytes or more, at most 64.
+        hide: []const u8 = "",
+        /// The people file's names, mail addresses and phone numbers too.
+        hide_people: bool = false,
         key: []const u8 = "omnigate",
-        max_tokens: u32 = 4096,
+        max_tokens: u32 = 32000,
     };
     pub const Search = struct {
         url: []const u8 = "https://api.search.brave.com",
@@ -88,10 +101,14 @@ pub const Config = struct {
         utc_offset: i32 = 0,
     };
     pub const Limits = struct {
-        steps_per_turn: u32 = 20,
+        steps_per_turn: u32 = 100,
         turn_seconds: u32 = 600,
         tool_output_bytes: u32 = 16384,
-        conversation_bytes: u32 = 200000,
+        conversation_bytes: u32 = 600000,
+        /// The model's context window (tokens): a conversation whose last
+        /// request used over 70% of it is compacted after its turn, and a
+        /// request estimated over it is cut down before it is sent.
+        context_tokens: u32 = 200000,
         concurrent_runs: u32 = 2,
         approval_seconds: u32 = 600,
         /// Posts one run may make with `send`; the next is refused.
@@ -101,49 +118,24 @@ pub const Config = struct {
         sends_per_hour: u32 = 60,
         /// Snapshots of folders, all together, at most (MiB).
         snapshot_mb: u32 = 5120,
+        /// MCP tools sent whole with each request, at most; past it the
+        /// model finds them with `find_tools` (and never more than 128
+        /// tools in all go in one request).
+        mcp_tools_inline: u32 = 40,
     };
     pub const Memory = struct {
-        auto: bool = true,
-        top_size: u32 = 20,
-        /// Summaries by day, week and month (long memory): one small model
-        /// call per active conversation a day.
-        summaries: bool = true,
-        /// Their model; "": `[model] memory_model`.
-        summary_model: []const u8 = "",
-        /// The model that reads memory and answers questions about it, as
-        /// PROVIDER:MODEL at a provider with an own place in `[route]`;
-        /// "": runs read memory themselves.
-        keeper: []const u8 = "",
-        /// The longest answer of the keeper's handed to a run's model.
-        keeper_bytes: u32 = 600,
-        /// Questions one run may put to the keeper.
-        keeper_asks: u32 = 5,
+        /// The memory items in every prompt, at most this many bytes; past
+        /// it the least recently touched are left out (and kept on disk).
+        max_bytes: u32 = 8000,
     };
     /// Helpers started with `delegate`.
     pub const Agents = struct {
         /// Most helpers running at once, in the whole process.
         parallel: u32 = 4,
-        steps: u32 = 12,
+        steps: u32 = 40,
         /// Input tokens one helper may use, summed over its calls.
         tokens: u32 = 150000,
         answer_bytes: u32 = 4000,
-    };
-    /// Learning from the owner's own answers (learned.zig).
-    pub const Learned = struct {
-        /// Whether repeats are counted and offered as rules, and
-        /// corrections noted.
-        offers: bool = true,
-        /// Same answers in a row before a rule is offered (3 at least).
-        repeats: u32 = 5,
-        /// Correction notes saved to memory in a day.
-        notes_per_day: u32 = 3,
-    };
-    /// A whole errand (errands.zig): how many people one may contact.
-    pub const Errands = struct {
-        /// Contacts one errand makes (`/errand N contacts K` raises one's).
-        contacts: u32 = 8,
-        /// Contacts all errands make in a day.
-        contacts_per_day: u32 = 6,
     };
     /// Jobs: `delegate`'s tasks for later (jobs.zig).
     pub const Jobs = struct {
@@ -207,31 +199,6 @@ pub const Config = struct {
         turn_mb: u32 = 20,
         /// pdftotext, for a PDF's text; empty: harness's own reader.
         pdftotext: []const u8 = "",
-    };
-    /// For MCP tools listed under `money =` in mcp.ini. Caps are in the
-    /// units of the tool's amount field; 0 means no cap.
-    pub const Money = struct {
-        max_per_call: u32 = 0,
-        max_per_day: u32 = 0,
-        /// What automation (unattended runs) may spend without asking, in
-        /// the tool's amount units, counted apart from the owner's own
-        /// spending; 0: limits nothing on its own. Automation spends only
-        /// while one of them is above 0.
-        budget_per_day: u32 = 0,
-        budget_per_month: u32 = 0,
-        /// Money calls in scheduled runs, without asking, within the caps
-        /// and the budget (on: with no budget nothing moves).
-        scheduled: bool = true,
-        /// Runs a trigger starts follow `scheduled` (on) or never move
-        /// money (off).
-        triggers: bool = true,
-        /// Agent steps of workflows follow `scheduled` (on) or never move
-        /// money (off); a tool step's money call is asked every time
-        /// either way.
-        workflows: bool = true,
-        /// Runs an app starts follow `scheduled` (on) or never move money
-        /// (off: the owner has not decided yet); an app's own acts never.
-        apps: bool = false,
     };
     /// The app server (gap 8): apps shown in your browser.
     pub const Apps = struct {
@@ -312,21 +279,12 @@ pub const Config = struct {
         /// Whether it may call tools that move money (asked every time).
         money: bool = false,
     };
-    /// How harness talks to a worker.
-    pub const WorkerKind = enum {
-        /// The Agent Client Protocol on the program's stdin and stdout.
-        acp,
-        /// A member of an Epeaky den, already running somewhere: a job is
-        /// a task given to it there, through the MCP server that is
-        /// harness's own membership (epeaky-mcp).
-        den,
-    };
     /// An outside harness harness starts as a worker: a `[worker NAME]`
-    /// section. It signs in itself, in a home of its own
+    /// section, spoken to over the Agent Client Protocol on its stdin and
+    /// stdout. It signs in itself, in a home of its own
     /// (`state/workers/NAME/home`); harness gives it no key.
     pub const Worker = struct {
         name: []const u8,
-        kind: WorkerKind = .acp,
         /// The program and its arguments, as for an MCP server.
         command: []const u8 = "",
         /// The command that signs the program in (`grok login`), run by
@@ -348,11 +306,6 @@ pub const Config = struct {
         /// The most one job may cost, in the worker's own count and
         /// currency (what it reports for its session); 0: no bound.
         max_cost: f64 = 0,
-        /// `kind = den`: mcp.ini's server that is harness's membership of
-        /// the den, the room tasks are given in, and the member they are for.
-        server: []const u8 = "",
-        room: []const u8 = "",
-        to: []const u8 = "",
     };
     /// Home Assistant's conversation agent: speech in the house, answered
     /// by harness (README: Home Assistant's voice).
@@ -412,7 +365,7 @@ pub const Config = struct {
     /// The butler's manners.
     pub const Butler = struct {
         /// Quiet hours, the owner's time: posts of runs nobody waits on
-        /// are held for a digest at their end; null: off until set.
+        /// come without a sound (urgent ones ring); null: off until set.
         quiet: ?Quiet = null,
         /// homemcp's and carcloud's programs for /setup; "": next to
         /// harness, else on PATH.
@@ -436,8 +389,6 @@ pub const Config = struct {
         /// After it (the owner's time), the owner's first message of the
         /// night gets one gentle line; null: off.
         bedtime: ?u16 = null,
-        /// The evening message's time (the owner's); null: off.
-        evening: ?u16 = null,
         /// Away mode: everyone out this many minutes and it comes on.
         away_after: u32 = 12 * 60,
         /// The heating while away, and to come home to, °C (10 to 28).
@@ -446,9 +397,6 @@ pub const Config = struct {
         /// Minutes before a flight to be at the airport (the leave-by
         /// comes this much earlier, and the way there before it).
         airport: u32 = 120,
-        /// A flight-status MCP server's tool, SERVER/TOOL; "": none (no
-        /// status is ever claimed).
-        flight_status: []const u8 = "",
     };
 };
 
@@ -464,6 +412,171 @@ pub const Quiet = struct {
         return m >= q.start or m < q.end;
     }
 };
+
+/// `[model] private_for`: which runs besides private conversations go to
+/// `private_model` ("private, unattended, members"). Private conversations
+/// always do; `unattended` is a schedule's, a trigger's, a workflow's or
+/// harness's own run; `members` a household member's message; `rooms`
+/// speech in a room of the house; `owner` every run the owner starts;
+/// `outside` a turn from its first step after it read outside text.
+pub const PrivateFor = struct {
+    unattended: bool = false,
+    members: bool = false,
+    rooms: bool = false,
+    owner: bool = false,
+    outside: bool = false,
+
+    pub const words = [_][]const u8{ "unattended", "members", "rooms", "owner", "outside" };
+
+    pub fn any(p: PrivateFor) bool {
+        return p.unattended or p.members or p.rooms or p.owner or p.outside;
+    }
+
+    /// Both together: what either sends to private_model.
+    pub fn with(p: PrivateFor, o: PrivateFor) PrivateFor {
+        var out = p;
+        inline for (words) |w| @field(out, w) = @field(p, w) or @field(o, w);
+        return out;
+    }
+
+    /// As config.ini writes it: "private, unattended, members".
+    pub fn text(p: PrivateFor, buf: *[64]u8) []const u8 {
+        var n: usize = 0;
+        const head = "private";
+        @memcpy(buf[0..head.len], head);
+        n = head.len;
+        inline for (words) |w| if (@field(p, w)) {
+            const add = ", " ++ w;
+            @memcpy(buf[n..][0..add.len], add);
+            n += add.len;
+        };
+        return buf[0..n];
+    }
+};
+
+/// "private, unattended, members" → which runs go to private_model; null
+/// for a word it doesn't take, or none.
+pub fn parsePrivateFor(v: []const u8) ?PrivateFor {
+    var p: PrivateFor = .{};
+    var seen = false;
+    var it = std.mem.splitScalar(u8, v, ',');
+    while (it.next()) |raw| {
+        const w = std.mem.trim(u8, raw, " \t");
+        if (w.len == 0) continue;
+        seen = true;
+        if (std.ascii.eqlIgnoreCase(w, "private")) continue;
+        const known = blk: {
+            inline for (PrivateFor.words) |name| if (std.ascii.eqlIgnoreCase(w, name)) {
+                @field(p, name) = true;
+                break :blk true;
+            };
+            break :blk false;
+        };
+        if (!known) return null;
+    }
+    return if (seen) p else null;
+}
+
+/// The most `[model] hide` values, and the shortest one (a shorter value
+/// is too likely to be ordinary text).
+pub const max_hide = 64;
+pub const min_hide = 3;
+
+/// `[model] hide`'s values, in the order written.
+pub fn hideValues(arena: std.mem.Allocator, v: []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, v, ',');
+    while (it.next()) |raw| {
+        const x = std.mem.trim(u8, raw, " \t");
+        if (x.len > 0) try out.append(arena, x);
+    }
+    return out.items;
+}
+
+fn hideOk(v: []const u8) bool {
+    var n: usize = 0;
+    var it = std.mem.splitScalar(u8, v, ',');
+    while (it.next()) |raw| {
+        const x = std.mem.trim(u8, raw, " \t");
+        if (x.len == 0) continue;
+        if (x.len < min_hide) return false;
+        n += 1;
+    }
+    return n <= max_hide;
+}
+
+/// What a `[route]` section of before still means, carried over once
+/// (harness reads it no longer as such): its first place of the owner's own
+/// is the model of private conversations, the rules that kept runs on own
+/// places (`unattended = own`, `member = own` …) name those runs in
+/// `private_for`, and its `hide` values (and `hide_people`) are hidden
+/// still. Until config.ini says so itself (`Core.carryRoute` writes it),
+/// `parse` reads it so from `[route]`.
+pub const RouteCarry = struct {
+    /// The first `place = PROVIDER:MODEL own`; "": none.
+    own: []const u8 = "",
+    /// The first place written was an own one: the runs no rule sent
+    /// elsewhere went to it first (and are in `private_for`).
+    own_first: bool = false,
+    private_for: PrivateFor = .{},
+    hide: []const []const u8 = &.{},
+    hide_people: bool = false,
+
+    pub fn any(r: RouteCarry) bool {
+        return r.own.len > 0 or r.hide.len > 0 or r.hide_people;
+    }
+};
+
+/// The carry of config.ini `text`'s `[route]` lines (the last section's
+/// value counts, as everywhere); nothing when it has none.
+pub fn routeCarry(arena: std.mem.Allocator, text: []const u8) !RouteCarry {
+    const all = lines(arena, text) catch return .{};
+    return routeCarryOf(arena, all);
+}
+
+/// A `[route]` rule's key and the `private_for` word for the same runs:
+/// every kind of run a rule could pick places for has one.
+const route_kinds = [_][2][]const u8{ .{ "unattended", "unattended" }, .{ "member", "members" }, .{ "room", "rooms" }, .{ "owner", "owner" }, .{ "outside", "outside" } };
+
+fn routeCarryOf(arena: std.mem.Allocator, all: []const Line) !RouteCarry {
+    var r: RouteCarry = .{};
+    var hide: std.ArrayList([]const u8) = .empty;
+    // each kind's value: `listed` (the default) is the places in the order
+    // written, `own` own places only, `hosted` hosted ones first
+    var picks: [route_kinds.len][]const u8 = @splat("listed");
+    // the kind of the first place written: with an own place first, every
+    // run on `listed` went to it first
+    var first_own: ?bool = null;
+    for (all) |l| {
+        if (!std.mem.eql(u8, l.section, "route")) continue;
+        if (std.mem.eql(u8, l.key, "place")) {
+            var it = std.mem.tokenizeAny(u8, l.value, " \t");
+            const value = it.next() orelse continue;
+            const kind = it.next() orelse continue;
+            if (first_own == null) first_own = std.mem.eql(u8, kind, "own");
+            if (std.mem.eql(u8, kind, "own") and r.own.len == 0) r.own = value;
+        } else if (std.mem.eql(u8, l.key, "hide")) {
+            for (try hideValues(arena, l.value)) |v| if (v.len >= min_hide) try hide.append(arena, v);
+        } else if (std.mem.eql(u8, l.key, "hide_people")) {
+            r.hide_people = parseBool(l.value) orelse false;
+        } else {
+            for (route_kinds, 0..) |n, i| if (std.mem.eql(u8, l.key, n[0])) {
+                picks[i] = l.value;
+            };
+        }
+    }
+    // private conversations went to an own place when one was listed; the
+    // rules sent runs to own places that were there: `own` always, `listed`
+    // when an own place came first
+    var rules: PrivateFor = .{};
+    inline for (route_kinds, 0..) |n, i| {
+        @field(rules, n[1]) = std.mem.eql(u8, picks[i], "own") or (std.mem.eql(u8, picks[i], "listed") and first_own == true);
+    }
+    if (r.own.len > 0) r.private_for = rules;
+    r.own_first = first_own == true;
+    r.hide = hide.items[0..@min(hide.items.len, max_hide)];
+    return r;
+}
 
 /// "22:00-07:00" (spaces and an en dash too) → quiet hours.
 pub fn parseQuiet(v: []const u8) error{BadQuiet}!Quiet {
@@ -483,38 +596,333 @@ pub fn formatQuiet(buf: *[16]u8, q: Quiet) []const u8 {
 /// One `key = value` line, with the section it is in.
 pub const Line = struct { section: []const u8, key: []const u8, value: []const u8, n: usize };
 
-/// Splits INI text into its lines; section headers become the `section` of
-/// what follows. Lines that are neither are an error.
+/// Splits INI text into its lines (ini.zig reads them); section headers
+/// become the `section` of what follows. Lines that are neither are an
+/// error. config.ini, mcp.ini, logins.ini and connectors.ini read so.
 pub fn lines(arena: std.mem.Allocator, text: []const u8) Error![]Line {
     var out: std.ArrayList(Line) = .empty;
-    var section: []const u8 = "";
-    var it = std.mem.splitScalar(u8, text, '\n');
-    var n: usize = 0;
-    while (it.next()) |raw| {
-        n += 1;
-        const line = std.mem.trim(u8, stripComment(raw), " \t\r");
-        if (line.len == 0) continue;
-        if (line[0] == '[') {
-            if (line[line.len - 1] != ']') return error.BadConfig;
-            section = std.mem.trim(u8, line[1 .. line.len - 1], " \t");
-            if (section.len == 0) return error.BadConfig;
-            continue;
-        }
-        const eq = std.mem.indexOfScalar(u8, line, '=') orelse return error.BadConfig;
-        const key = std.mem.trim(u8, line[0..eq], " \t");
-        if (key.len == 0) return error.BadConfig;
-        try out.append(arena, .{ .section = section, .key = key, .value = std.mem.trim(u8, line[eq + 1 ..], " \t"), .n = n });
-    }
+    var r: ini.Reader = .init(text, .{});
+    while (r.next() catch return error.BadConfig) |item| switch (item) {
+        .header => {},
+        .entry => |e| try out.append(arena, .{ .section = e.section, .key = e.key, .value = e.value, .n = e.line }),
+    };
     return out.items;
 }
 
 /// A comment starts at `;` or `#` at the start of a line or after a space,
-/// so URLs with `#` fragments and values like `a;b` survive.
-pub fn stripComment(raw: []const u8) []const u8 {
-    for (raw, 0..) |c, i| {
-        if ((c == ';' or c == '#') and (i == 0 or raw[i - 1] == ' ' or raw[i - 1] == '\t')) return raw[0..i];
+/// so URLs with `#` fragments and values like `a;b` survive (ini.zig).
+pub const stripComment = ini.stripComment;
+
+/// A setting harness no longer reads: how it is named, and why.
+pub const Retired = struct { name: []const u8, why: []const u8 };
+
+const memory_why = "private conversations go to [model] private_model; README: Memory";
+const den_why = "den workers are no longer used: den can be added as an MCP server in mcp.ini";
+
+/// The settings of before, read past and named: a whole section (`key`
+/// "") or one key of it, and why it is no longer read. The `[memory]`
+/// keys: memory is now one capped set of items in every prompt (README:
+/// Memory).
+const retired = [_]struct { section: []const u8, key: []const u8, why: []const u8 }{
+    .{ .section = "route", .key = "", .why = memory_why },
+    .{ .section = "money", .key = "", .why = "money tools are asked every time, with no caps or budgets" },
+    .{ .section = "memory", .key = "auto", .why = memory_why },
+    .{ .section = "memory", .key = "top_size", .why = memory_why },
+    .{ .section = "memory", .key = "summaries", .why = memory_why },
+    .{ .section = "memory", .key = "summary_model", .why = memory_why },
+    .{ .section = "memory", .key = "keeper", .why = memory_why },
+    .{ .section = "memory", .key = "keeper_bytes", .why = memory_why },
+    .{ .section = "memory", .key = "keeper_asks", .why = memory_why },
+    .{ .section = "butler", .key = "evening", .why = "the evening is a workflow now: triggers.ini [evening-at]" },
+    .{ .section = "butler", .key = "flight_status", .why = "no flight-status server exists; ask me and I'll read the airline's page" },
+    .{ .section = "errands", .key = "", .why = "whole errands are no longer built in; the errands skill carries one" },
+};
+
+/// What a line names when it is a setting harness no longer reads, and
+/// why; null otherwise.
+fn removedSetting(section: []const u8, key: []const u8) ?Retired {
+    inline for (retired) |r| {
+        if (std.mem.eql(u8, section, r.section) and (r.key.len == 0 or std.mem.eql(u8, key, r.key))) return .{ .name = comptime retiredName(r.section, r.key), .why = r.why };
     }
-    return raw;
+    return null;
+}
+
+/// "[route]", "[memory] auto": how a setting of before is named.
+fn retiredName(comptime section: []const u8, comptime key: []const u8) []const u8 {
+    return if (key.len == 0) "[" ++ section ++ "]" else "[" ++ section ++ "] " ++ key;
+}
+
+/// Why setting `name` (as `removedSetting` names it) is no longer read.
+fn retiredWhy(name: []const u8) []const u8 {
+    if (std.mem.endsWith(u8, name, den_mark)) return den_why;
+    inline for (retired) |r| if (std.mem.eql(u8, name, comptime retiredName(r.section, r.key))) return r.why;
+    return memory_why;
+}
+
+/// The value config.ini's `text` gives a setting harness no longer reads
+/// (its last line); null when it has none. For moving it elsewhere once.
+pub fn retiredValue(arena: std.mem.Allocator, text: []const u8, section: []const u8, key: []const u8) ?[]const u8 {
+    const all = lines(arena, text) catch return null;
+    var found: ?[]const u8 = null;
+    for (all) |l| if (std.mem.eql(u8, l.section, section) and std.mem.eql(u8, l.key, key)) {
+        found = l.value;
+    };
+    return found;
+}
+
+/// The line said at start and at `/reload` when config.ini has settings
+/// harness no longer reads, each reason once; "" when it has none.
+pub fn unusedNote(arena: std.mem.Allocator, cfg: *const Config) []const u8 {
+    if (cfg.unused.len == 0) return "";
+    const list = std.mem.join(arena, ", ", cfg.unused) catch return "";
+    var whys: std.ArrayList([]const u8) = .empty;
+    for (cfg.unused) |u| {
+        const why = retiredWhy(u);
+        for (whys.items) |w| {
+            if (std.mem.eql(u8, w, why)) break;
+        } else whys.append(arena, why) catch return "";
+    }
+    const why = std.mem.join(arena, "; ", whys.items) catch return "";
+    return std.fmt.allocPrint(arena, "config.ini: {s} {s} no longer used and can be removed ({s}).", .{ list, if (cfg.unused.len == 1) "is" else "are", why }) catch "";
+}
+
+/// The line said at start and at `/reload` when config.ini has lines
+/// harness doesn't read ("config.ini: [nope] (line 3) and [limits] steps
+/// (line 9) are not settings harness reads; they are skipped."), and keys
+/// set more than once; "" when it has none.
+pub fn unknownNote(arena: std.mem.Allocator, cfg: *const Config) []const u8 {
+    return unknownNoteOr(arena, cfg) catch "";
+}
+
+fn unknownNoteOr(arena: std.mem.Allocator, cfg: *const Config) ![]const u8 {
+    if (cfg.unknown.len == 0) return "";
+    var skipped: std.ArrayList([]const u8) = .empty;
+    var again: std.ArrayList([]const u8) = .empty;
+    for (cfg.unknown) |u| {
+        if (u.again.len == 0) {
+            try skipped.append(arena, try std.fmt.allocPrint(arena, "{s} (line {d})", .{ u.name, u.line }));
+            continue;
+        }
+        var nums: std.ArrayList([]const u8) = .empty;
+        try nums.append(arena, try std.fmt.allocPrint(arena, "{d}", .{u.line}));
+        for (u.again) |n| try nums.append(arena, try std.fmt.allocPrint(arena, "{d}", .{n}));
+        try again.append(arena, try std.fmt.allocPrint(arena, "{s} (lines {s})", .{ u.name, try andList(arena, nums.items) }));
+    }
+    var out: std.ArrayList(u8) = .empty;
+    if (skipped.items.len > 0) {
+        const one = skipped.items.len == 1;
+        try out.print(arena, "config.ini: {s} {s} harness reads; {s} skipped.", .{ try andList(arena, skipped.items), if (one) "is not a setting" else "are not settings", if (one) "it is" else "they are" });
+    }
+    if (again.items.len > 0) {
+        if (out.items.len > 0) try out.append(arena, ' ');
+        try out.print(arena, "config.ini: {s} {s} set more than once; the last line counts.", .{ try andList(arena, again.items), if (again.items.len == 1) "is" else "are" });
+    }
+    return out.items;
+}
+
+/// "a", "a and b", "a, b and c".
+pub fn andList(arena: std.mem.Allocator, items: []const []const u8) ![]const u8 {
+    if (items.len == 1) return items[0];
+    return std.fmt.allocPrint(arena, "{s} and {s}", .{ try std.mem.join(arena, ", ", items[0 .. items.len - 1]), items[items.len - 1] });
+}
+
+/// What a config.ini line that doesn't read takes, said with its error:
+/// the line `n` of `text` (a line that is no INI line, or a value its
+/// setting doesn't take); null when there is nothing to add.
+pub fn lineWhy(text: []const u8, n: usize) ?[]const u8 {
+    var r: ini.Reader = .init(text, .{});
+    while (true) {
+        const item = (r.next() catch {
+            if (r.line == n) return r.problem.why();
+            if (r.line > n) return null;
+            continue;
+        }) orelse return null;
+        switch (item) {
+            .header => |h| if (h.line >= n) return null,
+            .entry => |e| {
+                if (e.line > n) return null;
+                if (e.line != n) continue;
+                if (keyWhy(e.section, e.key)) |why| return why;
+                // a key that stops the file though harness doesn't read it
+                if (plainSection(e.section) or !knownSection(e.section)) return refusedKey(e.section, e.key);
+                return null;
+            },
+        }
+    }
+}
+
+/// What the plain setting `[section] key` takes; null for another.
+fn keyWhy(section: []const u8, key: []const u8) ?[]const u8 {
+    inline for (@typeInfo(Config).@"struct".field_names, @typeInfo(Config).@"struct".field_types) |sname, ST| {
+        if (comptime @typeInfo(ST) == .@"struct") if (std.mem.eql(u8, section, sname)) {
+            inline for (@typeInfo(ST).@"struct".field_names, @typeInfo(ST).@"struct".field_types) |fname, FT| {
+                if (std.mem.eql(u8, key, fname)) return comptime "[" ++ sname ++ "] " ++ fname ++ " takes " ++ takes(ST, fname, FT);
+            }
+        };
+    }
+    return null;
+}
+
+/// What a plain setting takes, as `keyWhy` says it.
+fn takes(comptime S: type, comptime name: []const u8, comptime T: type) []const u8 {
+    const eql = std.mem.eql;
+    if (eql(u8, name, "utc_offset")) return "+HH:MM or -HH:MM (like +02:00), or auto";
+    if (eql(u8, name, "remind") or eql(u8, name, "bedtime")) return "a time of day like 07:30, or off";
+    if (eql(u8, name, "quiet")) return "hours like 22:00-07:00, or off";
+    if (eql(u8, name, "escalate")) return "who is called for an urgent alert, in order (README: Emergencies)";
+    if (S == Config.Butler and (eql(u8, name, "travel") or eql(u8, name, "away_after") or eql(u8, name, "airport"))) return "a time like 45m, 2h or 1h30m";
+    if (S == Config.Butler and eql(u8, name, "warm_below")) return "°C from -40 to 25, like 3 or -2.5";
+    if (S == Config.Butler and (eql(u8, name, "away_temp") or eql(u8, name, "home_temp"))) return "whole °C from 10 to 28";
+    if (S == Config.Butler and eql(u8, name, "maps")) return "SERVER/TOOL, with no spaces";
+    if (S == Config.Memory and eql(u8, name, "max_bytes")) return "a whole number from 500 to 200000";
+    if (S == Config.Model and eql(u8, name, "private_for")) return "private and any of unattended, members, rooms, owner and outside, separated by commas";
+    if (S == Config.Model and eql(u8, name, "hide")) return "values separated by commas, each 3 bytes or more, at most 64";
+    if ((S == Config.Inbox and eql(u8, name, "questions")) or (S == Config.Triggers and eql(u8, name, "queue")) or (S == Config.Workflows and eql(u8, name, "instances"))) return "a whole number, 1 or more";
+    return switch (T) {
+        u32 => "a whole number",
+        bool => "on or off",
+        []const u8 => "a value; it can't be empty",
+        else => switch (@typeInfo(T)) {
+            .@"enum" => |e| blk: {
+                var list: []const u8 = "";
+                for (e.field_names, 0..) |f, i| list = list ++ (if (i == 0) "" else if (i + 1 == e.field_names.len) " or " else ", ") ++ f;
+                break :blk list;
+            },
+            else => "a value of its own (README)",
+        },
+    };
+}
+
+/// How a `[worker NAME]` section of before with `kind = den` is named
+/// among the settings no longer read.
+const den_mark = " (kind = den)";
+
+/// Whether `[worker name]` says `kind = den`.
+fn denWorker(all: []const Line, name: []const u8) bool {
+    for (all) |l| {
+        const n = namedSection(l.section, "worker") orelse continue;
+        if (std.mem.eql(u8, n, name) and std.mem.eql(u8, l.key, "kind") and std.mem.eql(u8, l.value, "den")) return true;
+    }
+    return false;
+}
+
+/// A line of config.ini harness doesn't read: `[nope]`, `[limits] steps`,
+/// a top line's key; `again`: the lines that set the key again (the last
+/// counts; none: not set again).
+pub const Unknown = struct { name: []const u8, line: usize, again: []const usize = &.{} };
+
+/// Whether `section` is one of config.ini's plain sections (`[limits]`).
+fn plainSection(section: []const u8) bool {
+    inline for (@typeInfo(Config).@"struct".field_names, @typeInfo(Config).@"struct".field_types) |sname, ST| {
+        if (comptime @typeInfo(ST) == .@"struct") if (std.mem.eql(u8, section, sname)) return true;
+    }
+    return false;
+}
+
+/// Whether plain section `section` has the setting `key`.
+fn plainKey(section: []const u8, key: []const u8) bool {
+    inline for (@typeInfo(Config).@"struct".field_names, @typeInfo(Config).@"struct".field_types) |sname, ST| {
+        if (comptime @typeInfo(ST) == .@"struct") if (std.mem.eql(u8, section, sname)) {
+            inline for (@typeInfo(ST).@"struct".field_names) |fname| if (std.mem.eql(u8, key, fname)) return true;
+            return false;
+        };
+    }
+    return false;
+}
+
+/// `word` in lower case without `_` and `-`, for comparing names; null
+/// when it is longer than `buf`.
+fn squash(buf: []u8, word: []const u8) ?[]const u8 {
+    var n: usize = 0;
+    for (word) |c| {
+        if (c == '_' or c == '-') continue;
+        if (n == buf.len) return null;
+        buf[n] = std.ascii.toLower(c);
+        n += 1;
+    }
+    return buf[0..n];
+}
+
+/// Whether `typed` is a near miss of `name`: the same but for case, `_`
+/// and `-`, or one letter added, dropped or changed, or two side by side
+/// swapped.
+fn nearMiss(typed: []const u8, name: []const u8) bool {
+    var b1: [64]u8 = undefined;
+    var b2: [64]u8 = undefined;
+    const x = squash(&b1, typed) orelse return false;
+    const y = squash(&b2, name) orelse return false;
+    if (x.len == 0) return false;
+    if (std.mem.eql(u8, x, y)) return true;
+    if (x.len == y.len) {
+        var i: usize = 0;
+        while (x[i] == y[i]) i += 1;
+        if (std.mem.eql(u8, x[i + 1 ..], y[i + 1 ..])) return true;
+        return i + 1 < x.len and x[i] == y[i + 1] and x[i + 1] == y[i] and std.mem.eql(u8, x[i + 2 ..], y[i + 2 ..]);
+    }
+    const long, const short = if (x.len > y.len) .{ x, y } else .{ y, x };
+    if (long.len != short.len + 1) return false;
+    var i: usize = 0;
+    while (i < short.len and long[i] == short[i]) i += 1;
+    return std.mem.eql(u8, long[i + 1 ..], short[i..]);
+}
+
+/// "did you mean [butler] escalate?" when `key` is a near miss of a key
+/// plain section `section` takes; null otherwise.
+fn nearKey(section: []const u8, key: []const u8) ?[]const u8 {
+    inline for (@typeInfo(Config).@"struct".field_names, @typeInfo(Config).@"struct".field_types) |sname, ST| {
+        if (comptime @typeInfo(ST) == .@"struct") if (std.mem.eql(u8, section, sname)) {
+            inline for (@typeInfo(ST).@"struct".field_names) |fname| if (nearMiss(key, fname)) return comptime "did you mean [" ++ sname ++ "] " ++ fname ++ "?";
+            return null;
+        };
+    }
+    return null;
+}
+
+/// "did you mean [model]?" when `section` is a near miss of a plain
+/// section (`[Model]`, `[modle]`) and `key` is one of its keys or a near
+/// miss of one; null otherwise.
+fn nearSection(section: []const u8, key: []const u8) ?[]const u8 {
+    inline for (@typeInfo(Config).@"struct".field_names, @typeInfo(Config).@"struct".field_types) |sname, ST| {
+        if (comptime @typeInfo(ST) == .@"struct") if (nearMiss(section, sname)) {
+            inline for (@typeInfo(ST).@"struct".field_names) |fname| if (nearMiss(key, fname)) return comptime "did you mean [" ++ sname ++ "]?";
+        };
+    }
+    return null;
+}
+
+/// "[model] takes provider, url, …": the keys of [model].
+const model_takes = blk: {
+    const names = @typeInfo(Config.Model).@"struct".field_names;
+    var list: []const u8 = "[model] takes ";
+    for (names, 0..) |f, i| list = list ++ (if (i == 0) "" else if (i + 1 == names.len) " and " else ", ") ++ f;
+    break :blk list;
+};
+
+/// "[model] provider is read only under [model]" for a key of [model];
+/// null for another.
+fn modelOnly(key: []const u8) ?[]const u8 {
+    inline for (@typeInfo(Config.Model).@"struct".field_names) |fname| if (std.mem.eql(u8, key, fname)) return comptime "[model] " ++ fname ++ " is read only under [model]";
+    return null;
+}
+
+/// Why a key harness doesn't read stops config.ini rather than being
+/// skipped; null when it is skipped. Where conversations go is never
+/// guessed ([model]'s keys are read only under [model], and a key [model]
+/// doesn't take is a typo of one), and a near miss of a setting is a typo
+/// of it ([butler] escalte, [desk] ehco, [Butler]).
+fn refusedKey(section: []const u8, key: []const u8) ?[]const u8 {
+    if (std.mem.eql(u8, section, "model")) return nearKey(section, key) orelse model_takes;
+    if (plainSection(section)) return nearKey(section, key) orelse modelOnly(key);
+    return nearSection(section, key) orelse modelOnly(key);
+}
+
+/// Whether a section of config.ini is one harness reads: a plain one, a
+/// `[worker NAME]`, `[provider NAME]` or `[client NAME]`, or one of
+/// before (read past and said as no longer used).
+fn knownSection(section: []const u8) bool {
+    if (plainSection(section)) return true;
+    for ([_][]const u8{ "worker", "provider", "client" }) |word| if (namedSection(section, word) != null) return true;
+    return removedSetting(section, "") != null;
 }
 
 pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
@@ -523,13 +931,38 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
     const all = try lines(arena, text);
     const clients = try clientSections(arena, text);
     var workers: std.ArrayList(Config.Worker) = .empty;
-    var route_lines: route.Lines = .{};
+    var unused: std.ArrayList([]const u8) = .empty;
+    // what harness doesn't read: skipped and said, never refused (a value
+    // that doesn't read still is)
+    var unknown: std.ArrayList(Unknown) = .empty;
+    for (try ini.headers(arena, text, .{})) |h| {
+        if (knownSection(h.section)) continue;
+        // a name that is no plain word (a pasted credential) is not said back
+        const name = if (ini.sayable(h.section, true)) try std.fmt.allocPrint(arena, "[{s}]", .{h.section}) else "a [section] line";
+        for (unknown.items) |u| {
+            if (std.mem.eql(u8, u.name, name)) break;
+        } else try unknown.append(arena, .{ .name = name, .line = h.line });
+    }
+    // the lines each plain setting is set on, for one set again
+    const SetAt = struct { name: []const u8, lines: std.ArrayList(usize) };
+    var set_at: std.ArrayList(SetAt) = .empty;
     for (all) |l| {
-        if (std.mem.eql(u8, l.section, "route")) {
-            try route_lines.line(arena, l.key, l.value);
+        // settings of before: read past, and said ([route]: carried below)
+        if (removedSetting(l.section, l.key)) |r| {
+            for (unused.items) |u| {
+                if (std.mem.eql(u8, u, r.name)) break;
+            } else try unused.append(arena, r.name);
             continue;
         }
         if (namedSection(l.section, "worker")) |name| {
+            // a den's member of before: den is an MCP server now (mcp.ini)
+            if (denWorker(all, name)) {
+                const said = try std.fmt.allocPrint(arena, "[worker {s}]" ++ den_mark, .{name});
+                for (unused.items) |u| {
+                    if (std.mem.eql(u8, u, said)) break;
+                } else try unused.append(arena, said);
+                continue;
+            }
             try workerLine(arena, &workers, name, l);
             continue;
         }
@@ -540,6 +973,33 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
         if (clientSection(l.section)) |name| {
             try clientLine(arena, clients, name, l);
             continue;
+        }
+        // a section harness doesn't read: named once above, at its header
+        if (!plainSection(l.section)) {
+            // a key of [model] or of a misspelt header ([Model]): never skipped
+            if (refusedKey(l.section, l.key) != null) return error.BadConfig;
+            // a key before any section
+            if (l.section.len == 0) try unknown.append(arena, .{ .name = if (ini.sayable(l.key, false)) l.key else "a line", .line = l.n });
+            continue;
+        }
+        if (!plainKey(l.section, l.key)) {
+            // a key [model] doesn't take, or a near miss of a setting: never skipped
+            if (refusedKey(l.section, l.key) != null) return error.BadConfig;
+            // a key that is no plain word (a pasted credential) is not said back
+            const said = if (ini.sayable(l.key, false)) try std.fmt.allocPrint(arena, "[{s}] {s}", .{ l.section, l.key }) else try std.fmt.allocPrint(arena, "a line under [{s}]", .{l.section});
+            try unknown.append(arena, .{ .name = said, .line = l.n });
+            continue;
+        }
+        const name = try std.fmt.allocPrint(arena, "[{s}] {s}", .{ l.section, l.key });
+        // set again: the last line counts, all are named
+        for (set_at.items) |*s| {
+            if (!std.mem.eql(u8, s.name, name)) continue;
+            try s.lines.append(arena, l.n);
+            break;
+        } else {
+            var at: std.ArrayList(usize) = .empty;
+            try at.append(arena, l.n);
+            try set_at.append(arena, .{ .name = name, .lines = at });
         }
         // the computer's own zone: the offset is the core's to fill in
         if (std.mem.eql(u8, l.section, "chat") and std.mem.eql(u8, l.key, "utc_offset")) {
@@ -558,17 +1018,19 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
             };
             continue;
         }
-        var found = false;
-        inline for (@typeInfo(Config).@"struct".field_names) |sname| {
-            if (comptime !std.mem.eql(u8, sname, "providers") and !std.mem.eql(u8, sname, "clients") and !std.mem.eql(u8, sname, "workers") and !std.mem.eql(u8, sname, "utc_auto") and !std.mem.eql(u8, sname, "route")) {
-                if (std.mem.eql(u8, l.section, sname)) {
-                    found = true;
-                    try setField(&@field(cfg, sname), l);
-                }
+        inline for (@typeInfo(Config).@"struct".field_names, @typeInfo(Config).@"struct".field_types) |sname, ST| {
+            if (comptime @typeInfo(ST) == .@"struct") {
+                if (std.mem.eql(u8, l.section, sname)) try setField(&@field(cfg, sname), l);
             }
         }
-        if (!found) return error.BadConfig;
     }
+    for (set_at.items) |s| if (s.lines.items.len > 1) try unknown.append(arena, .{ .name = s.name, .line = s.lines.items[0], .again = s.lines.items[1..] });
+    std.mem.sort(Unknown, unknown.items, {}, struct {
+        fn lt(_: void, x: Unknown, y: Unknown) bool {
+            return x.line < y.line;
+        }
+    }.lt);
+    cfg.unknown = unknown.items;
     if (cfg.inbox.questions == 0 or cfg.triggers.queue == 0 or cfg.workflows.instances == 0) return error.BadConfig;
     cfg.providers = try providerSections(arena, text, provs.items);
     if (!model.isPreset(cfg.model.provider)) {
@@ -578,10 +1040,35 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
     }
     // a provider of Gemini's format is for speech only: no model is called on it
     if (providerApi(cfg, cfg.model.provider) == .gemini) return error.SpeechOnlyModel;
-    for ([_][]const u8{ cfg.model.model, cfg.model.worker_model, cfg.model.memory_model, cfg.memory.summary_model, cfg.triggers.check_model, cfg.voice_agent.model }) |value| {
+    for ([_][]const u8{ cfg.model.model, cfg.model.worker_model, cfg.model.memory_model, cfg.triggers.check_model, cfg.voice_agent.model }) |value| {
         const colon = std.mem.indexOfScalar(u8, value, ':') orelse continue;
         if (providerApi(cfg, value[0..colon]) == .gemini) return error.SpeechOnlyModel;
     }
+    // a [route] of before, until config.ini says it itself: its own place
+    // is the model of private conversations (unless one is set), and the
+    // runs it kept there go there still; its values are hidden still
+    var carry = try routeCarryOf(arena, all);
+    // an own place at a provider config.ini doesn't have could never be
+    // reached (harness of before refused it too): nothing to carry there
+    if (carry.own.len > 0) {
+        const colon = std.mem.indexOfScalar(u8, carry.own, ':').?;
+        const api = providerApi(cfg, carry.own[0..colon]);
+        if (api == null or api.? == .gemini) {
+            carry.own = "";
+            carry.private_for = .{};
+        }
+    }
+    if (carry.own.len > 0) {
+        if (cfg.model.private_model.len == 0) cfg.model.private_model = carry.own;
+        cfg.model.private_for = cfg.model.private_for.with(carry.private_for);
+    }
+    if (carry.hide.len > 0) {
+        const joined = try std.mem.join(arena, ", ", carry.hide);
+        cfg.model.hide = if (cfg.model.hide.len > 0) try std.fmt.allocPrint(arena, "{s}, {s}", .{ cfg.model.hide, joined }) else joined;
+    }
+    if (carry.hide_people) cfg.model.hide_people = true;
+    // runs sent to private_model need one
+    if (cfg.model.private_for.any() and cfg.model.private_model.len == 0) return error.PrivateForWithoutModel;
     // private conversations' model names its provider: a mistyped name is
     // never read as a model of the default provider
     if (cfg.model.private_model.len > 0) {
@@ -591,31 +1078,10 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
         if (api == .gemini) return error.SpeechOnlyModel;
         if (colon + 1 == value.len) return error.BadPrivateModel;
     }
-    // the places: each at a provider that exists and answers chat calls;
-    // rules and hiding need a place
-    cfg.route = route_lines.finish() catch |e| return switch (e) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.BadRoute => error.BadRoutePlace,
-    };
-    for (cfg.route.places) |p| {
-        const api = providerApi(cfg, p.provider) orelse return error.BadRoutePlace;
-        if (api == .gemini) return error.SpeechOnlyModel;
-    }
-    // the keeper reads all of memory: its provider is named, and is one
-    // the owner marked as their own
-    if (cfg.memory.keeper.len > 0) {
-        const value = cfg.memory.keeper;
-        const colon = std.mem.indexOfScalar(u8, value, ':') orelse return error.BadKeeper;
-        const api = providerApi(cfg, value[0..colon]) orelse return error.BadKeeper;
-        if (api == .gemini) return error.SpeechOnlyModel;
-        if (colon + 1 == value.len or !cfg.route.ownProvider(value[0..colon])) return error.BadKeeper;
-    }
-    if (cfg.memory.keeper_bytes < 100 or cfg.memory.keeper_bytes > 4000 or cfg.memory.keeper_asks < 1 or cfg.memory.keeper_asks > 50) return error.BadKeeper;
+    if (cfg.memory.max_bytes < 500 or cfg.memory.max_bytes > 200_000) return error.BadConfig;
+    cfg.unused = unused.items;
     cfg.clients = clients;
-    for (workers.items) |w| switch (w.kind) {
-        .acp => if (w.command.len == 0 or w.server.len > 0 or w.room.len > 0 or w.to.len > 0) return error.BadWorker,
-        .den => if (w.server.len == 0 or w.room.len == 0 or w.to.len == 0 or w.command.len > 0 or w.login.len > 0 or w.auth.len > 0 or w.mode.len > 0 or w.sandbox or w.max_cost != 0) return error.BadWorker,
-    };
+    for (workers.items) |w| if (w.command.len == 0) return error.BadWorker;
     cfg.workers = workers.items;
     if (!std.mem.eql(u8, cfg.proxy.listen, "off") and parseLoopback(cfg.proxy.listen) == null) return error.BadProxy;
     const va = cfg.voice_agent;
@@ -784,43 +1250,79 @@ pub fn providerSettings(cfg: Config) model.Settings {
     return .{ .default = cfg.model.provider, .omnigate_url = cfg.model.url, .omnigate_key = cfg.model.key, .sections = cfg.providers };
 }
 
+/// A provider `harness init` offers, and the models it writes for it.
+pub const Starter = struct {
+    /// What init's question calls it.
+    label: []const u8,
+    /// `[model] provider`: a preset, or `local` (a section init writes).
+    provider: []const u8,
+    model: []const u8,
+    worker_model: []const u8,
+    memory_model: []const u8,
+    /// The variable its key is read from when none is stored; "": none.
+    env_key: []const u8 = "",
+    /// Whether it takes a key at all.
+    keyed: bool = true,
+};
+
+/// init's choices, in its order. omnigate's are its route names.
+pub const starters = [_]Starter{
+    // claude-haiku-5-5: the owner's choice, as in the desk app's setup (desk-app/src/setup.zig)
+    .{ .label = "Anthropic", .provider = "anthropic", .model = "claude-haiku-5-5", .worker_model = "claude-haiku-4-5", .memory_model = "claude-haiku-4-5", .env_key = "ANTHROPIC_API_KEY" },
+    .{ .label = "OpenAI", .provider = "openai", .model = "gpt-5", .worker_model = "gpt-5", .memory_model = "gpt-5", .env_key = "OPENAI_API_KEY" },
+    .{ .label = "OpenRouter", .provider = "openrouter", .model = "anthropic/claude-sonnet-4", .worker_model = "anthropic/claude-sonnet-4", .memory_model = "anthropic/claude-sonnet-4" },
+    .{ .label = "Ollama, on this computer", .provider = "local", .model = "llama3.1:8b", .worker_model = "llama3.1:8b", .memory_model = "llama3.1:8b", .keyed = false },
+    .{ .label = "omnigate", .provider = "omnigate", .model = "claude-sonnet", .worker_model = "claude-haiku", .memory_model = "claude-haiku" },
+};
+
+/// The `[provider local]` init writes for Ollama.
+pub const local_url = "http://127.0.0.1:11434/v1";
+
+pub fn starterFor(provider: []const u8) ?Starter {
+    for (starters) |s| if (std.mem.eql(u8, s.provider, provider)) return s;
+    return null;
+}
+
+/// The keys at hand when no provider is set up: stored, or in the
+/// environment (ANTHROPIC_API_KEY, OPENAI_API_KEY).
+pub const KeysAt = struct { anthropic: bool = false, openai: bool = false };
+
+/// No provider set up (omnigate, the default, with no url anywhere) and a
+/// key for Anthropic or OpenAI at hand: that provider is used, with its
+/// models in place of omnigate's route names. Returns its name, or null
+/// when nothing changed.
+pub fn autoProvider(cfg: *Config, keys: KeysAt) ?[]const u8 {
+    if (!std.mem.eql(u8, cfg.model.provider, "omnigate") or cfg.model.url.len > 0) return null;
+    for (cfg.providers) |p| if (std.mem.eql(u8, p.name, "omnigate") and p.url != null) return null;
+    const s = starterFor(if (keys.anthropic) "anthropic" else if (keys.openai) "openai" else return null).?;
+    const omni = starterFor("omnigate").?;
+    cfg.model.provider = s.provider;
+    if (std.mem.eql(u8, cfg.model.model, omni.model)) cfg.model.model = s.model;
+    if (std.mem.eql(u8, cfg.model.worker_model, omni.worker_model)) cfg.model.worker_model = s.worker_model;
+    if (std.mem.eql(u8, cfg.model.memory_model, omni.memory_model)) cfg.model.memory_model = s.memory_model;
+    return s.provider;
+}
+
 /// A definition that names a model, for `routeView`.
 pub const DefModel = struct { name: []const u8, model: []const u8 };
 
-/// What `harness route` and the audit describe: the places, the models
-/// named outside them, and the calls the places do not cover.
+/// What the audit's section "Where model calls go" describes.
 pub fn routeView(arena: std.mem.Allocator, cfg: *const Config, defs: []const DefModel) !route.View {
     const provs = try model.Providers.resolve(arena, providerSettings(cfg.*), model.no_keys);
-    const named = struct {
-        fn of(a: std.mem.Allocator, p: *const model.Providers, what: []const u8, value: []const u8) !route.NamedModel {
-            return .{ .what = what, .value = value, .provider = try a.dupe(u8, p.pick(value).provider.name) };
-        }
-    };
     const main = provs.pick(cfg.model.model);
     var def_list: std.ArrayList(route.NamedModel) = .empty;
-    for (defs) |d| if (d.model.len > 0) try def_list.append(arena, try named.of(arena, &provs, try std.fmt.allocPrint(arena, "definition {s}", .{d.name}), d.model));
-    var settings: std.ArrayList(route.NamedModel) = .empty;
-    try settings.append(arena, try named.of(arena, &provs, "worker_model, for helpers", cfg.model.worker_model));
-    try settings.append(arena, try named.of(arena, &provs, "memory_model, for the summary of a long conversation", cfg.model.memory_model));
-    var apart: std.ArrayList(route.NamedModel) = .empty;
-    try apart.append(arena, try named.of(arena, &provs, "the memory writer and the people's notes", cfg.model.memory_model));
-    if (cfg.memory.summaries) try apart.append(arena, try named.of(arena, &provs, "the summaries by day, week and month", if (cfg.memory.summary_model.len > 0) cfg.memory.summary_model else cfg.model.memory_model));
-    try apart.append(arena, try named.of(arena, &provs, "a trigger's check", if (cfg.triggers.check_model.len > 0) cfg.triggers.check_model else cfg.model.worker_model));
-    try apart.append(arena, try named.of(arena, &provs, "briefs, outside private conversations", cfg.model.model));
-    var not_private: std.ArrayList([]const u8) = .empty;
-    for (cfg.route.places) |p| if (p.kind == .own) {
-        const url = if (provs.find(p.provider)) |x| x.url else "";
-        if (!route.privateAddress(url)) try not_private.append(arena, try std.fmt.allocPrint(arena, "{s} ({s})", .{ p.value, if (url.len > 0) url else "no url set" }));
-    };
+    for (defs) |d| if (d.model.len > 0) try def_list.append(arena, .{ .what = try std.fmt.allocPrint(arena, "definition {s}", .{d.name}), .value = d.model, .provider = try arena.dupe(u8, provs.pick(d.model).provider.name) });
     return .{
-        .table = &cfg.route,
         .main = try std.fmt.allocPrint(arena, "{s}:{s}", .{ main.provider.name, main.model }),
         .private_model = cfg.model.private_model,
+        .also = also: {
+            var buf: [64]u8 = undefined;
+            const words = cfg.model.private_for.text(&buf);
+            break :also if (cfg.model.private_for.any()) try arena.dupe(u8, words["private, ".len..]) else "";
+        },
+        .hidden = (try hideValues(arena, cfg.model.hide)).len,
+        .hide_people = cfg.model.hide_people,
         .defs = def_list.items,
-        .settings = settings.items,
-        .apart = apart.items,
-        .not_private = not_private.items,
-        .keeper = cfg.memory.keeper,
     };
 }
 
@@ -834,12 +1336,11 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.BadVoice => "[voice] provider = openai or a [provider NAME] section with api = openai (Groq, a whisper.cpp server), model = its transcription model (whisper-large-v3-turbo at Groq, gpt-4o-mini-transcribe at OpenAI), language = a two-letter code (pl) or nothing; here = on or off; player = a program and its words (\"double quotes\" group), not starting with -",
         error.BadVoiceAgent => "[voice_agent] listen = an IP address of this machine and a port, like 127.0.0.1:8765 or 192.168.1.20:8765 (not a name, not 0.0.0.0 or ::), or off; seconds = 5 to 60; ask_seconds = 5 to 120, or 0; token = a stored secret's name (a-z, 0-9, - and _)",
         error.BadProxy => "[proxy] listen = 127.0.0.1 or [::1] and a port, like 127.0.0.1:8766, or off (the proxy answers on this machine only; from another one, use an SSH tunnel)",
-        error.BadWorker => "[worker NAME]: NAME is a-z, 0-9, - and _ (at most 32, at most 16 workers); its keys are kind (acp or den); for acp: command (the program and its arguments, required), login (the command that signs it in), auth (the id of its own sign-in method to use) , mode (the mode of its own to put sessions in) and sandbox (on or off); for den: server (mcp.ini's server that is harness's membership of the den), room and to (the member tasks are for), all three required",
+        error.BadWorker => "[worker NAME]: NAME is a-z, 0-9, - and _ (at most 32, at most 16 workers); its keys are kind (acp, the only one), command (the program and its arguments, required), login (the command that signs it in), auth (the id of its own sign-in method to use), mode (the mode of its own to put sessions in), sandbox (on or off) and max_cost",
         error.BadClient => "[client NAME]: NAME is a-z, 0-9, - and _ (at most 32, at most 16 clients); its keys are servers (names from mcp.ini, separated by commas), token (a stored secret's name) and money (on or off)",
         error.SpeechOnlyModel => "api = gemini is for speech only for now ([desk] speak); a model needs a provider with api = anthropic or openai",
         error.BadPrivateModel => "[model] private_model = PROVIDER:MODEL, where PROVIDER is a preset or a [provider NAME] section with api = anthropic or openai (the provider's name is required here, so that a mistyped one is never read as a model of the default provider)",
-        error.BadRoute, error.BadRoutePlace => route.reason,
-        error.BadKeeper => "[memory] keeper = PROVIDER:MODEL, where PROVIDER has an own place in [route]: the keeper reads all of memory, so a provider with a hosted place, or with no place, is refused (the provider's name is required); keeper_bytes = 100 to 4000; keeper_asks = 1 to 50",
+        error.PrivateForWithoutModel => "[model] private_for sends runs to private_model: set private_model = PROVIDER:MODEL too",
         error.BadDocuments => "[documents] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 20; turn_mb = 1 to 24; pdftotext is a path (not starting with -)",
         error.BadMedia => "[media] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 4096; max_height = 144 to 4320; seconds = 10 to 7200; max_items = 1 to 100; cookies_from_browser = brave, chrome, chromium, edge, firefox, opera, safari, vivaldi or whale; ytdlp, gallerydl, ffmpeg and cookies are paths (not starting with -)",
         error.BadDesk => "[desk] avatar = a folder name in avatars/ (a-z, 0-9, -); speak = off, browser, openai, gemini, or a [provider NAME] with api = openai or gemini; speak_model and speak_voice are that provider's (unset: its default)",
@@ -859,11 +1360,7 @@ fn providerSection(section: []const u8) ?[]const u8 {
 }
 
 /// "WORD NAME" → NAME as written.
-fn namedSection(section: []const u8, word: []const u8) ?[]const u8 {
-    if (section.len <= word.len or !std.mem.startsWith(u8, section, word)) return null;
-    if (section[word.len] != ' ' and section[word.len] != '\t') return null;
-    return std.mem.trim(u8, section[word.len..], " \t");
-}
+const namedSection = ini.named;
 
 /// The most `[client NAME]` sections config.ini holds.
 pub const max_clients = 16;
@@ -887,11 +1384,8 @@ fn clientSection(section: []const u8) ?[]const u8 {
 /// with its default token's name.
 fn clientSections(arena: std.mem.Allocator, text: []const u8) ParseError![]Config.Client {
     var out: std.ArrayList(Config.Client) = .empty;
-    var it = std.mem.splitScalar(u8, text, '\n');
-    while (it.next()) |raw| {
-        const line = std.mem.trim(u8, stripComment(raw), " \t\r");
-        if (line.len < 2 or line[0] != '[' or line[line.len - 1] != ']') continue;
-        const name = clientSection(std.mem.trim(u8, line[1 .. line.len - 1], " \t")) orelse continue;
+    for (try ini.headers(arena, text, .{})) |h| {
+        const name = clientSection(h.section) orelse continue;
         if (!validClientName(name)) return error.BadClient;
         for (out.items) |o| {
             if (std.mem.eql(u8, o.name, name)) break;
@@ -943,7 +1437,7 @@ fn workerLine(arena: std.mem.Allocator, workers: *std.ArrayList(Config.Worker), 
         break :blk &workers.items[workers.items.len - 1];
     };
     if (std.mem.eql(u8, l.key, "kind")) {
-        w.kind = std.meta.stringToEnum(Config.WorkerKind, l.value) orelse return error.BadWorker;
+        if (!std.mem.eql(u8, l.value, "acp")) return error.BadWorker;
     } else if (std.mem.eql(u8, l.key, "command")) {
         // read as an MCP server's command is; one that does not split is refused
         const parts = mcp.splitCommand(arena, l.value) catch return error.BadWorker;
@@ -962,14 +1456,6 @@ fn workerLine(arena: std.mem.Allocator, workers: *std.ArrayList(Config.Worker), 
     } else if (std.mem.eql(u8, l.key, "max_cost")) {
         w.max_cost = std.fmt.parseFloat(f64, l.value) catch return error.BadWorker;
         if (!(w.max_cost > 0) or w.max_cost > 1e9) return error.BadWorker;
-    } else if (std.mem.eql(u8, l.key, "server")) {
-        if (!mcp.validName(l.value)) return error.BadWorker;
-        w.server = l.value;
-    } else if (std.mem.eql(u8, l.key, "room") or std.mem.eql(u8, l.key, "to")) {
-        // a room's or a member's name in the den: one line, and no option
-        if (l.value.len == 0 or l.value.len > 64 or l.value[0] == '-') return error.BadWorker;
-        for (l.value) |ch| if (ch < 0x20 or ch == 0x7f) return error.BadWorker;
-        if (std.mem.eql(u8, l.key, "room")) w.room = l.value else w.to = l.value;
     } else return error.BadWorker;
 }
 
@@ -1027,11 +1513,8 @@ fn parseHeader(v: []const u8) error{BadHeader}!model.Header {
 /// missing api or url is named at its header.
 fn providerSections(arena: std.mem.Allocator, text: []const u8, provs: []const ProviderLines) ParseError![]const model.Section {
     var out: std.ArrayList(model.Section) = .empty;
-    var it = std.mem.splitScalar(u8, text, '\n');
-    while (it.next()) |raw| {
-        const line = std.mem.trim(u8, stripComment(raw), " \t\r");
-        if (line.len < 2 or line[0] != '[' or line[line.len - 1] != ']') continue;
-        const name = providerSection(std.mem.trim(u8, line[1 .. line.len - 1], " \t")) orelse continue;
+    for (try ini.headers(arena, text, .{})) |h| {
+        const name = providerSection(h.section) orelse continue;
         if (!model.validName(name)) return error.BadProvider;
         for (out.items) |o| {
             if (std.mem.eql(u8, o.name, name)) break;
@@ -1055,7 +1538,7 @@ fn setField(sec: anytype, l: Line) Error!void {
         if (std.mem.eql(u8, l.key, fname)) {
             if (comptime std.mem.eql(u8, fname, "utc_offset")) {
                 @field(sec.*, fname) = parseOffset(l.value) catch return error.BadConfig;
-            } else if (comptime std.mem.eql(u8, fname, "remind") or std.mem.eql(u8, fname, "bedtime") or std.mem.eql(u8, fname, "evening")) {
+            } else if (comptime std.mem.eql(u8, fname, "remind") or std.mem.eql(u8, fname, "bedtime")) {
                 @field(sec.*, fname) = if (std.ascii.eqlIgnoreCase(l.value, "off")) null else parseClock(l.value) catch return error.BadConfig;
             } else if (comptime std.mem.eql(u8, fname, "quiet")) {
                 @field(sec.*, fname) = if (std.ascii.eqlIgnoreCase(l.value, "off")) null else parseQuiet(l.value) catch return error.BadConfig;
@@ -1075,16 +1558,21 @@ fn setField(sec: anytype, l: Line) Error!void {
                 const x = std.fmt.parseInt(u32, l.value, 10) catch return error.BadConfig;
                 if (x < 10 or x > 28) return error.BadConfig;
                 @field(sec.*, fname) = x;
-            } else if (comptime T == Config.Butler and (std.mem.eql(u8, fname, "maps") or std.mem.eql(u8, fname, "flight_status"))) {
+            } else if (comptime T == Config.Butler and std.mem.eql(u8, fname, "maps")) {
                 // SERVER/TOOL
                 const slash = std.mem.indexOfScalar(u8, l.value, '/') orelse return error.BadConfig;
                 if (slash == 0 or slash + 1 == l.value.len or std.mem.indexOfAny(u8, l.value, " \t") != null) return error.BadConfig;
+                @field(sec.*, fname) = l.value;
+            } else if (comptime T == Config.Model and std.mem.eql(u8, fname, "private_for")) {
+                @field(sec.*, fname) = parsePrivateFor(l.value) orelse return error.BadConfig;
+            } else if (comptime T == Config.Model and std.mem.eql(u8, fname, "hide")) {
+                if (!hideOk(l.value)) return error.BadConfig;
                 @field(sec.*, fname) = l.value;
             } else switch (ftype) {
                 []const u8 => {
                     // only omnigate's address (not set yet) and the model of
                     // private conversations (switched off again) may be left empty
-                    const may_be_empty = comptime ((T == Config.Model and (std.mem.eql(u8, fname, "url") or std.mem.eql(u8, fname, "private_model"))) or (T == Config.Memory and std.mem.eql(u8, fname, "keeper")));
+                    const may_be_empty = comptime (T == Config.Model and (std.mem.eql(u8, fname, "url") or std.mem.eql(u8, fname, "private_model")));
                     if (l.value.len == 0 and !may_be_empty) return error.BadConfig;
                     @field(sec.*, fname) = l.value;
                 },
@@ -1198,8 +1686,8 @@ fn dupeList(a: std.mem.Allocator, list: []const []const u8) ![]const []const u8 
     return out;
 }
 
-/// briefs.ini, read by the one parser of tasks.ini, briefs.ini and
-/// triggers.ini (triggers.zig): at, to, topic lines.
+/// An old briefs.ini (read to be moved into triggers.ini), by the one
+/// parser of triggers.zig: at, to, topic lines.
 pub fn parseBriefs(arena: std.mem.Allocator, text: []const u8) Error![]Brief {
     var d: triggers.Diag = .{};
     const list = triggers.parse(arena, text, .briefs, &d) catch |e| return switch (e) {
@@ -1250,6 +1738,9 @@ pub const Task = struct {
     /// since 1970, the owner's time): it runs once, at `at_minutes` or the
     /// first moment after it harness is up, and its section is removed.
     on_day: ?i64 = null,
+    /// `late = 3h`: more than this many minutes past `at_minutes`, that
+    /// day's run is skipped (marked run, logged); null: never skipped.
+    late_minutes: ?u32 = null,
     do: []const u8 = "",
     /// The conversation it posts to (`to =`).
     to: []const u8 = "main",
@@ -1261,8 +1752,6 @@ pub const Task = struct {
     start: []const u8 = "",
     /// The text a schedule's workflow starts with (`start = workflow NAME TEXT`).
     start_input: []const u8 = "",
-    /// It is a schedule of triggers.ini, not a task of tasks.ini.
-    in_triggers: bool = false,
     /// `do_file = NAME.md`: `do` is read from tasks/NAME.md (taskfiles.zig).
     do_file: []const u8 = "",
 
@@ -1276,8 +1765,8 @@ pub const Task = struct {
 
 pub const day_names = [_][]const u8{ "mon", "tue", "wed", "thu", "fri", "sat", "sun" };
 
-/// tasks.ini, read by the one parser of tasks.ini, briefs.ini and
-/// triggers.ini (triggers.zig): at, every, days, do, to, agent.
+/// An old tasks.ini (read to be moved into triggers.ini), by the one
+/// parser of triggers.zig: at, every, days, do, to, agent.
 pub fn parseTasks(arena: std.mem.Allocator, text: []const u8) Error![]Task {
     var d: triggers.Diag = .{};
     const list = triggers.parse(arena, text, .tasks, &d) catch |e| return switch (e) {
@@ -1316,19 +1805,20 @@ pub fn parseDays(v: []const u8) error{BadDays}!u7 {
 
 /// Written by `harness init`.
 pub const defaults_ini =
-    \\; harness settings. Lines starting with ; are comments.
+    \\; harness settings. A comment starts at ; or # at the start of a line or after a space.
+    \\; A section or key harness doesn't read is skipped and named at start and at /reload.
     \\[model]
     \\provider = omnigate                 ; the default provider: omnigate, anthropic, openrouter, opencode, openai or a [provider NAME] section
+    \\                                    ; omnigate with no url, and ANTHROPIC_API_KEY or OPENAI_API_KEY set: that provider and its models
     \\url =                               ; omnigate's address (required for omnigate), like https://omnigate.example.com
     \\model = claude-sonnet               ; the agent's model (PROVIDER:MODEL picks another provider)
-    \\memory_model = claude-haiku         ; for writing memories
+    \\memory_model = claude-haiku         ; for the summary of a long conversation
     \\worker_model = claude-haiku         ; for helpers (delegate)
     \\; private_model = local:llama3.1:8b  ; the model of private conversations (/private on): PROVIDER:MODEL; unset: the same models as elsewhere
     \\key = omnigate                      ; secret holding the omnigate key
-    \\max_tokens = 4096
+    \\max_tokens = 32000                  ; most a reply may be (a long file written in one call needs room)
     \\; Other gateways: a [provider NAME] section each (README: Models and providers),
     \\; their keys stored with harness secret add NAME.
-    \\; Where each model call goes, by rules: a [route] section (README: The router).
     \\
     \\[search]
     \\url = https://api.search.brave.com
@@ -1341,26 +1831,24 @@ pub const defaults_ini =
     \\utc_offset = auto                   ; times: this computer's zone, or +HH:MM
     \\
     \\[limits]
-    \\steps_per_turn = 20
+    \\steps_per_turn = 100
     \\turn_seconds = 600
     \\tool_output_bytes = 16384
-    \\conversation_bytes = 200000
+    \\conversation_bytes = 600000
+    \\context_tokens = 200000             ; the model's window: compacted past 70% of it
     \\concurrent_runs = 2
     \\approval_seconds = 600
     \\sends_per_run = 10                  ; posts one run may make with send
     \\sends_per_hour = 60                 ; posts to one conversation an hour; past it: logged, not sent
     \\snapshot_mb = 5120                  ; snapshots of folders, all together, at most (MiB)
+    \\mcp_tools_inline = 40               ; MCP tools sent whole; past it the model finds them (find_tools)
     \\
     \\[memory]
-    \\auto = on
-    \\top_size = 20
-    \\summaries = on                      ; by day, week and month, in the prompt: a small model call per active conversation a day
-    \\; summary_model = claude-haiku       ; their model; default memory_model
-    \\; keeper = local:phi3.5             ; memory asked, not read: a model at an own place of [route] answers questions about memory (README: Memory)
+    \\max_bytes = 8000                   ; memory items in every prompt, at most; past it the least recently touched are left out
     \\
     \\[agents]                            ; helpers started with delegate
     \\parallel = 4                        ; most running at once
-    \\steps = 12                          ; model calls per helper
+    \\steps = 40                          ; model calls per helper
     \\tokens = 150000                     ; input tokens per helper
     \\answer_bytes = 4000
     \\
@@ -1386,16 +1874,6 @@ pub const defaults_ini =
     \\max_mb = 10                         ; per PDF shown to the model, 1 to 20
     \\turn_mb = 20                        ; files shown in one turn, 1 to 24
     \\; pdftotext = /opt/homebrew/bin/pdftotext ; a PDF's text for a model that takes no PDFs; default: harness's own reader
-    \\
-    \\[money]                             ; MCP tools listed under money = in mcp.ini
-    \\max_per_call = 0                    ; in the tool's amount units; 0 = no cap
-    \\max_per_day = 0                     ; everything spent in a day, yours and routines'
-    \\budget_per_day = 0                  ; what routines may spend without asking you; 0 = none set
-    \\budget_per_month = 0                ; routines spend only while a budget is above 0
-    \\scheduled = on                      ; on: scheduled runs may move money, within the caps and the budget
-    \\triggers = on                       ; on: runs a trigger starts move money as scheduled = says; off: never
-    \\workflows = on                      ; on: agent steps of workflows move money as scheduled = says; off: never (tool steps are asked every time)
-    \\apps = off                          ; on: runs an app starts move money as scheduled = says; off: never (an app's own acts never do)
     \\
     \\[apps]                              ; apps in your browser, on this machine only
     \\on = on
@@ -1435,7 +1913,7 @@ pub const defaults_ini =
     \\; avatar_size = large               ; large above the chat, or small in the lower right corner
     \\
     \\[butler]
-    \\; quiet = 22:00-07:00                ; quiet hours, your time: posts of schedules, triggers and workflows wait for a digest
+    \\; quiet = 22:00-07:00                ; quiet hours, your time: posts of schedules, triggers and workflows come without a sound
     \\; homemcp = /usr/local/bin/homemcp   ; /setup home runs it; default: next to harness, else on PATH
     \\; carcloud = /usr/local/bin/carcloud ; /setup car runs it; the same
     \\; escalate = 5m anna, 15m piotr      ; an urgent alert you don't answer goes to these members in turn
@@ -1444,12 +1922,10 @@ pub const defaults_ini =
     \\; maps = maps/travel_time           ; a maps MCP server's tool that gives the travel time instead
     \\; warm_below = 5                    ; °C at the car: below it, the warm-car routine asks to warm it before a morning leave-by
     \\; bedtime = 23:30                   ; after it, your first message of the night gets one gentle line (/bedtime)
-    \\; evening = 21:00                   ; one message about tomorrow (/evening): the first event, the weather, the car, bills, the inbox
     \\; away_after = 12h                  ; everyone out this long and away mode comes on (README: Away and travel)
     \\; away_temp = 17                    ; the heating while you're away (asked once), °C
     \\; home_temp = 21                    ; the heating to come home to, °C
     \\; airport = 2h                      ; how long before a flight to be at the airport
-    \\; flight_status = flights/flight_status ; a flight-status MCP server's tool; none: no status is claimed
     \\
     \\[voice_agent]                       ; Home Assistant's voice assistant answered by harness (README: Home Assistant's voice)
     \\; listen = 192.168.1.20:8765         ; for Home Assistant on another machine: this one's LAN address (default: this machine only)
@@ -1474,11 +1950,18 @@ pub const defaults_ini =
 pub const rules_example =
     \\# Gate rules: allow | ask | deny, a tool, a pattern (* matches anything).
     \\# A matching deny always wins; otherwise the first matching line decides;
-    \\# otherwise the tool's default: shell, fetch, browse, web, login,
-    \\# download, skill_save, mcp (MCP tools, matched as "mcp SERVER/TOOL INPUT") and
-    \\# write_file to a path with a part starting with "." (.git/config,
-    \\# .npmrc: programs read those as settings) ask; money tools are asked
-    \\# every time, whatever the rules; the others are allowed.
+    \\# otherwise the tool's default: shell asks, but runs unasked in a sandbox
+    \\# without the network (where your own runs' commands run when a sandbox
+    \\# can run here, and routines' always); web, login, download, skill_save,
+    \\# mcp (MCP tools, matched as "mcp SERVER/TOOL INPUT"; a server's reads =
+    \\# run unasked) and write_file to a path with a part starting with "."
+    \\# (.git/config, .npmrc: programs read those as settings) ask; read_file
+    \\# outside the workspace asks (allow read_file ~/Downloads/* lets those
+    \\# through); fetch and browse read unasked, but once the run read outside
+    \\# text an address with a path or query asks; money tools are asked every
+    \\# time, whatever the rules; household asks for a medicine's reminders
+    \\# every time, whatever the rules (meds_add, meds_remove: they write a
+    \\# workflow and its schedules); the others are allowed.
     \\# send (a post) to a conversation others read is asked every time
     \\# unless an allow rule names it (allow send family).
     \\# agent_save (a new agent definition, or a change to the agent's own),
@@ -1488,11 +1971,14 @@ pub const rules_example =
     \\# app_save (an app the agent built) and env_save (an environment it
     \\# proposes) are asked every time, whatever the rules; a deny rule stops
     \\# them. Not used yet (its tool comes later): mail asks.
-    \\# A line [agent:NAME], [owner], [schedule:NAME], [trigger:NAME] or
+    \\# A line [agent:NAME], [owner], [schedule:NAME], [trigger:NAME],
+    \\# [app:NAME] (an approved app's reads and acts) or
     \\# [workflow:NAME] starts rules for those calls only (a workflow's tool
     \\# steps are [workflow:NAME]'s, not a definition's); [all] goes back to
-    \\# rules for every call. shell@NAME is for
-    \\# commands in environment NAME (host is the only one for now).
+    \\# rules for every call. shell@NAME is for commands in environment NAME
+    \\# (host, sandbox, or one environments.ini names).
+    \\# A * in a shell allow line never stands for ; & | ` $ < > (a command
+    \\# joined to another); "git status *" covers "git status" too.
     \\# [member] and [member:NAME] are for household members (README:
     \\# Household); for a member, lines outside them only deny or ask.
     \\# [room] and [room:NAME] are for speech in the house through Home
@@ -1500,9 +1986,10 @@ pub const rules_example =
     \\# same way: [room:living_room] for one room.
     \\# [harness:NAME] is for harness's own jobs ([harness:away]: away
     \\# mode's lights); no task, brief or schedule of yours is ever one.
-    \\# After the agent writes a file in the workspace, a shell command that
-    \\# a rule or a 24 h grant allows is asked first, naming the files, until
-    \\# you allow one; a scheduled run skips it.
+    \\# In a run that read outside text, after the agent writes a file in the
+    \\# workspace, a shell command that a rule or a 24 h grant allows is asked
+    \\# first, naming the files, until you allow one.
+    \\# "Always" on a question adds its allow line at the end of this file.
     \\#
     \\# deny  shell rm -rf *
     \\# allow fetch https://news.ycombinator.com/*
@@ -1510,29 +1997,21 @@ pub const rules_example =
     \\
 ;
 
-pub const briefs_example =
-    \\; Briefs: when to send, and topics with their sources.
-    \\; topic = Name | feed URL | search: words
-    \\; to = NAME posts it to that conversation (default main, the private chat).
-    \\;
-    \\; [morning]
-    \\; at = 07:00
-    \\; topic = Zig | https://ziglang.org/news/index.xml | search: zig release
-    \\
-;
-
 pub const triggers_example =
-    \\; Triggers: an event source with a filter; a match starts a run (do),
-    \\; says a line without the model (say), or starts a workflow (start).
+    \\; Triggers: what runs at a time or when something happens. An event
+    \\; source with a filter: a match starts a run (do), says a line
+    \\; without the model (say), or starts a workflow (start).
     \\; A section's keys give its kind: feed = URL, search = WORDS,
     \\; page = URL (json = PATH for a value), file = FOLDER/PATTERN,
     \\; mcp = SERVER resource URI or SERVER/TOOL {"json": "input"} (key = FIELD);
     \\; every or at alone is a schedule (at with days, or with
-    \\; on = 2026-11-28 for that one day, once), topic lines a brief.
+    \\; on = 2026-11-28 for that one day, once), topic lines a brief
+    \\; (topic = Name | feed URL | search: words, at = 07:00).
     \\; Then: every (feed 1h, search 6h, page 1h, file 1m, mcp 15m) or at
     \\; (+ days); match = FIELD OP VALUE (each must hold), skip = FIELD OP
     \\; VALUE; check = a yes/no question for the model; one of do, say
-    \\; ({field} filled in) and start = workflow NAME; agent, tools, to,
+    \\; ({field} filled in) and start = workflow NAME (a schedule: do_file =
+    \\; NAME.md, the instructions in tasks/NAME.md); agent, tools, to,
     \\; max_runs (6 an hour), max_events (20 a run), checks_per_day (50).
     \\; A first poll only marks what is there. README: Triggers.
     \\;
@@ -1542,26 +2021,58 @@ pub const triggers_example =
     \\; every = 5m
     \\; match = move > 3
     \\; say = BTC {value} ({change}% since the last message)
-    \\
-;
-
-pub const tasks_example =
-    \\; Scheduled tasks: the agent runs `do` at a time (`at`, optional `days`)
-    \\; or every N minutes (`every = 15m`, at least 5m). Its answer is sent to
-    \\; you unless it is NOTHING; to = NAME posts it to that conversation
-    \\; (default main, the private chat; a new name opens that topic);
-    \\; agent = NAME runs it as that definition (default main, agents/).
-    \\; do_file = NAME.md instead of do: the instructions are the file
-    \\; tasks/NAME.md, read whole (several lines, ; and # kept).
     \\;
     \\; [weekly-review]
     \\; at = 18:00
     \\; days = fri
     \\; do = Summarise what you did for me this week.
+    \\;
+    \\; [morning]
+    \\; at = 07:00
+    \\; topic = Zig | https://ziglang.org/news/index.xml | search: zig release
     \\
 ;
 
 const t = std.testing;
+
+
+test "a_route_of_before_is_read_as_private_model_private_for_and_hide" {
+    var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const old = "[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\nauth = none\n[route]\nplace = omnigate:claude-sonnet hosted\nplace = local:llama3.1:8b own context=8000\nunattended = own\nmember = own\nowner = hosted\nhide = Jan Kowalski, Ola\nhide = ab\n";
+    const c = try parse(a, old);
+    try t.expectEqualStrings("local:llama3.1:8b", c.model.private_model);
+    try t.expect(c.model.private_for.unattended and c.model.private_for.members);
+    try t.expect(!c.model.private_for.owner and !c.model.private_for.rooms and !c.model.private_for.outside);
+    try t.expectEqualStrings("Jan Kowalski, Ola", c.model.hide);
+    // a private_model set already is kept
+    const both = try parse(a, try std.fmt.allocPrint(a, "[model]\nprivate_model = local:other\n{s}", .{old}));
+    try t.expectEqualStrings("local:other", both.model.private_model);
+    try t.expect(both.model.private_for.unattended);
+    // only hosted places: nothing goes to a private model, the values are hidden still
+    const hosted = try parse(a, "[route]\nplace = omnigate:claude-sonnet hosted\nunattended = hosted\nhide = Jan Kowalski\n");
+    try t.expectEqualStrings("", hosted.model.private_model);
+    try t.expect(!hosted.model.private_for.any());
+    try t.expectEqualStrings("Jan Kowalski", hosted.model.hide);
+    // an own place first: every rule left on `listed` (the default) went
+    // to it first, so those runs are private_for too; `hosted` is not
+    const own_first = try parse(a, "[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\nauth = none\n[route]\nplace = local:llama3.1:8b own\nplace = omnigate:claude-sonnet hosted\nroom = hosted\n");
+    try t.expectEqualStrings("local:llama3.1:8b", own_first.model.private_model);
+    const pf = own_first.model.private_for;
+    try t.expect(pf.owner and pf.unattended and pf.members and pf.outside and !pf.rooms);
+    // every kind a rule could name has a private_for word
+    inline for (route_kinds) |n| try t.expect(@hasField(PrivateFor, n[1]));
+    // as config.ini writes it now
+    const now = try parse(a, "[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\nauth = none\n[model]\nprivate_model = local:x\nprivate_for = private, unattended, outside\nhide = Jan Kowalski\nhide_people = on\n");
+    try t.expect(now.model.private_for.unattended and now.model.private_for.outside and !now.model.private_for.members);
+    try t.expect(now.model.hide_people);
+    var buf: [64]u8 = undefined;
+    try t.expectEqualStrings("private, unattended, outside", now.model.private_for.text(&buf));
+    try t.expectEqual(null, parsePrivateFor("private, everyone"));
+    try t.expectError(error.PrivateForWithoutModel, parse(a, "[model]\nprivate_for = unattended\n"));
+    try t.expectError(error.BadConfig, parse(a, "[model]\nhide = Jan, ab\n"));
+}
 
 test "config_defaults_when_empty" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
@@ -1573,15 +2084,15 @@ test "config_defaults_when_empty" {
     try t.expect(std.mem.indexOf(u8, defaults_ini, "127.0.0.1") == null);
     try t.expectError(error.BadConfig, parse(arena.allocator(), "[model]\nmodel =\n"));
     try t.expectError(error.BadConfig, parse(arena.allocator(), "[search]\nurl =\n"));
-    try t.expectEqual(20, c.limits.steps_per_turn);
+    try t.expectEqual(100, c.limits.steps_per_turn);
     try t.expectEqual(600, c.limits.turn_seconds);
     try t.expectEqual(16384, c.limits.tool_output_bytes);
-    try t.expectEqual(200000, c.limits.conversation_bytes);
+    try t.expectEqual(600000, c.limits.conversation_bytes);
+    try t.expectEqual(200000, c.limits.context_tokens);
     try t.expectEqual(2, c.limits.concurrent_runs);
     try t.expectEqual(600, c.limits.approval_seconds);
-    try t.expectEqual(20, c.memory.top_size);
-    try t.expect(c.memory.auto);
-    try t.expectEqual(4096, c.model.max_tokens);
+    try t.expectEqual(8000, c.memory.max_bytes);
+    try t.expectEqual(32000, c.model.max_tokens);
     // the written defaults read back as the defaults, but for the time:
     // a new folder's follows the computer's zone (a file without the line: UTC)
     try t.expect(!c.utc_auto);
@@ -1589,6 +2100,38 @@ test "config_defaults_when_empty" {
     try t.expect(d.utc_auto);
     d.utc_auto = false;
     try t.expectEqualDeep(c, d);
+}
+
+test "a_key_at_hand_with_no_provider_set_up_picks_that_provider" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // init's settings and ANTHROPIC_API_KEY: Anthropic, with its own models
+    var d = try parse(a, defaults_ini);
+    try t.expectEqualStrings("anthropic", autoProvider(&d, .{ .anthropic = true, .openai = true }).?);
+    try t.expectEqualStrings("anthropic", d.model.provider);
+    try t.expectEqualStrings("claude-haiku-5-5", d.model.model);
+    try t.expectEqualStrings("claude-haiku-4-5", d.model.worker_model);
+    try t.expectEqualStrings("claude-haiku-4-5", d.model.memory_model);
+    var o = try parse(a, "");
+    try t.expectEqualStrings("openai", autoProvider(&o, .{ .openai = true }).?);
+    try t.expectEqualStrings("gpt-5", o.model.model);
+    // no key: as it was
+    var n = try parse(a, "");
+    try t.expect(autoProvider(&n, .{}) == null);
+    try t.expectEqualStrings("omnigate", n.model.provider);
+    // a provider set up, or omnigate with an address: never changed
+    for ([_][]const u8{ "[model]\nprovider = openrouter\n", "[model]\nurl = https://omnigate.example.com\n", "[provider omnigate]\nurl = https://omnigate.example.com\n" }) |text| {
+        var x = try parse(a, text);
+        try t.expect(autoProvider(&x, .{ .anthropic = true }) == null);
+    }
+    // a model the owner named stays
+    var m = try parse(a, "[model]\nmodel = claude-sonnet-5-5\n");
+    _ = autoProvider(&m, .{ .anthropic = true });
+    try t.expectEqualStrings("claude-sonnet-5-5", m.model.model);
+    try t.expectEqualStrings("claude-haiku-4-5", m.model.memory_model);
+    // every choice init offers is a provider harness has (a preset, or init's local section)
+    for (starters) |s| try t.expect(model.chatPreset(s.provider) or std.mem.eql(u8, s.provider, "local"));
 }
 
 test "utc_offset_auto_is_the_computers_zone" {
@@ -1602,9 +2145,12 @@ test "utc_offset_auto_is_the_computers_zone" {
     try t.expect(!later.utc_auto);
     try t.expectEqual(60, later.chat.utc_offset);
     try t.expect((try parse(a, "[chat]\nutc_offset = +01:00\nutc_offset = auto\n")).utc_auto);
-    // not a section of its own
-    try t.expectError(error.BadConfig, parse(a, "[utc_auto]\nx = 1\n"));
-    try t.expectError(error.BadConfig, parse(a, "[chat]\nutc_auto = on\n"));
+    // not a section of its own, nor a key: skipped and named
+    for ([_][]const u8{ "[utc_auto]\nx = 1\n", "[chat]\nutc_auto = on\n" }) |text| {
+        const c = try parse(a, text);
+        try t.expect(!c.utc_auto);
+        try t.expectEqual(1, c.unknown.len);
+    }
     try t.expect(std.mem.indexOf(u8, defaults_ini, "\nutc_offset = auto ") != null);
 }
 
@@ -1634,8 +2180,7 @@ test "config_reads_every_section" {
         \\concurrent_runs = 1
         \\approval_seconds = 5
         \\[memory]
-        \\auto = off
-        \\top_size = 4
+        \\max_bytes = 4000
     );
     try t.expectEqualStrings("http://10.0.0.2:9000", c.model.url);
     try t.expectEqualStrings("big", c.model.model);
@@ -1653,35 +2198,122 @@ test "config_reads_every_section" {
     try t.expectEqual(5000, c.limits.conversation_bytes);
     try t.expectEqual(1, c.limits.concurrent_runs);
     try t.expectEqual(5, c.limits.approval_seconds);
-    try t.expect(!c.memory.auto);
-    try t.expectEqual(4, c.memory.top_size);
+    try t.expectEqual(4000, c.memory.max_bytes);
 }
 
-test "memory_reads_summaries_and_their_model" {
+test "settings_of_before_are_read_past_and_said" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    // on, with the memory model, unless config.ini says otherwise
-    const d = try parse(a, "");
-    try t.expect(d.memory.summaries);
-    try t.expectEqualStrings("", d.memory.summary_model);
-    const c = try parse(a, "[memory]\nsummaries = off\nsummary_model = anthropic:claude-haiku-4-5\n");
-    try t.expect(!c.memory.summaries);
-    try t.expectEqualStrings("anthropic:claude-haiku-4-5", c.memory.summary_model);
-    try t.expectError(error.BadConfig, parse(a, "[memory]\nsummaries = sometimes\n"));
-    try t.expect(std.mem.indexOf(u8, defaults_ini, "summaries = on") != null);
+    try t.expectEqualStrings("", unusedNote(a, &(try parse(a, defaults_ini))));
+    // an old [route] section and removed [memory] keys never stop loading
+    const c = try parse(a, "[memory]\nauto = off\ntop_size = 4\nsummaries = off\nsummary_model = anthropic:x\nkeeper = local:phi3.5\nkeeper_bytes = 300\nkeeper_asks = 3\nmax_bytes = 9000\n[route]\nplace = local:llama3.1:8b own context=8000\nunattended = own\nhide = Jan Kowalski\nhide_people = on\n");
+    try t.expectEqual(9000, c.memory.max_bytes);
+    try t.expectEqual(8, c.unused.len);
+    try t.expectEqualStrings("[memory] auto", c.unused[0]);
+    try t.expectEqualStrings("[route]", c.unused[7]);
+    // its own place names no provider config.ini has: not carried; its
+    // hidden value is
+    try t.expectEqualStrings("", c.model.private_model);
+    try t.expectEqualStrings("Jan Kowalski", c.model.hide);
+    const note = unusedNote(a, &c);
+    try t.expect(std.mem.startsWith(u8, note, "config.ini: [memory] auto, [memory] top_size, "));
+    try t.expect(std.mem.indexOf(u8, note, "[memory] keeper_asks, [route] are no longer used and can be removed") != null);
+    // the money section of before, whatever its keys
+    const m = try parse(a, "[money]\nmax_per_call = 100\nbudget_per_day = 30\nscheduled = on\nwhatever = 1\n");
+    try t.expectEqualStrings("config.ini: [money] is no longer used and can be removed (money tools are asked every time, with no caps or budgets).", unusedNote(a, &m));
+    // a bad value of the section is still refused; a key it doesn't take
+    // is skipped and named, not as one of before
+    try t.expectError(error.BadConfig, parse(a, "[memory]\nmax_bytes = 10\n"));
+    const w = try parse(a, "[memory]\nwhatever = 1\n");
+    try t.expectEqual(0, w.unused.len);
+    try t.expectEqualStrings("[memory] whatever", w.unknown[0].name);
 }
 
-test "config_rejects_unknown_section_and_bad_numbers" {
+test "config_names_unknown_sections_and_keys_and_rejects_bad_values" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    try t.expectError(error.BadConfig, parse(a, "[nope]\nx = 1"));
+    // a section or key harness doesn't read: skipped, the rest read, each named with its line
+    const c = try parse(a, "[limits]\nsteps_per_turn = 7\n[nope]\nx = 1\ny = 2\n[limit]\n[limits]\nsteps = 5\nturn_seconds = 30\ntop = 1\n");
+    try t.expectEqual(7, c.limits.steps_per_turn);
+    try t.expectEqual(30, c.limits.turn_seconds);
+    try t.expectEqual(4, c.unknown.len);
+    try t.expectEqualStrings("[nope]", c.unknown[0].name);
+    try t.expectEqual(3, c.unknown[0].line);
+    // a header with no keys under it counts too
+    try t.expectEqualStrings("[limit]", c.unknown[1].name);
+    try t.expectEqualStrings("[limits] steps", c.unknown[2].name);
+    try t.expectEqual(8, c.unknown[2].line);
+    try t.expectEqualStrings("[limits] top", c.unknown[3].name);
+    try t.expectEqualStrings("config.ini: [nope] (line 3), [limit] (line 6), [limits] steps (line 8) and [limits] top (line 10) are not settings harness reads; they are skipped.", unknownNote(a, &c));
+    try t.expectEqualStrings("config.ini: [nope] (line 1) is not a setting harness reads; it is skipped.", unknownNote(a, &(try parse(a, "[nope]\nx = 1"))));
+    // a key before any section
+    try t.expectEqualStrings("config.ini: top (line 1) is not a setting harness reads; it is skipped.", unknownNote(a, &(try parse(a, "top = 1\n[limits]\nsteps_per_turn = 3\n"))));
+    // set again: the last line counts, and both are named
+    const twice = try parse(a, "[limits]\nsteps_per_turn = 7\n\n[limits]\nsteps_per_turn = 9\n");
+    try t.expectEqual(9, twice.limits.steps_per_turn);
+    try t.expectEqualStrings("config.ini: [limits] steps_per_turn (lines 2 and 5) is set more than once; the last line counts.", unknownNote(a, &twice));
+    const more = try parse(a, "[chat]\nutc_offset = +01:00\n[limits]\nsteps_per_turn = 7\nsteps_per_turn = 8\n[chat]\nutc_offset = auto\n[limits]\nsteps_per_turn = 9\nnope = 1\n");
+    try t.expectEqual(9, more.limits.steps_per_turn);
+    try t.expect(more.utc_auto);
+    try t.expectEqualStrings("config.ini: [limits] nope (line 10) is not a setting harness reads; it is skipped. config.ini: [chat] utc_offset (lines 2 and 7) and [limits] steps_per_turn (lines 4, 5 and 9) are set more than once; the last line counts.", unknownNote(a, &more));
+    try t.expectEqualStrings("", unknownNote(a, &(try parse(a, defaults_ini))));
+    // a value that doesn't read still stops the file, and the line says what the setting takes
     try t.expectError(error.BadConfig, parse(a, "[limits]\nsteps_per_turn = many"));
-    try t.expectError(error.BadConfig, parse(a, "[limits]\nunknown = 1"));
-    try t.expectError(error.BadConfig, parse(a, "[memory]\nauto = maybe"));
+    try t.expectError(error.BadConfig, parse(a, "[limits]\nsteps = 3\nsteps_per_turn = many"));
+    try t.expectError(error.BadConfig, parse(a, "[memory]\nmax_bytes = maybe"));
     try t.expectError(error.BadConfig, parse(a, "[model]\njust words"));
     try t.expectError(error.BadConfig, parse(a, "[chat]\nutc_offset = 1"));
+    try t.expectEqualStrings("[limits] steps_per_turn takes a whole number", lineWhy("[limits]\nsteps_per_turn = many", 2).?);
+    try t.expectEqualStrings("[chat] utc_offset takes +HH:MM or -HH:MM (like +02:00), or auto", lineWhy("[chat]\nutc_offset = 1", 2).?);
+    try t.expectEqualStrings("[desk] theme takes system, bright or dark", lineWhy("[desk]\ntheme = pink\n", 2).?);
+    try t.expectEqualStrings("not a [section] or key = value line", lineWhy("[model]\njust words", 2).?);
+    try t.expect(lineWhy("[limits]\nsteps = 3\n", 1) == null);
+    // where conversations go is never guessed: a key [model] doesn't take,
+    // a [model] key under another section or none, and a misspelt [model]
+    // stop the file (a skipped one would send them to another provider)
+    for ([_][]const u8{
+        "[model]\nprivat_model = local:x\n",
+        "[model]\nprovider = local\ncolour = red\n",
+        "[Model]\nprovider = local\n",
+        "[modle]\nprivate_model = local:x\n",
+        "[llm]\nprovider = local\n",
+        "private_model = local:x\n[limits]\nsteps_per_turn = 3\n",
+        "[limits]\nprivate_model = local:x\n",
+    }) |text| try t.expectError(error.BadConfig, parse(a, text));
+    try t.expectEqualStrings("did you mean [model] private_model?", lineWhy("[model]\nprivat_model = local:x\n", 2).?);
+    try t.expectEqualStrings("[model] takes provider, url, model, memory_model, worker_model, private_model, private_for, hide, hide_people, key and max_tokens", lineWhy("[model]\ncolour = red\n", 2).?);
+    try t.expectEqualStrings("did you mean [model]?", lineWhy("[Model]\nprovider = local\n", 2).?);
+    try t.expectEqualStrings("[model] private_model is read only under [model]", lineWhy("[limits]\nprivate_model = local:x\n", 2).?);
+    try t.expectEqualStrings("[model] provider is read only under [model]", lineWhy("provider = local\n", 1).?);
+    // a near miss of a setting is a typo of it: refused, and said
+    for ([_][]const u8{
+        "[butler]\nescalte = 5m anna\n",
+        "[proxy]\nlisen = off\n",
+        "[voice_agent]\nlisen = off\n",
+        "[desk]\nehco = off\n",
+        "[apps]\nonn = off\n",
+        "[chat]\nTelegram = off\n",
+        "[Butler]\nescalate = 5m anna\n",
+        "[desks]\necho = off\n",
+    }) |text| try t.expectError(error.BadConfig, parse(a, text));
+    try t.expectEqualStrings("did you mean [butler] escalate?", lineWhy("[butler]\nescalte = 5m anna\n", 2).?);
+    try t.expectEqualStrings("did you mean [desk]?", lineWhy("[desks]\necho = off\n", 2).?);
+    // what is no near miss is still skipped
+    _ = try parse(a, "[nope]\nx = 1\n");
+    _ = try parse(a, "[media]\nheight = 3\n[proxy]\nport = 1\n[chat]\nutc_auto = 1\n");
+    // a name that is no plain word (a pasted credential) is not said back
+    const pasted = unknownNote(a, &(try parse(a, "[limits]\nAuthorization: Basic dXNlcjpwYXNzd29yZA==\n[Bearer dXNlcjpw==]\n")));
+    try t.expect(std.mem.indexOf(u8, pasted, "dXNl") == null);
+    try t.expectEqualStrings("config.ini: a line under [limits] (line 2) and a [section] line (line 3) are not settings harness reads; they are skipped.", pasted);
+    // comments and quotes as before: quotes stay for the value's reader,
+    // and a comment after a space ends a value (mcp.ini reads so too)
+    const w = try parse(a, "[worker w]\r\ncommand = \"C:/Program Files/w.exe\" acp ; ours\r\n[model]\r\nurl = https://gw.example/#part # mine\r\n");
+    try t.expectEqualStrings("\"C:/Program Files/w.exe\" acp", w.workers[0].command);
+    try t.expectEqualStrings("https://gw.example/#part", w.model.url);
+    try t.expectEqualStrings("shop --tag", (try lines(a, "[shop]\ncommand = shop --tag #x\n"))[0].value);
+    try t.expectEqual(0, w.unknown.len);
 }
 
 test "briefs_parse_topics_with_feeds_and_searches" {
@@ -1777,27 +2409,19 @@ test "tasks_name_their_agent" {
     try t.expectError(error.BadConfig, parseTasks(a, "[x]\nevery = 5m\nagent = rm\ndo = y"));
 }
 
-test "agents_browser_and_money_sections" {
+test "agents_and_browser_sections" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const d = try parse(arena.allocator(), "");
     try t.expectEqualStrings("claude-haiku", d.model.worker_model);
     try t.expectEqual(4, d.agents.parallel);
-    try t.expectEqual(12, d.agents.steps);
+    try t.expectEqual(40, d.agents.steps);
     try t.expectEqual(150000, d.agents.tokens);
     try t.expectEqual(4000, d.agents.answer_bytes);
-    try t.expectEqual(0, d.money.max_per_call);
-    // on by default: with no budget nothing moves unattended
-    try t.expect(d.money.scheduled);
-    try t.expectEqual(0, d.money.budget_per_day);
-    try t.expectEqual(0, d.money.budget_per_month);
-    const c = try parse(arena.allocator(), "[model]\nworker_model = tiny\n[agents]\nparallel = 2\n[browser]\npath = /opt/chrome\n[money]\nmax_per_call = 100\nmax_per_day = 500\nscheduled = on\n");
+    const c = try parse(arena.allocator(), "[model]\nworker_model = tiny\n[agents]\nparallel = 2\n[browser]\npath = /opt/chrome\n");
     try t.expectEqualStrings("tiny", c.model.worker_model);
     try t.expectEqual(2, c.agents.parallel);
     try t.expectEqualStrings("/opt/chrome", c.browser.path);
-    try t.expectEqual(100, c.money.max_per_call);
-    try t.expectEqual(500, c.money.max_per_day);
-    try t.expect(c.money.scheduled);
     _ = try parse(arena.allocator(), defaults_ini);
 }
 
@@ -1890,301 +2514,11 @@ test "media_section_reads_its_limits_and_refuses_what_is_out_of_range" {
         };
     }
     try t.expect(reason(error.BadMedia) != null);
-    try t.expectError(error.BadConfig, parse(a, "[media]\nheight = 720\n"));
+    // max_height is the key: another is skipped and named
+    try t.expectEqualStrings("[media] height", (try parse(a, "[media]\nheight = 720\n")).unknown[0].name);
 }
 
-test "budgets_are_read_from_money" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const c = try parse(a, "[money]\nbudget_per_day = 30\nbudget_per_month = 200\n");
-    try t.expectEqual(30, c.money.budget_per_day);
-    try t.expectEqual(200, c.money.budget_per_month);
-    // 0: limits nothing on its own
-    try t.expectEqual(0, (try parse(a, "[money]\nbudget_per_day = 0\n")).money.budget_per_day);
-    try t.expectError(error.BadConfig, parse(a, "[money]\nbudget_per_day = lots\n"));
-    // the shipped file says each key, so an upgrade can tell it from an old one
-    try t.expect(std.mem.indexOf(u8, defaults_ini, "\nbudget_per_day = 0") != null);
-    try t.expect(std.mem.indexOf(u8, defaults_ini, "\nscheduled = on") != null);
-}
-
-test "inbox_settings_read_questions_and_remind" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const d = try parse(a, "");
-    try t.expectEqual(20, d.inbox.questions);
-    try t.expectEqual(9 * 60, d.inbox.remind.?);
-    const c = try parse(a, "[inbox]\nquestions = 3\nremind = 18:30\n");
-    try t.expectEqual(3, c.inbox.questions);
-    try t.expectEqual(18 * 60 + 30, c.inbox.remind.?);
-    try t.expectEqual(null, (try parse(a, "[inbox]\nremind = off\n")).inbox.remind);
-    try t.expectError(error.BadConfig, parse(a, "[inbox]\nremind = 25:00\n"));
-    try t.expectError(error.BadConfig, parse(a, "[inbox]\nquestions = 0\n"));
-    try t.expectEqualDeep(d.inbox, (try parse(a, defaults_ini)).inbox);
-}
-
-test "inits_rules_comment_names_each_tool_that_asks_by_default" {
-    const gate = @import("gate.zig");
-    // the comment is what an owner reads to learn the defaults: every tool
-    // that asks must be named there, and none that is always allowed; one
-    // that asks only for some arguments (write_file to a dot path, which
-    // programs read as settings) is named with when
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var tmp = t.tmpDir(.{});
-    defer tmp.cleanup();
-    var grants: gate.Grants = .init(t.allocator);
-    defer grants.deinit();
-    const g: gate.Gate = .{ .io = t.io, .rules = &.{}, .grants = &grants, .workspace = try tmp.dir.realPathFileAlloc(t.io, ".", a) };
-    const comment = rules_example[0 .. std.mem.indexOf(u8, rules_example, "#\n") orelse rules_example.len];
-    inline for (@typeInfo(gate.Tool).@"enum".field_names) |name| {
-        const tool = @field(gate.Tool, name);
-        const asks = tool.default() == .ask or g.decide(a, tool, ".npmrc", 1000, .{}).action == .ask;
-        const named = hasWord(comment, name);
-        if (asks != named) {
-            std.debug.print("{s} (asks by default: {}) is {s} in:\n{s}\n", .{ name, asks, if (named) "named" else "not named", comment });
-            return error.TestUnexpectedResult;
-        }
-    }
-    try t.expect(std.mem.indexOf(u8, comment, "write_file to a path with a part starting with \".\"") != null);
-}
-
-/// `word` as a whole word in `text` ("skill" is not in "skill_save").
-fn hasWord(text: []const u8, word: []const u8) bool {
-    var from: usize = 0;
-    while (std.mem.indexOfPos(u8, text, from, word)) |i| {
-        const end = i + word.len;
-        const before_ok = i == 0 or !(std.ascii.isAlphanumeric(text[i - 1]) or text[i - 1] == '_');
-        const after_ok = end == text.len or !(std.ascii.isAlphanumeric(text[end]) or text[end] == '_');
-        if (before_ok and after_ok) return true;
-        from = i + 1;
-    }
-    return false;
-}
-
-test "a_provider_section_overrides_a_preset" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const c = try parse(a,
-        \\[provider openrouter]
-        \\key = or-key
-        \\url = http://127.0.0.1:9/api/v1
-        \\header = HTTP-Referer: https://example.org
-        \\header = X-Title: harness
-        \\cache = off
-    );
-    const set = try model.Providers.resolve(a, providerSettings(c), model.no_keys);
-    const orp = set.find("openrouter").?;
-    // what the section says, and the preset's for the rest
-    try t.expectEqual(model.Api.openai, orp.api);
-    try t.expectEqual(model.Auth.bearer, orp.auth);
-    try t.expectEqualStrings("http://127.0.0.1:9/api/v1", orp.url);
-    try t.expectEqualStrings("or-key", orp.key_name);
-    try t.expect(!orp.cache);
-    try t.expectEqual(2, orp.headers.len);
-    try t.expectEqualStrings("HTTP-Referer", orp.headers[0].name);
-    try t.expectEqualStrings("https://example.org", orp.headers[0].value);
-    try t.expectEqualStrings("X-Title", orp.headers[1].name);
-    try t.expectEqualStrings("harness", orp.headers[1].value);
-    // the other presets as they are
-    const an = set.find("anthropic").?;
-    try t.expectEqual(model.Api.anthropic, an.api);
-    try t.expectEqualStrings("https://api.anthropic.com/v1", an.url);
-    try t.expectEqual(model.Auth.x_api_key, an.auth);
-    try t.expect(an.cache);
-    try t.expectEqualStrings("anthropic", an.key_name);
-    try t.expectEqual(0, an.headers.len);
-    // harness init's settings: no section, omnigate the default
-    const d = try parse(a, defaults_ini);
-    try t.expectEqual(0, d.providers.len);
-    try t.expectEqualStrings("omnigate", d.model.provider);
-}
-
-test "a_new_provider_needs_api_and_url" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    try t.expectError(error.ProviderNeedsApiAndUrl, parse(a, "[provider local]\n"));
-    try t.expectError(error.ProviderNeedsApiAndUrl, parse(a, "[provider local]\nurl = http://127.0.0.1:11434/v1\n"));
-    try t.expectError(error.ProviderNeedsApiAndUrl, parse(a, "[provider local]\napi = openai\n"));
-    const c = try parse(a, "[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\n[provider proxy]\napi = anthropic\nurl = https://proxy.example.com/v1\n");
-    const set = try model.Providers.resolve(a, providerSettings(c), model.no_keys);
-    // the defaults of a new provider follow its format
-    const local = set.find("local").?;
-    try t.expectEqual(model.Api.openai, local.api);
-    try t.expectEqual(model.Auth.bearer, local.auth);
-    try t.expect(!local.cache);
-    try t.expectEqualStrings("local", local.key_name);
-    try t.expectEqualStrings("http://127.0.0.1:11434/v1", local.url);
-    const proxy = set.find("proxy").?;
-    try t.expectEqual(model.Api.anthropic, proxy.api);
-    try t.expectEqual(model.Auth.x_api_key, proxy.auth);
-    try t.expect(proxy.cache);
-    // the default provider must be one
-    try t.expectError(error.UnknownProvider, parse(a, "[model]\nprovider = nowhere\n"));
-    const lc = try parse(a, "[model]\nprovider = local\n[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\n");
-    const ls = try model.Providers.resolve(a, providerSettings(lc), model.no_keys);
-    try t.expectEqualStrings("local", ls.list[ls.default].name);
-    // a section missing a key is named at its header
-    const why = (try @import("core.zig").parseProblem(a, "config.ini", "[model]\nurl = http://127.0.0.1:1\n[provider local]\nurl = http://127.0.0.1:11434/v1\n", parse)).?;
-    if (!std.mem.startsWith(u8, why, "config.ini line 3 has an error: [provider local] (a provider that is not a preset needs api")) {
-        std.debug.print("got: {s}\n", .{why});
-        return error.TestUnexpectedResult;
-    }
-}
-
-test "provider_sections_refuse_bad_values" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    for ([_][]const u8{ "api = grpc", "auth = basic", "cache = maybe", "url = ftp://x", "url = http://h/a b", "key = Bad Key", "colour = red" }) |line| {
-        try t.expectError(error.BadProvider, parse(a, try std.fmt.allocPrint(a, "[provider openrouter]\n{s}\n", .{line})));
-    }
-    try t.expectError(error.BadProvider, parse(a, "[provider Bad:Name]\napi = openai\nurl = http://h\n"));
-    try t.expectError(error.BadProvider, parse(a, "[provider a/b]\napi = openai\nurl = http://h\n"));
-    for ([_][]const u8{ "NoColon", "Authorization: Bearer x", "x-api-key: y", "Host: h", ": v", "X-A:", "anthropic-version: 2024-01-01" }) |h| {
-        try t.expectError(error.BadHeader, parse(a, try std.fmt.allocPrint(a, "[provider openrouter]\nheader = {s}\n", .{h})));
-    }
-    var nine: std.ArrayList(u8) = .empty;
-    try nine.appendSlice(a, "[provider openrouter]\n");
-    for (0..9) |i| try nine.print(a, "header = X-H{d}: v\n", .{i});
-    try t.expectError(error.BadHeader, parse(a, nine.items));
-    for ([_]anyerror{ error.BadProvider, error.BadHeader, error.ProviderNeedsApiAndUrl, error.UnknownProvider }) |e| try t.expect(reason(e) != null);
-}
-
-test "providers_take_api_gemini_and_its_key_header" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const c = try parse(a, "[provider gem]\napi = gemini\nurl = https://proxy.example.com/v1beta\nauth = x-goog-api-key\n");
-    try t.expectEqual(model.Api.gemini, c.providers[0].api.?);
-    try t.expectEqual(model.Auth.x_goog_api_key, c.providers[0].auth.?);
-    try t.expectEqual(model.Api.gemini, providerApi(c, "gem").?);
-    try t.expectEqual(model.Api.gemini, providerApi(c, "gemini").?);
-    try t.expect(providerApi(c, "nowhere") == null);
-    // the key is a stored secret, never a header line
-    try t.expectError(error.BadHeader, parse(a, "[provider gem]\napi = gemini\nurl = https://p.example.com\nheader = x-goog-api-key: k\n"));
-    try t.expectError(error.BadHeader, parse(a, "[provider gem]\napi = gemini\nurl = https://p.example.com\nheader = X-Goog-Api-Key: k\n"));
-    try t.expect(std.mem.indexOf(u8, reason(error.BadProvider).?, "gemini") != null);
-    try t.expect(std.mem.indexOf(u8, reason(error.BadProvider).?, "x-goog-api-key") != null);
-    try t.expect(std.mem.indexOf(u8, reason(error.ProviderNeedsApiAndUrl).?, "gemini") != null);
-}
-
-test "a_chat_model_on_gemini_is_refused" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    for ([_][]const u8{
-        "[model]\nprovider = gemini\n",
-        "[model]\nmodel = gemini:gemini-3.8-flash\n",
-        "[model]\nworker_model = gemini:x\n",
-        "[model]\nmemory_model = gemini:x\n",
-        "[memory]\nsummary_model = gemini:x\n",
-        "[triggers]\ncheck_model = gemini:x\n",
-        "[voice_agent]\nmodel = gemini:x\n",
-        "[provider g]\napi = gemini\nurl = https://p.example.com/v1beta\n[model]\nmodel = g:x\n",
-        "[provider g]\napi = gemini\nurl = https://p.example.com/v1beta\n[model]\nprovider = g\n",
-    }) |text| try t.expectError(error.SpeechOnlyModel, parse(a, text));
-    // a model whose name only looks like it: the default provider's
-    _ = try parse(a, "[model]\nmodel = gemini-3.8-flash\n");
-    // named at its line, with why
-    const why = (try @import("core.zig").parseProblem(a, "config.ini", "[model]\nurl = https://o.example.com\nmodel = gemini:x\n", parse)).?;
-    if (!std.mem.startsWith(u8, why, "config.ini line 3 has an error: model = gemini:x (api = gemini is for speech only for now ([desk] speak); a model needs a provider with api = anthropic or openai)")) {
-        std.debug.print("got: {s}\n", .{why});
-        return error.TestUnexpectedResult;
-    }
-}
-
-test "the_model_values_in_use_include_a_private_model" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var buf: [4][]const u8 = undefined;
-    const d = try parse(a, defaults_ini);
-    const dv = modelValues(d, &buf);
-    try t.expectEqual(3, dv.len);
-    try t.expectEqualStrings(d.model.model, dv[0]);
-    const p = try parse(a, "[model]\nprivate_model = openrouter:x/y\n");
-    const pv = modelValues(p, &buf);
-    try t.expectEqual(4, pv.len);
-    try t.expectEqualStrings("openrouter:x/y", pv[3]);
-}
-
-test "private_model_names_its_provider" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const local = "[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\nauth = none\n";
-    const c = try parse(a, local ++ "[model]\nprivate_model = local:llama3.1:8b\n");
-    try t.expectEqualStrings("local:llama3.1:8b", c.model.private_model);
-    try t.expectEqualStrings("", (try parse(a, local)).model.private_model);
-    // a preset is a provider too
-    _ = try parse(a, "[model]\nprivate_model = anthropic:claude-x\n");
-    // set and cleared again
-    try t.expectEqualStrings("", (try parse(a, local ++ "[model]\nprivate_model =\n")).model.private_model);
-    for ([_][]const u8{
-        // no provider's name: never a model of the default provider
-        local ++ "[model]\nprivate_model = llama3.1:8b\n",
-        local ++ "[model]\nprivate_model = llama3\n",
-        local ++ "[model]\nprivate_model = nowhere:x\n",
-        local ++ "[model]\nprivate_model = local:\n",
-    }) |text| try t.expectError(error.BadPrivateModel, parse(a, text));
-    try t.expectError(error.SpeechOnlyModel, parse(a, "[model]\nprivate_model = gemini:x\n"));
-    try t.expect(std.mem.indexOf(u8, reason(error.BadPrivateModel).?, "PROVIDER:MODEL") != null);
-    // the starting file names it, commented out
-    try t.expect(std.mem.indexOf(u8, defaults_ini, "; private_model = ") != null);
-    _ = try parse(a, defaults_ini);
-}
-
-test "old_task_and_brief_files_run_as_before" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    // read by the one parser of the three files, the same tasks and briefs
-    const ts = try parseTasks(a, "; a comment\n[btc-watch]\nevery = 15m\ndo = Check the price.\nto = house-search\n[weekly review]\nat = 18:00\ndays = fri\nagent = researcher\ndo = Summarise.\n");
-    try t.expectEqual(2, ts.len);
-    try t.expectEqualStrings("btc-watch", ts[0].name);
-    try t.expectEqual(15, ts[0].every_minutes.?);
-    try t.expectEqual(null, ts[0].at_minutes);
-    try t.expectEqualStrings("Check the price.", ts[0].do);
-    try t.expectEqualStrings("house-search", ts[0].to);
-    try t.expectEqualStrings("main", ts[0].agent);
-    try t.expectEqualStrings("", ts[0].say);
-    try t.expect(!ts[0].in_triggers);
-    // a name 0.3 allowed still reads
-    try t.expectEqualStrings("weekly review", ts[1].name);
-    try t.expectEqual(18 * 60, ts[1].at_minutes.?);
-    try t.expectEqual(0b0010000, ts[1].days);
-    try t.expectEqualStrings("researcher", ts[1].agent);
-    // the keys tasks.ini takes, and no others
-    try t.expectError(error.BadConfig, parseTasks(a, "[x]\nevery = 5m\nsay = hi\n"));
-    try t.expectError(error.BadConfig, parseTasks(a, "[x]\nevery = 5m\nfeed = https://z.org/f\ndo = y\n"));
-    try t.expectError(error.BadConfig, parseTasks(a, "every = 5m\n[x]\ndo = y\n"));
-    try t.expectError(error.BadConfig, parseTasks(a, "[a]\nevery = 5m\ndo = y\n[b]\nevery = 5m\ndo = y\n[a]\ndo = z\n"));
-    const bs = try parseBriefs(a, "[morning]\ntopic = Zig | https://ziglang.org/news/index.xml\n[Evening News]\nat = 19:30\nto = news\n");
-    try t.expectEqual(2, bs.len);
-    try t.expectEqual(7 * 60, bs[0].at_minutes);
-    try t.expectEqual(1, bs[0].topics.len);
-    try t.expectEqualStrings("Evening News", bs[1].name);
-    try t.expectEqual(0, bs[1].topics.len);
-    try t.expectEqualStrings("news", bs[1].to);
-    try t.expectError(error.BadConfig, parseBriefs(a, "[m]\nevery = 5m\n"));
-    // a clone shares nothing with the settings it came from
-    var other: std.heap.ArenaAllocator = .init(t.allocator);
-    const tk = try ts[0].clone(other.allocator());
-    const br = try bs[0].clone(other.allocator());
-    arena.deinit();
-    arena = .init(t.allocator);
-    try t.expectEqualStrings("btc-watch", tk.name);
-    try t.expectEqualStrings("Check the price.", tk.do);
-    try t.expectEqualStrings("https://ziglang.org/news/index.xml", br.topics[0].feeds[0]);
-    other.deinit();
-}
-
-test "trigger_and_money_settings_read" {
+test "trigger_settings_read" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -2194,14 +2528,11 @@ test "trigger_and_money_settings_read" {
     try t.expectEqual(20, d.triggers.runs_per_hour);
     try t.expectEqual(100, d.triggers.runs_per_day);
     try t.expectEqual(200, d.triggers.queue);
-    try t.expect(d.money.triggers);
-    const c = try parse(a, "[triggers]\ncheck_model = tiny\nqueue = 5\n[money]\ntriggers = off\n");
+    const c = try parse(a, "[triggers]\ncheck_model = tiny\nqueue = 5\n");
     try t.expectEqualStrings("tiny", c.triggers.check_model);
     try t.expectEqual(5, c.triggers.queue);
-    try t.expect(!c.money.triggers);
     try t.expectError(error.BadConfig, parse(a, "[triggers]\nqueue = 0\n"));
     try t.expectEqualDeep(d.triggers, (try parse(a, defaults_ini)).triggers);
-    try t.expectEqualDeep(d.money, (try parse(a, defaults_ini)).money);
 }
 
 
@@ -2212,20 +2543,17 @@ test "workflow_settings_read" {
     const d = try parse(a, "");
     try t.expectEqual(50, d.workflows.instances);
     try t.expectEqual(100, d.workflows.agent_steps_per_day);
-    try t.expect(d.money.workflows);
     const j = try parse(a, "[jobs]\nat_once = 1\nseconds = 120\nkeep_days = 3\n");
     try t.expectEqual(@as(u32, 1), j.jobs.at_once);
     try t.expectEqual(@as(u32, 120), j.jobs.seconds);
     try t.expectEqual(@as(u32, 3), j.jobs.keep_days);
     try t.expectEqual(@as(u32, 40), j.jobs.steps);
     try t.expectEqual(@as(u32, 20), (try parse(a, "")).jobs.waiting);
-    const c = try parse(a, "[workflows]\ninstances = 5\nagent_steps_per_day = 7\n[money]\nworkflows = off\n");
+    const c = try parse(a, "[workflows]\ninstances = 5\nagent_steps_per_day = 7\n");
     try t.expectEqual(5, c.workflows.instances);
     try t.expectEqual(7, c.workflows.agent_steps_per_day);
-    try t.expect(!c.money.workflows);
     try t.expectError(error.BadConfig, parse(a, "[workflows]\ninstances = 0\n"));
     try t.expectEqualDeep(d.workflows, (try parse(a, defaults_ini)).workflows);
-    try t.expectEqualDeep(d.money, (try parse(a, defaults_ini)).money);
 }
 
 test "voice_settings_read_and_checked" {
@@ -2436,22 +2764,46 @@ test "butler_bedtime_and_evening_read" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    // both off until set; harness init's file has them as comments
+    // bedtime off until set; harness init's file has it as a comment
     const d = try parse(a, "");
     try t.expect(d.butler.bedtime == null);
-    try t.expect(d.butler.evening == null);
     try t.expectEqualDeep(d.butler, (try parse(a, defaults_ini)).butler);
     try t.expect(std.mem.indexOf(u8, defaults_ini, "; bedtime = 23:30") != null);
-    try t.expect(std.mem.indexOf(u8, defaults_ini, "; evening = 21:00") != null);
+    try t.expect(std.mem.indexOf(u8, defaults_ini, "evening") == null);
     const c = try parse(a, "[butler]\nbedtime = 23:30\nevening = 21:00\n");
     try t.expectEqual(@as(?u16, 23 * 60 + 30), c.butler.bedtime);
-    try t.expectEqual(@as(?u16, 21 * 60), c.butler.evening);
-    const off = try parse(a, "[butler]\nbedtime = off\nevening = off\n");
-    try t.expect(off.butler.bedtime == null and off.butler.evening == null);
-    for ([_][]const u8{ "24:00", "23.30", "11pm", "" }) |v| {
+    try t.expect((try parse(a, "[butler]\nbedtime = off\n")).butler.bedtime == null);
+    for ([_][]const u8{ "24:00", "23.30", "11pm", "" }) |v|
         try t.expectError(error.BadConfig, parse(a, try std.fmt.allocPrint(a, "[butler]\nbedtime = {s}\n", .{v})));
-        try t.expectError(error.BadConfig, parse(a, try std.fmt.allocPrint(a, "[butler]\nevening = {s}\n", .{v})));
+    // the evening is a workflow now: its old key is read past, whatever
+    // it says, and named with its own reason
+    try t.expectEqualStrings("config.ini: [butler] evening is no longer used and can be removed (the evening is a workflow now: triggers.ini [evening-at]).", unusedNote(a, &c));
+    for ([_][]const u8{ "off", "24:00", "" }) |v| {
+        const old = try parse(a, try std.fmt.allocPrint(a, "[butler]\nevening = {s}\n", .{v}));
+        try t.expectEqual(1, old.unused.len);
+        try t.expectEqualStrings("[butler] evening", old.unused[0]);
     }
+    // its value, for the move into triggers.ini (the last line's)
+    try t.expectEqualStrings("21:30", retiredValue(a, "[butler]\nevening = 21:00\nquiet = 22:00-07:00\n[butler]\nevening = 21:30 ; later\n", "butler", "evening").?);
+    try t.expect(retiredValue(a, "[butler]\nbedtime = 23:30\n[other]\nevening = 21:00\n", "butler", "evening") == null);
+    try t.expect(retiredValue(a, "not ini", "butler", "evening") == null);
+}
+
+test "a_retired_setting_says_its_own_reason" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try t.expectEqualStrings("the evening is a workflow now: triggers.ini [evening-at]", removedSetting("butler", "evening").?.why);
+    try t.expectEqualStrings("[money]", removedSetting("money", "anything").?.name);
+    try t.expectEqualStrings("[butler] flight_status", removedSetting("butler", "flight_status").?.name);
+    try t.expect(removedSetting("butler", "bedtime") == null);
+    // each reason once, in the order the settings come
+    const c = try parse(a, "[butler]\nevening = 21:00\n[memory]\nauto = off\n[route]\nhide = x\n[money]\nscheduled = on\n");
+    try t.expectEqualStrings("config.ini: [butler] evening, [memory] auto, [route], [money] are no longer used and can be removed (the evening is a workflow now: triggers.ini [evening-at]; private conversations go to [model] private_model; README: Memory; money tools are asked every time, with no caps or budgets).", unusedNote(a, &c));
+    // whole errands of before: the section, any key and any value, read past
+    const e = try parse(a, "[errands]\ncontacts = 12\ncontacts_per_day = lots\n");
+    try t.expectEqual(1, e.unused.len);
+    try t.expectEqualStrings("config.ini: [errands] is no longer used and can be removed (whole errands are no longer built in; the errands skill carries one).", unusedNote(a, &e));
 }
 
 test "workers_parse_and_one_without_a_command_is_refused" {
@@ -2470,17 +2822,16 @@ test "workers_parse_and_one_without_a_command_is_refused" {
     try t.expectError(error.BadWorker, parse(a, "[worker cc]\ncommand = x\nmode = two words\n"));
     try t.expect((try parse(a, "[worker g]\ncommand = x\nsandbox = on\n")).workers[0].sandbox);
     try t.expect(!(try parse(a, "[worker g]\ncommand = x\n")).workers[0].sandbox);
-    const den = try parse(a, "[worker hermes]\nkind = den\nserver = den\nroom = work\nto = hermes\n");
-    try t.expectEqual(Config.WorkerKind.den, den.workers[0].kind);
-    try t.expectEqualStrings("work", den.workers[0].room);
-    try t.expectEqualStrings("hermes", den.workers[0].to);
-    inline for (.{
-        "[worker h]\nkind = den\nserver = den\nroom = work\n",
-        "[worker h]\nkind = den\nserver = den\nroom = work\nto = hermes\ncommand = x\n",
-        "[worker h]\nkind = den\nserver = den\nroom = work\nto = --agent\n",
-        "[worker h]\ncommand = x\nroom = work\n",
-    }) |text| try t.expectError(error.BadWorker, parse(a, text));
-    try t.expectEqual(Config.WorkerKind.acp, c.workers[1].kind);
+    // a den's member of before is read past and said: den is an MCP server now
+    const den = try parse(a, "[worker grok]\ncommand = grok agent stdio\n\n[worker hermes]\nserver = den\nkind = den\nroom = work\nto = hermes\n");
+    try t.expectEqual(1, den.workers.len);
+    try t.expectEqualStrings("grok", den.workers[0].name);
+    try t.expectEqual(1, den.unused.len);
+    try t.expectEqualStrings("config.ini: [worker hermes] (kind = den) is no longer used and can be removed (den workers are no longer used: den can be added as an MCP server in mcp.ini).", unusedNote(a, &den));
+    const both = try parse(a, "[memory]\nauto = off\n[worker hermes]\nkind = den\n");
+    try t.expectEqualStrings("config.ini: [memory] auto, [worker hermes] (kind = den) are no longer used and can be removed (private conversations go to [model] private_model; README: Memory; den workers are no longer used: den can be added as an MCP server in mcp.ini).", unusedNote(a, &both));
+    // its keys are no worker's that harness starts
+    try t.expectError(error.BadWorker, parse(a, "[worker h]\ncommand = x\nroom = work\n"));
     try t.expectEqualStrings("hermes", worker(&c, "hermes").?.name);
     try t.expect(worker(&c, "none") == null);
     inline for (.{
@@ -2536,7 +2887,11 @@ test "the_proxy_and_its_clients_parse" {
             return e;
         };
     }
-    try t.expectError(error.BadConfig, parse(a, "[proxy]\nport = 1\n"));
+    // a key [proxy] doesn't take: skipped and named; the proxy stays on
+    // this machine
+    const port = try parse(a, "[proxy]\nport = 1\n");
+    try t.expectEqualStrings("127.0.0.1:8766", port.proxy.listen);
+    try t.expectEqualStrings("[proxy] port", port.unknown[0].name);
     const long: [33]u8 = @splat('a');
     var seventeen: std.ArrayList(u8) = .empty;
     for (0..17) |i| try seventeen.print(a, "[client c{d}]\n", .{i});
@@ -2560,10 +2915,14 @@ test "the_proxy_and_its_clients_parse" {
     try t.expect(validClientName("9_x-y"));
     try t.expect(!validClientName(""));
     try t.expect(!validClientName("_x"));
-    // not a section of their own
-    try t.expectError(error.BadConfig, parse(a, "[client]\nservers = a\n"));
-    try t.expectError(error.BadConfig, parse(a, "[clients]\nx = 1\n"));
-    try t.expectError(error.BadConfig, parse(a, "[clientcc]\nservers = a\n"));
+    // not a section of their own: no client, the section named as one
+    // harness doesn't read
+    for ([_][]const u8{ "[client]\nservers = a\n", "[clients]\nx = 1\n", "[clientcc]\nservers = a\n" }) |text| {
+        const c = try parse(a, text);
+        try t.expectEqual(0, c.clients.len);
+        try t.expectEqual(1, c.unknown.len);
+        try t.expectEqualStrings(text[0 .. std.mem.indexOfScalar(u8, text, ']').? + 1], c.unknown[0].name);
+    }
     const core = @import("core.zig");
     const why = (try core.parseProblem(a, "config.ini", "[proxy]\nlisten = 192.168.1.5:8766\n", parse)).?;
     try t.expect(std.mem.indexOf(u8, why, "the proxy answers on this machine only") != null);
@@ -2615,89 +2974,30 @@ test "butler_away_and_travel_read" {
     defer arena.deinit();
     const a = arena.allocator();
     // away after 12 hours out, 17 °C while away, 21 °C to come home to, at
-    // the airport 2 hours before a flight; no flight status unless set
+    // the airport 2 hours before a flight
     const d = (try parse(a, "")).butler;
     try t.expectEqual(@as(u32, 12 * 60), d.away_after);
     try t.expectEqual(@as(u32, 17), d.away_temp);
     try t.expectEqual(@as(u32, 21), d.home_temp);
     try t.expectEqual(@as(u32, 120), d.airport);
-    try t.expectEqualStrings("", d.flight_status);
-    for ([_][]const u8{ "; away_after = 12h", "; away_temp = 17", "; home_temp = 21", "; airport = 2h", "; flight_status = flights/flight_status" }) |line| try t.expect(std.mem.indexOf(u8, defaults_ini, line) != null);
-    const c = (try parse(a, "[butler]\naway_after = 8h\naway_temp = 16\nhome_temp = 22\nairport = 1h30m\nflight_status = flights/status\n")).butler;
+    for ([_][]const u8{ "; away_after = 12h", "; away_temp = 17", "; home_temp = 21", "; airport = 2h" }) |line| try t.expect(std.mem.indexOf(u8, defaults_ini, line) != null);
+    try t.expect(std.mem.indexOf(u8, defaults_ini, "flight_status") == null);
+    const full = try parse(a, "[butler]\naway_after = 8h\naway_temp = 16\nhome_temp = 22\nairport = 1h30m\nflight_status = flights/status\n");
+    const c = full.butler;
     try t.expectEqual(@as(u32, 8 * 60), c.away_after);
     try t.expectEqual(@as(u32, 16), c.away_temp);
     try t.expectEqual(@as(u32, 22), c.home_temp);
     try t.expectEqual(@as(u32, 90), c.airport);
-    try t.expectEqualStrings("flights/status", c.flight_status);
-    for ([_][]const u8{ "away_after = soon", "away_temp = 40", "home_temp = 3", "airport = 0m", "flight_status = status" }) |v| {
+    for ([_][]const u8{ "away_after = soon", "away_temp = 40", "home_temp = 3", "airport = 0m" }) |v| {
         try t.expectError(error.BadConfig, parse(a, try std.fmt.allocPrint(a, "[butler]\n{s}\n", .{v})));
     }
-}
-
-test "the_route_section_reads_and_its_mistakes_are_refused_with_the_reason" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const local = "[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\nauth = none\n";
-    // no section: nothing is routed
-    try t.expect(!(try parse(a, defaults_ini)).route.on());
-    const c = try parse(a, local ++ "[route]\nplace = local:llama3.1:8b own context=8000\nplace = anthropic:claude-x hosted\nunattended = own\nowner = hosted\nhide = Jan Kowalski, Lipowa 7\nhide_people = on\n");
-    try t.expectEqual(2, c.route.places.len);
-    try t.expectEqualStrings("llama3.1:8b", c.route.places[0].model);
-    try t.expectEqual(route.Kind.hosted, c.route.places[1].kind);
-    try t.expectEqual(route.Pick.own, c.route.unattended);
-    try t.expectEqual(route.Pick.hosted, c.route.owner);
-    try t.expectEqual(route.Pick.listed, c.route.outside);
-    try t.expectEqual(2, c.route.hide.len);
-    try t.expect(c.route.hide_people);
-    // the section may come before the provider's
-    _ = try parse(a, "[route]\nplace = local:x own\n" ++ local);
-    // a provider no one has; a speech-only one; hiding or a rule with no place
-    try t.expectError(error.BadRoutePlace, parse(a, "[route]\nplace = nowhere:x own\n"));
-    try t.expectError(error.SpeechOnlyModel, parse(a, "[route]\nplace = gemini:x hosted\n"));
-    try t.expectError(error.BadRoutePlace, parse(a, "[route]\nhide = Jan Kowalski\n"));
-    try t.expectError(error.BadRoutePlace, parse(a, "[route]\nmember = own\n"));
-    // a line that doesn't read
-    try t.expectError(error.BadRoute, parse(a, local ++ "[route]\nplace = local:x mine\n"));
-    try t.expectError(error.BadRoute, parse(a, local ++ "[route]\nplace = local:x own\nprivate = hosted\n"));
-    const why = (try @import("core.zig").parseProblem(a, "config.ini", local ++ "[route]\nplace = local:x own\nplace = local:y hosted\n", parse)).?;
-    try t.expect(std.mem.startsWith(u8, why, "config.ini line 7 has an error: place = local:y hosted ([route]: place = PROVIDER:MODEL own|hosted"));
-    const why2 = (try @import("core.zig").parseProblem(a, "config.ini", "[route]\nplace = nowhere:x own\n", parse)).?;
-    try t.expect(std.mem.startsWith(u8, why2, "config.ini line 2 has an error: place = nowhere:x own ([route]"));
-    // config.ini as init writes it points at the section
-    try t.expect(std.mem.indexOf(u8, defaults_ini, "a [route] section") != null);
-}
-
-test "a_keeper_is_at_a_provider_of_the_owners_own" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const base = "[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\nauth = none\n[route]\nplace = anthropic:claude-x hosted\nplace = local:llama3.1:8b own\n";
-    try t.expectEqualStrings("", (try parse(a, base)).memory.keeper);
-    // another model than the place's, at the same provider
-    const c = try parse(a, base ++ "[memory]\nkeeper = local:phi3.5\nkeeper_bytes = 300\nkeeper_asks = 3\n");
-    try t.expectEqualStrings("local:phi3.5", c.memory.keeper);
-    try t.expectEqual(300, c.memory.keeper_bytes);
-    try t.expectEqual(3, c.memory.keeper_asks);
-    try t.expectEqual(600, (try parse(a, base)).memory.keeper_bytes);
-    // set and cleared again
-    try t.expectEqualStrings("", (try parse(a, base ++ "[memory]\nkeeper =\n")).memory.keeper);
-    for ([_][]const u8{
-        // a hosted provider; one with no place; no [route] at all; no provider's name
-        base ++ "[memory]\nkeeper = anthropic:claude-haiku\n",
-        base ++ "[memory]\nkeeper = openrouter:x/y\n",
-        "[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\n[memory]\nkeeper = local:phi3.5\n",
-        base ++ "[memory]\nkeeper = phi3.5\n",
-        base ++ "[memory]\nkeeper = local:\n",
-        base ++ "[memory]\nkeeper = nowhere:x\n",
-        base ++ "[memory]\nkeeper_bytes = 50\n",
-        base ++ "[memory]\nkeeper_asks = 0\n",
-    }) |text| try t.expectError(error.BadKeeper, parse(a, text));
-    const why = (try @import("core.zig").parseProblem(a, "config.ini", base ++ "[memory]\nkeeper = anthropic:claude-haiku\n", parse)).?;
-    if (!std.mem.startsWith(u8, why, "config.ini line 9 has an error: keeper = anthropic:claude-haiku ([memory] keeper = PROVIDER:MODEL, where PROVIDER has an own place in [route]: the keeper reads all of memory")) {
-        std.debug.print("got: {s}\n", .{why});
-        return error.TestUnexpectedResult;
+    // flight status is no longer followed: its key of before is read past,
+    // whatever it says (a value without "/" too), and named with its reason
+    try t.expectEqualStrings("config.ini: [butler] flight_status is no longer used and can be removed (no flight-status server exists; ask me and I'll read the airline's page).", unusedNote(a, &full));
+    for ([_][]const u8{ "flights/status", "status", "", "off" }) |v| {
+        const old = try parse(a, try std.fmt.allocPrint(a, "[butler]\nflight_status = {s}\nflight_status = x/y\n", .{v}));
+        try t.expectEqual(1, old.unused.len);
+        try t.expectEqualStrings("[butler] flight_status", old.unused[0]);
     }
-    // the section may come before [route]
-    _ = try parse(a, "[memory]\nkeeper = local:phi3.5\n" ++ base);
 }
+

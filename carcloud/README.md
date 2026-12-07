@@ -240,7 +240,8 @@ A Tesla needs no secret once `carcloud login` has run: mcp.ini's section
 is the command alone. harness offers its **warm-car** routine when the car
 server is called `car` and has `car_climate`: 30 minutes before a morning
 leave-by in the calendar, when the car reads below `[butler] warm_below`
-outside, "Warm the car for 8:10?" [Warm it] (harness's README).
+outside, "Warm the car for 8:10?" [Warm it] (harness's
+[home butler docs](../harness/docs/butler.md)).
 
 ## With a real car
 

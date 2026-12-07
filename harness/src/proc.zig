@@ -19,8 +19,6 @@ const Io = std.Io;
 const windows = std.os.windows;
 
 const is_windows = builtin.os.tag == .windows;
-const is_linux = builtin.os.tag == .linux;
-const linux = std.os.linux;
 
 pub const Job = struct {
     handle: if (is_windows) ?windows.HANDLE else void = if (is_windows) null else {},
@@ -292,167 +290,6 @@ pub fn systemDir(gpa: std.mem.Allocator) ![]u8 {
 
 /// The launcher's argument, for harness itself and for harness-fake.
 pub const launch_arg = "sandbox-launch";
-
-/// `harness mind-group PGID`: the minder of a worker's process group on
-/// macOS and Linux. Harness starts it beside the worker with a pipe as
-/// its input and never writes to it; when the pipe ends (harness is gone,
-/// however it went) the minder kills the group and ends. Harness itself
-/// kills the minder first when it ends a worker in the ordinary way.
-pub const mind_arg = "mind-group";
-
-pub fn mindGroup(io: Io, pgid_text: []const u8) u8 {
-    if (is_windows) return 2;
-    const pgid = std.fmt.parseInt(std.posix.pid_t, pgid_text, 10) catch return 2;
-    if (pgid <= 1) return 2;
-    var buf: [64]u8 = undefined;
-    const in = Io.File.stdin();
-    while (true) {
-        const got = in.readStreaming(io, &.{&buf}) catch break;
-        if (got == 0) break;
-    }
-    std.posix.kill(-pgid, .KILL) catch {};
-    return 0;
-}
-
-/// `harness mind-run PROGRAM ARGS...`: on Linux, the parent of a worker's
-/// program that runs outside a sandbox. A process group does not hold a
-/// child that starts a session of its own (`setsid`), or one whose parent
-/// ended and left it to the system. This process asks the system to be
-/// given such orphans (`PR_SET_CHILD_SUBREAPER`), so everything the worker
-/// started stays below it whatever it did, and is found there in /proc by
-/// its parent's number. It ends all of it when the worker ends, when
-/// harness tells it to (SIGTERM), and when harness is gone (it looks once
-/// a second). Its input and outputs are the worker's.
-pub const mind_run_arg = "mind-run";
-
-var mind_told: std.atomic.Value(bool) = .init(false);
-
-fn onMindSignal(sig: std.posix.SIG) callconv(.c) void {
-    // SIGALRM only wakes the wait
-    if (sig == .TERM) mind_told.store(true, .release);
-}
-
-pub fn mindRun(io: Io, gpa: std.mem.Allocator, argv: []const []const u8) u8 {
-    if (!is_linux) return 2;
-    if (argv.len == 0) return 2;
-    // refused: what the worker's children leave behind is then the system's
-    _ = linux.prctl(@backingInt(linux.PR.SET_CHILD_SUBREAPER), 1, 0, 0, 0);
-    const parent = linux.getppid();
-    // no SA.RESTART: either signal ends the wait below
-    const act: std.posix.Sigaction = .{ .handler = .{ .handler = onMindSignal }, .mask = std.posix.sigemptyset(), .flags = 0 };
-    std.posix.sigaction(.TERM, &act, null);
-    std.posix.sigaction(.ALRM, &act, null);
-    const child = std.process.spawn(io, .{ .argv = argv, .stdin = .inherit, .stdout = .inherit, .stderr = .inherit }) catch return 127;
-    const worker: linux.pid_t = child.id.?;
-    const tick: linux.itimerspec = .{ .it_interval = .{ .sec = 1, .nsec = 0 }, .it_value = .{ .sec = 1, .nsec = 0 } };
-    _ = linux.setitimer(@backingInt(linux.ITIMER.REAL), &tick, null);
-    var code: u8 = 143;
-    while (true) {
-        if (mind_told.load(.acquire) or linux.getppid() != parent) break;
-        var status: u32 = 0;
-        // the worker, or an orphan this process was given
-        const r = linux.wait4(-1, @ptrCast(&status), 0, null);
-        switch (linux.errno(r)) {
-            .SUCCESS => if (r == @as(usize, @intCast(worker))) {
-                code = if (linux.W.IFEXITED(status)) linux.W.EXITSTATUS(status) else 137;
-                break;
-            },
-            .INTR => {},
-            else => break,
-        }
-    }
-    const off: linux.itimerspec = .{ .it_interval = .{ .sec = 0, .nsec = 0 }, .it_value = .{ .sec = 0, .nsec = 0 } };
-    _ = linux.setitimer(@backingInt(linux.ITIMER.REAL), &off, null);
-    endBelow(io, gpa, linux.getpid());
-    return code;
-}
-
-/// Linux: ends every process below `me`, until none is left (new ones
-/// can start while the first are being ended) or two seconds are over.
-fn endBelow(io: Io, gpa: std.mem.Allocator, me: i32) void {
-    var round: u32 = 0;
-    while (round < 400) : (round += 1) {
-        const left = killBelow(io, gpa, me) catch {
-            // no /proc to read: the group, of which this process is the head
-            _ = linux.kill(0, .KILL);
-            return;
-        };
-        var status: u32 = 0;
-        while (true) {
-            const r = linux.wait4(-1, @ptrCast(&status), linux.W.NOHANG, null);
-            if (linux.errno(r) != .SUCCESS or r == 0) break;
-        }
-        if (left == 0) return;
-        io.sleep(.fromMilliseconds(5), .awake) catch {};
-    }
-}
-
-const Seen = struct { pid: i32, parent: i32, zombie: bool, below: bool = false };
-
-/// Linux: sends SIGKILL to every process whose line of parents leads to
-/// `me`; how many were still running.
-fn killBelow(io: Io, gpa: std.mem.Allocator, me: i32) !usize {
-    var list: std.ArrayList(Seen) = .empty;
-    defer list.deinit(gpa);
-    var d = try Io.Dir.cwd().openDir(io, "/proc", .{ .iterate = true });
-    defer d.close(io);
-    var it = d.iterate();
-    while (try it.next(io)) |e| {
-        const pid = std.fmt.parseInt(i32, e.name, 10) catch continue;
-        var path: [40]u8 = undefined;
-        var buf: [4096]u8 = undefined;
-        // gone since it was listed: not there to end
-        const text = d.readFile(io, std.fmt.bufPrint(&path, "{s}/stat", .{e.name}) catch continue, &buf) catch continue;
-        const s = statOf(text) orelse continue;
-        try list.append(gpa, .{ .pid = pid, .parent = s.parent, .zombie = s.state == 'Z' });
-    }
-    var changed = true;
-    while (changed) {
-        changed = false;
-        for (list.items) |*x| {
-            if (x.below or x.pid == me) continue;
-            const under = x.parent == me or for (list.items) |y| {
-                if (y.below and y.pid == x.parent) break true;
-            } else false;
-            if (under) {
-                x.below = true;
-                changed = true;
-            }
-        }
-    }
-    var n: usize = 0;
-    for (list.items) |x| {
-        // one that has ended and waits to be collected is not running
-        if (!x.below or x.zombie) continue;
-        _ = linux.kill(x.pid, .KILL);
-        n += 1;
-    }
-    return n;
-}
-
-const Stat = struct { state: u8, parent: i32 };
-
-/// The state and the parent in a line of /proc/PID/stat. The program's
-/// name stands in brackets and may itself hold spaces and brackets, so
-/// the fields are read after the last closing one.
-fn statOf(text: []const u8) ?Stat {
-    const close = std.mem.lastIndexOfScalar(u8, text, ')') orelse return null;
-    var it = std.mem.tokenizeAny(u8, text[close + 1 ..], " \n");
-    const state = it.next() orelse return null;
-    const parent = it.next() orelse return null;
-    return .{ .state = state[0], .parent = std.fmt.parseInt(i32, parent, 10) catch return null };
-}
-
-/// Linux: whether the process `pid` has ended (it is gone, or waits to be
-/// collected). Elsewhere: false.
-pub fn hasEnded(io: Io, pid: std.process.Child.Id) bool {
-    if (!is_linux) return false;
-    var path: [48]u8 = undefined;
-    var buf: [4096]u8 = undefined;
-    const text = Io.Dir.cwd().readFile(io, std.fmt.bufPrint(&path, "/proc/{d}/stat", .{pid}) catch return false, &buf) catch return true;
-    const s = statOf(text) orelse return false;
-    return s.state == 'Z';
-}
 
 /// Windows, for the tests' stand-in: tries to start `command_line` outside
 /// the job this process is in. 0: it started (and was ended again); 5:
@@ -823,15 +660,6 @@ test "a_process_in_the_job_may_not_start_one_outside_it" {
     // 5: access denied, which is Windows' no
     try t.expectEqual(std.process.Child.Term{ .exited = 5 }, try child.wait(t.io));
     try t.expect(job.waitEmpty(t.io, 5000, null));
-}
-
-test "a_line_of_proc_stat_gives_the_state_and_the_parent_whatever_the_name" {
-    try t.expectEqual(Stat{ .state = 'S', .parent = 41 }, statOf("1234 (sleep) S 41 1234 1234 0 -1 4194304 97\n").?);
-    // a name with spaces and brackets in it
-    try t.expectEqual(Stat{ .state = 'Z', .parent = 7 }, statOf("9 (a) R 1 (b) Z 7 9 9 0").?);
-    try t.expect(statOf("9 sleep S 7") == null);
-    try t.expect(statOf("9 (sleep) S") == null);
-    try t.expect(statOf("9 (sleep) S x") == null);
 }
 
 test "waitEmpty_waits_for_every_process_of_the_job_to_end_by_itself" {

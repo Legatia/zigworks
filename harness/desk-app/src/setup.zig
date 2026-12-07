@@ -31,7 +31,7 @@ pub const entries = [_]Entry{
     // claude-haiku-5-5: the owner's choice. It thinks before it answers
     // unless a request turns that off, and thinking counts toward
     // max_tokens. The helpers' calls are capped at 100 to 1024 tokens
-    // (trigger checks, gift ideas, summaries, memory), so they stay with
+    // (trigger checks, summaries, memory), so they stay with
     // claude-haiku-4-5, which thinks only when a request asks for it
     .{ .id = .anthropic, .label = "Anthropic", .name = "anthropic", .model = "claude-haiku-5-5", .helper = "claude-haiku-4-5", .address = false },
     .{ .id = .openai, .label = "OpenAI", .name = "openai", .model = "gpt-5", .helper = null, .address = false },

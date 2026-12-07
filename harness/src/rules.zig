@@ -3,7 +3,8 @@
 //! none). A line `[WHO]` (a who pattern, see who.zig) starts rules for the
 //! calls whose who it matches; lines before the first, or after `[all]`,
 //! are the shared part, for every call. `@ENV` is only for `shell`: the
-//! rule is for commands in that environment (`host` until gap 2).
+//! rule is for commands in that environment (`host`, `sandbox` or one
+//! environments.ini names).
 //!
 //! For `fetch` and `browse` a pattern is an address matched by parts (see
 //! `UrlPattern`), for `web` a host (see `HostPattern`), each against the
@@ -13,6 +14,7 @@
 const std = @import("std");
 const url = @import("url.zig");
 const who = @import("who.zig");
+const gate = @import("gate.zig");
 const Allocator = std.mem.Allocator;
 
 pub const Action = enum { allow, ask, deny };
@@ -42,7 +44,24 @@ pub const Error = error{
     BadRoomSection,
     /// `TOOL@ENV` for a tool that runs in no environment, or a bad name.
     BadEnv,
+    /// A tool harness doesn't have (`shel`, `edit_file`): the rule would
+    /// match nothing.
+    UnknownTool,
     OutOfMemory,
+};
+
+/// Whether a rule may name `tool`: a tool of the gate's, or `errand`, a
+/// tool of before (its rules read past: they match nothing, as it is gone).
+pub fn knownTool(tool: []const u8) bool {
+    return gate.Tool.fromName(tool) != null or std.mem.eql(u8, tool, "errand");
+}
+
+/// The gate's tools, ", " between them, for `reason`.
+const tool_names = blk: {
+    const names = @typeInfo(gate.Tool).@"enum".field_names;
+    var list: []const u8 = "";
+    for (names, 0..) |n, i| list = list ++ (if (i == 0) "" else ", ") ++ n;
+    break :blk list;
 };
 
 /// What is wrong with a rule's line, when more can be said than that it
@@ -54,6 +73,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.BadSection => "a section is [all] or a who: owner, schedule:NAME, trigger:NAME, workflow:NAME/STEP, app:NAME, agent:NAME, member:NAME, room:NAME, client:NAME (an outside agent on the proxy) or harness:NAME (harness's own jobs); a kind alone covers all its names, and * works as in rules",
         error.BadEnv => "only shell takes an environment: shell@NAME, the name in a-z, 0-9, - and _",
         error.BadRoomSection => "a room's section names it as harness does: the area's name in lower case, spaces as _, no apostrophes, like [room:living_room] or [room:łazienka]",
+        error.UnknownTool => "no tool has that name, so the rule would match nothing; the tools are " ++ tool_names ++ " (edit_file is write_file)",
         else => null,
     };
 }
@@ -217,6 +237,9 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) Error![]Rule {
             env = tool_word[at + 1 ..];
             if (!std.mem.eql(u8, tool, "shell") or !envName(env.?)) return error.BadEnv;
         }
+        // a rule for no tool would match nothing: a deny or ask that
+        // protects nothing
+        if (!knownTool(tool)) return error.UnknownTool;
         // the pattern is the rest of the line, inner spaces kept
         const rest = std.mem.trim(u8, words.rest(), " \t");
         if (rest.len == 0) return error.BadRule;
@@ -227,6 +250,40 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) Error![]Rule {
         }
         try out.append(arena, .{ .action = action, .tool = tool, .pattern = rest, .line = n, .env = env, .section = section });
     }
+    return out.items;
+}
+
+/// `text` (a rules file) with `line` added at its end, in the shared part:
+/// after an `[all]` line when the file ends in a section. Everything the
+/// file had stays as it was, comments too; its line ends (CRLF or LF) are
+/// kept. `note`, when not "", is a comment line put before it.
+pub fn withLine(arena: Allocator, text: []const u8, note: []const u8, line: []const u8) ![]const u8 {
+    return withLineIn(arena, text, note, null, line);
+}
+
+/// `withLine`, with the line in section `[section]` (`agent:main`; null:
+/// the shared part): at the file's end, after a `[section]` line unless the
+/// file ends in that section already.
+pub fn withLineIn(arena: Allocator, text: []const u8, note: []const u8, section: ?[]const u8, line: []const u8) ![]const u8 {
+    const crlf = std.mem.indexOf(u8, text, "\r\n") != null;
+    const nl: []const u8 = if (crlf) "\r\n" else "\n";
+    // the section the file ends in (null: the shared part)
+    var last: ?[]const u8 = null;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |raw| {
+        const l = std.mem.trim(u8, raw, " \t\r");
+        if (l.len < 2 or l[0] != '[' or l[l.len - 1] != ']') continue;
+        const inner = std.mem.trim(u8, l[1 .. l.len - 1], " \t");
+        last = if (std.mem.eql(u8, inner, "all")) null else inner;
+    }
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(arena, text);
+    if (text.len > 0 and text[text.len - 1] != '\n') try out.appendSlice(arena, nl);
+    if (section) |want| {
+        if (last == null or !std.mem.eql(u8, last.?, want)) try out.print(arena, "[{s}]{s}", .{ want, nl });
+    } else if (last != null) try out.print(arena, "[all]{s}", .{nl});
+    if (note.len > 0) try out.print(arena, "# {s}{s}", .{ note, nl });
+    try out.print(arena, "{s}{s}", .{ line, nl });
     return out.items;
 }
 
@@ -242,8 +299,15 @@ pub fn glob(pattern: []const u8, s: []const u8) bool {
     return globCase(pattern, s, false);
 }
 
-/// `glob`, with ASCII letters matching either case when `fold` is set.
+/// `glob`, with ASCII letters matching either case when `fold` is set. A
+/// pattern ending in ` *` covers its words alone too: `git status *`
+/// matches `git status`, as `mcp github/list_issues *` a call with no input.
 pub fn globCase(pattern: []const u8, s: []const u8, fold: bool) bool {
+    if (std.mem.endsWith(u8, pattern, " *") and globWords(pattern[0 .. pattern.len - 2], s, fold)) return true;
+    return globWords(pattern, s, fold);
+}
+
+fn globWords(pattern: []const u8, s: []const u8, fold: bool) bool {
     var p: usize = 0;
     var i: usize = 0;
     var star: ?usize = null;
@@ -282,6 +346,27 @@ test "rules_parse_and_keep_spaces_in_patterns" {
     try t.expectEqualStrings("rm -rf *", rs[0].pattern);
     try t.expectError(error.BadRule, parse(arena.allocator(), "permit shell *"));
     try t.expectError(error.BadRule, parse(arena.allocator(), "allow shell"));
+}
+
+test "a_rule_for_a_tool_harness_doesnt_have_is_refused" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // a deny or ask that matches nothing would protect nothing: the file stops
+    for ([_][]const u8{ "deny shel rm -rf *\n", "deny edit_file notes/*\n", "ask fetch *\nask Shell *\n", "[agent:coder]\nallow shel ls\n" }) |text| {
+        t.expectError(error.UnknownTool, parse(a, text)) catch |e| {
+            std.debug.print("read: {s}\n", .{text});
+            return e;
+        };
+    }
+    const why = reason(error.UnknownTool).?;
+    try t.expect(std.mem.indexOf(u8, why, "write_file") != null and std.mem.indexOf(u8, why, "(edit_file is write_file)") != null);
+    // every tool of the gate's, and errand of before (read past: it is gone)
+    inline for (@typeInfo(gate.Tool).@"enum".field_names) |name| _ = try parse(a, "deny " ++ name ++ " x\n");
+    _ = try parse(a, "deny errand *\n");
+    // a pattern's comment is still its own: no comment after a rule
+    try t.expectEqualStrings("echo a # note", (try parse(a, "allow shell echo a # note\n"))[0].pattern);
+    try t.expectError(error.BadRule, parse(a, "; a comment of another file\n"));
 }
 
 test "an_allow_rule_for_an_address_tool_must_be_one_that_matches_by_parts" {
@@ -371,6 +456,40 @@ test "glob_matches_runs" {
     try t.expect(!glob("Private/*", "private/k"));
     try t.expect(globCase("Private/*", "private/k", true));
     try t.expect(!globCase("private/*", "public/k", true));
+    // a pattern ending in " *" covers its words alone, never a longer word
+    try t.expect(glob("git status *", "git status"));
+    try t.expect(glob("git status *", "git status -s"));
+    try t.expect(!glob("git status *", "git statusx"));
+    try t.expect(glob("mcp github/list_issues *", "mcp github/list_issues"));
+}
+
+test "a_line_is_added_in_the_shared_part_keeping_the_file" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try t.expectEqualStrings("# mine\ndeny shell rm -rf *\n# added\nallow shell@host git status *\n", try withLine(a, "# mine\ndeny shell rm -rf *\n", "added", "allow shell@host git status *"));
+    // a file that ends in a section: [all] first, so the line is for every run
+    const sec = try withLine(a, "[agent:helper]\ndeny shell *", "", "allow fetch https://a.example/*");
+    try t.expectEqualStrings("[agent:helper]\ndeny shell *\n[all]\nallow fetch https://a.example/*\n", sec);
+    const rs = try parse(a, sec);
+    try t.expectEqual(null, rs[1].section);
+    // CRLF stays CRLF; an empty file gets the line alone
+    try t.expectEqualStrings("allow shell ls\r\nallow mcp a/b *\r\n", try withLine(a, "allow shell ls\r\n", "", "allow mcp a/b *"));
+    try t.expectEqualStrings("allow mcp a/b *\n", try withLine(a, "", "", "allow mcp a/b *"));
+}
+
+test "a_line_is_added_in_its_section_once" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const one = try withLineIn(a, "deny shell rm -rf *\n[agent:helper]\ndeny shell *\n", "added", "agent:main", "allow shell@host ls *");
+    try t.expectEqualStrings("deny shell rm -rf *\n[agent:helper]\ndeny shell *\n[agent:main]\n# added\nallow shell@host ls *\n", one);
+    // a file that ends in that section: no second header
+    const two = try withLineIn(a, one, "", "agent:main", "allow shell@host pwd");
+    try t.expectEqualStrings("deny shell rm -rf *\n[agent:helper]\ndeny shell *\n[agent:main]\n# added\nallow shell@host ls *\nallow shell@host pwd\n", two);
+    const rs = try parse(a, two);
+    try t.expectEqualStrings("agent:main", rs[2].section.?);
+    try t.expectEqualStrings("agent:main", rs[3].section.?);
 }
 
 test "member_sections_parse" {

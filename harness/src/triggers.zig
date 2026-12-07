@@ -1,10 +1,12 @@
-//! Triggers: the one format of `tasks.ini`, `briefs.ini` and
-//! `triggers.ini` (a section's keys give its kind), the name rule, the
+//! Triggers: `triggers.ini`, the one place of scheduled and event-driven
+//! runs (a section's keys give its kind), the old `tasks.ini` and
+//! `briefs.ini` read once to be moved into it (`migrate`), the name rule, the
 //! filters (`match`, `skip`; a workflow's `if` lines share them), `say`
 //! lines, when a trigger polls next, and harness's own reading of a
 //! trigger. Pure: no I/O.
 const std = @import("std");
 const config = @import("config.zig");
+const ini = @import("ini.zig");
 const conversations = @import("conversations.zig");
 const agents = @import("agents.zig");
 const rules = @import("rules.zig");
@@ -57,8 +59,6 @@ pub const Trigger = struct {
     kind: Kind,
     /// Its header's line in the file.
     line: usize = 0,
-    /// Its name follows the rule (an old tasks.ini or briefs.ini name may not).
-    name_ok: bool = true,
     /// Seconds between polls (event kinds) or runs (schedules); null with `at`.
     every_s: ?u32 = null,
     /// Minutes after midnight, the owner's time.
@@ -68,6 +68,10 @@ pub const Trigger = struct {
     /// `on = 2026-11-28` (a schedule with `at`): that day alone, the owner's
     /// time, as days since 1970. It runs once and its section is removed.
     on: ?i64 = null,
+    /// `late = 3h` (a schedule with `at`): more than this past its time
+    /// (harness was down, or the section is new), that day's run is
+    /// skipped; null: it runs however late.
+    late_s: ?u32 = null,
     /// Feed addresses, search words, the page's address or the file pattern.
     sources: []const []const u8 = &.{},
     /// A page's value: a path of names and `[N]`.
@@ -82,7 +86,7 @@ pub const Trigger = struct {
     /// A question the model answers yes or no about each event the rules passed.
     check: []const u8 = "",
     action: Action = .none,
-    /// tasks.ini's `do_file = NAME.md`: the instructions are the file
+    /// A schedule's `do_file = NAME.md`: the instructions are the file
     /// tasks/NAME.md, read whole (taskfiles.zig); "": `do` says them.
     do_file: []const u8 = "",
     /// `start = workflow NAME TEXT`: TEXT, its `{field}`s filled from the
@@ -236,7 +240,7 @@ fn badf(a: Allocator, diag: *Diag, n: usize, comptime fmt: []const u8, args: any
     return bad(diag, n, try std.fmt.allocPrint(a, fmt, args));
 }
 
-/// The sections of `text` in the order they appear, as config.zig reads
+/// The sections of `text` in the order they appear, as ini.zig reads
 /// INI: `[section]`, `key = value`, comments (in triggers.ini only whole
 /// lines starting with `;` or `#`, so free text keeps them: `say = PR
 /// #{number}`; elsewhere also after a space); a line that is neither is
@@ -246,42 +250,20 @@ fn badf(a: Allocator, diag: *Diag, n: usize, comptime fmt: []const u8, args: any
 fn groups(a: Allocator, text: []const u8, file: File, diag: *Diag) Error![]Group {
     var lines: std.ArrayList(Line) = .empty;
     var heads: std.ArrayList(Head) = .empty;
-    var section: []const u8 = "";
-    var mark: []const u8 = "";
-    var mark_n: usize = 0;
-    var n: usize = 0;
-    var it = std.mem.splitScalar(u8, text, '\n');
-    while (it.next()) |raw| {
-        n += 1;
-        const line = std.mem.trim(u8, if (file == .triggers) wholeLineComment(raw) else config.stripComment(raw), " \t\r");
-        if (line.len == 0) {
-            // "; added by …" right above a header marks it
-            const whole = std.mem.trim(u8, raw, " \t\r");
-            mark = "";
-            if (whole.len > 0 and (whole[0] == ';' or whole[0] == '#')) {
-                const c = std.mem.trim(u8, whole[1..], " \t");
-                if (std.mem.startsWith(u8, c, "added by ")) {
-                    mark = c;
-                    mark_n = n;
-                }
-            }
-            continue;
+    var r: ini.Reader = .init(text, .{ .comments = if (file == .triggers) .whole_line else .after_space });
+    while (true) {
+        const item = (r.next() catch return bad(diag, r.line, r.problem.why())) orelse break;
+        switch (item) {
+            .header => |h| {
+                // "; added by …" right above a header marks it
+                const mark = addedBy(r.before);
+                try heads.append(a, .{ .name = h.section, .n = h.line, .mark = mark, .first = if (mark.len > 0) h.line - 1 else h.line });
+            },
+            .entry => |e| {
+                if (e.section.len == 0) return bad(diag, e.line, "a key = value line before the first [section]");
+                try lines.append(a, .{ .section = e.section, .key = e.key, .value = e.value, .n = e.line });
+            },
         }
-        if (line[0] == '[') {
-            if (line[line.len - 1] != ']') return bad(diag, n, "not a [section] or key = value line");
-            section = std.mem.trim(u8, line[1 .. line.len - 1], " \t");
-            if (section.len == 0) return bad(diag, n, "a [section] needs a name");
-            const marked = mark.len > 0 and mark_n + 1 == n;
-            try heads.append(a, .{ .name = section, .n = n, .mark = if (marked) mark else "", .first = if (marked) mark_n else n });
-            mark = "";
-            continue;
-        }
-        mark = "";
-        const eq = std.mem.indexOfScalar(u8, line, '=') orelse return bad(diag, n, "not a [section] or key = value line");
-        const key = std.mem.trim(u8, line[0..eq], " \t");
-        if (key.len == 0) return bad(diag, n, "not a [section] or key = value line");
-        if (section.len == 0) return bad(diag, n, "a key = value line before the first [section]");
-        try lines.append(a, .{ .section = section, .key = key, .value = std.mem.trim(u8, line[eq + 1 ..], " \t"), .n = n });
     }
     var out: std.ArrayList(Group) = .empty;
     var i: usize = 0;
@@ -301,17 +283,19 @@ fn groups(a: Allocator, text: []const u8, file: File, diag: *Diag) Error![]Group
     return out.items;
 }
 
-/// `raw` unless it is a comment line (its first character past spaces `;`
-/// or `#`): "".
-fn wholeLineComment(raw: []const u8) []const u8 {
-    const tl = std.mem.trimStart(u8, raw, " \t");
-    return if (tl.len > 0 and (tl[0] == ';' or tl[0] == '#')) "" else raw;
+/// The mark of a comment line "; added by …" (from "added by"); "" for
+/// any other line.
+fn addedBy(raw: []const u8) []const u8 {
+    const whole = std.mem.trim(u8, raw, " \t\r");
+    if (!ini.isComment(whole)) return "";
+    const c = std.mem.trim(u8, whole[1..], " \t");
+    return if (std.mem.startsWith(u8, c, "added by ")) c else "";
 }
 
 /// Reads a tasks.ini, briefs.ini or triggers.ini: its sections as
-/// triggers. tasks.ini and briefs.ini take only their keys, as before; a
-/// name there that breaks the rule still reads (`name_ok` false). In
-/// triggers.ini the keys give the kind and a name must follow the rule.
+/// triggers. tasks.ini and briefs.ini (read only to be moved, `migrate`)
+/// take only their keys, as before, and a name there may break the rule.
+/// In triggers.ini the keys give the kind and a name must follow the rule.
 /// The triggers point into `text`: it must live as long as they do.
 pub fn parse(a: Allocator, text: []const u8, file: File, diag: *Diag) Error![]Trigger {
     var out: std.ArrayList(Trigger) = .empty;
@@ -327,8 +311,7 @@ pub fn parse(a: Allocator, text: []const u8, file: File, diag: *Diag) Error![]Tr
         tr.first = g.head.first;
         tr.last = g.lines[g.lines.len - 1].n;
         tr.added = g.head.mark;
-        tr.name_ok = validName(g.name);
-        if (file == .triggers and !tr.name_ok) return bad(diag, g.head.n, name_rule);
+        if (file == .triggers and !validName(g.name)) return bad(diag, g.head.n, name_rule);
         try out.append(a, tr);
     }
     return out.items;
@@ -395,7 +378,7 @@ fn briefSection(a: Allocator, g: Group, diag: *Diag) Error!Trigger {
 }
 
 const source_keys = [_][]const u8{ "topic", "feed", "search", "page", "file", "mcp" };
-const other_keys = [_][]const u8{ "every", "at", "days", "on", "match", "skip", "check", "do", "say", "start", "agent", "tools", "to", "subject", "max_runs", "max_events", "checks_per_day", "json", "key", "urgent", "announce", "speakers", "room", "escalate", "while", "tag", "from" };
+const other_keys = [_][]const u8{ "every", "at", "days", "on", "late", "match", "skip", "check", "do", "do_file", "say", "start", "agent", "tools", "to", "subject", "max_runs", "max_events", "checks_per_day", "json", "key", "urgent", "announce", "speakers", "room", "escalate", "while", "tag", "from" };
 
 fn kindOfKey(key: []const u8) ?Kind {
     if (std.mem.eql(u8, key, "topic")) return .brief;
@@ -415,7 +398,7 @@ fn oneOf(word: []const u8, words: []const []const u8) bool {
 /// Whether a key goes with a trigger of `kind`.
 fn keyFits(kind: Kind, key: []const u8) bool {
     return switch (kind) {
-        .schedule => oneOf(key, &.{ "every", "at", "days", "on", "do", "say", "start", "to", "subject", "agent", "urgent", "escalate", "tag", "announce", "speakers", "room" }),
+        .schedule => oneOf(key, &.{ "every", "at", "days", "on", "late", "do", "do_file", "say", "start", "to", "subject", "agent", "urgent", "escalate", "tag", "announce", "speakers", "room" }),
         .brief => oneOf(key, &.{ "topic", "at", "to" }),
         else => blk: {
             if (oneOf(key, &.{ "every", "at", "days", "match", "skip", "check", "do", "say", "start", "agent", "tools", "to", "subject", "max_runs", "max_events", "checks_per_day", "urgent", "announce", "speakers", "escalate", "while", "tag", "from" })) break :blk true;
@@ -455,6 +438,7 @@ fn triggerSection(a: Allocator, g: Group, diag: *Diag) Error!Trigger {
     var tag_line: usize = 0;
     var days_line: usize = 0;
     var on_line: usize = 0;
+    var late_line: usize = 0;
     var from_line: usize = 0;
     for (g.lines) |l| {
         const v = l.value;
@@ -479,6 +463,11 @@ fn triggerSection(a: Allocator, g: Group, diag: *Diag) Error!Trigger {
         } else if (std.mem.eql(u8, l.key, "on")) {
             on_line = l.n;
             tr.on = parseDate(v) orelse return bad(diag, l.n, "on is a day, like 2026-11-28");
+        } else if (std.mem.eql(u8, l.key, "late")) {
+            late_line = l.n;
+            const s = parseDuration(v) orelse 0;
+            if (s < 60 or s > 23 * 3600) return bad(diag, l.n, "late is like 30m or 3h (1 minute to 23 hours): more than that past its time, the day's run is skipped");
+            tr.late_s = s;
         } else if (std.mem.eql(u8, l.key, "match") or std.mem.eql(u8, l.key, "skip")) {
             var why: []const u8 = "";
             const c = condOf(a, v, k, &why) catch |e| switch (e) {
@@ -489,8 +478,14 @@ fn triggerSection(a: Allocator, g: Group, diag: *Diag) Error!Trigger {
         } else if (std.mem.eql(u8, l.key, "check")) {
             if (v.len == 0) return bad(diag, l.n, "check needs a question");
             tr.check = v;
+        } else if (std.mem.eql(u8, l.key, "do_file")) {
+            if (action_line != 0) return bad(diag, l.n, "a trigger takes one of do, do_file, say and start");
+            action_line = l.n;
+            if (!validDoFile(v)) return bad(diag, l.n, "do_file names a file in tasks/: NAME.md, the name in a-z, 0-9, - and _");
+            tr.action = .{ .do = "" };
+            tr.do_file = v;
         } else if (std.mem.eql(u8, l.key, "do") or std.mem.eql(u8, l.key, "say") or std.mem.eql(u8, l.key, "start")) {
-            if (action_line != 0) return bad(diag, l.n, "a trigger takes one of do, say and start");
+            if (action_line != 0) return bad(diag, l.n, "a trigger takes one of do, do_file, say and start");
             action_line = l.n;
             if (v.len == 0) return badf(a, diag, l.n, "{s} needs its text", .{l.key});
             if (std.mem.eql(u8, l.key, "do")) {
@@ -604,6 +599,7 @@ fn triggerSection(a: Allocator, g: Group, diag: *Diag) Error!Trigger {
         if (at_line == 0) return bad(diag, on_line, "on needs at: the time on that day");
         if (days_line != 0) return bad(diag, @max(on_line, days_line), "on or days, not both: on is one day");
     }
+    if (late_line != 0 and at_line == 0) return bad(diag, late_line, "late goes with at: how late that day's run may still start");
     if (tools_line != 0 and tr.action != .do) return bad(diag, tools_line, "tools go with do");
     if (speakers_line != 0 and tr.announce.len == 0) return bad(diag, speakers_line, "speakers goes with announce: where it is said");
     if (room_line != 0 and tr.announce.len == 0) return bad(diag, room_line, "room goes with announce: where it is said");
@@ -1084,7 +1080,10 @@ pub fn reading(a: Allocator, tr: Trigger, check_model: []const u8) ![]const u8 {
         .schedule => {
             try out.appendSlice(a, try when(a, tr, true));
             switch (tr.action) {
-                .do => |x| try out.print(a, ", a run of {s}: {s}", .{ tr.agent, util.cut(x, 200) }),
+                .do => |x| if (tr.do_file.len > 0)
+                    try out.print(a, ", a run of {s} with tasks/{s}", .{ tr.agent, tr.do_file })
+                else
+                    try out.print(a, ", a run of {s}: {s}", .{ tr.agent, util.cut(x, 200) }),
                 .say => |x| try out.print(a, ", no model call, says: {s}", .{x}),
                 .start => |x| {
                     try out.print(a, ", starts workflow {s}", .{x});
@@ -1092,6 +1091,7 @@ pub fn reading(a: Allocator, tr: Trigger, check_model: []const u8) ![]const u8 {
                 },
                 .none => {},
             }
+            if (tr.late_s) |s| try out.print(a, "; skipped that day when more than {s} late", .{try fmtDuration(a, s)});
             if (!std.mem.eql(u8, tr.to, "main")) try out.print(a, "; posts to {s}", .{tr.to});
             if (tr.urgent) try out.appendSlice(a, urgent_words);
             try out.appendSlice(a, try alerts.readingWords(a, tr.escalate));
@@ -1250,6 +1250,7 @@ pub fn tasksOf(a: Allocator, list: []const Trigger) ![]config.Task {
             .every_minutes = if (tr.every_s) |s| s / 60 else null,
             .days = tr.days,
             .on_day = tr.on,
+            .late_minutes = if (tr.late_s) |s| s / 60 else null,
             .do = switch (tr.action) {
                 .do => |x| x,
                 else => "",
@@ -1266,7 +1267,6 @@ pub fn tasksOf(a: Allocator, list: []const Trigger) ![]config.Task {
             .do_file = tr.do_file,
             .to = tr.to,
             .agent = tr.agent,
-            .in_triggers = tr.file == .triggers,
         });
     }
     return out.items;
@@ -1277,6 +1277,83 @@ pub fn briefsOf(a: Allocator, list: []const Trigger) ![]config.Brief {
     var out: std.ArrayList(config.Brief) = .empty;
     for (list) |tr| if (tr.kind == .brief) try out.append(a, .{ .name = tr.name, .at_minutes = tr.at orelse 7 * 60, .topics = tr.topics, .to = tr.to });
     return out.items;
+}
+
+/// An old tasks.ini or briefs.ini as triggers.ini sections (`migrate`):
+/// the text to append, and a line for each name it had to change.
+pub const Migrated = struct {
+    text: []const u8,
+    renamed: []const []const u8,
+    /// Each name it changed, old and new (their run state goes with them).
+    moves: []const Rename = &.{},
+};
+
+/// A section's name in an old file, and its name in triggers.ini.
+pub const Rename = struct { from: []const u8, to: []const u8 };
+
+/// Reads `old`, a tasks.ini or briefs.ini (`file`), and writes its
+/// sections as triggers.ini takes them: the same times, days, topics,
+/// instructions, `to` and `agent`, comments left out. A name the rule
+/// can't hold, or one in `taken` (triggers.ini's, or one used before in
+/// these files), gets a free one. Fails as `parse` does when `old` does
+/// not read; then nothing of it is taken.
+pub fn migrate(a: Allocator, old: []const u8, file: File, taken: []const []const u8, diag: *Diag) Error!Migrated {
+    const list = try parse(a, old, file, diag);
+    var names: std.ArrayList([]const u8) = .empty;
+    try names.appendSlice(a, taken);
+    var out: std.ArrayList(u8) = .empty;
+    var renamed: std.ArrayList([]const u8) = .empty;
+    var moves: std.ArrayList(Rename) = .empty;
+    for (list) |tr| {
+        const name = try freeName(a, tr.name, file, names.items);
+        try names.append(a, name);
+        if (!std.mem.eql(u8, name, tr.name)) {
+            try renamed.append(a, try std.fmt.allocPrint(a, "[{s}] of {s} is [{s}] now", .{ tr.name, file.fileName(), name }));
+            try moves.append(a, .{ .from = tr.name, .to = name });
+        }
+        try out.print(a, "\n[{s}]\n", .{name});
+        if (tr.at) |m| try out.print(a, "at = {d:0>2}:{d:0>2}\n", .{ m / 60, m % 60 });
+        if (tr.every_s) |s| try out.print(a, "every = {d}m\n", .{s / 60});
+        if (tr.days != 0x7f) {
+            try out.appendSlice(a, "days = ");
+            var first = true;
+            for (config.day_names, 0..) |d, i| if (tr.days & (@as(u7, 1) << @intCast(i)) != 0) {
+                try out.print(a, "{s}{s}", .{ if (first) "" else ", ", d });
+                first = false;
+            };
+            try out.append(a, '\n');
+        }
+        for (tr.topics) |tp| try out.print(a, "{s}\n", .{config.formatTopic(a, tp) catch return error.OutOfMemory});
+        if (tr.do_file.len > 0) {
+            try out.print(a, "do_file = {s}\n", .{tr.do_file});
+        } else if (tr.action == .do) try out.print(a, "do = {s}\n", .{tr.action.do});
+        if (!std.mem.eql(u8, tr.to, "main")) try out.print(a, "to = {s}\n", .{tr.to});
+        if (!std.mem.eql(u8, tr.agent, "main")) try out.print(a, "agent = {s}\n", .{tr.agent});
+    }
+    return .{ .text = out.items, .renamed = renamed.items, .moves = moves.items };
+}
+
+/// `name` when the rule holds it and it is free; else it in a-z, 0-9, `-`
+/// and `_` (or "task", "brief" when nothing is left), `-2`, `-3` … added
+/// until it is free.
+fn freeName(a: Allocator, name: []const u8, file: File, taken: []const []const u8) ![]const u8 {
+    if (validName(name) and !oneOf(name, taken)) return name;
+    var b: std.ArrayList(u8) = .empty;
+    for (name) |ch| {
+        const c = std.ascii.toLower(ch);
+        if (std.ascii.isLower(c) or std.ascii.isDigit(c) or c == '_' or c == '-') {
+            try b.append(a, c);
+        } else if (b.items.len > 0 and b.items[b.items.len - 1] != '-') try b.append(a, '-');
+    }
+    var base = std.mem.trim(u8, b.items, "-_");
+    if (base.len > 56) base = base[0..56];
+    if (base.len == 0 or !validName(base)) base = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ if (file == .briefs) "brief" else "task", if (base.len > 0) "-" else "", base });
+    if (!oneOf(base, taken)) return base;
+    var n: u32 = 2;
+    while (true) : (n += 1) {
+        const x = try std.fmt.allocPrint(a, "{s}-{d}", .{ base, n });
+        if (!oneOf(x, taken)) return x;
+    }
 }
 
 // ---- tests ----
@@ -1371,7 +1448,7 @@ test "every_kind_parses_and_bad_lines_are_named" {
     try refused(a, "[news]\nfeed = https://z.org/f\nevery = 1m\n", 3, "at least 5 min");
     try refused(a, "[x]\nfeed = https://z.org/f\npage = https://z.org/p\n", 3, "one kind of source");
     try refused(a, "[x]\nfeed = https://z.org/f\nmatch = titel has x\n", 3, "title, link, text, date, source");
-    try refused(a, "[x]\nfeed = https://z.org/f\ndo = a\nsay = b\n", 4, "one of do, say and start");
+    try refused(a, "[x]\nfeed = https://z.org/f\ndo = a\nsay = b\n", 4, "one of do, do_file, say and start");
     try refused(a, "[add]\nsearch = x\n", 1, "a-z, 0-9");
     try refused(a, "[Btc]\nsearch = x\n", 1, "a-z, 0-9");
     try refused(a, "[a]\nsearch = x\n[b]\nsearch = y\n[a]\nsearch = z\n", 5, "twice");
@@ -1478,6 +1555,31 @@ test "a_schedule_for_one_day_is_read_and_said_in_words" {
     try refused(a, "[x]\nevery = 15m\non = 2026-11-28\nsay = x\n", 3, "on needs at");
     try refused(a, "[x]\nat = 10:00\ndays = mon\non = 2026-11-28\nsay = x\n", 4, "on or days, not both");
     try refused(a, "[x]\nfeed = https://example.com/f.xml\non = 2026-11-28\nsay = x\n", 3, "on is not a key of a feed trigger");
+}
+
+test "late_goes_with_at_on_a_schedule" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const med = try parseOne(a, "[med-1-0800]\nat = 08:00\nlate = 3h\nstart = workflow med-1 08:00\n");
+    try t.expectEqual(3 * 3600, med.late_s.?);
+    try t.expectEqual(180, (try tasksOf(a, &.{med}))[0].late_minutes.?);
+    try t.expect(std.mem.indexOf(u8, try reading(a, med, "claude-haiku"), "; skipped that day when more than 3 h late") != null);
+    // a cloned section keeps it
+    try t.expectEqual(3 * 3600, (try med.clone(a)).late_s.?);
+    // without it: it runs however late
+    const plain = try parseOne(a, "[p]\nat = 08:00\nsay = x\n");
+    try t.expectEqual(null, plain.late_s);
+    try t.expectEqual(null, (try tasksOf(a, &.{plain}))[0].late_minutes);
+    // one day, too
+    try t.expectEqual(90, (try parseOne(a, "[d]\nat = 10:00\non = 2026-11-28\nlate = 90m\nsay = x\n")).late_s.? / 60);
+    // with at, on a schedule, from a minute to 23 hours
+    try refused(a, "[x]\nevery = 15m\nlate = 1h\nsay = x\n", 3, "late goes with at");
+    try refused(a, "[x]\nlate = 1h\nsay = x\n", 2, "late goes with at");
+    try refused(a, "[x]\nfeed = https://example.com/f.xml\nat = 08:00\nlate = 1h\nsay = x\n", 4, "late is not a key of a feed trigger");
+    try refused(a, "[x]\nat = 08:00\nlate = 0m\nsay = x\n", 3, "late is like 30m or 3h");
+    try refused(a, "[x]\nat = 08:00\nlate = 2d\nsay = x\n", 3, "1 minute to 23 hours");
+    try refused(a, "[x]\nat = 08:00\nlate = 30s\nsay = x\n", 3, "late is like 30m or 3h");
 }
 
 test "in_triggers_ini_only_whole_lines_are_comments" {
@@ -1648,9 +1750,13 @@ test "do_file_names_a_file_in_tasks" {
         try t.expectError(error.BadTrigger, parse(a, c[0], .tasks, &d));
         try t.expect(std.mem.indexOf(u8, d.why, c[1]) != null);
     }
-    // not a key of triggers.ini
-    d = .{};
-    try t.expectError(error.BadTrigger, parse(a, "[x]\nat = 07:00\ndo_file = x.md\n", .triggers, &d));
+    // a schedule of triggers.ini takes it too, in place of do
+    const sch = try parseOne(a, "[x]\nat = 07:00\ndo_file = x.md\nagent = helper\n");
+    try t.expectEqualStrings("x.md", (try tasksOf(a, &.{sch}))[0].do_file);
+    try t.expectEqualStrings("At 07:00, a run of helper with tasks/x.md.", try reading(a, sch, "claude-haiku"));
+    try refused(a, "[x]\nat = 07:00\ndo_file = x.md\ndo = y\n", 4, "one of do, do_file, say and start");
+    try refused(a, "[x]\nat = 07:00\ndo_file = ../x.md\n", 3, "do_file names a file in tasks/");
+    try refused(a, "[x]\nfeed = https://z.org/f\ndo_file = x.md\n", 3, "do_file is not a key of a feed trigger");
 }
 
 test "a_subject_line_is_read" {
@@ -1738,4 +1844,28 @@ test "a_card_that_asks_for_more_is_refused" {
     var d: Diag = .{};
     try t.expectError(error.BadTrigger, parse(a, "[x]\nfrom = https://site.example/\nat = 07:00\nsay = Hi.\n", .triggers, &d));
     try t.expectError(error.BadTrigger, parse(a, "[x]\nfrom = say \"hi\"\nfeed = https://site.example/f.xml\nsay = Hi.\n", .triggers, &d));
+}
+
+test "old_tasks_and_briefs_become_triggers_ini_sections" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d: Diag = .{};
+    const tasks = try migrate(a, "; mine\n[check]\nevery = 2h ; often\ndays = mon, fri\ndo = Look #now\nto = news\nagent = helper\n[Weekly Review]\nat = 18:00\ndo_file = review.md\n[add]\nat = 07:00\ndo = x\n", .tasks, &.{"check"}, &d);
+    try t.expectEqualStrings("\n[check-2]\nevery = 120m\ndays = mon, fri\ndo = Look\nto = news\nagent = helper\n\n[weekly-review]\nat = 18:00\ndo_file = review.md\n\n[task-add]\nat = 07:00\ndo = x\n", tasks.text);
+    try t.expectEqual(3, tasks.renamed.len);
+    try t.expectEqualStrings("[Weekly Review] of tasks.ini is [weekly-review] now", tasks.renamed[1]);
+    const briefs = try migrate(a, "[Morning News]\ntopic = Zig | https://z.org/f.xml | search: zig release\n[evening]\nat = 19:30\nto = news\ntopic = Zag | https://y.org/f.xml\n", .briefs, &.{}, &d);
+    try t.expectEqualStrings("\n[morning-news]\nat = 07:00\ntopic = Zig | https://z.org/f.xml | search: zig release\n\n[evening]\nat = 19:30\ntopic = Zag | https://y.org/f.xml\nto = news\n", briefs.text);
+    // what it wrote reads in triggers.ini as it did there
+    const all = try std.fmt.allocPrint(a, "[check]\nat = 08:00\nsay = hi\n{s}{s}", .{ tasks.text, briefs.text });
+    const list = try parse(a, all, .triggers, &d);
+    try t.expectEqual(6, list.len);
+    try t.expectEqual(@as(?u32, 7200), list[1].every_s);
+    try t.expectEqual(@as(u7, 0b0010001), list[1].days);
+    try t.expectEqualStrings("review.md", list[2].do_file);
+    try t.expectEqual(Kind.brief, list[4].kind);
+    try t.expectEqual(2, list[4].topics[0].feeds.len + list[4].topics[0].searches.len);
+    // a file that does not read gives nothing
+    try t.expectError(error.BadTrigger, migrate(a, "[x]\nevery = 1m\ndo = y\n", .tasks, &.{}, &d));
 }

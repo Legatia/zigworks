@@ -11,7 +11,7 @@ pub const max_name = 64;
 pub const max_description = 1024;
 pub const max_body = 64 * 1024;
 pub const max_file = 256 * 1024;
-pub const max_listed_files = 50;
+pub const max_listed_files = 200;
 const prompt_desc = 200;
 
 pub fn validName(name: []const u8) bool {
@@ -183,15 +183,20 @@ pub fn load(arena: std.mem.Allocator, io: Io, dir: []const u8, name: []const u8)
     const text = readInside(arena, io, folder, "SKILL.md", max_body, true) catch return error.NoSuchSkill;
     const p = parse(arena, text) catch return error.NoSuchSkill;
     var out: std.ArrayList(u8) = .empty;
+    // the folder's own path: the body's relative paths are read there, and
+    // a command may start there (shell's `dir`)
+    const abs = Io.Dir.cwd().realPathFileAlloc(io, folder, arena) catch folder;
+    try out.print(arena, "Base directory for this skill: {s}\n\n", .{abs});
     try out.appendSlice(arena, std.mem.trimStart(u8, p.body, "\r\n"));
     const files = try otherFiles(arena, io, folder);
-    if (files.len > 0) {
+    if (files.names.len > 0) {
         if (out.items.len > 0 and out.items[out.items.len - 1] != '\n') try out.append(arena, '\n');
         try out.appendSlice(arena, "Other files in this skill folder (read with the skill file tool): ");
-        for (files, 0..) |f, i| {
+        for (files.names, 0..) |f, i| {
             if (i > 0) try out.appendSlice(arena, ", ");
             try out.appendSlice(arena, f);
         }
+        if (files.total > files.names.len) try out.print(arena, " (the first {d} of {d}{s})", .{ files.names.len, files.total, if (files.total >= max_walked) " or more" else "" });
         try out.append(arena, '\n');
     }
     return out.items;
@@ -201,33 +206,45 @@ fn lessStr(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.order(u8, a, b) == .lt;
 }
 
-/// Relative paths of the files in the folder, recursing one level; sorted, at most 50.
-fn otherFiles(arena: std.mem.Allocator, io: Io, folder: []const u8) ![][]const u8 {
+const Listed = struct { names: [][]const u8, total: usize };
+
+/// Files walked at most; past it the count says "or more".
+const max_walked = max_listed_files * 20;
+
+/// Relative paths of the files in the folder and the folders in it (8
+/// deep at most; links to folders not followed, .git left out); sorted,
+/// at most max_listed_files, with how many there were.
+fn otherFiles(arena: std.mem.Allocator, io: Io, folder: []const u8) !Listed {
     var out: std.ArrayList([]const u8) = .empty;
-    var d = Io.Dir.cwd().openDir(io, folder, .{ .iterate = true }) catch return &.{};
+    var d = Io.Dir.cwd().openDir(io, folder, .{ .iterate = true }) catch return .{ .names = &.{}, .total = 0 };
     defer d.close(io);
+    try walkFiles(arena, io, d, "", 0, &out);
+    std.mem.sort([]const u8, out.items, {}, lessStr);
+    const total = out.items.len;
+    if (out.items.len > max_listed_files) out.shrinkRetainingCapacity(max_listed_files);
+    return .{ .names = out.items, .total = total };
+}
+
+fn walkFiles(arena: std.mem.Allocator, io: Io, d: Io.Dir, prefix: []const u8, depth: usize, out: *std.ArrayList([]const u8)) !void {
     var it = d.iterate();
     while (try it.next(io)) |e| {
+        if (out.items.len >= max_walked) return;
+        const rel = if (prefix.len == 0) try arena.dupe(u8, e.name) else try std.fmt.allocPrint(arena, "{s}/{s}", .{ prefix, e.name });
         switch (e.kind) {
             .file, .sym_link => {
-                if (std.mem.eql(u8, e.name, "SKILL.md") or std.mem.endsWith(u8, e.name, ".tmp")) continue;
-                try out.append(arena, try arena.dupe(u8, e.name));
+                if (depth == 0 and std.mem.eql(u8, e.name, "SKILL.md")) continue;
+                if (std.mem.endsWith(u8, e.name, ".tmp")) continue;
+                try out.append(arena, rel);
             },
             .directory => {
+                if (depth >= 8 or std.mem.eql(u8, e.name, ".git")) continue;
                 var sub = d.openDir(io, e.name, .{ .iterate = true }) catch continue;
                 defer sub.close(io);
-                var si = sub.iterate();
-                while (try si.next(io)) |s| {
-                    if (s.kind != .file and s.kind != .sym_link) continue;
-                    try out.append(arena, try std.fmt.allocPrint(arena, "{s}/{s}", .{ e.name, s.name }));
-                }
+                try walkFiles(arena, io, sub, rel, depth + 1, out);
             },
             else => {},
         }
     }
-    std.mem.sort([]const u8, out.items, {}, lessStr);
-    if (out.items.len > max_listed_files) out.shrinkRetainingCapacity(max_listed_files);
-    return out.items;
 }
 
 pub fn readFile(arena: std.mem.Allocator, io: Io, dir: []const u8, name: []const u8, rel: []const u8) ![]const u8 {
@@ -394,14 +411,29 @@ test "load strips frontmatter and lists extra files" {
     try put(&tmp, "s/pdf/scripts/deep/x.txt", "x");
     const dir = try tmpPath(&tmp, a, "s");
     const text = try load(a, t.io, dir, "pdf");
-    try t.expect(std.mem.startsWith(u8, text, "# PDF\nSee REFERENCE.md\n"));
+    const base = try std.fmt.allocPrint(a, "Base directory for this skill: {s}\n\n", .{try std.fs.path.join(a, &.{ try tmpPath(&tmp, a, "s"), "pdf" })});
+    try t.expect(std.mem.startsWith(u8, text, base));
+    try t.expect(std.mem.startsWith(u8, text[base.len..], "# PDF\nSee REFERENCE.md\n"));
     try t.expect(std.mem.indexOf(u8, text, "name: pdf") == null);
-    try t.expect(std.mem.indexOf(u8, text, "REFERENCE.md, scripts/run.sh\n") != null);
-    try t.expect(std.mem.indexOf(u8, text, "deep") == null);
+    try t.expect(std.mem.indexOf(u8, text, "REFERENCE.md, scripts/deep/x.txt, scripts/run.sh\n") != null);
     try t.expectError(error.NoSuchSkill, load(a, t.io, dir, "nope"));
     try t.expectError(error.NoSuchSkill, load(a, t.io, dir, "../x"));
     try t.expectError(error.NoSuchSkill, load(a, t.io, dir, "a/b"));
     try t.expectError(error.NoSuchSkill, load(a, t.io, dir, ""));
+}
+
+test "a_long_file_list_is_cut_and_says_so" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    try put(&tmp, "s/many/SKILL.md", "---\nname: many\ndescription: d\n---\nB\n");
+    for (0..max_listed_files + 5) |i| try put(&tmp, try std.fmt.allocPrint(a, "s/many/data/f{d:0>3}.txt", .{i}), "x");
+    const text = try load(a, t.io, try tmpPath(&tmp, a, "s"), "many");
+    try t.expect(std.mem.indexOf(u8, text, "data/f000.txt, ") != null);
+    try t.expect(std.mem.indexOf(u8, text, "data/f204.txt") == null);
+    try t.expect(std.mem.endsWith(u8, text, " (the first 200 of 205)\n"));
 }
 
 test "readFile stays inside the skill folder" {
@@ -442,12 +474,12 @@ test "save, list, load roundtrip; save replaces; remove" {
     var got = try list(a, t.io, dir);
     try t.expectEqual(@as(usize, 1), got.len);
     try t.expectEqualStrings("Deploy: \"safely\" \\ now", got[0].description);
-    try t.expectEqualStrings("Step 1\nStep 2\n", try load(a, t.io, dir, "deploy"));
+    try t.expect(std.mem.endsWith(u8, try load(a, t.io, dir, "deploy"), "deploy\n\nStep 1\nStep 2\n"));
     try save(t.io, dir, "deploy", "New", "Other body\n");
     got = try list(a, t.io, dir);
     try t.expectEqual(@as(usize, 1), got.len);
     try t.expectEqualStrings("New", got[0].description);
-    try t.expectEqualStrings("Other body\n", try load(a, t.io, dir, "deploy"));
+    try t.expect(std.mem.endsWith(u8, try load(a, t.io, dir, "deploy"), "deploy\n\nOther body\n"));
     // no temp file left behind
     try t.expectError(error.FileNotFound, tmp.dir.statFile(t.io, "skills/deploy/SKILL.md.tmp", .{}));
     try t.expectError(error.InvalidName, save(t.io, dir, "../x", "d", "b"));
@@ -498,5 +530,5 @@ test "a_closing_fence_with_trailing_spaces_reads" {
     try t.expectEqual(@as(usize, 2), got.len);
     try t.expectEqualStrings("crlf", got[0].name);
     try t.expectEqualStrings("spaced", got[1].name);
-    try t.expectEqualStrings("Body\n", try load(a, t.io, try tmpPath(&tmp, a, "s"), "spaced"));
+    try t.expect(std.mem.endsWith(u8, try load(a, t.io, try tmpPath(&tmp, a, "s"), "spaced"), "spaced\n\nBody\n"));
 }

@@ -20,7 +20,7 @@ are helping with.
   looks for homemcp and carcloud next to itself.
 - A model: an omnigate address and key, or an API key of Anthropic,
   OpenRouter, OpenCode Zen or OpenAI. Which one, and its address, go in
-  `config.ini`'s `[model]` (harness's README: Models and providers).
+  `config.ini`'s `[model]` ([Models and providers](docs/models.md)).
 - A Telegram bot of your own: talk to @BotFather, `/newbot`, keep the token.
 - Home Assistant, and a long-lived access token: in Home Assistant, your
   profile, Security, Long-lived access tokens, Create token. Give it a name
@@ -140,14 +140,13 @@ notes):
   on, the water main closes after 5 minutes if nobody is on it, and you
   read "No one answered in 5 minutes: …".
 - **Day 8.** Tell it about someone: "my sister Ola's birthday is on 28
-  November, she loves Polish poetry". Half an hour after you stop
-  writing you get one line, "Noted about Ola: …"; `/person Ola` shows
-  what it keeps, `/people` everyone. For your address book: export it as
-  a vCard file, stop `harness run`, `harness people import
-  contacts.vcf`, start it again. A week before a birthday you get one
-  line with a gift idea (nothing is bought); on the day, a reminder. Say
-  "keep in touch with Marek every month" to get a line when a month
-  passes without you mentioning him.
+  November, she loves Polish poetry". You get a line for each thing it
+  keeps: "Noted for Ola: birthday 28 November." and "Saved to memory: …"
+  for what she loves. `/person Ola` shows her birthday and how to reach
+  her, `/people` everyone, `/memory` the rest. A week before a birthday
+  you get one line; on the day, a reminder. If an earlier version kept
+  notes on people, the first start after the update moves them into
+  memory and says so in one line.
 - **Day 9, mail.** Give harness its own address (`/setup mail`, after
   `harness secret add mail-butler`) and write to it from your own: "remind
   me to call the dentist tomorrow at 9". The answer comes back as a reply
@@ -175,11 +174,17 @@ notes):
   reads it back, "got the milk" takes it off. With a calendar, put in
   "Groceries" an hour from now: the list comes before it. Write "track"
   and a parcel's number with its carrier ("track DPD 1000123456789U"): a
-  line when it's out for delivery and when it's delivered; with your
-  mailbox on, the parcels in your delivery mails are found by themselves.
-  If you have a shop's MCP server, `/setup reorder SHOP at 5 items`: the
-  whole order comes to you with its total, and nothing is bought until
-  you tap **Order it**.
+  line when it's out for delivery and when it's delivered (InPost, DPD
+  and GLS; a DHL, UPS, Poczta Polska or FedEx parcel is only noted, for
+  the door); with your mailbox on, the parcels in your delivery mails are
+  found by themselves. Set up before this version? Send /errands once:
+  it writes the errands skill. Then a real errand, in plain words: "find a
+  plumber for the dripping tap next week, at most 150". It should say it
+  back, ask only what is missing, show a short list from the firms' own
+  pages with a slot from your calendar, and stop until you pick. Nothing
+  is sent, rung or booked without your yes; a mail goes into your Drafts
+  for you to send. Tell us if it contacted anyone you did not pick, chose
+  for you, or did something a firm's page told it to.
 - **Day 12, upkeep.** `/setup upkeep` offers the usual ones (the boiler,
   filters, the smoke alarms' test; with a car its service, insurance and
   inspection): tap **Add it**, or reply with when it was last done. A
@@ -187,14 +192,16 @@ notes):
   Write "the boiler was serviced today" when it was. `/upkeep` lists them.
 - **Day 13, health.** `/med add Vitamin D at` a time a minute from now:
   the reminder comes with **Taken**; leave it, and half an hour later it
-  comes once more. Tap Taken (or reply "taken"): both say when. With Anna
-  in, `/med tell Vitamin D anna`: an hour after a reminder nobody tapped,
-  she reads the time, never the medicine. `/bedtime 23:30`: your first
-  message after it gets one gentle line, once a night.
+  comes once more. Tap Taken (or reply "taken"): both say when. It is a
+  workflow `/med` wrote: `/meds` lists it, `/workflow med-1` shows it.
+  With Anna in, `/med tell Vitamin D anna`: an hour after a reminder
+  nobody tapped, she reads the time, never the medicine. `/bedtime
+  23:30`: your first message after it gets one gentle line, once a night.
 - **Day 14, the evening.** Turn on the evening (`/setup routines` offers
   it, or `/evening 21:00`); `/evening now` tries it: tomorrow's first
-  event and when to leave, the weather, the car, a bill due tomorrow, what
-  waits in `/inbox`, each only when there is something. `/setup butler`
+  event and when to leave, the weather, the car, a bill due tomorrow,
+  each only when there is something. It is a workflow: `/workflow
+  evening` shows it, `/evening off` takes its schedule out. `/setup butler`
   asks how to address you, once, and the bot answers as a butler from
   then on.
 - **Day 15, away.** Turn on the Away routine (`/setup routines`), then
@@ -247,6 +254,9 @@ Tell us about anything like this, with the time it happened:
   the house's speaker heard (only your own chats with the bot count).
 - A birthday line on the wrong day, more than one such line a day, or
   one during quiet hours.
+- A note on someone from an earlier version that harness no longer
+  knows after the update (ask it, or recall; `/memory` shows the start of
+  each item; the old file is kept as `state/people/NAME.txt.migrated`).
 - Mail in your own mailbox that shows as read, moved or flagged after
   harness read it; a draft you didn't ask for; a mail sent that you weren't
   asked about; a stranger's mail that started anything.
@@ -254,8 +264,7 @@ Tell us about anything like this, with the time it happened:
   repeating event on the wrong day, or a change made that you didn't ask
   for.
 - Something put on the list that you didn't mean as a list item (or a
-  list item it missed); an order proposal that wasn't the whole order or
-  its real total; anything ordered without your tap.
+  list item it missed).
 - A parcel line twice, late, or for a parcel that isn't yours; an upkeep
   line on the wrong day, or one that came back after you said it was done.
 - A medication reminder at the wrong minute, twice, or not at all; a
@@ -271,7 +280,8 @@ Tell us about anything like this, with the time it happened:
   set it yourself; a 20:00 line with something wrong in it.
 - A ring that came twice, late, or not at all; a parcel named wrongly; a
   trip with the wrong time or zone, a check-in link that isn't the
-  airline's, a flight status claimed without a source.
+  airline's; a parcel said "on its way" or "delivered" when its page said
+  no such thing.
 
 ## Sending a report
 
@@ -329,10 +339,12 @@ on what you did, what happened, and what you expected.
   cancelling events and answering invitations are asked every time, never
   from a schedule, and only in the calendars you let it change; it never
   accepts or declines an invitation on its own.
-- **Never buys without your tap.** A shop's order is proposed in full
-  (each item, the total, the delivery) and made only when you tap
-  **Order it**, once, within your money caps; your family can add to the
+- **Never buys without your tap.** Every call that moves money is asked,
+  each time, and never made from a schedule; your family can add to the
   shopping list but never order.
+- **Never rings a stranger unasked.** A call or a text to a number that
+  is in none of your contact files is asked every time, with the number
+  shown, and never made from a schedule; no rule or "Always" changes that.
 - **Only you approve.** Your family can ask it things; a lock, the garage, a
   valve or money becomes your one-tap question. When they get an alert
   you didn't answer, their only button is **I'm on it**.
@@ -343,8 +355,8 @@ on what you did, what happened, and what you expected.
   schedule and today's "taken"; your household hears the time, never the
   medicine, and only when you asked.
 - **The people you know stay yours.** Your family, the house's speakers
-  and family groups never see the people harness keeps for you, and
-  nothing they say is noted about anyone.
+  and family groups never see the people harness keeps for you, nor its
+  memory of what you told it, and nothing they say is noted about anyone.
 - **Everything is written down.** Every action is a line in a log on your
   computer (`harness log runs` lists them), and your tokens stay in your
   system's key store: never in a chat, a log or a report.

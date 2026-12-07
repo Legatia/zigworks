@@ -1,0 +1,2 @@
+#status 400
+{"error":"parameter \"time\": failed to parse timestamp \"2026-12-07T10:00:00\""}

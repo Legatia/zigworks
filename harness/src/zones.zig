@@ -3,7 +3,8 @@
 //! rule they end with. The Hermes import uses this to take a job's time in
 //! the job's own zone on the day of the import; `[chat] utc_offset = auto`
 //! the computer's own zone (`localNow`). Windows has no zone files: a named
-//! zone is null there, and the computer's comes from GetTimeZoneInformation.
+//! zone is null there, and the computer's comes from GetTimeZoneInformation's
+//! rule.
 const std = @import("std");
 const builtin = @import("builtin");
 const util = @import("util.zig");
@@ -31,17 +32,38 @@ pub fn offsetAt(io: Io, a: std.mem.Allocator, dirs: []const []const u8, zone: []
     return null;
 }
 
-/// The computer's offset from UTC at `now_s`, in minutes east, daylight
-/// saving included: its zone file (/etc/localtime) on macOS and Linux,
-/// GetTimeZoneInformation on Windows (the offset now); null when it can't
-/// be read.
-pub fn localNow(io: Io, a: std.mem.Allocator, now_s: i64) ?i32 {
+/// The computer's offset from UTC at `at_s` (now, or another day), in
+/// minutes east, daylight saving included: its zone file (/etc/localtime)
+/// on macOS and Linux, GetTimeZoneInformation's rule on Windows (the
+/// offset now when its dates are of one year only); null when it can't be
+/// read.
+pub fn localNow(io: Io, a: std.mem.Allocator, at_s: i64) ?i32 {
     if (builtin.os.tag == .windows) {
         var tz: win.TimeZoneInformation = undefined;
         const r = win.GetTimeZoneInformation(&tz);
-        return windowsOffset(r, tz.Bias, tz.StandardBias, tz.DaylightBias);
+        if (windowsOffset(r, tz.Bias, tz.StandardBias, tz.DaylightBias) == null) return null;
+        return windowsOffsetAt(tz.Bias, tz.StandardBias, tz.DaylightBias, tz.StandardDate, tz.DaylightDate, at_s) orelse windowsOffset(r, tz.Bias, tz.StandardBias, tz.DaylightBias);
     }
-    return offsetAt(io, a, &.{}, "", now_s);
+    return offsetAt(io, a, &.{}, "", at_s);
+}
+
+/// The offset at `at_s`, in minutes east, by the rule GetTimeZoneInformation
+/// gives: daylight time from `dst_date` (on the standard clock) to
+/// `std_date` (on the daylight clock), each the `day`th (5: last)
+/// `day_of_week` of its month at its time. A zone with no daylight saving
+/// (month 0): the bias alone. null when the dates are of one year only
+/// (`year` set) or don't read.
+fn windowsOffsetAt(bias: i32, std_bias: i32, dst_bias: i32, std_date: win.SystemTime, dst_date: win.SystemTime, at_s: i64) ?i32 {
+    if (std_date.month == 0 or dst_date.month == 0) return -bias;
+    const start = windowsDate(dst_date) orelse return null;
+    const end = windowsDate(std_date) orelse return null;
+    return ruleOffset(-@as(i64, bias + std_bias) * 60, -@as(i64, bias + dst_bias) * 60, start, end, at_s);
+}
+
+/// A SYSTEMTIME of a time zone's rule as a POSIX `Mm.w.d/time` date.
+fn windowsDate(d: win.SystemTime) ?Date {
+    if (d.year != 0 or d.month < 1 or d.month > 12 or d.day < 1 or d.day > 5 or d.day_of_week > 6) return null;
+    return .{ .kind = .m, .month = @intCast(d.month), .week = @intCast(d.day), .weekday = @intCast(d.day_of_week), .time = @as(i64, d.hour) * 3600 + @as(i64, d.minute) * 60 + d.second };
 }
 
 /// What GetTimeZoneInformation's answer `ret` and biases (minutes west:
@@ -121,6 +143,12 @@ pub fn footerOffset(rule: []const u8, at_s: i64) ?i32 {
     p.i += 1;
     const end = p.date() orelse return null;
     if (p.i != rule.len) return null;
+    return ruleOffset(std_off, dst_off, start, end, at_s);
+}
+
+/// The offset at `at_s`, in minutes east, of a zone `std_off` seconds east
+/// in standard time and `dst_off` in daylight time, from `start` to `end`.
+fn ruleOffset(std_off: i64, dst_off: i64, start: Date, end: Date, at_s: i64) i32 {
     const year = util.civil(@divFloor(at_s + std_off, 86400)).y;
     // the start is in standard time, the end in daylight time
     const start_s = dayOf(start, year) * 86400 + start.time - std_off;
@@ -421,5 +449,39 @@ test "on_windows_the_computers_zone_is_what_its_clocks_say" {
     var want: i32 = (@as(i32, local.hour) * 60 + local.minute) - (@as(i32, utc.hour) * 60 + utc.minute);
     if (want > 14 * 60) want -= 24 * 60;
     if (want < -14 * 60) want += 24 * 60;
-    try t.expectEqual(@as(?i32, want), localNow(t.io, t.allocator, 0));
+    try t.expectEqual(@as(?i32, want), localNow(t.io, t.allocator, util.nowSeconds(t.io)));
+}
+
+test "windows_gives_the_offset_on_another_day_by_its_rule" {
+    const rule_day = struct {
+        // the `n`th (5: last) weekday `dow` (0: Sunday) of `month` at `hour`
+        fn f(month: u16, dow: u16, n: u16, hour: u16) win.SystemTime {
+            return .{ .year = 0, .month = month, .day_of_week = dow, .day = n, .hour = hour, .minute = 0, .second = 0, .ms = 0 };
+        }
+    }.f;
+    // Warsaw: daylight time from the last Sunday of March 02:00 to the last of October 03:00
+    const wstd = rule_day(10, 0, 5, 3);
+    const wdst = rule_day(3, 0, 5, 2);
+    try t.expectEqual(@as(?i32, 60), windowsOffsetAt(-60, 0, -60, wstd, wdst, at(2027, 1, 10, 8, 0)));
+    try t.expectEqual(@as(?i32, 120), windowsOffsetAt(-60, 0, -60, wstd, wdst, at(2027, 4, 2, 7, 0)));
+    try t.expectEqual(@as(?i32, 60), windowsOffsetAt(-60, 0, -60, wstd, wdst, at(2027, 3, 28, 0, 59)));
+    try t.expectEqual(@as(?i32, 120), windowsOffsetAt(-60, 0, -60, wstd, wdst, at(2027, 3, 28, 1, 0)));
+    try t.expectEqual(@as(?i32, 120), windowsOffsetAt(-60, 0, -60, wstd, wdst, at(2027, 10, 31, 0, 59)));
+    try t.expectEqual(@as(?i32, 60), windowsOffsetAt(-60, 0, -60, wstd, wdst, at(2027, 10, 31, 1, 0)));
+    // New York: the second Sunday of March to the first of November, 02:00
+    const nstd = rule_day(11, 0, 1, 2);
+    const ndst = rule_day(3, 0, 2, 2);
+    try t.expectEqual(@as(?i32, -300), windowsOffsetAt(300, 0, -60, nstd, ndst, at(2027, 3, 14, 6, 59)));
+    try t.expectEqual(@as(?i32, -240), windowsOffsetAt(300, 0, -60, nstd, ndst, at(2027, 3, 14, 7, 0)));
+    try t.expectEqual(@as(?i32, -300), windowsOffsetAt(300, 0, -60, nstd, ndst, at(2027, 11, 7, 6, 0)));
+    // Sydney: daylight time across the new year
+    const sstd = rule_day(4, 0, 1, 3);
+    const sdst = rule_day(10, 0, 1, 2);
+    try t.expectEqual(@as(?i32, 660), windowsOffsetAt(-600, 0, -60, sstd, sdst, at(2027, 1, 10, 0, 0)));
+    try t.expectEqual(@as(?i32, 600), windowsOffsetAt(-600, 0, -60, sstd, sdst, at(2027, 7, 10, 0, 0)));
+    // no daylight saving: the bias alone; dates of one year only: not by rule
+    try t.expectEqual(@as(?i32, -300), windowsOffsetAt(300, 0, 0, rule_day(0, 0, 0, 0), rule_day(0, 0, 0, 0), at(2027, 7, 10, 0, 0)));
+    var once = wdst;
+    once.year = 2027;
+    try t.expectEqual(@as(?i32, null), windowsOffsetAt(-60, 0, -60, wstd, once, at(2027, 7, 10, 0, 0)));
 }

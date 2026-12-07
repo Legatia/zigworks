@@ -28,7 +28,7 @@
 //! ```
 const std = @import("std");
 const builtin = @import("builtin");
-const config = @import("config.zig");
+const ini = @import("ini.zig");
 const rules = @import("rules.zig");
 const who = @import("who.zig");
 const netproxy = @import("netproxy.zig");
@@ -105,6 +105,12 @@ pub const Environments = struct {
     envs: []const Env = &built_in_list,
     /// A run's environment when nothing names one.
     default: []const u8 = "host",
+    /// `[default] env` is written: it decides for the owner's runs too.
+    default_given: bool = false,
+    /// A sandbox can run on this machine (core.zig asks sandbox.zig): the
+    /// owner's own runs then run their commands in `sandbox` unless
+    /// `[default] env` (or a pin, a definition) names another place.
+    sandbox_here: bool = false,
     /// The same for a run nobody watches (`who.unattended`).
     unattended: []const u8 = sandbox_name,
     pins: []const Pin = &.{},
@@ -139,12 +145,15 @@ pub const Environments = struct {
     /// Where a run runs, the first that applies: a pin over its `by`, the
     /// environment a workflow step names, its definition's, the default
     /// (`[default] unattended` for a run nobody watches, a workflow's tool
-    /// step too; `[default] env` for the rest).
+    /// step too; `[default] env` for the rest, and for the owner's own runs
+    /// where it is not written, `sandbox` when one can run here).
     pub fn pick(e: Environments, by: []const u8, step: ?[]const u8, definition: ?[]const u8) []const u8 {
         if (e.pinFor(by)) |p| return p.env;
         if (step) |s| return s;
         if (definition) |d| return d;
-        return if ((who.Who{ .by = by }).unattended()) e.unattended else e.default;
+        if ((who.Who{ .by = by }).unattended()) return e.unattended;
+        if (!e.default_given and e.sandbox_here and std.mem.eql(u8, by, "owner")) return sandbox_name;
+        return e.default;
     }
 
     /// How many sections of the file are environments.
@@ -468,40 +477,45 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) Error!Environments {
     var cur: Section = .none;
     // a header with nothing under it yet: an environment once its kind comes
     var pending: ?struct { name: []const u8, line: usize } = null;
-    var it = std.mem.splitScalar(u8, text, '\n');
-    var n: usize = 0;
-    while (it.next()) |raw| {
-        n += 1;
-        const line = std.mem.trim(u8, config.stripComment(raw), " \t\r");
-        if (line.len == 0) continue;
-        if (line[0] == '[') {
+    // ini.zig reads the lines; an unknown key stays refused (a misspelt
+    // workspace, network or read would fall back to a looser default)
+    var r: ini.Reader = .init(text, .{});
+    while (true) {
+        const item = (r.next() catch {
+            if (!r.problem.header()) return error.BadEnvKey;
+            // a header ends the section before it, as one that reads does
             if (cur == .env) try finish(envs.items[cur.env]);
-            if (line.len < 2 or line[line.len - 1] != ']') return error.BadEnvName;
-            const name = std.mem.trim(u8, line[1 .. line.len - 1], " \t");
-            keys.clearRetainingCapacity();
-            pending = null;
-            if (std.mem.eql(u8, name, "default")) {
-                if (seen_default) return error.DuplicateEnv;
-                seen_default = true;
-                cur = .default;
-            } else if (std.mem.eql(u8, name, "use")) {
-                if (seen_use) return error.DuplicateEnv;
-                seen_use = true;
-                cur = .use;
-            } else {
-                if (std.mem.eql(u8, name, "host")) return error.HostIsBuiltIn;
-                // the names rules' `shell@ENV` and snapshots' `env:NAME` take
-                if (!rules.envName(name)) return error.BadEnvName;
-                for (envs.items) |x| if (std.mem.eql(u8, x.name, name)) return error.DuplicateEnv;
-                pending = .{ .name = name, .line = n };
-                cur = .none;
-            }
-            continue;
-        }
-        const eq = std.mem.indexOfScalar(u8, line, '=') orelse return error.BadEnvKey;
-        const key = std.mem.trim(u8, line[0..eq], " \t");
-        const value = std.mem.trim(u8, line[eq + 1 ..], " \t");
-        if (key.len == 0) return error.BadEnvKey;
+            return error.BadEnvName;
+        }) orelse break;
+        const n = r.line;
+        const e = switch (item) {
+            .entry => |en| en,
+            .header => |h| {
+                if (cur == .env) try finish(envs.items[cur.env]);
+                const name = h.section;
+                keys.clearRetainingCapacity();
+                pending = null;
+                if (std.mem.eql(u8, name, "default")) {
+                    if (seen_default) return error.DuplicateEnv;
+                    seen_default = true;
+                    cur = .default;
+                } else if (std.mem.eql(u8, name, "use")) {
+                    if (seen_use) return error.DuplicateEnv;
+                    seen_use = true;
+                    cur = .use;
+                } else {
+                    if (std.mem.eql(u8, name, "host")) return error.HostIsBuiltIn;
+                    // the names rules' `shell@ENV` and snapshots' `env:NAME` take
+                    if (!rules.envName(name)) return error.BadEnvName;
+                    for (envs.items) |x| if (std.mem.eql(u8, x.name, name)) return error.DuplicateEnv;
+                    pending = .{ .name = name, .line = n };
+                    cur = .none;
+                }
+                continue;
+            },
+        };
+        const key = e.key;
+        const value = e.value;
         for (keys.items) |k| if (std.mem.eql(u8, k, key)) return error.BadEnvKey;
         try keys.append(arena, key);
         if (pending) |p| {
@@ -538,7 +552,7 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) Error!Environments {
         if (std.mem.eql(u8, x.name, sandbox_name)) break true;
     } else false;
     if (!replaced) try envs.append(arena, built_in_sandbox);
-    const out: Environments = .{ .envs = envs.items, .default = default orelse "host", .unattended = unattended orelse sandbox_name, .pins = pins.items };
+    const out: Environments = .{ .envs = envs.items, .default = default orelse "host", .default_given = default != null, .unattended = unattended orelse sandbox_name, .pins = pins.items };
     // names point at environments, wherever in the file those are
     if (!out.has(out.default) or !out.has(out.unattended)) return error.UnknownEnv;
     for (out.pins) |p| if (!out.has(p.env)) return error.UnknownEnv;
@@ -735,6 +749,24 @@ test "environments_ini_without_sections_is_the_host_and_the_built_in_sandbox" {
     const none: Environments = .{};
     try t.expectEqualStrings("sandbox", none.pick("schedule:news", null, null));
     try t.expectEqualStrings("host", none.pick("owner", null, null));
+}
+
+test "the_owners_runs_default_to_the_sandbox_where_one_runs_here" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var e = try parse(arena.allocator(), "");
+    // no sandbox here: the host, as before
+    try t.expectEqualStrings("host", e.pick("owner", null, null));
+    e.sandbox_here = true;
+    try t.expectEqualStrings("sandbox", e.pick("owner", null, null));
+    // a household member's run, an app's: the host as before
+    try t.expectEqualStrings("host", e.pick("member:anna", null, null));
+    try t.expectEqualStrings("host", e.pick("app:notes", null, null));
+    // a definition's environment, and [default] env written, decide
+    try t.expectEqualStrings("host", e.pick("owner", null, "host"));
+    var written = try parse(arena.allocator(), "[default]\nenv = host\n");
+    written.sandbox_here = true;
+    try t.expectEqualStrings("host", written.pick("owner", null, null));
 }
 
 test "network_hosts_names_the_only_hosts_a_sandbox_reaches" {

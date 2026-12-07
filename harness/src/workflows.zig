@@ -19,6 +19,10 @@ pub const max_value = 16 * 1024;
 pub const max_values = 1 << 20;
 /// Waits and inbox items, unless `timeout` says otherwise.
 pub const default_timeout_s: u32 = 7 * 86400;
+/// A reminder's, unless `timeout` says otherwise: well within the
+/// instance's days, so its missed path runs (and a daily one is over
+/// before the next day's).
+pub const remind_timeout_s: u32 = 12 * 3600;
 /// The longest wait between two tries.
 pub const max_retry_wait_s: u32 = 6 * 3600;
 
@@ -46,6 +50,9 @@ pub const Action = union(enum) {
     approve: []const u8,
     review: []const u8,
     say: []const u8,
+    /// `remind TEXT`: an inbox item, its text alone and one button, that
+    /// waits for the owner's tap (`done`) or its timeout (`missed`).
+    remind: []const u8,
 };
 
 /// `if COND goto STEP`.
@@ -79,9 +86,10 @@ pub const Step = struct {
     /// The lines of `goto` and the `on` lines (fail, deny, timeout).
     goto_line: usize = 0,
     on_lines: [3]usize = .{ 0, 0, 0 },
-    /// Waits and inbox items; null: 7 days.
+    /// Waits and inbox items; null: 7 days, a reminder's 12 hours.
     timeout_s: ?u32 = null,
-    /// Where its commands run (`host` only for now).
+    /// Where its commands run: `env NAME` (`host`, `sandbox` or an
+    /// environment of environments.ini); "": as its run decides.
     env: []const u8 = "",
     goto: []const u8 = "",
     end: bool = false,
@@ -97,9 +105,30 @@ pub const Step = struct {
     /// homemcp's guarded tool locking, closing or arming); 0: never.
     fallback_s: u32 = 0,
     fallback_line: usize = 0,
+    /// `button LABEL` on a remind step: its one button's words ("Done"
+    /// unless it says).
+    button: []const u8 = "",
+    button_line: usize = 0,
+    /// `again 30m x2`: not done, the same reminder shown again every
+    /// `again_s`, up to `again_n` times; 0: never.
+    again_s: u32 = 0,
+    again_n: u32 = 0,
+    again_line: usize = 0,
+    /// `tell 1h anna, 2h piotr: TEXT`: each member, the reminder not done
+    /// by then, gets `tell_text` as the file has it (no values) in their
+    /// own chat; none: no one.
+    tell: []const alerts.Step = &.{},
+    tell_text: []const u8 = "",
+    tell_line: usize = 0,
+    /// `ring yes`: its messages ring in quiet hours (it is no alert).
+    ring: bool = false,
+    ring_line: usize = 0,
+    /// `private yes`: its text never reaches the log.
+    private: bool = false,
+    private_line: usize = 0,
 
     pub fn timeout(s: Step) u32 {
-        return s.timeout_s orelse default_timeout_s;
+        return s.timeout_s orelse if (s.action == .remind) remind_timeout_s else default_timeout_s;
     }
 };
 
@@ -286,7 +315,7 @@ fn readLines(a: Allocator, text: []const u8, diag: *Diag, saved: *[]const u8) Er
 }
 
 const head_keys = [_][]const u8{ "workflow", "about", "start", "limits", "to", "subject", "urgent", "phrases", "tag", "escalate" };
-const step_keys = [_][]const u8{ "tool", "do", "wait", "approve", "review", "say", "answer", "tools", "match", "if", "retry", "on", "timeout", "env", "goto", "end", "yes", "no", "fallback" };
+const step_keys = [_][]const u8{ "tool", "do", "wait", "approve", "review", "say", "remind", "answer", "tools", "match", "if", "retry", "on", "timeout", "env", "goto", "end", "yes", "no", "fallback", "button", "again", "tell", "ring", "private" };
 
 /// What a fallback may do: homemcp's guarded tool, the safe way only.
 const safe_actions = [_][]const u8{ "lock", "close", "arm_home", "arm_away" };
@@ -297,6 +326,12 @@ pub const phrase_max = 64;
 const max_phrases = 10;
 /// A button's words, at most (Telegram shows about this much).
 const label_max = 32;
+/// A `tell` line's text, at most.
+const tell_max = 300;
+/// A reminder shown again: at most this often, and this many times (with
+/// the first, `inbox.max_shown` messages).
+const again_least_s: u32 = 5 * 60;
+const again_most = 3;
 
 /// What the owner wrote, read as a phrase: letters and digits (ASCII ones
 /// in lower case), the rest a single space between them; emoji,
@@ -373,6 +408,10 @@ pub fn parse(a: Allocator, name: []const u8, text: []const u8, diag: *Diag) Erro
     if (steps.items.len == 0) return bad(diag, lines[lines.len - 1].n, "a workflow has at least one step");
     w.steps = steps.items;
     for (steps.items, step_lines.items) |*s, sl| try stepLines(a, s, sl.items, w, diag);
+    // a reminder not done is missed within the instance's days: past them
+    // the instance fails instead, and its missed path never runs
+    for (steps.items) |s| if (s.action == .remind and @as(u64, s.timeout()) >= @as(u64, w.limits.days) * 86400)
+        return badf(a, diag, s.action_line, "a reminder's timeout ({s}) comes before limits days ({d}): past them the instance fails, never missed", .{ try triggers.fmtDuration(a, s.timeout()), w.limits.days });
     // a yes tap makes the next step's call: that step is a tool step, and
     // nothing leads elsewhere from the approve
     for (steps.items, 0..) |s, i| if (s.yes.len > 0) {
@@ -383,6 +422,9 @@ pub fn parse(a: Allocator, name: []const u8, text: []const u8, diag: *Diag) Erro
         const v = jv.parse(a, steps.items[i + 1].action.tool.json) orelse return bad(diag, s.yes_line, "the tool's input is a JSON object");
         if (jsonHasPlaceholder(v)) return bad(diag, s.yes_line, "yes makes the next step's call as the file has it: its input takes no {value}, so the tap makes exactly the call you saw");
     };
+    // a reminder is no alert: an urgent one would go to the household
+    if (w.urgent) for (steps.items) |s| if (s.action == .remind)
+        return bad(diag, s.action_line, "remind goes in a workflow that isn't urgent: ring yes rings it through quiet hours; an urgent alert would tell members its text");
     // only urgent alerts go to the household
     if (w.escalate != null and !w.urgent) {
         const n = for (lines) |l| {
@@ -505,7 +547,7 @@ fn headLine(a: Allocator, w: *Workflow, l: Line, file_name: []const u8, diag: *D
 pub const subjects = [_][]const u8{ "house", "travel", "errands", "mail", "work" };
 
 /// The built-in tools a `tool` step may call.
-const step_tools = [_][]const u8{ "shell", "read_file", "write_file", "fetch", "browse", "search", "recall", "remember", "skill", "snapshot" };
+const step_tools = [_][]const u8{ "shell", "read_file", "write_file", "edit_file", "fetch", "browse", "search", "recall", "remember", "skill", "snapshot" };
 /// Setup calls: never a step.
 const setup_tools = [_][]const u8{ "agent_save", "trigger", "workflow", "app_save", "env_save" };
 
@@ -562,9 +604,9 @@ fn stepLines(a: Allocator, s: *Step, lines: []const Line, w: Workflow, diag: *Di
     var no_line: usize = 0;
     for (lines) |l| {
         const v = l.value;
-        const action = oneOf(l.key, &.{ "tool", "do", "wait", "approve", "review", "say" });
+        const action = oneOf(l.key, &.{ "tool", "do", "wait", "approve", "review", "say", "remind" });
         if (action) {
-            if (s.action_line != 0) return bad(diag, l.n, "a step takes one action: tool, do, wait, approve, review or say");
+            if (s.action_line != 0) return bad(diag, l.n, "a step takes one action: tool, do, wait, approve, review, say or remind");
             s.action_line = l.n;
         } else if (!oneOf(l.key, &.{ "match", "if", "on" })) {
             if (oneOf(l.key, seen.items)) return badf(a, diag, l.n, "{s} comes once in a step", .{l.key});
@@ -580,9 +622,9 @@ fn stepLines(a: Allocator, s: *Step, lines: []const Line, w: Workflow, diag: *Di
             const parsed = jv.parse(a, input);
             if (parsed == null or parsed.? != .object) return bad(diag, l.n, "the tool's input is a JSON object, like {\"path\": \"notes.md\"}");
             s.action = .{ .tool = .{ .name = name, .json = input } };
-        } else if (eql(u8, l.key, "do") or eql(u8, l.key, "approve") or eql(u8, l.key, "review") or eql(u8, l.key, "say")) {
+        } else if (eql(u8, l.key, "do") or eql(u8, l.key, "approve") or eql(u8, l.key, "review") or eql(u8, l.key, "say") or eql(u8, l.key, "remind")) {
             if (v.len == 0) return badf(a, diag, l.n, "{s} needs its text", .{l.key});
-            s.action = if (eql(u8, l.key, "do")) .{ .do = v } else if (eql(u8, l.key, "approve")) .{ .approve = v } else if (eql(u8, l.key, "review")) .{ .review = v } else .{ .say = v };
+            s.action = if (eql(u8, l.key, "do")) .{ .do = v } else if (eql(u8, l.key, "approve")) .{ .approve = v } else if (eql(u8, l.key, "review")) .{ .review = v } else if (eql(u8, l.key, "remind")) .{ .remind = v } else .{ .say = v };
         } else if (eql(u8, l.key, "wait")) {
             const shape = "wait 2h, wait until 09:00 or wait event TRIGGER";
             if (std.mem.startsWith(u8, v, "until ")) {
@@ -678,6 +720,50 @@ fn stepLines(a: Allocator, s: *Step, lines: []const Line, w: Workflow, diag: *Di
                 s.no = v;
                 no_line = l.n;
             }
+        } else if (eql(u8, l.key, "button")) {
+            if (v.len == 0 or v.len > label_max or std.mem.indexOfAny(u8, v, "\r\n") != null) return bad(diag, l.n, "button: a button's words are 1 to 32 bytes on one line");
+            if (std.mem.indexOfScalar(u8, v, '{') != null) return bad(diag, l.n, "button: a button's words are shown as they are (no {values})");
+            s.button = v;
+            s.button_line = l.n;
+        } else if (eql(u8, l.key, "again")) {
+            const shape = "again D or again D xN: shown again every D (at least 5m), up to N times (1 to 3; once without xN)";
+            var words = std.mem.tokenizeAny(u8, v, " \t");
+            const d = triggers.parseDuration(words.next() orelse return bad(diag, l.n, shape)) orelse return bad(diag, l.n, shape);
+            var times: u32 = 1;
+            if (words.next()) |x| {
+                if (x.len < 2 or x[0] != 'x') return bad(diag, l.n, shape);
+                times = std.fmt.parseInt(u32, x[1..], 10) catch return bad(diag, l.n, shape);
+            }
+            if (words.next() != null) return bad(diag, l.n, shape);
+            if (d < again_least_s) return bad(diag, l.n, "again D: at least 5m between two showings");
+            if (times == 0 or times > again_most) return bad(diag, l.n, "again D xN: N is 1 to 3 (with the first, at most 4 messages)");
+            s.again_s = d;
+            s.again_n = times;
+            s.again_line = l.n;
+        } else if (eql(u8, l.key, "tell")) {
+            const shape = "tell DURATION MEMBER, DURATION MEMBER: TEXT (like tell 1h anna: The owner hasn't marked a reminder done yet.)";
+            const colon = std.mem.indexOfScalar(u8, v, ':') orelse return bad(diag, l.n, shape);
+            const who = std.mem.trim(u8, v[0..colon], " \t");
+            const text = std.mem.trim(u8, v[colon + 1 ..], " \t");
+            if (who.len == 0 or std.ascii.eqlIgnoreCase(who, "no") or std.ascii.eqlIgnoreCase(who, "off")) return bad(diag, l.n, shape);
+            var why: []const u8 = "";
+            s.tell = alerts.parseEscalate(a, who, &why) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                // its shape is escalate's: said as tell's
+                error.BadEscalate => return if (std.mem.startsWith(u8, why, "escalate")) bad(diag, l.n, shape) else badf(a, diag, l.n, "tell: {s}", .{why}),
+            };
+            if (text.len == 0 or text.len > tell_max or std.mem.indexOfAny(u8, text, "\r\n") != null) return bad(diag, l.n, "tell's text is one line of 1 to 300 bytes");
+            // what a member reads is the file's own words: nothing a step
+            // read or wrote reaches them
+            if (std.mem.indexOfScalar(u8, text, '{') != null) return bad(diag, l.n, "tell's text goes to members as the file has it (no {values})");
+            s.tell_text = text;
+            s.tell_line = l.n;
+        } else if (eql(u8, l.key, "ring")) {
+            s.ring = config.parseBool(v) orelse return bad(diag, l.n, "ring yes or no: yes rings its messages in quiet hours");
+            s.ring_line = l.n;
+        } else if (eql(u8, l.key, "private")) {
+            s.private = config.parseBool(v) orelse return bad(diag, l.n, "private yes or no: yes keeps its text out of the log");
+            s.private_line = l.n;
         }
     }
     if (s.yes_line != 0 and s.action != .approve) return bad(diag, s.yes_line, "yes goes with approve");
@@ -685,6 +771,15 @@ fn stepLines(a: Allocator, s: *Step, lines: []const Line, w: Workflow, diag: *Di
     if (s.yes_line != 0 and no_line == 0) s.no = "No";
     if (s.fallback_line != 0 and s.action != .approve) return bad(diag, s.fallback_line, "fallback goes with approve and yes: the call it makes is the next step's");
     if (s.fallback_line != 0 and s.yes_line == 0) return bad(diag, s.fallback_line, "fallback goes with yes: the call it makes is the next step's");
+    const is_remind = s.action == .remind;
+    for ([_]struct { []const u8, usize }{ .{ "button", s.button_line }, .{ "again", s.again_line }, .{ "tell", s.tell_line }, .{ "ring", s.ring_line }, .{ "private", s.private_line } }) |x|
+        if (x[1] != 0 and !is_remind) return badf(a, diag, x[1], "{s} goes with remind", .{x[0]});
+    if (is_remind) {
+        if (s.button.len == 0) s.button = "Done";
+        // each later showing and each member told comes while it can be done
+        if (s.again_n > 0 and @as(u64, s.again_s) * s.again_n >= s.timeout()) return badf(a, diag, s.again_line, "again comes before the reminder's timeout ({s})", .{try triggers.fmtDuration(a, s.timeout())});
+        for (s.tell) |x| if (x.after_s >= s.timeout()) return badf(a, diag, s.tell_line, "tell comes before the reminder's timeout ({s})", .{try triggers.fmtDuration(a, s.timeout())});
+    }
     s.ifs = ifs.items;
     s.match = match.items;
     const is_do = s.action == .do;
@@ -696,16 +791,16 @@ fn stepLines(a: Allocator, s: *Step, lines: []const Line, w: Workflow, diag: *Di
     }
     if (!is_event) {
         if (s.match_line != 0) return bad(diag, s.match_line, "match goes with wait event");
-        if (on_timeout_line != 0) return bad(diag, on_timeout_line, "on timeout goes with wait event");
+        if (on_timeout_line != 0 and !is_remind) return bad(diag, on_timeout_line, "on timeout goes with wait event and remind");
     }
     if (env_line != 0 and !(is_do or (s.action == .tool and std.mem.eql(u8, s.action.tool.name, "shell"))))
         return bad(diag, env_line, "env goes with do and tool shell");
     const can_time_out = switch (s.action) {
-        .tool, .say, .approve, .review => true,
+        .tool, .say, .approve, .review, .remind => true,
         .wait => |wt| wt == .event,
         else => false,
     };
-    if (timeout_line != 0 and !can_time_out) return bad(diag, timeout_line, "timeout goes with wait event, approve, review, tool and say");
+    if (timeout_line != 0 and !can_time_out) return bad(diag, timeout_line, "timeout goes with wait event, approve, review, remind, tool and say");
     const can_fail = switch (s.action) {
         .tool, .do, .say => true,
         .wait => |wt| wt == .event,
@@ -713,7 +808,7 @@ fn stepLines(a: Allocator, s: *Step, lines: []const Line, w: Workflow, diag: *Di
     };
     if (retry_line != 0 and !can_fail) return bad(diag, retry_line, "retry goes with tool, do, say and wait event");
     if (s.goto.len > 0 and s.end) return bad(diag, s.line, "a step takes goto or end, not both");
-    if (s.action == .none and s.ifs.len == 0 and s.goto.len == 0 and !s.end) return bad(diag, s.line, "a step needs an action (tool, do, wait, approve, review, say), an if, a goto or end");
+    if (s.action == .none and s.ifs.len == 0 and s.goto.len == 0 and !s.end) return bad(diag, s.line, "a step needs an action (tool, do, wait, approve, review, say, remind), an if, a goto or end");
 }
 
 const cond_shape = "a condition is FIELD OP VALUE, OP one of has, is, starts, ends, like, >, <, >=, <= (| between values)";
@@ -743,7 +838,7 @@ fn condOf(a: Allocator, text: []const u8, placeholders: bool) !triggers.Cond {
 fn namesIn(a: Allocator, w: Workflow, s: Step, diag: *Diag) Error!void {
     const n = if (s.action_line != 0) s.action_line else s.line;
     switch (s.action) {
-        .do, .approve, .review => |text| try checkText(a, w, text, n, diag, false),
+        .do, .approve, .review, .remind => |text| try checkText(a, w, text, n, diag, false),
         .say => |text| try checkText(a, w, text, n, diag, true),
         .tool => |tl| {
             const v = jv.parse(a, tl.json) orelse return bad(diag, n, "the tool's input is a JSON object");
@@ -1136,12 +1231,12 @@ pub fn matchHolds(a: Allocator, match: []const []const u8, values: jv.Value, fie
 }
 
 /// Whether a step only reads, so one cut off by a restart runs again: a
-/// tool step reading pages, searches, files or memory, a wait, an approve
-/// or review (their items stay over a restart).
+/// tool step reading pages, searches, files or memory, a wait, an approve,
+/// review or remind (their items stay over a restart).
 pub fn readOnly(s: Step) bool {
     return switch (s.action) {
         .tool => |tl| oneOf(tl.name, &.{ "fetch", "search", "browse", "read_file", "recall" }),
-        .wait, .approve, .review, .none => true,
+        .wait, .approve, .review, .remind, .none => true,
         .do, .say => false,
     };
 }
@@ -1212,13 +1307,22 @@ pub fn reading(a: Allocator, w: Workflow, money: ?*const fn (ctx: ?*anyopaque, t
             } else try out.print(a, "asks you to approve: {s} (no answer in {s}: denied)", .{ util.cut(oneLine(a, text), 200), try triggers.fmtDuration(a, s.timeout()) }),
             .review => |text| try out.print(a, "shows you a draft to use, drop or replace: {s} (no answer in {s}: dropped)", .{ util.cut(oneLine(a, text), 200), try triggers.fmtDuration(a, s.timeout()) }),
             .say => |text| try out.print(a, "says: {s}", .{util.cut(oneLine(a, text), 200)}),
+            .remind => |text| {
+                try out.print(a, "reminds you: {s} [{s}]", .{ util.cut(oneLine(a, text), 200), s.button });
+                if (s.again_n == 1) try out.print(a, "; again after {s} if not done", .{try triggers.fmtDuration(a, s.again_s)});
+                if (s.again_n > 1) try out.print(a, "; again every {s}, up to {d} times, while not done", .{ try triggers.fmtDuration(a, s.again_s), s.again_n });
+                if (s.tell.len > 0) try out.print(a, "; tells {s} by a fixed line, while not done", .{try alerts.stepsText(a, s.tell)});
+                if (s.ring) try out.appendSlice(a, "; rings in quiet hours");
+                if (s.private) try out.appendSlice(a, "; its text kept out of the log");
+                try out.print(a, "; not done in {s}: missed", .{try triggers.fmtDuration(a, s.timeout())});
+            },
         }
         if (s.env.len > 0) try out.print(a, ", in {s}", .{s.env});
         if (s.retry > 0) try out.print(a, "; {d} more tr{s} after a failure, {s} apart and doubling", .{ s.retry, if (s.retry == 1) "y" else "ies", try triggers.fmtDuration(a, s.retry_wait_s) });
         for (s.ifs) |f| try out.print(a, "; if {s}, on to {s}", .{ try triggers.condText(a, f.cond), f.goto });
         if (s.on_fail.len > 0) try out.print(a, "; failed, on to {s}", .{s.on_fail});
         if (s.on_deny.len > 0) try out.print(a, "; denied, on to {s}", .{s.on_deny});
-        if (s.on_timeout.len > 0) try out.print(a, "; no event in time, on to {s}", .{s.on_timeout});
+        if (s.on_timeout.len > 0) try out.print(a, "; {s}, on to {s}", .{ if (s.action == .remind) "missed" else "no event in time", s.on_timeout });
         if (s.goto.len > 0) try out.print(a, "; then on to {s}", .{s.goto});
         if (s.end) try out.appendSlice(a, "; then the end");
     }
@@ -1726,4 +1830,105 @@ test "a_step_may_be_called_topics_and_topics_is_for_say" {
     _ = try parse(a, "w", "workflow w\nstep topics\ndo Make the topics.\nstep tell\nsay {topics}\n", &d);
     try t.expectError(error.BadWorkflow, parse(a, "w", "workflow w\nstep a\ndo Use {topics}.\n", &d));
     try t.expect(std.mem.indexOf(u8, d.why, "{topics} is for a say step") != null);
+}
+
+/// A reminder as the medicine routine writes one.
+const tablets =
+    \\workflow tablets
+    \\step take
+    \\remind Time for your tablets ({input}).
+    \\button Taken
+    \\again 30m x2
+    \\tell 1h anna, 2h piotr: The owner hasn't marked a reminder done yet.
+    \\ring yes
+    \\private yes
+    \\timeout 12h
+    \\on timeout goto missed
+    \\step thanks
+    \\say Thanks: {take}.
+    \\end
+    \\step missed
+    \\say Not taken: {take}.
+;
+
+test "a_remind_step_reads_with_its_button_again_tell_ring_and_private" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d: Diag = .{};
+    const w = try parse(a, "tablets", tablets, &d);
+    const s = w.steps[0];
+    try t.expectEqualStrings("Time for your tablets ({input}).", s.action.remind);
+    try t.expectEqualStrings("Taken", s.button);
+    try t.expectEqual(1800, s.again_s);
+    try t.expectEqual(2, s.again_n);
+    try t.expectEqual(2, s.tell.len);
+    try t.expectEqualStrings("anna", s.tell[0].member);
+    try t.expectEqual(3600, s.tell[0].after_s);
+    try t.expectEqualStrings("piotr", s.tell[1].member);
+    try t.expectEqualStrings("The owner hasn't marked a reminder done yet.", s.tell_text);
+    try t.expect(s.ring and s.private);
+    try t.expectEqual(12 * 3600, s.timeout());
+    try t.expectEqualStrings("missed", s.on_timeout);
+    try t.expect(readOnly(s));
+    // the least: its text alone, Done, once, no one told, silent at night
+    const plain = (try parse(a, "x", "workflow x\nstep a\nremind Water the plants.\n", &d)).steps[0];
+    try t.expectEqualStrings("Done", plain.button);
+    try t.expect(plain.again_n == 0 and plain.tell.len == 0 and !plain.ring and !plain.private);
+    try t.expectEqual(1, (try parse(a, "x", "workflow x\nstep a\nremind Go.\nagain 10m\n", &d)).steps[0].again_n);
+    // refused, each with why
+    const base = "workflow x\nstep a\nremind Go.\n";
+    try refused(a, "x", base ++ "button Go {input}\n", 4, "shown as they are");
+    try refused(a, "x", base ++ "button Close the water main and the garden tap too\n", 4, "1 to 32 bytes");
+    try refused(a, "x", base ++ "again 30m x4\n", 4, "N is 1 to 3");
+    try refused(a, "x", base ++ "again 1m\n", 4, "at least 5m");
+    try refused(a, "x", base ++ "again soon\n", 4, "again D or again D xN");
+    try refused(a, "x", base ++ "tell 1h anna bob: x\n", 4, "tell DURATION MEMBER");
+    try refused(a, "x", base ++ "tell 1h anna\n", 4, "tell DURATION MEMBER");
+    try refused(a, "x", base ++ "tell no: x\n", 4, "tell DURATION MEMBER");
+    try refused(a, "x", base ++ "tell 1h anna, 2h anna: x\n", 4, "anna comes twice");
+    try refused(a, "x", base ++ "tell 1h anna: Did they take {input}?\n", 4, "as the file has it (no {values})");
+    try refused(a, "x", base ++ "tell 1h anna: \n", 4, "one line of 1 to 300 bytes");
+    try refused(a, "x", base ++ "timeout 1h\ntell 1h anna: x\n", 5, "tell comes before the reminder's timeout (1 h)");
+    try refused(a, "x", base ++ "tell 2h anna: x\ntimeout 1h\n", 4, "tell comes before the reminder's timeout");
+    try refused(a, "x", base ++ "timeout 1h\nagain 30m x2\n", 5, "again comes before the reminder's timeout");
+    // its own default is 12 hours, well within the instance's days
+    try t.expectEqual(12 * 3600, plain.timeout());
+    try t.expectEqual(12 * 3600, (try parse(a, "x", "workflow x\nlimits days 1\nstep a\nremind Go.\n", &d)).steps[0].timeout());
+    try refused(a, "x", base ++ "tell 13h anna: x\n", 4, "tell comes before the reminder's timeout (12 h)");
+    // a timeout at or past the instance's days: it would fail, never missed
+    try refused(a, "x", "workflow x\nlimits days 1\nstep a\nremind Go.\ntimeout 2d\n", 4, "a reminder's timeout (2 days) comes before limits days (1)");
+    try refused(a, "x", "workflow x\nlimits days 1\nstep a\nremind Go.\ntimeout 1d\n", 4, "a reminder's timeout (1 day) comes before limits days (1)");
+    try refused(a, "x", base ++ "timeout 7d\n", 3, "a reminder's timeout (7 days) comes before limits days (7)");
+    try t.expectEqual(6 * 86400, (try parse(a, "x", base ++ "timeout 6d\n", &d)).steps[0].timeout());
+    try refused(a, "x", base ++ "ring loud\n", 4, "ring yes or no");
+    try refused(a, "x", base ++ "retry 2 wait 1m\n", 4, "retry goes with tool, do, say and wait event");
+    try refused(a, "x", "workflow x\nurgent yes\nstep a\nremind Go.\n", 4, "remind goes in a workflow that isn't urgent");
+    try refused(a, "x", "workflow x\nstep a\nsay hi\nbutton Done\n", 4, "button goes with remind");
+    try refused(a, "x", "workflow x\nstep a\napprove Go?\nagain 30m\n", 4, "again goes with remind");
+    try refused(a, "x", "workflow x\nstep a\nsay hi\ntell 1h anna: x\n", 4, "tell goes with remind");
+    try refused(a, "x", "workflow x\nstep a\nsay hi\nring yes\n", 4, "ring goes with remind");
+    try refused(a, "x", "workflow x\nstep a\nsay hi\nprivate yes\n", 4, "private goes with remind");
+    try refused(a, "x", "workflow x\nstep a\nremind Go.\nsay hi\n", 4, "a step takes one action");
+    try refused(a, "x", "workflow x\nstep a\nremind {nope}\n", 3, "{nope} names no step");
+    // on timeout is still for wait event and remind only
+    try refused(a, "x", "workflow x\nstep a\napprove Go?\non timeout goto a\n", 4, "on timeout goes with wait event and remind");
+}
+
+test "the_reading_says_what_a_reminder_does" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d: Diag = .{};
+    const r = try reading(a, try parse(a, "tablets", tablets, &d), null, null);
+    const want = "\n1. take: reminds you: Time for your tablets ({input}). [Taken]; again every 30 min, up to 2 times, while not done; tells anna after 1 h, then piotr after 2 h by a fixed line, while not done; rings in quiet hours; its text kept out of the log; not done in 12 h: missed; missed, on to missed";
+    if (std.mem.indexOf(u8, r, want) == null) {
+        std.debug.print("no {s} in:\n{s}\n", .{ want, r });
+        return error.TestUnexpectedResult;
+    }
+    const once = try reading(a, try parse(a, "x", "workflow x\nstep a\nremind Water the plants.\nagain 1h\n", &d), null, null);
+    if (std.mem.indexOf(u8, once, "\n1. a: reminds you: Water the plants. [Done]; again after 1 h if not done; not done in 12 h: missed") == null) {
+        std.debug.print("{s}\n", .{once});
+        return error.TestUnexpectedResult;
+    }
 }

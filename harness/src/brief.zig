@@ -156,7 +156,8 @@ fn feedHop(ctx: *anyopaque, arena: std.mem.Allocator, url: []const u8, known_hos
     const d = blk: {
         r.lock.lockUncancelable(r.io);
         defer r.lock.unlock(r.io);
-        break :blk r.gate.decide(arena, .fetch, url, util.nowSeconds(r.io), .{ .scheduled = !known_host, .who = r.who });
+        // where it leads is the feed's word: decided as after outside text
+        break :blk r.gate.decide(arena, .fetch, url, util.nowSeconds(r.io), .{ .scheduled = !known_host, .who = r.who, .outside = true });
     };
     const allowed = d.action == .allow or (known_host and d.action == .ask);
     const why = if (allowed and d.action == .ask) "a redirect on a host the request reached" else d.why;
@@ -170,7 +171,7 @@ fn fetchFeed(r: *agent.Run, arena: std.mem.Allocator, url: []const u8, why: *[]c
     const d = blk: {
         r.lock.lockUncancelable(r.io);
         defer r.lock.unlock(r.io);
-        break :blk r.gate.decide(arena, .fetch, url, util.nowSeconds(r.io), .{ .scheduled = true, .listed = "briefs.ini", .who = r.who });
+        break :blk r.gate.decide(arena, .fetch, url, util.nowSeconds(r.io), .{ .scheduled = true, .listed = "triggers.ini", .who = r.who });
     };
     try r.logRun(.gate, false, .{ .tool = "fetch", .decision = @tagName(d.action), .why = d.why, .arg = url });
     if (d.action != .allow) return error.Refused;
@@ -191,7 +192,7 @@ fn searchEntries(r: *agent.Run, arena: std.mem.Allocator, q: []const u8, why: *[
     const d = blk: {
         r.lock.lockUncancelable(r.io);
         defer r.lock.unlock(r.io);
-        break :blk r.gate.decide(arena, .search, q, util.nowSeconds(r.io), .{ .scheduled = true, .listed = "briefs.ini", .who = r.who });
+        break :blk r.gate.decide(arena, .search, q, util.nowSeconds(r.io), .{ .scheduled = true, .listed = "triggers.ini", .who = r.who });
     };
     try r.logRun(.gate, false, .{ .tool = "search", .decision = @tagName(d.action), .why = d.why, .arg = q });
     if (d.action != .allow) return error.Refused;
@@ -252,8 +253,7 @@ pub fn compose(r: *agent.Run, arena: std.mem.Allocator, b: config.Brief, c: Coll
             // items may be changed or forgotten by the chat meanwhile
             r.lock.lockUncancelable(r.io);
             defer r.lock.unlock(r.io);
-            // (with a keeper no prompt carries items: memory is asked, not read)
-            const known = if (r.keeper() == null) try r.mem.search(arena, tp.name) else &.{};
+            const known = try r.mem.search(arena, tp.name);
             for (known) |it| try items.print(arena, "(the owner: {s})\n", .{it.body});
         }
         for (tp.new) |en| {

@@ -538,12 +538,13 @@ fn has(list: []const []const u8, x: []const u8) bool {
 
 // ---- state/trips/ ----
 
-/// What trips keeps beside the trips: the lines said, the mails read,
-/// each flight's last status.
+/// What trips keeps beside the trips: the lines said, the mails read (and
+/// the flights' status of before, written back unread).
 pub const Kept = struct {
     v: u32 = 1,
     said: []const Said = &.{},
     mail: []const []const u8 = &.{},
+    /// From `[butler] flight_status`, no longer followed: kept as read.
     status: []const Status = &.{},
 
     pub const Said = struct { key: []const u8, at: i64 };

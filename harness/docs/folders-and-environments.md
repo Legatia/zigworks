@@ -1,0 +1,421 @@
+# Folders and environments
+
+## Folders
+
+`folders.ini` in the data folder gives workspace folders roles: who may
+read, write and start commands in each, the variables its commands get,
+and which folders keep snapshots. `harness init` writes it with `[/]` and
+`snapshots = on`: the whole workspace keeps snapshots, so a run's changes
+can be undone. Without a section (or without the file) it is the same:
+snapshots of the whole workspace, no roles, the rules alone decide.
+`snapshots = off` under `[/]` keeps none.
+
+```ini
+[/]
+write = agent:main
+
+[notes]
+write = owner
+
+[work/shop]
+run = agent:main
+vars = STRIPE_KEY:stripe-test, DATABASE_URL:shop-db
+snapshots = on
+skip = node_modules, *.log
+
+[private]
+read = owner
+```
+
+A section is a folder inside the workspace, written from it (`work/shop`;
+`\` works on Windows), or `[/]` for all of it. `read`, `write` and `run`
+list who may: `owner`, `schedule:NAME`, `agent:NAME` for any definition
+(`agent:main`, `agent:helper`, `agent:researcher`), `trigger:NAME`,
+`workflow:NAME/STEP`, `app:NAME`, a kind alone for
+all its names, `*` as in rules, or `none`. A folder without a key takes the nearest folder above
+that has it; with none, that key doesn't limit. A run you or a schedule
+started passes when `owner` or its schedule is listed; otherwise its
+definition and every definition that delegated it must be listed (so
+`write = agent:main` keeps its helpers out), and so must what started a
+trigger's, workflow's or app's run. `read_file` needs `read` on the path,
+and so does each file a `send` posts; `write_file` needs `write`, and
+`shell` needs `run` where it starts.
+
+The gate checks roles right after the hard limits. A refusal is final: no
+rule, grant or answer lifts it, nothing is asked, and a scheduled run
+doesn't list it as skipped. It says what to change: `folders.ini
+[work/shop] write: agent:helper is not listed`. Paths are read as file
+rules read them: `./notes/a`, its absolute path, a link into the folder,
+and on macOS and Windows `Notes/A`, are `notes/a`; `notes2` is not in
+`notes`. `/folders` shows the sections (variable names and the secrets
+they come from, never values); `/access WHO` says where WHO may read,
+write and start commands (`/access agent:helper`, `/access
+schedule:NAME`, `/access agent:main trigger:NAME`, `/access
+client:NAME`).
+
+Roles bind harness's own file tools and where a command starts. On this
+machine an approved command still runs as you and can `cd` anywhere (see
+Limits).
+
+### Where commands start, and their variables
+
+`shell` takes `dir`, a folder in the
+workspace to start in (default the workspace), read like a file path;
+one outside the workspace is refused. The question shows it (`shell: make
+test (in work/shop)`), rules match the command alone, and the gate and
+tool lines carry `dir`.
+
+`vars = NAME:secret, ...` gives commands started in that folder or below
+those variables, from stored secrets (`harness secret add stripe-test`);
+a nearer folder's variable of the same name wins. The values are masked
+in all output like any stored secret, and never written to the
+workspace. A variable whose secret isn't stored refuses the command
+before you are asked. `PATH`, `HOME`, `LANG`, `TERM` and Windows's system
+variables can't be set, in any letter case. Only commands on this machine
+get them.
+
+### Snapshots
+
+`snapshots = on` keeps a folder's versions (the newest 50, or as many as
+the number given): one before a run's first call that can change it (a
+`write_file` in it, or any `shell` command, since harness can't see what
+a command changes) and one when that run ends; a helper's changes count
+for the run that delegated it. You take one with `/snapshot FOLDER
+[LABEL]`, and the agent with its `snapshot` tool, of any workspace
+folder. A folder inside one
+that keeps snapshots can't set its own.
+
+Not kept, and named in the snapshot: `.git` folders, `skip` matches (by
+name or by path), symbolic links, files over 100 MiB. A folder over 20,000
+files or 1 GiB gets none, and `/status` says why. A file is read again
+only if its size or modification time changed, or that time is within
+2 s of the last snapshot.
+
+`/snapshots [FOLDER]` lists them (id, time, why, run, definition, who
+started it, files, changes, label). `/changes FOLDER ID` says which files
+were added, changed and removed since the snapshot before. `/restore
+FOLDER ID` puts the folder back: refused while a run is going, it takes a
+snapshot first, writes back each file that differs (in place, never
+through a symbolic link), deletes files the snapshot doesn't have (files
+it skipped stay), and says what it wrote and deleted and the id that
+undoes it. Only you restore; no tool does. The CLI does the same:
+`harness snapshot list FOLDER`, `take FOLDER [LABEL]`, `changes FOLDER
+ID`, `restore FOLDER ID`.
+
+The store is `snapshots/` in the data folder, out of every file tool's
+reach: each content once in `objects/`, a file a snapshot in
+`folders/KEY/ID`. Snapshots past a folder's count go, and the oldest while
+all of them hold more than `[limits] snapshot_mb` (default 5120; each
+folder keeps its newest); content no snapshot names is deleted at start
+and after each run. Where the file system can share blocks (APFS on
+macOS, btrfs, XFS made with reflink, ReFS and Dev Drives on Windows) an
+object is a clone that takes no space until the file changes; elsewhere,
+and for a file made unchangeable (`chflags uchg`), it is a copy.
+
+### Undo
+
+A run that changed files in folders that keep snapshots ends its message
+with a line like "Changed 3 files in notes/ and site/." and an **Undo**
+button: the chat reply, a task's or trigger's post, or harness's own line
+when the run ended on a limit or an error. In the terminal `/undo RUN` is
+printed under it instead (RUN is the run's number in the log). A run that
+posts nothing (a task's NOTHING, a workflow's agent step, a stopped run)
+gets no button; `/undo RUN` still takes it back.
+
+Undo takes back that run's changes file by file, from its "before" and
+"after" snapshots (a helper's changes are its run's): a file as the run
+left it gets its old content and executable bit back, one the run made is
+removed, one it removed is made again. A file changed since the run (by
+you, a program or a later run) is left as it is and named ("notes/a.md
+changed since; left as it is"). A database file goes with its `-wal`,
+`-shm` and `-journal` files: they are put back together, or all left when
+any of them changed since. Before it writes, Undo takes a snapshot of each
+folder it writes in, so `/restore FOLDER ID` takes the undo back; the
+reply names it. Files snapshots don't keep (`skip` matches, `.git`,
+symbolic links, files over 100 MiB) are not taken back, and nothing is
+written through a symbolic link. Only files in the workspace are covered:
+databases reached through an MCP server or over the network keep what the
+run did to them.
+
+Undo is refused while a run is going, as `/restore` is, and once the run's
+snapshots were pruned ("Too old to undo: its snapshots were pruned.").
+Only your press counts, in a group too. The button carries the run's
+number and an HMAC of it with the log's key (`state/log-key`), so nothing
+is kept for it; a press whose HMAC doesn't match is out of date. Pressed,
+the message is edited with the outcome; while a run is going, it says so
+and the button stays. `/undo` takes back the newest run with changes in
+the conversation you send it in, `/undo RUN` that run, and `harness undo
+RUN` does the same from the command line (refused while `harness run`
+holds the folder, like `harness snapshot restore`).
+
+## Environments
+
+Two places for commands are built in: the workspace on this machine
+(`host`), and a sandbox (`sandbox`: the workspace read-write, no network,
+no home folder), where your own runs' commands run when a sandbox can run
+here, and the commands of runs nobody watches always. A command in a
+sandbox without the network runs without asking you. Once the run has
+read outside text or any text you did not type (a file, a command's
+output, a household list), such a command works in a copy of the
+workspace made for it, and what it changes is not kept unless a rule or
+grant allows the command, or you allow it when it is run again with
+`keep: true` (see The gate; a run nobody watches can't ask, so it is
+refused there). A run nobody watches starts with your words and works
+in the workspace until it reads such text.
+
+That copy is made for each such command and dropped after it: cloned
+where the file system can (APFS, btrfs, XFS, ReFS, Dev Drives), so it
+costs next to nothing; on ext4 and other file systems without clones it
+is a full copy of the workspace each time (all of its bytes, written to
+disk), which takes time and space in proportion. A workspace larger than
+2 GB is not copied, and the command is not run (it says why, and how to
+ask you to run it in the workspace). `environments.ini` (optional) names
+more, and says otherwise:
+
+```ini
+[box]
+kind = sandbox
+workspace = rw           ; rw | ro | none | copy (see Try in a copy)
+network = off            ; off | on | hosts (below)
+read = /opt/tools, ~/go  ; more folders it may read
+
+[default]
+env = host               ; a run's environment unless named below (unset: sandbox for your own runs where one runs here, else host)
+unattended = sandbox     ; the same for runs nobody watches
+
+[use]                    ; runs started by these always run there
+schedule:backup = host
+```
+
+**Runs nobody watches run in a sandbox.** A schedule's run, a trigger's
+and a workflow's (its agent steps and its tool steps) can't ask you
+anything while they run, so their commands run in `sandbox` unless
+something names another place: a `[use]` pin, the workflow step's `env`,
+the definition's `environment`, or `[default] unattended`. Such a run
+can't pick this machine itself: its shell tool doesn't offer `host`, and
+a call that names it is refused. To keep one routine's commands on this
+machine, pin it (`schedule:backup = host` under `[use]`); `unattended =
+host` under `[default]` keeps them all there, as before this default.
+
+**Your own runs run in the sandbox too**, where one can run here: their
+commands run there unasked, with the workspace and without the network
+or your home. A command that needs either (`git push`, `npm install`)
+names `env: host` and is asked, as every command on this machine is.
+`env = host` under `[default]`, a `[use] owner = host` pin or a
+definition's `environment: host` keeps them on this machine (asked, as
+before); where no sandbox can be made they stay there. Your household's,
+a room's and an app's runs stay on `host` unless you say otherwise.
+
+Write your own `[sandbox]` section to change what routines run in
+(`network = on`, say); it replaces the built-in one and must be `kind =
+sandbox`. Only commands run in an environment: fetches, MCP tools and
+the rest are harness's own calls, here as everywhere.
+
+Where no sandbox can be made (Linux without bubblewrap, for one), those
+commands are refused, never run on this machine instead: each refusal is
+in the log and kept as a skipped item with the reason, and `harness
+doctor` ("Routines' commands") and a line at start say how to fix it:
+install bubblewrap, or set `unattended = host`.
+
+At the first start after this default, an install whose rules or grants
+let routines run commands on this machine is told once that they run in
+a sandbox now, with the `[use]` line that keeps each on this machine.
+
+A sandbox runs a command on this machine with the workspace (read-write,
+read-only or not at all), a home of its own kept between commands
+(`state/env/NAME/home`) and the system's programs, and without the rest
+of the data folder, your home, any secret or the network unless `network
+= on` (outside hosts; on Windows never this machine or the local
+network; on macOS never this machine). A stop, the time limit and the
+command's end end everything it started (on macOS, all that stays in its
+process group). On Linux it is bubblewrap (`bwrap`, which you install);
+on Windows an AppContainer, with access to its folders given to it on
+first use, in a job object; on macOS `sandbox-exec`, which comes with
+the system, with a profile written for each command. A sandbox that
+can't run here refuses the command; it never runs on the host instead.
+
+On macOS a sandboxed command reads the system's folders (`/usr`, `/bin`,
+`/sbin`, `/System`, `/Library` but its Keychains, `/opt/homebrew` but
+its `var`, `/private/etc`) and the developer tools `xcode-select` names,
+so git, make, cc and python3 run; programs elsewhere, in your home for
+one, need `read =`. It writes only to the workspace (when `rw`), its
+home and its own temp (`state/env/NAME/tmp`, as TMPDIR); `/tmp` and your
+own temporary folder are out of its reach. Never, even inside a `read =`
+folder: the data folder and the Keychain (its services and its files).
+Nor the terminal, programs that run as another user (`ps`, `sudo`), or
+other processes but its own (it can see their command lines, not signal
+them or read their environment). With `network = on` it connects to other
+machines, those on your local network too, never to this one
+(127.0.0.1 or any of its addresses), and it can't listen; names resolve
+through the system's resolver (`dig` and `host` don't work).
+
+**Only some hosts: `network = hosts`.**
+
+```ini
+[api]
+kind = sandbox
+network = hosts
+hosts = api.example.com, *.example.org, git.example.net:8443
+```
+
+The sandbox then has no network of its own. Outside it, harness runs a
+small forward proxy for that one command or program (its door), and
+the programs inside are told about it in `HTTP_PROXY` and `HTTPS_PROXY`
+(lower case too; `NODE_USE_ENV_PROXY=1` for Node's own fetch). The door
+takes `CONNECT host:port` (https) and plain http requests, lets through
+the hosts of the list and refuses the rest with 403 and the reason:
+"harness: x.com (port 443) is not in the hosts of environment api
+(environments.ini)". A program that ignores the proxy variables reaches
+nothing. An entry is a name, `*.name` (the names below it, not the name
+itself) or an address; without `:PORT` it allows ports 443 and 80. `*`
+alone is not taken (that is `network = on`). The door looks up the name
+itself and never connects to this machine, a link-local address (the
+cloud metadata address among them) or a multicast one, whatever the name
+leads to; an address on your local network is reached when you listed
+its name. Each connection is a line in the log: `"kind":"env"`,
+`"event":"connect"`, the environment, the run (`run 41`, `job 3`, `mcp
+weather`), the host and port, and whether it was let through. On macOS
+the door listens on 127.0.0.1 and the sandbox's profile allows that one
+port; on Linux it listens on a unix socket bound into the sandbox, and a
+small relay inside (`harness net-relay`) passes 127.0.0.1:3128 there to
+it. Not built on Windows yet: such an environment's commands are refused
+there.
+
+`/envs` lists them and whether each can run here; `/env check NAME` runs
+a few probes inside a sandbox and says what it can read and write and
+whether it reaches outside; `/env rm NAME` removes an environment's
+home, its snapshots (`env:NAME`) and, on Windows, its AppContainer and
+the access it was given. CLI: `harness env list`, `env check NAME`, `env
+rm NAME`. Names: a-z, 0-9, `-` and `_`, up to 32.
+
+A remote runs commands on another machine with a POSIX shell (Linux,
+macOS, BSD) through this machine's OpenSSH:
+
+```ini
+[buildbox]
+kind = remote
+host = agent@10.0.0.5    ; port = 22
+dir = /home/agent/work   ; where its commands start
+```
+
+`harness env key NAME` makes its own key (in `state/env/NAME`, never
+yours), prints the line to put in the remote's `~/.ssh/authorized_keys`
+(`restrict`: no forwarding, no terminal), then asks the remote for its
+host key: compare the fingerprint with the machine's own and type yes,
+and only that key is accepted from then on. Harness's ssh reads no
+config file and uses no agent or password. A stop or the time limit ends
+ssh here, and the command and what it started end there. `/env check
+NAME` runs one command on it; `/env rm NAME` removes its key and the kept
+host key.
+
+**Where a run's commands run.** The first that applies: a `[use]` pin
+over what started the run (`owner`, `schedule`, `trigger:NAME`,
+`workflow:NAME/STEP`, `app:NAME`; a kind alone covers every name), a
+workflow step's `env NAME` line, the definition's `environment`, then
+`[default] env` (`[default] unattended` for a run nobody watches).
+Helpers run where the run that delegated them does. The
+shell tool tells the agent where its commands run; a run that is not
+pinned may name another environment for one command (`env`; never
+`host`, for a run nobody watches), and the
+gate decides that as `shell@THAT`; a pinned run that names another is
+refused before the gate. A command in an environment that isn't in
+environments.ini, or whose sandbox or remote can't run here, is refused:
+it never runs on the host instead.
+
+Rules and grants are per environment: `allow shell@box *` allows in box
+only, a plain `shell` rule applies everywhere, and "Allow 24 h" and
+"Always" cover the command in the environment it was asked in. A question
+says where: `shell in box (sandbox; workspace rw, no network): make test`.
+Log lines of commands outside the host carry `"env":"box"`. Routines run
+their commands unattended in a sandbox without the network (the built-in
+one) with no rule, in the workspace until the run reads text you did not
+type and in a copy of the workspace from then on, whose changes are not
+kept unless a rule allows the command; in one with the network on, on a
+remote or on the host, without a rule that allows one, a command is kept
+as a skipped item with "Allow for this task". In a run that read outside
+text or any text you did not type, files the agent wrote, and the files
+a sandbox command changed in the workspace, make the next command ask
+on the host and in a sandbox with the network on (in later runs too, until
+you allow one); not in a sandbox without it (what it wrote reaches
+neither the data folder nor the network), nor on a remote. A file a
+sandbox command changed that programs read as settings (`.git/config`,
+`Makefile`, a bare repository's `HEAD` or `config`) makes it ask in any
+run. The workspace is compared before and after a sandbox command, up
+to 20000 files; past that the folders tools fill (`node_modules`,
+`.zig-cache`, `zig-out`, `target`, `.venv`, `__pycache__`, `dist`,
+`build`) are left out and count as changed, and a workspace still past
+20000 files counts as changed whole: every command on this machine
+after a sandbox command then asks (one nobody watches is refused) until
+you allow one. Each look costs about 0.2 to 0.5 s for 10000 files; it
+is looked at again before each command on this machine only when ending
+what the sandbox command started could not be confirmed (macOS, a
+process still there after 1 s). An environment runs `parallel` commands
+at once (2 unless set).
+
+The agent can propose an environment, or a change to one, with
+`env_save` (in runs you started from a conversation): you see the whole
+section and the one it replaces and are asked every time; it is written
+into environments.ini under a line saying who saved it and applies at
+once. Never `host`, `sandbox`, `[default]` or `[use]`.
+
+**Try in a copy.** `workspace = copy` gives each run in that sandbox its
+own copy of the workspace, so it can change anything and run its tests
+without touching your files:
+
+```ini
+[try]
+kind = sandbox
+workspace = copy
+check = zig build test   ; optional: run in the copy after the run
+apply = ask              ; ask | check (apply at once when the check passes)
+copy_mb = 2048           ; a larger workspace is not copied
+```
+
+The copy is made at the run's first call that reads or changes files
+(`state/env/NAME/copies/RUN`), cloned where the file system can (APFS,
+btrfs, XFS, ReFS and Dev Drives) and copied otherwise; what folders.ini's
+`skip` names is left out, `.git` is copied. The run's file tools and its
+commands act on the copy; it never writes the workspace. When it ends,
+the files that differ from the workspace as it was when copied are its
+changes. With none the copy goes. Otherwise you get an inbox item, "Run
+41 (try) changed 4 files in its copy", with the list, the check's result
+and its last lines, and Show (what changed, 2 KB a file), Apply and
+Drop. Apply takes a snapshot of the workspace first (where folders.ini
+keeps them), then writes each changed file whose workspace file is still
+as it was when copied; a file you changed meanwhile is left and named,
+and the copy is then kept 7 days (its path is said). Nothing is written
+through a symbolic link. Each run has its own copy, so several can work
+at once.
+
+**Windows sandboxes and their drives.** On Windows a sandbox sees the
+workspace as a drive of its own (`W:\`, or the next letter down that the
+machine doesn't use) and its home as another (`V:\`); a `workspace =
+copy` run sees its copy there. cmd's own `dir`, `del`, `ren`, `copy`,
+`move` and `cd /d` first ask a path's drive what file system it has, and
+a sandbox may not open a real drive's root, so on the real paths they say
+"Access is denied"; on the sandbox's own drives they work. The letters
+exist only for the sandbox and what it starts: not in your Explorer, not
+for other programs, and they are gone when the command ends. The real
+paths still name the same files, for programs that are given one.
+
+Harness gets those drives from Windows' Secondary Logon service (the one
+behind `runas`), which starts each sandboxed command in a logon session
+of its own. Where that service is switched off, sandboxes run as before
+by their real paths: programs (git, python, node, a compiler), `type`,
+`echo >`, `if exist` and the agent's file tools work, those six commands
+of cmd's don't. `/env check NAME` says which it is ("cmd's own dir, del,
+ren, copy, move: yes"). Starting a command this way takes a little
+longer (some tens of milliseconds).
+
+On Windows Server nothing in a sandbox can open `NUL`: `>nul`, `2>nul`
+and `<nul` say "Access is denied", and so does a program that opens it
+itself. Windows Server gives that device no entry for app containers
+(Windows 11 does), and only an administrator could add one; harness
+doesn't. `/env check NAME` says which it is ("NUL (>nul, 2>nul): yes"),
+and where it is no the agent is told to leave output be or redirect to a
+file.
+
+The data folder inside a `read =` folder (`read = ~`) is refused on every
+system; on Windows that makes the data folder stop inheriting access from
+the folder above it (who may use it stays the same), and it stays so
+after `/env rm`.

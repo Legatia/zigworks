@@ -20,7 +20,6 @@ const std = @import("std");
 const fake = @import("fake.zig");
 const fake_mcp = @import("fake_mcp.zig");
 const fake_acp = @import("fake_acp.zig");
-const fake_den = @import("fake_den.zig");
 const fake_cal = @import("fake_cal.zig");
 const fake_shop = @import("fake_shop.zig");
 const fake_trades = @import("fake_trades.zig");
@@ -46,22 +45,16 @@ pub fn main(init: std.process.Init) u8 {
     if ((args.len == 2 or args.len == 3) and std.mem.eql(u8, args[1], "--acp")) return fake_acp.run(io, init.gpa, init.environ_map, if (args.len == 3) args[2] else "");
     // the unit tests' sandboxes: harness's own launcher (proc.zig)
     if (args.len == 2 and std.mem.eql(u8, args[1], "--" ++ proc.launch_arg)) return proc.sandboxLaunch(init.arena.allocator(), init.environ_map);
-    // the unit tests' workers: the minder of a process group (proc.zig)
-    if (args.len == 3 and std.mem.eql(u8, args[1], "--" ++ proc.mind_arg)) return proc.mindGroup(io, args[2]);
     // inside a Linux sandbox: the relay to its door (netproxy.zig)
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--" ++ @import("netproxy.zig").relay_arg)) return @import("netproxy.zig").relayMain(io, init.gpa, args[2..]);
-    // on Linux: the parent of a worker's program (proc.zig)
-    if (args.len >= 3 and std.mem.eql(u8, args[1], "--" ++ proc.mind_run_arg)) return proc.mindRun(io, init.gpa, args[2..]);
     // Windows: a program that asks to leave the job it is in (proc.zig)
     if (args.len == 3 and std.mem.eql(u8, args[1], "--breakaway")) return proc.tryBreakaway(init.arena.allocator(), args[2]);
-    // epeaky-mcp's stand-in: a den with one member that takes tasks (fake_den.zig)
-    if (args.len == 3 and std.mem.eql(u8, args[1], "--mcp") and std.mem.eql(u8, args[2], "--den")) return fake_den.run(io, init.gpa);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--mcp") and std.mem.eql(u8, args[2], "--home")) return fake_mcp.runHome(io, init.gpa, init.environ_map);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--mcp") and std.mem.eql(u8, args[2], "--car")) return fake_mcp.runCar(io, init.gpa, init.environ_map);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--mcp") and std.mem.eql(u8, args[2], "--tesla")) return fake_mcp.runTesla(io, init.gpa, init.environ_map);
-    // a shop's server, for the reorders (fake_shop.zig)
+    // a shop's server, for the money tests (fake_shop.zig)
     if (args.len == 3 and std.mem.eql(u8, args[1], "--mcp") and std.mem.eql(u8, args[2], "--shop")) return fake_shop.run(io, init.gpa);
-    // calls, texts, mail and the calendar, for a whole errand (fake_trades.zig)
+    // calls, texts, mail and the calendar, for the money and guest-call tests (fake_trades.zig)
     if (args.len >= 3 and std.mem.eql(u8, args[1], "--mcp") and std.mem.eql(u8, args[2], "--trades")) return fake_trades.run(io, init.gpa, if (args.len == 4 and std.mem.eql(u8, args[3], "mail")) .mail else if (args.len == 4 and std.mem.eql(u8, args[3], "guests")) .guests else .trades);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--mcp")) return fake_mcp.runWork(io, init.gpa, init.environ_map, args[2]);
     // calmcp's, for /setup calendar: discover URL USER, check FILE (a calendar file)

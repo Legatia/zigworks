@@ -5,6 +5,7 @@
 const std = @import("std");
 const config = @import("config.zig");
 const core = @import("core.zig");
+const ini = @import("ini.zig");
 const mail = @import("mail.zig");
 
 const model = @import("model.zig");
@@ -166,7 +167,8 @@ fn apply(a: std.mem.Allocator, text: []const u8, k: Key, value_in: []const u8) !
 
 /// The section of a header line (`[provider  local]` → "provider local").
 fn headerSection(a: std.mem.Allocator, line: []const u8) !?[]const u8 {
-    const tl = std.mem.trim(u8, config.stripComment(line), " \t\r");
+    // a header after the file's BOM is one, as config.ini's reader reads it
+    const tl = std.mem.trim(u8, config.stripComment(ini.dropBom(line)), " \t\r");
     if (tl.len < 2 or tl[0] != '[' or tl[tl.len - 1] != ']') return null;
     var sec: std.ArrayList(u8) = .empty;
     var words = std.mem.tokenizeAny(u8, tl[1 .. tl.len - 1], " \t");
@@ -175,6 +177,77 @@ fn headerSection(a: std.mem.Allocator, line: []const u8) !?[]const u8 {
         try sec.appendSlice(a, w);
     }
     return sec.items;
+}
+
+/// What carrying a `[route]` section of before over did (`carryRoute`).
+pub const RouteCarried = struct {
+    /// config.ini's text now: the `[model]` lines written, `[route]` kept
+    /// as comments.
+    text: []const u8,
+    carry: config.RouteCarry,
+    /// `[model] private_model` as it was before ("": unset): kept when set.
+    private_before: []const u8,
+    /// What `private_for` says now.
+    private_for: config.PrivateFor,
+};
+
+/// config.ini `text` with a `[route]` section of before carried over, once
+/// (config.RouteCarry): its own place written as `[model] private_model`
+/// unless one is set, the runs it kept on own places as `private_for`, its
+/// `hide` values (and `hide_people`) under [model]; then every `[route]`
+/// line kept as a comment under a line that says so (`day`: "2026-12-07").
+/// Null when there is nothing to carry (no `[route]`, or one with neither
+/// an own place nor hidden values: it is left as it is). Refused as
+/// `setAll` refuses.
+pub fn carryRoute(a: std.mem.Allocator, text: []const u8, day: []const u8) !?union(enum) { done: RouteCarried, refused: []const u8 } {
+    const carry = try config.routeCarry(a, text);
+    if (!carry.any()) return null;
+    // what [model] says itself (the last line counts)
+    var private_before: []const u8 = "";
+    var for_before: config.PrivateFor = .{};
+    var hide_before: []const u8 = "";
+    for (config.lines(a, text) catch return null) |l| {
+        if (!std.mem.eql(u8, l.section, "model")) continue;
+        if (std.mem.eql(u8, l.key, "private_model")) private_before = l.value;
+        if (std.mem.eql(u8, l.key, "private_for")) for_before = config.parsePrivateFor(l.value) orelse for_before;
+        if (std.mem.eql(u8, l.key, "hide")) hide_before = l.value;
+    }
+    var pairs: std.ArrayList(Pair) = .empty;
+    var private_for = for_before;
+    if (carry.own.len > 0) {
+        if (private_before.len == 0) try pairs.append(a, .{ .key = .{ .section = "model", .key = "private_model" }, .value = carry.own });
+        private_for = for_before.with(carry.private_for);
+        if (private_for.any()) {
+            var buf: [64]u8 = undefined;
+            try pairs.append(a, .{ .key = .{ .section = "model", .key = "private_for" }, .value = try a.dupe(u8, private_for.text(&buf)) });
+        }
+    }
+    if (carry.hide.len > 0) {
+        const joined = try std.mem.join(a, ", ", carry.hide);
+        try pairs.append(a, .{ .key = .{ .section = "model", .key = "hide" }, .value = if (hide_before.len > 0) try std.fmt.allocPrint(a, "{s}, {s}", .{ hide_before, joined }) else joined });
+    }
+    if (carry.hide_people) try pairs.append(a, .{ .key = .{ .section = "model", .key = "hide_people" }, .value = "on" });
+    const set = try setAll(a, text, pairs.items);
+    if (set.refused) |why| return .{ .refused = why };
+    // [route] kept, as comments, under a line that says why
+    const with = set.text.?;
+    var out: std.ArrayList(u8) = .empty;
+    var in_route = false;
+    var it = std.mem.splitScalar(u8, with, '\n');
+    var first = true;
+    while (it.next()) |line| {
+        if (!first) try out.append(a, '\n');
+        first = false;
+        if (try headerSection(a, line)) |sec| {
+            in_route = std.mem.eql(u8, sec, "route");
+            if (in_route) try out.print(a, "; [route] was carried over on {s}: its own place is [model] private_model, the runs it kept there are\n; [model] private_for, its hidden values [model] hide. harness no longer reads it; it is kept here as comments.\n", .{day});
+        }
+        if (in_route and line.len > 0) try out.appendSlice(a, "; ");
+        try out.appendSlice(a, line);
+    }
+    // what is written reads, and says the same
+    if (try core.parseProblem(a, "config.ini", out.items, config.parse)) |why| return .{ .refused = why };
+    return .{ .done = .{ .text = out.items, .carry = carry, .private_before = private_before, .private_for = private_for } };
 }
 
 /// `text` with the last `k = …` line (the one harness uses) saying
@@ -258,6 +331,10 @@ fn shown(a: std.mem.Allocator, comptime name: []const u8, v: anytype) ![]const u
         return std.fmt.allocPrint(a, "{s}{d:0>2}:{d:0>2}", .{ if (v < 0) "-" else "+", m / 60, m % 60 });
     }
     if (T == u16) return std.fmt.allocPrint(a, "{d:0>2}:{d:0>2}", .{ v / 60, v % 60 });
+    if (T == config.PrivateFor) {
+        var buf: [64]u8 = undefined;
+        return a.dupe(u8, v.text(&buf));
+    }
     if (T == config.Quiet) {
         var buf: [16]u8 = undefined;
         return a.dupe(u8, config.formatQuiet(&buf, v));
@@ -274,7 +351,48 @@ pub fn needsRestart(k: Key) bool {
     return false;
 }
 
+/// config.ini `text` with the provider `harness init` was told and its
+/// models; for Ollama its `[provider local]`, for omnigate its address
+/// when one was given. Written as `config set` writes, comments kept.
+pub fn withStarter(a: std.mem.Allocator, text: []const u8, s: config.Starter, url: []const u8) !Result {
+    var pairs: std.ArrayList(Pair) = .empty;
+    try pairs.appendSlice(a, &.{
+        .{ .key = .{ .section = "model", .key = "provider" }, .value = s.provider },
+        .{ .key = .{ .section = "model", .key = "model" }, .value = s.model },
+        .{ .key = .{ .section = "model", .key = "worker_model" }, .value = s.worker_model },
+        .{ .key = .{ .section = "model", .key = "memory_model" }, .value = s.memory_model },
+    });
+    if (std.mem.eql(u8, s.provider, "local")) try pairs.appendSlice(a, &.{
+        .{ .key = .{ .section = "provider local", .key = "api" }, .value = "openai" },
+        .{ .key = .{ .section = "provider local", .key = "url" }, .value = config.local_url },
+        .{ .key = .{ .section = "provider local", .key = "auth" }, .value = "none" },
+    });
+    if (url.len > 0) try pairs.append(a, .{ .key = .{ .section = "model", .key = "url" }, .value = url });
+    return setAll(a, text, pairs.items);
+}
+
 const t = std.testing;
+
+test "init_writes_each_provider_with_models_it_has" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const x = arena.allocator();
+    for (config.starters) |s| {
+        const got = try withStarter(x, config.defaults_ini, s, if (std.mem.eql(u8, s.provider, "omnigate")) "https://omnigate.example.com" else "");
+        const c = try config.parse(x, got.text.?);
+        try t.expectEqualStrings(s.provider, c.model.provider);
+        try t.expectEqualStrings(s.model, c.model.model);
+        try t.expectEqualStrings(s.memory_model, c.model.memory_model);
+        // each model value is the provider's own (no PROVIDER: in front taken for another)
+        const set = try model.Providers.resolve(x, config.providerSettings(c), model.no_keys);
+        try t.expectEqualStrings(s.provider, set.pick(c.model.model).provider.name);
+        try t.expectEqualStrings(s.provider, set.pick(c.model.worker_model).provider.name);
+    }
+    const local = try config.parse(x, (try withStarter(x, config.defaults_ini, config.starterFor("local").?, "")).text.?);
+    const set = try model.Providers.resolve(x, config.providerSettings(local), model.no_keys);
+    try t.expectEqualStrings(config.local_url, set.find("local").?.url);
+    try t.expect(set.find("local").?.hasKey());
+}
 
 test "set_keeps_comments_and_order" {
     const a = t.allocator;
@@ -349,7 +467,7 @@ test "a_change_that_does_not_parse_is_refused" {
     const text = "[chat]\nutc_offset = +01:00\n";
     const bad = try setText(x, text, parseKey(x, &.{"chat.utc_offset"}).?, "5");
     try t.expect(bad.text == null);
-    try t.expectEqualStrings("Not changed: config.ini line 2 has an error: utc_offset = 5", bad.refused.?);
+    try t.expectEqualStrings("Not changed: config.ini line 2 has an error: utc_offset = 5 ([chat] utc_offset takes +HH:MM or -HH:MM (like +02:00), or auto)", bad.refused.?);
     try t.expectEqualStrings("config.ini has no setting chat.colour", (try setText(x, text, parseKey(x, &.{"chat.colour"}).?, "red")).refused.?);
     try t.expectEqualStrings("config.ini has no setting garden.size", (try setText(x, text, parseKey(x, &.{"garden.size"}).?, "3")).refused.?);
     try t.expectEqualStrings("config.ini has no setting provider local.colour", (try setText(x, text, parseKey(x, &.{"provider local.colour"}).?, "red")).refused.?);
@@ -390,7 +508,7 @@ test "get_prints_the_value_in_use" {
     try t.expectEqualStrings("auto", (try getValue(x, text, parseKey(x, &.{"chat.utc_offset"}).?)).value.?);
     try t.expectEqualStrings("off", (try getValue(x, text, parseKey(x, &.{"chat.telegram"}).?)).value.?);
     // not written: harness's default
-    try t.expectEqualStrings("4096", (try getValue(x, text, parseKey(x, &.{"model.max_tokens"}).?)).value.?);
+    try t.expectEqualStrings("32000", (try getValue(x, text, parseKey(x, &.{"model.max_tokens"}).?)).value.?);
     try t.expectEqualStrings("omnigate", (try getValue(x, text, parseKey(x, &.{"model.provider"}).?)).value.?);
     try t.expectEqualStrings("on", (try getValue(x, text, parseKey(x, &.{"apps.on"}).?)).value.?);
     try t.expectEqualStrings("+00:00", (try getValue(x, "", parseKey(x, &.{"chat.utc_offset"}).?)).value.?);
@@ -398,6 +516,12 @@ test "get_prints_the_value_in_use" {
     try t.expectEqualStrings("", (try getValue(x, "", parseKey(x, &.{"model.url"}).?)).value.?);
     try t.expectEqualStrings("config.ini has no setting model.colour", (try getValue(x, text, parseKey(x, &.{"model.colour"}).?)).refused.?);
     try t.expect((try getValue(x, "[chat]\nutc_offset = 5\n", parseKey(x, &.{"chat.telegram"}).?)).refused != null);
+    // a file that starts with a BOM: its first header is found, as harness reads it
+    const bommed = "\xEF\xBB\xBF[model]\nmodel = claude-opus\n";
+    try t.expectEqualStrings("claude-opus", (try getValue(x, bommed, parseKey(x, &.{"model.model"}).?)).value.?);
+    const set = try mail.setKey(x, bommed, "model", "max_tokens", "100");
+    try t.expectEqual(1, std.mem.count(u8, set, "[model]"));
+    try t.expect(std.mem.indexOf(u8, try mail.unsetKey(x, bommed, "model", "model"), "claude-opus") == null);
 }
 
 test "a_running_harness_needs_reload_or_restart" {
@@ -445,4 +569,24 @@ test "a_value_harness_would_refuse_at_start_is_refused_now" {
     try t.expect((try setText(x, "", parseKey(x, &.{"apps.port"}).?, "8642")).text != null);
     // a file broken already elsewhere doesn't stop another change
     try t.expect((try setText(x, "[search]\nurl = nope\n", parseKey(x, &.{"model.model"}).?, "gpt")).text != null);
+}
+
+test "a_route_of_before_is_written_into_model_once_and_kept_as_comments" {
+    var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena_state.deinit();
+    const x = arena_state.allocator();
+    const old = "[model]\nmodel = claude-sonnet\n\n[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\nauth = none\n\n[route]\nplace = local:llama3.1:8b own\nunattended = own ; at night too\nhide = Jan Kowalski\n";
+    const got = (try carryRoute(x, old, "2026-12-07")).?.done;
+    const want = "[model]\nmodel = claude-sonnet\nprivate_model = local:llama3.1:8b\nprivate_for = private, unattended, members, rooms, owner, outside\nhide = Jan Kowalski\n\n[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\nauth = none\n\n; [route] was carried over on 2026-12-07: its own place is [model] private_model, the runs it kept there are\n; [model] private_for, its hidden values [model] hide. harness no longer reads it; it is kept here as comments.\n; [route]\n; place = local:llama3.1:8b own\n; unattended = own ; at night too\n; hide = Jan Kowalski\n";
+    try t.expectEqualStrings(want, got.text);
+    // it reads as [route] did, and says nothing is unused
+    const c = try config.parse(x, got.text);
+    try t.expectEqualStrings("local:llama3.1:8b", c.model.private_model);
+    try t.expect(c.model.private_for.unattended);
+    try t.expectEqualStrings("Jan Kowalski", c.model.hide);
+    try t.expectEqual(0, c.unused.len);
+    // once
+    try t.expect((try carryRoute(x, got.text, "2026-12-08")) == null);
+    // a [route] with nothing of the owner's own and nothing hidden is left
+    try t.expect((try carryRoute(x, "[route]\nplace = omnigate:x hosted\n", "2026-12-07")) == null);
 }

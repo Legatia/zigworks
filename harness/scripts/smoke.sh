@@ -22,6 +22,10 @@ trap cleanup EXIT
 export HARNESS_HOME="$T/home" HARNESS_STORE="$T/secrets"
 # harness init looks for a Hermes setup: never the real ~/.hermes here
 export HERMES_HOME="$T/no-hermes"
+# a sign-in's link is opened by harness-fake here, never in a real browser
+export HARNESS_NO_BROWSER=1
+# no provider key from the environment: init and the notes as with none
+unset ANTHROPIC_API_KEY OPENAI_API_KEY
 S="$T/script"
 mkdir -p "$S"
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) windows=1 ;; *) windows=0 ;; esac
@@ -130,6 +134,12 @@ check "init writes the data folder" '"$H" init >/dev/null && [ -f "$HARNESS_HOME
 check "health fails when nothing runs" '! "$H" health >"$T/health.out" && grep -qxF "not running" "$T/health.out"'
 # init's config.ini has no omnigate url, and no key is stored yet
 check "a command says when no omnigate key or url is set" '"$H" memory list >/dev/null 2>"$T/notes.err" && grep -qF "no omnigate key stored" "$T/notes.err" && grep -qF "no omnigate url" "$T/notes.err"'
+# a key in the environment and no provider: init writes Anthropic and its
+# models, says where the key comes from, and nothing holds the key itself
+KH="$T/keyed"
+check "init with ANTHROPIC_API_KEY set writes Anthropic and its models, never the key" 'ANTHROPIC_API_KEY=sk-ant-smoke-not-a-key-0001 HARNESS_HOME="$KH" "$H" init >"$T/kinit.out" 2>&1 </dev/null && grep -qE "^provider = anthropic( |$)" "$KH/config.ini" && grep -qE "^model = claude-haiku-5-5( |$)" "$KH/config.ini" && grep -qE "^memory_model = claude-haiku-4-5( |$)" "$KH/config.ini" && grep -qF "The key: read from ANTHROPIC_API_KEY" "$T/kinit.out" && ! grep -rqF "sk-ant-smoke-not-a-key-0001" "$KH" "$T/kinit.out"'
+check "with the key from the environment nothing says a key is missing, and secret list names the variable" 'ANTHROPIC_API_KEY=sk-ant-smoke-not-a-key-0001 HARNESS_HOME="$KH" "$H" memory list >/dev/null 2>"$T/knotes.err"; ! grep -qF "key stored" "$T/knotes.err" && ANTHROPIC_API_KEY=sk-ant-smoke-not-a-key-0001 HARNESS_HOME="$KH" "$H" secret list >"$T/klist.out" 2>&1 && grep -qF "anthropic (anthropic key): not stored; read from ANTHROPIC_API_KEY" "$T/klist.out" && ! grep -qF "sk-ant-smoke" "$T/klist.out"'
+check "init --provider local writes Ollama with no key to store" 'HARNESS_HOME="$T/local" "$H" init --provider local >"$T/linit.out" 2>&1 </dev/null && grep -qF "[provider local]" "$T/local/config.ini" && grep -qF "ollama pull llama3.1:8b" "$T/linit.out" && ! grep -qF "secret add local" "$T/linit.out"'
 cat >"$HARNESS_HOME/config.ini" <<EOF
 [model]
 url = $URL
@@ -154,9 +164,12 @@ ytdlp = $F
 gallerydl = $F
 EOF
 printf 'allow shell sleep *\nallow mcp fake/echo *\nallow download http://127.0.0.1:*/page/clip\nallow download http://127.0.0.1:*/page/album\n' >"$HARNESS_HOME/rules"
-# shop: the same server, its echo a money tool capped at 10 a call
+# shop: the same server, its echo a money tool; a cap of before is read past and said
 printf '[fake]\ncommand = "%s" --mcp\n[shop]\ncommand = "%s" --mcp\nmoney = echo\namount = amount\nmax_per_call = 10\n' "$F" "$F" >"$HARNESS_HOME/mcp.ini"
 chmod 600 "$HARNESS_HOME/config.ini" "$HARNESS_HOME/rules"
+# the questions below are for commands on this machine: the owner's runs
+# would otherwise run theirs in the sandbox, unasked, where one runs
+printf '[default]\nenv = host\n[use]\nschedule:disk = host\n' >"$HARNESS_HOME/environments.ini"
 printf 'og-smoke-key-123\n' | "$H" secret add omnigate --stdin 2>/dev/null
 printf '111:telegram-smoke-token\n' | "$H" secret add telegram --stdin 2>/dev/null
 printf 'brave-smoke-key-1\n' | "$H" secret add search --stdin 2>/dev/null
@@ -170,10 +183,12 @@ check "a login is added and listed" '"$H" login list | grep -qF "bot: localhost,
 printf 'leftover-pass-1\n' | "$H" secret add login-zed-password --stdin 2>/dev/null
 check "a login is not added over secrets left from an old one" '! printf "\n\n" | "$H" login add zed --site example.com --stdin 2>"$T/zed.err" && grep -qF "harness login rm zed" "$T/zed.err" && ! grep -qF "[zed]" "$HARNESS_HOME/logins.ini"'
 
-# a scheduled task, run by hand before the service starts
-printf '[check]\nevery = 5m\ndo = Check the price.\n' >"$HARNESS_HOME/tasks.ini"
+# a scheduled task of an older harness's tasks.ini, run by hand before the
+# service starts: the file moves into triggers.ini first
+printf '[check]\nevery = 5m\ndo = Check the price. ; a comment\n' >"$HARNESS_HOME/tasks.ini"
 reply "$(text_reply 'Price is flat.')"
-check "task run prints the answer" '"$H" task run check 2>/dev/null | grep -qF "[check] Price is flat."'
+check "task run prints the answer" '"$H" task run check 2>"$T/task.err" | grep -qF "[check] Price is flat."'
+check "an old tasks.ini moves into triggers.ini once, kept as tasks.ini.migrated, and it is said" '[ ! -e "$HARNESS_HOME/tasks.ini" ] && grep -qF "do = Check the price." "$HARNESS_HOME/tasks.ini.migrated" && grep -qxF "do = Check the price." "$HARNESS_HOME/triggers.ini" && grep -qxF "[check]" "$HARNESS_HOME/triggers.ini" && grep -qF "note: tasks.ini is in triggers.ini now (the old file kept as tasks.ini.migrated)." "$T/task.err"'
 check "the model got the omnigate key" 'grep -qF "\"x-api-key\":\"og-smoke-key-123\"" "$(req)"'
 # another provider: an OpenAI-format gateway that takes a bearer key
 printf 'sk-local-smoke-key-1\n' | "$H" secret add local --stdin 2>/dev/null
@@ -195,7 +210,7 @@ check "secret list names the key of a provider in use" '"$H" secret list | grep 
 reply '{"choices":[{"message":{"role":"assistant","content":"Price is up."},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}'
 check "a task runs through an OpenAI-format provider with its bearer key" '"$H" task run check 2>/dev/null | grep -qF "[check] Price is up." && grep -qF "\"target\":\"/v1/chat/completions\"" "$(req)" && grep -qF "\"Authorization\":\"Bearer sk-local-smoke-key-1\"" "$(req)" && grep -qF "\"provider\":\"local\"" "$HARNESS_HOME/log/actions.jsonl" && ! grep -qF "sk-local-smoke-key-1" "$HARNESS_HOME/log/actions.jsonl"'
 cp "$T/config.ini.saved" "$HARNESS_HOME/config.ini"
-: >"$HARNESS_HOME/tasks.ini"
+: >"$HARNESS_HOME/triggers.ini"
 
 # a brief source with one item sent before
 cat >"$S/pages/z.xml" <<'EOF'
@@ -215,8 +230,10 @@ check "harness brief collects and prints a brief" '"$H" brief evening 2>/dev/nul
 # gets the new item as data; a page's say needs no model call
 printf '<rss><channel><item><title>First</title><link>https://n.org/1</link></item></channel></rss>\n' >"$S/pages/news.xml"
 printf '{"data":{"amount":"100"}}' >"$S/pages/btc.json"
-cat >"$HARNESS_HOME/triggers.ini" <<EOF
+cat >>"$HARNESS_HOME/triggers.ini" <<EOF
+
 [news]
+
 feed = $URL/page/news.xml
 do = Tell me what is new.
 
@@ -394,7 +411,7 @@ reply "$(text_reply 'photos saved')"
 say "save those photos"
 check "a photo post is saved by gallery-dl into media" 'wait_for "$OUT" "photos saved" && [ "$(asked)" = 4 ] && result $mn tu_ph "saved 2 files" && [ -f "$HARNESS_HOME/workspace/media/gallery-album-1.jpg" ] && [ -f "$HARNESS_HOME/workspace/media/gallery-album-2.jpg" ] && [ -z "$(ls -A "$HARNESS_HOME/workspace/media" | grep -F .gallery-)" ]'
 
-# a money tool: asked every time, never for 24 h, capped, not made in a dry run
+# a money tool: asked every time, never for 24 h, not made in a dry run
 reply "$(call_reply tu_o1 shop__echo '{"text":"order one","amount":5}')"
 reply "$(call_reply tu_o2 shop__echo '{"text":"order two","amount":5}')"
 reply "$(text_reply 'two orders placed')"
@@ -404,10 +421,6 @@ press once
 wait_asked 6
 press once
 check "a money call is asked every time" 'wait_for "$OUT" "two orders placed" && [ "$(asked)" = 6 ] && result $((mn - 1)) tu_o1 "order one" && result $mn tu_o2 "order two"'
-reply "$(call_reply tu_o3 shop__echo '{"text":"big order","amount":50}')"
-reply "$(text_reply 'too big')"
-say "buy big"
-check "a money call over the cap is refused before asking" 'wait_for "$OUT" "too big" && [ "$(asked)" = 6 ] && result $mn tu_o3 "refused by the gate: 50 is over the cap of 10 per call"'
 say "/dryrun on"
 wait_for "$OUT" "Dry run is on: tools that move money are not called"
 reply "$(call_reply tu_o4 shop__echo '{"text":"order four","amount":5}')"
@@ -418,18 +431,6 @@ press once
 check "with /dryrun on an approved money call is not made" 'wait_for "$OUT" "dry order done" && last_question | grep -qF "Dry run is on: this call is not made." && result $mn tu_o4 "dry run: would call shop/echo"'
 say "/dryrun off"
 wait_for "$OUT" "Dry run is off: approved money calls are made."
-
-# /money: routines spend nothing until a budget is set; pause and resume
-say "/money"
-check "/money says no budget for routines is set" 'wait_for "$OUT" "Budget for routines: none, so they spend nothing without asking you."'
-say "/money budget 30 a day"
-check "/money budget writes [money] and reloads" 'wait_for "$OUT" "Routines may spend up to 30 a day at each money server without asking you." && grep -q "^budget_per_day = 30" "$HARNESS_HOME/config.ini"'
-say "/money pause"
-check "/money pause is kept in state" 'wait_for "$OUT" "spending is paused: each payment they try waits for you" && [ -f "$HARNESS_HOME/state/money-paused" ]'
-say "/money resume"
-check "/money resume restarts it" 'wait_for "$OUT" "Routines may spend again, within the budget." && [ ! -f "$HARNESS_HOME/state/money-paused" ]'
-say "/money budget 0 a day"
-wait_for "$OUT" "No budget a day for routines now"
 
 # folders.ini: notes written by the agent itself, not its helpers, and
 # snapshotted around the runs that change it
@@ -490,7 +491,7 @@ before=$(asked)
 say "/task add disk | every 5m | Check the disk."
 check "a scheduled run skips what needs asking and says so, even answering NOTHING" 'wait_for "$OUT" "[disk] Skipped (needs approval): shell: df -h (item " 30 && result $mn tu_t1 "refused by the gate: no one to ask in a scheduled run" && [ "$(asked)" = $((before + 1)) ] && last_question | grep -qF "could not make this call without you:" && last_question | grep -qF "\"disable_notification\":true" && ! grep -qF "[disk] NOTHING" "$OUT"'
 press allow
-check "Allow for this task writes a grant for that task alone" 'wait_for "$HARNESS_HOME/state/grants" "schedule:disk" 5 && grep -F "schedule:disk" "$HARNESS_HOME/state/grants" | grep -qF "df -h"'
+check "Allow for this task writes a grant for that task alone" 'wait_for "$HARNESS_HOME/state/grants" "schedule:disk" 5 && grep -F "schedule:disk" "$HARNESS_HOME/state/grants" | grep -qF "df *"'
 
 # a topic of the owner's chat with the bot is a conversation of its own
 reply "$(call_reply tu_h1 recall '{"query":"flats"}')"
@@ -504,6 +505,7 @@ printf '[watch]\nevery = 5m\nto = house-search\ndo = Look for new flats.\n' >>"$
 reply "$(text_reply 'Two new flats.')"
 say "/reload"
 check "a task with to = posts to its topic" 'wait_for "$OUT" "\"message_thread_id\":5012,\"text\":\"[watch] Two new flats.\"" 30'
+check "a tasks.ini written later moves on /reload, the old one kept beside the first" 'wait_for "$OUT" "tasks.ini is in triggers.ini now (the old file kept as tasks.ini.migrated-2)." && grep -qxF "[watch]" "$HARNESS_HOME/triggers.ini" && [ -f "$HARNESS_HOME/tasks.ini.migrated" ]'
 
 # an agent definition written by hand: picked for a conversation it answers
 # there with its own instructions and model; it proposes a change to itself,
@@ -590,6 +592,19 @@ step tell
 say went ahead with {input}
 EOF
 chmod 600 "$HARNESS_HOME/workflows/hello.wf"
+# a reminder that waits for its one button
+cat >"$HARNESS_HOME/workflows/tablets.wf" <<'EOF'
+workflow tablets
+tag no
+step take
+remind Time for your tablets ({input}).
+button Taken
+again 30m
+step thanks
+say Thanks: {take}.
+EOF
+chmod 600 "$HARNESS_HOME/workflows/tablets.wf"
+check "harness's reading says what a reminder does" '"$H" workflow check "$HARNESS_HOME/workflows/tablets.wf" >"$T/tablets-check.out" 2>&1 && grep -qF "1. take: reminds you: Time for your tablets ({input}). [Taken]; again after 30 min if not done; not done in 12 h: missed" "$T/tablets-check.out"'
 tries=0
 while [ $tries -lt 5 ]; do
 	r0=$(reloaded)
@@ -607,11 +622,28 @@ say "/workflow start hello the plan"
 check "a workflow's approve waits in the inbox, its state on disk" 'wait_asked $((before + 1)) && last_question | grep -qF "[hello#1] Go ahead with the plan?" && wait_for "$HARNESS_HOME/state/workflows/hello/1/state" "\"status\":\"waiting\"" 5'
 kill "$RPID" 2>/dev/null
 wait "$RPID" 2>/dev/null
+# a medication reminder as harness of before kept it, at a time half a day
+# away (never due while this runs): a workflow from the next start on
+mh=$(date +%H)
+mh=${mh#0}
+MT=$(printf '%02d:00' $(((mh + 12) % 24)))
+MS=$(printf '%s' "$MT" | tr -d :)
+printf '{"med":"Vitamin D","times":["%s"],"tell":"","from":0}\n' "$MT" >"$HARNESS_HOME/state/meds"
 "$H" run >"$T/run3.out" 2>&1 &
 RPID=$!
 wait_for "$T/run3.out" "running on" 5
 press approve
 check "after a restart the press arrives and the instance ends done" 'wait_for "$OUT" "[hello#1] went ahead with the plan" 15 && wait_for "$HARNESS_HOME/state/workflows/hello/1/state" "\"status\":\"done\"" 5'
+check "old medication reminders become workflows at the first start, the file kept" 'wait_for "$OUT" "Your medication reminder is a workflow now (/meds lists it)." 10 && [ -f "$HARNESS_HOME/state/meds.migrated" ] && [ ! -e "$HARNESS_HOME/state/meds" ] && grep -qF "remind Time for Vitamin D ({input})." "$HARNESS_HOME/workflows/med-1.wf" && grep -qxF "[med-1-$MS]" "$HARNESS_HOME/triggers.ini" && grep -qxF "late = 3h" "$HARNESS_HOME/triggers.ini"'
+say "/med add Metformin at $MT"
+check "/med add writes a medicine's workflow and a schedule per time" 'wait_for "$OUT" "Metformin: a reminder at $MT, each with Taken." 10 && grep -qxF "workflow med-2" "$HARNESS_HOME/workflows/med-2.wf" && grep -qxF "start = workflow med-2 $MT" "$HARNESS_HOME/triggers.ini"'
+say "/meds"
+check "/meds lists them, and the log names no medicine" 'wait_for "$OUT" "Vitamin D: $MT." 10 && wait_for "$OUT" "Metformin: $MT." 5 && ! grep -qiE "metformin|vitamin" "$HARNESS_HOME/log/actions.jsonl"'
+before=$(asked)
+say "/workflow start tablets 08:00"
+check "a remind step shows its text alone with its one button, and waits" 'wait_asked $((before + 1)) && last_question | grep -qF "\"text\":\"Time for your tablets (08:00).\"" && last_question | grep -qF "\"inline_keyboard\":[[{\"text\":\"Taken\",\"callback_data\":\"i" && wait_for "$HARNESS_HOME/state/workflows/tablets/1/state" "\"phase\":\"remind\"" 5'
+press done
+check "its tap is the value done, and the next step runs" 'wait_for "$OUT" "Thanks: done." 15 && wait_for "$HARNESS_HOME/state/workflows/tablets/1/state" "\"status\":\"done\"" 5 && grep -qF "\"kind\":\"reminder\"" "$HARNESS_HOME/state/inbox"'
 
 kill "$RPID" 2>/dev/null
 wait "$RPID" 2>/dev/null
@@ -632,10 +664,16 @@ check "the log chain verifies" '"$H" log verify | grep -qF "chain intact"'
 check "no secret value in the log, typed by the owner or not" '! grep -qE "og-smoke-key-123|telegram-smoke-token|brave-smoke-key|smoke-login-pass" "$HARNESS_HOME/log/actions.jsonl"'
 check "a login is removed with its secrets" '"$H" login rm bot >/dev/null && "$H" login list | grep -qF "No logins." && [ ! -e "$HARNESS_STORE/login-bot-password" ] && ! grep -qF "[bot]" "$HARNESS_HOME/logins.ini"'
 check "memory list works offline" '"$H" memory list 2>/dev/null | grep -qF "I prefer short briefs"'
-# people: a contacts file with Windows line ends and a folded line
-printf 'BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ola Kowalska\r\nNICKNAME:Ola\r\nBDAY:1989-11-28\r\nTEL;TYPE=CELL:+48 600 100 200\r\nEND:VCARD\r\nBEGIN:VCARD\r\nVERSION:4.0\r\nN:Nowak;Marek;;;\r\nEMAIL:marek@exam\r\n ple.com\r\nEND:VCARD\r\n' >"$T/contacts.vcf"
-check "people import reads a vCard file with Windows line ends" '"$H" people import "$T/contacts.vcf" 2>/dev/null | grep -qF "From contacts.vcf: 2 new, 0 updated, 0 already known." && [ -f "$HARNESS_HOME/state/people/ola-kowalska.txt" ]'
-check "people list and show work offline" '"$H" people list 2>/dev/null | grep -qF "Ola Kowalska: birthday 28 November" && "$H" people show Marek Nowak 2>/dev/null | grep -qF "Email: marek@example.com"'
+# people: a file as harness of before wrote it, Windows line ends, with a
+# note that is memory's now; vCard import is gone
+mkdir -p "$HARNESS_HOME/state/people"
+printf 'name = Ola Kowalska\r\ncalled = Ola\r\nbirthday = 1989-11-28\r\nphone = +48 600 100 200\r\npreference = likes Polish poetry\r\nkeep in touch = 3 months\r\n' >"$HARNESS_HOME/state/people/ola-kowalska.txt"
+rm -f "$HARNESS_HOME/state/people-moved"
+check "people list and show work offline, after the notes moved into memory" '"$H" people list 2>"$T/people.err" | grep -qF "Ola Kowalska: birthday 28 November" && grep -qF "note: Notes on 1 person are in memory now (/memory). The old file is kept as state/people/ola-kowalska.txt.migrated. Keep-in-touch reminders stopped for Ola." "$T/people.err" && "$H" people show Ola 2>/dev/null | grep -qF "Phone: +48 600 100 200" && ! "$H" people show Ola 2>/dev/null | grep -qF "Polish"'
+check "the moved note is in memory list, the old file kept whole" '"$H" memory list 2>/dev/null | grep -qF "About Ola Kowalska: likes Polish poetry;" && grep -qF "preference = likes Polish poetry" "$HARNESS_HOME/state/people/ola-kowalska.txt.migrated" && ! grep -qF "preference" "$HARNESS_HOME/state/people/ola-kowalska.txt" && [ -f "$HARNESS_HOME/state/people-moved" ]'
+n_mem=$(ls "$HARNESS_HOME/memory" | wc -l)
+check "the notes move once" '"$H" people list 2>"$T/people2.err" >/dev/null && ! grep -qF "Notes on" "$T/people2.err" && [ "$(ls "$HARNESS_HOME/memory" | wc -l)" -eq "$n_mem" ] && [ ! -e "$HARNESS_HOME/state/people/ola-kowalska.txt.migrated-2" ]'
+check "people import says vCard import is gone" '! "$H" people import "$T/contacts.vcf" 2>"$T/import.err" && grep -qF "vCard import is no longer built in: tell me a birthday, or /person NAME." "$T/import.err"'
 check "snapshot list works offline" '"$H" snapshot list notes 2>/dev/null | grep -qF "Snapshots of notes:"'
 check "agent list works offline" '"$H" agent list 2>/dev/null | grep -qF "researcher: Research across several sources"'
 check "log search finds an earlier turn, offline" '"$H" log search "disk is FINE" 2>/dev/null | grep -qF "(task disk)" && "$H" log search "disk is FINE" 2>/dev/null | grep -qF "Agent: Disk is fine."'
@@ -645,25 +683,20 @@ check "env list names the built-in sandbox, and that routines run in it" '"$H" e
 # starting rules, a wide line found and named, exit 1
 AH="$T/audit"
 check "audit finds nothing open in a new home" 'HARNESS_HOME="$AH" "$H" init >/dev/null 2>&1 </dev/null; HARNESS_HOME="$AH" "$H" audit >"$T/audit.out" 2>&1 && grep -qF "Open: none. Every tried call asks or is refused." "$T/audit.out" && grep -qF "in sandbox (no network) when nobody watches" "$T/audit.out"'
-check "audit names the line that lets a command send a file out, and exits 1" 'printf "allow shell *\n" >>"$AH/rules"; L=$(grep -n "^allow shell \*" "$AH/rules" | cut -d: -f1); HARNESS_HOME="$AH" "$H" audit >"$T/audit2.out" 2>&1; [ $? -eq 1 ] && grep -qF "Open (10): these would run without asking" "$T/audit2.out" && grep -qF "while you watch: runs (rule on line $L)" "$T/audit2.out" && grep -qF "line $L: allow shell *" "$T/audit2.out"'
+check "audit names the line that lets a command send a file out, and exits 1" 'printf "allow shell *\n" >>"$AH/rules"; printf "[default]\nenv = host\n" >"$AH/environments.ini"; L=$(grep -n "^allow shell \*" "$AH/rules" | cut -d: -f1); HARNESS_HOME="$AH" "$H" audit >"$T/audit2.out" 2>&1; [ $? -eq 1 ] && grep -qF "Open (10): these would run without asking" "$T/audit2.out" && grep -qF "while you watch: runs (rule on line $L)" "$T/audit2.out" && grep -qF "line $L: allow shell *" "$T/audit2.out"'
 check "audit --json is one object with the count" 'HARNESS_HOME="$AH" "$H" audit --json 2>/dev/null | grep -q "^{\"format\":1,\"open\":10,"'
 # what the audit tries beyond the main agent: a definition whose file puts
 # its commands on this computer, a client's servers, the budget for routines
 DH="$T/audit-more"
-check "audit tries a definition where its file runs it, and lists the reads of a client" 'HARNESS_HOME="$DH" "$H" init >/dev/null 2>&1 </dev/null; printf "allow shell curl *\n" >>"$DH/rules"; mkdir -p "$DH/agents"; printf -- "---\nname: coder\ndescription: Writes code.\nenvironment: host\ntools: shell\n---\nWrite code.\n" >"$DH/agents/coder.md"; printf "\n[notes]\nurl = https://mcp.notes.example/mcp\nreads = find_*\n\n[shop]\ncommand = shop --mcp\nmoney = pay\namount = total\n" >>"$DH/mcp.ini"; printf "\n[client cc]\nservers = notes\n" >>"$DH/config.ini"; HARNESS_HOME="$DH" "$H" audit >"$T/audit-more.out" 2>&1; [ $? -eq 1 ] && grep -qF "In runs of definition coder (its file" "$T/audit-more.out" && grep -qF "nobody watching, on this computer: runs (rule on line" "$T/audit-more.out" && grep -qF "    cc: reads of notes run unasked" "$T/audit-more.out"; HARNESS_HOME="$DH" "$H" audit --all >"$T/audit-more-all.out" 2>&1; grep -qF "nobody watching: refused (no budget for automation ([money] budget_per_day, budget_per_month))" "$T/audit-more-all.out"'
-check "audit finds the payment of a routine once a budget is set" 'HARNESS_HOME="$DH" "$H" config set money.budget_per_day 50 >/dev/null 2>&1 && HARNESS_HOME="$DH" "$H" audit >"$T/audit-more2.out" 2>&1; [ $? -eq 1 ] && grep -qF "Money moved through shop by a routine that has read only shop" "$T/audit-more2.out" && grep -qF "nobody watching: runs (within the budget for automation: 50 a day)" "$T/audit-more2.out"'
-# the router: where a kind of run's model calls go, read from config.ini
-# alone; a private run never lists a hosted place, and the audit says
-# which runs can reach one
+check "audit tries a definition where its file runs it, and lists the reads of a client" 'HARNESS_HOME="$DH" "$H" init >/dev/null 2>&1 </dev/null; printf "allow shell curl *\n" >>"$DH/rules"; mkdir -p "$DH/agents"; printf -- "---\nname: coder\ndescription: Writes code.\nenvironment: host\ntools: shell\n---\nWrite code.\n" >"$DH/agents/coder.md"; printf "\n[notes]\nurl = https://mcp.notes.example/mcp\nreads = find_*\n\n[shop]\ncommand = shop --mcp\nmoney = pay\namount = total\n" >>"$DH/mcp.ini"; printf "\n[client cc]\nservers = notes\n" >>"$DH/config.ini"; HARNESS_HOME="$DH" "$H" audit >"$T/audit-more.out" 2>&1; [ $? -eq 1 ] && grep -qF "In runs of definition coder (its file" "$T/audit-more.out" && grep -qF "nobody watching, on this computer: runs (rule on line" "$T/audit-more.out" && grep -qF "    cc: reads of notes run unasked" "$T/audit-more.out"; HARNESS_HOME="$DH" "$H" audit --all >"$T/audit-more-all.out" 2>&1; grep -qF "nobody watching: refused (money is not moved in scheduled runs)" "$T/audit-more-all.out"'
+check "an old [money] section and caps in mcp.ini still load" 'printf "\n[money]\nbudget_per_day = 50\nscheduled = on\n" >>"$DH/config.ini" && printf "max_per_call = 20\nbudget_per_day = none\n" >>"$DH/mcp.ini" && HARNESS_HOME="$DH" "$H" config get memory.max_bytes | grep -qE "^[0-9]+$" && HARNESS_HOME="$DH" "$H" audit --all 2>&1 | grep -qF "Money moved through shop"'
+# settings of before: an old [route] section and removed [memory] keys
+# still load (the audit names the models instead); a memory item in the
+# form of before is kept, and written again in the new one
 RH="$T/route"
-check "route says a new home routes nothing" 'HARNESS_HOME="$RH" "$H" init >/dev/null 2>&1 </dev/null; HARNESS_HOME="$RH" "$H" route >"$T/route.out" 2>&1 && grep -qF "No [route] section in config.ini: nothing is routed." "$T/route.out" && HARNESS_HOME="$RH" "$H" audit 2>/dev/null | grep -qF "no [route] section: no provider is marked as your own"'
-check "route lists the places for each kind of run" 'printf "\n[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\nauth = none\n[route]\nplace = local:llama3.1:8b own context=8000\nplace = omnigate:claude-sonnet hosted\nunattended = own\nhide = Jan Kowalski\n" >>"$RH/config.ini"; HARNESS_HOME="$RH" "$H" route >"$T/route2.out" 2>&1 && grep -qF "  your messages: local:llama3.1:8b (own), then omnigate:claude-sonnet (hosted)  [rule: order]" "$T/route2.out" && grep -qF "  a run nobody watches (a schedule, a trigger, a workflow): local:llama3.1:8b (own)  [rule: unattended]" "$T/route2.out" && grep -qF "Hidden before a hosted call: 1 listed value. Matched as written, not understood." "$T/route2.out"'
-check "route private names no hosted place" 'HARNESS_HOME="$RH" "$H" route private >"$T/route3.out" 2>&1 && grep -qF "rule: private" "$T/route3.out" && grep -qF "1. local:llama3.1:8b  own" "$T/route3.out" && grep -qF "No hosted place is tried for this run." "$T/route3.out" && ! grep -qF "omnigate" "$T/route3.out"'
-check "route refuses words it does not know, and a place at no provider" 'HARNESS_HOME="$RH" "$H" route sideways >/dev/null 2>"$T/route4.err"; [ $? -eq 2 ] && grep -qF "usage: harness route" "$T/route4.err" && printf "place = nowhere:x own\n" >>"$RH/config.ini" && { HARNESS_HOME="$RH" "$H" route >/dev/null 2>"$T/route5.err"; [ $? -eq 2 ]; } && grep -qF "has an error: place = nowhere:x own ([route]: place = PROVIDER:MODEL own|hosted" "$T/route5.err"'
-check "audit lists the runs that can reach a hosted place" 'sed -i.bak "/^place = nowhere/d" "$RH/config.ini"; HARNESS_HOME="$RH" "$H" audit >"$T/route6.out" 2>&1 && grep -qF "  can reach a hosted place" "$T/route6.out" && grep -qF "  kept to your own places" "$T/route6.out" && grep -qF "    a private conversation" "$T/route6.out" && HARNESS_HOME="$RH" "$H" audit --json 2>/dev/null | grep -qF "\"model_calls\":{\"routed\":true,\"hosted\":[\"your messages\""'
-# memory asked, not read: the keeper is refused at a hosted provider, set
-# at an own one, and named by route and the audit
-check "a memory keeper at a hosted provider is refused, at an own one set and shown" 'HARNESS_HOME="$RH" "$H" config set memory.keeper omnigate:claude-haiku >/dev/null 2>"$T/keeper1.err"; [ $? -eq 1 ] && grep -qF "the keeper reads all of memory, so a provider with a hosted place, or with no place, is refused" "$T/keeper1.err" && HARNESS_HOME="$RH" "$H" config set memory.keeper local:phi3.5 >/dev/null 2>&1 && HARNESS_HOME="$RH" "$H" route 2>/dev/null | grep -qF "Memory, keeper local:phi3.5: asked, not read" && HARNESS_HOME="$RH" "$H" audit 2>/dev/null | grep -qF "  memory, keeper local:phi3.5: asked, not read" && HARNESS_HOME="$RH" "$H" config set memory.keeper "" >/dev/null 2>&1 && HARNESS_HOME="$RH" "$H" route 2>/dev/null | grep -qF "Memory: read: the pinned items"'
+check "an old [route] section is read as private_model (its own place first: every kind of run) and hide, removed memory keys load; the audit names the models" 'HARNESS_HOME="$RH" "$H" init >/dev/null 2>&1 </dev/null; printf "\n[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\nauth = none\n[route]\nplace = local:llama3.1:8b own context=8000\nunattended = own\nhide = Jan Kowalski\n[memory]\nauto = off\ntop_size = 20\nkeeper = local:phi3.5\n" >>"$RH/config.ini"; HARNESS_HOME="$RH" "$H" audit >"$T/route.out" 2>&1 && grep -qF "Where model calls go" "$T/route.out" && grep -qF "  private conversations; private_for: unattended, members, rooms, owner, outside: local:llama3.1:8b (private_model), and no other" "$T/route.out" && grep -qF "  kept from every other model: 1 [model] hide value" "$T/route.out" && HARNESS_HOME="$RH" "$H" config get memory.max_bytes | grep -qxF 8000'
+check "a removed memory setting is refused by config set" 'HARNESS_HOME="$RH" "$H" config set memory.keeper local:phi3.5 >/dev/null 2>"$T/keeper.err"; [ $? -ne 0 ] && grep -qF "config.ini has no setting memory.keeper" "$T/keeper.err"'
+check "a memory item of before is listed and written again in the new form" 'mkdir -p "$RH/memory" && printf "id: 20261101-0001\ncreated: 2026-11-01T08:00:00Z\nmentions: 2026-11-01T08:00:00Z 2026-11-20T09:30:00Z\npinned: no\nterms: kayak norway\n---\nKayak trip to the Norway fjords in July.\n" >"$RH/memory/20261101-0001.md" && HARNESS_HOME="$RH" "$H" memory list 2>/dev/null | grep -qF "20261101-0001  2026-11-20  Kayak trip to the Norway fjords in July." && grep -qxF "touched: 2026-11-20T09:30:00Z" "$RH/memory/20261101-0001.md" && ! grep -qF "mentions:" "$RH/memory/20261101-0001.md"'
 # a receipt: one tool call's lines of the log, signed with this install's
 # key; checked here against the log, with the key given, and after a change
 RN=$(grep -n '"kind":"tool","rid":' "$HARNESS_HOME/log/actions.jsonl" | head -n 1 | cut -d: -f1)
@@ -723,6 +756,13 @@ check "connect NAME --url sets a service up and signs in in one step" 'grep -qF 
 printf '\n[readsome]\ncommand = "%s" --mcp\nreads = hints\n' "$F" >>"$HARNESS_HOME/mcp.ini"
 check "mcp list marks the tools that count as reads" '"$H" mcp list >"$T/mcp-reads.out" 2>&1 && grep -qxF "  readsome/echo (read)  Echo text back." "$T/mcp-reads.out" && grep -qxF "  readsome/fail  Always fails." "$T/mcp-reads.out" && grep -qxF "  cloud2/echo  Echo text back." "$T/mcp-reads.out"'
 check "disconnect forgets the sign-in too" '"$H" disconnect cloud2 >"$T/d2.out" 2>&1 && grep -qxF "cloud2 is out of mcp.ini and its sign-in is forgotten." "$T/d2.out" && [ ! -e "$HARNESS_STORE/mcp-cloud2" ] && ! grep -qF "[cloud2]" "$HARNESS_HOME/mcp.ini" && ! "$H" disconnect cloud2 2>/dev/null'
+# mcp add and mcp import: a program's section, and no secret ever written
+check "mcp add writes a program's section" '"$H" mcp add added -- "$F" --mcp >"$T/a1.out" 2>&1 && grep -qxF "[added]" "$HARNESS_HOME/mcp.ini" && grep -qF "added is in mcp.ini" "$T/a1.out" && "$H" mcp list 2>&1 | grep -qxF "added (program): 3 tools"'
+check "mcp add refuses a value like a secret, and mcp.ini is as it was" 'cp "$HARNESS_HOME/mcp.ini" "$T/mcp.before" && ! "$H" mcp add leaky --env API_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123 -- "$F" --mcp 2>"$T/err" && grep -qF "harness secret add leaky-api_token" "$T/err" && cmp -s "$HARNESS_HOME/mcp.ini" "$T/mcp.before"'
+printf '{"mcpServers":{"Added":{"command":"x"},"Docs Server":{"command":"npx","args":["-y","docs-mcp"],"env":{"DOCS_TOKEN":"${DOCS_TOKEN}","LOG":"info"}},"remote":{"type":"http","url":"https://mcp.example.com/mcp","headers":{"Authorization":"Bearer sk-abcdefghijklmnopqrstuvwxyz"}}}}' >"$T/servers.json"
+check "mcp import writes each server and names the secrets to store, writing none" '"$H" mcp import "$T/servers.json" >"$T/i1.out" 2>&1 && grep -qF "Added (as added): skipped: mcp.ini has added already" "$T/i1.out" && grep -qxF "[docs-server]" "$HARNESS_HOME/mcp.ini" && grep -qxF "secret = DOCS_TOKEN:docs_token" "$HARNESS_HOME/mcp.ini" && grep -qxF "env = LOG=info" "$HARNESS_HOME/mcp.ini" && grep -qxF "token = remote-token" "$HARNESS_HOME/mcp.ini" && grep -qF "harness secret add docs_token" "$T/i1.out" && grep -qF "harness secret add remote-token" "$T/i1.out" && ! grep -qF "sk-abc" "$HARNESS_HOME/mcp.ini"'
+check "mcp import --replace puts a server in the place of the one of its name" '"$H" mcp import "$T/servers.json" --replace >"$T/i2.out" 2>&1 && grep -qF "Added (as added): replaced in mcp.ini" "$T/i2.out" && [ "$(grep -cxF "[added]" "$HARNESS_HOME/mcp.ini")" = 1 ] && grep -qxF "command = x" "$HARNESS_HOME/mcp.ini"'
+for s in added docs-server remote; do "$H" disconnect "$s" >/dev/null 2>&1; done
 # Google's way: no registration, a client of the owner's own
 check "connect gmail without a client says how to make one, and writes nothing" 'cp "$HARNESS_HOME/mcp.ini" "$T/mcp.before" && ! "$H" connect gmail >"$T/g1.out" 2>&1 && grep -qF "Gmail signs in with a client of your own" "$T/g1.out" && grep -qF "harness secret add google-client" "$T/g1.out" && grep -qF "harness connect gmail --client-id ID" "$T/g1.out" && grep -qF "Nothing was written to mcp.ini." "$T/g1.out" && cmp -s "$HARNESS_HOME/mcp.ini" "$T/mcp.before"'
 check "connect refuses a client of yours for a service that registers harness" '! "$H" connect notion --client-id c1 2>"$T/err" && grep -qF "notion registers harness by itself" "$T/err" && cmp -s "$HARNESS_HOME/mcp.ini" "$T/mcp.before"'
@@ -814,7 +854,7 @@ fi
 
 # a home butler: init asks (here --butler says yes) and turns quiet hours on
 BH="$T/butler"
-check "init --butler turns quiet hours on and names /setup" 'HARNESS_HOME="$BH" "$H" init --butler >"$T/binit.out" 2>&1 && grep -qE "^quiet = 22:00-07:00 " "$BH/config.ini" && grep -qF "In the chat: /setup home" "$T/binit.out" && grep -qF "harness secret add ha " "$T/binit.out" && grep -qF "personality: alfie" "$BH/persona.md"'
+check "init --butler turns quiet hours on and names /setup" 'HARNESS_HOME="$BH" "$H" init --butler >"$T/binit.out" 2>&1 && grep -qE "^quiet = 22:00-07:00 " "$BH/config.ini" && grep -qF "In the chat: /setup home" "$T/binit.out" && grep -qF "harness secret add ha " "$T/binit.out" && grep -qF "personality: alfie" "$BH/persona.md" && grep -qF "name: errands" "$BH/skills/errands/SKILL.md"'
 
 # the butler, set up in chat against homemcp-sim and carcloud-sim: /setup
 # home through homemcp discover, every routine turned on and run against
@@ -843,7 +883,7 @@ if [ -n "$HM" ] && [ -x "$HM/homemcp" ] && [ -x "$HM/homemcp-sim" ] && [ -n "$CC
 	CPORT=$(sed -n 's/.*127[.]0[.]0[.]1:\([0-9]*\).*/\1/p' "$T/ccsim.out")
 	# its clock 03:00 and quiet hours 05:00-06:00: no routine's time
 	# comes while this runs (goodnight 04:45, the car 03:30, the morning
-	# 06:00), and nothing a trigger starts is held
+	# 06:00), and nothing a trigger starts goes without a sound
 	hh=$(date -u +%H)
 	mm=$(date -u +%M)
 	now_min=$((${hh#0} * 60 + ${mm#0}))
@@ -893,7 +933,7 @@ EOF
 		press later
 		[ "$r" = topics ] || wait_asked_long $((n0 + 1))
 	done
-	check "every routine the home has what for is on" 'wait_for "$OUT" "That'"'"'s all the routines: 9 on." 30 && ! grep -q "^evening" "$BH/config.ini" && [ ! -e "$BH/agents/butler.md" ] && [ -f "$BH/workflows/leak.wf" ] && grep -qF "[doorbell-front_door_bell]" "$BH/triggers.ini" && grep -qF "[away-back_door]" "$BH/triggers.ini" && grep -qF "[harness:away]" "$BH/rules" && grep -qF "fallback 5m" "$BH/workflows/leak.wf" && grep -qF "[leak-sink_leak]" "$BH/triggers.ini" && grep -qF "[smoke-kitchen_smoke_alarm]" "$BH/triggers.ini" && grep -qF "speakers = all" "$BH/triggers.ini" && grep -qF "[door-back_door]" "$BH/triggers.ini" && grep -qF "[workflow:arriving/heat]" "$BH/rules"'
+	check "every routine the home has what for is on" 'wait_for "$OUT" "That'"'"'s all the routines: 9 on." 30 && [ ! -e "$BH/workflows/evening.wf" ] && [ ! -e "$BH/agents/butler.md" ] && [ -f "$BH/workflows/leak.wf" ] && grep -qF "[doorbell-front_door_bell]" "$BH/triggers.ini" && grep -qF "[away-back_door]" "$BH/triggers.ini" && grep -qF "[harness:away]" "$BH/rules" && grep -qF "fallback 5m" "$BH/workflows/leak.wf" && grep -qF "[leak-sink_leak]" "$BH/triggers.ini" && grep -qF "[smoke-kitchen_smoke_alarm]" "$BH/triggers.ini" && grep -qF "speakers = all" "$BH/triggers.ini" && grep -qF "[door-back_door]" "$BH/triggers.ini" && grep -qF "[workflow:arriving/heat]" "$BH/rules"'
 	# the triggers' first polls only mark what is there
 	for tr in leak-sink_leak smoke-kitchen_smoke_alarm door-back_door everyone-left first-home doorbell-front_door_bell doorbell-away-front_door_bell away-back_door away-hall_motion; do
 		wait_for "$BH/state/triggers/$tr/state" "\"polled\":true" 20
@@ -1015,7 +1055,7 @@ EOF
 	say "/setup calendar http://127.0.0.1:$CALPORT/ owner"
 	check "/setup calendar finds the calendars through calmcp discover and shows the file first" 'wait_for "$OUT" "calendar.ini, as Looks right writes it:" 20 && wait_asked_long $((n0 + 1)) && last_question | grep -qF "I found 3 calendars: Personal, Work and Birthdays. Times in Europe/Warsaw." && [ ! -e "$CH/calendar.ini" ]'
 	press yes
-	check "Looks right connects it, its changes asked every time" 'wait_for "$OUT" "The calendar is connected." 30 && grep -qF "money = cal_create, cal_move, cal_cancel, cal_reply" "$CH/mcp.ini" && grep -qF "secret = CALDAV_PASSWORD:caldav" "$CH/mcp.ini" && grep -qxF "change = yes" "$CH/calendar.ini"'
+	check "Looks right connects it, a reply to an invitation asked every time" 'wait_for "$OUT" "The calendar is connected." 30 && grep -qF "money = cal_reply" "$CH/mcp.ini" && grep -qF "secret = CALDAV_PASSWORD:caldav" "$CH/mcp.ini" && grep -qxF "change = yes" "$CH/calendar.ini"'
 	reply "$(call_reply tu_cal1 calendar__cal_move '{"id":"personal/dentist-1@calmcp-sim","title":"Dentist","from":"2026-11-23 10:30","to":"2026-11-27"}')"
 	reply "$(text_reply 'The dentist is on Friday at 10:30.')"
 	n0=$(asked)
@@ -1033,9 +1073,8 @@ else
 	echo "# calmcp isn't built next to harness (or CALMCP_BIN): the calendar's setup and an asked change are skipped"
 fi
 
-# errands: a member adds to the shopping list, an order proposed in full and
-# bought on the owner's tap (harness-fake's shop), a parcel named in a
-# message, upkeep and "serviced today"
+# errands: a member adds to the shopping list, a parcel named in a message,
+# upkeep and "serviced today"
 EH="$T/errands"
 HARNESS_HOME="$EH" "$H" init >/dev/null 2>&1
 cat >"$EH/config.ini" <<EOF
@@ -1047,10 +1086,6 @@ url = $URL
 api = $URL
 EOF
 chmod 600 "$EH/config.ini"
-printf '[frisco]\ncommand = "%s" --mcp --shop\nmoney = shop_order\namount = shop_order:total\n' "$F" >"$EH/mcp.ini"
-# the stand-in for callmcp and smsmcp with guests = ask: call_guest and sms_guest,
-# which mcp.ini does not list under money =
-printf '\n[trades]\ncommand = "%s" --mcp --trades guests\n' "$F" >>"$EH/mcp.ini"
 HARNESS_HOME="$EH" "$H" run >"$T/erun.out" 2>&1 &
 RPID=$!
 wait_for "$T/erun.out" "running on" 15
@@ -1064,31 +1099,24 @@ wait_for "$OUT" "Code for ola: " 10
 MCODE=$(grep -o 'Code for ola: [A-Z0-9]*' "$OUT" | tail -n 1 | sed 's/.*: //')
 member "/join $MCODE"
 wait_for "$OUT" "ola joined" 10
+reply "$(call_reply tu_l1 household '{"action":"list_add","items":["milk","eggs"]}')"
+reply "$(text_reply 'Milk and eggs are on the list.')"
 member "add milk, eggs"
-check "a member adds to the shopping list by message" 'wait_for "$OUT" "Added milk and eggs to shopping (2 items)." 10'
-say "/setup reorder frisco at 3 items"
-check "/setup reorder takes the shop's quote and money tools" 'wait_for "$OUT" "Reorders from Frisco are on: when shopping reaches 3 items" 10'
-n0=$(asked)
-member "we're out of coffee"
-check "the list at its size: the whole order proposed to the owner" 'wait_asked_long $((n0 + 1)) && last_question | grep -qF "Order from Frisco: 15.00 PLN, delivery Sat 28 Nov" && last_question | grep -qF "\\n- coffee: coffee (Shop" && [ ! -e "$EH/state/mcp/frisco/orders.jsonl" ]'
-press order
-check "the owner's tap orders it, once, and the list empties" 'wait_for "$OUT" "Ordered from Frisco: 3 items, 15.00 PLN; off shopping." 20 && grep -qF "\"items\":[\"milk\",\"eggs\",\"coffee\"]" "$EH/state/mcp/frisco/orders.jsonl" && [ "$(wc -l <"$EH/state/mcp/frisco/orders.jsonl" | tr -d " ")" = 1 ]'
+check "a member's message adds to the shopping list through the household tool" 'wait_for "$OUT" "Milk and eggs are on the list." 10 && result $mn tu_l1 "Added milk and eggs to shopping (2 items)."'
+reply "$(call_reply tu_p1 household '{"action":"parcel_track","text":"DPD 1000123456789U"}')"
+reply "$(text_reply 'I am tracking it.')"
 say "track my DPD parcel 1000123456789U"
-check "a parcel named in a message is tracked" 'wait_for "$OUT" "Tracking your DPD parcel 1000123456789U" 10 && grep -qF "\"number\":\"1000123456789U\",\"carrier\":\"dpd\"" "$EH/state/deliveries"'
-# a whole errand: stated once, kept on disk, cancelled by the owner
-say "/errand new find a plumber for the tap; max 300 PLN"
-check "/errand new keeps the errand with its limits" 'wait_for "$OUT" "Errand 1 started: find a plumber for the tap. Limits: at most 300 PLN." 10 && grep -qF "\"state\":\"finding\"" "$EH/state/errand-records/1"'
-check "an errand says that a number in no contact file is a guest, asked every time, when the servers list the guest tools" 'wait_for "$OUT" "A number that is in no contact file can be rung or texted as a guest (call_guest, sms_guest): you are asked every time, with the number." 10'
+check "a parcel named in a message is tracked through the household tool" 'wait_for "$OUT" "I am tracking it." 10 && result $mn tu_p1 "Tracking your DPD parcel 1000123456789U" && grep -qF "\"number\":\"1000123456789U\",\"carrier\":\"dpd\"" "$EH/state/deliveries"'
+# whole errands are a skill now: /errands says so and writes skills/errands/ once
+say "/errands"
+check "/errands says whole errands are a skill now and writes the errands skill" 'wait_for "$OUT" "Whole errands are no longer built in. Ask me in plain words: the errands skill finds, compares and books" 10 && grep -qF "name: errands" "$EH/skills/errands/SKILL.md" && [ ! -e "$EH/state/errand-records" ]'
 check "the stand-in lists the guest tools with the asked mark only when started with guests" 'printf "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n" | "$F" --mcp --trades guests | grep -q "\"name\":\"call_guest\".*requiresUserInteraction\":true.*\"name\":\"sms_guest\".*requiresUserInteraction\":true" && ! printf "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n" | "$F" --mcp --trades | grep -q "guest"'
-say "/errand 1 cancel"
-check "/errand N cancel ends it on disk" 'wait_for "$OUT" "Errand 1 cancelled: nothing more is contacted for it" 10 && grep -qF "\"state\":\"cancelled\"" "$EH/state/errand-records/1"'
-# what was learned from the owner's answers: nothing yet, and what it is
-say "/learned"
-check "/learned lists what was learned and says it is counting" 'wait_for "$OUT" "Nothing learned yet." 10 && wait_for "$OUT" "counting of your own answers by fixed rules, not a trained model" 10'
 say "/upkeep add Boiler service every year"
 wait_for "$OUT" "Kept: Boiler service: yearly" 10
+reply "$(call_reply tu_u1 household '{"action":"upkeep_done","text":"Boiler service"}')"
+reply "$(text_reply 'Noted the service.')"
 say "the boiler was serviced today"
-check "upkeep: \"serviced today\" in chat counts it done" 'wait_for "$OUT" "Boiler service done today; next due " 10'
+check "upkeep: \"serviced today\" in chat counts it done through the household tool" 'wait_for "$OUT" "Noted the service." 10 && result $mn tu_u1 "Boiler service done today; next due "'
 kill "$RPID" 2>/dev/null
 wait "$RPID" 2>/dev/null
 RPID=""
@@ -1217,6 +1245,8 @@ utc_offset = +00:00
 port = $APORT
 EOF
 chmod 600 "$AH/config.ini"
+# (the command below is asked on this machine; in the sandbox it would run)
+printf '[default]\nenv = host\n' >"$AH/environments.ini"
 printf 'og-smoke-key-123\n' | HARNESS_HOME="$AH" HARNESS_STORE="$AS" "$H" secret add omnigate --stdin 2>/dev/null
 printf '[check]\nevery = 5m\ndo = Check the price.\n' >"$AH/tasks.ini"
 tg_before=$(wc -l <"$OUT")
@@ -1262,7 +1292,7 @@ wait "$RPID" 2>/dev/null
 RPID=""
 printf '[apps]\non = off\n' >>"$AH/config.ini"
 check "with no bot token and no desk server, run fails with one line naming what to turn on" '! HARNESS_HOME="$AH" HARNESS_STORE="$AS" "$H" run >"$T/arun2.out" 2>&1 && grep -qF "server is off: turn on [apps] on in config.ini, or run: harness secret add telegram" "$T/arun2.out"'
-check "config set writes one setting in place, config get reads the value in use" 'HARNESS_HOME="$AH" "$H" config set chat.utc_offset +02:00 >/dev/null && HARNESS_HOME="$AH" "$H" config get chat.utc_offset | grep -qxF "+02:00" && grep -qxF "utc_offset = +02:00" "$AH/config.ini" && HARNESS_HOME="$AH" "$H" config get model.max_tokens | grep -qxF 4096'
+check "config set writes one setting in place, config get reads the value in use" 'HARNESS_HOME="$AH" "$H" config set chat.utc_offset +02:00 >/dev/null && HARNESS_HOME="$AH" "$H" config get chat.utc_offset | grep -qxF "+02:00" && grep -qxF "utc_offset = +02:00" "$AH/config.ini" && HARNESS_HOME="$AH" "$H" config get model.max_tokens | grep -qxF 32000'
 cp "$AH/config.ini" "$T/aconfig.before"
 check "a value that doesn't read is refused: non-zero, one line on stderr, the file untouched" '! HARNESS_HOME="$AH" "$H" config set chat.utc_offset 5 >/dev/null 2>"$T/acfg.err" && [ "$(wc -l <"$T/acfg.err" | tr -d " ")" = 1 ] && grep -qF "Not changed: config.ini line" "$T/acfg.err" && cmp -s "$T/aconfig.before" "$AH/config.ini"'
 check "a provider of one's own goes in with its api and url in one call" 'HARNESS_HOME="$AH" "$H" config set provider other.api openai "provider other.url" "$URL/v1" model.provider other >/dev/null && HARNESS_HOME="$AH" "$H" config get provider other.url | grep -qxF "$URL/v1" && HARNESS_HOME="$AH" "$H" config get model.provider | grep -qxF other'
@@ -1292,13 +1322,16 @@ printf 'Prefers metric units.\n\302\247\nThe key is sk-smoke-hermes-0001.\n' >"$
 printf '{"jobs":[{"id":"j1","name":"Morning","prompt":"Say good morning ; then the weather","schedule":{"kind":"cron","expr":"0 7 * * *"},"deliver":"origin"}]}\n' >"$HM/cron/jobs.json"
 check "import hermes --dry-run prints the plan and writes nothing" 'HARNESS_HOME="$HH" "$H" import hermes --from "$HM" --dry-run >"$T/imp-dry.out" 2>&1 && grep -qF "Will import" "$T/imp-dry.out" && grep -qF "Needs you" "$T/imp-dry.out" && grep -qF "Not imported" "$T/imp-dry.out" && [ ! -e "$HH/mcp.ini" ]'
 check "import hermes without a terminal or --yes exits 2" 'HARNESS_HOME="$HH" "$H" import hermes --from "$HM" </dev/null >"$T/imp-2.out" 2>&1; [ $? = 2 ] && grep -qF "add --yes" "$T/imp-2.out" && [ ! -e "$HH/mcp.ini" ]'
-check "import hermes --yes writes what maps, no key copied, harness reads it" 'HARNESS_HOME="$HH" "$H" import hermes --from "$HM" --yes >"$T/imp.out" 2>&1 && grep -qF "secret = NOTES_TOKEN:openrouter_api_key" "$HH/mcp.ini" && grep -qF "deny shell *rm -rf /*" "$HH/rules" && grep -qF "do_file = morning.md" "$HH/tasks.ini" && grep -rqF "Prefers metric units." "$HH/memory" && ! grep -rqF "sk-smoke-hermes-0001" "$HH" && ! grep -qF "sk-smoke-hermes-0001" "$T/imp.out" && HARNESS_HOME="$HH" "$H" memory list >"$T/imp-mem.out" 2>&1 && grep -qF "Prefers metric units." "$T/imp-mem.out"'
+check "import hermes --yes writes what maps, the rest a checklist, no key copied, harness reads it" 'HARNESS_HOME="$HH" "$H" import hermes --from "$HM" --yes >"$T/imp.out" 2>&1 && grep -qF "secret = NOTES_TOKEN:openrouter_api_key" "$HH/mcp.ini" && grep -qF -- "- 1 scheduled job (cron/jobs.json): not imported" "$T/imp.out" && grep -qF -- "- 1 deny pattern (approvals.deny): not imported" "$T/imp.out" && ! grep -qF "from Hermes" "$HH/rules" "$HH/triggers.ini" "$HH/config.ini" && grep -rqF "Prefers metric units." "$HH/memory" && ! grep -rqF "sk-smoke-hermes-0001" "$HH" && ! grep -qF "sk-smoke-hermes-0001" "$T/imp.out" && HARNESS_HOME="$HH" "$H" memory list >"$T/imp-mem.out" 2>&1 && grep -qF "Prefers metric units." "$T/imp-mem.out"'
 mkdir -p "$S/repos/acme/skills/skills/hello"
 printf -- '---\nname: hello\ndescription: Say hello.\n---\nSay hello.\n' >"$S/repos/acme/skills/skills/hello/SKILL.md"
 printf 'abcdefabcdefabcdefabcdefabcdefabcdefabcd\n' >"$S/repos/acme/skills.commit"
 check "skill add OWNER/REPO/PATH installs it from GitHub's archive, pinned" 'HARNESS_HOME="$HH" HARNESS_CODELOAD_URL="$URL/codeload" "$H" skill add acme/skills/skills/hello --yes >"$T/skill.out" 2>&1 && [ -f "$HH/skills/hello/SKILL.md" ] && grep -qF "acme/skills/skills/hello" "$HH/skills/.sources" && grep -qF "abcdefabcdefabcdefabcdefabcdefabcdefabcd" "$HH/skills/.sources"'
 check "skill list names each skill's source" 'HARNESS_HOME="$HH" "$H" skill list >"$T/skills.out" 2>&1 && grep -qF "hello  acme/skills/skills/hello, commit abcdefabcdef" "$T/skills.out"'
 check "skill rm removes the folder and its line" 'HARNESS_HOME="$HH" "$H" skill rm hello >/dev/null 2>&1 && [ ! -e "$HH/skills/hello" ] && ! grep -qF "acme/skills" "$HH/skills/.sources"'
+# the errands skill harness ships, added from a checkout's folder
+ESK=$(cd "$(dirname "$0")/../examples/butler/skills/errands" && { pwd -W 2>/dev/null || pwd; })
+check "skill add installs the shipped errands skill from the checkout" 'HARNESS_HOME="$HH" "$H" skill add "$ESK" --yes >"$T/skill-e.out" 2>&1 && grep -qF "name: errands" "$HH/skills/errands/SKILL.md"'
 # the prompt-injection demo, in check mode: what it shows is what CI checks
 sh "$(dirname "$0")/injection-demo.sh" --check "$H" "$F" >"$T/demo.tap" 2>&1
 demo_n=0

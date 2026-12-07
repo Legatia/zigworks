@@ -1,4 +1,4 @@
-//! tasks.ini's `do_file = NAME.md`: a task's instructions in a file of
+//! A schedule's `do_file = NAME.md` (triggers.ini): its instructions in a file of
 //! their own, `tasks/NAME.md`, read whole (an imported Hermes prompt that
 //! one `do =` line would cut: ` ;`, ` #`, several lines). The `tasks/`
 //! folder decides what runs unattended, so it is guarded like
@@ -23,21 +23,21 @@ pub fn resolve(io: Io, a: std.mem.Allocator, dir: []const u8, tasks: []config.Ta
         if (!checked and guarded) {
             checked = true;
             const st = Io.Dir.cwd().statFile(io, dir, .{}) catch |e| switch (e) {
-                error.FileNotFound => return try std.fmt.allocPrint(a, "tasks.ini: task {s} names tasks/{s}, which can't be read (there is no tasks folder)", .{ tk.name, tk.do_file }),
+                error.FileNotFound => return try std.fmt.allocPrint(a, "triggers.ini: schedule {s} names tasks/{s}, which can't be read (there is no tasks folder)", .{ tk.name, tk.do_file }),
                 else => return try std.fmt.allocPrint(a, "tasks can't be read ({s})", .{@errorName(e)}),
             };
-            if (st.permissions.toMode() & 0o022 != 0) return "tasks can be changed by other users; run chmod go-w on it (it decides what runs)";
+            if (st.permissions.toMode() & 0o002 != 0) return "tasks can be changed by other users; run chmod go-w on it (it decides what runs)";
         }
         const path = try std.fs.path.join(a, &.{ dir, tk.do_file });
         if (guarded) {
             const st = Io.Dir.cwd().statFile(io, path, .{}) catch |e|
-                return try std.fmt.allocPrint(a, "tasks.ini: task {s} names tasks/{s}, which can't be read ({s})", .{ tk.name, tk.do_file, @errorName(e) });
-            if (st.permissions.toMode() & 0o022 != 0) return try std.fmt.allocPrint(a, "tasks/{s} can be changed by other users; run chmod 600 on it", .{tk.do_file});
+                return try std.fmt.allocPrint(a, "triggers.ini: schedule {s} names tasks/{s}, which can't be read ({s})", .{ tk.name, tk.do_file, @errorName(e) });
+            if (st.permissions.toMode() & 0o002 != 0) return try std.fmt.allocPrint(a, "tasks/{s} can be changed by other users; run chmod 600 on it", .{tk.do_file});
         }
         const text = Io.Dir.cwd().readFileAlloc(io, path, a, .limited(max_file + 1)) catch |e| switch (e) {
             error.StreamTooLong => return try std.fmt.allocPrint(a, "tasks/{s} is over 64 KB", .{tk.do_file}),
             error.OutOfMemory => return error.OutOfMemory,
-            else => return try std.fmt.allocPrint(a, "tasks.ini: task {s} names tasks/{s}, which can't be read ({s})", .{ tk.name, tk.do_file, @errorName(e) }),
+            else => return try std.fmt.allocPrint(a, "triggers.ini: schedule {s} names tasks/{s}, which can't be read ({s})", .{ tk.name, tk.do_file, @errorName(e) }),
         };
         if (std.mem.trim(u8, text, " \t\r\n").len == 0) return try std.fmt.allocPrint(a, "tasks/{s} is empty: task {s} has nothing to do", .{ tk.do_file, tk.name });
         tk.do = text;
@@ -79,7 +79,7 @@ test "a_missing_do_file_is_a_settings_problem" {
     const dir = try fixture(&tmp, a);
     var tasks = [_]config.Task{.{ .name = "brief", .do_file = "brief.md" }};
     const why = (try resolve(t.io, a, dir, &tasks)).?;
-    try t.expect(std.mem.indexOf(u8, why, "tasks.ini: task brief names tasks/brief.md, which can't be read") != null);
+    try t.expect(std.mem.indexOf(u8, why, "triggers.ini: schedule brief names tasks/brief.md, which can't be read") != null);
     // an empty one says nothing to do
     try tmp.dir.writeFile(t.io, .{ .sub_path = "tasks/brief.md", .data = " \n" });
     try t.expect(std.mem.indexOf(u8, (try resolve(t.io, a, dir, &tasks)).?, "tasks/brief.md is empty") != null);

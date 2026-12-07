@@ -5,8 +5,9 @@ Ten routines for a home run by Home Assistant (through
 [carcloud](../../../carcloud/)); one to warm a car that can (a Tesla
 through carcloud, with a calendar); four more for your mail (through
 [mailmcp](../../../mailmcp/), once `/setup mail mine` is on; the last two
-with a calendar, through [calmcp](../../../calmcp/)); and Trips, with a
-calendar or your mailbox. Each is a workflow
+with a calendar, through [calmcp](../../../calmcp/)); Trips, with a
+calendar or your mailbox; and the evening message, offered after them.
+Each is a workflow
 (`workflows/NAME.wf`), the section of `triggers.ini` that starts it, and
 sometimes a few lines of `rules`. harness carries these files inside its
 binary: after `/setup home` in chat, it offers them one at a time, fills in
@@ -18,7 +19,7 @@ your devices and times, shows each file, and writes it only when you tap
 | Goodnight | you write (or say) "goodnight"; or at a set time, 15 minutes before quiet hours | the lights off, the heating to 18 °C (an agent step: it reads the home and switches only lights and the heating), then one tap before the door is locked: "The front door is unlocked." [Lock it] [Leave it] |
 | Leaving | the last of you went out (`home://presence`: `everyone_left`) | one tap before locking, then what is still open or on and one tap before the heating goes down to 17 °C |
 | Arriving | the first of you is back (`first_home`) | the heating back to 21 °C, and a line saying so |
-| Morning summary | as quiet hours end (07:00 by default) | the car, today's calendar, the weather and the house in a few lines, right after the digest of the night |
+| Morning summary | as quiet hours end (07:00 by default) | the car, today's calendar, the weather and the house in a few lines |
 | Leak | a leak sensor reads water (`home://device/NAME`) | urgent, through quiet hours: "Water leak: Sink leak, Kitchen." [Close the water main] [Ignore]; with `fallback 5m` (setup offers it when the valve closes), harness closes it when nobody is on it in 5 minutes |
 | Smoke alarm | a smoke or CO alarm reads `ALARM` | urgent, through quiet hours: "Smoke alarm: Kitchen smoke alarm, Kitchen.", said on every speaker (`speakers = all`); nothing to close, nothing acted on |
 | Doors left open | a door or window sensor reads open | 10 minutes later, if it still is: "Back door has been open for 10 minutes." |
@@ -31,6 +32,8 @@ your devices and times, shows each file, and writes it only when you tap
 | Flights | a travel mail pushed by mailmcp (`mail://mine/new`) | an agent step reads it; a flight's time offered for the calendar with calmcp's `cal_create` (`title`, `start`, `end`, `place`), asked every time |
 | Invitations | an invitation mail pushed by mailmcp | the same, for the event it invites you to |
 | Trips | harness itself (`harness:trips`), the evening before a trip | when to leave, the weather there (an agent step with search, when it is set) and what to pack; trips themselves (`state/trips/`, /trips, check-in, the airport's leave-by) are harness's own |
+| Evening | at 21:00, or 30 minutes before quiet hours that start earlier (`[evening-at]`, `late = 2h`; `/evening HH:MM` writes it at another time) | one message about tomorrow, a line each only when it has something: the first event and when to leave (the calendar), the weather (search and a town), the car, bills due tomorrow (your mailbox); an agent step with only those reads, nothing when none has something; with nothing to read yet, no model call (`/setup car`, `/setup calendar`, `/setup mail mine` or a town write it again with what they connect) |
+| Commute | on weekday mornings at a set time (`[commute-check]`); added by hand, `/setup` doesn't offer it yet | planmcp's `commute_check` reads your usual connection (no model call); a line only when it is late, cancelled or not running, with the next way to go, or when the check failed |
 
 ## What they never do
 
@@ -67,26 +70,49 @@ your devices and times, shows each file, and writes it only when you tap
   `<valve>`, `<night temp>`, `<goodnight at>` and the like are filled from
   your home file and quiet hours; `#if lock` … `#end` blocks stay or go with
   what your home has.
+- `workflows/medicine.wf`: no routine of setup's. `/med add NAME at
+  08:00, 20:00` fills it in for each medication as `workflows/med-N.wf`
+  (the name only in its first line and its reminder's text) and writes a
+  `[med-N-HHMM]` schedule per time into `triggers.ini`
+  ([Health, habits and the evening](../../docs/butler.md#health-habits-and-the-evening)).
 - `triggers.ini`: a section per routine; `[leak-<leak>]`, `[smoke-<smoke>]`
   and `[door-<door>]` are written once for each leak sensor, smoke alarm,
   door and window.
 - `rules`: what `/setup home` and `/setup car` add (reading needs no
   question; your own requests switch what home.ini and car.ini allow, and
-  nothing else: those files are what bound the allow lines), and what three
+  nothing else: those files are what bound the allow lines), and what four
   routines need (goodnight's agent step may use `home_set`; arriving's one
   exact call; the morning summary may read the calendar with calmcp's
-  `cal_agenda`, never change it), and what `/setup calendar` adds (its
-  reads need no question).
+  `cal_agenda`, never change it; the evening message, with your mailbox
+  on, lists only your bills due tomorrow), and what `/setup calendar` adds
+  (its reads need no question).
   None of them pairs an `ask` or `deny` for part of a tool with an `allow`
   for all of it: the gate matches a call's JSON as written, so another key
-  order or a space would slip past the narrower line. To keep a device or a
+  order or a space would slip past the narrower line. The evening's lines
+  go the other way: one exact call allowed, an `ask` for the rest of the
+  tool (a call written another way is asked, never let through), and the
+  butler's own mailbox denied. To keep a device or a
   command asked, leave it out of home.ini's or car.ini's `allow`, or mark it
   `guarded = yes` (`/setup home ask NAME`).
 - `mcp.ini`: the `[home]`, `[car]` and `[calendar]` sections `/setup home`,
   `/setup car` and `/setup calendar` write. `home_guarded` and calmcp's
   changes (`cal_create`, `cal_move`, `cal_cancel`, `cal_reply`) are money
   tools: asked every time, never given to helpers, never run unattended.
+- `skills/errands/SKILL.md`: the errands skill. `harness init --butler`
+  and `/errands` write it to your data folder's `skills/errands/` when
+  there is none, never over one you changed; `harness skill add` with this
+  folder installs it too
+  ([The errands skill](../../docs/errands.md#the-errands-skill)).
 - `files.zig`: how harness carries them (built in).
+- The commute's files are for [planmcp](../../../planmcp/README.md) and
+  are added by hand: `workflows/commute.wf`, the `[commute-check]`
+  section of `triggers.ini`, the commute's group of `rules` and the
+  `[plan]` section of `mcp.ini`. Add the trigger before the workflow
+  (the workflow is checked against it). Fill in `<commute from>` and
+  `<commute to>` (stop names, or stop ids from planmcp's `find_place`),
+  `<commute depart>` (07:42), `<commute line>` (SKA1, or empty for any
+  line), `<commute at>` (07:10; in quiet hours its line comes without a
+  sound) and `<planmcp>`, then send /reload.
 
 ## By hand
 

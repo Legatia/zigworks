@@ -54,7 +54,7 @@ pub const reserved = [_][]const u8{ "inbox", "log", "files", "api", "home", "rev
 
 /// The tools an app may list in `acts`: never money, the browser, logins,
 /// helpers, memory writes, skills, questions of its own or setup calls.
-const tool_acts = [_][]const u8{ "shell", "read_file", "write_file", "fetch", "browse", "search", "recall", "snapshot", "send" };
+const tool_acts = [_][]const u8{ "shell", "read_file", "write_file", "edit_file", "fetch", "browse", "search", "recall", "snapshot", "send" };
 
 /// What an app's files may be.
 pub const extensions = [_][]const u8{ "html", "js", "mjs", "css", "json", "svg", "png", "jpg", "gif", "webp", "ico", "woff2", "txt", "md" };
@@ -90,7 +90,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.BadAppVersion => "version = a whole number from 1 (harness writes it)",
         error.BadAppReads => "reads = any of memory, inbox, log and files, comma-separated",
         error.BadAppFiles => "files = workspace paths as file rules write them (work/*), comma-separated, no .. or absolute path",
-        error.BadAppActs => "acts = tools (shell, read_file, write_file, fetch, browse, search, recall, snapshot, send), SERVER/TOOL for an MCP tool, or run:DEFINITION; never money, web, logins, delegate, remember, skills or setup calls",
+        error.BadAppActs => "acts = tools (shell, read_file, write_file, edit_file, fetch, browse, search, recall, snapshot, send), SERVER/TOOL for an MCP tool, or run:DEFINITION; never money, web, logins, delegate, remember, skills or setup calls",
         error.BadAppTo => "to = a conversation's name (a-z, 0-9, - and _)",
         error.AppHostsRefused => "an app reaches no other host: copy a library into the app instead of naming its host",
         else => null,

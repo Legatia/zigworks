@@ -1,0 +1,3 @@
+#status 429
+#content-type text/html
+<!DOCTYPE html><html><head><title>Bandwidth limit exceeded</title></head><body><h1>Bandwidth limit exceeded</h1><p>You have been temporarily blocked because you have exceeded the allowed rate of routing requests. ...</p><ul><li> One request per second max. </li><li> For table and trip requests, each table <em>entry</em> equals one request. Adjust rate accordingly.</li><li> No scraping, no heavy usage </li></ul> ...</body></html>

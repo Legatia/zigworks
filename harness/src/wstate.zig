@@ -42,6 +42,10 @@ pub const Wait = struct {
     /// An `approval`'s question, its SHA-256: the owner's answer goes to
     /// that question alone when the call is decided again.
     ask: []const u8 = "",
+    /// A `remind`'s showings after the first, and the members told so far
+    /// (its `tell` steps), each counted before it is sent.
+    again: u32 = 0,
+    told: u32 = 0,
 };
 
 /// The owner's answer to one question of a step's call: the question's
@@ -163,6 +167,8 @@ pub fn stateJson(a: Allocator, s: State) ![]const u8 {
     try out.appendSlice(a, if (s.wait.event.len > 0) s.wait.event else "null");
     try out.appendSlice(a, ",\"ask\":");
     try util.jsonString(&out, a, s.wait.ask);
+    if (s.wait.again > 0) try out.print(a, ",\"again\":{d}", .{s.wait.again});
+    if (s.wait.told > 0) try out.print(a, ",\"told\":{d}", .{s.wait.told});
     try out.appendSlice(a, "},\"call\":");
     try util.jsonString(&out, a, s.call);
     try out.appendSlice(a, ",\"answers\":[");
@@ -212,6 +218,8 @@ pub fn parseState(a: Allocator, text: []const u8) ?State {
         s.wait.got = jv.boolean(jv.get(w, "got")) orelse false;
         if (jv.get(w, "event")) |e| s.wait.event = std.json.Stringify.valueAlloc(a, e, .{}) catch return null;
         s.wait.ask = jv.str(jv.get(w, "ask")) orelse "";
+        s.wait.again = count(jv.get(w, "again"), 0);
+        s.wait.told = count(jv.get(w, "told"), 0);
     }
     s.call = jv.str(jv.get(v, "call")) orelse "";
     if (jv.get(v, "answers")) |arr| if (arr == .array) {
@@ -601,4 +609,24 @@ test "a_state_read_back_is_kept_in_bounds" {
     try t.expectEqual(0, st.ended);
     try t.expectEqual(0, st.wait.until);
     try t.expectEqual(0, st.wait.since);
+}
+
+test "a_reminders_again_and_told_round_trip_and_old_state_loads" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const s: State = .{ .name = "tablets", .n = 3, .status = .waiting, .step = "take", .wait = .{ .kind = .item, .item = 7, .phase = "remind", .since = 1_700_000_000, .until = 1_700_001_800, .again = 1, .told = 2 } };
+    const text = try stateJson(a, s);
+    try t.expect(std.mem.indexOf(u8, text, ",\"again\":1,\"told\":2}") != null);
+    try t.expectEqualDeep(s, parseState(a, text).?);
+    // none yet: not written, so a file of before reads the same
+    const none = try stateJson(a, .{ .name = "tablets", .n = 3, .wait = .{ .kind = .item, .item = 7, .phase = "remind" } });
+    try t.expect(std.mem.indexOf(u8, none, "again") == null and std.mem.indexOf(u8, none, "told") == null);
+    // a state file of before: no again, no told
+    const old = parseState(a, "{\"v\":1,\"name\":\"ask\",\"n\":1,\"status\":\"waiting\",\"step\":\"ok\",\"try\":1,\"steps\":1,\"under_way\":false,\"wait\":{\"kind\":\"item\",\"until\":0,\"item\":4,\"phase\":\"approve\",\"trigger\":\"\",\"since\":5,\"got\":false,\"event\":null,\"ask\":\"\"},\"call\":\"Go?\",\"answers\":[],\"by\":\"owner\",\"agent\":\"\",\"input\":\"\",\"started\":5,\"updated\":5,\"ended\":0,\"ends\":0,\"why\":\"\",\"values\":{}}").?;
+    try t.expectEqual(4, old.wait.item);
+    try t.expectEqual(0, old.wait.again);
+    try t.expectEqual(0, old.wait.told);
+    // a hand-changed one reads in bounds
+    try t.expectEqual(0, parseState(a, "{\"name\":\"w\",\"n\":1,\"status\":\"waiting\",\"wait\":{\"kind\":\"item\",\"again\":-3}}").?.wait.again);
 }

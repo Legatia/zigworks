@@ -1,104 +1,28 @@
-//! Health (the household spec's §5): reminders, no advice. `/med add NAME
-//! at 08:00, 20:00` sets a medication's times; at each, a reminder with
-//! [Taken]; not taken 30 minutes later, once more; with `/med tell NAME
-//! MEMBER` (asked for per medication), that member is told an hour after
-//! the first, by the time alone. `state/meds` keeps the schedule and the
-//! reminders of today and yesterday (their minute, whether taken, the
-//! messages they went in), nothing else; the log never names a
-//! medication. Bedtime: the night after `[butler] bedtime`, and its one
-//! gentle line. Every line here is a fixed text: no advice. Pure but for
-//! `Store`'s file.
+//! Health (the household spec's §5): reminders, no advice. A medication
+//! reminder is a workflow: `/med add NAME at 08:00, 20:00` fills in
+//! examples/butler/workflows/medicine.wf as `workflows/med-N.wf` (N from 1
+//! to 20, never the medicine's name, so the log never names one) and a
+//! schedule per time in triggers.ini (`[med-N-0800]`, `late = 3h`). Its
+//! first line, the mark, says what /med wrote: `/meds` lists from it, and
+//! `/med add` again keeps its number and who is told. At each time the
+//! remind step shows "Time for NAME (08:00)." with [Taken], once more 30
+//! minutes on, ringing in quiet hours; the member asked for hears after an
+//! hour by a fixed line (the time, never the name); `private yes` keeps
+//! its text out of the log. `state/meds` of before is read once, by
+//! `readOld`, to move it. Bedtime: the night after `[butler] bedtime`, and
+//! its one gentle line. Every line here is a fixed text: no advice. Pure.
 const std = @import("std");
 const util = @import("util.zig");
 const config = @import("config.zig");
-const Io = std.Io;
+const butler = @import("butler.zig");
+const household = @import("household.zig");
+const shipped = @import("butler_files");
 const Allocator = std.mem.Allocator;
 
 pub const max_meds = 20;
 pub const max_times = 8;
 /// A medication's name, in bytes.
 pub const max_name = 40;
-/// Not taken this long after the reminder: once more.
-pub const again_s = 30 * 60;
-/// Not taken this long after it: the member asked for is told.
-pub const tell_s = 60 * 60;
-/// A reminder not sent this long after its minute (harness was down) is
-/// skipped.
-pub const late_s = 3 * 3600;
-
-/// A medication: its name as the owner wrote it, its minutes of the day
-/// (the owner's time), and the member told when one isn't taken ("": no one).
-pub const Med = struct {
-    name: []const u8,
-    times: []const u16,
-    tell: []const u8 = "",
-    /// When its times were set: a minute already past then is reminded
-    /// from the next day.
-    from: i64 = 0,
-};
-
-/// One reminder: medication `med` at minute `at` of the owner's day `day`.
-pub const Slot = struct {
-    med: []const u8,
-    day: i64,
-    at: u16,
-    /// In its button's data: a press from another message, or of a slot
-    /// gone, answers nothing.
-    token: []const u8,
-    /// When the reminder went (0: not yet).
-    reminded: i64 = 0,
-    /// The second reminder went.
-    again: bool = false,
-    /// The member told ("": none).
-    told: []const u8 = "",
-    taken: bool = false,
-    /// Where the reminders went: the chat, its topic, the first's and the
-    /// second's message (0: none).
-    chat: i64 = 0,
-    thread: i64 = 0,
-    msg: i64 = 0,
-    msg2: i64 = 0,
-};
-
-pub const Data = struct {
-    meds: []Med = &.{},
-    slots: []Slot = &.{},
-
-    pub fn find(d: Data, name: []const u8) ?usize {
-        for (d.meds, 0..) |m, i| if (std.ascii.eqlIgnoreCase(m.name, name)) return i;
-        return null;
-    }
-
-    pub fn slot(d: Data, med: []const u8, day: i64, at: u16) ?*Slot {
-        for (d.slots) |*s| if (s.day == day and s.at == at and std.ascii.eqlIgnoreCase(s.med, med)) return s;
-        return null;
-    }
-
-    pub fn byToken(d: Data, token: []const u8) ?*Slot {
-        for (d.slots) |*s| if (std.mem.eql(u8, s.token, token)) return s;
-        return null;
-    }
-
-    /// The slot one of whose reminders is message `msg` in `chat`.
-    pub fn byMessage(d: Data, chat: i64, msg: i64) ?*Slot {
-        if (msg == 0) return null;
-        for (d.slots) |*s| if (s.chat == chat and (s.msg == msg or s.msg2 == msg)) return s;
-        return null;
-    }
-
-    pub fn clone(d: Data, a: Allocator) !Data {
-        const meds = try a.alloc(Med, d.meds.len);
-        for (d.meds, meds) |m, *o| o.* = .{ .name = try a.dupe(u8, m.name), .times = try a.dupe(u16, m.times), .tell = try a.dupe(u8, m.tell), .from = m.from };
-        const slots = try a.alloc(Slot, d.slots.len);
-        for (d.slots, slots) |s, *o| {
-            o.* = s;
-            o.med = try a.dupe(u8, s.med);
-            o.token = try a.dupe(u8, s.token);
-            o.told = try a.dupe(u8, s.told);
-        }
-        return .{ .meds = meds, .slots = slots };
-    }
-};
 
 /// The owner's day number at `now_s`.
 pub fn dayOf(now_s: i64, offset: i32) i64 {
@@ -115,93 +39,10 @@ pub fn clock(buf: *[5]u8, at: u16) []const u8 {
     return std.fmt.bufPrint(buf, "{d:0>2}:{d:0>2}", .{ at / 60, at % 60 }) catch "--:--";
 }
 
-// ---- what is due ----
-
-pub const Kind = enum { remind, again, tell };
-
-pub const Due = struct { kind: Kind, med: []const u8, day: i64, at: u16, tell: []const u8 = "" };
-
-/// What is due at `now_s`: a reminder whose minute has come (within
-/// `late_s`), once more `again_s` after one not taken, and the member
-/// `tell_s` after it; for today's and yesterday's minutes (a reminder
-/// near midnight goes on past it).
-pub fn due(a: Allocator, d: Data, now_s: i64, offset: i32) ![]Due {
-    var out: std.ArrayList(Due) = .empty;
-    const today = dayOf(now_s, offset);
-    for (d.meds) |m| for (m.times) |at| {
-        var day = today - 1;
-        while (day <= today) : (day += 1) {
-            const start = slotTime(day, at, offset);
-            if (now_s < start or start < m.from) continue;
-            const s = d.slot(m.name, day, at) orelse {
-                if (now_s - start < late_s) try out.append(a, .{ .kind = .remind, .med = m.name, .day = day, .at = at });
-                continue;
-            };
-            if (s.taken or s.reminded == 0 or now_s - s.reminded >= late_s + tell_s) continue;
-            if (!s.again and now_s >= s.reminded + again_s) try out.append(a, .{ .kind = .again, .med = m.name, .day = day, .at = at });
-            if (m.tell.len > 0 and s.told.len == 0 and now_s >= s.reminded + tell_s) try out.append(a, .{ .kind = .tell, .med = m.name, .day = day, .at = at, .tell = m.tell });
-        }
-    };
-    return out.items;
-}
-
-/// `d` without the slots of days before yesterday, or of medications gone.
-pub fn pruned(a: Allocator, d: Data, today: i64) !Data {
-    var kept: std.ArrayList(Slot) = .empty;
-    for (d.slots) |s| {
-        if (s.day < today - 1 or d.find(s.med) == null) continue;
-        try kept.append(a, s);
-    }
-    return .{ .meds = d.meds, .slots = kept.items };
-}
-
-// ---- the words ----
-
-pub fn remindText(a: Allocator, name: []const u8, at: u16) ![]const u8 {
-    var b: [5]u8 = undefined;
-    return std.fmt.allocPrint(a, "Time for {s} ({s}).", .{ name, clock(&b, at) });
-}
-
-pub fn againText(a: Allocator, name: []const u8, at: u16) ![]const u8 {
-    var b: [5]u8 = undefined;
-    return std.fmt.allocPrint(a, "Still to take: {s} ({s}).", .{ name, clock(&b, at) });
-}
-
-/// A reminder's message once taken (its button gone).
-pub fn takenText(a: Allocator, name: []const u8, at: u16, when: u16) ![]const u8 {
-    var b: [5]u8 = undefined;
-    var w: [5]u8 = undefined;
-    return std.fmt.allocPrint(a, "{s} ({s}): taken at {s}.", .{ name, clock(&b, at), clock(&w, when) });
-}
-
-/// What the member reads: the time, never the name.
-pub fn memberText(a: Allocator, at: u16) ![]const u8 {
-    var b: [5]u8 = undefined;
-    return std.fmt.allocPrint(a, "The owner hasn't marked the {s} medicine as taken; the reminder went an hour ago.", .{clock(&b, at)});
-}
-
-pub fn memberTakenText(a: Allocator, at: u16) ![]const u8 {
-    var b: [5]u8 = undefined;
-    return std.fmt.allocPrint(a, "The owner has taken the {s} medicine now.", .{clock(&b, at)});
-}
-
-pub fn ownerToldText(a: Allocator, member: []const u8, name: []const u8, at: u16) ![]const u8 {
-    var b: [5]u8 = undefined;
-    return std.fmt.allocPrint(a, "I told {s} that {s} ({s}) isn't marked as taken.", .{ try capital(a, member), name, clock(&b, at) });
-}
-
 fn capital(a: Allocator, s: []const u8) ![]const u8 {
     const out = try a.dupe(u8, s);
     if (out.len > 0) out[0] = std.ascii.toUpper(out[0]);
     return out;
-}
-
-/// Whether a reply to a reminder says it was taken: taken, took it, done,
-/// yes, ok (any case, a full stop or "!" after).
-pub fn saysTaken(text: []const u8) bool {
-    const w = std.mem.trim(u8, text, " \t\r\n.!");
-    for ([_][]const u8{ "taken", "took it", "i took it", "done", "yes", "ok", "okay" }) |x| if (std.ascii.eqlIgnoreCase(w, x)) return true;
-    return false;
 }
 
 // ---- the commands ----
@@ -247,7 +88,7 @@ pub fn parseCommand(a: Allocator, cmd: []const u8, rest_in: []const u8) !Command
         const name = std.mem.trim(u8, arg[0..last], " \t");
         const member = std.mem.trim(u8, arg[last + 1 ..], " \t");
         if (name.len == 0 or member.len == 0) return .{ .usage = "Use /med tell NAME MEMBER, or /med tell NAME off." };
-        return .{ .tell = .{ .name = name, .member = if (std.ascii.eqlIgnoreCase(member, "off")) "" else member } };
+        return .{ .tell = .{ .name = name, .member = if (std.ascii.eqlIgnoreCase(member, "off")) "" else try std.ascii.allocLowerString(a, member) } };
     }
     return .{ .usage = usage };
 }
@@ -262,12 +103,18 @@ fn lastAt(s: []const u8) ?usize {
     return null;
 }
 
+/// The characters a name never has: it is never a value (`{}`), a
+/// placeholder (`<>`), a section (`[]`) or a comment (`#`, `;`) in the
+/// files it is written into.
+const not_in_names = "{}<>[]#;";
+
 /// Why `name` can't be a medication's name; null: it can.
 pub fn nameProblem(name: []const u8) ?[]const u8 {
     if (name.len == 0) return "Name the medication: /med add NAME at 08:00.";
     if (name.len > max_name) return "A name of at most 40 letters, please.";
     if (name[0] == '/') return "Name the medication: /med add NAME at 08:00.";
     for (name) |ch| if (ch < 0x20 or ch == 0x7f or ch == '"' or ch == '\\') return "A name in plain words, please.";
+    for (name) |ch| if (std.mem.indexOfScalar(u8, not_in_names, ch) != null) return "A name without { } < > [ ] # or ;, please.";
     return null;
 }
 
@@ -321,107 +168,162 @@ pub fn timesText(a: Allocator, times: []const u16) ![]const u8 {
     return std.fmt.allocPrint(a, "{s} and {s}", .{ try std.mem.join(a, ", ", parts.items[0 .. parts.items.len - 1]), parts.items[parts.items.len - 1] });
 }
 
-/// `/meds`: each medication's times, today's taken or not, and who is told.
-pub fn listText(a: Allocator, d: Data, today: i64) ![]const u8 {
-    if (d.meds.len == 0) return "No medication reminders. /med add NAME at 08:00, 20:00 sets one, with Taken each time.";
-    var o: std.ArrayList(u8) = .empty;
-    for (d.meds, 0..) |m, i| {
-        if (i > 0) try o.append(a, '\n');
-        try o.print(a, "{s}: ", .{m.name});
-        for (m.times, 0..) |at, j| {
-            var b: [5]u8 = undefined;
-            try o.print(a, "{s}{s}", .{ if (j > 0) ", " else "", clock(&b, at) });
-            if (d.slot(m.name, today, at)) |s| {
-                if (s.taken) try o.appendSlice(a, " (taken)") else if (s.reminded != 0) try o.appendSlice(a, " (not taken)");
-            }
-        }
-        try o.append(a, '.');
-        if (m.tell.len > 0) try o.print(a, " {s} hears if one isn't taken in an hour.", .{try capital(a, m.tell)});
+// ---- the files /med writes ----
+
+/// "med-3": medication `n`'s workflow.
+pub fn workflowName(a: Allocator, n: u32) ![]const u8 {
+    return std.fmt.allocPrint(a, "med-{d}", .{n});
+}
+
+/// "med-3-0800": its schedule at minute `at`.
+pub fn sectionName(a: Allocator, n: u32, at: u16) ![]const u8 {
+    return std.fmt.allocPrint(a, "med-{d}-{d:0>2}{d:0>2}", .{ n, at / 60, at % 60 });
+}
+
+/// N of a file `med-N.wf` (N without a leading zero); null: no such name.
+pub fn numberOf(file: []const u8) ?u32 {
+    if (!std.mem.startsWith(u8, file, "med-") or !std.mem.endsWith(u8, file, ".wf")) return null;
+    const digits = file["med-".len .. file.len - ".wf".len];
+    if (digits.len == 0 or digits.len > 4 or digits[0] == '0') return null;
+    for (digits) |ch| if (!std.ascii.isDigit(ch)) return null;
+    return std.fmt.parseInt(u32, digits, 10) catch null;
+}
+
+/// Whether triggers.ini's section `name` is medication `n`'s (`med-N-HHMM`).
+pub fn isSectionOf(name: []const u8, n: u32) bool {
+    var buf: [24]u8 = undefined;
+    const prefix = std.fmt.bufPrint(&buf, "med-{d}-", .{n}) catch return false;
+    if (!std.mem.startsWith(u8, name, prefix) or name.len != prefix.len + 4) return false;
+    for (name[prefix.len..]) |ch| if (!std.ascii.isDigit(ch)) return false;
+    return true;
+}
+
+pub const Files = struct { workflow: []const u8, triggers: []const u8 };
+
+/// Medication `n`'s files: `workflows/med-N.wf` (medicine.wf filled in;
+/// the tell line only with a `member`) and its triggers.ini sections, one
+/// per time, each with its mark.
+pub fn files(a: Allocator, n: u32, name: []const u8, times: []const u16, member: []const u8, date: []const u8) !Files {
+    const wf = try workflowName(a, n);
+    var schedules: std.ArrayList([]const u8) = .empty;
+    var trig: std.ArrayList(u8) = .empty;
+    for (times, 0..) |at, i| {
+        var b: [5]u8 = undefined;
+        const hm = clock(&b, at);
+        const section = try sectionName(a, n, at);
+        try schedules.append(a, try std.fmt.allocPrint(a, "schedule:{s}", .{section}));
+        if (i > 0) try trig.append(a, '\n');
+        try trig.print(a, "; added by /med {s}: {s} at {s}\n[{s}]\nat = {s}\nlate = 3h\nstart = workflow {s} {s}\n", .{ date, wf, hm, section, hm, wf, hm });
     }
+    const values = [_]butler.Value{
+        .{ .key = "date", .value = date },
+        .{ .key = "name", .value = name },
+        .{ .key = "n", .value = try std.fmt.allocPrint(a, "{d}", .{n}) },
+        .{ .key = "times", .value = try timesText(a, times) },
+        .{ .key = "schedules", .value = try std.mem.join(a, ", ", schedules.items) },
+        .{ .key = "member", .value = member },
+        .{ .key = "member or nobody", .value = if (member.len > 0) member else "nobody" },
+    };
+    const flags: []const []const u8 = if (member.len > 0) &.{"tell"} else &.{};
+    var missing: []const u8 = "";
+    return .{ .workflow = try butler.fill(a, shipped.medicine, &values, flags, &missing), .triggers = trig.items };
+}
+
+/// What a med-N.wf's first line says /med wrote: the day, the name, the
+/// times and the member told ("": nobody).
+pub const Mark = struct { date: []const u8, name: []const u8, times: []const u16, tell: []const u8 };
+
+/// The mark of a workflow's text; null when its first line is none.
+pub fn markOf(a: Allocator, text: []const u8) ?Mark {
+    const end = std.mem.indexOfScalar(u8, text, '\n') orelse text.len;
+    const line = std.mem.trimEnd(u8, text[0..end], " \t\r");
+    const head = "# added by /med ";
+    if (!std.mem.startsWith(u8, line, head)) return null;
+    const rest = line[head.len..];
+    const colon = std.mem.indexOf(u8, rest, ": ") orelse return null;
+    const body = rest[colon + 2 ..];
+    const semi = std.mem.lastIndexOf(u8, body, "; tell ") orelse return null;
+    const who = body[semi + "; tell ".len ..];
+    const named = body[0..semi];
+    const at = lastAt(named) orelse return null;
+    const name = std.mem.trim(u8, named[0..at], " \t");
+    if (nameProblem(name) != null) return null;
+    const times = parseTimes(a, named[at + 4 ..]) catch return null;
+    const tell = if (std.mem.eql(u8, who, "nobody")) "" else who;
+    if (tell.len > 0 and !household.validName(tell)) return null;
+    return .{ .date = rest[0..colon], .name = name, .times = times, .tell = tell };
+}
+
+/// Whether `text` is medication `n`'s workflow as /med wrote it for mark
+/// `m`, nothing changed by hand (line ends aside).
+pub fn asWritten(a: Allocator, n: u32, m: Mark, text: []const u8) bool {
+    const f = files(a, n, m.name, m.times, m.tell, m.date) catch return false;
+    const plain = if (std.mem.indexOf(u8, text, "\r\n") == null) text else std.mem.replaceOwned(u8, a, text, "\r\n", "\n") catch return false;
+    return std.mem.eql(u8, f.workflow, plain);
+}
+
+/// triggers.ini's `text` without medication `n`'s sections (and the marks
+/// above them), then `sections` at its end ("": none).
+pub fn withSections(a: Allocator, text: []const u8, n: u32, sections: []const u8) ![]const u8 {
+    var out = text;
+    while (sectionIn(out, n)) |name| out = butler.dropSection(a, out, name) catch break;
+    const base = std.mem.trimEnd(u8, out, " \t\r\n");
+    if (sections.len == 0) return if (base.len > 0) std.fmt.allocPrint(a, "{s}\n", .{base}) else "";
+    return std.fmt.allocPrint(a, "{s}{s}{s}", .{ base, if (base.len > 0) "\n\n" else "", sections });
+}
+
+/// The first of medication `n`'s sections in `text`.
+fn sectionIn(text: []const u8, n: u32) ?[]const u8 {
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |raw| {
+        const l = std.mem.trim(u8, raw, " \t\r");
+        if (l.len < 2 or l[0] != '[' or l[l.len - 1] != ']') continue;
+        if (isSectionOf(l[1 .. l.len - 1], n)) return l[1 .. l.len - 1];
+    }
+    return null;
+}
+
+/// `/meds`' line for a medication: "Metformin: 08:00, 20:00. Anna hears
+/// if one isn't taken in an hour."
+pub fn listLine(a: Allocator, m: Mark) ![]const u8 {
+    var o: std.ArrayList(u8) = .empty;
+    try o.print(a, "{s}: ", .{m.name});
+    for (m.times, 0..) |at, j| {
+        var b: [5]u8 = undefined;
+        try o.print(a, "{s}{s}", .{ if (j > 0) ", " else "", clock(&b, at) });
+    }
+    try o.append(a, '.');
+    if (m.tell.len > 0) try o.print(a, " {s} hears if one isn't taken in an hour.", .{try capital(a, m.tell)});
     return o.items;
 }
 
-// ---- state/meds ----
+// ---- state/meds of before: read once, for the move ----
 
-/// The schedule and today's and yesterday's reminders, as `state/meds`
-/// keeps them: a JSON line each, written whole on every change. Callers
-/// hold `mutex` around `data` and `put`.
-pub const Store = struct {
-    gpa: Allocator,
-    io: Io,
-    path: []const u8,
-    mutex: Io.Mutex = .init,
-    arena: std.heap.ArenaAllocator,
-    data: Data = .{},
-
-    pub fn init(gpa: Allocator, io: Io, path: []const u8) Store {
-        return .{ .gpa = gpa, .io = io, .path = path, .arena = .init(gpa) };
-    }
-
-    pub fn deinit(s: *Store) void {
-        s.arena.deinit();
-    }
-
-    /// Reads `state/meds`; none: nothing set. A line that doesn't read is
-    /// left out.
-    pub fn load(s: *Store) !void {
-        var scratch: std.heap.ArenaAllocator = .init(s.gpa);
-        defer scratch.deinit();
-        const text = Io.Dir.cwd().readFileAlloc(s.io, s.path, scratch.allocator(), .limited(1 << 20)) catch |e| switch (e) {
-            error.FileNotFound => return,
-            else => return e,
-        };
-        const d = try parse(scratch.allocator(), text);
-        try s.replace(d);
-    }
-
-    /// Writes `d` whole, then keeps it.
-    pub fn put(s: *Store, d: Data) !void {
-        var scratch: std.heap.ArenaAllocator = .init(s.gpa);
-        defer scratch.deinit();
-        try util.writeReplace(s.io, s.path, try render(scratch.allocator(), d));
-        try s.replace(d);
-    }
-
-    fn replace(s: *Store, d: Data) !void {
-        var fresh: std.heap.ArenaAllocator = .init(s.gpa);
-        errdefer fresh.deinit();
-        const copy = try d.clone(fresh.allocator());
-        s.arena.deinit();
-        s.arena = fresh;
-        s.data = copy;
-    }
+/// A medication as `state/meds` kept it: its name, its minutes of the day
+/// (the owner's time), the member told ("": no one), and when its times
+/// were set (a minute already past then started the next day).
+pub const Med = struct {
+    name: []const u8,
+    times: []const u16,
+    tell: []const u8 = "",
+    from: i64 = 0,
 };
 
-/// `state/meds`'s text: the medications, then the reminders.
-pub fn render(a: Allocator, d: Data) ![]const u8 {
-    var o: std.ArrayList(u8) = .empty;
-    for (d.meds) |m| {
-        try o.appendSlice(a, "{\"med\":");
-        try util.jsonString(&o, a, m.name);
-        try o.appendSlice(a, ",\"times\":[");
-        for (m.times, 0..) |at, i| {
-            var b: [5]u8 = undefined;
-            try o.print(a, "{s}\"{s}\"", .{ if (i > 0) "," else "", clock(&b, at) });
-        }
-        try o.appendSlice(a, "],\"tell\":");
-        try util.jsonString(&o, a, m.tell);
-        try o.print(a, ",\"from\":{d}}}\n", .{m.from});
-    }
-    for (d.slots) |x| {
-        var b: [5]u8 = undefined;
-        try o.appendSlice(a, "{\"slot\":");
-        try util.jsonString(&o, a, x.med);
-        try o.print(a, ",\"day\":{d},\"at\":\"{s}\",\"token\":", .{ x.day, clock(&b, x.at) });
-        try util.jsonString(&o, a, x.token);
-        try o.print(a, ",\"reminded\":{d},\"again\":{},\"told\":", .{ x.reminded, x.again });
-        try util.jsonString(&o, a, x.told);
-        try o.print(a, ",\"taken\":{},\"chat\":{d},\"thread\":{d},\"msg\":{d},\"msg2\":{d}}}\n", .{ x.taken, x.chat, x.thread, x.msg, x.msg2 });
-    }
-    return o.items;
-}
+/// One of its reminders: medication `med` at minute `at` of the owner's
+/// day `day`, when it went (0: not yet), whether taken.
+pub const Slot = struct {
+    med: []const u8,
+    day: i64,
+    at: u16,
+    reminded: i64 = 0,
+    taken: bool = false,
+};
 
-pub fn parse(a: Allocator, text: []const u8) !Data {
+pub const Old = struct { meds: []Med = &.{}, slots: []Slot = &.{} };
+
+/// `state/meds` of before: a JSON line each, the medications, then the
+/// reminders of today and yesterday. A line that doesn't read is left out.
+pub fn readOld(a: Allocator, text: []const u8) !Old {
     var meds: std.ArrayList(Med) = .empty;
     var slots: std.ArrayList(Slot) = .empty;
     var it = std.mem.splitScalar(u8, text, '\n');
@@ -436,9 +338,10 @@ pub fn parse(a: Allocator, text: []const u8) !Data {
             if (o.get("times")) |tv| if (tv == .array) for (tv.array.items) |x| {
                 if (x != .string) continue;
                 const m = config.parseClock(x.string) catch continue;
-                try times.append(a, m);
+                if (std.mem.indexOfScalar(u16, times.items, m) == null and times.items.len < max_times) try times.append(a, m);
             };
-            if (times.items.len == 0 or nameProblem(name) != null) continue;
+            if (times.items.len == 0 or name.len == 0) continue;
+            std.mem.sort(u16, times.items, {}, std.sort.asc(u16));
             try meds.append(a, .{ .name = name, .times = times.items, .tell = str(o, "tell") orelse "", .from = int(o, "from") orelse 0 });
         } else if (str(o, "slot")) |name| {
             const at = config.parseClock(str(o, "at") orelse continue) catch continue;
@@ -446,19 +349,24 @@ pub fn parse(a: Allocator, text: []const u8) !Data {
                 .med = name,
                 .day = int(o, "day") orelse continue,
                 .at = at,
-                .token = str(o, "token") orelse continue,
                 .reminded = int(o, "reminded") orelse 0,
-                .again = boolean(o, "again"),
-                .told = str(o, "told") orelse "",
                 .taken = boolean(o, "taken"),
-                .chat = int(o, "chat") orelse 0,
-                .thread = int(o, "thread") orelse 0,
-                .msg = int(o, "msg") orelse 0,
-                .msg2 = int(o, "msg2") orelse 0,
             });
         }
     }
     return .{ .meds = meds.items, .slots = slots.items };
+}
+
+/// An old medication's name as a name can be now: what a name may no
+/// longer hold left out, at most 40 bytes; "a medicine" when nothing is left.
+pub fn plainName(a: Allocator, name: []const u8) ![]const u8 {
+    var o: std.ArrayList(u8) = .empty;
+    for (name) |ch| {
+        if (ch < 0x20 or ch == 0x7f or ch == '"' or ch == '\\' or std.mem.indexOfScalar(u8, not_in_names, ch) != null) continue;
+        try o.append(a, ch);
+    }
+    const s = std.mem.trim(u8, util.cut(std.mem.trim(u8, o.items, " \t/"), max_name), " \t");
+    return if (s.len == 0) "a medicine" else s;
 }
 
 fn str(o: std.json.ObjectMap, k: []const u8) ?[]const u8 {
@@ -537,7 +445,7 @@ test "med_add_reads_names_and_times" {
     try t.expect((try parseCommand(a, "/meds", "")) == .list);
     try t.expect((try parseCommand(a, "/med", "")) == .list);
     try t.expectEqualStrings("Vitamin D", (try parseCommand(a, "/med", "rm Vitamin D")).rm);
-    const tell = try parseCommand(a, "/med", "tell Vitamin D anna");
+    const tell = try parseCommand(a, "/med", "tell Vitamin D Anna");
     try t.expectEqualStrings("Vitamin D", tell.tell.name);
     try t.expectEqualStrings("anna", tell.tell.member);
     try t.expectEqualStrings("", (try parseCommand(a, "/med", "tell Vitamin D off")).tell.member);
@@ -549,141 +457,153 @@ test "med_add_reads_names_and_times" {
     try t.expectEqualStrings("tell (withheld)", loggedArgs(" tell Metformin anna"));
     try t.expectEqualStrings("(withheld)", loggedArgs("Metformin"));
     try t.expectEqualStrings("", loggedArgs(""));
-    try t.expect(saysTaken("Taken.") and saysTaken("took it") and saysTaken(" OK! ") and !saysTaken("not yet") and !saysTaken("I'll take it later"));
 }
 
-fn sample(a: Allocator) !Data {
-    var meds = try a.alloc(Med, 1);
-    meds[0] = .{ .name = "Metformin", .times = try a.dupe(u16, &.{ 8 * 60, 20 * 60 }), .tell = "anna" };
-    return .{ .meds = meds, .slots = &.{} };
-}
-
-test "meds_round_trip_with_windows_line_ends" {
+test "a_name_that_could_become_a_value_is_refused" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var d = try sample(a);
-    var slots = try a.alloc(Slot, 1);
-    slots[0] = .{ .med = "Metformin", .day = 20415, .at = 8 * 60, .token = "0123456789abcdef", .reminded = 1763884800, .again = true, .taken = true, .chat = 42, .msg = 101, .msg2 = 102 };
-    d.slots = slots;
-    const text = try render(a, d);
+    // never a value, a placeholder, a section or a comment in its files
+    for ([_][]const u8{ "add Iron {input} at 08:00", "add Iron } at 08:00", "add <name> at 08:00", "add Iron [x] at 08:00", "add Iron # 2 at 08:00", "add Iron; tell bob at 08:00" }) |w| {
+        const got = try parseCommand(a, "/med", w);
+        try t.expectEqualStrings("A name without { } < > [ ] # or ;, please.", got.usage);
+    }
+    try t.expect(nameProblem("B12 (morning), half & more: 2x") == null);
+    // an old name with such characters moves without them
+    try t.expectEqualStrings("Vitamin D", try plainName(a, "Vitamin [D]"));
+    try t.expectEqualStrings("B12 morning", try plainName(a, "B12; morning"));
+    try t.expectEqualStrings("a medicine", try plainName(a, "{}<>"));
+    const long: [60]u8 = @splat('x');
+    try t.expectEqual(max_name, (try plainName(a, &long)).len);
+}
+
+test "the_medicine_files_read_as_harness_reads_them" {
+    const workflows = @import("workflows.zig");
+    const triggers = @import("triggers.zig");
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const f = try files(a, 3, "Metformin", &.{ 8 * 60, 20 * 60 }, "anna", "2026-12-06");
     try t.expectEqualStrings(
-        \\{"med":"Metformin","times":["08:00","20:00"],"tell":"anna","from":0}
+        \\# added by /med 2026-12-06: Metformin at 08:00 and 20:00; tell anna
+        \\workflow med-3
+        \\about A medication reminder at 08:00 and 20:00, with Taken.
+        \\start owner, schedule:med-3-0800, schedule:med-3-2000
+        \\tag no
+        \\limits steps 3, days 1, at-once 8
+        \\
+        \\step take
+        \\remind Time for Metformin ({input}).
+        \\button Taken
+        \\private yes
+        \\ring yes
+        \\again 30m
+        \\tell 1h anna: The owner hasn't marked a medicine as taken.
+        \\timeout 12h
+        \\
+    , f.workflow);
+    try t.expectEqualStrings(
+        \\; added by /med 2026-12-06: med-3 at 08:00
+        \\[med-3-0800]
+        \\at = 08:00
+        \\late = 3h
+        \\start = workflow med-3 08:00
+        \\
+        \\; added by /med 2026-12-06: med-3 at 20:00
+        \\[med-3-2000]
+        \\at = 20:00
+        \\late = 3h
+        \\start = workflow med-3 20:00
+        \\
+    , f.triggers);
+    // as harness reads them: the schedules start it, the step reminds
+    var td: triggers.Diag = .{};
+    const list = try triggers.parse(a, f.triggers, .triggers, &td);
+    try t.expectEqual(2, list.len);
+    try t.expectEqualStrings("med-3-0800", list[0].name);
+    try t.expectEqual(3 * 3600, list[0].late_s.?);
+    try t.expectEqualStrings("med-3", list[0].action.start);
+    try t.expectEqualStrings("20:00", list[1].start_input);
+    var wd: workflows.Diag = .{};
+    const w = try workflows.parse(a, "med-3", f.workflow, &wd);
+    _ = try workflows.check(a, w, .{ .triggers = list }, &wd);
+    try t.expect(w.allows("owner", false) and w.allows("schedule:med-3-2000", false) and !w.allows("agent", true));
+    try t.expect(!w.tag);
+    try t.expectEqual(8, w.limits.at_once);
+    const s = w.steps[0];
+    try t.expectEqualStrings("Time for Metformin ({input}).", s.action.remind);
+    try t.expectEqualStrings("Taken", s.button);
+    try t.expect(s.private and s.ring);
+    try t.expectEqual(30 * 60, s.again_s);
+    try t.expectEqual(1, s.again_n);
+    try t.expectEqual(1, s.tell.len);
+    try t.expectEqualStrings("anna", s.tell[0].member);
+    try t.expectEqual(3600, s.tell[0].after_s);
+    try t.expectEqual(12 * 3600, s.timeout());
+    // the mark reads back; a hand's change is seen
+    const m = markOf(a, f.workflow).?;
+    try t.expectEqualStrings("Metformin", m.name);
+    try t.expectEqualSlices(u16, &.{ 8 * 60, 20 * 60 }, m.times);
+    try t.expectEqualStrings("anna", m.tell);
+    try t.expect(asWritten(a, 3, m, f.workflow));
+    try t.expect(asWritten(a, 3, m, try std.mem.replaceOwned(u8, a, f.workflow, "\n", "\r\n")));
+    try t.expect(!asWritten(a, 3, m, try std.mem.replaceOwned(u8, a, f.workflow, "again 30m", "again 45m")));
+    try t.expect(!asWritten(a, 4, m, f.workflow));
+    try t.expectEqualStrings("Metformin: 08:00, 20:00. Anna hears if one isn't taken in an hour.", try listLine(a, m));
+    // nobody told: no tell line, and the mark says so
+    const alone = try files(a, 1, "Take at night drops", &.{22 * 60 + 30}, "", "2026-12-06");
+    try t.expect(std.mem.indexOf(u8, alone.workflow, "\ntell ") == null);
+    try t.expect(std.mem.startsWith(u8, alone.workflow, "# added by /med 2026-12-06: Take at night drops at 22:30; tell nobody\n"));
+    const am = markOf(a, alone.workflow).?;
+    try t.expectEqualStrings("Take at night drops", am.name);
+    try t.expectEqualStrings("", am.tell);
+    try t.expectEqualStrings("Take at night drops: 22:30.", try listLine(a, am));
+    try t.expect(markOf(a, "workflow med-1\nstep a\nsay hi\n") == null);
+    try t.expectEqual(@as(?u32, 12), numberOf("med-12.wf"));
+    for ([_][]const u8{ "med-.wf", "med-01.wf", "med-1a.wf", "medicine.wf", "med-1.wf.tmp" }) |x| try t.expect(numberOf(x) == null);
+}
+
+test "medication_sections_are_replaced_and_the_others_kept" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const old = (try files(a, 1, "Metformin", &.{ 8 * 60, 20 * 60 }, "", "2026-12-01")).triggers;
+    const other = (try files(a, 12, "Iron", &.{9 * 60}, "", "2026-12-01")).triggers;
+    const text = try std.fmt.allocPrint(a, "[news]\nfeed = https://example.com/f\nsay = {{title}}\n\n{s}\n{s}", .{ old, other });
+    const new = (try files(a, 1, "Metformin", &.{7 * 60}, "", "2026-12-06")).triggers;
+    const got = try withSections(a, text, 1, new);
+    try t.expect(std.mem.indexOf(u8, got, "[med-1-0800]") == null and std.mem.indexOf(u8, got, "[med-1-2000]") == null);
+    try t.expect(std.mem.indexOf(u8, got, "; added by /med 2026-12-01: med-1 at") == null);
+    for ([_][]const u8{ "[news]", "[med-12-0900]", "; added by /med 2026-12-01: med-12 at 09:00", "[med-1-0700]" }) |x| try t.expect(std.mem.indexOf(u8, got, x) != null);
+    // none: the sections go
+    const gone = try withSections(a, text, 1, "");
+    try t.expect(std.mem.indexOf(u8, gone, "[med-1-") == null and std.mem.indexOf(u8, gone, "[med-12-0900]") != null);
+    try t.expect(isSectionOf("med-1-0800", 1) and !isSectionOf("med-12-0800", 1) and !isSectionOf("med-1-080", 1) and !isSectionOf("med-1-08:0", 1));
+}
+
+test "old_meds_read_for_the_move_with_windows_line_ends" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text =
+        \\{"med":"Metformin","times":["20:00","08:00"],"tell":"anna","from":0}
+        \\{"med":"B","times":[]}
+        \\not json
         \\{"slot":"Metformin","day":20415,"at":"08:00","token":"0123456789abcdef","reminded":1763884800,"again":true,"told":"","taken":true,"chat":42,"thread":0,"msg":101,"msg2":102}
         \\
-    , text);
-    const crlf = try std.mem.replaceOwned(u8, a, text, "\n", "\r\n");
-    for ([_][]const u8{ text, crlf }) |x| {
-        const back = try parse(a, x);
-        try t.expectEqualStrings(text, try render(a, back));
+    ;
+    for ([_][]const u8{ text, try std.mem.replaceOwned(u8, a, text, "\n", "\r\n") }) |x| {
+        const old = try readOld(a, x);
+        try t.expectEqual(1, old.meds.len);
+        try t.expectEqualStrings("Metformin", old.meds[0].name);
+        try t.expectEqualSlices(u16, &.{ 8 * 60, 20 * 60 }, old.meds[0].times);
+        try t.expectEqualStrings("anna", old.meds[0].tell);
+        try t.expectEqual(1, old.slots.len);
+        try t.expectEqual(20415, old.slots[0].day);
+        try t.expectEqual(8 * 60, old.slots[0].at);
+        try t.expectEqual(1763884800, old.slots[0].reminded);
+        try t.expect(old.slots[0].taken);
     }
-    // a line that doesn't read is left out
-    try t.expectEqual(1, (try parse(a, "not json\n{\"med\":\"A\",\"times\":[\"09:00\"],\"tell\":\"\"}\n{\"med\":\"B\",\"times\":[]}\n")).meds.len);
-}
-
-test "a_reminder_once_more_after_30_minutes_and_the_member_after_an_hour" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var d = try sample(a);
-    const day: i64 = 20415;
-    const off: i32 = 60;
-    const t0 = slotTime(day, 8 * 60, off);
-    try t.expectEqual(day * 86400 + 7 * 3600, t0);
-    // a minute early: nothing; at the minute: the reminder
-    try t.expectEqual(0, (try due(a, d, t0 - 60, off)).len);
-    const first = try due(a, d, t0, off);
-    try t.expectEqual(1, first.len);
-    try t.expectEqual(Kind.remind, first[0].kind);
-    try t.expectEqual(day, first[0].day);
-    var slots = try a.alloc(Slot, 1);
-    slots[0] = .{ .med = "Metformin", .day = day, .at = 8 * 60, .token = "t", .reminded = t0 + 5 };
-    d.slots = slots;
-    try t.expectEqual(0, (try due(a, d, t0 + 30 * 60, off)).len);
-    const again = try due(a, d, t0 + 30 * 60 + 5, off);
-    try t.expectEqual(1, again.len);
-    try t.expectEqual(Kind.again, again[0].kind);
-    slots[0].again = true;
-    try t.expectEqual(0, (try due(a, d, t0 + 60 * 60, off)).len);
-    const tell = try due(a, d, t0 + 60 * 60 + 5, off);
-    try t.expectEqual(Kind.tell, tell[0].kind);
-    try t.expectEqualStrings("anna", tell[0].tell);
-    slots[0].told = "anna";
-    try t.expectEqual(0, (try due(a, d, t0 + 2 * 3600, off)).len);
-    // taken: nothing more, and no member without one asked for
-    slots[0] = .{ .med = "Metformin", .day = day, .at = 8 * 60, .token = "t", .reminded = t0, .taken = true };
-    try t.expectEqual(0, (try due(a, d, t0 + 2 * 3600, off)).len);
-    d.meds[0].tell = "";
-    slots[0].taken = false;
-    slots[0].again = true;
-    try t.expectEqual(0, (try due(a, d, t0 + 2 * 3600, off)).len);
-    // 23:50, once more after midnight, by yesterday's slot
-    d.meds[0].times = try a.dupe(u16, &.{23 * 60 + 50});
-    const late = slotTime(day, 23 * 60 + 50, off);
-    slots[0] = .{ .med = "Metformin", .day = day, .at = 23 * 60 + 50, .token = "t", .reminded = late };
-    const next = try due(a, d, late + 31 * 60, off);
-    try t.expectEqual(1, next.len);
-    try t.expectEqual(Kind.again, next[0].kind);
-    try t.expectEqual(day, next[0].day);
-}
-
-test "a_time_already_past_when_set_waits_for_the_next_day" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var d = try sample(a);
-    const t0 = slotTime(20415, 8 * 60, 0);
-    // set at 09:00: not reminded of 08:00 now, but the next day
-    d.meds[0].from = t0 + 3600;
-    try t.expectEqual(0, (try due(a, d, t0 + 3600, 0)).len);
-    try t.expectEqual(1, (try due(a, d, t0 + 86400, 0)).len);
-    const text = try render(a, d);
-    try t.expect(std.mem.indexOf(u8, text, "\"from\":") != null);
-    try t.expectEqual(t0 + 3600, (try parse(a, text)).meds[0].from);
-}
-
-test "a_late_reminder_is_skipped_after_3_hours" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const d = try sample(a);
-    const t0 = slotTime(20415, 8 * 60, 0);
-    try t.expectEqual(1, (try due(a, d, t0 + late_s - 1, 0)).len);
-    try t.expectEqual(0, (try due(a, d, t0 + late_s, 0)).len);
-}
-
-test "meds_keep_the_schedule_and_taken_only" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var d = try sample(a);
-    var slots = try a.alloc(Slot, 4);
-    slots[0] = .{ .med = "Metformin", .day = 20413, .at = 8 * 60, .token = "a", .taken = true };
-    slots[1] = .{ .med = "Metformin", .day = 20414, .at = 8 * 60, .token = "b", .taken = true };
-    slots[2] = .{ .med = "Metformin", .day = 20415, .at = 8 * 60, .token = "c" };
-    slots[3] = .{ .med = "Aspirin", .day = 20415, .at = 8 * 60, .token = "d" };
-    d.slots = slots;
-    const p = try pruned(a, d, 20415);
-    // yesterday's and today's, of medications still set
-    try t.expectEqual(2, p.slots.len);
-    try t.expectEqualStrings("b", p.slots[0].token);
-    try t.expectEqualStrings("c", p.slots[1].token);
-    // what a line holds: the schedule's fields, and a reminder's own
-    const text = try render(a, p);
-    for ([_][]const u8{ "dose", "note", "why", "advice" }) |w| try t.expect(std.mem.indexOf(u8, text, w) == null);
-    try t.expectEqualStrings("Metformin: 08:00 (not taken), 20:00. Anna hears if one isn't taken in an hour.", try listText(a, .{ .meds = d.meds, .slots = blk: {
-        var s = try a.alloc(Slot, 1);
-        s[0] = .{ .med = "metformin", .day = 20415, .at = 8 * 60, .token = "c", .reminded = 1 };
-        break :blk s;
-    } }, 20415));
-    try t.expectEqualStrings("No medication reminders. /med add NAME at 08:00, 20:00 sets one, with Taken each time.", try listText(a, .{}, 20415));
-    // the member reads the time, never the name
-    const m = try memberText(a, 8 * 60);
-    try t.expectEqualStrings("The owner hasn't marked the 08:00 medicine as taken; the reminder went an hour ago.", m);
-    try t.expectEqualStrings("Time for Metformin (08:00).", try remindText(a, "Metformin", 8 * 60));
-    try t.expectEqualStrings("Still to take: Metformin (08:00).", try againText(a, "Metformin", 8 * 60));
-    try t.expectEqualStrings("Metformin (08:00): taken at 08:05.", try takenText(a, "Metformin", 8 * 60, 8 * 60 + 5));
-    try t.expectEqualStrings("I told Anna that Metformin (08:00) isn't marked as taken.", try ownerToldText(a, "anna", "Metformin", 8 * 60));
 }
 
 test "bedtime_words_and_the_night" {

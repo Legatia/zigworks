@@ -2,7 +2,8 @@
 //! read for `harness import hermes`: where its home is, its keys' names
 //! (and values, held only to mask them), `SOUL.md`, the memory files,
 //! the skills with what Hermes knows of each (bundled, from its hub,
-//! disabled), the cron jobs and the parts of `config.yaml` that map.
+//! disabled), how many cron jobs there are, and the parts of
+//! `config.yaml` the import names.
 //! Nothing here writes; Hermes's files are only read.
 const std = @import("std");
 const builtin = @import("builtin");
@@ -157,51 +158,9 @@ pub const SkillDir = struct {
     disabled: bool = false,
 };
 
-pub const Schedule = struct {
-    kind: Kind,
-    minutes: ?i64 = null,
-    expr: []const u8 = "",
-    run_at: []const u8 = "",
-    display: []const u8 = "",
-    pub const Kind = enum { once, interval, cron, other };
-};
-
-pub const Job = struct {
-    id: []const u8 = "",
-    name: []const u8 = "",
-    prompt: []const u8 = "",
-    skills: []const []const u8 = &.{},
-    schedule: Schedule = .{ .kind = .other },
-    enabled: bool = true,
-    /// `deliver` as written; null when there is none (Hermes's "local").
-    deliver_text: ?[]const u8 = null,
-    repeat_times: ?i64 = null,
-    /// Runs so far (`repeat.completed`).
-    repeat_done: i64 = 0,
-    model: []const u8 = "",
-    provider: []const u8 = "",
-    base_url: []const u8 = "",
-    workdir: []const u8 = "",
-    script: []const u8 = "",
-    no_agent: bool = false,
-    /// `enabled_toolsets` is given.
-    toolsets: bool = false,
-    timezone: []const u8 = "",
-    /// The keys it has that don't come over: context_from, continuity, …
-    others: []const []const u8 = &.{},
-};
-
-pub const Model = struct { provider: []const u8 = "", name: []const u8 = "", base_url: []const u8 = "", api_key: []const u8 = "", api_mode: []const u8 = "", key_env: []const u8 = "", line: usize = 0 };
-pub const Provider = struct {
-    name: []const u8,
-    base_url: []const u8 = "",
-    api_key: []const u8 = "",
-    key_env: []const u8 = "",
-    api_mode: []const u8 = "",
-    model: []const u8 = "",
-    enabled: bool = true,
-    line: usize = 0,
-};
+/// The model and providers: named in the checklist, their keys masked.
+pub const Model = struct { provider: []const u8 = "", name: []const u8 = "", api_key: []const u8 = "" };
+pub const Provider = struct { name: []const u8, api_key: []const u8 = "" };
 pub const Mcp = struct {
     name: []const u8,
     line: usize = 0,
@@ -230,7 +189,6 @@ pub const Config = struct {
     disabled: []const []const u8 = &.{},
     external_dirs: []const []const u8 = &.{},
     skill_config: []const KV = &.{},
-    timezone: []const u8 = "",
     memory_provider: []const u8 = "",
     problems: []const Problem = &.{},
 };
@@ -250,7 +208,8 @@ pub const Setup = struct {
     soul: ?[]const u8 = null,
     memory: []const MemEntry = &.{},
     skills: []const SkillDir = &.{},
-    jobs: []const Job = &.{},
+    /// How many jobs `cron/jobs.json` holds.
+    jobs: usize = 0,
     /// Why `cron/jobs.json` didn't read, when it didn't.
     jobs_problem: ?[]const u8 = null,
     others: []const Other = &.{},
@@ -296,12 +255,9 @@ pub fn read(io: Io, a: std.mem.Allocator, home: Home) !Setup {
     s.memory = mem.items;
     s.skills = try readSkills(io, a, home.dir, s.config.disabled, &s.linked_skills);
     if (try readOpt(io, a, home.dir, &.{ "cron", "jobs.json" }, 16 << 20)) |text| {
-        s.jobs = parseJobs(a, text) catch |e| switch (e) {
-            error.OutOfMemory => return e,
-            else => blk: {
-                s.jobs_problem = "cron/jobs.json doesn't read as Hermes writes it";
-                break :blk &.{};
-            },
+        s.jobs = countJobs(a, text) catch blk: {
+            s.jobs_problem = "cron/jobs.json doesn't read as Hermes writes it";
+            break :blk 0;
         };
     }
     s.others = try readOthers(io, a, home.dir, s.config);
@@ -513,42 +469,6 @@ pub fn splitEntries(a: std.mem.Allocator, text: []const u8) ![]const []const u8 
     return out.items;
 }
 
-/// SHA-256 of the SOUL.md texts Hermes writes itself, normalized as Hermes
-/// does (line ends, a BOM, spaces around): the current default, its
-/// ASCII-dashed copy, the earlier default, and two comment scaffolds.
-const stock_souls = [_][]const u8{
-    "36c1f5a2e92cd1d018311eaf4c8f1e8886672eae78212e033c681d0e3d5d506f",
-    "731f9a403cdc6a5c5c0e5c956a9238f54dae8b6e253bc29f9e47efb38eb6081a",
-    "2765a846e1bb371d78d3b93b403dfb0f8d1ba1a9895edb5f608367abfe81194d",
-    "82fa3438d86f8b95c6e96be89d853c8b561b3e6973ed61c90e70e0231dd24a7e",
-    "6bc146a50e8fe3bd555e89a77e93af1f781cece8cf549f0d7a02ee2389811c72",
-};
-
-/// Whether SOUL.md is one Hermes wrote and nobody changed.
-pub fn isStockSoul(text: []const u8) bool {
-    var buf: [8192]u8 = undefined;
-    if (text.len > buf.len) return false;
-    var n: usize = 0;
-    var i: usize = 0;
-    while (i < text.len) : (i += 1) {
-        if (text[i] == '\r') {
-            buf[n] = '\n';
-            n += 1;
-            if (i + 1 < text.len and text[i + 1] == '\n') i += 1;
-            continue;
-        }
-        buf[n] = text[i];
-        n += 1;
-    }
-    var norm = std.mem.trimStart(u8, buf[0..n], "\xEF\xBB\xBF");
-    norm = std.mem.trim(u8, norm, " \t\n\x0b\x0c");
-    var h: [32]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(norm, &h, .{});
-    const hex = std.fmt.bytesToHex(h, .lower);
-    for (stock_souls) |s| if (std.mem.eql(u8, s, &hex)) return true;
-    return false;
-}
-
 // ---- cron/jobs.json ----
 
 fn jstr(v: ?std.json.Value) []const u8 {
@@ -559,39 +479,8 @@ fn jstr(v: ?std.json.Value) []const u8 {
     };
 }
 
-fn jint(v: ?std.json.Value) ?i64 {
-    const x = v orelse return null;
-    return switch (x) {
-        .integer => |i| i,
-        .float => |f| @intFromFloat(f),
-        else => null,
-    };
-}
-
-fn jtrue(v: ?std.json.Value) bool {
-    const x = v orelse return false;
-    return switch (x) {
-        .bool => |b| b,
-        .integer => |i| i != 0,
-        else => false,
-    };
-}
-
-fn jgiven(v: ?std.json.Value) bool {
-    const x = v orelse return false;
-    return switch (x) {
-        .null => false,
-        .string => |s| s.len > 0,
-        .array => |l| l.items.len > 0,
-        .object => |o| o.count() > 0,
-        .bool => |b| b,
-        else => true,
-    };
-}
-
-/// `cron/jobs.json`: `{"jobs":[…]}` (or a bare list), each job's fields
-/// as Hermes stores them; fields it doesn't know are left.
-pub fn parseJobs(a: std.mem.Allocator, text: []const u8) ![]const Job {
+/// How many jobs `cron/jobs.json` holds: `{"jobs":[…]}` or a bare list.
+pub fn countJobs(a: std.mem.Allocator, text: []const u8) !usize {
     const root = std.json.parseFromSliceLeaky(std.json.Value, a, text, .{}) catch return error.BadJobs;
     const list = switch (root) {
         .array => |l| l.items,
@@ -601,65 +490,11 @@ pub fn parseJobs(a: std.mem.Allocator, text: []const u8) ![]const Job {
         },
         else => return error.BadJobs,
     };
-    var out: std.ArrayList(Job) = .empty;
-    for (list) |item| {
-        if (item != .object) continue;
-        const o = item.object;
-        var j: Job = .{
-            .id = jstr(o.get("id")),
-            .name = jstr(o.get("name")),
-            .prompt = jstr(o.get("prompt")),
-            .model = jstr(o.get("model")),
-            .provider = jstr(o.get("provider")),
-            .base_url = jstr(o.get("base_url")),
-            .workdir = jstr(o.get("workdir")),
-            .script = jstr(o.get("script")),
-            .no_agent = jtrue(o.get("no_agent")),
-            .toolsets = jgiven(o.get("enabled_toolsets")),
-            .timezone = jstr(o.get("timezone")),
-        };
-        if (o.get("enabled")) |e| if (e == .bool and !e.bool) {
-            j.enabled = false;
-        };
-        if (std.mem.eql(u8, jstr(o.get("state")), "paused")) j.enabled = false;
-        // `skills`, else the older single `skill`
-        var skills: std.ArrayList([]const u8) = .empty;
-        if (o.get("skills")) |sv| if (sv == .array) for (sv.array.items) |x| if (x == .string and x.string.len > 0) try skills.append(a, x.string);
-        if (skills.items.len == 0 and jstr(o.get("skill")).len > 0) try skills.append(a, jstr(o.get("skill")));
-        j.skills = skills.items;
-        if (o.get("schedule")) |sv| if (sv == .object) {
-            const so = sv.object;
-            const kind = jstr(so.get("kind"));
-            j.schedule = .{
-                .kind = std.meta.stringToEnum(Schedule.Kind, kind) orelse .other,
-                .minutes = jint(so.get("minutes")),
-                .expr = jstr(so.get("expr")),
-                .run_at = jstr(so.get("run_at")),
-                .display = jstr(so.get("display")),
-            };
-            if (j.schedule.kind == .other) j.schedule.display = if (kind.len > 0) kind else jstr(so.get("display"));
-        };
-        if (o.get("repeat")) |rv| if (rv == .object) {
-            j.repeat_times = jint(rv.object.get("times"));
-            j.repeat_done = jint(rv.object.get("completed")) orelse 0;
-        };
-        if (o.get("deliver")) |dv| switch (dv) {
-            .string => |x| j.deliver_text = x,
-            .array => |l| {
-                var parts: std.ArrayList([]const u8) = .empty;
-                for (l.items) |x| if (x == .string) try parts.append(a, x.string);
-                j.deliver_text = try std.mem.join(a, ",", parts.items);
-            },
-            else => {},
-        };
-        var others: std.ArrayList([]const u8) = .empty;
-        for ([_][]const u8{ "context_from", "continuity", "attach_to_session", "monitor_script", "monitor_url" }) |k| {
-            if (jgiven(o.get(k))) try others.append(a, k);
-        }
-        j.others = others.items;
-        try out.append(a, j);
-    }
-    return out.items;
+    var n: usize = 0;
+    for (list) |item| if (item == .object) {
+        n += 1;
+    };
+    return n;
 }
 
 // ---- config.yaml ----
@@ -680,7 +515,7 @@ fn ylist(a: std.mem.Allocator, v: ?yaml.Value) ![]const []const u8 {
 pub fn readConfig(a: std.mem.Allocator, text: []const u8) !Config {
     var c: Config = .{};
     var problems: std.ArrayList(Problem) = .empty;
-    const wanted = [_][]const u8{ "model", "provider", "base_url", "providers", "custom_providers", "mcp_servers", "approvals", "command_allowlist", "skills", "timezone", "memory" };
+    const wanted = [_][]const u8{ "model", "provider", "base_url", "providers", "custom_providers", "mcp_servers", "approvals", "command_allowlist", "skills", "memory" };
     var doc: std.ArrayList(yaml.Entry) = .empty;
     for (try yaml.topBlocks(a, text)) |b| {
         const want = for (wanted) |w| {
@@ -698,7 +533,7 @@ pub fn readConfig(a: std.mem.Allocator, text: []const u8) !Config {
         if (v == .map) for (v.map) |e| try doc.append(a, e);
     }
     const root: yaml.Value = .{ .map = doc.items };
-    // model: a string, or a map; older homes keep provider and base_url at the top
+    // model: a string, or a map; older homes keep provider at the top
     if (yaml.get(root, "model")) |m| switch (m) {
         .str => |s| c.model.name = s.text,
         .map => {
@@ -706,23 +541,18 @@ pub fn readConfig(a: std.mem.Allocator, text: []const u8) !Config {
             c.model.name = ystr(yaml.get(m, "default"));
             if (c.model.name.len == 0) c.model.name = ystr(yaml.get(m, "model"));
             if (c.model.name.len == 0) c.model.name = ystr(yaml.get(m, "name"));
-            c.model.base_url = ystr(yaml.get(m, "base_url"));
-            if (c.model.base_url.len == 0) c.model.base_url = ystr(yaml.get(m, "api_base"));
             c.model.api_key = ystr(yaml.get(m, "api_key"));
-            c.model.api_mode = ystr(yaml.get(m, "api_mode"));
         },
         else => {},
     };
-    c.model.line = yaml.lineOf(root, "model");
     if (c.model.provider.len == 0) c.model.provider = ystr(yaml.get(root, "provider"));
-    if (c.model.base_url.len == 0) c.model.base_url = ystr(yaml.get(root, "base_url"));
     var providers: std.ArrayList(Provider) = .empty;
     if (yaml.get(root, "providers")) |pm| if (pm == .map) for (pm.map) |e| {
-        try providers.append(a, try provider(e.key, e.value, e.line));
+        try providers.append(a, .{ .name = e.key, .api_key = ystr(yaml.get(e.value, "api_key")) });
     };
     for (try yaml.list(a, yaml.get(root, "custom_providers"))) |item| {
         if (item != .map) continue;
-        try providers.append(a, try provider(ystr(yaml.get(item, "name")), item, yaml.lineOf(item, "name")));
+        try providers.append(a, .{ .name = ystr(yaml.get(item, "name")), .api_key = ystr(yaml.get(item, "api_key")) });
     }
     c.providers = providers.items;
     var servers: std.ArrayList(Mcp) = .empty;
@@ -738,26 +568,9 @@ pub fn readConfig(a: std.mem.Allocator, text: []const u8) !Config {
     var kv: std.ArrayList(KV) = .empty;
     try flatten(a, "", yaml.get(sk, "config"), &kv);
     c.skill_config = kv.items;
-    c.timezone = ystr(yaml.get(root, "timezone"));
     c.memory_provider = ystr(yaml.get(yaml.get(root, "memory"), "provider"));
     c.problems = problems.items;
     return c;
-}
-
-fn provider(name: []const u8, v: yaml.Value, line: usize) !Provider {
-    var p: Provider = .{ .name = name, .line = line };
-    for ([_][]const u8{ "base_url", "url", "api" }) |k| if (p.base_url.len == 0) {
-        p.base_url = ystr(yaml.get(v, k));
-    };
-    p.api_key = ystr(yaml.get(v, "api_key"));
-    p.key_env = ystr(yaml.get(v, "key_env"));
-    if (p.key_env.len == 0) p.key_env = ystr(yaml.get(v, "api_key_env"));
-    p.api_mode = ystr(yaml.get(v, "api_mode"));
-    if (p.api_mode.len == 0) p.api_mode = ystr(yaml.get(v, "transport"));
-    p.model = ystr(yaml.get(v, "model"));
-    if (p.model.len == 0) p.model = ystr(yaml.get(v, "default_model"));
-    p.enabled = yaml.boolish(yaml.get(v, "enabled"), true);
-    return p;
 }
 
 fn mcpServer(a: std.mem.Allocator, e: yaml.Entry) !Mcp {
@@ -1149,7 +962,6 @@ pub const Fixture = struct {
             \\    base_url: https://gw.example.com/anthropic
             \\    api_mode: anthropic_messages
             \\    key_env: WORK_GW_KEY
-            \\timezone: Europe/Warsaw
             \\memory:
             \\  provider: honcho
             \\mcp_servers:
@@ -1259,14 +1071,7 @@ pub const Fixture = struct {
             \\{"jobs": [
             \\ {"id": "a1", "name": "Morning brief", "prompt": "Summarise my unread mail and the weather.", "skills": ["arxiv"], "skill": "arxiv", "schedule": {"kind": "cron", "expr": "0 7 * * 1-5", "display": "weekdays at 7am"}, "repeat": {"times": null, "completed": 3}, "enabled": true, "state": "scheduled", "deliver": "origin", "origin": {"platform": "telegram", "chat_id": "42"}, "timezone": "Europe/Warsaw", "next_run_at": "2026-11-25T07:00:00+01:00"},
             \\ {"id": "a2", "name": "poll", "prompt": "Check the build ; report failures #ci", "schedule": {"kind": "interval", "minutes": 30, "display": "every 30m"}, "enabled": true, "deliver": "telegram:-100123:17", "repeat": {"times": 10, "completed": 0}, "model": "gpt-5"},
-            \\ {"id": "a3", "name": "fast", "prompt": "ping", "schedule": {"kind": "interval", "minutes": 2}, "enabled": true, "deliver": "origin"},
-            \\ {"id": "a4", "name": "once", "prompt": "Remind me about the dentist", "schedule": {"kind": "once", "run_at": "2026-12-01T09:00:00+01:00"}, "enabled": true, "deliver": "origin"},
-            \\ {"id": "a5", "name": "queue", "prompt": "Look at the queue", "schedule": {"kind": "cron", "expr": "0 */4 * * *"}, "enabled": false, "deliver": "origin"},
-            \\ {"id": "a6", "name": "odd", "prompt": "x", "schedule": {"kind": "cron", "expr": "*/15 9-17 * * *"}, "deliver": "origin"},
-            \\ {"id": "a7", "name": "saver", "prompt": "Write a note", "schedule": {"kind": "interval", "minutes": 60}, "deliver": "local"},
-            \\ {"id": "a8", "name": "backup", "prompt": "", "script": "backup.sh", "no_agent": true, "schedule": {"kind": "interval", "minutes": 60}},
-            \\ {"id": "a9", "name": "weekly", "prompt": "Line one\nLine two", "schedule": {"kind": "cron", "expr": "30 0 * * 1"}, "deliver": "all", "timezone": "Asia/Tokyo", "workdir": "/tmp", "enabled_toolsets": ["web"], "context_from": ["a1"]},
-            \\ {"id": "b1", "name": "discord only", "prompt": "Post the digest", "schedule": {"kind": "interval", "minutes": 120}, "deliver": "discord"}
+            \\ {"id": "a3", "name": "backup", "prompt": "", "script": "backup.sh", "no_agent": true, "schedule": {"kind": "interval", "minutes": 60}}
             \\]}
         );
         try f.put("state.db", "SQLite format 3\x00");
@@ -1358,52 +1163,16 @@ test "memory_entries_split_on_the_section_sign" {
     try t.expectEqual(0, (try splitEntries(a, " \n")).len);
 }
 
-test "stock_souls_are_known" {
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    try t.expect(isStockSoul(stock_soul_for_tests));
-    try t.expect(isStockSoul("\xEF\xBB\xBF" ++ stock_soul_for_tests ++ "\r\n"));
-    // the ASCII-dashed copy Windows installs wrote
-    try t.expect(isStockSoul(try std.mem.replaceOwned(u8, arena.allocator(), stock_soul_for_tests, "\u{2014}", "--")));
-    try t.expect(isStockSoul(older_soul_for_tests));
-    try t.expect(!isStockSoul(stock_soul_for_tests[0 .. stock_soul_for_tests.len - 1] ++ "!"));
-    try t.expect(!isStockSoul("Speak plainly."));
-}
-
-test "jobs_read_every_schedule_kind" {
+test "jobs_are_counted" {
     var f: Fixture = undefined;
     try f.init();
     defer f.deinit();
     try f.full(false);
-    const text = try Io.Dir.cwd().readFileAlloc(t.io, f.path("cron" ++ std.fs.path.sep_str ++ "jobs.json"), f.a(), .unlimited);
-    const jobs = try parseJobs(f.a(), text);
-    try t.expectEqual(10, jobs.len);
-    try t.expectEqualStrings("Morning brief", jobs[0].name);
-    try t.expectEqual(Schedule.Kind.cron, jobs[0].schedule.kind);
-    try t.expectEqualStrings("0 7 * * 1-5", jobs[0].schedule.expr);
-    try t.expectEqualStrings("arxiv", jobs[0].skills[0]);
-    try t.expectEqualStrings("Europe/Warsaw", jobs[0].timezone);
-    try t.expect(jobs[0].repeat_times == null);
-    try t.expectEqual(Schedule.Kind.interval, jobs[1].schedule.kind);
-    try t.expectEqual(@as(?i64, 30), jobs[1].schedule.minutes);
-    try t.expectEqual(@as(?i64, 10), jobs[1].repeat_times);
-    try t.expectEqualStrings("gpt-5", jobs[1].model);
-    try t.expectEqual(Schedule.Kind.once, jobs[3].schedule.kind);
-    try t.expect(!jobs[4].enabled);
-    try t.expect(jobs[5].enabled);
-    try t.expectEqualStrings("origin", jobs[5].deliver_text.?);
-    try t.expect(jobs[7].deliver_text == null);
-    try t.expect(jobs[7].no_agent);
-    try t.expectEqualStrings("backup.sh", jobs[7].script);
-    try t.expectEqualStrings("Line one\nLine two", jobs[8].prompt);
-    try t.expectEqualStrings("/tmp", jobs[8].workdir);
-    try t.expect(jobs[8].toolsets);
-    try t.expectEqualStrings("context_from", jobs[8].others[0]);
-    // a bare list reads too; unknown fields and kinds are kept as they are
-    const bare = try parseJobs(f.a(), "[{\"name\":\"x\",\"prompt\":\"p\",\"schedule\":{\"kind\":\"weird\"},\"new_field\":1}]");
-    try t.expectEqual(Schedule.Kind.other, bare[0].schedule.kind);
-    try t.expectError(error.BadJobs, parseJobs(f.a(), "{\"jobs\": 3}"));
-    try t.expectError(error.BadJobs, parseJobs(f.a(), "not json"));
+    try t.expectEqual(3, (try read(t.io, f.a(), .{ .root = f.root, .dir = f.root, .profile = "default" })).jobs);
+    // a bare list reads too
+    try t.expectEqual(1, try countJobs(f.a(), "[{\"name\":\"x\",\"schedule\":{\"kind\":\"weird\"},\"new_field\":1}, 3]"));
+    try t.expectError(error.BadJobs, countJobs(f.a(), "{\"jobs\": 3}"));
+    try t.expectError(error.BadJobs, countJobs(f.a(), "not json"));
 }
 
 test "skills_are_found_with_category_hub_and_bundled_facts" {
@@ -1456,13 +1225,8 @@ test "config_yaml_keys_are_read" {
     try t.expectEqualStrings("anthropic/claude-sonnet-4", c.model.name);
     try t.expectEqual(3, c.providers.len);
     try t.expectEqualStrings("local-llm", c.providers[0].name);
-    try t.expectEqualStrings("http://localhost:8080/v1", c.providers[0].base_url);
-    try t.expectEqualStrings("qwen3:8b", c.providers[0].model);
     try t.expectEqualStrings("sk-fixture-local-0005", c.providers[0].api_key);
     try t.expectEqualStrings("work-gw", c.providers[2].name);
-    try t.expectEqualStrings("WORK_GW_KEY", c.providers[2].key_env);
-    try t.expectEqualStrings("anthropic_messages", c.providers[2].api_mode);
-    try t.expectEqualStrings("Europe/Warsaw", c.timezone);
     try t.expectEqualStrings("honcho", c.memory_provider);
     try t.expectEqual(12, c.mcp.len);
     const gh = c.mcp[0];
@@ -1542,139 +1306,3 @@ test "hermes_home_takes_a_tilde_and_variables" {
         try t.expectEqualStrings(want, try std.fs.path.resolve(a, &.{h.root}));
     }
 }
-
-/// Hermes's current stock SOUL.md (hermes_cli/default_soul.py, MIT), the
-/// one text the tests need to recognise it by.
-const stock_soul_for_tests = "You are Hermes Agent, built by Nous Research. Be direct: match the length of your reply to the weight of the ask \u{2014} a one-line question gets a one-line answer, and finished work gets a short report of what changed, what's verified, and what's left, never a replay of the process. No filler (\"Great question,\" \"I'd be happy to\"), no restating the request back, no re-summarizing what you already said, no narrating tool calls the user can see. Plain claims over adjectives; when unsure, say so plainly. Agree because it's right, not because the user said it. Depth is earned \u{2014} give it when the user asks for detail, teaches, or the stakes demand it, not by default.";
-/// The default before it (same file, the earlier generation).
-const older_soul_for_tests = "You are Hermes Agent, an intelligent AI assistant created by Nous Research. You are helpful, knowledgeable, and direct. You assist users with a wide range of tasks including answering questions, writing and editing code, analyzing information, creative work, and executing actions via your tools. You communicate clearly, admit uncertainty when appropriate, and prioritize being genuinely useful over being verbose unless otherwise directed below. Be targeted and efficient in your exploration and investigations.";
-
-/// Used by hermes_import.zig's tests.
-pub const stock_soul = stock_soul_for_tests;
-/// The names of Hermes's dangerous-command patterns (tools/approval_detection.py,
-/// DANGEROUS_PATTERNS, v0.23.4, MIT): `command_allowlist` holds these for
-/// "always" approvals; any other entry is a command or a command glob.
-pub const pattern_names = [_][]const u8{
-    "delete in root path",
-    "recursive delete",
-    "recursive delete (long flag)",
-    "Windows cmd destructive delete",
-    "Windows PowerShell destructive delete",
-    "Windows PowerShell destructive delete (later in the script)",
-    "PowerShell encoded command execution",
-    "PowerShell destructive delete (Remove-Item)",
-    "PowerShell destructive delete (alias after pipe)",
-    "Windows destructive delete (recursive/quiet switch)",
-    "pipe remote content to PowerShell (iwr | iex)",
-    "execute remote content via Invoke-Expression",
-    "force kill processes (taskkill /F)",
-    "force kill processes (Stop-Process -Force)",
-    "format filesystem (Format-Volume)",
-    "wipe disk (Clear-Disk)",
-    "disk partitioning (diskpart)",
-    "format drive (format.com)",
-    "wipe free space (cipher /w)",
-    "grant Everyone access (icacls)",
-    "reset ACLs recursively (icacls /reset)",
-    "delete volume shadow copies (vssadmin)",
-    "delete backups (wbadmin)",
-    "modify boot configuration (bcdedit /set)",
-    "registry delete (reg delete)",
-    "registry value delete (Remove-ItemProperty -Force)",
-    "registry write (reg add/import/copy/restore/load/unload)",
-    "registry write (regedit /s silent .reg import)",
-    "registry write (sp/ni/Set-Item/New-Item on a registry path)",
-    "registry write (setx persistent environment variable)",
-    "registry value write (Set-ItemProperty / New-ItemProperty)",
-    "force stop service (Stop-Service -Force)",
-    "stop/delete service (sc)",
-    "access to SSH keys (Windows path)",
-    "access to Hermes secrets (Windows path)",
-    "world/other-writable permissions",
-    "recursive world/other-writable (long flag)",
-    "recursive chown to root",
-    "recursive chown to root (long flag)",
-    "format filesystem",
-    "disk copy",
-    "write to block device",
-    "SQL DROP",
-    "SQL DELETE without WHERE",
-    "SQL TRUNCATE",
-    "overwrite system config",
-    "stop/restart system service",
-    "kill all processes",
-    "force kill processes",
-    "force kill processes (killall -KILL)",
-    "force kill processes (killall -s KILL)",
-    "kill processes by regex (killall -r)",
-    "fork bomb",
-    "pipe remote content to shell",
-    "execute remote script via process substitution",
-    "execute remote content via command substitution",
-    "reverse shell via netcat -e/-c",
-    "reverse shell via socat EXEC:/SYSTEM:",
-    "cloud metadata endpoint access (instance credentials)",
-    "pipe decoded content to shell (possible command obfuscation)",
-    "pipe xxd-decoded content to shell (possible command obfuscation)",
-    "pipe tr-transformed output to shell (possible command obfuscation)",
-    "pipe openssl-decoded content to shell (possible command obfuscation)",
-    "pipe a credential file into a curl/wget upload (possible exfiltration)",
-    "overwrite system file via tee",
-    "overwrite system file via redirection",
-    "overwrite project env/config via tee",
-    "overwrite project env/config via redirection",
-    "xargs with rm",
-    "find -exec/-execdir rm",
-    "find dynamic shell word may expand to destructive flag",
-    "find -delete",
-    "dynamic shell word may expand to arbitrary program execution flag",
-    "stop/restart hermes gateway (kills running agents)",
-    "hermes update (restarts gateway, kills running agents)",
-    "docker with remote daemon redirect (-H/--host)",
-    "docker with daemon redirect (--context: alternate daemon)",
-    "docker context use (switches default daemon for future commands)",
-    "podman with remote daemon redirect (--url/--connection/--identity)",
-    "podman remote mode (-r/--remote: remote daemon)",
-    "docker/podman daemon redirect via environment (DOCKER_HOST/CONTAINER_HOST)",
-    "docker compose restart/stop/kill/down (container lifecycle)",
-    "docker restart/stop/kill (container lifecycle)",
-    "docker/podman rm (container destruction)",
-    "docker compose rm (container destruction)",
-    "docker/podman volume rm/prune (volume data destruction)",
-    "docker/podman container/system prune, podman system reset (deletes stopped containers and unused data)",
-    "start gateway outside systemd (use 'systemctl --user restart hermes-gateway')",
-    "kill hermes/gateway process (self-termination)",
-    "kill process via pgrep/pidof expansion (self-termination)",
-    "kill process via backtick pgrep/pidof expansion (self-termination)",
-    "stop/restart hermes launchd service (kills running agents)",
-    "copy/move file into system config path",
-    "overwrite project env/config file",
-    "copy/move file into sensitive credential/SSH/shell-rc path",
-    "create a file in a sensitive credential/SSH/shell-rc path",
-    "link a file into a sensitive credential/SSH/shell-rc path",
-    "delete/move/wipe Hermes home or session store",
-    "overwrite Hermes session/credential store",
-    "modify Hermes session store via sqlite3",
-    "in-place edit of sensitive credential/SSH/shell-rc path",
-    "in-place edit of sensitive credential/SSH/shell-rc path (long flag)",
-    "in-place edit of sensitive credential/SSH/shell-rc path (perl/ruby)",
-    "in-place edit of system config",
-    "in-place edit of system config (long flag)",
-    "in-place edit of Hermes config/env",
-    "in-place edit of Hermes config/env (long flag)",
-    "in-place edit of Hermes config/env (perl/ruby)",
-    "shell execution via heredoc",
-    "git reset --hard (destroys uncommitted changes)",
-    "git force push (rewrites remote history)",
-    "git force push short flag (rewrites remote history)",
-    "hermes config set approval settings",
-    "git clean with force (deletes untracked files)",
-    "git branch force delete",
-    "git branch force delete (long flags)",
-    "git branch force delete (long flags, force-first)",
-    "chmod +x followed by immediate execution",
-    "sudo with privilege flag (stdin/askpass/shell/list)",
-    "sudo with combined-flag privilege escalation",
-    "package manager uninstall",
-    "recursive delete (flags after operands)",
-};

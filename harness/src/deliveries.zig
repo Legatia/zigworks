@@ -2,15 +2,19 @@
 //! written whole). Their tracking numbers and carriers are found here, in
 //! a mail's text or the owner's message, by this code, never by a model;
 //! a carrier's page is read from this file's own table of addresses (never
-//! a link from a mail) and only its status is kept. What is said, and
-//! when, is harness's (core.zig): this file never posts, logs or fetches.
+//! a link from a mail) and only its status is kept. Only InPost's, DPD's
+//! and GLS's pages are read: DHL's, UPS's, Poczta Polska's and FedEx's
+//! need a browser to show anything, so their parcels are kept, listed and
+//! hinted at the door, never read. What is said, and when, is harness's
+//! (core.zig): this file never posts, logs or fetches.
 const std = @import("std");
 const util = @import("util.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
 /// A carrier: its key, its name as said, its tracking page (`{n}` the
-/// number), the words that name it in a text and its mail's domains.
+/// number; "" none harness reads), the words that name it in a text and
+/// its mail's domains.
 pub const Carrier = struct {
     key: []const u8,
     name: []const u8,
@@ -25,15 +29,21 @@ pub const carriers = [_]Carrier{
     .{ .key = "inpost", .name = "InPost", .url = "https://api-shipx-pl.easypack24.net/v1/tracking/{n}", .words = &.{ "inpost", "paczkomat", "paczkomatu", "paczkomacie" }, .domains = &.{ "inpost.pl", "inpost.eu" }, .lockers = true },
     .{ .key = "dpd", .name = "DPD", .url = "https://tracktrace.dpd.com.pl/parcelDetails?typ=1&p1={n}", .words = &.{"dpd"}, .domains = &.{ "dpd.com.pl", "dpd.pl", "dpd.com", "dpd.de" } },
     .{ .key = "gls", .name = "GLS", .url = "https://gls-group.com/app/service/open/rest/PL/pl/rstt001?match={n}", .words = &.{"gls"}, .domains = &.{ "gls-poland.com", "gls-group.eu", "gls-group.com" } },
-    .{ .key = "dhl", .name = "DHL", .url = "https://www.dhl.com/pl-pl/home/tracking/tracking-parcel.html?submit=1&tracking-id={n}", .words = &.{"dhl"}, .domains = &.{ "dhl.com", "dhl.pl", "dhl.de" } },
-    .{ .key = "ups", .name = "UPS", .url = "https://www.ups.com/track?tracknum={n}", .words = &.{"ups"}, .domains = &.{"ups.com"} },
-    .{ .key = "poczta", .name = "Poczta Polska", .url = "https://emonitoring.poczta-polska.pl/?numer={n}", .words = &.{ "poczta polska", "pocztex", "poczty polskiej" }, .domains = &.{"poczta-polska.pl"} },
-    .{ .key = "fedex", .name = "FedEx", .url = "https://www.fedex.com/fedextrack/?trknbr={n}", .words = &.{"fedex"}, .domains = &.{"fedex.com"} },
+    .{ .key = "dhl", .name = "DHL", .url = "", .words = &.{"dhl"}, .domains = &.{ "dhl.com", "dhl.pl", "dhl.de" } },
+    .{ .key = "ups", .name = "UPS", .url = "", .words = &.{"ups"}, .domains = &.{"ups.com"} },
+    .{ .key = "poczta", .name = "Poczta Polska", .url = "", .words = &.{ "poczta polska", "pocztex", "poczty polskiej" }, .domains = &.{"poczta-polska.pl"} },
+    .{ .key = "fedex", .name = "FedEx", .url = "", .words = &.{"fedex"}, .domains = &.{"fedex.com"} },
 };
 
 pub fn carrier(key: []const u8) ?Carrier {
     for (carriers) |c| if (std.mem.eql(u8, c.key, key)) return c;
     return null;
+}
+
+/// Whether harness reads carrier `key`'s page (InPost, DPD, GLS); false
+/// for the others and for a carrier not known.
+pub fn hasPage(key: []const u8) bool {
+    return if (carrier(key)) |c| c.url.len > 0 else false;
 }
 
 /// A tracking number, and its carrier's key ("" not known).
@@ -186,9 +196,10 @@ pub fn validNumber(s: []const u8) bool {
 }
 
 /// Carrier `key`'s tracking page for `number` (`base` set: the tests'
-/// stand-in, `BASEKEY-NUMBER`).
+/// stand-in, `BASEKEY-NUMBER`); null for a carrier whose page harness
+/// doesn't read.
 pub fn pageUrl(a: Allocator, key: []const u8, number: []const u8, base: []const u8) !?[]const u8 {
-    if (!validNumber(number)) return null;
+    if (!validNumber(number) or !hasPage(key)) return null;
     if (base.len > 0) return try std.fmt.allocPrint(a, "{s}{s}-{s}", .{ base, key, number });
     const c = carrier(key) orelse return null;
     return try std.mem.replaceOwned(u8, a, c.url, "{n}", number);
@@ -373,11 +384,13 @@ pub fn lineFor(a: Allocator, p: Parcel, s: Status) !?[]const u8 {
     };
 }
 
-/// A parcel in `/deliveries`: "DPD 1000123456789U from Zalando: out for delivery."
+/// A parcel in `/deliveries`: "DPD 1000123456789U from Zalando: out for
+/// delivery."; one whose page harness doesn't read: "DHL JJD…: noted
+/// (ask me and I'll look at DHL's page)."
 pub fn listLine(a: Allocator, p: Parcel) ![]const u8 {
     const name = carrierName(p.carrier);
-    const state: []const u8 = switch (p.status) {
-        .unknown => "not read yet",
+    const state: []const u8 = switch (knownStatus(p)) {
+        .unknown => if (name.len > 0 and !hasPage(p.carrier)) try std.fmt.allocPrint(a, "noted (ask me and I'll look at {s}'s page)", .{name}) else "no news yet",
         .transit => "on its way",
         .out => "out for delivery",
         .ready => "ready to collect",
@@ -385,6 +398,16 @@ pub fn listLine(a: Allocator, p: Parcel) ![]const u8 {
     };
     const from = if (p.from.len > 0) try std.fmt.allocPrint(a, " from {s}", .{util.cut(p.from, 60)}) else "";
     return std.fmt.allocPrint(a, "{s}{s}{s}{s}: {s}.", .{ name, if (name.len > 0) " " else "", p.number, from, state });
+}
+
+/// What is known of parcel `p`'s status. A carrier whose page harness no
+/// longer reads (DHL, UPS, Poczta Polska, FedEx) can only have "on its
+/// way" or "out for delivery" from an earlier version's read: mostly a
+/// page that showed nothing, and never read again, so not known now.
+fn knownStatus(p: Parcel) Status {
+    const stale = carrierName(p.carrier).len > 0 and !hasPage(p.carrier);
+    if (stale and (p.status == .transit or p.status == .out)) return .unknown;
+    return p.status;
 }
 
 /// The doorbell's hint: "probably the DPD parcel" when one is out for
@@ -396,7 +419,9 @@ pub fn hint(a: Allocator, parcels: []const Parcel, today: i64) !?[]const u8 {
     var unknown = false;
     for (parcels) |p| {
         if (p.status == .delivered or p.status == .ready) continue;
-        if (p.status != .out and p.day != today) continue;
+        // out for delivery as last read (an earlier version's read of a
+        // page no longer read is not: only its day counts)
+        if (knownStatus(p) != .out and p.day != today) continue;
         const n = carrierName(p.carrier);
         if (n.len == 0) {
             unknown = true;
@@ -499,6 +524,14 @@ test "an_owners_message_names_a_parcel" {
     try t.expectEqualStrings("https://tracktrace.dpd.com.pl/parcelDetails?typ=1&p1=1000123456789U", (try pageUrl(a, "dpd", "1000123456789U", "")).?);
     try t.expectEqualStrings("http://127.0.0.1:9/page/track-dpd-1000123456789U", (try pageUrl(a, "dpd", "1000123456789U", "http://127.0.0.1:9/page/track-")).?);
     try t.expect((try pageUrl(a, "nosuch", "1000123456789U", "")) == null);
+    // the pages that need a browser are never read, nor the tests' stand-in for them
+    for ([_][]const u8{ "dhl", "ups", "poczta", "fedex" }) |key| {
+        try t.expect(!hasPage(key));
+        try t.expect((try pageUrl(a, key, "JJD0001234567890", "")) == null);
+        try t.expect((try pageUrl(a, key, "JJD0001234567890", "http://127.0.0.1:9/page/track-")) == null);
+    }
+    for ([_][]const u8{ "inpost", "dpd", "gls" }) |key| try t.expect(hasPage(key));
+    try t.expect(!hasPage("") and !hasPage("nosuch"));
 }
 
 test "a_pages_status" {
@@ -535,7 +568,15 @@ test "parcels_round_trip_and_lines" {
     try t.expectEqualStrings("Your DPD parcel from Zalando was delivered.", (try lineFor(a, back.parcels[0], .delivered)).?);
     try t.expectEqualStrings("Your InPost parcel 602677439331630337653846 is waiting at the parcel locker.", (try lineFor(a, .{ .number = "602677439331630337653846", .carrier = "inpost" }, .ready)).?);
     try t.expect((try lineFor(a, back.parcels[0], .transit)) == null);
-    try t.expectEqualStrings("DPD 1000123456789U from Zalando: not read yet.", try listLine(a, back.parcels[0]));
+    try t.expectEqualStrings("DPD 1000123456789U from Zalando: no news yet.", try listLine(a, back.parcels[0]));
+    try t.expectEqualStrings("DHL JJD0001234567890: noted (ask me and I'll look at DHL's page).", try listLine(a, .{ .number = "JJD0001234567890", .carrier = "dhl" }));
+    try t.expectEqualStrings("1234567890: no news yet.", try listLine(a, .{ .number = "1234567890" }));
+    // a DHL parcel an earlier version read: "on its way" and "out for
+    // delivery" are not known now; delivered stays delivered
+    try t.expectEqualStrings("DHL JJD0001234567890: noted (ask me and I'll look at DHL's page).", try listLine(a, .{ .number = "JJD0001234567890", .carrier = "dhl", .status = .transit }));
+    try t.expectEqualStrings("UPS 1Z999AA10123456784: noted (ask me and I'll look at UPS's page).", try listLine(a, .{ .number = "1Z999AA10123456784", .carrier = "ups", .status = .out }));
+    try t.expectEqualStrings("DHL JJD0001234567890: delivered.", try listLine(a, .{ .number = "JJD0001234567890", .carrier = "dhl", .status = .delivered }));
+    try t.expectEqualStrings("GLS 12345678901: on its way.", try listLine(a, .{ .number = "12345678901", .carrier = "gls", .status = .transit }));
     try t.expectEqual(now + 1800, nextRead(.out, now));
     try t.expectEqual(now + 7200, nextRead(.transit, now));
     // delivered over 2 days ago, added over 30 days ago: dropped
@@ -561,4 +602,8 @@ test "the_hint" {
     // delivered, or in a locker: not at the door
     try t.expect((try hint(a, &.{ .{ .number = "x", .carrier = "dpd", .status = .delivered, .day = today }, .{ .number = "y", .carrier = "inpost", .status = .ready, .day = today } }, today)) == null);
     try t.expectEqualStrings("probably a parcel", (try hint(a, &.{.{ .number = "x", .status = .out }}, today)).?);
+    // a DHL parcel out for delivery as an earlier version read it: only its day counts
+    try t.expect((try hint(a, &.{.{ .number = "x", .carrier = "dhl", .status = .out, .day = today - 3 }}, today)) == null);
+    try t.expect((try hint(a, &.{.{ .number = "x", .carrier = "dhl", .status = .transit }}, today)) == null);
+    try t.expectEqualStrings("probably the DHL parcel", (try hint(a, &.{.{ .number = "x", .carrier = "dhl", .status = .out, .day = today }}, today)).?);
 }
