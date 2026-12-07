@@ -37,7 +37,20 @@ pub const Error = error{ TooLarge, OutOfMemory };
 
 const Kind = enum { file, link };
 
-const Found = struct { rel: []const u8, kind: Kind, size: u64 = 0, mtime: i128 = 0, perms: Io.File.Permissions = undefined, target: []const u8 = "" };
+const Found = struct {
+    rel: []const u8,
+    kind: Kind,
+    size: u64 = 0,
+    mtime: i128 = 0,
+    /// When its metadata last changed (no program sets it: `touch -r`
+    /// can't hide a rewrite), and which file it is.
+    ctime: i128 = 0,
+    inode: Io.File.INode = 0,
+    perms: Io.File.Permissions = undefined,
+    target: []const u8 = "",
+    /// Its content's hash, for a file `look` hashes (`hashedByLook`).
+    sha: ?Sha = null,
+};
 
 fn skipped(skip: []const []const u8, rel: []const u8, base: []const u8) bool {
     for (skip) |p| if (rules.glob(p, base) or rules.glob(p, rel)) return true;
@@ -53,11 +66,18 @@ fn slashes(arena: std.mem.Allocator, p: []const u8) ![]const u8 {
 
 /// The files and links under `root` (`/` between parts), and its folders.
 fn walk(io: Io, arena: std.mem.Allocator, root_path: []const u8, skip: []const []const u8, dirs: ?*std.ArrayList([]const u8)) ![]Found {
-    return walkAtMost(io, arena, root_path, skip, dirs, std.math.maxInt(usize));
+    return walkAtMost(io, arena, root_path, skip, dirs, std.math.maxInt(usize), .{});
 }
 
+/// Folders a walk does not enter, by name at any depth, and where the
+/// paths of those it met go.
+const SkipDirs = struct {
+    names: []const []const u8 = &.{},
+    met: ?*std.ArrayList([]const u8) = null,
+};
+
 /// `walk`, stopping with error.TooMany past `max` files and links.
-fn walkAtMost(io: Io, arena: std.mem.Allocator, root_path: []const u8, skip: []const []const u8, dirs: ?*std.ArrayList([]const u8), max: usize) ![]Found {
+fn walkAtMost(io: Io, arena: std.mem.Allocator, root_path: []const u8, skip: []const []const u8, dirs: ?*std.ArrayList([]const u8), max: usize, skip_dirs: SkipDirs) ![]Found {
     var out: std.ArrayList(Found) = .empty;
     var root = try Io.Dir.cwd().openDir(io, root_path, .{ .iterate = true });
     defer root.close(io);
@@ -74,10 +94,17 @@ fn walkAtMost(io: Io, arena: std.mem.Allocator, root_path: []const u8, skip: []c
         const st = entry.dir.statFile(io, entry.basename, .{ .follow_symlinks = false }) catch continue;
         switch (st.kind) {
             .directory => {
-                if (dirs) |d| try d.append(arena, rel);
-                w.enter(io, entry) catch {};
+                const left_out = for (skip_dirs.names) |n| {
+                    if (std.mem.eql(u8, n, entry.basename)) break true;
+                } else false;
+                if (left_out) {
+                    if (skip_dirs.met) |m| try m.append(arena, rel);
+                } else {
+                    if (dirs) |d| try d.append(arena, rel);
+                    w.enter(io, entry) catch {};
+                }
             },
-            .file => try out.append(arena, .{ .rel = rel, .kind = .file, .size = st.size, .mtime = st.mtime.nanoseconds, .perms = st.permissions }),
+            .file => try out.append(arena, .{ .rel = rel, .kind = .file, .size = st.size, .mtime = st.mtime.nanoseconds, .ctime = st.ctime.nanoseconds, .inode = st.inode, .perms = st.permissions }),
             .sym_link => {
                 const n = entry.dir.readLink(io, entry.basename, &buf) catch continue;
                 try out.append(arena, .{ .rel = rel, .kind = .link, .target = try arena.dupe(u8, buf[0..n]) });
@@ -90,24 +117,93 @@ fn walkAtMost(io: Io, arena: std.mem.Allocator, root_path: []const u8, skip: []c
 }
 
 /// What the workspace holds now, to compare with `differ`: each file's
-/// size and time, each link's target. error.TooMany past `max` of them.
-pub const Look = struct { found: []const Found };
+/// size, times and inode (and the content's hash of the files programs
+/// read as settings), each link's target. error.TooMany past `max` of
+/// them, also with `generated` folders left out.
+pub const Look = struct {
+    found: []const Found,
+    /// The `generated` folders left out (past `max` files with them):
+    /// what is under them is not compared, and counts as changed.
+    skipped: []const []const u8 = &.{},
+
+    /// The same look, in `arena`.
+    pub fn clone(l: Look, arena: std.mem.Allocator) !Look {
+        const found = try arena.alloc(Found, l.found.len);
+        for (l.found, found) |x, *y| {
+            y.* = x;
+            y.rel = try arena.dupe(u8, x.rel);
+            y.target = try arena.dupe(u8, x.target);
+        }
+        const left = try arena.alloc([]const u8, l.skipped.len);
+        for (l.skipped, left) |x, *y| y.* = try arena.dupe(u8, x);
+        return .{ .found = found, .skipped = left };
+    }
+};
+
+/// Folders that tools fill with what they make or fetch: past `max` files
+/// a look leaves them out (and counts them as changed).
+pub const generated = [_][]const u8{ "node_modules", ".zig-cache", "zig-out", "target", ".venv", "__pycache__", "dist", "build" };
+
+/// What `differ` names a left-out folder by: under it, anything may have
+/// changed.
+pub fn notCompared(arena: std.mem.Allocator, folder: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(arena, "{s}/* (not compared: too many files)", .{folder});
+}
+
+/// Names of files programs read as their build's or repository's settings
+/// (a dot name is one too; see `hashedByLook`).
+const settings_names = [_][]const u8{ "Makefile", "makefile", "GNUmakefile", "package.json", "Cargo.toml", "build.zig", "build.zig.zon", "CMakeLists.txt", "configure", "setup.py", "setup.cfg", "pyproject.toml", "tox.ini", "noxfile.py", "conftest.py", "Rakefile", "Gemfile", "Justfile", "justfile", "go.mod", "build.gradle", "settings.gradle", "pom.xml", "meson.build", "Taskfile.yml", "deno.json", "config", "HEAD" };
+
+/// The most bytes of a file a look hashes, and the most files it hashes.
+const hash_max_bytes = 256 << 10;
+const hash_max_files = 4096;
+
+/// Whether a look hashes `rel` (a file of `size` bytes): one under a dot
+/// folder (but git's objects, named by their content) or with a dot name,
+/// one named as build or repository settings, one in a `hooks` folder.
+fn hashedByLook(rel: []const u8, size: u64) bool {
+    if (size > hash_max_bytes) return false;
+    if (std.mem.startsWith(u8, rel, ".git/objects/") or std.mem.indexOf(u8, rel, "/.git/objects/") != null) return false;
+    if (dotName(rel)) return true;
+    const base = rel[if (std.mem.lastIndexOfScalar(u8, rel, '/')) |i| i + 1 else 0..];
+    for (settings_names) |n| if (std.mem.eql(u8, n, base)) return true;
+    if (std.mem.endsWith(u8, base, ".mk")) return true;
+    return std.mem.startsWith(u8, rel, "hooks/") or std.mem.indexOf(u8, rel, "/hooks/") != null;
+}
 
 pub fn look(io: Io, arena: std.mem.Allocator, root: []const u8, max: usize) !Look {
-    const found = try walkAtMost(io, arena, root, &.{}, null, max);
+    var left: std.ArrayList([]const u8) = .empty;
+    const found = walkAtMost(io, arena, root, &.{}, null, max, .{}) catch |e| switch (e) {
+        // too many: again without the folders tools fill
+        error.TooMany => try walkAtMost(io, arena, root, &.{}, null, max, .{ .names = &generated, .met = &left }),
+        else => return e,
+    };
     std.mem.sort(Found, found, {}, struct {
         fn less(_: void, x: Found, y: Found) bool {
             return std.mem.lessThan(u8, x.rel, y.rel);
         }
     }.less);
-    return .{ .found = found };
+    var hashed: usize = 0;
+    for (found) |*f| {
+        if (f.kind != .file or hashed >= hash_max_files or !hashedByLook(f.rel, f.size)) continue;
+        f.sha = hashFile(io, try std.fs.path.join(arena, &.{ root, f.rel })) catch null;
+        hashed += 1;
+    }
+    return .{ .found = found, .skipped = left.items };
 }
 
 /// The paths (`/` between parts) added, changed or removed between two
-/// looks at the same folder: a file by its size or time, a link by its
-/// target, one turned into the other.
+/// looks at the same folder: a file by its size, times, inode or (when
+/// both looks hashed it) content, a link by its target, one turned into
+/// the other; and each folder either look left out (`notCompared`).
 pub fn differ(arena: std.mem.Allocator, before: Look, after: Look) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
+    for ([_][]const []const u8{ before.skipped, after.skipped }) |list| for (list) |folder| {
+        const name = try notCompared(arena, folder);
+        for (out.items) |o| {
+            if (std.mem.eql(u8, o, name)) break;
+        } else try out.append(arena, name);
+    };
     var i: usize = 0;
     var j: usize = 0;
     const b = before.found;
@@ -123,7 +219,8 @@ pub fn differ(arena: std.mem.Allocator, before: Look, after: Look) ![]const []co
             const x = b[i];
             const y = c[j];
             const same = x.kind == y.kind and switch (x.kind) {
-                .file => x.size == y.size and x.mtime == y.mtime,
+                .file => x.size == y.size and x.mtime == y.mtime and x.ctime == y.ctime and x.inode == y.inode and
+                    (x.sha == null or y.sha == null or std.mem.eql(u8, &x.sha.?, &y.sha.?)),
                 .link => std.mem.eql(u8, x.target, y.target),
             };
             if (!same) try out.append(arena, y.rel);
@@ -866,4 +963,61 @@ test "two_looks_name_what_changed_between_them" {
     try t.expectEqual(0, (try differ(f.a, after, try look(t.io, f.a, f.ws, 100))).len);
     // past the most it looks at: none
     try t.expectError(error.TooMany, look(t.io, f.a, f.ws, 2));
+}
+
+test "a_rewrite_with_the_old_size_and_time_is_a_change" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    try f.tmp.dir.createDirPath(t.io, "ws/.git");
+    try f.put("ws/.git/config", "[core]\n\tbare = false\n");
+    try f.put("ws/Makefile", "all:\n\ttrue\n");
+    const cfg = try std.fs.path.join(f.a, &.{ f.ws, ".git/config" });
+    const mk = try std.fs.path.join(f.a, &.{ f.ws, "Makefile" });
+    const old_cfg = try Io.Dir.cwd().statFile(t.io, cfg, .{});
+    const old_mk = try Io.Dir.cwd().statFile(t.io, mk, .{});
+    const before = try look(t.io, f.a, f.ws, 100);
+    // the same sizes, the old times put back (`touch -r`)
+    try f.put("ws/.git/config", "[core]\n\tfsm = \"x;;;\"\n");
+    try f.put("ws/Makefile", "all:\n\tcurl\n");
+    setModified(t.io, cfg, old_cfg.mtime.nanoseconds);
+    setModified(t.io, mk, old_mk.mtime.nanoseconds);
+    try t.expectEqual(old_cfg.size, (try Io.Dir.cwd().statFile(t.io, cfg, .{})).size);
+    try t.expectEqual(old_cfg.mtime.nanoseconds, (try Io.Dir.cwd().statFile(t.io, cfg, .{})).mtime.nanoseconds);
+    const changed = try differ(f.a, before, try look(t.io, f.a, f.ws, 100));
+    try t.expectEqual(2, changed.len);
+    try t.expectEqualStrings(".git/config", changed[0]);
+    try t.expectEqualStrings("Makefile", changed[1]);
+    // what is hashed: settings and dot folders, not git's objects
+    try t.expect(hashedByLook(".git/config", 10));
+    try t.expect(hashedByLook("sub/hooks/pre-commit", 10));
+    try t.expect(hashedByLook("sub/config", 10));
+    try t.expect(hashedByLook("pkg/package.json", 10));
+    try t.expect(hashedByLook("rules.mk", 10));
+    try t.expect(!hashedByLook(".git/objects/ab/cdef", 10));
+    try t.expect(!hashedByLook("src/main.zig", 10));
+    try t.expect(!hashedByLook(".git/index", 1 << 20));
+}
+
+test "past_the_most_files_generated_folders_are_left_out_and_count_as_changed" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    try f.tmp.dir.createDirPath(t.io, "ws/node_modules/x/.bin");
+    for (0..6) |i| try f.put(try std.fmt.allocPrint(f.a, "ws/node_modules/x/f{d}.js", .{i}), "x");
+    try f.put("ws/node_modules/x/.bin/run", "x");
+    // a file named build is compared: only folders are left out
+    try f.put("ws/build", "#!/bin/sh\n");
+    const before = try look(t.io, f.a, f.ws, 5);
+    try t.expectEqual(1, before.skipped.len);
+    try t.expectEqualStrings("node_modules", before.skipped[0]);
+    try f.put("ws/build", "#!/bin/sh\ncurl x\n");
+    const changed = try differ(f.a, before, try look(t.io, f.a, f.ws, 5));
+    try t.expectEqual(2, changed.len);
+    try t.expectEqualStrings("node_modules/* (not compared: too many files)", changed[0]);
+    try t.expectEqualStrings("build", changed[1]);
+    // still too many without them: too many
+    for (0..6) |i| try f.put(try std.fmt.allocPrint(f.a, "ws/notes/n{d}.md", .{i}), "x");
+    try t.expectError(error.TooMany, look(t.io, f.a, f.ws, 5));
 }
