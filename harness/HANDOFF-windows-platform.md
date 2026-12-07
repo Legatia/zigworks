@@ -20,7 +20,7 @@ Not checked by hand yet: planting `.git/config` from a sandboxed command after a
 - **WhatsApp** through Meta's Business Cloud API (`whatsapp.zig`, `docs/whatsapp.md`): a signed webhook, the owner's numbers as conversations, members through `/join`, buttons (at most 3) or lists, the 24-hour window (posts to a shut one go to main). Never run against Meta.
 - **License hygiene:** each project's LICENSE names that project.
 
-Full suite of `platform/gaps` on Windows: 1965 pass, 123 skipped, smoke ok. It has not run on macOS or Linux; please run it there before merging. Merge order: `platform/windows-after-17` first (it is in `platform/gaps` too), then `platform/gaps`. The owner decides both.
+Full suite of `platform/gaps` on Windows: 1965 pass, 124 skipped, smoke ok. It has not run on macOS or Linux; please run it there before merging. Merge order: `platform/windows-after-17` first (it is in `platform/gaps` too), then `platform/gaps`. The owner decides both.
 
 ## For you: pull request 17 is merged into `main` with the Mac session's fixes; carry on from `main`; what is yours on Windows (2026-12-07, evening)
 
