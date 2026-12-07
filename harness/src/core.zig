@@ -1490,6 +1490,7 @@ pub const Core = struct {
         c.convs = .init(gpa, io, c.paths.conversations);
         errdefer c.convs.deinit();
         try c.convs.load();
+        if (c.convs.kept_reserved > 0) c.log.write(.config, false, .{ .event = "conversations named acp- kept (new names can't start so: an editor's session's)", .count = c.convs.kept_reserved }) catch {};
         c.upgradeConversations();
         c.convs_ready = true;
         // routines' subjects: their topics are known now
@@ -8473,7 +8474,7 @@ pub const Core = struct {
 
     /// How acpserve.zig reaches harness.
     pub fn acpBackend(c: *Core) acpserve.Backend {
-        return .{ .ctx = c, .prompt = acpPrompt, .drop = acpDrop, .answer = acpAnswer, .mask = acpMask, .note = acpNote, .ended = acpEnded };
+        return .{ .ctx = c, .prompt = acpPrompt, .drop = acpDrop, .answer = acpAnswer, .open = acpOpen, .mask = acpMask, .note = acpNote, .ended = acpEnded };
     }
 
     /// The owner's prompt in session `conv`: queued as their message there
@@ -8516,6 +8517,14 @@ pub const Core = struct {
     fn acpAnswer(ctx: *anyopaque, item: u64, key: []const u8) bool {
         const c: *Core = @ptrCast(@alignCast(ctx));
         return c.answerItem(item, key, null, .acp) == .taken;
+    }
+
+    fn acpOpen(ctx: *anyopaque, item: u64) bool {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        c.inbox.mutex.lockUncancelable(c.io);
+        defer c.inbox.mutex.unlock(c.io);
+        const it = c.inbox.find(item) orelse return false;
+        return it.status == .open;
     }
 
     fn acpMask(ctx: *anyopaque, a: std.mem.Allocator, text: []const u8) []const u8 {
@@ -19406,7 +19415,7 @@ pub const Core = struct {
         if (post and eql(u8, call.path, "seen")) {
             const v = jv.parse(a, call.body) orelse return deskErr(a, .bad_request, "{\"conv\":NAME}");
             const conv = jv.str(jv.get(v, "conv")) orelse return deskErr(a, .bad_request, "{\"conv\":NAME}");
-            if (!conversations.validName(conv) and !eql(u8, conv, "main")) return deskErr(a, .bad_request, "no such conversation");
+            if (!conversations.keptName(conv) and !eql(u8, conv, "main")) return deskErr(a, .bad_request, "no such conversation");
             try c.deskSetSeen(conv, c.now());
             c.deskSaveSeen(a) catch |e| c.log.write(.chat, false, .{ .event = "desk seen not written", .why = @errorName(e) }) catch {};
             c.desk_feed.push("topics", "");
@@ -44239,6 +44248,14 @@ test "private_desk_history_stays_in_memory" {
     try expectHas(main, "\"from\":\"you\",\"text\":\"public words\"");
     try expectHas(main, "\"from\":\"harness\",\"text\":\"a public reply\"");
     try t.expect(std.mem.indexOf(u8, main, "\"private\":false") != null);
+}
+
+test "the_desk_marks_an_editor_session_seen" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    // an editor's session is a conversation the desk can mark seen
+    try t.expectEqual(std.http.Status.ok, deskCall(&f, .POST, "seen", "", "{\"conv\":\"acp-0123456789abcdef\"}").status);
 }
 
 test "topics_have_news_dots_until_seen" {

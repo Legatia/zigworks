@@ -18,11 +18,16 @@ const command_words = [_][]const u8{ "new", "rename", "rm", "add" };
 /// other conversation's name starts with it.
 const session_prefix = "acp-";
 
-/// a-z, 0-9, `-` and `_`, up to 32, none of the commands' words, and not
-/// starting with `acp-` (a session's).
+/// A new conversation's name: a-z, 0-9, `-` and `_`, up to 32, none of
+/// the commands' words, and not starting with `acp-` (a session's).
 pub fn validName(name: []const u8) bool {
+    return keptName(name) and !std.mem.startsWith(u8, name, session_prefix);
+}
+
+/// A name a conversation may have: `validName`'s rule without the `acp-`
+/// one (a conversation named so before it is kept; a session's is one).
+pub fn keptName(name: []const u8) bool {
     if (name.len == 0 or name.len > max_name) return false;
-    if (std.mem.startsWith(u8, name, session_prefix)) return false;
     for (name) |ch| if (!(std.ascii.isLower(ch) or std.ascii.isDigit(ch) or ch == '-' or ch == '_')) return false;
     for (command_words) |w| if (std.mem.eql(u8, w, name)) return false;
     return true;
@@ -180,6 +185,9 @@ pub const List = struct {
     /// Removed entries: a run that reports to one may still read its
     /// private flag; freed at deinit.
     gone: std.ArrayList(*Entry) = .empty,
+    /// Conversations read whose names start with `acp-`, made before
+    /// that was a session's alone: kept.
+    kept_reserved: u32 = 0,
 
     pub fn init(gpa: std.mem.Allocator, io: Io, path: []const u8) List {
         return .{ .gpa = gpa, .io = io, .path = path };
@@ -240,7 +248,8 @@ pub const List = struct {
             if (line.len == 0) continue;
             const v = jv.parse(arena.allocator(), line) orelse continue;
             const name = jv.str(jv.get(v, "name")) orelse continue;
-            if (!validName(name) or l.find(name) != null) continue;
+            if (!keptName(name) or l.find(name) != null) continue;
+            if (std.mem.startsWith(u8, name, session_prefix)) l.kept_reserved += 1;
             const channel = std.meta.stringToEnum(Kind, jv.str(jv.get(v, "channel")) orelse "") orelse continue;
             const audience = std.meta.stringToEnum(Audience, jv.str(jv.get(v, "audience")) orelse "") orelse continue;
             const chat = jv.int(jv.get(v, "chat")) orelse continue;
@@ -599,6 +608,31 @@ test "a_name_starting_acp_is_left_to_the_editors_sessions" {
     defer l.deinit();
     // a topic's title that would make one gets another name
     try t.expectEqualStrings("acp_notes", try l.fromTopic(a, "ACP notes", 5012));
+}
+
+test "a_conversation_named_acp_before_the_rule_is_kept" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var l = try tmpList(&tmp, a);
+    defer l.deinit();
+    // an old fromTopic made "acp-notes" from a topic "ACP notes"
+    _ = try l.add(.{ .name = "house", .chat = 1, .thread = 5011 });
+    try l.save();
+    const text = try Io.Dir.cwd().readFileAlloc(t.io, l.path, a, .limited(1 << 20));
+    const old = try std.mem.replaceOwned(u8, a, text, "\"house\"", "\"acp-notes\"");
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = l.path, .data = old });
+    var again = try tmpList(&tmp, a);
+    defer again.deinit();
+    try again.load();
+    try t.expect(again.find("acp-notes") != null);
+    try t.expectEqual(@as(u32, 1), again.kept_reserved);
+    // and it is written back
+    try again.save();
+    const after = try Io.Dir.cwd().readFileAlloc(t.io, l.path, a, .limited(1 << 20));
+    try t.expect(std.mem.indexOf(u8, after, "\"acp-notes\"") != null);
 }
 
 test "an_old_folder_gets_terminal_and_main_once_paired" {
