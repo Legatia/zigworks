@@ -30,10 +30,10 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     if (target.result.os.tag == .windows) {
-        fake_mod.linkSystemLibrary("ws2_32", .{});
+        fake_mod.linkSystemLibrary("ws2_32", .{ .use_pkg_config = .no });
         // the sandbox's launcher, which the unit tests start it as
-        fake_mod.linkSystemLibrary("advapi32", .{});
-        fake_mod.linkSystemLibrary("userenv", .{});
+        fake_mod.linkSystemLibrary("advapi32", .{ .use_pkg_config = .no });
+        fake_mod.linkSystemLibrary("userenv", .{ .use_pkg_config = .no });
     }
     const fake = b.addExecutable(.{ .name = "harness-fake", .root_module = fake_mod });
     // installed beside harness: the injection demo runs it (release
@@ -130,10 +130,10 @@ const UnitTests = struct {
 fn linkSystem(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedTarget) void {
     switch (target.result.os.tag) {
         .windows => {
-            mod.linkSystemLibrary("ws2_32", .{});
-            mod.linkSystemLibrary("advapi32", .{});
+            mod.linkSystemLibrary("ws2_32", .{ .use_pkg_config = .no });
+            mod.linkSystemLibrary("advapi32", .{ .use_pkg_config = .no });
             // AppContainer profiles, for sandboxes
-            mod.linkSystemLibrary("userenv", .{});
+            mod.linkSystemLibrary("userenv", .{ .use_pkg_config = .no });
         },
         .macos => {
             // A named Mac target is a cross build to Zig, which then doesn't

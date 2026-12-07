@@ -167,7 +167,7 @@ await 'typed "Grüße ✓ 😀 Привет"' -- output "$D" || failed "the app 
 expect 0 "keymap sent" -- log "$D"
 expect 0 "layout=us" -- status "$D"
 expect 0 "" -- key "$D" ctrl+é
-expect 0 "key 193 down" -- output "$D"
+await "key 193 down" -- output "$D" || failed "ctrl+é did not reach the app on a spare key"
 
 # the clipboard: the app copies and headdesk pastes; headdesk copies and the app pastes
 expect 0 "" -- key "$D" ctrl+c
