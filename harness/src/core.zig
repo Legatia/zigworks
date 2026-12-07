@@ -1391,7 +1391,9 @@ pub const Core = struct {
         const mem_line = c.mem.movedNote(sa) catch "";
         if (mem_line.len > 0) {
             c.log.write(.memory, false, .{ .event = "items moved to the new form", .items = c.mem.moved, .pinned = c.mem.was_pinned.items.len }) catch {};
-            c.noteMigrated(sa, mem_line);
+            // stderr gets ids and a count; the items' text goes only in
+            // the private notice
+            c.noteMigrated(sa, c.mem.movedShort(sa) catch "");
             c.notice(upgrade_by, "memory", mem_line, true);
         }
         c.mem.secrets = c.secret_list;
@@ -34661,6 +34663,21 @@ test "people_tool_only_in_the_owners_own_conversations" {
     try f.e.script(3, model.textReply("hi"));
     f.core.chatTurnIn("family", "hello");
     try t.expect(std.mem.indexOf(u8, try f.e.request(3), "\"name\":\"people\"") == null);
+}
+
+test "a_pinned_items_text_goes_to_the_private_notice_not_to_stderr" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // an item of before, pinned
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.core.paths.memory, "20261102-0001.md" }), .data = "id: 20261102-0001\ncreated: 2026-11-02T08:00:00Z\nmentions: 2026-11-02T08:00:00Z\npinned: yes\nterms: door code\n---\nThe door code is 4711.\n" });
+    try restart(&f);
+    // what a command's start prints: ids and a count
+    try expectHas(f.core.migrated, "1 memory item is in the new form now (the old files are kept as memory/ID.md.migrated). 1 lost its pin: 20261102-0001;");
+    try t.expect(std.mem.indexOf(u8, f.core.migrated, "4711") == null);
+    // the chat's notice names what it holds
+    try f.rec.waitIn("main", "These were pinned: 20261102-0001 (The door code is 4711.).");
 }
 
 test "members_and_speech_never_see_people" {

@@ -244,6 +244,20 @@ pub const Store = struct {
         return out.items;
     }
 
+    /// `movedNote` without the items' text, for where it may be seen by
+    /// others (stderr at start): the count and the pinned items' ids.
+    pub fn movedShort(s: *const Store, a: std.mem.Allocator) ![]const u8 {
+        if (s.moved == 0) return "";
+        var out: std.ArrayList(u8) = .empty;
+        try out.print(a, "{d} memory item{s} {s} in the new form now (the old files are kept as memory/ID.md.migrated).", .{ s.moved, if (s.moved == 1) "" else "s", if (s.moved == 1) "is" else "are" });
+        if (s.was_pinned.items.len > 0) {
+            try out.print(a, " {d} lost {s} pin:", .{ s.was_pinned.items.len, if (s.was_pinned.items.len == 1) "its" else "their" });
+            for (s.was_pinned.items, 0..) |it, i| try out.print(a, "{s} {s}", .{ if (i == 0) "" else ",", it.id });
+            try out.appendSlice(a, "; the notice in the main conversation says what they hold.");
+        }
+        return out.items;
+    }
+
     pub fn deinit(s: *Store) void {
         for (s.items.items) |it| {
             it.deinit(s.gpa);
@@ -363,6 +377,10 @@ pub const Store = struct {
                 error.FileNotFound => {},
                 else => return e,
             };
+            // and its text of before (`ID.md.migrated`): what is forgotten
+            // is not kept beside
+            var old_buf: [80]u8 = undefined;
+            if (std.fmt.bufPrint(&old_buf, "{s}.migrated", .{name})) |old| d.deleteFile(s.io, old) catch {} else |_| {}
             _ = s.items.orderedRemove(i);
             it.deinit(s.gpa);
             s.gpa.destroy(it);
@@ -744,6 +762,8 @@ test "items_of_before_are_kept_and_written_again_in_the_new_form" {
     try t.expectEqual(2, s2.moved);
     try t.expectEqual(1, s2.was_pinned.items.len);
     try t.expectEqualStrings("2 memory items are in the new form now: items have no pins or mention counts any more, and those touched longest ago leave the prompt first past [memory] max_bytes. The old files are kept as memory/ID.md.migrated. These were pinned: 20261102-0001 (Ask before deleting anything.). /memory lists what is in the prompt.", try s2.movedNote(f.arena.allocator()));
+    // where others may see it (stderr): ids and a count, no text
+    try t.expectEqualStrings("2 memory items are in the new form now (the old files are kept as memory/ID.md.migrated). 1 lost its pin: 20261102-0001; the notice in the main conversation says what they hold.", try s2.movedShort(f.arena.allocator()));
     var s3 = try Store.load(t.allocator, t.io, f.store.dir);
     defer s3.deinit();
     try t.expectEqual(kayak.touched_s, s3.find("20261101-0001").?.touched_s);
@@ -752,6 +772,12 @@ test "items_of_before_are_kept_and_written_again_in_the_new_form" {
     try t.expectEqual(0, s3.moved);
     try t.expectEqualStrings("", try s3.movedNote(f.arena.allocator()));
     try t.expectEqualStrings(old_pinned, try f.file("20261102-0001.md.migrated"));
+    // an item forgotten takes its old file with it
+    try t.expect(try s3.forget("20261102-0001"));
+    try t.expectError(error.FileNotFound, f.file("20261102-0001.md.migrated"));
+    try t.expectError(error.FileNotFound, f.file("20261102-0001.md"));
+    try t.expectEqualStrings("Kayak trip to the Norway fjords\nin July.", s3.find("20261101-0001").?.body);
+    _ = try f.file("20261101-0001.md.migrated");
 }
 
 fn expectHasM(hay: []const u8, needle: []const u8) !void {
