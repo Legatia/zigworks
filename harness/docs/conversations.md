@@ -35,7 +35,9 @@ them, up to `[limits] concurrent_runs` turns at once.
   feed. A step is the tool's name and a short form of its argument (a
   path, a command, a query, the host of an address; nothing for the
   others), with stored secrets masked; never a tool's output.
-  Progress is information only: it asks and allows nothing.
+  A step shows as the call is made, before the gate decides on it, so
+  a call that is then asked about or refused shows too. Progress is
+  information only: it asks and allows nothing.
 - **`send`** is for a note while it keeps working, or a post to another
   conversation: text up to 16 KB; up to 4 workspace files up to 20 MB
   each, as documents (a file holding a stored secret is refused, one with
