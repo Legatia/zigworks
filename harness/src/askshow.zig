@@ -192,18 +192,23 @@ pub fn ownerWords(a: Allocator, words: []const u8, item: u64) ![]const u8 {
 /// them, a lone carriage return, a line or paragraph separator, a
 /// direction mark or override, a zero-width, blank or invisible one, a
 /// filler, a variation selector, a tag character) written as its code
-/// (`\u{202E}`), and a byte that is no UTF-8 as `\x{FF}`. The same text
-/// when there is none.
+/// (`\u{202E}`), and a byte that is no UTF-8 as `\x{FF}`. A text or emoji
+/// presentation selector (U+FE0E, U+FE0F) right after an emoji or symbol
+/// that takes one stays ("❤️"). The same text when there is none.
 pub fn visible(a: Allocator, text: []const u8) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     var i: usize = 0;
     var from: usize = 0;
+    // the character before, as it came (null: none, or a byte that is no
+    // UTF-8)
+    var prev: ?u21 = null;
     while (i < text.len) {
         const n = std.unicode.utf8ByteSequenceLength(text[i]) catch {
             try out.appendSlice(a, text[from..i]);
             try out.print(a, "\\x{{{X:0>2}}}", .{text[i]});
             i += 1;
             from = i;
+            prev = null;
             continue;
         };
         if (i + n > text.len) {
@@ -211,6 +216,7 @@ pub fn visible(a: Allocator, text: []const u8) ![]const u8 {
             try out.print(a, "\\x{{{X:0>2}}}", .{text[i]});
             i += 1;
             from = i;
+            prev = null;
             continue;
         }
         const cp = std.unicode.utf8Decode(text[i .. i + n]) catch {
@@ -218,20 +224,36 @@ pub fn visible(a: Allocator, text: []const u8) ![]const u8 {
             try out.print(a, "\\x{{{X:0>2}}}", .{text[i]});
             i += 1;
             from = i;
+            prev = null;
             continue;
         };
         // a line break as Windows writes it stays one
         const crlf = cp == '\r' and i + 1 < text.len and text[i + 1] == '\n';
-        if (hides(cp) and !crlf) {
+        // an emoji's or symbol's presentation selector is part of it
+        const presents = (cp == 0xfe0e or cp == 0xfe0f) and if (prev) |p| takesSelector(p) else false;
+        if (hides(cp) and !crlf and !presents) {
             try out.appendSlice(a, text[from..i]);
             try out.print(a, "\\u{{{X:0>4}}}", .{cp});
             from = i + n;
         }
+        prev = cp;
         i += n;
     }
     if (from == 0) return text;
     try out.appendSlice(a, text[from..]);
     return out.items;
+}
+
+/// An emoji or symbol a text or emoji presentation selector may follow
+/// (Unicode's emoji variation sequences start with one of these; ASCII
+/// digits and `#` `*` aside, whose keycaps are shown as their codes).
+fn takesSelector(cp: u21) bool {
+    return switch (cp) {
+        0x00a9, 0x00ae, 0x203c, 0x2049, 0x2122, 0x2139, 0x2194...0x21aa, 0x231a...0x23ff, 0x24c2 => true,
+        0x25aa...0x27bf, 0x2934, 0x2935, 0x2b05...0x2b55, 0x3030, 0x303d, 0x3297, 0x3299 => true,
+        0x1f000...0x1faff => true,
+        else => false,
+    };
 }
 
 fn hides(cp: u21) bool {
@@ -338,6 +360,31 @@ test "visible_shows_line_separators_fillers_and_variation_selectors_as_their_cod
     // letters and spaces that show stay as they are
     const shown = "Kraków 東京 a\u{00A0}b ü";
     try t.expectEqual(shown.ptr, (try visible(a, shown)).ptr);
+}
+
+test "a_presentation_selector_after_an_emoji_or_symbol_stays_as_it_is" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "love \u{2764}\u{FE0F}", "\u{263A}\u{FE0E} ok", "sun \u{2600}\u{FE0F}, \u{1F44D}\u{FE0F}", "text: \u{00A9}\u{FE0E}" }) |s| {
+        try t.expectEqual(s.ptr, (try visible(a, s)).ptr);
+    }
+}
+
+test "a_presentation_selector_anywhere_else_is_shown_as_its_code" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // at the start, after ASCII, after a letter, doubled, after another
+    // hidden character, at a value's start
+    try t.expectEqualStrings("\\u{FE0F}x", try visible(a, "\u{FE0F}x"));
+    try t.expectEqualStrings("a\\u{FE0F}1\\u{FE0E}", try visible(a, "a\u{FE0F}1\u{FE0E}"));
+    try t.expectEqualStrings("é\\u{FE0F}", try visible(a, "é\u{FE0F}"));
+    try t.expectEqualStrings("\u{2764}\u{FE0F}\\u{FE0F}", try visible(a, "\u{2764}\u{FE0F}\u{FE0F}"));
+    try t.expectEqualStrings("\\u{200B}\\u{FE0F}", try visible(a, "\u{200B}\u{FE0F}"));
+    try t.expectEqualStrings("to: \\u{FE0F}eve", try visible(a, "to: \u{FE0F}eve"));
+    // the other selectors are never shown as they are
+    try t.expectEqualStrings("\u{2764}\\u{FE00}", try visible(a, "\u{2764}\u{FE00}"));
 }
 
 test "a_line_separator_poses_as_no_line_of_the_question" {

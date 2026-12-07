@@ -241,8 +241,9 @@ U+2029), a direction mark, embedding, override or isolate, a zero-width
 or invisible character (U+200B–U+200F, U+2060–U+2064, U+FEFF, the soft
 hyphen, U+034F, U+180E), a Hangul filler (U+115F, U+1160, U+3164,
 U+FFA0), the blank Braille pattern (U+2800), a variation selector
-(U+180B–U+180F, U+FE00–U+FE0F, U+E0100–U+E01EF) and a tag character
-(U+E0000–U+E007F). A key that holds any of them, or a quote, is shown in
+(U+180B–U+180F, U+FE00–U+FE0F, U+E0100–U+E01EF; U+FE0E and U+FE0F
+right after an emoji or symbol stay as they are, so "❤️" reads as itself)
+and a tag character (U+E0000–U+E007F). A key that holds any of them, or a quote, is shown in
 quotes. You
 may instead answer in words: reply to the question with text, or, while
 it is the one approval waiting in that conversation, just send a message
