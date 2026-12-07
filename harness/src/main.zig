@@ -7,6 +7,7 @@ const config = @import("config.zig");
 const core_mod = @import("core.zig");
 const store_mod = @import("store.zig");
 const telegram = @import("telegram.zig");
+const whatsapp = @import("whatsapp.zig");
 const log_mod = @import("log.zig");
 const util = @import("util.zig");
 const agent = @import("agent.zig");
@@ -285,8 +286,22 @@ const App = struct {
             .omnigate = s.get(app.io, app.arena, if (set.find("omnigate")) |p| p.key_name else cfg.model.key) catch null,
             .telegram = s.get(app.io, app.arena, cfg.chat.token) catch null,
             .search = s.get(app.io, app.arena, cfg.search.key) catch null,
-            .named = named,
+            .named = app.withWhatsApp(s, cfg, named),
         };
+    }
+
+    /// `named` and WhatsApp's three secrets when it is on (masked in all
+    /// tool output like the rest).
+    fn withWhatsApp(app: *App, s: store_mod.Store, cfg: config.Config, named: []const core_mod.Secrets.Named) []const core_mod.Secrets.Named {
+        const w = cfg.whatsapp;
+        if (w.phone_number_id.len == 0) return named;
+        var out: std.ArrayList(core_mod.Secrets.Named) = .empty;
+        out.appendSlice(app.arena, named) catch return named;
+        for ([_][]const u8{ w.token, w.app_secret, w.verify_token }) |name| {
+            const v = (s.get(app.io, app.arena, name) catch null) orelse continue;
+            out.append(app.arena, .{ .name = name, .value = v }) catch {};
+        }
+        return out.items;
     }
 
     /// The MCP servers' secrets, those folders.ini's vars name, the
@@ -1487,9 +1502,13 @@ fn runCmd(app: *App) !Exit {
     // the owner's editors (`harness acp`), through the door; ended before the core
     var acp_hub: acpserve.Hub = .{ .gpa = app.gpa, .io = app.io, .version = build_options.version };
     var acp_door: ?*acpserve.Door = null;
+    // WhatsApp too; its webhook stops first (it talks to the core)
+    const wa = whatsappBridge(app, c);
     defer {
         if (acp_door) |d| d.stop();
+        if (wa) |w| w.stopHook();
         c.close();
+        if (wa) |w| w.deinit();
         if (tc_made) tc.deinit();
         acp_hub.deinit();
     }
@@ -1500,13 +1519,14 @@ fn runCmd(app: *App) !Exit {
         break :blk null;
     };
     // no Telegram: the desk is the only way in
-    const token = (if (c.cfg.chat.telegram) c.secrets.telegram else null) orelse return runAlone(app, c);
+    const token = (if (c.cfg.chat.telegram) c.secrets.telegram else null) orelse return runAlone(app, c, wa);
     tc.init(app.gpa, app.io, c, c.cfg.chat.api, token) catch {
         complain("the Telegram api url in config.ini is not valid", .{});
         return .failed;
     };
     tc_made = true;
     c.attach(tc.channel());
+    whatsappListen(c, wa);
     // the bot's name (a command may end in @ and it) and whether topics are on
     {
         var me_arena: std.heap.ArenaAllocator = .init(app.gpa);
@@ -1547,6 +1567,40 @@ fn runCmd(app: *App) !Exit {
     }
 }
 
+/// `harness run`'s WhatsApp side, beside Telegram or the desk: when
+/// `[whatsapp] phone_number_id` is set and its three secrets are stored;
+/// null otherwise (said why). Set as the core's `beside` before it attaches
+/// its channel.
+fn whatsappBridge(app: *App, c: *Core) ?*whatsapp.Bridge {
+    const w = c.cfg.whatsapp;
+    if (w.phone_number_id.len == 0) return null;
+    const s = app.store();
+    var keys: [3][]const u8 = undefined;
+    for ([_][]const u8{ w.token, w.app_secret, w.verify_token }, &keys) |name, *k| {
+        k.* = (s.get(app.io, app.arena, name) catch null) orelse {
+            complain("whatsapp: no secret is stored under \"{s}\" (harness secret add {s}); WhatsApp is off", .{ name, name });
+            return null;
+        };
+    }
+    const b = whatsapp.Bridge.init(app.gpa, app.io, c, .{ .token = keys[0], .app_secret = keys[1], .verify_token = keys[2] }) catch |e| {
+        complain("whatsapp: {s}; WhatsApp is off", .{@errorName(e)});
+        return null;
+    };
+    c.beside = b.beside();
+    return b;
+}
+
+/// WhatsApp's webhook, once the core's channel is attached; one that
+/// can't listen is said (sending still works, nothing comes in).
+fn whatsappListen(c: *Core, wa: ?*whatsapp.Bridge) void {
+    const b = wa orelse return;
+    b.listen() catch |e| {
+        complain("whatsapp: the webhook can't listen on {s} ({s})", .{ b.listen_addr, @errorName(e) });
+        var buf: [200]u8 = undefined;
+        c.say(std.fmt.bufPrint(&buf, "WhatsApp's webhook can't listen on {s} ({s}): nothing comes in from WhatsApp until harness restarts.", .{ util.cut(b.listen_addr, 64), @errorName(e) }) catch "WhatsApp's webhook can't listen.");
+    };
+}
+
 /// What `harness run` says with no Telegram: why the desk is the only way
 /// in (`start`), or, with no desk server either, the one line it fails
 /// with (`fail`).
@@ -1569,7 +1623,7 @@ fn deskAlone(a: std.mem.Allocator, telegram_on: bool, token_name: []const u8, ap
 
 /// `harness run` with the desk as the only way in: the worker, the
 /// scheduler and the desk's server, no Telegram poller; until stopped.
-fn runAlone(app: *App, c: *Core) !Exit {
+fn runAlone(app: *App, c: *Core, wa: ?*whatsapp.Bridge) !Exit {
     const said = try deskAlone(app.arena, c.cfg.chat.telegram, c.cfg.chat.token, c.cfg.apps.on, c.app_server != null);
     if (said.fail) |line| {
         complain("{s}", .{line});
@@ -1577,6 +1631,7 @@ fn runAlone(app: *App, c: *Core) !Exit {
     }
     complain("{s}", .{said.start});
     c.attachAlone();
+    whatsappListen(c, wa);
     // once on the desk too, with what start found (said on stderr, which
     // nobody reads when the desk app or a login started harness)
     c.say(said.start);
@@ -4310,6 +4365,7 @@ test {
     _ = @import("feeds.zig");
     _ = @import("brief.zig");
     _ = @import("telegram.zig");
+    _ = @import("whatsapp.zig");
     _ = @import("markdown.zig");
     _ = @import("core.zig");
     _ = @import("progress.zig");

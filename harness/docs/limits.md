@@ -78,6 +78,12 @@
   device or service answered ("done: front_door is unlocked"), without a
   model call. A member's message has no limit of its own beyond the
   queue's; each is a model call you pay for.
+- **WhatsApp** needs a business number in a Meta app (a personal account
+  has no API) and your own tunnel or reverse proxy for its webhook.
+  Past a number's 24-hour window harness can't write to it (it sends no
+  templates): its questions and posts go to main, Telegram or the desk.
+  Text only, both ways; whoever holds one of your numbers' phones is you
+  ([WhatsApp](whatsapp.md)).
 - **`web` drives Chrome through pipes**, never a network port: file
   descriptors 3 and 4 on macOS and Linux; on Windows two pipe handles
   Chrome inherits alone (`--remote-debugging-io-pipes`), with the browser
@@ -98,7 +104,7 @@
   know the public suffix list, so set the site no wider than needed.
 
 Not in 0.4.1: a
-sandbox per command, email, WhatsApp, Slack and voice as conversations
+sandbox per command, email, Slack and voice as conversations
 (voice notes in Telegram and Home Assistant's voice satellites are in;
 spoken replies in Telegram are not), a reply in the room after you allow
 what speech asked for,

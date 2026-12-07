@@ -332,6 +332,16 @@ pub const Channel = struct {
     typing: ?*const fn (ctx: *anyopaque, place: Place) void = null,
 };
 
+/// WhatsApp beside the channel (whatsapp.zig): `wrap` puts it in front of
+/// the channel `attach` is given (its chats' posts go to WhatsApp), and
+/// `open` says whether chat `chat`'s 24-hour window is open (a post to a
+/// shut one only the owner reads goes to main, its name in front).
+pub const Beside = struct {
+    ctx: *anyopaque,
+    wrap: *const fn (ctx: *anyopaque, inner: Channel) Channel,
+    open: *const fn (ctx: *anyopaque, chat: i64) bool,
+};
+
 /// A Telegram message, with where it came from.
 pub const Incoming = struct {
     from: i64,
@@ -1011,6 +1021,8 @@ pub const Core = struct {
     stop_requested: std.atomic.Value(bool) = .init(false),
 
     chan: ?Channel = null,
+    /// WhatsApp beside the channel (whatsapp.zig), set before `attach`.
+    beside: ?Beside = null,
     /// The desk is the only way in (`harness run` with no Telegram):
     /// `desk_only` is the channel behind the tee.
     alone: bool = false,
@@ -1416,6 +1428,7 @@ pub const Core = struct {
         c.seen_mutex = .init;
         c.settings_mutex = .init;
         c.chan = null;
+        c.beside = null;
         c.alone = false;
         c.app_server = null;
         c.app_mutex = .init;
@@ -2248,7 +2261,7 @@ pub const Core = struct {
         c.convs.mutex.lockUncancelable(c.io);
         defer c.convs.mutex.unlock(c.io);
         if (c.convs.find(conv)) |e| {
-            if (!e.refused) return .{ .place = .{ .name = try a.dupe(u8, e.name), .chat = e.chat, .thread = e.thread } };
+            if (!e.refused and !c.whatsappShut(e)) return .{ .place = .{ .name = try a.dupe(u8, e.name), .chat = e.chat, .thread = e.thread } };
         } else if (c.acpHas(conv)) {
             // an editor's session: its posts go to the editor
             return .{ .place = .{ .name = try a.dupe(u8, conv) } };
@@ -2559,9 +2572,12 @@ pub const Core = struct {
     }
 
     pub fn attach(c: *Core, ch: Channel) void {
-        // every post also goes to the desk (DeskTee); an editor's session's
-        // to the editor (acpserve.zig)
-        c.desk_tee = .{ .core = c, .inner = if (c.acp_hub) |h| h.wrap(ch) else ch };
+        // every post also goes to the desk (DeskTee); WhatsApp's chats' to
+        // WhatsApp; an editor's session's to the editor (acpserve.zig)
+        var inner = ch;
+        if (c.beside) |b| inner = b.wrap(b.ctx, inner);
+        if (c.acp_hub) |h| inner = h.wrap(inner);
+        c.desk_tee = .{ .core = c, .inner = inner };
         c.chan = c.desk_tee.channel();
         if (c.pending_warning) |w| {
             c.say(w);
@@ -2762,6 +2778,64 @@ pub const Core = struct {
         _ = ch.send(ch.ctx, .{ .name = name, .chat = m.chat, .thread = m.thread }, reply) catch {};
     }
 
+    // ---- WhatsApp (whatsapp.zig checks the signature and the number first) ----
+
+    /// A WhatsApp conversation only the owner reads whose 24-hour window
+    /// is shut: nothing but a template may go there, so its posts go to
+    /// main. Under convs.mutex.
+    fn whatsappShut(c: *Core, e: *const conversations.Entry) bool {
+        const b = c.beside orelse return false;
+        return e.channel == .whatsapp and e.audience == .own and !b.open(b.ctx, e.chat);
+    }
+
+    /// The conversation of one of the owner's WhatsApp numbers (chat
+    /// `chat`): made, and written down, at its first message, named
+    /// `base` (`base-2`… when that is taken).
+    pub fn whatsappConv(c: *Core, a: std.mem.Allocator, chat: i64, base: []const u8) ![]const u8 {
+        const chosen = blk: {
+            c.convs.mutex.lockUncancelable(c.io);
+            defer c.convs.mutex.unlock(c.io);
+            if (c.convs.at(chat, 0)) |e| return a.dupe(u8, e.name);
+            var n: u32 = 1;
+            const name = while (n < 100) : (n += 1) {
+                const cand = if (n == 1) base else try std.fmt.allocPrint(a, "{s}-{d}", .{ base, n });
+                if (conversations.validName(cand) and c.convs.find(cand) == null) break cand;
+            } else return error.NoName;
+            _ = try c.convs.add(.{ .name = name, .channel = .whatsapp, .chat = chat, .created = util.nowSeconds(c.io) });
+            try c.log.write(.chat, false, .{ .event = "conversation added", .name = name, .channel = "whatsapp" });
+            break :blk name;
+        };
+        // a name used before: nothing of the conversation that had it
+        c.resetContext(chosen);
+        return a.dupe(u8, chosen);
+    }
+
+    /// The owner's message from one of their WhatsApp numbers, in `conv`,
+    /// as typed in Telegram; a forwarded one is someone else's words,
+    /// never a command.
+    pub fn whatsappText(c: *Core, conv: []const u8, text: []const u8, forwarded: bool) !void {
+        c.deskOwner(conv, text, "whatsapp");
+        if (forwarded) {
+            var abuf: [agents_name_max]u8 = undefined;
+            return c.queueItem(conv, c.convAgent(&abuf, conv), text, null, null, true);
+        }
+        return c.textIn(conv, text);
+    }
+
+    /// One of the owner's WhatsApp numbers pressed button `data` of
+    /// message `message_id` in chat `chat`: checked as a press in Telegram.
+    pub fn whatsappPress(c: *Core, chat: i64, message_id: i64, data: []const u8) void {
+        c.ownerPress(chat, 0, message_id, data, "");
+    }
+
+    /// A message from a member's WhatsApp number (`m.from` and `m.chat`
+    /// its chat): as a member's in Telegram (`/join CODE`, their turns);
+    /// never a pairing.
+    pub fn whatsappOthers(c: *Core, m: Incoming) !void {
+        if (try c.othersMessage(m)) return;
+        try c.log.write(.chat, false, .{ .event = "dropped", .channel = "whatsapp", .why = "not a member who joined" });
+    }
+
     /// Sends to an account other than the owner, where the channel can.
     fn sayTo(c: *Core, chat_id: i64, text: []const u8) void {
         const ch = c.chan orelse return;
@@ -2960,7 +3034,7 @@ pub const Core = struct {
     /// The conversation of member account `user`'s own chat with the bot,
     /// under convs.mutex; null when there is none.
     fn memberConv(c: *Core, user: i64) ?*conversations.Entry {
-        for (c.convs.items.items) |e| if (e.channel == .telegram and e.chat == user and e.thread == 0 and e.audience == .shared) return e;
+        for (c.convs.items.items) |e| if (e.channel != .terminal and e.chat == user and e.thread == 0 and e.audience == .shared) return e;
         return null;
     }
 
@@ -5481,7 +5555,7 @@ pub const Core = struct {
                 var buf: [conversations.max_name]u8 = undefined;
                 c.sayIn(c.convAt(&buf, chat, thread), text);
             },
-            .take => switch (c.answerItem(p.id, p.key, null, .telegram)) {
+            .take => switch (c.answerItem(p.id, p.key, null, if (conversations.whatsappNumber(chat) != null) .whatsapp else .telegram)) {
                 // another answer came first
                 .closed => {
                     const text = blk: {
@@ -7577,6 +7651,9 @@ pub const Core = struct {
         const r = c.placeOf(a, conv) catch return false;
         // a conversation whose posts go elsewhere with its name in front
         if (r.prefix != null) chan = null;
+        // a WhatsApp chat's messages can't be changed or taken back: the
+        // desk's line only
+        if (conversations.whatsappNumber(r.place.chat) != null) chan = null;
         const feed: ?*deskwin.Feed = if (c.deskShows(conv)) &c.desk_feed else null;
         if (chan == null and feed == null) return false;
         chat.* = .{ .chan = chan, .place = r.place, .feed = feed, .conv = conv, .gpa = c.gpa };

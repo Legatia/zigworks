@@ -45,7 +45,8 @@ for OpenAI). With no key stored, harness reads `ANTHROPIC_API_KEY` or
 Telegram is optional: `harness secret add telegram` (the bot token from
 @BotFather), restart `harness run`, then `harness pair`. The release
 packages on GitHub are a second way to get the binary. More in
-[Setup](docs/setup.md).
+[Setup](docs/setup.md). WhatsApp is optional too, through Meta's
+Business Cloud API: [WhatsApp](docs/whatsapp.md).
 
 ## Three things to try
 
@@ -136,6 +137,8 @@ Each file names the sections it holds.
   travel; The door; Emergencies; Health, habits and the evening;
   Birthdays.
 - [Mail](docs/mail.md): Mail.
+- [WhatsApp](docs/whatsapp.md): WhatsApp; Setup; How it works; The
+  24-hour window; Not supported.
 - [Errands](docs/errands.md): Errands and upkeep; Lists; Reorders (from
   before); Deliveries; The errands skill; Upkeep.
 - [Cases](docs/cases.md): Cases; Company agents.

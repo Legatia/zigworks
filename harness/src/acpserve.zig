@@ -450,6 +450,8 @@ pub const Route = struct {
             .pin = if (in.pin != null) pin else null,
             .topics = if (in.topics != null) topics else null,
             .me = if (in.me != null) me else null,
+            .remove = if (in.remove != null) remove else null,
+            .typing = if (in.typing != null) typing else null,
         };
     }
 
@@ -538,6 +540,17 @@ pub const Route = struct {
     fn me(ctx: *anyopaque) anyerror!bool {
         const r = of(ctx);
         return r.inner.me.?(r.inner.ctx);
+    }
+
+    fn remove(ctx: *anyopaque, place: core.Place, id: i64) void {
+        const r = of(ctx);
+        if (r.mine(id)) return;
+        r.inner.remove.?(r.inner.ctx, place, id);
+    }
+
+    fn typing(ctx: *anyopaque, place: core.Place) void {
+        const r = of(ctx);
+        r.inner.typing.?(r.inner.ctx, place);
     }
 };
 
@@ -1638,4 +1651,43 @@ test "acp_approval_buttons_are_read_as_the_inbox_writes_them" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     try t.expectEqualStrings("shell: git status", try titleOf(arena.allocator(), "shell", "{\"command\":\"git status\"}"));
+}
+
+/// A channel that only counts `remove` and `typing`.
+const CountChan = struct {
+    removed: u32 = 0,
+    typed: u32 = 0,
+
+    fn of(ctx: *anyopaque) *CountChan {
+        return @ptrCast(@alignCast(ctx));
+    }
+    fn send(_: *anyopaque, _: core.Place, _: []const u8) anyerror!core.Sent {
+        return .{ .first = 1, .count = 1 };
+    }
+    fn buttons(_: *anyopaque, _: core.Place, _: []const u8, _: []const [2][]const u8) ?i64 {
+        return null;
+    }
+    fn clear(_: *anyopaque, _: core.Place, _: i64) void {}
+    fn remove(ctx: *anyopaque, _: core.Place, _: i64) void {
+        of(ctx).removed += 1;
+    }
+    fn typing(ctx: *anyopaque, _: core.Place) void {
+        of(ctx).typed += 1;
+    }
+    fn channel(c: *CountChan) core.Channel {
+        return .{ .ctx = c, .send = send, .buttons = buttons, .clear = clear, .remove = remove, .typing = typing };
+    }
+};
+
+test "acp_the_route_passes_on_a_progress_delete_and_typing" {
+    var inner: CountChan = .{};
+    var r: Route = .{ .hub = undefined, .inner = inner.channel() };
+    const ch = r.channel();
+    try std.testing.expect(ch.remove != null and ch.typing != null);
+    ch.remove.?(ch.ctx, .{ .name = "main", .chat = 7 }, 41);
+    ch.typing.?(ch.ctx, .{ .name = "main", .chat = 7 });
+    // a message of the editor's is not Telegram's to delete
+    ch.remove.?(ch.ctx, .{ .name = "main", .chat = 7 }, msg_base + 1);
+    try std.testing.expectEqual(@as(u32, 1), inner.removed);
+    try std.testing.expectEqual(@as(u32, 1), inner.typed);
 }
