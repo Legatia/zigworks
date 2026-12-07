@@ -22,6 +22,7 @@ const util = @import("util.zig");
 const memory = @import("memory.zig");
 const http = @import("http.zig");
 const jv = @import("jv.zig");
+const hide_mod = @import("hide.zig");
 const Io = std.Io;
 
 /// Words longer than this (in bytes) are not words: hashes, keys, data.
@@ -439,10 +440,29 @@ pub const Options = struct {
         return .{ .url = url, .model = model, .key = key };
     }
 
+    /// Set, and not a key to be sent unencrypted (`keyInTheClear`).
     pub fn on(o: Options) bool {
-        return o.url.len > 0 and o.model.len > 0;
+        return o.url.len > 0 and o.model.len > 0 and !o.keyInTheClear();
+    }
+
+    /// A key, and an http:// address of another computer: the key would
+    /// cross the network unencrypted, so nothing is sent.
+    pub fn keyInTheClear(o: Options) bool {
+        if (o.key == null or !std.mem.startsWith(u8, o.url, "http://")) return false;
+        const target = http.Target.parse(o.url) catch return true;
+        return !loopback(target.host);
     }
 };
+
+/// localhost, 127.0.0.0/8 or ::1.
+fn loopback(host: []const u8) bool {
+    if (std.ascii.eqlIgnoreCase(host, "localhost") or std.mem.eql(u8, host, "::1")) return true;
+    if (!std.mem.startsWith(u8, host, "127.")) return false;
+    var parts = std.mem.splitScalar(u8, host, '.');
+    var n: usize = 0;
+    while (parts.next()) |x| : (n += 1) _ = std.fmt.parseInt(u8, x, 10) catch return false;
+    return n == 4;
+}
 
 /// Whether `setting` is a value `[memory] embeddings` takes: off, or an
 /// http(s) address and a model name.
@@ -480,14 +500,29 @@ pub const Near = struct {
     }
 };
 
+/// What the vectors file's first line says after `vectors_head`: the
+/// model, and with values hidden a hash of them (their labels stand for
+/// other values when the list changes, so the vectors are made again).
+fn vectorsKey(a: std.mem.Allocator, model: []const u8, hidden: []const hide_mod.Item) ![]const u8 {
+    if (hidden.len == 0) return model;
+    var h: std.hash.Wyhash = .init(0);
+    for (hidden) |it| {
+        h.update(it.value);
+        h.update("\x00");
+        h.update(it.label);
+        h.update("\x00");
+    }
+    return std.fmt.allocPrint(a, "{s} hidden-{x:0>16}", .{ model, h.final() });
+}
+
 /// The vectors file's lines whose items are still there, as they are.
-fn readVectors(a: std.mem.Allocator, s: *memory.Store, model: []const u8) !std.StringHashMapUnmanaged(Vec) {
+fn readVectors(a: std.mem.Allocator, s: *memory.Store, key: []const u8) !std.StringHashMapUnmanaged(Vec) {
     var out: std.StringHashMapUnmanaged(Vec) = .empty;
     const path = try std.fs.path.join(a, &.{ s.dir, vectors_name });
     const text = Io.Dir.cwd().readFileAlloc(s.io, path, a, .limited(512 << 20)) catch return out;
     const nl = std.mem.indexOfScalar(u8, text, '\n') orelse return out;
     // another model's vectors are not these
-    if (!std.mem.startsWith(u8, text, vectors_head) or !std.mem.eql(u8, text[vectors_head.len..nl], model)) return out;
+    if (!std.mem.startsWith(u8, text, vectors_head) or !std.mem.eql(u8, text[vectors_head.len..nl], key)) return out;
     var lines = std.mem.splitScalar(u8, text[nl + 1 ..], '\n');
     while (lines.next()) |line| {
         var f = std.mem.splitScalar(u8, line, '\t');
@@ -503,9 +538,9 @@ fn readVectors(a: std.mem.Allocator, s: *memory.Store, model: []const u8) !std.S
     return out;
 }
 
-fn writeVectors(a: std.mem.Allocator, s: *memory.Store, model: []const u8, vecs: *const std.StringHashMapUnmanaged(Vec)) !void {
+fn writeVectors(a: std.mem.Allocator, s: *memory.Store, key: []const u8, vecs: *const std.StringHashMapUnmanaged(Vec)) !void {
     var file: std.ArrayList(u8) = .empty;
-    try file.print(a, "{s}{s}\n", .{ vectors_head, model });
+    try file.print(a, "{s}{s}\n", .{ vectors_head, key });
     // in the items' order, only theirs, only for their text as it is
     for (s.items.items) |it| {
         const v = vecs.get(it.id) orelse continue;
@@ -517,8 +552,8 @@ fn writeVectors(a: std.mem.Allocator, s: *memory.Store, model: []const u8, vecs:
     try util.writeReplace(s.io, try std.fs.path.join(a, &.{ s.dir, vectors_name }), file.items);
 }
 
-/// The vectors of `inputs`, from the service `o` names.
-fn embed(a: std.mem.Allocator, io: Io, o: Options, inputs: []const []const u8) ![]const []const f32 {
+/// The vectors of `inputs`, from the service `o` names; ended by `stop`.
+fn embed(a: std.mem.Allocator, io: Io, o: Options, inputs: []const []const u8, stop: ?*const std.atomic.Value(bool)) ![]const []const f32 {
     const target = try http.Target.parse(o.url);
     var c = http.Client.init(a, io, target);
     defer c.deinit();
@@ -531,7 +566,7 @@ fn embed(a: std.mem.Allocator, io: Io, o: Options, inputs: []const []const u8) !
         try util.jsonString(&body, a, x);
     }
     try body.appendSlice(a, "]}");
-    const ans = try http.fetch(&c, a, .{ .path = "/v1/embeddings", .body = body.items, .key = o.key, .limits = .{ .idle_ms = 10_000, .total_ms = 30_000 } });
+    const ans = try http.fetch(&c, a, .{ .path = "/v1/embeddings", .body = body.items, .key = o.key, .limits = .{ .idle_ms = 5_000, .total_ms = 15_000, .stop = stop } });
     if (ans.status != 200) return error.EmbeddingsRefused;
     const v = jv.parse(a, ans.body) orelse return error.BadEmbeddings;
     const data = jv.arr(jv.get(v, "data")) orelse return error.BadEmbeddings;
@@ -550,25 +585,72 @@ fn embed(a: std.mem.Allocator, io: Io, o: Options, inputs: []const []const u8) !
     return out;
 }
 
+/// What a call to the embeddings service goes with.
+pub const Call = struct {
+    /// The run's stop: set, the call ends at once.
+    stop: ?*const std.atomic.Value(bool) = null,
+    /// `[model] hide`'s values (and, with `hide_people`, the people's):
+    /// each text is sent with their labels in their place.
+    hide: []const hide_mod.Item = &.{},
+};
+
+/// After a failed call, that service and model are not asked again for
+/// this long: the words alone rank meanwhile, and no turn waits on it.
+pub const retry_after_ms: i64 = 5 * 60 * 1000;
+
+/// The service and model that failed last (a hash), and until when they
+/// are not asked (ms; 0: none).
+var down_key: std.atomic.Value(u64) = .init(0);
+var down_until: std.atomic.Value(i64) = .init(0);
+
+fn serviceKey(o: Options) u64 {
+    var h: std.hash.Wyhash = .init(0);
+    h.update(o.url);
+    h.update(" ");
+    h.update(o.model);
+    return h.final() | 1;
+}
+
 /// With embeddings on: the vector of `text` and the items', those the
 /// items lack fetched first (at most `max_embed` a call). Called before
 /// the memory lock is taken: it takes it itself, but not while the
 /// service is asked. Null when embeddings are off, the store has no
-/// folder, or the service fails (the words alone rank then).
-pub fn embedFor(a: std.mem.Allocator, io: Io, s: *memory.Store, lock: *Io.Mutex, o: Options, text: []const u8) ?Near {
-    return embedForErr(a, io, s, lock, o, text) catch null;
+/// folder, the run stopped, or the service fails or failed in the last
+/// `retry_after_ms` (the words alone rank then).
+pub fn embedFor(a: std.mem.Allocator, io: Io, s: *memory.Store, lock: *Io.Mutex, o: Options, text: []const u8, call: Call) ?Near {
+    if (!o.on() or s.isNone() or std.mem.trim(u8, text, " \t\r\n").len == 0) return null;
+    const stopped = struct {
+        fn is(c: Call) bool {
+            return if (c.stop) |f| f.load(.acquire) else false;
+        }
+    }.is;
+    if (stopped(call)) return null;
+    const key = serviceKey(o);
+    if (down_key.load(.acquire) == key and util.nowMs(io) < down_until.load(.acquire)) return null;
+    const got = embedForErr(a, io, s, lock, o, text, call) catch {
+        // a stop is the run's, not the service's
+        if (!stopped(call)) {
+            down_until.store(util.nowMs(io) + retry_after_ms, .release);
+            down_key.store(key, .release);
+        }
+        return null;
+    };
+    if (down_key.load(.acquire) == key) down_until.store(0, .release);
+    return got;
 }
 
-fn embedForErr(a: std.mem.Allocator, io: Io, s: *memory.Store, lock: *Io.Mutex, o: Options, text: []const u8) !?Near {
-    if (!o.on() or s.isNone() or std.mem.trim(u8, text, " \t\r\n").len == 0) return null;
+fn embedForErr(a: std.mem.Allocator, io: Io, s: *memory.Store, lock: *Io.Mutex, o: Options, text: []const u8, call: Call) !Near {
     const Missing = struct { id: []const u8, hash: u64, body: []const u8 };
+    const key = try vectorsKey(a, o.model, call.hide);
+    const hider = try hide_mod.Hide.init(a, call.hide);
+    var hits: usize = 0;
     var vecs: std.StringHashMapUnmanaged(Vec) = undefined;
     var missing: std.ArrayList(Missing) = .empty;
     var stale = false;
     {
         lock.lockUncancelable(io);
         defer lock.unlock(io);
-        vecs = try readVectors(a, s, o.model);
+        vecs = try readVectors(a, s, key);
         var have: usize = 0;
         for (s.items.items) |it| {
             const h = bodyHash(it.body);
@@ -580,17 +662,45 @@ fn embedForErr(a: std.mem.Allocator, io: Io, s: *memory.Store, lock: *Io.Mutex, 
         }
         stale = have != vecs.count();
     }
+    // what is kept from the models is kept from this service too
     const inputs = try a.alloc([]const u8, missing.items.len + 1);
-    inputs[0] = util.cut(text, 8000);
-    for (missing.items, inputs[1..]) |m, *x| x.* = m.body;
-    const got = try embed(a, io, o, inputs);
+    inputs[0] = try hider.hide(a, util.cut(text, 8000), &hits);
+    for (missing.items, inputs[1..]) |m, *x| x.* = try hider.hide(a, m.body, &hits);
+    const got = try embed(a, io, o, inputs, call.stop);
     for (missing.items, got[1..]) |m, v| try vecs.put(a, m.id, .{ .hash = m.hash, .v = v });
     if (missing.items.len > 0 or stale) {
         lock.lockUncancelable(io);
         defer lock.unlock(io);
-        writeVectors(a, s, o.model, &vecs) catch {};
+        writeVectors(a, s, key, &vecs) catch {};
     }
     return .{ .query = got[0], .vecs = vecs };
+}
+
+/// Item `id`, forgotten: out of `index.txt` and `vectors.txt` at once,
+/// not at the next search. The caller holds the memory lock.
+pub fn dropItem(s: *memory.Store, id: []const u8) void {
+    if (s.isNone()) return;
+    var arena: std.heap.ArenaAllocator = .init(s.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ index_name, vectors_name }) |name| {
+        const path = std.fs.path.join(a, &.{ s.dir, name }) catch continue;
+        const text = Io.Dir.cwd().readFileAlloc(s.io, path, a, .limited(512 << 20)) catch continue;
+        var out: std.ArrayList(u8) = .empty;
+        var dropped = false;
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |line| {
+            if (std.mem.startsWith(u8, line, id) and line.len > id.len and line[id.len] == '\t') {
+                dropped = true;
+                continue;
+            }
+            out.appendSlice(a, line) catch continue;
+            if (lines.index != null) out.append(a, '\n') catch continue;
+        }
+        if (!dropped) continue;
+        // a file that can't be written again goes: it is made again
+        util.writeReplace(s.io, path, out.items) catch Io.Dir.cwd().deleteFile(s.io, path) catch {};
+    }
 }
 
 // ---- relevance, the prompt's pick and recall ----
@@ -1094,7 +1204,7 @@ test "recall_keeps_each_stores_items_to_itself" {
     try t.expectEqual(0, (try search(a, &none, "bank PIN", null)).len);
     try t.expectEqual(0, (try inPrompt(a, &none, .{ .max_bytes = 8000, .message = "bank", .note = true })).items.len);
     var lock: Io.Mutex = .init;
-    try t.expect(embedFor(a, t.io, &none, &lock, .{ .url = "http://127.0.0.1:9", .model = "m" }, "bank") == null);
+    try t.expect(embedFor(a, t.io, &none, &lock, .{ .url = "http://127.0.0.1:9", .model = "m" }, "bank", .{}) == null);
 }
 
 test "recall_memory_command_says_what_the_last_prompt_got" {
@@ -1125,6 +1235,13 @@ const Stand = struct {
     stopping: std.atomic.Value(bool) = .init(false),
     calls: std.atomic.Value(u32) = .init(0),
     inputs: std.atomic.Value(u32) = .init(0),
+    /// Set: it answers 500.
+    fail: std.atomic.Value(bool) = .init(false),
+    /// Set: it answers nothing until it is stopped.
+    hang: std.atomic.Value(bool) = .init(false),
+    /// Every text it was sent, a line each.
+    texts: std.ArrayList(u8) = .empty,
+    mutex: Io.Mutex = .init,
 
     fn start(io: Io) !*Stand {
         const s = try t.allocator.create(Stand);
@@ -1138,6 +1255,7 @@ const Stand = struct {
         if (sock.connect(s.io, "127.0.0.1", s.listener.port, 1000)) |c| sock.closeHandle(c) else |_| {}
         if (s.thread) |th| th.join();
         s.listener.close();
+        s.texts.deinit(t.allocator);
         t.allocator.destroy(s);
     }
 
@@ -1175,8 +1293,21 @@ const Stand = struct {
             const r = req.readerExpectContinue(&body_buf) catch return;
             const body = r.allocRemaining(a, .limited(16 << 20)) catch return;
             _ = s.calls.fetchAdd(1, .acq_rel);
+            while (s.hang.load(.acquire) and !s.stopping.load(.acquire)) s.io.sleep(.fromMilliseconds(5), .awake) catch {};
+            if (s.fail.load(.acquire)) {
+                req.respond("{\"error\":\"down\"}", .{ .status = .internal_server_error }) catch return;
+                continue;
+            }
             const v = jv.parse(a, body);
             const inputs = jv.arr(jv.get(v, "input")) orelse &.{};
+            {
+                s.mutex.lockUncancelable(s.io);
+                defer s.mutex.unlock(s.io);
+                for (inputs) |x| {
+                    s.texts.appendSlice(t.allocator, jv.str(x) orelse "") catch {};
+                    s.texts.append(t.allocator, '\n') catch {};
+                }
+            }
             var out: std.ArrayList(u8) = .empty;
             out.appendSlice(a, "{\"data\":[") catch return;
             for (inputs, 0..) |x, i| {
@@ -1212,7 +1343,7 @@ test "recall_embeddings_mix_meaning_into_the_ranking" {
     const tea = try f.add("Prefers tea to coffee in the morning", now - day);
     const order = try f.add("Standing order: ask before deleting anything", now - 2 * day);
     var lock: Io.Mutex = .init;
-    const near = embedFor(a, t.io, &f.store, &lock, o, "Should I rent a canoe for the holiday?").?;
+    const near = embedFor(a, t.io, &f.store, &lock, o, "Should I rent a canoe for the holiday?", .{}).?;
     try t.expectEqual(1, stand.calls.load(.acquire));
     try t.expectEqual(4, stand.inputs.load(.acquire));
     // words alone find nothing; with meaning, the kayak
@@ -1230,18 +1361,18 @@ test "recall_embeddings_mix_meaning_into_the_ranking" {
     try t.expect(std.mem.startsWith(u8, vf, "harness memory vectors 1 stand-in-model\n"));
     try t.expect(std.mem.indexOf(u8, vf, try std.fmt.allocPrint(a, "{s}\t", .{kayak.id})) != null);
     // the next turn asks only for the message's vector
-    _ = embedFor(a, t.io, &f.store, &lock, o, "dinner plans").?;
+    _ = embedFor(a, t.io, &f.store, &lock, o, "dinner plans", .{}).?;
     try t.expectEqual(5, stand.inputs.load(.acquire));
     // a changed item gets a new one; another model's vectors are not used
     _ = try f.add("Pierogi for dinner on Friday", now);
-    _ = embedFor(a, t.io, &f.store, &lock, o, "lunch").?;
+    _ = embedFor(a, t.io, &f.store, &lock, o, "lunch", .{}).?;
     try t.expectEqual(7, stand.inputs.load(.acquire));
     const other: Options = .of(try std.fmt.allocPrint(a, "{s} other-model", .{try stand.url(a)}), null);
-    _ = embedFor(a, t.io, &f.store, &lock, other, "lunch").?;
+    _ = embedFor(a, t.io, &f.store, &lock, other, "lunch", .{}).?;
     try t.expectEqual(12, stand.inputs.load(.acquire));
     // the service down: no vectors, the words alone rank
     const down: Options = .of("http://127.0.0.1:1/v1 m", null);
-    try t.expect(embedFor(a, t.io, &f.store, &lock, down, "kayak") == null);
+    try t.expect(embedFor(a, t.io, &f.store, &lock, down, "kayak", .{}) == null);
 }
 
 test "recall_calls_no_service_without_the_setting" {
@@ -1256,7 +1387,7 @@ test "recall_calls_no_service_without_the_setting" {
     for ([_][]const u8{ "", "off", "off stand-in", try stand.url(a) }) |setting| {
         const o: Options = .of(setting, "key");
         try t.expect(!o.on());
-        try t.expect(embedFor(a, t.io, &f.store, &lock, o, "canoe") == null);
+        try t.expect(embedFor(a, t.io, &f.store, &lock, o, "canoe", .{}) == null);
     }
     _ = try inPrompt(a, &f.store, .{ .max_bytes = 8000, .message = "canoe" });
     _ = try search(a, &f.store, "canoe", null);
@@ -1269,4 +1400,126 @@ test "recall_calls_no_service_without_the_setting" {
     try t.expect(!validSetting("http://127.0.0.1:11434/v1"));
     try t.expect(!validSetting("ftp://x.example.com m"));
     try t.expect(!validSetting("http://127.0.0.1:11434/v1 a b"));
+}
+
+test "recall_embeddings_send_hidden_values_as_their_labels_and_start_over_when_the_list_changes" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const stand = try Stand.start(t.io);
+    defer stand.stop();
+    const o: Options = .of(try std.fmt.allocPrint(a, "{s} stand-in-model", .{try stand.url(a)}), null);
+    _ = try f.add("Jan Kowalski rents a kayak in June", now - day);
+    _ = try f.add("Prefers tea to coffee", now);
+    var lock: Io.Mutex = .init;
+    const hidden = try hide_mod.listed(a, &.{"Jan Kowalski"});
+    _ = embedFor(a, t.io, &f.store, &lock, o, "Did jan kowalski book the kayak?", .{ .hide = hidden }).?;
+    try t.expectEqual(3, stand.inputs.load(.acquire));
+    try t.expect(std.ascii.findIgnoreCase(stand.texts.items, "kowalski") == null);
+    try t.expect(std.mem.indexOf(u8, stand.texts.items, "[hidden-1] rents a kayak") != null);
+    try t.expect(std.mem.indexOf(u8, stand.texts.items, "Did [hidden-1] book") != null);
+    // the same list: the message's vector only
+    _ = embedFor(a, t.io, &f.store, &lock, o, "kayak", .{ .hide = hidden }).?;
+    try t.expectEqual(4, stand.inputs.load(.acquire));
+    // another list: every item again (its labels stand for other values)
+    const other = try hide_mod.listed(a, &.{ "Ola", "Jan Kowalski" });
+    _ = embedFor(a, t.io, &f.store, &lock, o, "kayak", .{ .hide = other }).?;
+    try t.expectEqual(7, stand.inputs.load(.acquire));
+    try t.expect(std.mem.indexOf(u8, stand.texts.items, "[hidden-2] rents a kayak") != null);
+    // none: again, as written
+    _ = embedFor(a, t.io, &f.store, &lock, o, "kayak", .{}).?;
+    try t.expectEqual(10, stand.inputs.load(.acquire));
+}
+
+test "recall_embeddings_wait_after_a_failure_and_end_at_a_stop" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const stand = try Stand.start(t.io);
+    defer stand.stop();
+    const o: Options = .of(try std.fmt.allocPrint(a, "{s} wait-model", .{try stand.url(a)}), null);
+    _ = try f.add("Kayak trip to the Norway fjords", now - day);
+    var lock: Io.Mutex = .init;
+    // a failure: no call again for a while, not one each turn
+    stand.fail.store(true, .release);
+    try t.expect(embedFor(a, t.io, &f.store, &lock, o, "canoe", .{}) == null);
+    try t.expectEqual(1, stand.calls.load(.acquire));
+    stand.fail.store(false, .release);
+    try t.expect(embedFor(a, t.io, &f.store, &lock, o, "canoe", .{}) == null);
+    try t.expectEqual(1, stand.calls.load(.acquire));
+    // that while over: asked again
+    down_until.store(0, .release);
+    try t.expect(embedFor(a, t.io, &f.store, &lock, o, "canoe", .{}) != null);
+    try t.expectEqual(2, stand.calls.load(.acquire));
+    // the run stopped: nothing is asked, and no wait is noted
+    var stop: std.atomic.Value(bool) = .init(true);
+    try t.expect(embedFor(a, t.io, &f.store, &lock, o, "paddles", .{ .stop = &stop }) == null);
+    try t.expectEqual(2, stand.calls.load(.acquire));
+    stop.store(false, .release);
+    // stopped while the service is silent: the call ends soon after
+    stand.hang.store(true, .release);
+    const Stopper = struct {
+        fn later(flag: *std.atomic.Value(bool)) void {
+            t.io.sleep(.fromMilliseconds(100), .awake) catch {};
+            flag.store(true, .release);
+        }
+    };
+    const th = try std.Thread.spawn(.{}, Stopper.later, .{&stop});
+    const started = Io.Clock.awake.now(t.io);
+    try t.expect(embedFor(a, t.io, &f.store, &lock, o, "rowing", .{ .stop = &stop }) == null);
+    const ms = started.durationTo(Io.Clock.awake.now(t.io)).toMilliseconds();
+    th.join();
+    stand.hang.store(false, .release);
+    if (ms >= 4000) std.debug.print("a stopped call took {d} ms\n", .{ms});
+    try t.expect(ms < 4000);
+    // a stop is no failure of the service
+    stop.store(false, .release);
+    try t.expect(embedFor(a, t.io, &f.store, &lock, o, "canoe", .{ .stop = &stop }) != null);
+}
+
+test "recall_embeddings_send_no_key_unencrypted_to_another_computer" {
+    // a key over http:// to another computer: off
+    try t.expect(!Options.of("http://192.168.1.20:11434/v1 nomic-embed-text", "sk-key").on());
+    try t.expect(!Options.of("http://embed.example.com/v1 m", "sk-key").on());
+    // https, this computer, or no key: on
+    try t.expect(Options.of("https://api.example.com/v1 m", "sk-key").on());
+    try t.expect(Options.of("http://127.0.0.1:11434/v1 m", "sk-key").on());
+    try t.expect(Options.of("http://localhost:11434/v1 m", "sk-key").on());
+    try t.expect(Options.of("http://[::1]:11434/v1 m", "sk-key").on());
+    try t.expect(Options.of("http://192.168.1.20:11434/v1 m", null).on());
+    try t.expect(Options.of("http://192.168.1.20:11434/v1 m", "sk-key").keyInTheClear());
+    try t.expect(!Options.of("https://api.example.com/v1 m", "sk-key").keyInTheClear());
+}
+
+test "recall_forgetting_an_item_takes_it_out_of_the_index_and_vectors_at_once" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const stand = try Stand.start(t.io);
+    defer stand.stop();
+    const o: Options = .of(try std.fmt.allocPrint(a, "{s} stand-in-model", .{try stand.url(a)}), null);
+    const secret = try f.add("The safe's code hint is grandma's street", now - day);
+    _ = try f.add("Prefers tea to coffee", now);
+    var lock: Io.Mutex = .init;
+    _ = embedFor(a, t.io, &f.store, &lock, o, "tea", .{}).?;
+    _ = try itemDocs(a, &f.store);
+    const id = try a.dupe(u8, secret.id);
+    try t.expect(std.mem.indexOf(u8, try f.file(index_name), "grandma") != null);
+    try t.expect(std.mem.indexOf(u8, try f.file(vectors_name), id) != null);
+    try t.expect(try f.store.forget(id));
+    // no search since: the files hold nothing of it already
+    const index = try f.file(index_name);
+    try t.expect(std.mem.indexOf(u8, index, id) == null);
+    try t.expect(std.mem.indexOf(u8, index, "grandma") == null);
+    try t.expect(std.mem.indexOf(u8, index, "coffee") != null);
+    const vectors = try f.file(vectors_name);
+    try t.expect(std.mem.indexOf(u8, vectors, id) == null);
+    try t.expect(std.mem.startsWith(u8, vectors, "harness memory vectors 1 stand-in-model\n"));
+    // and the rest is not asked for again
+    const before = stand.inputs.load(.acquire);
+    _ = embedFor(a, t.io, &f.store, &lock, o, "tea", .{}).?;
+    try t.expectEqual(before + 1, stand.inputs.load(.acquire));
 }

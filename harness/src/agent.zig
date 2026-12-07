@@ -39,6 +39,7 @@ const aloud = @import("aloud.zig");
 const url_mod = @import("url.zig");
 const topics_mod = @import("topics.zig");
 const progress = @import("progress.zig");
+const hide_mod = @import("hide.zig");
 const askshow = @import("askshow.zig");
 const Io = std.Io;
 
@@ -2799,12 +2800,44 @@ fn progressSay(r: *const Run, ev: progress.Event) void {
 }
 
 /// Tells the turn's progress of a tool call about to run: its name and a
-/// short argument, the secrets known now masked.
+/// short argument, the secrets known now masked and `[model] hide`'s
+/// values as their labels (the name alone when those can't be read).
 fn progressStep(r: *Run, a: std.mem.Allocator, name: []const u8, input_json: []const u8) void {
     if (r.helper) return;
     const p = r.progress orelse return;
     const secrets = if (r.masks) |m| m.snapshot(a) catch r.env.secrets else r.env.secrets;
-    p.say(.{ .step = progress.stepLine(a, name, input_json, secrets) catch return });
+    const hidden = hiddenNow(r, a) orelse return p.say(.{ .step = util.cut(name, 40) });
+    p.say(.{ .step = progress.stepLineHidden(a, name, input_json, secrets, hidden) catch return });
+}
+
+/// `[model] hide`'s values now (and the people's, with `hide_people`);
+/// null when they can't be read.
+fn hiddenNow(r: *const Run, a: std.mem.Allocator) ?[]const hide_mod.Item {
+    const cfg = r.model_cfg orelse return &.{};
+    const set = cfg.providers orelse return &.{};
+    const h = set.hide orelse return &.{};
+    return h.items(h.ctx, a) catch null;
+}
+
+/// The texts of a turn the `[memory] embeddings` service may be sent:
+/// none of a private run, or of one the private model answers or would
+/// (`private_for`: its runs, and with `outside` a run that has read text
+/// the owner did not type, decided before the model is switched).
+fn mayEmbed(r: *const Run, a: std.mem.Allocator) bool {
+    if (!r.embeddings.on()) return false;
+    if (r.isPrivate() or r.on_private) return false;
+    const cfg = r.model_cfg orelse return true;
+    if (r.privateFor(cfg.private_for)) return false;
+    if (cfg.private_for.outside and (r.readNotOwners(a) catch true)) return false;
+    return true;
+}
+
+/// With embeddings, the vectors for `text` and the items (see `mayEmbed`),
+/// the hidden values sent as their labels; null: the words alone rank.
+fn nearFor(r: *Run, a: std.mem.Allocator, text: []const u8) ?recall_mod.Near {
+    if (!mayEmbed(r, a)) return null;
+    const hidden = hiddenNow(r, a) orelse return null;
+    return recall_mod.embedFor(a, r.io, r.mem, r.lock, r.embeddings, text, .{ .stop = r.env.stop, .hide = hidden });
 }
 
 /// The turn's instructions: made once a turn, and again only when the
@@ -2813,8 +2846,8 @@ fn turnSystem(r: *Run, a: std.mem.Allocator, conv: *const Conversation, user_tex
     // a definition with `memory: pinned` (helpers') gets no items
     const shared = r.def.memory == .shared;
     // with embeddings, the vectors before the lock (the service may be
-    // slow); a private message is never sent
-    const near = if (shared and !r.isPrivate()) recall_mod.embedFor(a, r.io, r.mem, r.lock, r.embeddings, user_text) else null;
+    // slow); a private message is never sent (`mayEmbed`)
+    const near = if (shared) nearFor(r, a, user_text) else null;
     r.lock.lockUncancelable(r.io);
     defer r.lock.unlock(r.io);
     // the items the message is about first, within the cap
@@ -3234,7 +3267,7 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     const dry = tool == .money and r.dryRun();
     const out: tools.Output = switch (tool) {
         .recall => blk: {
-            const near = if (r.isPrivate()) null else recall_mod.embedFor(a, r.io, r.mem, r.lock, r.embeddings, arg);
+            const near = nearFor(r, a, arg);
             r.lock.lockUncancelable(r.io);
             defer r.lock.unlock(r.io);
             // most relevant first
@@ -11664,6 +11697,65 @@ test "private_for_outside_switches_on_text_the_owner_did_not_type" {
     try t.expectEqualStrings("Read.", r.text);
     try t.expectEqualStrings(at_usual, try targetOf(&f, 1));
     try t.expectEqualStrings(at_private, try targetOf(&f, 2));
+}
+
+fn embedAsks(f: *Fix) usize {
+    const text = f.e.tmp.dir.readFileAlloc(t.io, "page-requests.jsonl", f.e.arena.allocator(), .unlimited) catch return 0;
+    return std.mem.count(u8, text, "/page/emb/v1/embeddings");
+}
+
+test "embeddings_get_nothing_of_a_run_the_private_model_answers_or_would" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try withPrivateModel(&f);
+    const a = f.e.arena.allocator();
+    // the embeddings service: a stand-in page that notes each request
+    f.run.embeddings = .of(try std.fmt.allocPrint(a, "{s}/page/emb nomic-embed-text", .{try f.e.url()}), null);
+    try t.expect(f.run.embeddings.on());
+    const Case = struct { private: bool = false, scheduled: bool = false, by: []const u8 = "owner", marks: []const []const u8 = &.{}, pf: config.PrivateFor = .{}, recall: bool = false };
+    const cases = [_]Case{
+        .{ .private = true },
+        .{ .private = true, .recall = true },
+        .{ .by = "member:ola", .pf = .{ .members = true }, .recall = true },
+        .{ .by = "room:kitchen", .pf = .{ .rooms = true } },
+        .{ .scheduled = true, .pf = .{ .unattended = true } },
+        .{ .pf = .{ .owner = true } },
+        // outside text read: the turn goes to the private model from its
+        // first step, so its message is never embedded before that
+        .{ .marks = &.{"page elsewhere.example"}, .pf = .{ .outside = true }, .recall = true },
+    };
+    var n: u32 = 0;
+    for (cases) |c| {
+        f.run.private = c.private;
+        f.run.scheduled = c.scheduled;
+        f.run.who = .{ .by = c.by };
+        f.run.start_marks = c.marks;
+        f.run.model_cfg.?.private_for = c.pf;
+        if (c.recall) {
+            n += 1;
+            try f.e.script(n, try model.oaToolReply(a, "tu_r", "recall", "{\"query\":\"the kayak trip\"}"));
+        }
+        n += 1;
+        try f.e.script(n, model.oaTextReply("Kept here."));
+        const r = try f.say("what about the kayak trip?");
+        defer freeResult(&f.run, r);
+        try t.expectEqualStrings("Kept here.", r.text);
+        try t.expectEqualStrings(at_private, try targetOf(&f, n));
+        try t.expectEqual(0, embedAsks(&f));
+    }
+    // the owner's own turn, on the usual model: its message is embedded
+    f.run.private = false;
+    f.run.scheduled = false;
+    f.run.who = .{ .by = "owner" };
+    f.run.start_marks = &.{};
+    f.run.model_cfg.?.private_for = .{};
+    n += 1;
+    try f.e.script(n, model.textReply("Usual."));
+    const r = try f.say("what about the kayak trip?");
+    defer freeResult(&f.run, r);
+    try t.expectEqualStrings(at_usual, try targetOf(&f, n));
+    try t.expectEqual(1, embedAsks(&f));
 }
 
 test "a_summary_of_turns_the_private_model_answered_is_asked_of_it" {

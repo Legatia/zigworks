@@ -382,6 +382,8 @@ pub const Store = struct {
             var old_buf: [80]u8 = undefined;
             if (std.fmt.bufPrint(&old_buf, "{s}.migrated", .{name})) |old| d.deleteFile(s.io, old) catch {} else |_| {}
             _ = s.items.orderedRemove(i);
+            // nor in the files made from the items (its words, its vector)
+            @import("recall.zig").dropItem(s, it.id);
             it.deinit(s.gpa);
             s.gpa.destroy(it);
             return true;

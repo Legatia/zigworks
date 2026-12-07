@@ -42,7 +42,8 @@ finds "krakowie"). `recall` answers up to 8 items, the most relevant
 first, each with its id and the day it was saved. Each item's words are
 kept in `memory/index.txt` with a hash of its text: a line that no longer
 matches its item makes the file again, and so does a missing file, so
-deleting it is always safe; the items stay the only source of truth.
+deleting it is always safe; the items stay the only source of truth. A
+forgotten item's line goes from it (and from `vectors.txt`) at once.
 `/memory` (and `harness memory`) ends with what the last prompt had and
 why: the message's words an item has, or touched lately (a private turn
 writes none of it, in `memory/last-prompt.txt`). A member's memory is a
@@ -60,9 +61,19 @@ another model starts over; the message gets one at each turn, `recall`'s
 words at each call. An item's score is then half its words' (against the
 best) and half how close it is in meaning (cosine); of the 8 closest,
 those at least 0.35 close count as relevant with no word in common. The
-service gets your items and your messages; a private turn sends nothing.
-When it fails, the words alone rank. Without the setting nothing is
-called.
+service gets your items and your messages, never those of a run the
+model of private conversations answers or would: a private one, one
+`[model] private_for` names (members, rooms, unattended, owner, whether
+or not `private_model` is set), or with `private_for = outside` one that
+has read text you did not type (decided before the turn starts, and
+again at each `recall`). With `[model] hide` (or `hide_people`) the
+values are sent as their labels (`[hidden-1]`), as to a model; the
+vectors file names a hash of the list, so a changed list makes every
+vector again. A key goes only over https or to this computer: with a key
+and an `http://` address of another computer, nothing is sent and the
+words alone rank. A call ends when the turn is stopped and after 15 s
+at most; when it fails, the words alone rank, and the service is not
+asked again for 5 minutes. Without the setting nothing is called.
 
 What you tell about the people you deal with is memory too (`remember`:
 "Ola likes Polish poetry"); their birthdays are the `people` tool's
