@@ -7,6 +7,11 @@
 //! reads the log from there to its end; a log whose first line changed, or
 //! that is shorter than the index says, is read again from the start. So
 //! the file can always be deleted: the log is the only source of truth.
+//! A write cut off counts up to its last whole `@ N` line. One process
+//! writes it at a time (a lock on `LOG.index.lock`; one that can't get it
+//! reads and adds in memory only). Past `max_index` bytes it is made
+//! again from the log's newest part (a first `@ N` line says where it
+//! starts), so it stays within about that size.
 //!
 //! What is indexed is what `history` searches: the owner's messages, the
 //! agent's answers and posts, tool calls and their results (the first 2
@@ -31,6 +36,11 @@ pub fn indexPath(a: std.mem.Allocator, log_path: []const u8) ![]u8 {
     return std.fmt.allocPrint(a, "{s}.index", .{log_path});
 }
 
+/// The file whose lock a process holds while it writes the index.
+pub fn lockPath(a: std.mem.Allocator, log_path: []const u8) ![]u8 {
+    return std.fmt.allocPrint(a, "{s}.index.lock", .{log_path});
+}
+
 /// A hash of the log's first line (of the first 4 KB when it is longer).
 fn firstLineHash(io: Io, f: Io.File, len: u64) !u64 {
     var buf: [4096]u8 = undefined;
@@ -40,12 +50,51 @@ fn firstLineHash(io: Io, f: Io.File, len: u64) !u64 {
     return std.hash.Wyhash.hash(0, w[0..end]);
 }
 
-/// How far the log is indexed: the last `@ N` line's N.
+/// How far the log is indexed: the last `@ N` line's N (0: none).
 fn lastMark(text: []const u8) u64 {
     const at = std.mem.lastIndexOf(u8, text, "\n@ ") orelse return 0;
     const rest = text[at + 3 ..];
     const nl = std.mem.indexOfScalar(u8, rest, '\n') orelse return 0;
     return std.fmt.parseInt(u64, rest[0..nl], 10) catch 0;
+}
+
+/// The index up to the end of its last whole `@ N` line: what a write cut
+/// off after it (a batch without its mark, a mark without its line end)
+/// left is not counted. Null: no whole mark.
+fn wholeMarks(text: []const u8) ?[]const u8 {
+    var end = text.len;
+    while (std.mem.lastIndexOf(u8, text[0..end], "\n@ ")) |at| {
+        const rest = text[at + 3 ..];
+        if (std.mem.indexOfScalar(u8, rest, '\n')) |nl| {
+            if (std.fmt.parseInt(u64, rest[0..nl], 10)) |_| return text[0 .. at + 3 + nl + 1] else |_| {}
+        }
+        end = at;
+    }
+    return null;
+}
+
+/// Where in the log the index begins: a first `@ N` right after the
+/// first line (an index of the log's newest part), else 0.
+fn firstMark(text: []const u8) u64 {
+    const nl = std.mem.indexOfScalar(u8, text, '\n') orelse return 0;
+    const rest = text[nl + 1 ..];
+    if (!std.mem.startsWith(u8, rest, "@ ")) return 0;
+    const e = std.mem.indexOfScalar(u8, rest, '\n') orelse return 0;
+    return std.fmt.parseInt(u64, rest[2..e], 10) catch 0;
+}
+
+/// Where the first whole line at or after `off` starts.
+fn lineStart(io: Io, f: Io.File, off: u64, len: u64) !u64 {
+    if (off == 0) return 0;
+    var buf: [64 * 1024]u8 = undefined;
+    var at = off - 1;
+    while (at < len) {
+        const got = try f.readPositionalAll(io, buf[0..@intCast(@min(buf.len, len - at))], at);
+        if (got == 0) break;
+        if (std.mem.indexOfScalar(u8, buf[0..got], '\n')) |k| return at + k + 1;
+        at += got;
+    }
+    return len;
 }
 
 /// A JSON string's raw value as text (escapes undone; a control
@@ -218,36 +267,80 @@ fn indexRange(a: std.mem.Allocator, io: Io, f: Io.File, from: u64, to: u64, out:
     return skip_from orelse off;
 }
 
-/// The index's text, brought up to the log's end first (and written).
-fn synced(a: std.mem.Allocator, io: Io, log_path: []const u8) ![]const u8 {
+/// The lock across processes (`harness run` and `harness log search`
+/// both index): held, null when another holds it for longer than a
+/// moment (the index is then read and brought up to date in memory only).
+fn takeLock(a: std.mem.Allocator, io: Io, log_path: []const u8) ?Io.File {
+    const path = lockPath(a, log_path) catch return null;
+    var tries: u32 = 0;
+    while (true) : (tries += 1) {
+        return Io.Dir.cwd().createFile(io, path, .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true, .permissions = util.private_file }) catch |e| switch (e) {
+            error.WouldBlock => {
+                if (tries >= 10) return null;
+                io.sleep(.fromMilliseconds(20), .awake) catch {};
+                continue;
+            },
+            else => return null,
+        };
+    }
+}
+
+/// The index's text, brought up to the log's end first (and written
+/// when this process holds the lock). Past `cap` bytes it is made again
+/// from the log's newest part, about half `cap` of index.
+fn synced(a: std.mem.Allocator, io: Io, log_path: []const u8, cap: u64) ![]const u8 {
     lock.lockUncancelable(io);
     defer lock.unlock(io);
     var f = try Io.Dir.cwd().openFile(io, log_path, .{});
     defer f.close(io);
     const len = try f.length(io);
     const ipath = try indexPath(a, log_path);
+    const held = takeLock(a, io, log_path);
+    defer if (held) |h| h.close(io);
     const want = try std.fmt.allocPrint(a, "{s}{x:0>16}\n", .{ head_prefix, try firstLineHash(io, f, len) });
-    var text: []const u8 = Io.Dir.cwd().readFileAlloc(io, ipath, a, .limited(1 << 30)) catch "";
+    // a file past its cap is not read: made again
+    const size: u64 = if (Io.Dir.cwd().statFile(io, ipath, .{})) |st| st.size else |_| 0;
+    var text: []const u8 = if (size > cap) "" else Io.Dir.cwd().readFileAlloc(io, ipath, a, .limited(@intCast(cap + 1))) catch "";
     var covered: u64 = 0;
+    // a write cut off: from its last whole mark, written again whole
+    var rewrite = false;
     var fresh = !std.mem.startsWith(u8, text, want);
     if (!fresh) {
-        covered = lastMark(text);
-        if (covered > len) fresh = true;
+        if (wholeMarks(text)) |w| {
+            rewrite = w.len != text.len;
+            text = w;
+            covered = lastMark(text);
+            if (covered > len) fresh = true;
+        } else fresh = true;
     }
     if (fresh) {
-        text = want;
-        covered = 0;
+        // a log far past the cap: its newest part (about a byte of index
+        // a byte of log, at most)
+        const from = if (len > cap) try lineStart(io, f, len - cap, len) else 0;
+        text = if (from > 0) try std.fmt.allocPrint(a, "{s}@ {d}\n", .{ want, from }) else want;
+        covered = from;
     }
-    if (covered >= len) return text;
     var add: std.ArrayList(u8) = .empty;
-    // a write cut off before its end: the next line starts on its own
-    if (text[text.len - 1] != '\n') try add.append(a, '\n');
-    const upto = try indexRange(a, io, f, covered, len, &add);
-    if (upto == covered) return text;
-    try add.print(a, "@ {d}\n", .{upto});
-    const all = try std.mem.concat(a, u8, &.{ text, add.items });
+    const upto = if (covered < len) try indexRange(a, io, f, covered, len, &add) else covered;
+    if (upto > covered) try add.print(a, "@ {d}\n", .{upto});
+    var all = try std.mem.concat(a, u8, &.{ text, add.items });
+    if (all.len > cap) {
+        // past the cap: the newest part, by how much index a byte of log made
+        const indexed = upto -| firstMark(all);
+        const window: u64 = @max(1, @as(u64, @intFromFloat(@as(f64, @floatFromInt(indexed)) * @as(f64, @floatFromInt(cap / 2)) / @as(f64, @floatFromInt(all.len)))));
+        const from = try lineStart(io, f, len -| window, len);
+        add.clearRetainingCapacity();
+        try add.print(a, "{s}@ {d}\n", .{ want, from });
+        const to = try indexRange(a, io, f, from, len, &add);
+        if (to > from) try add.print(a, "@ {d}\n", .{to});
+        all = add.items;
+        fresh = true;
+    }
+    if (all.len == text.len and !rewrite and !fresh) return all;
     // a file that can't be written is made again next time
-    if (fresh) util.writeReplace(io, ipath, all) catch {} else appendTo(io, ipath, add.items) catch {};
+    if (held != null) {
+        if (fresh or rewrite) util.writeReplace(io, ipath, all) catch {} else appendTo(io, ipath, add.items) catch {};
+    }
     return all;
 }
 
@@ -300,6 +393,14 @@ fn hasPhrases(a: std.mem.Allocator, io: Io, f: Io.File, run: *const Run, phrases
 /// others. Null when `q` has no words the index knows (only short or
 /// common ones).
 pub fn search(a: std.mem.Allocator, io: Io, log_path: []const u8, scope: history.Scope, q: history.Query) !?history.Found {
+    return searchCapped(a, io, log_path, scope, q, max_index);
+}
+
+/// The most bytes the index is let grow to.
+pub const max_index: u64 = 512 << 20;
+
+/// `search`, with an index of at most about `cap` bytes.
+fn searchCapped(a: std.mem.Allocator, io: Io, log_path: []const u8, scope: history.Scope, q: history.Query, cap: u64) !?history.Found {
     var words: std.ArrayList([]const u8) = .empty;
     var phrases: std.ArrayList([]const u8) = .empty;
     for (q.terms) |tm| {
@@ -313,7 +414,7 @@ pub fn search(a: std.mem.Allocator, io: Io, log_path: []const u8, scope: history
     }
     if (words.items.len == 0) return null;
     const qw = words.items;
-    const text = try synced(a, io, log_path);
+    const text = try synced(a, io, log_path, cap);
     const own = try std.ascii.allocLowerString(a, scope.conversation);
     const only = if (q.conversation) |c| try std.ascii.allocLowerString(a, c) else null;
     var runs: std.AutoArrayHashMapUnmanaged(u64, Run) = .empty;
@@ -532,4 +633,86 @@ test "log_index_reads_escapes_and_polish" {
     const path = try l.save(&tmp);
     const all: history.Scope = .{ .all = true };
     try t.expectEqual(r, (try search(a, t.io, path, all, .{ .terms = try history.parseTerms(a, "ŁODZI piątek") })).?.hits[0].rid);
+}
+
+test "log_index_with_a_cut_last_line_goes_on_from_its_last_whole_mark" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var l: history.Lines = .{ .a = a };
+    _ = try l.start("2026-11-02T09:00:00Z", "main", "chat", "owner", "Find flats in Zürich");
+    const path = try l.save(&tmp);
+    const all: history.Scope = .{ .all = true };
+    const q: history.Query = .{ .terms = try history.parseTerms(a, "flats") };
+    try t.expectEqual(1, (try search(a, t.io, path, all, q)).?.hits.len);
+    const ipath = try indexPath(a, path);
+    const whole = try Io.Dir.cwd().readFileAlloc(t.io, ipath, a, .unlimited);
+    // a write cut off in its mark: "@ 99999" and no line end
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = ipath, .data = try std.mem.concat(a, u8, &.{ whole, "9\t1\t2\t3\tt\tmain\t1\tflat:1\n@ 99999" }) });
+    _ = try l.start("2026-11-03T09:00:00Z", "main", "chat", "owner", "More flats in Basel");
+    _ = try l.save(&tmp);
+    try t.expectEqual(2, (try search(a, t.io, path, all, q)).?.hits.len);
+    const after = try Io.Dir.cwd().readFileAlloc(t.io, ipath, a, .unlimited);
+    // the log is not read again from its start: each run once
+    try t.expectEqual(2, std.mem.count(u8, after, "\tf\tmain\t"));
+    try t.expect(std.mem.startsWith(u8, after, whole));
+    try t.expect(std.mem.indexOf(u8, after, "@ 99999") == null);
+    try t.expect(std.mem.endsWith(u8, after, try std.fmt.allocPrint(a, "@ {d}\n", .{l.out.items.len})));
+}
+
+test "log_index_is_left_alone_while_another_process_writes_it" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var l: history.Lines = .{ .a = a };
+    const flats = try l.start("2026-11-02T09:00:00Z", "main", "chat", "owner", "Find flats in Zürich");
+    const path = try l.save(&tmp);
+    const all: history.Scope = .{ .all = true };
+    const q: history.Query = .{ .terms = try history.parseTerms(a, "flats") };
+    const ipath = try indexPath(a, path);
+    {
+        // another process (harness run, or `harness log search`) holds it
+        var held = try Io.Dir.cwd().createFile(t.io, try lockPath(a, path), .{ .truncate = false, .lock = .exclusive });
+        defer held.close(t.io);
+        // found all the same, and nothing written
+        try t.expectEqual(flats, (try search(a, t.io, path, all, q)).?.hits[0].rid);
+        try t.expectError(error.FileNotFound, Io.Dir.cwd().access(t.io, ipath, .{}));
+    }
+    try t.expectEqual(flats, (try search(a, t.io, path, all, q)).?.hits[0].rid);
+    try Io.Dir.cwd().access(t.io, ipath, .{});
+}
+
+test "log_index_past_its_cap_is_made_again_from_the_newest_part_of_the_log" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var l: history.Lines = .{ .a = a };
+    const first = try l.start("2026-10-01T09:00:00Z", "main", "chat", "owner", "the quokka photo");
+    var last: u64 = 0;
+    for (0..60) |i| last = try l.start("2026-11-01T09:00:00Z", "main", "chat", "owner", try std.fmt.allocPrint(a, "flats with a balcony, viewing number {d} near the lake", .{i}));
+    const path = try l.save(&tmp);
+    const all: history.Scope = .{ .all = true };
+    const cap: u64 = 4096;
+    const ipath = try indexPath(a, path);
+    const balcony: history.Query = .{ .terms = try history.parseTerms(a, "balcony"), .max = 1 };
+    try t.expectEqual(last, (try searchCapped(a, t.io, path, all, balcony, cap)).?.hits[0].rid);
+    var size = (try Io.Dir.cwd().statFile(t.io, ipath, .{})).size;
+    try t.expect(size <= cap);
+    // the oldest is past what the index holds
+    try t.expectEqual(0, (try searchCapped(a, t.io, path, all, .{ .terms = try history.parseTerms(a, "quokka") }, cap)).?.hits.len);
+    _ = first;
+    // the log grows on: the index stays within about its cap
+    for (0..200) |i| last = try l.start("2026-11-02T09:00:00Z", "main", "chat", "owner", try std.fmt.allocPrint(a, "another balcony flat, number {d}", .{i}));
+    _ = try l.save(&tmp);
+    for (0..3) |_| {
+        try t.expectEqual(last, (try searchCapped(a, t.io, path, all, balcony, cap)).?.hits[0].rid);
+        size = (try Io.Dir.cwd().statFile(t.io, ipath, .{})).size;
+        try t.expect(size <= 2 * cap);
+    }
 }

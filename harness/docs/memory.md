@@ -149,5 +149,11 @@ kept in `log/actions.jsonl.index` next to it: plain lines, each log line
 with words, its run, conversation and time. A search first adds the lines
 written since; a log whose first line changed (another log) is read again
 from the start, and a missing file is made again, so deleting it is
-always safe. It holds only what the log holds: nothing said with
+always safe. A write cut off (a crash) counts up to its last whole `@ N`
+line. One process writes the file at a time (`harness run` and `harness
+log search` hold `log/actions.jsonl.index.lock` while they do; one that
+can't get it within a moment searches without writing). Past 512 MB it
+is made again from the log's newest part, so it stays within about that
+size; the turns before that part are found only when no newer turn has
+the words. It holds only what the log holds: nothing said with
 `/private on`. `history` uses no embeddings.
