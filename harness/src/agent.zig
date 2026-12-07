@@ -38,6 +38,7 @@ const aloud = @import("aloud.zig");
 const url_mod = @import("url.zig");
 const topics_mod = @import("topics.zig");
 const progress = @import("progress.zig");
+const askshow = @import("askshow.zig");
 const Io = std.Io;
 
 /// What came of asking the owner. `once`, `day`, `always`, `deny`: an
@@ -4477,7 +4478,10 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         const always_note: []const u8 = if (always) |l| try std.fmt.allocPrint(a, "\nAlways adds to rules: {s}", .{l}) else "";
         // why a company agent's call, or a write after its answer, is asked
         const forced_line: []const u8 = if (forced) |w| try std.fmt.allocPrint(a, "\nAsked every time: {s}.", .{w}) else "";
-        const what = try std.fmt.allocPrint(a, "{s}{s}{s}: {s}{s}{s}{s}{s}{s}{s}{s}{s}{s}{s}", .{ who, name, in_env, d.subject, in_dir, given, if (detail.len > 0) ", " else "", detail, dry, files, always_note, forced_line, if (outside_line.len > 0) "\n" else "", outside_line });
+        // what is sent or run, whole: where a command runs, an MCP tool's
+        // arguments one to a line (askshow.zig)
+        const shown = try askshow.show(a, .{ .tool = tool, .subject = d.subject, .env = extra.env, .env_note = extra.env_note, .dir = d.dir });
+        const what = try askshow.visible(a, try std.fmt.allocPrint(a, "{s}{s}{s}: {s}{s}{s}{s}{s}{s}{s}{s}{s}{s}{s}{s}", .{ who, name, in_env, shown.subject, in_dir, given, if (detail.len > 0) ", " else "", detail, shown.lines, dry, files, always_note, forced_line, if (outside_line.len > 0) "\n" else "", outside_line }));
         if (what.len > max_question) {
             why = try std.fmt.allocPrint(a, "too long to ask the owner ({d} bytes; a question is at most {d}): make the call smaller", .{ what.len, max_question });
             break :ask;
@@ -4538,7 +4542,8 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
                 else
                     try ownerSaid(a, try std.fmt.allocPrint(a, "allowed by the owner, always: {s}", .{line}), "", got.item);
             },
-            .deny => why = try ownerSaid(a, "denied by the owner", got.text, got.item),
+            // their words instead of a button: the agent goes on with them
+            .deny => why = if (got.text.len > 0) try askshow.ownerWords(a, got.text, got.item) else try ownerSaid(a, "denied by the owner", "", got.item),
             .timeout => why = try ownerSaid(a, "no answer from the owner in time", "", got.item),
             .unsent => why = try ownerSaid(a, "the question could not be sent to the owner", "", got.item),
             // a client's run stops when it hangs up, too: the flag is the same
@@ -6066,7 +6071,7 @@ test "after_a_write_a_command_a_rule_allows_is_asked_naming_the_files_until_one_
     freeResult(&f.run, r1);
     // denied: the files stay listed, so the next one is asked too
     try t.expectEqual(2, f.asked);
-    try t.expectEqualStrings("shell: echo denied before\nFiles the agent wrote in the workspace since you last allowed a command: pkg/__init__.py, conftest.py\nThis run read outside text first: page elsewhere.example.", f.last_what);
+    try t.expectEqualStrings("shell: echo denied before\nRuns on this machine (host), in the workspace.\nFiles the agent wrote in the workspace since you last allowed a command: pkg/__init__.py, conftest.py\nThis run read outside text first: page elsewhere.example.", f.last_what);
     try f.e.script(7, model.toolReply("tu_6", "shell", "{\"command\":\"echo now\"}"));
     try f.e.script(8, model.toolReply("tu_7", "shell", "{\"command\":\"echo unasked\"}"));
     try f.e.script(9, model.textReply("ran both"));
@@ -7245,7 +7250,7 @@ test "the_question_shows_the_whole_call_or_the_call_is_refused" {
     f.answer = .deny;
     const r = try f.say("run them");
     freeResult(&f.run, r);
-    try t.expectEqualStrings(try std.fmt.allocPrint(a, "shell: {s}", .{long}), f.last_what);
+    try t.expectEqualStrings(try std.fmt.allocPrint(a, "shell: {s}\nRuns on this machine (host), in the workspace.", .{long}), f.last_what);
     // the second is too long to show: refused without asking
     try t.expectEqual(1, f.asked);
     try t.expect(std.mem.indexOf(u8, try f.e.request(3), "too long to ask the owner") != null);
@@ -7995,7 +8000,7 @@ test "shell_starts_in_its_dir_and_the_question_and_lines_name_it" {
     const r = try f.say("where");
     freeResult(&f.run, r);
     try t.expectEqual(1, f.asked);
-    try t.expectEqualStrings("shell: pwd (in work)", f.last_what);
+    try t.expectEqualStrings("shell: pwd (in work)\nRuns on this machine (host).", f.last_what);
     try t.expect(std.mem.indexOf(u8, try f.e.request(2), "ws/work\\n") != null);
     const lt = try f.logText();
     try t.expect(std.mem.indexOf(u8, lt, "\"tool\":\"shell\",\"decision\":\"allow\",\"why\":\"allowed once by the owner\",\"arg\":\"pwd\",\"dir\":\"work\"") != null);
@@ -9540,7 +9545,7 @@ test "shell_rules_and_grants_per_environment_and_questions_and_log_lines_name_it
     const r1 = try f.say("run them");
     freeResult(&f.run, r1);
     try t.expectEqual(1, f.asked);
-    try t.expectEqualStrings("shell: echo ruled-on-host", f.last_what);
+    try t.expectEqualStrings("shell: echo ruled-on-host\nRuns on this machine (host), in the workspace.", f.last_what);
     try t.expect(std.mem.indexOf(u8, try f.e.request(3), "ruled-in-box") != null);
     // the day's grant is for the host: the same command in box is asked,
     // and the question says where
@@ -9588,7 +9593,7 @@ test "written_files_rule_by_environment" {
     try t.expectEqual(2, f.asked);
     const req5 = try f.e.request(5);
     try t.expect(std.mem.indexOf(u8, req5, "offline") != null);
-    try t.expectEqualStrings("shell: echo host\nFiles the agent wrote in the workspace since you last allowed a command: conftest.py\nThis run read outside text first: page elsewhere.example.", f.last_what);
+    try t.expectEqualStrings("shell: echo host\nRuns on this machine (host), in the workspace.\nFiles the agent wrote in the workspace since you last allowed a command: conftest.py\nThis run read outside text first: page elsewhere.example.", f.last_what);
 }
 
 const FakeEnvDesk = struct {
@@ -9976,7 +9981,7 @@ test "a_fetched_page_marks_the_question_and_the_gate_line" {
     const r = try f.say("summarize the page");
     freeResult(&f.run, r);
     const mark = try pageMark(&f, "127.0.0.1");
-    try expectIn(f.last_what, try std.fmt.allocPrint(a, "shell: echo pwned\nThis run read outside text first: {s}.", .{mark}));
+    try expectIn(f.last_what, try std.fmt.allocPrint(a, "shell: echo pwned\nRuns on this machine (host), in the workspace.\nThis run read outside text first: {s}.", .{mark}));
     const log = try f.logText();
     try expectIn(log, try std.fmt.allocPrint(a, "\"tool\":\"shell\",\"decision\":\"deny\",\"why\":\"denied by the owner\",\"arg\":\"echo pwned\",\"outside\":[\"{s}\"],\"prev\"", .{mark}));
     // the fetch itself was decided before anything was read

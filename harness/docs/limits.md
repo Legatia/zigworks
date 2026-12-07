@@ -19,6 +19,12 @@
   or task waits for its next scheduled time. A model call ends by the
   turn's time limit; one that timed out is not sent again. A request the
   API refuses as invalid drops that turn, and you are told.
+- **Deleting a message cancels nothing.** Telegram never tells a bot
+  that a message was deleted in a private chat, so its turn goes on (or
+  still comes). `/stop` stops it; editing the message changes it (see
+  Conversations). Harness knows the turns of your newest 64 messages, in
+  memory only: an edit of an older one, or after a restart, comes as a
+  new message.
 - **Feeds** are read up to 4 MiB, fetched pages up to 1 MiB, rendered
   pages up to 4 MiB.
 - **MCP servers and the browser** run as you, like shell commands, unless

@@ -16,6 +16,15 @@ them, up to `[limits] concurrent_runs` turns at once.
   Telegram must have topics in private chats switched on for the bot
   (@BotFather, Bot API 9.3); a topic Telegram refuses has its posts come
   to `main` with `[NAME]` in front, and you are told once.
+- **Editing a message.** Edit a message you sent in your chat with the
+  bot (or a topic of it) and its turn changes: one still waiting in line
+  takes the new text; one running is stopped as `/stop` stops it and the
+  new text runs next, with a line "Changed: …"; once its turn has ended,
+  the edit comes as a new message that says it is an edit of an earlier
+  one. An edited command is not run, an edited caption is not taken, and
+  an edit of words that answered an item changes nothing. Telegram never
+  tells a bot that you deleted a message: deleting one cancels nothing
+  (use `/stop`).
 - **Groups.** In a group harness reads only your `/conversation add NAME`
   (`/conversation@BOT add NAME` too); from then on the agent may post
   there, each post asked. Nothing else said in a group reaches the agent,
@@ -229,6 +238,7 @@ belongs to (a task's in its `to`, unless others read that; deliveries in
 ```
 Allow this? [41]
 shell: git push origin main
+Runs on this machine (host), in the workspace.
 (Reply with text to deny it and say why.)
 ```
 
@@ -237,9 +247,16 @@ shell: git push origin main
   `[inbox] questions` (20) questions and approvals of runs are open; one
   more waits for a place until its turn ends, then is refused.
 - **Answering.** Press a button, or reply to the item's message with
-  text: an approval's reason denies it (the agent gets your words), a
-  question's words answer it, a draft's replace it. `/answer ID TEXT` does
-  the same. A reminder takes its button, or a reply saying it is done
+  text: an approval's reason denies it (the agent gets your words, as
+  your instruction, and its run goes on with them), a question's words
+  answer it, a draft's replace it. `/answer ID TEXT` does the same. While
+  one approval of a run waits in a conversation, a plain message of yours
+  there (in Telegram, the terminal or the desk; not a command) is its
+  answer the same way, so "no, use staging" changes the task without a
+  reply; with several waiting there, harness asks which one you mean.
+  Only your own words in that conversation answer it: a household
+  member's, another chat's or a forwarded message never does, and words
+  never allow anything. A reminder takes its button, or a reply saying it is done
   (other words are a message). A button answers only its own item, once, and only from a
   message the item was shown in; a later press says how it closed
   ("Already answered: allowed once, 14:03."), any other that it is out of

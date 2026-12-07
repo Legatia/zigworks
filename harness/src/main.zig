@@ -1452,6 +1452,8 @@ fn takeUpdate(c: *Core, tc: *TgChan, u: telegram.Update) void {
             .voice = m.voice,
             .file = m.file,
             .forwarded = m.forwarded,
+            .message_id = m.message_id,
+            .edited = m.edited,
         }) catch |e| complain("handling a message: {s}", .{@errorName(e)}),
         .callback => |cb| {
             tc.answer(cb.id);

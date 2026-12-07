@@ -93,7 +93,9 @@ says why.
 What you type there is your turn, as if typed in Telegram; Telegram gets a
 quiet "You, on the desk: …" first, so the phone's thread reads right
 (`[desk] echo = off` turns that off). Buttons answer items as Telegram's
-do. The desk keeps each conversation's last 50 messages in memory, filled
+do, and words typed while one approval waits in that conversation answer
+it as a message in Telegram would (it is denied, the agent goes on with
+your words; see Inbox). The desk keeps each conversation's last 50 messages in memory, filled
 from the log at start; a private conversation's are never on disk, so
 after a restart its history starts empty and the desk says so. The
 microphone ("Record a message") shows when `[voice]` is set: what you say
