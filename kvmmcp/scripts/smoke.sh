@@ -32,9 +32,11 @@ act() { call "$1" "$2" "{\"machine\":\"$3\",\"frame\":\"$4\",$5}"; }
 # the answer with this id, from file $2
 ans() { grep "^{\"jsonrpc\":\"2.0\",\"id\":$1," "$2"; }
 nap() { python3 -c "import time; time.sleep($1)"; }
-sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; }
-# a frame's id, worked out here: the start of the SHA-256 of the test picture
-fid() { "$B" test-frame "$@" | sha | cut -c1-16; }
+sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum -b "$1"; else shasum -a 256 -b "$1"; fi; }
+# a frame's id, worked out here: the start of the SHA-256 of the test
+# picture. The picture goes to a file first: kvmmcp's own writing into a
+# pipe is checked once, below, and not in every id.
+fid() { "$B" test-frame "$@" >"$T/fid.png" && sha "$T/fid.png" | cut -c1-16; }
 
 # ---- the program itself ----
 
@@ -161,6 +163,10 @@ P=$(fid 800x600)
 OF=$(fid 320x200)
 TV=$(fid 640x480 --count "$T/tv.first")
 check "a frame's id can be worked out by anyone: the start of its SHA-256" '[ ${#D} -eq 16 ] && [ "$D" != "$L" ] && [ "$TV" != "$(fid 640x480)" ]'
+# a large write into a pipe (on Windows, Git's bash makes it an overlapped one)
+"$B" test-frame 1920x1080 | cat >"$T/piped.png"
+"$B" test-frame 1920x1080 >"$T/direct.png"
+check "a picture written into a pipe arrives whole" 'cmp -s "$T/piped.png" "$T/direct.png"'
 
 "$B" check --sim "$T/rec.check" "$T/sim.ini" >"$T/check" 2>&1
 rc=$?

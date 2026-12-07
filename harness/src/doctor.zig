@@ -758,7 +758,7 @@ test "media_sandbox_line_says_where_yt_dlp_runs" {
     }
     const cfg_text = try Io.Dir.cwd().readFileAlloc(t.io, f.p.config, a, .limited(1 << 20));
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.p.config, .data = try std.fmt.allocPrint(a, "{s}[media]\ncookies_from_browser = firefox\n", .{cfg_text}) });
-    try expectLine(try check(a, f.env), "Media sandbox", true, if (builtin.os.tag == .windows) "not built on Windows yet" else "cookies_from_browser has them read the browser's cookie store");
+    try expectLine(try check(a, f.env), "Media sandbox", true, "cookies_from_browser has them read the browser's cookie store");
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.p.config, .data = try std.fmt.allocPrint(a, "{s}[media]\nsandbox = off\n", .{cfg_text}) });
     try expectLine(try check(a, f.env), "Media sandbox", true, "([media] sandbox = off)");
 }

@@ -16,6 +16,7 @@ const port = @import("port.zig");
 const screen = @import("screen.zig");
 const when = @import("when.zig");
 const jv = @import("jv.zig");
+const stdio = @import("stdio.zig");
 
 const versions = [_][]const u8{ "2025-06-18", "2025-03-26", "2024-11-05" };
 
@@ -642,9 +643,8 @@ pub const Server = struct {
             try c.append(s.gpa, '\n');
             return;
         }
-        const out = Io.File.stdout();
-        try out.writeStreamingAll(s.io, line);
-        try out.writeStreamingAll(s.io, "\n");
+        try stdio.writeOut(s.io, line);
+        try stdio.writeOut(s.io, "\n");
     }
 };
 

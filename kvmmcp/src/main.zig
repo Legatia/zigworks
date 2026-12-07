@@ -222,7 +222,7 @@ fn eql(x: []const u8, y: []const u8) bool {
 }
 
 fn out(io: Io, s: []const u8) !void {
-    try Io.File.stdout().writeStreamingAll(io, s);
+    try @import("stdio.zig").writeOut(io, s);
 }
 
 fn fail(io: Io, msg: []const u8, code: u8) u8 {
@@ -245,4 +245,5 @@ test {
     _ = @import("when.zig");
     _ = @import("layouts.zig");
     _ = @import("frame.zig");
+    _ = @import("stdio.zig");
 }
