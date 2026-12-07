@@ -207,7 +207,8 @@ pub fn lastSaid(a: Allocator, io: Io, path: []const u8, name: []const u8, before
     if (std.mem.trim(u8, name, " ").len < 2) return null;
     const terms = try history.parseTerms(a, name);
     if (terms.len == 0) return null;
-    const found = history.search(a, io, path, .{ .all = true }, .{ .terms = terms, .before_s = before_s }) catch |e| switch (e) {
+    // the newest first, not the most relevant: what was said last
+    const found = history.searchNewest(a, io, path, .{ .all = true }, .{ .terms = terms, .before_s = before_s }) catch |e| switch (e) {
         error.FileNotFound => return null,
         else => return e,
     };

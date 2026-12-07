@@ -38,6 +38,12 @@ pub const Message = struct {
     /// The message it replies to; 0: none (a topic's reply to its own
     /// opening is no reply).
     reply_to: i64 = 0,
+    /// An edit of message `message_id` (`edited_message`): `text` is its
+    /// new text. Telegram says nothing when a message is deleted.
+    edited: bool = false,
+    /// When it was sent, in Unix seconds (an edit's is its message's, not
+    /// the edit's); 0: not said.
+    date: i64 = 0,
     /// A voice note or an audio file it carries (its text is then "").
     voice: ?voice.Note = null,
     /// A photo or a file it carries (its text is then its caption).
@@ -260,14 +266,18 @@ pub const Bot = struct {
     }
 
     pub fn getUpdates(b: *Bot, arena: std.mem.Allocator, offset: i64, timeout_s: u32) ![]Update {
-        const body = try std.fmt.allocPrint(arena, "{{\"offset\":{d},\"timeout\":{d},\"allowed_updates\":[\"message\",\"callback_query\"]}}", .{ offset, timeout_s });
+        const body = try std.fmt.allocPrint(arena, "{{\"offset\":{d},\"timeout\":{d},\"allowed_updates\":[\"message\",\"edited_message\",\"callback_query\"]}}", .{ offset, timeout_s });
         const res = try b.call(arena, "getUpdates", body, (timeout_s + 20) * 1000);
         var out: std.ArrayList(Update) = .empty;
         for (jv.arr(res) orelse &.{}) |u| {
             const id = jv.int(jv.get(u, "update_id")) orelse continue;
-            if (jv.get(u, "message")) |m| {
+            // an edit comes as the message, its id the same, its text new
+            const edited = jv.get(u, "message") == null and jv.get(u, "edited_message") != null;
+            if (jv.get(u, "message") orelse jv.get(u, "edited_message")) |m| {
                 try out.append(arena, .{ .message = .{
                     .update_id = id,
+                    .edited = edited,
+                    .date = jv.int(jv.get(m, "date")) orelse 0,
                     .from_id = jv.int(jv.at(m, &.{ "from", "id" })) orelse 0,
                     .chat_id = jv.int(jv.at(m, &.{ "chat", "id" })) orelse 0,
                     .text = jv.str(jv.get(m, "text")) orelse jv.str(jv.get(m, "caption")) orelse "",
@@ -504,6 +514,29 @@ pub const Bot = struct {
         try util.jsonString(&body, a, util.cut(text, max_text));
         try body.appendSlice(a, ",\"link_preview_options\":{\"is_disabled\":true}}");
         _ = try b.call(a, "editMessageText", body.items, 30_000);
+    }
+
+    /// Deletes a message the bot sent (a turn's progress).
+    pub fn deleteMessage(b: *Bot, chat_id: i64, message_id: i64) !void {
+        var arena: std.heap.ArenaAllocator = .init(b.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const body = try std.fmt.allocPrint(a, "{{\"chat_id\":{d},\"message_id\":{d}}}", .{ chat_id, message_id });
+        _ = try b.call(a, "deleteMessage", body, 30_000);
+    }
+
+    /// Shows `action` ("typing") in the chat or topic for about 5 s, or
+    /// until the bot's next message there.
+    pub fn chatAction(b: *Bot, chat_id: i64, thread: i64, action: []const u8) !void {
+        var arena: std.heap.ArenaAllocator = .init(b.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var body: std.ArrayList(u8) = .empty;
+        try where(&body, a, chat_id, thread);
+        try body.appendSlice(a, ",\"action\":");
+        try util.jsonString(&body, a, action);
+        try body.append(a, '}');
+        _ = try b.call(a, "sendChatAction", body.items, 10_000);
     }
 
     /// Where file `file_id` is: its path for `download`, and its size.
@@ -810,6 +843,22 @@ test "replies_quiet_sends_edits_and_rows" {
     try t.expect(std.mem.indexOf(u8, out, "{\"chat_id\":42,\"message_id\":9,\"text\":\"done\",\"link_preview_options\":{\"is_disabled\":true}}") != null);
 }
 
+test "progress_calls_delete_a_message_and_show_typing" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    var b = try Bot.init(t.allocator, t.io, try e.url(), "123:abc");
+    defer b.deinit();
+    const sent = try b.sendTo(42, 0, "Working…", .{ .quiet = true });
+    try b.editText(42, sent.first, "Working… 1 step: read_file notes.md");
+    try b.chatAction(42, 5012, "typing");
+    try b.deleteMessage(42, sent.first);
+    const out = try outbox(&e);
+    try t.expect(std.mem.indexOf(u8, out, "\"method\":\"sendChatAction\",\"message_id\":3,\"body\":{\"chat_id\":42,\"message_thread_id\":5012,\"action\":\"typing\"}") != null);
+    const del = try std.fmt.allocPrint(e.arena.allocator(), "\"method\":\"deleteMessage\",\"message_id\":4,\"body\":{{\"chat_id\":42,\"message_id\":{d}}}", .{sent.first});
+    try t.expect(std.mem.indexOf(u8, out, del) != null);
+}
+
 test "documents_are_sent_as_multipart" {
     var e: model.TestEnv = undefined;
     try e.init();
@@ -1007,4 +1056,23 @@ test "entities_after_broken_utf8_line_up" {
     const want = utf16Len(sent[0..std.mem.indexOf(u8, sent, "Travel").?]);
     const ents = jv.arr(jv.at(v, &.{ "body", "entities" })).?;
     try t.expectEqual(@as(i64, @intCast(want)), jv.int(jv.get(ents[0], "offset")).?);
+}
+
+test "an_edited_message_comes_as_its_message_marked_edited" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    try inbox(&e, 1, "{\"message\":{\"message_id\":80,\"from\":{\"id\":42},\"chat\":{\"id\":42,\"type\":\"private\"},\"text\":\"book the 7 pm table\"}}");
+    try inbox(&e, 2, "{\"edited_message\":{\"message_id\":80,\"from\":{\"id\":42},\"chat\":{\"id\":42,\"type\":\"private\"},\"date\":1763999000,\"edit_date\":1764000000,\"text\":\"book the 8 pm table\"}}");
+    var b = try Bot.init(t.allocator, t.io, try e.url(), "123:abc");
+    defer b.deinit();
+    const ups = try b.getUpdates(e.arena.allocator(), 0, 0);
+    try t.expectEqual(2, ups.len);
+    try t.expect(!ups[0].message.edited);
+    try t.expect(ups[1].message.edited);
+    try t.expectEqual(80, ups[1].message.message_id);
+    try t.expectEqual(42, ups[1].message.from_id);
+    try t.expectEqualStrings("book the 8 pm table", ups[1].message.text);
+    // when the message was sent, not when it was edited
+    try t.expectEqual(1763999000, ups[1].message.date);
 }

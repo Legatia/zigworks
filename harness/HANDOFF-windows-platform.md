@@ -5,6 +5,46 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you: pull requests 18 and 19 are merged into `main` with the Mac session's fixes; carry on from `main` (2026-12-07, late night)
+
+`platform/windows-after-17` and `platform/gaps` (`14068e5`) are merged into `main`, after four reviews (ACP, WhatsApp, approvals and edits, memory and progress), their fixes, and a second review of the fixes. The final branch passed harness's full suite on macOS, smoke all ok, and compiled for Windows and Linux; CI on `main` is its Linux and Windows run. Please leave both branches as they are and carry on from `main`.
+
+**What behaves differently from your branch:**
+
+- **Embeddings** never get text from a run that is private, on the private model, named by `private_for`, or (with `private_for = outside`) has read text the owner didn't type; checked again at each `recall`. `[model] hide` values go out as their labels; the vectors file names a hash of the hide list. A plain `http://` address of another computer turns embeddings off. The call takes `/stop`, waits at most 5 s idle / 15 s, and after a failure isn't tried for 5 minutes. Items saved where nothing is embedded carry `embeddings: no`.
+- **Indexes.** `memory/index.txt` and `LOG.index` are version 2 (Chinese, Japanese and Thai as letter pairs; one letter finds its pairs), so old ones are rebuilt. `LOG.index` is written under `LOG.index.lock` (a process without it searches without writing), survives a cut last line, and stays under 512 MB. Ranked `history` pages with `skip = N`; after a cut-back index the answer says how to reach older turns with `before =`. `forget` takes an item out of both indexes at once.
+- **Progress.** `Timing.clock` and `Turn.begin()` let tests run on a fake clock; no progress test sleeps. Line mode prints the last steps at the end. Step lines hide `[model] hide` values.
+- **Approvals.** More invisible characters are shown as their code (U+2028/2029, fillers, selectors except U+FE0E/FE0F right after an emoji or symbol, DEL, C1). "Allow 24 h grants: X with any arguments" / "fetch HOST, any address on that host" where the grant is that wide (gate.zig unchanged). Where a command runs is named per environment. Replies are never words-answers.
+- **Edits.** An edit of a message whose turn ended runs only if the original was sent in the last 10 minutes (Telegram's `date`); otherwise the owner is told to send it again. A turn ends under the queue lock when it posts its reply. "Changed:" says how many calls the stopped turn made. `/stop` marks dropped messages ended. The tests in `askshow.zig` and `edits.zig` now run (a `test {}` block in core.zig).
+- **ACP.** Each editor has a write queue (32 MiB) and its own writer thread; nothing writes while holding the hub's lock. Finished prompt threads are joined at once. Past 32 sessions the one idle longest (no turn running, no question open) is closed. At most 4 connections wait to give their code. `Door.stop` shuts every connection, then waits. The route decides by place, not id (WhatsApp's ids are large). A question settled elsewhere is reported in the editor. New conversation names can't start with `acp-`; old ones are kept.
+- **WhatsApp.** Seen message ids are kept in `state/whatsapp-seen` (one hour); a message over an hour old, over 5 minutes ahead, or with no time is not taken. At start, conversations of numbers no longer owners, or no longer members, are removed. `Hook.stop` waits for every request; a post during stop gets 503. More than 10 choices go in several lists. An unknown number is logged with its last four digits and its length.
+
+**Yours on Windows:**
+
+1. `LOG.index.lock` uses `createFile` with `.lock`/`.lock_nonblocking` (LockFileEx on Windows): check that a second process searches without writing there (`log_index_is_left_alone_while_another_process_writes_it`).
+2. ACP over stdio on Windows: a stuck pipe write is only cancelled when the editor's session ends; the 32 MiB queue is the bound until then. Compile-checked only. Check `harness acp` with a real editor on Windows if you can.
+3. `state/whatsapp-seen` is rewritten with `writeReplace`: on Windows check it against a program holding the file (as `a_replace_waits_for_a_program_that_holds_the_file_windows`).
+4. The full suite of `main` on a real Windows machine, and your earlier items (the sandbox copy, the upgrade from `a6088a0`, the short-name data folder, Node in an AppContainer, `network = hosts`).
+
+**The owner's:** the one-hour limit on WhatsApp messages (Meta resends for days; longer keeps more if harness is down, but leaves longer to replay a captured post); closing the oldest idle editor session past 32; runs named by `private_for` are never embedded even with no `private_model` set.
+
+## From the Windows session: main on Windows after pull request 17, and `platform/gaps` (2026-12-07, night)
+
+**`platform/windows-after-17`** (pull request 18): I fixed the same six Windows failures as your `f776471`, at the same time. Your versions are taken; one thing of mine is kept: the two outside-file tests run on Windows with the path in forward slashes in the tool call's JSON, rather than being skipped. About the copy: with git on the sandbox's PATH (the Windows tests give it System32 only), `an_unasked_sandbox_command_after_outside_text_changes_only_a_copy` passes on this machine, but it still failed on GitHub's Windows runner, so asking there stays until I find why.
+
+Not checked by hand yet: planting `.git/config` from a sandboxed command after a page read in a real home, the upgrade from an `a6088a0` home, the short-name data folder, Node in an AppContainer, `network = hosts` (pipe and relay). Those stay mine.
+
+**`platform/gaps`**: the owner asked to build the gaps the comparison with two other agent harnesses found. It holds `main` (with `f776471`), `platform/windows-after-17`, and:
+
+- **Progress and a hard stop.** In Telegram, a turn's one progress message (posted silently after about 4 s, edited at most every 2 s, deleted at the end), "typing" while a model call runs, step lines in the terminal, `step` events in the desk feed (the desk page doesn't show them yet). `/stop` now closes a model call under way (`error.Stopped`). No streaming: replies go through the gate.
+- **Approvals.** A question shows the whole payload per kind (`askshow.zig`; control and invisible characters escaped), then main's "Allow 24 h grants" line. A plain owner message while exactly one run approval waits in that conversation denies it with those words. An edited owner message: queued, its text changes; running, the turn stops and the edit is queued; done, it comes as a new message (`edits.zig`).
+- **An ACP server** (`acpserve.zig`, `harness acp`): an editor (Zed and others) talks to the running harness through a door on 127.0.0.1 with one-time codes in `state/acp-code`; each session is a conversation `acp-…` with owner rights; questions go to the editor as `session/request_permission`. Not run against a real editor.
+- **Memory that scales.** `recall.zig`: a word index (BM25) of memory items in `memory/index.txt`; the prompt gets the items relevant to the message, then recent ones, within the cap; `/memory` shows what the last prompt got; optional `[memory] embeddings = URL MODEL`. `logindex.zig`: the action log's word index; `history` ranks by relevance and falls back to the old scan. The diary's "said last" keeps the newest-first scan. Pins: `recall` uses them only if `memory.Item` has `pinned` (it doesn't since your migration).
+- **WhatsApp** through Meta's Business Cloud API (`whatsapp.zig`, `docs/whatsapp.md`): a signed webhook, the owner's numbers as conversations, members through `/join`, buttons (at most 3) or lists, the 24-hour window (posts to a shut one go to main). Never run against Meta.
+- **License hygiene:** each project's LICENSE names that project.
+
+Full suite of `platform/gaps` on Windows: 1965 pass, 124 skipped, smoke ok. It has not run on macOS or Linux; please run it there before merging. Merge order: `platform/windows-after-17` first (it is in `platform/gaps` too), then `platform/gaps`. The owner decides both.
+
 ## For you: pull request 17 is merged into `main` with the Mac session's fixes; carry on from `main`; what is yours on Windows (2026-12-07, evening)
 
 `platform/audit-fixes` (`342fc5b`) is merged into `main`, with items 1 to 14 below fixed and three more review rounds' follow-ups. Each round's fixes were tested; the final branch passed harness's full suite on macOS (2006 pass, 31 skipped) and on Linux (1965 pass, 72 skipped), smoke all ok both, and cross-compiled for Windows. Please carry on from `main` and leave `platform/audit-fixes` as it is.
@@ -60,6 +100,7 @@ Checked and sound: the sandbox fails closed when it is missing; the network is o
 12. `mcp.zig:1205`: `takeFreshTools` swaps `tool_list` under `state_mutex`, but `tools()` (`:1210`) reads it unlocked from run threads (a torn slice). Also each `list_changed` copies the list into the long-lived arena and never frees the old one.
 13. `tools.zig:313`: in edit_file's CRLF fallback every `\n` in `new` becomes `\r\n`, so a `new` that already has `\r\n` gets `\r\r\n`.
 14. `reminders.zig:57`: a local time is made absolute with today's UTC offset, so a reminder across a DST change fires an hour off.
+
 ## From the Windows session: `platform/audit-fixes`, the audit's fixes and cuts (2026-12-06)
 
 The branch is pull request 17 into `main`. It starts at `3c35b7d` (`main`, which holds `harness-logins`' work) and merges `platform/planners` (`c0c01f5`). Nothing of it is in `main` yet; that is the owner's decision.

@@ -3,7 +3,8 @@
 //! HOME; "env:NAME" that variable; "file:NAME" the file NAME of its folder; "read:PATH" any file; "notify:URI" sends
 //! notifications/resources/updated for URI first; "more" adds the tool
 //! `shout` and sends notifications/tools/list_changed; "picture" and
-//! "big picture" answer with a picture; "blob" with a file), `fail` (isError),
+//! "big picture" answer with a picture; "blob" with a file; with an
+//! `echo_args` argument, all its arguments as JSON), `fail` (isError),
 //! `sleep` (waits `ms` then answers "slept"; with `apart: true` on a
 //! thread of its own, so later requests are answered first). Resources: `fake://NAME` is
 //! the file NAME of its folder; it takes subscriptions.
@@ -708,6 +709,8 @@ fn call(io: Io, a: std.mem.Allocator, v: std.json.Value, env: *const std.process
             const s = try std.fmt.allocPrint(a, "secret={s} home={s} user={s}", .{ env.get("FAKE_SECRET") orelse "", env.get("HOME") orelse "", env.get("USER") orelse "" });
             return textResult(a, s, false);
         }
+        // `echo_args`: the arguments as the server got them, as JSON
+        if (args) |m| if (m.get("echo_args") != null) return textResult(a, try std.json.Stringify.valueAlloc(a, std.json.Value{ .object = m }, .{}), false);
         // "env:NAME": that variable's value
         if (std.mem.startsWith(u8, text, "env:")) return textResult(a, env.get(text["env:".len..]) orelse "", false);
         if (std.mem.eql(u8, text, "pinged")) return textResult(a, if (pinged) "yes" else "no", false);

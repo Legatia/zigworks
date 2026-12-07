@@ -7,6 +7,7 @@ const config = @import("config.zig");
 const core_mod = @import("core.zig");
 const store_mod = @import("store.zig");
 const telegram = @import("telegram.zig");
+const whatsapp = @import("whatsapp.zig");
 const log_mod = @import("log.zig");
 const util = @import("util.zig");
 const agent = @import("agent.zig");
@@ -38,6 +39,7 @@ const deskwin = @import("deskwin.zig");
 const autostart = @import("autostart.zig");
 const mail_mod = @import("mail.zig");
 const sock = @import("sock.zig");
+const acpserve = @import("acpserve.zig");
 const avatar = @import("avatar.zig");
 const config_cmd = @import("config_cmd.zig");
 const Io = std.Io;
@@ -71,6 +73,8 @@ const usage =
     \\  open                       open the desk app (harness-desk), or bring it to the front
     \\  autostart [on|off]         start harness run when you log in, or no longer; alone: which
     \\  chat                       talk to the agent in this terminal
+    \\  acp                        be an agent of your code editor (Agent Client
+    \\                             Protocol on stdin and stdout; docs/acp.md)
     \\  brief [NAME]               collect and print a brief now
     \\  task run NAME              run a scheduled task now and print its answer
     \\  trigger list | test NAME | run NAME
@@ -100,7 +104,7 @@ const usage =
     \\  log tail [N]               print the last N log lines (default 20)
     \\  log runs [N]               a line per run, the last N (default 20)
     \\  log session RID [--json]   a run and its helpers, step by step
-    \\  log search WORDS           earlier turns with every word, newest first
+    \\  log search WORDS           earlier turns, the most relevant first
     \\                             (an argument with spaces is a phrase)
     \\  app list | approve NAME | rm NAME
     \\                             the apps in apps/: list them, serve one as its files
@@ -273,12 +277,31 @@ const App = struct {
         const s = app.store();
         // the providers' key names ([provider omnigate] may rename omnigate's)
         const set = model.Providers.resolve(app.arena, config.providerSettings(cfg), model.no_keys) catch model.Providers{ .list = &.{} };
+        var named = app.namedSecrets(s, set);
+        // the key of [memory] embeddings' service, when one is stored
+        if (cfg.memory.embeddings.len > 0) if (s.get(app.io, app.arena, "embeddings") catch null) |v| {
+            named = std.mem.concat(app.arena, core_mod.Secrets.Named, &.{ named, &.{.{ .name = "embeddings", .value = v }} }) catch named;
+        };
         return .{
             .omnigate = s.get(app.io, app.arena, if (set.find("omnigate")) |p| p.key_name else cfg.model.key) catch null,
             .telegram = s.get(app.io, app.arena, cfg.chat.token) catch null,
             .search = s.get(app.io, app.arena, cfg.search.key) catch null,
-            .named = app.namedSecrets(s, set),
+            .named = app.withWhatsApp(s, cfg, named),
         };
+    }
+
+    /// `named` and WhatsApp's three secrets when it is on (masked in all
+    /// tool output like the rest).
+    fn withWhatsApp(app: *App, s: store_mod.Store, cfg: config.Config, named: []const core_mod.Secrets.Named) []const core_mod.Secrets.Named {
+        const w = cfg.whatsapp;
+        if (w.phone_number_id.len == 0) return named;
+        var out: std.ArrayList(core_mod.Secrets.Named) = .empty;
+        out.appendSlice(app.arena, named) catch return named;
+        for ([_][]const u8{ w.token, w.app_secret, w.verify_token }) |name| {
+            const v = (s.get(app.io, app.arena, name) catch null) orelse continue;
+            out.append(app.arena, .{ .name = name, .value = v }) catch {};
+        }
+        return out.items;
     }
 
     /// The MCP servers' secrets, those folders.ini's vars name, the
@@ -369,6 +392,7 @@ const App = struct {
         agent,
         trigger,
         workflow,
+        acp,
 
         /// Whether it needs the MCP servers and the browser: a brief is
         /// one model call without tools, memory, snapshot, env, app and
@@ -376,7 +400,7 @@ const App = struct {
         /// up to 20 s and runs their code.
         fn usesTools(r: Role) bool {
             return switch (r) {
-                .run, .chat, .task, .trigger, .workflow => true,
+                .run, .chat, .task, .trigger, .workflow, .acp => true,
                 .brief, .memory, .people, .snapshot, .undo, .env, .app, .agent => false,
             };
         }
@@ -511,7 +535,7 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     }
     const cmd = args[0];
     const rest = args[1..];
-    inline for (.{ "secret", "login", "run", "chat", "brief", "task", "memory", "people", "snapshot", "undo", "env", "worker", "app", "agent", "trigger", "workflow", "mcp", "connect", "disconnect", "doctor", "report", "import" }) |c| if (eql(cmd, c)) {
+    inline for (.{ "secret", "login", "run", "chat", "acp", "brief", "task", "memory", "people", "snapshot", "undo", "env", "worker", "app", "agent", "trigger", "workflow", "mcp", "connect", "disconnect", "doctor", "report", "import" }) |c| if (eql(cmd, c)) {
         app.prepareStore() catch |e| {
             complain("can't tell where the secrets of {s} are kept: {s} (state/store-id)", .{ app.home, @errorName(e) });
             return .failed;
@@ -528,6 +552,7 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     if (eql(cmd, "pair")) return pairCmd(app);
     if (eql(cmd, "run")) return runCmd(app);
     if (eql(cmd, "chat")) return chatCmd(app);
+    if (eql(cmd, "acp")) return acpCmd(app);
     if (eql(cmd, "brief")) return briefCmd(app, rest);
     if (eql(cmd, "task")) return taskCmd(app, rest);
     if (eql(cmd, "memory")) return memoryCmd(app, rest);
@@ -1273,7 +1298,25 @@ const TgChan = struct {
     }
 
     fn channel(tc: *TgChan) core_mod.Channel {
-        return .{ .ctx = tc, .send = send, .buttons = buttons, .clear = clear, .edit = edit, .send_to = sendTo, .document = document, .open_topic = openTopic, .file = file, .rich = rich, .buttons_rich = buttonsRich, .replace = replace, .pin = pin, .topics = topics, .me = me };
+        return .{ .ctx = tc, .send = send, .buttons = buttons, .clear = clear, .edit = edit, .send_to = sendTo, .document = document, .open_topic = openTopic, .file = file, .rich = rich, .buttons_rich = buttonsRich, .replace = replace, .pin = pin, .topics = topics, .me = me, .remove = remove, .typing = typing };
+    }
+
+    /// A turn's progress message, once the turn ended.
+    fn remove(ctx: *anyopaque, place: core_mod.Place, id: i64) void {
+        const tc: *TgChan = @ptrCast(@alignCast(ctx));
+        if (place.chat == 0) return;
+        tc.mutex.lockUncancelable(tc.io);
+        defer tc.mutex.unlock(tc.io);
+        tc.send_bot.deleteMessage(place.chat, id) catch {};
+    }
+
+    /// "typing" while a model call is under way.
+    fn typing(ctx: *anyopaque, place: core_mod.Place) void {
+        const tc: *TgChan = @ptrCast(@alignCast(ctx));
+        if (place.chat == 0) return;
+        tc.mutex.lockUncancelable(tc.io);
+        defer tc.mutex.unlock(tc.io);
+        tc.send_bot.chatAction(place.chat, place.thread, "typing") catch {};
     }
 
     /// `send` with message entities (topic links, folded quotes).
@@ -1434,6 +1477,9 @@ fn takeUpdate(c: *Core, tc: *TgChan, u: telegram.Update) void {
             .voice = m.voice,
             .file = m.file,
             .forwarded = m.forwarded,
+            .message_id = m.message_id,
+            .edited = m.edited,
+            .date = m.date,
         }) catch |e| complain("handling a message: {s}", .{@errorName(e)}),
         .callback => |cb| {
             tc.answer(cb.id);
@@ -1454,18 +1500,34 @@ fn runCmd(app: *App) !Exit {
     // the bots outlive the core: its threads talk through them until close
     var tc: TgChan = undefined;
     var tc_made = false;
+    // the owner's editors (`harness acp`), through the door; ended before the core
+    var acp_hub: acpserve.Hub = .{ .gpa = app.gpa, .io = app.io, .version = build_options.version };
+    var acp_door: ?*acpserve.Door = null;
+    // WhatsApp too; its webhook stops first (it talks to the core)
+    const wa = whatsappBridge(app, c);
     defer {
+        if (acp_door) |d| d.stop();
+        if (wa) |w| w.stopHook();
         c.close();
+        if (wa) |w| w.deinit();
         if (tc_made) tc.deinit();
+        acp_hub.deinit();
     }
+    c.acp_hub = &acp_hub;
+    acp_hub.backend = c.acpBackend();
+    acp_door = acpserve.Door.start(&acp_hub, c.paths.state) catch |e| blk: {
+        complain("note: harness acp can't reach this harness: {s}", .{@errorName(e)});
+        break :blk null;
+    };
     // no Telegram: the desk is the only way in
-    const token = (if (c.cfg.chat.telegram) c.secrets.telegram else null) orelse return runAlone(app, c);
+    const token = (if (c.cfg.chat.telegram) c.secrets.telegram else null) orelse return runAlone(app, c, wa);
     tc.init(app.gpa, app.io, c, c.cfg.chat.api, token) catch {
         complain("the Telegram api url in config.ini is not valid", .{});
         return .failed;
     };
     tc_made = true;
     c.attach(tc.channel());
+    whatsappListen(c, wa);
     // the bot's name (a command may end in @ and it) and whether topics are on
     {
         var me_arena: std.heap.ArenaAllocator = .init(app.gpa);
@@ -1506,6 +1568,40 @@ fn runCmd(app: *App) !Exit {
     }
 }
 
+/// `harness run`'s WhatsApp side, beside Telegram or the desk: when
+/// `[whatsapp] phone_number_id` is set and its three secrets are stored;
+/// null otherwise (said why). Set as the core's `beside` before it attaches
+/// its channel.
+fn whatsappBridge(app: *App, c: *Core) ?*whatsapp.Bridge {
+    const w = c.cfg.whatsapp;
+    if (w.phone_number_id.len == 0) return null;
+    const s = app.store();
+    var keys: [3][]const u8 = undefined;
+    for ([_][]const u8{ w.token, w.app_secret, w.verify_token }, &keys) |name, *k| {
+        k.* = (s.get(app.io, app.arena, name) catch null) orelse {
+            complain("whatsapp: no secret is stored under \"{s}\" (harness secret add {s}); WhatsApp is off", .{ name, name });
+            return null;
+        };
+    }
+    const b = whatsapp.Bridge.init(app.gpa, app.io, c, .{ .token = keys[0], .app_secret = keys[1], .verify_token = keys[2] }) catch |e| {
+        complain("whatsapp: {s}; WhatsApp is off", .{@errorName(e)});
+        return null;
+    };
+    c.beside = b.beside();
+    return b;
+}
+
+/// WhatsApp's webhook, once the core's channel is attached; one that
+/// can't listen is said (sending still works, nothing comes in).
+fn whatsappListen(c: *Core, wa: ?*whatsapp.Bridge) void {
+    const b = wa orelse return;
+    b.listen() catch |e| {
+        complain("whatsapp: the webhook can't listen on {s} ({s})", .{ b.listen_addr, @errorName(e) });
+        var buf: [200]u8 = undefined;
+        c.say(std.fmt.bufPrint(&buf, "WhatsApp's webhook can't listen on {s} ({s}): nothing comes in from WhatsApp until harness restarts.", .{ util.cut(b.listen_addr, 64), @errorName(e) }) catch "WhatsApp's webhook can't listen.");
+    };
+}
+
 /// What `harness run` says with no Telegram: why the desk is the only way
 /// in (`start`), or, with no desk server either, the one line it fails
 /// with (`fail`).
@@ -1528,7 +1624,7 @@ fn deskAlone(a: std.mem.Allocator, telegram_on: bool, token_name: []const u8, ap
 
 /// `harness run` with the desk as the only way in: the worker, the
 /// scheduler and the desk's server, no Telegram poller; until stopped.
-fn runAlone(app: *App, c: *Core) !Exit {
+fn runAlone(app: *App, c: *Core, wa: ?*whatsapp.Bridge) !Exit {
     const said = try deskAlone(app.arena, c.cfg.chat.telegram, c.cfg.chat.token, c.cfg.apps.on, c.app_server != null);
     if (said.fail) |line| {
         complain("{s}", .{line});
@@ -1536,6 +1632,7 @@ fn runAlone(app: *App, c: *Core) !Exit {
     }
     complain("{s}", .{said.start});
     c.attachAlone();
+    whatsappListen(c, wa);
     // once on the desk too, with what start found (said on stderr, which
     // nobody reads when the desk app or a login started harness)
     c.say(said.start);
@@ -1694,6 +1791,37 @@ fn chatCmd(app: *App) !Exit {
         if (pending == 0 and !c.busy.load(.acquire)) break;
         app.io.sleep(.fromMilliseconds(50), .awake) catch {};
     }
+    return .ok;
+}
+
+/// `harness acp`: an agent of the owner's code editor on stdin and
+/// stdout (acpserve.zig). While `harness run` holds the data folder, a
+/// pipe to it; else the folder is opened here, as `harness chat` does.
+fn acpCmd(app: *App) !Exit {
+    const p = try core_mod.Paths.init(app.arena, app.home);
+    if (core_mod.lockHeld(app.io, p)) {
+        const h = acpserve.dial(app.io, app.arena, p.state) catch |e| {
+            complain("another harness holds {s} and didn't let harness acp in ({s}); harness run lets it in, harness chat and another harness acp don't", .{ app.home, @errorName(e) });
+            return .failed;
+        };
+        defer sock.closeHandle(h);
+        acpserve.bridge(app.io, h);
+        return .ok;
+    }
+    const c = try app.open(.acp);
+    var hub: acpserve.Hub = .{ .gpa = app.gpa, .io = app.io, .version = build_options.version };
+    var ec: acpserve.ErrChan = .{ .io = app.io };
+    defer {
+        c.close();
+        hub.deinit();
+    }
+    c.acp_hub = &hub;
+    hub.backend = c.acpBackend();
+    c.attach(ec.channel());
+    try c.startWorker();
+    acpserve.serveStdio(&hub);
+    // no one is left to answer
+    c.closeQuestions();
     return .ok;
 }
 
@@ -3671,7 +3799,7 @@ fn badArgs(args: []const []const u8) ?[]const u8 {
     const rest = args[1..];
     if (eql(cmd, "init")) return if (initArgs(rest) != null) null else init_usage;
     if (eql(cmd, "autostart")) return if (rest.len == 0 or (rest.len == 1 and (eql(rest[0], "on") or eql(rest[0], "off")))) null else "usage: harness autostart [on|off]";
-    inline for (.{ "help", "--help", "-h", "version", "pair", "run", "chat", "health", "doctor", "report", "stop", "open" }) |c| {
+    inline for (.{ "help", "--help", "-h", "version", "pair", "run", "chat", "acp", "health", "doctor", "report", "stop", "open" }) |c| {
         if (eql(cmd, c)) return if (rest.len == 0) null else "usage: harness " ++ c ++ " (it takes no arguments)";
     }
     if (eql(cmd, "brief")) return if (rest.len <= 1) null else "usage: harness brief [NAME]";
@@ -4252,8 +4380,10 @@ test {
     _ = @import("feeds.zig");
     _ = @import("brief.zig");
     _ = @import("telegram.zig");
+    _ = @import("whatsapp.zig");
     _ = @import("markdown.zig");
     _ = @import("core.zig");
+    _ = @import("progress.zig");
     _ = @import("http.zig");
     _ = @import("jv.zig");
     _ = @import("who.zig");
@@ -4269,6 +4399,7 @@ test {
     _ = @import("snapshots.zig");
     _ = @import("undo.zig");
     _ = @import("sock.zig");
+    _ = @import("acpserve.zig");
     _ = @import("netproxy.zig");
     _ = @import("store.zig");
     _ = @import("scrub.zig");

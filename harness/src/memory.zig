@@ -3,8 +3,9 @@
 //! touched longest ago (written, or said again) are left out of the
 //! prompt; they stay on disk and `recall` finds them.
 //!
-//! An item's file: `id:`, `created:` and `touched:` lines, `---`, then the
-//! text. Files of before (with `mentions:`, `pinned:` and `terms:` lines)
+//! An item's file: `id:`, `created:` and `touched:` lines (and
+//! `embeddings: no` for one never sent to `[memory] embeddings`), `---`,
+//! then the text. Files of before (with `mentions:`, `pinned:` and `terms:` lines)
 //! are read and written again in this form when the folder is loaded:
 //! nothing of their text is lost, the last mention becomes `touched`, and
 //! a pinned item counts as touched at that moment. Each such file is kept
@@ -29,6 +30,8 @@ pub const Item = struct {
     /// Written, or said again (`remember` of a repeat), or found by `recall`.
     touched_s: i64,
     body: []u8,
+    /// False: never sent to `[memory] embeddings`.
+    embed: bool = true,
 
     fn deinit(it: *Item, gpa: std.mem.Allocator) void {
         gpa.free(it.id);
@@ -382,6 +385,8 @@ pub const Store = struct {
             var old_buf: [80]u8 = undefined;
             if (std.fmt.bufPrint(&old_buf, "{s}.migrated", .{name})) |old| d.deleteFile(s.io, old) catch {} else |_| {}
             _ = s.items.orderedRemove(i);
+            // nor in the files made from the items (its words, its vector)
+            @import("recall.zig").dropItem(s, it.id);
             it.deinit(s.gpa);
             s.gpa.destroy(it);
             return true;
@@ -389,12 +394,21 @@ pub const Store = struct {
         return false;
     }
 
+    /// Item `it`, saved where nothing is embedded (a private run, or one
+    /// on the private model): never sent to `[memory] embeddings`, marked
+    /// in its file (`embeddings: no`).
+    pub fn keepFromEmbeddings(s: *Store, it: *Item) !void {
+        if (!it.embed) return;
+        it.embed = false;
+        try s.save(it);
+    }
+
     pub fn save(s: *Store, it: *const Item) !void {
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(s.gpa);
         var tb: [20]u8 = undefined;
         var tb2: [20]u8 = undefined;
-        try out.print(s.gpa, "id: {s}\ncreated: {s}\ntouched: {s}\n---\n{s}\n", .{ it.id, util.isoTime(&tb, it.created_s), util.isoTime(&tb2, it.touched_s), it.body });
+        try out.print(s.gpa, "id: {s}\ncreated: {s}\ntouched: {s}\n{s}---\n{s}\n", .{ it.id, util.isoTime(&tb, it.created_s), util.isoTime(&tb2, it.touched_s), if (it.embed) "" else "embeddings: no\n", it.body });
         var d = try Io.Dir.cwd().openDir(s.io, s.dir, .{});
         defer d.close(s.io);
         var name_buf: [64]u8 = undefined;
@@ -522,6 +536,7 @@ fn parseItem(gpa: std.mem.Allocator, id_s: []const u8, text: []const u8, now_s: 
     var created: ?i64 = null;
     var touched: ?i64 = null;
     var pinned = false;
+    var embed = true;
     var it = std.mem.splitScalar(u8, text[0..sep], '\n');
     while (it.next()) |line| {
         const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
@@ -541,6 +556,8 @@ fn parseItem(gpa: std.mem.Allocator, id_s: []const u8, text: []const u8, now_s: 
         } else if (std.mem.eql(u8, key, "pinned")) {
             was_old.* = true;
             pinned = std.mem.eql(u8, val, "yes");
+        } else if (std.mem.eql(u8, key, "embeddings")) {
+            embed = !std.mem.eql(u8, val, "no");
         } else if (std.mem.eql(u8, key, "terms")) was_old.* = true;
     }
     was_pinned.* = pinned;
@@ -549,7 +566,7 @@ fn parseItem(gpa: std.mem.Allocator, id_s: []const u8, text: []const u8, now_s: 
     errdefer gpa.free(body);
     const item = try gpa.create(Item);
     errdefer gpa.destroy(item);
-    item.* = .{ .id = try gpa.dupe(u8, id_s), .created_s = created_s, .touched_s = if (pinned) @max(now_s, created_s) else @max(touched orelse created_s, created_s), .body = body };
+    item.* = .{ .id = try gpa.dupe(u8, id_s), .created_s = created_s, .touched_s = if (pinned) @max(now_s, created_s) else @max(touched orelse created_s, created_s), .body = body, .embed = embed };
     return item;
 }
 
@@ -557,9 +574,11 @@ const t = std.testing;
 const day: i64 = 86400;
 const now: i64 = 1796083200; // 2026-12-01
 
-// long memory's own file: the search of the log
+// long memory's own files: the search of the log, and the word indexes
 test {
     _ = @import("history.zig");
+    _ = @import("recall.zig");
+    _ = @import("logindex.zig");
 }
 
 const Fix = struct {

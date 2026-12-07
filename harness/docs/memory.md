@@ -1,11 +1,15 @@
 # Memory
 
-Each item is a plain file in `memory/`. Every item is in the prompt of
-your runs, up to `[memory] max_bytes` (8000) in all; past that the items
-touched longest ago are left out of the prompt, with a line saying how
-many (they stay on disk, and `recall` finds them). An item is touched
-when it is written, said again (a repeat is not saved twice) or found by
-`recall`. A correction (another number, or a "not") is a new item.
+Each item is a plain file in `memory/`. Items go into the prompt of your
+runs up to `[memory] max_bytes` (8000) in all: first the items your
+message is about (by its words: Finding by words), best first, each that
+fits; then, in the room left, the items touched last, up to the first
+that does not fit. The others are left out of that prompt, with a line
+saying how many (they stay on disk, and `recall` finds them). So memory
+can grow far past 8000 bytes and a message still brings in what it is
+about. An item is touched when it is written, said again (a repeat is not
+saved twice) or found by `recall`. A correction (another number, or a
+"not") is a new item.
 
 Items are written by you (`/remember TEXT`) and by the agent
 (`remember`; you get one line: "Saved to memory: … (/forget ID)"). After
@@ -26,6 +30,61 @@ update, a home with a group or a member's chat hears it once (marked in
 `state/group-memory-told`): "In group chats and members' chats I no
 longer use your memory; what you told me stays in your own chat." A
 long conversation is summed up and cut (Conversations).
+
+**Finding by words.** The prompt's pick, `recall` and `history` rank by
+words (BM25): a word counts more the rarer it is and the more often it
+comes up in a short text. Words are read in lower case, without
+punctuation, English plurals made singular ("flights" is "flight");
+letters beyond ASCII (Polish ą, ł, ż, …) are letters ("ŁÓDŹ" finds
+"łódź"); words like "the", and single letters (not digits), are left out.
+A word of 4 letters or more also finds the words it begins ("krakow"
+finds "krakowie"). Chinese, Japanese kana, Thai, Lao, Myanmar and Khmer
+are written without spaces: a run of their letters is read as its pairs
+of letters ("東京タワー": 東京, 京タ, タワ, ワー), in an item and in what
+is searched alike, so "長城" finds a long sentence that has it; one such
+letter alone finds the pairs that have it ("猫" finds "猫が好き"). The
+word indexes of earlier versions read these differently and are made
+again at the first search after the update.
+`recall` answers up to 8 items, the most relevant
+first, each with its id and the day it was saved. Each item's words are
+kept in `memory/index.txt` with a hash of its text: a line that no longer
+matches its item makes the file again, and so does a missing file, so
+deleting it is always safe; the items stay the only source of truth. A
+forgotten item's line goes from it (and from `vectors.txt`) at once.
+`/memory` (and `harness memory`) ends with what the last prompt had and
+why: the message's words an item has, or touched lately (a private turn
+writes none of it, in `memory/last-prompt.txt`). A member's memory is a
+folder of its own with an index of its own, and a run where others read
+has none, so one's items never come up in another's search or prompt.
+
+**Embeddings.** Off unless set: `[memory] embeddings = URL MODEL`, an
+OpenAI-compatible `/v1/embeddings` service and its model
+(`http://127.0.0.1:11434/v1 nomic-embed-text` for Ollama on this
+computer, which needs no key; a service that needs one: `harness secret
+add embeddings`, read at start). Then each item gets a vector (up to 64
+items a turn), kept as plain lines in `memory/vectors.txt` with the
+model's name and the item's hash, so a changed item gets a new one and
+another model starts over; the message gets one at each turn, `recall`'s
+words at each call. An item's score is then half its words' (against the
+best) and half how close it is in meaning (cosine); of the 8 closest,
+those at least 0.35 close count as relevant with no word in common. The
+service gets your items and your messages, never those of a run the
+model of private conversations answers or would: a private one, one
+`[model] private_for` names (members, rooms, unattended, owner, whether
+or not `private_model` is set), or with `private_for = outside` one that
+has read text you did not type (decided before the turn starts, and
+again at each `recall`). An item such a run saves is never sent either
+(its file has an `embeddings: no` line); words still find it. With
+`[model] hide` (or `hide_people`) the values are sent as their labels
+(`[hidden-1]`), as to a model, before a text is cut to 8000 bytes; the
+vectors file names a hash of the list, so a changed list makes every
+vector again. Nothing goes unencrypted to another computer: with an
+`http://` address that is not this computer (localhost, 127.x, ::1),
+nothing is sent, with a key or without, and the words alone rank. An
+item forgotten while a call is under way may have been sent in it; its
+vector is not kept. A call ends when the turn is stopped and after 15 s
+at most; when it fails, the words alone rank, and the service is not
+asked again for 5 minutes. Without the setting nothing is called.
 
 What you tell about the people you deal with is memory too (`remember`:
 "Ola likes Polish poetry"); their birthdays are the `people` tool's
@@ -70,11 +129,15 @@ moves the rest.
 **`history`.** A tool the agent has wherever it has `recall` (allowed by
 default; `deny history *` in `rules` stops it). It searches every earlier
 turn in the log: your messages, the agent's replies and posts, and tool
-results (the first 2 KB, what the log keeps). Every word must be in the
-turn (case does not matter, part of a word counts), or a phrase in double
-quotes as written. It answers up to 20 turns, newest first, each with its
-date (your time), conversation and run, then where the older ones start
-(`before = DATE TIME`); `conversation` keeps to one; with `run` it shows
+results (the first 2 KB, what the log keeps). Turns are ranked by their
+words (Finding by words; a run is one text), the most relevant first, the
+newer among equals; a phrase in double quotes must be in the turn as
+written. When no turn has the words, every word must be in the turn, part
+of a word counting, newest first. It answers up to 20 turns, each with
+its date (your time), conversation and run, then how to get the next
+ones: for ranked turns `skip = N` (the N most relevant are passed over:
+those shown), for newest-first turns `before = DATE TIME` (where the
+older ones start); `conversation` keeps to one; with `run` it shows
 that run's steps (16 KB, as `/session` does). What a run may search:
 
 | The run | Searches |
@@ -88,5 +151,18 @@ so it is never found, and a private run's steps are not shown. You search
 the same way with `/history WORDS` (one message) and `harness log search
 WORDS` (every conversation; an argument with spaces is a phrase; it works
 while harness runs). A `delegate` task gets `history` when it names it
-(a task that names no tools keeps `helper`'s six). There are no
-embeddings and no index of the log: a search reads the log from its end.
+(a task that names no tools keeps `helper`'s six). The log's words are
+kept in `log/actions.jsonl.index` next to it: plain lines, each log line
+with words, its run, conversation and time. A search first adds the lines
+written since; a log whose first line changed (another log) is read again
+from the start, and a missing file is made again, so deleting it is
+always safe. A write cut off (a crash) counts up to its last whole `@ N`
+line. One process writes the file at a time (`harness run` and `harness
+log search` hold `log/actions.jsonl.index.lock` while they do; one that
+can't get it within a moment searches without writing). Past 512 MB it
+is made again from the log's newest part, so it stays within about that
+size; after the last ranked turn the answer says where that part starts
+("Turns before DATE TIME are not in the word index: for them, before =
+DATE TIME"), and `before` then reads the older turns newest first.
+`skip` given for newest-first turns passes over that many of them. It holds only what the log holds: nothing said with
+`/private on`. `history` uses no embeddings.

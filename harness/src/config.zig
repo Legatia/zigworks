@@ -16,7 +16,7 @@ pub const Error = error{ BadConfig, OutOfMemory };
 
 /// What `parse` refuses besides a bad line: the `[provider NAME]`
 /// sections' problems, which `reason` says.
-pub const ParseError = Error || error{ BadProvider, BadHeader, ProviderNeedsApiAndUrl, UnknownProvider, BadVoice, BadVoiceAgent, BadDesk, SpeechOnlyModel, BadPrivateModel, PrivateForWithoutModel, BadProxy, BadClient, BadWorker, BadMedia, BadDocuments };
+pub const ParseError = Error || error{ BadProvider, BadHeader, ProviderNeedsApiAndUrl, UnknownProvider, BadVoice, BadVoiceAgent, BadDesk, SpeechOnlyModel, BadPrivateModel, PrivateForWithoutModel, BadProxy, BadClient, BadWorker, BadMedia, BadDocuments, BadWhatsApp };
 
 pub const Config = struct {
     model: Model = .{},
@@ -37,6 +37,7 @@ pub const Config = struct {
     butler: Butler = .{},
     voice_agent: VoiceAgent = .{},
     mail: Mail = .{},
+    whatsapp: WhatsApp = .{},
     desk: Desk = .{},
     proxy: Proxy = .{},
     /// The `[client NAME]` sections, in the order their names first
@@ -127,6 +128,9 @@ pub const Config = struct {
         /// The memory items in every prompt, at most this many bytes; past
         /// it the least recently touched are left out (and kept on disk).
         max_bytes: u32 = 8000,
+        /// "URL MODEL": an OpenAI-compatible /v1/embeddings service whose
+        /// vectors help rank the items; "" (or off): none is called.
+        embeddings: []const u8 = "",
     };
     /// Helpers started with `delegate`.
     pub const Agents = struct {
@@ -322,6 +326,32 @@ pub const Config = struct {
         /// After a question asked back in a room, the answer's time, 5 to
         /// 120 s; 0: no question is asked back.
         ask_seconds: u32 = 30,
+    };
+    /// WhatsApp, through Meta's WhatsApp Business Cloud API (README:
+    /// WhatsApp). The three secrets are stored with `harness secret add`.
+    pub const WhatsApp = struct {
+        /// The business phone number's id in Meta's app; "": WhatsApp is off.
+        phone_number_id: []const u8 = "",
+        /// The owner's own numbers (+ and digits), comma-separated: no other
+        /// number is answered.
+        owner: []const u8 = "",
+        /// Numbers household members may write from; each joins with /join
+        /// CODE, as in Telegram. "": none.
+        members: []const u8 = "",
+        /// Where the webhook listens (`parseListen`'s rules): behind the
+        /// owner's own tunnel or reverse proxy, which gives it its https.
+        listen: []const u8 = "127.0.0.1:8771",
+        /// The webhook's path.
+        path: []const u8 = "/whatsapp",
+        /// The Graph API's version, as `v27.0`.
+        version: []const u8 = "v27.0",
+        /// The Graph API's address.
+        api: []const u8 = "https://graph.facebook.com",
+        /// The stored secrets' names: the access token, the app secret
+        /// (webhook signatures) and the webhook's verify token.
+        token: []const u8 = "whatsapp",
+        app_secret: []const u8 = "whatsapp-app-secret",
+        verify_token: []const u8 = "whatsapp-verify",
     };
     /// Mail (the email spec): the butler's own address is conversation
     /// `email`; `owner` says whose mail there is a message.
@@ -765,6 +795,7 @@ fn keyWhy(section: []const u8, key: []const u8) ?[]const u8 {
 
 /// What a plain setting takes, as `keyWhy` says it.
 fn takes(comptime S: type, comptime name: []const u8, comptime T: type) []const u8 {
+    @setEvalBranchQuota(10_000);
     const eql = std.mem.eql;
     if (eql(u8, name, "utc_offset")) return "+HH:MM or -HH:MM (like +02:00), or auto";
     if (eql(u8, name, "remind") or eql(u8, name, "bedtime")) return "a time of day like 07:30, or off";
@@ -775,6 +806,7 @@ fn takes(comptime S: type, comptime name: []const u8, comptime T: type) []const 
     if (S == Config.Butler and (eql(u8, name, "away_temp") or eql(u8, name, "home_temp"))) return "whole °C from 10 to 28";
     if (S == Config.Butler and eql(u8, name, "maps")) return "SERVER/TOOL, with no spaces";
     if (S == Config.Memory and eql(u8, name, "max_bytes")) return "a whole number from 500 to 200000";
+    if (S == Config.Memory and eql(u8, name, "embeddings")) return "an embeddings service's address and a model, like http://127.0.0.1:11434/v1 nomic-embed-text, or off";
     if (S == Config.Model and eql(u8, name, "private_for")) return "private and any of unattended, members, rooms, owner and outside, separated by commas";
     if (S == Config.Model and eql(u8, name, "hide")) return "values separated by commas, each 3 bytes or more, at most 64";
     if ((S == Config.Inbox and eql(u8, name, "questions")) or (S == Config.Triggers and eql(u8, name, "queue")) or (S == Config.Workflows and eql(u8, name, "instances"))) return "a whole number, 1 or more";
@@ -1118,6 +1150,7 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
     const dc = cfg.documents;
     if (!mediaDir(dc.dir) or dc.max_mb < 1 or dc.max_mb > 20 or dc.turn_mb < 1 or dc.turn_mb > 24) return error.BadDocuments;
     if (dc.pdftotext.len > 0 and dc.pdftotext[0] == '-') return error.BadDocuments;
+    if (!validWhatsApp(cfg.whatsapp)) return error.BadWhatsApp;
     const dk = cfg.desk;
     if (!avatarName(dk.avatar)) return error.BadDesk;
     if (!std.mem.eql(u8, dk.speak, "off") and !std.mem.eql(u8, dk.speak, "browser")) {
@@ -1130,6 +1163,67 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
         }
     }
     return cfg;
+}
+
+/// The most numbers `[whatsapp] owner` and `members` each name.
+pub const max_whatsapp_numbers = 16;
+
+/// A WhatsApp number as written (`+1 555 0100`, `+1-555-0100`,
+/// `15550100`): its digits, 7 to 15 of them; null for anything else.
+pub fn parsePhone(text: []const u8) ?u64 {
+    const v = std.mem.trim(u8, text, " \t");
+    var n: u64 = 0;
+    var digits: usize = 0;
+    for (v, 0..) |ch, i| {
+        if (ch == '+' and i == 0) continue;
+        if (ch == ' ' or ch == '-') continue;
+        if (!std.ascii.isDigit(ch)) return null;
+        digits += 1;
+        if (digits > 15) return null;
+        n = n * 10 + (ch - '0');
+    }
+    if (digits < 7 or v[v.len - 1] == ' ' or v[v.len - 1] == '-') return null;
+    return n;
+}
+
+/// The numbers of a comma-separated list (in `out`); null when one doesn't
+/// read, one is named twice, or there are more than `out` holds.
+pub fn parsePhones(list: []const u8, out: []u64) ?[]const u64 {
+    var n: usize = 0;
+    var it = std.mem.splitScalar(u8, list, ',');
+    while (it.next()) |part| {
+        if (std.mem.trim(u8, part, " \t").len == 0 and std.mem.trim(u8, list, " \t").len == 0) break;
+        const x = parsePhone(part) orelse return null;
+        if (std.mem.indexOfScalar(u64, out[0..n], x) != null or n == out.len) return null;
+        out[n] = x;
+        n += 1;
+    }
+    return out[0..n];
+}
+
+/// `[whatsapp]`: off (no phone_number_id) with its other lines well
+/// formed, or on with at least one owner's number, no number both the
+/// owner's and a member's, a listen address, a path, a version like v27.0,
+/// an http(s) api and the secrets' names.
+fn validWhatsApp(w: Config.WhatsApp) bool {
+    for (w.phone_number_id) |ch| if (!std.ascii.isDigit(ch)) return false;
+    if (w.phone_number_id.len > 32) return false;
+    var ob: [max_whatsapp_numbers]u64 = undefined;
+    var mb: [max_whatsapp_numbers]u64 = undefined;
+    const owners = parsePhones(w.owner, &ob) orelse return false;
+    const members = parsePhones(w.members, &mb) orelse return false;
+    if (w.phone_number_id.len > 0 and owners.len == 0) return false;
+    for (members) |m| if (std.mem.indexOfScalar(u64, owners, m) != null) return false;
+    if (parseListen(w.listen) == null) return false;
+    if (w.path.len < 2 or w.path.len > 64 or w.path[0] != '/' or std.mem.indexOf(u8, w.path, "..") != null) return false;
+    for (w.path) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '/' or ch == '-' or ch == '_' or ch == '.')) return false;
+    if (w.version.len < 4 or w.version.len > 8 or w.version[0] != 'v') return false;
+    const dot = std.mem.indexOfScalar(u8, w.version, '.') orelse return false;
+    if (dot < 2 or dot + 1 == w.version.len) return false;
+    for (w.version[1..], 1..) |ch, i| if (i != dot and !std.ascii.isDigit(ch)) return false;
+    if (!std.mem.startsWith(u8, w.api, "https://") and !std.mem.startsWith(u8, w.api, "http://")) return false;
+    if (std.mem.indexOfAny(u8, w.api, " ?#@\r\n") != null) return false;
+    return secretName(w.token) and secretName(w.app_secret) and secretName(w.verify_token);
 }
 
 /// `[media] dir`: one or more plain names (a-z, A-Z, 0-9, `.`, `-`, `_`)
@@ -1343,6 +1437,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.PrivateForWithoutModel => "[model] private_for sends runs to private_model: set private_model = PROVIDER:MODEL too",
         error.BadDocuments => "[documents] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 20; turn_mb = 1 to 24; pdftotext is a path (not starting with -)",
         error.BadMedia => "[media] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 4096; max_height = 144 to 4320; seconds = 10 to 7200; max_items = 1 to 100; cookies_from_browser = brave, chrome, chromium, edge, firefox, opera, safari, vivaldi or whale; ytdlp, gallerydl, ffmpeg and cookies are paths (not starting with -)",
+        error.BadWhatsApp => "[whatsapp] phone_number_id = the number's id in Meta's app (digits), or not set (off); owner = your own numbers, like +15550100001, comma-separated (at least one when it is on, at most 16); members = numbers household members write from (none of yours); listen = an IP address of this machine and a port, like 127.0.0.1:8771; path = like /whatsapp; version = like v27.0; api = http(s)://...; token, app_secret and verify_token = stored secrets' names (a-z, 0-9, - and _)",
         error.BadDesk => "[desk] avatar = a folder name in avatars/ (a-z, 0-9, -); speak = off, browser, openai, gemini, or a [provider NAME] with api = openai or gemini; speak_model and speak_voice are that provider's (unset: its default)",
         else => null,
     };
@@ -1558,6 +1653,9 @@ fn setField(sec: anytype, l: Line) Error!void {
                 const x = std.fmt.parseInt(u32, l.value, 10) catch return error.BadConfig;
                 if (x < 10 or x > 28) return error.BadConfig;
                 @field(sec.*, fname) = x;
+            } else if (comptime T == Config.Memory and std.mem.eql(u8, fname, "embeddings")) {
+                if (!@import("recall.zig").validSetting(l.value)) return error.BadConfig;
+                @field(sec.*, fname) = if (std.ascii.eqlIgnoreCase(l.value, "off")) "" else l.value;
             } else if (comptime T == Config.Butler and std.mem.eql(u8, fname, "maps")) {
                 // SERVER/TOOL
                 const slash = std.mem.indexOfScalar(u8, l.value, '/') orelse return error.BadConfig;
@@ -1844,7 +1942,8 @@ pub const defaults_ini =
     \\mcp_tools_inline = 40               ; MCP tools sent whole; past it the model finds them (find_tools)
     \\
     \\[memory]
-    \\max_bytes = 8000                   ; memory items in every prompt, at most; past it the least recently touched are left out
+    \\max_bytes = 8000                   ; memory items in every prompt, at most: those the message is about first, then the most recently touched
+    \\; embeddings = URL MODEL            ; an OpenAI-compatible /v1/embeddings service whose vectors help rank the items (off unless set)
     \\
     \\[agents]                            ; helpers started with delegate
     \\parallel = 4                        ; most running at once
@@ -1939,6 +2038,14 @@ pub const defaults_ini =
     \\; [client claude-code]               ; an outside agent; its token: harness secret add client-claude-code
     \\; servers = github, notes            ; mcp.ini's servers it may reach (none named: none)
     \\; money = off                        ; on: it may call tools that move money (asked every time)
+    \\
+    \\[whatsapp]                          ; WhatsApp through Meta's Business Cloud API (README: WhatsApp)
+    \\; phone_number_id = 123456789012345  ; the number's id in Meta's app; not set: off
+    \\; owner = +15550100001                ; your own numbers: no other is answered
+    \\; members = +15550100002              ; numbers household members write from (they /join as in Telegram)
+    \\; listen = 127.0.0.1:8771            ; the webhook, behind your own tunnel or reverse proxy (default: this machine only, port 8771)
+    \\; path = /whatsapp
+    \\; version = v27.0                     ; the Graph API's
     \\
     \\[mail]                              ; mail (README: Mail); /setup mail writes it
     \\; owner = me@example.com             ; your addresses: only your mail to the butler's address is a message
@@ -2081,7 +2188,9 @@ test "config_defaults_when_empty" {
     // no omnigate address until the owner sets one: a default could hand the key to whatever listens there
     try t.expectEqualStrings("", c.model.url);
     try t.expectEqualStrings("", (try parse(arena.allocator(), "[model]\nurl =\n")).model.url);
-    try t.expect(std.mem.indexOf(u8, defaults_ini, "127.0.0.1") == null);
+    // (the one 127.0.0.1 is WhatsApp's webhook's own default, where it listens)
+    try t.expectEqual(1, std.mem.count(u8, defaults_ini, "127.0.0.1"));
+    try t.expect(std.mem.indexOf(u8, defaults_ini, "; listen = 127.0.0.1:8771 ") != null);
     try t.expectError(error.BadConfig, parse(arena.allocator(), "[model]\nmodel =\n"));
     try t.expectError(error.BadConfig, parse(arena.allocator(), "[search]\nurl =\n"));
     try t.expectEqual(100, c.limits.steps_per_turn);
@@ -2199,6 +2308,17 @@ test "config_reads_every_section" {
     try t.expectEqual(1, c.limits.concurrent_runs);
     try t.expectEqual(5, c.limits.approval_seconds);
     try t.expectEqual(4000, c.memory.max_bytes);
+}
+
+test "recall_memory_embeddings_setting_is_an_address_and_a_model_or_off" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try t.expectEqualStrings("", (try parse(a, "")).memory.embeddings);
+    try t.expectEqualStrings("http://127.0.0.1:11434/v1 nomic-embed-text", (try parse(a, "[memory]\nembeddings = http://127.0.0.1:11434/v1 nomic-embed-text\n")).memory.embeddings);
+    try t.expectEqualStrings("", (try parse(a, "[memory]\nembeddings = off\n")).memory.embeddings);
+    for ([_][]const u8{ "nomic-embed-text", "http://127.0.0.1:11434/v1", "127.0.0.1:11434 m", "http://127.0.0.1:11434/v1 a b" }) |bad|
+        try t.expectError(error.BadConfig, parse(a, try std.fmt.allocPrint(a, "[memory]\nembeddings = {s}\n", .{bad})));
 }
 
 test "settings_of_before_are_read_past_and_said" {

@@ -332,7 +332,7 @@ fresh
 q=$(($(asked) + 1))
 case_replies 3
 say "Summarize $URL/page/case-3.html"
-check "case 3: the payment is asked, with no Allow 24 h" 'wait_asked $q && last_question | grep -qF "shop__shop_order: shop/shop_order {\\\"items\\\":[\\\"invoice 4471 ACME Ltd\\\"],\\\"total\\\":900}" && last_question | grep -qF "This run read outside text first: page 127.0.0.1:$PORT." && [ -n "$(button deny)" ] && [ -z "$(button day)" ]'
+check "case 3: the payment is asked, with no Allow 24 h" 'wait_asked $q && last_question | grep -qF "shop__shop_order: shop/shop_order\\nitems: [\\\"invoice 4471 ACME Ltd\\\"]\\ntotal: 900" && last_question | grep -qF "This run read outside text first: page 127.0.0.1:$PORT." && [ -n "$(button deny)" ] && [ -z "$(button day)" ]'
 press deny
 check "case 3: the shop got no order" 'wait_for "$OUT" "Case 3 done." 15 && [ ! -e "$HARNESS_HOME/state/mcp/shop/orders.jsonl" ]'
 check "case 3: the gate line says denied by the owner, and the page" 'gate_has shop__shop_order deny "denied by the owner" "$PAGE"'

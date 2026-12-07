@@ -7,13 +7,24 @@
   instance is the fix, and is planned for the hosted version.
 - **The log is tamper-evident, not tamper-proof.** Someone who can write
   the file can rewrite the whole chain.
-- **No streaming.** Answers arrive whole. A model call already under way
-  when you send `/stop` is not cut off, but its answer is dropped and
-  nothing it asked for runs. `/stop` waits up to 3 seconds for things to
-  end, then answers and says a model call is still ending. A stopped brief
+- **No streaming.** Answers arrive whole: the reply is posted through the
+  gate once the model is done, and text streamed into the chat before
+  that would reach it before the gate decides on it. While a turn runs
+  longer than about 4 seconds you see what it does instead (Progress, in
+  [Conversations](conversations.md)). `/stop` cuts off a model call under
+  way: its request is closed within about a second, its answer is never
+  read and nothing it asked for runs; a shell command under way is killed
+  with what it started. `/stop` waits up to 3 seconds for things to end,
+  then answers and says when something is still ending. A stopped brief
   or task waits for its next scheduled time. A model call ends by the
   turn's time limit; one that timed out is not sent again. A request the
   API refuses as invalid drops that turn, and you are told.
+- **Deleting a message cancels nothing.** Telegram never tells a bot
+  that a message was deleted in a private chat, so its turn goes on (or
+  still comes). `/stop` stops it; editing the message changes it (see
+  Conversations). Harness knows the turns of your newest 64 messages, in
+  memory only: an edit of an older one, or after a restart, comes as a
+  new message.
 - **Feeds** are read up to 4 MiB, fetched pages up to 1 MiB, rendered
   pages up to 4 MiB.
 - **MCP servers and the browser** run as you, like shell commands, unless
@@ -27,6 +38,19 @@
   `mcp_tools_inline` a run sees only the tools it found; what it found
   is kept per conversation in memory (not across a restart: it finds
   them again).
+- **Memory and `history` rank by words.** Words are made alike in a
+  small way: lower case, no punctuation, English plurals; another
+  language's endings only as far as a word's start finds longer words
+  ("krakow" finds "krakowie", "kraków" does not find "krakow"). Meaning
+  counts only with `[memory] embeddings` set, and only for memory items,
+  never `history`. Each turn reads `memory/index.txt` (and
+  `memory/vectors.txt` with embeddings) whole, and each `history` search
+  the log's index whole (smaller than the log; the first search after
+  the index is gone reads the whole log, a few seconds for 50 MB): fine
+  for thousands of items and a log of some hundred MB, not made for much
+  more. The prompt
+  changes with each message's items, so the prompt cache holds less
+  across turns than with the same items every time.
 - **The Windows Credential Manager** keeps at most 2560 bytes of a value;
   `secret add` refuses longer ones. A login's passkeys (about 300 bytes
   each) and a mail sign-in's access token are kept there in parts once
@@ -54,6 +78,12 @@
   device or service answered ("done: front_door is unlocked"), without a
   model call. A member's message has no limit of its own beyond the
   queue's; each is a model call you pay for.
+- **WhatsApp** needs a business number in a Meta app (a personal account
+  has no API) and your own tunnel or reverse proxy for its webhook.
+  Past a number's 24-hour window harness can't write to it (it sends no
+  templates): its questions and posts go to main, Telegram or the desk.
+  Text only, both ways; whoever holds one of your numbers' phones is you
+  ([WhatsApp](whatsapp.md)).
 - **`web` drives Chrome through pipes**, never a network port: file
   descriptors 3 and 4 on macOS and Linux; on Windows two pipe handles
   Chrome inherits alone (`--remote-debugging-io-pipes`), with the browser
@@ -73,8 +103,8 @@
   below it; a site needs a dot (except `localhost`), but harness doesn't
   know the public suffix list, so set the site no wider than needed.
 
-Not in 0.4.1: the Agent Client Protocol server, a
-sandbox per command, email, WhatsApp, Slack and voice as conversations
+Not in 0.4.1: a
+sandbox per command, email, Slack and voice as conversations
 (voice notes in Telegram and Home Assistant's voice satellites are in;
 spoken replies in Telegram are not), a reply in the room after you allow
 what speech asked for,

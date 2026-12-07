@@ -14,8 +14,19 @@ pub const max_name = 32;
 /// The words the conversation commands take: never a conversation's name.
 const command_words = [_][]const u8{ "new", "rename", "rm", "add" };
 
-/// a-z, 0-9, `-` and `_`, up to 32, and none of the commands' words.
+/// What the owner's editors' sessions are named with (acpserve.zig): no
+/// other conversation's name starts with it.
+const session_prefix = "acp-";
+
+/// A new conversation's name: a-z, 0-9, `-` and `_`, up to 32, none of
+/// the commands' words, and not starting with `acp-` (a session's).
 pub fn validName(name: []const u8) bool {
+    return keptName(name) and !std.mem.startsWith(u8, name, session_prefix);
+}
+
+/// A name a conversation may have: `validName`'s rule without the `acp-`
+/// one (a conversation named so before it is kept; a session's is one).
+pub fn keptName(name: []const u8) bool {
     if (name.len == 0 or name.len > max_name) return false;
     for (name) |ch| if (!(std.ascii.isLower(ch) or std.ascii.isDigit(ch) or ch == '-' or ch == '_')) return false;
     for (command_words) |w| if (std.mem.eql(u8, w, name)) return false;
@@ -27,7 +38,23 @@ pub fn validName(name: []const u8) bool {
 pub const Audience = enum { own, shared };
 
 /// Where it is (`channel` in the file).
-pub const Kind = enum { telegram, terminal };
+pub const Kind = enum { telegram, terminal, whatsapp };
+
+/// The chat id of WhatsApp number `number` (its digits): the number with
+/// bit 60 set, apart from every Telegram chat (whose ids fit in 52 bits).
+pub fn whatsappChat(number: u64) i64 {
+    return @intCast(whatsapp_bit | (number & (whatsapp_bit - 1)));
+}
+
+/// The WhatsApp number of chat `chat`; null for a Telegram chat.
+pub fn whatsappNumber(chat: i64) ?u64 {
+    if (chat <= 0) return null;
+    const u: u64 = @intCast(chat);
+    if (u & whatsapp_bit == 0) return null;
+    return u & (whatsapp_bit - 1);
+}
+
+const whatsapp_bit: u64 = 1 << 60;
 
 pub const Entry = struct {
     name: []u8,
@@ -115,6 +142,7 @@ pub const Entry = struct {
     /// What kind of place it is, for the model and /conversations.
     pub fn where(e: *const Entry) []const u8 {
         if (e.channel == .terminal) return "terminal";
+        if (e.channel == .whatsapp) return if (e.audience == .shared) "WhatsApp chat, others read it" else "WhatsApp chat";
         if (e.audience == .shared) return if (e.thread != 0) "Telegram group topic, others read it" else "Telegram group, others read it";
         return if (e.thread != 0) "Telegram topic" else "Telegram chat";
     }
@@ -157,6 +185,9 @@ pub const List = struct {
     /// Removed entries: a run that reports to one may still read its
     /// private flag; freed at deinit.
     gone: std.ArrayList(*Entry) = .empty,
+    /// Conversations read whose names start with `acp-`, made before
+    /// that was a session's alone: kept.
+    kept_reserved: u32 = 0,
 
     pub fn init(gpa: std.mem.Allocator, io: Io, path: []const u8) List {
         return .{ .gpa = gpa, .io = io, .path = path };
@@ -194,7 +225,9 @@ pub const List = struct {
         errdefer l.gpa.free(focus);
         const subject = try l.gpa.dupe(u8, n.subject);
         errdefer l.gpa.free(subject);
-        e.* = .{ .name = name, .channel = n.channel, .chat = n.chat, .thread = n.thread, .audience = n.audience, .private = .init(n.private), .created = n.created, .agent = agent, .title = title, .focus = focus, .subject = subject, .card = n.card };
+        // a WhatsApp number's chat (a member's, made as Telegram's are) is WhatsApp's
+        const channel: Kind = if (n.channel == .telegram and whatsappNumber(n.chat) != null) .whatsapp else n.channel;
+        e.* = .{ .name = name, .channel = channel, .chat = n.chat, .thread = n.thread, .audience = n.audience, .private = .init(n.private), .created = n.created, .agent = agent, .title = title, .focus = focus, .subject = subject, .card = n.card };
         try l.items.append(l.gpa, e);
         return e;
     }
@@ -215,7 +248,8 @@ pub const List = struct {
             if (line.len == 0) continue;
             const v = jv.parse(arena.allocator(), line) orelse continue;
             const name = jv.str(jv.get(v, "name")) orelse continue;
-            if (!validName(name) or l.find(name) != null) continue;
+            if (!keptName(name) or l.find(name) != null) continue;
+            if (std.mem.startsWith(u8, name, session_prefix)) l.kept_reserved += 1;
             const channel = std.meta.stringToEnum(Kind, jv.str(jv.get(v, "channel")) orelse "") orelse continue;
             const audience = std.meta.stringToEnum(Audience, jv.str(jv.get(v, "audience")) orelse "") orelse continue;
             const chat = jv.int(jv.get(v, "chat")) orelse continue;
@@ -272,9 +306,10 @@ pub const List = struct {
         return null;
     }
 
-    /// The Telegram conversation in `chat`, topic `thread` (0: the chat).
+    /// The Telegram or WhatsApp conversation in `chat`, topic `thread` (0:
+    /// the chat); their chats never share an id (`whatsappChat`).
     pub fn at(l: *const List, chat: i64, thread: i64) ?*Entry {
-        for (l.items.items) |e| if (e.channel == .telegram and e.chat == chat and e.thread == thread) return e;
+        for (l.items.items) |e| if (e.channel != .terminal and e.chat == chat and e.thread == thread) return e;
         return null;
     }
 
@@ -415,6 +450,8 @@ pub const List = struct {
             } else if (std.ascii.isLower(lc) or std.ascii.isDigit(lc) or lc == '-' or lc == '_') try base.append(a, lc);
         };
         if (base.items.len == 0) try base.print(a, "topic-{d}", .{thread});
+        // a session's prefix is not a topic's: "acp_" for it
+        if (std.mem.startsWith(u8, base.items, session_prefix)) base.items[session_prefix.len - 1] = '_';
         var name: []const u8 = base.items;
         var n: usize = 2;
         while (!validName(name) or l.find(name) != null) : (n += 1) {
@@ -556,6 +593,46 @@ test "names_from_topics_follow_the_name_rule" {
     for ([_][]const u8{ "main", "a_b-1", "topic-5012" }) |n| try t.expect(validName(n));
     const too_long: [33]u8 = @splat('a');
     for ([_][]const u8{ "Main", "a b", "a/b", "", &too_long, "rm", "new", "a:b", "a*" }) |n| try t.expect(!validName(n));
+}
+
+test "a_name_starting_acp_is_left_to_the_editors_sessions" {
+    // an editor's session is a conversation named acp- and 16 hex digits
+    for ([_][]const u8{ "acp-0123456789abcdef", "acp-x", "acp-" }) |n| try t.expect(!validName(n));
+    for ([_][]const u8{ "acp", "acpx", "acp_x", "my-acp-x" }) |n| try t.expect(validName(n));
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var l = try tmpList(&tmp, a);
+    defer l.deinit();
+    // a topic's title that would make one gets another name
+    try t.expectEqualStrings("acp_notes", try l.fromTopic(a, "ACP notes", 5012));
+}
+
+test "a_conversation_named_acp_before_the_rule_is_kept" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var l = try tmpList(&tmp, a);
+    defer l.deinit();
+    // an old fromTopic made "acp-notes" from a topic "ACP notes"
+    _ = try l.add(.{ .name = "house", .chat = 1, .thread = 5011 });
+    try l.save();
+    const text = try Io.Dir.cwd().readFileAlloc(t.io, l.path, a, .limited(1 << 20));
+    const old = try std.mem.replaceOwned(u8, a, text, "\"house\"", "\"acp-notes\"");
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = l.path, .data = old });
+    var again = try tmpList(&tmp, a);
+    defer again.deinit();
+    try again.load();
+    try t.expect(again.find("acp-notes") != null);
+    try t.expectEqual(@as(u32, 1), again.kept_reserved);
+    // and it is written back
+    try again.save();
+    const after = try Io.Dir.cwd().readFileAlloc(t.io, l.path, a, .limited(1 << 20));
+    try t.expect(std.mem.indexOf(u8, after, "\"acp-notes\"") != null);
 }
 
 test "an_old_folder_gets_terminal_and_main_once_paired" {

@@ -57,7 +57,9 @@ What holds:
   message you forwarded, `history` results with earlier tool results,
   a skill installed from a repository (`harness skill add`),
   helpers' pages, a PDF or an image read and any file in the received
-  folder (`document NAME`), and a form's fields (`documents/pdf_form`). The mark lasts while those words are in the model's
+  folder (`document NAME`), a form's fields (`documents/pdf_form`), and
+  a file your editor sends with a prompt (ACP resource blocks; text
+  blocks are your own words, see [Your editor](acp.md)). The mark lasts while those words are in the model's
   context: a summary keeps it, trimming drops it with its turn, `/new`
   clears it. A workflow keeps its own in its state. Shell output,
   workspace files, MCP tool descriptions, the home and car servers
