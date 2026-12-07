@@ -48,6 +48,14 @@ pub const max_row_title = 24;
 pub const window_s: i64 = 24 * 3600 - 60;
 /// A webhook post past this is refused unread.
 pub const max_post = 1 << 20;
+/// A message sent longer ago than this is not taken: Meta's signature has
+/// no time in it, so an old signed post may be a captured one sent again.
+pub const max_age_s: i64 = 3600;
+/// How far ahead of this machine's clock a message's time may be.
+pub const max_ahead_s: i64 = 300;
+/// The most message ids kept (state/whatsapp-seen); ids older than
+/// `max_age_s` go first.
+pub const max_seen = 2048;
 
 /// The chat id of a number (see conversations.whatsappChat).
 pub const chatOf = conversations.whatsappChat;
@@ -626,13 +634,17 @@ pub const Bridge = struct {
     mutex: Io.Mutex = .init,
     /// Each number's last message (seconds), kept in state/whatsapp.
     windows: std.ArrayList(Window) = .empty,
-    /// The last messages taken (msgId of their wamid): Meta may send one
-    /// twice.
-    seen: [128]i64 = @splat(0),
-    seen_at: usize = 0,
+    /// The messages taken (msgId of their wamid, and when they were sent)
+    /// within the last `max_age_s`, kept in state/whatsapp-seen: Meta may
+    /// send one twice, and a captured post may be sent again, also after
+    /// a restart. Under seen_mutex.
+    seen: std.ArrayList(Seen) = .empty,
+    seen_mutex: Io.Mutex = .init,
     state_path: []u8,
+    seen_path: []u8,
 
     const Window = struct { number: u64, at: i64 };
+    const Seen = struct { id: i64, at: i64 };
 
     pub fn init(gpa: std.mem.Allocator, io: Io, c: *Core, keys: Keys) !*Bridge {
         const w = c.cfg.whatsapp;
@@ -656,8 +668,10 @@ pub const Bridge = struct {
             .owners = try gpa.dupe(u64, owners),
             .members = try gpa.dupe(u64, members),
             .state_path = try std.fs.path.join(gpa, &.{ c.paths.state, "whatsapp" }),
+            .seen_path = try std.fs.path.join(gpa, &.{ c.paths.state, "whatsapp-seen" }),
         };
         b.load();
+        b.loadSeen();
         return b;
     }
 
@@ -677,7 +691,9 @@ pub const Bridge = struct {
         b.gpa.free(b.owners);
         b.gpa.free(b.members);
         b.gpa.free(b.state_path);
+        b.gpa.free(b.seen_path);
         b.windows.deinit(b.gpa);
+        b.seen.deinit(b.gpa);
         b.gpa.destroy(b);
     }
 
@@ -764,14 +780,56 @@ pub const Bridge = struct {
         return of(ctx).windowOpen(n);
     }
 
-    /// Whether message `id` was taken already (else it is noted).
-    fn already(b: *Bridge, id: []const u8) bool {
+    // -- messages taken: each once, and only when new --
+
+    /// Whether a message sent at `at` may be taken now: within the last
+    /// `max_age_s`, and not more than `max_ahead_s` ahead of this clock.
+    pub fn timely(b: *const Bridge, at: i64) bool {
+        const now = util.nowSeconds(b.io);
+        return at > 0 and at >= now - max_age_s and at <= now + max_ahead_s;
+    }
+
+    fn loadSeen(b: *Bridge) void {
+        var arena: std.heap.ArenaAllocator = .init(b.gpa);
+        defer arena.deinit();
+        const text = Io.Dir.cwd().readFileAlloc(b.io, b.seen_path, arena.allocator(), .limited(1 << 20)) catch return;
+        const cutoff = util.nowSeconds(b.io) - max_age_s;
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |line| {
+            var words = std.mem.tokenizeAny(u8, line, " \t\r");
+            const id = std.fmt.parseInt(i64, words.next() orelse continue, 10) catch continue;
+            const at = std.fmt.parseInt(i64, words.next() orelse continue, 10) catch continue;
+            if (at < cutoff) continue;
+            if (b.seen.items.len >= max_seen) _ = b.seen.orderedRemove(0);
+            b.seen.append(b.gpa, .{ .id = id, .at = at }) catch return;
+        }
+    }
+
+    /// Whether message `id` (sent at `at`) was taken already; else it is
+    /// noted and written down before it is taken.
+    fn already(b: *Bridge, id: []const u8, at: i64) bool {
         const k = msgId(id);
-        b.mutex.lockUncancelable(b.io);
-        defer b.mutex.unlock(b.io);
-        if (std.mem.indexOfScalar(i64, &b.seen, k) != null) return true;
-        b.seen[b.seen_at] = k;
-        b.seen_at = (b.seen_at + 1) % b.seen.len;
+        var arena: std.heap.ArenaAllocator = .init(b.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        b.seen_mutex.lockUncancelable(b.io);
+        defer b.seen_mutex.unlock(b.io);
+        for (b.seen.items) |x| if (x.id == k) return true;
+        // what is too old to be taken again needn't be kept
+        const cutoff = util.nowSeconds(b.io) - max_age_s;
+        var keep: usize = 0;
+        for (b.seen.items) |x| if (x.at >= cutoff) {
+            b.seen.items[keep] = x;
+            keep += 1;
+        };
+        b.seen.shrinkRetainingCapacity(keep);
+        if (b.seen.items.len >= max_seen) _ = b.seen.orderedRemove(0);
+        b.seen.append(b.gpa, .{ .id = k, .at = at }) catch {};
+        var out: std.ArrayList(u8) = .empty;
+        for (b.seen.items) |x| out.print(a, "{d} {d}\n", .{ x.id, x.at }) catch return false;
+        // written under the lock: a later list never loses to an earlier one
+        util.writeReplace(b.io, b.seen_path, out.items) catch |e|
+            b.core.log.write(.chat, false, .{ .event = "whatsapp seen not written", .why = @errorName(e) }) catch {};
         return false;
     }
 
@@ -790,7 +848,12 @@ pub const Bridge = struct {
             c.log.write(.chat, false, .{ .event = "dropped", .channel = "whatsapp", .from = lastDigits(a, ev.from), .why = "not an allowed number" }) catch {};
             return;
         }
-        if (b.already(ev.id)) return;
+        // an old post (perhaps a captured one sent again): nothing of it
+        if (!b.timely(ev.at)) {
+            c.log.write(.chat, false, .{ .event = "dropped", .channel = "whatsapp", .from = lastDigits(a, ev.from), .why = "not sent within the last hour" }) catch {};
+            return;
+        }
+        if (b.already(ev.id, ev.at)) return;
         b.noteWindow(ev.from, ev.at);
         const chat = chatOf(ev.from);
         if (!owner) return b.memberEvent(a, ev, chat);
@@ -1105,9 +1168,14 @@ pub fn sign(a: std.mem.Allocator, secret: []const u8, body: []const u8) ![]const
 /// A webhook post of one message from `from` (`message_json`: the
 /// message's own fields after `from`, `id` and `timestamp`).
 pub fn post(a: std.mem.Allocator, from: u64, id: []const u8, message_json: []const u8) ![]const u8 {
+    return postAt(a, from, id, util.nowSeconds(t.io), message_json);
+}
+
+/// `post` of a message sent at `at` (seconds).
+pub fn postAt(a: std.mem.Allocator, from: u64, id: []const u8, at: i64, message_json: []const u8) ![]const u8 {
     return std.fmt.allocPrint(a,
         \\{{"object":"whatsapp_business_account","entry":[{{"id":"1055500999","changes":[{{"value":{{"messaging_product":"whatsapp","metadata":{{"display_phone_number":"15550100100","phone_number_id":"{s}"}},"contacts":[{{"profile":{{"name":"Test"}},"wa_id":"{d}"}}],"messages":[{{"from":"{d}","id":"{s}","timestamp":"{d}",{s}}}]}},"field":"messages"}}]}}]}}
-    , .{ test_phone_id, from, from, id, util.nowSeconds(t.io), message_json });
+    , .{ test_phone_id, from, from, id, at, message_json });
 }
 
 /// Records what the webhook passes on.
@@ -1281,18 +1349,38 @@ const Fix = struct {
     core: *Core,
     bridge: *Bridge,
     a: std.mem.Allocator,
+    home: []const u8 = "",
     n: u32 = 0,
 
+    const Options = struct {
+        /// The Graph API's address; null: the stand-in's.
+        api: ?[]const u8 = null,
+        /// state/conversations as it is before harness starts; "": none.
+        convs: []const u8 = "",
+    };
+
     fn init(f: *Fix, extra: []const u8) !void {
+        return f.initWith(extra, .{});
+    }
+
+    fn initWith(f: *Fix, extra: []const u8, o: Options) !void {
+        f.n = 0;
         try f.e.init();
         errdefer f.e.deinit();
         f.a = f.e.arena.allocator();
-        const home = try std.fs.path.join(f.a, &.{ f.e.dir, "home" });
-        try core_mod.initHome(t.io, f.a, home);
-        const p = try core_mod.Paths.init(f.a, home);
+        f.home = try std.fs.path.join(f.a, &.{ f.e.dir, "home" });
+        try core_mod.initHome(t.io, f.a, f.home);
+        const p = try core_mod.Paths.init(f.a, f.home);
         const url = try f.e.url();
-        try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.config, .data = try std.fmt.allocPrint(f.a, "[model]\nurl = {s}\n[search]\nurl = {s}\n[whatsapp]\nphone_number_id = {s}\nowner = +15550100101, +15550100102\nmembers = +15550100103\nlisten = 127.0.0.1:0\napi = {s}/graph\n{s}", .{ url, url, test_phone_id, url, extra }) });
-        f.core = try Core.open(t.allocator, t.io, home, .{ .omnigate = "og-key-for-tests" });
+        const api = o.api orelse try std.fmt.allocPrint(f.a, "{s}/graph", .{url});
+        try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.config, .data = try std.fmt.allocPrint(f.a, "[model]\nurl = {s}\n[search]\nurl = {s}\n[whatsapp]\nphone_number_id = {s}\nowner = +15550100101, +15550100102\nmembers = +15550100103\nlisten = 127.0.0.1:0\napi = {s}\n{s}", .{ url, url, test_phone_id, api, extra }) });
+        if (o.convs.len > 0) try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.conversations, .data = o.convs });
+        try f.open();
+    }
+
+    /// harness started on the home folder (again).
+    fn open(f: *Fix) !void {
+        f.core = try Core.open(t.allocator, t.io, f.home, .{ .omnigate = "og-key-for-tests" });
         errdefer f.core.close();
         f.core.idle_wait_ms = 50;
         f.bridge = try Bridge.init(t.allocator, t.io, f.core, .{ .token = test_token, .app_secret = test_secret, .verify_token = test_verify });
@@ -1310,19 +1398,36 @@ const Fix = struct {
         f.e.deinit();
     }
 
+    /// harness stopped and started again on the same folder.
+    fn restart(f: *Fix) !void {
+        f.bridge.stopHook();
+        f.core.close();
+        f.bridge.deinit();
+        try f.open();
+    }
+
     /// A signed post of a message from `from`; its status.
     fn from(f: *Fix, number: u64, message_json: []const u8) !u16 {
+        return f.fromAt(number, util.nowSeconds(t.io), message_json);
+    }
+
+    /// `from` of a message sent at `at`.
+    fn fromAt(f: *Fix, number: u64, at: i64, message_json: []const u8) !u16 {
         f.n += 1;
-        const body = try post(f.a, number, try std.fmt.allocPrint(f.a, "wamid.test{d}", .{f.n}), message_json);
+        const body = try postAt(f.a, number, try std.fmt.allocPrint(f.a, "wamid.test{d}", .{f.n}), at, message_json);
         return (try request(t.io, f.a, f.bridge.hook.?.port, "POST", "/whatsapp", try sign(f.a, test_secret, body), body)).status;
     }
 
-    fn text(f: *Fix, number: u64, words: []const u8) !void {
+    fn textJson(f: *Fix, words: []const u8) ![]const u8 {
         var j: std.ArrayList(u8) = .empty;
         try j.appendSlice(f.a, "\"type\":\"text\",\"text\":{\"body\":");
         try util.jsonString(&j, f.a, words);
         try j.append(f.a, '}');
-        try t.expectEqual(200, try f.from(number, j.items));
+        return j.items;
+    }
+
+    fn text(f: *Fix, number: u64, words: []const u8) !void {
+        try t.expectEqual(200, try f.from(number, try f.textJson(words)));
     }
 
     fn press(f: *Fix, number: u64, under: []const u8, id: []const u8) !void {
@@ -1603,6 +1708,44 @@ test "whatsapp_a_progress_delete_and_typing_reach_telegram_and_never_whatsapp" {
     ch.typing.?(ch.ctx, wa);
     try t.expectEqual(@as(u32, 1), inner.removed);
     try t.expectEqual(@as(u32, 1), inner.typed);
+}
+
+test "whatsapp_a_message_taken_before_a_restart_is_not_taken_again" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try f.e.script(1, model.textReply("Two flats match."));
+    try f.text(owner_a, "find flats");
+    try f.waitOut("Two flats match.");
+    try f.restart();
+    // the same signed post again, after the restart: taken once
+    f.n -= 1;
+    try f.text(owner_a, "find flats");
+    t.io.sleep(.fromMilliseconds(300), .awake) catch {};
+    try t.expectEqual(1, f.e.server.modelRequests());
+    try t.expectEqual(1, std.mem.count(u8, try outbox(&f.e), "\"to\":"));
+}
+
+test "whatsapp_a_message_sent_over_an_hour_ago_is_not_taken" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try f.e.script(1, model.textReply("taken"));
+    const now = util.nowSeconds(t.io);
+    // two hours old, and an hour ahead of this clock: Meta is answered,
+    // nothing is taken, no window opens
+    try t.expectEqual(200, try f.fromAt(owner_b, now - 2 * 3600, try f.textJson("old words")));
+    try t.expectEqual(200, try f.fromAt(owner_b, now + 3600, try f.textJson("future words")));
+    t.io.sleep(.fromMilliseconds(300), .awake) catch {};
+    try t.expectEqual(0, f.e.server.modelRequests());
+    try t.expect(!f.bridge.windowOpen(owner_b));
+    const log = try f.logText();
+    try t.expectEqual(2, std.mem.count(u8, log, "\"why\":\"not sent within the last hour\""));
+    try t.expect(std.mem.indexOf(u8, log, "old words") == null);
+    try t.expect(std.mem.indexOf(u8, log, "future words") == null);
+    // a few seconds of clock difference are fine
+    try t.expectEqual(200, try f.fromAt(owner_b, now + 30, try f.textJson("now words")));
+    try f.waitOut("taken");
 }
 
 test "whatsapp_a_question_with_more_than_ten_choices_sends_them_all" {

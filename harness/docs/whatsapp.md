@@ -63,8 +63,15 @@ not at `/reload`.
   `X-Hub-Signature-256`, the HMAC-SHA256 of its body with the app secret.
   An unsigned or wrongly signed one is refused (401) before it is read as
   JSON, and logged (`whatsapp webhook refused`, once a minute with a
-  count). The handshake answers only with the right verify token. A
-  message Meta sends twice is taken once.
+  count). The handshake answers only with the right verify token.
+- **Each message is taken once, and only while it is new.** Meta's
+  signature has no time in it, so a captured post would stay valid. harness
+  keeps the ids of the messages it took in the last hour in
+  `state/whatsapp-seen`, so a message Meta sends twice is taken once, also
+  across a restart. A message sent more than an hour ago (or more than five
+  minutes ahead of this machine's clock) is not taken; the log says
+  `dropped`, `not sent within the last hour`, without its words. After
+  harness was down for longer than that, send what you wrote again.
 - **Questions** come as reply buttons: Allow once and Deny, and Allow 24 h
   or Always where the gate offers them. WhatsApp allows three buttons, so
   when the gate offers all four, Always is left out (make such a rule on
