@@ -4507,6 +4507,7 @@ pub const Core = struct {
                 },
                 .running => {
                     if (e.made) |n| ran = n.load(.acquire);
+                    was_private = e.private;
                     const said_private = private or e.private;
                     edits_mod.Turns.stop(e);
                     // (it adds an entry: `e` may move)
@@ -24662,6 +24663,10 @@ test "an_edit_before_the_run_has_its_stop_flag_stops_it_when_it_takes_one_and_ke
     // the edit comes before the run took its stop flag
     try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "deploy to staging", .message_id = 501, .edited = true, .date = f.core.now() });
     try f.rec.waitFor("Changed: deploy to staging");
+    // the log's line of the edit is private as the message was
+    const logged = try logText(&f);
+    try expectHas(logged, "\"event\":\"edited\"");
+    try t.expect(std.mem.indexOf(u8, logged, "\"outcome\":\"stopped\"") == null);
     {
         f.core.queue_mutex.lockUncancelable(t.io);
         defer f.core.queue_mutex.unlock(t.io);
