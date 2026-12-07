@@ -268,8 +268,19 @@ pub fn run(tenv: tools.Env, arena: std.mem.Allocator, req: Request) !tools.Outpu
     };
     // Windows: in the job before it runs (it was started suspended)
     job.adopt(&child);
-    return tools.runChildEnding(tenv, arena, &child, job, if (is_macos) .{ .f = endTagged, .arg = r.tag } else null);
+    // Linux: bwrap's PID namespace (--unshare-all) ends when the command
+    // does, and with bwrap (--die-with-parent); Windows: the job is
+    // killed. macOS: what endTagged could confirm.
+    var out = try tools.runChildEnding(tenv, arena, &child, job, if (is_macos) .{ .f = endTagged, .arg = r.tag } else null);
+    if (builtin.is_test) if (left_running_override) |v| {
+        out.left_running = v;
+    };
+    return out;
 }
+
+/// Tests: whether a command left something running, instead of what
+/// ending it found.
+pub var left_running_override: ?bool = null;
 
 /// The mach service name a command's profile lets it look up: its tag.
 fn tagName(buf: []u8, tag: []const u8) ?[:0]const u8 {
@@ -283,13 +294,15 @@ extern "c" fn proc_listallpids(buffer: ?*anyopaque, size: c_int) c_int;
 /// `tag`, for up to 1 s (one may fork while it is ended). A process can't
 /// leave its sandbox, so this finds all it started, sessions of their own
 /// too: those the system says are sandboxed, may look up the tag's name,
-/// and may not look up a name no profile allows.
-pub fn endTagged(io: Io, tag: []const u8) void {
-    if (!is_macos or tag.len == 0) return;
+/// and may not look up a name no profile allows. Returns whether its last
+/// look found none left (false: the processes could not be listed, or one
+/// was still there after 1 s).
+pub fn endTagged(io: Io, tag: []const u8) bool {
+    if (!is_macos or tag.len == 0) return true;
     var nb: [96]u8 = undefined;
     var cb: [96]u8 = undefined;
-    const name = tagName(&nb, tag) orelse return;
-    const control = std.fmt.bufPrintSentinel(&cb, "si.gweyn.harness.none.{s}", .{tag}, 0) catch return;
+    const name = tagName(&nb, tag) orelse return false;
+    const control = std.fmt.bufPrintSentinel(&cb, "si.gweyn.harness.none.{s}", .{tag}, 0) catch return false;
     // SANDBOX_FILTER_NONE, SANDBOX_FILTER_GLOBAL_NAME, SANDBOX_CHECK_NO_REPORT
     const filter_none: c_int = 0;
     const filter_global_name: c_int = 2;
@@ -298,7 +311,9 @@ pub fn endTagged(io: Io, tag: []const u8) void {
     var waited: u32 = 0;
     while (waited < 1000) : (waited += 20) {
         const n = proc_listallpids(&pids, @intCast(@sizeOf(@TypeOf(pids))));
-        if (n <= 0) return;
+        if (n <= 0) return false;
+        // a list that filled the buffer may have left some out
+        if (@as(usize, @intCast(n)) >= pids.len) return false;
         var found = false;
         for (pids[0..@min(@as(usize, @intCast(n)), pids.len)]) |pid| {
             if (pid <= 1) continue;
@@ -308,9 +323,10 @@ pub fn endTagged(io: Io, tag: []const u8) void {
             std.posix.kill(pid, .KILL) catch {};
             found = true;
         }
-        if (!found) return;
+        if (!found) return true;
         io.sleep(.fromMilliseconds(20), .awake) catch {};
     }
+    return false;
 }
 
 /// Starts `req.command` in the sandbox and hands back the process, for a

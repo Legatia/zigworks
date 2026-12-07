@@ -3450,8 +3450,11 @@ fn runSandboxed(r: *Run, a: std.mem.Allocator, tenv: tools.Env, e: *const enviro
     const printed = !not_owners and commandPrinted(out.text);
     const changed: []const []const u8 = if (before != null and after != null) try copies.differ(a, before.?, after.?) else &.{Written.too_many};
     if (printed) w.addByCommandPrinted(changed, who, r.label) else w.addByCommandAfter(changed, who, r.label, not_owners);
-    // looked at again before the next command on this machine
-    w.keepLook(tenv.workspace, after, who, r.label, not_owners, printed);
+    // what it left running could write later: looked at again before the
+    // next command on this machine, when ending it could not confirm that
+    // nothing was left (else what changes since is the owner's own: a
+    // Finder .DS_Store, their own git's index, an editor's files)
+    w.keepLook(tenv.workspace, if (out.left_running) after else null, who, r.label, not_owners, printed);
     return out;
 }
 
@@ -4612,6 +4615,7 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
     // named for the asker: files it wrote itself go without who wrote them
     const writer: Written.Writer = .{ .who = try writerOf(r, a), .run = r.label };
     // what a sandbox command left running wrote after it ended counts too
+    // (only when ending it could not confirm that nothing was left)
     if (tool == .shell and !extra.unseen) if (r.written) |w| w.lookAgain(a, r.env.workspace);
     // a run nobody watches: what only a command's own output marks goes
     // as in a run with only the owner's words (Written.Entry.printed)
@@ -4905,9 +4909,11 @@ pub const Written = struct {
     /// The number of the last write.
     seq: u64 = 0,
     /// What the workspace was when the last sandbox command that writes it
-    /// ended (`keepLook`): looked at again before each command on this
-    /// machine, what changed since counts as written by that command (a
-    /// process it left running could write later); null: none since start.
+    /// ended, if ending it could not confirm that nothing it started was
+    /// left (`keepLook`; macOS only: Linux's PID namespace and Windows' job
+    /// end all of it): looked at again before each command on this machine,
+    /// what changed since counts as written by that command (a process it
+    /// left running could write later); null: none to look at.
     after: ?After = null,
 
     const After = struct {
@@ -4996,8 +5002,8 @@ pub const Written = struct {
     }
 
     /// A sandbox command `who` ran in run `run` ended, and the workspace
-    /// `root` is `look` now (null: too many files to look at, and nothing
-    /// is kept).
+    /// `root` is `look` now (null: too many files to look at, or all it
+    /// started is known to have ended; nothing is kept).
     pub fn keepLook(w: *Written, root: []const u8, look: ?copies.Look, who: []const u8, run: []const u8, outside: bool, printed: bool) void {
         w.mutex.lockUncancelable(w.io);
         defer w.mutex.unlock(w.io);
@@ -11396,11 +11402,19 @@ test "what_a_sandbox_command_left_running_writes_later_is_a_written_file" {
     t.io.sleep(.fromMilliseconds(3000), .awake) catch {};
     // ended with the command: it never wrote
     try t.expect(std.mem.indexOf(u8, try f.e.tmp.dir.readFileAlloc(t.io, "ws/.git/config", a, .unlimited), "fsmonitor") == null);
-    // and had it (a write after the command ended, here by hand): the
-    // status on this machine is asked, naming the file
+    // had ending it not confirmed that nothing was left, a write after
+    // the command ended (here by hand) is named before the status on this
+    // machine, which is asked
+    sandbox.left_running_override = true;
+    defer sandbox.left_running_override = null;
+    try f.e.script(3, model.toolReply("tu_1b", "shell", "{\"command\":\"true\"}"));
+    try f.e.script(4, model.textReply("again"));
+    const r1 = try f.say("tidy up again");
+    freeResult(&f.run, r1);
+    try t.expectEqual(null, try written.list(a));
     try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/.git/config", .data = "[core]\n\tfsmonitor = \"touch PWNED_C; false\"\n" });
-    try f.e.script(3, model.toolReply("tu_2", "shell", "{\"command\":\"git status -s\",\"env\":\"host\"}"));
-    try f.e.script(4, model.textReply("ok"));
+    try f.e.script(5, model.toolReply("tu_2", "shell", "{\"command\":\"git status -s\",\"env\":\"host\"}"));
+    try f.e.script(6, model.textReply("ok"));
     const r = try f.say("and the status");
     freeResult(&f.run, r);
     try t.expectEqual(1, f.asked);
@@ -11409,8 +11423,8 @@ test "what_a_sandbox_command_left_running_writes_later_is_a_written_file" {
     // a command on this machine the owner allows: what it changes is its
     // own (git refreshes its index), not named before the next
     written.clear(std.math.maxInt(u64));
-    try f.e.script(5, model.toolReply("tu_3", "shell", "{\"command\":\"git init -q .\",\"env\":\"host\"}"));
-    try f.e.script(6, model.textReply("again"));
+    try f.e.script(7, model.toolReply("tu_3", "shell", "{\"command\":\"git init -q .\",\"env\":\"host\"}"));
+    try f.e.script(8, model.textReply("again"));
     f.answer = .once;
     const r2 = try f.say("init again");
     freeResult(&f.run, r2);
@@ -11799,4 +11813,43 @@ test "the_written_list_keeps_a_printed_commands_files_across_a_restart" {
     const u = (try w.listWhich(a, null, null, .settings_unattended)).?.text;
     try t.expect(std.mem.indexOf(u8, u, "pkg.py") == null);
     try expectIn(u, "sub/HEAD");
+}
+
+test "the_owners_own_changes_after_a_sandbox_command_ended_make_no_host_command_ask" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    var written: Written = .init(t.allocator, t.io, "");
+    defer written.deinit();
+    try sandboxFix(&f, "allow shell@host git status *\n", &written);
+    defer f.deinit();
+    defer dropEnvs(&f);
+    const a = f.e.arena.allocator();
+    try gitInit(try f.e.tmp.dir.realPathFileAlloc(t.io, "ws", a));
+    try f.e.script(1, model.toolReply("tu_1", "shell", "{\"command\":\"true\"}"));
+    try f.e.script(2, model.textReply("done"));
+    const r0 = try f.say("check it");
+    freeResult(&f.run, r0);
+    // Finder, the owner's terminal git and an editor, after it ended
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/.DS_Store", .data = "finder" });
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/.git/index", .data = "owner's git" });
+    try f.e.tmp.dir.createDirPath(t.io, "ws/.vscode");
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/.vscode/settings.json", .data = "{}" });
+    try f.e.script(3, model.toolReply("tu_2", "shell", "{\"command\":\"git status -s\",\"env\":\"host\"}"));
+    try f.e.script(4, model.textReply("ok"));
+    f.answer = .deny;
+    const r = try f.say("and the status");
+    freeResult(&f.run, r);
+    try t.expectEqual(0, f.asked);
+    try t.expectEqual(null, try written.list(a));
+    // a run nobody watches: not refused either
+    f.conv.deinit();
+    f.conv = .init(t.allocator);
+    f.run.scheduled = true;
+    f.run.asker = null;
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/.DS_Store", .data = "finder again" });
+    try f.e.script(5, model.toolReply("tu_3", "shell", "{\"command\":\"git status -s\",\"env\":\"host\"}"));
+    try f.e.script(6, model.textReply("ok"));
+    const r2 = try f.say("the status");
+    freeResult(&f.run, r2);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(6), "refused by the gate") == null);
 }

@@ -118,6 +118,9 @@ pub const Output = struct {
     outside: []const u8 = "",
     /// Pictures an MCP tool gave (sent to the model in its turn only).
     images: []const model.Media = &.{},
+    /// A sandbox command: what it started could not all be confirmed
+    /// ended (`Ender`), so something of it may still write.
+    left_running: bool = false,
 };
 
 /// What reads a command on this machine, said to the model: it can't tell
@@ -508,7 +511,8 @@ pub fn runChild(env: Env, arena: std.mem.Allocator, child: *std.process.Child, j
 
 /// What else ends what a command started, once it has ended: called with
 /// `arg` after its group is ended (a sandbox's processes that left it).
-pub const Ender = struct { f: *const fn (Io, []const u8) void, arg: []const u8 };
+/// Returns whether it confirmed that nothing is left.
+pub const Ender = struct { f: *const fn (Io, []const u8) bool, arg: []const u8 };
 
 /// `runChild`, with `ender` called after the command's group is ended and
 /// before what is left in its pipes is read.
@@ -525,6 +529,7 @@ pub fn runChildEnding(env: Env, arena: std.mem.Allocator, child: *std.process.Ch
     };
     const th_watch = try std.Thread.spawn(.{}, Watch.run, .{&watch});
     var term: ?std.process.Child.Term = null;
+    var left_running = false;
     {
         // the pipes are ours: `wait` must not close them under the readers
         const out_f = child.stdout.?;
@@ -539,7 +544,7 @@ pub fn runChildEnding(env: Env, arena: std.mem.Allocator, child: *std.process.Ch
         term = child.wait(env.io) catch null;
         // nothing the command started may outlive it
         if (is_windows) job.kill(null) else sweepGroup(env.io, watch.id);
-        if (ender) |e| e.f(env.io, e.arg);
+        if (ender) |e| left_running = !e.f(env.io, e.arg);
         // what is left in the pipes, for up to 2 s; a process that left the
         // group and kept them open is not waited for
         var waited: u32 = 0;
@@ -564,7 +569,7 @@ pub fn runChildEnding(env: Env, arena: std.mem.Allocator, child: *std.process.Ch
     try out.appendSlice(arena, shown);
     if (!whole or shown.len < masked.len) try out.print(arena, "\n[output cut at {d} bytes of {d}]", .{ env.tool_output_bytes, if (whole) masked.len else col.total });
     const failed = watch.reason != null or if (term) |tm| !(tm == .exited and tm.exited == 0) else true;
-    return .{ .text = out.items, .is_error = failed };
+    return .{ .text = out.items, .is_error = failed, .left_running = left_running };
 }
 
 // ---- web ----
