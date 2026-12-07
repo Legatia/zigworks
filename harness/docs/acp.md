@@ -27,10 +27,14 @@ usual one. Then open the agent panel and start a thread with Harness.
 **A session is a conversation.** Each thread the editor opens is a
 conversation of its own, named `acp-` and 16 hex digits, and yours: what
 you type there is your message, as in your own Telegram chat, and the
-definition that answers is the one a new conversation gets (`main`). Its
-context is dropped when the editor closes the session or quits; the
-editor can't open an old one again. Commands (`/new`, `/stop`) are not
-read there: use the editor's own buttons.
+definition that answers is the one a new conversation gets (`main`).
+ACP has no message that closes a session, so a session lasts until the
+editor disconnects or quits; 32 can be open at once, and a new one past
+that closes the one used longest ago that has no turn going (it is told
+so). A closed session's context is dropped; the editor can't open an old
+one again. Commands (`/new`, `/stop`) are not read there: use the
+editor's own buttons. Names starting with `acp-` are kept for sessions:
+no other conversation can take one.
 
 **What it shows.** Each tool call of the turn comes as a tool call in the
 editor: pending, then completed or failed. What harness posts in that
@@ -43,7 +47,10 @@ with `/inbox`.
 them (an embedded resource) is outside text, as a forwarded message is:
 the turn starts marked with it (`editor file:///…`), so what asks after
 outside text asks (see [Prompt injection](security-and-injection.md)).
-Pictures and sounds are not taken. The files harness reads and writes are
+Pictures and sounds are not taken. Only resource blocks are marked: a
+text block is taken as your own words, whatever is in it. An editor that
+pastes a file's contents into the text it sends (rather than attaching
+the file) gets that file read as yours, without the mark. The files harness reads and writes are
 its own workspace's, whatever folder the editor has open.
 
 **Questions.** Whatever the gate would ask you in Telegram it asks the
@@ -51,12 +58,17 @@ editor, and only the editor: the call as Telegram shows it, with Allow
 once, Always where Telegram offers it (it adds the same line to `rules`)
 and Deny. Allow 24 h is not offered. Any other answer, or none in
 `approval_seconds`, is Deny. It is the same inbox item, logged with
-`"via":"acp"`, so the desk can answer it too.
+`"via":"acp"`, so the desk can answer it too. ACP gives harness no way to
+take a question back: when the item is answered elsewhere or runs out of
+time, the editor's dialog may stay open, and harness says the outcome in
+the thread instead ("Item 3: Allowed once, 14:02. Its question here no
+longer counts."); an answer given in that dialog afterwards is ignored.
 
 **Stopping.** The editor's stop button stops the session's turn as `/stop`
-does: commands end at once; a model call under way ends on its own, its
-answer dropped and nothing it asked for run; the editor is told within
-3 s. `/stop` in Telegram stops these turns too.
+does: commands end at once, and a model call under way has its request
+closed (within about 0.1 s); whatever still runs after 3 s is not waited
+for, its answer dropped and nothing it asked for run. `/stop` in Telegram
+stops these turns too.
 
 **MCP servers.** The servers the editor offers with a session are not
 used: harness has its own (`mcp.ini`).
@@ -67,7 +79,10 @@ used: harness has its own (`mcp.ini`).
 `state/acp-request`, harness answers with the port and a one-time code in
 `state/acp-code` (only you can read it; good for 60 s and once), and the
 connection that gives the code is served. As with the desk, a program
-running as you could read the code in that time. Without `harness run`,
+running as you could read the code in that time. Up to 8 editors are
+served at once; at most 4 connections may wait to give their code, and
+a new one past that closes the oldest of them, so a program that
+connects and says nothing keeps no editor out. Without `harness run`,
 `harness acp` opens the folder itself, as `harness chat` does, until the
 editor closes it: no schedules run then, and `harness run` can't start
 meanwhile. So start `harness run` first.
