@@ -26377,15 +26377,17 @@ test "a_long_turn_shows_its_progress_in_one_message_and_a_short_one_none" {
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.rules, .data = "allow shell echo *\n" });
     _ = try f.core.reload();
     f.core.progress_on = true;
-    f.core.progress_timing = .{ .show_after_ms = 300, .edit_every_ms = 200, .typing_every_ms = 150, .tick_ms = 20 };
+    // wide margins: a busy machine runs the first step late (progress.zig
+    // checks the times exactly, on a fake clock)
+    f.core.progress_timing = .{ .show_after_ms = 600, .edit_every_ms = 200, .typing_every_ms = 150, .tick_ms = 20 };
     try f.e.script(1, model.toolReply("tu_1", "shell", "{\"command\":\"echo one\"}"));
-    try f.e.script(2, comptime "{\"delay_ms\":700," ++ model.toolReply("tu_2", "shell", "{\"command\":\"echo og-key-for-tests\"}")[1..]);
-    try f.e.script(3, comptime "{\"delay_ms\":600," ++ model.textReply("All done.")[1..]);
+    try f.e.script(2, comptime "{\"delay_ms\":1500," ++ model.toolReply("tu_2", "shell", "{\"command\":\"echo og-key-for-tests\"}")[1..]);
+    try f.e.script(3, comptime "{\"delay_ms\":1000," ++ model.textReply("All done.")[1..]);
     try f.core.startWorker();
     try f.core.handleText("go");
     try f.rec.waitFor("All done.");
     try f.rec.waitFor("DELETE ");
-    // one message, posted without a sound once the turn ran 0.3 s
+    // one message, posted without a sound once the turn ran 0.6 s
     try t.expectEqual(1, progressPosts(&f.rec));
     const at = f.rec.indexOf("Working… 1 step: shell echo one");
     try t.expect(std.mem.startsWith(u8, f.rec.lines.items[at], "Working…"));
@@ -26401,7 +26403,9 @@ test "a_long_turn_shows_its_progress_in_one_message_and_a_short_one_none" {
     try t.expectEqual(1, f.rec.count(try std.fmt.allocPrint(f.e.arena.allocator(), "DELETE {s}", .{id})));
     try t.expect(f.rec.indexOf("DELETE ") > f.rec.indexOf("All done."));
     try t.expect(f.rec.typed >= 2);
-    // a quick turn: nothing new but "typing"
+    // a quick turn: nothing new but "typing" (a long wait before the message,
+    // so a busy machine's slow quick turn shows none either)
+    f.core.progress_timing.show_after_ms = 5000;
     try f.e.script(4, model.textReply("Quick."));
     try f.core.handleText("hi");
     try f.rec.waitFor("Quick.");
