@@ -44,10 +44,9 @@ and at `/reload` as no longer used; `state/summaries/` is left as it was.
 **From before: people's notes.** A person's file used to keep
 preferences, notes, dates, when you were last in touch and how often you
 wanted to be. At the first start after the update, each person's such
-lines become one memory item, dated when the file last changed but
-before every item memory held. So it only takes the prompt's room left
-over, and nothing that was in every prompt drops out; `recall` with
-their name finds it, and once recalled it comes into the prompt. "About
+lines become one memory item, dated when the file last changed (never
+earlier, whatever dates memory held). Like any item it is in the prompt
+by that date, newest first, and `recall` with their name finds it. "About
 Ola Kowalska (sister): name day 06-24; likes Polish poetry; allergic to
 nuts; last in touch 2026-08-02; wanted to keep in touch every 3 months."
 (in parts past about 1,900 bytes). The item names them as you call them

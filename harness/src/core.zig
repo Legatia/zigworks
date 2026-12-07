@@ -89,6 +89,7 @@ const meds_mod = @import("meds.zig");
 const habits_mod = @import("habits.zig");
 const evening_mod = @import("evening.zig");
 const notices_mod = @import("notices.zig");
+const hide_mod = @import("hide.zig");
 const away_mod = @import("away.zig");
 const trips_mod = @import("trips.zig");
 const taskfiles = @import("taskfiles.zig");
@@ -1343,6 +1344,12 @@ pub const Core = struct {
         // briefs.ini and tasks.ini of before: into triggers.ini, once
         const old_moved = try migrateOld(io, sa, c.paths);
         c.migrated = old_moved.said;
+        // a [route] of before: into [model], once, before the settings are
+        // read (they read it so until then too: config.parse)
+        const route_line = carryRoute(io, sa, c.paths, util.nowSeconds(io));
+        // rules learned from answers of before: their comments no longer
+        // name /learned rm (once, the old file kept)
+        const learned_line = migrateLearned(io, sa, c.paths);
         try c.loadSettings(sa, c.secret_list);
         c.masks = .init(gpa, io);
         errdefer c.masks.deinit();
@@ -1371,6 +1378,12 @@ pub const Core = struct {
         // the start's notices, once the log is open (each kept until it
         // reaches main): the move of briefs.ini and tasks.ini above
         if (c.migrated.len > 0) c.notice(upgrade_by, "triggers", c.migrated, false);
+        if (route_line.len > 0) {
+            c.log.write(.config, false, .{ .event = "[route] carried over", .why = route_line }) catch {};
+            c.noteMigrated(sa, route_line);
+            c.notice(upgrade_by, "route", route_line, false);
+        }
+        if (learned_line.len > 0) c.notice(upgrade_by, "learned", learned_line, false);
         c.mem = try memory.Store.load(gpa, io, c.paths.memory);
         errdefer c.mem.deinit();
         // memory items of before, in the new form: where the old files are
@@ -1491,6 +1504,7 @@ pub const Core = struct {
         // read at start until then
         c.store = null;
         c.providers = try model.Providers.resolve(sa, config.providerSettings(c.cfg), c.keyLookup());
+        c.guardProviders(&c.providers);
         c.chat_client = try c.modelClient(c.cfg.model.model, c.cfg.model.max_tokens);
         c.contexts = .empty;
         c.ctx_mutex = .init;
@@ -1977,6 +1991,16 @@ pub const Core = struct {
             c.carryRenamed(m);
             break :blk m.said;
         };
+        // a [route] of before (config.ini written back, or one restored)
+        {
+            var ra: std.heap.ArenaAllocator = .init(c.gpa);
+            defer ra.deinit();
+            const line = carryRoute(c.io, ra.allocator(), c.paths, c.now());
+            if (line.len > 0) {
+                c.log.write(.config, false, .{ .event = "[route] carried over", .why = line }) catch {};
+                c.notice(upgrade_by, "route", line, false);
+            }
+        }
         if (moved.len > 0) {
             c.log.write(.config, false, .{ .event = "moved into triggers.ini", .why = moved }) catch {};
             // in the reply, and to main once, kept until it gets there (a
@@ -2021,7 +2045,8 @@ pub const Core = struct {
         };
         // the providers and the chat's client point into the old settings:
         // made again (a key stored since is read now)
-        const providers = model.Providers.resolve(fresh.allocator(), config.providerSettings(c.cfg), c.keyLookup()) catch null;
+        var providers = model.Providers.resolve(fresh.allocator(), config.providerSettings(c.cfg), c.keyLookup()) catch null;
+        if (providers) |*ps| c.guardProviders(ps);
         const client = if (providers) |*ps| ps.client(c.gpa, c.io, c.cfg.model.model, c.cfg.model.max_tokens) catch null else null;
         if (client == null) {
             fresh.deinit();
@@ -6355,6 +6380,7 @@ pub const Core = struct {
                 .worker = c.cfg.model.worker_model,
                 .memory = c.cfg.model.memory_model,
                 .private = c.cfg.model.private_model,
+                .private_for = c.cfg.model.private_for,
                 .max_tokens = c.cfg.model.max_tokens,
                 .providers = &c.providers,
             } else null,
@@ -7215,6 +7241,24 @@ pub const Core = struct {
     /// `private_model`; "": the usual model.
     fn privateValue(c: *Core) []const u8 {
         return c.cfg.model.private_model;
+    }
+
+    /// `[model] hide` and `hide_people`: every client `ps` makes for a model
+    /// other than `private_model` keeps those values from it (hide.zig).
+    fn guardProviders(c: *Core, ps: *model.Providers) void {
+        ps.private_value = c.cfg.model.private_model;
+        ps.hide = if (c.cfg.model.hide.len > 0 or c.cfg.model.hide_people) .{ .ctx = c, .items = hideItems } else null;
+    }
+
+    /// What a model other than private_model is not sent, now: `[model]
+    /// hide`'s values as `[hidden-N]`, and with `hide_people` the people's
+    /// names, addresses and numbers.
+    fn hideItems(ctx: *anyopaque, a: std.mem.Allocator) anyerror![]const hide_mod.Item {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        var out: std.ArrayList(hide_mod.Item) = .empty;
+        try out.appendSlice(a, try hide_mod.listed(a, try config.hideValues(a, c.cfg.model.hide)));
+        if (c.cfg.model.hide_people) try out.appendSlice(a, try c.people.hideItems(a));
+        return out.items;
     }
 
     /// A client for a model value: "PROVIDER:MODEL", or a model of
@@ -8692,7 +8736,9 @@ pub const Core = struct {
         // conversation's model (it is sent the owner's memory of its
         // topics); no other is asked when that one fails
         const private_model = c.privateValue();
-        const on_private = private_model.len > 0 and c.convPrivate(b.to);
+        // a brief is written unattended: private_for = unattended keeps it
+        // on the private model too
+        const on_private = private_model.len > 0 and (c.convPrivate(b.to) or c.cfg.model.private_for.unattended);
         var client = try c.modelClient(if (on_private) private_model else c.cfg.model.model, c.cfg.model.max_tokens);
         defer client.deinit();
         const label = try std.fmt.allocPrint(a, "brief {s}", .{b.name});
@@ -21371,6 +21417,87 @@ pub const OldMoved = struct {
     tasks: []const triggers.Rename = &.{},
 };
 
+/// config.ini's `[route]` of before, carried over once (config_cmd
+/// `carryRoute`): its own place is `[model] private_model` and the runs it
+/// kept there `private_for`, its hidden values `[model] hide`, the old
+/// lines kept as comments. What the owner is told ("": nothing to carry).
+/// When the file can't be written, config.parse reads `[route]` so all the
+/// same, and the owner is told why.
+pub fn carryRoute(io: Io, a: std.mem.Allocator, p: Paths, now_s: i64) []const u8 {
+    const text = Io.Dir.cwd().readFileAlloc(io, p.config, a, .limited(1 << 20)) catch return "";
+    var tb: [20]u8 = undefined;
+    const got = (config_cmd.carryRoute(a, text, util.isoTime(&tb, now_s)[0..10]) catch |e| return std.fmt.allocPrint(a, "[route] in config.ini could not be written into [model] ({s}); until it is, harness reads it so at every start.", .{@errorName(e)}) catch "") orelse return "";
+    const done = switch (got) {
+        .refused => |why| return std.fmt.allocPrint(a, "[route] in config.ini could not be written into [model] ({s}); until it is, harness reads it so at every start.", .{why}) catch "",
+        .done => |d| d,
+    };
+    util.writeReplaceOwnerOnly(io, p.config, done.text) catch |e| return std.fmt.allocPrint(a, "[route] in config.ini could not be written into [model] ({s}); until it is, harness reads it so at every start.", .{@errorName(e)}) catch "";
+    return routeLine(a, done) catch "";
+}
+
+/// Rules learned from the owner's answers are no longer offered, and
+/// `/learned` is gone. The comments a learned rule has in rules
+/// ("# learned 1: …; /learned rm 1 removes it") are written again once to
+/// say how to remove it now, the old file kept as rules.migrated. What the
+/// owner is told ("": this home never learned any; said once).
+pub fn migrateLearned(io: Io, a: std.mem.Allocator, p: Paths) []const u8 {
+    const text = Io.Dir.cwd().readFileAlloc(io, p.rules, a, .limited(1 << 20)) catch "";
+    var out: std.ArrayList(u8) = .empty;
+    var n: usize = 0;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    var first = true;
+    while (it.next()) |line| {
+        if (!first) out.append(a, '\n') catch return "";
+        first = false;
+        const cmd = "; /learned rm ";
+        if (std.mem.startsWith(u8, line, "# learned ")) if (std.mem.indexOf(u8, line, cmd)) |at| {
+            n += 1;
+            out.print(a, "{s}; to remove it, delete it here (the lines below, to [all])", .{line[0..at]}) catch return "";
+            continue;
+        };
+        out.appendSlice(a, line) catch return "";
+    }
+    var kept: []const u8 = "";
+    if (n > 0) {
+        kept = freeKeep(io, a, p.rules) catch return "";
+        Io.Dir.cwd().copyFile(p.rules, Io.Dir.cwd(), kept, io, .{}) catch return "";
+        util.writeReplace(io, p.rules, out.items) catch return "";
+    }
+    const state = std.fs.path.join(a, &.{ p.state, "learned" }) catch return "";
+    const had = n > 0 or if (Io.Dir.cwd().access(io, state, .{})) |_| true else |_| false;
+    if (!had) return "";
+    const head = "Rules are no longer offered from your answers, and /learned is gone.";
+    if (n == 0) return head;
+    return std.fmt.allocPrint(a, "{s} The {d} rule{s} learned before stay{s} in rules; to remove one, delete it there (the old file is kept as {s}).", .{ head, n, if (n == 1) "" else "s", if (n == 1) "s" else "", std.fs.path.basename(kept) }) catch "";
+}
+
+/// What carrying `[route]` over did, in words.
+fn routeLine(a: std.mem.Allocator, d: config_cmd.RouteCarried) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(a, "config.ini's [route] is no longer read as such: it is carried over to [model].");
+    if (d.carry.own.len > 0) {
+        const model_now = if (d.private_before.len > 0) d.private_before else d.carry.own;
+        if (d.private_before.len > 0 and !std.mem.eql(u8, d.private_before, d.carry.own))
+            try out.print(a, " Its own place {s} is not used: private_model was set already ({s}).", .{ d.carry.own, d.private_before })
+        else
+            try out.print(a, " Its own place {s} is private_model now.", .{model_now});
+        var kinds: std.ArrayList([]const u8) = .empty;
+        try kinds.append(a, "private conversations");
+        if (d.private_for.unattended) try kinds.append(a, "schedules, triggers and workflows");
+        if (d.private_for.members) try kinds.append(a, "members' messages");
+        if (d.private_for.rooms) try kinds.append(a, "speech in rooms");
+        if (d.private_for.owner) try kinds.append(a, "your own runs");
+        if (d.private_for.outside) try kinds.append(a, "turns after outside text was read");
+        try out.print(a, " These go to {s} and no other model: ", .{model_now});
+        for (kinds.items, 0..) |k, i| try out.print(a, "{s}{s}", .{ if (i == 0) "" else if (i + 1 == kinds.items.len) " and " else ", ", k });
+        try out.appendSlice(a, ".");
+    }
+    if (d.carry.hide.len > 0) try out.print(a, " The {d} value{s} it hid {s} [model] hide now, kept from every other model.", .{ d.carry.hide.len, if (d.carry.hide.len == 1) "" else "s", if (d.carry.hide.len == 1) "is" else "are" });
+    if (d.carry.hide_people) try out.appendSlice(a, " hide_people = on is under [model] now.");
+    try out.appendSlice(a, " The old lines are kept in config.ini as comments.");
+    return out.items;
+}
+
 /// `path`.migrated, or the first of .migrated-2 … that is not there.
 fn freeKeep(io: Io, a: std.mem.Allocator, path: []const u8) ![]const u8 {
     var n: u32 = 1;
@@ -25404,6 +25531,41 @@ fn expectAskedOf(f: *Fix, n: u32, target: []const u8, model_name: []const u8) !v
     try t.expectEqualStrings(model_name, jv.str(jv.at(r, &.{ "body", "model" })).?);
 }
 
+test "a_route_of_before_is_carried_over_once_and_its_runs_stay_on_the_own_place" {
+    var f: Fix = undefined;
+    try f.init("", "", "[watch]\nevery = 5m\ndo = Look.\n");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const url = try f.e.url();
+    // what a harness of before wrote: an own place, routines kept on it,
+    // a name hidden from the hosted one
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.fmt.allocPrint(a, "[model]\nurl = {s}\n[search]\nurl = {s}\n[provider local]\napi = openai\nurl = {s}/v1\nauth = none\n[route]\nplace = local:gpt-private own\nplace = omnigate:claude-sonnet hosted\nunattended = own\nhide = Jan Kowalski\n", .{ url, url, url }) });
+    try expectHas(try f.core.reload(), "Settings reloaded.");
+    const text = fileText(&f, f.core.paths.config);
+    try expectHas(text, "private_model = local:gpt-private\nprivate_for = private, unattended\nhide = Jan Kowalski\n");
+    try expectHas(text, "\n; [route]\n; place = local:gpt-private own\n");
+    try t.expectEqual(0, f.core.cfg.unused.len);
+    try f.rec.waitIn("main", "config.ini's [route] is no longer read as such: it is carried over to [model]. Its own place local:gpt-private is private_model now. These go to local:gpt-private and no other model: private conversations and schedules, triggers and workflows. The 1 value it hid is [model] hide now, kept from every other model. The old lines are kept in config.ini as comments.");
+    // a schedule's run: on the own place
+    try f.e.script(1, model.oaTextReply("Nothing moved."));
+    _ = try f.core.runTask(f.core.tasks[0]);
+    try f.rec.waitFor("[watch] Nothing moved.");
+    try expectAskedOf(&f, 1, "/v1/chat/completions", "gpt-private");
+    // the owner's turn: the hosted model, the name kept from it and put back
+    try f.e.script(2, model.textReply("Wrote to [hidden-1]."));
+    f.core.chatTurn("write to Jan Kowalski about the boat");
+    try f.rec.waitFor("Wrote to Jan Kowalski.");
+    try expectAskedOf(&f, 2, "/v1/messages", f.core.cfg.model.model);
+    const sent = try f.e.request(2);
+    try t.expect(std.mem.indexOf(u8, sent, "Kowalski") == null);
+    try expectHas(sent, "write to [hidden-1] about the boat");
+    // once: the next reload writes nothing again, says nothing again
+    const after = fileText(&f, f.core.paths.config);
+    try expectHas(try f.core.reload(), "Settings reloaded.");
+    try t.expectEqualStrings(after, fileText(&f, f.core.paths.config));
+    try t.expectEqual(1, f.rec.count("config.ini's [route] is no longer read as such"));
+}
+
 test "a_private_conversations_turn_goes_to_the_private_model" {
     var f: Fix = undefined;
     try f.init("", "", "");
@@ -25622,11 +25784,16 @@ test "an_old_route_section_and_memory_keys_load_and_are_said" {
     const a = f.e.arena.allocator();
     const url = try f.e.url();
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.fmt.allocPrint(a, "[model]\nurl = {s}\n[search]\nurl = {s}\n[memory]\nauto = off\nkeeper = local:gpt-keeper\n[route]\nplace = omnigate:claude-sonnet hosted\nhide = Jan Kowalski\n", .{ url, url }) });
-    try t.expectEqualStrings("Settings reloaded. config.ini: [memory] auto, [memory] keeper, [route] are no longer used and can be removed (private conversations go to [model] private_model; README: Memory).", try f.core.reload());
-    // nothing is hidden or routed: the words go as written
+    try t.expectEqualStrings("Settings reloaded. config.ini: [memory] auto, [memory] keeper are no longer used and can be removed (private conversations go to [model] private_model; README: Memory).", try f.core.reload());
+    // its hidden value is [model] hide now: kept from the model still
+    try expectHas(fileText(&f, f.core.paths.config), "[model]\nurl = ");
+    try expectHas(fileText(&f, f.core.paths.config), "hide = Jan Kowalski\n");
+    try t.expectEqualStrings("", f.core.cfg.model.private_model);
     try f.e.script(1, model.textReply("ok"));
     f.core.chatTurn("Write to Jan Kowalski.");
-    try expectHas(try f.e.request(1), "Write to Jan Kowalski.");
+    try f.rec.waitFor("ok");
+    try expectHas(try f.e.request(1), "Write to [hidden-1].");
+    try t.expect(std.mem.indexOf(u8, try f.e.request(1), "Kowalski") == null);
 }
 
 // ---- memory in the prompt ----
@@ -27885,6 +28052,28 @@ test "renamed_briefs_and_tasks_keep_their_last_run_and_their_pause" {
     try restart(&f);
     try t.expectEqual(1, f.rec.count("[Evening News] of briefs.ini is [evening-news] now."));
     try t.expect(f.core.isPaused("morning-2"));
+}
+
+test "rules_learned_before_no_longer_name_learned_rm_and_the_owner_is_told_once" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const p = try Paths.init(a, f.home);
+    f.core.close();
+    const old = "deny shell rm -rf /\n\n# learned 1: 2026-12-03, from 5 answers; /learned rm 1 removes it\n[owner]\nallow shell git status\n[all]\n";
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.rules, .data = old, .flags = .{ .permissions = util.private_file } });
+    f.core = try Core.open(t.allocator, t.io, f.home, .{ .omnigate = "og-key-for-tests", .search = "search-key-123" });
+    f.core.attach(f.rec.channel());
+    try t.expectEqualStrings("deny shell rm -rf /\n\n# learned 1: 2026-12-03, from 5 answers; to remove it, delete it here (the lines below, to [all])\n[owner]\nallow shell git status\n[all]\n", fileText(&f, p.rules));
+    try t.expectEqualStrings(old, fileText(&f, try std.fmt.allocPrint(a, "{s}.migrated", .{p.rules})));
+    // the rule itself still holds
+    try t.expectEqual(2, f.core.rule_list.len);
+    const told = "Rules are no longer offered from your answers, and /learned is gone. The 1 rule learned before stays in rules; to remove one, delete it there (the old file is kept as rules.migrated).";
+    try f.rec.waitIn("main", told);
+    try restart(&f);
+    try t.expectEqual(1, f.rec.count("Rules are no longer offered"));
+    try t.expectError(error.FileNotFound, Io.Dir.cwd().access(t.io, try std.fmt.allocPrint(a, "{s}.migrated-2", .{p.rules}), .{}));
 }
 
 test "an_upgrade_notice_waits_for_the_chat_and_stays_on_the_desk" {

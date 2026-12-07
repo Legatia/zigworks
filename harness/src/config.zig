@@ -16,7 +16,7 @@ pub const Error = error{ BadConfig, OutOfMemory };
 
 /// What `parse` refuses besides a bad line: the `[provider NAME]`
 /// sections' problems, which `reason` says.
-pub const ParseError = Error || error{ BadProvider, BadHeader, ProviderNeedsApiAndUrl, UnknownProvider, BadVoice, BadVoiceAgent, BadDesk, SpeechOnlyModel, BadPrivateModel, BadProxy, BadClient, BadWorker, BadMedia, BadDocuments };
+pub const ParseError = Error || error{ BadProvider, BadHeader, ProviderNeedsApiAndUrl, UnknownProvider, BadVoice, BadVoiceAgent, BadDesk, SpeechOnlyModel, BadPrivateModel, PrivateForWithoutModel, BadProxy, BadClient, BadWorker, BadMedia, BadDocuments };
 
 pub const Config = struct {
     model: Model = .{},
@@ -77,6 +77,15 @@ pub const Config = struct {
         /// The model of private conversations (`/private on`), as
         /// PROVIDER:MODEL; "": the same models as elsewhere.
         private_model: []const u8 = "",
+        /// The runs besides private conversations whose turns go to
+        /// `private_model` and to no other model (`PrivateFor`).
+        private_for: PrivateFor = .{},
+        /// Values (names, addresses) replaced by `[hidden-N]` in every call
+        /// to a model other than `private_model`, and put back in its
+        /// answer; separated by commas, each 3 bytes or more, at most 64.
+        hide: []const u8 = "",
+        /// The people file's names, mail addresses and phone numbers too.
+        hide_people: bool = false,
         key: []const u8 = "omnigate",
         max_tokens: u32 = 32000,
     };
@@ -404,6 +413,154 @@ pub const Quiet = struct {
     }
 };
 
+/// `[model] private_for`: which runs besides private conversations go to
+/// `private_model` ("private, unattended, members"). Private conversations
+/// always do; `unattended` is a schedule's, a trigger's, a workflow's or
+/// harness's own run; `members` a household member's message; `rooms`
+/// speech in a room of the house; `owner` every run the owner starts;
+/// `outside` a turn from its first step after it read outside text.
+pub const PrivateFor = struct {
+    unattended: bool = false,
+    members: bool = false,
+    rooms: bool = false,
+    owner: bool = false,
+    outside: bool = false,
+
+    pub const words = [_][]const u8{ "unattended", "members", "rooms", "owner", "outside" };
+
+    pub fn any(p: PrivateFor) bool {
+        return p.unattended or p.members or p.rooms or p.owner or p.outside;
+    }
+
+    /// Both together: what either sends to private_model.
+    pub fn with(p: PrivateFor, o: PrivateFor) PrivateFor {
+        var out = p;
+        inline for (words) |w| @field(out, w) = @field(p, w) or @field(o, w);
+        return out;
+    }
+
+    /// As config.ini writes it: "private, unattended, members".
+    pub fn text(p: PrivateFor, buf: *[64]u8) []const u8 {
+        var n: usize = 0;
+        const head = "private";
+        @memcpy(buf[0..head.len], head);
+        n = head.len;
+        inline for (words) |w| if (@field(p, w)) {
+            const add = ", " ++ w;
+            @memcpy(buf[n..][0..add.len], add);
+            n += add.len;
+        };
+        return buf[0..n];
+    }
+};
+
+/// "private, unattended, members" → which runs go to private_model; null
+/// for a word it doesn't take, or none.
+pub fn parsePrivateFor(v: []const u8) ?PrivateFor {
+    var p: PrivateFor = .{};
+    var seen = false;
+    var it = std.mem.splitScalar(u8, v, ',');
+    while (it.next()) |raw| {
+        const w = std.mem.trim(u8, raw, " \t");
+        if (w.len == 0) continue;
+        seen = true;
+        if (std.ascii.eqlIgnoreCase(w, "private")) continue;
+        const known = blk: {
+            inline for (PrivateFor.words) |name| if (std.ascii.eqlIgnoreCase(w, name)) {
+                @field(p, name) = true;
+                break :blk true;
+            };
+            break :blk false;
+        };
+        if (!known) return null;
+    }
+    return if (seen) p else null;
+}
+
+/// The most `[model] hide` values, and the shortest one (a shorter value
+/// is too likely to be ordinary text).
+pub const max_hide = 64;
+pub const min_hide = 3;
+
+/// `[model] hide`'s values, in the order written.
+pub fn hideValues(arena: std.mem.Allocator, v: []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, v, ',');
+    while (it.next()) |raw| {
+        const x = std.mem.trim(u8, raw, " \t");
+        if (x.len > 0) try out.append(arena, x);
+    }
+    return out.items;
+}
+
+fn hideOk(v: []const u8) bool {
+    var n: usize = 0;
+    var it = std.mem.splitScalar(u8, v, ',');
+    while (it.next()) |raw| {
+        const x = std.mem.trim(u8, raw, " \t");
+        if (x.len == 0) continue;
+        if (x.len < min_hide) return false;
+        n += 1;
+    }
+    return n <= max_hide;
+}
+
+/// What a `[route]` section of before still means, carried over once
+/// (harness reads it no longer as such): its first place of the owner's own
+/// is the model of private conversations, the rules that kept runs on own
+/// places (`unattended = own`, `member = own` …) name those runs in
+/// `private_for`, and its `hide` values (and `hide_people`) are hidden
+/// still. Until config.ini says so itself (`Core.carryRoute` writes it),
+/// `parse` reads it so from `[route]`.
+pub const RouteCarry = struct {
+    /// The first `place = PROVIDER:MODEL own`; "": none.
+    own: []const u8 = "",
+    private_for: PrivateFor = .{},
+    hide: []const []const u8 = &.{},
+    hide_people: bool = false,
+
+    pub fn any(r: RouteCarry) bool {
+        return r.own.len > 0 or r.hide.len > 0 or r.hide_people;
+    }
+};
+
+/// The carry of config.ini `text`'s `[route]` lines (the last section's
+/// value counts, as everywhere); nothing when it has none.
+pub fn routeCarry(arena: std.mem.Allocator, text: []const u8) !RouteCarry {
+    const all = lines(arena, text) catch return .{};
+    return routeCarryOf(arena, all);
+}
+
+fn routeCarryOf(arena: std.mem.Allocator, all: []const Line) !RouteCarry {
+    var r: RouteCarry = .{};
+    var hide: std.ArrayList([]const u8) = .empty;
+    var rules: PrivateFor = .{};
+    for (all) |l| {
+        if (!std.mem.eql(u8, l.section, "route")) continue;
+        if (std.mem.eql(u8, l.key, "place")) {
+            var it = std.mem.tokenizeAny(u8, l.value, " \t");
+            const value = it.next() orelse continue;
+            const kind = it.next() orelse continue;
+            if (std.mem.eql(u8, kind, "own") and r.own.len == 0) r.own = value;
+        } else if (std.mem.eql(u8, l.key, "hide")) {
+            for (try hideValues(arena, l.value)) |v| if (v.len >= min_hide) try hide.append(arena, v);
+        } else if (std.mem.eql(u8, l.key, "hide_people")) {
+            r.hide_people = parseBool(l.value) orelse false;
+        } else {
+            const own = std.mem.eql(u8, l.value, "own");
+            const names = [_][2][]const u8{ .{ "unattended", "unattended" }, .{ "member", "members" }, .{ "room", "rooms" }, .{ "owner", "owner" }, .{ "outside", "outside" } };
+            inline for (names) |n| if (std.mem.eql(u8, l.key, n[0])) {
+                @field(rules, n[1]) = own;
+            };
+        }
+    }
+    // private conversations went to an own place when one was listed; the
+    // rules sent runs only to own places that were there
+    if (r.own.len > 0) r.private_for = rules;
+    r.hide = hide.items[0..@min(hide.items.len, max_hide)];
+    return r;
+}
+
 /// "22:00-07:00" (spaces and an en dash too) → quiet hours.
 pub fn parseQuiet(v: []const u8) error{BadQuiet}!Quiet {
     const dash = std.mem.indexOf(u8, v, "–") orelse std.mem.indexOfScalar(u8, v, '-') orelse return error.BadQuiet;
@@ -601,6 +758,8 @@ fn takes(comptime S: type, comptime name: []const u8, comptime T: type) []const 
     if (S == Config.Butler and (eql(u8, name, "away_temp") or eql(u8, name, "home_temp"))) return "whole °C from 10 to 28";
     if (S == Config.Butler and eql(u8, name, "maps")) return "SERVER/TOOL, with no spaces";
     if (S == Config.Memory and eql(u8, name, "max_bytes")) return "a whole number from 500 to 200000";
+    if (S == Config.Model and eql(u8, name, "private_for")) return "private and any of unattended, members, rooms, owner and outside, separated by commas";
+    if (S == Config.Model and eql(u8, name, "hide")) return "values separated by commas, each 3 bytes or more, at most 64";
     if ((S == Config.Inbox and eql(u8, name, "questions")) or (S == Config.Triggers and eql(u8, name, "queue")) or (S == Config.Workflows and eql(u8, name, "instances"))) return "a whole number, 1 or more";
     return switch (T) {
         u32 => "a whole number",
@@ -771,7 +930,7 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
     const SetAt = struct { name: []const u8, lines: std.ArrayList(usize) };
     var set_at: std.ArrayList(SetAt) = .empty;
     for (all) |l| {
-        // settings of before: read past, and said
+        // settings of before: read past, and said ([route]: carried below)
         if (removedSetting(l.section, l.key)) |r| {
             for (unused.items) |u| {
                 if (std.mem.eql(u8, u, r.name)) break;
@@ -868,6 +1027,21 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
         const colon = std.mem.indexOfScalar(u8, value, ':') orelse continue;
         if (providerApi(cfg, value[0..colon]) == .gemini) return error.SpeechOnlyModel;
     }
+    // a [route] of before, until config.ini says it itself: its own place
+    // is the model of private conversations (unless one is set), and the
+    // runs it kept there go there still; its values are hidden still
+    const carry = try routeCarryOf(arena, all);
+    if (carry.own.len > 0) {
+        if (cfg.model.private_model.len == 0) cfg.model.private_model = carry.own;
+        cfg.model.private_for = cfg.model.private_for.with(carry.private_for);
+    }
+    if (carry.hide.len > 0) {
+        const joined = try std.mem.join(arena, ", ", carry.hide);
+        cfg.model.hide = if (cfg.model.hide.len > 0) try std.fmt.allocPrint(arena, "{s}, {s}", .{ cfg.model.hide, joined }) else joined;
+    }
+    if (carry.hide_people) cfg.model.hide_people = true;
+    // runs sent to private_model need one
+    if (cfg.model.private_for.any() and cfg.model.private_model.len == 0) return error.PrivateForWithoutModel;
     // private conversations' model names its provider: a mistyped name is
     // never read as a model of the default provider
     if (cfg.model.private_model.len > 0) {
@@ -1113,6 +1287,13 @@ pub fn routeView(arena: std.mem.Allocator, cfg: *const Config, defs: []const Def
     return .{
         .main = try std.fmt.allocPrint(arena, "{s}:{s}", .{ main.provider.name, main.model }),
         .private_model = cfg.model.private_model,
+        .also = also: {
+            var buf: [64]u8 = undefined;
+            const words = cfg.model.private_for.text(&buf);
+            break :also if (cfg.model.private_for.any()) try arena.dupe(u8, words["private, ".len..]) else "";
+        },
+        .hidden = (try hideValues(arena, cfg.model.hide)).len,
+        .hide_people = cfg.model.hide_people,
         .defs = def_list.items,
     };
 }
@@ -1131,6 +1312,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.BadClient => "[client NAME]: NAME is a-z, 0-9, - and _ (at most 32, at most 16 clients); its keys are servers (names from mcp.ini, separated by commas), token (a stored secret's name) and money (on or off)",
         error.SpeechOnlyModel => "api = gemini is for speech only for now ([desk] speak); a model needs a provider with api = anthropic or openai",
         error.BadPrivateModel => "[model] private_model = PROVIDER:MODEL, where PROVIDER is a preset or a [provider NAME] section with api = anthropic or openai (the provider's name is required here, so that a mistyped one is never read as a model of the default provider)",
+        error.PrivateForWithoutModel => "[model] private_for sends runs to private_model: set private_model = PROVIDER:MODEL too",
         error.BadDocuments => "[documents] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 20; turn_mb = 1 to 24; pdftotext is a path (not starting with -)",
         error.BadMedia => "[media] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 4096; max_height = 144 to 4320; seconds = 10 to 7200; max_items = 1 to 100; cookies_from_browser = brave, chrome, chromium, edge, firefox, opera, safari, vivaldi or whale; ytdlp, gallerydl, ffmpeg and cookies are paths (not starting with -)",
         error.BadDesk => "[desk] avatar = a folder name in avatars/ (a-z, 0-9, -); speak = off, browser, openai, gemini, or a [provider NAME] with api = openai or gemini; speak_model and speak_voice are that provider's (unset: its default)",
@@ -1352,6 +1534,11 @@ fn setField(sec: anytype, l: Line) Error!void {
                 // SERVER/TOOL
                 const slash = std.mem.indexOfScalar(u8, l.value, '/') orelse return error.BadConfig;
                 if (slash == 0 or slash + 1 == l.value.len or std.mem.indexOfAny(u8, l.value, " \t") != null) return error.BadConfig;
+                @field(sec.*, fname) = l.value;
+            } else if (comptime T == Config.Model and std.mem.eql(u8, fname, "private_for")) {
+                @field(sec.*, fname) = parsePrivateFor(l.value) orelse return error.BadConfig;
+            } else if (comptime T == Config.Model and std.mem.eql(u8, fname, "hide")) {
+                if (!hideOk(l.value)) return error.BadConfig;
                 @field(sec.*, fname) = l.value;
             } else switch (ftype) {
                 []const u8 => {
@@ -1821,6 +2008,36 @@ pub const triggers_example =
 const t = std.testing;
 
 
+test "a_route_of_before_is_read_as_private_model_private_for_and_hide" {
+    var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const old = "[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\nauth = none\n[route]\nplace = omnigate:claude-sonnet hosted\nplace = local:llama3.1:8b own context=8000\nunattended = own\nmember = own\nowner = hosted\nhide = Jan Kowalski, Ola\nhide = ab\n";
+    const c = try parse(a, old);
+    try t.expectEqualStrings("local:llama3.1:8b", c.model.private_model);
+    try t.expect(c.model.private_for.unattended and c.model.private_for.members);
+    try t.expect(!c.model.private_for.owner and !c.model.private_for.rooms and !c.model.private_for.outside);
+    try t.expectEqualStrings("Jan Kowalski, Ola", c.model.hide);
+    // a private_model set already is kept
+    const both = try parse(a, try std.fmt.allocPrint(a, "[model]\nprivate_model = local:other\n{s}", .{old}));
+    try t.expectEqualStrings("local:other", both.model.private_model);
+    try t.expect(both.model.private_for.unattended);
+    // only hosted places: nothing goes to a private model, the values are hidden still
+    const hosted = try parse(a, "[route]\nplace = omnigate:claude-sonnet hosted\nunattended = hosted\nhide = Jan Kowalski\n");
+    try t.expectEqualStrings("", hosted.model.private_model);
+    try t.expect(!hosted.model.private_for.any());
+    try t.expectEqualStrings("Jan Kowalski", hosted.model.hide);
+    // as config.ini writes it now
+    const now = try parse(a, "[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\nauth = none\n[model]\nprivate_model = local:x\nprivate_for = private, unattended, outside\nhide = Jan Kowalski\nhide_people = on\n");
+    try t.expect(now.model.private_for.unattended and now.model.private_for.outside and !now.model.private_for.members);
+    try t.expect(now.model.hide_people);
+    var buf: [64]u8 = undefined;
+    try t.expectEqualStrings("private, unattended, outside", now.model.private_for.text(&buf));
+    try t.expectEqual(null, parsePrivateFor("private, everyone"));
+    try t.expectError(error.PrivateForWithoutModel, parse(a, "[model]\nprivate_for = unattended\n"));
+    try t.expectError(error.BadConfig, parse(a, "[model]\nhide = Jan, ab\n"));
+}
+
 test "config_defaults_when_empty" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
@@ -2026,7 +2243,7 @@ test "config_names_unknown_sections_and_keys_and_rejects_bad_values" {
         "[limits]\nprivate_model = local:x\n",
     }) |text| try t.expectError(error.BadConfig, parse(a, text));
     try t.expectEqualStrings("did you mean [model] private_model?", lineWhy("[model]\nprivat_model = local:x\n", 2).?);
-    try t.expectEqualStrings("[model] takes provider, url, model, memory_model, worker_model, private_model, key and max_tokens", lineWhy("[model]\ncolour = red\n", 2).?);
+    try t.expectEqualStrings("[model] takes provider, url, model, memory_model, worker_model, private_model, private_for, hide, hide_people, key and max_tokens", lineWhy("[model]\ncolour = red\n", 2).?);
     try t.expectEqualStrings("did you mean [model]?", lineWhy("[Model]\nprovider = local\n", 2).?);
     try t.expectEqualStrings("[model] private_model is read only under [model]", lineWhy("[limits]\nprivate_model = local:x\n", 2).?);
     try t.expectEqualStrings("[model] provider is read only under [model]", lineWhy("provider = local\n", 1).?);

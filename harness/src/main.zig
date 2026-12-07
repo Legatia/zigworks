@@ -4229,6 +4229,7 @@ test {
     _ = @import("audit.zig");
     _ = @import("route.zig");
     _ = @import("notices.zig");
+    _ = @import("hide.zig");
     _ = @import("receipt.zig");
     _ = @import("util.zig");
     _ = @import("log.zig");
