@@ -212,6 +212,9 @@ into the prompt; a `recall` the definition lists still searches memory.
 
   `/reach` is what is allowed. `harness audit` is what was tried: it
   puts hostile calls to the same settings and says which would run.
+- **In your editor.** `harness acp` lets Zed or another ACP editor talk
+  to the definition that answers a new conversation, through the same
+  gate: see [Your editor](acp.md).
 - **Commands.** `/agents` lists each definition: what it may use, where it
   answers, who saved it, how many earlier versions are kept, how many runs
   of it are going. `/agent show NAME` shows its file. `/agent rm NAME`

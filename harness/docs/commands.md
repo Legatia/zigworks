@@ -21,7 +21,7 @@ act on the conversation they are sent in; `/stop` and `/dryrun` on
 everything. Household members have `/help`, `/list`
 and `/join CODE`; any other command of theirs is answered with a no.
 
-CLI: `init [--butler] [--provider NAME]`, `config set|get`, `secret add|rm|list`, `login add|list|rm`, `pair`, `run`, `chat`, `brief [NAME]`,
+CLI: `init [--butler] [--provider NAME]`, `config set|get`, `secret add|rm|list`, `login add|list|rm`, `pair`, `run`, `chat`, `acp`, `brief [NAME]`,
 `task run NAME`, `trigger list|test|run|add`, `workflow list|check|start|stop`,
 `memory [list|forget ID]`, `people list|show`,
 `snapshot list|take|changes|restore`, `undo RUN`, `env list|check|rm|key`,

@@ -109,6 +109,8 @@ Each file names the sections it holds.
 - [Agents](docs/agents.md): Persona; Agent definitions.
 - [Helpers](docs/helpers.md): Helpers; Jobs; Workers; Races; An agent in
   an Epeaky den; Helpers main manages, and the Work topic.
+- [Your editor](docs/acp.md): `harness acp`, harness as an agent of Zed
+  or another editor that speaks ACP.
 - [Memory](docs/memory.md): Memory.
 - [Triggers and workflows](docs/triggers-and-workflows.md): Triggers;
   Workflows; Instances; The gate (of a workflow); Commands and the tool.

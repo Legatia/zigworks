@@ -38,6 +38,7 @@ const deskwin = @import("deskwin.zig");
 const autostart = @import("autostart.zig");
 const mail_mod = @import("mail.zig");
 const sock = @import("sock.zig");
+const acpserve = @import("acpserve.zig");
 const avatar = @import("avatar.zig");
 const config_cmd = @import("config_cmd.zig");
 const Io = std.Io;
@@ -71,6 +72,8 @@ const usage =
     \\  open                       open the desk app (harness-desk), or bring it to the front
     \\  autostart [on|off]         start harness run when you log in, or no longer; alone: which
     \\  chat                       talk to the agent in this terminal
+    \\  acp                        be an agent of your code editor (Agent Client
+    \\                             Protocol on stdin and stdout; docs/acp.md)
     \\  brief [NAME]               collect and print a brief now
     \\  task run NAME              run a scheduled task now and print its answer
     \\  trigger list | test NAME | run NAME
@@ -369,6 +372,7 @@ const App = struct {
         agent,
         trigger,
         workflow,
+        acp,
 
         /// Whether it needs the MCP servers and the browser: a brief is
         /// one model call without tools, memory, snapshot, env, app and
@@ -376,7 +380,7 @@ const App = struct {
         /// up to 20 s and runs their code.
         fn usesTools(r: Role) bool {
             return switch (r) {
-                .run, .chat, .task, .trigger, .workflow => true,
+                .run, .chat, .task, .trigger, .workflow, .acp => true,
                 .brief, .memory, .people, .snapshot, .undo, .env, .app, .agent => false,
             };
         }
@@ -511,7 +515,7 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     }
     const cmd = args[0];
     const rest = args[1..];
-    inline for (.{ "secret", "login", "run", "chat", "brief", "task", "memory", "people", "snapshot", "undo", "env", "worker", "app", "agent", "trigger", "workflow", "mcp", "connect", "disconnect", "doctor", "report", "import" }) |c| if (eql(cmd, c)) {
+    inline for (.{ "secret", "login", "run", "chat", "acp", "brief", "task", "memory", "people", "snapshot", "undo", "env", "worker", "app", "agent", "trigger", "workflow", "mcp", "connect", "disconnect", "doctor", "report", "import" }) |c| if (eql(cmd, c)) {
         app.prepareStore() catch |e| {
             complain("can't tell where the secrets of {s} are kept: {s} (state/store-id)", .{ app.home, @errorName(e) });
             return .failed;
@@ -528,6 +532,7 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     if (eql(cmd, "pair")) return pairCmd(app);
     if (eql(cmd, "run")) return runCmd(app);
     if (eql(cmd, "chat")) return chatCmd(app);
+    if (eql(cmd, "acp")) return acpCmd(app);
     if (eql(cmd, "brief")) return briefCmd(app, rest);
     if (eql(cmd, "task")) return taskCmd(app, rest);
     if (eql(cmd, "memory")) return memoryCmd(app, rest);
@@ -1474,10 +1479,21 @@ fn runCmd(app: *App) !Exit {
     // the bots outlive the core: its threads talk through them until close
     var tc: TgChan = undefined;
     var tc_made = false;
+    // the owner's editors (`harness acp`), through the door; ended before the core
+    var acp_hub: acpserve.Hub = .{ .gpa = app.gpa, .io = app.io, .version = build_options.version };
+    var acp_door: ?*acpserve.Door = null;
     defer {
+        if (acp_door) |d| d.stop();
         c.close();
         if (tc_made) tc.deinit();
+        acp_hub.deinit();
     }
+    c.acp_hub = &acp_hub;
+    acp_hub.backend = c.acpBackend();
+    acp_door = acpserve.Door.start(&acp_hub, c.paths.state) catch |e| blk: {
+        complain("note: harness acp can't reach this harness: {s}", .{@errorName(e)});
+        break :blk null;
+    };
     // no Telegram: the desk is the only way in
     const token = (if (c.cfg.chat.telegram) c.secrets.telegram else null) orelse return runAlone(app, c);
     tc.init(app.gpa, app.io, c, c.cfg.chat.api, token) catch {
@@ -1714,6 +1730,37 @@ fn chatCmd(app: *App) !Exit {
         if (pending == 0 and !c.busy.load(.acquire)) break;
         app.io.sleep(.fromMilliseconds(50), .awake) catch {};
     }
+    return .ok;
+}
+
+/// `harness acp`: an agent of the owner's code editor on stdin and
+/// stdout (acpserve.zig). While `harness run` holds the data folder, a
+/// pipe to it; else the folder is opened here, as `harness chat` does.
+fn acpCmd(app: *App) !Exit {
+    const p = try core_mod.Paths.init(app.arena, app.home);
+    if (core_mod.lockHeld(app.io, p)) {
+        const h = acpserve.dial(app.io, app.arena, p.state) catch |e| {
+            complain("another harness holds {s} and didn't let harness acp in ({s}); harness run lets it in, harness chat and another harness acp don't", .{ app.home, @errorName(e) });
+            return .failed;
+        };
+        defer sock.closeHandle(h);
+        acpserve.bridge(app.io, h);
+        return .ok;
+    }
+    const c = try app.open(.acp);
+    var hub: acpserve.Hub = .{ .gpa = app.gpa, .io = app.io, .version = build_options.version };
+    var ec: acpserve.ErrChan = .{ .io = app.io };
+    defer {
+        c.close();
+        hub.deinit();
+    }
+    c.acp_hub = &hub;
+    hub.backend = c.acpBackend();
+    c.attach(ec.channel());
+    try c.startWorker();
+    acpserve.serveStdio(&hub);
+    // no one is left to answer
+    c.closeQuestions();
     return .ok;
 }
 
@@ -3679,7 +3726,7 @@ fn badArgs(args: []const []const u8) ?[]const u8 {
     const rest = args[1..];
     if (eql(cmd, "init")) return if (initArgs(rest) != null) null else init_usage;
     if (eql(cmd, "autostart")) return if (rest.len == 0 or (rest.len == 1 and (eql(rest[0], "on") or eql(rest[0], "off")))) null else "usage: harness autostart [on|off]";
-    inline for (.{ "help", "--help", "-h", "version", "pair", "run", "chat", "health", "doctor", "report", "stop", "open" }) |c| {
+    inline for (.{ "help", "--help", "-h", "version", "pair", "run", "chat", "acp", "health", "doctor", "report", "stop", "open" }) |c| {
         if (eql(cmd, c)) return if (rest.len == 0) null else "usage: harness " ++ c ++ " (it takes no arguments)";
     }
     if (eql(cmd, "brief")) return if (rest.len <= 1) null else "usage: harness brief [NAME]";
@@ -4276,6 +4323,7 @@ test {
     _ = @import("snapshots.zig");
     _ = @import("undo.zig");
     _ = @import("sock.zig");
+    _ = @import("acpserve.zig");
     _ = @import("netproxy.zig");
     _ = @import("store.zig");
     _ = @import("scrub.zig");
