@@ -1019,6 +1019,9 @@ pub const Run = struct {
     live: ?Live = null,
     /// The top-level run's id there (its helpers report under it); 0: none.
     live_id: u64 = 0,
+    /// Hears of each tool call of this run's own turns (not its helpers')
+    /// as it starts and ends: the ACP agent's updates (acpserve.zig).
+    calls: ?CallWatch = null,
 
     fn now(r: *const Run) i64 {
         return util.nowSeconds(r.io);
@@ -2226,6 +2229,14 @@ pub const Live = struct {
     pub const Outcome = enum { replied, failed, quiet };
 };
 
+/// Told of a turn's tool calls: `begin` before the gate and the call,
+/// `end` with how it came out.
+pub const CallWatch = struct {
+    ctx: *anyopaque,
+    begin: *const fn (ctx: *anyopaque, id: []const u8, name: []const u8, input_json: []const u8) void,
+    end: *const fn (ctx: *anyopaque, id: []const u8, is_error: bool) void,
+};
+
 pub const TurnResult = struct {
     text: []const u8,
     stopped: bool = false,
@@ -2641,6 +2652,10 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             const u = b.tool_use;
             if (early) |e| if (e[bi]) |out| {
                 calls_made += 1;
+                if (r.calls) |w| if (!r.helper) {
+                    w.begin(w.ctx, u.id, u.name, u.input_json);
+                    w.end(w.ctx, u.id, out.is_error);
+                };
                 try results.append(a, try resultBlock(r, a, tn, results.items, u.id, out));
                 if (out.images.len > 0) try pictures.append(a, .{ .id = u.id, .images = out.images });
                 continue;
@@ -2656,7 +2671,9 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
                 continue;
             }
             r.posted_final = false;
+            if (r.calls) |w| if (!r.helper) w.begin(w.ctx, u.id, u.name, u.input_json);
             const out = try callTool(r, a, u.name, u.input_json);
+            if (r.calls) |w| if (!r.helper) w.end(w.ctx, u.id, out.is_error);
             calls_made += 1;
             try results.append(a, try resultBlock(r, a, tn, results.items, u.id, out));
             if (out.images.len > 0) try pictures.append(a, .{ .id = u.id, .images = out.images });

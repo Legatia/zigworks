@@ -73,7 +73,7 @@
   below it; a site needs a dot (except `localhost`), but harness doesn't
   know the public suffix list, so set the site no wider than needed.
 
-Not in 0.4.1: the Agent Client Protocol server, a
+Not in 0.4.1: a
 sandbox per command, email, WhatsApp, Slack and voice as conversations
 (voice notes in Telegram and Home Assistant's voice satellites are in;
 spoken replies in Telegram are not), a reply in the room after you allow

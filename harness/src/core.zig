@@ -71,6 +71,7 @@ const documents = @import("documents.zig");
 const telegram_mod = @import("telegram.zig");
 const oauth_mod = @import("oauth.zig");
 const mcpserve = @import("mcpserve.zig");
+const acpserve = @import("acpserve.zig");
 const netproxy = @import("netproxy.zig");
 const butler = @import("butler.zig");
 const alerts_mod = @import("alerts.zig");
@@ -709,8 +710,12 @@ const Queued = struct {
     /// Its conversation was private when it came: its turn is private,
     /// also when the conversation isn't any more by then.
     private: bool = false,
+    /// A prompt of the owner's editor (acpserve.zig): told when its turn
+    /// is over or dropped.
+    acp: ?*acpserve.Wait = null,
 
     fn deinit(q: Queued, gpa: std.mem.Allocator) void {
+        if (q.acp) |w| w.finish();
         gpa.free(q.conv);
         gpa.free(q.agent);
         gpa.free(q.text);
@@ -1016,6 +1021,9 @@ pub const Core = struct {
     /// The MCP proxy for other agents (mcpserve.zig), while `harness run`
     /// serves at least one client.
     proxy: ?*mcpserve.Server,
+    /// The owner's editors' sessions (acpserve.zig), for `harness run` and
+    /// `harness acp`; set before `attach`.
+    acp_hub: ?*acpserve.Hub,
     /// Clients' listings and calls that go or wait for an approval: they
     /// read the MCP servers' tool lists, so /reload is Busy meanwhile.
     proxy_active: std.atomic.Value(u32),
@@ -1424,6 +1432,7 @@ pub const Core = struct {
         @memset(&c.voice_warn_buf, 0);
         c.voice_key = @splat(0);
         c.proxy = null;
+        c.acp_hub = null;
         c.proxy_active = .init(0);
         c.proxy_key = @splat(0);
         c.proxy_mutex = .init;
@@ -2213,6 +2222,9 @@ pub const Core = struct {
         defer c.convs.mutex.unlock(c.io);
         if (c.convs.find(conv)) |e| {
             if (!e.refused) return .{ .place = .{ .name = try a.dupe(u8, e.name), .chat = e.chat, .thread = e.thread } };
+        } else if (c.acpHas(conv)) {
+            // an editor's session: its posts go to the editor
+            return .{ .place = .{ .name = try a.dupe(u8, conv) } };
         } else if (std.mem.eql(u8, conv, "main") or std.mem.eql(u8, conv, "terminal")) {
             // main before an owner is paired (Telegram says NotPaired)
             return .{ .place = .{ .name = try a.dupe(u8, conv) } };
@@ -2520,8 +2532,9 @@ pub const Core = struct {
     }
 
     pub fn attach(c: *Core, ch: Channel) void {
-        // every post also goes to the desk (DeskTee)
-        c.desk_tee = .{ .core = c, .inner = ch };
+        // every post also goes to the desk (DeskTee); an editor's session's
+        // to the editor (acpserve.zig)
+        c.desk_tee = .{ .core = c, .inner = if (c.acp_hub) |h| h.wrap(ch) else ch };
         c.chan = c.desk_tee.channel();
         if (c.pending_warning) |w| {
             c.say(w);
@@ -4286,10 +4299,10 @@ pub const Core = struct {
         const text = heard orelse return;
         if (flag.load(.acquire)) return;
         // someone else's voice the owner forwarded: their words, a turn
-        if (forwarded) return c.chatTurnWith(conv, agent_name, text, voice_context, true, said_private, false);
+        if (forwarded) return c.chatTurnWith(conv, agent_name, text, voice_context, true, said_private, false, null);
         // a phrase said aloud starts its workflow, as typed (Ruling 2)
         if (c.phraseStart(conv, text)) return;
-        c.chatTurnWith(conv, agent_name, text, voice_context, false, said_private, false);
+        c.chatTurnWith(conv, agent_name, text, voice_context, false, said_private, false, null);
     }
 
     /// Fetches voice note `note` and transcribes it for `conv`: the
@@ -6114,7 +6127,7 @@ pub const Core = struct {
             if (c.popQueue()) |item| {
                 defer item.deinit(c.gpa);
                 defer c.turnDone(item.conv);
-                if (item.mail != null) c.mailTurn(item) else if (item.member) |name| c.memberTurn(item.conv, name, item.text, item.private) else if (item.voice) |note| c.voiceTurn(item.conv, item.agent, note, item.forwarded, item.private) else c.chatTurnWith(item.conv, item.agent, item.text, item.note, item.forwarded, item.private, item.job);
+                if (item.mail != null) c.mailTurn(item) else if (item.member) |name| c.memberTurn(item.conv, name, item.text, item.private) else if (item.voice) |note| c.voiceTurn(item.conv, item.agent, note, item.forwarded, item.private) else c.chatTurnWith(item.conv, item.agent, item.text, item.note, item.forwarded, item.private, item.job, item.acp);
                 continue;
             }
             c.idleWait();
@@ -7243,14 +7256,16 @@ pub const Core = struct {
     /// block. Its posts carry `[NAME]` when another definition answers in
     /// that conversation (`/ask NAME`).
     fn chatTurnAs(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8) void {
-        c.chatTurnWith(conv, agent_name, text, note, false, false, false);
+        c.chatTurnWith(conv, agent_name, text, note, false, false, false, null);
     }
 
     /// `chatTurnAs`; `forwarded`: the message is someone else's words the
     /// owner forwarded (outside text: the turn is marked, none of it is
     /// the owner's own). `said_private`: its conversation was private
     /// when the message came, so its turn is, whatever the switch says now.
-    fn chatTurnWith(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8, forwarded: bool, said_private: bool, from_job: bool) void {
+    /// `editor`: an editor's prompt, whose stop flag the turn takes.
+    fn chatTurnWith(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8, forwarded: bool, said_private: bool, from_job: bool, editor: ?*acpserve.Wait) void {
+        if (editor) |w| w.started.store(true, .release);
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         // the definition as it is now: a change saved later applies to the next message
@@ -7266,13 +7281,14 @@ pub const Core = struct {
         };
         defer c.releaseContext(x);
         if (x.reset.swap(false, .acq_rel)) c.freshContext(x);
-        var flag: std.atomic.Value(bool) = .init(false);
-        c.register(&flag, def.name);
-        defer c.unregister(&flag);
+        var own_flag: std.atomic.Value(bool) = .init(false);
+        const flag = if (editor) |w| &w.stop else &own_flag;
+        c.register(flag, def.name);
+        defer c.unregister(flag);
         // the owner's place: counted toward its definition's, never waited for
         c.helper_pool.takeAlways(c.io, def.name);
         defer c.helper_pool.give(c.io, def.name);
-        var ask: ChatAsk = .{ .core = c, .flag = &flag, .conv = conv };
+        var ask: ChatAsk = .{ .core = c, .flag = flag, .conv = conv };
         // its model: [model] model on the chat's client, or the one it
         // names on a client of that model's provider
         var def_client: ?model.Client = null;
@@ -7289,7 +7305,7 @@ pub const Core = struct {
             return;
         } else &c.chat_client;
         defer if (def_client == null) c.giveClient(usual, &own_client);
-        var run = c.runIn(if (def_client) |*dc| dc else usual, "chat", .{ .agent = def.name }, conv, &flag);
+        var run = c.runIn(if (def_client) |*dc| dc else usual, "chat", .{ .agent = def.name }, conv, flag);
         run.private = run.private or said_private;
         run.useDefinition(def);
         run.holds_place = true;
@@ -7321,6 +7337,11 @@ pub const Core = struct {
             run.start_marks = &.{"forwarded"};
         } else if (from_job) {
             run.start_marks = &.{"job"};
+        }
+        // the editor's files are outside text; its updates hear of each call
+        if (editor) |w| {
+            if (w.marks.len > 0) run.start_marks = w.marks;
+            run.calls = w.watch();
         }
         const res = agent.turn(&run, &x.conv, text) catch |e| {
             var buf: [128]u8 = undefined;
@@ -7468,7 +7489,7 @@ pub const Core = struct {
     /// opened goes to main with its name in front; the owner is told why,
     /// once.
     fn ensureTopic(c: *Core, a: std.mem.Allocator, name: []const u8) void {
-        if (conversations.isFixed(name)) return;
+        if (conversations.isFixed(name) or c.acpHas(name)) return;
         const ch = c.chan orelse return;
         // the terminal: printed with the name
         const open_fn = ch.open_topic orelse return;
@@ -7964,10 +7985,13 @@ pub const Core = struct {
     /// What the per-turn context block says of the conversations: this
     /// one and where it is, and the others the agent can post to.
     fn contextNote(c: *Core, a: std.mem.Allocator, conv: []const u8) ![]const u8 {
+        const editor = c.acpHas(conv);
         c.convs.mutex.lockUncancelable(c.io);
         defer c.convs.mutex.unlock(c.io);
         var out: std.ArrayList(u8) = .empty;
-        if (c.convs.find(conv)) |e| {
+        if (editor) {
+            try out.print(a, "Conversation: {s} (a session of the owner's code editor, over ACP).", .{conv});
+        } else if (c.convs.find(conv)) |e| {
             try out.print(a, "Conversation: {s} ({s}).", .{ conv, e.where() });
             // the owner's or setup's words on what the topic is about
             if (e.focus.len > 0) try out.print(a, " You're in the {s} topic: {s}{s}", .{ if (e.title.len > 0) e.title else e.name, e.focus, if (std.mem.endsWith(u8, e.focus, ".")) "" else "." });
@@ -7997,6 +8021,8 @@ pub const Core = struct {
     /// Whether only the owner reads conversation `conv` (main before an
     /// owner is paired, and the terminal, too).
     fn ownConversation(c: *Core, conv: []const u8) bool {
+        // an editor's session: the owner's own (acpserve.zig)
+        if (c.acpHas(conv)) return true;
         c.convs.mutex.lockUncancelable(c.io);
         defer c.convs.mutex.unlock(c.io);
         if (c.convs.find(conv)) |e| return e.audience == .own;
@@ -8006,6 +8032,77 @@ pub const Core = struct {
     fn noticeSay(ctx: *anyopaque, text: []const u8) void {
         const c: *Core = @ptrCast(@alignCast(ctx));
         c.say(text);
+    }
+
+    // ---- the owner's editor, over ACP (acpserve.zig) ----
+
+    /// Whether `conv` is an editor's session now.
+    fn acpHas(c: *Core, conv: []const u8) bool {
+        const h = c.acp_hub orelse return false;
+        return h.has(conv);
+    }
+
+    /// How acpserve.zig reaches harness.
+    pub fn acpBackend(c: *Core) acpserve.Backend {
+        return .{ .ctx = c, .prompt = acpPrompt, .drop = acpDrop, .answer = acpAnswer, .mask = acpMask, .note = acpNote, .ended = acpEnded };
+    }
+
+    /// The owner's prompt in session `conv`: queued as their message there
+    /// is, for the definition that answers there.
+    fn acpPrompt(ctx: *anyopaque, conv: []const u8, text: []const u8, note: []const u8, w: *acpserve.Wait) anyerror!void {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        var buf: [agents_name_max]u8 = undefined;
+        // the prompt's reference is the queue's from here, kept or ended
+        var made = false;
+        errdefer if (!made) w.finish();
+        const conv_owned = try c.gpa.dupe(u8, conv);
+        errdefer if (!made) c.gpa.free(conv_owned);
+        const agent_owned = try c.gpa.dupe(u8, c.convAgent(&buf, conv));
+        errdefer if (!made) c.gpa.free(agent_owned);
+        const text_owned = try c.gpa.dupe(u8, text);
+        errdefer if (!made) c.gpa.free(text_owned);
+        const note_owned = try c.gpa.dupe(u8, note);
+        const item: Queued = .{ .conv = conv_owned, .agent = agent_owned, .text = text_owned, .note = note_owned, .acp = w, .private = c.convPrivate(conv) };
+        made = true;
+        c.touch(conv);
+        const behind = c.enqueue(item) catch |e| {
+            item.deinit(c.gpa);
+            return e;
+        };
+        if (behind) c.sayIn(conv, "Queued behind another turn.");
+    }
+
+    /// Takes the prompt `w` off the queue when its turn has not started.
+    fn acpDrop(ctx: *anyopaque, w: *acpserve.Wait) void {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        const item = blk: {
+            c.queue_mutex.lockUncancelable(c.io);
+            defer c.queue_mutex.unlock(c.io);
+            for (c.queue.items, 0..) |q, i| if (q.acp == w) break :blk c.queue.orderedRemove(i);
+            return;
+        };
+        item.deinit(c.gpa);
+    }
+
+    fn acpAnswer(ctx: *anyopaque, item: u64, key: []const u8) bool {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        return c.answerItem(item, key, null, .acp) == .taken;
+    }
+
+    fn acpMask(ctx: *anyopaque, a: std.mem.Allocator, text: []const u8) []const u8 {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        return c.masks.scrubAlloc(a, text) catch "(not shown)";
+    }
+
+    fn acpNote(ctx: *anyopaque, event: []const u8, conv: []const u8) void {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        c.log.write(.chat, false, .{ .event = event, .conversation = conv }) catch {};
+    }
+
+    /// A session is over: its conversation's context goes, file and all.
+    fn acpEnded(ctx: *anyopaque, conv: []const u8) void {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        c.resetContext(conv);
     }
 
     // ---- stop ----
