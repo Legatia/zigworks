@@ -10,7 +10,7 @@
 //!   refused and logged.
 //! - `Api`: the Graph API's `POST /{version}/{phone-number-id}/messages`:
 //!   text (split at 4,096), reply buttons (at most 3, titles at most 20
-//!   characters) and, past three choices, a list (at most 10 rows).
+//!   characters) and, past three choices, lists (at most 10 rows each).
 //! - `Bridge`: the glue with the core. One conversation per number of the
 //!   owner's (`whatsappChat`), the same gate, log and queue as Telegram; a
 //!   member's number goes the way a member's Telegram account does. Posts
@@ -83,7 +83,7 @@ pub const Fit = struct {
 /// Up to three as reply buttons. An approval offering all of Allow once,
 /// Allow 24 h, Always and Deny drops Always (a rule for good is made on
 /// the desk or in Telegram, where its line is shown); any other four or
-/// more go as a list of at most 10 (the first nine and the last).
+/// more go as lists, all of them (`sendButtons` sends ten a message).
 pub fn fit(a: std.mem.Allocator, bs: []const [2][]const u8) !Fit {
     if (bs.len <= max_buttons) return .{ .list = false, .items = bs };
     var approval = bs.len == 4;
@@ -98,11 +98,7 @@ pub fn fit(a: std.mem.Allocator, bs: []const [2][]const u8) !Fit {
         for (bs) |b| if (!std.mem.endsWith(u8, b[1], ":always")) try out.append(a, b);
         if (out.items.len == max_buttons) return .{ .list = false, .items = out.items };
     }
-    if (bs.len <= max_rows) return .{ .list = true, .items = bs };
-    const out = try a.alloc([2][]const u8, max_rows);
-    @memcpy(out[0 .. max_rows - 1], bs[0 .. max_rows - 1]);
-    out[max_rows - 1] = bs[bs.len - 1];
-    return .{ .list = true, .items = out };
+    return .{ .list = true, .items = bs };
 }
 
 /// The labels cut to `max` characters; when two come out the same (WhatsApp
@@ -863,7 +859,11 @@ pub const Bridge = struct {
 
     /// A question to number `n`: what doesn't fit the interactive
     /// message's body in plain messages first, then the body with its
-    /// buttons (or list); the last message's id, null when it didn't go.
+    /// buttons, or with a list of its first ten choices and the rest in
+    /// lists of ten after it. The id of the message with the body (a press
+    /// that checks its message counts there; questions with more than ten
+    /// choices are /inbox's Show buttons, which don't); null when it
+    /// didn't go.
     pub fn sendButtons(b: *Bridge, n: u64, text_in: []const u8, bs: []const [2][]const u8) ?i64 {
         if (!b.windowOpen(n)) {
             _ = b.notSent(error.OutsideWindow) catch {};
@@ -881,11 +881,25 @@ pub const Bridge = struct {
                 return null;
             };
         };
-        const id = (if (f.list) b.api.list(a, n, parts.tail, f.items) else b.api.buttons(a, n, parts.tail, f.items)) catch |e| {
-            _ = b.notSent(e) catch {};
-            return null;
-        };
-        return msgId(id);
+        if (!f.list) {
+            const id = b.api.buttons(a, n, parts.tail, f.items) catch |e| {
+                _ = b.notSent(e) catch {};
+                return null;
+            };
+            return msgId(id);
+        }
+        var first: ?i64 = null;
+        var i: usize = 0;
+        while (i < f.items.len) : (i += max_rows) {
+            const end = @min(i + max_rows, f.items.len);
+            const body = if (i == 0) parts.tail else std.fmt.allocPrint(a, "More choices ({d} to {d} of {d})", .{ i + 1, end, f.items.len }) catch return first;
+            const id = b.api.list(a, n, body, f.items[i..end]) catch |e| {
+                _ = b.notSent(e) catch {};
+                return first;
+            };
+            if (first == null) first = msgId(id);
+        }
+        return first;
     }
 
     /// Logs why a message didn't go, and returns it.
@@ -1198,15 +1212,17 @@ test "whatsapp_questions_fit_three_buttons_or_a_list" {
     const three = try fit(a, &.{ .{ "Allow once", "i4-0123456789abcdef:once" }, .{ "Always", "i4-0123456789abcdef:always" }, .{ "Deny", "i4-0123456789abcdef:deny" } });
     try t.expectEqual(3, three.items.len);
     try t.expectEqualStrings("Always", three.items[1][0]);
-    // a question with five choices: a list; twelve: the first nine and the last
+    // a question with five choices: a list; twelve: all of them (sent as
+    // lists of at most ten)
     var many: [12][2][]const u8 = undefined;
     for (&many, 0..) |*m, i| m.* = .{ try std.fmt.allocPrint(a, "choice {d}", .{i}), try std.fmt.allocPrint(a, "i5-0123456789abcdef:c{d}", .{i}) };
     const five = try fit(a, many[0..5]);
     try t.expect(five.list);
     try t.expectEqual(5, five.items.len);
     const twelve = try fit(a, &many);
-    try t.expectEqual(10, twelve.items.len);
-    try t.expectEqualStrings("choice 11", twelve.items[9][0]);
+    try t.expect(twelve.list);
+    try t.expectEqual(12, twelve.items.len);
+    try t.expectEqualStrings("choice 11", twelve.items[11][0]);
     // titles: at most 20 characters, apart when cut the same
     const ts = try titles(a, &.{ .{ "Kraków, the old town square", "a" }, .{ "Kraków, the old town hall", "b" } }, max_title);
     try t.expectEqualStrings("1. Kraków, the old t", ts[0]);
@@ -1587,4 +1603,27 @@ test "whatsapp_a_progress_delete_and_typing_reach_telegram_and_never_whatsapp" {
     ch.typing.?(ch.ctx, wa);
     try t.expectEqual(@as(u32, 1), inner.removed);
     try t.expectEqual(@as(u32, 1), inner.typed);
+}
+
+test "whatsapp_a_question_with_more_than_ten_choices_sends_them_all" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    f.bridge.noteWindow(owner_a, 0);
+    var many: [12][2][]const u8 = undefined;
+    for (&many, 0..) |*m, i| m.* = .{ try std.fmt.allocPrint(f.a, "Show {d}", .{i + 1}), try std.fmt.allocPrint(f.a, "s{d}", .{i + 1}) };
+    try t.expect(f.bridge.sendButtons(owner_a, "Waiting for you, oldest first:", &many) != null);
+    const ls = try f.lines(owner_a, "\"type\":\"list\"");
+    try t.expect(ls.len >= 2);
+    var rows: usize = 0;
+    for (ls) |l| {
+        const v = jv.parse(f.a, l).?;
+        const sections = jv.arr(jv.at(v, &.{ "body", "interactive", "action", "sections" })).?;
+        var in_message: usize = 0;
+        for (sections) |s| in_message += jv.arr(jv.get(s, "rows")).?.len;
+        try t.expect(in_message <= max_rows);
+        rows += in_message;
+    }
+    try t.expectEqual(12, rows);
+    for (1..13) |i| try t.expect(std.mem.indexOf(u8, try outbox(&f.e), try std.fmt.allocPrint(f.a, "\"id\":\"s{d}\"", .{i})) != null);
 }

@@ -69,7 +69,9 @@ not at `/reload`.
   or Always where the gate offers them. WhatsApp allows three buttons, so
   when the gate offers all four, Always is left out (make such a rule on
   the desk or in Telegram, where its line is shown). A question with more
-  than three choices comes as a list (at most ten). A press counts only
+  than three choices comes as a list; WhatsApp allows ten rows a list, so
+  past ten the others follow in more lists (`/inbox`'s Show buttons, up to
+  twenty). A press counts only
   from one of your numbers, under the message of its own question; any
   other press does nothing, or is said to be out of date.
 - **Replies** are split at WhatsApp's 4,096 characters. A question's text
