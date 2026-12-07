@@ -338,8 +338,9 @@ pub fn alwaysLine(arena: std.mem.Allocator, tool: Tool, subject: []const u8, env
 
 /// Whether "Always" may be offered for a call the gate asks: never to an
 /// outside agent on the proxy (`client:NAME`), for the owner's mail, for a
-/// page read once the run has read outside text or text the owner did not
-/// type (the page chose the host), for a file written under a name
+/// page read or a file outside the workspace once the run has read outside
+/// text or text the owner did not type (that text chose the host or the
+/// folder), for a file written under a name
 /// starting with "." (`.git/hooks`, `.npmrc`), nor for an MCP tool that
 /// neither mcp.ini's `reads =` nor its server marks as a read (it may post
 /// or send).
@@ -348,7 +349,10 @@ fn alwaysOffered(tool: Tool, subject: []const u8, ctx: Ctx) bool {
     return switch (tool) {
         .mcp => !mail_mod.isMailCall(subject) and (ctx.mcp_read or ctx.mcp_read_only),
         .fetch, .browse => !(ctx.outside or ctx.unmarked),
-        .write_file => !dotPart(subject),
+        // a file outside the workspace (its absolute path) after such text:
+        // the text chose the folder
+        .read_file => !((ctx.outside or ctx.unmarked) and std.fs.path.isAbsolute(subject)),
+        .write_file => !dotPart(subject) and !((ctx.outside or ctx.unmarked) and std.fs.path.isAbsolute(subject)),
         else => true,
     };
 }
@@ -2007,6 +2011,25 @@ test "text_the_owner_did_not_type_asks_what_would_outlast_the_run" {
     try t.expectEqual(.allow, f.act(.recall, "tea", .{ .unmarked = true }));
     // a member's run keeps nothing in memory after it
     try t.expectEqual(.deny, f.act(.remember, "x", .{ .unmarked = true, .who = .{ .by = "member:ola" } }));
+}
+
+test "always_is_not_offered_for_a_file_outside_the_workspace_after_text_the_owner_did_not_type" {
+    var f: Fixture = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const outside = if (builtin.os.tag == .windows) "C:\\Users\\x\\Downloads\\mail.txt" else "/Users/x/Downloads/mail.txt";
+    // nothing read first: offered, naming the folder
+    const d = f.gate.decide(a, .read_file, outside, 1000, .{});
+    try t.expectEqual(.ask, d.action);
+    try t.expect(d.always != null);
+    // after outside text or a file, an output, a list: not offered
+    try t.expectEqual(null, f.gate.decide(a, .read_file, outside, 1000, .{ .outside = true }).always);
+    try t.expectEqual(null, f.gate.decide(a, .read_file, outside, 1000, .{ .unmarked = true }).always);
+    // in the workspace it is offered as before
+    try t.expect(alwaysOffered(.read_file, "notes/a.txt", .{ .unmarked = true }));
+    try t.expect(!alwaysOffered(.read_file, outside, .{ .unmarked = true }));
+    try t.expect(!alwaysOffered(.write_file, outside, .{ .outside = true }));
 }
 
 test "a_workflow_start_after_outside_text_offers_no_day" {
