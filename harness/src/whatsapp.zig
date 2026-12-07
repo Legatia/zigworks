@@ -158,6 +158,8 @@ pub const Api = struct {
     /// "/v27.0/ID/messages".
     path: []u8,
     token: []const u8,
+    /// Set: a call going ends soon, and none starts (harness stops).
+    stop: ?*const std.atomic.Value(bool) = null,
     mutex: Io.Mutex = .init,
     /// The last refusal's code (Meta's `error.code`), for the log.
     last_code: i64 = 0,
@@ -184,7 +186,8 @@ pub const Api = struct {
         const body = try std.fmt.allocPrint(a, "{{\"messaging_product\":\"whatsapp\",\"recipient_type\":\"individual\",\"to\":\"{d}\",{s}}}", .{ to, kind_json });
         p.mutex.lockUncancelable(p.io);
         defer p.mutex.unlock(p.io);
-        var resp = try p.http.send(.{ .path = p.path, .body = body, .key = p.token, .resend = false, .limits = .{ .idle_ms = 30_000, .total_ms = 60_000 } });
+        if (p.stop) |f| if (f.load(.acquire)) return error.Stopping;
+        var resp = try p.http.send(.{ .path = p.path, .body = body, .key = p.token, .resend = false, .limits = .{ .idle_ms = 30_000, .total_ms = 60_000, .stop = p.stop } });
         defer resp.deinit();
         const got = try resp.readAll(a, 1 << 20);
         const v = jv.parse(a, got) orelse return error.BadReply;
@@ -353,7 +356,7 @@ pub const HookOptions = struct {
     max_connections: u32 = 16,
 };
 
-const Refusal = enum { route, signature, verify, size, post };
+const Refusal = enum { route, signature, verify, size, post, stopping };
 
 pub const Hook = struct {
     gpa: std.mem.Allocator,
@@ -382,8 +385,8 @@ pub const Hook = struct {
     mutex: Io.Mutex = .init,
     /// When a refusal of each kind was last logged (one line a minute a
     /// kind), and how many came since.
-    last_refusal_ms: [5]i64 = @splat(-std.math.maxInt(i32)),
-    refused_since: [5]u32 = @splat(0),
+    last_refusal_ms: [6]i64 = @splat(-std.math.maxInt(i32)),
+    refused_since: [6]u32 = @splat(0),
 
     pub fn start(gpa: std.mem.Allocator, io: Io, o: HookOptions) !*Hook {
         var ip = config.parseListen(o.listen) orelse return error.BadAddress;
@@ -429,16 +432,17 @@ pub const Hook = struct {
         return h.addr_buf[0..h.addr_len];
     }
 
-    /// Stops listening and waits for the posts going to end.
+    /// Stops listening and waits for every post going to end, however
+    /// long: a post's thread reads its socket only while it isn't stopping,
+    /// and the sink's sends end soon once it is (Bridge.stopHook), so
+    /// nothing is left that touches the hook or the sink after this.
     pub fn stop(h: *Hook) void {
         h.stopping.store(true, .release);
         if (sock.connect(h.io, h.wake_host[0..h.wake_len], h.port, 1000)) |c| sock.closeHandle(c) else |_| {}
         if (h.thread) |th| th.join();
-        var waited: u32 = 0;
-        while (h.active.load(.acquire) > 0 and waited < 60_000) : (waited += 5) h.io.sleep(.fromMilliseconds(5), .awake) catch {};
+        while (h.active.load(.acquire) > 0) h.io.sleep(.fromMilliseconds(5), .awake) catch {};
         h.listener.close();
         if (h.log) |l| l.write(.chat, false, .{ .event = "whatsapp webhook stopped" }) catch {};
-        if (h.active.load(.acquire) > 0) return;
         std.crypto.secureZero(u8, h.secret);
         h.gpa.free(h.secret);
         h.gpa.destroy(h);
@@ -530,6 +534,8 @@ pub const Hook = struct {
         std.crypto.auth.hmac.sha2.HmacSha256.create(&want, body, h.secret);
         if (!signed or !std.crypto.timing_safe.eql([32]u8, want, sig)) return h.refuse(req, .signature, .unauthorized);
         const got = parse(a, body, h.phone_buf[0..h.phone_len]) catch return h.refuse(req, .post, .bad_request);
+        // stopping: Meta sends it again later (and it is taken then)
+        if (h.stopping.load(.acquire)) return h.refuse(req, .stopping, .service_unavailable);
         // Meta is answered first: it sends again what isn't answered soon
         const keep = try respond(req, .ok, "ok", "text/plain");
         for (got.failed) |f| if (h.log) |l| l.write(.chat, false, .{ .event = "whatsapp not delivered", .code = f.code }) catch {};
@@ -642,6 +648,8 @@ pub const Bridge = struct {
     seen_mutex: Io.Mutex = .init,
     state_path: []u8,
     seen_path: []u8,
+    /// Set when harness stops: no send starts, one going ends soon.
+    stopping: std.atomic.Value(bool) = .init(false),
 
     const Window = struct { number: u64, at: i64 };
     const Seen = struct { id: i64, at: i64 };
@@ -670,6 +678,7 @@ pub const Bridge = struct {
             .state_path = try std.fs.path.join(gpa, &.{ c.paths.state, "whatsapp" }),
             .seen_path = try std.fs.path.join(gpa, &.{ c.paths.state, "whatsapp-seen" }),
         };
+        b.api.stop = &b.stopping;
         b.load();
         b.loadSeen();
         b.retire();
@@ -677,7 +686,10 @@ pub const Bridge = struct {
     }
 
     /// Stops the webhook (before the core closes: it talks to the core).
+    /// From now on no message goes to WhatsApp and one going ends soon, so
+    /// the webhook's posts end and the core's threads don't wait on Meta.
     pub fn stopHook(b: *Bridge) void {
+        b.stopping.store(true, .release);
         if (b.hook) |h| h.stop();
         b.hook = null;
     }
@@ -944,6 +956,7 @@ pub const Bridge = struct {
     /// `text` to number `n` in messages of at most 4,096 bytes; nothing
     /// past its window (error.OutsideWindow).
     pub fn sendText(b: *Bridge, n: u64, text: []const u8) !Sent {
+        if (b.stopping.load(.acquire)) return b.notSent(error.Stopping);
         if (!b.windowOpen(n)) return b.notSent(error.OutsideWindow);
         var arena: std.heap.ArenaAllocator = .init(b.gpa);
         defer arena.deinit();
@@ -965,6 +978,10 @@ pub const Bridge = struct {
     /// choices are /inbox's Show buttons, which don't); null when it
     /// didn't go.
     pub fn sendButtons(b: *Bridge, n: u64, text_in: []const u8, bs: []const [2][]const u8) ?i64 {
+        if (b.stopping.load(.acquire)) {
+            _ = b.notSent(error.Stopping) catch {};
+            return null;
+        }
         if (!b.windowOpen(n)) {
             _ = b.notSent(error.OutsideWindow) catch {};
             return null;
@@ -1818,6 +1835,38 @@ test "whatsapp_a_number_moved_between_owner_and_members_keeps_no_old_conversatio
     const e = f.core.convs.find("whatsapp-0102") orelse return error.TestUnexpectedResult;
     try t.expectEqual(conversations.Audience.own, e.audience);
     try t.expectEqual(chatOf(owner_b), e.chat);
+}
+
+test "whatsapp_a_send_ends_soon_once_the_bridge_stops" {
+    // a Graph API that takes the request and never answers
+    var ip = config.parseListen("127.0.0.1:0").?;
+    const silent = try sock.Listener.openOn(ip);
+    defer silent.close();
+    switch (ip) {
+        .ip4 => |*x| x.port = silent.port,
+        .ip6 => |*x| x.port = silent.port,
+    }
+    var f: Fix = undefined;
+    var ub: [64]u8 = undefined;
+    try f.initWith("", .{ .api = try std.fmt.bufPrint(&ub, "http://127.0.0.1:{d}/graph", .{silent.port}) });
+    defer f.deinit();
+    f.bridge.noteWindow(owner_a, 0);
+    const Send = struct {
+        fn run(b: *Bridge, done: *std.atomic.Value(bool)) void {
+            _ = b.sendText(owner_a, "a reply at shutdown") catch {};
+            done.store(true, .release);
+        }
+    };
+    var done: std.atomic.Value(bool) = .init(false);
+    const th = try std.Thread.spawn(.{}, Send.run, .{ f.bridge, &done });
+    t.io.sleep(.fromMilliseconds(300), .awake) catch {};
+    try t.expect(!done.load(.acquire));
+    const t0 = Io.Clock.awake.now(t.io).toMilliseconds();
+    f.bridge.stopHook();
+    var waited: u32 = 0;
+    while (!done.load(.acquire) and waited < 20_000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    th.join();
+    try t.expect(Io.Clock.awake.now(t.io).toMilliseconds() - t0 < 5000);
 }
 
 test "whatsapp_a_question_with_more_than_ten_choices_sends_them_all" {
