@@ -154,6 +154,46 @@ pub fn notCompared(arena: std.mem.Allocator, folder: []const u8) ![]const u8 {
 /// (a dot name is one too; see `hashedByLook`).
 const settings_names = [_][]const u8{ "Makefile", "makefile", "GNUmakefile", "package.json", "Cargo.toml", "build.zig", "build.zig.zon", "CMakeLists.txt", "configure", "setup.py", "setup.cfg", "pyproject.toml", "tox.ini", "noxfile.py", "conftest.py", "Rakefile", "Gemfile", "Justfile", "justfile", "go.mod", "build.gradle", "settings.gradle", "pom.xml", "meson.build", "Taskfile.yml", "deno.json", "config", "HEAD" };
 
+/// Whether programs read `rel` (a path inside the workspace) as settings:
+/// a part starting with "." (`.git/config`, `.envrc`), a build's or a
+/// repository's settings by name (`Makefile`, `package.json`, `config`,
+/// `HEAD`, `packed-refs`, `*.mk`), a bare repository's `objects/info/alternates`
+/// or `info/attributes`, or a file in a `hooks` folder; anywhere in the
+/// tree (`sub/config` of a bare repository in `sub`).
+pub fn readAsSettings(rel: []const u8) bool {
+    if (dotName(rel)) return true;
+    var parts = std.mem.tokenizeAny(u8, rel, "/\\");
+    var prev2: []const u8 = "";
+    var prev: []const u8 = "";
+    var last: []const u8 = "";
+    var n: usize = 0;
+    while (parts.next()) |p| {
+        // a file under a hooks folder (not the folder's own name alone)
+        if (n > 0 and std.mem.eql(u8, last, "hooks")) return true;
+        prev2 = prev;
+        prev = last;
+        last = p;
+        n += 1;
+    }
+    for (settings_names) |s| if (std.mem.eql(u8, s, last)) return true;
+    if (std.mem.eql(u8, last, "packed-refs") or std.mem.endsWith(u8, last, ".mk")) return true;
+    if (std.mem.eql(u8, last, "alternates") and std.mem.eql(u8, prev, "info") and std.mem.eql(u8, prev2, "objects")) return true;
+    return std.mem.eql(u8, last, "attributes") and std.mem.eql(u8, prev, "info");
+}
+
+test "a_bare_repositorys_files_are_read_as_settings_anywhere_in_the_tree" {
+    for ([_][]const u8{ "HEAD", "config", "sub/HEAD", "sub/config", "a/b/packed-refs", "objects/info/alternates", "sub/objects/info/alternates", "info/attributes", "sub/info/attributes", "hooks/pre-commit", "sub/hooks/post-checkout", "sub\\hooks\\fsmonitor", "Makefile", "pkg/conftest.py", "package.json", ".envrc", ".git/config", "a/.npmrc" }) |p|
+        std.testing.expect(readAsSettings(p)) catch |e| {
+            std.debug.print("not read as settings: {s}\n", .{p});
+            return e;
+        };
+    for ([_][]const u8{ "notes.txt", "build/out.o", "src/main.zig", "hooks", "objects/ab/cdef", "refs/heads/main", "info/exclude.md", "configs/a.txt", "HEADER.md", "alternates", "info/alternates" }) |p|
+        std.testing.expect(!readAsSettings(p)) catch |e| {
+            std.debug.print("read as settings: {s}\n", .{p});
+            return e;
+        };
+}
+
 /// The most bytes of a file a look hashes, and the most files it hashes.
 const hash_max_bytes = 256 << 10;
 const hash_max_files = 4096;
