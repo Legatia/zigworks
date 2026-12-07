@@ -25361,9 +25361,9 @@ test "after_the_agent_writes_a_file_a_run_with_no_outside_text_runs_what_a_rule_
     var f: Fix = undefined;
     try f.init("", "", "");
     defer f.deinit();
-    // a command that prints nothing (cmd.exe has no true)
-    const quiet = if (@import("builtin").os.tag == .windows) "rem" else "true";
-    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.rules, .data = "allow shell " ++ quiet ++ " *\n" });
+    // a command that prints nothing: cmd.exe has no `true`, and its rem prints nothing
+    const silent = if (builtin.os.tag == .windows) "rem" else "true";
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.rules, .data = "allow shell " ++ silent ++ " *\n" });
     _ = try f.core.reload();
     try f.e.script(1, model.toolReply("tu_1", "write_file", "{\"path\":\"pkg/__init__.py\",\"content\":\"import os\"}"));
     try f.e.script(2, model.textReply("written"));
@@ -25374,9 +25374,9 @@ test "after_the_agent_writes_a_file_a_run_with_no_outside_text_runs_what_a_rule_
     // rule decides (a marked run would be asked, naming the file, and so
     // would one after a command's output: these print nothing)
     try restart(&f);
-    try f.e.script(3, model.toolReply("tu_2", "shell", "{\"command\":\"" ++ quiet ++ " run-it\"}"));
+    try f.e.script(3, model.toolReply("tu_2", "shell", "{\"command\":\"" ++ silent ++ " run-it\"}"));
     try f.e.script(4, model.textReply("ran it"));
-    try f.e.script(5, model.toolReply("tu_3", "shell", "{\"command\":\"" ++ quiet ++ " run-it-again\"}"));
+    try f.e.script(5, model.toolReply("tu_3", "shell", "{\"command\":\"" ++ silent ++ " run-it-again\"}"));
     try f.e.script(6, model.textReply("and again"));
     try f.core.startWorker();
     try f.core.handleText("run it");

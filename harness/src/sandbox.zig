@@ -79,20 +79,6 @@ pub const Request = struct {
     run_label: []const u8 = "",
     rid: u64 = 0,
     private: bool = false,
-    /// Called once, when the command is about to start and all it is given
-    /// is in place: on Windows after its ACEs are set (an ACE set on the
-    /// workspace changes every file's change time, which must not count as
-    /// the command's change). Not called when it is not run.
-    ready: ?Ready = null,
-};
-
-pub const Ready = struct {
-    ctx: *anyopaque,
-    f: *const fn (ctx: *anyopaque) void,
-
-    fn call(r: ?Ready) void {
-        if (r) |x| x.f(x.ctx);
-    }
 };
 
 /// Whether `req` needs a door: its list of hosts, or (Linux, without the
@@ -274,8 +260,6 @@ pub fn run(tenv: tools.Env, arena: std.mem.Allocator, req: Request) !tools.Outpu
         tag_buf = std.fmt.bytesToHex(rnd, .lower);
         r.tag = &tag_buf;
     }
-    // Windows: once its ACEs are set (spawnAppContainer)
-    if (!is_windows) Ready.call(r.ready);
     var child = switch (builtin.os.tag) {
         .linux => try spawnBwrap(tenv.io, arena, r, home),
         .windows => try spawnAppContainer(tenv.io, arena, r, home),
@@ -997,7 +981,6 @@ fn spawnAppContainer(io: Io, arena: std.mem.Allocator, req: Request, home: []con
     // TEMP under the one it was started with: Packages\PROFILE\AC[\Temp]
     try Io.Dir.cwd().createDirPath(io, try std.fs.path.join(arena, &.{ vars.get("LOCALAPPDATA").?, "Packages", req.profile, "AC", "Temp" }));
     try applyGrants(io, arena, req, home, sid);
-    Ready.call(req.ready);
 
     // network = on: internetClient (outside hosts; never loopback or the LAN)
     var net_sid: ?win.PSID = null;
