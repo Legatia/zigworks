@@ -1273,7 +1273,25 @@ const TgChan = struct {
     }
 
     fn channel(tc: *TgChan) core_mod.Channel {
-        return .{ .ctx = tc, .send = send, .buttons = buttons, .clear = clear, .edit = edit, .send_to = sendTo, .document = document, .open_topic = openTopic, .file = file, .rich = rich, .buttons_rich = buttonsRich, .replace = replace, .pin = pin, .topics = topics, .me = me };
+        return .{ .ctx = tc, .send = send, .buttons = buttons, .clear = clear, .edit = edit, .send_to = sendTo, .document = document, .open_topic = openTopic, .file = file, .rich = rich, .buttons_rich = buttonsRich, .replace = replace, .pin = pin, .topics = topics, .me = me, .remove = remove, .typing = typing };
+    }
+
+    /// A turn's progress message, once the turn ended.
+    fn remove(ctx: *anyopaque, place: core_mod.Place, id: i64) void {
+        const tc: *TgChan = @ptrCast(@alignCast(ctx));
+        if (place.chat == 0) return;
+        tc.mutex.lockUncancelable(tc.io);
+        defer tc.mutex.unlock(tc.io);
+        tc.send_bot.deleteMessage(place.chat, id) catch {};
+    }
+
+    /// "typing" while a model call is under way.
+    fn typing(ctx: *anyopaque, place: core_mod.Place) void {
+        const tc: *TgChan = @ptrCast(@alignCast(ctx));
+        if (place.chat == 0) return;
+        tc.mutex.lockUncancelable(tc.io);
+        defer tc.mutex.unlock(tc.io);
+        tc.send_bot.chatAction(place.chat, place.thread, "typing") catch {};
     }
 
     /// `send` with message entities (topic links, folded quotes).
@@ -4240,6 +4258,7 @@ test {
     _ = @import("telegram.zig");
     _ = @import("markdown.zig");
     _ = @import("core.zig");
+    _ = @import("progress.zig");
     _ = @import("http.zig");
     _ = @import("jv.zig");
     _ = @import("who.zig");

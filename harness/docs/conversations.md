@@ -24,6 +24,18 @@ them, up to `[limits] concurrent_runs` turns at once.
   answer as usual, and harness posts that text (logged `implicit`); a
   turn ended by a limit or an error says which. Text it wrote before
   tool calls is working text, never posted.
+- **Progress.** A turn of yours that runs longer than about 4 seconds
+  shows what it is doing, in your own conversations. In Telegram that is
+  one message, sent without a sound and changed in place as steps happen
+  (at most every 2 seconds): "Working… 3 steps: read_file notes.md ·
+  fetch example.com · shell git status". It is deleted when the turn
+  ends; the reply comes as a message of its own. While a model call is
+  under way Telegram shows "typing". The terminal prints the same first
+  line, then one short line per step; the desk gets each step in its
+  feed. A step is the tool's name and a short form of its argument (a
+  path, a command, a query, the host of an address; nothing for the
+  others), with stored secrets masked; never a tool's output.
+  Progress is information only: it asks and allows nothing.
 - **`send`** is for a note while it keeps working, or a post to another
   conversation: text up to 16 KB; up to 4 workspace files up to 20 MB
   each, as documents (a file holding a stored secret is refused, one with

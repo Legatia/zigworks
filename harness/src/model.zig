@@ -603,7 +603,8 @@ pub const Client = struct {
 
     /// What a call's waits end on.
     pub const Limits = struct {
-        /// Set: no retry and no wait after it is true.
+        /// Set: no retry and no wait after it is true, and a request under
+        /// way is closed within about 0.1 s (error.Stopped).
         stop: ?*const std.atomic.Value(bool) = null,
         /// Unix seconds by which the call must be over; 0: none.
         deadline_s: i64 = 0,
@@ -638,17 +639,22 @@ pub const Client = struct {
             const ms = c.callLimit(lim) orelse return error.TimeUp;
             // shorter than a call may take: the turn's deadline set it
             const by_deadline = lim.deadline_s > 0 and ms < c.call_ms;
-            const r = c.post(arena, body, ms) catch |e| switch (e) {
-                // nothing reached the server: again, after a wait
-                error.ConnectFailed => {
-                    if (tries >= c.retries) return e;
-                    try c.pause(c.backoff(tries, null), lim, e);
-                    continue;
-                },
-                error.Timeout => return if (by_deadline) error.TimeUp else e,
-                // cut off after it was sent: the model may have answered
-                // it, and sent again it may be billed twice
-                else => return e,
+            const r = c.post(arena, body, ms, lim.stop) catch |e| {
+                // /stop while it was under way: its request was closed
+                // (within about 0.1 s) and its answer is never read
+                if (stopped(lim)) return error.Stopped;
+                switch (e) {
+                    // nothing reached the server: again, after a wait
+                    error.ConnectFailed => {
+                        if (tries >= c.retries) return e;
+                        try c.pause(c.backoff(tries, null), lim, e);
+                        continue;
+                    },
+                    error.Timeout => return if (by_deadline) error.TimeUp else e,
+                    // cut off after it was sent: the model may have answered
+                    // it, and sent again it may be billed twice
+                    else => return e,
+                }
             };
             c.last_status = r.status;
             switch (r.status) {
@@ -731,7 +737,8 @@ pub const Client = struct {
 
     const Raw = struct { status: u16, body: []u8, retry_after_s: ?u32 };
 
-    fn post(c: *Client, arena: std.mem.Allocator, body: []const u8, total_ms: u32) http.Error!Raw {
+    /// Ends soon after `stop` is set (an error; the caller sees the flag).
+    fn post(c: *Client, arena: std.mem.Allocator, body: []const u8, total_ms: u32, stop: ?*const std.atomic.Value(bool)) http.Error!Raw {
         // the key as its provider takes it, the format's version, then the
         // provider's own headers
         var hs: [max_headers + 2]Header = undefined;
@@ -753,7 +760,7 @@ pub const Client = struct {
             .body = body,
             .key = if (c.auth == .bearer) c.key else null,
             .headers = hs[0..n],
-            .limits = .{ .idle_ms = @min(300_000, total_ms), .total_ms = total_ms },
+            .limits = .{ .idle_ms = @min(300_000, total_ms), .total_ms = total_ms, .stop = stop },
         });
         defer resp.deinit();
         const got = try resp.readAll(arena, 32 << 20);
@@ -1512,6 +1519,31 @@ test "a_call_ends_by_the_turn_deadline" {
 fn stopSoon(flag: *std.atomic.Value(bool)) void {
     t.io.sleep(.fromMilliseconds(300), .awake) catch {};
     flag.store(true, .release);
+}
+
+test "stop_cuts_off_a_model_call_under_way" {
+    var e: TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    // the model takes 8 s; /stop comes after 0.3 s
+    try e.script(1, comptime "{\"delay_ms\":8000," ++ toolReply("tu_1", "shell", "{\"command\":\"echo late\"}")[1..]);
+    try e.script(2, textReply("the next call"));
+    var c = try e.client();
+    defer c.deinit();
+    const a = e.arena.allocator();
+    var stop: std.atomic.Value(bool) = .init(false);
+    const th = try std.Thread.spawn(.{}, stopSoon, .{&stop});
+    const start = Io.Clock.awake.now(t.io);
+    const got = c.sendParts(a, "", "", hi, &.{}, .{ .stop = &stop });
+    th.join();
+    try t.expectError(error.Stopped, got);
+    // closed within about a second of the stop, never sent again
+    try t.expect(sinceMs(start) < 1300);
+    try t.expectEqual(1, e.server.modelRequests());
+    // the client is usable again: the next call opens a new connection
+    stop.store(false, .release);
+    const next = try c.sendParts(a, "", "", hi, &.{}, .{ .stop = &stop });
+    try t.expectEqualStrings("the next call", try next.text(a));
 }
 
 test "stop_and_the_deadline_end_the_wait_after_a_429" {

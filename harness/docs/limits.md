@@ -7,10 +7,15 @@
   instance is the fix, and is planned for the hosted version.
 - **The log is tamper-evident, not tamper-proof.** Someone who can write
   the file can rewrite the whole chain.
-- **No streaming.** Answers arrive whole. A model call already under way
-  when you send `/stop` is not cut off, but its answer is dropped and
-  nothing it asked for runs. `/stop` waits up to 3 seconds for things to
-  end, then answers and says a model call is still ending. A stopped brief
+- **No streaming.** Answers arrive whole: the reply is posted through the
+  gate once the model is done, and text streamed into the chat before
+  that would reach it before the gate decides on it. While a turn runs
+  longer than about 4 seconds you see what it does instead (Progress, in
+  [Conversations](conversations.md)). `/stop` cuts off a model call under
+  way: its request is closed within about a second, its answer is never
+  read and nothing it asked for runs; a shell command under way is killed
+  with what it started. `/stop` waits up to 3 seconds for things to end,
+  then answers and says when something is still ending. A stopped brief
   or task waits for its next scheduled time. A model call ends by the
   turn's time limit; one that timed out is not sent again. A request the
   API refuses as invalid drops that turn, and you are told.

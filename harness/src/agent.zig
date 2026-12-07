@@ -37,6 +37,7 @@ const documents_mod = @import("documents.zig");
 const aloud = @import("aloud.zig");
 const url_mod = @import("url.zig");
 const topics_mod = @import("topics.zig");
+const progress = @import("progress.zig");
 const Io = std.Io;
 
 /// What came of asking the owner. `once`, `day`, `always`, `deny`: an
@@ -1019,6 +1020,10 @@ pub const Run = struct {
     live: ?Live = null,
     /// The top-level run's id there (its helpers report under it); 0: none.
     live_id: u64 = 0,
+    /// Where a top-level run tells what it is doing while it runs (its
+    /// model calls, each tool call as a short masked line); null: nowhere.
+    /// Information only.
+    progress: ?progress.Hook = null,
 
     fn now(r: *const Run) i64 {
         return util.nowSeconds(r.io);
@@ -2543,7 +2548,10 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
                 continue;
             }
         }
-        var reply = r.client.sendParts(a, system.stable, "", msgs, defs, .{ .stop = r.env.stop, .deadline_s = deadline }) catch |e| {
+        progressSay(r, .model_start);
+        const sent = r.client.sendParts(a, system.stable, "", msgs, defs, .{ .stop = r.env.stop, .deadline_s = deadline });
+        progressSay(r, .model_end);
+        var reply = sent catch |e| {
             if (e == error.Stopped) {
                 result.stopped = true;
                 result.ended_by = try r.gpa.dupe(u8, "Stopped.");
@@ -2639,6 +2647,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
         for (reply.blocks, 0..) |b, bi| {
             if (b != .tool_use) continue;
             const u = b.tool_use;
+            if (!cut and !ended) progressStep(r, a, u.name, u.input_json);
             if (early) |e| if (e[bi]) |out| {
                 calls_made += 1;
                 try results.append(a, try resultBlock(r, a, tn, results.items, u.id, out));
@@ -2695,6 +2704,22 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
         try r.logRun(.turn, false, .{ .event = "context not saved", .why = @errorName(e) });
     try r.logRun(.turn, r.isPrivate(), .{ .answer = result.text, .steps = result.steps, .ended_by = result.ended_by, .dropped_turns = dropped });
     return result;
+}
+
+/// Tells the turn's progress (progress.zig) of a model call: top-level
+/// runs only (a helper's copy of the run says nothing).
+fn progressSay(r: *const Run, ev: progress.Event) void {
+    if (r.helper) return;
+    if (r.progress) |p| p.say(ev);
+}
+
+/// Tells the turn's progress of a tool call about to run: its name and a
+/// short argument, the secrets known now masked.
+fn progressStep(r: *Run, a: std.mem.Allocator, name: []const u8, input_json: []const u8) void {
+    if (r.helper) return;
+    const p = r.progress orelse return;
+    const secrets = if (r.masks) |m| m.snapshot(a) catch r.env.secrets else r.env.secrets;
+    p.say(.{ .step = progress.stepLine(a, name, input_json, secrets) catch return });
 }
 
 /// The turn's instructions: made once a turn, and again only when the

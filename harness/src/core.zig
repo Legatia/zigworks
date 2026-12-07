@@ -95,6 +95,7 @@ const persona_mod = @import("persona.zig");
 const topics_mod = @import("topics.zig");
 const card_mod = @import("card.zig");
 const work_mod = @import("work.zig");
+const progress = @import("progress.zig");
 const Io = std.Io;
 
 pub const Paths = struct {
@@ -320,6 +321,12 @@ pub const Channel = struct {
     topics: ?*const fn (ctx: *anyopaque, on: bool) anyerror!void = null,
     /// Whether topics in private chats are on for the bot now (getMe).
     me: ?*const fn (ctx: *anyopaque) anyerror!bool = null,
+    /// Deletes message `id` (a turn's progress, progress.zig); null
+    /// where messages can't be taken back.
+    remove: ?*const fn (ctx: *anyopaque, place: Place, id: i64) void = null,
+    /// Shows "typing" in the place for a few seconds (a model call under
+    /// way); null where there is no such thing.
+    typing: ?*const fn (ctx: *anyopaque, place: Place) void = null,
 };
 
 /// A Telegram message, with where it came from.
@@ -1161,6 +1168,10 @@ pub const Core = struct {
     fixed_now: ?i64 = null,
     /// How long /stop waits for runs to end before answering.
     stop_wait_ms: u32 = 3_000,
+    /// What the owner sees while a chat turn runs (progress.zig): off in
+    /// the tests unless one turns it on.
+    progress_on: bool = !builtin.is_test,
+    progress_timing: progress.Timing = .{},
     /// The most any MCP server has to start (tests); 0: each its own
     /// `start_seconds`.
     mcp_start_ms: u32 = 0,
@@ -1487,6 +1498,8 @@ pub const Core = struct {
         c.last_status_s = 0;
         c.fixed_now = null;
         c.stop_wait_ms = 3_000;
+        c.progress_on = !builtin.is_test;
+        c.progress_timing = .{};
         c.mcp_start_ms = 0;
         c.path_var = "/usr/local/bin:/usr/bin:/bin";
         c.home_var = "";
@@ -7322,6 +7335,12 @@ pub const Core = struct {
         } else if (from_job) {
             run.start_marks = &.{"job"};
         }
+        // what it does while it runs, for the owner (information only)
+        var prog_chat: progress.Chat = .{ .gpa = c.gpa };
+        var prog: progress.Turn = undefined;
+        const shows = c.progressFor(arena.allocator(), conv, &prog_chat, &prog);
+        if (shows) run.progress = prog.hook();
+        defer if (shows) prog.finish();
         const res = agent.turn(&run, &x.conv, text) catch |e| {
             var buf: [128]u8 = undefined;
             c.sayIn(conv, std.fmt.bufPrint(&buf, "Something went wrong: {s}", .{@errorName(e)}) catch "Something went wrong.");
@@ -7341,6 +7360,23 @@ pub const Core = struct {
         if (!res.stopped and !res.replied) {
             if (res.limit != null) c.limitEnd(&run, arena.allocator(), conv, res) else if (res.ended_by) |why| c.sendRunEnd(&run, conv, why) catch {} else c.implicitReply(&run, arena.allocator(), conv, res.text);
         }
+    }
+
+    /// Starts `pt`, the progress of a turn of the owner's in `conv` (one
+    /// only the owner reads): to the channel under the desk's tee (its
+    /// progress is not history) and the desk's feed. False: none shown.
+    fn progressFor(c: *Core, a: std.mem.Allocator, conv: []const u8, chat: *progress.Chat, pt: *progress.Turn) bool {
+        if (!c.progress_on or !c.ownConversation(conv)) return false;
+        var chan: ?Channel = if (c.chan != null and !c.alone) c.desk_tee.inner else null;
+        const r = c.placeOf(a, conv) catch return false;
+        // a conversation whose posts go elsewhere with its name in front
+        if (r.prefix != null) chan = null;
+        const feed: ?*deskwin.Feed = if (c.deskShows(conv)) &c.desk_feed else null;
+        if (chan == null and feed == null) return false;
+        chat.* = .{ .chan = chan, .place = r.place, .feed = feed, .conv = conv, .gpa = c.gpa };
+        pt.* = .init(c.io, chat.sink(), c.progress_timing);
+        pt.start();
+        return true;
     }
 
     /// A turn that ended at a limit (steps, time, tokens): the model's last
@@ -8027,13 +8063,14 @@ pub const Core = struct {
         // by the clock: a 20 ms sleep lasts longer than that on Windows
         const until = Io.Clock.awake.now(c.io).nanoseconds + @as(i96, c.stop_wait_ms) * std.time.ns_per_ms;
         while ((c.busy.load(.acquire) or c.bg_active.load(.acquire) > 0 or c.proxy_active.load(.acquire) > 0) and Io.Clock.awake.now(c.io).nanoseconds < until) c.io.sleep(.fromMilliseconds(20), .awake) catch {};
-        // Commands and their processes end at once. A model call under way
-        // cannot be cut off: the owner is not kept waiting for it, and is
+        // Commands and their processes end at once, and a model call under
+        // way has its request closed (within about 0.1 s). Something that
+        // still has not ended: the owner is not kept waiting for it, and is
         // told (the run's stop flag stays set, so nothing follows it).
         const still = c.busy.load(.acquire) or c.bg_active.load(.acquire) > 0;
         c.log.write(.chat, false, .{ .event = "stop", .chat_turn = chat_busy, .background_runs = bg, .client_requests = clients, .queued_dropped = dropped, .still_ending = still }) catch {};
         if (!chat_busy and bg == 0 and clients == 0 and dropped == 0) return "Nothing was running.";
-        if (still) return "Stopped. A model call already under way ends on its own; its answer is dropped and nothing it asked for runs.";
+        if (still) return "Stopped. Something already under way is still ending; what it gives back is dropped and nothing it asked for runs.";
         return "Stopped everything that was running.";
     }
 
@@ -8075,7 +8112,7 @@ pub const Core = struct {
             name,
             stopped,
             if (dropped > 0) try std.fmt.allocPrint(a, " and dropped its {d} queued message{s}", .{ dropped, if (dropped == 1) "" else "s" }) else "",
-            if (still) ". A model call already under way ends on its own; its answer is dropped and nothing it asked for runs." else ".",
+            if (still) ". Something already under way is still ending; what it gives back is dropped and nothing it asked for runs." else ".",
         });
     }
 
@@ -21974,6 +22011,8 @@ const Recorder = struct {
     audio: []const u8 = "OggS-test-audio",
     fetched: usize = 0,
     file_fail: ?anyerror = null,
+    /// How often "typing" was shown.
+    typed: usize = 0,
 
     const Ent = struct { line: usize, desc: []u8 };
 
@@ -22013,7 +22052,24 @@ const Recorder = struct {
     }
 
     fn channel(r: *Recorder) Channel {
-        return .{ .ctx = r, .send = send, .buttons = buttons, .clear = clear, .edit = edit, .send_to = sendTo, .document = document, .open_topic = openTopic, .file = file, .rich = rich, .buttons_rich = buttonsRich, .replace = replace, .pin = pinIt, .topics = setTopics, .me = me };
+        return .{ .ctx = r, .send = send, .buttons = buttons, .clear = clear, .edit = edit, .send_to = sendTo, .document = document, .open_topic = openTopic, .file = file, .rich = rich, .buttons_rich = buttonsRich, .replace = replace, .pin = pinIt, .topics = setTopics, .me = me, .remove = removeIt, .typing = typingIn };
+    }
+
+    /// A message taken back, as "DELETE <id>".
+    fn removeIt(ctx: *anyopaque, place: Place, id: i64) void {
+        const r: *Recorder = @ptrCast(@alignCast(ctx));
+        r.mutex.lockUncancelable(t.io);
+        defer r.mutex.unlock(t.io);
+        r.note(place, std.fmt.allocPrint(t.allocator, "DELETE {d}", .{id}) catch return) catch {};
+    }
+
+    /// "typing" shown: counted, not a line.
+    fn typingIn(ctx: *anyopaque, place: Place) void {
+        _ = place;
+        const r: *Recorder = @ptrCast(@alignCast(ctx));
+        r.mutex.lockUncancelable(t.io);
+        defer r.mutex.unlock(t.io);
+        r.typed += 1;
     }
 
     /// Notes the entities of the last line recorded (under the mutex).
@@ -25177,25 +25233,86 @@ test "stop_holds_through_a_slow_model_call" {
     try t.expect(std.mem.indexOf(u8, lt, "\"kind\":\"tool\"") == null);
 }
 
-test "stop_answers_soon_while_a_model_call_is_under_way" {
+test "stop_cuts_off_a_model_call_under_way_and_nothing_it_asked_for_runs" {
     var f: Fix = undefined;
     try f.init("", "", "");
     defer f.deinit();
-    // the wait is the one a real instance has
-    const slow = comptime "{\"delay_ms\":7000," ++ model.textReply("late")[1..];
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.rules, .data = "allow shell echo *\n" });
+    _ = try f.core.reload();
+    // the model would answer after 8 s, with a command
+    const slow = comptime "{\"delay_ms\":8000," ++ model.toolReply("tu_1", "shell", "{\"command\":\"echo after-stop\"}")[1..];
     try f.e.script(1, slow);
+    try f.e.script(2, model.textReply("should not happen"));
     try f.core.startWorker();
     try f.core.handleText("go");
     try waitFile(&f.e, "requests/001.json");
+    t.io.sleep(.fromMilliseconds(200), .awake) catch {};
     const start = Io.Clock.awake.now(t.io).nanoseconds;
     try f.core.handleText("/stop");
-    try f.rec.waitFor("Stopped. A model call already under way");
-    try t.expect(Io.Clock.awake.now(t.io).nanoseconds - start < 4 * std.time.ns_per_s);
-    // the call ends on its own; its answer is not said
-    var waited: u32 = 0;
-    while (f.core.busy.load(.acquire) and waited < 10_000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    // its request is closed: the turn is over before /stop answers, and
+    // the owner is told everything stopped, within about a second
+    try f.rec.waitFor("Stopped everything that was running.");
+    try t.expect(Io.Clock.awake.now(t.io).nanoseconds - start < 2 * std.time.ns_per_s);
     try t.expect(!f.core.busy.load(.acquire));
-    try t.expectEqual(0, f.rec.count("late"));
+    try t.expectEqual(0, f.rec.count("Something already under way"));
+    // nothing it asked for ran, no other call was made
+    t.io.sleep(.fromMilliseconds(500), .awake) catch {};
+    try t.expectEqual(1, f.e.server.modelRequests());
+    const lt = try logText(&f);
+    try t.expect(std.mem.indexOf(u8, lt, "\"kind\":\"tool\"") == null);
+    try t.expectEqual(0, f.rec.count("after-stop"));
+    try t.expectEqual(0, f.rec.count("should not happen"));
+}
+
+test "a_long_turn_shows_its_progress_in_one_message_and_a_short_one_none" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.rules, .data = "allow shell echo *\n" });
+    _ = try f.core.reload();
+    f.core.progress_on = true;
+    f.core.progress_timing = .{ .show_after_ms = 300, .edit_every_ms = 200, .typing_every_ms = 150, .tick_ms = 20 };
+    try f.e.script(1, model.toolReply("tu_1", "shell", "{\"command\":\"echo one\"}"));
+    try f.e.script(2, comptime "{\"delay_ms\":700," ++ model.toolReply("tu_2", "shell", "{\"command\":\"echo og-key-for-tests\"}")[1..]);
+    try f.e.script(3, comptime "{\"delay_ms\":600," ++ model.textReply("All done.")[1..]);
+    try f.core.startWorker();
+    try f.core.handleText("go");
+    try f.rec.waitFor("All done.");
+    try f.rec.waitFor("DELETE ");
+    // one message, posted without a sound once the turn ran 0.3 s
+    try t.expectEqual(1, progressPosts(&f.rec));
+    const at = f.rec.indexOf("Working… 1 step: shell echo one");
+    try t.expect(std.mem.startsWith(u8, f.rec.lines.items[at], "Working…"));
+    try t.expect(f.rec.where.items[at].quiet);
+    try t.expectEqualStrings("main", f.rec.where.items[at].name);
+    // edited in place as steps came, the stored key masked
+    const edited = f.rec.lastWith("Working… 2 steps: shell echo one · shell echo [secret:omnigate]").?;
+    try t.expect(std.mem.startsWith(u8, edited, "EDIT "));
+    try t.expectEqual(0, f.rec.count("og-key-for-tests"));
+    // that message deleted once the turn ended, after the reply
+    const id = edited["EDIT ".len..std.mem.indexOfScalar(u8, edited, ':').?];
+    try t.expectEqual(1, f.rec.count("DELETE "));
+    try t.expectEqual(1, f.rec.count(try std.fmt.allocPrint(f.e.arena.allocator(), "DELETE {s}", .{id})));
+    try t.expect(f.rec.indexOf("DELETE ") > f.rec.indexOf("All done."));
+    try t.expect(f.rec.typed >= 2);
+    // a quick turn: nothing new but "typing"
+    try f.e.script(4, model.textReply("Quick."));
+    try f.core.handleText("hi");
+    try f.rec.waitFor("Quick.");
+    t.io.sleep(.fromMilliseconds(400), .awake) catch {};
+    try t.expectEqual(1, progressPosts(&f.rec));
+    try t.expectEqual(1, f.rec.count("DELETE "));
+}
+
+/// The progress messages posted (their edits are "EDIT …" lines).
+fn progressPosts(r: *Recorder) usize {
+    r.mutex.lockUncancelable(t.io);
+    defer r.mutex.unlock(t.io);
+    var n: usize = 0;
+    for (r.lines.items) |l| if (std.mem.startsWith(u8, l, "Working…")) {
+        n += 1;
+    };
+    return n;
 }
 
 test "stopped_task_does_not_restart" {
