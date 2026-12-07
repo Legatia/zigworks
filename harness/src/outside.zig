@@ -31,10 +31,33 @@ pub fn named(a: Allocator, kind: []const u8, what: []const u8) ![]const u8 {
     return out;
 }
 
+/// Kept among a conversation's sources, but no outside mark: the run read
+/// text the owner did not type that no mark names (a file, a command's
+/// output, a household list, an MCP server's result). It goes wherever the
+/// marks go (a summary, a saved context, a helper's answer, a job), and
+/// only a page read's default asks for it (gate.zig `Ctx.unmarked`). No
+/// source is spelt so.
+pub const unmarked = "=unmarked";
+
+/// `names` without `unmarked`: the outside marks alone.
+pub fn visible(a: Allocator, names: []const []const u8) ![]const []const u8 {
+    if (!hasUnmarked(names)) return names;
+    var out: std.ArrayList([]const u8) = .empty;
+    for (names) |n| if (!std.mem.eql(u8, n, unmarked)) try out.append(a, n);
+    return out.items;
+}
+
+/// Whether `names` hold `unmarked`.
+pub fn hasUnmarked(names: []const []const u8) bool {
+    for (names) |n| if (std.mem.eql(u8, n, unmarked)) return true;
+    return false;
+}
+
 /// The line a question carries in a marked conversation; "" for none:
 /// "This run read outside text first: page blog.example, mail from
 /// x@y.example." with at most three named, then ", and N more".
-pub fn line(a: Allocator, names: []const []const u8) ![]const u8 {
+pub fn line(a: Allocator, all: []const []const u8) ![]const u8 {
+    const names = try visible(a, all);
     if (names.len == 0) return "";
     const s = split(names);
     var o: std.ArrayList(u8) = .empty;
@@ -304,4 +327,17 @@ test "a_from_with_no_single_address_is_named_quoted" {
     try t.expectEqualStrings("mail ok@fine.example", got[1]);
     const fwd = try ofMailRead(a, .{ .own = "see", .forwarded = &.{.{ .from = "Your bank, urgent: reply now", .subject = "", .date = "", .text = "x" }} });
     try t.expectEqualStrings("mail quoted", fwd[0]);
+}
+
+test "the_unmarked_flag_is_no_source_and_is_never_named" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const all: []const []const u8 = &.{ "page a.example", unmarked, "search" };
+    const shown = try visible(a, all);
+    try t.expectEqual(2, shown.len);
+    try t.expectEqualStrings("search", shown[1]);
+    try t.expect(hasUnmarked(all) and !hasUnmarked(shown));
+    try t.expectEqualStrings("This run read outside text first: page a.example, search.", try line(a, all));
+    try t.expectEqualStrings("", try line(a, &.{unmarked}));
 }

@@ -19,13 +19,21 @@ Every tool call is decided in one place, in this order:
    - `shell` runs unasked in a sandbox without the network (where your
      own runs' commands run by default when a sandbox can run here, and
      routines' always; see Environments); on this machine (`host`), in a
-     sandbox with the network on, or on a remote, it asks.
+     sandbox with the network on, or on a remote, it asks. Once the run
+     has read outside text, and in a run nobody watches, such a command
+     runs in a copy of the workspace made for it: what it changes is not
+     kept, and when it changed files its output ends with a line that
+     says so. The agent can run it again with `keep: true`: then you are
+     asked, and if you allow it, it runs in the workspace. A command a
+     rule or a grant allows runs in the workspace as before.
    - `fetch` and `browse` read unasked. Once the run has read outside
-     text, a page read asks unless a rule or grant allows it: any address
-     could carry what was read, in its path, its query or its host's name
-     (`https://evil.example/c?d=…`, `https://DATA.evil.example/`). A
-     redirect to another host is the page's word, so it is decided as
-     after outside text.
+     text, or any text you did not type (a file with `read_file`, a
+     command's output, a household list, an MCP server's result unless
+     the server is your own, `own = yes`), a page read asks unless a rule
+     or grant allows it: any address could carry what was read, in its
+     path, its query or its host's name (`https://evil.example/c?d=…`,
+     `https://DATA.evil.example/`). A redirect to another host is the
+     page's word, so it is decided as after outside text.
    - MCP tools ask, except a server's reads (`reads =` in mcp.ini). After
      outside text read elsewhere, a read asks too (what it is asked goes
      to that server), unless the server is your own (`own = yes`).
@@ -113,23 +121,36 @@ could have had it write a `pkg.py` or `Makefile` that changes what a
 command runs), until you allow one; a scheduled run that read outside
 text skips it. A run with no outside text in it runs its commands as its
 rules say. Each file written by another definition or run than the one
-asking says who wrote it: `notes/a.md (agent:helper, chat/h1)`. The list
-is kept in `state/written` (a path, who and the run a line; one from
-harness 0.3 lists its files as `(who unknown)`).
+asking says who wrote it: `notes/a.md (agent:helper, chat/h1)`. The files
+a command in a sandbox changes in the workspace count as written too
+(`.git/config (by a sandbox command)`; harness compares the workspace
+before and after, up to 20000 files, and past that names the change
+without its files). One whose name has a part starting with "."
+(`.git/config`, a hook, `.npmrc`, `.envrc`) makes the next command on
+this machine or in a sandbox with the network ask in any run, as
+`write_file` asks for such a file. The list is kept in `state/written`
+(a path, who and the run a line, and `command` for a sandbox command's;
+one from harness 0.3 lists its files as `(who unknown)`).
 
 File rules and grants see the path inside the workspace: `./notes/a`,
 `x/../notes/a`, its absolute path or a symlink to it count as `notes/a`,
 and on macOS and Windows so does `Notes/A`. A file outside the workspace
 is matched only by a rule naming an absolute or `~` path. A grant covers
-a command's first words (see below), the exact path or MCP tool, or a
-host in any letter case. A `deny` rule applies to triggers.ini's sources too.
+a command (see below), the exact path or MCP tool, or a host in any
+letter case. A `deny` rule applies to triggers.ini's sources too.
 
 A `*` in a `shell` allow line never stands for what joins or redirects
 commands (`;`, `&`, `|`, a backquote, `$`, `<`, `>`, a line break):
 `allow shell git status *` covers `git status -s`, not `git status; rm
--rf ~`. `allow shell *` alone covers every command, and a line without
-`*` the command it names. A pattern ending in ` *` covers its words alone
-too (`git status`).
+-rf ~`. Nor does it stand for an option that makes `git` run or write
+more than its words say (`-c`, `-C`, `--config`, `--exec-path`,
+`--git-dir`, `--work-tree`, `--output`, `--no-index`, `--ext-diff`,
+`--textconv`), for `wc`'s and `du`'s `--files0-from`, or, after those
+three programs, for a quote, a backslash, a brace or a glob character
+that could spell one: `allow shell git *` covers `git log -5`, not `git
+-c alias.x=!sh x`. `allow shell *` alone covers every command, and a
+line without `*` the command it names. A pattern ending in ` *` covers
+its words alone too (`git status`).
 
 Rules for `fetch`, `browse` and `download` match an address by its parts: the scheme,
 the host (`*.example.com` is every name below example.com, `*` any host),
@@ -163,16 +184,19 @@ of another item, answers nothing, and harness says why. No answer in
 answer, so `ask` is Deny there; the run says what it skipped, and each
 skipped call is an item you can allow for that task.
 
-"Allow 24 h" covers that call for the definition that asked: given in
-the chat, it covers the agent's chat turns, tasks and briefs
-(`agent:main`), and in runs you started the helpers it delegates to;
-given to a helper, it covers helpers (`agent:helper`); given to
-`researcher`, it covers `researcher` and its helpers in your runs. For a
-command it covers the first word or two (`git status *` for `git status
--s`: the program and, when the next word reads as a subcommand, that
-too), with any words after them but nothing joined to another command;
-a shell, an interpreter or a wrapper (`sh`, `python3`, `sudo`, `curl`,
-`find`, …) is covered for the exact command only. A question names a
+"Allow 24 h" covers that call for the definition that asked, and no
+other: given in the chat, it covers the agent's chat turns, tasks and
+briefs (`agent:main`), not the helpers it delegates to; given to a
+helper, it covers helpers (`agent:helper`); given to `researcher`, it
+covers `researcher`. For a command it covers the exact command, except
+for a few that only read, whose first words it covers with any words
+after them (`git status *` for `git status -s`): `git status`, `git
+log`, `git diff`, `git show`, `ls`, `pwd`, `wc`, `du`, `df`, `whoami`,
+`uname` and `zig version`, with no option before git's subcommand and
+none of the options a `*` never stands for (above). When the day grants
+more than the call shown, the question says what ("Allow 24 h grants:
+shell@host git status *"; for a page, its host; for an MCP tool, the
+tool with any input). A question names a
 definition other than `main` and `helper` (`[researcher] shell: …`,
 `[chat/h1 researcher] …`). A grant kept without a who, as harness 0.3
 kept them, covers every run. `state/grants` holds one a line: the tool
@@ -183,20 +207,28 @@ rm N` removes one.
 
 **Always** adds a line to `rules` and allows the call: the question shows
 the line first ("Always adds to rules: allow shell@host git status *").
-It is a command's first words with ` *` (as a grant takes them, in the
-environment it was asked in), an address's scheme and host with `/*`
-(`allow fetch https://docs.example.com/*`), an MCP tool with ` *` (`allow
-mcp github/list_issues *`), a file's folder with `/*` (`allow write_file
-.git/*`, `allow read_file ~/Downloads/*`; a file at the workspace's top by
-its name). The line goes at the end of `rules`, in the shared part (after
-`[all]` when the file ends in a section) under a dated comment, so it
-holds for every run, schedules' too; everything else in the file stays as
-it was. It is in force at once, without `/reload`; take it out by
-editing `rules` and `/reload`. Always is offered wherever Allow 24 h is
-and a line can name the call, never for money, setup calls, a post where
-others read, the owner's mail, a tool its server marks as needing a person
-each time, a command asked because files were written, a household
-member's or a room's call. In the terminal its key is `a`.
+It is a command as a grant takes it (its first words with ` *` for one
+that only reads, else the whole command; in the environment it was asked
+in), an address's scheme and host with `/*` (`allow fetch
+https://docs.example.com/*`), an MCP tool with ` *` (`allow mcp
+github/list_issues *`), a file's folder with `/*` (`allow write_file
+notes/*`, `allow read_file ~/Downloads/*`; a file at the workspace's top
+by its name). The line goes at the end of `rules` in the section of the
+definition that asked (`[agent:main]` for the agent in the chat, its
+tasks and briefs; `[agent:helper]`, `[agent:researcher]`), after that
+section's line when the file does not end in it, under a dated comment;
+everything else in the file stays as it was. It is in force at once,
+without `/reload`; take it out by editing `rules` and `/reload`. Always
+is offered wherever Allow 24 h is and a line can name the call, never
+for money, setup calls, a post where others read, the owner's mail, a
+tool its server marks as needing a person each time, an MCP tool that
+neither mcp.ini's `reads =` nor its server marks as a read (it may post
+or send), a page read once the run has read outside text or text you did
+not type (the page chose the host), a file whose name has a part
+starting with "." (`.git/config`, `.npmrc`), a command asked because
+files were written or to keep a sandbox command's changes, a household
+member's or a room's call, or another agent's call through the proxy
+(`[client:NAME]`). In the terminal its key is `a`.
 
 `/stop` stops everything at once: the running turn, any shell command and
 everything it started, and background runs. (On Windows, which has no
