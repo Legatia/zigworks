@@ -25,7 +25,8 @@ const recall = @import("recall.zig");
 const history = @import("history.zig");
 const Io = std.Io;
 
-const head_prefix = "harness log index 1 ";
+// 2: runs of letters written without spaces are their pairs of letters
+const head_prefix = "harness log index 2 ";
 /// How much of the log is read at a time.
 const block_size = 1 << 20;
 
@@ -419,6 +420,9 @@ fn searchCapped(a: std.mem.Allocator, io: Io, log_path: []const u8, scope: histo
     const only = if (q.conversation) |c| try std.ascii.allocLowerString(a, c) else null;
     var runs: std.AutoArrayHashMapUnmanaged(u64, Run) = .empty;
     var max_off: ?u64 = null;
+    // an index of the log's newest part: the time of its first line
+    const partial = firstMark(text) > 0;
+    var from_s: ?i64 = null;
     var lines = std.mem.splitScalar(u8, text[(std.mem.indexOfScalar(u8, text, '\n') orelse text.len - 1) + 1 ..], '\n');
     while (lines.next()) |line| {
         if (line.len == 0 or line[0] == '@') continue;
@@ -435,6 +439,7 @@ fn searchCapped(a: std.mem.Allocator, io: Io, log_path: []const u8, scope: histo
         // written twice (two processes at once): the first counts
         if (max_off) |m| if (off <= m) continue;
         max_off = off;
+        if (partial and time_s > 0) from_s = @min(from_s orelse time_s, time_s);
         if (!scope.all and !std.mem.eql(u8, conv, own)) continue;
         if (only) |o| if (!std.mem.eql(u8, conv, o)) continue;
         const gop = try runs.getOrPut(a, rid);
@@ -462,7 +467,7 @@ fn searchCapped(a: std.mem.Allocator, io: Io, log_path: []const u8, scope: histo
         try run.lines.append(a, .{ .off = off, .len = len, .kind = kind_s[0], .hit = hit });
     }
     const all = runs.values();
-    if (all.len == 0) return .{ .hits = &.{}, .ranked = true, .skip = q.skip };
+    if (all.len == 0) return .{ .hits = &.{}, .ranked = true, .index_from_s = from_s };
     var sum: u64 = 0;
     for (all) |r| sum += r.total;
     const avg = @as(f64, @floatFromInt(sum)) / @as(f64, @floatFromInt(all.len));
@@ -517,7 +522,9 @@ fn searchCapped(a: std.mem.Allocator, io: Io, log_path: []const u8, scope: histo
         }
         try hits.append(a, .{ .rid = r.rid, .first = r.first.?, .lines = shown.items });
     }
-    return .{ .hits = hits.items, .more = more, .ranked = true, .skip = q.skip };
+    // `skip` said only when the ranking had runs to pass over (else the
+    // pages before were the newest-first read's)
+    return .{ .hits = hits.items, .more = more, .ranked = true, .skip = if (passed > 0) q.skip else 0, .index_from_s = from_s };
 }
 
 const t = std.testing;
@@ -715,4 +722,74 @@ test "log_index_past_its_cap_is_made_again_from_the_newest_part_of_the_log" {
         size = (try Io.Dir.cwd().statFile(t.io, ipath, .{})).size;
         try t.expect(size <= 2 * cap);
     }
+}
+
+test "log_index_of_an_older_version_is_made_again" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var l: history.Lines = .{ .a = a };
+    const r = try l.start("2026-11-02T09:00:00Z", "main", "chat", "owner", "我们下周去北京看长城然后坐高铁到上海参加朋友的婚礼");
+    const path = try l.save(&tmp);
+    const all: history.Scope = .{ .all = true };
+    const q: history.Query = .{ .terms = try history.parseTerms(a, "长城") };
+    try t.expectEqual(r, (try search(a, t.io, path, all, q)).?.hits[0].rid);
+    // as harness before this one wrote it: its first line, no words for
+    // the run's long Chinese
+    const ipath = try indexPath(a, path);
+    const cur = try Io.Dir.cwd().readFileAlloc(t.io, ipath, a, .unlimited);
+    const nl = std.mem.indexOfScalar(u8, cur, '\n').?;
+    const hash = cur[std.mem.lastIndexOfScalar(u8, cur[0..nl], ' ').? + 1 .. nl];
+    var old: std.ArrayList(u8) = .empty;
+    try old.print(a, "harness log index 1 {s}\n", .{hash});
+    var lines = std.mem.splitScalar(u8, cur[nl + 1 ..], '\n');
+    while (lines.next()) |line| {
+        if (line.len == 0) continue;
+        if (line[0] == '@') {
+            try old.print(a, "{s}\n", .{line});
+            continue;
+        }
+        // its fields up to the conversation, then no words
+        var parts = std.mem.splitScalar(u8, line, '\t');
+        for (0..6) |_| try old.print(a, "{s}\t", .{parts.next().?});
+        try old.appendSlice(a, "0\t\n");
+    }
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = ipath, .data = old.items });
+    try t.expectEqual(r, (try search(a, t.io, path, all, q)).?.hits[0].rid);
+}
+
+test "history_after_the_index_was_cut_back_says_how_to_reach_older_turns" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var l: history.Lines = .{ .a = a };
+    var old: [3]u64 = undefined;
+    for (&old, 0..) |*r, i| r.* = try l.start(try std.fmt.allocPrint(a, "2026-10-0{d}T09:00:00Z", .{i + 1}), "main", "chat", "owner", "the kayak trip, the old plan");
+    for (0..80) |i| _ = try l.start("2026-11-01T09:00:00Z", "main", "chat", "owner", try std.fmt.allocPrint(a, "a kayak magnet and groceries, list {d}", .{i}));
+    const path = try l.save(&tmp);
+    const all: history.Scope = .{ .all = true };
+    const terms = try history.parseTerms(a, "kayak");
+    // an index of the newest part only (as after the cap)
+    _ = try searchCapped(a, t.io, path, all, .{ .terms = terms }, 4096);
+    const found = try history.search(a, t.io, path, all, .{ .terms = terms, .max = 100 });
+    try t.expect(found.ranked);
+    try t.expect(!found.more);
+    for (found.hits) |h| for (old) |o| try t.expect(h.rid != o);
+    const from = found.index_from_s.?;
+    const text = try history.render(a, t.io, path, found, terms, 0, 0, all);
+    try t.expect(std.mem.indexOf(u8, text, "are not in the word index: for them, before = ") != null);
+    // past the last page: the same
+    const past = try history.search(a, t.io, path, all, .{ .terms = terms, .max = 100, .skip = found.hits.len });
+    try t.expect(std.mem.indexOf(u8, try history.render(a, t.io, path, past, terms, 0, 0, all), "are not in the word index: for them, before = ") != null);
+    // and that before finds them, newest first
+    const older = try history.search(a, t.io, path, all, .{ .terms = terms, .before_s = from });
+    var got: usize = 0;
+    for (older.hits) |h| for (old) |o| if (h.rid == o) {
+        got += 1;
+    };
+    try t.expectEqual(3, got);
 }

@@ -319,6 +319,9 @@ pub const Found = struct {
     ranked: bool = false,
     /// Ranked: the most relevant runs passed over before these.
     skip: usize = 0,
+    /// Ranked by an index of the log's newest part only: the time its
+    /// first line has (turns before it are not ranked).
+    index_from_s: ?i64 = null,
 };
 
 /// What the backward read keeps of a run whose first line it has not
@@ -451,8 +454,8 @@ const Scan = struct {
 pub fn search(a: std.mem.Allocator, io: Io, path: []const u8, scope: Scope, q: Query) !Found {
     if (q.terms.len == 0 or q.terms.len > max_terms) return .{ .hits = &.{} };
     if (logindex.search(a, io, path, scope, q)) |got| {
-        // a page past the first: the ranked answer, empty or not
-        if (got) |f| if (f.hits.len > 0 or q.skip > 0) return f;
+        // a page past the first of a ranked answer: that, empty or not
+        if (got) |f| if (f.hits.len > 0 or f.skip > 0) return f;
     } else |e| switch (e) {
         error.FileNotFound => return e,
         // the log itself still answers
@@ -482,7 +485,8 @@ fn searchIn(a: std.mem.Allocator, io: Io, path: []const u8, scope: Scope, q: Que
         .scope = .{ .all = scope.all, .conversation = try std.ascii.allocLowerString(a, scope.conversation) },
         .only = if (q.conversation) |c| try std.ascii.allocLowerString(a, c) else null,
         .before_s = q.before_s,
-        .max = q.max,
+        // skip (a page past the first): the newest that many passed over
+        .max = q.max + q.skip,
     };
     var f = try Io.Dir.cwd().openFile(io, path, .{});
     defer f.close(io);
@@ -528,8 +532,9 @@ fn searchIn(a: std.mem.Allocator, io: Io, path: []const u8, scope: Scope, q: Que
         }
         end = start + from;
     }
-    const more = s.hits.items.len > q.max;
-    return .{ .hits = s.hits.items[0..@min(s.hits.items.len, q.max)], .more = more };
+    const more = s.hits.items.len > q.max + q.skip;
+    const from = @min(s.hits.items.len, q.skip);
+    return .{ .hits = s.hits.items[from..@min(s.hits.items.len, from + q.max)], .more = more, .skip = q.skip };
 }
 
 // ---- what a search shows ----
@@ -647,6 +652,7 @@ fn renderSeen(a: std.mem.Allocator, io: Io, path: []const u8, found: Found, term
     var out: std.ArrayList(u8) = .empty;
     if (found.hits.len == 0 and found.skip > 0) {
         try out.print(a, "No more turns match after the first {d}.", .{found.skip});
+        try olderNote(&out, a, found, utc_offset);
     } else if (found.hits.len == 0) {
         var said: std.ArrayList(u8) = .empty;
         for (terms, 0..) |tm, i| try said.print(a, "{s}{s}", .{ if (i > 0) " " else "", tm.text });
@@ -680,10 +686,20 @@ fn renderSeen(a: std.mem.Allocator, io: Io, path: []const u8, found: Found, term
                 try out.print(a, "\nMore turns match. For the next ones: skip = {d}.", .{found.skip + shown})
             else
                 try out.print(a, "\nMore turns match. For older ones: before = {s}.", .{localStamp(&tb, oldest, utc_offset, true)});
-        }
+        } else try olderNote(&out, a, found, utc_offset);
     }
     if (!scope.all) try out.print(a, "\nOnly {s} is searched from here.", .{scope.conversation});
     return out.items;
+}
+
+/// After the last ranked turn of an index of the log's newest part: the
+/// older turns are not ranked, and how to reach them.
+fn olderNote(out: *std.ArrayList(u8), a: std.mem.Allocator, found: Found, utc_offset: i32) !void {
+    if (!found.ranked) return;
+    const from = found.index_from_s orelse return;
+    var tb: [20]u8 = undefined;
+    const stamp = localStamp(&tb, from, utc_offset, true);
+    try out.print(a, "\nTurns before {s} are not in the word index: for them, before = {s}.", .{ stamp, stamp });
 }
 
 /// Run `rid` step by step (the session view, at most `max_bytes`), if the
@@ -1010,6 +1026,8 @@ test "history_shows_20_turns_and_where_the_older_ones_are" {
     try expectIn(scanned_text, "20 turns, newest first");
     try expectIn(scanned_text, "More turns match. For older ones: before = 2026-11-01 10:05:00.");
     try expectHits(a, path, all, .{ .terms = part, .before_s = parseBefore("2026-11-01 10:05:00", 0).? }, &.{ rids[4], rids[3], rids[2], rids[1], rids[0] });
+    // skip, given there all the same, passes over the newest shown
+    try expectHits(a, path, all, .{ .terms = part, .max = 2, .skip = 2 }, &.{ rids[22], rids[21] });
 }
 
 test "history_pages_ranked_turns_by_how_many_were_shown" {

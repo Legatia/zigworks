@@ -2833,12 +2833,16 @@ fn hiddenNow(r: *const Run, a: std.mem.Allocator) ?[]const hide_mod.Item {
 /// (`private_for`: its runs, and with `outside` a run that has read text
 /// the owner did not type, decided before the model is switched).
 fn mayEmbed(r: *const Run, a: std.mem.Allocator) bool {
-    if (!r.embeddings.on()) return false;
-    if (r.isPrivate() or r.on_private) return false;
-    const cfg = r.model_cfg orelse return true;
-    if (r.privateFor(cfg.private_for)) return false;
-    if (cfg.private_for.outside and (r.readNotOwners(a) catch true)) return false;
-    return true;
+    return r.embeddings.on() and !embedsNothing(r, a);
+}
+
+/// A run none of whose texts go to `[memory] embeddings` (`mayEmbed`,
+/// the setting aside): what it saves to memory is never sent either.
+fn embedsNothing(r: *const Run, a: std.mem.Allocator) bool {
+    if (r.isPrivate() or r.on_private) return true;
+    const cfg = r.model_cfg orelse return false;
+    if (r.privateFor(cfg.private_for)) return true;
+    return cfg.private_for.outside and (r.readNotOwners(a) catch true);
 }
 
 /// With embeddings, the vectors for `text` and the items (see `mayEmbed`),
@@ -3292,10 +3296,12 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
             // made under the lock and sent after it, as a send can wait on
             // the network while every run needs the lock
             var note: ?[]const u8 = null;
+            const no_embed = embedsNothing(r, a);
             const said = said: {
                 r.lock.lockUncancelable(r.io);
                 defer r.lock.unlock(r.io);
                 const res = r.mem.add(arg, now_s) catch |e| break :blk tools.Output{ .text = @errorName(e), .is_error = true };
+                if (!res.merged and no_embed) if (r.mem.find(res.id)) |it| r.mem.keepFromEmbeddings(it) catch {};
                 try r.log.write(.memory, false, .{ .event = if (res.merged) "known" else "add", .id = res.id, .by = "agent" });
                 if (!res.merged and r.notice != null) if (r.mem.find(res.id)) |it| {
                     note = try memory.savedNote(a, it.id, it.body);
@@ -11810,6 +11816,91 @@ test "embeddings_get_nothing_of_a_run_the_private_model_answers_or_would" {
     defer freeResult(&f.run, r);
     try t.expectEqualStrings(at_usual, try targetOf(&f, n));
     try t.expectEqual(1, embedAsks(&f));
+}
+
+/// `[memory] embeddings` at a stand-in service of recall.zig's.
+fn withEmbeddings(f: *Fix) !*recall_mod.Stand {
+    const stand = try recall_mod.Stand.start(t.io);
+    const a = f.e.arena.allocator();
+    f.run.embeddings = .of(try std.fmt.allocPrint(a, "{s} stand-in-model", .{try stand.url(a)}), null);
+    return stand;
+}
+
+fn hideNothingReadable(_: *anyopaque, _: std.mem.Allocator) anyerror![]const @import("hide.zig").Item {
+    return error.PeopleFileUnreadable;
+}
+
+test "a_recall_after_reading_a_file_embeds_nothing_with_private_for_outside" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try withHelpers(&f);
+    // no private model: the check is the embeddings' own
+    f.run.model_cfg.?.private_for = .{ .outside = true };
+    const stand = try withEmbeddings(&f);
+    defer stand.stop();
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/notes.txt", .data = "a cloned repository's README" });
+    try f.e.script(1, model.toolReply("tu_1", "read_file", "{\"path\":\"notes.txt\"}"));
+    try f.e.script(2, model.toolReply("tu_2", "recall", "{\"query\":\"what the README says about kayaks\"}"));
+    try f.e.script(3, model.textReply("Done."));
+    const r = try f.say("read my notes, then look in memory");
+    defer freeResult(&f.run, r);
+    try t.expectEqualStrings("Done.", r.text);
+    // the message, before anything was read; not recall's words after
+    try t.expectEqual(1, stand.calls.load(.acquire));
+    try t.expect(std.mem.indexOf(u8, stand.texts.items, "README") == null);
+}
+
+test "embeddings_get_hidden_values_as_labels_and_nothing_when_the_list_cant_be_read" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try withHelpers(&f);
+    const a = f.e.arena.allocator();
+    const set = try a.create(model.Providers);
+    set.* = try model.Providers.resolve(a, .{ .omnigate_url = try f.e.url() }, .{ .get = helperKeys });
+    var dummy: u8 = 0;
+    set.hide = .{ .ctx = &dummy, .items = hideJan };
+    f.run.model_cfg.?.providers = set;
+    const stand = try withEmbeddings(&f);
+    defer stand.stop();
+    try f.e.script(1, model.textReply("No."));
+    const r = try f.say("Did Jan Kowalski call about the kayak?");
+    defer freeResult(&f.run, r);
+    try t.expectEqual(1, stand.calls.load(.acquire));
+    try t.expect(std.mem.indexOf(u8, stand.texts.items, "Did [hidden-1] call about the kayak?") != null);
+    try t.expect(std.mem.indexOf(u8, stand.texts.items, "Kowalski") == null);
+    // the list can't be read: nothing is sent
+    set.hide = .{ .ctx = &dummy, .items = hideNothingReadable };
+    try f.e.script(2, model.textReply("No."));
+    const r2 = try f.say("Did Jan Kowalski call again?");
+    defer freeResult(&f.run, r2);
+    try t.expectEqual(1, stand.calls.load(.acquire));
+}
+
+test "a_memory_saved_where_nothing_is_embedded_is_never_embedded" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try withHelpers(&f);
+    f.run.model_cfg.?.private_for = .{ .owner = true };
+    const stand = try withEmbeddings(&f);
+    defer stand.stop();
+    try f.e.script(1, model.toolReply("tu_1", "remember", "{\"text\":\"The spare key is under the blue kayak\"}"));
+    try f.e.script(2, model.textReply("Saved."));
+    const r = try f.say("remember where the spare key is");
+    defer freeResult(&f.run, r);
+    try t.expectEqual(0, stand.calls.load(.acquire));
+    try t.expectEqual(1, f.mem.items.items.len);
+    try t.expect(!f.mem.items.items[0].embed);
+    // the owner's next turn on the usual model: its message only
+    f.run.model_cfg.?.private_for = .{};
+    try f.e.script(3, model.textReply("Under the kayak."));
+    const r2 = try f.say("where is the spare key?");
+    defer freeResult(&f.run, r2);
+    try t.expectEqual(1, stand.calls.load(.acquire));
+    try t.expectEqual(1, stand.inputs.load(.acquire));
+    try t.expect(std.mem.indexOf(u8, stand.texts.items, "blue kayak") == null);
 }
 
 test "a_summary_of_turns_the_private_model_answered_is_asked_of_it" {

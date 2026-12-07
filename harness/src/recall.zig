@@ -42,7 +42,8 @@ pub const min_cosine: f64 = 0.35;
 pub const max_embed = 64;
 
 const index_name = "index.txt";
-const index_head = "harness memory index 1\n";
+// 2: runs of letters written without spaces are their pairs of letters
+const index_head = "harness memory index 2\n";
 const vectors_name = "vectors.txt";
 const vectors_head = "harness memory vectors 1 ";
 const note_name = "last-prompt.txt";
@@ -335,11 +336,19 @@ pub fn countWords(a: std.mem.Allocator, text: []const u8) !Doc {
     return c.doc();
 }
 
-/// Whether a text's word `w` is query word `q`: the same, or `q` long
-/// enough and `w` begins with it.
+/// Whether a text's word `w` is query word `q`: the same, `q` long
+/// enough and `w` begins with it, or `q` one letter of a script written
+/// without spaces and `w` a pair with it.
 pub fn matches(w: []const u8, q: []const u8) bool {
     if (std.mem.eql(u8, w, q)) return true;
-    return q.len >= prefix_min and std.mem.startsWith(u8, w, q);
+    if (q.len >= prefix_min and std.mem.startsWith(u8, w, q)) return true;
+    // one letter of a script written without spaces: the pairs that have
+    // it (every letter of a run starts a pair, or ends its last)
+    if (q.len > 1 and q[0] >= 0x80) {
+        const c = cpAt(q, 0);
+        if (c.len == q.len and isUnspaced(c.cp)) return std.mem.startsWith(u8, w, q) or std.mem.endsWith(u8, w, q);
+    }
+    return false;
 }
 
 /// How rare a word is among `n` texts when `df` of them have it.
@@ -488,15 +497,15 @@ pub const Options = struct {
         return .{ .url = url, .model = model, .key = key };
     }
 
-    /// Set, and not a key to be sent unencrypted (`keyInTheClear`).
+    /// Set, and not sent unencrypted to another computer (`inTheClear`).
     pub fn on(o: Options) bool {
-        return o.url.len > 0 and o.model.len > 0 and !o.keyInTheClear();
+        return o.url.len > 0 and o.model.len > 0 and !o.inTheClear();
     }
 
-    /// A key, and an http:// address of another computer: the key would
-    /// cross the network unencrypted, so nothing is sent.
-    pub fn keyInTheClear(o: Options) bool {
-        if (o.key == null or !std.mem.startsWith(u8, o.url, "http://")) return false;
+    /// An http:// address of another computer: the items, the messages
+    /// and any key would cross the network unencrypted, so nothing is sent.
+    pub fn inTheClear(o: Options) bool {
+        if (!std.mem.startsWith(u8, o.url, "http://")) return false;
         const target = http.Target.parse(o.url) catch return true;
         return !loopback(target.host);
     }
@@ -533,6 +542,7 @@ pub const Near = struct {
     vecs: std.StringHashMapUnmanaged(Vec) = .empty,
 
     fn cosine(n: *const Near, it: *const memory.Item) ?f64 {
+        if (!it.embed) return null;
         const v = n.vecs.get(it.id) orelse return null;
         if (v.hash != bodyHash(it.body) or v.v.len != n.query.len or v.v.len == 0) return null;
         var dot: f64 = 0;
@@ -591,6 +601,7 @@ fn writeVectors(a: std.mem.Allocator, s: *memory.Store, key: []const u8, vecs: *
     try file.print(a, "{s}{s}\n", .{ vectors_head, key });
     // in the items' order, only theirs, only for their text as it is
     for (s.items.items) |it| {
+        if (!it.embed) continue;
         const v = vecs.get(it.id) orelse continue;
         if (v.hash != bodyHash(it.body)) continue;
         try file.print(a, "{s}\t{x:0>16}\t", .{ it.id, v.hash });
@@ -701,19 +712,24 @@ fn embedForErr(a: std.mem.Allocator, io: Io, s: *memory.Store, lock: *Io.Mutex, 
         vecs = try readVectors(a, s, key);
         var have: usize = 0;
         for (s.items.items) |it| {
+            // one saved where nothing is embedded is never sent
+            if (!it.embed) continue;
             const h = bodyHash(it.body);
             if (vecs.get(it.id)) |v| if (v.hash == h) {
                 have += 1;
                 continue;
             };
-            if (missing.items.len < max_embed) try missing.append(a, .{ .id = try a.dupe(u8, it.id), .hash = h, .body = try a.dupe(u8, util.cut(it.body, 8000)) });
+            if (missing.items.len < max_embed) try missing.append(a, .{ .id = try a.dupe(u8, it.id), .hash = h, .body = try a.dupe(u8, it.body) });
         }
         stale = have != vecs.count();
     }
-    // what is kept from the models is kept from this service too
+    // what is kept from the models is kept from this service too: hidden
+    // first, then cut (a value across the cut is not sent in part). An
+    // item forgotten while the service is asked was sent this once; its
+    // vector is not kept.
     const inputs = try a.alloc([]const u8, missing.items.len + 1);
-    inputs[0] = try hider.hide(a, util.cut(text, 8000), &hits);
-    for (missing.items, inputs[1..]) |m, *x| x.* = try hider.hide(a, m.body, &hits);
+    inputs[0] = util.cut(try hider.hide(a, text, &hits), 8000);
+    for (missing.items, inputs[1..]) |m, *x| x.* = util.cut(try hider.hide(a, m.body, &hits), 8000);
     const got = try embed(a, io, o, inputs, call.stop);
     for (missing.items, got[1..]) |m, v| try vecs.put(a, m.id, .{ .hash = m.hash, .v = v });
     if (missing.items.len > 0 or stale) {
@@ -1276,7 +1292,7 @@ test "recall_memory_command_says_what_the_last_prompt_got" {
 /// A stand-in for an OpenAI-compatible /v1/embeddings service: a text's
 /// vector says how much it is about boats, about food, and a little of
 /// anything.
-const Stand = struct {
+pub const Stand = struct {
     io: Io,
     listener: sock.Listener,
     thread: ?std.Thread = null,
@@ -1291,14 +1307,14 @@ const Stand = struct {
     texts: std.ArrayList(u8) = .empty,
     mutex: Io.Mutex = .init,
 
-    fn start(io: Io) !*Stand {
+    pub fn start(io: Io) !*Stand {
         const s = try t.allocator.create(Stand);
         s.* = .{ .io = io, .listener = try sock.Listener.open(0) };
         s.thread = try std.Thread.spawn(.{}, loop, .{s});
         return s;
     }
 
-    fn stop(s: *Stand) void {
+    pub fn stop(s: *Stand) void {
         s.stopping.store(true, .release);
         if (sock.connect(s.io, "127.0.0.1", s.listener.port, 1000)) |c| sock.closeHandle(c) else |_| {}
         if (s.thread) |th| th.join();
@@ -1307,7 +1323,7 @@ const Stand = struct {
         t.allocator.destroy(s);
     }
 
-    fn url(s: *Stand, a: std.mem.Allocator) ![]const u8 {
+    pub fn url(s: *Stand, a: std.mem.Allocator) ![]const u8 {
         return std.fmt.allocPrint(a, "http://127.0.0.1:{d}/v1", .{s.listener.port});
     }
 
@@ -1527,18 +1543,20 @@ test "recall_embeddings_wait_after_a_failure_and_end_at_a_stop" {
     try t.expect(embedFor(a, t.io, &f.store, &lock, o, "canoe", .{ .stop = &stop }) != null);
 }
 
-test "recall_embeddings_send_no_key_unencrypted_to_another_computer" {
-    // a key over http:// to another computer: off
+test "recall_embeddings_send_nothing_unencrypted_to_another_computer" {
+    // http:// to another computer: off, with a key or without (the items
+    // and messages would cross the network unencrypted)
     try t.expect(!Options.of("http://192.168.1.20:11434/v1 nomic-embed-text", "sk-key").on());
     try t.expect(!Options.of("http://embed.example.com/v1 m", "sk-key").on());
-    // https, this computer, or no key: on
+    try t.expect(!Options.of("http://192.168.1.20:11434/v1 m", null).on());
+    try t.expect(Options.of("http://192.168.1.20:11434/v1 m", null).inTheClear());
+    // https, or this computer: on
     try t.expect(Options.of("https://api.example.com/v1 m", "sk-key").on());
+    try t.expect(Options.of("https://192.168.1.20/v1 m", null).on());
     try t.expect(Options.of("http://127.0.0.1:11434/v1 m", "sk-key").on());
-    try t.expect(Options.of("http://localhost:11434/v1 m", "sk-key").on());
+    try t.expect(Options.of("http://localhost:11434/v1 m", null).on());
     try t.expect(Options.of("http://[::1]:11434/v1 m", "sk-key").on());
-    try t.expect(Options.of("http://192.168.1.20:11434/v1 m", null).on());
-    try t.expect(Options.of("http://192.168.1.20:11434/v1 m", "sk-key").keyInTheClear());
-    try t.expect(!Options.of("https://api.example.com/v1 m", "sk-key").keyInTheClear());
+    try t.expect(!Options.of("https://api.example.com/v1 m", "sk-key").inTheClear());
 }
 
 test "recall_forgetting_an_item_takes_it_out_of_the_index_and_vectors_at_once" {
@@ -1589,4 +1607,95 @@ test "recall_finds_chinese_japanese_and_thai_text_without_spaces" {
     try t.expectEqual(ja, (try search(a, &f.store, "結婚式はいつ?", null))[0]);
     try t.expectEqual(th, (try search(a, &f.store, "เชียงใหม่", null))[0]);
     try t.expectEqual(0, (try search(a, &f.store, "広島", null)).len);
+}
+
+test "recall_index_of_an_older_version_is_made_again" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const zh = try f.add("我们下周去北京看长城然后坐高铁到上海参加朋友的婚礼", now - 30 * day);
+    _ = try f.add("Prefers tea to coffee", now);
+    _ = try itemDocs(a, &f.store);
+    // as harness before this one wrote it: its first line, and no words
+    // for a long run of Chinese
+    const cur = try f.file(index_name);
+    var old: std.ArrayList(u8) = .empty;
+    try old.appendSlice(a, "harness memory index 1\n");
+    var lines = std.mem.splitScalar(u8, cur[std.mem.indexOfScalar(u8, cur, '\n').? + 1 ..], '\n');
+    while (lines.next()) |line| {
+        if (line.len == 0) continue;
+        if (std.mem.startsWith(u8, line, zh.id)) {
+            var parts = std.mem.splitScalar(u8, line, '\t');
+            try old.print(a, "{s}\t{s}\t0\t\n", .{ parts.next().?, parts.next().? });
+        } else try old.print(a, "{s}\n", .{line});
+    }
+    var d = try Io.Dir.cwd().openDir(t.io, f.store.dir, .{});
+    defer d.close(t.io);
+    try d.writeFile(t.io, .{ .sub_path = index_name, .data = old.items });
+    try t.expectEqual(zh, (try search(a, &f.store, "长城", null))[0]);
+    try t.expect(!std.mem.startsWith(u8, try f.file(index_name), "harness memory index 1\n"));
+}
+
+test "recall_one_chinese_or_japanese_letter_finds_the_items_that_have_it" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const ja = try f.add("猫が好き", now - 3 * day);
+    const zh = try f.add("我喜欢猫和狗", now - 2 * day);
+    _ = try f.add("Prefers tea to coffee", now);
+    const found = try search(a, &f.store, "猫", null);
+    try t.expectEqual(2, found.len);
+    try t.expect((found[0] == ja and found[1] == zh) or (found[0] == zh and found[1] == ja));
+    // at the end of a run too
+    try t.expectEqual(zh, (try search(a, &f.store, "狗", null))[0]);
+    try t.expectEqual(0, (try search(a, &f.store, "鳥", null)).len);
+}
+
+test "recall_embeddings_hide_values_before_cutting_the_text" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const stand = try Stand.start(t.io);
+    defer stand.stop();
+    const o: Options = .of(try std.fmt.allocPrint(a, "{s} cut-model", .{try stand.url(a)}), null);
+    // the value across the 8000th byte
+    var long: std.ArrayList(u8) = .empty;
+    for (0..7990) |_| try long.append(a, 'x');
+    try long.appendSlice(a, " Jan Kowalski called");
+    _ = try f.add(long.items, now);
+    var lock: Io.Mutex = .init;
+    const hidden = try hide_mod.listed(a, &.{"Jan Kowalski"});
+    _ = embedFor(a, t.io, &f.store, &lock, o, long.items, .{ .hide = hidden }).?;
+    try t.expectEqual(2, stand.inputs.load(.acquire));
+    try t.expect(std.mem.indexOf(u8, stand.texts.items, "Jan") == null);
+    try t.expect(std.mem.indexOf(u8, stand.texts.items, " [hid") != null);
+}
+
+test "recall_items_kept_from_embeddings_are_never_sent" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const stand = try Stand.start(t.io);
+    defer stand.stop();
+    const o: Options = .of(try std.fmt.allocPrint(a, "{s} stand-in-model", .{try stand.url(a)}), null);
+    const kept = try f.add("The door code hint is the kayak's colour", now - day);
+    _ = try f.add("Prefers tea to coffee", now);
+    try f.store.keepFromEmbeddings(kept);
+    var lock: Io.Mutex = .init;
+    _ = embedFor(a, t.io, &f.store, &lock, o, "tea", .{}).?;
+    try t.expectEqual(2, stand.inputs.load(.acquire));
+    try t.expect(std.mem.indexOf(u8, stand.texts.items, "door code") == null);
+    try t.expect(std.mem.indexOf(u8, try f.file(vectors_name), kept.id) == null);
+    // so it stays, read again from its file
+    var again = try memory.Store.load(t.allocator, t.io, f.store.dir);
+    defer again.deinit();
+    _ = embedFor(a, t.io, &again, &lock, o, "kayak", .{}).?;
+    try t.expectEqual(3, stand.inputs.load(.acquire));
+    try t.expect(std.mem.indexOf(u8, stand.texts.items, "door code") == null);
+    // words still find it
+    try t.expectEqual(1, (try search(a, &again, "door code", null)).len);
 }

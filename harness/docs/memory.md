@@ -41,7 +41,10 @@ A word of 4 letters or more also finds the words it begins ("krakow"
 finds "krakowie"). Chinese, Japanese kana, Thai, Lao, Myanmar and Khmer
 are written without spaces: a run of their letters is read as its pairs
 of letters ("東京タワー": 東京, 京タ, タワ, ワー), in an item and in what
-is searched alike, so "長城" finds a long sentence that has it.
+is searched alike, so "長城" finds a long sentence that has it; one such
+letter alone finds the pairs that have it ("猫" finds "猫が好き"). The
+word indexes of earlier versions read these differently and are made
+again at the first search after the update.
 `recall` answers up to 8 items, the most relevant
 first, each with its id and the day it was saved. Each item's words are
 kept in `memory/index.txt` with a hash of its text: a line that no longer
@@ -70,12 +73,16 @@ model of private conversations answers or would: a private one, one
 `[model] private_for` names (members, rooms, unattended, owner, whether
 or not `private_model` is set), or with `private_for = outside` one that
 has read text you did not type (decided before the turn starts, and
-again at each `recall`). With `[model] hide` (or `hide_people`) the
-values are sent as their labels (`[hidden-1]`), as to a model; the
+again at each `recall`). An item such a run saves is never sent either
+(its file has an `embeddings: no` line); words still find it. With
+`[model] hide` (or `hide_people`) the values are sent as their labels
+(`[hidden-1]`), as to a model, before a text is cut to 8000 bytes; the
 vectors file names a hash of the list, so a changed list makes every
-vector again. A key goes only over https or to this computer: with a key
-and an `http://` address of another computer, nothing is sent and the
-words alone rank. A call ends when the turn is stopped and after 15 s
+vector again. Nothing goes unencrypted to another computer: with an
+`http://` address that is not this computer (localhost, 127.x, ::1),
+nothing is sent, with a key or without, and the words alone rank. An
+item forgotten while a call is under way may have been sent in it; its
+vector is not kept. A call ends when the turn is stopped and after 15 s
 at most; when it fails, the words alone rank, and the service is not
 asked again for 5 minutes. Without the setting nothing is called.
 
@@ -154,6 +161,8 @@ line. One process writes the file at a time (`harness run` and `harness
 log search` hold `log/actions.jsonl.index.lock` while they do; one that
 can't get it within a moment searches without writing). Past 512 MB it
 is made again from the log's newest part, so it stays within about that
-size; the turns before that part are found only when no newer turn has
-the words. It holds only what the log holds: nothing said with
+size; after the last ranked turn the answer says where that part starts
+("Turns before DATE TIME are not in the word index: for them, before =
+DATE TIME"), and `before` then reads the older turns newest first.
+`skip` given for newest-first turns passes over that many of them. It holds only what the log holds: nothing said with
 `/private on`. `history` uses no embeddings.
