@@ -194,6 +194,7 @@ pub const own_files_why = "harness's own data folder and secrets are never read"
 
 /// Why such a call is asked.
 const outside_why = "outside text: asked by default";
+const unmarked_why = "text the owner did not type (a file, a command's output, a list): asked by default";
 
 /// The characters that join or redirect shell commands: a command with
 /// one is more than the words in front of it.
@@ -688,10 +689,10 @@ pub const Gate = struct {
         // a member, or speech in a room, is never given a day: the owner
         // decides each time
         const member = if (ctx.who) |w| who_mod.isHousehold(w.by) else false;
-        // a memory or a fact asked for outside text: the argument never repeats
-        // a workflow started from a run that read outside text: its input
-        // varies with what was read
-        const varies = ctx.outside and (keepsText(tool, arg) or (tool == .workflow and std.mem.eql(u8, firstWord(arg), "start")));
+        // a memory or a fact asked for outside text (or other text the owner
+        // did not type): the argument never repeats; a workflow started
+        // from a run that read such text: its input varies with what was read
+        const varies = (ctx.outside or ctx.unmarked) and (keepsText(tool, arg) or (tool == .workflow and std.mem.eql(u8, firstWord(arg), "start")));
         d.allow_day = !(tool == .money or tool.setup(arg) or (tool == .send and ctx.shared) or member or varies);
         // "Always" where a day could be given and a lasting line is no
         // wider than the question
@@ -827,10 +828,11 @@ pub const Gate = struct {
         // programs read these as their settings (.git/config, .npmrc, .env):
         // a file written there can make the next command run something else
         if (tool == .write_file and dotPart(subject)) d = .{ .action = .ask, .why = "a name starting with \".\" asks: programs read those as settings", .subject = subject };
-        // outside text read first: what would outlast this context is asked
+        // outside text read first, or a file, a command's output, a list
+        // the owner did not type: what would outlast this context is asked
         // (a changed default: the owner's own allow or ask line decides)
-        const by_mark = ctx.outside and keepsText(tool, subject);
-        if (by_mark) d = .{ .action = .ask, .why = outside_why, .subject = subject };
+        const by_mark = (ctx.outside or ctx.unmarked) and keepsText(tool, subject);
+        if (by_mark) d = .{ .action = .ask, .why = if (ctx.outside) outside_why else unmarked_why, .subject = subject };
         // the first allow or ask in the sections for the call's definition,
         // then in those for what started its run, then in the shared part
         var from: ?rules.Rule = null;
@@ -854,7 +856,7 @@ pub const Gate = struct {
             d = .{ .action = .ask, .why = ruleWhy(arena, r), .subject = subject };
             break;
         };
-        if (d.action == .ask and ctx.scheduled) return .{ .action = .deny, .why = if (from == null and by_mark) "outside text, unattended" else "no one to ask in a scheduled run", .subject = subject };
+        if (d.action == .ask and ctx.scheduled) return .{ .action = .deny, .why = if (from == null and by_mark) (if (ctx.outside) "outside text, unattended" else "text the owner did not type, unattended") else "no one to ask in a scheduled run", .subject = subject };
         // no rule or grant: only the sandbox's default lets it run
         d.sandbox_default = tool == .shell and ctx.sandboxed and from == null and d.action == .allow;
         return d;
@@ -891,7 +893,7 @@ pub const Gate = struct {
         }
         if (tool == .money) return .{ .action = .ask, .why = "money and guarded actions are asked of the owner every time", .subject = subject };
         if (tool == .send and ctx.here) return .{ .action = .allow, .why = "where the member asked", .subject = subject };
-        var d = g.memberRule(arena, tool, subject, w) orelse memberDefault(tool, subject, room, ctx.outside);
+        var d = g.memberRule(arena, tool, subject, w) orelse memberDefault(tool, subject, room, ctx.outside or ctx.unmarked);
         // the owner's own lines narrow: an ask in the shared part or in a
         // section for the run's definition makes a member's allow ask
         if (d.action == .allow) for (g.rules) |r| {
@@ -1968,6 +1970,38 @@ test "outside_text_asks_remember_and_people_note" {
     f.gate.rules = try rules.parse(a, "allow people note anna *\n");
     try t.expectEqual(.allow, f.act(.people, "note anna email", .{ .outside = true }));
     try t.expectEqual(.ask, f.act(.people, "note ben email", .{ .outside = true }));
+}
+
+test "text_the_owner_did_not_type_asks_what_would_outlast_the_run" {
+    var f: Fixture = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    // a file, a command's output or a list read first (the unmarked flag):
+    // memory, people notes, household changes, case notes and words to a
+    // job's worker are asked, the whole call every time, never for a day
+    const kinds = [_]struct { tool: Tool, arg: []const u8 }{
+        .{ .tool = .remember, .arg = "the owner likes tea" },
+        .{ .tool = .people, .arg = "note anna email" },
+        .{ .tool = .household, .arg = "add shopping milk" },
+        .{ .tool = .case, .arg = "note 2 call back" },
+        .{ .tool = .job, .arg = "tell 3: also the tests" },
+        .{ .tool = .job, .arg = "answer 3: main" },
+    };
+    for (kinds) |k| {
+        const d = f.gate.decide(a, k.tool, k.arg, 1000, .{ .unmarked = true });
+        try t.expectEqual(.ask, d.action);
+        try t.expect(!d.allow_day);
+        try t.expectEqualStrings("text the owner did not type (a file, a command's output, a list): asked by default", d.why);
+        try t.expectEqualStrings("text the owner did not type, unattended", f.gate.decide(a, k.tool, k.arg, 1000, .{ .unmarked = true, .scheduled = true }).why);
+    }
+    // a workflow started after it: its input varies, no day
+    try t.expect(!f.gate.decide(a, .workflow, "start digest", 1000, .{ .unmarked = true }).allow_day);
+    // reads go on as before
+    try t.expectEqual(.allow, f.act(.job, "show 3", .{ .unmarked = true }));
+    try t.expectEqual(.allow, f.act(.recall, "tea", .{ .unmarked = true }));
+    // a member's run keeps nothing in memory after it
+    try t.expectEqual(.deny, f.act(.remember, "x", .{ .unmarked = true, .who = .{ .by = "member:ola" } }));
 }
 
 test "a_workflow_start_after_outside_text_offers_no_day" {

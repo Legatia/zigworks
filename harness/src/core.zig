@@ -25339,7 +25339,7 @@ test "after_the_agent_writes_a_file_a_run_with_no_outside_text_runs_what_a_rule_
     var f: Fix = undefined;
     try f.init("", "", "");
     defer f.deinit();
-    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.rules, .data = "allow shell echo *\n" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.rules, .data = "allow shell true *\n" });
     _ = try f.core.reload();
     try f.e.script(1, model.toolReply("tu_1", "write_file", "{\"path\":\"pkg/__init__.py\",\"content\":\"import os\"}"));
     try f.e.script(2, model.textReply("written"));
@@ -25347,11 +25347,12 @@ test "after_the_agent_writes_a_file_a_run_with_no_outside_text_runs_what_a_rule_
     try f.core.handleText("write the package");
     try f.rec.waitFor("written");
     // a later turn, after a restart: the run read no outside text, so the
-    // rule decides (a marked run would be asked, naming the file)
+    // rule decides (a marked run would be asked, naming the file, and so
+    // would one after a command's output: these print nothing)
     try restart(&f);
-    try f.e.script(3, model.toolReply("tu_2", "shell", "{\"command\":\"echo run-it\"}"));
+    try f.e.script(3, model.toolReply("tu_2", "shell", "{\"command\":\"true run-it\"}"));
     try f.e.script(4, model.textReply("ran it"));
-    try f.e.script(5, model.toolReply("tu_3", "shell", "{\"command\":\"echo run-it-again\"}"));
+    try f.e.script(5, model.toolReply("tu_3", "shell", "{\"command\":\"true run-it-again\"}"));
     try f.e.script(6, model.textReply("and again"));
     try f.core.startWorker();
     try f.core.handleText("run it");
