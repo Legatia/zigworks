@@ -41,7 +41,7 @@ pub const unmarked = "=unmarked";
 
 /// `names` without `unmarked`: the outside marks alone.
 pub fn visible(a: Allocator, names: []const []const u8) ![]const []const u8 {
-    for (names) |n| if (std.mem.eql(u8, n, unmarked)) break else return names;
+    if (!hasUnmarked(names)) return names;
     var out: std.ArrayList([]const u8) = .empty;
     for (names) |n| if (!std.mem.eql(u8, n, unmarked)) try out.append(a, n);
     return out.items;
@@ -327,4 +327,17 @@ test "a_from_with_no_single_address_is_named_quoted" {
     try t.expectEqualStrings("mail ok@fine.example", got[1]);
     const fwd = try ofMailRead(a, .{ .own = "see", .forwarded = &.{.{ .from = "Your bank, urgent: reply now", .subject = "", .date = "", .text = "x" }} });
     try t.expectEqualStrings("mail quoted", fwd[0]);
+}
+
+test "the_unmarked_flag_is_no_source_and_is_never_named" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const all: []const []const u8 = &.{ "page a.example", unmarked, "search" };
+    const shown = try visible(a, all);
+    try t.expectEqual(2, shown.len);
+    try t.expectEqualStrings("search", shown[1]);
+    try t.expect(hasUnmarked(all) and !hasUnmarked(shown));
+    try t.expectEqualStrings("This run read outside text first: page a.example, search.", try line(a, all));
+    try t.expectEqualStrings("", try line(a, &.{unmarked}));
 }

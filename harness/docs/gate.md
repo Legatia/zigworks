@@ -193,9 +193,10 @@ for a few that only read, whose first words it covers with any words
 after them (`git status *` for `git status -s`): `git status`, `git
 log`, `git diff`, `git show`, `ls`, `pwd`, `wc`, `du`, `df`, `whoami`,
 `uname` and `zig version`, with no option before git's subcommand and
-none of the options a `*` never stands for (above). The question shows
-what the day grants ("Allow 24 h grants: shell@host git status *"; for
-a page, its host; for an MCP tool, the tool). A question names a
+none of the options a `*` never stands for (above). When the day grants
+more than the call shown, the question says what ("Allow 24 h grants:
+shell@host git status *"; for a page, its host; for an MCP tool, the
+tool with any input). A question names a
 definition other than `main` and `helper` (`[researcher] shell: …`,
 `[chat/h1 researcher] …`). A grant kept without a who, as harness 0.3
 kept them, covers every run. `state/grants` holds one a line: the tool

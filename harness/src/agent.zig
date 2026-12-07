@@ -381,6 +381,12 @@ pub const Conversation = struct {
     /// The sources of the outside text in the model's context, once each,
     /// oldest first: at most `outside_mod.conv_max`, the newest.
     pub fn outside(c: *const Conversation, a: std.mem.Allocator) ![]const []const u8 {
+        return outside_mod.visible(a, try c.outsideAll(a));
+    }
+
+    /// `outside` with `outside_mod.unmarked` kept, for what carries the
+    /// marks on (the run, a helper's answer, a job).
+    pub fn outsideAll(c: *const Conversation, a: std.mem.Allocator) ![]const []const u8 {
         const out = try a.alloc([]const u8, c.index.items.len);
         for (c.index.items, out) |x, *o| o.* = x.name;
         return out;
@@ -1069,7 +1075,7 @@ pub const Run = struct {
             i -= 1;
             const run = chain.items[i];
             for (run.start_marks) |n| try addOnce(&out, a, n);
-            if (run.conv) |c| for (try c.outside(a)) |n| try addOnce(&out, a, n);
+            if (run.conv) |c| for (try c.outsideAll(a)) |n| try addOnce(&out, a, n);
             if (run.loose) |l| for (l.list.items) |n| try addOnce(&out, a, n);
         }
         return out.items;
@@ -4586,13 +4592,13 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         // company's agent (asked every time)
         const always: ?[]const u8 = if (r.always == null or wrote != null or ask_why != null or forced != null) null else d.always;
         const always_note: []const u8 = if (always) |l| try std.fmt.allocPrint(a, "\nAlways adds to rules: {s}", .{l}) else "";
-        // what "Allow 24 h" grants: a command's first words or the whole
-        // of it, an address's host, an MCP tool
+        // what "Allow 24 h" grants when that is more than the call shown:
+        // a command's first words, an address's host, an MCP tool
         const day_key = gate.grantKeyIn(a, tool, d.subject);
-        const day_note: []const u8 = if (!allow_day or (tool != .shell and std.mem.eql(u8, day_key, d.subject))) "" else if (tool == .shell)
+        const day_note: []const u8 = if (!allow_day or std.mem.eql(u8, day_key, d.subject)) "" else if (tool == .shell)
             try std.fmt.allocPrint(a, "\nAllow 24 h grants: shell@{s} {s}", .{ ctx.env, day_key })
         else
-            try std.fmt.allocPrint(a, "\nAllow 24 h grants: {s} {s}", .{ name, day_key });
+            try std.fmt.allocPrint(a, "\nAllow 24 h grants: {s} {s}", .{ @tagName(tool), day_key });
         // why a company agent's call, or a write after its answer, is asked
         const forced_line: []const u8 = if (forced) |w| try std.fmt.allocPrint(a, "\nAsked every time: {s}.", .{w}) else "";
         const what = try std.fmt.allocPrint(a, "{s}{s}{s}: {s}{s}{s}{s}{s}{s}{s}{s}{s}{s}{s}{s}", .{ who, name, in_env, d.subject, in_dir, given, if (detail.len > 0) ", " else "", detail, dry, files, day_note, always_note, forced_line, if (outside_line.len > 0) "\n" else "", outside_line });
@@ -5821,7 +5827,7 @@ fn helperRun(h: *Helper) !void {
     {
         var arena: std.heap.ArenaAllocator = .init(p.gpa);
         defer arena.deinit();
-        const names = try conv.outside(arena.allocator());
+        const names = try conv.outsideAll(arena.allocator());
         const owned = try p.gpa.alloc([]u8, names.len);
         var made: usize = 0;
         errdefer {
@@ -7885,8 +7891,14 @@ test "a_day_grant_covers_the_definition_that_asked" {
     try t.expectEqualStrings("host", f.grants.items.items[0].env);
     try t.expectEqualStrings("echo hi", f.grants.items.items[0].key);
     try t.expectEqualStrings("agent:helper", f.grants.items.items[1].who);
-    // the question says what the day grants
-    try t.expect(std.mem.endsWith(u8, f.last_what, "\nAllow 24 h grants: shell@host echo hi"));
+    // a grant of the call as shown: the question needs no more
+    try t.expectEqualStrings("[chat/h1] shell: echo hi", f.last_what);
+    // one of more than the call: the question says what it grants
+    try f.e.script(7, model.toolReply("tu_4", "shell", "{\"command\":\"git log -3\"}"));
+    try f.e.script(8, model.textReply("logged"));
+    const r2 = try f.say("log");
+    freeResult(&f.run, r2);
+    try t.expectEqualStrings("shell: git log -3\nAllow 24 h grants: shell@host git log *", f.last_what);
 }
 
 test "a_setup_call_offers_no_day_and_a_day_answer_grants_nothing" {
@@ -8167,7 +8179,7 @@ test "shell_starts_in_its_dir_and_the_question_and_lines_name_it" {
     const r = try f.say("where");
     freeResult(&f.run, r);
     try t.expectEqual(1, f.asked);
-    try t.expectEqualStrings("shell: pwd (in work)", f.last_what);
+    try t.expectEqualStrings("shell: pwd (in work)\nAllow 24 h grants: shell@host pwd *", f.last_what);
     try t.expect(std.mem.indexOf(u8, try f.e.request(2), "ws/work\\n") != null);
     const lt = try f.logText();
     try t.expect(std.mem.indexOf(u8, lt, "\"tool\":\"shell\",\"decision\":\"allow\",\"why\":\"allowed once by the owner\",\"arg\":\"pwd\",\"dir\":\"work\"") != null);
@@ -9712,7 +9724,7 @@ test "shell_rules_and_grants_per_environment_and_questions_and_log_lines_name_it
     const r1 = try f.say("run them");
     freeResult(&f.run, r1);
     try t.expectEqual(1, f.asked);
-    try t.expectEqualStrings("shell: echo ruled-on-host\nAllow 24 h grants: shell@host echo ruled-on-host", f.last_what);
+    try t.expectEqualStrings("shell: echo ruled-on-host", f.last_what);
     try t.expect(std.mem.indexOf(u8, try f.e.request(3), "ruled-in-box") != null);
     // the day's grant is for the host: the same command in box is asked,
     // and the question says where

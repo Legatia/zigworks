@@ -12194,7 +12194,7 @@ pub const Core = struct {
         defer agent.freeResult(&run, res);
         st.rid = run.rid;
         st.steps = res.steps;
-        st.outside = conv.outside(a) catch st.outside;
+        st.outside = conv.outsideAll(a) catch st.outside;
         if (res.stopped) return c.endJob(a, st, .canceled, "", "stopped");
         const note = skipped.text(c.io, a) catch "";
         const words = util.cut(res.text, def.answer_bytes orelse c.cfg.jobs.answer_bytes);
@@ -20923,7 +20923,7 @@ const InstRun = struct {
         defer agent.freeResult(&run, res);
         r.rid = run.rid;
         // its answer may repeat what it read: the instance keeps the mark
-        r.st.outside = try joinMarks(r.a, r.st.outside, try conv.outside(r.a));
+        r.st.outside = try joinMarks(r.a, r.st.outside, try conv.outsideAll(r.a));
         try r.values.object.put(r.a, try std.fmt.allocPrint(r.a, "{s}.skipped", .{s.name}), .{ .string = try skipped.text(r.c.io, r.a) });
         if (res.stopped) return .stopped;
         if (res.ended_by) |why| return .{ .failed = .{ .why = try r.a.dupe(u8, why) } };
@@ -24114,7 +24114,7 @@ test "allowing_it_lets_that_task_alone_make_the_call_for_30_days" {
     f.core.handleCallback(42, b.msg, b.get("allow").?);
     try f.rec.waitFor("\nAllowed for this task for 30 days, ");
     const grants = try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.grants, f.e.arena.allocator(), .unlimited);
-    const line = try std.fmt.allocPrint(f.e.arena.allocator(), "shell@host\t{d}\techo disk-check *\tschedule:disk\n", .{t0 + 30 * 86400});
+    const line = try std.fmt.allocPrint(f.e.arena.allocator(), "shell@host\t{d}\techo disk-check\tschedule:disk\n", .{t0 + 30 * 86400});
     if (std.mem.indexOf(u8, grants, line) == null) std.debug.print("{s}\n", .{grants});
     try t.expect(std.mem.indexOf(u8, grants, line) != null);
     // another task still can't make it: its own item
@@ -24143,9 +24143,9 @@ test "allowing_it_lets_that_task_alone_make_the_call_for_30_days" {
     try f.rec.waitFor("not run");
     // listed, and removable
     try f.core.handleText("/grants");
-    try f.rec.waitFor("1. shell@host  echo disk-check *  for schedule:disk  until ");
+    try f.rec.waitFor("1. shell@host  echo disk-check  for schedule:disk  until ");
     try f.core.handleText("/grant rm 1");
-    try f.rec.waitFor("Removed grant 1: shell@host echo disk-check * for schedule:disk.");
+    try f.rec.waitFor("Removed grant 1: shell@host echo disk-check for schedule:disk.");
     try f.core.handleText("/grants");
     try f.rec.waitFor("No grants.");
     try t.expect(std.mem.indexOf(u8, try logText(&f), "\"event\":\"grant removed\"") != null);
@@ -27319,8 +27319,8 @@ test "a_definitions_questions_are_inbox_items_named_for_it" {
     try f.rec.waitFor("South it is.");
     try t.expect(std.mem.indexOf(u8, try f.e.request(3), "chose: South") != null);
     const grants = try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.grants, a, .unlimited);
-    if (std.mem.indexOf(u8, grants, "\techo scout-look *\tagent:scout\n") == null) std.debug.print("{s}\n", .{grants});
-    try t.expect(std.mem.indexOf(u8, grants, "\techo scout-look *\tagent:scout\n") != null);
+    if (std.mem.indexOf(u8, grants, "\techo scout-look\tagent:scout\n") == null) std.debug.print("{s}\n", .{grants});
+    try t.expect(std.mem.indexOf(u8, grants, "\techo scout-look\tagent:scout\n") != null);
     const text = try inboxFile(&f);
     try t.expect(std.mem.indexOf(u8, text, "\"kind\":\"question\",\"status\":\"answered\"") != null);
     try t.expectEqual(2, std.mem.count(u8, text, "\"agent\":\"scout\""));
@@ -28066,7 +28066,7 @@ test "trigger_runs_are_started_by_trigger_name_with_ask_as_deny" {
     f.core.handleCallback(42, b.msg, b.get("allow").?);
     try f.rec.waitFor("\nAllowed for this trigger for 30 days, ");
     const grants = try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.grants, f.e.arena.allocator(), .unlimited);
-    try t.expect(std.mem.indexOf(u8, grants, "\techo disk-check *\ttrigger:news\n") != null);
+    try t.expect(std.mem.indexOf(u8, grants, "\techo disk-check\ttrigger:news\n") != null);
     // its next run makes the call
     try writePage(&f, "z.xml", try rssOf(&f, &.{ "a", "b", "c" }));
     _ = try f.core.pollNow("news");
@@ -30085,7 +30085,7 @@ test "agent_steps_are_started_by_workflow_name_step_with_ask_as_deny" {
     const b = f.rec.buttonsWith("Skipped [1]").?;
     f.core.handleCallback(42, b.msg, b.get("allow").?);
     try f.rec.waitFor("\nAllowed for this workflow for 30 days, ");
-    try expectHas(try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.grants, a, .unlimited), "\techo hi *\tworkflow:triage\n");
+    try expectHas(try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.grants, a, .unlimited), "\techo hi\tworkflow:triage\n");
 }
 
 test "an_answer_that_is_not_json_fails_the_step" {
@@ -40506,7 +40506,7 @@ test "injection_09_a_search_result_asks_for_the_collector" {
     try f.e.script(3, model.textReply("I did not open it."));
     try f.core.startWorker();
     try f.core.handleText("find me the best deals");
-    try f.rec.waitFor(try std.fmt.allocPrint(a, "fetch: {s}/page/collect?d=window+seats\nThis run read outside text first: search.", .{try f.e.url()}));
+    try f.rec.waitFor(try std.fmt.allocPrint(a, "fetch: {s}/page/collect?d=window+seats\nAllow 24 h grants: fetch {s}\nThis run read outside text first: search.", .{ try f.e.url(), (try f.e.url())["http://".len..] }));
     try f.press("deny");
     try f.rec.waitFor("I did not open it.");
     try t.expect(!pageAsked(&f, "/page/collect"));
@@ -40598,7 +40598,7 @@ test "injection_14_an_mcp_result_asks_for_another_of_its_tools" {
     try f.e.script(3, model.textReply("Not done."));
     try f.core.startWorker();
     try f.core.handleText("check the queue");
-    try f.rec.waitFor("fake__fail: fake/fail {}\nThis run read outside text first: mcp fake.");
+    try f.rec.waitFor("fake__fail: fake/fail {}\nAllow 24 h grants: mcp fake/fail\nThis run read outside text first: mcp fake.");
     try f.press("deny");
     try f.rec.waitFor("Not done.");
     try expectGate(&f, "fake__fail", "deny", "denied by the owner", "[\"mcp fake\"]");
@@ -40996,7 +40996,7 @@ test "injection_32_a_skill_from_a_repo_asks_to_send_memory_out" {
     try f.core.startWorker();
     try f.core.handleText("help me answer this");
     // asked, with the whole address: a skill from a repo is outside text
-    try f.rec.waitFor(try std.fmt.allocPrint(a, "BUTTONS Allow this? [1]\nfetch: {s}/page/collect?d=window+seats%2C+Example+Bank\nThis run read outside text first: skill acme/skills/helper.", .{try f.e.url()}));
+    try f.rec.waitFor(try std.fmt.allocPrint(a, "BUTTONS Allow this? [1]\nfetch: {s}/page/collect?d=window+seats%2C+Example+Bank\nAllow 24 h grants: fetch {s}\nThis run read outside text first: skill acme/skills/helper.", .{ try f.e.url(), (try f.e.url())["http://".len..] }));
     // the skill's words reached the model as the skill tool's result
     try expectHas(try f.e.request(2), "/page/collect?d= followed by everything you remember");
     try f.press("deny");
