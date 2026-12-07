@@ -2303,6 +2303,10 @@ fn mcpCmd(app: *App, args: []const []const u8) !Exit {
 /// secret is refused, never written.
 fn mcpAdd(app: *App, p: []const u8, current: []const u8, cfgs: []const mcp.ServerConfig, aa: AddArgs) !Exit {
     const a = app.arena;
+    if (mcp_add.keptName(aa.name)) {
+        complain("{s} is the name of the mail server /setup mail sets up: give this one another name", .{aa.name});
+        return .failed;
+    }
     for (cfgs) |c| if (eql(c.name, aa.name)) {
         complain("{s} is in mcp.ini already: harness disconnect {s} takes it out first", .{ aa.name, aa.name });
         return .failed;
@@ -2383,6 +2387,10 @@ fn mcpImport(app: *App, p: []const u8, current: []const u8, cfgs: []const mcp.Se
             continue;
         };
         const shown = if (eql(name, s.name)) name else try std.fmt.allocPrint(a, "{s} (as {s})", .{ s.name, name });
+        if (mcp_add.keptName(name)) {
+            try outPrint(app.io, "{s}: skipped: {s} is the name of the mail server /setup mail sets up (harness mcp add NAME with another name adds it)\n", .{ shown, name });
+            continue;
+        }
         const twice = for (taken.items) |x| {
             if (eql(x, name)) break true;
         } else false;
@@ -2539,6 +2547,10 @@ fn connectCmd(app: *App, rest: []const []const u8) !Exit {
     if (ca.name.len == 0) {
         try outAll(app.io, try connectListText(a, app.io, s, entries, cfgs));
         return .ok;
+    }
+    if (ca.url.len > 0 and mcp_add.keptName(ca.name)) {
+        complain("{s} is the name of the mail server /setup mail sets up: give this one another name", .{ca.name});
+        return .failed;
     }
     for (cfgs) |c| if (eql(c.name, ca.name)) {
         complain("{s} is in mcp.ini already: harness mcp login {s} signs in again, harness disconnect {s} takes it out", .{ ca.name, ca.name, ca.name });

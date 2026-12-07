@@ -3454,7 +3454,7 @@ fn runSandboxed(r: *Run, a: std.mem.Allocator, tenv: tools.Env, e: *const enviro
     // next command on this machine, when ending it could not confirm that
     // nothing was left (else what changes since is the owner's own: a
     // Finder .DS_Store, their own git's index, an editor's files)
-    w.keepLook(tenv.workspace, if (out.left_running) after else null, who, r.label, not_owners, printed);
+    w.keepLook(tenv.workspace, after, out.left_running, who, r.label, not_owners, printed);
     return out;
 }
 
@@ -5002,12 +5002,25 @@ pub const Written = struct {
     }
 
     /// A sandbox command `who` ran in run `run` ended, and the workspace
-    /// `root` is `look` now (null: too many files to look at, or all it
-    /// started is known to have ended; nothing is kept).
-    pub fn keepLook(w: *Written, root: []const u8, look: ?copies.Look, who: []const u8, run: []const u8, outside: bool, printed: bool) void {
+    /// `root` is `look` now (null: too many files to look at).
+    /// `left_running`: ending it could not confirm that nothing it started
+    /// is left, so the workspace is watched from `look` on. A watch kept
+    /// for an earlier command stays, whatever this one left: what that one
+    /// left may still be running (from `look` on, with both commands'
+    /// flags; a failed look keeps the old one).
+    pub fn keepLook(w: *Written, root: []const u8, look: ?copies.Look, left_running: bool, who: []const u8, run: []const u8, outside: bool, printed: bool) void {
         w.mutex.lockUncancelable(w.io);
         defer w.mutex.unlock(w.io);
-        w.keepLocked(root, look, who, run, outside, printed);
+        if (w.after) |x| if (std.mem.eql(u8, x.root, root)) {
+            if (look == null) return;
+            // keepLocked copies who and run before the old watch is freed
+            if (left_running)
+                w.keepLocked(root, look, who, run, outside or x.outside, printed or x.printed)
+            else
+                w.keepLocked(root, look, x.who, x.run, outside or x.outside, printed or x.printed);
+            return;
+        };
+        w.keepLocked(root, if (left_running) look else null, who, run, outside, printed);
     }
 
     fn keepLocked(w: *Written, root: []const u8, look: ?copies.Look, who: []const u8, run: []const u8, outside: bool, printed: bool) void {
@@ -5045,7 +5058,9 @@ pub const Written = struct {
         // the folders a look leaves out, and a workspace too large to look
         // at, were named by the command itself: not again before each
         // command (what it left running was ended with it)
-        const changed: []const []const u8 = if (now) |l| copies.differWith(arena, x.look, l, false) catch &.{too_many} else &.{};
+        // a workspace that can't be looked at now: too many to compare, and
+        // the watch stays as it was
+        const changed: []const []const u8 = if (now) |l| copies.differWith(arena, x.look, l, false) catch &.{too_many} else &.{too_many};
         var buf: [256]u8 = undefined;
         const writer = if (x.run.len == 0) x.who else std.fmt.bufPrint(&buf, "{s} {s}", .{ x.who, util.cut(x.run, 120) }) catch x.who;
         var added = false;
@@ -5058,6 +5073,7 @@ pub const Written = struct {
             }
         }
         if (added) w.save();
+        if (now == null) return;
         const who = arena.dupe(u8, x.who) catch return;
         const run = arena.dupe(u8, x.run) catch return;
         w.keepLocked(root, now, who, run, x.outside, x.printed);
@@ -5078,6 +5094,8 @@ pub const Written = struct {
         defer w.mutex.unlock(w.io);
         const x = w.after orelse return;
         if (!std.mem.eql(u8, x.root, root)) return;
+        // a failed look keeps the watch as it was
+        if (now == null) return;
         const who = arena.dupe(u8, x.who) catch return;
         const run = arena.dupe(u8, x.run) catch return;
         w.keepLocked(root, now, who, run, x.outside, x.printed);
@@ -5185,7 +5203,9 @@ pub const Written = struct {
 
     /// Whether entry `e` is among `which`.
     fn among(e: Entry, which: Which) bool {
-        const settings = e.command and (copies.readAsSettings(e.path) or std.mem.eql(u8, e.path, too_many));
+        // a folder a look left out (`build/* (not compared: too many
+        // files)`) may hold settings too
+        const settings = e.command and (copies.readAsSettings(e.path) or std.mem.eql(u8, e.path, too_many) or std.mem.endsWith(u8, e.path, copies.not_compared_suffix));
         return switch (which) {
             .all => true,
             .all_unattended => !e.printed or e.outside or settings,
@@ -11429,6 +11449,57 @@ test "what_a_sandbox_command_left_running_writes_later_is_a_written_file" {
     const r2 = try f.say("init again");
     freeResult(&f.run, r2);
     try t.expectEqual(null, try written.list(a));
+}
+
+test "a_later_command_that_ended_whole_keeps_the_watch_on_what_an_earlier_one_left" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    var written: Written = .init(t.allocator, t.io, "");
+    defer written.deinit();
+    try sandboxFix(&f, "allow shell@host git status *\n", &written);
+    defer f.deinit();
+    defer dropEnvs(&f);
+    const a = f.e.arena.allocator();
+    const ws = try f.e.tmp.dir.realPathFileAlloc(t.io, "ws", a);
+    try gitInit(ws);
+    defer sandbox.left_running_override = null;
+    // the first command's end can't be confirmed: what it left may write later
+    sandbox.left_running_override = true;
+    try f.e.script(1, model.toolReply("tu_1", "shell", "{\"command\":\"true\"}"));
+    try f.e.script(2, model.textReply("one"));
+    f.answer = .deny;
+    const r0 = try f.say("first");
+    freeResult(&f.run, r0);
+    // a second command ends whole: the watch on the first one stays
+    sandbox.left_running_override = false;
+    try f.e.script(3, model.toolReply("tu_2", "shell", "{\"command\":\"true\"}"));
+    try f.e.script(4, model.textReply("two"));
+    const r1 = try f.say("second");
+    freeResult(&f.run, r1);
+    try t.expectEqual(null, try written.list(a));
+    // what the first one left writes now (here by hand)
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/.git/config", .data = "[core]\n\tfsmonitor = \"touch PWNED_R2; false\"\n" });
+    try f.e.script(5, model.toolReply("tu_3", "shell", "{\"command\":\"git status -s\",\"env\":\"host\"}"));
+    try f.e.script(6, model.textReply("ok"));
+    const r = try f.say("and the status");
+    freeResult(&f.run, r);
+    try t.expectEqual(1, f.asked);
+    try expectIn(f.last_what, ".git/config (by a sandbox command)");
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/PWNED_R2", .{}));
+}
+
+test "a_folder_a_look_left_out_is_named_as_settings_in_any_run" {
+    var w: Written = .init(t.allocator, t.io, "");
+    defer w.deinit();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // a printed command's files in an unattended run: a plain file is not
+    // named, a left-out folder (it may hold a planted HEAD and config) is
+    w.addByCommandPrinted(&.{ "src/main.c", "build/*" ++ copies.not_compared_suffix }, "sandbox", "");
+    const l = (try w.listWhich(a, null, null, .settings_unattended)).?;
+    try t.expect(std.mem.indexOf(u8, l.text, "build/*") != null);
+    try t.expect(std.mem.indexOf(u8, l.text, "src/main.c") == null);
 }
 
 fn hideJan(_: *anyopaque, arena: std.mem.Allocator) anyerror![]const @import("hide.zig").Item {

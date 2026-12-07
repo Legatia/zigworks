@@ -60,6 +60,20 @@ pub fn localName(a: std.mem.Allocator, raw: []const u8) !?[]const u8 {
     return s;
 }
 
+/// Whether `name` is kept for a server harness sets up itself: `mail`
+/// (/setup mail), whose `mail_send` gets the values `hide` keeps from
+/// hosted models put back. Import and `mcp add` don't take it.
+pub fn keptName(name: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(name, "mail");
+}
+
+test "mail_is_kept_for_setup_mail" {
+    try std.testing.expect(keptName("mail"));
+    try std.testing.expect(keptName("Mail"));
+    try std.testing.expect(!keptName("mail-2"));
+    try std.testing.expect(!keptName("gmail"));
+}
+
 /// Whether a value given for a program's variable is a secret: a `${VAR}`,
 /// a password in an address, a value like a key, or one harness stores.
 pub fn valueIsSecret(value: []const u8, stored: []const scrub.Secret) bool {

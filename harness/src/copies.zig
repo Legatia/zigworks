@@ -147,8 +147,12 @@ pub const generated = [_][]const u8{ "node_modules", ".zig-cache", "zig-out", "t
 /// What `differ` names a left-out folder by: under it, anything may have
 /// changed.
 pub fn notCompared(arena: std.mem.Allocator, folder: []const u8) ![]const u8 {
-    return std.fmt.allocPrint(arena, "{s}/* (not compared: too many files)", .{folder});
+    return std.fmt.allocPrint(arena, "{s}/*" ++ not_compared_suffix, .{folder});
 }
+
+/// How a folder a look left out is named (`build/* (not compared: too
+/// many files)`).
+pub const not_compared_suffix = " (not compared: too many files)";
 
 /// Names of files programs read as their build's or repository's settings
 /// (a dot name is one too; see `hashedByLook`).
@@ -159,7 +163,8 @@ const settings_names = [_][]const u8{ "Makefile", "makefile", "GNUmakefile", "pa
 /// repository's settings by name (`Makefile`, `package.json`, `config`,
 /// `HEAD`, `packed-refs`, `*.mk`), a bare repository's `objects/info/alternates`
 /// or `info/attributes`, or a file in a `hooks` folder; anywhere in the
-/// tree (`sub/config` of a bare repository in `sub`).
+/// tree (`sub/config` of a bare repository in `sub`). Names are compared
+/// in any case: macOS and Windows find `HEAD` by `Head`.
 pub fn readAsSettings(rel: []const u8) bool {
     if (dotName(rel)) return true;
     var parts = std.mem.tokenizeAny(u8, rel, "/\\");
@@ -169,20 +174,21 @@ pub fn readAsSettings(rel: []const u8) bool {
     var n: usize = 0;
     while (parts.next()) |p| {
         // a file under a hooks folder (not the folder's own name alone)
-        if (n > 0 and std.mem.eql(u8, last, "hooks")) return true;
+        if (n > 0 and std.ascii.eqlIgnoreCase(last, "hooks")) return true;
         prev2 = prev;
         prev = last;
         last = p;
         n += 1;
     }
-    for (settings_names) |s| if (std.mem.eql(u8, s, last)) return true;
-    if (std.mem.eql(u8, last, "packed-refs") or std.mem.endsWith(u8, last, ".mk")) return true;
-    if (std.mem.eql(u8, last, "alternates") and std.mem.eql(u8, prev, "info") and std.mem.eql(u8, prev2, "objects")) return true;
-    return std.mem.eql(u8, last, "attributes") and std.mem.eql(u8, prev, "info");
+    const eq = std.ascii.eqlIgnoreCase;
+    for (settings_names) |s| if (eq(s, last)) return true;
+    if (eq(last, "packed-refs") or std.ascii.endsWithIgnoreCase(last, ".mk")) return true;
+    if (eq(last, "alternates") and eq(prev, "info") and eq(prev2, "objects")) return true;
+    return eq(last, "attributes") and eq(prev, "info");
 }
 
 test "a_bare_repositorys_files_are_read_as_settings_anywhere_in_the_tree" {
-    for ([_][]const u8{ "HEAD", "config", "sub/HEAD", "sub/config", "a/b/packed-refs", "objects/info/alternates", "sub/objects/info/alternates", "info/attributes", "sub/info/attributes", "hooks/pre-commit", "sub/hooks/post-checkout", "sub\\hooks\\fsmonitor", "Makefile", "pkg/conftest.py", "package.json", ".envrc", ".git/config", "a/.npmrc" }) |p|
+    for ([_][]const u8{ "HEAD", "config", "sub/HEAD", "sub/config", "a/b/packed-refs", "objects/info/alternates", "sub/objects/info/alternates", "info/attributes", "sub/info/attributes", "hooks/pre-commit", "sub/hooks/post-checkout", "sub\\hooks\\fsmonitor", "Makefile", "pkg/conftest.py", "package.json", ".envrc", ".git/config", "a/.npmrc", "Head", "sub/Config", "Hooks/x", "sub/HOOKS/fsmonitor", "MAKEFILE", "Packed-Refs", "Objects/Info/Alternates", "INFO/ATTRIBUTES", "rules.MK" }) |p|
         std.testing.expect(readAsSettings(p)) catch |e| {
             std.debug.print("not read as settings: {s}\n", .{p});
             return e;
@@ -198,17 +204,23 @@ test "a_bare_repositorys_files_are_read_as_settings_anywhere_in_the_tree" {
 const hash_max_bytes = 256 << 10;
 const hash_max_files = 4096;
 
-/// Whether a look hashes `rel` (a file of `size` bytes): one under a dot
-/// folder (but git's objects, named by their content) or with a dot name,
-/// one named as build or repository settings, one in a `hooks` folder.
+/// Whether a look hashes `rel` (a file of `size` bytes): what programs
+/// read as settings (`readAsSettings`), but git's objects, named by their
+/// content.
 fn hashedByLook(rel: []const u8, size: u64) bool {
     if (size > hash_max_bytes) return false;
-    if (std.mem.startsWith(u8, rel, ".git/objects/") or std.mem.indexOf(u8, rel, "/.git/objects/") != null) return false;
-    if (dotName(rel)) return true;
-    const base = rel[if (std.mem.lastIndexOfScalar(u8, rel, '/')) |i| i + 1 else 0..];
-    for (settings_names) |n| if (std.mem.eql(u8, n, base)) return true;
-    if (std.mem.endsWith(u8, base, ".mk")) return true;
-    return std.mem.startsWith(u8, rel, "hooks/") or std.mem.indexOf(u8, rel, "/hooks/") != null;
+    // under .git/objects/ (in any case)
+    var parts = std.mem.tokenizeAny(u8, rel, "/\\");
+    var prev: []const u8 = "";
+    while (parts.next()) |p| {
+        if (std.ascii.eqlIgnoreCase(prev, ".git") and std.ascii.eqlIgnoreCase(p, "objects")) {
+            const next = parts.peek() orelse break;
+            // objects/info/alternates names another store: hashed
+            if (!std.ascii.eqlIgnoreCase(next, "info")) return false;
+        }
+        prev = p;
+    }
+    return readAsSettings(rel);
 }
 
 pub fn look(io: Io, arena: std.mem.Allocator, root: []const u8, max: usize) !Look {
@@ -1037,6 +1049,10 @@ test "a_rewrite_with_the_old_size_and_time_is_a_change" {
     try t.expectEqualStrings("Makefile", changed[1]);
     // what is hashed: settings and dot folders, not git's objects
     try t.expect(hashedByLook(".git/config", 10));
+    try t.expect(hashedByLook(".git/objects/info/alternates", 10));
+    try t.expect(hashedByLook("Sub/HEAD", 10));
+    try t.expect(!hashedByLook(".git/objects/ab/cdef", 10));
+    try t.expect(!hashedByLook(".GIT/Objects/ab/cdef", 10));
     try t.expect(hashedByLook("sub/hooks/pre-commit", 10));
     try t.expect(hashedByLook("sub/config", 10));
     try t.expect(hashedByLook("pkg/package.json", 10));
