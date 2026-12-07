@@ -60,12 +60,44 @@ pub fn localName(a: std.mem.Allocator, raw: []const u8) !?[]const u8 {
     return s;
 }
 
+/// Whether `name` is kept for a server harness sets up itself: `mail`
+/// (/setup mail), whose `mail_send` gets the values `hide` keeps from
+/// hosted models put back. Import and `mcp add` don't take it.
+pub fn keptName(name: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(name, "mail");
+}
+
+test "mail_is_kept_for_setup_mail" {
+    try std.testing.expect(keptName("mail"));
+    try std.testing.expect(keptName("Mail"));
+    try std.testing.expect(!keptName("mail-2"));
+    try std.testing.expect(!keptName("gmail"));
+}
+
 /// Whether a value given for a program's variable is a secret: a `${VAR}`,
 /// a password in an address, a value like a key, or one harness stores.
 pub fn valueIsSecret(value: []const u8, stored: []const scrub.Secret) bool {
     if (hermes.envRefIn(value) != null or hermes.urlPassword(value) != null or hermes.valueLooksSecret(value)) return true;
     for (stored) |s| if (s.value.len > 0 and std.mem.eql(u8, s.value, value)) return true;
     return false;
+}
+
+/// What in a server's url is a secret, said without its value: a password
+/// (`user:password@`), a `${VAR}`, a value harness stores, a query value
+/// whose name or value says key, or a part of its path that looks like
+/// one; null when there is none.
+pub fn urlSecret(a: std.mem.Allocator, url: []const u8, stored: []const scrub.Secret) !?[]const u8 {
+    if (hermes.urlPassword(url) != null) return "a password";
+    if (hermes.envRefIn(url) != null) return "a ${...} reference";
+    for (stored) |sec| if (sec.value.len >= 8 and std.mem.indexOf(u8, url, sec.value) != null) return try std.fmt.allocPrint(a, "the value of harness's secret {s}", .{sec.name});
+    for (try hermes.queryPairs(a, url)) |q| if (hermes.secretName(q.name) or hermes.valueLooksSecret(q.value)) return try std.fmt.allocPrint(a, "its {s} value", .{q.name});
+    // the path: after the host, before the query
+    const host_at = if (std.mem.indexOf(u8, url, "://")) |i| i + 3 else 0;
+    const path_at = std.mem.indexOfScalarPos(u8, url, host_at, '/') orelse return null;
+    const path_end = std.mem.indexOfAnyPos(u8, url, path_at, "?#") orelse url.len;
+    var it = std.mem.splitScalar(u8, url[path_at..path_end], '/');
+    while (it.next()) |part| if (hermes.valueLooksSecret(part)) return "a part of its path";
+    return null;
 }
 
 /// The servers of a JSON file: `mcpServers` (Claude Desktop, .mcp.json,
@@ -122,6 +154,8 @@ pub fn plan(a: std.mem.Allocator, s: Server, name: []const u8, from: []const u8,
     if (s.url.len > 0 and s.command.len > 0) return .{ .name = name, .skipped = "it has both a command and a url" };
     if (s.url.len > 0) {
         if (!hermes_import.fitsOneLine(s.url)) return .{ .name = name, .skipped = "its url can't be written in mcp.ini" };
+        // mcp.ini's url is written as it is: it can't name a stored secret
+        if (try urlSecret(a, s.url, stored)) |what| return .{ .name = name, .skipped = try std.fmt.allocPrint(a, "its url holds a secret ({s}), and mcp.ini can't name a stored secret in a url, so it isn't written. A server that also takes a bearer token: harness connect {s} --url with the url without it and --sign-in token", .{ what, name }) };
         try sec.print(a, "url = {s}\n", .{s.url});
         if (std.ascii.eqlIgnoreCase(s.kind, "sse")) try notes.append(a, "it says sse: harness speaks MCP's Streamable HTTP, which a server of the old SSE kind may not answer");
         for (s.headers) |h| {
@@ -224,4 +258,40 @@ test "a_file_of_servers_becomes_sections_without_a_secret_in_them" {
     try t.expect(!valueIsSecret("plain-word", &.{}));
     try t.expectError(error.NoServers, readJson(a, "{\"other\":{}}"));
     try t.expectError(error.NotJson, readJson(a, "not json"));
+}
+
+test "a_url_holding_a_secret_is_not_written" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const json =
+        \\{"mcpServers": {
+        \\  "exa": {"url": "https://mcp.exa.ai/mcp?exaApiKey=1b4e28ba-2fa1-11d2"},
+        \\  "tok": {"url": "https://h.example/mcp?team=core&token=abc12"},
+        \\  "pw": {"url": "https://me:hunter2pass@h.example/mcp"},
+        \\  "ref": {"url": "https://h.example/mcp?k=${MY_KEY}"},
+        \\  "kept": {"url": "https://h.example/mcp?id=plain-word-9"},
+        \\  "path": {"url": "https://mcp.zapier.example/api/mcp/s/ZjQ4NmE1YTAtMWQ2Ny00YzM1LWI0/mcp"},
+        \\  "plain": {"url": "https://h.example/mcp?team=core&region=eu"}
+        \\}}
+    ;
+    const servers = try readJson(a, json);
+    try t.expectEqual(7, servers.len);
+    const stored = [_]scrub.Secret{.{ .name = "zap", .value = "plain-word-9" }};
+    const secrets = [_][]const u8{ "1b4e28ba-2fa1-11d2", "abc12", "hunter2pass", "MY_KEY", "plain-word-9", "ZjQ4NmE1YTAtMWQ2Ny00YzM1LWI0" };
+    const whats = [_][]const u8{ "its exaApiKey value", "its token value", "a password", "a ${...} reference", "the value of harness's secret zap", "a part of its path" };
+    for (servers[0..6], whats) |s, what| {
+        const pl = try plan(a, s, s.name, "f", "x.json", &stored);
+        const why = pl.skipped orelse {
+            std.debug.print("{s} was written:\n{s}", .{ s.name, pl.section });
+            return error.TestUnexpectedResult;
+        };
+        try t.expectEqualStrings("", pl.section);
+        try t.expect(std.mem.startsWith(u8, why, "its url holds a secret ("));
+        try t.expect(std.mem.indexOf(u8, why, what) != null);
+        for (secrets) |v| try t.expect(std.mem.indexOf(u8, why, v) == null);
+    }
+    const plain = try plan(a, servers[6], "plain", "f", "x.json", &stored);
+    try t.expect(plain.skipped == null);
+    try t.expectEqualStrings("; f\n[plain]\nurl = https://h.example/mcp?team=core&region=eu\n", plain.section);
 }

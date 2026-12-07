@@ -118,6 +118,9 @@ pub const Output = struct {
     outside: []const u8 = "",
     /// Pictures an MCP tool gave (sent to the model in its turn only).
     images: []const model.Media = &.{},
+    /// A sandbox command: what it started could not all be confirmed
+    /// ended (`Ender`), so something of it may still write.
+    left_running: bool = false,
 };
 
 /// What reads a command on this machine, said to the model: it can't tell
@@ -312,7 +315,7 @@ fn edit(env: Env, arena: std.mem.Allocator, input_json: []const u8) !Output {
         const got = std.mem.count(u8, data, crlf_old);
         if (got > 0) {
             old = crlf_old;
-            new = try std.mem.replaceOwned(u8, arena, new, "\n", "\r\n");
+            new = try crlfLines(arena, new);
             n = got;
         }
     }
@@ -321,6 +324,17 @@ fn edit(env: Env, arena: std.mem.Allocator, input_json: []const u8) !Output {
     const changed = try std.mem.replaceOwned(u8, arena, data, old, new);
     try writeNoFollow(env.io, p, changed, false);
     return .{ .text = try std.fmt.allocPrint(arena, "replaced {d} occurrence{s} in {s}", .{ n, if (n == 1) "" else "s", arg }) };
+}
+
+/// `text` with each bare `\n` (not after a `\r`) as `\r\n`.
+fn crlfLines(arena: std.mem.Allocator, text: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.ensureTotalCapacity(arena, text.len + std.mem.count(u8, text, "\n"));
+    for (text, 0..) |c, i| {
+        if (c == '\n' and (i == 0 or text[i - 1] != '\r')) out.appendAssumeCapacity('\r');
+        out.appendAssumeCapacity(c);
+    }
+    return out.items;
 }
 
 /// Writes `p` as a new file, or over the regular file that is there (with
@@ -492,6 +506,17 @@ fn shell(env: Env, arena: std.mem.Allocator, command: []const u8, dir: []const u
 /// ends by itself. `child` has stdout and stderr as pipes; on POSIX it
 /// leads its own process group, on Windows `job` has adopted it.
 pub fn runChild(env: Env, arena: std.mem.Allocator, child: *std.process.Child, job: *proc.Job) !Output {
+    return runChildEnding(env, arena, child, job, null);
+}
+
+/// What else ends what a command started, once it has ended: called with
+/// `arg` after its group is ended (a sandbox's processes that left it).
+/// Returns whether it confirmed that nothing is left.
+pub const Ender = struct { f: *const fn (Io, []const u8) bool, arg: []const u8 };
+
+/// `runChild`, with `ender` called after the command's group is ended and
+/// before what is left in its pipes is read.
+pub fn runChildEnding(env: Env, arena: std.mem.Allocator, child: *std.process.Child, job: *proc.Job, ender: ?Ender) !Output {
     // more than is shown: masking can shorten it, and a value cut at the
     // end is left out
     var col: Collector = .{ .cap = @as(usize, env.tool_output_bytes) * 2 + 4096, .gpa = arena };
@@ -504,6 +529,7 @@ pub fn runChild(env: Env, arena: std.mem.Allocator, child: *std.process.Child, j
     };
     const th_watch = try std.Thread.spawn(.{}, Watch.run, .{&watch});
     var term: ?std.process.Child.Term = null;
+    var left_running = false;
     {
         // the pipes are ours: `wait` must not close them under the readers
         const out_f = child.stdout.?;
@@ -518,6 +544,7 @@ pub fn runChild(env: Env, arena: std.mem.Allocator, child: *std.process.Child, j
         term = child.wait(env.io) catch null;
         // nothing the command started may outlive it
         if (is_windows) job.kill(null) else sweepGroup(env.io, watch.id);
+        if (ender) |e| left_running = !e.f(env.io, e.arg);
         // what is left in the pipes, for up to 2 s; a process that left the
         // group and kept them open is not waited for
         var waited: u32 = 0;
@@ -542,7 +569,7 @@ pub fn runChild(env: Env, arena: std.mem.Allocator, child: *std.process.Child, j
     try out.appendSlice(arena, shown);
     if (!whole or shown.len < masked.len) try out.print(arena, "\n[output cut at {d} bytes of {d}]", .{ env.tool_output_bytes, if (whole) masked.len else col.total });
     const failed = watch.reason != null or if (term) |tm| !(tm == .exited and tm.exited == 0) else true;
-    return .{ .text = out.items, .is_error = failed };
+    return .{ .text = out.items, .is_error = failed, .left_running = left_running };
 }
 
 // ---- web ----
@@ -1913,6 +1940,9 @@ test "edit_file_replaces_exact_text_once_or_everywhere" {
     try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/w.txt", .data = "a\r\nb\r\nc\r\n" });
     try t.expect(!(try ed(&f, "{\"path\":\"w.txt\",\"old\":\"a\\nb\",\"new\":\"a\\nB\\nb\"}")).is_error);
     try t.expectEqualStrings("a\r\nB\r\nb\r\nc\r\n", try f.e.tmp.dir.readFileAlloc(t.io, "ws/w.txt", a, .unlimited));
+    // new with Windows line ends already: kept as they are (no \r\r\n); its bare \n becomes \r\n
+    try t.expect(!(try ed(&f, "{\"path\":\"w.txt\",\"old\":\"B\\nb\",\"new\":\"X\\r\\nY\\nZ\"}")).is_error);
+    try t.expectEqualStrings("a\r\nX\r\nY\r\nZ\r\nc\r\n", try f.e.tmp.dir.readFileAlloc(t.io, "ws/w.txt", a, .unlimited));
     // no such file, an empty old, a path outside the workspace
     try t.expect(std.mem.startsWith(u8, (try ed(&f, "{\"path\":\"nope.txt\",\"old\":\"a\",\"new\":\"b\"}")).text, "no file nope.txt"));
     try t.expect((try ed(&f, "{\"path\":\"a.zig\",\"old\":\"\",\"new\":\"b\"}")).is_error);

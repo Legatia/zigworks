@@ -132,6 +132,57 @@ has a Private model part for a server of your own that takes no key (it
 writes `[provider local]` and `private_model = local:MODEL`); a provider
 that takes a key is set in config.ini.
 
+**Other runs on it too.** `private_for` names the runs besides private
+conversations whose turns go to `private_model`, and to no other model:
+
+```ini
+[model]
+private_model = local:llama3.1:8b
+private_for = private, unattended, members   ; default: private
+```
+
+`unattended` is the runs of schedules, triggers, workflows and harness's
+own jobs (and the writing of briefs, a trigger's `check` and the trips'
+reading of travel mail; `outside` sends those last two there too, as
+both read outside text), `members` household members' messages, `rooms`
+speech in a room of the house, `owner` every run you start, `outside` the
+rest of a turn from its first step after outside text (a page, a mail, a
+file from elsewhere) or any text you did not type (a file read, a
+command's output, a household list) is in what the model reads; a
+helper that reads such text moves on its own. Private conversations
+always go there. A summary of turns the private model answered is made
+by it too, never by `memory_model`; if `private_model` is cleared later,
+those turns are left out of the summary. A `private_for` without
+`private_model` is refused when the file is read.
+
+A job given to an outside worker program (`[worker NAME]`: Claude Code,
+Codex, Gemini CLI …) is not routed: the program calls its own models with
+its own settings, and neither `private_model` nor `hide` reaches it.
+
+**Values kept from the other models.** `hide` lists values (names,
+addresses) that are replaced by `[hidden-1]`, `[hidden-2]` … in every call
+to a model other than `private_model`, and put back in the answer you
+read and in what goes to you or is asked of you every time (`send`,
+`ask_owner`, and `mail_send` of the mail server `/setup mail` writes,
+`[mail]`). A command, a search, a page, a file or another server's tool,
+whatever its name (another server's `mail_send` too), gets the label as
+it is, so the model can't
+change the value into another form and read it back (`echo [hidden-1] |
+rev`);
+`hide_people = on` does the same with the people file's names, mail
+addresses and phone numbers (`[name-N]`, `[mail-N]`, `[phone-N]`):
+
+```ini
+[model]
+hide = Jan Kowalski, ul. Polna 5   ; comma separated, each 3 bytes or more, at most 64
+hide_people = on
+```
+
+A value is found as a whole word, in any case. It is string matching: a
+value written another way (a nickname, a misspelling) goes as written.
+While anything is hidden, a picture or PDF a tool read goes to those
+models as its text only.
+
 Not moved by it: voice notes are still transcribed by `[voice] provider`,
 and replies read aloud on the desk still go to `[desk] speak`'s provider.
 `/private on` names both when they are set, and without `private_model`
@@ -142,9 +193,23 @@ own model.
 
 ## Settings of before: `[route]`
 
-The router (`[route]` places and rules, `hide` placeholders) is gone; one
-switch is left: a private conversation goes to `private_model` (above).
-An old `[route]` section is read past and named at start and at `/reload`
-as no longer used; nothing in it applies (its `hide` values are no longer
-replaced). `harness audit`'s section "Where model calls go" names
-`[model] model`, the definitions' models and `private_model`.
+The router (`[route]` places and rules) is gone. What it kept on your own
+model is carried over at the first start (or `/reload`) that finds an old
+`[route]` section, before any run:
+
+- its first `own` place becomes `private_model` (unless one is set);
+- each rule set to `own` (`unattended`, `member`, `room`, `owner`,
+  `outside`) becomes a word of `private_for`; when the first place
+  written was `own`, so does each rule left on `listed` (the default:
+  the places in order, so those runs went to the own place first). A rule
+  set to `hosted` does not;
+- its `hide` values become `[model] hide`, and `hide_people` moves to
+  `[model]`.
+
+config.ini is written once: the new lines under `[model]`, and the
+`[route]` lines kept below as comments, under a line that says when they
+were carried over. You are told in main what moved. If config.ini can't be
+written, harness reads `[route]` that way at every start until it can. A
+`[route]` with neither an own place nor hidden values is left as it is and
+named as no longer used. `harness audit`'s section "Where model calls go"
+names `[model] model`, the definitions' models and `private_model`.

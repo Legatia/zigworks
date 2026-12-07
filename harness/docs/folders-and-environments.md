@@ -154,8 +154,23 @@ Two places for commands are built in: the workspace on this machine
 (`host`), and a sandbox (`sandbox`: the workspace read-write, no network,
 no home folder), where your own runs' commands run when a sandbox can run
 here, and the commands of runs nobody watches always. A command in a
-sandbox without the network runs without asking you. `environments.ini`
-(optional) names more, and says otherwise:
+sandbox without the network runs without asking you. Once the run has
+read outside text or any text you did not type (a file, a command's
+output, a household list), such a command works in a copy of the
+workspace made for it, and what it changes is not kept unless a rule or
+grant allows the command, or you allow it when it is run again with
+`keep: true` (see The gate; a run nobody watches can't ask, so it is
+refused there). A run nobody watches starts with your words and works
+in the workspace until it reads such text.
+
+That copy is made for each such command and dropped after it: cloned
+where the file system can (APFS, btrfs, XFS, ReFS, Dev Drives), so it
+costs next to nothing; on ext4 and other file systems without clones it
+is a full copy of the workspace each time (all of its bytes, written to
+disk), which takes time and space in proportion. A workspace larger than
+2 GB is not copied, and the command is not run (it says why, and how to
+ask you to run it in the workspace). `environments.ini` (optional) names
+more, and says otherwise:
 
 ```ini
 [box]
@@ -313,13 +328,29 @@ only, a plain `shell` rule applies everywhere, and "Allow 24 h" and
 says where: `shell in box (sandbox; workspace rw, no network): make test`.
 Log lines of commands outside the host carry `"env":"box"`. Routines run
 their commands unattended in a sandbox without the network (the built-in
-one) with no rule; in one with the network on, on a remote or on the
-host, without a rule that allows one, a command is kept as a skipped item
-with "Allow for this task". In a run that read outside text, files the
-agent wrote make the next command ask on the host and in a sandbox with
-the network on; not in a sandbox without it (what it wrote reaches
-neither the data folder nor the network), nor on a remote. An environment
-runs `parallel` commands at once (2 unless set).
+one) with no rule, in the workspace until the run reads text you did not
+type and in a copy of the workspace from then on, whose changes are not
+kept unless a rule allows the command; in one with the network on, on a
+remote or on the host, without a rule that allows one, a command is kept
+as a skipped item with "Allow for this task". In a run that read outside
+text or any text you did not type, files the agent wrote, and the files
+a sandbox command changed in the workspace, make the next command ask
+on the host and in a sandbox with the network on (in later runs too, until
+you allow one); not in a sandbox without it (what it wrote reaches
+neither the data folder nor the network), nor on a remote. A file a
+sandbox command changed that programs read as settings (`.git/config`,
+`Makefile`, a bare repository's `HEAD` or `config`) makes it ask in any
+run. The workspace is compared before and after a sandbox command, up
+to 20000 files; past that the folders tools fill (`node_modules`,
+`.zig-cache`, `zig-out`, `target`, `.venv`, `__pycache__`, `dist`,
+`build`) are left out and count as changed, and a workspace still past
+20000 files counts as changed whole: every command on this machine
+after a sandbox command then asks (one nobody watches is refused) until
+you allow one. Each look costs about 0.2 to 0.5 s for 10000 files; it
+is looked at again before each command on this machine only when ending
+what the sandbox command started could not be confirmed (macOS, a
+process still there after 1 s). An environment runs `parallel` commands
+at once (2 unless set).
 
 The agent can propose an environment, or a change to one, with
 `env_save` (in runs you started from a conversation): you see the whole

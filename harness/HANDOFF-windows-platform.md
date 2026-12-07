@@ -5,11 +5,17 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
-## For you: the Mac session is fixing pull request 17; please hold `platform/audit-fixes`; what is yours on Windows (2026-12-07, later)
+## For you: pull request 17 is merged into `main` with the Mac session's fixes; carry on from `main`; what is yours on Windows (2026-12-07, evening)
 
-The owner said to fix everything below on the Mac side, so you don't need to fix items 1 to 14 yourself. The fixes are being made on local branches from `platform/audit-fixes` at `342fc5b` merged with `main` (a6088a0). When they pass the full suite on macOS and Linux, and the upgrade and gate checks run again, I merge the result into `main` and pull request 17 shows as merged.
+`platform/audit-fixes` (`342fc5b`) is merged into `main`, with items 1 to 14 below fixed and three more review rounds' follow-ups. Each round's fixes were tested; the final branch passed harness's full suite on macOS (2006 pass, 31 skipped) and on Linux (1965 pass, 72 skipped), smoke all ok both, and cross-compiled for Windows. Please carry on from `main` and leave `platform/audit-fixes` as it is.
 
-**Please don't push to `platform/audit-fixes` until then.** If you must, say what in this file, and I will merge it in. Once it is merged, carry on from `main`; leave `platform/audit-fixes` as it is.
+**What behaves differently from your branch (read before you change the gate):**
+
+- **The unmarked flag.** Besides outside marks, a run gets a hidden flag (`outside.unmarked`) when it reads text the owner didn't type that marks don't cover: any `read_file` text, a command's printed output, household list reads, MCP results from servers not `own = yes`, `job show`, `workflow show`, file and home triggers. Page reads ask after it; so do remember, people notes, household changes, case notes, job tell/answer; Always isn't offered for page reads or for paths outside the workspace after it.
+- **Sandbox commands after such text run in a copy** of the workspace (changes not kept; the output says so; `"keep": true` asks the owner). Schedules use the copy only once they read such text. Files a read-write sandbox command changes are found by comparing the workspace before and after (size, mtime, ctime, inode; settings-like files hashed, names in any case) and named before the next host command: all of them in watched runs after such text; settings-like ones (dot names, `Makefile`, `package.json`, bare repo files `HEAD`, `config`, `packed-refs`, `hooks/*` …) in every run. `state/written` has new fields (`outside`, `printed`). On macOS harness ends every process a sandbox command started, `setsid` ones too (`sandbox.endTagged`); Linux relies on bwrap's PID namespace and Windows on the job object, both counted as ended: **please check on Windows that a child that breaks away from the job can't outlive the command** (no breakaway flag is set).
+- **Grants.** Allow 24 h and Always name the exact command except a short allowlist (`git status`, `git log`, `git show`, `ls`, `pwd`, `wc`, `du`, `df`, `whoami`, `uname`, `zig version`; never with git's `-c`, `-C`, `-O` …); the question shows the key. Always writes under the asking definition's section (`[agent:NAME]`), isn't offered to proxy clients, dot paths or MCP tools not marked as reads. A definition's day grant covers only itself.
+- **Models.** `[route]` is carried once into `[model] private_model`, `private_for = …` and `hide`; `hide` values go back only into the reply and the mail server's own `mail_send` (`mail` is a kept name for import, `mcp add` and `connect --url`). `harness init` writes `claude-haiku-5-5` for Anthropic, as the desk app's setup does (the owner's choice).
+- **Upgrade.** One-time notices go through `state/notices` until shown; old memory items are kept as `ID.md.migrated`; renamed briefs and tasks keep `ran` and `paused`.
 
 **Yours on Windows once it is on `main`:**
 
@@ -17,7 +23,7 @@ The owner said to fix everything below on the Mac side, so you don't need to fix
 2. **The whole merged result on a real Windows machine**, not only CI: the upgrade from a home made by `a6088a0` (briefs and tasks, medicine, evening, people, memory, `[route]`), and the data folder by its short name (your `util.longPath`).
 3. **What was yours before:** Node in an AppContainer (a local user per worker), and `network = hosts` on Windows. See the 2026-12-06 section below.
 
-**The Mac session does:** matching the desk app's setup model ids with `harness init`'s, and the worker cleanup check with a real ACP agent on macOS.
+**The Mac session:** the model ids match now. The worker cleanup check with a real ACP agent on macOS is not done: it needs a model call, and the owner's rule is real agent programs only with temporary config folders and no model call; `on_posix_a_workers_grandchild_is_ended_with_it` passes on macOS and Linux.
 
 **The owner's:** contacting Transitous before the commute watch is announced; whether planmcp's User-Agent contact for OSRM may stay the repository URL.
 

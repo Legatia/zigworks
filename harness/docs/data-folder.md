@@ -16,7 +16,7 @@ copy carries them. With `HARNESS_STORE=DIR` they are files in DIR.
 | Path | What |
 |---|---|
 | `config.ini` | models and providers, search, Telegram, limits, memory switches, the inbox, triggers, Home Assistant's voice agent |
-| `rules` | gate rules |
+| `rules` | gate rules; `rules.migrated`: the file as it was before the comments of rules learned from your answers stopped naming `/learned rm` |
 | `triggers.ini` | what runs by itself: schedules, briefs, feeds, searches, pages, folders, MCP sources (see Triggers) |
 | `tasks/` | a schedule's instructions in a file of their own (`do_file = NAME.md`); writable by you alone, like `workflows/` |
 | `workflows/` | workflows, one file each (`NAME.wf`, see Workflows) |
@@ -28,7 +28,7 @@ copy carries them. With `HARNESS_STORE=DIR` they are files in DIR.
 | `skills/` | saved skills, one folder each (`NAME/SKILL.md`); `skills/.sources`: where installed ones came from; `errands/`: the skill harness ships, written by `init --butler`, `/errands` and the first start of a home with `state/errand-records/` (see Skills) |
 | `state/imports/` | each Hermes import's copy of `mcp.ini` and report (see Coming from Hermes) |
 | `agents/` | agent definitions, one file each (`NAME.md`) |
-| `memory/` | one file per memory item (Memory), and what is made from them and may be deleted: `index.txt` (their words), `vectors.txt` (with embeddings), `last-prompt.txt`; `state/group-memory-told` says a home with groups was told once that they no longer get your memory |
+| `memory/` | one file per memory item (Memory); an item file of before kept whole as `ID.md.migrated` once it was written in the new form; what is made from the items and may be deleted: `index.txt` (their words), `vectors.txt` (with embeddings), `last-prompt.txt`; `state/group-memory-told` says a home with groups was told once that they no longer get your memory |
 | `workspace/` | where the agent's files and commands live |
 | `snapshots/` | snapshots of folders: each content once, a file per snapshot |
 | `apps/` | apps shown in your browser, a folder each with `app.ini` (see Apps); what was approved of each is in `state/apps/` |
@@ -37,7 +37,7 @@ copy carries them. With `HARNESS_STORE=DIR` they are files in DIR.
 | `state/people/` | the people you deal with, for their birthdays, a file each (`NAME.txt`, see Birthdays); what of them was said, in `state/people-told`; a file of before kept as `NAME.txt.migrated` once its notes moved into memory, and that they moved, in `state/people-moved` |
 | `state/errand-records/` | whole errands of before, a file each, no longer read; `.parked` says the open ones were named once (see The errands skill) |
 | `state/meds.migrated`, `state/bedtime`, `state/habits`, `state/evening.migrated`, `state/evening-moved` | the medication reminders of before, kept once they became workflows (`workflows/med-N.wf`), the night bedtime's line was said, the week's look at your habits and its suggestions, the evening last said before it became a workflow, and that `[butler] evening` was moved (see Health, habits and the evening) |
-| `state/` | grants, seen feed items, owner, the conversations (`conversations`), what waits for you (`inbox`), speech's calls waiting for you (`room-asks`), quiet hours' switch (`quiet`), status, lock, `upgrades/` (what a first start after an upgrade did), the log's key, `store-id`, files the agent wrote since you last allowed a command, and who wrote them (`written`), `mcp/NAME` (each MCP server's own folder), `agents/NAME/versions/` (each definition's earlier files), `triggers/NAME/` (each trigger's state, seen items and queue), `env/NAME` (each environment's own: a sandbox's home and, on macOS, its temp; a remote's key), `workflows/NAME/` (each workflow's instances, `N/`, its starts waiting in line, earlier files in `versions/`, a removed file as `removed.wf`), `workflows/day.json` (today's agent steps), `mail/` (the butler's mail already handled, others' mail for the day's line) |
+| `state/` | grants, seen feed items, owner, the conversations (`conversations`), what waits for you (`inbox`), speech's calls waiting for you (`room-asks`), quiet hours' switch (`quiet`), status, lock, `upgrades/` (what a first start after an upgrade did), `notices` (what an upgrade moved, kept until it reached main) and `notices-told` (each such notice said, so none twice), the log's key, `store-id`, files the agent wrote since you last allowed a command, who wrote them and how (`written`: a path, who and the run, then `command`, `outside` and `printed` as they hold, as in `command printed` for a file a sandbox command changed whose own output was its run's first text you did not type), `mcp/NAME` (each MCP server's own folder), `agents/NAME/versions/` (each definition's earlier files), `triggers/NAME/` (each trigger's state, seen items and queue), `env/NAME` (each environment's own: a sandbox's home and, on macOS, its temp; a remote's key), `workflows/NAME/` (each workflow's instances, `N/`, its starts waiting in line, earlier files in `versions/`, a removed file as `removed.wf`), `workflows/day.json` (today's agent steps), `mail/` (the butler's mail already handled, others' mail for the day's line) |
 
 On macOS and Linux, `config.ini`, `rules`, `logins.ini`, `mcp.ini`,
 `folders.ini`, `triggers.ini`, `environments.ini`, the folders `agents/` and `workflows/` and
@@ -139,3 +139,36 @@ is this computer's time zone, daylight saving included, read again each
 minute; `+HH:MM` is that offset always. When the zone can't be read, times
 are UTC and harness says so once at start. A file without the line is UTC,
 as before.
+
+## Going back to an older version
+
+The first start of a new version moves some files of before into new ones
+and keeps each old one beside it (`NAME.migrated`). An older harness does
+not read everything the new one writes, and refuses to start on it, one
+file at a time: `private_for`, `hide` or `hide_people` under `[model]` in
+config.ini, a `late =` line in `triggers.ini`, a workflow with a `remind`
+step (the medication reminders, `workflows/med-N.wf`). To run an older
+version on this folder, stop harness, copy the folder, then edit the copy:
+
+- `triggers.ini`: delete the `late = …` lines, and the sections that
+  start a workflow you move out below (`[med-N-HHMM]`, `[evening-at]`).
+  Where you bring back `briefs.ini` or `tasks.ini`, delete the sections
+  that came from them too (they follow a line `; from briefs.ini (kept as
+  …)`).
+- `workflows/`: move `med-*.wf` (and any other workflow with a `remind`
+  step) out of the folder, and rename `state/meds.migrated` to
+  `state/meds`.
+- `briefs.ini.migrated`, `tasks.ini.migrated`: rename them back.
+- `config.ini`: delete `private_for`, `hide` and `hide_people` under
+  `[model]`. An older version still reads `[route]`: take the `; ` off its
+  lines (below the line that says it was carried over), or its runs and
+  hidden values go to the usual model.
+- `memory/`, `rules`, `state/people/`: `ID.md.migrated`,
+  `rules.migrated` and `NAME.txt.migrated` are the files as they were;
+  rename them back for pins, mention counts and people's notes.
+- `state/written` needs no edit: an older version reads a file marked
+  `outside` (or `command outside`) as one the agent wrote, named before
+  a command only after outside text, and one marked `command printed` as
+  any other file a sandbox command changed.
+
+When you start the new version again, it moves them again.

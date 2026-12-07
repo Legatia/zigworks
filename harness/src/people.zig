@@ -13,6 +13,7 @@ const jv = @import("jv.zig");
 const model = @import("model.zig");
 const who_mod = @import("who.zig");
 const memory = @import("memory.zig");
+const hide_mod = @import("hide.zig");
 const Io = std.Io;
 
 /// A person's file, at most.
@@ -908,6 +909,34 @@ pub const Book = struct {
     /// known (by email, or their whole name), with their relation and a
     /// birthday within two weeks of `today`; "" when none is known. Only
     /// for posts to the owner's own conversations.
+    /// The people's names, mail addresses and phone numbers, as `[model]
+    /// hide_people = on` keeps them from every model but private_model:
+    /// `[name-N]`, `[mail-N]`, `[phone-N]`, N by id order.
+    pub fn hideItems(b: *Book, a: std.mem.Allocator) ![]const hide_mod.Item {
+        b.mutex.lockUncancelable(b.io);
+        defer b.mutex.unlock(b.io);
+        const sorted = try a.dupe(*Entry, b.entries.items);
+        std.mem.sort(*Entry, sorted, {}, struct {
+            fn lt(_: void, x: *Entry, y: *Entry) bool {
+                return std.mem.order(u8, x.p.id, y.p.id) == .lt;
+            }
+        }.lt);
+        var out: std.ArrayList(hide_mod.Item) = .empty;
+        for (sorted, 1..) |e, n| {
+            const name = try std.fmt.allocPrint(a, "[name-{d}]", .{n});
+            const mail = try std.fmt.allocPrint(a, "[mail-{d}]", .{n});
+            const phone = try std.fmt.allocPrint(a, "[phone-{d}]", .{n});
+            try out.append(a, .{ .value = try a.dupe(u8, e.p.name), .label = name });
+            for (e.p.called.items) |v| try out.append(a, .{ .value = try a.dupe(u8, v), .label = name });
+            for (e.p.emails.items) |v| try out.append(a, .{ .value = try a.dupe(u8, v), .label = mail });
+            for (e.p.phones.items) |v| {
+                try out.append(a, .{ .value = try a.dupe(u8, v), .label = phone });
+                if (try hide_mod.phoneBare(a, v)) |bare| try out.append(a, .{ .value = bare, .label = phone });
+            }
+        }
+        return out.items;
+    }
+
     pub fn meetingNote(b: *Book, a: std.mem.Allocator, attendees: []const Attendee, today: i64) ![]const u8 {
         b.mutex.lockUncancelable(b.io);
         defer b.mutex.unlock(b.io);
@@ -1004,11 +1033,6 @@ pub const Book = struct {
         at.* = "";
         var got: Moved = .{};
         var stopped: std.ArrayList([]const u8) = .empty;
-        // the moved notes rank below everything memory holds: they take
-        // only the prompt's room left over (recall touches them back in),
-        // never an item of the owner's that was in every prompt
-        var oldest: i64 = now_s;
-        for (mem.items.items) |item| oldest = @min(oldest, item.touched_s);
         for (b.entries.items) |e| {
             const p = &e.p;
             var phrases: std.ArrayList([]const u8) = .empty;
@@ -1030,7 +1054,10 @@ pub const Book = struct {
             const raw = try d.readFileAlloc(b.io, name, a, .limited(max_file));
             const st = try d.statFile(b.io, name, .{ .follow_symlinks = false });
             const mtime_s: i64 = @intCast(std.math.clamp(@divFloor(st.mtime.nanoseconds, std.time.ns_per_s), 0, @max(now_s, 0)));
-            const when_s: i64 = std.math.clamp(@min(mtime_s, oldest -| 1), 0, @max(now_s, 0));
+            // dated when the person's file last changed, never before it
+            // (an item of memory with a date that never read can't pull it
+            // back to 1970); a file with no time of its own: now
+            const when_s: i64 = if (mtime_s > 0) mtime_s else now_s;
             const parts = try notesText(a, try p.memoryHead(a), phrases.items);
             // in memory before the file loses it, the copy before the rewrite
             for (parts) |part| _ = try mem.keep(part, when_s);
@@ -1669,16 +1696,16 @@ test "notes_move_to_memory_once_and_nothing_is_lost" {
     try t.expectEqual(4, moved.people);
     try t.expectEqualStrings("Notes on 4 people are in memory now (/memory). The old files are kept as state/people/NAME.txt.migrated. Keep-in-touch reminders stopped for Marek, Ola.", try moved.text(a));
     // Ola: every note in one memory text, the secret masked there, dated
-    // before the oldest item memory held (Marek's, at 1000), though her
-    // file changed later
+    // when her file last changed, not before (memory held an item of 1970,
+    // Marek's, at 1000)
     const ola_text = "About Ola Kowalska (sister): name day 06-24; likes Polish poetry; allergic to nuts; works nights at the hospital; last in touch 2026-08-02; wanted to keep in touch every 3 months; the wifi password is [secret:wifi].";
     var ola_item: ?*memory.Item = null;
     for (mem.items.items) |it| if (std.mem.eql(u8, it.body, ola_text)) {
         ola_item = it;
     };
     try t.expect(ola_mtime > 1000);
-    try t.expectEqual(999, ola_item.?.created_s);
-    try t.expectEqual(999, ola_item.?.touched_s);
+    try t.expectEqual(ola_mtime, ola_item.?.created_s);
+    try t.expectEqual(ola_mtime, ola_item.?.touched_s);
     // her file keeps its facts and the lines harness never read (no model
     // saw them before, none does now); the copy is every byte of before
     try t.expectEqualStrings(ola_slim ++ "colour = green\nan unknown line without an equals sign\n", try f.file("ola-kowalska"));
@@ -1738,7 +1765,7 @@ test "notes_move_to_memory_once_and_nothing_is_lost" {
     try t.expectEqualStrings("name = Basia\nrelation = neighbour\npreference = likes tea\n", try f.file("basia"));
 }
 
-test "moved_notes_take_only_the_room_left_in_the_prompt" {
+test "moved_notes_are_dated_when_their_file_changed_never_1970" {
     var f: BookFix = undefined;
     try f.init();
     defer f.deinit();
@@ -1748,21 +1775,18 @@ test "moved_notes_take_only_the_room_left_in_the_prompt" {
     var mem = try memory.Store.load(t.allocator, t.io, try std.fs.path.join(a, &.{ root, "memory" }));
     defer mem.deinit();
     const now_s = util.nowSeconds(t.io) + 60;
-    // the owner's memory fills the prompt's room to the byte, every item
-    // older than the person's file
-    var cap: usize = 0;
-    var owners: [4]*memory.Item = undefined;
+    // the owner's items, older than the person's file; one whose date
+    // never read (0: 1970)
+    var owners: [3]*memory.Item = undefined;
     for (&owners, 0..) |*o, i| {
-        const kept = try mem.keep(try std.fmt.allocPrint(a, "The owner's long-held fact number {d}: the household is vegetarian.", .{i}), now_s - @as(i64, @intCast(i + 1)) * 30 * 86400);
+        const kept = try mem.keep(try std.fmt.allocPrint(a, "The owner's long-held fact number {d}: the household is vegetarian.", .{i}), if (i == 2) 0 else now_s - @as(i64, @intCast(i + 1)) * 30 * 86400);
         o.* = mem.find(kept.id).?;
-        cap += o.*.body.len + 3;
     }
-    const before = try mem.inPrompt(a, cap);
-    try t.expectEqual(4, before.items.len);
     // a person's file written just now (in touch today)
     var d = try Io.Dir.cwd().openDir(t.io, f.dir, .{});
     defer d.close(t.io);
     try d.writeFile(t.io, .{ .sub_path = "ola-kowalska.txt", .data = ola_file });
+    const mtime: i64 = @intCast(@divFloor((try d.statFile(t.io, "ola-kowalska.txt", .{})).mtime.nanoseconds, std.time.ns_per_s));
     try f.reload();
     var at: []const u8 = "";
     const moved = try f.book.moveNotes(a, &mem, marker, now_s, &at);
@@ -1771,19 +1795,14 @@ test "moved_notes_take_only_the_room_left_in_the_prompt" {
     for (mem.items.items) |it| if (std.mem.startsWith(u8, it.body, "About Ola Kowalska")) {
         ola = it;
     };
-    // below every item of the owner's: each one in the prompt still, hers
-    // left out (recall finds it)
-    for (owners) |o| try t.expect(ola.?.touched_s < o.touched_s);
-    const after = try mem.inPrompt(a, cap);
-    try t.expectEqual(4, after.items.len);
-    try t.expectEqual(1, after.left_out);
-    for (owners) |o| try t.expect(std.mem.indexOfScalar(*memory.Item, after.items, o) != null);
-    // with room left over, hers is in it too
-    const roomy = try mem.inPrompt(a, cap + ola.?.body.len + 3);
-    try t.expectEqual(5, roomy.items.len);
-    // recalled (touched), it comes in as any item used does
-    try mem.touch(ola.?, now_s);
-    try t.expect(std.mem.indexOfScalar(*memory.Item, (try mem.inPrompt(a, cap)).items, ola.?) != null);
+    // when her file last changed: not before it, and never 1970
+    try t.expectEqual(mtime, ola.?.created_s);
+    try t.expectEqual(mtime, ola.?.touched_s);
+    try t.expect(ola.?.touched_s > owners[0].touched_s);
+    // newer than the owner's items, so in the prompt before them
+    const shown = try mem.inPrompt(a, ola.?.body.len + 3);
+    try t.expectEqual(1, shown.items.len);
+    try t.expect(shown.items[0] == ola.?);
 }
 
 test "a_move_that_fails_stops_before_the_marker_and_the_next_start_moves" {

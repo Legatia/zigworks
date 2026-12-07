@@ -179,6 +179,77 @@ fn headerSection(a: std.mem.Allocator, line: []const u8) !?[]const u8 {
     return sec.items;
 }
 
+/// What carrying a `[route]` section of before over did (`carryRoute`).
+pub const RouteCarried = struct {
+    /// config.ini's text now: the `[model]` lines written, `[route]` kept
+    /// as comments.
+    text: []const u8,
+    carry: config.RouteCarry,
+    /// `[model] private_model` as it was before ("": unset): kept when set.
+    private_before: []const u8,
+    /// What `private_for` says now.
+    private_for: config.PrivateFor,
+};
+
+/// config.ini `text` with a `[route]` section of before carried over, once
+/// (config.RouteCarry): its own place written as `[model] private_model`
+/// unless one is set, the runs it kept on own places as `private_for`, its
+/// `hide` values (and `hide_people`) under [model]; then every `[route]`
+/// line kept as a comment under a line that says so (`day`: "2026-12-07").
+/// Null when there is nothing to carry (no `[route]`, or one with neither
+/// an own place nor hidden values: it is left as it is). Refused as
+/// `setAll` refuses.
+pub fn carryRoute(a: std.mem.Allocator, text: []const u8, day: []const u8) !?union(enum) { done: RouteCarried, refused: []const u8 } {
+    const carry = try config.routeCarry(a, text);
+    if (!carry.any()) return null;
+    // what [model] says itself (the last line counts)
+    var private_before: []const u8 = "";
+    var for_before: config.PrivateFor = .{};
+    var hide_before: []const u8 = "";
+    for (config.lines(a, text) catch return null) |l| {
+        if (!std.mem.eql(u8, l.section, "model")) continue;
+        if (std.mem.eql(u8, l.key, "private_model")) private_before = l.value;
+        if (std.mem.eql(u8, l.key, "private_for")) for_before = config.parsePrivateFor(l.value) orelse for_before;
+        if (std.mem.eql(u8, l.key, "hide")) hide_before = l.value;
+    }
+    var pairs: std.ArrayList(Pair) = .empty;
+    var private_for = for_before;
+    if (carry.own.len > 0) {
+        if (private_before.len == 0) try pairs.append(a, .{ .key = .{ .section = "model", .key = "private_model" }, .value = carry.own });
+        private_for = for_before.with(carry.private_for);
+        if (private_for.any()) {
+            var buf: [64]u8 = undefined;
+            try pairs.append(a, .{ .key = .{ .section = "model", .key = "private_for" }, .value = try a.dupe(u8, private_for.text(&buf)) });
+        }
+    }
+    if (carry.hide.len > 0) {
+        const joined = try std.mem.join(a, ", ", carry.hide);
+        try pairs.append(a, .{ .key = .{ .section = "model", .key = "hide" }, .value = if (hide_before.len > 0) try std.fmt.allocPrint(a, "{s}, {s}", .{ hide_before, joined }) else joined });
+    }
+    if (carry.hide_people) try pairs.append(a, .{ .key = .{ .section = "model", .key = "hide_people" }, .value = "on" });
+    const set = try setAll(a, text, pairs.items);
+    if (set.refused) |why| return .{ .refused = why };
+    // [route] kept, as comments, under a line that says why
+    const with = set.text.?;
+    var out: std.ArrayList(u8) = .empty;
+    var in_route = false;
+    var it = std.mem.splitScalar(u8, with, '\n');
+    var first = true;
+    while (it.next()) |line| {
+        if (!first) try out.append(a, '\n');
+        first = false;
+        if (try headerSection(a, line)) |sec| {
+            in_route = std.mem.eql(u8, sec, "route");
+            if (in_route) try out.print(a, "; [route] was carried over on {s}: its own place is [model] private_model, the runs it kept there are\n; [model] private_for, its hidden values [model] hide. harness no longer reads it; it is kept here as comments.\n", .{day});
+        }
+        if (in_route and line.len > 0) try out.appendSlice(a, "; ");
+        try out.appendSlice(a, line);
+    }
+    // what is written reads, and says the same
+    if (try core.parseProblem(a, "config.ini", out.items, config.parse)) |why| return .{ .refused = why };
+    return .{ .done = .{ .text = out.items, .carry = carry, .private_before = private_before, .private_for = private_for } };
+}
+
 /// `text` with the last `k = …` line (the one harness uses) saying
 /// `value`, as written before the `=` and with the comment after it
 /// kept; null when there is none.
@@ -260,6 +331,10 @@ fn shown(a: std.mem.Allocator, comptime name: []const u8, v: anytype) ![]const u
         return std.fmt.allocPrint(a, "{s}{d:0>2}:{d:0>2}", .{ if (v < 0) "-" else "+", m / 60, m % 60 });
     }
     if (T == u16) return std.fmt.allocPrint(a, "{d:0>2}:{d:0>2}", .{ v / 60, v % 60 });
+    if (T == config.PrivateFor) {
+        var buf: [64]u8 = undefined;
+        return a.dupe(u8, v.text(&buf));
+    }
     if (T == config.Quiet) {
         var buf: [16]u8 = undefined;
         return a.dupe(u8, config.formatQuiet(&buf, v));
@@ -494,4 +569,24 @@ test "a_value_harness_would_refuse_at_start_is_refused_now" {
     try t.expect((try setText(x, "", parseKey(x, &.{"apps.port"}).?, "8642")).text != null);
     // a file broken already elsewhere doesn't stop another change
     try t.expect((try setText(x, "[search]\nurl = nope\n", parseKey(x, &.{"model.model"}).?, "gpt")).text != null);
+}
+
+test "a_route_of_before_is_written_into_model_once_and_kept_as_comments" {
+    var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena_state.deinit();
+    const x = arena_state.allocator();
+    const old = "[model]\nmodel = claude-sonnet\n\n[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\nauth = none\n\n[route]\nplace = local:llama3.1:8b own\nunattended = own ; at night too\nhide = Jan Kowalski\n";
+    const got = (try carryRoute(x, old, "2026-12-07")).?.done;
+    const want = "[model]\nmodel = claude-sonnet\nprivate_model = local:llama3.1:8b\nprivate_for = private, unattended, members, rooms, owner, outside\nhide = Jan Kowalski\n\n[provider local]\napi = openai\nurl = http://127.0.0.1:11434/v1\nauth = none\n\n; [route] was carried over on 2026-12-07: its own place is [model] private_model, the runs it kept there are\n; [model] private_for, its hidden values [model] hide. harness no longer reads it; it is kept here as comments.\n; [route]\n; place = local:llama3.1:8b own\n; unattended = own ; at night too\n; hide = Jan Kowalski\n";
+    try t.expectEqualStrings(want, got.text);
+    // it reads as [route] did, and says nothing is unused
+    const c = try config.parse(x, got.text);
+    try t.expectEqualStrings("local:llama3.1:8b", c.model.private_model);
+    try t.expect(c.model.private_for.unattended);
+    try t.expectEqualStrings("Jan Kowalski", c.model.hide);
+    try t.expectEqual(0, c.unused.len);
+    // once
+    try t.expect((try carryRoute(x, got.text, "2026-12-08")) == null);
+    // a [route] with nothing of the owner's own and nothing hidden is left
+    try t.expect((try carryRoute(x, "[route]\nplace = omnigate:x hosted\n", "2026-12-07")) == null);
 }

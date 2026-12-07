@@ -120,7 +120,9 @@ url, type, headers}}}`: Claude Desktop's config, `.mcp.json`, Cursor's
 command prints the `harness secret add NAME` lines to run: no secret value
 is written into mcp.ini. A header that holds a secret is left out (mcp.ini
 has no secret header), said; a server with a secret in its arguments is
-skipped, said. Both add a comment above the section saying where it came
+skipped, said. The name `mail` is kept for the server `/setup mail` sets
+up (its `mail_send` is the one call that gets [hidden](models.md) values
+back): `mcp add`, `mcp import` and `connect --url` refuse it. Both add a comment above the section saying where it came
 from, keep mcp.ini's comments, and refuse to write when mcp.ini doesn't
 read. `harness disconnect NAME` takes a section out again.
 

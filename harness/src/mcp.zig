@@ -870,6 +870,30 @@ pub const Auth = mcp_http.Auth;
 /// server at a url: its stream's).
 pub const Updated = mcp_http.Updated;
 
+/// Tool lists a server keeps after its start: each `list_changed` that
+/// changed its tools is one.
+pub const max_tool_lists = 16;
+
+/// A tool list read again (`refreshTools`), in memory of its own.
+const ToolList = struct {
+    arena: std.heap.ArenaAllocator,
+    tools: []Tool = &.{},
+
+    fn destroy(l: *ToolList, gpa: std.mem.Allocator) void {
+        l.arena.deinit();
+        gpa.destroy(l);
+    }
+};
+
+/// Whether two lists offer the same tools, in the same order.
+fn sameTools(x: []const Tool, y: []const Tool) bool {
+    if (x.len != y.len) return false;
+    for (x, y) |p, q| {
+        if (!std.mem.eql(u8, p.name, q.name) or !std.mem.eql(u8, p.description, q.description) or !std.mem.eql(u8, p.schema_json, q.schema_json) or p.read_only != q.read_only or p.asks != q.asks) return false;
+    }
+    return true;
+}
+
 pub const Server = struct {
     gpa: std.mem.Allocator,
     io: Io,
@@ -883,7 +907,16 @@ pub const Server = struct {
     stdin: ?Io.File,
     stdout: Io.File,
     stderr: Io.File,
+    /// The list in use (`tools()`), under state_mutex: the start's (in
+    /// the server's arena) or the last one `takeFreshTools` took.
     tool_list: []Tool = &.{},
+    /// Lists read again and taken: each kept until the server ends (a
+    /// run started before may still offer its tools), at most
+    /// `max_tool_lists`; under state_mutex.
+    kept_lists: std.ArrayList(*ToolList) = .empty,
+    /// More changes than `max_tool_lists` were said once; the list stays
+    /// as it is until the server starts anew.
+    lists_full: bool = false,
     /// It offers `resources/subscribe` (its capabilities say so).
     subscribes: bool = false,
     /// Where `notifications/resources/updated` goes; set before its
@@ -897,7 +930,7 @@ pub const Server = struct {
     call_mutex: Io.Mutex = .init,
     /// Lines written to stdin, by callers and the reader (answers to pings).
     write_mutex: Io.Mutex = .init,
-    /// Guards next_id, pending, fresh_tools and the stderr tail.
+    /// Guards next_id, pending, the tool lists and the stderr tail.
     state_mutex: Io.Mutex = .init,
     next_id: u64 = 1,
     /// The ids being waited for, each with its response line (gpa) once
@@ -910,7 +943,7 @@ pub const Server = struct {
     /// `refreshTools` lists them again.
     list_changed: std.atomic.Value(bool) = .init(false),
     /// The list `refreshTools` read, until `takeFreshTools` takes it.
-    fresh_tools: ?[]Tool = null,
+    fresh_tools: ?*ToolList = null,
 
     /// stdout closed: the server is gone.
     eof: std.atomic.Value(bool) = .init(false),
@@ -1138,12 +1171,11 @@ pub const Server = struct {
         else
             try s.send(tmp, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
 
-        s.tool_list = try s.listTools(tmp, stop, deadline);
+        s.tool_list = try s.listTools(tmp, s.arena_state.allocator(), stop, deadline);
     }
 
-    /// tools/list, every page (at most `max_tools`), in the server's arena.
-    fn listTools(s: *Server, tmp: std.mem.Allocator, stop: *std.atomic.Value(bool), deadline: i128) ![]Tool {
-        const a = s.arena_state.allocator();
+    /// tools/list, every page (at most `max_tools`), in `a`.
+    fn listTools(s: *Server, tmp: std.mem.Allocator, a: std.mem.Allocator, stop: *std.atomic.Value(bool), deadline: i128) ![]Tool {
         var list: std.ArrayList(Tool) = .empty;
         var cursor: ?[]const u8 = null;
         var pages: u32 = 0;
@@ -1185,15 +1217,45 @@ pub const Server = struct {
     /// After `notifications/tools/list_changed`: tools/list again, kept for
     /// `takeFreshTools` (the list in use changes only there). Runs on one
     /// thread at a time (the core's keeper).
+    /// error.ToolsChangedTooOften once its tools changed `max_tool_lists`
+    /// times: then the list stays as it is until the server starts anew.
     pub fn refreshTools(s: *Server, stop: *std.atomic.Value(bool), timeout_ms: u32) !void {
         if (s.inside != null) return;
         s.list_changed.store(false, .release);
+        if (!try s.mayListAgain()) return;
         var tmp_state = std.heap.ArenaAllocator.init(s.gpa);
         defer tmp_state.deinit();
-        const list = try s.listTools(tmp_state.allocator(), stop, nowNs(s.io) + @as(i128, timeout_ms) * std.time.ns_per_ms);
+        // in memory of its own: freed when it is not taken
+        const l = try s.gpa.create(ToolList);
+        l.* = .{ .arena = .init(s.gpa) };
+        l.tools = s.listTools(tmp_state.allocator(), l.arena.allocator(), stop, nowNs(s.io) + @as(i128, timeout_ms) * std.time.ns_per_ms) catch |e| {
+            l.destroy(s.gpa);
+            return e;
+        };
+        s.offerList(l);
+    }
+
+    /// Whether another list may be read and kept: false past
+    /// `max_tool_lists`, said as error.ToolsChangedTooOften the first time.
+    fn mayListAgain(s: *Server) error{ToolsChangedTooOften}!bool {
         s.state_mutex.lockUncancelable(s.io);
         defer s.state_mutex.unlock(s.io);
-        s.fresh_tools = list;
+        if (s.kept_lists.items.len < max_tool_lists) return true;
+        if (s.lists_full) return false;
+        s.lists_full = true;
+        return error.ToolsChangedTooOften;
+    }
+
+    /// Takes `l`, a list read again: it waits for `takeFreshTools` in
+    /// place of any list waiting (never given out, so freed); the list
+    /// in use read again changes nothing and is freed.
+    fn offerList(s: *Server, l: *ToolList) void {
+        s.state_mutex.lockUncancelable(s.io);
+        defer s.state_mutex.unlock(s.io);
+        if (s.fresh_tools) |w| w.destroy(s.gpa);
+        s.fresh_tools = null;
+        if (sameTools(l.tools, s.tool_list)) return l.destroy(s.gpa);
+        s.fresh_tools = l;
     }
 
     /// The list `refreshTools` read, once; null when there is none new.
@@ -1202,12 +1264,19 @@ pub const Server = struct {
         s.state_mutex.lockUncancelable(s.io);
         defer s.state_mutex.unlock(s.io);
         const got = s.fresh_tools orelse return null;
+        // kept until the server ends: given out from here on
+        s.kept_lists.append(s.gpa, got) catch return null;
         s.fresh_tools = null;
-        s.tool_list = got;
-        return got;
+        s.tool_list = got.tools;
+        return got.tools;
     }
 
-    pub fn tools(s: *const Server) []const Tool {
+    /// The list in use. It stays valid while the server lives: a list
+    /// `takeFreshTools` replaced is kept, since runs may still offer its
+    /// tools.
+    pub fn tools(s: *Server) []const Tool {
+        s.state_mutex.lockUncancelable(s.io);
+        defer s.state_mutex.unlock(s.io);
         return s.tool_list;
     }
 
@@ -1453,6 +1522,9 @@ pub const Server = struct {
         var it = s.pending.valueIterator();
         while (it.next()) |v| if (v.*) |g| s.gpa.free(g);
         s.pending.deinit(s.gpa);
+        for (s.kept_lists.items) |l| l.destroy(s.gpa);
+        s.kept_lists.deinit(s.gpa);
+        if (s.fresh_tools) |l| l.destroy(s.gpa);
         s.arena_state.deinit();
         s.gpa.destroy(s);
     }
@@ -2348,7 +2420,56 @@ test "a_server_that_says_its_tools_changed_is_listed_again" {
     try t.expectEqualStrings("shout", s.tools()[3].name);
     try t.expect(s.tools()[3].read_only);
     try t.expect(s.takeFreshTools() == null);
+    // listed again with nothing changed: nothing new to take, nothing more kept
+    try s.refreshTools(&f.stop, 5000);
+    try t.expect(s.takeFreshTools() == null);
+    try t.expectEqual(4, s.tools().len);
 }
+
+/// A list of `n` tools `t0` … in memory of its own, as `refreshTools` makes one.
+fn testList(n: usize) !*ToolList {
+    const l = try t.allocator.create(ToolList);
+    l.* = .{ .arena = .init(t.allocator) };
+    const a = l.arena.allocator();
+    const list = try a.alloc(Tool, n);
+    for (list, 0..) |*x, i| x.* = .{ .server = "here", .name = try std.fmt.allocPrint(a, "t{d}", .{i}), .description = "", .schema_json = "{}" };
+    l.tools = list;
+    return l;
+}
+
+test "tool_lists_read_again_are_bounded_and_old_ones_stay_readable" {
+    const Nothing = struct {
+        fn call(_: *anyopaque, _: std.mem.Allocator, _: []const u8, _: []const u8, _: *std.atomic.Value(bool), _: u32) anyerror!Result {
+            return .{ .text = "" };
+        }
+    };
+    var ctx: u8 = 0;
+    const s = try Server.startInside(t.allocator, t.io, "here", &.{.{ .server = "", .name = "t0", .description = "", .schema_json = "{}" }}, .{ .ctx = &ctx, .call = Nothing.call });
+    defer s.deinit();
+    // the list in use again: nothing to take
+    s.offerList(try testList(1));
+    try t.expect(s.takeFreshTools() == null);
+    // a list waiting, then another before it was taken: the newer one
+    s.offerList(try testList(5));
+    s.offerList(try testList(2));
+    try t.expectEqual(2, s.takeFreshTools().?.len);
+    const first = s.tools();
+    // each change kept (runs may still offer its tools) up to the cap
+    var n: usize = 3;
+    while (s.kept_lists.items.len < max_tool_lists) : (n += 1) {
+        try t.expect(try s.mayListAgain());
+        s.offerList(try testList(n));
+        try t.expectEqual(n, s.takeFreshTools().?.len);
+    }
+    // past it: said once, then quietly not listed again until it starts anew
+    try t.expectError(error.ToolsChangedTooOften, s.mayListAgain());
+    try t.expect(!try s.mayListAgain());
+    try t.expectEqual(n - 1, s.tools().len);
+    // a list given out before is still there to read
+    try t.expectEqual(2, first.len);
+    try t.expectEqualStrings("t1", first[1].name);
+}
+
 
 test "pictures_are_passed_on_up_to_their_cap" {
     var f: Fx = undefined;

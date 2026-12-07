@@ -20,6 +20,11 @@ pub const View = struct {
     /// `[model] model`, as PROVIDER:MODEL.
     main: []const u8,
     private_model: []const u8 = "",
+    /// `[model] private_for` past `private`: "unattended, members"; "": none.
+    also: []const u8 = "",
+    /// How many `[model] hide` values, and `hide_people`.
+    hidden: usize = 0,
+    hide_people: bool = false,
     /// Definitions that name a model.
     defs: []const NamedModel = &.{},
 };
@@ -41,9 +46,10 @@ pub fn auditText(arena: Allocator, v: View) ![]const u8 {
     try out.print(arena, "Where model calls go\n  every run's calls go to [model] model ({s}) or its definition's model", .{v.main});
     for (v.defs) |d| try out.print(arena, "; {s}: {s}", .{ d.what, d.value });
     if (v.private_model.len > 0)
-        try out.print(arena, "\n  private conversations: {s} (private_model), and no other\n", .{v.private_model})
+        try out.print(arena, "\n  private conversations{s}{s}: {s} (private_model), and no other\n", .{ if (v.also.len > 0) "; private_for: " else "", v.also, v.private_model })
     else
         try out.appendSlice(arena, "\n  private conversations: the same models (no private_model set)\n");
+    if (v.hidden > 0 or v.hide_people) try out.print(arena, "  kept from every other model: {d} [model] hide value{s}{s}\n", .{ v.hidden, if (v.hidden == 1) "" else "s", if (v.hide_people) ", and the people file's names, addresses and numbers" else "" });
     return out.items;
 }
 
@@ -54,4 +60,5 @@ test "the_audit_names_the_models_and_the_private_one" {
     const text = try auditText(a, .{ .main = "omnigate:claude-sonnet", .private_model = "local:x", .defs = &.{.{ .what = "definition coder", .value = "openrouter:x/y", .provider = "openrouter" }} });
     try std.testing.expectEqualStrings("Where model calls go\n  every run's calls go to [model] model (omnigate:claude-sonnet) or its definition's model; definition coder: openrouter:x/y\n  private conversations: local:x (private_model), and no other\n", text);
     try std.testing.expect(std.mem.indexOf(u8, try auditText(a, .{ .main = "x" }), "no private_model set") != null);
+    try std.testing.expectEqualStrings("Where model calls go\n  every run's calls go to [model] model (x) or its definition's model\n  private conversations; private_for: unattended, members: local:x (private_model), and no other\n  kept from every other model: 2 [model] hide values\n", try auditText(a, .{ .main = "x", .private_model = "local:x", .also = "unattended, members", .hidden = 2 }));
 }
