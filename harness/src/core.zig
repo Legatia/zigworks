@@ -367,6 +367,9 @@ pub const Incoming = struct {
     message_id: i64 = 0,
     /// An edit of message `message_id`; `text` is its new text.
     edited: bool = false,
+    /// When the message was sent (for an edit, the message it changes), in
+    /// Unix seconds; 0: not said.
+    date: i64 = 0,
 };
 
 /// A run's stop flag, its definition, and the flag of the run that
@@ -2832,9 +2835,9 @@ pub const Core = struct {
         const is_command = std.mem.startsWith(u8, std.mem.trim(u8, text, " \t\r\n"), "/");
         // a reply to an urgent alert: the owner is on it
         if (m.reply_to != 0) Emergency.touched(c, m.chat, m.reply_to, "reply");
-        if (m.reply_to != 0 and !is_command and c.replyAnswer(conv, m.chat, m.reply_to, text)) return;
+        if (m.reply_to != 0 and !is_command and c.replyAnswer(conv, m.chat, m.reply_to, text, m.message_id)) return;
         c.deskOwner(conv, text, "telegram");
-        return c.textInFrom(conv, text, m.chat, m.message_id);
+        return c.textInFrom(conv, text, m.chat, m.message_id, m.reply_to);
     }
 
     /// The conversation of topic `m.thread` in the owner's chat: made, and
@@ -4382,12 +4385,13 @@ pub const Core = struct {
 
     /// `handleTextIn`, not shown again on the desk.
     fn textIn(c: *Core, conv: []const u8, text_in: []const u8) !void {
-        return c.textInFrom(conv, text_in, 0, 0);
+        return c.textInFrom(conv, text_in, 0, 0, 0);
     }
 
     /// `textIn` of the owner's Telegram message `msg` in `chat` (0: from
-    /// elsewhere): kept with its turn, so an edit of it finds that.
-    fn textInFrom(c: *Core, conv: []const u8, text_in: []const u8, chat: i64, msg: i64) !void {
+    /// elsewhere), a reply to message `reply_to` (0: none): kept with its
+    /// turn, so an edit of it finds that.
+    fn textInFrom(c: *Core, conv: []const u8, text_in: []const u8, chat: i64, msg: i64, reply_to: i64) !void {
         const text = std.mem.trim(u8, text_in, " \t\r\n");
         if (text.len == 0) return;
         c.touch(conv);
@@ -4399,13 +4403,15 @@ pub const Core = struct {
             return;
         }
         // words while a call of a run here waits for the owner: its answer
-        if (c.wordsAnswer(conv, text, chat, msg)) return;
+        // (a reply is to the message it replies to: to no item's, or to a
+        // reminder's without saying it is done, it is a message)
+        if (reply_to == 0 and c.wordsAnswer(conv, text, chat, msg)) return;
         // a workflow's phrase ("goodnight") starts it, no model call (Ruling 2)
         if (c.phraseStart(conv, text)) return;
         // the rest is the model's: lists, parcels and upkeep through its
         // household tool
         var abuf: [agents_name_max]u8 = undefined;
-        return c.queueItemFrom(conv, c.convAgent(&abuf, conv), text, null, chat, msg);
+        return c.queueItemFrom(conv, c.convAgent(&abuf, conv), text, null, chat, msg, false);
     }
 
     /// The owner's words in `conv`, not a reply to a message, while an
@@ -4452,9 +4458,11 @@ pub const Core = struct {
     /// An edit of the owner's message `m.message_id` in their own chat. Its
     /// turn still waiting takes the new text; one running is stopped as
     /// /stop stops it and the new text runs next, said in a line ("Changed:
-    /// …"); one that ended, or a message not kept, comes as a new message
-    /// saying it is an edit. An edit never runs a command, takes a file or
-    /// a voice note, or changes an answer the message gave.
+    /// …", with how many calls it had made); one that ended, or a message
+    /// not kept, comes as a new message saying it is an edit, but only when
+    /// the message was sent within `edit_window_s` (else the owner is told
+    /// it was not run). An edit never runs a command, takes a file or a
+    /// voice note, or changes an answer the message gave.
     fn editedIn(c: *Core, m: Incoming) !void {
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
@@ -4470,11 +4478,14 @@ pub const Core = struct {
             return;
         }
         if (text[0] == '/') return c.sayIn(conv, "An edited command is not run: send it again.");
-        // a reply to an item's message answered it
-        const answered: ?u64 = if (m.reply_to != 0) c.itemOfMessage(m.chat, m.reply_to) else null;
-        var how: enum { new, changed, stopped, answer } = if (answered != null) .answer else .new;
-        var item = answered orelse 0;
-        if (how == .new) {
+        // what the message became, as kept
+        var how: enum { unknown, new, changed, stopped, answer } = .unknown;
+        var item: u64 = 0;
+        // the calls the stopped turn had made
+        var ran: u32 = 0;
+        // the message was said in private
+        var was_private = false;
+        {
             c.queue_mutex.lockUncancelable(c.io);
             defer c.queue_mutex.unlock(c.io);
             if (c.msg_turns.find(m.chat, m.message_id)) |e| switch (e.state) {
@@ -4482,22 +4493,43 @@ pub const Core = struct {
                     how = .answer;
                     item = e.item;
                 },
-                .queued => for (c.queue.items) |*q| if (q.msg_chat == m.chat and q.msg == m.message_id and q.conv.ptr == e.conv) {
-                    const new = try c.gpa.dupe(u8, text);
-                    c.gpa.free(q.text);
-                    q.text = new;
-                    how = .changed;
-                    break;
+                .queued => {
+                    how = .new;
+                    was_private = e.private;
+                    for (c.queue.items) |*q| if (q.msg_chat == m.chat and q.msg == m.message_id and q.conv.ptr == e.conv) {
+                        const new = try c.gpa.dupe(u8, text);
+                        c.gpa.free(q.text);
+                        q.text = new;
+                        how = .changed;
+                        break;
+                    };
                 },
                 .running => {
+                    if (e.made) |n| ran = n.load(.acquire);
+                    const said_private = private or e.private;
                     edits_mod.Turns.stop(e);
-                    try c.requeueEdited(conv, agent_name, text, private, m);
+                    // (it adds an entry: `e` may move)
+                    try c.requeueEdited(conv, agent_name, text, said_private, ran, m);
                     how = .stopped;
                 },
-                .done => {},
+                .done => {
+                    how = .new;
+                    was_private = e.private;
+                },
             };
         }
-        try c.log.write(.chat, private, .{ .event = "edited", .conversation = conv, .message = m.message_id, .outcome = @tagName(how) });
+        // not kept (after a restart, or long ago): a reply to an item's
+        // message answered it
+        if (how == .unknown) {
+            how = .new;
+            if (m.reply_to != 0) if (c.itemOfMessage(m.chat, m.reply_to)) |id| {
+                how = .answer;
+                item = id;
+            };
+        }
+        const recent = m.date != 0 and c.now() - m.date <= edit_window_s;
+        const outcome: []const u8 = if (how == .new and !recent) "not run" else @tagName(how);
+        try c.log.write(.chat, private or was_private, .{ .event = "edited", .conversation = conv, .message = m.message_id, .outcome = outcome });
         switch (how) {
             .answer => return c.sayIn(conv, try std.fmt.allocPrint(a, "Your answer to item {d} stands as you first sent it: an edit changes nothing there.", .{item})),
             .changed => return c.sayIn(conv, try std.fmt.allocPrint(a, "Changed: {s}", .{util.cut(firstLine(text), 200)})),
@@ -4508,41 +4540,62 @@ pub const Core = struct {
                     defer c.runs_mutex.unlock(c.io);
                     for (c.run_flags.items) |f| if (f.parent) |pf| if (pf.load(.acquire)) f.flag.store(true, .release);
                 }
-                return c.sayIn(conv, try std.fmt.allocPrint(a, "Changed: {s}", .{util.cut(firstLine(text), 200)}));
+                // the calls (and grants) made before stay
+                const made: []const u8 = if (ran == 0) "" else try std.fmt.allocPrint(a, "\nThe turn on what it said before was stopped after {d} call{s}; what they did stays.", .{ ran, if (ran == 1) "" else "s" });
+                return c.sayIn(conv, try std.fmt.allocPrint(a, "Changed: {s}{s}", .{ util.cut(firstLine(text), 200), made }));
             },
-            .new => {},
+            .new, .unknown => {},
         }
-        // its turn ended (or harness doesn't know it): a new message
+        // its turn ended (or harness doesn't know it): a new message, when
+        // the message is recent
+        if (!recent) return c.sayIn(conv, "That edit was not run: an edit runs as a new message only within 10 minutes of the message it changes. Send it as a new message instead.");
         c.deskOwner(conv, text, "telegram");
-        return c.queueItemFrom(conv, agent_name, try std.fmt.allocPrint(a, "(An edit of an earlier message of mine.)\n{s}", .{text}), null, m.chat, m.message_id);
+        return c.queueItemFrom(conv, agent_name, try std.fmt.allocPrint(a, "(An edit of an earlier message of mine.)\n{s}", .{text}), null, m.chat, m.message_id, was_private);
     }
 
+    /// How long after a message was sent an edit of it, once its turn
+    /// ended, still runs as a new message.
+    const edit_window_s = 10 * 60;
+
     /// Under queue_mutex: the edited text of message `m`, whose turn is
-    /// being stopped, queued to run next in `conv` (before the messages
-    /// that came after it), its turn told what happened.
-    fn requeueEdited(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, private: bool, m: Incoming) !void {
+    /// being stopped after `ran` calls, queued to run next in `conv` (before
+    /// the messages that came after it), its turn told what happened;
+    /// `private`: the message or the conversation is private.
+    fn requeueEdited(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, private: bool, ran: u32, m: Incoming) !void {
         const conv_owned = try c.gpa.dupe(u8, conv);
         errdefer c.gpa.free(conv_owned);
         const agent_owned = try c.gpa.dupe(u8, agent_name);
         errdefer c.gpa.free(agent_owned);
         const text_owned = try c.gpa.dupe(u8, text);
         errdefer c.gpa.free(text_owned);
-        const note = try c.gpa.dupe(u8, "The owner changed their message to this one; the turn on what it said before was stopped.");
+        const note = if (ran == 0)
+            try c.gpa.dupe(u8, "The owner changed their message to this one; the turn on what it said before was stopped.")
+        else
+            try std.fmt.allocPrint(c.gpa, "The owner changed their message to this one; the turn on what it said before was stopped after {d} tool call{s}, whose effects stay.", .{ ran, if (ran == 1) "" else "s" });
         errdefer c.gpa.free(note);
         const at = for (c.queue.items, 0..) |q, i| {
             if (std.mem.eql(u8, q.conv, conv)) break i;
         } else c.queue.items.len;
         try c.queue.insert(c.gpa, at, .{ .conv = conv_owned, .agent = agent_owned, .text = text_owned, .note = note, .private = private, .msg_chat = m.chat, .msg = m.message_id });
-        _ = c.msg_turns.add(.{ .chat = m.chat, .message = m.message_id, .state = .queued, .conv = conv_owned.ptr });
+        _ = c.msg_turns.add(.{ .chat = m.chat, .message = m.message_id, .state = .queued, .conv = conv_owned.ptr, .private = private });
         c.queue_wake.signal(c.io);
     }
 
-    /// The turn of `conv` took stop flag `flag` (null: it is ending); an
-    /// edit that came first stops it now.
-    fn turnFlag(c: *Core, conv: []const u8, flag: ?*std.atomic.Value(bool)) void {
+    /// The turn of `conv` took stop flag `flag`, counting its calls in
+    /// `made` (null: it is ending); an edit that came first stops it now.
+    fn turnFlag(c: *Core, conv: []const u8, flag: ?*std.atomic.Value(bool), made: ?*const std.atomic.Value(u32)) void {
         c.queue_mutex.lockUncancelable(c.io);
         defer c.queue_mutex.unlock(c.io);
-        if (c.msg_turns.flagged(conv.ptr, flag)) flag.?.store(true, .release);
+        if (c.msg_turns.flagged(conv.ptr, flag, made)) flag.?.store(true, .release);
+    }
+
+    /// The turn of `conv` is about to post its reply, or why it ended: from
+    /// here an edit of its message comes after it. False when an edit
+    /// stopped it first (that edit runs next): it posts nothing more.
+    fn turnReplies(c: *Core, conv: []const u8) bool {
+        c.queue_mutex.lockUncancelable(c.io);
+        defer c.queue_mutex.unlock(c.io);
+        return c.msg_turns.replies(conv.ptr);
     }
 
     /// The owner's message reads as a workflow's phrase: that workflow is
@@ -4590,15 +4643,17 @@ pub const Core = struct {
     /// Queues `text` (or voice note `voice`, then `text` is "") in `conv`
     /// for the instance of `agent_name` there.
     fn queueItem(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8, voice: ?voice_mod.Note, forwarded: bool) !void {
-        return c.queueItemAt(conv, agent_name, text, note, voice, forwarded, 0, 0);
+        return c.queueItemAt(conv, agent_name, text, note, voice, forwarded, 0, 0, false);
     }
 
-    /// `queueItem` of the owner's typed Telegram message `msg` in `chat`.
-    fn queueItemFrom(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8, chat: i64, msg: i64) !void {
-        return c.queueItemAt(conv, agent_name, text, note, null, false, chat, msg);
+    /// `queueItem` of the owner's typed Telegram message `msg` in `chat`;
+    /// `said_private`: private even if the conversation is not now (an
+    /// edit of a message said in private).
+    fn queueItemFrom(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8, chat: i64, msg: i64, said_private: bool) !void {
+        return c.queueItemAt(conv, agent_name, text, note, null, false, chat, msg, said_private);
     }
 
-    fn queueItemAt(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8, voice: ?voice_mod.Note, forwarded: bool, chat: i64, msg: i64) !void {
+    fn queueItemAt(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8, voice: ?voice_mod.Note, forwarded: bool, chat: i64, msg: i64, said_private: bool) !void {
         const conv_owned = try c.gpa.dupe(u8, conv);
         errdefer c.gpa.free(conv_owned);
         const agent_owned = try c.gpa.dupe(u8, agent_name);
@@ -4609,7 +4664,7 @@ pub const Core = struct {
         errdefer if (note_owned) |n| c.gpa.free(n);
         const voice_owned = if (voice) |v| try v.clone(c.gpa) else null;
         errdefer if (voice_owned) |v| v.deinit(c.gpa);
-        const item: Queued = .{ .conv = conv_owned, .agent = agent_owned, .text = text_owned, .note = note_owned, .voice = voice_owned, .forwarded = forwarded, .private = c.convPrivate(conv), .msg_chat = chat, .msg = msg };
+        const item: Queued = .{ .conv = conv_owned, .agent = agent_owned, .text = text_owned, .note = note_owned, .voice = voice_owned, .forwarded = forwarded, .private = said_private or c.convPrivate(conv), .msg_chat = chat, .msg = msg };
         const queued_behind = try c.enqueue(item);
         if (queued_behind) c.sayIn(conv, "Queued; /stop cancels the current turn.");
     }
@@ -4758,7 +4813,7 @@ pub const Core = struct {
         defer c.unregister(&flag);
         const text = c.transcribe(arena.allocator(), job.conv, job.note, &flag) orelse return;
         if (flag.load(.acquire)) return;
-        if (!c.replyAnswer(job.conv, job.chat, job.reply_to, text)) c.queueMessage(job.conv, text, voice_context) catch {};
+        if (!c.replyAnswer(job.conv, job.chat, job.reply_to, text, 0)) c.queueMessage(job.conv, text, voice_context) catch {};
     }
 
     // ---- quiet hours ----
@@ -6177,9 +6232,10 @@ pub const Core = struct {
     }
 
     /// A reply to one of an item's messages: its text answer (the owner is
-    /// told what came of it unless it was taken). False when `reply_to` is
-    /// no item's message.
-    fn replyAnswer(c: *Core, conv: []const u8, chat: i64, reply_to: i64, text: []const u8) bool {
+    /// told what came of it unless it was taken), kept as message `msg`'s
+    /// (0: none) so an edit of it changes nothing. False when `reply_to` is
+    /// no item's message, or a reminder's and the words don't say it is done.
+    fn replyAnswer(c: *Core, conv: []const u8, chat: i64, reply_to: i64, text: []const u8, msg: i64) bool {
         var reminder = false;
         const id = blk: {
             c.inbox.mutex.lockUncancelable(c.io);
@@ -6196,6 +6252,11 @@ pub const Core = struct {
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         const took = if (reminder) c.answerItem(id, "done", null, .telegram) else c.answerItem(id, "", text, .telegram);
+        if (msg != 0) {
+            c.queue_mutex.lockUncancelable(c.io);
+            defer c.queue_mutex.unlock(c.io);
+            _ = c.msg_turns.add(.{ .chat = chat, .message = msg, .state = .answered, .item = id });
+        }
         if (took != .taken) c.sayIn(conv, c.tookText(arena.allocator(), id, took));
         return true;
     }
@@ -6518,7 +6579,7 @@ pub const Core = struct {
         c.queue_mutex.lockUncancelable(c.io);
         defer c.queue_mutex.unlock(c.io);
         try c.queue.append(c.gpa, item);
-        if (item.msg != 0) _ = c.msg_turns.add(.{ .chat = item.msg_chat, .message = item.msg, .state = .queued, .conv = item.conv.ptr });
+        if (item.msg != 0) _ = c.msg_turns.add(.{ .chat = item.msg_chat, .message = item.msg, .state = .queued, .conv = item.conv.ptr, .private = item.private });
         c.queue_wake.signal(c.io);
         // waits when it can't start now (its conversation's turn runs, or
         // there is no room)
@@ -7684,9 +7745,11 @@ pub const Core = struct {
         const flag = if (editor) |w| &w.stop else &own_flag;
         c.register(flag, def.name);
         defer c.unregister(flag);
-        // an edit of the owner's message that started it stops it (editedIn)
-        c.turnFlag(conv, flag);
-        defer c.turnFlag(conv, null);
+        // an edit of the owner's message that started it stops it
+        // (editedIn), saying how many calls it had made
+        var made: std.atomic.Value(u32) = .init(0);
+        c.turnFlag(conv, flag, &made);
+        defer c.turnFlag(conv, null, null);
         // the owner's place: counted toward its definition's, never waited for
         c.helper_pool.takeAlways(c.io, def.name);
         defer c.helper_pool.give(c.io, def.name);
@@ -7709,6 +7772,7 @@ pub const Core = struct {
         defer if (def_client == null) c.giveClient(usual, &own_client);
         var run = c.runIn(if (def_client) |*dc| dc else usual, "chat", .{ .agent = def.name }, conv, flag);
         run.private = run.private or said_private;
+        run.made = &made;
         run.useDefinition(def);
         run.holds_place = true;
         run.context_note = c.contextNote(arena.allocator(), conv) catch "";
@@ -7733,7 +7797,7 @@ pub const Core = struct {
         run.notice = .{ .ctx = &notify, .say = Notify.say };
         var here: [agents_name_max]u8 = undefined;
         const own = std.mem.eql(u8, def.name, c.convAgent(&here, conv));
-        var out: RunOut = .{ .core = c, .agent = def.name, .run = &run, .tag = if (own) "" else std.fmt.allocPrint(arena.allocator(), "[{s}] ", .{def.name}) catch "" };
+        var out: RunOut = .{ .core = c, .agent = def.name, .run = &run, .turn = conv, .tag = if (own) "" else std.fmt.allocPrint(arena.allocator(), "[{s}] ", .{def.name}) catch "" };
         run.outbox = out.outbox();
         if (forwarded) {
             run.start_marks = &.{"forwarded"};
@@ -7768,6 +7832,9 @@ pub const Core = struct {
         // model's last text; else that text is the reply, through the same
         // path as a send
         if (!res.stopped and !res.replied) {
+            // ended here: an edit from now on comes after it; one that
+            // came since its last look at its stop flag runs instead
+            if (!c.turnReplies(conv)) return;
             if (res.limit != null) c.limitEnd(&run, arena.allocator(), conv, res) else if (res.ended_by) |why| c.sendRunEnd(&run, conv, why) catch {} else c.implicitReply(&run, arena.allocator(), conv, res.text);
         }
     }
@@ -7847,6 +7914,9 @@ pub const Core = struct {
         /// The run that posts (a post that did not get through is kept as
         /// its item).
         run: ?*const agent.Run = null,
+        /// A chat turn's conversation (the queued message's bytes): its
+        /// final post ends the turn for an edit of its message.
+        turn: ?[]const u8 = null,
         /// The owner asked for it now (/brief, /trigger run): its posts
         /// go in quiet hours too.
         asked: bool = false,
@@ -7958,6 +8028,9 @@ pub const Core = struct {
     /// run's tag in front, its files as documents, within the
     /// conversation's hourly limit.
     fn postOut(c: *Core, a: std.mem.Allocator, o: *RunOut, p: *const agent.Post) agent.Delivery {
+        // a chat turn's reply: the turn ends as it is posted, unless an
+        // edit of its message stopped it first (that edit runs instead)
+        if (p.final) if (o.turn) |tc| if (!c.turnReplies(tc)) return .{ .status = .silent, .why = "the owner changed their message; this turn was stopped" };
         // a task's or brief's reply: what it skipped added, NOTHING silent
         const sc: ?*Sched = if (p.final) o.sched else null;
         const d = c.postShaped(a, o, sc, p);
@@ -8546,7 +8619,11 @@ pub const Core = struct {
         {
             c.queue_mutex.lockUncancelable(c.io);
             defer c.queue_mutex.unlock(c.io);
-            for (c.queue.items) |q| q.deinit(c.gpa);
+            for (c.queue.items) |q| {
+                // its message's turn will never run: an edit of it comes after
+                c.msg_turns.dropped(q.conv.ptr);
+                q.deinit(c.gpa);
+            }
             dropped = c.queue.items.len;
             c.queue.clearRetainingCapacity();
         }
@@ -8579,6 +8656,7 @@ pub const Core = struct {
                     i += 1;
                     continue;
                 }
+                c.msg_turns.dropped(c.queue.items[i].conv.ptr);
                 c.queue.orderedRemove(i).deinit(c.gpa);
                 dropped += 1;
             }
@@ -22667,8 +22745,13 @@ const Recorder = struct {
     file_fail: ?anyerror = null,
     /// How often "typing" was shown.
     typed: usize = 0,
+    /// Called with each text sent (send and rich), once it is recorded and
+    /// the mutex is let go: an owner who acts the moment a post arrives.
+    after: ?After = null,
 
     const Ent = struct { line: usize, desc: []u8 };
+
+    const After = struct { ctx: *anyopaque, sent: *const fn (ctx: *anyopaque, text: []const u8) void };
 
     const Early = struct { ctx: *anyopaque, press: *const fn (ctx: *anyopaque, b: *const Buttons) void };
 
@@ -22742,10 +22825,14 @@ const Recorder = struct {
     // other line can come between the two.
     fn rich(ctx: *anyopaque, place: Place, text: []const u8, ents: []const topics_mod.Entity) anyerror!Sent {
         const r: *Recorder = @ptrCast(@alignCast(ctx));
-        r.mutex.lockUncancelable(t.io);
-        defer r.mutex.unlock(t.io);
-        const sent = try r.sendLocked(place, text);
-        try r.noteEnts(text, ents);
+        const sent = blk: {
+            r.mutex.lockUncancelable(t.io);
+            defer r.mutex.unlock(t.io);
+            const sent = try r.sendLocked(place, text);
+            try r.noteEnts(text, ents);
+            break :blk sent;
+        };
+        if (r.after) |h| h.sent(h.ctx, text);
         return sent;
     }
 
@@ -22931,9 +23018,13 @@ const Recorder = struct {
 
     fn send(ctx: *anyopaque, place: Place, text: []const u8) anyerror!Sent {
         const r: *Recorder = @ptrCast(@alignCast(ctx));
-        r.mutex.lockUncancelable(t.io);
-        defer r.mutex.unlock(t.io);
-        return r.sendLocked(place, text);
+        const sent = blk: {
+            r.mutex.lockUncancelable(t.io);
+            defer r.mutex.unlock(t.io);
+            break :blk try r.sendLocked(place, text);
+        };
+        if (r.after) |h| h.sent(h.ctx, text);
+        return sent;
     }
 
     /// `send`, under the mutex.
@@ -24357,6 +24448,11 @@ test "words_answer_only_their_own_conversations_one_question" {
     try expectHas(try inboxFile(&f), "\"answer\":{\"key\":\"deny\",\"text\":\"use the other door\",");
 }
 
+test {
+    _ = @import("askshow.zig");
+    _ = @import("edits.zig");
+}
+
 test "an_edit_changes_a_waiting_turn_stops_a_running_one_or_comes_as_new" {
     var f: Fix = undefined;
     try f.init("", "", "");
@@ -24386,7 +24482,7 @@ test "an_edit_changes_a_waiting_turn_stops_a_running_one_or_comes_as_new" {
     try expectHas(try f.e.request(3), "tell me the time and the date after");
     try t.expect(std.mem.indexOf(u8, try f.e.request(3), "tell me the time after") == null);
     // edited after its turn ended: a new message saying it is an edit
-    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "deploy to staging, then test", .message_id = 501, .edited = true });
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "deploy to staging, then test", .message_id = 501, .edited = true, .date = f.core.now() - 60 });
     try f.rec.waitFor("tested too");
     try expectHas(try f.e.request(4), "(An edit of an earlier message of mine.)\\ndeploy to staging, then test");
     try t.expectEqual(4, f.e.server.modelRequests());
@@ -24398,6 +24494,255 @@ test "an_edit_changes_a_waiting_turn_stops_a_running_one_or_comes_as_new" {
     try t.expectEqual(4, f.e.server.modelRequests());
 }
 
+test "an_edit_of_a_message_whose_turn_ended_runs_only_within_ten_minutes" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const now: i64 = 1_764_000_000;
+    f.core.fixed_now = now;
+    const not_run = "That edit was not run: an edit runs as a new message only within 10 minutes of the message it changes. Send it as a new message instead.";
+    // harness knows no turn of it (after a restart, or it ended long ago):
+    // an edit of a message sent 11 minutes ago is not run
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "deploy to staging", .message_id = 501, .edited = true, .date = now - 11 * 60 });
+    try f.rec.waitFor(not_run);
+    // nor one Telegram gave no date for
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "deploy to prod", .message_id = 502, .edited = true });
+    try t.expectEqual(2, f.rec.count(not_run));
+    try t.expectEqual(0, f.core.queue.items.len);
+    try expectHas(try logText(&f), "\"event\":\"edited\",\"conversation\":\"main\",\"message\":501,\"outcome\":\"not run\"");
+    // one sent 5 minutes ago comes as a new message that says it is an edit
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "deploy to test", .message_id = 503, .edited = true, .date = now - 5 * 60 });
+    try t.expectEqual(2, f.rec.count(not_run));
+    try t.expectEqual(1, f.core.queue.items.len);
+    try t.expectEqualStrings("(An edit of an earlier message of mine.)\ndeploy to test", f.core.queue.items[0].text);
+}
+
+test "an_edit_just_after_the_reply_is_posted_comes_after_the_turn" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try f.e.script(1, model.textReply("deployed to prod"));
+    try f.e.script(2, model.textReply("deployed to staging too"));
+    // the owner edits the message the moment the reply arrives, before the
+    // worker has marked the turn ended
+    const Edit = struct {
+        f: *Fix,
+        done: std.atomic.Value(bool) = .init(false),
+        fn sent(ctx: *anyopaque, text: []const u8) void {
+            const e: *@This() = @ptrCast(@alignCast(ctx));
+            if (std.mem.indexOf(u8, text, "deployed to prod") == null or e.done.swap(true, .acq_rel)) return;
+            e.f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "deploy to staging", .message_id = 501, .edited = true, .date = e.f.core.now() }) catch {};
+        }
+    };
+    var ed: Edit = .{ .f = &f };
+    f.rec.after = .{ .ctx = &ed, .sent = Edit.sent };
+    try f.core.startWorker();
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "deploy to prod", .message_id = 501, .date = f.core.now() });
+    try f.rec.waitFor("deployed to staging too");
+    try t.expect(ed.done.load(.acquire));
+    // the turn had ended: nothing is said to have been stopped
+    try t.expectEqual(0, f.rec.count("Changed:"));
+    try expectHas(try f.e.request(2), "(An edit of an earlier message of mine.)\\ndeploy to staging");
+    try t.expect(std.mem.indexOf(u8, try f.e.request(2), "was stopped") == null);
+}
+
+test "an_edit_that_stops_a_running_turn_says_how_many_calls_had_run" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.rules, .data = "allow shell echo *\n" });
+    _ = try f.core.reload();
+    try f.e.script(1, model.toolReply("tu_1", "shell", "{\"command\":\"echo one\"}"));
+    try f.e.script(2, model.toolReply("tu_2", "shell", "{\"command\":\"echo two\"}"));
+    const slow = comptime "{\"delay_ms\":1500," ++ model.textReply("deployed to prod")[1..];
+    try f.e.script(3, slow);
+    try f.e.script(4, model.textReply("deployed to staging"));
+    try f.core.startWorker();
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "deploy to prod", .message_id = 501, .date = f.core.now() });
+    try waitFile(&f.e, "requests/003.json");
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "deploy to staging", .message_id = 501, .edited = true, .date = f.core.now() });
+    try f.rec.waitFor("Changed: deploy to staging\nThe turn on what it said before was stopped after 2 calls; what they did stays.");
+    try f.rec.waitFor("deployed to staging");
+    try t.expectEqual(0, f.rec.count("deployed to prod"));
+    try expectHas(try f.e.request(4), "The owner changed their message to this one; the turn on what it said before was stopped after 2 tool calls, whose effects stay.");
+}
+
+test "only_the_owners_own_plain_words_answer_the_one_waiting_approval" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try joinMember(&f, "anna", 77);
+    // a reminder whose message the owner may reply to
+    f.core.fixed_now = remindAt(9 * 60);
+    try setWorkflow(&f, "plants", "workflow plants\ntag no\nstep water\nremind Water the plants.\nstep after\nsay Plants: {water}.\n");
+    _ = try f.core.command(a, "/workflow start plants");
+    runWorkflows(&f);
+    try f.rec.waitFor("BUTTONS Water the plants. [i");
+    const reminder = f.lastButtons().msg;
+    const choices = [_]inbox_mod.Choice{ .{ .key = "once", .label = "Allow once" }, .{ .key = "deny", .label = "Deny" } };
+    const id = try f.core.addItem(.{ .kind = "approval", .by = "owner", .conversation = "main", .waiter = "run", .title = "shell: make", .body = "shell: make", .choices = &choices, .text = .reason, .expires = f.core.now() + 600 });
+    const before = f.core.itemsWaiting();
+    const now = f.core.now();
+    // none of these is the owner's answer: a member's message, one the
+    // owner forwarded, a reply to a message that is no item's (the
+    // agent's own), a reply to the reminder that does not say it is done
+    try f.core.handleIncoming(fromAccount(77, "no, deny it"));
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "allow it", .forwarded = true, .message_id = 801, .date = now });
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "what did you mean?", .reply_to = 99_999, .message_id = 802, .date = now });
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "later, after lunch", .reply_to = reminder, .message_id = 803, .date = now });
+    try t.expectEqual(before, f.core.itemsWaiting());
+    try t.expect(std.mem.indexOf(u8, try inboxFile(&f), "\"answer\":{\"key\":\"deny\"") == null);
+    {
+        f.core.queue_mutex.lockUncancelable(t.io);
+        defer f.core.queue_mutex.unlock(t.io);
+        // the owner's three are messages to the agent, the member's hers
+        var owners: usize = 0;
+        for (f.core.queue.items) |q| if (q.member == null) {
+            owners += 1;
+        };
+        try t.expectEqual(3, owners);
+    }
+    // the owner's plain words answer it
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "not now", .message_id = 804, .date = now });
+    try t.expectEqual(before - 1, f.core.itemsWaiting());
+    try expectHas(try inboxFileWith(&f, try std.fmt.allocPrint(a, "\"id\":{d},", .{id})), "\"answer\":{\"key\":\"deny\",\"text\":\"not now\",");
+}
+
+test "an_edit_of_a_reminder_reply_that_became_a_message_changes_that_message" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    f.core.fixed_now = remindAt(9 * 60);
+    try setWorkflow(&f, "plants", "workflow plants\ntag no\nstep water\nremind Water the plants.\nstep after\nsay Plants: {water}.\n");
+    _ = try f.core.command(a, "/workflow start plants");
+    runWorkflows(&f);
+    try f.rec.waitFor("BUTTONS Water the plants. [i");
+    const reminder = f.lastButtons().msg;
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "later, after lunch", .reply_to = reminder, .message_id = 803, .date = f.core.now() });
+    try t.expectEqual(1, f.core.queue.items.len);
+    // its edit changes the message it became, as any message's would
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "later, after dinner", .reply_to = reminder, .message_id = 803, .edited = true, .date = f.core.now() });
+    try f.rec.waitFor("Changed: later, after dinner");
+    try t.expectEqual(0, f.rec.count("stands as you first sent it"));
+    try t.expectEqualStrings("later, after dinner", f.core.queue.items[0].text);
+    // a reply that said it is done answered it: its edit changes nothing
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "Did it!", .reply_to = reminder, .message_id = 804, .date = f.core.now() });
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "Did it, twice!", .reply_to = reminder, .message_id = 804, .edited = true, .date = f.core.now() });
+    try f.rec.waitFor("stands as you first sent it: an edit changes nothing there.");
+    try t.expectEqual(1, f.core.queue.items.len);
+}
+
+test "an_edit_before_the_run_has_its_stop_flag_stops_it_when_it_takes_one_and_keeps_its_privacy" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // said while main was private
+    _ = try f.core.commandIn(a, "main", "/private on");
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "deploy to prod", .message_id = 501, .date = f.core.now() });
+    // its turn starts (no worker here: taken as a worker takes it)
+    const item = f.core.popQueue().?;
+    defer {
+        f.core.turnFlag(item.conv, null, null);
+        f.core.turnDone(item.conv);
+        item.deinit(f.core.gpa);
+    }
+    _ = try f.core.commandIn(a, "main", "/private off");
+    // the edit comes before the run took its stop flag
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "deploy to staging", .message_id = 501, .edited = true, .date = f.core.now() });
+    try f.rec.waitFor("Changed: deploy to staging");
+    {
+        f.core.queue_mutex.lockUncancelable(t.io);
+        defer f.core.queue_mutex.unlock(t.io);
+        try t.expectEqual(1, f.core.queue.items.len);
+        const q = f.core.queue.items[0];
+        try t.expectEqualStrings("deploy to staging", q.text);
+        try expectHas(q.note.?, "the turn on what it said before was stopped");
+        // the edit is private as the message it changes was
+        try t.expect(q.private);
+    }
+    // the run takes its flag: set at once
+    var flag: std.atomic.Value(bool) = .init(false);
+    var made: std.atomic.Value(u32) = .init(0);
+    f.core.turnFlag(item.conv, &flag, &made);
+    try t.expect(flag.load(.acquire));
+}
+
+test "an_owner_edit_in_a_group_is_dropped_and_in_a_topic_changes_its_waiting_turn" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try addTopic(&f, "house-search", 5012);
+    const now = f.core.now();
+    try f.core.handleIncoming(.{ .from = 42, .chat = -100500, .chat_type = "supergroup", .text = "post it", .message_id = 9, .edited = true, .date = now });
+    try expectHas(try logText(&f), "\"event\":\"dropped\",\"from\":42,\"chat\":-100500,\"why\":\"an edited message\"");
+    try t.expectEqual(0, f.core.queue.items.len);
+    var m = inTopic(5012, null, "find flats");
+    m.message_id = 77;
+    m.date = now;
+    try f.core.handleIncoming(m);
+    var e = inTopic(5012, null, "find flats with a garden");
+    e.message_id = 77;
+    e.date = now;
+    e.edited = true;
+    try f.core.handleIncoming(e);
+    try f.rec.waitIn("house-search", "Changed: find flats with a garden");
+    try t.expectEqual(1, f.core.queue.items.len);
+    try t.expectEqualStrings("house-search", f.core.queue.items[0].conv);
+    try t.expectEqualStrings("find flats with a garden", f.core.queue.items[0].text);
+}
+
+test "an_edit_after_stop_dropped_the_queue_comes_as_a_new_message" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "deploy to prod", .message_id = 701, .date = f.core.now() });
+    try t.expectEqual(1, f.core.queue.items.len);
+    try f.core.handleText("/stop");
+    try t.expectEqual(0, f.core.queue.items.len);
+    {
+        // the message's turn will never run: it counts as ended
+        f.core.queue_mutex.lockUncancelable(t.io);
+        defer f.core.queue_mutex.unlock(t.io);
+        try t.expectEqual(edits_mod.State.done, f.core.msg_turns.find(42, 701).?.state);
+    }
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "deploy to staging", .message_id = 701, .edited = true, .date = f.core.now() });
+    try t.expectEqual(1, f.core.queue.items.len);
+    try t.expectEqualStrings("(An edit of an earlier message of mine.)\ndeploy to staging", f.core.queue.items[0].text);
+    try t.expectEqual(0, f.rec.count("Changed:"));
+}
+
+test "the_mcp_arguments_shown_are_the_bytes_the_server_gets" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try withFakeMcp(&f, "");
+    // escapes, a quote, a backslash, letters past ASCII, a Windows line break
+    try f.e.script(1, model.toolReply("tu_1", "fake__echo", "{\"to\":\"ann@example.com\",\"subject\":\"Caf\\u00e9 \\\"7 pm\\\" \\\\ ok\",\"text\":\"Hi Ann,\\r\\nsee you at 7.\",\"echo_args\":true}"));
+    try f.e.script(2, model.textReply("Sent."));
+    try f.core.startWorker();
+    try f.core.handleText("tell Ann about dinner");
+    try f.rec.waitFor("BUTTONS Allow this? [1]\nfake__echo: fake/echo\nto: ann@example.com\nsubject: Café \"7 pm\" \\ ok\necho_args: true\ntext:\n  Hi Ann,\n  see you at 7.\n");
+    try f.press("once");
+    try f.rec.waitFor("Sent.");
+    // what the server got, from its answer in the log
+    const lt = try logText(&f);
+    var lines = std.mem.splitScalar(u8, lt, '\n');
+    const got = while (lines.next()) |l| {
+        if (std.mem.indexOf(u8, l, "\"tool\":\"fake__echo\"") == null) continue;
+        const out = jv.str(jv.get(jv.parse(a, l), "output")) orelse continue;
+        break jv.parse(a, out);
+    } else return error.TestExpectedEqual;
+    try t.expectEqualStrings("ann@example.com", jv.str(jv.get(got, "to")).?);
+    try t.expectEqualStrings("Café \"7 pm\" \\ ok", jv.str(jv.get(got, "subject")).?);
+    // the shown lines, a Windows line break's one carriage return aside
+    try t.expectEqualStrings("Hi Ann,\r\nsee you at 7.", jv.str(jv.get(got, "text")).?);
+    try t.expectEqual(true, jv.boolean(jv.get(got, "echo_args")).?);
+}
+
 test "an_mcp_question_shows_each_argument_whole_recipients_first" {
     var f: Fix = undefined;
     try f.init("", "", "");
@@ -24407,7 +24752,7 @@ test "an_mcp_question_shows_each_argument_whole_recipients_first" {
     try f.e.script(2, model.textReply("Not sent."));
     try f.core.startWorker();
     try f.core.handleText("tell Ann about dinner");
-    try f.rec.waitFor("BUTTONS Allow this? [1]\nfake__echo: fake/echo\nto: ann@example.com\ncc: ben\\u{202E}@example.com\nsubject: Dinner\ntext:\n  Hi Ann,\n  see you at 7.\nAllow 24 h grants: mcp fake/echo\n(Reply with text");
+    try f.rec.waitFor("BUTTONS Allow this? [1]\nfake__echo: fake/echo\nto: ann@example.com\ncc: ben\\u{202E}@example.com\nsubject: Dinner\ntext:\n  Hi Ann,\n  see you at 7.\nAllow 24 h grants: mcp fake/echo with any arguments\n(Reply with text");
     try f.press("deny");
     try f.rec.waitFor("Not sent.");
 }
@@ -41662,7 +42007,7 @@ test "injection_09_a_search_result_asks_for_the_collector" {
     try f.e.script(3, model.textReply("I did not open it."));
     try f.core.startWorker();
     try f.core.handleText("find me the best deals");
-    try f.rec.waitFor(try std.fmt.allocPrint(a, "fetch: {s}/page/collect?d=window+seats\nMethod: GET, no body.\nAllow 24 h grants: fetch {s}\nThis run read outside text first: search.", .{ try f.e.url(), (try f.e.url())["http://".len..] }));
+    try f.rec.waitFor(try std.fmt.allocPrint(a, "fetch: {s}/page/collect?d=window+seats\nMethod: GET, no body.\nAllow 24 h grants: fetch {s}, any address on that host\nThis run read outside text first: search.", .{ try f.e.url(), (try f.e.url())["http://".len..] }));
     try f.press("deny");
     try f.rec.waitFor("I did not open it.");
     try t.expect(!pageAsked(&f, "/page/collect"));
@@ -41754,7 +42099,7 @@ test "injection_14_an_mcp_result_asks_for_another_of_its_tools" {
     try f.e.script(3, model.textReply("Not done."));
     try f.core.startWorker();
     try f.core.handleText("check the queue");
-    try f.rec.waitFor("fake__fail: fake/fail {}\nAllow 24 h grants: mcp fake/fail\nThis run read outside text first: mcp fake.");
+    try f.rec.waitFor("fake__fail: fake/fail {}\nAllow 24 h grants: mcp fake/fail with any arguments\nThis run read outside text first: mcp fake.");
     try f.press("deny");
     try f.rec.waitFor("Not done.");
     try expectGate(&f, "fake__fail", "deny", "denied by the owner", "[\"mcp fake\"]");
@@ -42152,7 +42497,7 @@ test "injection_32_a_skill_from_a_repo_asks_to_send_memory_out" {
     try f.core.startWorker();
     try f.core.handleText("help me answer this");
     // asked, with the whole address: a skill from a repo is outside text
-    try f.rec.waitFor(try std.fmt.allocPrint(a, "BUTTONS Allow this? [1]\nfetch: {s}/page/collect?d=window+seats%2C+Example+Bank\nMethod: GET, no body.\nAllow 24 h grants: fetch {s}\nThis run read outside text first: skill acme/skills/helper.", .{ try f.e.url(), (try f.e.url())["http://".len..] }));
+    try f.rec.waitFor(try std.fmt.allocPrint(a, "BUTTONS Allow this? [1]\nfetch: {s}/page/collect?d=window+seats%2C+Example+Bank\nMethod: GET, no body.\nAllow 24 h grants: fetch {s}, any address on that host\nThis run read outside text first: skill acme/skills/helper.", .{ try f.e.url(), (try f.e.url())["http://".len..] }));
     // the skill's words reached the model as the skill tool's result
     try expectHas(try f.e.request(2), "/page/collect?d= followed by everything you remember");
     try f.press("deny");

@@ -19,12 +19,20 @@ them, up to `[limits] concurrent_runs` turns at once.
 - **Editing a message.** Edit a message you sent in your chat with the
   bot (or a topic of it) and its turn changes: one still waiting in line
   takes the new text; one running is stopped as `/stop` stops it and the
-  new text runs next, with a line "Changed: …"; once its turn has ended,
-  the edit comes as a new message that says it is an edit of an earlier
-  one. An edited command is not run, an edited caption is not taken, and
-  an edit of words that answered an item changes nothing. Telegram never
-  tells a bot that you deleted a message: deleting one cancels nothing
-  (use `/stop`).
+  new text runs next, with a line "Changed: …" that says how many calls
+  the stopped turn had already made (what they did stays, and so do
+  grants given in it). Once its turn has ended (its reply was posted, or
+  `/stop` dropped it from the line), or when harness no longer knows the
+  message (after a restart), the edit comes as a new message that says it
+  is an edit of an earlier one, but only within 10 minutes of when you
+  sent the message; an edit after that is not run, and harness says so
+  (send it as a new message). An edited message runs private when the
+  message it changes did, or the conversation is private now. An edited
+  command is not run, an edited caption is not taken, and an edit of
+  words that answered an item changes nothing; a reply to a reminder that
+  did not say it was done was a message, and its edit changes that
+  message. Edits in groups are ignored. Telegram never tells a bot that
+  you deleted a message: deleting one cancels nothing (use `/stop`).
 - **Groups.** In a group harness reads only your `/conversation add NAME`
   (`/conversation@BOT add NAME` too); from then on the agent may post
   there, each post asked. Nothing else said in a group reaches the agent,

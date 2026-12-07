@@ -1,7 +1,8 @@
 //! The owner's Telegram messages that started turns (or answered a
 //! question), kept so that an edit of one can change what came of it: a
 //! turn still waiting gets the new text, a running one is stopped and the
-//! new text runs instead, one that ended is a new message (core.zig).
+//! new text runs instead, one that ended (its reply posted, or dropped by
+//! /stop) is a new message when the edit is recent (core.zig).
 //! The newest `max` are kept, in memory only; Telegram never says when a
 //! message is deleted, so a deletion changes nothing.
 const std = @import("std");
@@ -13,7 +14,8 @@ pub const State = enum {
     queued,
     /// Its turn runs.
     running,
-    /// Its turn ended (or was stopped for an edit).
+    /// Its turn ended: its reply is being posted or was, it was dropped
+    /// from the queue, or it was stopped for an edit.
     done,
     /// It answered a question (`item`): an edit changes nothing there.
     answered,
@@ -28,8 +30,14 @@ pub const Entry = struct {
     conv: ?[*]const u8 = null,
     /// Its run's stop flag while it runs; null before the run took one.
     flag: ?*std.atomic.Value(bool) = null,
+    /// How many calls its run made so far, while it runs.
+    made: ?*const std.atomic.Value(u32) = null,
     /// Stop its run as soon as it has a flag (an edit came first).
     cancel: bool = false,
+    /// An edit stopped its run: nothing more of it is posted.
+    edited: bool = false,
+    /// Its conversation was private when it was sent.
+    private: bool = false,
     /// The item it answered (`answered`).
     item: u64 = 0,
 };
@@ -88,12 +96,33 @@ pub const Turns = struct {
         if (e.chat == chat and e.message == message) e.state = .running;
     }
 
-    /// The run of the turn of `conv` took stop flag `flag` (null: it is
-    /// ending). True when an edit came first and the run is to stop now.
-    pub fn flagged(ts: *Turns, conv: [*]const u8, flag: ?*std.atomic.Value(bool)) bool {
+    /// The run of the turn of `conv` took stop flag `flag` and counts its
+    /// calls in `made` (null: it is ending). True when an edit came first
+    /// and the run is to stop now.
+    pub fn flagged(ts: *Turns, conv: [*]const u8, flag: ?*std.atomic.Value(bool), made: ?*const std.atomic.Value(u32)) bool {
         const e = ts.ofConv(conv, .running) orelse return false;
         e.flag = flag;
+        e.made = made;
         return flag != null and e.cancel;
+    }
+
+    /// The turn of `conv` is about to post its reply (or why it ended):
+    /// it ends here, so an edit from now on comes after it. False when an
+    /// edit stopped it first: nothing more of it is posted.
+    pub fn replies(ts: *Turns, conv: [*]const u8) bool {
+        const e = ts.ofConv(conv, .running) orelse return true;
+        if (e.edited) return false;
+        ts.ends(conv);
+        return true;
+    }
+
+    /// The queued message whose conversation name is the bytes at `conv`
+    /// was dropped (/stop): its turn will never run.
+    pub fn dropped(ts: *Turns, conv: [*]const u8) void {
+        for (ts.items[0..ts.len]) |*e| if (e.conv == conv and e.state == .queued) {
+            e.state = .done;
+            e.conv = null;
+        };
     }
 
     /// The turn of `conv` ended.
@@ -101,6 +130,7 @@ pub const Turns = struct {
         const e = ts.ofConv(conv, .running) orelse return;
         e.state = .done;
         e.flag = null;
+        e.made = null;
         e.conv = null;
     }
 
@@ -108,6 +138,7 @@ pub const Turns = struct {
     /// its run takes one. (The edited text's own entry, added after it, is
     /// the one later edits find.)
     pub fn stop(e: *Entry) void {
+        e.edited = true;
         if (e.flag) |f| f.store(true, .release) else e.cancel = true;
     }
 };
@@ -130,12 +161,12 @@ test "an_edit_finds_its_turn_waiting_running_or_ended" {
     // an edit before the run took its flag: it stops as soon as it does
     Turns.stop(ts.find(42, 80).?);
     var flag: std.atomic.Value(bool) = .init(false);
-    try t.expect(ts.flagged(conv.ptr, &flag));
+    try t.expect(ts.flagged(conv.ptr, &flag, null));
     // after it took one: the flag is set at once
     var flag2: std.atomic.Value(bool) = .init(false);
     _ = ts.add(.{ .chat = 42, .message = 82, .state = .queued, .conv = other.ptr });
     ts.begins(other.ptr, 42, 82);
-    try t.expect(!ts.flagged(other.ptr, &flag2));
+    try t.expect(!ts.flagged(other.ptr, &flag2, null));
     Turns.stop(ts.find(42, 82).?);
     try t.expect(flag2.load(.acquire));
     ts.ends(other.ptr);
@@ -154,4 +185,24 @@ test "past_the_limit_the_oldest_ended_message_goes_first" {
     try t.expectEqual(null, ts.find(1, 2));
     try t.expectEqual(null, ts.find(1, 3));
     try t.expect(ts.find(1, max + 2) != null);
+}
+
+test "a_turn_that_posts_its_reply_has_ended_and_one_an_edit_stopped_posts_nothing" {
+    var ts: Turns = .{};
+    var one = "main".*;
+    var two = "main".*;
+    var three = "main".*;
+    _ = ts.add(.{ .chat = 42, .message = 1, .state = .queued, .conv = &one });
+    ts.begins(&one, 42, 1);
+    try t.expect(ts.replies(&one));
+    try t.expectEqual(State.done, ts.find(42, 1).?.state);
+    _ = ts.add(.{ .chat = 42, .message = 2, .state = .queued, .conv = &two });
+    ts.begins(&two, 42, 2);
+    Turns.stop(ts.find(42, 2).?);
+    try t.expect(!ts.replies(&two));
+    // dropped from the queue: ended
+    _ = ts.add(.{ .chat = 42, .message = 3, .state = .queued, .conv = &three });
+    ts.dropped(&three);
+    try t.expectEqual(State.done, ts.find(42, 3).?.state);
+    try t.expectEqual(null, ts.find(42, 3).?.conv);
 }

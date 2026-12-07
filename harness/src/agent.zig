@@ -913,6 +913,9 @@ pub const Run = struct {
     sends: u32 = 0,
     /// The call just made was a final `send` that went out: the turn ends.
     posted_final: bool = false,
+    /// Counts the calls this run made (not its helpers'), for whoever
+    /// reads it while the run goes (an edit that stops it says how many).
+    made: ?*std.atomic.Value(u32) = null,
     /// The words of the last note this run posted with `send` to its own
     /// conversation (SHA-256 of them, trimmed): a last text the same is
     /// not posted again as the reply. null: none.
@@ -2730,6 +2733,9 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             if (!cut and !ended) progressStep(r, a, u.name, u.input_json);
             if (early) |e| if (e[bi]) |out| {
                 calls_made += 1;
+                if (r.made) |m| if (!r.helper) {
+                    _ = m.fetchAdd(1, .release);
+                };
                 if (r.calls) |w| if (!r.helper) {
                     w.begin(w.ctx, u.id, u.name, u.input_json);
                     w.end(w.ctx, u.id, out.is_error);
@@ -2753,6 +2759,9 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             const out = try callTool(r, a, u.name, u.input_json);
             if (r.calls) |w| if (!r.helper) w.end(w.ctx, u.id, out.is_error);
             calls_made += 1;
+            if (r.made) |m| if (!r.helper) {
+                _ = m.fetchAdd(1, .release);
+            };
             try results.append(a, try resultBlock(r, a, tn, results.items, u.id, out));
             if (out.images.len > 0) try pictures.append(a, .{ .id = u.id, .images = out.images });
             if (r.posted_final) ended = true;
@@ -3213,7 +3222,7 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     // in a copy of the workspace, its changes dropped (see decideAndAskWith)
     var in_copy = false;
     const keep_changes = tool == .shell and (jv.boolean(jv.get(jv.parse(a, input_json), "keep")) orelse false);
-    if (try decideAndAskWith(r, a, tool, name, arg, detail, now_s, .{ .dir = dir, .env = where.name, .env_note = where.note, .unseen = where.unseen(), .payable = tool == .money and mt.?.amount == .name and !mail_mod.isSendCall(arg) and !std.mem.startsWith(u8, r.who.by, "harness:"), .read = if (mt) |m| m.read else false, .read_server = if (mt) |m| m.server.name else "", .own_server = if (mt) |m| m.own else false, .sandboxed = where.sandboxed(), .item = &asked_item, .every_time = if (guest_every) "a company's agent's call that is not a read" else null, .mcp_read_only = if (mt) |m| mcpReadOnly(m) else false, .copyable = where.writesWorkspace(), .keep = keep_changes, .in_copy = &in_copy })) |refused| {
+    if (try decideAndAskWith(r, a, tool, name, arg, detail, now_s, .{ .dir = dir, .env = where.name, .env_note = where.note, .start = if (tool == .shell) where.start(r.copy_run != null) else .workspace, .unseen = where.unseen(), .payable = tool == .money and mt.?.amount == .name and !mail_mod.isSendCall(arg) and !std.mem.startsWith(u8, r.who.by, "harness:"), .read = if (mt) |m| m.read else false, .read_server = if (mt) |m| m.server.name else "", .own_server = if (mt) |m| m.own else false, .sandboxed = where.sandboxed(), .item = &asked_item, .every_time = if (guest_every) "a company's agent's call that is not a read" else null, .mcp_read_only = if (mt) |m| mcpReadOnly(m) else false, .copyable = where.writesWorkspace(), .keep = keep_changes, .in_copy = &in_copy })) |refused| {
         return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{refused}), .is_error = true };
     }
     // speech's line on the speakers: one a minute a room
@@ -3496,6 +3505,21 @@ const Where = struct {
     fn writesWorkspace(w: Where) bool {
         const e = w.env orelse return false;
         return e.kind == .sandbox and e.workspace == .rw;
+    }
+
+    /// What a command there sees of the workspace (`in_copy`: the run
+    /// works in its own copy).
+    fn start(w: Where, in_copy: bool) askshow.Start {
+        const e = w.env orelse return if (in_copy) .copy else .workspace;
+        return switch (e.kind) {
+            .remote => .{ .remote = e.dir },
+            .sandbox => switch (e.workspace) {
+                .rw => if (in_copy) .copy else .workspace,
+                .ro => .read_only,
+                .copy => .copy,
+                .none => .none,
+            },
+        };
     }
 };
 
@@ -4597,6 +4621,8 @@ const AskExtra = struct {
     /// ("" on the host).
     env: []const u8 = "host",
     env_note: []const u8 = "",
+    /// What a shell command sees of the workspace there.
+    start: askshow.Start = .workspace,
     /// The command reaches neither the network nor the data folder, or
     /// doesn't see the workspace: files the agent wrote don't ask for it.
     unseen: bool = false,
@@ -4784,17 +4810,20 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         const always: ?[]const u8 = if (r.always == null or wrote != null or ask_why != null or forced != null) null else d.always;
         const always_note: []const u8 = if (always) |l| try std.fmt.allocPrint(a, "\nAlways adds to rules: {s}", .{l}) else "";
         // what "Allow 24 h" grants when that is more than the call shown:
-        // a command's first words, an address's host, an MCP tool
+        // a command's first words, every address on a host, an MCP tool
+        // with any arguments (the question shows one call's)
         const day_key = gate.grantKeyIn(a, tool, d.subject);
-        const day_note: []const u8 = if (!allow_day or std.mem.eql(u8, day_key, d.subject)) "" else if (tool == .shell)
-            try std.fmt.allocPrint(a, "\nAllow 24 h grants: shell@{s} {s}", .{ ctx.env, day_key })
-        else
-            try std.fmt.allocPrint(a, "\nAllow 24 h grants: {s} {s}", .{ @tagName(tool), day_key });
+        const day_note: []const u8 = if (!allow_day or std.mem.eql(u8, day_key, d.subject)) "" else switch (tool) {
+            .shell => try std.fmt.allocPrint(a, "\nAllow 24 h grants: shell@{s} {s}", .{ ctx.env, day_key }),
+            .fetch, .browse, .download => try std.fmt.allocPrint(a, "\nAllow 24 h grants: {s} {s}, any address on that host", .{ @tagName(tool), day_key }),
+            .mcp, .money => try std.fmt.allocPrint(a, "\nAllow 24 h grants: {s} {s} with any arguments", .{ @tagName(tool), day_key }),
+            else => try std.fmt.allocPrint(a, "\nAllow 24 h grants: {s} {s}", .{ @tagName(tool), day_key }),
+        };
         // why a company agent's call, or a write after its answer, is asked
         const forced_line: []const u8 = if (forced) |w| try std.fmt.allocPrint(a, "\nAsked every time: {s}.", .{w}) else "";
         // what is sent or run, whole: where a command runs, an MCP tool's
         // arguments one to a line (askshow.zig)
-        const shown = try askshow.show(a, .{ .tool = tool, .subject = d.subject, .env = extra.env, .env_note = extra.env_note, .dir = d.dir });
+        const shown = try askshow.show(a, .{ .tool = tool, .subject = d.subject, .env = extra.env, .env_note = extra.env_note, .dir = d.dir, .start = extra.start });
         const what = try askshow.visible(a, try std.fmt.allocPrint(a, "{s}{s}{s}: {s}{s}{s}{s}{s}{s}{s}{s}{s}{s}{s}{s}{s}", .{ who, name, in_env, shown.subject, in_dir, given, if (detail.len > 0) ", " else "", detail, shown.lines, dry, files, day_note, always_note, forced_line, if (outside_line.len > 0) "\n" else "", outside_line }));
         if (what.len > max_question) {
             why = try std.fmt.allocPrint(a, "too long to ask the owner ({d} bytes; a question is at most {d}): make the call smaller", .{ what.len, max_question });
@@ -10182,6 +10211,31 @@ test "shell_rules_and_grants_per_environment_and_questions_and_log_lines_name_it
     try t.expect(std.mem.indexOf(u8, lt, "\"arg\":\"echo ruled-in-box\",\"env\":\"box\"") != null);
     try t.expect(std.mem.indexOf(u8, lt, "\"arg\":\"echo ruled-on-host\",\"env\":\"box\"") != null);
     try t.expect(std.mem.indexOf(u8, lt, "\"arg\":\"echo ruled-on-host\",\"prev\"") != null);
+}
+
+test "a_question_says_what_a_sandbox_command_sees_of_the_workspace" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try useEnvs(&f, "[ro]\nkind = sandbox\nworkspace = ro\nnetwork = on\n[bare]\nkind = sandbox\nworkspace = none\nnetwork = on\n");
+    defer dropEnvs(&f);
+    try needSandbox(&f);
+    f.answer = .deny;
+    try f.e.script(1, model.toolReply("tu_1", "shell", "{\"command\":\"echo a\",\"env\":\"ro\"}"));
+    try f.e.script(2, model.toolReply("tu_2", "shell", "{\"command\":\"echo b\",\"env\":\"bare\"}"));
+    try f.e.script(3, model.textReply("not run"));
+    const r = try f.say("run them");
+    freeResult(&f.run, r);
+    try t.expectEqual(2, f.asked);
+    try expectHasText(f.asked_texts.items, "shell in ro (sandbox; workspace ro, network): echo a\nRuns in ro, not on this machine, in the workspace (read-only).");
+    try t.expectEqualStrings("shell in bare (sandbox; no workspace, network): echo b\nRuns in bare, not on this machine, without the workspace.", f.last_what);
+}
+
+fn expectHasText(hay: []const u8, needle: []const u8) !void {
+    if (std.mem.indexOf(u8, hay, needle) == null) {
+        std.debug.print("not found: {s}\nin: {s}\n", .{ needle, hay });
+        return error.TestExpectedEqual;
+    }
 }
 
 test "written_files_rule_by_environment" {
