@@ -246,7 +246,9 @@ U+FFA0), the blank Braille pattern (U+2800), a variation selector
 quotes. You
 may instead answer in words: reply to the question with text, or, while
 it is the one approval waiting in that conversation, just send a message
-there. The call is not made, and the agent gets your words as your
+there (a message of your own that is no reply; one you forward, a reply
+to another message and a household member's message answer nothing).
+The call is not made, and the agent gets your words as your
 instruction ("The owner did not allow this call and said: …") and goes on
 with the task changed. Words never allow a call. A long question comes in
 several messages with the buttons on the last, nothing cut; a call over

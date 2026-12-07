@@ -2837,7 +2837,7 @@ pub const Core = struct {
         if (m.reply_to != 0) Emergency.touched(c, m.chat, m.reply_to, "reply");
         if (m.reply_to != 0 and !is_command and c.replyAnswer(conv, m.chat, m.reply_to, text, m.message_id)) return;
         c.deskOwner(conv, text, "telegram");
-        return c.textInFrom(conv, text, m.chat, m.message_id);
+        return c.textInFrom(conv, text, m.chat, m.message_id, m.reply_to);
     }
 
     /// The conversation of topic `m.thread` in the owner's chat: made, and
@@ -4384,12 +4384,13 @@ pub const Core = struct {
 
     /// `handleTextIn`, not shown again on the desk.
     fn textIn(c: *Core, conv: []const u8, text_in: []const u8) !void {
-        return c.textInFrom(conv, text_in, 0, 0);
+        return c.textInFrom(conv, text_in, 0, 0, 0);
     }
 
     /// `textIn` of the owner's Telegram message `msg` in `chat` (0: from
-    /// elsewhere): kept with its turn, so an edit of it finds that.
-    fn textInFrom(c: *Core, conv: []const u8, text_in: []const u8, chat: i64, msg: i64) !void {
+    /// elsewhere), a reply to message `reply_to` (0: none): kept with its
+    /// turn, so an edit of it finds that.
+    fn textInFrom(c: *Core, conv: []const u8, text_in: []const u8, chat: i64, msg: i64, reply_to: i64) !void {
         const text = std.mem.trim(u8, text_in, " \t\r\n");
         if (text.len == 0) return;
         c.touch(conv);
@@ -4401,7 +4402,9 @@ pub const Core = struct {
             return;
         }
         // words while a call of a run here waits for the owner: its answer
-        if (c.wordsAnswer(conv, text, chat, msg)) return;
+        // (a reply is to the message it replies to: to no item's, or to a
+        // reminder's without saying it is done, it is a message)
+        if (reply_to == 0 and c.wordsAnswer(conv, text, chat, msg)) return;
         // a workflow's phrase ("goodnight") starts it, no model call (Ruling 2)
         if (c.phraseStart(conv, text)) return;
         // the rest is the model's: lists, parcels and upkeep through its
@@ -24561,6 +24564,48 @@ test "an_edit_that_stops_a_running_turn_says_how_many_calls_had_run" {
     try f.rec.waitFor("deployed to staging");
     try t.expectEqual(0, f.rec.count("deployed to prod"));
     try expectHas(try f.e.request(4), "The owner changed their message to this one; the turn on what it said before was stopped after 2 tool calls, whose effects stay.");
+}
+
+test "only_the_owners_own_plain_words_answer_the_one_waiting_approval" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try joinMember(&f, "anna", 77);
+    // a reminder whose message the owner may reply to
+    f.core.fixed_now = remindAt(9 * 60);
+    try setWorkflow(&f, "plants", "workflow plants\ntag no\nstep water\nremind Water the plants.\nstep after\nsay Plants: {water}.\n");
+    _ = try f.core.command(a, "/workflow start plants");
+    runWorkflows(&f);
+    try f.rec.waitFor("BUTTONS Water the plants. [i");
+    const reminder = f.lastButtons().msg;
+    const choices = [_]inbox_mod.Choice{ .{ .key = "once", .label = "Allow once" }, .{ .key = "deny", .label = "Deny" } };
+    const id = try f.core.addItem(.{ .kind = "approval", .by = "owner", .conversation = "main", .waiter = "run", .title = "shell: make", .body = "shell: make", .choices = &choices, .text = .reason, .expires = f.core.now() + 600 });
+    const before = f.core.itemsWaiting();
+    const now = f.core.now();
+    // none of these is the owner's answer: a member's message, one the
+    // owner forwarded, a reply to a message that is no item's (the
+    // agent's own), a reply to the reminder that does not say it is done
+    try f.core.handleIncoming(fromAccount(77, "no, deny it"));
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "allow it", .forwarded = true, .message_id = 801, .date = now });
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "what did you mean?", .reply_to = 99_999, .message_id = 802, .date = now });
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "later, after lunch", .reply_to = reminder, .message_id = 803, .date = now });
+    try t.expectEqual(before, f.core.itemsWaiting());
+    try t.expect(std.mem.indexOf(u8, try inboxFile(&f), "\"answer\":{\"key\":\"deny\"") == null);
+    {
+        f.core.queue_mutex.lockUncancelable(t.io);
+        defer f.core.queue_mutex.unlock(t.io);
+        // the owner's three are messages to the agent, the member's hers
+        var owners: usize = 0;
+        for (f.core.queue.items) |q| if (q.member == null) {
+            owners += 1;
+        };
+        try t.expectEqual(3, owners);
+    }
+    // the owner's plain words answer it
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "not now", .message_id = 804, .date = now });
+    try t.expectEqual(before - 1, f.core.itemsWaiting());
+    try expectHas(try inboxFileWith(&f, try std.fmt.allocPrint(a, "\"id\":{d},", .{id})), "\"answer\":{\"key\":\"deny\",\"text\":\"not now\",");
 }
 
 test "an_edit_of_a_reminder_reply_that_became_a_message_changes_that_message" {
