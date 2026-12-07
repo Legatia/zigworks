@@ -14,9 +14,15 @@ pub const max_name = 32;
 /// The words the conversation commands take: never a conversation's name.
 const command_words = [_][]const u8{ "new", "rename", "rm", "add" };
 
-/// a-z, 0-9, `-` and `_`, up to 32, and none of the commands' words.
+/// What the owner's editors' sessions are named with (acpserve.zig): no
+/// other conversation's name starts with it.
+const session_prefix = "acp-";
+
+/// a-z, 0-9, `-` and `_`, up to 32, none of the commands' words, and not
+/// starting with `acp-` (a session's).
 pub fn validName(name: []const u8) bool {
     if (name.len == 0 or name.len > max_name) return false;
+    if (std.mem.startsWith(u8, name, session_prefix)) return false;
     for (name) |ch| if (!(std.ascii.isLower(ch) or std.ascii.isDigit(ch) or ch == '-' or ch == '_')) return false;
     for (command_words) |w| if (std.mem.eql(u8, w, name)) return false;
     return true;
@@ -435,6 +441,8 @@ pub const List = struct {
             } else if (std.ascii.isLower(lc) or std.ascii.isDigit(lc) or lc == '-' or lc == '_') try base.append(a, lc);
         };
         if (base.items.len == 0) try base.print(a, "topic-{d}", .{thread});
+        // a session's prefix is not a topic's: "acp_" for it
+        if (std.mem.startsWith(u8, base.items, session_prefix)) base.items[session_prefix.len - 1] = '_';
         var name: []const u8 = base.items;
         var n: usize = 2;
         while (!validName(name) or l.find(name) != null) : (n += 1) {
@@ -576,6 +584,21 @@ test "names_from_topics_follow_the_name_rule" {
     for ([_][]const u8{ "main", "a_b-1", "topic-5012" }) |n| try t.expect(validName(n));
     const too_long: [33]u8 = @splat('a');
     for ([_][]const u8{ "Main", "a b", "a/b", "", &too_long, "rm", "new", "a:b", "a*" }) |n| try t.expect(!validName(n));
+}
+
+test "a_name_starting_acp_is_left_to_the_editors_sessions" {
+    // an editor's session is a conversation named acp- and 16 hex digits
+    for ([_][]const u8{ "acp-0123456789abcdef", "acp-x", "acp-" }) |n| try t.expect(!validName(n));
+    for ([_][]const u8{ "acp", "acpx", "acp_x", "my-acp-x" }) |n| try t.expect(validName(n));
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var l = try tmpList(&tmp, a);
+    defer l.deinit();
+    // a topic's title that would make one gets another name
+    try t.expectEqualStrings("acp_notes", try l.fromTopic(a, "ACP notes", 5012));
 }
 
 test "an_old_folder_gets_terminal_and_main_once_paired" {
