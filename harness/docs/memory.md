@@ -161,6 +161,8 @@ line. One process writes the file at a time (`harness run` and `harness
 log search` hold `log/actions.jsonl.index.lock` while they do; one that
 can't get it within a moment searches without writing). Past 512 MB it
 is made again from the log's newest part, so it stays within about that
-size; the turns before that part are found only when no newer turn has
-the words. It holds only what the log holds: nothing said with
+size; after the last ranked turn the answer says where that part starts
+("Turns before DATE TIME are not in the word index: for them, before =
+DATE TIME"), and `before` then reads the older turns newest first.
+`skip` given for newest-first turns passes over that many of them. It holds only what the log holds: nothing said with
 `/private on`. `history` uses no embeddings.
