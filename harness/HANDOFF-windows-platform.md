@@ -5,6 +5,40 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you: pull request 17 checked before merge; fix these on `platform/audit-fixes` first (2026-12-07)
+
+The owner asked for a proper check before merging. I merged `origin/main` (a6088a0) into the branch locally (clean) and ran:
+
+- **Tests:** harness on macOS 1949 pass, 31 skipped; on Linux (Ubuntu 24.04 VM) 1908 pass, 72 skipped, smoke ok; planmcp on macOS and Linux 341/341. (On a Lima shared folder `a_replaced_file_is_the_old_or_the_new_never_a_part` fails; on a real disk it passes: not the branch.) The only CI failure of the branch is the headdesk ARM smoke race, fixed on main.
+- A security review of the gate changes, an upgrade check (old data made by a6088a0's own commands, then the branch's binary run twice on it) and a code review.
+
+The tests pass, but these must be fixed first. **Merge is held** until they are, then I check again.
+
+**Security (regressions against main; 1 to 3 confirmed by tests):**
+
+1. **Unasked sandbox commands plant files that host commands run.** After a page read, `git init -q . && git config core.fsmonitor '…'` runs unasked in the owner sandbox (`gate.zig:155`; the workspace is read-write, `environments.zig:92`/`:155`). A later `git status -s` on the host, allowed by the docs' own `allow shell@host git status *`, runs the hook with network. Sandbox writes are never recorded in `r.written` (`agent.zig:3111`), the written-files ask is skipped for `unseen` commands (`agent.zig:4383`), and the dot-path ask (`gate.zig:767`) covers `write_file` only. The same holds for `.git/hooks`, `Makefile`, `package.json` scripts, `.envrc`, and in unattended runs. Needed: an unasked sandbox command after outside text either gets a read-only workspace or a copy, or its writes are recorded and count as written files for the next host command.
+2. **Text never marked as outside opens unasked page reads.** Page reads are unasked until the run has outside marks (`gate.zig:156`), but a `read_file` outside the workspace is marked only for PDFs, images and `documents/received/` (`tools.zig:229`), and `markCall` (`agent.zig:3227`) marks nothing for `shell` or `read_file`. Proven: `allow read_file ~/Downloads/*` (what Always offers), an injected `mail.txt` there, then `fetch https://…?d=secret` runs with nobody asked. The same applies, by reading, to cloned repos, files the run wrote after a page read, sandbox command output, and household list text members add. Needed: mark these reads as outside, or keep page reads asked by default as on main.
+3. **Prefix grants cover programs that run anything.** `runs_anything` (`gate.zig:204`) is a denylist, and `shellPrefix` takes any lowercase second word. Confirmed allowed with outside text: `awk *` → `awk 'BEGIN{system(…)}'`; `git *` → `git -c alias.x=!curl… x`; `rm *` → `rm -rf …`; `npx *` → `npx -y evil-package`; `nice *` → `nice sh -c …`; `tar *` → `--checkpoint-action=exec=…`. Always on `cat notes.txt` writes `cat *`. "Allow 24 h" now widens to the prefix (`agent.zig:4502`) without showing the key, where main granted the exact command. Needed: the prefix only for an allowlist of known-safe subcommands (`git status`, `git log`, `ls` …), the exact command otherwise, and the day grant's key shown in the question.
+4. **Always is wider than the question** (by reading). `alwaysAdd` (`core.zig:1904`) writes to the shared part, so the line applies to schedules, workflows, helpers, other definitions and proxy clients. A `[client:NAME]` question offers Always (`core.zig:6293`). Always is offered for fetch and browse after outside text, writing a lasting `allow fetch https://<host the page chose>/*`. `.git/config` gives `allow write_file .git/*`, which covers hooks. MCP posting tools (Slack, GitHub comments) are not excluded. Needed: write under the asking definition's section; no Always for clients, after outside text, under `.git`, or for posting tools.
+5. **A definition's day grant covers its helpers** (`gate.zig:554`, `whoCovers`), including helpers that read pages. Low on its own; with 3 it is the path from a page to `git -c …`.
+
+Checked and sound: the sandbox fails closed when it is missing; the network is off by default on all three OSes; joins in rule lines; Always lines are parsed as one rule; outside marks survive compaction and restart; parallel reads; members and rooms get no owner memory or history; money has no unattended path; settings that warn are config.ini only; read_file outside never reaches the data folder or store (short names, symlinks); masking with offset and limit.
+
+**Upgrade (run on a home made by a6088a0; nothing was deleted, each move ran once, broken files crashed nothing):**
+
+6. **`[route]` dropped without carrying it over** (`config.zig:453`). `place = local:… own`, `unattended = own`, `hide = <name>` kept private conversations, routines and members' messages on the local model and masked names. After the upgrade all of it goes to `[model] model` unmasked; the only notice is a start line, after data has gone. Needed: set `private_model` from route's own place (and keep `hide`), or hold runs that went to it until the owner answers.
+7. **Renamed briefs and tasks lose `ran` and `paused`** (`triggers.zig:1292`, `core.zig:21170`; keys at `core.zig:8199`, `8208`, `8392`). `[Evening News]` → `[evening-news]` is sent again the same day. A paused old task `morning` now pauses the new brief `[morning]`, and the task `[morning-2]` runs. Needed: carry both keys to the new names.
+8. **Pins and mention history are dropped from memory items, with no copy** (`memory.zig:445`, `:204`). A pinned item can then leave the prompt past 8000 bytes. Needed: keep the old item files (`.migrated`), keep pinned items first or say which lost their pin.
+9. **One-time notices can go unseen.** The briefs/tasks note (renames, "line N has an error … runs nothing") goes to stderr only (`core.zig:1324`, `main.zig:421`). The meds/evening/errands lines go through `sayKept` (`core.zig:11337`) to in-memory desk history that `deskFill` (`core.zig:18722`) does not rebuild, while the marker says done. Needed: one notice to the owner's chat, kept until read.
+10. Smaller: the old binary refuses the new `triggers.ini` (`late = 2h`) and `remind` steps (no downgrade without hand edits; say so in the notes); `# learned N … /learned rm N` comments name a removed command; people notes can be dated 1970 when an old item's `created` is bad.
+
+**Code review (confirmed by reading):**
+
+11. `mcp_add.zig:125`: `plan()` writes a server's `url` verbatim, so `?api_key=…` or `user:pass@` lands in mcp.ini in plain text. Run it through the same secret check as headers.
+12. `mcp.zig:1205`: `takeFreshTools` swaps `tool_list` under `state_mutex`, but `tools()` (`:1210`) reads it unlocked from run threads (a torn slice). Also each `list_changed` copies the list into the long-lived arena and never frees the old one.
+13. `tools.zig:313`: in edit_file's CRLF fallback every `\n` in `new` becomes `\r\n`, so a `new` that already has `\r\n` gets `\r\r\n`.
+14. `reminders.zig:57`: a local time is made absolute with today's UTC offset, so a reminder across a DST change fires an hour off.
+
 ## For you: computer use, the sandbox's network by host, cases, documents; what is yours on Windows (2026-12-06)
 
 The owner said "close all" to the gaps in computer use and the sandbox. Nine
