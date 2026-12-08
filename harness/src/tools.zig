@@ -173,6 +173,8 @@ pub fn mainArg(arena: std.mem.Allocator, tool: gate.Tool, input_json: []const u8
         .delegate, .job, .case, .mcp, .money, .web, .login => return error.NotHere,
         // the platform's kinds: their tools are not here (yet)
         .send, .ask_owner, .mail, .trigger, .workflow, .agent_save, .app_read, .app_draft, .app_save, .env_save => return error.NotHere,
+        // the tools the agent wrote (owntools.zig): the agent's own, too
+        .tool_save, .own => return error.NotHere,
     };
     return jv.str(jv.get(v, key)) orelse error.BadInput;
 }
@@ -252,6 +254,7 @@ fn runRaw(env: Env, arena: std.mem.Allocator, tool: gate.Tool, input_json: []con
         .history => error.NotHere,
         .recall, .remember, .delegate, .job, .case, .skill, .skill_save, .mcp, .money, .web, .login => error.NotHere,
         .send, .ask_owner, .mail, .trigger, .workflow, .agent_save, .app_read, .app_draft, .app_save, .env_save, .snapshot, .people, .household, .reminder => error.NotHere,
+        .tool_save, .own => error.NotHere,
     };
 }
 

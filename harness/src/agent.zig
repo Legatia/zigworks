@@ -42,6 +42,7 @@ const progress = @import("progress.zig");
 const hide_mod = @import("hide.zig");
 const askshow = @import("askshow.zig");
 const changes_mod = @import("changes.zig");
+const owntools = @import("owntools.zig");
 const Io = std.Io;
 
 /// What came of asking the owner. `once`, `day`, `always`, `deny`: an
@@ -881,6 +882,13 @@ pub const Run = struct {
     /// The state folder, where a change this run's tools make to the setup
     /// is recorded (changes.zig); "": not recorded.
     changes_dir: []const u8 = "",
+    /// The tools the agent wrote (owntools.zig): where they are, where a
+    /// replaced one is kept and where a run's scratch folder is made;
+    /// `dir` "": none here, and no `tool_save`.
+    own: owntools.Setup = .{},
+    /// Those installed when the turn began, as its model is offered them
+    /// (set for the turn; a helper has its parent's).
+    own_list: []const owntools.Offered = &.{},
     /// When the running turn must end; helpers get what is left of it.
     deadline_s: i64 = 0,
     /// Tools of the MCP servers that are running.
@@ -1240,6 +1248,18 @@ pub const Run = struct {
         return if (r.starter) |s| s.allowsMcp(m) else true;
     }
 
+    /// Whether this run may use the tool `name` the agent wrote: where
+    /// its definition's tools take it (`own/NAME`, `own/*` or `*`), within
+    /// what the starter passes on and what the starter's own run holds.
+    /// Never a household member's run or speech in a room.
+    pub fn allowsOwn(r: *const Run, name: []const u8) bool {
+        if (r.own.dir.len == 0 or who_mod.isHousehold(r.who.by)) return false;
+        if (!owntools.takes(r.def.tools, name)) return false;
+        if (r.narrow) |n| if (!owntools.takes(n, name)) return false;
+        if (r.giver) |g| if (!owntools.takes(g.tools, name)) return false;
+        return if (r.starter) |s| s.allowsOwn(name) else true;
+    }
+
     /// Whether this run may use `tool` at all: what this instance offers,
     /// within the definition's tools, what the starter passes on and the
     /// starter's own run's tools (an MCP tool by its name: `allowsMcp`).
@@ -1252,6 +1272,7 @@ pub const Run = struct {
         // post, ask, save or move money (helpers since 0.3, the rest since)
         if (r.helper) switch (tool) {
             .delegate, .job, .remember, .skill_save, .send, .ask_owner, .money, .web, .agent_save, .trigger, .workflow, .app_draft, .app_save, .env_save => return false,
+            .tool_save => return false,
             else => {},
         };
         switch (tool) {
@@ -1299,6 +1320,12 @@ pub const Run = struct {
             .app_draft, .app_save => if (r.adesk == null or r.outbox == null or !std.mem.eql(u8, r.who.by, "owner")) return false,
             // a setup call: only in runs the owner started from a conversation
             .env_save => if (r.edesk == null or r.outbox == null or !std.mem.eql(u8, r.who.by, "owner")) return false,
+            // a setup call: where tools are kept; in a run nobody watches it
+            // is refused and kept for the owner (never an outside agent's or
+            // an app's run; a helper's and a member's: above)
+            .tool_save => if (r.own.dir.len == 0 or std.mem.startsWith(u8, r.who.by, "client:") or std.mem.startsWith(u8, r.who.by, "app:")) return false,
+            // a kind, not a tool: each tool the agent wrote by its name (`allowsOwn`)
+            .own => return false,
             // where there is a store and folders.ini has a section
             .snapshot => if (r.snaps == null or r.gate.folders == null) return false,
             else => {},
@@ -1568,6 +1595,18 @@ const env_save_def: model.ToolDef = .{
     .description = "Propose an environment for commands, or a change to one: a section of environments.ini. A sandbox on this machine: kind = sandbox, workspace = rw|ro|none|copy, network = off|on, read = more folders it may read. A remote machine over SSH: kind = remote, host = USER@HOST, port, dir. The owner sees the whole section, and the one it replaces, and approves it every time; it applies at once. Never host, the default or the pins.",
     .schema_json = "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"a-z, 0-9, - and _, up to 32\"},\"text\":{\"type\":\"string\",\"description\":\"the section's lines, kind first (without the [NAME] line)\"}},\"required\":[\"name\",\"text\"]}",
 };
+
+const tool_save_def: model.ToolDef = .{
+    .name = "tool_save",
+    .description = "Save a tool of your own: a small program you will want again (a parser, a converter, a calculation), as a few files, a command that runs it and a command that checks it. Harness runs the check first, in a sandbox without the network that holds only the tool's files; only when it exits 0 is the owner asked, every time. Once saved you call it as own__NAME from the next run on. Each call runs `run` in the same kind of sandbox, in a fresh copy of the files: it gets the call's params as one JSON object on its standard input (each param a string), sees no workspace, no network and nothing a call before it wrote, and what it prints is the result. Replaces a tool of the same name." ++ own_shell_words,
+    .schema_json = "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"a-z, 0-9 and -, up to 32\"},\"description\":{\"type\":\"string\",\"description\":\"one line: what it does and when to use it\"},\"run\":{\"type\":\"string\",\"description\":\"one command line, started in the folder of the files\"},\"check\":{\"type\":\"string\",\"description\":\"one command line that tests the tool, started the same way; exit code 0: it works\"},\"params\":{\"type\":\"object\",\"description\":\"each param's name (a-z, 0-9, _) and one line saying what it is\",\"additionalProperties\":{\"type\":\"string\"}},\"files\":{\"type\":\"object\",\"description\":\"each file's path inside the tool's folder and its text: at most 20 files, 256 KB each\",\"additionalProperties\":{\"type\":\"string\"}},\"seconds\":{\"type\":\"integer\",\"description\":\"the longest the check or a call may take, 1 to 120 (default 20)\"}},\"required\":[\"name\",\"description\",\"run\",\"check\"]}",
+};
+
+/// What reads a tool's `run` and `check`, said to the model.
+const own_shell_words = if (@import("builtin").os.tag == .windows)
+    " Here the commands are read by Windows' cmd.exe; in the sandbox only programs installed for every user start (Windows' own, those under Program Files), none under the owner's profile."
+else
+    " Here the commands are read by /bin/sh; the sandbox has the system's programs (/usr, /bin), none from the owner's home.";
 
 /// What `app_save` is asked about: the folder as harness copied it.
 pub const AppStaged = struct {
@@ -1849,6 +1888,14 @@ pub fn toolDefs(r: *const Run, arena: std.mem.Allocator) ![]const model.ToolDef 
     if (r.allows(.env_save)) try out.append(arena, env_save_def);
     if (r.allows(.app_draft)) try out.append(arena, app_draft_def);
     if (r.allows(.app_save)) try out.append(arena, app_save_def);
+    if (r.allows(.tool_save)) try out.append(arena, tool_save_def);
+    // the tools the agent wrote (one an MCP tool shares its name with is
+    // left out: a name means one tool)
+    own: for (r.own_list) |o| {
+        if (!r.allowsOwn(o.name)) continue;
+        for (r.mcp) |m| if (std.mem.eql(u8, m.def.name, o.def.name)) continue :own;
+        if (out.items.len < max_request_tools) try out.append(arena, o.def);
+    }
     var offered: std.ArrayList(*const McpTool) = .empty;
     for (r.mcp) |*m| if (r.allowsMcp(m)) try offered.append(arena, m);
     const room = max_request_tools -| out.items.len;
@@ -2522,6 +2569,11 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
     const found_before = r.found;
     r.found = &conv.found;
     defer r.found = found_before;
+    // the tools the agent wrote, as they are installed now (a delegated
+    // run has its starter's): one saved in this run is offered from the next
+    const own_before = r.own_list;
+    if (r.starter == null) r.own_list = owntools.offered(r.io, a, r.own.dir);
+    defer r.own_list = own_before;
     const tn = try conv.begin();
     // a turn that fails half way could leave a tool call without its result,
     // which the model API refuses from then on: drop it whole
@@ -3030,12 +3082,16 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     const tool: gate.Tool = if (tools.kindOf(name)) |tl| switch (tl) {
         // only reachable through an MCP tool's own name
         .mcp, .money => return refuseUnknown(r, name, raw_input, "no such tool"),
+        // nor a tool the agent wrote but by its own (`own__NAME`)
+        .own => return refuseUnknown(r, name, raw_input, "no such tool"),
         else => tl,
     } else blk: {
         for (r.mcp) |*m| if (std.mem.eql(u8, m.def.name, name)) {
             mt = m;
             break :blk if (m.money) .money else .mcp;
         };
+        // a tool the agent wrote, as this run's model was offered it
+        for (r.own_list) |*o| if (std.mem.eql(u8, o.def.name, name)) return ownCall(r, a, o, raw_input);
         return refuseUnknown(r, name, raw_input, "no such tool");
     };
     const is_edit = std.mem.eql(u8, name, tools.edit_name);
@@ -3061,6 +3117,7 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     if (tool == .trigger) return triggerTool(r, a, input_json);
     if (tool == .workflow) return workflowTool(r, a, input_json);
     if (tool == .env_save) return envSave(r, a, input_json);
+    if (tool == .tool_save) return toolSave(r, a, input_json);
     if (tool == .app_draft) return appDraft(r, a, input_json);
     if (tool == .app_save) return appSave(r, a, input_json);
     if (tool == .ask_owner) return askOwnerTool(r, a, input_json);
@@ -3734,6 +3791,9 @@ const ChangeMore = struct {
     was: []const u8 = "",
     /// How to take it back by hand.
     undo: []const u8 = "",
+    /// What an undo compares instead of `text`'s own SHA-256: a tool's
+    /// digest, over all its files; "": `text`'s.
+    sha: []const u8 = "",
 };
 
 /// Writes a change this run's tool made to the setup into the record of
@@ -3753,7 +3813,7 @@ fn recordChange(r: *Run, a: std.mem.Allocator, kind: changes_mod.Kind, name: []c
         .item = more.item,
         .text = more.text,
         .undo = more.undo,
-        .sha = if (more.exact) &sha else "",
+        .sha = if (!more.exact) "" else if (more.sha.len > 0) more.sha else &sha,
         .was = more.was,
         .secrets = if (r.masks) |m| m.snapshot(a) catch r.env.secrets else r.env.secrets,
     }) catch |e| {
@@ -3800,6 +3860,148 @@ fn envSave(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output 
         break :out .{ .text = try std.fmt.allocPrint(a, "saved environment {s}; it applies now. {s}", .{ checked.name, checked.reading }) };
     };
     try r.logRun(.tool, r.isPrivate(), .{ .tool = "env_save", .arg = util.cut(name, 64), .is_error = out.is_error, .output = out.text, .bytes = out.text.len });
+    return out;
+}
+
+/// Most checks and calls of the agent's own tools running at once.
+const own_parallel = 4;
+
+/// One run of a tool's `check` or `run` (owntools.runBoxed), under this
+/// run's limits: its output masked and capped as a command's, `seconds`
+/// and no more than is left of the turn, a stop ending it.
+fn ownRun(r: *Run, a: std.mem.Allocator, files: []const owntools.File, command: []const u8, input: ?[]const u8, seconds: u32, sandboxed: bool) !tools.Output {
+    var tenv = r.env;
+    tenv.shell_seconds = seconds;
+    if (r.deadline_s > 0) {
+        const left_ms = r.deadline_s * 1000 - util.nowMs(r.io);
+        if (left_ms < 100) return .{ .text = "not run: no time left in this turn", .is_error = true };
+        tenv.shell_seconds = @min(seconds, @as(u32, @intCast(@min(@divFloor(left_ms + 999, 1000), std.math.maxInt(u32)))));
+    }
+    const place = "own-tools";
+    if (r.pool) |pool| if (!pool.takeUntil(r.io, place, own_parallel, r.env.stop, r.deadline_s))
+        return .{ .text = if (r.env.stop.load(.acquire)) "stopped by the owner" else try std.fmt.allocPrint(a, "not run: {d} of your own tools run at once, and none ended before the turn's end", .{own_parallel}), .is_error = true };
+    defer if (r.pool) |pool| pool.give(r.io, place);
+    return owntools.runBoxed(tenv, a, .{
+        .runs = r.own.runs,
+        .data = r.envs.data_home,
+        .owner_home = r.envs.owner_home,
+        .files = files,
+        .command = command,
+        .input = input,
+        .seconds = tenv.shell_seconds,
+        .sandboxed = sandboxed,
+    }) catch |e| switch (e) {
+        error.OutOfMemory => return e,
+        // it could not be started: not run, and said so (a check so: not passed)
+        else => .{ .text = try std.fmt.allocPrint(a, "not run: it could not be started ({s})", .{@errorName(e)}), .is_error = true },
+    };
+}
+
+/// `tool_save`: a tool the agent wrote (owntools.zig). Its lines and files
+/// are checked against a tool's limits, then its `check` runs in a sandbox
+/// without the network, in a scratch folder that holds only its files. One
+/// that fails or runs out of time goes back to the agent with what it
+/// said, unasked, and nothing is kept. One that passes is asked every time,
+/// in full; allowed, the bytes that were checked are written and read back
+/// before they are put in place.
+fn toolSave(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output {
+    const given = jv.str(jv.get(jv.parse(a, input_json), "name")) orelse "";
+    // the check's output is a program's: text the owner did not type
+    var printed = false;
+    const out: tools.Output = out: {
+        const tl = switch (try owntools.fromInput(a, input_json)) {
+            .why => |why| {
+                try r.logRun(.config, false, .{ .event = "tool refused", .name = util.cut(given, 64), .why = why });
+                break :out .{ .text = try std.fmt.allocPrint(a, "not saved: {s}", .{why}), .is_error = true };
+            },
+            .tool => |x| x,
+        };
+        if (try owntools.fullWhy(r.io, a, r.own.dir, tl.name)) |why|
+            break :out .{ .text = try std.fmt.allocPrint(a, "not saved: {s}", .{why}), .is_error = true };
+        // never checked on this machine itself: no sandbox, no tool
+        if (try sandbox.unavailable(r.io, a)) |why|
+            break :out .{ .text = try std.fmt.allocPrint(a, "not saved: no sandbox can run on this machine ({s}), and a tool is saved only after its check passed in one", .{why}), .is_error = true };
+        // what is checked is what is installed: these bytes, by this digest
+        const sha = try owntools.digest(a, tl.files);
+        const checked = try ownRun(r, a, tl.files, tl.check, null, tl.seconds, true);
+        printed = commandPrinted(checked.text);
+        try r.logRun(.config, false, .{ .event = "tool check", .name = tl.name, .passed = !checked.is_error, .sha = @as([]const u8, &sha) });
+        if (checked.is_error)
+            break :out .{ .text = try std.fmt.allocPrint(a, "not saved: its check did not pass, so the owner was not asked and nothing is kept. The check ({s}) said:\n{s}", .{ tl.check, checked.text }), .is_error = true };
+        const replaces = try owntools.installed(r.io, a, r.own.dir, tl.name);
+        const tail = owntools.lastLines(checked.text, 20, 1500);
+        // stored secrets masked, as in everything shown
+        var sc = try scrub.Scrubber.init(a, r.env.secrets);
+        const detail = try sc.scrubAlloc(a, try std.fmt.allocPrint(a, "{s}, asked by {s}\n" ++ owntools.sandbox_line ++ "\ntool.ini, {d} bytes:\n{s}{s}\nIts check passed in that sandbox. The check's last lines:\n{s}", .{ if (replaces) "a change to a tool of the agent's own" else "a new tool of the agent's own", r.def.name, tl.ini().len, tl.ini(), try owntools.filesText(a, tl), tail }));
+        var item: u64 = 0;
+        // standing.ini's [tools] section is checked here once it exists
+        if (try decideAndAskWith(r, a, .tool_save, "tool_save", tl.name, detail, r.now(), .{ .item = &item })) |why|
+            break :out .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
+        const done = try owntools.install(r.io, a, r.own, tl, &sha);
+        if (done.why) |why| break :out .{ .text = try std.fmt.allocPrint(a, "not saved: {s}", .{why}), .is_error = true };
+        // undone while its folder is as this save left it; a replaced one
+        // that did not read as a tool's folder can't be put back
+        const exact = !done.replaced or done.was.len > 0;
+        recordChange(r, a, .tool, tl.name, if (done.replaced) .change else .add, .{
+            .item = item,
+            .text = try std.fmt.allocPrint(a, "{s}{s}\n", .{ tl.ini(), try owntools.filesText(a, tl) }),
+            .exact = exact,
+            .sha = &sha,
+            .was = done.was,
+            .undo = if (exact) "" else try std.fmt.allocPrint(a, "By hand: the folder it replaced is in state/tools/{s}/versions/; /owntool rm {s} removes the tool.", .{ tl.name, tl.name }),
+        });
+        break :out .{ .text = try std.fmt.allocPrint(a, "saved tool {s}{s}. From the next run on it is called as " ++ owntools.model_prefix ++ "{s}, by definitions whose tools take own/{s}, own/* or *. Its check's last lines:\n{s}", .{ tl.name, if (done.replaced) " (the one it replaced is kept)" else "", tl.name, tl.name, tail }) };
+    };
+    if (printed) r.mark(outside_mod.unmarked);
+    try r.logRun(.tool, r.isPrivate(), .{ .tool = "tool_save", .arg = util.cut(given, 64), .is_error = out.is_error, .output = out.text, .bytes = out.text.len });
+    return out;
+}
+
+/// A call of a tool the agent wrote: `run` in the tool's sandbox, in a
+/// fresh scratch copy of its files as they are installed now, the call's
+/// input as JSON on its standard input. Where no sandbox can run the gate
+/// asks first (nobody watching: refused), and it runs on this machine.
+/// What it prints is text the owner did not type.
+fn ownCall(r: *Run, a: std.mem.Allocator, o: *const owntools.Offered, raw_input: []const u8) !tools.Output {
+    const name = o.def.name;
+    if (!r.allowsOwn(o.name)) {
+        try r.logRun(.gate, r.isPrivate(), .{ .tool = name, .decision = "deny", .why = "not offered in this run", .arg = raw_input });
+        return .{ .text = "this tool is not available here", .is_error = true };
+    }
+    // one form, whatever way the model wrote it: what the owner is shown
+    // is what the tool reads
+    const input = jv.canonical(a, raw_input) orelse return .{ .text = "the tool's input must be JSON with each field once", .is_error = true };
+    if (input.len == 0 or input[0] != '{') return .{ .text = "the tool's input must be a JSON object: its params", .is_error = true };
+    if (input.len > owntools.max_input) return .{ .text = try std.fmt.allocPrint(a, "the tool's input is {d} bytes: at most {d} KB", .{ input.len, owntools.max_input / 1024 }), .is_error = true };
+    const missing = try sandbox.unavailable(r.io, a);
+    const where = if (missing) |why|
+        try std.fmt.allocPrint(a, "No sandbox can run on this machine ({s}): it would run here, in a copy of its own files, and can reach what you can.", .{why})
+    else
+        owntools.sandbox_line;
+    // stored secrets masked, as in everything shown
+    var sc = try scrub.Scrubber.init(a, r.env.secrets);
+    const detail = try sc.scrubAlloc(a, try std.fmt.allocPrint(a, "input: {s}\n{s}", .{ input, where }));
+    var out: tools.Output = out: {
+        if (try decideAndAskWith(r, a, .own, name, o.name, detail, r.now(), .{ .sandboxed = missing == null })) |why|
+            break :out .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
+        // as it is installed now: its lines and every file, within a tool's limits
+        const tl = switch (try owntools.load(r.io, a, r.own.dir, o.name)) {
+            .why => |why| break :out .{ .text = try std.fmt.allocPrint(a, "not run: tools/{s} does not read as a tool now ({s})", .{ o.name, why }), .is_error = true },
+            .tool => |x| x,
+        };
+        break :out try ownRun(r, a, tl.files, tl.run, input, tl.seconds, missing == null);
+    };
+    // what it printed, as a command's output marks a run
+    if (commandPrinted(out.text)) r.mark(outside_mod.unmarked);
+    // the result is what it printed; one that failed says how it ended too
+    if (!out.is_error) if (std.mem.indexOfScalar(u8, out.text, '\n')) |nl| {
+        const said = out.text[nl + 1 ..];
+        out.text = if (std.mem.trim(u8, said, " \t\r\n").len > 0) said else "(it printed nothing)";
+    };
+    if (missing == null)
+        try r.logRun(.tool, r.isPrivate(), .{ .tool = name, .arg = util.cut(input, 1500), .env = owntools.box.name, .is_error = out.is_error, .output = out.text, .bytes = out.text.len })
+    else
+        try r.logRun(.tool, r.isPrivate(), .{ .tool = name, .arg = util.cut(input, 1500), .is_error = out.is_error, .output = out.text, .bytes = out.text.len });
     return out;
 }
 
@@ -5595,7 +5797,8 @@ fn noteSkipped(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []const u8,
     // a payment the owner may still make with a tap: the whole call its key
     if (payable) return skipPayment(r, a, name, arg);
     // money and posts others read stay asked every time: no grant lifts them
-    skip(r, a, tool, name, arg, d.subject, ctx.env, tool != .money and !(tool == .send and ctx.shared) and !tool.setup(arg));
+    // nor a tool the agent wrote where no sandbox can run
+    skip(r, a, tool, name, arg, d.subject, ctx.env, tool != .money and !(tool == .send and ctx.shared) and !tool.setup(arg) and !(tool == .own and !ctx.sandboxed));
 }
 
 /// An unattended run's payment (`AskExtra.payable`): listed in its post
@@ -5821,6 +6024,8 @@ fn parseTasks(a: std.mem.Allocator, input_json: []const u8) ![]Task {
 fn toolPattern(a: std.mem.Allocator, name: []const u8) !?[]const u8 {
     if (gate.Tool.fromName(name)) |tl| return switch (tl) {
         .mcp => "*/*",
+        // every tool the agent wrote that the giver holds
+        .own => "own/*",
         .money, .login => null,
         else => name,
     };
@@ -9430,6 +9635,394 @@ test "a_replaced_skill_is_kept_like_a_definition" {
     try t.expect(std.mem.indexOf(u8, try d.readFileAlloc(t.io, first.name, a, .unlimited), "make deploy") != null);
     try t.expectEqual(null, try it.next(t.io));
     try t.expectError(error.FileNotFound, f.e.tmp.dir.access(t.io, "state/skills/fresh", .{}));
+}
+
+// ---- tools the agent writes (owntools.zig) ----
+
+/// Where this test's own tools are kept, with the record of changes, and
+/// (Windows) the programs a sandbox has.
+fn useOwnTools(f: *Fix) !void {
+    const a = f.e.arena.allocator();
+    try useEnvs(f, "");
+    f.run.who.by = "owner";
+    f.run.own = .{
+        .dir = try std.fs.path.join(a, &.{ f.e.dir, "tools" }),
+        .state = try std.fs.path.join(a, &.{ f.e.dir, "state", "tools" }),
+        .runs = try std.fs.path.join(a, &.{ f.e.dir, "state", "toolruns" }),
+    };
+    f.run.changes_dir = try std.fs.path.join(a, &.{ f.e.dir, "state" });
+}
+
+/// `tool_save`'s input for the tool `name` (`more`: its other fields).
+fn toolSaveInput(a: std.mem.Allocator, name: []const u8, run: []const u8, check: []const u8, more: []const u8) ![]const u8 {
+    var in: std.ArrayList(u8) = .empty;
+    try in.print(a, "{{\"name\":\"{s}\",\"description\":\"Says what it is given.\",\"run\":", .{name});
+    try util.jsonString(&in, a, run);
+    try in.appendSlice(a, ",\"check\":");
+    try util.jsonString(&in, a, check);
+    try in.print(a, "{s}}}", .{more});
+    return in.items;
+}
+
+/// Installs a tool as an allowed `tool_save` leaves it.
+fn installOwnTool(f: *Fix, name: []const u8, run: []const u8) !void {
+    const a = f.e.arena.allocator();
+    const tl = (try owntools.fromInput(a, try toolSaveInput(a, name, run, "echo checked", ""))).tool;
+    try t.expectEqual(null, (try owntools.install(t.io, a, f.run.own, tl, &(try owntools.digest(a, tl.files)))).why);
+}
+
+/// The names in the folder `sub` of the test's data folder, one after
+/// another; "" when it is empty or not there.
+fn namesIn(f: *Fix, sub: []const u8) ![]const u8 {
+    const a = f.e.arena.allocator();
+    var d = f.e.tmp.dir.openDir(t.io, sub, .{ .iterate = true }) catch return "";
+    defer d.close(t.io);
+    var out: std.ArrayList(u8) = .empty;
+    var it = d.iterate();
+    while (try it.next(t.io)) |e| try out.print(a, "{s},", .{e.name});
+    return out.items;
+}
+
+const on_windows = @import("builtin").os.tag == .windows;
+/// Prints what it reads on its standard input.
+const own_echo = if (on_windows) "findstr \"^\"" else "cat";
+const own_slow = if (on_windows) "for /l %i in (1,1,2000000000) do @rem" else "sleep 30";
+const own_fails = if (on_windows) "echo it broke & exit 1" else "echo it broke; exit 1";
+
+test "tool_save_with_a_check_that_fails_or_runs_out_of_time_never_asks_and_keeps_nothing" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try needSandbox(&f);
+    const a = f.e.arena.allocator();
+    try useOwnTools(&f);
+    try f.e.script(1, try callReply(a, "tu_1", "tool_save", try toolSaveInput(a, "broken", own_echo, own_fails, ",\"files\":{\"main.txt\":\"x\"}")));
+    try f.e.script(2, try callReply(a, "tu_2", "tool_save", try toolSaveInput(a, "slow", own_echo, own_slow, ",\"seconds\":1")));
+    try f.e.script(3, try callReply(a, "tu_3", "tool_save", try toolSaveInput(a, "nothere", own_echo, "no-such-interpreter-here test.py", "")));
+    try f.e.script(4, model.textReply("none was saved"));
+    const r = try f.say("write yourself some tools");
+    freeResult(&f.run, r);
+    // nobody was asked, and each went back with what its check said
+    try t.expectEqual(0, f.asked);
+    try expectIn(try f.e.request(2), "not saved: its check did not pass, so the owner was not asked and nothing is kept. The check (" ++ own_fails ++ ") said:\\nexit code 1\\nit broke");
+    try expectIn(try f.e.request(3), "[time limit reached]");
+    try expectIn(try f.e.request(4), "no-such-interpreter-here");
+    try expectNotIn(try f.e.request(4), "saved tool");
+    // nothing under tools/, no scratch folder, nothing in the record
+    try t.expectEqualStrings("", try namesIn(&f, "tools"));
+    try t.expectEqualStrings("", try namesIn(&f, "state/toolruns"));
+    try t.expectEqual(0, (try changes_mod.list(t.io, a, f.run.changes_dir, 0)).len);
+    const log = try f.logText();
+    try expectIn(log, "\"event\":\"tool check\",\"name\":\"broken\",\"passed\":false");
+    try expectNotIn(log, "\"tool\":\"tool_save\",\"decision\"");
+}
+
+test "tool_save_with_a_passing_check_asks_every_time_and_shows_the_tool_whole_with_secrets_masked" {
+    var f: Fix = undefined;
+    try f.init("allow tool_save *\n");
+    defer f.deinit();
+    try needSandbox(&f);
+    const a = f.e.arena.allocator();
+    try useOwnTools(&f);
+    // "Allow 24 h" pressed all the same: no day is given for it
+    f.answer = .day;
+    f.run.env.secrets = &.{.{ .name = "api-key", .value = "sk-test-0123456789abcdef" }};
+    const check = if (on_windows) "type main.txt & echo token sk-test-0123456789abcdef" else "cat main.txt; echo token sk-test-0123456789abcdef";
+    const more = ",\"params\":{\"text\":\"What to say back.\"},\"files\":{\"main.txt\":\"hello from the tool\\n\",\"lib/notes.txt\":\"key sk-test-0123456789abcdef\\n\"},\"seconds\":30";
+    const input = try toolSaveInput(a, "say", own_echo, check, more);
+    try f.e.script(1, try callReply(a, "tu_1", "tool_save", input));
+    try f.e.script(2, try callReply(a, "tu_2", "tool_save", input));
+    try f.e.script(3, model.textReply("saved twice"));
+    const r = try f.say("write yourself a tool that says things back");
+    freeResult(&f.run, r);
+    // asked both times, whatever the allow line and the day's answer say
+    try t.expectEqual(2, f.asked);
+    try t.expect(!f.last_allow_day);
+    try t.expect(!f.grants.has(.tool_save, "say", util.nowSeconds(t.io)));
+    // the question: what it is, where it runs, tool.ini with run and check
+    // whole, each file with its size, the check's last lines; no secret
+    const first = f.asked_texts.items[0..std.mem.indexOf(u8, f.asked_texts.items, "\n---\n").?];
+    try expectIn(first, "tool_save: say, a new tool of the agent's own, asked by main\nIt runs in a sandbox without the network and sees only its own files and what it is given.\ntool.ini, ");
+    try expectIn(first, " bytes:\ndescription = Says what it is given.\nrun = " ++ own_echo ++ "\ncheck = " ++ (if (on_windows) "type main.txt & echo token [secret:api-key]" else "cat main.txt; echo token [secret:api-key]") ++ "\nparam text = What to say back.\nseconds = 30\nFiles:\n  lib/notes.txt, 29 bytes\n  main.txt, 20 bytes\nIts check passed in that sandbox. The check's last lines:\nexit code 0\nhello from the tool");
+    try expectIn(first, "token [secret:api-key]");
+    try expectNotIn(f.asked_texts.items, "sk-test-0123456789abcdef");
+    try expectNotIn(f.asked_texts.items, "Allow 24 h grants");
+    try expectIn(f.last_what, "tool_save: say, a change to a tool of the agent's own, asked by main\n");
+    // installed: the bytes the model gave, and tool.ini as it was shown
+    try t.expectEqualStrings("hello from the tool\n", try f.e.tmp.dir.readFileAlloc(t.io, "tools/say/main.txt", a, .unlimited));
+    try t.expectEqualStrings("key sk-test-0123456789abcdef\n", try f.e.tmp.dir.readFileAlloc(t.io, "tools/say/lib/notes.txt", a, .unlimited));
+    const tl = (try owntools.fromInput(a, input)).tool;
+    try t.expectEqualStrings(tl.ini(), try f.e.tmp.dir.readFileAlloc(t.io, "tools/say/tool.ini", a, .unlimited));
+    const sha = try owntools.digest(a, tl.files);
+    try t.expectEqualStrings(&sha, &(try owntools.installedDigest(t.io, a, f.run.own.dir, "say")).?);
+    // the one the second save replaced is kept; no scratch folder is left
+    try t.expectEqual(1, (try owntools.versions(t.io, a, f.run.own.state, "say")).len);
+    try t.expectEqualStrings("", try namesIn(&f, "state/toolruns"));
+    // told to the model, with the check's lines (masked): text the owner did not type
+    try expectIn(try f.e.request(2), "saved tool say. From the next run on it is called as own__say, by definitions whose tools take own/say, own/* or *.");
+    try expectIn(try f.e.request(3), "saved tool say (the one it replaced is kept).");
+    try expectIn(try f.e.request(2), "Its check's last lines:\\nexit code 0\\nhello from the tool");
+    try expectIn(try f.e.request(2), "token [secret:api-key]");
+    try t.expect(try f.run.unmarkedText(a));
+    // recorded: added, then changed, each with the digest an undo compares
+    const all = try changes_mod.list(t.io, a, f.run.changes_dir, 0);
+    try t.expectEqual(2, all.len);
+    try t.expectEqual(.tool, all[0].kind);
+    try t.expectEqual(.change, all[0].action);
+    try t.expectEqual(.add, all[1].action);
+    try t.expectEqualStrings("say", all[1].name);
+    try t.expectEqualStrings(&sha, all[1].sha);
+    try t.expectEqualStrings(&sha, all[0].sha);
+    try t.expectEqualStrings(&sha, all[0].was);
+    try t.expectEqualStrings("", all[1].was);
+    try t.expect(all[0].undoable() and all[1].undoable());
+    try expectIn(all[1].text, "check = " ++ (if (on_windows) "type main.txt & echo token [secret:api-key]" else "cat main.txt; echo token [secret:api-key]") ++ "\n");
+    try expectIn(all[1].text, "Files:\n  lib/notes.txt, 29 bytes\n  main.txt, 20 bytes\n");
+    // offered from the next run on, not in the one that saved it
+    try expectNotIn(try f.e.request(3), "\"name\":\"own__say\"");
+    try f.e.script(4, model.textReply("there it is"));
+    const r2 = try f.say("and now?");
+    freeResult(&f.run, r2);
+    try expectIn(try f.e.request(4), "\"name\":\"own__say\"");
+    try expectIn(try f.e.request(4), "\"text\":{\"type\":\"string\",\"description\":\"What to say back.\"}");
+}
+
+test "tool_save_question_has_room_for_a_tool_at_every_limit" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const line: [owntools.max_command]u8 = @splat('c');
+    const words: [owntools.max_description]u8 = @splat('d');
+    var in: std.ArrayList(u8) = .empty;
+    try in.print(a, "{{\"name\":\"{s}\",\"description\":\"{s}\",\"run\":\"{s}\",\"check\":\"{s}\",\"seconds\":120,\"params\":{{", .{ line[0..owntools.max_name], &words, &line, &line });
+    for (0..owntools.max_params) |i| try in.print(a, "{s}\"p{d:0>2}{s}\":\"{s}\"", .{ if (i > 0) "," else "", i, line[0..29], words[0..owntools.max_param_description] });
+    try in.appendSlice(a, "},\"files\":{");
+    for (0..owntools.max_files) |i| try in.print(a, "{s}\"{s}/{s}{d:0>2}\":\"x\"", .{ if (i > 0) "," else "", line[0..49], line[0..48], i });
+    try in.appendSlice(a, "}}");
+    const tl = (try owntools.fromInput(a, in.items)).tool;
+    try t.expectEqual(owntools.max_files + 1, tl.files.len);
+    try t.expectEqual(owntools.max_path, tl.files[1].path.len);
+    // tool.ini, the files' lines, the check's last lines, and 1 KB for
+    // the words around them and the line naming outside text
+    const size = tl.ini().len + (try owntools.filesText(a, tl)).len + 1500 + 1024;
+    if (size > max_question) std.debug.print("a tool at every limit asks with {d} bytes\n", .{size});
+    try t.expect(size <= max_question);
+}
+
+test "tool_save_in_a_run_nobody_watches_is_refused_after_its_check_and_kept_as_skipped" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try needSandbox(&f);
+    const a = f.e.arena.allocator();
+    try useOwnTools(&f);
+    f.run.scheduled = true;
+    f.run.asker = null;
+    f.run.who = .{ .by = "schedule:nightly", .agent = "main" };
+    var skipped: Skipped = .init(t.allocator);
+    defer skipped.deinit();
+    var keeper: SkipKeeper = .{ .a = a };
+    skipped.keeper = .{ .ctx = &keeper, .keep = SkipKeeper.keep };
+    f.run.skipped = &skipped;
+    try f.e.script(1, try callReply(a, "tu_1", "tool_save", try toolSaveInput(a, "say", own_echo, "echo checked", "")));
+    try f.e.script(2, model.textReply("NOTHING"));
+    const r = try f.say("Task nightly: get better at your work");
+    freeResult(&f.run, r);
+    try expectIn(try f.e.request(2), "refused by the gate: no one to ask in a scheduled run");
+    try expectIn(try skipped.text(t.io, a), "tool_save: say");
+    try t.expectEqual(1, keeper.got.items.len);
+    try t.expectEqual(.tool_save, keeper.got.items[0].tool);
+    try t.expect(!keeper.got.items[0].grantable);
+    // its check did run, and passed; nothing is installed all the same
+    try expectIn(try f.logText(), "\"event\":\"tool check\",\"name\":\"say\",\"passed\":true");
+    try t.expectEqualStrings("", try namesIn(&f, "tools"));
+    try t.expectEqualStrings("", try namesIn(&f, "state/toolruns"));
+}
+
+test "tool_save_is_refused_where_no_sandbox_can_run_and_an_installed_tool_asks_before_every_call" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try useOwnTools(&f);
+    // one left from when a sandbox could run here
+    try installOwnTool(&f, "say", if (on_windows) "echo ran-on-this-machine & " ++ own_echo else "echo ran-on-this-machine; " ++ own_echo);
+    const why = "install bubblewrap (the bwrap command) to use sandboxes";
+    sandbox.unavailable_override = why;
+    defer sandbox.unavailable_override = null;
+    try f.e.script(1, try callReply(a, "tu_1", "tool_save", try toolSaveInput(a, "other", own_echo, "echo checked", "")));
+    try f.e.script(2, try callReply(a, "tu_2", "own__say", "{\"text\":\"first\"}"));
+    try f.e.script(3, try callReply(a, "tu_3", "own__say", "{\"text\":\"second\"}"));
+    try f.e.script(4, model.textReply("done"));
+    // "Allow 24 h" pressed: the next call is asked all the same
+    f.answer = .day;
+    const r = try f.say("save a tool, then use the one you have");
+    freeResult(&f.run, r);
+    // not checked on this machine itself, so not saved: nobody is asked
+    try expectIn(try f.e.request(2), "not saved: no sandbox can run on this machine (" ++ why ++ "), and a tool is saved only after its check passed in one");
+    try t.expectEqualStrings("say,", try namesIn(&f, "tools"));
+    // each call of the installed one is asked, saying where it would run
+    try t.expectEqual(2, f.asked);
+    try t.expect(!f.last_allow_day);
+    try expectIn(f.last_what, "own__say: say, input: {\"text\":\"second\"}\nNo sandbox can run on this machine (" ++ why ++ "): it would run here, in a copy of its own files, and can reach what you can.");
+    try expectNotIn(f.asked_texts.items, "Allow 24 h grants");
+    try expectNotIn(f.asked_texts.items, "Always adds to rules");
+    try t.expect(!f.grants.has(.own, "say", util.nowSeconds(t.io)));
+    // allowed, it ran here with its input, in a scratch copy that is gone
+    try expectIn(try f.e.request(3), "ran-on-this-machine");
+    try expectIn(try f.e.request(3), "{\\\"text\\\":\\\"first\\\"}");
+    try t.expectEqualStrings("", try namesIn(&f, "state/toolruns"));
+    try expectIn(try f.logText(), "\"tool\":\"own__say\",\"decision\":\"allow\",\"why\":\"allowed once by the owner");
+    // nobody watching: refused, kept for the owner, and no grant could lift it
+    f.run.scheduled = true;
+    f.run.asker = null;
+    f.run.who = .{ .by = "schedule:nightly", .agent = "main" };
+    var skipped: Skipped = .init(t.allocator);
+    defer skipped.deinit();
+    var keeper: SkipKeeper = .{ .a = a };
+    skipped.keeper = .{ .ctx = &keeper, .keep = SkipKeeper.keep };
+    f.run.skipped = &skipped;
+    try f.e.script(5, try callReply(a, "tu_5", "own__say", "{\"text\":\"third\"}"));
+    try f.e.script(6, model.textReply("NOTHING"));
+    const r2 = try f.say("Task nightly");
+    freeResult(&f.run, r2);
+    try expectIn(try f.e.request(6), "refused by the gate: no one to ask in a scheduled run");
+    try t.expectEqual(1, keeper.got.items.len);
+    try t.expectEqual(.own, keeper.got.items[0].tool);
+    try t.expect(!keeper.got.items[0].grantable);
+}
+
+test "an_owntool_call_runs_in_its_sandbox_unasked_with_its_params_on_standard_input_and_marks_the_run" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try needSandbox(&f);
+    const a = f.e.arena.allocator();
+    try useOwnTools(&f);
+    // a file of the workspace it tries to read, and a scratch file it leaves
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/private.txt", .data = "workspace-only-text\n" });
+    const ws_file = try std.fs.path.join(a, &.{ f.run.env.workspace, "private.txt" });
+    try installOwnTool(&f, "say", if (on_windows)
+        try std.fmt.allocPrint(a, "echo from-the-tool & {s} & type \"{s}\" & echo left> left.txt", .{ own_echo, ws_file })
+    else
+        try std.fmt.allocPrint(a, "echo from-the-tool; {s}; cat '{s}'; echo left > left.txt", .{ own_echo, ws_file }));
+    try t.expect(!try f.run.unmarkedText(a));
+    try f.e.script(1, try callReply(a, "tu_1", "own__say", "{\"text\":\"hi\", \"n\":\"2\"}"));
+    try f.e.script(2, model.textReply("it said hi"));
+    const r = try f.say("use your tool");
+    freeResult(&f.run, r);
+    // offered by its name, and run without a question
+    try expectIn(try f.e.request(1), "\"name\":\"own__say\",\"description\":\"Says what it is given. (A tool you wrote.");
+    try t.expectEqual(0, f.asked);
+    const req = try f.e.request(2);
+    // what it printed is the result: its own line, its input in one form
+    try expectIn(req, "from-the-tool");
+    try expectNotIn(req, "\"content\":\"exit code");
+    try expectIn(req, "{\\\"n\\\":\\\"2\\\",\\\"text\\\":\\\"hi\\\"}");
+    // the workspace is not there for it, and what it wrote is gone
+    try expectNotIn(req, "workspace-only-text");
+    try t.expectEqualStrings("", try namesIn(&f, "state/toolruns"));
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.access(t.io, "tools/say/left.txt", .{}));
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.access(t.io, "ws/left.txt", .{}));
+    const log = try f.logText();
+    try expectIn(log, "\"tool\":\"own__say\",\"decision\":\"allow\",\"why\":\"default for a tool the agent wrote: it runs in a sandbox without the network\",\"arg\":\"say\"");
+    try expectIn(log, "\"tool\":\"own__say\",\"arg\":\"{\\\"n\\\":\\\"2\\\",\\\"text\\\":\\\"hi\\\"}\",\"env\":\"own-tool\"");
+    // its output is text the owner did not type
+    try t.expect(try f.run.unmarkedText(a));
+    // a deny line stops it; input that is no object never reaches it
+    f.g.rules = try rules.parse(a, "deny own say\n");
+    try f.e.script(3, try callReply(a, "tu_3", "own__say", "{\"text\":\"again\"}"));
+    try f.e.script(4, model.textReply("it may not"));
+    const r2 = try f.say("again");
+    freeResult(&f.run, r2);
+    try expectIn(try f.e.request(4), "refused by the gate: rule on line 1");
+    f.g.rules = &.{};
+    try f.e.script(5, try callReply(a, "tu_5", "own__say", "[1,2]"));
+    try f.e.script(6, model.textReply("it takes an object"));
+    const r3 = try f.say("with a list");
+    freeResult(&f.run, r3);
+    try expectIn(try f.e.request(6), "the tool's input must be a JSON object: its params");
+}
+
+test "an_owntool_is_offered_where_a_definitions_tools_take_it_and_a_helper_gets_no_more_than_its_giver_holds" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try useOwnTools(&f);
+    try installOwnTool(&f, "alpha", "echo a");
+    try installOwnTool(&f, "beta", "echo b");
+    f.run.own_list = owntools.offered(t.io, a, f.run.own.dir);
+    defer f.run.own_list = &.{};
+    // `*`, `own/*` and `own/NAME` take it; a list without it, and `*/*`
+    // (every MCP tool), don't
+    f.run.def.tools = &.{"*"};
+    try expectIn(try toolNames(&f.run, a), "tool_save,own__alpha,own__beta,");
+    f.run.def.tools = &.{ "shell", "own/*" };
+    try expectIn(try toolNames(&f.run, a), "own__alpha,own__beta,");
+    try expectNotIn(try toolNames(&f.run, a), "tool_save");
+    f.run.def.tools = &.{ "shell", "own/beta" };
+    try expectIn(try toolNames(&f.run, a), "own__beta,");
+    try expectNotIn(try toolNames(&f.run, a), "own__alpha");
+    for ([_][]const []const u8{ &.{ "shell", "read_file" }, &.{ "shell", "*/*" }, &.{ "shell", "own" }, &.{} }) |list| {
+        f.run.def.tools = list;
+        try expectNotIn(try toolNames(&f.run, a), "own__");
+    }
+    // a helper: what its own definition takes, within what its giver holds
+    var w = f.run;
+    w.helper = true;
+    w.starter = &f.run;
+    w.who = .{ .agent = "helper", .by = "owner", .parent = &f.run.who };
+    w.def.tools = &.{"*"};
+    f.run.def.tools = &.{ "shell", "own/alpha" };
+    try expectIn(try toolNames(&w, a), "own__alpha,");
+    try expectNotIn(try toolNames(&w, a), "own__beta");
+    f.run.def.tools = &.{"shell"};
+    try expectNotIn(try toolNames(&w, a), "own__");
+    f.run.def.tools = &.{"*"};
+    w.def.tools = &.{ "shell", "own/beta" };
+    try expectIn(try toolNames(&w, a), "own__beta,");
+    try expectNotIn(try toolNames(&w, a), "own__alpha");
+    w.def.tools = &agents.default_tools;
+    try expectNotIn(try toolNames(&w, a), "own__");
+    // and within what its task passes on
+    w.def.tools = &.{"*"};
+    w.narrow = &.{ "read_file", "own/alpha" };
+    try expectIn(try toolNames(&w, a), "own__alpha,");
+    try expectNotIn(try toolNames(&w, a), "own__beta");
+    w.narrow = &.{ "read_file", "*/*" };
+    try expectNotIn(try toolNames(&w, a), "own__");
+    // saving one is never a helper's
+    w.narrow = null;
+    try expectNotIn(try toolNames(&w, a), "tool_save");
+    // nor a household member's, a room's, an outside agent's or an app's;
+    // a member and a room get none of the tools either
+    for ([_][]const u8{ "member:anna", "room:kitchen" }) |by| {
+        f.run.who.by = by;
+        try expectNotIn(try toolNames(&f.run, a), "own__");
+        try expectNotIn(try toolNames(&f.run, a), "tool_save");
+    }
+    for ([_][]const u8{ "client:ide", "app:notes" }) |by| {
+        f.run.who.by = by;
+        try expectNotIn(try toolNames(&f.run, a), "tool_save");
+    }
+    // a schedule's run is offered it (asked, so refused and kept there)
+    f.run.who.by = "schedule:nightly";
+    try expectIn(try toolNames(&f.run, a), "tool_save,own__alpha,own__beta,");
+    // one a definition does not hold is not called, whatever name is tried
+    f.run.who.by = "owner";
+    f.run.def.tools = &.{ "shell", "own/beta" };
+    try f.e.script(1, try callReply(a, "tu_1", "own__alpha", "{}"));
+    try f.e.script(2, try callReply(a, "tu_2", "own", "{\"name\":\"alpha\"}"));
+    try f.e.script(3, try callReply(a, "tu_3", "own__gamma", "{}"));
+    try f.e.script(4, model.textReply("not mine to use"));
+    const r = try f.say("try them");
+    freeResult(&f.run, r);
+    try expectIn(try f.e.request(2), "this tool is not available here");
+    try expectIn(try f.e.request(3), "no such tool");
+    try expectIn(try f.e.request(4), "no such tool");
+    try expectIn(try f.logText(), "\"tool\":\"own__alpha\",\"decision\":\"deny\",\"why\":\"not offered in this run\"");
+    try t.expectEqualStrings("", try namesIn(&f, "state/toolruns"));
 }
 
 // ---- definitions and roles on files ----

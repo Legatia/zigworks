@@ -18,6 +18,27 @@ answer says where it ended. `fetch`, `search`, `browse` and each `web`
 action end when the turn's time is up, redirects and all; `/stop` ends
 one under way.
 
+## Tools the agent writes
+
+`tool_save` lets the agent save a small program of its own as a tool
+(`tools/NAME/`: `tool.ini` and its files). Harness first runs the tool's
+`check` in a sandbox without the network, in a scratch folder that holds
+only the tool's files; a check that fails goes back to the agent
+unasked. One that passes is asked every time, showing `tool.ini`, the
+files' names and sizes and the check's last lines. Where no sandbox can
+run, nothing is saved.
+
+An installed tool is called `own__NAME` by the model and `own/NAME` (or
+`own/*`, `*`) in a definition's `tools`. Each call runs in the same kind
+of sandbox, in a fresh copy of the tool's files, with its params as JSON
+on standard input, for at most the tool's `seconds` (120 at most); what
+it prints is the result, cut like a command's output, and marks the run
+as a command's output does. Such a call (`own NAME` at the gate) is
+allowed by default, since it sees and reaches nothing; `deny own NAME`
+stops one. Where no sandbox can run it is asked every time. `/owntools`
+lists them, `/owntool rm NAME` removes one. All of it:
+[Self-change](self-change.md#tools-the-agent-writes).
+
 ## Media
 
 `download` saves image, sound and video files into `media/` in the

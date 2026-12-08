@@ -15,6 +15,7 @@ const memory = @import("memory.zig");
 const model = @import("model.zig");
 const tools = @import("tools.zig");
 const skills = @import("skills.zig");
+const owntools = @import("owntools.zig");
 const mcp = @import("mcp.zig");
 const page = @import("page.zig");
 const agent = @import("agent.zig");
@@ -148,6 +149,12 @@ pub const Paths = struct {
     agents_state: []const u8,
     /// Each skill's replaced files, `state/skills/NAME/versions/`.
     skills_state: []const u8,
+    /// The tools the agent wrote, `tools/NAME/` (owntools.zig); each one's
+    /// replaced folders, `state/tools/NAME/versions/`; and where a check's
+    /// or a call's scratch folder is made, `state/toolruns/`.
+    tools: []const u8,
+    tools_state: []const u8,
+    tools_runs: []const u8,
     inbox: []const u8,
     /// 0.3's approval numbers: the inbox's first id, then deleted.
     approvals: []const u8,
@@ -209,6 +216,9 @@ pub const Paths = struct {
             .agents = try j(a, &.{ home, "agents" }),
             .agents_state = try j(a, &.{ state, "agents" }),
             .skills_state = try j(a, &.{ state, "skills" }),
+            .tools = try j(a, &.{ home, "tools" }),
+            .tools_state = try j(a, &.{ state, "tools" }),
+            .tools_runs = try j(a, &.{ state, "toolruns" }),
             .inbox = try j(a, &.{ state, "inbox" }),
             .approvals = try j(a, &.{ state, "approvals" }),
             .triggers = try j(a, &.{ home, "triggers.ini" }),
@@ -6741,6 +6751,7 @@ pub const Core = struct {
             .skills_dir = c.paths.skills,
             .skills_state = c.paths.skills_state,
             .changes_dir = c.paths.state,
+            .own = c.ownSetup(),
             .mcp = c.mcp_tools,
             .dry_run = c.switches.dry_run.load(.acquire),
             .logins = c.login_list,
@@ -16773,6 +16784,7 @@ pub const Core = struct {
         \\/remember TEXT, /forget ID
         \\/private on|off: in this conversation, no memories written while on
         \\/skills: list saved skills, /skill rm NAME
+        \\/owntools: the tools the agent wrote, /owntool NAME, /owntool rm NAME
         \\/logins: the agent's own logins
         \\/folders: roles on workspace folders (folders.ini)
         \\/access WHO: where WHO may read, write and start commands
@@ -17072,8 +17084,31 @@ pub const Core = struct {
             }
             return "Use /skills or /skill rm NAME.";
         }
+        if (eql(u8, cmd, "/owntools")) return c.masks.scrubAlloc(a, try owntools.listText(c.io, a, c.paths.tools));
+        if (eql(u8, cmd, "/owntool")) return c.ownToolCommand(a, rest);
         return "Unknown command. Send /help for the list.";
     }
+
+    /// Where the tools the agent wrote are (owntools.zig).
+    fn ownSetup(c: *const Core) owntools.Setup {
+        return .{ .dir = c.paths.tools, .state = c.paths.tools_state, .runs = c.paths.tools_runs };
+    }
+
+    /// `/owntool NAME` (one in full) and `/owntool rm NAME`.
+    fn ownToolCommand(c: *Core, a: std.mem.Allocator, rest: []const u8) ![]const u8 {
+        var words = std.mem.tokenizeAny(u8, rest, " \t");
+        const first = words.next() orelse return own_tool_usage;
+        const removes = std.mem.eql(u8, first, "rm");
+        const name = if (removes) words.next() orelse return own_tool_usage else first;
+        if (words.next() != null) return own_tool_usage;
+        // stored secrets masked, as in everything shown
+        if (!removes) return c.masks.scrubAlloc(a, try owntools.showText(c.io, a, c.ownSetup(), name));
+        if (try owntools.remove(c.io, a, c.ownSetup(), name)) |why| return why;
+        try c.log.write(.config, false, .{ .event = "tool removed", .name = name });
+        return std.fmt.allocPrint(a, "Removed {s}: its folder is kept in state/tools/{s}/versions/. Runs that began before still list it; a call says it is gone.", .{ name, name });
+    }
+
+    const own_tool_usage = "Use /owntools, /owntool NAME (one in full) or /owntool rm NAME.";
 
     /// `/session [N]`: the steps behind the last answer in `conv` (N runs
     /// back, up to 20), from the log's last 4 MB, in one message.
@@ -17250,6 +17285,7 @@ pub const Core = struct {
             } else false;
             if (!seen) try servers.append(a, mt.server.name);
         }
+        const own_tools = owntools.offered(c.io, a, c.paths.tools);
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(a, "Who can reach what, as the definitions and mcp.ini stand now. A line says what a definition is offered; your rules and questions still decide each call.\n");
         var shown: usize = 0;
@@ -17315,10 +17351,18 @@ pub const Core = struct {
                 if (names.items.len > 0) try out.print(a, ": {s}", .{util.cut(names.items, 1200)});
                 try out.append(a, '\n');
             }
+            // the tools the agent wrote that its lines take (never a worker's)
+            if (!is_worker) {
+                var mine: std.ArrayList([]const u8) = .empty;
+                for (own_tools) |o| if (owntools.takes(d.tools, o.name)) try mine.append(a, o.name);
+                if (mine.items.len > 0) try out.print(a, "  tools the agent wrote: {s}\n", .{try std.mem.join(a, ", ", mine.items)});
+            }
             // a server it names that offers nothing here now
             for (d.tools) |p| {
                 const slash = std.mem.indexOfScalar(u8, p, '/') orelse continue;
                 if (std.mem.eql(u8, p[0..slash], "*")) continue;
+                // `own/NAME` names a tool the agent wrote, no server
+                if (std.mem.eql(u8, p[0..slash], "own")) continue;
                 const known = for (servers.items) |s| {
                     if (std.mem.eql(u8, s, p[0..slash])) break true;
                 } else false;
@@ -17481,6 +17525,14 @@ pub const Core = struct {
             // (call_guest, sms_guest), and those the service marks itself
             if (money > 0) try out.print(a, "; {d} ask{s} every time (money, a guest, or marked by the service as needing a person)", .{ money, if (money == 1) "s" else "" });
             try out.append(a, '\n');
+        }
+        // the tools the agent wrote: where they run, and so how they are decided
+        const own_tools = owntools.offered(c.io, a, c.paths.tools);
+        if (own_tools.len > 0) {
+            if (try sandbox.unavailable(c.io, a)) |why|
+                try out.print(a, "Tools the agent wrote (tools/, /owntools): {d}. No sandbox can run here ({s}), so each call is asked every time and would run on this machine; tool_save is refused.\n", .{ own_tools.len, why })
+            else
+                try out.print(a, "Tools the agent wrote (tools/, /owntools): {d}. Each call runs in a sandbox without the network that holds only the tool's files and its input, so it runs unasked (deny own NAME in rules stops one); saving one is asked every time, after its check.\n", .{own_tools.len});
         }
         try out.appendSlice(a, "Clients (programs that use harness as an MCP server, config.ini)\n");
         if (c.cfg.clients.len == 0) try out.appendSlice(a, "  none\n");
@@ -29973,6 +30025,91 @@ test "changes_undo_puts_back_the_skill_a_skill_save_replaced_and_removes_a_new_o
     try t.expectEqualStrings("Taken back: skill deploy is removed. (Change 4 is the undo.)", try f.core.command(a, "/change undo 1"));
     try t.expectEqualStrings("", fileText(&f, file));
     try t.expectEqualStrings("Change 1 was taken back already (change 4).", try f.core.command(a, "/change undo 1"));
+}
+
+test "owntool_changes_undo_puts_back_the_tool_a_tool_save_replaced_and_removes_a_new_one" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    if (try sandbox.unavailable(t.io, a)) |_| return error.SkipZigTest;
+    if (builtin.os.tag == .windows) {
+        const sys = try @import("proc.zig").systemDir(a);
+        f.core.path_var = try std.fmt.allocPrint(a, "{s};{s}", .{ sys, std.fs.path.dirname(sys).? });
+        f.core.system_vars = try @import("cdp.zig").testSystemVars(a);
+    }
+    try f.core.startWorker();
+    const file = try std.fs.path.join(a, &.{ f.core.paths.tools, "say", "main.txt" });
+    try f.e.script(1, model.toolReply("s1", "tool_save", "{\"name\":\"say\",\"description\":\"Says one or two.\",\"run\":\"echo said\",\"check\":\"echo checked\",\"files\":{\"main.txt\":\"one\\n\"}}"));
+    try f.e.script(2, model.textReply("Saved one."));
+    try f.core.handleText("write yourself a tool");
+    try f.rec.waitFor("Allow this? [1]\ntool_save: say, a new tool of the agent's own, asked by main\nIt runs in a sandbox without the network and sees only its own files and what it is given.\ntool.ini, ");
+    try f.press("once");
+    try f.rec.waitFor("Saved one.");
+    try t.expectEqualStrings("one\n", fileText(&f, file));
+    try expectHas(try f.core.command(a, "/reach main"), "  tools the agent wrote: say\n");
+    try expectHas(try f.core.command(a, "/reach"), "Tools the agent wrote (tools/, /owntools): 1. Each call runs in a sandbox without the network that holds only the tool's files and its input, so it runs unasked (deny own NAME in rules stops one); saving one is asked every time, after its check.\n");
+    try f.e.script(3, model.toolReply("s2", "tool_save", "{\"name\":\"say\",\"description\":\"Says one or two.\",\"run\":\"echo said\",\"check\":\"echo checked\",\"files\":{\"main.txt\":\"two\\n\"}}"));
+    try f.e.script(4, model.textReply("Saved two."));
+    try f.core.handleText("and better");
+    try f.rec.waitFor("Allow this? [2]\ntool_save: say, a change to a tool of the agent's own, asked by main\n");
+    try f.press("once");
+    try f.rec.waitFor("Saved two.");
+    try t.expectEqualStrings("two\n", fileText(&f, file));
+    const list = try f.core.command(a, "/changes");
+    try expectHas(list, "  main changed tool say (you allowed it). /change undo 2 takes it back.\n1  ");
+    try expectHas(list, "  main added tool say (you allowed it). /change undo 1 takes it back.\n");
+    try expectHas(try f.core.command(a, "/change 2"), "What was written:\ndescription = Says one or two.\nrun = echo said\ncheck = echo checked\nseconds = 20\nFiles:\n  main.txt, 4 bytes\n");
+    // the owner's commands: the list, one in full
+    try expectHas(try f.core.command(a, "/owntools"), "say: Says one or two. (1 file, ");
+    try expectHas(try f.core.command(a, "/owntool say"), "say (the model calls it own__say; a definition's tools name it own/say)\ntool.ini:\ndescription = Says one or two.\n");
+    try expectHas(try f.core.command(a, "/owntool say"), "Files:\n  main.txt, 4 bytes\n1 earlier version in state/tools/say/versions/.");
+    try t.expectEqualStrings("Use /owntools, /owntool NAME (one in full) or /owntool rm NAME.", try f.core.command(a, "/owntool"));
+    try t.expectEqualStrings("No such tool. /owntools lists them.", try f.core.command(a, "/owntool ../say"));
+    // changed by hand since: refused, and the file stays the owner's
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = file, .data = "mine\n" });
+    try t.expectEqualStrings("Tool say was changed since: nothing undone. /owntool say shows it, /owntool rm say removes it.", try f.core.command(a, "/change undo 2"));
+    try t.expectEqualStrings("mine\n", fileText(&f, file));
+    // as the save left it: the one it replaced is back, every file of it
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = file, .data = "two\n" });
+    try t.expectEqualStrings("Taken back: tool say is as it was before that save. (Change 3 is the undo.)", try f.core.command(a, "/change undo 2"));
+    try t.expectEqualStrings("one\n", fileText(&f, file));
+    // the first save made it: with a file more beside it now, refused; else removed
+    const extra = try std.fs.path.join(a, &.{ f.core.paths.tools, "say", "notes.txt" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = extra, .data = "x" });
+    try t.expectEqualStrings("Tool say was changed since: nothing undone. /owntool say shows it, /owntool rm say removes it.", try f.core.command(a, "/change undo 1"));
+    try Io.Dir.cwd().deleteFile(t.io, extra);
+    try t.expectEqualStrings("Taken back: tool say is removed (its folder is kept in state/tools/say/versions/). (Change 4 is the undo.)", try f.core.command(a, "/change undo 1"));
+    try t.expectEqualStrings("", fileText(&f, file));
+    try t.expectEqualStrings("Change 1 was taken back already (change 4).", try f.core.command(a, "/change undo 1"));
+    try expectHas(try f.core.command(a, "/owntools"), "No tools yet.");
+    try t.expectEqualStrings("No such tool.", try f.core.command(a, "/owntool rm say"));
+    // its versions are kept: what it was each time it was replaced or removed
+    try t.expectEqual(3, (try owntools.versions(t.io, a, f.core.paths.tools_state, "say")).len);
+    // and no scratch folder is left of the checks
+    var runs = try Io.Dir.cwd().openDir(t.io, f.core.paths.tools_runs, .{ .iterate = true });
+    defer runs.close(t.io);
+    var left = runs.iterate();
+    try t.expectEqual(null, try left.next(t.io));
+}
+
+test "owntool_rm_moves_a_tool_to_its_versions_and_a_gone_change_is_not_undone" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const setup: owntools.Setup = .{ .dir = f.core.paths.tools, .state = f.core.paths.tools_state, .runs = f.core.paths.tools_runs };
+    const tl = (try owntools.fromInput(a, "{\"name\":\"say\",\"description\":\"Says it.\",\"run\":\"echo said\",\"check\":\"echo checked\"}")).tool;
+    const sha = try owntools.digest(a, tl.files);
+    try t.expectEqual(null, (try owntools.install(t.io, a, setup, tl, &sha)).why);
+    _ = try changes_mod.add(t.io, a, f.core.paths.state, .{ .kind = .tool, .name = "say", .action = .add, .by = "agent:main", .item = 1, .text = tl.ini(), .sha = &sha });
+    try expectHas(try f.core.command(a, "/changes"), "  main added tool say (you allowed it). /change undo 1 takes it back.\n");
+    try t.expectEqualStrings("Removed say: its folder is kept in state/tools/say/versions/. Runs that began before still list it; a call says it is gone.", try f.core.command(a, "/owntool rm say"));
+    try t.expectEqualStrings("Tool say is not there any more: nothing to take back.", try f.core.command(a, "/change undo 1"));
+    try t.expectEqual(1, (try owntools.versions(t.io, a, setup.state, "say")).len);
+    try expectHas(try f.core.command(a, "/help"), "/owntools: the tools the agent wrote, /owntool NAME, /owntool rm NAME\n");
+    // no tool, no line of them in /reach
+    try t.expect(std.mem.indexOf(u8, try f.core.command(a, "/reach"), "Tools the agent wrote") == null);
 }
 
 test "changes_undo_takes_back_a_definition_agent_save_made_changed_or_retired" {
@@ -43548,6 +43685,7 @@ const Changes = struct {
             .trigger => try undoTrigger(c, a, ch),
             .skill => try undoSkill(c, a, ch),
             .agent => try undoAgent(c, a, ch),
+            .tool => try undoTool(c, a, ch),
             else => unreachable,
         };
         if (!done.ok) return done;
@@ -43603,6 +43741,26 @@ const Changes = struct {
             return refused(a, "Nothing undone: the file as it is now could not be kept ({s}).", .{@errorName(e)});
         util.writeReplace(c.io, file, old) catch |e| return refused(a, "Nothing undone: skills/{s}/SKILL.md could not be written ({s}).", .{ ch.name, @errorName(e) });
         return .{ .ok = true, .said = try std.fmt.allocPrint(a, "Taken back: skill {s} is as it was before that save.", .{ch.name}) };
+    }
+
+    /// A tool the agent saved: while its folder is as that save left it
+    /// (every file, by the digest the record holds), one that save made new
+    /// is removed as `/owntool rm` removes it, and one it replaced comes
+    /// back from its versions.
+    fn undoTool(c: *Core, a: std.mem.Allocator, ch: changes_mod.Change) !Undone {
+        const s = c.ownSetup();
+        _ = Io.Dir.cwd().statFile(c.io, try std.fs.path.join(a, &.{ s.dir, ch.name }), .{ .follow_symlinks = false }) catch
+            return refused(a, "Tool {s} is not there any more: nothing to take back.", .{ch.name});
+        const now = try owntools.installedDigest(c.io, a, s.dir, ch.name);
+        if (now == null or !std.mem.eql(u8, &now.?, ch.sha))
+            return refused(a, "Tool {s} was changed since: nothing undone. /owntool {s} shows it, /owntool rm {s} removes it.", .{ ch.name, ch.name, ch.name });
+        if (ch.action == .add) {
+            if (try owntools.remove(c.io, a, s, ch.name)) |why| return refused(a, "Nothing undone: {s}", .{why});
+            try c.log.write(.config, false, .{ .event = "tool removed", .name = ch.name });
+            return .{ .ok = true, .said = try std.fmt.allocPrint(a, "Taken back: tool {s} is removed (its folder is kept in state/tools/{s}/versions/).", .{ ch.name, ch.name }) };
+        }
+        if (try owntools.restore(c.io, a, s, ch.name, ch.was)) |why| return .{ .ok = false, .said = why };
+        return .{ .ok = true, .said = try std.fmt.allocPrint(a, "Taken back: tool {s} is as it was before that save.", .{ch.name}) };
     }
 
     fn undoAgent(c: *Core, a: std.mem.Allocator, ch: changes_mod.Change) !Undone {

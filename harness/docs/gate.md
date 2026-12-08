@@ -55,6 +55,10 @@ Every tool call is decided in one place, in this order:
      calls pass the gate like any other).
    - `agent_save`, `trigger` `add` and `workflow` `save` are asked every
      time; `trigger` `rm`, `workflow` `start` and `workflow` `stop` ask.
+   - `tool_save` (a tool the agent wrote) is asked every time, after its
+     check passed in a sandbox; a call of such a tool (`own NAME`) is
+     allowed where it runs in its sandbox, and asked every time where no
+     sandbox can run ([Self-change](self-change.md#tools-the-agent-writes)).
      Once a run has read outside text or any text you did not type,
      `remember`, `people note`, household changes, a case's `start` and
      `note`, and a job's `tell` and `answer` ask too, with no Allow 24 h
@@ -331,5 +335,6 @@ model or the log sees it. A tool call gets at most what is left of the
 turn's time.
 
 Money tools ([Money](mcp-and-connectors.md#money)), `agent_save` (Agent definitions), the `trigger`
-tool's `add` (Triggers) and the `workflow` tool's `save` (Workflows) are
+tool's `add` (Triggers), the `workflow` tool's `save` (Workflows) and
+`tool_save` (a tool the agent wrote) are
 the exception: asked every time, with no Allow 24 h and no Always.

@@ -16,6 +16,7 @@ const totp = @import("totp.zig");
 const session = @import("session.zig");
 const history_mod = @import("history.zig");
 const changes_mod = @import("changes.zig");
+const owntools = @import("owntools.zig");
 const remote = @import("remote.zig");
 const folders = @import("folders.zig");
 const inbox_mod = @import("inbox.zig");
@@ -104,6 +105,9 @@ const usage =
     \\  changes                    what the agent changed about its own setup (triggers,
     \\                             skills, definitions, ...), newest first, read only;
     \\                             /change undo N in the chat takes one back
+    \\  tool list | show NAME | rm NAME
+    \\                             the tools the agent wrote (tools/); one in full;
+    \\                             remove one (its folder is kept in state/tools/)
     \\  log verify                 check the action log's chain
     \\  log tail [N]               print the last N log lines (default 20)
     \\  log runs [N]               a line per run, the last N (default 20)
@@ -575,6 +579,7 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     if (eql(cmd, "app")) return appCmd(app, rest);
     if (eql(cmd, "inbox")) return inboxCmd(app, rest);
     if (eql(cmd, "changes")) return changesCmd(app);
+    if (eql(cmd, "tool")) return toolCmd(app, rest);
     if (eql(cmd, "audit")) return auditCmd(app, rest);
     if (eql(cmd, "receipt")) return receiptCmd(app, rest);
     if (eql(cmd, "case")) return caseCmd(app, rest);
@@ -3179,6 +3184,45 @@ fn changesCmd(app: *App) !Exit {
     return .ok;
 }
 
+const tool_usage = "usage: harness tool list | tool show NAME | tool rm NAME";
+
+fn toolArgsOk(args: []const []const u8) bool {
+    if (args.len == 1) return eql(args[0], "list");
+    return args.len == 2 and (eql(args[0], "show") or eql(args[0], "rm")) and owntools.validName(args[1]);
+}
+
+/// `harness tool list | show NAME | rm NAME`: the tools the agent wrote
+/// (owntools.zig), read from the data folder at this terminal. What is
+/// shown has the stored secrets masked. `rm` moves the tool's folder to
+/// its versions, as `/owntool rm` does.
+fn toolCmd(app: *App, args: []const []const u8) !Exit {
+    if (!toolArgsOk(args)) {
+        complain(tool_usage, .{});
+        return .usage;
+    }
+    const a = app.arena;
+    const p = try core_mod.Paths.init(a, app.home);
+    const setup: owntools.Setup = .{ .dir = p.tools, .state = p.tools_state, .runs = p.tools_runs };
+    if (eql(args[0], "rm")) {
+        if (try owntools.remove(app.io, a, setup, args[1])) |why| {
+            complain("{s}", .{why});
+            return .failed;
+        }
+        try outPrint(app.io, "Removed {s}: its folder is kept in state{c}tools{c}{s}{c}versions.\n", .{ args[1], std.fs.path.sep, std.fs.path.sep, args[1], std.fs.path.sep });
+        return .ok;
+    }
+    const cfg = try app.settings();
+    // the stored secrets, to mask them
+    app.prepareStore() catch |e| {
+        complain("can't tell where the secrets of {s} are kept: {s} (state/store-id)", .{ app.home, @errorName(e) });
+        return .failed;
+    };
+    var sc = try scrub.Scrubber.init(a, core_mod.secretList(a, app.secrets(cfg)) catch &.{});
+    const text = if (eql(args[0], "list")) try owntools.listText(app.io, a, p.tools) else try owntools.showText(app.io, a, setup, args[1]);
+    try outPrint(app.io, "{s}\n", .{std.mem.trimEnd(u8, try sc.scrubAlloc(a, text), "\n")});
+    return .ok;
+}
+
 /// `harness audit`: the gate, as the files in the data folder set it,
 /// tried with calls hostile text would ask for (audit.zig). Exit 0: nothing
 /// open; 1: a tried call would run without asking; 2: a file doesn't read.
@@ -3877,6 +3921,7 @@ fn badArgs(args: []const []const u8) ?[]const u8 {
     if (eql(cmd, "worker")) return if (workerArgsOk(rest)) null else worker_usage;
     if (eql(cmd, "import")) return if (hermes_import.parseArgs(rest) == null) import_usage else null;
     if (eql(cmd, "skill")) return if (skill_cmd.parseArgs(rest) == null) skill_usage else null;
+    if (eql(cmd, "tool")) return if (toolArgsOk(rest)) null else tool_usage;
     if (eql(cmd, "login")) {
         if (rest.len == 0) return login_usage;
         if (eql(rest[0], "list") and rest.len != 1) return login_usage;
@@ -4430,6 +4475,7 @@ test {
     _ = @import("scrub.zig");
     _ = @import("masks.zig");
     _ = @import("skills.zig");
+    _ = @import("owntools.zig");
     _ = @import("agents.zig");
     _ = @import("persona.zig");
     _ = @import("topics.zig");
@@ -4628,6 +4674,9 @@ test "the_terminal_offers_only_the_answers_the_question_has" {
 
 test "changes_takes_no_arguments_and_lists_the_record_newest_first" {
     try std.testing.expect(badArgs(&.{"changes"}) == null);
+    // the tools the agent wrote: list, show NAME, rm NAME, a tool's name only
+    for ([_][]const []const u8{ &.{ "tool", "list" }, &.{ "tool", "show", "csv-sum" }, &.{ "tool", "rm", "csv-sum" } }) |line| try std.testing.expect(badArgs(line) == null);
+    for ([_][]const []const u8{ &.{"tool"}, &.{ "tool", "list", "x" }, &.{ "tool", "show" }, &.{ "tool", "rm", "../x" }, &.{ "tool", "add", "x" } }) |line| try std.testing.expectEqualStrings(tool_usage, badArgs(line).?);
     try std.testing.expectEqualStrings("usage: harness changes (it takes no arguments)", badArgs(&.{ "changes", "undo", "1" }).?);
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

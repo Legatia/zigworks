@@ -9,7 +9,7 @@ What holds:
 
 - Every call passes the gate, decided by who started the run.
 - Money and setup calls (`agent_save`, `env_save`, `app_save`, `trigger`
-  `add`, `workflow` `save`) are asked every time while you're there,
+  `add`, `workflow` `save`, `tool_save`) are asked every time while you're there,
   with no "Allow 24 h" and no "Always".
 - In a marked conversation (below) a page is asked before it is read
   (the address could carry what was read), and so is a command after the

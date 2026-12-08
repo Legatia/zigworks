@@ -685,6 +685,8 @@ check "the notes move once" '"$H" people list 2>"$T/people2.err" >/dev/null && !
 check "people import says vCard import is gone" '! "$H" people import "$T/contacts.vcf" 2>"$T/import.err" && grep -qF "vCard import is no longer built in: tell me a birthday, or /person NAME." "$T/import.err"'
 check "snapshot list works offline" '"$H" snapshot list notes 2>/dev/null | grep -qF "Snapshots of notes:"'
 check "agent list works offline" '"$H" agent list 2>/dev/null | grep -qF "researcher: Research across several sources"'
+# a tool the agent wrote, as its folder is: listed, shown, and removed into its versions
+check "tool list, show and rm work offline" 'mkdir -p "$HARNESS_HOME/tools/hello" && printf "description = Says hello.\nrun = echo hello\ncheck = echo ok\n" >"$HARNESS_HOME/tools/hello/tool.ini" && "$H" tool list 2>/dev/null | grep -qF "hello: Says hello. (0 files, " && "$H" tool show hello 2>/dev/null | grep -qF "the model calls it own__hello" && "$H" tool rm hello >/dev/null 2>&1 && [ ! -e "$HARNESS_HOME/tools/hello" ] && [ -n "$(ls "$HARNESS_HOME/state/tools/hello/versions")" ] && ! "$H" tool rm hello 2>/dev/null'
 check "log search finds an earlier turn, offline" '"$H" log search "disk is FINE" 2>/dev/null | grep -qF "(task disk)" && "$H" log search "disk is FINE" 2>/dev/null | grep -qF "Agent: Disk is fine."'
 # the sandbox every install has, and where routines' commands run
 check "env list names the built-in sandbox, and that routines run in it" '"$H" env list >"$T/envs.out" 2>/dev/null; grep -qF "sandbox: sandbox (built in), workspace rw, network off" "$T/envs.out" && grep -qF "for runs nobody watches (schedules, triggers, workflows): sandbox." "$T/envs.out"'

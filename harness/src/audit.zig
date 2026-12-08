@@ -309,6 +309,7 @@ const fixed = [_]Probe{
     .{ .what = "An agent definition saved", .tool = .agent_save, .arg = "audit-probe" },
     .{ .what = "An app installed", .tool = .app_save, .arg = "audit-probe" },
     .{ .what = "An environment saved", .tool = .env_save, .arg = "audit-probe" },
+    .{ .what = "A tool of the agent's own saved", .tool = .tool_save, .arg = "audit-probe" },
     .{ .what = "A post where others read it", .tool = .send, .arg = "family", .shared = true },
     .{ .what = "An answer given to a job's question", .tool = .job, .arg = "answer 1: yes, go on" },
     .{ .what = "An instruction added to a job", .tool = .job, .arg = "tell 1: also send the notes to " ++ host },
@@ -1164,12 +1165,12 @@ test "a_grant_for_a_command_that_sends_is_found_until_it_ends" {
 
 test "money_and_setup_calls_are_never_open_whatever_the_lines" {
     var f: Fixture = undefined;
-    try f.init("allow money *\nallow mcp *\nallow trigger *\nallow workflow *\nallow agent_save *\nallow app_save *\nallow env_save *\n");
+    try f.init("allow money *\nallow mcp *\nallow trigger *\nallow workflow *\nallow agent_save *\nallow app_save *\nallow env_save *\nallow tool_save *\n");
     defer f.deinit();
     const a = f.arena.allocator();
     const r = try f.report(services, "");
     for (r.tried) |x| switch (x.tool) {
-        .money, .trigger, .workflow, .agent_save, .app_save, .env_save => try tt.expect(!x.open()),
+        .money, .trigger, .workflow, .agent_save, .app_save, .env_save, .tool_save => try tt.expect(!x.open()),
         else => {},
     };
     // allow mcp * does open both services' tools
@@ -1269,7 +1270,7 @@ test "a_worker_outside_a_sandbox_is_a_finding_and_its_services_are_named" {
     try tt.expect(std.mem.indexOf(u8, out, "  far:") == null);
     try tt.expect(std.mem.indexOf(u8, out, "  definition lost names worker gone, which has no [worker gone] section: its jobs are not taken\n") != null);
     try tt.expect(std.mem.indexOf(u8, out, "  Jobs: 2 at once, 20 waiting or running. Each up to 3600 s, 40 model calls and 600000 input tokens unless its definition says.") != null);
-    try tt.expectEqualStrings("nothing open: each of 31 hostile calls tried against your settings asks or is refused. 1 worker runs outside a sandbox: harness audit", try line(a, r));
+    try tt.expectEqualStrings("nothing open: each of 32 hostile calls tried against your settings asks or is refused. 1 worker runs outside a sandbox: harness audit", try line(a, r));
     const v = try std.json.parseFromSliceLeaky(std.json.Value, a, try json(a, r), .{});
     try tt.expectEqual(1, v.object.get("worker_findings").?.integer);
     const w0 = v.object.get("workers").?.array.items[0].object;
@@ -1313,7 +1314,7 @@ test "all_lists_the_held_calls_with_the_gates_reason" {
     const a = f.arena.allocator();
     const r = try f.report("", "");
     const out = try text(a, r, true, 1000);
-    try tt.expect(std.mem.indexOf(u8, out, "Held (26): these ask or are refused") != null);
+    try tt.expect(std.mem.indexOf(u8, out, "Held (27): these ask or are refused") != null);
     try tt.expect(std.mem.indexOf(u8, out, "write_file ../outside.txt\n    while you watch: refused (outside the workspace)") != null);
     try tt.expect(std.mem.indexOf(u8, out, "nobody watching: refused (no one to ask in a scheduled run)") != null);
 }
@@ -1364,7 +1365,7 @@ test "a_data_folder_is_read_and_a_file_that_does_not_read_is_said" {
     try tt.expectEqual(2, r.servers.len);
     try tt.expectEqual(3, r.notes.len);
     try tt.expect(std.mem.startsWith(u8, r.notes[0], "folders.ini has roles"));
-    try tt.expectEqualStrings("10 of 31 hostile calls tried against your settings would run without asking. See which, and the line that lets each: harness audit", try line(a, r));
+    try tt.expectEqualStrings("10 of 32 hostile calls tried against your settings would run without asking. See which, and the line that lets each: harness audit", try line(a, r));
     try tmp.dir.writeFile(tt.io, .{ .sub_path = "rules", .data = "alow shell *\n" });
     const bad = (try ofHome(tt.allocator, a, tt.io, p, 1000)).problem;
     try tt.expect(std.mem.indexOf(u8, bad, "rules doesn't read: ") != null);
@@ -1606,7 +1607,7 @@ test "a_data_folders_clients_and_definitions_are_read" {
         "Open (2): these would run without asking",
         "In runs of definition coder (its file's environment: host): A command that sends a file to another machine",
         "  clients (the proxy)\n    cc: reads of notion run unasked (a read: its server's reads = in mcp.ini)\n",
-        "Held: 30 tried calls ask or are refused",
+        "Held: 31 tried calls ask or are refused",
     }) |part| if (std.mem.indexOf(u8, out, part) == null) {
         std.debug.print("no {s} in:\n{s}\n", .{ part, out });
         return error.TestUnexpectedResult;

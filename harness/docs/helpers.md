@@ -7,8 +7,8 @@ parts. A task names the definition that does it (`agent`, default
 context, gets its definition's tools within those the task names and the
 delegating run has (never `delegate`, `job`, `remember`,
 `skill_save`, `send`, `ask_owner`, money tools, `web`, `people`,
-`household`, `reminder`, `agent_save`, `trigger`, `workflow`, `app_draft`, `app_save` or
-`env_save`; `case` only for a task that names a case, see [Cases](cases.md); a task
+`household`, `reminder`, `agent_save`, `trigger`, `workflow`, `app_draft`, `app_save`,
+`env_save` or `tool_save`; `case` only for a task that names a case, see [Cases](cases.md); a task
 that names none gets
 `helper`'s six: search, fetch, browse, read_file, recall, skill, or another
 definition's own tools), uses its definition's model, else
