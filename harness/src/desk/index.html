@@ -117,6 +117,7 @@
       <button type="button" role="tab" id="tabLook" aria-controls="paneLook" aria-selected="true">Appearance</button>
       <button type="button" role="tab" id="tabWho" aria-controls="paneWho" aria-selected="false" tabindex="-1">Personality</button>
       <button type="button" role="tab" id="tabVoice" aria-controls="paneVoice" aria-selected="false" tabindex="-1">Voice</button>
+      <button type="button" role="tab" id="tabConn" aria-controls="paneConn" aria-selected="false" tabindex="-1">Connectors</button>
       <button type="button" role="tab" id="tabSystem" aria-controls="paneSystem" aria-selected="false" tabindex="-1">System</button>
     </div>
 
@@ -299,6 +300,31 @@
     <fieldset>
       <legend>Microphone</legend>
       <p class="fact" id="micFact"></p>
+    </fieldset>
+    </section>
+
+    <section class="pane" role="tabpanel" id="paneConn" aria-labelledby="tabConn" hidden>
+    <fieldset>
+      <legend>
+        Connectors
+        <span class="info">
+          <button type="button" aria-expanded="false" aria-controls="connInfo" aria-label="About connectors">i</button>
+          <span class="bubble" id="connInfo" hidden>
+            <ul>
+              <li>Services with an MCP server of their own that harness knows how to set up. None is used until you connect it.</li>
+              <li>Connect on the computer harness runs on: <span class="mono">harness connect NAME</span> adds it to mcp.ini and signs in in the browser. <span class="mono">harness disconnect NAME</span> takes it out and forgets the sign-in.</li>
+              <li>A running harness takes the change at <span class="mono">/reload</span>.</li>
+              <li>A tool the service doesn't mark as only reading asks you before it runs. <span class="mono">/reach</span> in the chat shows what each one may do.</li>
+              <li>Your own list goes in <span class="mono">connectors.ini</span> in the data folder; a service not listed: <span class="mono">harness connect NAME --url URL</span>.</li>
+            </ul>
+          </span>
+        </span>
+      </legend>
+      <p class="fact" id="connCount"></p>
+      <label class="sr" for="connFind">Find a connector</label>
+      <input type="search" id="connFind" class="conn-find" placeholder="Find a connector" maxlength="40" autocomplete="off" spellcheck="false">
+      <p class="outcome bad" id="connNote" role="status" hidden></p>
+      <ul class="conn-list" id="connList"></ul>
     </fieldset>
     </section>
 

@@ -106,7 +106,7 @@ names where recordings go: the `[voice]` provider and its host.
 dot for news since you last opened a topic on the desk
 (`state/desk-seen`); **Lately** is the topics' cards' own lines.
 
-**Settings** (the sliders) has four tabs:
+**Settings** (the sliders) has five tabs:
 
 - **Appearance:** the theme, and the avatar large or small.
 - **Personality:** which personality answers (Alfie unless you choose
@@ -115,6 +115,14 @@ dot for news since you last opened a topic on the desk
   JPEG or PNG, up to 10 MB, with the line "This is me, someone who agreed,
   or a made-up character." ticked first, and stays in `avatars/NAME/`).
 - **Voice:** reading replies aloud, and whether the microphone is on.
+- **Connectors:** harness's directory of services
+  ([MCP and connectors](mcp-and-connectors.md)), with your own
+  `connectors.ini` over it, and a search. Each entry says whether it is
+  set up here (in mcp.ini, signed in, its token stored) and the command
+  that changes that: `harness connect NAME` to turn it on, `harness
+  disconnect NAME` to turn it off. None is used until you connect it,
+  and the tab only shows them: connecting stays on the computer harness
+  runs on. `GET /desk/api/connectors` is the list.
 - **System:** the provider and the three models (the agent's, the
   helpers', memory's), written to `[model]` in `config.ini` and in use at
   once (when a run is under way: after `/reload`); quiet hours, as `/quiet`

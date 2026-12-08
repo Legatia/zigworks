@@ -19507,7 +19507,47 @@ pub const Core = struct {
         if (post and eql(u8, call.path, "voice")) return c.deskVoice(a, call);
         if (post and eql(u8, call.path, "upload")) return c.deskUpload(a, call);
         if (post and eql(u8, call.path, "speech")) return c.deskSpeech(a, call);
-        return deskErr(a, .not_found, "the desk has state, history, events, send, answer, press, seen, settings, personality, system, voice, upload and speech");
+        if (get and eql(u8, call.path, "connectors")) return .{ .body = try c.deskConnectors(a) };
+        return deskErr(a, .not_found, "the desk has state, history, events, send, answer, press, seen, settings, personality, system, voice, upload, speech and connectors");
+    }
+
+    /// `GET connectors`: harness's directory (with the owner's
+    /// connectors.ini over it), each entry with what is set up of it here.
+    /// None runs until the owner connects it (`harness connect NAME`).
+    /// `state`: off (not in mcp.ini), on (in mcp.ini, nothing to sign in),
+    /// signed_in, not_signed_in, token_stored, no_token.
+    fn deskConnectors(c: *Core, a: std.mem.Allocator) ![]u8 {
+        const d = connectors_mod.forHome(a, c.io, c.paths.home) catch |e| return std.fmt.allocPrint(a, "{{\"entries\":[],\"note\":\"harness's directory doesn't read ({s})\"}}", .{@errorName(e)});
+        const cfgs = (try mcpSections(a, c.readOr(a, c.paths.mcp))).cfgs;
+        var out: std.ArrayList(u8) = .empty;
+        try out.appendSlice(a, "{\"note\":");
+        try util.jsonString(&out, a, d.note);
+        try out.appendSlice(a, ",\"entries\":[");
+        for (d.entries, 0..) |e, i| {
+            const cfg = for (cfgs) |sc| {
+                if (std.mem.eql(u8, sc.name, e.name)) break sc;
+            } else null;
+            const state: []const u8 = if (cfg) |sc| switch (mcp.kindOf(sc)) {
+                .signin => blk: {
+                    var nb: [40]u8 = undefined;
+                    const there = if (c.store) |st| (st.get(c.io, a, mcp.signinSecret(&nb, sc.name)) catch null) != null else false;
+                    break :blk if (there) "signed_in" else "not_signed_in";
+                },
+                .token => if (c.store) |st| (if ((st.get(c.io, a, sc.token) catch null) != null) "token_stored" else "no_token") else "no_token",
+                else => "on",
+            } else "off";
+            if (i > 0) try out.append(a, ',');
+            inline for (.{ "name", "title", "about" }, 0..) |k, n| {
+                try out.appendSlice(a, (if (n == 0) "{" else ",") ++ "\"" ++ k ++ "\":");
+                try util.jsonString(&out, a, @field(e, k));
+            }
+            try out.print(a, ",\"sign_in\":\"{s}\",\"local\":{s},\"state\":\"{s}\"", .{ @tagName(e.sign_in), if (e.command.len > 0) "true" else "false", state });
+            try out.appendSlice(a, ",\"token\":");
+            try util.jsonString(&out, a, if (cfg) |sc| sc.token else "");
+            try out.append(a, '}');
+        }
+        try out.appendSlice(a, "]}");
+        return out.items;
     }
 
     /// `POST personality` with any of `personality` (one there is), `name`
@@ -44696,6 +44736,40 @@ test "desk_settings_say_where_recordings_go" {
     defer f.deinit();
     try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"voice\":true,\"voice_provider\":\"whisper\",\"voice_host\":\"127.0.0.1:9\"");
 }
+
+test "desk_connectors_list_the_directory_with_what_is_connected_here" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // nothing in mcp.ini: every entry is listed, none on
+    const none = deskCall(&f, .GET, "connectors", "", "").body;
+    try expectHas(none, "{\"note\":\"\",\"entries\":[");
+    try expectHas(none, "{\"name\":\"monid\",\"title\":\"Monid\",\"about\":\"Reddit, TikTok and YouTube");
+    try expectHas(none, "\"sign_in\":\"oauth\",\"local\":false,\"state\":\"off\",\"token\":\"\"}");
+    try t.expect(std.mem.indexOf(u8, none, "\"state\":\"off\"") != null);
+    for ([_][]const u8{ "\"state\":\"on\"", "\"state\":\"signed_in\"", "\"state\":\"not_signed_in\"", "\"state\":\"token_stored\"", "\"state\":\"no_token\"" }) |s|
+        try t.expect(std.mem.indexOf(u8, none, s) == null);
+    // connected: signed in, not signed in, a token missing then stored; a
+    // section of the owner's own is no entry of the directory
+    const secrets_dir = try std.fs.path.join(a, &.{ f.e.dir, "secrets" });
+    f.core.store = .{ .dir = secrets_dir };
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = "[notion]\nurl = https://mcp.notion.com/mcp\nlogin = oauth\n\n[linear]\nurl = https://mcp.linear.app/mcp\nlogin = oauth\n\n[github]\nurl = https://api.githubcopilot.com/mcp/\ntoken = github-pat\n\n[mine]\nurl = https://mcp.example.com/mcp\n" });
+    var nb: [40]u8 = undefined;
+    try f.core.store.?.put(t.io, mcp.signinSecret(&nb, "notion"), "{}");
+    const some = deskCall(&f, .GET, "connectors", "", "").body;
+    try expectHas(some, "{\"name\":\"notion\",\"title\":\"Notion\"");
+    try expectHas(some, "\"state\":\"signed_in\"");
+    try expectHas(some, "\"state\":\"not_signed_in\"");
+    try expectHas(some, "\"state\":\"no_token\",\"token\":\"github-pat\"}");
+    try t.expect(std.mem.indexOf(u8, some, "\"name\":\"mine\"") == null);
+    try f.core.store.?.put(t.io, "github-pat", "fake-token-for-tests");
+    const stored = deskCall(&f, .GET, "connectors", "", "").body;
+    try expectHas(stored, "\"state\":\"token_stored\",\"token\":\"github-pat\"}");
+    // the token's value is never in the answer, only its name
+    try t.expect(std.mem.indexOf(u8, stored, "fake-token-for-tests") == null);
+}
+
 test "desk_state_says_whether_the_fit_files_are_there" {
     var f: Fix = undefined;
     try f.init("", "", "");

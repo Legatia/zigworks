@@ -908,6 +908,7 @@ function showTab(tab, focus) {
     $(x.getAttribute("aria-controls")).hidden = !on;
   }
   if (focus) tab.focus();
+  if (tab.id === "tabConn") loadConnectors();
 }
 for (const [i, x] of tabs.entries()) {
   x.addEventListener("click", () => showTab(x));
@@ -1012,6 +1013,53 @@ function renderSystem() {
 }
 
 const sysFields = [["sysModelIn", "model"], ["sysWorker", "worker_model"], ["sysMemory", "memory_model"]];
+
+// ---- Connectors: harness's directory, what is connected here, and how
+// to change it (each is the owner's to turn on, on the computer harness runs on)
+let connectors = null;
+
+async function loadConnectors() {
+  try {
+    connectors = await api("connectors");
+    note("connNote", connectors.note || "", true);
+  } catch (e) {
+    if (!(e instanceof SignedOut)) note("connNote", e.message, true);
+  }
+  renderConnectors();
+}
+
+const connStates = {
+  off: ["Not connected", (c) => "harness connect " + c.name],
+  on: ["Connected", (c) => "harness disconnect " + c.name + " turns it off"],
+  signed_in: ["Connected, signed in", (c) => "harness disconnect " + c.name + " turns it off"],
+  not_signed_in: ["In mcp.ini, not signed in", (c) => "/connect " + c.name + " in the chat, or harness mcp login " + c.name],
+  token_stored: ["Connected, token stored", (c) => "harness disconnect " + c.name + " turns it off"],
+  no_token: ["In mcp.ini, token not stored", (c) => "harness secret add " + (c.token || c.name)],
+};
+
+function renderConnectors() {
+  const list = $("connList");
+  list.textContent = "";
+  if (!connectors) return;
+  const all = connectors.entries || [];
+  const on = all.filter((c) => c.state !== "off").length;
+  $("connCount").textContent = all.length + " in the directory, " + (on === 0 ? "none" : on) + " set up here.";
+  const q = $("connFind").value.trim().toLowerCase();
+  // the connected first, then the directory's order
+  const shown = all.filter((c) => !q || (c.name + " " + c.title + " " + c.about).toLowerCase().includes(q));
+  shown.sort((x, y) => (x.state === "off") - (y.state === "off"));
+  for (const c of shown) {
+    const [said, how] = connStates[c.state] || connStates.off;
+    const li = el("li", c.state === "off" ? null : "on");
+    const head = el("div", "conn-head");
+    head.append(el("span", "name", c.title), el("span", "conn-state", said));
+    li.append(head, el("p", "fine", c.about + (c.local ? " Runs on this computer." : "")), el("p", "mono conn-how", how(c)));
+    list.append(li);
+  }
+  if (shown.length === 0) list.append(el("li", "empty", q ? "None matches." : "The directory is empty."));
+}
+
+$("connFind").addEventListener("input", renderConnectors);
 
 /** One change of the System tab; what harness says of it goes under its part. */
 async function setSystem(change, outcome) {
@@ -1287,6 +1335,7 @@ for (const b of document.querySelectorAll(".info > button")) {
 function openSettings() {
   renderSettings();
   if (!$("settings").open) $("settings").showModal();
+  if ($("tabConn").getAttribute("aria-selected") === "true") loadConnectors();
   // a folder put in avatars/ since the page loaded is among the choices
   loadState();
 }

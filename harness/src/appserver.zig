@@ -2140,6 +2140,19 @@ test "the_desk_and_harnesss_pages_carry_the_theme_from_their_first_byte" {
     try expectHas(deskFile("desk.css").?[red..], "::view-transition-group(*)");
 }
 
+test "settings_have_a_connectors_tab_that_lists_the_directory_and_says_how_to_turn_one_on" {
+    const html = deskFile("index.html").?;
+    const js = deskFile("desk.js").?;
+    try expectHas(html, "<button type=\"button\" role=\"tab\" id=\"tabConn\" aria-controls=\"paneConn\" aria-selected=\"false\" tabindex=\"-1\">Connectors</button>");
+    try expectHas(html, "<section class=\"pane\" role=\"tabpanel\" id=\"paneConn\" aria-labelledby=\"tabConn\" hidden>");
+    try expectHas(html, "None is used until you connect it.");
+    // asked for when its tab opens; nothing on the page turns one on
+    try expectHas(js, "if (tab.id === \"tabConn\") loadConnectors();");
+    try expectHas(js, "connectors = await api(\"connectors\");");
+    try expectHas(js, "off: [\"Not connected\", (c) => \"harness connect \" + c.name],");
+    try t.expect(std.mem.indexOf(u8, js, "post(\"connectors\"") == null);
+}
+
 test "the_desk_page_keeps_to_its_own_facts_and_says_where_speech_goes" {
     const js = deskFile("desk.js").?;
     // while speaking the card says so, never the reply's words
