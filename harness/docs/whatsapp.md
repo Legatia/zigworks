@@ -5,6 +5,10 @@ uses Meta's **WhatsApp Business Cloud API**: a personal WhatsApp account has
 no API, so harness needs a business phone number of its own in a Meta app.
 You write to that number from your own WhatsApp.
 
+**State: experimental.** It is tested against a stand-in of Meta's API
+only. It has not met a real WhatsApp number yet, so expect the first
+real setup to turn something up, and please report it.
+
 Everything goes through the same gate, log and queue as Telegram. There is
 no new way to approve: a question's buttons on WhatsApp are checked as
 Telegram's are.

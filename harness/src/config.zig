@@ -1364,14 +1364,16 @@ pub const Starter = struct {
     env_key: []const u8 = "",
     /// Whether it takes a key at all.
     keyed: bool = true,
+    /// The page where its key is made; "": none init names.
+    key_page: []const u8 = "",
 };
 
 /// init's choices, in its order. omnigate's are its route names.
 pub const starters = [_]Starter{
     // claude-haiku-5-5: the owner's choice, as in the desk app's setup (desk-app/src/setup.zig)
-    .{ .label = "Anthropic", .provider = "anthropic", .model = "claude-haiku-5-5", .worker_model = "claude-haiku-4-5", .memory_model = "claude-haiku-4-5", .env_key = "ANTHROPIC_API_KEY" },
-    .{ .label = "OpenAI", .provider = "openai", .model = "gpt-5", .worker_model = "gpt-5", .memory_model = "gpt-5", .env_key = "OPENAI_API_KEY" },
-    .{ .label = "OpenRouter", .provider = "openrouter", .model = "anthropic/claude-sonnet-4", .worker_model = "anthropic/claude-sonnet-4", .memory_model = "anthropic/claude-sonnet-4" },
+    .{ .label = "Anthropic", .provider = "anthropic", .model = "claude-haiku-5-5", .worker_model = "claude-haiku-4-5", .memory_model = "claude-haiku-4-5", .env_key = "ANTHROPIC_API_KEY", .key_page = "https://platform.claude.com/settings/keys" },
+    .{ .label = "OpenAI", .provider = "openai", .model = "gpt-5", .worker_model = "gpt-5", .memory_model = "gpt-5", .env_key = "OPENAI_API_KEY", .key_page = "https://platform.openai.com/api-keys" },
+    .{ .label = "OpenRouter", .provider = "openrouter", .model = "anthropic/claude-sonnet-4", .worker_model = "anthropic/claude-sonnet-4", .memory_model = "anthropic/claude-sonnet-4", .key_page = "https://openrouter.ai/settings/keys" },
     .{ .label = "Ollama, on this computer", .provider = "local", .model = "llama3.1:8b", .worker_model = "llama3.1:8b", .memory_model = "llama3.1:8b", .keyed = false },
     .{ .label = "omnigate", .provider = "omnigate", .model = "claude-sonnet", .worker_model = "claude-haiku", .memory_model = "claude-haiku" },
 };

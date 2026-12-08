@@ -1,9 +1,13 @@
 # Models and providers
 
-Model calls go to a provider: omnigate unless `[model] provider` names
-another. Five are built in; any other gateway that speaks Anthropic
-Messages (`…/messages`) or OpenAI Chat Completions (`…/chat/completions`)
-is a `[provider NAME]` section in `config.ini`.
+Model calls go to the provider `[model] provider` names. `harness init`
+and the desk app's "Set up" write it, and offer Anthropic first; a
+`config.ini` with none named means omnigate, and with no omnigate
+address set, a key for Anthropic or OpenAI at hand is used instead. [A
+model key](keys.md) says where a key is made. Five providers are built
+in; any other gateway that speaks Anthropic Messages (`…/messages`) or
+OpenAI Chat Completions (`…/chat/completions`) is a `[provider NAME]`
+section in `config.ini`.
 
 | Provider | Format | Address | Key sent as | Cache marks | Key's secret |
 |---|---|---|---|---|---|
@@ -16,6 +20,8 @@ is a `[provider NAME]` section in `config.ini`.
 A sixth preset, `gemini` (the Gemini API), is for the desk's voice only for
 now (Desk, Speech): a model named on it, or on any section with `api =
 gemini`, is refused with the reason.
+
+A setup with a gateway of your own and models from several providers:
 
 ```ini
 [model]

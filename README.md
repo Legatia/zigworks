@@ -1,6 +1,18 @@
 # zigworks
 
-Open-source tools written in Zig, mostly infrastructure for coding agents. Each folder is a standalone project with its own README, tests and MIT license, and no dependencies beyond the Zig standard library (and libc where noted).
+The home of **Gweyn Harness** and of the tools around it, by [Gweyn Research](https://gweyn.si). Open source, MIT, written in Zig.
+
+## Gweyn Harness
+
+A personal agent that runs on your own computer. You talk to it in its own window, the desk; it does research, sends a morning brief, runs scheduled tasks, uses the services you connect and remembers what you ask it to. Every action passes one gate, which asks you before anything risky, and goes into one log you can check. It calls a model with a key of your own: no account, no server of ours, no telemetry.
+
+- **Get it:** a desk app for Windows, macOS and Linux, from [gweyn.si](https://gweyn.si/#install) or the [releases](https://github.com/Legatia/zigworks/releases) (the newest `harness-v…` entry). [harness/README.md](harness/README.md) has the three steps, and [A model key](harness/docs/keys.md) says where a key comes from.
+- **State:** 0.5.0, early. Its tests pass on the three systems; little has run against the real services yet, and its README has a table that says what has.
+- **Trust:** [what the gate holds](harness/docs/security-and-injection.md), [privacy](harness/docs/privacy.md), and [how to report a flaw](SECURITY.md).
+
+## The tools
+
+Each folder is a standalone project with its own README, tests and MIT licence, and no dependencies beyond the Zig standard library (and libc where noted). Most are infrastructure for coding agents; several are what harness uses to reach a home, a car, mail or a calendar.
 
 | Project | What it does |
 |---|---|
@@ -24,7 +36,7 @@ Open-source tools written in Zig, mostly infrastructure for coding agents. Each 
 | [deskmcp](deskmcp/) | Desktops as tools for an agent: a headless Linux desktop (headdesk) here or in a Lima VM, or this Mac's screen (headsight). Every action names the frame (a hash of the pixels) it was decided on and is refused when the desktop no longer shows it; its result names the pictures before and after, kept with their SHA-256. Acting calls say their intent, names are preferred to pixels, and a target named with one of the owner's irreversible words (pay, send, delete) is refused until the call says so. Waits for a name to appear or go. MCP server. 0.1.0-dev: run against headdesk with GTK 4's widget demo in a VM, and through Lima from macOS; the Mac backend only against a stand-in. |
 | [xmcp](xmcp/) | X (Twitter) for an agent, read and draft only: an account's mentions, its posts, search, one post with what it answers, and profiles, read with the app's bearer token, which can't post. Replies are drafted and kept, each with a link that opens X's own compose box filled in, for a person to post. A daily limit on posts read stops a read before it is made (X bills reading by the post), and each answer says the day's count and cost. With harness, a morning reading of the new mentions with replies drafted. MCP server and command line; Linux and Windows. 0.1.0 is tested against its own stand-in only, not yet against X. |
 | [planmcp](planmcp/) | Planning for an agent: public transport with live delays, walking, cycling and driving times, sights and offices with their opening hours, travel guides, the weather and public holidays, from free public services with no key (Transitous, OpenStreetMap, Wikivoyage, Wikipedia, Open-Meteo, Nager.Date). Only reads. With harness, six planner skills and a morning commute watch with no model call. MCP server and command line; Linux and Windows. 0.1.0 is tested against recorded answers; scripts/live.sh checks the live services by hand. |
-| [harness](harness/) | A personal agent you talk to in Telegram, WhatsApp, your code editor (ACP) or the terminal: research, a morning brief from your feeds and searches, scheduled tasks, and memory found by its words. Every tool call passes one gate (rules, approvals as buttons, grants that expire, `/stop`) and goes into a hash-chained log. As a home butler (with homemcp, carcloud, mailmcp and calmcp): routines asked with one tap, emergencies, the diary, away mode and trips, the door, upkeep, medication reminders, habits suggested, the car warmed, the evening. Models from Anthropic, OpenAI, OpenRouter, omnigate or Ollama on your computer. CLI; macOS, Linux and Windows. 0.1.0 is tested by its own tests and an end-to-end script against stand-in services; not yet run against a real omnigate, Telegram bot, WhatsApp account or editor. |
+| [harness](harness/) | Gweyn Harness, above: a personal agent you talk to on its desk, in the terminal, or (experimental) in Telegram, WhatsApp or your code editor. Every tool call passes one gate (rules, approvals as buttons, grants that expire, `/stop`) and goes into a hash-chained log. Models from Anthropic, OpenAI, OpenRouter, a gateway of yours, or Ollama on your computer. CLI and desk app; macOS, Linux and Windows. 0.5.0 is tested by its own tests and an end-to-end script against stand-in services, and has had one day's use with a real model; its README says what has met the real thing. |
 
 ## Install
 
@@ -42,6 +54,10 @@ cd trigrep && zig build -Doptimize=ReleaseFast && zig build test
 
 Binaries go to `zig-out/bin/` in each project. CI runs `zig build test` for every project on Linux and macOS (headdesk on Linux x86_64 and arm64 only, canmcp on Linux x86_64 only; homemcp, carcloud, mailmcp, calmcp, paymcp, xmcp and planmcp on Linux and Windows, all but xmcp and planmcp checked on a Mac by hand), and for all but headsight, headdesk and canmcp on Windows too (on Linux, headsight's camera path is tested against virtual cameras with `headsight/scripts/live-linux.sh`, not in CI).
 
+## Contributing and security
+
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to build, test and send a change. A flaw in what holds an agent back is reported in private: [SECURITY.md](SECURITY.md).
+
 ## License
 
-MIT, see each project's `LICENSE`.
+MIT: [LICENSE](LICENSE), and each project's own `LICENSE`.

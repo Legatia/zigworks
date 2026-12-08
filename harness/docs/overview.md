@@ -3,9 +3,11 @@
 By Gweyn Research. The command, its settings and its folders are named
 `harness`, and the text below calls it that.
 
-A personal agent you talk to in Telegram (or the terminal), in your chat
-with the bot or in a topic of it per subject, in writing or with voice
-notes. It does research, hands
+A personal agent you talk to on the desk, its own window, or in the
+terminal. Telegram, WhatsApp and your code editor are further ways in,
+still experimental (see State below); in Telegram it answers in your
+chat with the bot or in a topic of it per subject, in writing or with
+voice notes. It does research, hands
 parts of a job to helpers that work in parallel, sends a morning brief on
 the topics you follow, runs scheduled tasks, watches feeds, pages, folders
 and MCP servers with triggers, runs workflows (steps with their state on
@@ -40,12 +42,15 @@ action of its helpers, passes one gate and is written to one log you can
 check.
 
 ```
-Telegram ⇄ ┐                          ┌─ shell, files, fetch, browse, web, search
-terminal ⇄ ┼─► agent ─► gate ─► tools ┼─ MCP servers (money tools: asked every time)
+the desk ⇄ ┐
+terminal ⇄ ┤                          ┌─ shell, files, fetch, browse, web, search
+Telegram ⇄ ┼─► agent ─► gate ─► tools ┼─ MCP servers (money tools: asked every time)
 triggers ──┘    │  ▲  ▲   │           └─ delegate ─► helpers ─► gate ─► tools
                 ▼  │  │   ▼
           models   memory skills  action log
 ```
+
+WhatsApp and an editor (`harness acp`) come in where Telegram does.
 
 What the agent is, and what each helper is, is a file you can read and
 change: `agents/main.md`, `agents/helper.md`, and any others you add
@@ -54,17 +59,30 @@ change: `agents/main.md`, `agents/helper.md`, and any others you add
 One binary for macOS, Linux (x86_64, arm64) and Windows (x86_64), about
 8 MB stripped, nothing beyond the Zig
 standard library (and the system's Security framework on macOS). Models
-are reached through [omnigate](https://github.com/Legatia/omnigate), which
-holds the provider keys and the budgets, or straight through Anthropic,
-OpenRouter, OpenCode Zen, OpenAI or any gateway that speaks the Anthropic
-Messages or OpenAI Chat Completions format (see
-[Models and providers](models.md)).
+are reached with a key of your own at Anthropic, OpenAI, OpenRouter or
+OpenCode Zen, at Ollama on your computer, or through
+[omnigate](https://github.com/Legatia/omnigate) or any gateway that
+speaks the Anthropic Messages or OpenAI Chat Completions format (see
+[Models and providers](models.md), and [A model key](keys.md) for where a
+key is made).
 
-**State: 0.4.1, tested on macOS by its own tests: 1719 unit tests (25 of
-them don't run on macOS: Windows or Linux only, or asking for the
-network), among them the browser
+## State
+
+0.5.0 is early software. In short: the desk and the terminal with a
+model key of your own are the part that has had real use, one day of it.
+Telegram, WhatsApp, the editor, workers, voice, mail, the calendar and
+everything of the home butler have met only stand-ins of their
+services; connectors have been signed in to and not yet used. All of
+these are experimental. The README's table [What has met
+the real thing](../README.md#what-has-met-the-real-thing) is the short
+form; the long form follows.
+
+**Tested by its own tests: 2,246 unit tests, of which 2,121 run on
+Windows 11 (the others are for macOS or Linux only, or need a browser or
+the network), among them the browser
 and login tests against headless Chrome and local pages, and an
-end-to-end script of 183 checks that drives the real binary against
+end-to-end script (157 checks on Windows with no companion program
+built) that drives the real binary against
 stand-ins for omnigate and the other model providers, Telegram (voice
 notes and their files too), a transcription service, feeds, search, three
 MCP servers run as programs (one a shop's money tool, asked every time), and MCP
@@ -86,25 +104,29 @@ Medication reminders, bedtime, habits, the evening message and the
 butler's manner are tested by unit tests with a fake clock, a written log
 and the stand-ins only: no real household or week of habits yet. Away
 mode, trips and the doorbell are tested against stand-ins only (no real
-doorbell, trip or airline yet). 0.4.1 also passed
-its tests in CI on Linux and Windows. Emergencies
+doorbell, trip or airline yet). CI runs the tests on macOS, Linux and
+Windows on every change. Emergencies
 (escalation to the household, the leak's fallback, the smoke routine)
 are tested against stand-ins only: no real household, alarm or valve
 yet. Warming the car is tested against a stand-in of carcloud with a
 Tesla (and carcloud's Tesla backend against its own stand-ins of Tesla's
 API and tesla-http-proxy): no real Tesla yet. On Windows 11 the browser
 and login tests also run, against Chrome 157, and the console, lock,
-Credential Manager and process-cleanup checks of HANDOFF-windows-audit.md
-were run by hand. With environments, apps, clones and safe state files
+Credential Manager and process-cleanup checks were run by hand. With environments, apps, clones and safe state files
 added, Windows 11 and Linux (WSL, bubblewrap 0.9, OpenSSH 9.6) pass their
 unit tests and the end-to-end script; on macOS 15.7 the sandbox
 (sandbox-exec) and APFS clone tests run with the rest. One day's use on
 Windows 11, in `harness chat` and the desk app, was with a real model
-(Anthropic's). Claude Code 2.1.322 and Hermes 0.21.3 have connected to
+(Anthropic's), in November 2026, before the gate and memory were
+reworked; no real model has run on macOS or Linux. WhatsApp and
+`harness acp` are tested by unit tests against stand-ins of Meta's API
+and of an editor. Workers: five real coding agents were started on
+Windows and answered, none signed in, so no job has run on one. Claude Code 2.1.322 and Hermes 0.21.3 have connected to
 the proxy on macOS (Hermes listing its tools), with no model turn and no
-tool call; Codex has not been tried. Nothing has run
-yet against a real omnigate, Telegram bot,
-transcription service, MCP server, authorization server, website, Home
-Assistant, Smartcar or mail server; mail (the butler's address and your
+tool call; Codex has not been tried. Of the connectors' 67 services,
+more than ten were signed in to for real and listed their tools; no tool
+of one has been called on a real account. Nothing has run
+yet against a real omnigate, Telegram bot, WhatsApp number,
+transcription service, Home Assistant, Smartcar or mail server; mail (the butler's address and your
 mailbox) is tested against a stand-in of mailmcp, and mailmcp against
 its own stand-in IMAP and SMTP server.** See [Limits](limits.md).

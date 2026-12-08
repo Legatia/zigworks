@@ -907,7 +907,7 @@ fn modelSteps(a: std.mem.Allocator, cfg: config.Config, env_key: []const u8) ![]
     const p = cfg.model.provider;
     const s = config.starterFor(p);
     if (std.mem.eql(u8, p, "omnigate")) {
-        if (cfg.model.url.len == 0) try out.append(a, "The model: set the omnigate url (there is none by default) and route names in config.ini,\n     or another provider: harness init --provider anthropic (README: Models and providers).");
+        if (cfg.model.url.len == 0) try out.append(a, "The model: set the omnigate url (there is none by default) and route names in config.ini,\n     or another provider: harness init --provider anthropic (docs/models.md).");
         try out.append(a, "harness secret add omnigate     (your omnigate key)");
         return out.items;
     }
@@ -921,7 +921,9 @@ fn modelSteps(a: std.mem.Allocator, cfg: config.Config, env_key: []const u8) ![]
         return out.items;
     }
     const var_note = if (s != null and s.?.env_key.len > 0) try std.fmt.allocPrint(a, "; or set {s}", .{s.?.env_key}) else "";
-    try out.append(a, try std.fmt.allocPrint(a, "harness secret add {s}    (your {s} key{s})", .{ p, p, var_note }));
+    // where a key is made: a newcomer has a chat subscription and no key
+    const page_note = if (s != null and s.?.key_page.len > 0) try std.fmt.allocPrint(a, "\n     A key is made at {s} (an API account: a chat subscription is not one).", .{s.?.key_page}) else "";
+    try out.append(a, try std.fmt.allocPrint(a, "harness secret add {s}    (your {s} key{s}){s}", .{ p, p, var_note, page_note }));
     return out.items;
 }
 
@@ -4216,9 +4218,11 @@ test "init_names_the_provider_its_models_and_where_the_key_comes_from" {
     const stored = try std.mem.join(a, "\n", try modelSteps(a, cfg, ""));
     try t.expect(std.mem.indexOf(u8, stored, "The model: claude-haiku-5-5 at anthropic; helpers claude-haiku-4-5, memory claude-haiku-4-5.") != null);
     try t.expect(std.mem.indexOf(u8, stored, "harness secret add anthropic    (your anthropic key; or set ANTHROPIC_API_KEY)") != null);
+    try t.expect(std.mem.indexOf(u8, stored, "A key is made at https://platform.claude.com/settings/keys (an API account: a chat subscription is not one).") != null);
     const env = try std.mem.join(a, "\n", try modelSteps(a, cfg, "ANTHROPIC_API_KEY"));
     try t.expect(std.mem.indexOf(u8, env, "The key: read from ANTHROPIC_API_KEY") != null);
     try t.expect(std.mem.indexOf(u8, env, "secret add anthropic)") != null);
+    try t.expect(std.mem.indexOf(u8, env, "A key is made at") == null);
     // Ollama: no key, the model pulled
     const lo = try config.parse(a, (try config_cmd.withStarter(a, config.defaults_ini, config.starterFor("local").?, "")).text.?);
     const local = try std.mem.join(a, "\n", try modelSteps(a, lo, ""));

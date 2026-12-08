@@ -259,8 +259,10 @@ own (`src/connectors.ini`):
   use](desktop.md#desktop-use)). Its section is `command = deskmcp`, with no sign-in.
 
 `harness connect` lists them all, as does the desk's Settings, under
-Connectors. Each address and its sign-in were checked on 2026-11-30
-(Monid's on 2026-12-08). `harness
+Connectors. Each address and its sign-in page were checked on 2026-11-30
+(Monid's on 2026-12-08); more than ten of the services were signed in
+to for real and listed their tools. No tool of a connector has been
+called on a real account yet, so the directory is experimental. `harness
 connect NAME` writes the service's section into mcp.ini (under a comment
 saying where it came from) and signs in as `harness mcp login` does: the
 link is printed, you open it, the tokens go to the secret store. GitHub

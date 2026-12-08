@@ -1,15 +1,20 @@
 # Testing harness as a home butler
 
-Thank you for trying it. harness is an assistant you talk to in Telegram:
+Thank you for trying it. harness is an assistant that runs on a computer
+of yours. You talk to it on its desk (a window on that computer) and,
+once you add a bot, in Telegram on your phone. As a home butler
 it switches what you allow in your home, asks you with one tap before
 anything risky (a lock, the garage, the water valve), tells you what
 happened, and keeps quiet at night unless something is urgent. This page
 says how to set it up, what to try in your first week, what to look for,
 how to send a report, and what harness will never do in your home.
 
-It is early software. It has been tested against stand-ins of Home
-Assistant and of Smartcar, not yet in many real homes: that is what you
-are helping with.
+It is early software, and the home butler is experimental. It has been
+tested against stand-ins of Home Assistant, of Smartcar and of Telegram,
+and not yet in a real home or with a real bot: that is what you are
+helping with. Expect things to fail on first contact, keep the ordinary
+way to do each thing, and don't let anything your safety depends on
+rest on it yet.
 
 ## What you need
 
@@ -18,10 +23,13 @@ are helping with.
 - harness and homemcp for that computer (from the releases), in one
   folder; carcloud too if your car is on Smartcar, or is a Tesla. harness
   looks for homemcp and carcloud next to itself.
-- A model: an omnigate address and key, or an API key of Anthropic,
-  OpenRouter, OpenCode Zen or OpenAI. Which one, and its address, go in
-  `config.ini`'s `[model]` ([Models and providers](docs/models.md)).
-- A Telegram bot of your own: talk to @BotFather, `/newbot`, keep the token.
+- A model key: an API key of Anthropic, OpenAI or OpenRouter (not a chat
+  subscription; [A model key](docs/keys.md) says where one is made), or
+  an address and key of a gateway of your own. `harness init` asks which
+  ([Models and providers](docs/models.md)).
+- For your phone, and for the people of your household: a Telegram bot
+  of your own (talk to @BotFather, `/newbot`, keep the token). Without
+  one, the desk on the computer is where harness asks and tells you.
 - Home Assistant, and a long-lived access token: in Home Assistant, your
   profile, Security, Long-lived access tokens, Create token. Give it a name
   like "harness" so you can revoke it later.
@@ -35,19 +43,20 @@ are helping with.
 In a terminal:
 
 ```
-harness init                    # answer y: a home butler
-harness secret add omnigate     # or your provider's: harness secret add anthropic
-harness secret add telegram     # the bot's token
+harness init                    # pick your provider; answer y: a home butler
+harness secret add anthropic    # your model key (or openai, openrouter: the provider you picked)
 harness secret add ha           # Home Assistant's token
+harness secret add telegram     # the bot's token, for your phone
 harness run                     # keep this running
 harness pair                    # in another terminal; send the /pair CODE it prints to your bot
+harness open                    # the desk, on this computer
 ```
 
 Secrets are typed in the terminal, never in the chat: they go to your
 system's key store (the macOS Keychain, Windows' Credential Manager, or a
 file only you can read on Linux).
 
-Then in Telegram:
+Then in the chat (Telegram, or the desk):
 
 1. `/setup home` and your Home Assistant's address (like
    `http://homeassistant.local:8123`). harness reads your devices, shows you

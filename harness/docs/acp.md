@@ -7,6 +7,10 @@ to its own workers (see [Helpers](helpers.md)). It is one way more to
 talk to harness, like Telegram, the desk and `harness chat`, with the same
 gate.
 
+**State: experimental.** It is tested against a stand-in editor that
+speaks the protocol. It has not run inside Zed or another real editor
+yet.
+
 In Zed's settings (`settings.json`):
 
 ```json

@@ -5,6 +5,10 @@ add` or in their own chat with the bot. Only you approve guarded actions
 and money, and members never see your files, memory or other
 conversations.
 
+**State: experimental.** Members join through Telegram or WhatsApp,
+and neither has met its real service yet; the rules below are tested
+against stand-ins, with no real household.
+
 **Adding someone.** `/member add NAME` (a-z, 0-9, `-` and `_`, up to 32)
 answers with a code of 8 letters that works once, for 10 minutes. Give it
 to the person: they send `/join CODE` to the bot from their own Telegram

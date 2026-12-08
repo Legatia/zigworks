@@ -54,7 +54,7 @@
     </div>
     <dl class="evidence">
       <div><dt>19</dt><dd>open-source projects, 5 with tagged releases</dd></div>
-      <div><dt>1,958</dt><dd>unit tests on harness, and 226 end-to-end checks, on macOS, Linux and Windows</dd></div>
+      <div><dt>2,246</dt><dd>unit tests on harness, and an end-to-end script, run on macOS, Linux and Windows</dd></div>
       <div><dt>12 to 160 ms</dt><dd>trigrep searching the Linux kernel, against ripgrep’s 1.4 s</dd></div>
       <div><dt>8 MB</dt><dd>harness, the whole agent, as one program</dd></div>
     </dl>
@@ -141,7 +141,7 @@
       </article>
       <article class="line" id="r-retrieval">
         <h3>Retrieval</h3>
-        <div><p class="q">Search that answers in milliseconds changes what an agent bothers to look up.</p><p>On the Linux kernel, trigrep answers in 12 to 160 ms against ripgrep’s 1.4 s, and still sees every edit. harness ranks what it remembers by how often and how recently you bring it up.</p></div>
+        <div><p class="q">Search that answers in milliseconds changes what an agent bothers to look up.</p><p>On the Linux kernel, trigrep answers in 12 to 160 ms against ripgrep’s 1.4 s, and still sees every edit. harness finds what it remembers by the words of your message.</p></div>
         <ul class="arts">
           <li><a href="https://github.com/Legatia/zigworks/tree/main/trigrep">trigrep</a><span class="st rel">released 0.4.0</span></li>
           <li><a href="https://github.com/Legatia/zigworks/tree/main/harness">harness: memory</a><span class="st rel">released 0.4.1</span></li>
@@ -174,8 +174,8 @@
     <p class="intro">Five problems we are working on. A first version of each exists as source. None is released.</p>
     <ul class="next">
       <li><h3>Receipts</h3><p>A signed record of an action an agent took: who asked, what was done, the rule or answer that allowed it, and the result. A file you can hand to someone else. The first version signs one action’s lines from the log with a key made on your machine. It proves who signed, not that the lines are true.</p><p class="on"><code>harness receipt</code> in <a href="https://github.com/Legatia/zigworks/tree/main/harness">harness</a>, as source.</p></li>
-      <li><h3>The router</h3><p>Decides, call by call, where the thinking happens: on a machine you own or on a hosted model, with details you listed taken out first. The first version decides by fixed rules: a private conversation never leaves your machines. Pairing your devices with no account in between is not built.</p><p class="on"><code>[route]</code> in <a href="https://github.com/Legatia/zigworks/tree/main/harness">harness</a>, as source, run against stand-in models only.</p></li>
-      <li><h3>Personal memory models</h3><p>A small model trained on your own devices, on your own data. Larger models ask it questions and never read the data themselves. The asking half exists: a model on your machine reads your memory and answers, and a hosted model sees only the answers. Training a model is not built.</p><p class="on">The memory keeper in <a href="https://github.com/Legatia/zigworks/tree/main/harness">harness</a>, as source.</p></li>
+      <li><h3>The router</h3><p>Decides, call by call, where the thinking happens: on a machine you own or on a hosted model, with details you listed taken out first. The first version decides by fixed rules: a private conversation never leaves your machines. Pairing your devices with no account in between is not built.</p><p class="on"><code>private_model</code> in <a href="https://github.com/Legatia/zigworks/tree/main/harness">harness</a>, as source, run against stand-in models only. An earlier router with places and rules was taken out.</p></li>
+      <li><h3>Personal memory models</h3><p>A small model trained on your own devices, on your own data. Larger models ask it questions and never read the data themselves. Not built. An earlier harness had the asking half (a model on your machine read your memory and answered, and a hosted model saw only the answers); it was taken out when memory was made simpler.</p></li>
       <li><h3>Control from outside</h3><p>Operating a computer through its video output and USB, with nothing installed on it, so an agent can work on any machine a person can. The first version types and clicks through a USB keyboard-and-mouse chip and sees the screen one frame at a time. It has not met real hardware yet.</p><p class="on"><a href="https://github.com/Legatia/zigworks/tree/main/kvmmcp">kvmmcp</a>, as source. Builds on <a href="https://github.com/Legatia/zigworks/tree/main/headterm">headterm</a>, <a href="https://github.com/Legatia/zigworks/tree/main/headdesk">headdesk</a> and <a href="https://github.com/Legatia/zigworks/tree/main/headsight">headsight</a>.</p></li>
       <li><h3>Reach</h3><p>An agent that reaches what is not on the internet, and that you can reach from any phone. Bluetooth devices, texts through a phone you already own and phone calls over an internet phone line exist as source, tested against stand-ins only. A call opens with a sentence that says an AI is calling and for whom. No real device has been reached, no text sent and no call placed.</p><p class="on"><a href="https://github.com/Legatia/zigworks/tree/main/blemcp">blemcp</a>, <a href="https://github.com/Legatia/zigworks/tree/main/smsmcp">smsmcp</a> and <a href="https://github.com/Legatia/zigworks/tree/main/callmcp">callmcp</a>, as source.</p></li>
     </ul>
@@ -241,9 +241,9 @@
       <div><dt>Research</dt><dd>Reads the web, pages behind your logins and your files, and hands parts of a job to helpers that work in parallel.</dd></div>
       <div><dt>The day</dt><dd>A morning brief on the topics you follow, today’s events, when to leave, a note before a meeting, and an evening line on what tomorrow holds.</dd></div>
       <div><dt>The home</dt><dd>With Home Assistant and a car on Smartcar: routines that ask with one tap before a lock or a valve, away mode, the doorbell, and alerts that go on to your household when you don’t answer.</dd></div>
-      <div><dt>Errands</dt><dd>Shopping lists, an order proposed from a shop you set up and bought only when you tap, parcels, and reminders for the boiler’s service and the car’s insurance.</dd></div>
+      <div><dt>Errands</dt><dd>Shopping lists, parcels, and reminders for the boiler’s service and the car’s insurance.</dd></div>
       <div><dt>Standing work</dt><dd>Scheduled tasks, triggers on feeds, pages, folders and MCP servers, and workflows that wait for a time, an event or your approval.</dd></div>
-      <div><dt>Memory</dt><dd>Remembers what you bring up, keeps summaries by day, week and month, and can search every earlier turn. Quiet hours hold what isn’t urgent for a digest.</dd></div>
+      <div><dt>Memory</dt><dd>Remembers what you ask it to, finds it by the words of your message, and can search every earlier turn. During quiet hours what isn’t urgent comes without a sound.</dd></div>
       <div><dt>Household</dt><dd>People you add can ask it too, in their own chat or a group, within what you allow.</dd></div>
       <div><dt>Services</dt><dd>Connects by name to 67 services, among them GitHub, Notion, Linear, Gmail and Google Calendar. Their reads run without a question until the agent has read text from elsewhere; everything else asks. <span class="st">source, after 0.4.1</span></dd></div>
       <div><dt>Other agents</dt><dd>Uses MCP servers and saved skills, and is an MCP server itself for agents such as Claude Code and Hermes.</dd></div>

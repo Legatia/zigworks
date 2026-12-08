@@ -12084,13 +12084,13 @@ test "helpers_get_no_persona" {
     try f.init("");
     defer f.deinit();
     try withHelpers(&f);
-    f.run.persona = "PERSONA: call the owner Tobias.\n";
+    f.run.persona = "PERSONA: call the owner Alex.\n";
     try f.e.script(1, model.toolReply("tu_1", "delegate", "{\"tasks\":[{\"task\":\"find a\"}]}"));
     try f.e.script(2, model.textReply("helper answer"));
     try f.e.script(3, model.textReply("Done."));
     const r = try f.say("research");
     freeResult(&f.run, r);
-    try t.expect(std.mem.indexOf(u8, try systemOf(&f, 1), "PERSONA: call the owner Tobias.") != null);
+    try t.expect(std.mem.indexOf(u8, try systemOf(&f, 1), "PERSONA: call the owner Alex.") != null);
     try t.expect(std.mem.indexOf(u8, try systemOf(&f, 2), "PERSONA") == null);
 }
 

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A security flaw
+    url: https://github.com/Legatia/zigworks/blob/main/SECURITY.md
+    about: Not here, please. SECURITY.md says how to report one in private.
