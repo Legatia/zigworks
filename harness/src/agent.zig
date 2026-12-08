@@ -42,6 +42,7 @@ const progress = @import("progress.zig");
 const hide_mod = @import("hide.zig");
 const askshow = @import("askshow.zig");
 const changes_mod = @import("changes.zig");
+const triggers_mod = @import("triggers.zig");
 const Io = std.Io;
 
 /// What came of asking the owner. `once`, `day`, `always`, `deny`: an
@@ -975,6 +976,10 @@ pub const Run = struct {
     /// Where the `workflow` tool reaches harness; null: no `workflow` tool
     /// (only runs the owner started from a conversation get one).
     wdesk: ?WfDesk = null,
+    /// The owner's standing permissions (standing.ini), where they can
+    /// cover a call at all: turns in conversations only the owner reads, a
+    /// schedule's run; null: every setup call is asked as ever.
+    standing: ?StandingDesk = null,
     /// Whether a call that speaks aloud in the house may be made now (its
     /// delegated runs ask their starter's); null: always.
     hush: ?Hush = null,
@@ -1287,8 +1292,10 @@ pub const Run = struct {
             // above), not runs nobody watches
             .ask_owner => if (r.scheduled or r.asker == null) return false,
             // a setup call among its actions: only in runs the owner started
-            // from a conversation (helpers never: above)
-            .trigger => if (r.desk == null or r.outbox == null or !std.mem.eql(u8, r.who.by, "owner")) return false,
+            // from a conversation (helpers never: above), and in a schedule's
+            // run when standing.ini could cover an add (core.zig gives its
+            // desk only then; what it does not cover is refused there)
+            .trigger => if (r.desk == null or r.outbox == null or !(std.mem.eql(u8, r.who.by, "owner") or r.standingStarted())) return false,
             // the same for the workflow tool (its save is a setup call)
             .workflow => if (r.wdesk == null or r.outbox == null or !std.mem.eql(u8, r.who.by, "owner")) return false,
             // the platform's kinds the gate decides and no tool calls: mail
@@ -1306,6 +1313,13 @@ pub const Run = struct {
         if (tool == .mcp or tool == .money) return true;
         if (!r.permits(@tagName(tool))) return false;
         return if (r.starter) |s| s.allows(tool) else true;
+    }
+
+    /// A run a schedule started that has the standing permissions' desk:
+    /// it may propose a change to the setup, which is refused there unless
+    /// standing.ini covers it.
+    fn standingStarted(r: *const Run) bool {
+        return r.standing != null and std.mem.startsWith(u8, r.who.by, "schedule:");
     }
 
     /// What a definition's unset limits are here, for a change's reading.
@@ -1748,7 +1762,109 @@ pub const Checked = struct {
     why: ?[]const u8 = null,
     /// A workflow's file: it replaces one of the same name.
     replaces: bool = false,
+    /// A trigger's section as harness read it: what a standing permission
+    /// is checked against.
+    trigger: ?triggers_mod.Trigger = null,
 };
+
+/// How a setup call reaches the owner's standing permissions
+/// (standing.ini; core.zig's side). `trigger` and `skill` say why the file
+/// does not cover a proposal; null: it does, and one of the day's places
+/// is held for it until `settle`.
+pub const StandingDesk = struct {
+    ctx: *anyopaque,
+    trigger: *const fn (ctx: *anyopaque, a: std.mem.Allocator, tr: triggers_mod.Trigger) ?[]const u8,
+    skill: *const fn (ctx: *anyopaque, a: std.mem.Allocator, name: []const u8) ?[]const u8,
+    /// Gives back the place held: the change is in the record now, or was
+    /// not made.
+    settle: *const fn (ctx: *anyopaque, kind: changes_mod.Kind) void,
+    /// The one quiet line to the owner for a change made under a standing
+    /// permission; `n` is its number in the record (0: not recorded).
+    told: *const fn (ctx: *anyopaque, a: std.mem.Allocator, kind: changes_mod.Kind, name: []const u8, n: u64) void,
+};
+
+/// What of a run decides whether a standing permission may cover a call
+/// of it.
+pub const StandingRun = struct {
+    /// The definition making the call ("": it is not the run's own).
+    agent: []const u8,
+    /// What started the run.
+    by: []const u8,
+    /// A delegated run: a helper, a job's worker.
+    helper: bool = false,
+    /// The run's model has read outside text.
+    outside: bool = false,
+    /// It has read other text the owner did not type (a file, a command's
+    /// output, a list, an MCP server's result).
+    unmarked: bool = false,
+};
+
+/// Whether a standing permission may cover a call of this run at all:
+/// only main's own call, in a run the owner or a schedule started,
+/// that has read nothing but the owner's words. Never a helper's, a
+/// household member's, a room's, a client's, an app's, a trigger's or a
+/// workflow's run, and never after outside text or other text the owner
+/// did not type. Every condition is here; core.zig checks the proposal.
+pub fn standingMayCover(s: StandingRun) bool {
+    if (s.helper) return false;
+    if (!std.mem.eql(u8, s.agent, "main")) return false;
+    if (s.outside or s.unmarked) return false;
+    return std.mem.eql(u8, s.by, "owner") or std.mem.startsWith(u8, s.by, "schedule:");
+}
+
+test "standing_never_covers_a_helper" {
+    try std.testing.expect(standingMayCover(.{ .agent = "main", .by = "owner" }));
+    try std.testing.expect(!standingMayCover(.{ .agent = "main", .by = "owner", .helper = true }));
+    try std.testing.expect(!standingMayCover(.{ .agent = "main", .by = "schedule:night", .helper = true }));
+}
+
+test "standing_covers_only_the_definition_main" {
+    for ([_][]const u8{ "helper", "coder", "researcher", "", "Main", "main2" }) |agent|
+        try std.testing.expect(!standingMayCover(.{ .agent = agent, .by = "owner" }));
+}
+
+test "standing_never_covers_a_run_that_read_outside_text" {
+    try std.testing.expect(!standingMayCover(.{ .agent = "main", .by = "owner", .outside = true }));
+    try std.testing.expect(!standingMayCover(.{ .agent = "main", .by = "schedule:night", .outside = true }));
+}
+
+test "standing_never_covers_a_run_that_read_text_the_owner_did_not_type" {
+    try std.testing.expect(!standingMayCover(.{ .agent = "main", .by = "owner", .unmarked = true }));
+    try std.testing.expect(!standingMayCover(.{ .agent = "main", .by = "schedule:night", .unmarked = true }));
+}
+
+test "standing_never_covers_a_household_member_a_room_or_a_client" {
+    for ([_][]const u8{ "member:anna", "room:kitchen", "client:codex", "member", "room" }) |by|
+        try std.testing.expect(!standingMayCover(.{ .agent = "main", .by = by }));
+}
+
+test "standing_covers_a_run_the_owner_or_a_schedule_started_and_no_other" {
+    for ([_][]const u8{ "owner", "schedule:night", "schedule:weekly review" }) |by|
+        try std.testing.expect(standingMayCover(.{ .agent = "main", .by = by }));
+    for ([_][]const u8{ "trigger:mail", "workflow:deploy/build", "app:notes", "harness:away", "", "owner:x", "scheduler:x" }) |by|
+        try std.testing.expect(!standingMayCover(.{ .agent = "main", .by = by }));
+}
+
+/// `standingMayCover` for `r` as it is now, with what it has read so far.
+/// A run without the standing permissions' desk is never covered.
+fn standingNow(r: *const Run, a: std.mem.Allocator) !bool {
+    if (r.standing == null) return false;
+    return standingMayCover(.{
+        .agent = if (std.mem.eql(u8, r.def.name, r.who.agent)) r.who.agent else "",
+        .by = r.who.by,
+        .helper = r.helper or r.starter != null or r.who.parent != null,
+        .outside = (try r.outside(a)).len > 0,
+        .unmarked = try r.unmarkedText(a),
+    });
+}
+
+/// Whether core.zig said the standing permission covers a proposal
+/// (`why` null); when not, the log says why, and it is asked as ever.
+fn standingSays(r: *Run, what: []const u8, name: []const u8, why: ?[]const u8) bool {
+    const w = why orelse return true;
+    r.log.write(.config, false, .{ .event = "standing permission does not cover it", .what = what, .name = name, .why = w }) catch {};
+    return false;
+}
 
 /// Who saved a trigger: its mark in the file ("added by agent:main
 /// 2026-11-22 (item 41)") and the log's fields.
@@ -3233,7 +3349,12 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     // in a copy of the workspace, its changes dropped (see decideAndAskWith)
     var in_copy = false;
     const keep_changes = tool == .shell and (jv.boolean(jv.get(jv.parse(a, input_json), "keep")) orelse false);
-    if (try decideAndAskWith(r, a, tool, name, arg, detail, now_s, .{ .dir = dir, .env = where.name, .env_note = where.note, .start = if (tool == .shell) where.start(r.copy_run != null) else .workspace, .unseen = where.unseen(), .payable = tool == .money and mt.?.amount == .name and !mail_mod.isSendCall(arg) and !std.mem.startsWith(u8, r.who.by, "harness:"), .read = if (mt) |m| m.read else false, .read_server = if (mt) |m| m.server.name else "", .own_server = if (mt) |m| m.own else false, .sandboxed = where.sandboxed(), .item = &asked_item, .every_time = if (guest_every) "a company's agent's call that is not a read" else null, .mcp_read_only = if (mt) |m| mcpReadOnly(m) else false, .copyable = where.writesWorkspace(), .keep = keep_changes, .in_copy = &in_copy })) |refused| {
+    // a skill under the owner's standing permission (standing.ini)
+    const st = if (tool == .skill_save and try standingNow(r, a)) r.standing else null;
+    const st_fits = if (st) |s| standingSays(r, "skill", arg, s.skill(s.ctx, a, arg)) else false;
+    defer if (st_fits) st.?.settle(st.?.ctx, .skill);
+    var by_standing = false;
+    if (try decideAndAskWith(r, a, tool, name, arg, detail, now_s, .{ .standing = st_fits, .by_standing = &by_standing, .dir = dir, .env = where.name, .env_note = where.note, .start = if (tool == .shell) where.start(r.copy_run != null) else .workspace, .unseen = where.unseen(), .payable = tool == .money and mt.?.amount == .name and !mail_mod.isSendCall(arg) and !std.mem.startsWith(u8, r.who.by, "harness:"), .read = if (mt) |m| m.read else false, .read_server = if (mt) |m| m.server.name else "", .own_server = if (mt) |m| m.own else false, .sandboxed = where.sandboxed(), .item = &asked_item, .every_time = if (guest_every) "a company's agent's call that is not a read" else null, .mcp_read_only = if (mt) |m| mcpReadOnly(m) else false, .copyable = where.writesWorkspace(), .keep = keep_changes, .in_copy = &in_copy })) |refused| {
         return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{refused}), .is_error = true };
     }
     // speech's line on the speakers: one a minute a room
@@ -3366,9 +3487,10 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
             skills.save(r.io, r.skills_dir, arg, desc, body) catch |e| break :blk tools.Output{ .text = try std.fmt.allocPrint(a, "not saved: {s}", .{@errorName(e)}), .is_error = true };
             // as it is in the file now; a replaced one that was not kept can't be put back
             const kept = !replaces or was.len > 0;
-            if (Io.Dir.cwd().readFileAlloc(r.io, file_path, a, .limited(skills.max_description + skills.max_body + 256))) |now|
-                recordChange(r, a, .skill, arg, if (replaces) .change else .add, .{ .item = asked_item, .text = now, .exact = kept, .was = was, .undo = if (kept) "" else try std.fmt.allocPrint(a, "By hand: the file it replaced was not kept; /skill rm {s} removes the skill.", .{arg}) })
-            else |_| {}
+            if (Io.Dir.cwd().readFileAlloc(r.io, file_path, a, .limited(skills.max_description + skills.max_body + 256))) |now| {
+                const n = recordChangeN(r, a, .skill, arg, if (replaces) .change else .add, .{ .item = asked_item, .text = now, .exact = kept, .was = was, .undo = if (kept) "" else try std.fmt.allocPrint(a, "By hand: the file it replaced was not kept; /skill rm {s} removes the skill.", .{arg}), .standing = by_standing });
+                if (by_standing) st.?.told(st.?.ctx, a, .skill, arg, n);
+            } else |_| if (by_standing) st.?.told(st.?.ctx, a, .skill, arg, 0);
             break :blk .{ .text = try std.fmt.allocPrint(a, "saved skill {s}", .{arg}) };
         },
         .fetch, .browse => blk: {
@@ -3734,6 +3856,8 @@ const ChangeMore = struct {
     was: []const u8 = "",
     /// How to take it back by hand.
     undo: []const u8 = "",
+    /// The owner's standing permission allowed it (standing.ini).
+    standing: bool = false,
 };
 
 /// Writes a change this run's tool made to the setup into the record of
@@ -3741,15 +3865,20 @@ const ChangeMore = struct {
 /// allowed, what was written (masked). The change stands whether the line
 /// could be written or not; when not, the log says so.
 fn recordChange(r: *Run, a: std.mem.Allocator, kind: changes_mod.Kind, name: []const u8, action: changes_mod.Action, more: ChangeMore) void {
-    if (r.changes_dir.len == 0) return;
+    _ = recordChangeN(r, a, kind, name, action, more);
+}
+
+/// `recordChange`, giving the line's number (0: it could not be written).
+fn recordChangeN(r: *Run, a: std.mem.Allocator, kind: changes_mod.Kind, name: []const u8, action: changes_mod.Action, more: ChangeMore) u64 {
+    if (r.changes_dir.len == 0) return 0;
     const sha = changes_mod.shaHex(more.text);
-    _ = changes_mod.add(r.io, a, r.changes_dir, .{
+    return changes_mod.add(r.io, a, r.changes_dir, .{
         .kind = kind,
         .name = name,
         .action = action,
         .by = std.fmt.allocPrint(a, "agent:{s}", .{r.who.agent}) catch "agent",
         .run = if (r.rid != 0) std.fmt.allocPrint(a, "{s}/{d}", .{ r.label, r.rid }) catch r.label else r.label,
-        .how = if (more.item != 0) .asked else .allowed,
+        .how = if (more.standing) .standing else if (more.item != 0) .asked else .allowed,
         .item = more.item,
         .text = more.text,
         .undo = more.undo,
@@ -3758,6 +3887,7 @@ fn recordChange(r: *Run, a: std.mem.Allocator, kind: changes_mod.Kind, name: []c
         .secrets = if (r.masks) |m| m.snapshot(a) catch r.env.secrets else r.env.secrets,
     }) catch |e| {
         r.log.write(.config, false, .{ .event = "change not recorded", .name = name, .why = @errorName(e) }) catch {};
+        return 0;
     };
 }
 
@@ -4077,20 +4207,29 @@ fn triggerTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Out
             if (checked.why) |why| break :out .{ .text = try std.fmt.allocPrint(a, "not added: {s}", .{why}), .is_error = true };
             const detail = try std.fmt.allocPrint(a, "a new trigger, asked by {s}\nHarness reads it as: {s}\nThe section, {d} bytes:\n{s}{s}", .{ r.def.name, checked.reading, checked.section.len, checked.section, try unseenHelpers(r, a, checked.section) });
             var item: u64 = 0;
-            if (try decideAndAskWith(r, a, .trigger, "trigger", try std.fmt.allocPrint(a, "add {s}", .{checked.name}), detail, r.now(), .{ .item = &item })) |why|
+            // the owner's standing permission (standing.ini): whether it
+            // covers this one, in a run it may cover at all
+            const st = if (try standingNow(r, a)) r.standing else null;
+            const fits = if (st) |s| if (checked.trigger) |tr| standingSays(r, "trigger", checked.name, s.trigger(s.ctx, a, tr)) else false else false;
+            defer if (fits) st.?.settle(st.?.ctx, .trigger);
+            var by_standing = false;
+            if (try decideAndAskWith(r, a, .trigger, "trigger", try std.fmt.allocPrint(a, "add {s}", .{checked.name}), detail, r.now(), .{ .item = &item, .standing = fits, .by_standing = &by_standing })) |why|
                 break :out .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
             var tb: [20]u8 = undefined;
             const date = util.isoTime(&tb, r.now())[0..10];
             const mark = if (item != 0)
                 try std.fmt.allocPrint(a, "added by agent:{s} {s} (item {d})", .{ r.who.agent, date, item })
+            else if (by_standing)
+                try std.fmt.allocPrint(a, "added by agent:{s} {s} (standing permission)", .{ r.who.agent, date })
             else
                 try std.fmt.allocPrint(a, "added by agent:{s} {s}", .{ r.who.agent, date });
             if (desk.add(desk.ctx, a, checked.section, .{ .mark = mark, .by = r.who.by, .agent = r.who.agent, .item = item })) |why|
                 break :out .{ .text = try std.fmt.allocPrint(a, "not added: {s}", .{why}), .is_error = true };
             // as it is in triggers.ini now, its mark with it
             const written = desk.section(desk.ctx, a, checked.name);
-            recordChange(r, a, .trigger, checked.name, .add, .{ .item = item, .text = written, .exact = written.len > 0 });
-            break :out .{ .text = try std.fmt.allocPrint(a, "added trigger {s}; it applies now. {s}", .{ checked.name, checked.reading }) };
+            const n = recordChangeN(r, a, .trigger, checked.name, .add, .{ .item = item, .text = written, .exact = written.len > 0, .standing = by_standing });
+            if (by_standing) st.?.told(st.?.ctx, a, .trigger, checked.name, n);
+            break :out .{ .text = try std.fmt.allocPrint(a, "added trigger {s}; it applies now. {s}{s}", .{ checked.name, checked.reading, if (by_standing) " (Not asked: the owner's standing permission covers it, and they were told.)" else "" }) };
         }
         if (eql(u8, action, "test")) {
             const by_name = name.len > 0;
@@ -4750,6 +4889,12 @@ const AskExtra = struct {
     /// Set when the command is to run in a copy of the workspace, its
     /// changes dropped (see `decideAndAskWith`).
     in_copy: ?*bool = null,
+    /// The owner's standing permission covers this proposal (core.zig
+    /// said so); the run is checked again here (`standingNow`).
+    standing: bool = false,
+    /// Set when the call runs by the standing permission alone: nobody
+    /// was asked, and no rule or grant allowed it.
+    by_standing: ?*bool = null,
 };
 
 /// Why, on Windows, a sandbox command after text the owner did not type
@@ -4785,7 +4930,7 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
     // the outside text this run's model has seen: named in the question
     const marks = try r.outside(a);
     const outside_line = try outside_mod.line(a, marks);
-    const ctx: gate.Ctx = .{ .scheduled = r.scheduled, .who = r.who, .shared = extra.shared, .dir = dir, .env = extra.env, .here = tool == .send and std.mem.eql(u8, arg, r.conversation), .outside = marks.len > 0 or extra.hop, .own_helper = extra.own_helper, .mcp_read = extra.read, .outside_elsewhere = extra.read and outsideElsewhere(marks, extra.read_server), .mcp_own = extra.own_server, .sandboxed = extra.sandboxed, .unmarked = try r.unmarkedText(a), .mcp_read_only = extra.mcp_read_only };
+    const ctx: gate.Ctx = .{ .scheduled = r.scheduled, .who = r.who, .shared = extra.shared, .dir = dir, .env = extra.env, .here = tool == .send and std.mem.eql(u8, arg, r.conversation), .outside = marks.len > 0 or extra.hop, .own_helper = extra.own_helper, .mcp_read = extra.read, .outside_elsewhere = extra.read and outsideElsewhere(marks, extra.read_server), .mcp_own = extra.own_server, .sandboxed = extra.sandboxed, .unmarked = try r.unmarkedText(a), .mcp_read_only = extra.mcp_read_only, .standing = extra.standing and !extra.hop and try standingNow(r, a) };
     const env_logged: []const u8 = if (extra.env_note.len > 0) extra.env else "";
     const d = blk: {
         r.lock.lockUncancelable(r.io);
@@ -4999,6 +5144,7 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         // the owner saw those files and allowed a command all the same
         if (action == .allow) if (wrote) |wr| r.written.?.clearWhich(wr.upto, null, which);
     }
+    if (extra.by_standing) |p| p.* = d.standing and action == .allow and item_seen == 0;
     try gateLine(r, name, @tagName(logged orelse action), why, arg, dir, env_logged);
     if (action == .allow and fee_case != 0 and !r.dryRun()) if (r.cdesk) |cd| cd.feePaid(cd.ctx, a, arg, item_seen, r.last_gate);
     return if (action == .allow) null else why;

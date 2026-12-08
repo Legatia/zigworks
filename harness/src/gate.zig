@@ -146,7 +146,20 @@ pub const Decision = struct {
     /// the network (no rule or grant): after outside text it runs in a
     /// copy of the workspace (agent.zig).
     sandbox_default: bool = false,
+    /// Allowed by the owner's standing permission (`Ctx.standing`), and by
+    /// nothing else: recorded so, and the owner is told.
+    standing: bool = false,
 };
+
+/// Why a call a standing permission covers runs.
+pub const standing_why = "your standing permission (standing.ini)";
+
+/// The setup calls a standing permission can cover at all: never
+/// agent_save, app_save, env_save, a workflow's save or a medicine's
+/// reminder.
+fn standingSetup(tool: Tool) bool {
+    return tool == .trigger;
+}
 
 /// A call's default: the kind's, except that a send to a conversation
 /// only the owner reads, a trigger's test and list, a workflow's check,
@@ -426,6 +439,12 @@ pub const Ctx = struct {
     /// The MCP tool is marked read-only by its server (`readOnlyHint`, and
     /// not destructive): "Always" may be offered for it.
     mcp_read_only: bool = false,
+    /// The owner's standing permission (standing.ini) covers this call:
+    /// agent.zig checked the run (main's own, only the owner's words read)
+    /// and core.zig the proposal and its limits. A `trigger add` then runs
+    /// without a question, and a `skill_save` that would ask by default. A
+    /// deny rule and a folder's role are looked at first and still refuse.
+    standing: bool = false,
 };
 
 /// What a grant covers: the exact argument, or for `fetch`, `browse` and
@@ -822,6 +841,9 @@ pub const Gate = struct {
             return .{ .action = .deny, .why = "money is not moved in scheduled runs", .subject = subject };
         }
         if (tool.setup(arg) and !(tool == .agent_save and ctx.own_helper and !ctx.scheduled)) {
+            // the one exception: what the owner's standing.ini covers, also
+            // in a run nobody watches (a deny rule refused it above)
+            if (ctx.standing and standingSetup(tool)) return .{ .action = .allow, .why = standing_why, .subject = subject, .standing = true };
             // like money: no grant or allow rule lifts this
             if (ctx.scheduled) return .{ .action = .deny, .why = "no one to ask in a scheduled run", .subject = subject };
             return .{ .action = .ask, .why = "asked every time: it changes what runs without you watching", .subject = subject };
@@ -871,6 +893,9 @@ pub const Gate = struct {
             d = .{ .action = .ask, .why = ruleWhy(arena, r), .subject = subject };
             break;
         };
+        // a skill saved under the owner's standing permission: where only
+        // the default asks (an ask line of the owner's still asks)
+        if (tool == .skill_save and ctx.standing and d.action == .ask and from == null) return .{ .action = .allow, .why = standing_why, .subject = subject, .standing = true };
         if (d.action == .ask and ctx.scheduled) return .{ .action = .deny, .why = if (from == null and by_mark) (if (ctx.outside) "outside text, unattended" else "text the owner did not type, unattended") else "no one to ask in a scheduled run", .subject = subject };
         // no rule or grant: only the sandbox's default lets it run
         d.sandbox_default = tool == .shell and ctx.sandboxed and from == null and d.action == .allow;
@@ -1921,6 +1946,73 @@ test "setup_calls_are_asked_every_time_like_money" {
     // nobody watching: a setup call is refused, a quiet helper save too is
     // only for runs the owner started (agent.zig offers agent_save there)
     try t.expectEqual(.deny, f.act(.agent_save, "researcher", .{ .scheduled = true }));
+}
+
+test "setup_calls_under_a_standing_permission_run_unasked_and_a_deny_rule_still_wins" {
+    var f: Fixture = undefined;
+    try f.init("deny trigger add evil*\n[schedule:night]\ndeny trigger add *\n");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    // a trigger added: allowed, also where nobody watches, and said so
+    for ([_]bool{ false, true }) |scheduled| {
+        const d = f.gate.decide(a, .trigger, "add btc", 1000, .{ .standing = true, .scheduled = scheduled });
+        try t.expectEqual(.allow, d.action);
+        try t.expect(d.standing);
+        try t.expectEqualStrings("your standing permission (standing.ini)", d.why);
+        // never a day's grant from it
+        try t.expect(!d.allow_day);
+    }
+    // without it: as ever
+    const asked = f.gate.decide(a, .trigger, "add btc", 1000, .{});
+    try t.expectEqual(.ask, asked.action);
+    try t.expect(!asked.standing);
+    try t.expectEqual(.deny, f.act(.trigger, "add btc", .{ .scheduled = true }));
+    // a deny rule is looked at first, in the shared part or the run's section
+    try t.expectEqual(.deny, f.act(.trigger, "add evil-one", .{ .standing = true }));
+    try t.expectEqual(.deny, f.act(.trigger, "add btc", .{ .standing = true, .scheduled = true, .who = .{ .by = "schedule:night" } }));
+    try t.expectEqual(.allow, f.act(.trigger, "add btc", .{ .standing = true, .scheduled = true, .who = .{ .by = "schedule:day" } }));
+    // the setup calls it never covers
+    for ([_]struct { Tool, []const u8 }{ .{ .agent_save, "researcher" }, .{ .app_save, "notes" }, .{ .env_save, "box" }, .{ .workflow, "save release" }, .{ .household, "meds_add x" } }) |c| {
+        try t.expectEqual(.ask, f.act(c[0], c[1], .{ .standing = true }));
+        try t.expectEqual(.deny, f.act(c[0], c[1], .{ .standing = true, .scheduled = true }));
+    }
+    // nor money, nor anything else that asks
+    try t.expectEqual(.ask, f.act(.money, "broker/buy {}", .{ .standing = true }));
+    try t.expectEqual(.ask, f.act(.shell, "ls", .{ .standing = true }));
+    try t.expectEqual(.ask, f.act(.trigger, "rm btc", .{ .standing = true }));
+    // a household member's call is never covered
+    try t.expect(f.act(.trigger, "add btc", .{ .standing = true, .who = .{ .by = "member:anna" } }) != .allow);
+}
+
+test "a_skill_save_under_a_standing_permission_is_allowed_where_only_the_default_asks" {
+    var f: Fixture = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try t.expectEqual(.ask, f.act(.skill_save, "deploy", .{}));
+    try t.expectEqual(.deny, f.act(.skill_save, "deploy", .{ .scheduled = true }));
+    for ([_]bool{ false, true }) |scheduled| {
+        const d = f.gate.decide(a, .skill_save, "deploy", 1000, .{ .standing = true, .scheduled = scheduled });
+        try t.expectEqual(.allow, d.action);
+        try t.expect(d.standing);
+        try t.expectEqualStrings(standing_why, d.why);
+    }
+    // the owner's own lines decide first: a deny refuses, an ask asks, and
+    // an allow or a grant is theirs, not the standing permission's
+    f.gate.rules = try rules.parse(a, "deny skill_save dep*\n");
+    try t.expectEqual(.deny, f.act(.skill_save, "deploy", .{ .standing = true }));
+    f.gate.rules = try rules.parse(a, "ask skill_save *\n");
+    try t.expectEqual(.ask, f.act(.skill_save, "deploy", .{ .standing = true }));
+    try t.expectEqual(.deny, f.act(.skill_save, "deploy", .{ .standing = true, .scheduled = true }));
+    f.gate.rules = try rules.parse(a, "allow skill_save *\n");
+    const ruled = f.gate.decide(a, .skill_save, "deploy", 1000, .{ .standing = true });
+    try t.expectEqual(.allow, ruled.action);
+    try t.expect(!ruled.standing);
+    f.gate.rules = &.{};
+    try f.grants.add(.skill_save, "deploy", 5000);
+    const granted = f.gate.decide(a, .skill_save, "deploy", 1000, .{ .standing = true });
+    try t.expectEqual(.allow, granted.action);
+    try t.expect(!granted.standing);
 }
 
 test "a_send_others_read_is_asked_every_time_and_an_allow_rule_lifts_it" {

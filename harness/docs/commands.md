@@ -12,6 +12,7 @@ check|rm NAME`, `/quiet [on|off|HH:MM-HH:MM]`, `/say here TEXT`, `/dryrun on|off
 `/away [on|until DAY|off|lights NAME…]`, `/trips`, `/inbox`, `/answer ID TEXT`, `/grants`, `/grant rm N`,
 `/agents`, `/reach [NAME]`, `/connect NAME`, `/agent [NAME]`, `/agent show|rm NAME`, `/ask NAME text`,
 `/changes`, `/change N`, `/change undo N` (what the agent changed about its own setup: [Self-change](self-change.md)),
+`/standing` (what it may change without asking, from `standing.ini`, and today's counts),
 `/triggers`, `/trigger NAME`, `/trigger add|rm|pause|resume|run|test`,
 `/apps`, `/app approve|rm|versions NAME`, `/app fork NAME NEW`, `/app revert NAME N`, `/workflows`, `/workflow NAME|NAME#N`,
 `/workflow start|stop|resume|rm`, `/members`, `/member add|rm NAME`,

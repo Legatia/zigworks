@@ -23,6 +23,7 @@ copy carries them. With `HARNESS_STORE=DIR` they are files in DIR.
 | `mcp.ini` | MCP servers (optional) |
 | `folders.ini` | roles on workspace folders: who may read, write and start commands there, their variables, snapshots (see Folders) |
 | `environments.ini` | where commands can run: sandboxes on this machine, remote machines (see Environments) |
+| `standing.ini` | optional, written by you alone: what the agent may change about its own setup without asking, within limits (see [Standing permissions](self-change.md#standing-permissions)); without it every such change is asked |
 | `logins.ini` | the agent's own logins: name, site, username (no secrets) |
 | `profiles/` | each login's browser profile (its cookies) |
 | `skills/` | saved skills, one folder each (`NAME/SKILL.md`); `skills/.sources`: where installed ones came from; `errands/`: the skill harness ships, written by `init --butler`, `/errands` and the first start of a home with `state/errand-records/` (see Skills) |
@@ -40,7 +41,7 @@ copy carries them. With `HARNESS_STORE=DIR` they are files in DIR.
 | `state/` | grants, seen feed items, owner, the conversations (`conversations`), what waits for you (`inbox`), speech's calls waiting for you (`room-asks`), quiet hours' switch (`quiet`), status, lock, `upgrades/` (what a first start after an upgrade did), `notices` (what an upgrade moved, kept until it reached main) and `notices-told` (each such notice said, so none twice), `changes` (what the agent's own tools changed about its setup, a line each, see [Self-change](self-change.md)), the log's key, `store-id`, files the agent wrote since you last allowed a command, who wrote them and how (`written`: a path, who and the run, then `command`, `outside` and `printed` as they hold, as in `command printed` for a file a sandbox command changed whose own output was its run's first text you did not type), `mcp/NAME` (each MCP server's own folder), `agents/NAME/versions/` (each definition's earlier files), `triggers/NAME/` (each trigger's state, seen items and queue), `env/NAME` (each environment's own: a sandbox's home and, on macOS, its temp; a remote's key), `workflows/NAME/` (each workflow's instances, `N/`, its starts waiting in line, earlier files in `versions/`, a removed file as `removed.wf`), `workflows/day.json` (today's agent steps), `mail/` (the butler's mail already handled, others' mail for the day's line) |
 
 On macOS and Linux, `config.ini`, `rules`, `logins.ini`, `mcp.ini`,
-`folders.ini`, `triggers.ini`, `environments.ini`, the folders `agents/` and `workflows/` and
+`folders.ini`, `triggers.ini`, `environments.ini`, `standing.ini`, the folders `agents/` and `workflows/` and
 their files are refused if any user can write them (world-writable; one
 only its group can write, as Ubuntu's and Fedora's umask 002 makes them,
 is read). Harness names a settings file it
@@ -58,7 +59,7 @@ stay in the value for its own reader (`command` in mcp.ini).
 
 | File | A comment is |
 |---|---|
-| `config.ini`, `mcp.ini`, `logins.ini`, `folders.ini`, `environments.ini` | `;` or `#` at the start of a line or after a space: `a;b` and `https://x.example/#part` stay whole, and `x = 1 ; note` is `1` |
+| `config.ini`, `mcp.ini`, `logins.ini`, `folders.ini`, `environments.ini`, `standing.ini` | `;` or `#` at the start of a line or after a space: `a;b` and `https://x.example/#part` stay whole, and `x = 1 ; note` is `1` |
 | `triggers.ini` | a whole line starting with `;` or `#`, so `say = PR #{number}; done` keeps both |
 | `rules` | a whole line starting with `#`; a `;` line does not read, and `# …` after a rule is part of its pattern |
 | `persona.md`, `agents/*.md`, skills | a line of the header starting with `#`; in `persona.md` also ` #` after a value |

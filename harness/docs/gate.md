@@ -333,3 +333,10 @@ turn's time.
 Money tools ([Money](mcp-and-connectors.md#money)), `agent_save` (Agent definitions), the `trigger`
 tool's `add` (Triggers) and the `workflow` tool's `save` (Workflows) are
 the exception: asked every time, with no Allow 24 h and no Always.
+One thing lifts that, and only if you wrote it: a `standing.ini` whose
+`[triggers]` section covers a `trigger add` lets it run without a
+question, in a run of `main` that has read only your own words
+([Standing permissions](self-change.md#standing-permissions)). A `deny`
+line still refuses it, and `agent_save`, `app_save`, `env_save`, a
+workflow's save and money are never covered. The same file's `[skills]`
+lets a `skill_save` run where only its default would ask.

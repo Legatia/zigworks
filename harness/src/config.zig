@@ -1852,11 +1852,19 @@ pub const Task = struct {
     start_input: []const u8 = "",
     /// `do_file = NAME.md`: `do` is read from tasks/NAME.md (taskfiles.zig).
     do_file: []const u8 = "",
+    /// `tools = search, fetch`: what a `do` run may use, within its
+    /// definition's tools; null: all of them.
+    tools: ?[]const []const u8 = null,
 
     /// A copy whose every slice is in `a` (a background run's own).
     pub fn clone(tk: Task, a: std.mem.Allocator) !Task {
         var o = tk;
         inline for (.{ "name", "do", "to", "agent", "say", "start", "start_input", "do_file" }) |f| @field(o, f) = try a.dupe(u8, @field(tk, f));
+        if (tk.tools) |tl| {
+            const list = try a.alloc([]const u8, tl.len);
+            for (tl, list) |x, *l| l.* = try a.dupe(u8, x);
+            o.tools = list;
+        }
         return o;
     }
 };
