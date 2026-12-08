@@ -96,7 +96,7 @@ Each file names the sections it holds.
 
 - [Overview](docs/overview.md): what harness does, the diagram, and what
   is tested.
-- [Setup](docs/setup.md): Quick start; Coming from Hermes; Build.
+- [Setup](docs/setup.md): Quick start; Coming from Hermes; Setup files; Build.
 - [Models](docs/models.md): Models and providers; Private conversations;
   Settings of before: `[route]`.
 - [The data folder](docs/data-folder.md): The data folder; How the

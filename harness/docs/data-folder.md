@@ -26,7 +26,7 @@ copy carries them. With `HARNESS_STORE=DIR` they are files in DIR.
 | `logins.ini` | the agent's own logins: name, site, username (no secrets) |
 | `profiles/` | each login's browser profile (its cookies) |
 | `skills/` | saved skills, one folder each (`NAME/SKILL.md`); `skills/.sources`: where installed ones came from; `errands/`: the skill harness ships, written by `init --butler`, `/errands` and the first start of a home with `state/errand-records/` (see Skills) |
-| `state/imports/` | each Hermes import's copy of `mcp.ini` and report (see Coming from Hermes) |
+| `state/imports/` | each Hermes import's copy of `mcp.ini` and report (see Coming from Hermes); each setup file's import, `setup-TIME/`: the files it replaced and its report (see Setup files) |
 | `agents/` | agent definitions, one file each (`NAME.md`) |
 | `tools/` | the tools the agent wrote, one folder each (`NAME/tool.ini` and its files), installed only after its check passed in a sandbox and you allowed it (see [Self-change](self-change.md#tools-the-agent-writes)) |
 | `memory/` | one file per memory item (Memory); an item file of before kept whole as `ID.md.migrated` once it was written in the new form; what is made from the items and may be deleted: `index.txt` (their words), `vectors.txt` (with embeddings), `last-prompt.txt`; `state/group-memory-told` says a home with groups was told once that they no longer get your memory |

@@ -36,6 +36,7 @@ const environments = @import("environments.zig");
 const rules_mod = @import("rules.zig");
 const hermes_import = @import("hermes_import.zig");
 const skill_cmd = @import("skill_cmd.zig");
+const setupfile = @import("setupfile.zig");
 const triggers_mod = @import("triggers.zig");
 const deskwin = @import("deskwin.zig");
 const autostart = @import("autostart.zig");
@@ -163,6 +164,12 @@ const usage =
     \\                             bring over a Hermes setup's memory, skills and MCP
     \\                             servers, the rest as a checklist; the plan first, no
     \\                             key copied (README: Coming from Hermes)
+    \\  setup export [FILE]        the settings files as one file to carry or share
+    \\                             (NAME.harness-setup.json): no secret, no state, no
+    \\                             memory; what was left out is listed
+    \\  setup import FILE [--yes]  a setup file into this data folder: every file
+    \\                             checked, what it changes and lets happen shown
+    \\                             first; what it replaces is kept (state/imports/)
     \\  skill add SOURCE [--skill NAME] [--yes]
     \\                             install a skill: a folder, OWNER/REPO[/PATH][@REF]
     \\                             from GitHub, or an https link to a SKILL.md; what it
@@ -543,7 +550,7 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     }
     const cmd = args[0];
     const rest = args[1..];
-    inline for (.{ "secret", "login", "run", "chat", "acp", "brief", "task", "memory", "people", "snapshot", "undo", "env", "worker", "app", "agent", "trigger", "workflow", "mcp", "connect", "disconnect", "doctor", "report", "import" }) |c| if (eql(cmd, c)) {
+    inline for (.{ "secret", "login", "run", "chat", "acp", "brief", "task", "memory", "people", "snapshot", "undo", "env", "worker", "app", "agent", "trigger", "workflow", "mcp", "connect", "disconnect", "doctor", "report", "import", "setup" }) |c| if (eql(cmd, c)) {
         app.prepareStore() catch |e| {
             complain("can't tell where the secrets of {s} are kept: {s} (state/store-id)", .{ app.home, @errorName(e) });
             return .failed;
@@ -590,6 +597,7 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     if (eql(cmd, "doctor")) return doctorCmd(app);
     if (eql(cmd, "report")) return reportCmd(app);
     if (eql(cmd, "import")) return importCmd(app, rest);
+    if (eql(cmd, "setup")) return setupCmd(app, rest);
     if (eql(cmd, "skill")) return skillCmd(app, rest);
     if (eql(cmd, "avatar")) return avatarCmd(app, rest[1]);
     complain("unknown command {s}; see harness help", .{cmd});
@@ -742,6 +750,40 @@ fn importCmd(app: *App, args: []const []const u8) !Exit {
         .stored = stored,
     }, parsed);
     return @enumFromInt(code);
+}
+
+const setup_usage = "usage: harness setup export [FILE] | setup import FILE [--yes]";
+
+/// `harness setup export|import`: setupfile.zig, at this terminal (the
+/// owner's command: it doesn't pass the gate). The data folder is made by
+/// `harness init`, which gives it its place for secrets; an import makes none.
+fn setupCmd(app: *App, args: []const []const u8) !Exit {
+    const parsed = setupfile.parseArgs(args) orelse {
+        complain(setup_usage, .{});
+        return .usage;
+    };
+    const cfg = try app.settings();
+    const stored = core_mod.secretList(app.arena, app.secrets(cfg)) catch &.{};
+    var term: ImportTerm = .{ .app = app };
+    const code = try setupfile.run(.{
+        .io = app.io,
+        .gpa = app.gpa,
+        .a = app.arena,
+        .home = app.home,
+        .term = .{ .ctx = &term, .print = ImportTerm.print, .ask = if (Io.File.stdin().isTty(app.io) catch false) ImportTerm.ask else null },
+        .now_s = util.nowSeconds(app.io),
+        .version = build_options.version,
+        .stored = stored,
+        .secret = storedSecret,
+        .secret_ctx = app,
+    }, parsed);
+    return @enumFromInt(code);
+}
+
+/// This folder's stored secret of that name; null: none.
+fn storedSecret(ctx: ?*anyopaque, name: []const u8) ?[]const u8 {
+    const app: *App = @ptrCast(@alignCast(ctx.?));
+    return app.store().get(app.io, app.arena, name) catch null;
 }
 
 const skill_usage = "usage: harness skill add SOURCE [--skill NAME] [--yes] | skill list | skill show NAME | skill update [NAME] [--force] [--yes] | skill rm NAME";
@@ -3920,6 +3962,7 @@ fn badArgs(args: []const []const u8) ?[]const u8 {
     if (eql(cmd, "env")) return if (envArgsOk(rest)) null else env_usage;
     if (eql(cmd, "worker")) return if (workerArgsOk(rest)) null else worker_usage;
     if (eql(cmd, "import")) return if (hermes_import.parseArgs(rest) == null) import_usage else null;
+    if (eql(cmd, "setup")) return if (setupfile.parseArgs(rest) == null) setup_usage else null;
     if (eql(cmd, "skill")) return if (skill_cmd.parseArgs(rest) == null) skill_usage else null;
     if (eql(cmd, "tool")) return if (toolArgsOk(rest)) null else tool_usage;
     if (eql(cmd, "login")) {
@@ -4529,6 +4572,7 @@ test {
     _ = @import("hermes_import.zig");
     _ = @import("targz.zig");
     _ = @import("skill_cmd.zig");
+    _ = @import("setupfile.zig");
     _ = @import("pdf.zig");
     _ = @import("documents.zig");
 }
@@ -5000,6 +5044,22 @@ test "import_takes_its_options" {
     for ([_][]const []const u8{ &.{"import"}, &.{ "import", "openclaw" }, &.{ "import", "hermes", "--from" }, &.{ "import", "hermes", "--profile", "--yes" }, &.{ "import", "hermes", "--fast" }, &.{ "import", "hermes", "--from", "a", "--from", "b" } }) |line|
         try std.testing.expect(badArgs(line) != null);
     try std.testing.expect(std.mem.indexOf(u8, usage, "import hermes [--from DIR] [--profile NAME] [--dry-run] [--yes] [--bundled]") != null);
+}
+
+test "harness_setup_takes_export_and_import" {
+    for ([_][]const []const u8{ &.{ "setup", "export" }, &.{ "setup", "export", "mine.harness-setup.json" }, &.{ "setup", "import", "mine.harness-setup.json" }, &.{ "setup", "import", "mine.harness-setup.json", "--yes" }, &.{ "setup", "import", "--yes", "mine.harness-setup.json" } }) |line| if (badArgs(line)) |why| {
+        std.debug.print("{s}: {s}\n", .{ line[1], why });
+        return error.TestUnexpectedResult;
+    };
+    for ([_][]const []const u8{ &.{"setup"}, &.{ "setup", "home" }, &.{ "setup", "import" }, &.{ "setup", "import", "--yes" }, &.{ "setup", "import", "a", "b" }, &.{ "setup", "export", "a", "b" }, &.{ "setup", "export", "--yes" }, &.{ "setup", "import", "a", "--dry-run" } }) |line|
+        try std.testing.expectEqualStrings(setup_usage, badArgs(line).?);
+    try std.testing.expect(std.mem.indexOf(u8, usage, "setup export [FILE]") != null and std.mem.indexOf(u8, usage, "setup import FILE [--yes]") != null);
+    // --home may come anywhere, as for every command
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const cli = try parseCli(arena.allocator(), &.{ "setup", "import", "x.json", "--home", "/h", "--yes" });
+    try t.expectEqualStrings("/h", cli.home.?);
+    try t.expect(badArgs(cli.args) == null);
 }
 
 test "init_notices_a_hermes_setup" {

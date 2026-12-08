@@ -416,6 +416,22 @@ pub fn load(io: Io, a: Allocator, dir: []const u8, name: []const u8) !Read {
         .why => |w| return .{ .why = w },
         .files => |f| f,
     };
+    return ofFiles(a, name, files);
+}
+
+/// The tool `name` from its files as a setup file carries them (`tool.ini`
+/// among them, each path inside the tool's folder): what `load` says of
+/// the same files in a folder, without the disk.
+pub fn fromFiles(a: Allocator, name: []const u8, given: []const File) !Read {
+    if (!validName(name)) return .{ .why = name_rule };
+    const files = try a.dupe(File, given);
+    std.mem.sort(File, files, {}, lessFile);
+    return ofFiles(a, name, files);
+}
+
+/// `files` (sorted by path) as the tool `name`: `tool.ini` first, the
+/// others within a tool's limits.
+fn ofFiles(a: Allocator, name: []const u8, files: []File) !Read {
     const at = for (files, 0..) |f, i| {
         if (std.mem.eql(u8, f.path, ini_name)) break i;
     } else return .{ .why = "it has no tool.ini" };
