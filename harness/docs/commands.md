@@ -26,7 +26,7 @@ CLI: `init [--butler] [--provider NAME]`, `config set|get`, `secret add|rm|list`
 `memory [list|forget ID]`, `people list|show`,
 `snapshot list|take|changes|restore`, `undo RUN`, `env list|check|rm|key`,
 `agent list|show|rm`, `mcp list|login|logout|add|import`, `connect [NAME]`, `disconnect NAME`, `log verify|tail|runs|session|search`, `receipt N|verify|key`, `case N record|verify`, `inbox [--json]`,
-`app list|approve|rm|fork|versions|revert`, `import hermes`, `skill add|list|show|update|rm`, `avatar check NAME`,
+`app list|approve|rm|fork|versions|revert`, `import hermes`, `setup export|import`, `skill add|list|show|update|rm`, `avatar check NAME`,
 `stop`, `open`, `autostart on|off`, `health`, `doctor`, `report`, `version`. `--home DIR` may come anywhere on
 the line; arguments a command does not take are refused. `health` exits 0
 only while `harness run` holds the folder and has ticked in the last 90 s;
