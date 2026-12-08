@@ -102,7 +102,7 @@ zig build                     # zig-out/harness-desk.app, for this Mac
 zig build test --summary all  # unit tests
 zig build smoke               # the app in a window against a stand-in harness (test/fake_harness.py);
                               # DESK_SMOKE_HARNESS=PATH sets up a real harness once more
-scripts/package-macos.sh 0.4.1 harness-desk-0.4.1-macos.zip   # both kinds of Mac, with harness and the fit files, signed ad hoc
+scripts/package-macos.sh 0.5.0 harness-desk-0.5.0-macos.zip   # both kinds of Mac, with harness and the fit files, signed ad hoc
 ```
 
 The package needs the fit files: `harness/scripts/pack-desk-assets.sh`
@@ -178,7 +178,7 @@ and SHA-256 in the script, which downloads and checks it):
     zig build test                             # the decisions: no window needed
     zig build app -Dwebview2=../../webview2    # zig-out/harness-desk/
     zig build smoke -Dwebview2=../../webview2  # in a window, against a stand-in harness (Git Bash, python)
-    scripts/package-windows.sh 0.4.1 harness-desk-0.4.1-windows.zip ../../webview2   # with harness.exe and the fit files
+    scripts/package-windows.sh 0.5.0 harness-desk-0.5.0-windows.zip ../../webview2   # with harness.exe and the fit files
 
 `DESK_SMOKE_HARNESS=PATH\harness.exe` adds the setup once more against
 that real harness (a data folder and a file store of the smoke's own, a
@@ -248,6 +248,6 @@ desktop's to choose.
     zig build test     # the decisions: no window needed
     zig build app      # zig-out/harness-desk/harness-desk
     zig build smoke    # in a window (under xvfb-run where there is no display), against a stand-in harness
-    scripts/package-linux.sh 0.4.1 harness-desk-0.4.1-linux-x86_64.tar.gz   # with harness and the fit files
+    scripts/package-linux.sh 0.5.0 harness-desk-0.5.0-linux-x86_64.tar.gz   # with harness and the fit files
 
 `DESK_SMOKE_HARNESS=PATH/harness` and `DESK_ASSETS=none` as on Windows.
