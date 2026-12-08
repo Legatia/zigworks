@@ -16884,7 +16884,7 @@ pub const Core = struct {
             error.NoCarcloud => "carcloud isn't next to harness or on PATH any more: put it back, then tap again",
             error.NoCalmcp => "calmcp isn't next to harness or on PATH any more: put it back, then tap again",
             error.RoutineDoesNotRead => "the routine's files didn't read as harness reads them (a bug: please send harness report)",
-            error.NotAName => "that isn't a name I can use: reply with a name (like Tobias), or tap Plainly",
+            error.NotAName => "that isn't a name I can use: reply with a name (like Alex), or tap Plainly",
             error.NotABudget => "that isn't an amount I can use: reply like 50 a day, 300 a month, or tap a button",
             error.NoSpaceLeft, error.DiskQuota => "the disk is full: make room, then tap again",
             error.AccessDenied, error.PermissionDenied, error.ReadOnlyFileSystem => "harness may not write in its data folder: fix that, then tap again",
@@ -34237,7 +34237,7 @@ test "a_members_run_sees_nothing_of_the_owners" {
         _ = try f.core.mem.add("The spare key is under the blue pot", f.core.now());
     }
     try addTopic(&f, "house-search", 5012);
-    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.core.paths.agents, "main.md" }), .data = "---\nname: main\ndescription: Mine.\ntools: *\n---\nI am Tobias; my bank is Example Bank.\n" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.core.paths.agents, "main.md" }), .data = "---\nname: main\ndescription: Mine.\ntools: *\n---\nI am Alex; my bank is Example Bank.\n" });
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
     try joinMember(&f, "anna", 77);
     try f.e.script(1, model.textReply("The front door is locked."));
@@ -34641,7 +34641,7 @@ test "speech_sees_nothing_of_the_owners" {
         _ = try f.core.mem.add("The spare key is under the blue pot", f.core.now());
     }
     try addTopic(&f, "house-search", 5012);
-    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.core.paths.agents, "main.md" }), .data = "---\nname: main\ndescription: Mine.\ntools: *\n---\nI am Tobias; my bank is Example Bank.\n" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.core.paths.agents, "main.md" }), .data = "---\nname: main\ndescription: Mine.\ntools: *\n---\nI am Alex; my bank is Example Bank.\n" });
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
     const port = try startSpeech(&f);
     try f.e.script(1, model.textReply("It's 21 degrees."));
@@ -42372,13 +42372,13 @@ test "setup_offers_the_evening_and_the_butler" {
     const msg = f.lastButtons().msg;
     try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, f.core.paths.persona, .{}));
     try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "007", .reply_to = msg });
-    try f.rec.waitFor("Not done: that isn't a name I can use: reply with a name (like Tobias), or tap Plainly.");
+    try f.rec.waitFor("Not done: that isn't a name I can use: reply with a name (like Alex), or tap Plainly.");
     try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, f.core.paths.persona, .{}));
-    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "Tobias", .reply_to = msg });
-    try f.rec.waitFor("Very well, Tobias. I answer as your butler from your next message; /persona assistant goes back.");
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "Alex", .reply_to = msg });
+    try f.rec.waitFor("Very well, Alex. I answer as your butler from your next message; /persona assistant goes back.");
     // shown, then written: persona.md, and main answers as main
-    try t.expect(f.rec.indexOf("persona.md:\n\n---\npersonality: alfie\naddress: Tobias\n---\n") < f.rec.indexOf("Very well, Tobias."));
-    try t.expectEqualStrings("---\npersonality: alfie\naddress: Tobias\n---\n", fileText(&f, f.core.paths.persona));
+    try t.expect(f.rec.indexOf("persona.md:\n\n---\npersonality: alfie\naddress: Alex\n---\n") < f.rec.indexOf("Very well, Alex."));
+    try t.expectEqualStrings("---\npersonality: alfie\naddress: Alex\n---\n", fileText(&f, f.core.paths.persona));
     try t.expect(!f.core.defs.has("butler"));
     var buf: [agents_name_max]u8 = undefined;
     try t.expectEqualStrings("main", f.core.convAgent(&buf, "main"));
@@ -42430,14 +42430,14 @@ test "an_unedited_butler_definition_becomes_persona_md" {
     try f.init("", "", "");
     defer f.deinit();
     const a = f.e.arena.allocator();
-    try oldButler(&f, try evening_mod.presetFile(a, "Tobias"));
+    try oldButler(&f, try evening_mod.presetFile(a, "Alex"));
     try restart(&f);
-    try t.expectEqualStrings("---\npersonality: alfie\naddress: Tobias\n---\n", fileText(&f, f.core.paths.persona));
+    try t.expectEqualStrings("---\npersonality: alfie\naddress: Alex\n---\n", fileText(&f, f.core.paths.persona));
     var buf: [agents_name_max]u8 = undefined;
     try t.expectEqualStrings("main", f.core.convAgent(&buf, "main"));
     try t.expect(!f.core.defs.has("butler"));
     try t.expectEqual(1, f.core.defs.versions("butler"));
-    try f.rec.waitIn("main", "Your butler's manner is now persona.md (preset: butler, address: Tobias); main answers here again. /persona shows it.");
+    try f.rec.waitIn("main", "Your butler's manner is now persona.md (preset: butler, address: Alex); main answers here again. /persona shows it.");
     // once
     try restart(&f);
     try t.expectEqual(1, f.rec.count("Your butler's manner is now persona.md"));
@@ -42456,7 +42456,7 @@ test "an_edited_butler_definition_is_left_alone" {
     try f.init("", "", "");
     defer f.deinit();
     const a = f.e.arena.allocator();
-    const edited = try std.fmt.allocPrint(a, "{s}Mention the weather.\n", .{try evening_mod.presetFile(a, "Tobias")});
+    const edited = try std.fmt.allocPrint(a, "{s}Mention the weather.\n", .{try evening_mod.presetFile(a, "Alex")});
     try oldButler(&f, edited);
     try restart(&f);
     try t.expectEqualStrings(edited, fileText(&f, try std.fs.path.join(a, &.{ f.core.paths.agents, "butler.md" })));
@@ -45924,7 +45924,7 @@ test "the_owners_runs_get_the_whole_persona" {
     var f: Fix = undefined;
     try f.init("", "", "");
     defer f.deinit();
-    try writePersona(&f, "---\npreset: butler\naddress: Tobias\nlanguage: pl\n---\nNever cheerful before nine.\n");
+    try writePersona(&f, "---\npreset: butler\naddress: Alex\nlanguage: pl\n---\nNever cheerful before nine.\n");
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
     try addTopic(&f, "house-search", 5012);
     try f.e.script(1, model.textReply("one"));
@@ -45933,7 +45933,7 @@ test "the_owners_runs_get_the_whole_persona" {
     f.core.chatTurnIn("house-search", "and here");
     for ([_]u32{ 1, 2 }) |n| {
         const req = try f.e.request(n);
-        for ([_][]const u8{ persona_mod.shippedText("alfie"), "Never cheerful before nine.", "Address the owner as Tobias.", "the code pl", persona_mod.fixed_line }) |w| try expectHas(req, w);
+        for ([_][]const u8{ persona_mod.shippedText("alfie"), "Never cheerful before nine.", "Address the owner as Alex.", "the code pl", persona_mod.fixed_line }) |w| try expectHas(req, w);
     }
 }
 
@@ -45941,7 +45941,7 @@ test "members_rooms_and_helpers_get_the_preset_and_name_or_nothing" {
     var f: Fix = undefined;
     try f.init("", "", "");
     defer f.deinit();
-    try writePersona(&f, "---\npreset: butler\nname: Albert\naddress: Tobias\n---\nMy bank is Example Bank.\n");
+    try writePersona(&f, "---\npreset: butler\nname: Albert\naddress: Alex\n---\nMy bank is Example Bank.\n");
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
     try joinMember(&f, "anna", 77);
     try f.e.script(1, model.textReply("The front door is locked."));
@@ -45954,7 +45954,7 @@ test "members_rooms_and_helpers_get_the_preset_and_name_or_nothing" {
     for ([_]u32{ 1, 2 }) |n| {
         const req = try f.e.request(n);
         for ([_][]const u8{ persona_mod.shippedText("alfie"), "Your name is Albert.", persona_mod.fixed_line }) |w| try expectHas(req, w);
-        for ([_][]const u8{ "Example Bank", "Tobias" }) |w| if (std.mem.indexOf(u8, req, w) != null) {
+        for ([_][]const u8{ "Example Bank", "Alex" }) |w| if (std.mem.indexOf(u8, req, w) != null) {
             std.debug.print("request {d} has {s}\n", .{ n, w });
             return error.TestUnexpectedResult;
         };
@@ -46023,11 +46023,11 @@ test "persona_commands_rewrite_the_file_and_keep_the_body" {
     const a = f.e.arena.allocator();
     // without persona.md: today's voice, said so
     try expectHas(try f.core.command(a, "/persona"), "Persona: alfie (the default; no persona.md).");
-    try writePersona(&f, "---\npreset: butler\naddress: Tobias\n---\nOld words.\n");
+    try writePersona(&f, "---\npreset: butler\naddress: Alex\n---\nOld words.\n");
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
     try t.expectEqualStrings("Persona: friend, from your next message.", try f.core.command(a, "/persona friend"));
     var text = fileText(&f, f.core.paths.persona);
-    for ([_][]const u8{ "personality: friend\n", "address: Tobias\n", "Old words." }) |w| try expectHas(text, w);
+    for ([_][]const u8{ "personality: friend\n", "address: Alex\n", "Old words." }) |w| try expectHas(text, w);
     try t.expectEqualStrings("friend", f.core.persona.p.personality);
     try t.expectEqualStrings("Name: Kai.", try f.core.command(a, "/persona name Kai"));
     try t.expectEqualStrings("No name.", try f.core.command(a, "/persona name none"));
@@ -46048,7 +46048,7 @@ test "persona_write_quotes_back_and_saves_on_save" {
     try f.init("", "", "");
     defer f.deinit();
     const a = f.e.arena.allocator();
-    try writePersona(&f, "---\npreset: butler\naddress: Tobias\n---\nOld words.\n");
+    try writePersona(&f, "---\npreset: butler\naddress: Alex\n---\nOld words.\n");
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
     try t.expectEqualStrings("", try f.core.command(a, "/persona write"));
     try f.rec.waitFor("BUTTONS Reply to this message with the character in your own words");
@@ -46059,7 +46059,7 @@ test "persona_write_quotes_back_and_saves_on_save" {
     try expectHas(fileText(&f, f.core.paths.persona), "Old words.");
     try f.press("save");
     try f.rec.waitFor("Saved: persona.md has your words from your next message.");
-    try t.expectEqualStrings("---\npersonality: alfie\naddress: Tobias\n---\nDry and kind. Never cheerful before nine.\n", fileText(&f, f.core.paths.persona));
+    try t.expectEqualStrings("---\npersonality: alfie\naddress: Alex\n---\nDry and kind. Never cheerful before nine.\n", fileText(&f, f.core.paths.persona));
     try t.expectEqualStrings("Dry and kind. Never cheerful before nine.", f.core.persona.p.body);
     // Cancel keeps the file
     try t.expectEqualStrings("", try f.core.command(a, "/persona write"));
