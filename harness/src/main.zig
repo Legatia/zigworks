@@ -84,6 +84,7 @@ const usage =
     \\  trigger add CARD [--yes]   a website's card (a file or an https link): one
     \\                             triggers.ini section, shown first; what it reads
     \\                             and does counts as outside text from that site
+    \\  goal list | run NAME       the goals (goals.ini); one run of a goal now
     \\  workflow list | check FILE | start NAME [TEXT] | stop NAME#N|NAME
     \\                             the workflows and their instances; harness's
     \\                             reading of a file; an instance started and run
@@ -539,7 +540,7 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     }
     const cmd = args[0];
     const rest = args[1..];
-    inline for (.{ "secret", "login", "run", "chat", "acp", "brief", "task", "memory", "people", "snapshot", "undo", "env", "worker", "app", "agent", "trigger", "workflow", "mcp", "connect", "disconnect", "doctor", "report", "import" }) |c| if (eql(cmd, c)) {
+    inline for (.{ "secret", "login", "run", "chat", "acp", "brief", "task", "memory", "people", "snapshot", "undo", "env", "worker", "app", "agent", "trigger", "goal", "workflow", "mcp", "connect", "disconnect", "doctor", "report", "import" }) |c| if (eql(cmd, c)) {
         app.prepareStore() catch |e| {
             complain("can't tell where the secrets of {s} are kept: {s} (state/store-id)", .{ app.home, @errorName(e) });
             return .failed;
@@ -567,6 +568,7 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     if (eql(cmd, "worker")) return workerCmd(app, rest);
     if (eql(cmd, "agent")) return agentCmd(app, rest);
     if (eql(cmd, "trigger")) return triggerCmd(app, rest);
+    if (eql(cmd, "goal")) return goalCmd(app, rest);
     if (eql(cmd, "workflow")) return workflowCmd(app, rest);
     if (eql(cmd, "mcp")) return mcpCmd(app, rest);
     if (eql(cmd, "connect")) return connectCmd(app, rest);
@@ -2243,6 +2245,38 @@ fn triggerAdd(app: *App, source: []const u8, yes: bool) !Exit {
     return if (std.mem.startsWith(u8, said, "Added ")) .ok else .failed;
 }
 
+const goal_usage = "usage: harness goal list | goal run NAME";
+
+/// Whether a `harness goal` line has what its action takes.
+fn goalArgsOk(rest: []const []const u8) bool {
+    if (rest.len == 1) return eql(rest[0], "list");
+    return rest.len == 2 and eql(rest[0], "run") and rest[1].len > 0 and rest[1][0] != '-';
+}
+
+/// `harness goal list | run NAME`: the chat's `/goals`, and one run of a
+/// goal now, here, its posts printed.
+fn goalCmd(app: *App, args: []const []const u8) !Exit {
+    if (!goalArgsOk(args)) {
+        complain(goal_usage, .{});
+        return .usage;
+    }
+    const c = try app.open(.trigger);
+    defer c.close();
+    if (eql(args[0], "list")) {
+        try outPrint(app.io, "{s}\n", .{std.mem.trimEnd(u8, try c.command(app.arena, "/goals"), "\n")});
+        return .ok;
+    }
+    var tc: TermChan = .{ .io = app.io };
+    tc.home = c.goalTo(app.arena, args[1]);
+    c.attach(tc.channel());
+    const said = try c.runGoalHere(app.arena, args[1]);
+    if (said.len > 0) {
+        try errPrint(app.io, "{s}\n", .{said});
+        return .failed;
+    }
+    return .ok;
+}
+
 const workflow_usage = "usage: harness workflow list | workflow check FILE | workflow start NAME [TEXT] | workflow stop NAME#N|NAME";
 
 /// Whether a `harness workflow` line has what its action takes.
@@ -3864,6 +3898,7 @@ fn badArgs(args: []const []const u8) ?[]const u8 {
     if (eql(cmd, "receipt")) return if (receiptArgsOk(rest)) null else receipt_usage;
     if (eql(cmd, "case")) return if (caseArgsOk(rest)) null else case_usage;
     if (eql(cmd, "trigger")) return if (triggerArgsOk(rest)) null else trigger_usage;
+    if (eql(cmd, "goal")) return if (goalArgsOk(rest)) null else goal_usage;
     if (eql(cmd, "workflow")) return if (workflowArgsOk(rest)) null else workflow_usage;
     if (eql(cmd, "mcp")) return if (mcpArgsOk(rest)) null else mcp_usage;
     if (eql(cmd, "connect")) return if (connectArgs(rest) != null) null else connect_usage;
@@ -4918,6 +4953,15 @@ test "mcp_list_says_each_servers_kind_sign_in_and_tools" {
     // in mcp.ini's order, and nothing secret in it
     try std.testing.expect(std.mem.indexOf(u8, out, "prog").? < std.mem.indexOf(u8, out, "gone").?);
     try std.testing.expect(std.mem.indexOf(u8, out, "mcp-test-token-1") == null);
+}
+
+test "harness_goal_takes_list_and_run" {
+    for ([_][]const []const u8{ &.{ "goal", "list" }, &.{ "goal", "run", "zig-018" } }) |line| if (badArgs(line)) |why| {
+        std.debug.print("{s}: {s}\n", .{ line[1], why });
+        return error.TestUnexpectedResult;
+    };
+    for ([_][]const []const u8{ &.{"goal"}, &.{ "goal", "list", "x" }, &.{ "goal", "run" }, &.{ "goal", "run", "-x" }, &.{ "goal", "run", "a", "b" }, &.{ "goal", "add", "x" }, &.{ "goal", "rm", "x" } }) |line|
+        try std.testing.expectEqualStrings(goal_usage, badArgs(line).?);
 }
 
 test "harness_trigger_takes_list_test_and_run" {

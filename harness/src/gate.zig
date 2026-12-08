@@ -94,6 +94,9 @@ pub const Tool = enum {
     /// run read outside text), `show N`, `step N` and the rest. It writes a
     /// case's record and grants nothing.
     case,
+    /// The goal tool (goals.zig): `add NAME` (a setup call), `rm NAME`,
+    /// `pause NAME`, `note NAME`, `done NAME`, `show NAME`, `list`.
+    goal,
 
     /// The kind's default, as the rules file's comment names it: a send
     /// asks where others read it, trigger and workflow for some actions
@@ -101,7 +104,7 @@ pub const Tool = enum {
     pub fn default(tool: Tool) rules.Action {
         return switch (tool) {
             .shell, .download, .skill_save, .mcp, .money, .web, .login => .ask,
-            .send, .mail, .trigger, .workflow, .agent_save, .app_save, .env_save => .ask,
+            .send, .mail, .trigger, .workflow, .agent_save, .app_save, .env_save, .goal => .ask,
             else => .allow,
         };
     }
@@ -113,6 +116,8 @@ pub const Tool = enum {
             .agent_save, .app_save, .env_save => true,
             .trigger => std.mem.eql(u8, firstWord(arg), "add"),
             .workflow => std.mem.eql(u8, firstWord(arg), "save"),
+            // a goal runs by itself from then on
+            .goal => std.mem.eql(u8, firstWord(arg), "add"),
             // a medicine's reminder writes a workflow and its schedules
             .household => oneOf(firstWord(arg), &.{ "meds_add", "meds_remove" }),
             else => false,
@@ -158,13 +163,15 @@ pub const standing_why = "your standing permission (standing.ini)";
 /// agent_save, app_save, env_save, a workflow's save or a medicine's
 /// reminder.
 fn standingSetup(tool: Tool) bool {
-    return tool == .trigger;
+    return tool == .trigger or tool == .goal;
 }
 
 /// A call's default: the kind's, except that a send to a conversation
 /// only the owner reads, a trigger's test and list, a workflow's check,
-/// list and show, and a command in a sandbox without the network are
-/// allowed, and a page read is allowed until the run has read outside
+/// list and show, a goal's list, show, note and done (agent.zig lets only
+/// the goal's own run and the owner's write them, and marks what was
+/// written after text the owner did not type), and a command in a sandbox
+/// without the network are allowed, and a page read is allowed until the run has read outside
 /// text, or any text the owner did not type (`Ctx.unmarked`): after that
 /// any address could carry what was read (in its path, its query or its
 /// host's name), so it asks unless a rule or grant allows it.
@@ -175,6 +182,7 @@ fn defaultFor(tool: Tool, arg: []const u8, ctx: Ctx) rules.Action {
         .send => if (ctx.shared) .ask else .allow,
         .trigger => if (oneOf(firstWord(arg), &.{ "test", "list" })) .allow else .ask,
         .workflow => if (oneOf(firstWord(arg), &.{ "check", "list", "show" })) .allow else .ask,
+        .goal => if (oneOf(firstWord(arg), &.{ "list", "show", "note", "done" })) .allow else .ask,
         // main's own plain helper (agent.zig checked it)
         .agent_save => if (ctx.own_helper) .allow else .ask,
         // a medicine's reminders are set by the owner, asked (meds_add and
@@ -1910,6 +1918,8 @@ test "the_platforms_kinds_have_their_defaults" {
     try t.expectEqual(.allow, f.act(.agent_save, "researcher", .{ .own_helper = true }));
     try t.expectEqual(.ask, f.act(.app_save, "notes", .{}));
     try t.expectEqual(.ask, f.act(.env_save, "box", .{}));
+    for ([_][]const u8{ "add zig", "rm zig", "pause zig", "resume zig", "run zig" }) |arg| try t.expectEqual(.ask, f.act(.goal, arg, .{}));
+    for ([_][]const u8{ "list", "show zig", "note zig", "done zig" }) |arg| try t.expectEqual(.allow, f.act(.goal, arg, .{}));
     try t.expectEqual(.allow, f.act(.app_read, "notes log", .{}));
     try t.expectEqual(.allow, f.act(.app_draft, "notes", .{}));
     try t.expectEqual(.allow, f.act(.snapshot, "notes", .{}));
@@ -1982,6 +1992,53 @@ test "setup_calls_under_a_standing_permission_run_unasked_and_a_deny_rule_still_
     try t.expectEqual(.ask, f.act(.trigger, "rm btc", .{ .standing = true }));
     // a household member's call is never covered
     try t.expect(f.act(.trigger, "add btc", .{ .standing = true, .who = .{ .by = "member:anna" } }) != .allow);
+}
+
+test "a_goal_added_is_a_setup_call_its_notes_are_not_and_rules_name_its_runs" {
+    var f: Fixture = undefined;
+    try f.init("allow goal *\n[goal:zig]\nallow fetch https://ziglang.org/*\ndeny goal note *\n[goal]\nallow shell ls\n");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.grants.addFor(.goal, "", "add zig", "agent:main", 5000);
+    // add: asked every time, whatever the lines and grants; nobody watching, refused
+    const add = f.gate.decide(a, .goal, "add zig", 1000, .{});
+    try t.expectEqual(.ask, add.action);
+    try t.expect(!add.allow_day);
+    try t.expectEqualStrings("asked every time: it changes what runs without you watching", add.why);
+    try t.expectEqual(.deny, f.act(.goal, "add zig", .{ .scheduled = true, .who = .{ .by = "goal:other" } }));
+    // under the owner's standing permission: allowed, also where nobody watches
+    for ([_]bool{ false, true }) |scheduled| {
+        const d = f.gate.decide(a, .goal, "add zig", 1000, .{ .standing = true, .scheduled = scheduled });
+        try t.expectEqual(.allow, d.action);
+        try t.expect(d.standing);
+        try t.expectEqualStrings(standing_why, d.why);
+    }
+    // rm and pause are no setup calls: the owner's allow line lifts their question
+    try t.expectEqual(.allow, f.act(.goal, "rm zig", .{}));
+    try t.expectEqual(.allow, f.act(.goal, "pause zig", .{}));
+    // a note is kept after outside text too (its mark says so), where nobody watches as well
+    const run: Ctx = .{ .scheduled = true, .who = .{ .by = "goal:other" } };
+    try t.expectEqual(.allow, f.act(.goal, "note other", run));
+    var marked = run;
+    marked.outside = true;
+    marked.unmarked = true;
+    try t.expectEqual(.allow, f.act(.goal, "note other", marked));
+    try t.expectEqual(.allow, f.act(.goal, "done other", marked));
+    // [goal:NAME] is that goal's runs alone; [goal] every goal's
+    const zig: Ctx = .{ .scheduled = true, .who = .{ .by = "goal:zig" } };
+    try t.expectEqual(.deny, f.act(.goal, "note zig", zig));
+    try t.expectEqual(.allow, f.act(.fetch, "https://ziglang.org/news/", .{ .scheduled = true, .who = .{ .by = "goal:zig" }, .unmarked = true }));
+    try t.expectEqual(.deny, f.act(.fetch, "https://ziglang.org/news/", .{ .scheduled = true, .who = .{ .by = "goal:other" }, .unmarked = true }));
+    try t.expectEqual(.deny, f.act(.fetch, "https://ziglang.org/news/", .{ .scheduled = true, .who = .{ .by = "schedule:zig" }, .unmarked = true }));
+    try t.expectEqual(.allow, f.act(.shell, "ls", run));
+    try t.expectEqual(.allow, f.act(.shell, "ls", zig));
+    try t.expectEqual(.deny, f.act(.shell, "ls", .{ .scheduled = true, .who = .{ .by = "schedule:night" } }));
+    // a page read in a goal's run that has read text the owner did not type: refused there
+    var g: Fixture = undefined;
+    try g.init("");
+    defer g.deinit();
+    try t.expectEqual(.allow, g.act(.fetch, "https://ziglang.org/news/", run));
+    try t.expectEqual(.deny, g.act(.fetch, "https://ziglang.org/news/", .{ .scheduled = true, .who = .{ .by = "goal:other" }, .unmarked = true }));
 }
 
 test "a_skill_save_under_a_standing_permission_is_allowed_where_only_the_default_asks" {
@@ -2408,11 +2465,12 @@ test "people_is_never_for_members_or_rooms" {
 
 test "what_members_never_get" {
     var f: Fixture = undefined;
-    try f.init("allow shell *\n[member]\nallow shell *\nallow read_file *\nallow write_file *\nallow web *\nallow login *\nallow history *\nallow people *\nallow skill *\nallow skill_save *\nallow delegate *\nallow agent_save *\nallow trigger *\nallow workflow *\nallow ask_owner *\nallow snapshot *\nallow app_read *\nallow env_save *\nallow mail *\n");
+    try f.init("allow shell *\n[member]\nallow shell *\nallow read_file *\nallow write_file *\nallow web *\nallow login *\nallow history *\nallow people *\nallow skill *\nallow skill_save *\nallow delegate *\nallow agent_save *\nallow trigger *\nallow workflow *\nallow ask_owner *\nallow snapshot *\nallow app_read *\nallow env_save *\nallow mail *\nallow goal *\n");
     defer f.deinit();
     const a = f.arena.allocator();
     const Call = struct { Tool, []const u8 };
     const calls = [_]Call{
+        .{ .goal, "add x" },            .{ .goal, "list" },          .{ .goal, "note x" },         .{ .goal, "done x" },
         .{ .shell, "ls" },              .{ .read_file, "notes.md" }, .{ .write_file, "notes.md" }, .{ .web, "example.com" },
         .{ .login, "bot example.com" }, .{ .people, "show x" },      .{ .history, "x" },           .{ .skill, "x" },
         .{ .skill_save, "x" },          .{ .delegate, "1 task" },    .{ .agent_save, "x" },        .{ .trigger, "add x" },
@@ -2555,7 +2613,7 @@ test "a_rooms_defaults" {
         .{ .shell, "ls" },     .{ .read_file, "notes.md" }, .{ .write_file, "notes.md" }, .{ .web, "example.com" },
         .{ .recall, "x" },     .{ .remember, "x" },         .{ .history, "x" },           .{ .skill, "x" },
         .{ .delegate, "1" },   .{ .agent_save, "x" },       .{ .trigger, "add x" },       .{ .workflow, "save x" },
-        .{ .ask_owner, "x?" }, .{ .snapshot, "notes" },
+        .{ .ask_owner, "x?" }, .{ .snapshot, "notes" },     .{ .goal, "add x" },          .{ .goal, "note x" },
     }) |c| {
         const d = f.gate.decide(a, c[0], c[1], 1000, r);
         if (d.action != .deny) std.debug.print("{s} {s}: {s}\n", .{ @tagName(c[0]), c[1], @tagName(d.action) });

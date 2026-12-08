@@ -9,10 +9,15 @@ What holds:
 
 - Every call passes the gate, decided by who started the run.
 - Money and setup calls (`agent_save`, `env_save`, `app_save`, `trigger`
-  `add`, `workflow` `save`) are asked every time while you're there,
-  with no "Allow 24 h" and no "Always". (A `standing.ini` you wrote can
-  let a `trigger add` through unasked, never after outside text or other
-  text you did not type: [Standing permissions](self-change.md#standing-permissions).)
+  `add`, `goal` `add`, `workflow` `save`) are asked every time while
+  you're there, with no "Allow 24 h" and no "Always". (A `standing.ini`
+  you wrote can let a `trigger add` or a `goal add` through unasked,
+  never after outside text or other text you did not type:
+  [Standing permissions](self-change.md#standing-permissions).)
+- A goal's notes ([Goals](self-change.md#goals)) outlast the run that
+  wrote them. One written after outside text or other text you did not
+  type is kept and marked, and every run of that goal that reads it
+  starts as a run that has read such text.
 - In a marked conversation (below) a page is asked before it is read
   (the address could carry what was read), and so is a command after the
   agent wrote files; a read of another MCP server than the one that

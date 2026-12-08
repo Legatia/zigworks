@@ -53,8 +53,11 @@ Every tool call is decided in one place, in this order:
    - `download`, `web`, `login` and `skill_save` ask; search, memory,
      `skill`, `snapshot` and `delegate` are allowed (each helper's own
      calls pass the gate like any other).
-   - `agent_save`, `trigger` `add` and `workflow` `save` are asked every
-     time; `trigger` `rm`, `workflow` `start` and `workflow` `stop` ask.
+   - `agent_save`, `trigger` `add`, `goal` `add` and `workflow` `save` are
+     asked every time; `trigger` `rm`, `goal` `rm` and `pause`, `workflow`
+     `start` and `workflow` `stop` ask. A goal's `list`, `show`, `note` and
+     `done` are allowed (a note written after text you did not type is
+     kept and marked: [Goals](self-change.md#goals)).
      Once a run has read outside text or any text you did not type,
      `remember`, `people note`, household changes, a case's `start` and
      `note`, and a job's `tell` and `answer` ask too, with no Allow 24 h
@@ -90,6 +93,7 @@ every call.
 | `[agent:helper]` | helpers' calls |
 | `[agent:NAME]` | the calls of definition NAME (`agents/NAME.md`), wherever it runs |
 | `[room]`, `[room:NAME]` | speech in the house, through Home Assistant's voice satellites (see Home Assistant's voice) |
+| `[goal]`, `[goal:NAME]` | a goal's own runs (`goals.ini`, see [Goals](self-change.md#goals)); a schedule or a trigger of the same name is another who |
 | `[client]`, `[client:NAME]` | another agent's calls of your MCP servers' tools, through the proxy (see MCP, "For other agents") |
 | `[harness:NAME]` | harness's own jobs, which nobody watches: `away` and `trips` (Away and travel), `warm-car`, `lists`, `deliveries`, `upkeep`, `habits` (the evening message is a workflow now: its reads are `[workflow:evening/read]`'s; the birthday lines, `people`, make no call a rule decides). No task, brief, schedule or trigger is ever one, so a task you call `away` never gets `[harness:away]`'s lines |
 
@@ -331,11 +335,12 @@ model or the log sees it. A tool call gets at most what is left of the
 turn's time.
 
 Money tools ([Money](mcp-and-connectors.md#money)), `agent_save` (Agent definitions), the `trigger`
-tool's `add` (Triggers) and the `workflow` tool's `save` (Workflows) are
+tool's `add` (Triggers), the `goal` tool's `add` ([Goals](self-change.md#goals)) and the `workflow` tool's `save` (Workflows) are
 the exception: asked every time, with no Allow 24 h and no Always.
 One thing lifts that, and only if you wrote it: a `standing.ini` whose
-`[triggers]` section covers a `trigger add` lets it run without a
-question, in a run of `main` that has read only your own words
+`[triggers]` section covers a `trigger add`, or whose `[goals]` section
+covers a `goal add`, lets it run without a question, in a run of `main`
+that has read only your own words
 ([Standing permissions](self-change.md#standing-permissions)). A `deny`
 line still refuses it, and `agent_save`, `app_save`, `env_save`, a
 workflow's save and money are never covered. The same file's `[skills]`

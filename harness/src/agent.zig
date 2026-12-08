@@ -43,6 +43,7 @@ const hide_mod = @import("hide.zig");
 const askshow = @import("askshow.zig");
 const changes_mod = @import("changes.zig");
 const triggers_mod = @import("triggers.zig");
+const goals_mod = @import("goals.zig");
 const Io = std.Io;
 
 /// What came of asking the owner. `once`, `day`, `always`, `deny`: an
@@ -978,8 +979,11 @@ pub const Run = struct {
     wdesk: ?WfDesk = null,
     /// The owner's standing permissions (standing.ini), where they can
     /// cover a call at all: turns in conversations only the owner reads, a
-    /// schedule's run; null: every setup call is asked as ever.
+    /// schedule's run, a goal's run; null: every setup call is asked as ever.
     standing: ?StandingDesk = null,
+    /// Where the `goal` tool reaches harness; null: no `goal` tool (turns
+    /// in conversations only the owner reads and a goal's own runs get one).
+    gdesk: ?GoalDesk = null,
     /// Whether a call that speaks aloud in the house may be made now (its
     /// delegated runs ask their starter's); null: always.
     hush: ?Hush = null,
@@ -1256,7 +1260,7 @@ pub const Run = struct {
         // delegated runs answer the run that started them: they never
         // post, ask, save or move money (helpers since 0.3, the rest since)
         if (r.helper) switch (tool) {
-            .delegate, .job, .remember, .skill_save, .send, .ask_owner, .money, .web, .agent_save, .trigger, .workflow, .app_draft, .app_save, .env_save => return false,
+            .delegate, .job, .remember, .skill_save, .send, .ask_owner, .money, .web, .agent_save, .trigger, .workflow, .app_draft, .app_save, .env_save, .goal => return false,
             else => {},
         };
         switch (tool) {
@@ -1296,6 +1300,9 @@ pub const Run = struct {
             // run when standing.ini could cover an add (core.zig gives its
             // desk only then; what it does not cover is refused there)
             .trigger => if (r.desk == null or r.outbox == null or !(std.mem.eql(u8, r.who.by, "owner") or r.standingStarted())) return false,
+            // the goal tool: where core.zig gives its desk (the owner's own
+            // conversations, a goal's own run; helpers never: above)
+            .goal => if (r.gdesk == null or r.outbox == null) return false,
             // the same for the workflow tool (its save is a setup call)
             .workflow => if (r.wdesk == null or r.outbox == null or !std.mem.eql(u8, r.who.by, "owner")) return false,
             // the platform's kinds the gate decides and no tool calls: mail
@@ -1315,11 +1322,11 @@ pub const Run = struct {
         return if (r.starter) |s| s.allows(tool) else true;
     }
 
-    /// A run a schedule started that has the standing permissions' desk:
-    /// it may propose a change to the setup, which is refused there unless
-    /// standing.ini covers it.
+    /// A run a schedule or a goal started that has the standing
+    /// permissions' desk: it may propose a change to the setup, which is
+    /// refused there unless standing.ini covers it.
     fn standingStarted(r: *const Run) bool {
-        return r.standing != null and std.mem.startsWith(u8, r.who.by, "schedule:");
+        return r.standing != null and (std.mem.startsWith(u8, r.who.by, "schedule:") or std.mem.startsWith(u8, r.who.by, "goal:"));
     }
 
     /// What a definition's unset limits are here, for a change's reading.
@@ -1765,16 +1772,19 @@ pub const Checked = struct {
     /// A trigger's section as harness read it: what a standing permission
     /// is checked against.
     trigger: ?triggers_mod.Trigger = null,
+    /// A goal's section as harness read it.
+    goal: ?goals_mod.Goal = null,
 };
 
 /// How a setup call reaches the owner's standing permissions
-/// (standing.ini; core.zig's side). `trigger` and `skill` say why the file
-/// does not cover a proposal; null: it does, and one of the day's places
-/// is held for it until `settle`.
+/// (standing.ini; core.zig's side). `trigger`, `skill` and `goal` say why
+/// the file does not cover a proposal; null: it does, and one of the day's
+/// places is held for it until `settle`.
 pub const StandingDesk = struct {
     ctx: *anyopaque,
     trigger: *const fn (ctx: *anyopaque, a: std.mem.Allocator, tr: triggers_mod.Trigger) ?[]const u8,
     skill: *const fn (ctx: *anyopaque, a: std.mem.Allocator, name: []const u8) ?[]const u8,
+    goal: *const fn (ctx: *anyopaque, a: std.mem.Allocator, g: goals_mod.Goal) ?[]const u8,
     /// Gives back the place held: the change is in the record now, or was
     /// not made.
     settle: *const fn (ctx: *anyopaque, kind: changes_mod.Kind) void,
@@ -1800,16 +1810,18 @@ pub const StandingRun = struct {
 };
 
 /// Whether a standing permission may cover a call of this run at all:
-/// only main's own call, in a run the owner or a schedule started,
+/// only main's own call, in a run the owner, a schedule or a goal started,
 /// that has read nothing but the owner's words. Never a helper's, a
 /// household member's, a room's, a client's, an app's, a trigger's or a
 /// workflow's run, and never after outside text or other text the owner
-/// did not type. Every condition is here; core.zig checks the proposal.
+/// did not type (a goal's run that reads a note written after such text
+/// starts as one that has). Every condition is here; core.zig checks the
+/// proposal.
 pub fn standingMayCover(s: StandingRun) bool {
     if (s.helper) return false;
     if (!std.mem.eql(u8, s.agent, "main")) return false;
     if (s.outside or s.unmarked) return false;
-    return std.mem.eql(u8, s.by, "owner") or std.mem.startsWith(u8, s.by, "schedule:");
+    return std.mem.eql(u8, s.by, "owner") or std.mem.startsWith(u8, s.by, "schedule:") or std.mem.startsWith(u8, s.by, "goal:");
 }
 
 test "standing_never_covers_a_helper" {
@@ -1838,11 +1850,14 @@ test "standing_never_covers_a_household_member_a_room_or_a_client" {
         try std.testing.expect(!standingMayCover(.{ .agent = "main", .by = by }));
 }
 
-test "standing_covers_a_run_the_owner_or_a_schedule_started_and_no_other" {
-    for ([_][]const u8{ "owner", "schedule:night", "schedule:weekly review" }) |by|
+test "standing_covers_a_run_the_owner_a_schedule_or_a_goal_started_and_no_other" {
+    for ([_][]const u8{ "owner", "schedule:night", "schedule:weekly review", "goal:zig-018" }) |by|
         try std.testing.expect(standingMayCover(.{ .agent = "main", .by = by }));
-    for ([_][]const u8{ "trigger:mail", "workflow:deploy/build", "app:notes", "harness:away", "", "owner:x", "scheduler:x" }) |by|
+    for ([_][]const u8{ "trigger:mail", "workflow:deploy/build", "app:notes", "harness:away", "", "owner:x", "scheduler:x", "goals:x" }) |by|
         try std.testing.expect(!standingMayCover(.{ .agent = "main", .by = by }));
+    // a goal's run after outside text, or of another definition: never
+    try std.testing.expect(!standingMayCover(.{ .agent = "main", .by = "goal:zig-018", .unmarked = true }));
+    try std.testing.expect(!standingMayCover(.{ .agent = "coder", .by = "goal:zig-018" }));
 }
 
 /// `standingMayCover` for `r` as it is now, with what it has read so far.
@@ -1856,6 +1871,21 @@ fn standingNow(r: *const Run, a: std.mem.Allocator) !bool {
         .outside = (try r.outside(a)).len > 0,
         .unmarked = try r.unmarkedText(a),
     });
+}
+
+/// A section a standing permission may cover starts with its header:
+/// harness's mark goes right above it, with no line of the agent's
+/// between (the mark is how the agent's own are counted).
+fn headerFirst(section: []const u8) bool {
+    return section.len > 0 and section[0] == '[';
+}
+
+const header_first_why = "its section has a line above its header";
+
+test "standing_covers_only_a_section_that_starts_with_its_header" {
+    try std.testing.expect(headerFirst("[news]\nsearch = zig\nsay = {title}"));
+    for ([_][]const u8{ "", "; a note\n[news]\nsearch = zig", "# x\n[news]", "; added by agent:main 2026-12-08 (standing permission)\n[news]" }) |section|
+        try std.testing.expect(!headerFirst(section));
 }
 
 /// Whether core.zig said the standing permission covers a proposal
@@ -1898,6 +1928,151 @@ pub const Desk = struct {
     /// decided by `r`'s gate (asked like any fetch), and keeps nothing.
     probe: *const fn (ctx: *anyopaque, a: std.mem.Allocator, r: *Run, text: []const u8, by_name: bool) []const u8,
 };
+
+const goal_def: model.ToolDef = .{
+    .name = "goal",
+    .description = "Goals are what the owner wants reached over days: harness runs you on each goal on its schedule, nobody watching, and you keep notes between the runs. list lists them; show shows one with its notes. In a goal's run, note keeps what you did and what comes next (at most 2000 bytes; the next run reads only the goal and your notes, 16 KB of them, the oldest dropped first), and done ends the goal with one line for the owner when it is reached. add proposes a new goal: the owner sees harness's reading of it and approves it every time. rm and pause are asked. A section is [NAME] (a-z, 0-9, - and _), goal = what is wanted, every = 1d (at least 1h) or at = HH:MM with days = mon, tue, wed, thu, fri, sat, sun if not every day, and if wanted until = YYYY-MM-DD (its last day), tools = the tools its runs may use, to = the conversation it posts to. A goal's run has nobody to ask, so a call that needs approval is skipped and listed for the owner.",
+    .schema_json = "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"list\",\"show\",\"note\",\"done\",\"add\",\"rm\",\"pause\"]},\"name\":{\"type\":\"string\",\"description\":\"show, note, done, rm, pause: the goal's name\"},\"text\":{\"type\":\"string\",\"description\":\"add: the whole section; note: the note; done: one line for the owner\"}},\"required\":[\"action\"]}",
+};
+
+/// What a note or a goal's end carries of the run that wrote it.
+pub const GoalBy = struct {
+    /// The run, as the log labels it ("goal zig-018/12").
+    run: []const u8,
+    /// It had read outside text, or other text the owner did not type.
+    outside: bool,
+};
+
+/// How the `goal` tool reaches harness (core.zig's side).
+pub const GoalDesk = struct {
+    ctx: *anyopaque,
+    /// Harness's reading of a section, or why it can't be added.
+    check: *const fn (ctx: *anyopaque, a: std.mem.Allocator, text: []const u8) Checked,
+    /// Appends the section to goals.ini under its mark and applies it;
+    /// null, or why not.
+    add: *const fn (ctx: *anyopaque, a: std.mem.Allocator, section: []const u8, saved: Saved) ?[]const u8,
+    remove: *const fn (ctx: *anyopaque, a: std.mem.Allocator, name: []const u8, by: []const u8) ?[]const u8,
+    pause: *const fn (ctx: *anyopaque, a: std.mem.Allocator, name: []const u8, by: []const u8) ?[]const u8,
+    /// A goal's lines in goals.ini, its mark with them ("": none).
+    section: *const fn (ctx: *anyopaque, a: std.mem.Allocator, name: []const u8) []const u8,
+    list: *const fn (ctx: *anyopaque, a: std.mem.Allocator) []const u8,
+    show: *const fn (ctx: *anyopaque, a: std.mem.Allocator, name: []const u8) []const u8,
+    /// Keeps a note; what the model is told of it.
+    note: *const fn (ctx: *anyopaque, a: std.mem.Allocator, name: []const u8, text: []const u8, by: GoalBy) tools.Output,
+    /// Ends the goal with its line; what the model is told.
+    done: *const fn (ctx: *anyopaque, a: std.mem.Allocator, name: []const u8, line: []const u8, by: GoalBy) tools.Output,
+};
+
+/// Why this run may not write goal `name`'s notes or end it; null: it
+/// may. A goal's own run writes its own goal alone; a run the owner
+/// started any; no other run writes one.
+fn goalWriter(a: std.mem.Allocator, by: []const u8, name: []const u8) !?[]const u8 {
+    const prefix = "goal:";
+    if (std.mem.startsWith(u8, by, prefix)) {
+        if (std.mem.eql(u8, by[prefix.len..], name)) return null;
+        return try std.fmt.allocPrint(a, "this is a run of the goal {s}: it writes its own notes, not {s}'s", .{ by[prefix.len..], name });
+    }
+    if (std.mem.eql(u8, by, "owner")) return null;
+    return "a goal's notes are written in its own runs, or in a run the owner started";
+}
+
+test "a_goals_notes_are_written_by_its_own_run_or_the_owners" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqual(null, try goalWriter(a, "goal:zig", "zig"));
+    try std.testing.expectEqual(null, try goalWriter(a, "owner", "zig"));
+    try std.testing.expectEqualStrings("this is a run of the goal other: it writes its own notes, not zig's", (try goalWriter(a, "goal:other", "zig")).?);
+    for ([_][]const u8{ "schedule:night", "trigger:mail", "workflow:w/s", "member:anna", "client:codex", "app:notes" }) |by|
+        try std.testing.expect((try goalWriter(a, by, "zig")) != null);
+}
+
+/// `goal`: list and show (allowed), note and done (allowed in the goal's
+/// own run and the owner's; a note written after text the owner did not
+/// type is kept and marked), add (checked first, then asked every time
+/// with harness's reading, unless standing.ini covers it; written under
+/// its mark and applied at once), rm and pause (asked).
+fn goalTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output {
+    const desk = r.gdesk orelse return .{ .text = "this tool is not available here", .is_error = true };
+    const v = jv.parse(a, input_json);
+    const action = jv.str(jv.get(v, "action")) orelse "";
+    const text = jv.str(jv.get(v, "text")) orelse "";
+    const name = jv.str(jv.get(v, "name")) orelse "";
+    const eql = std.mem.eql;
+    const out: tools.Output = out: {
+        if (eql(u8, action, "add")) {
+            if (text.len > goals_mod.max_section) break :out .{ .text = "not added: a goal's section is at most 4 KB", .is_error = true };
+            const checked = desk.check(desk.ctx, a, text);
+            if (checked.why) |why| break :out .{ .text = try std.fmt.allocPrint(a, "not added: {s}", .{why}), .is_error = true };
+            const detail = try std.fmt.allocPrint(a, "a new goal, asked by {s}\nHarness reads it as: {s}\nThe section, {d} bytes:\n{s}{s}", .{ r.def.name, checked.reading, checked.section.len, checked.section, try unseenHelpers(r, a, checked.section) });
+            var item: u64 = 0;
+            // the owner's standing permission (standing.ini): whether it
+            // covers this one, in a run it may cover at all
+            const st = if (try standingNow(r, a)) r.standing else null;
+            const fits = if (st) |s| if (checked.goal) |g| standingSays(r, "goal", checked.name, if (headerFirst(checked.section)) s.goal(s.ctx, a, g) else header_first_why) else false else false;
+            defer if (fits) st.?.settle(st.?.ctx, .goal);
+            var by_standing = false;
+            if (try decideAndAskWith(r, a, .goal, "goal", try std.fmt.allocPrint(a, "add {s}", .{checked.name}), detail, r.now(), .{ .item = &item, .standing = fits, .by_standing = &by_standing })) |why|
+                break :out .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
+            var tb: [20]u8 = undefined;
+            const date = util.isoTime(&tb, r.now())[0..10];
+            const mark = if (item != 0)
+                try std.fmt.allocPrint(a, "added by agent:{s} {s} (item {d})", .{ r.who.agent, date, item })
+            else if (by_standing)
+                try std.fmt.allocPrint(a, "added by agent:{s} {s} (standing permission)", .{ r.who.agent, date })
+            else
+                try std.fmt.allocPrint(a, "added by agent:{s} {s}", .{ r.who.agent, date });
+            if (desk.add(desk.ctx, a, checked.section, .{ .mark = mark, .by = r.who.by, .agent = r.who.agent, .item = item })) |why|
+                break :out .{ .text = try std.fmt.allocPrint(a, "not added: {s}", .{why}), .is_error = true };
+            // as it is in goals.ini now, its mark with it
+            const written = desk.section(desk.ctx, a, checked.name);
+            const n = recordChangeN(r, a, .goal, checked.name, .add, .{ .item = item, .text = written, .exact = written.len > 0, .standing = by_standing });
+            if (by_standing) st.?.told(st.?.ctx, a, .goal, checked.name, n);
+            break :out .{ .text = try std.fmt.allocPrint(a, "added goal {s}; its first run comes at its time. {s}{s}", .{ checked.name, checked.reading, if (by_standing) " (Not asked: the owner's standing permission covers it, and they were told.)" else "" }) };
+        }
+        if (eql(u8, action, "list")) {
+            if (try decideAndAsk(r, a, .goal, "goal", "list", "", r.now())) |why|
+                break :out .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
+            break :out .{ .text = desk.list(desk.ctx, a) };
+        }
+        if (!goals_mod.validName(name)) break :out .{ .text = "goal takes action list, show, note, done, add, rm or pause; all but list and add need the goal's name", .is_error = true };
+        if (eql(u8, action, "show")) {
+            if (try decideAndAsk(r, a, .goal, "goal", try std.fmt.allocPrint(a, "show {s}", .{name}), "", r.now())) |why|
+                break :out .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
+            break :out .{ .text = desk.show(desk.ctx, a, name) };
+        }
+        if (eql(u8, action, "note") or eql(u8, action, "done")) {
+            const noting = eql(u8, action, "note");
+            if (try goalWriter(a, r.who.by, name)) |why| break :out .{ .text = try std.fmt.allocPrint(a, "not written: {s}", .{why}), .is_error = true };
+            const most: usize = if (noting) goals_mod.max_note else goals_mod.max_done;
+            if (text.len == 0) break :out .{ .text = if (noting) "note needs text: what you did and what comes next" else "done needs text: one line for the owner", .is_error = true };
+            if (text.len > most) break :out .{ .text = try std.fmt.allocPrint(a, "not written: {d} bytes, and a {s} is at most {d}. Say it shorter.", .{ text.len, if (noting) "note" else "goal's last line", most }), .is_error = true };
+            if (try decideAndAsk(r, a, .goal, "goal", try std.fmt.allocPrint(a, "{s} {s}", .{ action, name }), text, r.now())) |why|
+                break :out .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
+            // what the run has read goes with what it writes
+            const by: GoalBy = .{ .run = if (r.rid != 0) try std.fmt.allocPrint(a, "{s}/{d}", .{ r.label, r.rid }) else r.label, .outside = try r.readNotOwners(a) };
+            break :out if (noting) desk.note(desk.ctx, a, name, text, by) else desk.done(desk.ctx, a, name, text, by);
+        }
+        if (eql(u8, action, "rm")) {
+            var item: u64 = 0;
+            if (try decideAndAskWith(r, a, .goal, "goal", try std.fmt.allocPrint(a, "rm {s}", .{name}), "", r.now(), .{ .item = &item })) |why|
+                break :out .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
+            const section = desk.section(desk.ctx, a, name);
+            if (desk.remove(desk.ctx, a, name, r.who.by)) |why| break :out .{ .text = try std.fmt.allocPrint(a, "not removed: {s}", .{why}), .is_error = true };
+            recordChange(r, a, .goal, name, .rm, .{ .item = item, .text = section, .undo = "By hand: /goal add with the section above on the next lines puts it back (its notes are gone, and its state starts anew)." });
+            break :out .{ .text = try std.fmt.allocPrint(a, "removed goal {s}", .{name}) };
+        }
+        if (eql(u8, action, "pause")) {
+            if (try decideAndAsk(r, a, .goal, "goal", try std.fmt.allocPrint(a, "pause {s}", .{name}), "", r.now())) |why|
+                break :out .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
+            if (desk.pause(desk.ctx, a, name, r.who.by)) |why| break :out .{ .text = try std.fmt.allocPrint(a, "not paused: {s}", .{why}), .is_error = true };
+            break :out .{ .text = try std.fmt.allocPrint(a, "paused goal {s}; the owner resumes it with /goal resume {s}", .{ name, name }) };
+        }
+        break :out .{ .text = "goal takes action list, show, note, done, add, rm or pause", .is_error = true };
+    };
+    try r.logRun(.tool, r.isPrivate(), .{ .tool = "goal", .arg = util.cut(input_json, 1500), .is_error = out.is_error, .output = out.text, .bytes = out.text.len });
+    return out;
+}
 
 const workflow_def: model.ToolDef = .{
     .name = "workflow",
@@ -1965,6 +2140,7 @@ pub fn toolDefs(r: *const Run, arena: std.mem.Allocator) ![]const model.ToolDef 
     if (r.allows(.env_save)) try out.append(arena, env_save_def);
     if (r.allows(.app_draft)) try out.append(arena, app_draft_def);
     if (r.allows(.app_save)) try out.append(arena, app_save_def);
+    if (r.allows(.goal)) try out.append(arena, goal_def);
     var offered: std.ArrayList(*const McpTool) = .empty;
     for (r.mcp) |*m| if (r.allowsMcp(m)) try offered.append(arena, m);
     const room = max_request_tools -| out.items.len;
@@ -3175,6 +3351,7 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     if (tool == .send) return sendTool(r, a, input_json);
     if (tool == .agent_save) return agentSave(r, a, input_json);
     if (tool == .trigger) return triggerTool(r, a, input_json);
+    if (tool == .goal) return goalTool(r, a, input_json);
     if (tool == .workflow) return workflowTool(r, a, input_json);
     if (tool == .env_save) return envSave(r, a, input_json);
     if (tool == .app_draft) return appDraft(r, a, input_json);
@@ -4210,7 +4387,7 @@ fn triggerTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Out
             // the owner's standing permission (standing.ini): whether it
             // covers this one, in a run it may cover at all
             const st = if (try standingNow(r, a)) r.standing else null;
-            const fits = if (st) |s| if (checked.trigger) |tr| standingSays(r, "trigger", checked.name, s.trigger(s.ctx, a, tr)) else false else false;
+            const fits = if (st) |s| if (checked.trigger) |tr| standingSays(r, "trigger", checked.name, if (headerFirst(checked.section)) s.trigger(s.ctx, a, tr) else header_first_why) else false else false;
             defer if (fits) st.?.settle(st.?.ctx, .trigger);
             var by_standing = false;
             if (try decideAndAskWith(r, a, .trigger, "trigger", try std.fmt.allocPrint(a, "add {s}", .{checked.name}), detail, r.now(), .{ .item = &item, .standing = fits, .by_standing = &by_standing })) |why|
@@ -6214,7 +6391,7 @@ fn writes(tool: gate.Tool, arg: []const u8, read: bool) bool {
         // every time already
         .read_file, .search, .fetch, .browse, .recall, .history, .skill, .ask_owner, .delegate, .snapshot, .mail, .app_read, .login, .web, .send => false,
         .mcp => !read,
-        .case, .job, .reminder => !(std.mem.startsWith(u8, arg, "show") or std.mem.startsWith(u8, arg, "list")),
+        .case, .job, .reminder, .goal => !(std.mem.startsWith(u8, arg, "show") or std.mem.startsWith(u8, arg, "list")),
         .household => !housetool.isRead(arg[0 .. std.mem.indexOfScalar(u8, arg, ' ') orelse arg.len]),
         else => true,
     };

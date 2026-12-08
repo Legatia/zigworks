@@ -729,10 +729,12 @@ fn clock(buf: *[5]u8, at: i64, utc_offset: i32) []const u8 {
     return std.fmt.bufPrint(buf, "{d:0>2}:{d:0>2}", .{ @as(u64, @intCast(@divFloor(m, 60))), @as(u64, @intCast(@mod(m, 60))) }) catch "--:--";
 }
 
-/// What "this task" is for a skipped item's grant: task, trigger or workflow.
+/// What "this task" is for a skipped item's grant: task, trigger, workflow
+/// or goal.
 fn whatRan(it: *const Item) []const u8 {
     if (std.mem.startsWith(u8, it.by, "trigger:")) return "trigger";
     if (std.mem.startsWith(u8, it.by, "workflow:")) return "workflow";
+    if (std.mem.startsWith(u8, it.by, "goal:")) return "goal";
     return "task";
 }
 

@@ -503,7 +503,7 @@ pub fn runLabel(a: std.mem.Allocator, by: []const u8, text: []const u8) ![]const
     const kind = by[0..colon];
     var name = by[colon + 1 ..];
     name = name[0 .. std.mem.indexOfScalar(u8, name, '/') orelse name.len];
-    const word: ?[]const u8 = if (std.mem.eql(u8, kind, "schedule")) "Routine" else if (std.mem.eql(u8, kind, "trigger")) "Trigger" else if (std.mem.eql(u8, kind, "workflow")) "Workflow" else if (std.mem.eql(u8, kind, "app")) "App" else null;
+    const word: ?[]const u8 = if (std.mem.eql(u8, kind, "schedule")) "Routine" else if (std.mem.eql(u8, kind, "trigger")) "Trigger" else if (std.mem.eql(u8, kind, "workflow")) "Workflow" else if (std.mem.eql(u8, kind, "app")) "App" else if (std.mem.eql(u8, kind, "goal")) "Goal" else null;
     if (word) |w| return std.fmt.allocPrint(a, "{s}: {s}", .{ w, name });
     return std.fmt.allocPrint(a, "Run: {s}", .{by});
 }

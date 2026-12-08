@@ -82,11 +82,12 @@ pub const Change = struct {
     undone_by: u64 = 0,
 
     /// Whether `/change undo N` can take it back when nothing changed
-    /// since: a trigger added, a skill or a definition saved or retired.
+    /// since: a trigger or a goal added, a skill or a definition saved or
+    /// retired.
     pub fn undoable(c: Change) bool {
         if (c.undone_at != 0 or c.sha.len == 0) return false;
         return switch (c.kind) {
-            .trigger => c.action == .add,
+            .trigger, .goal => c.action == .add,
             .skill => c.action == .add or c.action == .change,
             .agent => c.action == .add or c.action == .change or c.action == .rm,
             else => false,

@@ -33,6 +33,7 @@ pub const Config = struct {
     inbox: Inbox = .{},
     triggers: Triggers = .{},
     workflows: Workflows = .{},
+    goals: Goals = .{},
     voice: Voice = .{},
     butler: Butler = .{},
     voice_agent: VoiceAgent = .{},
@@ -244,6 +245,12 @@ pub const Config = struct {
         /// Agent steps a day, all workflows together; past it they wait
         /// for the next day.
         agent_steps_per_day: u32 = 100,
+    };
+    /// Goals (goals.ini).
+    pub const Goals = struct {
+        /// Runs a day, all goals together; past it they wait for the
+        /// next day.
+        runs_per_day: u32 = 24,
     };
     /// Voice notes in Telegram: transcribed by an OpenAI-compatible
     /// `/audio/transcriptions` of a provider.
@@ -2003,6 +2010,9 @@ pub const defaults_ini =
     \\instances = 50                      ; instances going at once, all workflows; past it a start is refused
     \\agent_steps_per_day = 100           ; agent steps a day, all workflows; past it they wait for the next day
     \\
+    \\[goals]                             ; goals (goals.ini)
+    \\runs_per_day = 24                   ; runs a day, all goals; past it they wait for the next day
+    \\
     \\[voice]                             ; voice notes in Telegram (README: Voice notes)
     \\; provider = groq                    ; openai, or a [provider NAME] with api = openai (Groq, a local whisper.cpp)
     \\; model = whisper-large-v3-turbo
@@ -2682,6 +2692,17 @@ test "workflow_settings_read" {
     try t.expectEqual(7, c.workflows.agent_steps_per_day);
     try t.expectError(error.BadConfig, parse(a, "[workflows]\ninstances = 0\n"));
     try t.expectEqualDeep(d.workflows, (try parse(a, defaults_ini)).workflows);
+}
+
+test "goal_settings_read" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const d = try parse(a, "");
+    try t.expectEqual(24, d.goals.runs_per_day);
+    try t.expectEqual(3, (try parse(a, "[goals]\nruns_per_day = 3\n")).goals.runs_per_day);
+    try t.expectEqualDeep(d.goals, (try parse(a, defaults_ini)).goals);
+    try t.expect(std.mem.indexOf(u8, defaults_ini, "\n[goals]") != null);
 }
 
 test "voice_settings_read_and_checked" {

@@ -263,3 +263,20 @@ placeholder.
 
 Not handled: CAPTCHAs, codes sent by SMS or e-mail (the agent asks you),
 cards and payments.
+
+## Goals
+
+`goal` is the agent's tool for what you want reached over days
+([Goals](self-change.md#goals)): `list` and `show NAME`; in a goal's own
+run (or a run you started) `note NAME TEXT`, what it did and what comes
+next, and `done NAME LINE` when it is reached; `add` with the whole
+`goals.ini` section, asked every time; `rm NAME` and `pause NAME`,
+asked. A note is at most 2000 bytes and a goal keeps 16 KB of them. It
+is offered in conversations only you read and in a goal's own runs,
+never to helpers.
+
+```
+goal {"action": "add", "text": "[zig-018]\ngoal = Keep me current on Zig 0.18.\nevery = 1d\ntools = search, fetch"}
+goal {"action": "note", "name": "zig-018", "text": "Read the 0.18 milestone. Next: the std.Io changes."}
+goal {"action": "done", "name": "zig-018", "text": "0.18 is out and the code builds on it."}
+```

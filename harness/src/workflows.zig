@@ -549,7 +549,7 @@ pub const subjects = [_][]const u8{ "house", "travel", "errands", "mail", "work"
 /// The built-in tools a `tool` step may call.
 const step_tools = [_][]const u8{ "shell", "read_file", "write_file", "edit_file", "fetch", "browse", "search", "recall", "remember", "skill", "snapshot" };
 /// Setup calls: never a step.
-const setup_tools = [_][]const u8{ "agent_save", "trigger", "workflow", "app_save", "env_save" };
+const setup_tools = [_][]const u8{ "agent_save", "trigger", "workflow", "app_save", "env_save", "goal" };
 
 /// Why `name` can't be a tool step's tool; null: it can.
 fn toolProblem(a: Allocator, name: []const u8) !?[]const u8 {

@@ -448,7 +448,7 @@ pub fn report(a: Allocator, env: Env, version: []const u8, doctor_text: []const 
         .{ "triggers.ini", p.triggers },     .{ "tasks.ini", p.tasks },           .{ "briefs.ini", p.briefs },
         .{ "folders.ini", p.folders },       .{ "environments.ini", p.environments }, .{ "logins.ini", p.logins },
         .{ "home.ini", try std.fs.path.join(a, &.{ env.home, "home.ini" }) }, .{ "car.ini", try std.fs.path.join(a, &.{ env.home, "car.ini" }) },
-        .{ "standing.ini", p.standing },
+        .{ "standing.ini", p.standing },                                   .{ "goals.ini", p.goals },
     };
     for (files) |f| {
         const t0 = read(env, a, f[1]);

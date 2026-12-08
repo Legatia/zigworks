@@ -13,6 +13,7 @@ check|rm NAME`, `/quiet [on|off|HH:MM-HH:MM]`, `/say here TEXT`, `/dryrun on|off
 `/agents`, `/reach [NAME]`, `/connect NAME`, `/agent [NAME]`, `/agent show|rm NAME`, `/ask NAME text`,
 `/changes`, `/change N`, `/change undo N` (what the agent changed about its own setup: [Self-change](self-change.md)),
 `/standing` (what it may change without asking, from `standing.ini`, and today's counts),
+`/goals`, `/goal NAME`, `/goal add|rm|pause|resume|run` (what you want reached over days: [Goals](self-change.md#goals)),
 `/triggers`, `/trigger NAME`, `/trigger add|rm|pause|resume|run|test`,
 `/apps`, `/app approve|rm|versions NAME`, `/app fork NAME NEW`, `/app revert NAME N`, `/workflows`, `/workflow NAME|NAME#N`,
 `/workflow start|stop|resume|rm`, `/members`, `/member add|rm NAME`,
@@ -24,7 +25,7 @@ everything. Household members have `/help`, `/list`
 and `/join CODE`; any other command of theirs is answered with a no.
 
 CLI: `init [--butler] [--provider NAME]`, `config set|get`, `secret add|rm|list`, `login add|list|rm`, `pair`, `run`, `chat`, `acp`, `brief [NAME]`,
-`task run NAME`, `trigger list|test|run|add`, `workflow list|check|start|stop`,
+`task run NAME`, `trigger list|test|run|add`, `goal list|run`, `workflow list|check|start|stop`,
 `memory [list|forget ID]`, `people list|show`,
 `snapshot list|take|changes|restore`, `undo RUN`, `env list|check|rm|key`,
 `agent list|show|rm`, `changes`, `mcp list|login|logout|add|import`, `connect [NAME]`, `disconnect NAME`, `log verify|tail|runs|session|search`, `receipt N|verify|key`, `case N record|verify`, `inbox [--json]`,
