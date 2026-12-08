@@ -96,7 +96,7 @@ Each file names the sections it holds.
 
 - [Overview](docs/overview.md): what harness does, the diagram, and what
   is tested.
-- [Setup](docs/setup.md): Quick start; Coming from Hermes; Build.
+- [Setup](docs/setup.md): Quick start; Coming from Hermes; Setup files; Build.
 - [Models](docs/models.md): Models and providers; Private conversations;
   Settings of before: `[route]`.
 - [The data folder](docs/data-folder.md): The data folder; How the
@@ -109,7 +109,7 @@ Each file names the sections it holds.
   Quiet hours.
 - [Agents](docs/agents.md): Persona; Agent definitions.
 - [Self-change](docs/self-change.md): The record of changes; Standing
-  permissions; Goals.
+  permissions; Goals; Tools the agent writes.
 - [Helpers](docs/helpers.md): Helpers; Jobs; Workers; Races; An agent in
   an Epeaky den; Helpers main manages, and the Work topic.
 - [Your editor](docs/acp.md): `harness acp`, harness as an agent of Zed

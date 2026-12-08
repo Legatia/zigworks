@@ -58,6 +58,10 @@ Every tool call is decided in one place, in this order:
      `start` and `workflow` `stop` ask. A goal's `list`, `show`, `note` and
      `done` are allowed (a note written after text you did not type is
      kept and marked: [Goals](self-change.md#goals)).
+   - `tool_save` (a tool the agent wrote) is asked every time, after its
+     check passed in a sandbox; a call of such a tool (`own NAME`) is
+     allowed where it runs in its sandbox, and asked every time where no
+     sandbox can run ([Self-change](self-change.md#tools-the-agent-writes)).
      Once a run has read outside text or any text you did not type,
      `remember`, `people note`, household changes, a case's `start` and
      `note`, and a job's `tell` and `answer` ask too, with no Allow 24 h
@@ -335,12 +339,14 @@ model or the log sees it. A tool call gets at most what is left of the
 turn's time.
 
 Money tools ([Money](mcp-and-connectors.md#money)), `agent_save` (Agent definitions), the `trigger`
-tool's `add` (Triggers), the `goal` tool's `add` ([Goals](self-change.md#goals)) and the `workflow` tool's `save` (Workflows) are
+tool's `add` (Triggers), the `goal` tool's `add` ([Goals](self-change.md#goals)), the `workflow` tool's `save` (Workflows) and
+`tool_save` (a tool the agent wrote) are
 the exception: asked every time, with no Allow 24 h and no Always.
 One thing lifts that, and only if you wrote it: a `standing.ini` whose
-`[triggers]` section covers a `trigger add`, or whose `[goals]` section
-covers a `goal add`, lets it run without a question, in a run of `main`
-that has read only your own words
+`[triggers]` section covers a `trigger add`, whose `[goals]` section
+covers a `goal add`, or whose `[tools]` section covers a `tool_save`
+(its check passed already), lets it run without a question, in a run of
+`main` that has read only your own words
 ([Standing permissions](self-change.md#standing-permissions)). A `deny`
 line still refuses it, and `agent_save`, `app_save`, `env_save`, a
 workflow's save and money are never covered. The same file's `[skills]`

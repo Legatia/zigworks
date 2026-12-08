@@ -9,10 +9,11 @@ What holds:
 
 - Every call passes the gate, decided by who started the run.
 - Money and setup calls (`agent_save`, `env_save`, `app_save`, `trigger`
-  `add`, `goal` `add`, `workflow` `save`) are asked every time while
+  `add`, `goal` `add`, `workflow` `save`, `tool_save`) are asked every time while
   you're there, with no "Allow 24 h" and no "Always". (A `standing.ini`
-  you wrote can let a `trigger add` or a `goal add` through unasked,
-  never after outside text or other text you did not type:
+  you wrote can let a `trigger add`, a `goal add` or a `tool_save` whose
+  check passed through unasked, never after outside text or other text
+  you did not type:
   [Standing permissions](self-change.md#standing-permissions).)
 - A goal's notes ([Goals](self-change.md#goals)) outlast the run that
   wrote them. One written after outside text or other text you did not

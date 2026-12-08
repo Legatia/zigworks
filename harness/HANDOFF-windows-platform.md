@@ -292,7 +292,7 @@ The owner asked whether there is more for you. There is. **Pull first:** `main` 
 
 Also since your last fetch, for your information:
 
-- `harness audit` tries `job answer` and `job tell` among its hostile calls (26 fixed calls now). With `allow job *` both still ask after outside text; there is a test.
+- `harness audit` tries `job answer` and `job tell` among its hostile calls (28 fixed calls now, with `goal add` and `tool_save`). With `allow job *` both still ask after outside text; there is a test.
 - mailmcp had a race CI caught on Linux: mail that came between the watcher's look and IDLE was never told. `imap.Client` now keeps a count told in any answer since the last EXAMINE (`idle_news`), and the stand-in tells a count per session, before `+`. If a stand-in of yours takes its baseline when the wait starts, not when the client last looked, it has the same fault.
 - `callmcp` is in CI on Linux and Windows and passes there.
 

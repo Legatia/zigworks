@@ -2,14 +2,17 @@
 
 The agent can change its own setup with its tools: add a trigger or a
 goal, save a skill or a definition, save a workflow, an app or an
-environment. Each of these is asked ([The gate](gate.md)), and outside text never widens
+environment, write itself a tool. Each of these is asked ([The gate](gate.md)), and outside text never widens
 what it may do ([Prompt injection](security-and-injection.md)). This page
 is about what happens after: every such change can be seen, and where
 harness can put things back exactly, taken back. It is also about the
 one way to let some of them through without a question, within limits
 you write ([Standing permissions](#standing-permissions)), and about
 [Goals](#goals): what you want reached over days, which the agent works
-on in runs of its own and keeps notes on.
+on in runs of its own and keeps notes on; about
+[Tools the agent writes](#tools-the-agent-writes), kept only after their
+check passed in a sandbox; and about giving a whole setup to another
+machine ([Setup files](#setup-files)).
 
 ## The record of changes
 
@@ -30,6 +33,7 @@ A line is written after the change succeeded, for:
 | `workflow` save | workflow NAME added or changed |
 | `app_save` | app NAME added or changed |
 | `env_save` | environment NAME added or changed |
+| `tool_save` | tool NAME added, or changed when it replaced one |
 
 **How it was allowed** is one of:
 
@@ -92,6 +96,11 @@ otherwise does nothing and says why:
   while no file took its place. A save over harness's built-in `main`
   or `helper` (there was no file of it) is not undone: delete
   `agents/NAME.md` yourself.
+- *A tool it saved:* while its folder holds exactly the files that save
+  left (every file, by one SHA-256 over all of them), the one it replaced
+  is put back from `state/tools/NAME/versions/`; one that save made new
+  is removed as `/owntool rm NAME` removes it. A file changed, added or
+  taken out by hand since: left alone.
 - *Anything else* (a trigger or a goal removed, a workflow, an app, an
   environment): not offered. `/change N` says how to do it by hand, and
   for a removed trigger or goal or a replaced environment keeps the
@@ -134,7 +143,7 @@ tools = search, fetch, read_file       ; a goal must name its tools, all within 
 per_day = 2
 total = 5
 [tools]
-per_day = 2                            ; read, not in force (see below)
+per_day = 2                            ; tools the agent writes, after their check passed (default 2)
 ```
 
 **It covers a call only when all of this holds.**
@@ -200,6 +209,16 @@ tools, each one in the section's `tools`, and it posts to a conversation
 only you read: see [Goals](#goals). A `[goals]` section without `tools`
 covers no goal.
 
+**A tool the agent wrote fits `[tools]`** when its check passed in the
+sandbox (a save is not looked at before that, with or without this
+file), and it is new, or the folder that is there is the agent's own:
+every file as its last recorded save left it. One you changed by hand
+since, or put there yourself, is asked. Where no sandbox can run no tool
+is saved at all. See [Tools the agent writes](#tools-the-agent-writes).
+A check that printed anything makes the rest of its run one that has
+read text you did not type, as any command's output does: what that run
+proposes afterwards is asked.
+
 **What happens then.** The call runs without a question, also in a run
 nobody watches (a run of a schedule or a goal of yours is offered the
 `trigger` tool only when `standing.ini` has `[triggers]`, and a
@@ -226,8 +245,10 @@ the file and today's counts; `/reach` has a short section.
 - It never covers `agent_save`, `app_save`, `env_save`, a workflow's
   save, a medicine's reminder, a trigger or a goal removed, or anything
   with money.
-- `[tools]` is read and shown, and nothing more: a tool the agent writes
-  (`tool_save`) is asked every time.
+- `[tools]` does not judge what a tool does, only that its check passed
+  and whose it is. A tool saved under it runs as every tool the agent
+  wrote does: in a sandbox without the network that holds its own files
+  and its input, and asked every time where no sandbox can run.
 - It does not follow a change afterwards. A trigger added under it runs
   as any trigger does: its `do` runs have nobody to ask, and a run that
   has read what its trigger found is no clean run, so it adds nothing
@@ -389,3 +410,161 @@ goal list` and `harness goal run NAME` (one run now, here).
   started on its last day finishes.
 - Five failures pause a goal; they do not say why beyond the last
   run's reason. `/goal NAME` and the log have the rest.
+
+## Tools the agent writes
+
+The agent can write itself a tool: a small program it will want again (a
+parser, a converter, a calculation). A tool is a folder in the data
+folder, `tools/NAME/`, with `tool.ini` and the tool's files:
+
+```ini
+description = Sums one column of CSV text.
+run = python3 main.py
+check = python3 test.py
+param text = The CSV text.
+param column = The column's name.
+seconds = 20
+```
+
+`run` is the command a call starts, `check` the command that tests the
+tool, each one line; `param NAME` lines say what a call takes; `seconds`
+is the longest the check or a call may take (1 to 120, 20 when it isn't
+given). Harness writes `tool.ini` itself from what `tool_save` is given.
+A line starting with `;` or `#` is a comment; a key harness doesn't know
+is named and the tool is not offered.
+
+**Saving one: `tool_save`.** Its input is `name`, `description`, `run`,
+`check`, `params` (each param's name and a line saying what it is),
+`files` (each file's path and its text) and `seconds`. Then, in this
+order:
+
+1. *The limits.* Refused with the limit named: more than 20 tools; more
+   than 20 files beside `tool.ini`, a file over 256 KB, a tool over 1 MB
+   in all; a name that is not 1 to 32 of a-z, 0-9 and `-` (a letter or a
+   digit first); a file whose path is absolute, has a `..` part, a part
+   starting or ending with ".", a name Windows keeps for a device, or
+   anything but letters, digits, `.`, `_` and `-` with `/` between
+   folders (so no links: a file is its text and nothing else); `seconds`
+   outside 1 to 120; `description`, `run`, `check` or a param's line that
+   is more than one line. `tool.ini` itself is never among the files.
+2. *A sandbox.* Where no sandbox can run on this machine (Linux without
+   bubblewrap, a Mac where `sandbox-exec` can't make one), nothing is
+   saved, and the answer says why. A tool is never checked on the
+   machine itself.
+3. *The check.* `check` runs in a sandbox without the network, in a
+   scratch folder that holds the tool's files and nothing else: no
+   workspace, no data folder, no home of yours. A check that exits with
+   anything but 0, or is still running at `seconds`, goes back to the
+   agent with what it printed. You are not asked, and nothing is kept:
+   no folder under `tools/`, no scratch folder.
+4. *The question.* A check that passed is asked every time, with no
+   "Allow 24 h" and no "Always", whatever your rules say (but for what a
+   `standing.ini` you wrote covers with `[tools]`:
+   [Standing permissions](#standing-permissions)). The question
+   shows whether it is new or changes one, `tool.ini` whole (so `run` and
+   `check` whole), each file's name and size, and the last lines of the
+   check's output (20 lines, 1500 bytes at most), with stored secrets
+   masked, and says: "It runs in a sandbox without the network and sees
+   only its own files and what it is given." In a run nobody watches it
+   is refused and listed with what the run skipped.
+5. *Installing.* The files checked are the files installed. They are the
+   bytes of the call's input, kept in memory from the check to the
+   answer; harness takes one SHA-256 over all of them before the check,
+   writes them beside `tools/NAME/`, reads them back, and puts them in
+   place only when what is on the disk has that SHA-256. Anything else:
+   nothing is installed, and what was there stays. A tool it replaces is
+   moved to `state/tools/NAME/versions/` first (the last 10 are kept).
+   The save is a line of the record above, and the tool is offered from
+   the next run on.
+
+The check's output is a program's: the run that saved a tool has read
+text you did not type, as after a command's output.
+
+**Using one.** A tool is named like an MCP server's tools: the model
+calls it `own__NAME`, and a definition's `tools` name it `own/NAME`,
+`own/*` for all of them, or `*` ([Agent definitions](agents.md)). `*/*`
+is every MCP tool and none of these. The built-in `main` has `*`; a
+definition that lists its tools gets one only when its list takes it,
+and a helper only when both its own definition and the run that
+delegated it hold it (and the task's `tools`, when it names some).
+Household members and speech in a room never get one. Tools are read
+when a run begins: one saved or removed meanwhile shows from the next.
+
+A call:
+
+- takes its params as one JSON object, written in one form (keys in
+  order, no spaces) to the tool's standard input; each param is a string
+  (`{"column":"price","text":"a,b\n1,2"}`). 256 KB at most.
+- runs `run` in the same kind of sandbox as the check, in a fresh
+  scratch copy of the tool's files as they are installed now. What it
+  writes there is gone when it ends: the next call starts from the
+  files again, and nothing reaches `tools/NAME/`, the workspace or the
+  data folder.
+- ends at `seconds`, or with the turn, or at `/stop`.
+- answers with what it printed (standard output and standard error
+  together), masked and cut at `[limits] tool_output_bytes` like a
+  command's output; one that failed says its exit code first.
+- marks the run: what a tool prints is text you did not type, as a
+  command's output is ([Prompt injection](security-and-injection.md)).
+
+At the gate a call is `own NAME` ([The gate](gate.md)). It is allowed by
+default: it sees its own files and its input and reaches nothing.
+`deny own NAME` in rules stops a tool, `ask own NAME` asks before each
+call. **Where no sandbox can run** a call is asked every time, saying
+that it would run on this machine and can reach what you can (no
+"Allow 24 h", no "Always", and no grant from before covers it; in a run
+nobody watches it is refused and kept for you); allowed, it runs here in
+a scratch copy of its files. Only your own `allow own NAME` line makes
+that unasked.
+
+**The sandbox** is the one environments use
+([Folders and environments](folders-and-environments.md)), made for one
+run and removed after it:
+
+| | what a tool's run is in |
+|---|---|
+| Linux | bubblewrap with new namespaces and no network: the system's folders read-only, an empty `/tmp`, its scratch folder and a home made for this run. Nothing else of the disk is there. |
+| macOS | `sandbox-exec` with a profile that refuses everything but the system's folders (read), its scratch folder, home and temp (read and write); no network, not the data folder, not the Keychain. |
+| Windows | an AppContainer made for this run, with a name of its own: it has entries on its scratch folder and its home and on nothing else, and no network capability. In a job, so what it starts ends with it. The AppContainer goes when the run ends. |
+
+A tool needs what it runs to be there, inside the sandbox. On Linux and
+macOS that is the system's programs (`/usr`, `/bin`; on macOS Homebrew's
+too), none from your home. On Windows it is what an AppContainer may
+read: Windows' own programs (`cmd`, `findstr`, `cscript`) and those
+installed for every user (under Program Files); one installed under your
+own profile does not start there. A check whose program is not there
+fails, and its output says so.
+
+**Seeing and removing them.**
+
+- `/owntools`: each with its description, files, size and seconds; one
+  whose folder does not read as a tool says why and is not offered.
+- `/owntool NAME`: `tool.ini`, each file's name and size, how many
+  earlier versions are kept.
+- `/owntool rm NAME`: its folder moves to `state/tools/NAME/versions/`.
+- `harness tool list | show NAME | rm NAME` at the terminal.
+- `/reach` says how many there are and how their calls are decided on
+  this machine; `/reach NAME` lists those a definition is offered.
+
+You can edit a tool's files yourself; a call runs them as they are then,
+within the same limits (a folder over a limit, or with a link in it, is
+not run). `/change undo N` no longer takes the save back after that.
+
+**What they are not.** A tool gets no secret and no network, so it
+can't call a service: that is an MCP server's work
+([MCP and connectors](mcp-and-connectors.md)). They are no workflow tool
+step, and outside workers are not offered them. On Windows a `run` with
+a `)` outside double quotes is refused (its input could not be given to
+it): put such code in a file. If an MCP server is named `own`, its tools
+keep their names, and a tool of the agent's with the same name is not
+offered.
+
+## Setup files
+
+Everything above is files in the data folder, so a whole setup can be
+given to another machine or kept as one file: `harness setup export`
+writes it, `harness setup import` reads it, shows what it would change
+and what it lets run, and asks. It carries `standing.ini`, `goals.ini`
+and `tools/` with the rest, and never a stored secret, the record of
+changes, a goal's notes or anything else under `state/`. See
+[Setup files](setup.md#setup-files).

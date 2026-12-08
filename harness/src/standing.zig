@@ -69,8 +69,9 @@ pub const Goals = struct {
     total: u32 = 5,
 };
 
-/// `[tools]`: read, and not in force yet (a tool the agent writes is
-/// always asked).
+/// `[tools]`: a tool the agent wrote (`tool_save`), saved without a
+/// question once its check passed in the sandbox: a new one, or its own
+/// saved again.
 pub const Tools = struct { per_day: u32 = 2 };
 
 pub const Standing = struct {
@@ -325,7 +326,7 @@ pub fn fitsGoal(a: Allocator, s: Goals, g: GoalFacts) !?[]const u8 {
 /// How much of a section is used: today's changes under it, and the
 /// agent's own alive.
 pub const Used = struct { today: usize = 0, alive: usize = 0 };
-pub const Counts = struct { triggers: Used = .{}, skills: Used = .{}, goals: Used = .{} };
+pub const Counts = struct { triggers: Used = .{}, skills: Used = .{}, goals: Used = .{}, tools: Used = .{} };
 
 /// `/standing`: harness's reading of the file and today's counts.
 pub fn reading(a: Allocator, s: Standing, n: Counts) ![]const u8 {
@@ -355,7 +356,7 @@ pub fn reading(a: Allocator, s: Standing, n: Counts) ![]const u8 {
         else
             try o.print(a, "Goals: one of main that names its tools among {s}; {d} of {d} today, {d} of {d} there at once.\n", .{ try std.mem.join(a, ", ", g.tools), n.goals.today, g.per_day, n.goals.alive, g.total });
     }
-    if (s.tools != null) try o.appendSlice(a, "Tools: read, not in force: a tool the agent writes is asked every time.\n");
+    if (s.tools) |tl| try o.print(a, "Tools the agent writes: a new one, or its own saved again, once its check passed in the sandbox; {d} of {d} today.\n", .{ n.tools.today, tl.per_day });
     try o.appendSlice(a, "Anything else, and any run that has read a page, a file or other text you did not type, is asked as ever. /changes lists what was changed; /change undo N takes one back.");
     return o.items;
 }
@@ -368,7 +369,7 @@ pub fn reachLines(a: Allocator, s: Standing) ![]const u8 {
     if (s.triggers) |tg| try o.print(a, "  triggers: up to {d} a day, {d} at once, added without a question\n", .{ tg.per_day, tg.total });
     if (s.skills) |k| try o.print(a, "  skills: up to {d} a day, saved without a question\n", .{k.per_day});
     if (s.goals) |g| try o.print(a, "  goals: up to {d} a day, {d} at once, added without a question\n", .{ g.per_day, g.total });
-    if (s.tools != null) try o.appendSlice(a, "  tools: read, not in force\n");
+    if (s.tools) |tl| try o.print(a, "  tools the agent writes: up to {d} a day, saved without a question once their check passed\n", .{tl.per_day});
     return o.items;
 }
 
@@ -567,12 +568,12 @@ test "standing_reading_says_what_is_given_and_what_is_used" {
     const a = arena.allocator();
     try t.expect(std.mem.startsWith(u8, try reading(a, .{}, .{}), "No standing permissions: every change the agent makes to its own setup is asked."));
     try t.expectEqualStrings("", try reachLines(a, .{}));
-    const text = try reading(a, try parsed(a, example), .{ .triggers = .{ .today = 1, .alive = 4 }, .skills = .{ .today = 2 }, .goals = .{ .today = 0, .alive = 1 } });
+    const text = try reading(a, try parsed(a, example), .{ .triggers = .{ .today = 1, .alive = 4 }, .skills = .{ .today = 2 }, .goals = .{ .today = 0, .alive = 1 }, .tools = .{ .today = 1 } });
     for ([_][]const u8{
         "Triggers: schedule, feed, page, search; a line said (say); a run (do) of main that names its tools among search, fetch, read_file; never more often than every 1 h; 1 of 3 today, 4 of 10 there at once.\n",
         "Skills: a new one, or its own saved again; 2 of 3 today.\n",
         "Goals: one of main that names its tools among search, fetch, read_file; 0 of 2 today, 1 of 5 there at once.\n",
-        "Tools: read, not in force: a tool the agent writes is asked every time.\n",
+        "Tools the agent writes: a new one, or its own saved again, once its check passed in the sandbox; 1 of 2 today.\n",
         "/change undo N takes one back.",
     }) |needle| if (std.mem.indexOf(u8, text, needle) == null) {
         std.debug.print("no {s} in:\n{s}\n", .{ needle, text });

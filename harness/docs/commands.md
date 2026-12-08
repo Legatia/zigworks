@@ -14,6 +14,7 @@ check|rm NAME`, `/quiet [on|off|HH:MM-HH:MM]`, `/say here TEXT`, `/dryrun on|off
 `/changes`, `/change N`, `/change undo N` (what the agent changed about its own setup: [Self-change](self-change.md)),
 `/standing` (what it may change without asking, from `standing.ini`, and today's counts),
 `/goals`, `/goal NAME`, `/goal add|rm|pause|resume|run` (what you want reached over days: [Goals](self-change.md#goals)),
+`/owntools`, `/owntool NAME`, `/owntool rm NAME` (the tools the agent wrote),
 `/triggers`, `/trigger NAME`, `/trigger add|rm|pause|resume|run|test`,
 `/apps`, `/app approve|rm|versions NAME`, `/app fork NAME NEW`, `/app revert NAME N`, `/workflows`, `/workflow NAME|NAME#N`,
 `/workflow start|stop|resume|rm`, `/members`, `/member add|rm NAME`,
@@ -28,8 +29,8 @@ CLI: `init [--butler] [--provider NAME]`, `config set|get`, `secret add|rm|list`
 `task run NAME`, `trigger list|test|run|add`, `goal list|run`, `workflow list|check|start|stop`,
 `memory [list|forget ID]`, `people list|show`,
 `snapshot list|take|changes|restore`, `undo RUN`, `env list|check|rm|key`,
-`agent list|show|rm`, `changes`, `mcp list|login|logout|add|import`, `connect [NAME]`, `disconnect NAME`, `log verify|tail|runs|session|search`, `receipt N|verify|key`, `case N record|verify`, `inbox [--json]`,
-`app list|approve|rm|fork|versions|revert`, `import hermes`, `skill add|list|show|update|rm`, `avatar check NAME`,
+`agent list|show|rm`, `changes`, `tool list|show|rm`, `mcp list|login|logout|add|import`, `connect [NAME]`, `disconnect NAME`, `log verify|tail|runs|session|search`, `receipt N|verify|key`, `case N record|verify`, `inbox [--json]`,
+`app list|approve|rm|fork|versions|revert`, `import hermes`, `setup export|import`, `skill add|list|show|update|rm`, `avatar check NAME`,
 `stop`, `open`, `autostart on|off`, `health`, `doctor`, `report`, `version`. `--home DIR` may come anywhere on
 the line; arguments a command does not take are refused. `health` exits 0
 only while `harness run` holds the folder and has ticked in the last 90 s;

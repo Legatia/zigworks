@@ -2096,6 +2096,10 @@ pub const rules_example =
     \\# app_save (an app the agent built) and env_save (an environment it
     \\# proposes) are asked every time, whatever the rules; a deny rule stops
     \\# them. Not used yet (its tool comes later): mail asks.
+    \\# tool_save (a tool the agent wrote, after its check passed in a
+    \\# sandbox) is asked every time, whatever the rules; a call of such a
+    \\# tool (own NAME) runs unasked in its sandbox, and is asked every time
+    \\# where no sandbox can run; deny own NAME stops one.
     \\# A line [agent:NAME], [owner], [schedule:NAME], [trigger:NAME],
     \\# [app:NAME] (an approved app's reads and acts) or
     \\# [workflow:NAME] starts rules for those calls only (a workflow's tool

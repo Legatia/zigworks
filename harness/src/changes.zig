@@ -83,13 +83,14 @@ pub const Change = struct {
 
     /// Whether `/change undo N` can take it back when nothing changed
     /// since: a trigger or a goal added, a skill or a definition saved or
-    /// retired.
+    /// retired, a tool saved.
     pub fn undoable(c: Change) bool {
         if (c.undone_at != 0 or c.sha.len == 0) return false;
         return switch (c.kind) {
             .trigger, .goal => c.action == .add,
             .skill => c.action == .add or c.action == .change,
             .agent => c.action == .add or c.action == .change or c.action == .rm,
+            .tool => c.action == .add or c.action == .change,
             else => false,
         };
     }
@@ -276,7 +277,7 @@ pub fn line(a: Allocator, c: Change, utc_offset: i32) ![]const u8 {
 
 /// The list as `/changes` and `harness changes` show it, newest first.
 pub fn listText(a: Allocator, all: []const Change, utc_offset: i32) ![]const u8 {
-    if (all.len == 0) return "Nothing in the record yet. It lists what the agent's own tools change about its setup: triggers, skills, definitions, workflows, apps, environments.";
+    if (all.len == 0) return "Nothing in the record yet. It lists what the agent's own tools change about its setup: triggers, skills, definitions, workflows, apps, environments, goals and the tools it wrote.";
     var out: std.ArrayList(u8) = .empty;
     for (all) |c| try out.print(a, "{s}\n", .{try line(a, c, utc_offset)});
     return out.items;
