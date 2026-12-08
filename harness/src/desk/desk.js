@@ -909,6 +909,7 @@ function showTab(tab, focus) {
   }
   if (focus) tab.focus();
   if (tab.id === "tabConn") loadConnectors();
+  if (tab.id === "tabChanges") loadChanges();
 }
 for (const [i, x] of tabs.entries()) {
   x.addEventListener("click", () => showTab(x));
@@ -1060,6 +1061,83 @@ function renderConnectors() {
 }
 
 $("connFind").addEventListener("input", renderConnectors);
+
+// ---- Changes: what the agent changed about its own setup, and Undo where
+// harness can put it back exactly (what was written stays in the chat's
+// /change N)
+let changes = null;
+
+/** The list again; `outcome` is what the Undo just pressed said. */
+async function loadChanges(outcome) {
+  note("chgNote", outcome ? outcome.said : "", outcome && !outcome.ok);
+  try {
+    changes = await api("changes");
+    if (changes.note) note("chgNote", changes.note, true);
+  } catch (e) {
+    if (!(e instanceof SignedOut)) note("chgNote", e.message, true);
+  }
+  renderChanges();
+}
+
+const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** "8 Dec 14:02", in harness's time. */
+function dayClock(at) {
+  const d = new Date((at + S.offset * 60) * 1000);
+  return d.getUTCDate() + " " + monthNames[d.getUTCMonth()] + " " + clock(at);
+}
+
+/** Undo for change `c`: the first click asks, the second takes it back. */
+function undoButton(c) {
+  const b = el("button", "btn cut-s", "Undo");
+  b.type = "button";
+  let armed = false;
+  b.addEventListener("click", async () => {
+    if (!armed) {
+      armed = true;
+      b.textContent = "Confirm undo";
+      note("chgNote", "Press it again to take this back: " + c.said + ".", false);
+      return;
+    }
+    armed = false;
+    b.disabled = true;
+    let outcome = null;
+    try {
+      const d = await post("change-undo", { n: c.n });
+      outcome = { said: d.said, ok: d.ok };
+    } catch (e) {
+      if (e instanceof SignedOut) return;
+      outcome = { said: e.message, ok: false };
+    }
+    loadChanges(outcome);
+  });
+  // leaving it takes the question back
+  b.addEventListener("blur", () => {
+    if (!armed) return;
+    armed = false;
+    b.textContent = "Undo";
+    note("chgNote", "");
+  });
+  return b;
+}
+
+function renderChanges() {
+  const list = $("chgList");
+  list.textContent = "";
+  if (!changes) return;
+  const all = changes.changes || [];
+  $("chgCount").textContent = all.length === 0 ? "" : all.length >= 100 ? "The newest 100, newest first. harness changes on the computer harness runs on lists them all." : "Newest first.";
+  for (const c of all) {
+    const li = el("li");
+    const head = el("div", "conn-head");
+    head.append(el("span", "chg-what", dayClock(c.at) + "  " + c.said));
+    if (c.undone_at) head.append(el("span", "conn-state", "Taken back " + dayClock(c.undone_at)));
+    else if (c.undo) head.append(undoButton(c));
+    li.append(head);
+    list.append(li);
+  }
+  if (all.length === 0) list.append(el("li", "empty", "Nothing yet: the agent has not changed its own setup."));
+}
 
 /** One change of the System tab; what harness says of it goes under its part. */
 async function setSystem(change, outcome) {
@@ -1336,6 +1414,7 @@ function openSettings() {
   renderSettings();
   if (!$("settings").open) $("settings").showModal();
   if ($("tabConn").getAttribute("aria-selected") === "true") loadConnectors();
+  if ($("tabChanges").getAttribute("aria-selected") === "true") loadChanges();
   // a folder put in avatars/ since the page loaded is among the choices
   loadState();
 }

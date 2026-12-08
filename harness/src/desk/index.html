@@ -118,6 +118,7 @@
       <button type="button" role="tab" id="tabWho" aria-controls="paneWho" aria-selected="false" tabindex="-1">Personality</button>
       <button type="button" role="tab" id="tabVoice" aria-controls="paneVoice" aria-selected="false" tabindex="-1">Voice</button>
       <button type="button" role="tab" id="tabConn" aria-controls="paneConn" aria-selected="false" tabindex="-1">Connectors</button>
+      <button type="button" role="tab" id="tabChanges" aria-controls="paneChanges" aria-selected="false" tabindex="-1">Changes</button>
       <button type="button" role="tab" id="tabSystem" aria-controls="paneSystem" aria-selected="false" tabindex="-1">System</button>
     </div>
 
@@ -325,6 +326,28 @@
       <input type="search" id="connFind" class="conn-find" placeholder="Find a connector" maxlength="40" autocomplete="off" spellcheck="false">
       <p class="outcome bad" id="connNote" role="status" hidden></p>
       <ul class="conn-list" id="connList"></ul>
+    </fieldset>
+    </section>
+
+    <section class="pane" role="tabpanel" id="paneChanges" aria-labelledby="tabChanges" hidden>
+    <fieldset>
+      <legend>
+        Changes
+        <span class="info">
+          <button type="button" aria-expanded="false" aria-controls="chgInfo" aria-label="About changes">i</button>
+          <span class="bubble" id="chgInfo" hidden>
+            <ul>
+              <li>What the agent changed about its own setup with its tools: triggers, skills, definitions, workflows, apps, environments. What you change yourself is not listed.</li>
+              <li>Each line says how it was allowed. No line is ever taken out: an undo is a line of its own.</li>
+              <li>Undo is there where harness can put things back exactly: a trigger the agent added, a skill or a definition it saved. One you changed by hand since is left as it is, and harness says so.</li>
+              <li><span class="mono">/change N</span> in the chat shows what was written, and how to take back the others by hand.</li>
+            </ul>
+          </span>
+        </span>
+      </legend>
+      <p class="fact" id="chgCount"></p>
+      <p class="outcome" id="chgNote" role="status" hidden></p>
+      <ul class="conn-list" id="chgList"></ul>
     </fieldset>
     </section>
 

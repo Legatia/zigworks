@@ -41,6 +41,7 @@ const topics_mod = @import("topics.zig");
 const progress = @import("progress.zig");
 const hide_mod = @import("hide.zig");
 const askshow = @import("askshow.zig");
+const changes_mod = @import("changes.zig");
 const Io = std.Io;
 
 /// What came of asking the owner. `once`, `day`, `always`, `deny`: an
@@ -877,6 +878,9 @@ pub const Run = struct {
     /// Where a replaced skill's file is kept (`state/skills/`, as
     /// definitions keep theirs); "": not kept.
     skills_state: []const u8 = "",
+    /// The state folder, where a change this run's tools make to the setup
+    /// is recorded (changes.zig); "": not recorded.
+    changes_dir: []const u8 = "",
     /// When the running turn must end; helpers get what is left of it.
     deadline_s: i64 = 0,
     /// Tools of the MCP servers that are running.
@@ -1770,6 +1774,9 @@ pub const Desk = struct {
     /// Appends the section under its mark and applies it; null, or why not.
     add: *const fn (ctx: *anyopaque, a: std.mem.Allocator, section: []const u8, saved: Saved) ?[]const u8,
     remove: *const fn (ctx: *anyopaque, a: std.mem.Allocator, name: []const u8, by: []const u8) ?[]const u8,
+    /// A trigger's lines in triggers.ini, its mark with them ("": none):
+    /// what the record of changes keeps of one the agent removes.
+    section: *const fn (ctx: *anyopaque, a: std.mem.Allocator, name: []const u8) []const u8,
     list: *const fn (ctx: *anyopaque, a: std.mem.Allocator) []const u8,
     /// Polls a trigger (by name, or a section's text) now, its reads
     /// decided by `r`'s gate (asked like any fetch), and keeps nothing.
@@ -3343,14 +3350,25 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
             const desc = jv.str(jv.get(v, "description")) orelse "";
             const body = jv.str(jv.get(v, "body")) orelse "";
             // the file it replaces is kept, the last 10 (as definitions keep theirs)
-            if (r.skills_state.len > 0 and skills.validName(arg)) {
-                const old_path = try std.fs.path.join(a, &.{ r.skills_dir, arg, "SKILL.md" });
-                if (Io.Dir.cwd().readFileAlloc(r.io, old_path, a, .limited(skills.max_description + skills.max_body + 256))) |old| {
-                    agents.keepVersionIn(r.io, r.gpa, try std.fs.path.join(a, &.{ r.skills_state, arg, "versions" }), old) catch |e|
-                        break :blk tools.Output{ .text = try std.fmt.allocPrint(a, "not saved: the skill it replaces could not be kept ({s})", .{@errorName(e)}), .is_error = true };
+            const file_path = try std.fs.path.join(a, &.{ r.skills_dir, arg, "SKILL.md" });
+            var replaces = false;
+            var was: []const u8 = "";
+            if (skills.validName(arg)) {
+                if (Io.Dir.cwd().readFileAlloc(r.io, file_path, a, .limited(skills.max_description + skills.max_body + 256))) |old| {
+                    replaces = true;
+                    if (r.skills_state.len > 0) {
+                        agents.keepVersionIn(r.io, r.gpa, try std.fs.path.join(a, &.{ r.skills_state, arg, "versions" }), old) catch |e|
+                            break :blk tools.Output{ .text = try std.fmt.allocPrint(a, "not saved: the skill it replaces could not be kept ({s})", .{@errorName(e)}), .is_error = true };
+                        was = try a.dupe(u8, &changes_mod.shaHex(old));
+                    }
                 } else |_| {}
             }
             skills.save(r.io, r.skills_dir, arg, desc, body) catch |e| break :blk tools.Output{ .text = try std.fmt.allocPrint(a, "not saved: {s}", .{@errorName(e)}), .is_error = true };
+            // as it is in the file now; a replaced one that was not kept can't be put back
+            const kept = !replaces or was.len > 0;
+            if (Io.Dir.cwd().readFileAlloc(r.io, file_path, a, .limited(skills.max_description + skills.max_body + 256))) |now|
+                recordChange(r, a, .skill, arg, if (replaces) .change else .add, .{ .item = asked_item, .text = now, .exact = kept, .was = was, .undo = if (kept) "" else try std.fmt.allocPrint(a, "By hand: the file it replaced was not kept; /skill rm {s} removes the skill.", .{arg}) })
+            else |_| {}
             break :blk .{ .text = try std.fmt.allocPrint(a, "saved skill {s}", .{arg}) };
         },
         .fetch, .browse => blk: {
@@ -3704,6 +3722,45 @@ fn gateLine(r: *Run, name: []const u8, decision: []const u8, why: []const u8, ar
         try r.logRun(.gate, r.isPrivate(), .{ .tool = name, .decision = decision, .why = why, .arg = arg });
 }
 
+/// What a change to the setup adds to its line in the record of changes.
+const ChangeMore = struct {
+    /// The inbox item it was allowed in; 0: the gate allowed it unasked.
+    item: u64 = 0,
+    /// What was written, whole (its SHA-256 is kept when `exact`).
+    text: []const u8 = "",
+    /// `/change undo N` can take it back while what was written is as it is.
+    exact: bool = false,
+    /// The SHA-256 (hex) of what it replaced; "": it was new.
+    was: []const u8 = "",
+    /// How to take it back by hand.
+    undo: []const u8 = "",
+};
+
+/// Writes a change this run's tool made to the setup into the record of
+/// self-changes (changes.zig), after it succeeded: who, the run, how it was
+/// allowed, what was written (masked). The change stands whether the line
+/// could be written or not; when not, the log says so.
+fn recordChange(r: *Run, a: std.mem.Allocator, kind: changes_mod.Kind, name: []const u8, action: changes_mod.Action, more: ChangeMore) void {
+    if (r.changes_dir.len == 0) return;
+    const sha = changes_mod.shaHex(more.text);
+    _ = changes_mod.add(r.io, a, r.changes_dir, .{
+        .kind = kind,
+        .name = name,
+        .action = action,
+        .by = std.fmt.allocPrint(a, "agent:{s}", .{r.who.agent}) catch "agent",
+        .run = if (r.rid != 0) std.fmt.allocPrint(a, "{s}/{d}", .{ r.label, r.rid }) catch r.label else r.label,
+        .how = if (more.item != 0) .asked else .allowed,
+        .item = more.item,
+        .text = more.text,
+        .undo = more.undo,
+        .sha = if (more.exact) &sha else "",
+        .was = more.was,
+        .secrets = if (r.masks) |m| m.snapshot(a) catch r.env.secrets else r.env.secrets,
+    }) catch |e| {
+        r.log.write(.config, false, .{ .event = "change not recorded", .name = name, .why = @errorName(e) }) catch {};
+    };
+}
+
 /// `env_save`: a section of environments.ini, checked first, then asked
 /// every time in full (and against the one it replaces); written under its
 /// mark and applied at once.
@@ -3730,6 +3787,16 @@ fn envSave(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output 
             try std.fmt.allocPrint(a, "saved by agent:{s} {s}", .{ r.who.agent, date });
         if (desk.save(desk.ctx, a, checked.name, checked.section, .{ .mark = mark, .by = r.who.by, .agent = r.who.agent, .item = item })) |why|
             break :out .{ .text = try std.fmt.allocPrint(a, "not saved: {s}", .{why}), .is_error = true };
+        // the section it replaced comes with harness's reading of it
+        const replaced = ". It replaces:\n";
+        recordChange(r, a, .env, checked.name, if (checked.replaces) .change else .add, .{
+            .item = item,
+            .text = try std.fmt.allocPrint(a, "; {s}\n{s}", .{ mark, checked.section }),
+            .undo = if (std.mem.indexOf(u8, checked.reading, replaced)) |at|
+                try std.fmt.allocPrint(a, "By hand: put the section it replaced back in environments.ini, then /reload. It replaced:\n{s}", .{checked.reading[at + replaced.len ..]})
+            else
+                try std.fmt.allocPrint(a, "By hand: take [{s}] out of environments.ini, then /reload.", .{checked.name}),
+        });
         break :out .{ .text = try std.fmt.allocPrint(a, "saved environment {s}; it applies now. {s}", .{ checked.name, checked.reading }) };
     };
     try r.logRun(.tool, r.isPrivate(), .{ .tool = "env_save", .arg = util.cut(name, 64), .is_error = out.is_error, .output = out.text, .bytes = out.text.len });
@@ -3774,6 +3841,7 @@ fn appSave(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output 
             desk.drop(desk.ctx, a, st.id);
             break :out .{ .text = try std.fmt.allocPrint(a, "not saved: {s}", .{why}), .is_error = true };
         }
+        recordChange(r, a, .app, name, if (st.version > 1) .change else .add, .{ .item = item, .text = st.detail, .undo = if (st.version > 1) try std.fmt.allocPrint(a, "By hand: /app revert {s} {d} makes the version before it the newest again; /app rm {s} removes the app, its data and its versions.", .{ name, st.version - 1, name }) else try std.fmt.allocPrint(a, "By hand: /app rm {s} removes the app, its data and its versions.", .{name}) });
         const notes = if (st.inline_in.len > 0) try std.fmt.allocPrint(a, " Scripts or on...= handlers written into {s} never run in an app: move them to a .js file.", .{try std.mem.join(a, ", ", st.inline_in)}) else "";
         break :out .{ .text = try std.fmt.allocPrint(a, "saved app {s} as v{d}; it is served now. Write {{app:{s}}} in a message to the owner for its link.{s}", .{ name, st.version, name, notes }) };
     };
@@ -3918,6 +3986,15 @@ fn agentSave(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Outpu
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(text, &digest, .{});
     const hex = std.fmt.bytesToHex(digest, .lower);
+    // over a built-in there is no file to put back
+    const over_builtin = if (old) |o| o.builtin else false;
+    recordChange(r, a, .agent, name, if (old == null) .add else .change, .{
+        .item = item,
+        .text = text,
+        .exact = !over_builtin,
+        .was = if (old) |o| if (o.builtin) "" else try a.dupe(u8, &changes_mod.shaHex(o.text)) else "",
+        .undo = if (over_builtin) try std.fmt.allocPrint(a, "By hand: delete agents/{s}.md, then /reload: harness's own {s} answers again.", .{ name, name }) else "",
+    });
     try r.log.write(.agent, false, .{
         .event = "saved",
         .name = name,
@@ -3976,6 +4053,7 @@ fn agentRetire(r: *Run, a: std.mem.Allocator, set: *agents.Set, name: []const u8
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(o.text, &digest, .{});
     const hex = std.fmt.bytesToHex(digest, .lower);
+    recordChange(r, a, .agent, name, .rm, .{ .item = item, .text = o.text, .exact = true });
     try r.log.write(.agent, false, .{ .event = "retired", .name = name, .by = r.who.by, .agent = r.who.agent, .item = if (item != 0) @as(?u64, item) else null, .sha256 = &hex });
     if (r.helpers) |h| h.saved(h.ctx, a, .{ .name = name, .kind = .retired, .sha = &hex, .who = r.who.agent, .told = quiet and item == 0 });
     const out: tools.Output = .{ .text = try std.fmt.allocPrint(a, "retired agents/{s}.md (kept in its versions)", .{name}) };
@@ -4009,6 +4087,9 @@ fn triggerTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Out
                 try std.fmt.allocPrint(a, "added by agent:{s} {s}", .{ r.who.agent, date });
             if (desk.add(desk.ctx, a, checked.section, .{ .mark = mark, .by = r.who.by, .agent = r.who.agent, .item = item })) |why|
                 break :out .{ .text = try std.fmt.allocPrint(a, "not added: {s}", .{why}), .is_error = true };
+            // as it is in triggers.ini now, its mark with it
+            const written = desk.section(desk.ctx, a, checked.name);
+            recordChange(r, a, .trigger, checked.name, .add, .{ .item = item, .text = written, .exact = written.len > 0 });
             break :out .{ .text = try std.fmt.allocPrint(a, "added trigger {s}; it applies now. {s}", .{ checked.name, checked.reading }) };
         }
         if (eql(u8, action, "test")) {
@@ -4025,9 +4106,12 @@ fn triggerTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Out
         }
         if (eql(u8, action, "rm")) {
             if (name.len == 0) break :out .{ .text = "rm needs the trigger's name", .is_error = true };
-            if (try decideAndAsk(r, a, .trigger, "trigger", try std.fmt.allocPrint(a, "rm {s}", .{name}), "", r.now())) |why|
+            var item: u64 = 0;
+            if (try decideAndAskWith(r, a, .trigger, "trigger", try std.fmt.allocPrint(a, "rm {s}", .{name}), "", r.now(), .{ .item = &item })) |why|
                 break :out .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
+            const section = desk.section(desk.ctx, a, name);
             if (desk.remove(desk.ctx, a, name, r.who.by)) |why| break :out .{ .text = try std.fmt.allocPrint(a, "not removed: {s}", .{why}), .is_error = true };
+            recordChange(r, a, .trigger, name, .rm, .{ .item = item, .text = section, .undo = "By hand: /trigger add with the section above on the next lines puts it back (its state starts anew)." });
             break :out .{ .text = try std.fmt.allocPrint(a, "removed trigger {s}", .{name}) };
         }
         break :out .{ .text = "trigger takes action add, test, list or rm", .is_error = true };
@@ -4073,6 +4157,14 @@ fn workflowTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Ou
                 try std.fmt.allocPrint(a, "saved by agent:{s} {s}", .{ r.who.agent, date });
             if (desk.save(desk.ctx, a, checked.name, checked.section, .{ .mark = mark, .by = r.who.by, .agent = r.who.agent, .item = item })) |why|
                 break :out .{ .text = try std.fmt.allocPrint(a, "not saved: {s}", .{why}), .is_error = true };
+            recordChange(r, a, .workflow, checked.name, if (checked.replaces) .change else .add, .{
+                .item = item,
+                .text = try std.fmt.allocPrint(a, "# {s}\n{s}", .{ mark, checked.section }),
+                .undo = if (checked.replaces)
+                    try std.fmt.allocPrint(a, "By hand: the file it replaced is the newest in state/workflows/{s}/versions/; copy it over workflows/{s}.wf, then /reload.", .{ checked.name, checked.name })
+                else
+                    try std.fmt.allocPrint(a, "By hand: /workflow rm {s} removes it.", .{checked.name}),
+            });
             break :out .{ .text = try std.fmt.allocPrint(a, "saved workflows/{s}.wf; it applies now. {s}", .{ checked.name, checked.reading }) };
         }
         if (eql(u8, action, "list")) {

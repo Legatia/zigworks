@@ -419,6 +419,8 @@ label.block { display: block; margin: 14px 0 6px; }
 .conn-state { font-size: 13px; color: var(--muted); }
 .conn-list li.on .conn-state { color: var(--cyan); }
 .conn-how { margin: 6px 0 0; font-size: 13px; color: var(--soft); overflow-wrap: anywhere; }
+#chgList .conn-head { align-items: center; }
+.chg-what { flex: 1; min-width: 12em; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .facts-list { display: grid; grid-template-columns: max-content 1fr; gap: 8px 18px; margin: 0 0 12px; font-size: 14px; }
 .facts-list dt { color: var(--muted); }
 .facts-list dd { margin: 0; overflow-wrap: anywhere; }

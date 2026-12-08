@@ -108,6 +108,7 @@ Each file names the sections it holds.
 - [Conversations](docs/conversations.md): Conversations; Topics; Inbox;
   Quiet hours.
 - [Agents](docs/agents.md): Persona; Agent definitions.
+- [Self-change](docs/self-change.md): The record of changes.
 - [Helpers](docs/helpers.md): Helpers; Jobs; Workers; Races; An agent in
   an Epeaky den; Helpers main manages, and the Work topic.
 - [Your editor](docs/acp.md): `harness acp`, harness as an agent of Zed

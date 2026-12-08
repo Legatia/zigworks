@@ -15,6 +15,7 @@ const logins = @import("logins.zig");
 const totp = @import("totp.zig");
 const session = @import("session.zig");
 const history_mod = @import("history.zig");
+const changes_mod = @import("changes.zig");
 const remote = @import("remote.zig");
 const folders = @import("folders.zig");
 const inbox_mod = @import("inbox.zig");
@@ -100,6 +101,9 @@ const usage =
     \\  agent list | show NAME | rm NAME
     \\                             the agent definitions (agents/); rm keeps
     \\                             the file in state/agents/NAME/versions/
+    \\  changes                    what the agent changed about its own setup (triggers,
+    \\                             skills, definitions, ...), newest first, read only;
+    \\                             /change undo N in the chat takes one back
     \\  log verify                 check the action log's chain
     \\  log tail [N]               print the last N log lines (default 20)
     \\  log runs [N]               a line per run, the last N (default 20)
@@ -570,6 +574,7 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     if (eql(cmd, "log")) return logCmd(app, rest);
     if (eql(cmd, "app")) return appCmd(app, rest);
     if (eql(cmd, "inbox")) return inboxCmd(app, rest);
+    if (eql(cmd, "changes")) return changesCmd(app);
     if (eql(cmd, "audit")) return auditCmd(app, rest);
     if (eql(cmd, "receipt")) return receiptCmd(app, rest);
     if (eql(cmd, "case")) return caseCmd(app, rest);
@@ -3155,6 +3160,25 @@ fn inboxCmd(app: *App, args: []const []const u8) !Exit {
     return .ok;
 }
 
+/// `harness changes`: the record of self-changes (changes.zig), newest
+/// first, in the owner's time as config.ini says (UTC without it). It only
+/// reads: an undo is the running harness's (`/change undo N`).
+fn changesCmd(app: *App) !Exit {
+    const p = try core_mod.Paths.init(app.arena, app.home);
+    const offset: i32 = blk: {
+        const text = Io.Dir.cwd().readFileAlloc(app.io, p.config, app.arena, .limited(1 << 20)) catch break :blk 0;
+        const cfg = config.parse(app.arena, text) catch break :blk 0;
+        if (cfg.utc_auto) break :blk core_mod.local_reader(app.io, app.arena, util.nowSeconds(app.io)) orelse 0;
+        break :blk cfg.chat.utc_offset;
+    };
+    const all = changes_mod.list(app.io, app.arena, p.state, 0) catch |e| {
+        complain("can't read {s}{c}changes: {s}", .{ p.state, std.fs.path.sep, @errorName(e) });
+        return .failed;
+    };
+    try outPrint(app.io, "{s}\n", .{std.mem.trimEnd(u8, try changes_mod.listText(app.arena, all, offset), "\n")});
+    return .ok;
+}
+
 /// `harness audit`: the gate, as the files in the data folder set it,
 /// tried with calls hostile text would ask for (audit.zig). Exit 0: nothing
 /// open; 1: a tried call would run without asking; 2: a file doesn't read.
@@ -3799,7 +3823,7 @@ fn badArgs(args: []const []const u8) ?[]const u8 {
     const rest = args[1..];
     if (eql(cmd, "init")) return if (initArgs(rest) != null) null else init_usage;
     if (eql(cmd, "autostart")) return if (rest.len == 0 or (rest.len == 1 and (eql(rest[0], "on") or eql(rest[0], "off")))) null else "usage: harness autostart [on|off]";
-    inline for (.{ "help", "--help", "-h", "version", "pair", "run", "chat", "acp", "health", "doctor", "report", "stop", "open" }) |c| {
+    inline for (.{ "help", "--help", "-h", "version", "pair", "run", "chat", "acp", "health", "doctor", "report", "stop", "open", "changes" }) |c| {
         if (eql(cmd, c)) return if (rest.len == 0) null else "usage: harness " ++ c ++ " (it takes no arguments)";
     }
     if (eql(cmd, "brief")) return if (rest.len <= 1) null else "usage: harness brief [NAME]";
@@ -4369,6 +4393,7 @@ test {
     _ = @import("audit.zig");
     _ = @import("route.zig");
     _ = @import("notices.zig");
+    _ = @import("changes.zig");
     _ = @import("hide.zig");
     _ = @import("receipt.zig");
     _ = @import("util.zig");
@@ -4599,6 +4624,27 @@ test "the_terminal_offers_only_the_answers_the_question_has" {
     try std.testing.expectEqualStrings("[o] allow once  [n] deny", keysLine(&buf, &.{ .{ "Allow once", "a3:once" }, .{ "Deny", "a3:deny" } }));
     try std.testing.expectEqualStrings("[o] allow once  [d] allow 24 h  [n] deny", keysLine(&buf, &.{ .{ "Allow once", "a4:once" }, .{ "Allow 24 h", "a4:day" }, .{ "Deny", "a4:deny" } }));
     try std.testing.expectEqualStrings("[o] allow once  [d] allow 24 h  [a] always  [n] deny", keysLine(&buf, &.{ .{ "Allow once", "a5:once" }, .{ "Allow 24 h", "a5:day" }, .{ "Always", "a5:always" }, .{ "Deny", "a5:deny" } }));
+}
+
+test "changes_takes_no_arguments_and_lists_the_record_newest_first" {
+    try std.testing.expect(badArgs(&.{"changes"}) == null);
+    try std.testing.expectEqualStrings("usage: harness changes (it takes no arguments)", badArgs(&.{ "changes", "undo", "1" }).?);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const state = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    _ = try changes_mod.add(std.testing.io, a, state, .{ .kind = .trigger, .name = "btc", .action = .add, .by = "agent:main", .item = 41, .text = "[btc]", .sha = &changes_mod.shaHex("[btc]") });
+    _ = try changes_mod.add(std.testing.io, a, state, .{ .kind = .env, .name = "box", .action = .add, .by = "agent:main", .item = 42 });
+    const shown = try changes_mod.listText(a, try changes_mod.list(std.testing.io, a, state, 0), 0);
+    var lines = std.mem.splitScalar(u8, shown, '\n');
+    const first = lines.next().?;
+    const second = lines.next().?;
+    try std.testing.expect(std.mem.startsWith(u8, first, "2  "));
+    try std.testing.expect(std.mem.endsWith(u8, first, "  main added environment box (you allowed it)."));
+    try std.testing.expect(std.mem.startsWith(u8, second, "1  "));
+    try std.testing.expect(std.mem.endsWith(u8, second, "  main added trigger btc (you allowed it). /change undo 1 takes it back."));
 }
 
 test "snapshot_arguments_are_checked" {

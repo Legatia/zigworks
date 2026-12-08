@@ -7,6 +7,7 @@ const builtin = @import("builtin");
 const config = @import("config.zig");
 const ini_mod = @import("ini.zig");
 const connectors_mod = @import("connectors.zig");
+const changes_mod = @import("changes.zig");
 const rules = @import("rules.zig");
 const gate = @import("gate.zig");
 const log_mod = @import("log.zig");
@@ -6739,6 +6740,7 @@ pub const Core = struct {
             .pool = &c.helper_pool,
             .skills_dir = c.paths.skills,
             .skills_state = c.paths.skills_state,
+            .changes_dir = c.paths.state,
             .mcp = c.mcp_tools,
             .dry_run = c.switches.dry_run.load(.acquire),
             .logins = c.login_list,
@@ -9603,7 +9605,7 @@ pub const Core = struct {
 
     /// The `trigger` tool's way in (see `agent.Desk`).
     fn desk(c: *Core) agent.Desk {
-        return .{ .ctx = c, .check = deskCheck, .add = deskAdd, .remove = deskRemove, .list = deskList, .probe = deskProbe };
+        return .{ .ctx = c, .check = deskCheck, .add = deskAdd, .remove = deskRemove, .section = deskSection, .list = deskList, .probe = deskProbe };
     }
 
     fn deskCheck(ctx: *anyopaque, a: std.mem.Allocator, text: []const u8) agent.Checked {
@@ -9621,6 +9623,33 @@ pub const Core = struct {
         const why = c.removeTrigger(a, name, by) catch |e| return @errorName(e);
         if (why == null) c.closePausedItems(name, "remove");
         return why;
+    }
+
+    fn deskSection(ctx: *anyopaque, a: std.mem.Allocator, name: []const u8) []const u8 {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        return c.triggerSection(a, name) catch "";
+    }
+
+    /// Trigger `name`'s lines in triggers.ini as they are now, from the
+    /// mark above its header to its last key (a line's `\r` left off); "":
+    /// no such trigger, or the file doesn't read.
+    fn triggerSection(c: *Core, a: std.mem.Allocator, name: []const u8) ![]const u8 {
+        const text = Io.Dir.cwd().readFileAlloc(c.io, c.paths.triggers, a, .limited(1 << 20)) catch return "";
+        var d: triggers.Diag = .{};
+        const list = triggers.parse(a, text, .triggers, &d) catch return "";
+        const tr = for (list) |x| {
+            if (std.mem.eql(u8, x.name, name)) break x;
+        } else return "";
+        var out: std.ArrayList(u8) = .empty;
+        var it = std.mem.splitScalar(u8, text, '\n');
+        var n: usize = 0;
+        while (it.next()) |l| {
+            n += 1;
+            if (n < tr.first or n > tr.last) continue;
+            if (out.items.len > 0) try out.append(a, '\n');
+            try out.appendSlice(a, std.mem.trimEnd(u8, l, "\r"));
+        }
+        return out.items;
     }
 
     fn deskList(ctx: *anyopaque, a: std.mem.Allocator) []const u8 {
@@ -16780,6 +16809,8 @@ pub const Core = struct {
         \\/connect NAME: sign in to a server of mcp.ini with login = oauth; the link comes here (open it on this computer)
         \\/agent [NAME]: which one answers here, or switch to NAME
         \\/agent show NAME, /agent rm NAME
+        \\/changes: what the agent changed about its own setup, newest first; /change N: one in full
+        \\/change undo N: take one back (a trigger it added, a skill or definition it saved)
         \\/ask NAME text: one message to NAME here, its answer marked [NAME]
         \\/inbox: what waits for you, a Show button each
         \\/answer ID TEXT: answer an item in words (or reply to its message)
@@ -17012,7 +17043,8 @@ pub const Core = struct {
         if (eql(u8, cmd, "/access")) return c.accessCommand(a, rest);
         if (eql(u8, cmd, "/snapshots")) return c.snapshotsCommand(a, rest);
         if (eql(u8, cmd, "/snapshot")) return c.snapshotCommand(a, rest);
-        if (eql(u8, cmd, "/changes")) return c.changesCommand(a, rest);
+        if (eql(u8, cmd, "/changes")) return if (rest.len == 0) Changes.listCommand(c, a, conv) else c.changesCommand(a, rest);
+        if (eql(u8, cmd, "/change")) return Changes.command(c, a, conv, rest);
         if (eql(u8, cmd, "/restore")) return c.restoreCommand(a, rest);
         if (eql(u8, cmd, "/undo")) return c.undoCommand(a, conv, rest);
         if (eql(u8, cmd, "/quiet")) return c.quietCommand(a, rest);
@@ -19508,7 +19540,9 @@ pub const Core = struct {
         if (post and eql(u8, call.path, "upload")) return c.deskUpload(a, call);
         if (post and eql(u8, call.path, "speech")) return c.deskSpeech(a, call);
         if (get and eql(u8, call.path, "connectors")) return .{ .body = try c.deskConnectors(a) };
-        return deskErr(a, .not_found, "the desk has state, history, events, send, answer, press, seen, settings, personality, system, voice, upload, speech and connectors");
+        if (get and eql(u8, call.path, "changes")) return .{ .body = try Changes.deskList(c, a) };
+        if (post and eql(u8, call.path, "change-undo")) return Changes.deskUndo(c, a, call.body);
+        return deskErr(a, .not_found, "the desk has state, history, events, send, answer, press, seen, settings, personality, system, voice, upload, speech, connectors, changes and change-undo");
     }
 
     /// `GET connectors`: harness's directory (with the owner's
@@ -29782,6 +29816,200 @@ test "trigger_add_asks_every_time_with_its_reading" {
     try t.expectEqual(1, f.rec.count("BUTTONS Allow this? ["));
     // never offered where the owner did not start the run
     try t.expect(std.mem.indexOf(u8, try f.e.request(1), "\"name\":\"trigger\"") != null);
+}
+
+/// The agent adds trigger `news` (model replies `n` and `n + 1`), the
+/// owner allows it once in inbox item `item`.
+fn agentAddsNews(f: *Fix, n: u32, comptime item: u32, comptime section: []const u8) !void {
+    try f.e.script(n, model.toolReply("ta1", "trigger", "{\"action\":\"add\",\"text\":\"" ++ section ++ "\"}"));
+    try f.e.script(n + 1, model.textReply(std.fmt.comptimePrint("Added in {d}.", .{item})));
+    try f.core.handleText("watch zig releases");
+    try f.rec.waitFor(std.fmt.comptimePrint("Allow this? [{d}]\ntrigger: add news", .{item}));
+    try f.press("once");
+    try f.rec.waitFor(std.fmt.comptimePrint("Added in {d}.", .{item}));
+}
+
+test "changes_record_a_trigger_the_agent_adds_and_undo_takes_it_back_once" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // the owner's own command is not the agent's change
+    _ = try f.core.command(a, "/trigger add\n[mine]\nsearch = zig\nsay = {title}\n");
+    try expectHas(try f.core.command(a, "/changes"), "Nothing in the record yet.");
+    try f.core.startWorker();
+    try agentAddsNews(&f, 1, 1, "[news]\\nsearch = zig release\\nsay = {title}\\n");
+    const one = try f.core.command(a, "/changes");
+    try t.expect(std.mem.startsWith(u8, one, "1  "));
+    try expectHas(one, "  main added trigger news (you allowed it). /change undo 1 takes it back.\n");
+    const full = try f.core.command(a, "/change 1");
+    try expectHas(full, "\nRun: chat/");
+    try expectHas(full, "\nItem: 1\nWhat was written:\n; added by agent:main ");
+    try expectHas(full, " (item 1)\n[news]\nsearch = zig release\nsay = {title}");
+    // undo: the trigger is gone, the owner's stays, and the undo is a line too
+    try t.expectEqualStrings("Taken back: trigger news is removed. (Change 2 is the undo.)", try f.core.command(a, "/change undo 1"));
+    const text = try triggersFile(&f);
+    try t.expect(std.mem.indexOf(u8, text, "[news]") == null);
+    try t.expect(std.mem.indexOf(u8, text, "added by agent:main") == null);
+    try expectHas(text, "[mine]\nsearch = zig");
+    try t.expectEqual(1, f.core.trig_list.len);
+    const both = try f.core.command(a, "/changes");
+    try t.expect(std.mem.startsWith(u8, both, "2  "));
+    try expectHas(both, "  You took back change 1 (trigger news).\n1  ");
+    try expectHas(both, "  main added trigger news (you allowed it). Taken back ");
+    try expectHas(both, " (change 2).\n");
+    try t.expect(std.mem.indexOf(u8, both, "/change undo 1 takes it back") == null);
+    // twice: refused; an undo is not undone; a number that isn't there
+    try t.expectEqualStrings("Change 1 was taken back already (change 2).", try f.core.command(a, "/change undo 1"));
+    try t.expectEqualStrings("Change 2 is an undo itself: there is nothing to take back.", try f.core.command(a, "/change undo 2"));
+    try t.expectEqualStrings("No change 9. /changes lists them.", try f.core.command(a, "/change undo 9"));
+    try t.expectEqualStrings("No change 9. /changes lists them.", try f.core.command(a, "/change 9"));
+    try t.expect(std.mem.startsWith(u8, try f.core.command(a, "/change"), "Use /changes, /change N"));
+    try t.expect(std.mem.startsWith(u8, try f.core.command(a, "/change undo"), "Use /changes, /change N"));
+    try expectHas(try logText(&f), "\"event\":\"change undone\",\"change\":1,\"what\":\"trigger\",\"name\":\"news\",\"via\":\"chat\"");
+    // the record itself: two lines, the first as it was written
+    const record = fileText(&f, try std.fs.path.join(a, &.{ f.core.paths.state, "changes" }));
+    try t.expectEqual(2, std.mem.count(u8, record, "\n"));
+    try expectHas(record, ",\"kind\":\"trigger\",\"name\":\"news\",\"action\":\"add\",\"by\":\"agent:main\",\"run\":\"chat/");
+    try expectHas(record, "\"how\":\"asked\",\"item\":1,\"sha\":\"");
+    try expectHas(record, ",\"kind\":\"trigger\",\"name\":\"news\",\"action\":\"undo\",\"of\":1,\"by\":\"owner\",\"run\":\"\",\"how\":\"owner\",\"item\":0,");
+    // a snapshot's files are still /changes FOLDER ID
+    try t.expect(std.mem.startsWith(u8, try f.core.command(a, "/changes notes x"), "Use /changes FOLDER ID"));
+    // shown, and undone, only where only the owner reads
+    _ = try f.core.convs.add(.{ .name = "family", .chat = -100123, .audience = .shared });
+    for ([_][]const u8{ "/changes", "/change 1", "/change undo 1" }) |cmd|
+        try t.expectEqualStrings("The record of changes is shown only in your own conversations: send /changes in main.", try f.core.commandIn(a, "family", cmd));
+}
+
+test "changes_undo_is_refused_for_a_trigger_changed_by_hand_since" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try f.core.startWorker();
+    try agentAddsNews(&f, 1, 1, "[news]\\nsearch = zig release\\nsay = {title}\\n");
+    // the owner edits its section
+    const before = try triggersFile(&f);
+    try setTriggers(&f, try std.mem.replaceOwned(u8, a, before, "say = {title}", "say = New: {title}"));
+    try t.expectEqualStrings("Trigger news was changed since it was added: nothing undone. /trigger news shows it, /trigger rm news removes it.", try f.core.command(a, "/change undo 1"));
+    try expectHas(try triggersFile(&f), "[news]\nsearch = zig release\nsay = New: {title}");
+    try t.expectEqual(1, f.core.trig_list.len);
+    // nothing was taken back: no undo line, and it is still offered
+    try expectHas(try f.core.command(a, "/changes"), "/change undo 1 takes it back.");
+    try t.expectEqual(1, std.mem.count(u8, fileText(&f, try std.fs.path.join(a, &.{ f.core.paths.state, "changes" })), "\n"));
+    // as it was again (other line endings are the same section): taken back
+    try setTriggers(&f, try std.mem.replaceOwned(u8, a, before, "\n", "\r\n"));
+    try t.expectEqualStrings("Taken back: trigger news is removed. (Change 2 is the undo.)", try f.core.command(a, "/change undo 1"));
+    try t.expectEqual(0, f.core.trig_list.len);
+    // one the owner removed themselves: nothing to take back
+    try agentAddsNews(&f, 3, 2, "[news]\\nsearch = zig release\\nsay = {title}\\n");
+    try t.expectEqualStrings("Removed news.", try f.core.command(a, "/trigger rm news"));
+    try t.expectEqualStrings("Trigger news is not in triggers.ini any more: nothing to take back.", try f.core.command(a, "/change undo 3"));
+}
+
+test "changes_record_a_trigger_the_agent_removes_with_its_section_and_say_how_to_put_it_back" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    _ = try f.core.command(a, "/trigger add\n[mine]\nsearch = zig\nsay = {title}\n");
+    try f.core.startWorker();
+    try f.e.script(1, model.toolReply("tr1", "trigger", "{\"action\":\"rm\",\"name\":\"mine\"}"));
+    try f.e.script(2, model.textReply("Removed."));
+    try f.core.handleText("drop the zig trigger");
+    try f.rec.waitFor("\ntrigger: rm mine");
+    try f.press("once");
+    try f.rec.waitFor("Removed.");
+    try t.expectEqual(0, f.core.trig_list.len);
+    // no undo is offered: the line says how, and the section is kept
+    const list = try f.core.command(a, "/changes");
+    try expectHas(list, "  main removed trigger mine (you allowed it).\n");
+    try t.expect(std.mem.indexOf(u8, list, "/change undo 1") == null);
+    const full = try f.core.command(a, "/change 1");
+    try expectHas(full, "What was written:\n[mine]\nsearch = zig\nsay = {title}\nBy hand: /trigger add with the section above on the next lines puts it back");
+    try t.expectEqualStrings("Harness can't take change 1 back itself. By hand: /trigger add with the section above on the next lines puts it back (its state starts anew).", try f.core.command(a, "/change undo 1"));
+}
+
+test "changes_undo_puts_back_the_skill_a_skill_save_replaced_and_removes_a_new_one" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try f.core.startWorker();
+    const file = try std.fs.path.join(a, &.{ f.core.paths.skills, "deploy", "SKILL.md" });
+    try f.e.script(1, model.toolReply("s1", "skill_save", "{\"name\":\"deploy\",\"description\":\"How to deploy\",\"body\":\"make release\"}"));
+    try f.e.script(2, model.textReply("Saved one."));
+    try f.core.handleText("keep how we deploy");
+    try f.rec.waitFor("Allow this? [1]\nskill_save: deploy");
+    try f.press("once");
+    try f.rec.waitFor("Saved one.");
+    const first = fileText(&f, file);
+    try expectHas(first, "make release");
+    try f.e.script(3, model.toolReply("s2", "skill_save", "{\"name\":\"deploy\",\"description\":\"How to deploy\",\"body\":\"make release\\nmake publish\"}"));
+    try f.e.script(4, model.textReply("Saved two."));
+    try f.core.handleText("and publishing");
+    try f.rec.waitFor("Allow this? [2]\nskill_save: deploy");
+    try f.press("once");
+    try f.rec.waitFor("Saved two.");
+    const second = fileText(&f, file);
+    try expectHas(second, "make publish");
+    const list = try f.core.command(a, "/changes");
+    try expectHas(list, "  main changed skill deploy (you allowed it). /change undo 2 takes it back.\n1  ");
+    try expectHas(list, "  main added skill deploy (you allowed it). /change undo 1 takes it back.\n");
+    try expectHas(try f.core.command(a, "/change 2"), "What was written:\n---\nname: deploy\n");
+    // edited by hand since: refused, and the file stays the owner's
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = file, .data = "---\nname: deploy\ndescription: \"mine\"\n---\nmine\n" });
+    try t.expectEqualStrings("Skill deploy was changed since: nothing undone. /skill rm deploy removes it.", try f.core.command(a, "/change undo 2"));
+    try expectHas(fileText(&f, file), "mine\n");
+    // as the save left it: the file it replaced is back
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = file, .data = second });
+    try t.expectEqualStrings("Taken back: skill deploy is as it was before that save. (Change 3 is the undo.)", try f.core.command(a, "/change undo 2"));
+    try t.expectEqualStrings(first, fileText(&f, file));
+    // the first save made it: with another file beside it now, refused; else removed
+    const extra = try std.fs.path.join(a, &.{ f.core.paths.skills, "deploy", "notes.md" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = extra, .data = "x" });
+    try t.expectEqualStrings("skills/deploy holds other files beside SKILL.md now: nothing undone. /skill rm deploy removes the whole skill.", try f.core.command(a, "/change undo 1"));
+    try Io.Dir.cwd().deleteFile(t.io, extra);
+    try t.expectEqualStrings("Taken back: skill deploy is removed. (Change 4 is the undo.)", try f.core.command(a, "/change undo 1"));
+    try t.expectEqualStrings("", fileText(&f, file));
+    try t.expectEqualStrings("Change 1 was taken back already (change 4).", try f.core.command(a, "/change undo 1"));
+}
+
+test "changes_undo_takes_back_a_definition_agent_save_made_changed_or_retired" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try f.core.startWorker();
+    // main's own plain helper: not asked, recorded as such; undo removes it
+    try helperTurn(&f, 1, "researcher", plain_helper, "Made it.");
+    try f.rec.waitFor("Made it.");
+    try expectHas(try f.core.command(a, "/changes"), "  main added definition researcher (not asked). /change undo 1 takes it back.\n");
+    try t.expectEqualStrings("Taken back. Removed researcher: its file is kept in state/agents/researcher/versions/. (Change 2 is the undo.)", try f.core.command(a, "/change undo 1"));
+    try t.expectEqualStrings("", helperFile(&f, "researcher"));
+    // made again, changed, retired: each goes back to what was there before it
+    try helperTurn(&f, 3, "researcher", plain_helper, "Made again.");
+    try f.rec.waitFor("Made again.");
+    const made = helperFile(&f, "researcher");
+    try helperTurn(&f, 5, "researcher", "---\nname: researcher\ndescription: Searches and reads pages, for comparing listings.\ntools: search, fetch\nmemory: pinned\n---\nCompare listings, with prices.\n", "Changed it.");
+    try f.rec.waitFor("Changed it.");
+    const changed = helperFile(&f, "researcher");
+    try expectHas(changed, "with prices");
+    try helperTurn(&f, 7, "researcher", null, "Retired it.");
+    try f.rec.waitFor("Retired it.");
+    try t.expectEqualStrings("", helperFile(&f, "researcher"));
+    const list = try f.core.command(a, "/changes");
+    try expectHas(list, "5  ");
+    try expectHas(list, "  main removed definition researcher (not asked). /change undo 5 takes it back.\n");
+    try expectHas(list, "  main changed definition researcher (not asked). /change undo 4 takes it back.\n");
+    try t.expectEqualStrings("Taken back: definition researcher is back. (Change 6 is the undo.)", try f.core.command(a, "/change undo 5"));
+    try t.expectEqualStrings(changed, helperFile(&f, "researcher"));
+    try t.expectEqualStrings("Taken back: definition researcher is as it was before that save. (Change 7 is the undo.)", try f.core.command(a, "/change undo 4"));
+    try t.expectEqualStrings(made, helperFile(&f, "researcher"));
+    // edited by hand since: refused
+    try addDefinition(&f, "researcher", "---\nname: researcher\ndescription: Mine now.\ntools: search\n---\nMine.\n");
+    try t.expectEqualStrings("Definition researcher was changed since: nothing undone. /agent show researcher shows it, /agent rm researcher removes it.", try f.core.command(a, "/change undo 3"));
+    try expectHas(helperFile(&f, "researcher"), "Mine now.");
 }
 
 test "trigger_commands_list_show_add_pause_resume_rm" {
@@ -43267,6 +43495,178 @@ const Topics = struct {
     }
 };
 
+/// The record of self-changes (changes.zig): `/changes`, `/change N`,
+/// `/change undo N`, the desk's Changes tab, and the undo itself. An undo is
+/// exact or refused with the reason, and is a line of the record too.
+const Changes = struct {
+    const own_only = "The record of changes is shown only in your own conversations: send /changes in main.";
+    const usage = "Use /changes, /change N (one, with what was written) or /change undo N.";
+
+    fn cantRead(a: std.mem.Allocator, e: anyerror) []const u8 {
+        return std.fmt.allocPrint(a, "The record of changes (state/changes) can't be read: {s}.", .{@errorName(e)}) catch "The record of changes can't be read.";
+    }
+
+    /// `/changes`: the newest 20, newest first.
+    fn listCommand(c: *Core, a: std.mem.Allocator, conv: []const u8) ![]const u8 {
+        if (c.isShared(conv)) return own_only;
+        const all = changes_mod.list(c.io, a, c.paths.state, 20) catch |e| return cantRead(a, e);
+        const text = try changes_mod.listText(a, all, c.cfg.chat.utc_offset);
+        if (all.len == 0) return text;
+        return std.fmt.allocPrint(a, "{s}/change N shows one with what was written. (/changes FOLDER ID: a snapshot's files.)", .{text});
+    }
+
+    /// `/change N` (one in full) and `/change undo N`.
+    fn command(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8) ![]const u8 {
+        if (c.isShared(conv)) return own_only;
+        var words = std.mem.tokenizeAny(u8, rest, " \t");
+        const first = words.next() orelse return usage;
+        const undoes = std.mem.eql(u8, first, "undo");
+        const n = std.fmt.parseInt(u64, if (undoes) words.next() orelse return usage else first, 10) catch return usage;
+        if (words.next() != null) return usage;
+        if (undoes) return (try undo(c, a, n, "chat")).said;
+        const ch = (changes_mod.find(c.io, a, c.paths.state, n) catch |e| return cantRead(a, e)) orelse return std.fmt.allocPrint(a, "No change {d}. /changes lists them.", .{n});
+        // masked again with today's values
+        return changes_mod.oneText(a, ch, c.masks.scrubAlloc(a, ch.text) catch "(not shown: it could not be masked)", c.cfg.chat.utc_offset);
+    }
+
+    /// What an undo did (`ok`), or why it did nothing.
+    const Undone = struct { ok: bool, said: []const u8 };
+
+    fn refused(a: std.mem.Allocator, comptime fmt: []const u8, args: anytype) Undone {
+        return .{ .ok = false, .said = std.fmt.allocPrint(a, fmt, args) catch "Nothing undone." };
+    }
+
+    /// Takes change `n` back when that is exact: the trigger, skill or
+    /// definition is still as that change left it. Then the undo is a line
+    /// of the record, and the log's.
+    fn undo(c: *Core, a: std.mem.Allocator, n: u64, via: []const u8) !Undone {
+        const ch = (changes_mod.find(c.io, a, c.paths.state, n) catch |e| return .{ .ok = false, .said = cantRead(a, e) }) orelse return refused(a, "No change {d}. /changes lists them.", .{n});
+        if (ch.action == .undo) return refused(a, "Change {d} is an undo itself: there is nothing to take back.", .{n});
+        if (ch.undone_at != 0) return refused(a, "Change {d} was taken back already (change {d}).", .{ n, ch.undone_by });
+        if (!ch.undoable()) return refused(a, "Harness can't take change {d} back itself. {s}", .{ n, if (ch.undo.len > 0) ch.undo else "The record has no way back for it." });
+        const done: Undone = switch (ch.kind) {
+            .trigger => try undoTrigger(c, a, ch),
+            .skill => try undoSkill(c, a, ch),
+            .agent => try undoAgent(c, a, ch),
+            else => unreachable,
+        };
+        if (!done.ok) return done;
+        c.log.write(.config, false, .{ .event = "change undone", .change = n, .what = @tagName(ch.kind), .name = ch.name, .via = via }) catch {};
+        const line = changes_mod.add(c.io, a, c.paths.state, .{ .kind = ch.kind, .name = ch.name, .action = .undo, .of = n, .by = "owner", .how = .owner }) catch |e|
+            return .{ .ok = true, .said = try std.fmt.allocPrint(a, "{s} The record of changes could not be written ({s}), so change {d} still looks as if it stood.", .{ done.said, @errorName(e), n }) };
+        return .{ .ok = true, .said = try std.fmt.allocPrint(a, "{s} (Change {d} is the undo.)", .{ done.said, line }) };
+    }
+
+    fn undoTrigger(c: *Core, a: std.mem.Allocator, ch: changes_mod.Change) !Undone {
+        const now = try c.triggerSection(a, ch.name);
+        if (now.len == 0) return refused(a, "Trigger {s} is not in triggers.ini any more: nothing to take back.", .{ch.name});
+        if (!std.mem.eql(u8, &changes_mod.shaHex(now), ch.sha))
+            return refused(a, "Trigger {s} was changed since it was added: nothing undone. /trigger {s} shows it, /trigger rm {s} removes it.", .{ ch.name, ch.name, ch.name });
+        if (try c.removeTrigger(a, ch.name, "owner")) |why| return refused(a, "Nothing undone: {s}", .{why});
+        c.closePausedItems(ch.name, "remove");
+        return .{ .ok = true, .said = try std.fmt.allocPrint(a, "Taken back: trigger {s} is removed.", .{ch.name}) };
+    }
+
+    /// The kept version whose SHA-256 is `sha`, the newest such; null: none.
+    fn versionWith(versions: []const []const u8, sha: []const u8) ?[]const u8 {
+        var i = versions.len;
+        while (i > 0) : (i -= 1) if (std.mem.eql(u8, &changes_mod.shaHex(versions[i - 1]), sha)) return versions[i - 1];
+        return null;
+    }
+
+    fn undoSkill(c: *Core, a: std.mem.Allocator, ch: changes_mod.Change) !Undone {
+        const folder = try std.fs.path.join(a, &.{ c.paths.skills, ch.name });
+        const file = try std.fs.path.join(a, &.{ folder, "SKILL.md" });
+        const now = Io.Dir.cwd().readFileAlloc(c.io, file, a, .limited(1 << 20)) catch
+            return refused(a, "Skill {s} is not there any more: nothing to take back.", .{ch.name});
+        if (!std.mem.eql(u8, &changes_mod.shaHex(now), ch.sha))
+            return refused(a, "Skill {s} was changed since: nothing undone. /skill rm {s} removes it.", .{ ch.name, ch.name });
+        if (ch.action == .add) {
+            // that save made it: its folder goes, when the file is all it holds
+            var d = Io.Dir.cwd().openDir(c.io, folder, .{ .iterate = true }) catch |e| return refused(a, "Nothing undone: skills/{s} can't be read ({s}).", .{ ch.name, @errorName(e) });
+            var others: usize = 0;
+            var it = d.iterate();
+            while (try it.next(c.io)) |e| {
+                if (!std.mem.eql(u8, e.name, "SKILL.md")) others += 1;
+            }
+            d.close(c.io);
+            if (others > 0) return refused(a, "skills/{s} holds other files beside SKILL.md now: nothing undone. /skill rm {s} removes the whole skill.", .{ ch.name, ch.name });
+            if (!try skills.remove(c.io, c.paths.skills, ch.name)) return refused(a, "Skill {s} is not there any more: nothing to take back.", .{ch.name});
+            try c.log.write(.config, false, .{ .event = "skill removed", .name = ch.name });
+            return .{ .ok = true, .said = try std.fmt.allocPrint(a, "Taken back: skill {s} is removed.", .{ch.name}) };
+        }
+        const versions = agents.versionTexts(c.io, a, c.paths.skills_state, ch.name) catch &.{};
+        const old = versionWith(versions, ch.was) orelse
+            return refused(a, "The file that save replaced is not kept any more (state/skills/{s}/versions/ holds the last 10): nothing undone.", .{ch.name});
+        // the file put back replaces one too: kept, as a save keeps it
+        agents.keepVersionIn(c.io, c.gpa, try std.fs.path.join(a, &.{ c.paths.skills_state, ch.name, "versions" }), now) catch |e|
+            return refused(a, "Nothing undone: the file as it is now could not be kept ({s}).", .{@errorName(e)});
+        util.writeReplace(c.io, file, old) catch |e| return refused(a, "Nothing undone: skills/{s}/SKILL.md could not be written ({s}).", .{ ch.name, @errorName(e) });
+        return .{ .ok = true, .said = try std.fmt.allocPrint(a, "Taken back: skill {s} is as it was before that save.", .{ch.name}) };
+    }
+
+    fn undoAgent(c: *Core, a: std.mem.Allocator, ch: changes_mod.Change) !Undone {
+        const path = try std.fs.path.join(a, &.{ c.paths.agents, try std.fmt.allocPrint(a, "{s}.md", .{ch.name}) });
+        const now: ?[]const u8 = Io.Dir.cwd().readFileAlloc(c.io, path, a, .limited(1 << 20)) catch null;
+        const not_kept = "The file that change replaced is not kept any more (state/agents/{s}/versions/ holds the last 10): nothing undone.";
+        if (ch.action == .rm) {
+            // retired: back from its versions, while no file took its place
+            if (now != null) return refused(a, "There is a definition {s} again: nothing undone. /agent show {s} shows it.", .{ ch.name, ch.name });
+            const versions = agents.versionTexts(c.io, a, c.paths.agents_state, ch.name) catch &.{};
+            const old = versionWith(versions, ch.sha) orelse return refused(a, not_kept, .{ch.name});
+            c.defs.save(ch.name, old) catch |e| return refused(a, "Nothing undone: agents/{s}.md could not be written ({s}).", .{ ch.name, @errorName(e) });
+            return .{ .ok = true, .said = try std.fmt.allocPrint(a, "Taken back: definition {s} is back.", .{ch.name}) };
+        }
+        const text = now orelse return refused(a, "Definition {s} is not there any more: nothing to take back.", .{ch.name});
+        if (!std.mem.eql(u8, &changes_mod.shaHex(text), ch.sha))
+            return refused(a, "Definition {s} was changed since: nothing undone. /agent show {s} shows it, /agent rm {s} removes it.", .{ ch.name, ch.name, ch.name });
+        if (ch.action == .add) {
+            // as /agent rm: with its refusals, and its file kept in its versions
+            const said = try c.removeDefinition(a, ch.name);
+            if (c.defs.has(ch.name)) return refused(a, "Nothing undone: {s}", .{said});
+            return .{ .ok = true, .said = try std.fmt.allocPrint(a, "Taken back. {s}", .{said}) };
+        }
+        const versions = agents.versionTexts(c.io, a, c.paths.agents_state, ch.name) catch &.{};
+        const old = versionWith(versions, ch.was) orelse return refused(a, not_kept, .{ch.name});
+        c.defs.save(ch.name, old) catch |e| return refused(a, "Nothing undone: agents/{s}.md could not be written ({s}).", .{ ch.name, @errorName(e) });
+        return .{ .ok = true, .said = try std.fmt.allocPrint(a, "Taken back: definition {s} is as it was before that save.", .{ch.name}) };
+    }
+
+    /// `GET changes`: the record's newest 100 lines, newest first, each
+    /// with what happened in words (`said`), whether `change-undo` is
+    /// offered for it (`undo`) and when it was taken back. What was written
+    /// is not in it: `/change N` shows that, masked.
+    fn deskList(c: *Core, a: std.mem.Allocator) ![]u8 {
+        const all = changes_mod.list(c.io, a, c.paths.state, 100) catch |e| return std.fmt.allocPrint(a, "{{\"changes\":[],\"note\":\"the record of changes doesn't read ({s})\"}}", .{@errorName(e)});
+        var out: std.ArrayList(u8) = .empty;
+        try out.appendSlice(a, "{\"note\":\"\",\"changes\":[");
+        for (all, 0..) |ch, i| {
+            if (i > 0) try out.append(a, ',');
+            try out.print(a, "{{\"n\":{d},\"at\":{d},\"kind\":\"{s}\",\"action\":\"{s}\",\"name\":", .{ ch.n, ch.at, @tagName(ch.kind), @tagName(ch.action) });
+            try util.jsonString(&out, a, ch.name);
+            try out.appendSlice(a, ",\"said\":");
+            try util.jsonString(&out, a, try changes_mod.said(a, ch));
+            try out.print(a, ",\"undo\":{s},\"undone_at\":{d}}}", .{ if (ch.undoable()) "true" else "false", ch.undone_at });
+        }
+        try out.appendSlice(a, "]}");
+        return out.items;
+    }
+
+    /// `POST change-undo` with `{"n":N}`: as `/change undo N`. The answer
+    /// says what harness did, or why it did nothing.
+    fn deskUndo(c: *Core, a: std.mem.Allocator, body: []const u8) !appserver.Answer {
+        const shape = "{\"n\":NUMBER}";
+        const n = jv.int(jv.get(jv.parse(a, body) orelse return Core.deskErr(a, .bad_request, shape), "n")) orelse return Core.deskErr(a, .bad_request, shape);
+        if (n <= 0) return Core.deskErr(a, .bad_request, shape);
+        const got = try undo(c, a, @intCast(n), "desk");
+        var out: std.ArrayList(u8) = .empty;
+        try out.print(a, "{{\"ok\":{s},\"said\":", .{if (got.ok) "true" else "false"});
+        try util.jsonString(&out, a, got.said);
+        try out.append(a, '}');
+        return .{ .body = out.items };
+    }
+};
+
 /// `/persona` (persona.zig): shows, switches and writes persona.md, the
 /// owner's file, then reads it again; `/persona write` takes the owner's
 /// reply to its question as the words, quoted back with [Save] [Cancel].
@@ -44768,6 +45168,40 @@ test "desk_connectors_list_the_directory_with_what_is_connected_here" {
     try expectHas(stored, "\"state\":\"token_stored\",\"token\":\"github-pat\"}");
     // the token's value is never in the answer, only its name
     try t.expect(std.mem.indexOf(u8, stored, "fake-token-for-tests") == null);
+}
+
+test "desk_changes_list_the_record_without_what_was_written_and_undo_one_once" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try t.expectEqualStrings("{\"note\":\"\",\"changes\":[]}", deskCall(&f, .GET, "changes", "", "").body);
+    // a stored secret's value in what the agent wrote
+    try f.core.masks.add("api-key", "sk-test-0123456789abcdef");
+    try f.core.startWorker();
+    try agentAddsNews(&f, 1, 1, "[news]\\nsearch = zig sk-test-0123456789abcdef\\nsay = {title}\\n");
+    const one = deskCall(&f, .GET, "changes", "", "").body;
+    try expectHas(one, "{\"note\":\"\",\"changes\":[{\"n\":1,\"at\":");
+    try expectHas(one, ",\"kind\":\"trigger\",\"action\":\"add\",\"name\":\"news\",\"said\":\"main added trigger news (you allowed it)\",\"undo\":true,\"undone_at\":0}]}");
+    // the value is in triggers.ini, the owner's file; never in the record,
+    // the desk's list or what /change shows
+    try expectHas(try triggersFile(&f), "search = zig sk-test-0123456789abcdef");
+    const record = fileText(&f, try std.fs.path.join(a, &.{ f.core.paths.state, "changes" }));
+    try expectHas(record, "search = zig [secret:api-key]");
+    for ([_][]const u8{ one, record, try f.core.command(a, "/change 1"), try f.core.command(a, "/changes") }) |shown|
+        try t.expect(std.mem.indexOf(u8, shown, "sk-test-0123456789abcdef") == null);
+    // undo from the desk: what harness said; again: refused, in words
+    try t.expectEqual(.bad_request, deskCall(&f, .POST, "change-undo", "", "{}").status);
+    try t.expectEqual(.bad_request, deskCall(&f, .POST, "change-undo", "", "{\"n\":0}").status);
+    try t.expectEqual(.not_found, deskCall(&f, .GET, "change-undo", "", "").status);
+    try t.expectEqualStrings("{\"ok\":true,\"said\":\"Taken back: trigger news is removed. (Change 2 is the undo.)\"}", deskCall(&f, .POST, "change-undo", "", "{\"n\":1}").body);
+    try t.expectEqual(0, f.core.trig_list.len);
+    try t.expectEqualStrings("{\"ok\":false,\"said\":\"Change 1 was taken back already (change 2).\"}", deskCall(&f, .POST, "change-undo", "", "{\"n\":1}").body);
+    try t.expectEqualStrings("{\"ok\":false,\"said\":\"No change 7. /changes lists them.\"}", deskCall(&f, .POST, "change-undo", "", "{\"n\":7}").body);
+    const two = deskCall(&f, .GET, "changes", "", "").body;
+    try expectHas(two, ",\"kind\":\"trigger\",\"action\":\"undo\",\"name\":\"news\",\"said\":\"You took back change 1 (trigger news)\",\"undo\":false,\"undone_at\":0},{\"n\":1,");
+    try expectHas(two, "\"said\":\"main added trigger news (you allowed it)\",\"undo\":false,\"undone_at\":1");
+    try expectHas(try logText(&f), "\"event\":\"change undone\",\"change\":1,\"what\":\"trigger\",\"name\":\"news\",\"via\":\"desk\"");
 }
 
 test "desk_state_says_whether_the_fit_files_are_there" {
