@@ -24985,8 +24985,10 @@ test "an_item_expires_at_approval_seconds_or_its_turns_end" {
         const shown = Io.Clock.awake.now(t.io).nanoseconds;
         try f.rec.waitFor("gave up");
         const ms = @divFloor(Io.Clock.awake.now(t.io).nanoseconds - shown, std.time.ns_per_ms);
-        if (ms < 900 or ms > 2500) std.debug.print("approval_seconds = 1 expired after {d} ms\n", .{ms});
-        try t.expect(ms >= 900 and ms <= 2500);
+        // `shown` is when this test saw the buttons, which a busy machine
+        // makes late: the item's second began before it
+        if (ms < 600 or ms > 4000) std.debug.print("approval_seconds = 1 expired after {d} ms\n", .{ms});
+        try t.expect(ms >= 600 and ms <= 4000);
         try t.expect(std.mem.indexOf(u8, try f.e.request(2), "no answer from the owner in time (item 1)") != null);
         const text = try inboxFile(&f);
         try t.expect(std.mem.indexOf(u8, text, "\"status\":\"expired\"") != null);

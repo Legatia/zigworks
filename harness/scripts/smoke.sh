@@ -36,6 +36,8 @@ check() {
 	n=$((n + 1))
 	if eval "$2"; then echo "ok $n - $1"; else
 		echo "not ok $n - $1"
+		# what harness sent last, for the reader of a failed run
+		tail -n 3 "$OUT" 2>/dev/null | cut -c1-400 | sed 's/^/#   /'
 		fail=1
 	fi
 }
@@ -458,7 +460,14 @@ reply "$(text_reply 'b written')"
 say "write b"
 check "a run's reply says what it changed and carries an Undo button" 'wait_for "$OUT" "b written" && grep -F "b written" "$OUT" | tail -n 1 | grep -qF "Changed 1 file in notes/." && undo_button | grep -qE "^[0-9]+ u[0-9]+-[0-9a-f]{16}$" && [ -f "$HARNESS_HOME/workspace/notes/b.md" ]'
 b=$(undo_button)
-inbox "{\"callback_query\":{\"id\":\"cb$inbox_n\",\"from\":{\"id\":42},\"message\":{\"message_id\":${b%% *},\"chat\":{\"id\":42},\"text\":\"b written\\n\\nChanged 1 file in notes/.\"},\"data\":\"${b#* }\"}}"
+# a press as the reply arrives can come before the run is over ("Not now:
+# a run is going. Press Undo again"): pressed again, as the owner would
+press=0
+while [ $press -lt 5 ]; do
+	inbox "{\"callback_query\":{\"id\":\"cb$inbox_n\",\"from\":{\"id\":42},\"message\":{\"message_id\":${b%% *},\"chat\":{\"id\":42},\"text\":\"b written\\n\\nChanged 1 file in notes/.\"},\"data\":\"${b#* }\"}}"
+	wait_for "$OUT" "Undid run" 3 && break
+	press=$((press + 1))
+done
 check "Undo takes the run's changes back and edits its message" 'wait_for "$OUT" "Undid run" && grep -F "Undid run" "$OUT" | tail -n 1 | grep -qF "\"method\":\"editMessageText\"" && grep -F "Undid run" "$OUT" | tail -n 1 | grep -qF "\"message_id\":${b%% *},\"text\":\"b written\\n\\nChanged 1 file in notes/.\\n\\nUndid run " && grep -F "Undid run" "$OUT" | tail -n 1 | grep -qF "removed notes/b.md." && [ ! -e "$HARNESS_HOME/workspace/notes/b.md" ]'
 
 # two helpers' questions wait at once, each its own item; the newer is
