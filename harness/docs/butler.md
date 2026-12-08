@@ -8,6 +8,12 @@ through [homemcp](../../homemcp/), and a car on Smartcar, through
 and the rest in the chat; [TESTERS.md](../TESTERS.md) walks a tester through
 it and their first week.
 
+**State: experimental.** Everything on this page is tested against
+stand-ins of Home Assistant, Smartcar, Tesla, a calendar and a mail
+server. None of it has run in a real home yet: no real lock, valve,
+alarm, doorbell or car. Don't let anything your safety depends on rest
+on it, and keep the ordinary ways to do each thing.
+
 ```
 harness init --butler      # or answer y to init's question: quiet hours on, 22:00-07:00
 harness secret add ha      # Home Assistant's long-lived access token

@@ -1,0 +1,59 @@
+name: Bug report
+description: Something does not work as its README or docs say.
+labels: [bug]
+body:
+  - type: dropdown
+    id: project
+    attributes:
+      label: Project
+      options:
+        - harness (Gweyn Harness)
+        - harness desk app
+        - trigrep
+        - headterm
+        - headsight
+        - headsound
+        - headdesk
+        - keygate
+        - llmcheck
+        - an MCP server (say which below)
+        - other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "`harness version`, or the release you downloaded, or the commit you built."
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: Windows 11, macOS 15 on Apple Silicon, Ubuntu 24.04 x86_64 ...
+    validations:
+      required: true
+  - type: textarea
+    id: did
+    attributes:
+      label: What you did
+      description: The commands or the steps, in order.
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Report file (harness)
+      description: >
+        `harness report` writes one file with the version, your settings, the
+        log's last 200 lines and `harness doctor`'s lines, stored secrets
+        masked. The log holds what was said in conversations that are not
+        private: read the file and take out what you would rather not share
+        before you attach it.

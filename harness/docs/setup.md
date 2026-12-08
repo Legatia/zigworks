@@ -17,7 +17,8 @@ capped, and it thinks only when asked) and
 says what comes next. Without a terminal it asks nothing: `harness init
 --provider NAME` (anthropic, openai, openrouter, local, omnigate) picks
 one, and with none named the one whose key is in the environment is
-written.
+written (with no such key, none is, and `harness doctor` says what is
+missing). [A model key](keys.md) says where a key is made.
 
 The key stays out of `config.ini`: store it with `harness secret add
 NAME`, or leave it in `ANTHROPIC_API_KEY` (or `OPENAI_API_KEY`), which
@@ -116,7 +117,7 @@ the setup file at most 4 MB. It is one JSON text, a file a line, by path, with `
 path's parts on every system:
 
 ```
-{"harness_setup":1,"version":"0.4.1","files":[
+{"harness_setup":1,"version":"0.5.0","files":[
 {"path":"agents/coder.md","text":"---\nname: coder\n…"},
 {"path":"rules","text":"deny shell rm *\n"}
 ]}

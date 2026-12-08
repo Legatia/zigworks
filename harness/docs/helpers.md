@@ -198,8 +198,8 @@ not check.
   `harness worker login NAME` runs its `login` command in that home, in
   your terminal; what you type goes to that program. A job for a worker
   that is not signed in fails with that command in its words. The
-  worker's model calls are the worker's, not harness's: "models only
-  through omnigate" holds for harness's own runs.
+  worker's model calls are the worker's, not harness's: `[model]`,
+  `private_model` and `hide` hold for harness's own runs only.
 - **A copy per attempt.** The worker is started in a fresh copy of the
   workspace and uses its own tools there. Nothing it does changes the
   workspace: what it changed comes back as the inbox item a run in a

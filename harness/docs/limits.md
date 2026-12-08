@@ -103,10 +103,8 @@
   below it; a site needs a dot (except `localhost`), but harness doesn't
   know the public suffix list, so set the site no wider than needed.
 
-Not in 0.4.1: a
-sandbox per command, email, Slack and voice as conversations
+Not in 0.5.0: email, Slack and voice as conversations
 (voice notes in Telegram and Home Assistant's voice satellites are in;
 spoken replies in Telegram are not), a reply in the room after you allow
-what speech asked for,
-outside harnesses as helpers, cards and payments for the agent,
+what speech asked for, cards and payments for the agent,
 screenshots, and the hosted service.

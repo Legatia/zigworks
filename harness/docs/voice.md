@@ -1,5 +1,9 @@
 # Voice
 
+**State: experimental.** Voice notes, Home Assistant's voice and the
+speakers are tested against stand-ins of Telegram, a transcription
+service and Home Assistant. None has met the real one yet.
+
 ## Voice notes
 
 Send a voice note (or an audio file) in your chat with the bot or one of
