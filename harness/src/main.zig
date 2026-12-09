@@ -4096,9 +4096,6 @@ fn eql(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
 }
 
-/// Whether two paths name the same folder: their real paths when they
-/// exist, else the paths made absolute (case ignored where the file system
-/// usually does).
 /// Windows: a data folder that is a junction or a link to a folder is
 /// used as the folder it leads to (no folder path that ends in one can be
 /// made there: NotDir). Any other, and one that leads nowhere, as given.
@@ -4109,6 +4106,9 @@ fn throughLink(io: Io, a: std.mem.Allocator, home: []const u8) []const u8 {
     return Io.Dir.cwd().realPathFileAlloc(io, home, a) catch home;
 }
 
+/// Whether two paths name the same folder: their real paths when they
+/// exist, else the paths made absolute (case ignored where the file system
+/// usually does).
 fn samePath(io: Io, a: std.mem.Allocator, x: []const u8, y: []const u8) bool {
     const rx = absolute(io, a, x) orelse return false;
     const ry = absolute(io, a, y) orelse return false;
