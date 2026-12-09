@@ -28,6 +28,7 @@ Each row happens only after you set that thing up.
 | The sites the agent reads | An ordinary web request, straight from your computer | `fetch`, `browse`, `download`, feeds and pages your triggers watch. Each passes the gate |
 | Telegram | Every message between you and the bot, buttons, files, voice notes. By default also a quiet echo of what you type on the desk (`[desk] echo`) | With a bot token stored |
 | Meta (WhatsApp Business Cloud API) | Every message on that channel | With `[whatsapp]` set up and its secrets stored |
+| Apple (iMessage, through this Mac's Messages app) | Every message on that channel, as any iMessage. harness reads this Mac's Messages database, which Full Disk Access opens with every other file of your account ([iMessage](imessage.md)) | With `[imessage] on`, on macOS |
 | A transcription service (`[voice] provider`) | The audio of a voice note or of the desk's microphone | Off by default. A local whisper server keeps it on the machine ([Voice](voice.md)) |
 | A speech provider (`[desk] speak = openai` or `gemini`) | The text of the reply to be read aloud | Off by default. `browser` uses your system's own voices |
 | A connector or MCP server (GitHub, Notion, Google and the rest) | What each tool call carries, to that service only | After `harness connect NAME` or an entry in `mcp.ini` |

@@ -84,6 +84,11 @@
   templates): its questions and posts go to main, Telegram or the desk.
   Text only, both ways; whoever holds one of your numbers' phones is you
   ([WhatsApp](whatsapp.md)).
+- **iMessage** works only on the Mac that runs harness, with an Apple ID
+  of harness's own signed in to Messages, Full Disk Access and Automation
+  for the program that runs it. iMessage only (never SMS), one-to-one
+  chats only, text only; questions are answered by number, and whoever
+  holds one of your handles' devices is you ([iMessage](imessage.md)).
 - **`web` drives Chrome through pipes**, never a network port: file
   descriptors 3 and 4 on macOS and Linux; on Windows two pipe handles
   Chrome inherits alone (`--remote-debugging-io-pipes`), with the browser

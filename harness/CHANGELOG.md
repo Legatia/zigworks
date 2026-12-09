@@ -145,6 +145,9 @@ a folder with real use in it.
 - **Your editor:** `harness acp` makes harness an agent of Zed or another
   editor that speaks the Agent Client Protocol.
 - **WhatsApp**, through Meta's Business Cloud API, beside Telegram.
+- **iMessage** on a Mac, through its own Messages app and an Apple ID of
+  harness's own: iMessage only, one-to-one chats, questions answered by
+  number (`[imessage]`, docs/imessage.md).
 - **A voice on this computer**, and in the house through Home
   Assistant's speakers.
 

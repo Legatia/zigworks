@@ -79,7 +79,9 @@ zig build -Doptimize=ReleaseSafe   # zig-out/bin/harness; put it on your PATH
 Telegram is optional, for your phone: `harness secret add telegram` (the
 bot token from @BotFather), restart `harness run`, then `harness pair`.
 WhatsApp is optional too, through Meta's Business Cloud API:
-[WhatsApp](docs/whatsapp.md). Both are experimental (below).
+[WhatsApp](docs/whatsapp.md). On a Mac, so is iMessage, through the Mac's
+own Messages app: [iMessage](docs/imessage.md). All are experimental
+(below).
 
 ## What it holds back
 
@@ -125,6 +127,7 @@ service. "Experimental" means it has not: it may fail on first contact.
 | Downloads (`download`) | Run with the real yt-dlp and gallery-dl |
 | Telegram | Stand-in only: it has not met a real bot. Experimental |
 | WhatsApp | Stand-in only: it has not met Meta's API. Experimental |
+| iMessage (macOS) | Stand-ins only: a made-up Messages database and osascript; it has not met the real Messages app. Experimental |
 | Your editor (`harness acp`) | Stand-in only: it has not met Zed or another editor. Experimental |
 | Workers (other coding agents) | Five real agents were started and answered; none was signed in, so no job has run. Experimental |
 | Voice notes, speech | Stand-ins only. Experimental |
@@ -232,6 +235,8 @@ Each file names the sections it holds.
 - [Mail](docs/mail.md): Mail.
 - [WhatsApp](docs/whatsapp.md): WhatsApp; Setup; How it works; The
   24-hour window; Not supported.
+- [iMessage](docs/imessage.md): iMessage; What it needs; Setup; How it
+  works; Questions; Privacy; What harness never does; Not supported.
 - [Errands](docs/errands.md): Errands and upkeep; Lists; Reorders (from
   before); Deliveries; The errands skill; Upkeep.
 - [Cases](docs/cases.md): Cases; Company agents.
