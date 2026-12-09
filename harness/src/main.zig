@@ -4575,6 +4575,8 @@ test {
     _ = @import("url.zig");
     _ = @import("proc.zig");
     _ = @import("triggers.zig");
+    _ = @import("goals.zig");
+    _ = @import("standing.zig");
     _ = @import("tstate.zig");
     _ = @import("sources.zig");
     _ = @import("apps.zig");
