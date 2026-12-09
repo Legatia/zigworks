@@ -1,52 +1,136 @@
 # Gweyn Harness
 
-A personal agent you talk to on the desk, in Telegram or in the terminal,
-in writing or with voice notes. It does research, sends a morning brief
-on the topics you follow, runs scheduled tasks, triggers and workflows,
-uses MCP servers and skills, and remembers what you ask it to. Every
-action it takes passes one gate and is written to one log you can check.
-It is one binary for macOS, Linux and Windows, by Gweyn Research. The
-command, its settings and its folders are named `harness`.
+A personal agent that runs on your own computer. You talk to it in its
+own window, the desk. It does research, sends a morning brief on the
+topics you follow, runs scheduled tasks, uses the services you connect,
+and remembers what you ask it to. Every action it takes passes one gate,
+which asks you before anything risky, and is written to one log you can
+check.
 
-State: 0.4.1. It is tested by its own unit tests and an end-to-end script
-against stand-ins for the model providers, Telegram, MCP servers and the
-other services; little has run yet against the real ones.
-[Overview](docs/overview.md) says what is tested and how, and
-[Limits](docs/limits.md) what it does not do.
+It is one program for macOS, Linux and Windows, by
+[Gweyn Research](https://gweyn.si), under the MIT licence. It has no
+account and no server of ours: it calls a model with a key of your own.
+The command, its settings and its folders are named `harness`.
 
-## Setup
+**State: 0.5.0, early.** It passes its own tests on the three systems,
+and it has seen little real use yet: [what has met the real
+thing](#what-has-met-the-real-thing) says exactly how little.
+[Limits](docs/limits.md) says what it does not do, and
+[the changelog](CHANGELOG.md) what each release changed.
 
-You need Zig 0.17.1 to build it.
+## Get it
+
+**1. Download the desk app** for your system from
+[gweyn.si](https://gweyn.si/#install) or from the
+[releases](https://github.com/Legatia/zigworks/releases) (the newest
+`harness-v…` entry). It is one download: harness itself is inside.
+
+| System | File | The first start |
+|---|---|---|
+| Windows 10 and 11 | `harness-desk-VERSION-windows.zip`: unpack it anywhere, start `harness-desk.exe` | Not signed yet: "Windows protected your PC" › More info › Run anyway |
+| macOS 12 and later | `harness-desk-VERSION-macos.zip`: move `harness-desk.app` to Applications | Not notarised yet: System Settings › Privacy & Security › Open Anyway |
+| Linux, x86_64 | `harness-desk-VERSION-linux-x86_64.tar.gz` | Needs GTK 3 and WebKitGTK 4.1 from your system |
+
+Every file has a `.sha256` beside it. [Desk apps](docs/desk-app.md) has
+the details for each system.
+
+**2. Have a model key ready.** Harness calls a model you choose and you
+pay its provider for what you use. A Claude or ChatGPT subscription is
+not a key: [A model key](docs/keys.md) says where one is made, in about
+five minutes. A model on your own computer (Ollama) needs none.
+
+**3. Start it.** The app shows "Set up": pick the provider, Continue, and
+type the key into the field it opens. The key goes to your system's key
+store. Then the desk opens, and you can write to it.
+
+If the newest release is older than the version this page names, this
+page is ahead of the download: use the `README.md` inside the archive,
+or build from source.
+
+## From the command line
+
+The same without the app, from the `harness-VERSION-…` archive or your
+own build:
 
 ```
-zig build -Doptimize=ReleaseSafe   # zig-out/bin/harness; put it on your PATH
-harness init                       # asks which model provider, and whether it runs a home
+harness init                       # asks which model provider; Enter takes Anthropic
 harness secret add anthropic       # your key, typed and not shown; or set ANTHROPIC_API_KEY
 harness run                        # keep it running
-harness open                       # the desk app (harness-desk; see below)
+harness open                       # the desk app (harness-desk), if it is beside harness
+harness chat                       # or talk to it in this terminal
 ```
-
-`zig build` makes harness alone. `harness open` needs the desk app,
-harness-desk, beside it: it is in the release archive, or build it in
-desk-app/ ([Desk apps](docs/desk-app.md)). Until then use `harness chat`
-in the terminal, or Telegram.
 
 `harness init` offers Anthropic, OpenAI, OpenRouter, Ollama on this
 computer and omnigate. Enter takes the one whose key variable is set,
 else Anthropic. Without a terminal it asks nothing: `--provider NAME`
 picks one (anthropic, openai, openrouter, local for Ollama, omnigate).
-It then says the next steps itself.
+It then says the next steps itself, and `harness doctor` says what is
+still missing.
 
-The key is stored under the provider's name (`harness secret add openai`
-for OpenAI). With no key stored, harness reads `ANTHROPIC_API_KEY` or
-`OPENAI_API_KEY` from the environment of each command, so set it where
-`harness run` starts. `harness doctor` says what is still missing.
+To build it you need Zig 0.17.1 and nothing else:
 
-Telegram is optional: `harness secret add telegram` (the bot token from
-@BotFather), restart `harness run`, then `harness pair`. The release
-packages on GitHub are a second way to get the binary. More in
-[Setup](docs/setup.md). WhatsApp is optional too, through Meta's
-Business Cloud API: [WhatsApp](docs/whatsapp.md).
+```
+zig build -Doptimize=ReleaseSafe   # zig-out/bin/harness; put it on your PATH
+```
+
+`zig build` makes harness alone; the desk app is built in desk-app/
+([Desk apps](docs/desk-app.md)). More in [Setup](docs/setup.md).
+
+Telegram is optional, for your phone: `harness secret add telegram` (the
+bot token from @BotFather), restart `harness run`, then `harness pair`.
+WhatsApp is optional too, through Meta's Business Cloud API:
+[WhatsApp](docs/whatsapp.md). Both are experimental (below).
+
+## What it holds back
+
+Harness acts for you, so what matters is what stops it.
+
+- **One gate.** Every tool call is allowed, asked or refused by your
+  rules before it runs ([The gate](docs/gate.md)). Out of the box its
+  commands run in a sandbox without the network and it writes files only
+  inside its own workspace. A command on your machine itself, a tool of
+  a connected service, a download and a change to its own setup are
+  asked. A tool that moves money is asked every time.
+- **Text it did not get from you is not obeyed.** After the agent has
+  read a page, a file or a mail, calls that could carry your data out or
+  change your setup are asked or refused, whatever the text said
+  ([Prompt injection](docs/security-and-injection.md)).
+- **Check it yourself.** `harness audit` puts the calls a hostile page
+  would ask for to the gate as your rules set it, and lists any that
+  would run without a question. On a fresh install none does.
+- **One log.** Every action and every decision of the gate is a line in
+  a hash-chained log (`harness log verify`), and `harness receipt` gives
+  a signed record of one call.
+- **Yours.** No telemetry and no account. [Privacy](docs/privacy.md) says
+  what leaves your computer and when; [SECURITY.md](https://github.com/Legatia/zigworks/blob/main/SECURITY.md) says
+  how to report a flaw.
+
+## What has met the real thing
+
+Tests here run against stand-ins: small programs that answer as the real
+service would. This table says what has also run against the real
+service. "Experimental" means it has not: it may fail on first contact.
+
+| Part | State |
+|---|---|
+| The gate, the log, the sandbox, memory, schedules, workflows | Unit tests and an end-to-end script on macOS, Linux and Windows, in CI on every change |
+| The desk and `harness chat` with a real model | One day's use on Windows 11 with Anthropic's models, in November 2026, before the gate and memory were reworked. Not yet on macOS or Linux |
+| The released packages | The Windows and Linux desk packages of 0.4.1 were each started once, up to the key field. No first conversation has been had on a released package yet |
+| Connectors (67 services) | More than ten were signed in to for real and listed their tools (Notion, Cloudflare, Miro, Box, HubSpot, Asana, PagerDuty and Zoom among them). No tool of a connector has been called on a real account. Experimental |
+| The proxy for other agents | Claude Code and Hermes connected and listed tools. No tool call. Experimental |
+| Downloads (`download`) | Run with the real yt-dlp and gallery-dl |
+| Telegram | Stand-in only: it has not met a real bot. Experimental |
+| WhatsApp | Stand-in only: it has not met Meta's API. Experimental |
+| Your editor (`harness acp`) | Stand-in only: it has not met Zed or another editor. Experimental |
+| Workers (other coding agents) | Five real agents were started and answered; none was signed in, so no job has run. Experimental |
+| Voice notes, speech | Stand-ins only. Experimental |
+| Mail, calendar, parcels, planners | Stand-ins and recorded answers only. Experimental |
+| The home butler (Home Assistant, a car, the door, emergencies, medication reminders) | Stand-ins only: no real home, lock, valve or car. Experimental, and not for anything your safety depends on |
+
+[Overview](docs/overview.md) has the long form. If you try a part marked
+experimental, a report of what happened is the most useful thing you can
+send: `harness report` writes one file for it
+([CONTRIBUTING.md](https://github.com/Legatia/zigworks/blob/main/CONTRIBUTING.md)).
 
 ## Three things to try
 
@@ -96,7 +180,10 @@ Each file names the sections it holds.
 
 - [Overview](docs/overview.md): what harness does, the diagram, and what
   is tested.
-- [Setup](docs/setup.md): Quick start; Coming from Hermes; Build.
+- [A model key](docs/keys.md): where a key is made, what it costs.
+- [Privacy](docs/privacy.md): what leaves your computer, what is kept
+  on it, who can reach harness.
+- [Setup](docs/setup.md): Quick start; Coming from Hermes; Setup files; Build.
 - [Models](docs/models.md): Models and providers; Private conversations;
   Settings of before: `[route]`.
 - [The data folder](docs/data-folder.md): The data folder; How the
@@ -108,6 +195,8 @@ Each file names the sections it holds.
 - [Conversations](docs/conversations.md): Conversations; Topics; Inbox;
   Quiet hours.
 - [Agents](docs/agents.md): Persona; Agent definitions.
+- [Self-change](docs/self-change.md): The record of changes; Standing
+  permissions; Goals; Tools the agent writes.
 - [Helpers](docs/helpers.md): Helpers; Jobs; Workers; Races; An agent in
   an Epeaky den; Helpers main manages, and the Work topic.
 - [Your editor](docs/acp.md): `harness acp`, harness as an agent of Zed
@@ -148,3 +237,4 @@ Each file names the sections it holds.
 - [Commands](docs/commands.md): Commands, in the chat and on the command
   line.
 - [Limits](docs/limits.md): Limits.
+- [Changelog](CHANGELOG.md): what each release changed.

@@ -2140,6 +2140,44 @@ test "the_desk_and_harnesss_pages_carry_the_theme_from_their_first_byte" {
     try expectHas(deskFile("desk.css").?[red..], "::view-transition-group(*)");
 }
 
+test "settings_have_a_connectors_tab_that_lists_the_directory_and_says_how_to_turn_one_on" {
+    const html = deskFile("index.html").?;
+    const js = deskFile("desk.js").?;
+    try expectHas(html, "<button type=\"button\" role=\"tab\" id=\"tabConn\" aria-controls=\"paneConn\" aria-selected=\"false\" tabindex=\"-1\">Connectors</button>");
+    try expectHas(html, "<section class=\"pane\" role=\"tabpanel\" id=\"paneConn\" aria-labelledby=\"tabConn\" hidden>");
+    try expectHas(html, "None is used until you connect it.");
+    // asked for when its tab opens; nothing on the page turns one on
+    try expectHas(js, "if (tab.id === \"tabConn\") loadConnectors();");
+    try expectHas(js, "connectors = await api(\"connectors\");");
+    try expectHas(js, "off: [\"Not connected\", (c) => \"harness connect \" + c.name],");
+    try t.expect(std.mem.indexOf(u8, js, "post(\"connectors\"") == null);
+}
+
+test "settings_have_a_changes_tab_that_asks_when_opened_and_undoes_on_a_second_click" {
+    const html = deskFile("index.html").?;
+    const js = deskFile("desk.js").?;
+    const tab = "<button type=\"button\" role=\"tab\" id=\"tabChanges\" aria-controls=\"paneChanges\" aria-selected=\"false\" tabindex=\"-1\">Changes</button>";
+    try expectHas(html, tab);
+    try expectHas(html, "<section class=\"pane\" role=\"tabpanel\" id=\"paneChanges\" aria-labelledby=\"tabChanges\" hidden>");
+    // after Connectors, before System
+    const at = std.mem.indexOf(u8, html, tab).?;
+    try t.expect(std.mem.indexOf(u8, html, "id=\"tabConn\"").? < at);
+    try t.expect(at < std.mem.indexOf(u8, html, "id=\"tabSystem\"").?);
+    // asked for when its tab opens, and after an Undo; nowhere else
+    try expectHas(js, "if (tab.id === \"tabChanges\") loadChanges();");
+    try t.expectEqual(1, std.mem.count(u8, js, "api(\"changes\")"));
+    try t.expectEqual(2, std.mem.count(u8, js, "loadChanges();"));
+    try t.expectEqual(1, std.mem.count(u8, js, "loadChanges(outcome);"));
+    // the first click only asks; the second posts, and what harness said is shown
+    try expectHas(js, "if (!armed) {");
+    try expectHas(js, "b.textContent = \"Confirm undo\";");
+    try expectHas(js, "const d = await post(\"change-undo\", { n: c.n });");
+    try expectHas(js, "outcome = { said: d.said, ok: d.ok };");
+    try t.expectEqual(1, std.mem.count(u8, js, "post(\"change-undo\""));
+    // what was written is not on the page: the list has no text to show
+    try t.expect(std.mem.indexOf(u8, js, "c.text") == null);
+}
+
 test "the_desk_page_keeps_to_its_own_facts_and_says_where_speech_goes" {
     const js = deskFile("desk.js").?;
     // while speaking the card says so, never the reply's words

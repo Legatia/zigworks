@@ -56,7 +56,7 @@ only after a 3% move. A section's keys give its kind:
 | page | `page = URL`, with `json = PATH` for a value | text, removed, value, change, move | 1h (5m) |
 | file | `file = FOLDER/PATTERN` | path, change, size | 1m (30s) |
 | mcp | `mcp = SERVER/TOOL {json}` (`key = FIELD`), or `SERVER resource URI` | an item's fields, or text | 15m (1m) |
-| schedule | `every` or `at` alone (`at` with `days`, or with `on = DATE` for one day, and `late = D`), with `do` (or `do_file`), `say` or `start` | none | (5m) |
+| schedule | `every` or `at` alone (`at` with `days`, or with `on = DATE` for one day, and `late = D`), with `do` (or `do_file`; `tools =` narrows what its run may use), `say` or `start` | none | (5m) |
 | brief | `topic` lines | none | daily at `at` |
 
 - **Sources.** A feed or search gives an event per link not seen before
@@ -200,7 +200,9 @@ only after a 3% move. A section's keys give its kind:
   41)`, applies at once and is marked in `/triggers`. `test` polls now from
   the agent's turn (its reads asked like any fetch) and says what would
   start, keeping nothing; `rm` asks. It is offered only in runs you
-  started from a conversation.
+  started from a conversation. (With a `standing.ini` that has
+  `[triggers]`, a schedule's run is offered it too, and an `add` the
+  file covers is not asked: [Standing permissions](self-change.md#standing-permissions).)
 - **Commands.** `/triggers` lists them; `/trigger NAME` shows one with
   harness's reading; `/trigger add` with the section on the next lines
   adds one of yours (not asked); `/trigger rm|pause|resume|run|test NAME`.

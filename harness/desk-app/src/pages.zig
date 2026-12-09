@@ -89,7 +89,10 @@ fn setupPage(a: std.mem.Allocator, out: *std.ArrayList(u8), note: []const u8, ho
     try out.appendSlice(a, "</p>\n<div class=\"buttons\">");
     if (view.mode == .change) try out.appendSlice(a, "<button id=\"cancel\" class=\"plain\" type=\"button\">Cancel</button>");
     try out.appendSlice(a, if (view.busy) "<button id=\"continue\" type=\"submit\" disabled>Working…</button>" else "<button id=\"continue\" type=\"submit\">Continue</button>");
-    try out.appendSlice(a, "</div>\n</form>\n<p class=\"home\">Data folder: ");
+    try out.appendSlice(a, "</div>\n</form>\n");
+    // where a key is made, as text: the page opens no links
+    try out.appendSlice(a, "<p class=\"home\" id=\"key-from\">A key is made in an API account at the provider (a chat subscription is not one): Anthropic at <code>platform.claude.com/settings/keys</code>, OpenAI at <code>platform.openai.com/api-keys</code>, OpenRouter at <code>openrouter.ai/settings/keys</code>.</p>\n");
+    try out.appendSlice(a, "<p class=\"home\">Data folder: ");
     try escape(out, a, home);
     try out.appendSlice(a, "</p>\n</main>\n<script>\nvar models = {");
     for (setup.entries, 0..) |x, i| {
@@ -369,6 +372,8 @@ test "setup_page_has_the_fields_and_labels" {
     try t.expect(has(page, "\"omnigate\":\"claude-sonnet\""));
     // where it sets up
     try t.expect(has(page, "/Users/me/.local/share/harness"));
+    // where a key is made is said
+    try t.expect(has(page, "platform.claude.com/settings/keys"));
     // the key is never asked for here, and nothing on the first setup to cancel or replace
     try t.expect(!has(page, "password"));
     try t.expect(!has(page, "Replace the key"));

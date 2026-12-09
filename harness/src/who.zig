@@ -11,6 +11,7 @@ pub const Who = struct {
     agent: []const u8 = "main",
     /// What started the run, the same down a delegation chain: `owner`,
     /// `schedule:NAME`, `trigger:NAME`, `workflow:NAME/STEP`, `app:NAME`,
+    /// `goal:NAME` (a goal's own run, goals.zig),
     /// `member:NAME` (a household member's message), `room:NAME` (speech
     /// in a room of the house, through Home Assistant's voice satellites),
     /// `client:NAME` (an outside agent's call through the proxy),
@@ -23,16 +24,17 @@ pub const Who = struct {
     parent: ?*const Who = null,
 
     /// A run nobody watches, so nobody can answer a question in it: one a
-    /// schedule, a trigger, a workflow or harness's own job started. (A
-    /// workflow's tool step is not a run and can wait in the inbox.)
+    /// schedule, a trigger, a workflow, a goal or harness's own job
+    /// started. (A workflow's tool step is not a run and can wait in the
+    /// inbox.)
     pub fn unattended(w: Who) bool {
         const k = kindOf(w.by);
-        return eql(k, "schedule") or eql(k, "trigger") or eql(k, "workflow") or eql(k, "harness");
+        return eql(k, "schedule") or eql(k, "trigger") or eql(k, "workflow") or eql(k, "harness") or eql(k, "goal");
     }
 };
 
 /// The kinds of a who: what started a run, and `agent` for definitions.
-const kinds = [_][]const u8{ "owner", "schedule", "trigger", "workflow", "app", "agent", "member", "room", "harness", "client" };
+const kinds = [_][]const u8{ "owner", "schedule", "trigger", "workflow", "app", "agent", "member", "room", "harness", "client", "goal" };
 
 /// A household member's (`member:NAME`), or a pattern of members' (`member`,
 /// `member:a*`).
@@ -300,6 +302,26 @@ test "room_is_a_who_kind" {
     for ([_][]const u8{ "owner", "schedule:x", "trigger:room", "workflow:member/x", "agent:main" }) |w| try t.expect(!isHousehold(w));
     // the owner answers what a room asks, later: not a run nobody watches
     try t.expect(!(Who{ .by = "room:kitchen" }).unattended());
+}
+
+test "goal_is_a_who_kind_of_its_own" {
+    // a goal's own run: goal:NAME
+    try t.expect(isValue("goal:zig-018"));
+    try t.expect(!isValue("goal"));
+    for ([_][]const u8{ "goal", "goal:zig-018", "goal:zig-*" }) |p| try t.expect(isPattern(p));
+    try t.expect(matchesBy("goal", "goal:zig-018"));
+    try t.expect(matchesBy("goal:zig-*", "goal:zig-018"));
+    try t.expect(!matchesBy("goal:other", "goal:zig-018"));
+    // a schedule or a trigger named the same is another who
+    try t.expect(!matchesBy("goal:zig", "schedule:zig"));
+    try t.expect(!matchesBy("schedule:zig", "goal:zig"));
+    try t.expect(!matchesBy("schedule", "goal:zig"));
+    try t.expect(!matchesBy("trigger:zig", "goal:zig"));
+    // nobody watches it; it is no household member's
+    try t.expect((Who{ .by = "goal:zig-018" }).unattended());
+    try t.expect(!isHousehold("goal:zig-018"));
+    try t.expectEqual(Reach{ .by = true }, reach("goal:zig-018", .{ .by = "goal:zig-018" }));
+    try t.expectEqual(Reach{ .agent = true }, reach("agent:main", .{ .by = "goal:zig-018" }));
 }
 
 test "harness_is_a_who_kind_of_its_own" {

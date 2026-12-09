@@ -106,7 +106,7 @@ names where recordings go: the `[voice]` provider and its host.
 dot for news since you last opened a topic on the desk
 (`state/desk-seen`); **Lately** is the topics' cards' own lines.
 
-**Settings** (the sliders) has four tabs:
+**Settings** (the sliders) has six tabs:
 
 - **Appearance:** the theme, and the avatar large or small.
 - **Personality:** which personality answers (Alfie unless you choose
@@ -115,6 +115,23 @@ dot for news since you last opened a topic on the desk
   JPEG or PNG, up to 10 MB, with the line "This is me, someone who agreed,
   or a made-up character." ticked first, and stays in `avatars/NAME/`).
 - **Voice:** reading replies aloud, and whether the microphone is on.
+- **Connectors:** harness's directory of services
+  ([MCP and connectors](mcp-and-connectors.md)), with your own
+  `connectors.ini` over it, and a search. Each entry says whether it is
+  set up here (in mcp.ini, signed in, its token stored) and the command
+  that changes that: `harness connect NAME` to turn it on, `harness
+  disconnect NAME` to turn it off. None is used until you connect it,
+  and the tab only shows them: connecting stays on the computer harness
+  runs on. `GET /desk/api/connectors` is the list.
+- **Changes:** what the agent changed about its own setup with its
+  tools, newest first ([Self-change](self-change.md)): each line with
+  its time, what happened and how it was allowed ("8 Dec 14:02  main
+  added trigger btc (you allowed it)"). Where harness can put things
+  back exactly there is an Undo; a second click confirms, and the tab
+  shows what harness said (done, or why it did nothing). What was
+  written is not on the page: `/change N` in the chat shows it, masked.
+  `GET /desk/api/changes` is the newest 100; `POST /desk/api/change-undo`
+  with `{"n":N}` is `/change undo N`.
 - **System:** the provider and the three models (the agent's, the
   helpers', memory's), written to `[model]` in `config.ini` and in use at
   once (when a run is under way: after `/reload`); quiet hours, as `/quiet`
@@ -254,7 +271,8 @@ For the desk apps (harness's side, on the app server's port):
 - `/desk/api/…`, the session's only and never a framed app's: `GET state`,
   `GET history?conv=`, `GET events?after=N&wait=25`, `POST send`,
   `POST answer`, `POST seen`, `POST settings`, `POST voice?conv=` and
-  `POST upload?avatar=&part=&consent=yes` (10 MB), `POST speech`. A lost
+  `POST upload?avatar=&part=&consent=yes` (10 MB), `POST speech`,
+  `GET connectors`, `GET changes`, `POST change-undo`. A lost
   session answers 401 `{"error":"signed out"}`.
 - The page tells the app `{"badge": N}`, `{"attention": "urgent"}` and
   `{"reenter": true}` through `window.webkit.messageHandlers.harness` or

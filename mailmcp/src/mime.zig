@@ -1668,7 +1668,7 @@ const gmail_reply =
     \\Message-ID: <CAF8x9Kp2Lm+QwErTy=uI@mail.gmail.com>
     \\Subject: Re: Spotkanie w czwartek
     \\From: Anna Nowak <anna.nowak@gmail.com>
-    \\To: Tobias <owner.name@example.pl>
+    \\To: Tomasz <owner.name@example.pl>
     \\Cc: jan@example.pl
     \\In-Reply-To: <CAB1zz@mail.gmail.com>
     \\References: <CAA0aa@mail.gmail.com>
@@ -1683,7 +1683,7 @@ const gmail_reply =
     \\
     \\Anna
     \\
-    \\On Mon, Nov 23, 2026 at 6:02 PM Tobias <owner.name@example.pl> wrote:
+    \\On Mon, Nov 23, 2026 at 6:02 PM Tomasz <owner.name@example.pl> wrote:
     \\> Czy czwartek pasuje?
     \\
     \\--000000000000c2d4a705f1e2b3a4
@@ -1703,12 +1703,12 @@ test "multipart_alternative_prefers_plain" {
     for ([_][]const u8{ try crlf(a, gmail_reply), gmail_reply }) |raw| {
         const m = try parse(a, raw);
         try testing.expectEqualStrings("Dzięki, pasuje mi czwartek o 10:00.\n\nAnna\n\n" ++
-            "On Mon, Nov 23, 2026 at 6:02 PM Tobias <owner.name@example.pl> wrote:\n> Czy czwartek pasuje?", m.text);
+            "On Mon, Nov 23, 2026 at 6:02 PM Tomasz <owner.name@example.pl> wrote:\n> Czy czwartek pasuje?", m.text);
         try testing.expect(!m.from_html);
         try testing.expectEqualStrings("Anna Nowak <anna.nowak@gmail.com>", m.from);
         try testing.expectEqualStrings("anna.nowak@gmail.com", m.from_addr);
         try testing.expectEqualStrings("Anna Nowak", m.from_name);
-        try testing.expectEqualStrings("Tobias <owner.name@example.pl>", m.to);
+        try testing.expectEqualStrings("Tomasz <owner.name@example.pl>", m.to);
         try testing.expectEqualStrings("jan@example.pl", m.cc);
         try testing.expectEqualStrings("Re: Spotkanie w czwartek", m.subject);
         try testing.expectEqualStrings("Mon, 23 Nov 2026 19:30:12 +0100", m.date);
@@ -1855,7 +1855,7 @@ test "a_forwarded_mail_is_parsed_inside" {
     defer arena.deinit();
     const a = arena.allocator();
     const m = try parse(a, try crlf(a,
-        \\From: Tobias <owner.name@example.pl>
+        \\From: Tomasz <owner.name@example.pl>
         \\To: anna@example.com
         \\Subject: Fwd: Potwierdzenie rezerwacji
         \\Date: Thu, 26 Nov 2026 12:00:00 +0000
@@ -2103,10 +2103,10 @@ test "compose_round_trips" {
         "Bardzo długa linia, która na pewno przekroczy siedemdziesiąt sześć znaków, bo zawiera mnóstwo polskich liter: ąćęłńóśźż ĄĆĘŁŃÓŚŹŻ, i jeszcze trochę.\n" ++
         "x = y, 100% pewności\n" ++
         "\tWcięcie tabulatorem\n" ++
-        "Pozdrawiam\n-- \nTobias";
+        "Pozdrawiam\n-- \nTomasz";
     const o: Outgoing = .{
         .from = "owner.name@example.pl",
-        .from_name = "Tobiasz Dudek-Żółkiewski",
+        .from_name = "Tadeusz Dudek-Żółkiewski",
         .to = &.{"anna.nowak@example.com"},
         .cc = &.{ "jan.kowalski@example.pl", "biuro.rachunkowe.kowalski@kowalski-ksiegowosc.pl", "zarzad@example.pl" },
         .subject = "Re: Przegląd kwartalny – zespół produktu i dział sprzedaży, Łódź i Kraków (grudzień 2026)",
@@ -2152,7 +2152,7 @@ test "compose_round_trips" {
         "Bardzo długa linia, która na pewno przekroczy siedemdziesiąt sześć znaków, bo zawiera mnóstwo polskich liter: ąćęłńóśźż ĄĆĘŁŃÓŚŹŻ, i jeszcze trochę.\n" ++
         "x = y, 100% pewności\n" ++
         "\tWcięcie tabulatorem\n" ++
-        "Pozdrawiam\n--\nTobias";
+        "Pozdrawiam\n--\nTomasz";
     try testing.expectEqualStrings(want, m.text);
 
     // Plain ASCII stays readable; a long one folds; specials get quotes.
@@ -2230,13 +2230,13 @@ test "compose_refuses_header_injection" {
 
 test "quoted_and_forwarded_parts_split_off" {
     const cases = [_][3][]const u8{
-        .{ "Sounds good.\n\nOn Mon, Nov 23, 2026 at 6:02 PM Tobias <owner.name@example.pl> wrote:\n> Thursday?\n", "Sounds good.", "On Mon, Nov 23, 2026 at 6:02 PM Tobias <owner.name@example.pl> wrote:\n> Thursday?\n" },
-        .{ "Ok.\n\nOn Mon, Nov 23, 2026 at 6:02 PM Tobias Dudek <\nowner.name@example.pl> wrote:\n\n> x", "Ok.", "On Mon, Nov 23, 2026 at 6:02 PM Tobias Dudek <\nowner.name@example.pl> wrote:\n\n> x" },
-        .{ "Dzięki!\n\nW dniu pon., 23 lis 2026 o 18:02 Tobias <owner.name@example.pl> napisał(a):\n> Pasuje?", "Dzięki!", "W dniu pon., 23 lis 2026 o 18:02 Tobias <owner.name@example.pl> napisał(a):\n> Pasuje?" },
-        .{ "Dzięki!\n\npon., 23 lis 2026 o 18:02 Tobias <owner.name@example.pl>\nnapisał(a):\n\n> Pasuje?", "Dzięki!", "pon., 23 lis 2026 o 18:02 Tobias <owner.name@example.pl>\nnapisał(a):\n\n> Pasuje?" },
+        .{ "Sounds good.\n\nOn Mon, Nov 23, 2026 at 6:02 PM Tomasz <owner.name@example.pl> wrote:\n> Thursday?\n", "Sounds good.", "On Mon, Nov 23, 2026 at 6:02 PM Tomasz <owner.name@example.pl> wrote:\n> Thursday?\n" },
+        .{ "Ok.\n\nOn Mon, Nov 23, 2026 at 6:02 PM Tomasz Dudek <\nowner.name@example.pl> wrote:\n\n> x", "Ok.", "On Mon, Nov 23, 2026 at 6:02 PM Tomasz Dudek <\nowner.name@example.pl> wrote:\n\n> x" },
+        .{ "Dzięki!\n\nW dniu pon., 23 lis 2026 o 18:02 Tomasz <owner.name@example.pl> napisał(a):\n> Pasuje?", "Dzięki!", "W dniu pon., 23 lis 2026 o 18:02 Tomasz <owner.name@example.pl> napisał(a):\n> Pasuje?" },
+        .{ "Dzięki!\n\npon., 23 lis 2026 o 18:02 Tomasz <owner.name@example.pl>\nnapisał(a):\n\n> Pasuje?", "Dzięki!", "pon., 23 lis 2026 o 18:02 Tomasz <owner.name@example.pl>\nnapisał(a):\n\n> Pasuje?" },
         .{ "Ok\n\nW dniu 23.11.2026 o 18:02, Jan Kowalski pisze:\n> a", "Ok", "W dniu 23.11.2026 o 18:02, Jan Kowalski pisze:\n> a" },
-        .{ "Please see below.\n\n________________________________\nFrom: Jan Kowalski <jan@example.pl>\nSent: Monday, November 23, 2026 6:02 PM\nTo: Tobias <owner.name@example.pl>\nSubject: Faktura\n\nbody", "Please see below.", "________________________________\nFrom: Jan Kowalski <jan@example.pl>\nSent: Monday, November 23, 2026 6:02 PM\nTo: Tobias <owner.name@example.pl>\nSubject: Faktura\n\nbody" },
-        .{ "Proszę o kontakt.\n\nOd: Jan Kowalski <jan@example.pl>\nWysłano: poniedziałek, 23 listopada 2026 18:02\nDo: Tobias\nTemat: Faktura\n\ntreść", "Proszę o kontakt.", "Od: Jan Kowalski <jan@example.pl>\nWysłano: poniedziałek, 23 listopada 2026 18:02\nDo: Tobias\nTemat: Faktura\n\ntreść" },
+        .{ "Please see below.\n\n________________________________\nFrom: Jan Kowalski <jan@example.pl>\nSent: Monday, November 23, 2026 6:02 PM\nTo: Tomasz <owner.name@example.pl>\nSubject: Faktura\n\nbody", "Please see below.", "________________________________\nFrom: Jan Kowalski <jan@example.pl>\nSent: Monday, November 23, 2026 6:02 PM\nTo: Tomasz <owner.name@example.pl>\nSubject: Faktura\n\nbody" },
+        .{ "Proszę o kontakt.\n\nOd: Jan Kowalski <jan@example.pl>\nWysłano: poniedziałek, 23 listopada 2026 18:02\nDo: Tomasz\nTemat: Faktura\n\ntreść", "Proszę o kontakt.", "Od: Jan Kowalski <jan@example.pl>\nWysłano: poniedziałek, 23 listopada 2026 18:02\nDo: Tomasz\nTemat: Faktura\n\ntreść" },
         .{ "FYI\n\n---------- Forwarded message ---------\nFrom: LOT <noreply@lot.com>\nDate: Mon, Nov 23, 2026\n", "FYI", "---------- Forwarded message ---------\nFrom: LOT <noreply@lot.com>\nDate: Mon, Nov 23, 2026\n" },
         .{ "Zobacz\n\n---------- Przekazana wiadomość ---------\nOd: LOT\n", "Zobacz", "---------- Przekazana wiadomość ---------\nOd: LOT\n" },
         .{ "Tak\n-------- Wiadomość oryginalna --------\nTemat: x", "Tak", "-------- Wiadomość oryginalna --------\nTemat: x" },

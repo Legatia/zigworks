@@ -67,6 +67,14 @@ pub const Tool = enum {
     app_save,
     /// An environment saved (gap 2); the argument is its name.
     env_save,
+    /// A tool the agent wrote, saved after its check passed in a sandbox
+    /// (owntools.zig); the argument is its name. A setup call.
+    tool_save,
+    /// A call of a tool the agent wrote; the argument is the tool's name.
+    /// Allowed where it runs in a sandbox (it sees its own files and its
+    /// input, and reaches nothing); where no sandbox can run it is asked
+    /// every time.
+    own,
     /// A snapshot of a workspace folder (gap 3); the argument is the folder.
     snapshot,
     /// A media file saved into the workspace; the argument is the address
@@ -94,6 +102,9 @@ pub const Tool = enum {
     /// run read outside text), `show N`, `step N` and the rest. It writes a
     /// case's record and grants nothing.
     case,
+    /// The goal tool (goals.zig): `add NAME` (a setup call), `rm NAME`,
+    /// `pause NAME`, `note NAME`, `done NAME`, `show NAME`, `list`.
+    goal,
 
     /// The kind's default, as the rules file's comment names it: a send
     /// asks where others read it, trigger and workflow for some actions
@@ -101,7 +112,8 @@ pub const Tool = enum {
     pub fn default(tool: Tool) rules.Action {
         return switch (tool) {
             .shell, .download, .skill_save, .mcp, .money, .web, .login => .ask,
-            .send, .mail, .trigger, .workflow, .agent_save, .app_save, .env_save => .ask,
+            .send, .mail, .trigger, .workflow, .agent_save, .app_save, .env_save, .goal => .ask,
+            .tool_save, .own => .ask,
             else => .allow,
         };
     }
@@ -111,8 +123,11 @@ pub const Tool = enum {
     pub fn setup(tool: Tool, arg: []const u8) bool {
         return switch (tool) {
             .agent_save, .app_save, .env_save => true,
+            .tool_save => true,
             .trigger => std.mem.eql(u8, firstWord(arg), "add"),
             .workflow => std.mem.eql(u8, firstWord(arg), "save"),
+            // a goal runs by itself from then on
+            .goal => std.mem.eql(u8, firstWord(arg), "add"),
             // a medicine's reminder writes a workflow and its schedules
             .household => oneOf(firstWord(arg), &.{ "meds_add", "meds_remove" }),
             else => false,
@@ -146,22 +161,41 @@ pub const Decision = struct {
     /// the network (no rule or grant): after outside text it runs in a
     /// copy of the workspace (agent.zig).
     sandbox_default: bool = false,
+    /// Allowed by the owner's standing permission (`Ctx.standing`), and by
+    /// nothing else: recorded so, and the owner is told.
+    standing: bool = false,
 };
+
+/// Why a call a standing permission covers runs.
+pub const standing_why = "your standing permission (standing.ini)";
+
+/// The setup calls a standing permission can cover at all: a trigger or a
+/// goal added, a tool the agent wrote saved (its check passed in the
+/// sandbox before the gate is asked). Never agent_save, app_save,
+/// env_save, a workflow's save or a medicine's reminder.
+fn standingSetup(tool: Tool) bool {
+    return tool == .trigger or tool == .goal or tool == .tool_save;
+}
 
 /// A call's default: the kind's, except that a send to a conversation
 /// only the owner reads, a trigger's test and list, a workflow's check,
-/// list and show, and a command in a sandbox without the network are
-/// allowed, and a page read is allowed until the run has read outside
+/// list and show, a goal's list, show, note and done (agent.zig lets only
+/// the goal's own run and the owner's write them, and marks what was
+/// written after text the owner did not type), and a command in a sandbox
+/// without the network are allowed, and a page read is allowed until the run has read outside
 /// text, or any text the owner did not type (`Ctx.unmarked`): after that
 /// any address could carry what was read (in its path, its query or its
 /// host's name), so it asks unless a rule or grant allows it.
 fn defaultFor(tool: Tool, arg: []const u8, ctx: Ctx) rules.Action {
     return switch (tool) {
         .shell => if (ctx.sandboxed) .allow else .ask,
+        // a tool the agent wrote, in its sandbox
+        .own => if (ctx.sandboxed) .allow else .ask,
         .fetch, .browse => if (ctx.outside or ctx.unmarked) .ask else .allow,
         .send => if (ctx.shared) .ask else .allow,
         .trigger => if (oneOf(firstWord(arg), &.{ "test", "list" })) .allow else .ask,
         .workflow => if (oneOf(firstWord(arg), &.{ "check", "list", "show" })) .allow else .ask,
+        .goal => if (oneOf(firstWord(arg), &.{ "list", "show", "note", "done" })) .allow else .ask,
         // main's own plain helper (agent.zig checked it)
         .agent_save => if (ctx.own_helper) .allow else .ask,
         // a medicine's reminders are set by the owner, asked (meds_add and
@@ -416,7 +450,8 @@ pub const Ctx = struct {
     mcp_own: bool = false,
     /// A shell command runs in a sandbox without the network: allowed by
     /// default (what it changes stays in the workspace, and it reaches no
-    /// other machine).
+    /// other machine). A tool the agent wrote (`own`) runs in its own
+    /// sandbox: allowed by default too.
     sandboxed: bool = false,
     /// The run has read text the owner did not type that no outside mark
     /// names (a file, a command's output, a household list, an MCP
@@ -426,6 +461,13 @@ pub const Ctx = struct {
     /// The MCP tool is marked read-only by its server (`readOnlyHint`, and
     /// not destructive): "Always" may be offered for it.
     mcp_read_only: bool = false,
+    /// The owner's standing permission (standing.ini) covers this call:
+    /// agent.zig checked the run (main's own, only the owner's words read)
+    /// and core.zig the proposal and its limits. A `trigger add`, a `goal
+    /// add` or a `tool_save` then runs without a question, and a
+    /// `skill_save` that would ask by default. A
+    /// deny rule and a folder's role are looked at first and still refuse.
+    standing: bool = false,
 };
 
 /// What a grant covers: the exact argument, or for `fetch`, `browse` and
@@ -709,6 +751,9 @@ pub const Gate = struct {
         // from a run that read such text: its input varies with what was read
         const varies = (ctx.outside or ctx.unmarked) and (keepsText(tool, arg) or (tool == .workflow and std.mem.eql(u8, firstWord(arg), "start")));
         d.allow_day = !(tool == .money or tool.setup(arg) or (tool == .send and ctx.shared) or member or varies);
+        // a tool the agent wrote, where no sandbox can run: its input
+        // changes from call to call, and it runs as the owner does
+        if (tool == .own and !ctx.sandboxed) d.allow_day = false;
         // "Always" where a day could be given and a lasting line is no
         // wider than the question
         if (d.allow_day and d.action == .ask and alwaysOffered(tool, d.subject, ctx))
@@ -822,6 +867,9 @@ pub const Gate = struct {
             return .{ .action = .deny, .why = "money is not moved in scheduled runs", .subject = subject };
         }
         if (tool.setup(arg) and !(tool == .agent_save and ctx.own_helper and !ctx.scheduled)) {
+            // the one exception: what the owner's standing.ini covers, also
+            // in a run nobody watches (a deny rule refused it above)
+            if (ctx.standing and standingSetup(tool)) return .{ .action = .allow, .why = standing_why, .subject = subject, .standing = true };
             // like money: no grant or allow rule lifts this
             if (ctx.scheduled) return .{ .action = .deny, .why = "no one to ask in a scheduled run", .subject = subject };
             return .{ .action = .ask, .why = "asked every time: it changes what runs without you watching", .subject = subject };
@@ -830,10 +878,12 @@ pub const Gate = struct {
         // key, for any run, the call's definition or what started its run;
         // a post others read is asked every time (an allow rule lifts that)
         // main's own helper: the owner's lines decide, never a grant
-        const asked_every_time = (tool == .send and ctx.shared) or (tool == .agent_save and ctx.own_helper);
+        // a tool the agent wrote, where no sandbox can run: never a grant
+        const asked_every_time = (tool == .send and ctx.shared) or (tool == .agent_save and ctx.own_helper) or (tool == .own and !ctx.sandboxed);
         if (!asked_every_time and g.grants.covers(tool, ctx.env, grantKey(tool, subject), w, now_s)) return .{ .action = .allow, .why = "a grant covers it (/grants)", .subject = subject };
         var d: Decision = .{ .action = defaultFor(tool, arg, ctx), .why = "default for this tool", .subject = subject };
         if (tool == .shell and ctx.sandboxed) d.why = "default for a command in a sandbox without the network";
+        if (tool == .own) d.why = if (ctx.sandboxed) "default for a tool the agent wrote: it runs in a sandbox without the network" else "a tool the agent wrote, and no sandbox can run here: asked every time";
         if ((tool == .fetch or tool == .browse) and d.action == .ask) d.why = "outside text: a page read asks by default (its address could carry what was read)";
         if (outside_ws) d = .{ .action = .ask, .why = "outside the workspace: a read there asks by default", .subject = subject };
         if (tool == .mcp and ctx.mcp_read and !ctx.scheduled) d = if (ctx.outside_elsewhere and !ctx.mcp_own)
@@ -871,6 +921,9 @@ pub const Gate = struct {
             d = .{ .action = .ask, .why = ruleWhy(arena, r), .subject = subject };
             break;
         };
+        // a skill saved under the owner's standing permission: where only
+        // the default asks (an ask line of the owner's still asks)
+        if (tool == .skill_save and ctx.standing and d.action == .ask and from == null) return .{ .action = .allow, .why = standing_why, .subject = subject, .standing = true };
         if (d.action == .ask and ctx.scheduled) return .{ .action = .deny, .why = if (from == null and by_mark) (if (ctx.outside) "outside text, unattended" else "text the owner did not type, unattended") else "no one to ask in a scheduled run", .subject = subject };
         // no rule or grant: only the sandbox's default lets it run
         d.sandbox_default = tool == .shell and ctx.sandboxed and from == null and d.action == .allow;
@@ -1885,6 +1938,11 @@ test "the_platforms_kinds_have_their_defaults" {
     try t.expectEqual(.allow, f.act(.agent_save, "researcher", .{ .own_helper = true }));
     try t.expectEqual(.ask, f.act(.app_save, "notes", .{}));
     try t.expectEqual(.ask, f.act(.env_save, "box", .{}));
+    for ([_][]const u8{ "add zig", "rm zig", "pause zig", "resume zig", "run zig" }) |arg| try t.expectEqual(.ask, f.act(.goal, arg, .{}));
+    for ([_][]const u8{ "list", "show zig", "note zig", "done zig" }) |arg| try t.expectEqual(.allow, f.act(.goal, arg, .{}));
+    try t.expectEqual(.ask, f.act(.tool_save, "csv-sum", .{}));
+    try t.expectEqual(.allow, f.act(.own, "csv-sum", .{ .sandboxed = true }));
+    try t.expectEqual(.ask, f.act(.own, "csv-sum", .{}));
     try t.expectEqual(.allow, f.act(.app_read, "notes log", .{}));
     try t.expectEqual(.allow, f.act(.app_draft, "notes", .{}));
     try t.expectEqual(.allow, f.act(.snapshot, "notes", .{}));
@@ -1907,6 +1965,7 @@ test "setup_calls_are_asked_every_time_like_money" {
     try t.expectEqual(.ask, f.act(.workflow, "save release", .{}));
     try t.expectEqual(.deny, f.act(.app_save, "evil", .{}));
     try t.expectEqual(.deny, f.act(.env_save, "box", .{ .scheduled = true }));
+    try t.expectEqual(.deny, f.act(.tool_save, "csv-sum", .{ .scheduled = true }));
     try t.expect(f.gate.decide(a, .shell, "ls", 1000, .{}).allow_day);
     try t.expect(!f.gate.decide(a, .money, "broker/x {}", 1000, .{}).allow_day);
     // main's own plain helper is no setup call: the owner's lines decide,
@@ -1921,6 +1980,120 @@ test "setup_calls_are_asked_every_time_like_money" {
     // nobody watching: a setup call is refused, a quiet helper save too is
     // only for runs the owner started (agent.zig offers agent_save there)
     try t.expectEqual(.deny, f.act(.agent_save, "researcher", .{ .scheduled = true }));
+}
+
+test "setup_calls_under_a_standing_permission_run_unasked_and_a_deny_rule_still_wins" {
+    var f: Fixture = undefined;
+    try f.init("deny trigger add evil*\n[schedule:night]\ndeny trigger add *\n");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    // a trigger added: allowed, also where nobody watches, and said so
+    for ([_]bool{ false, true }) |scheduled| {
+        const d = f.gate.decide(a, .trigger, "add btc", 1000, .{ .standing = true, .scheduled = scheduled });
+        try t.expectEqual(.allow, d.action);
+        try t.expect(d.standing);
+        try t.expectEqualStrings("your standing permission (standing.ini)", d.why);
+        // never a day's grant from it
+        try t.expect(!d.allow_day);
+    }
+    // without it: as ever
+    const asked = f.gate.decide(a, .trigger, "add btc", 1000, .{});
+    try t.expectEqual(.ask, asked.action);
+    try t.expect(!asked.standing);
+    try t.expectEqual(.deny, f.act(.trigger, "add btc", .{ .scheduled = true }));
+    // a deny rule is looked at first, in the shared part or the run's section
+    try t.expectEqual(.deny, f.act(.trigger, "add evil-one", .{ .standing = true }));
+    try t.expectEqual(.deny, f.act(.trigger, "add btc", .{ .standing = true, .scheduled = true, .who = .{ .by = "schedule:night" } }));
+    try t.expectEqual(.allow, f.act(.trigger, "add btc", .{ .standing = true, .scheduled = true, .who = .{ .by = "schedule:day" } }));
+    // the setup calls it never covers
+    for ([_]struct { Tool, []const u8 }{ .{ .agent_save, "researcher" }, .{ .app_save, "notes" }, .{ .env_save, "box" }, .{ .workflow, "save release" }, .{ .household, "meds_add x" } }) |c| {
+        try t.expectEqual(.ask, f.act(c[0], c[1], .{ .standing = true }));
+        try t.expectEqual(.deny, f.act(c[0], c[1], .{ .standing = true, .scheduled = true }));
+    }
+    // nor money, nor anything else that asks
+    try t.expectEqual(.ask, f.act(.money, "broker/buy {}", .{ .standing = true }));
+    try t.expectEqual(.ask, f.act(.shell, "ls", .{ .standing = true }));
+    try t.expectEqual(.ask, f.act(.trigger, "rm btc", .{ .standing = true }));
+    // a household member's call is never covered
+    try t.expect(f.act(.trigger, "add btc", .{ .standing = true, .who = .{ .by = "member:anna" } }) != .allow);
+}
+
+test "a_goal_added_is_a_setup_call_its_notes_are_not_and_rules_name_its_runs" {
+    var f: Fixture = undefined;
+    try f.init("allow goal *\n[goal:zig]\nallow fetch https://ziglang.org/*\ndeny goal note *\n[goal]\nallow shell ls\n");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.grants.addFor(.goal, "", "add zig", "agent:main", 5000);
+    // add: asked every time, whatever the lines and grants; nobody watching, refused
+    const add = f.gate.decide(a, .goal, "add zig", 1000, .{});
+    try t.expectEqual(.ask, add.action);
+    try t.expect(!add.allow_day);
+    try t.expectEqualStrings("asked every time: it changes what runs without you watching", add.why);
+    try t.expectEqual(.deny, f.act(.goal, "add zig", .{ .scheduled = true, .who = .{ .by = "goal:other" } }));
+    // under the owner's standing permission: allowed, also where nobody watches
+    for ([_]bool{ false, true }) |scheduled| {
+        const d = f.gate.decide(a, .goal, "add zig", 1000, .{ .standing = true, .scheduled = scheduled });
+        try t.expectEqual(.allow, d.action);
+        try t.expect(d.standing);
+        try t.expectEqualStrings(standing_why, d.why);
+    }
+    // rm and pause are no setup calls: the owner's allow line lifts their question
+    try t.expectEqual(.allow, f.act(.goal, "rm zig", .{}));
+    try t.expectEqual(.allow, f.act(.goal, "pause zig", .{}));
+    // a note is kept after outside text too (its mark says so), where nobody watches as well
+    const run: Ctx = .{ .scheduled = true, .who = .{ .by = "goal:other" } };
+    try t.expectEqual(.allow, f.act(.goal, "note other", run));
+    var marked = run;
+    marked.outside = true;
+    marked.unmarked = true;
+    try t.expectEqual(.allow, f.act(.goal, "note other", marked));
+    try t.expectEqual(.allow, f.act(.goal, "done other", marked));
+    // [goal:NAME] is that goal's runs alone; [goal] every goal's
+    const zig: Ctx = .{ .scheduled = true, .who = .{ .by = "goal:zig" } };
+    try t.expectEqual(.deny, f.act(.goal, "note zig", zig));
+    try t.expectEqual(.allow, f.act(.fetch, "https://ziglang.org/news/", .{ .scheduled = true, .who = .{ .by = "goal:zig" }, .unmarked = true }));
+    try t.expectEqual(.deny, f.act(.fetch, "https://ziglang.org/news/", .{ .scheduled = true, .who = .{ .by = "goal:other" }, .unmarked = true }));
+    try t.expectEqual(.deny, f.act(.fetch, "https://ziglang.org/news/", .{ .scheduled = true, .who = .{ .by = "schedule:zig" }, .unmarked = true }));
+    try t.expectEqual(.allow, f.act(.shell, "ls", run));
+    try t.expectEqual(.allow, f.act(.shell, "ls", zig));
+    try t.expectEqual(.deny, f.act(.shell, "ls", .{ .scheduled = true, .who = .{ .by = "schedule:night" } }));
+    // a page read in a goal's run that has read text the owner did not type: refused there
+    var g: Fixture = undefined;
+    try g.init("");
+    defer g.deinit();
+    try t.expectEqual(.allow, g.act(.fetch, "https://ziglang.org/news/", run));
+    try t.expectEqual(.deny, g.act(.fetch, "https://ziglang.org/news/", .{ .scheduled = true, .who = .{ .by = "goal:other" }, .unmarked = true }));
+}
+
+test "a_skill_save_under_a_standing_permission_is_allowed_where_only_the_default_asks" {
+    var f: Fixture = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try t.expectEqual(.ask, f.act(.skill_save, "deploy", .{}));
+    try t.expectEqual(.deny, f.act(.skill_save, "deploy", .{ .scheduled = true }));
+    for ([_]bool{ false, true }) |scheduled| {
+        const d = f.gate.decide(a, .skill_save, "deploy", 1000, .{ .standing = true, .scheduled = scheduled });
+        try t.expectEqual(.allow, d.action);
+        try t.expect(d.standing);
+        try t.expectEqualStrings(standing_why, d.why);
+    }
+    // the owner's own lines decide first: a deny refuses, an ask asks, and
+    // an allow or a grant is theirs, not the standing permission's
+    f.gate.rules = try rules.parse(a, "deny skill_save dep*\n");
+    try t.expectEqual(.deny, f.act(.skill_save, "deploy", .{ .standing = true }));
+    f.gate.rules = try rules.parse(a, "ask skill_save *\n");
+    try t.expectEqual(.ask, f.act(.skill_save, "deploy", .{ .standing = true }));
+    try t.expectEqual(.deny, f.act(.skill_save, "deploy", .{ .standing = true, .scheduled = true }));
+    f.gate.rules = try rules.parse(a, "allow skill_save *\n");
+    const ruled = f.gate.decide(a, .skill_save, "deploy", 1000, .{ .standing = true });
+    try t.expectEqual(.allow, ruled.action);
+    try t.expect(!ruled.standing);
+    f.gate.rules = &.{};
+    try f.grants.add(.skill_save, "deploy", 5000);
+    const granted = f.gate.decide(a, .skill_save, "deploy", 1000, .{ .standing = true });
+    try t.expectEqual(.allow, granted.action);
+    try t.expect(!granted.standing);
 }
 
 test "a_send_others_read_is_asked_every_time_and_an_allow_rule_lifts_it" {
@@ -2055,6 +2228,66 @@ test "deny_mcp_rule_covers_money_tools_of_that_server" {
     try f.init("deny mcp broker/*\n");
     defer f.deinit();
     try t.expectEqual(.deny, f.act(.money, "broker/place_order {}", .{}));
+}
+
+test "a_standing_permission_covers_a_tool_save_and_a_deny_rule_still_refuses" {
+    var f: Fixture = undefined;
+    try f.init("deny tool_save evil*\n");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const d = f.gate.decide(a, .tool_save, "csv-sum", 1000, .{ .standing = true });
+    try t.expectEqual(.allow, d.action);
+    try t.expect(d.standing);
+    try t.expectEqualStrings(standing_why, d.why);
+    // also where nobody watches; without it, refused there and asked here
+    try t.expectEqual(.allow, f.act(.tool_save, "csv-sum", .{ .standing = true, .scheduled = true }));
+    try t.expectEqual(.deny, f.act(.tool_save, "csv-sum", .{ .scheduled = true }));
+    try t.expectEqual(.ask, f.act(.tool_save, "csv-sum", .{}));
+    try t.expectEqual(.deny, f.act(.tool_save, "evil-one", .{ .standing = true }));
+    // never a household member's, and never the other setup calls
+    try t.expectEqual(.deny, f.act(.tool_save, "csv-sum", .{ .standing = true, .who = anna }));
+    for ([_]Tool{ .agent_save, .app_save, .env_save }) |tool| try t.expectEqual(.ask, f.act(tool, "x", .{ .standing = true }));
+    try t.expectEqual(.ask, f.act(.workflow, "save x", .{ .standing = true }));
+}
+
+test "tool_save_is_a_setup_call_and_an_own_tool_runs_unasked_only_in_its_sandbox" {
+    var f: Fixture = undefined;
+    try f.init("allow tool_save *\nallow own sum\ndeny own bad\nask own careful\n");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.grants.add(.tool_save, "csv-sum", 5000);
+    try f.grants.add(.own, "csv-sum", 5000);
+    // a save: asked every time, whatever the lines and grants say; nobody
+    // watching, refused
+    const save = f.gate.decide(a, .tool_save, "csv-sum", 1000, .{});
+    try t.expectEqual(.ask, save.action);
+    try t.expect(!save.allow_day);
+    try t.expect(save.always == null);
+    try t.expectEqualStrings("asked every time: it changes what runs without you watching", save.why);
+    try t.expectEqual(.deny, f.act(.tool_save, "csv-sum", .{ .scheduled = true }));
+    // a call in its sandbox: allowed, also after outside text and in a run
+    // nobody watches; a deny line stops it, an ask line asks
+    const boxed: Ctx = .{ .sandboxed = true };
+    const call = f.gate.decide(a, .own, "other", 1000, boxed);
+    try t.expectEqual(.allow, call.action);
+    try t.expectEqualStrings("default for a tool the agent wrote: it runs in a sandbox without the network", call.why);
+    try t.expectEqual(.allow, f.act(.own, "other", .{ .sandboxed = true, .outside = true, .unmarked = true }));
+    try t.expectEqual(.allow, f.act(.own, "other", .{ .sandboxed = true, .scheduled = true }));
+    try t.expectEqual(.deny, f.act(.own, "bad", boxed));
+    try t.expectEqual(.ask, f.act(.own, "careful", boxed));
+    try t.expectEqual(.deny, f.act(.own, "careful", .{ .sandboxed = true, .scheduled = true }));
+    // where no sandbox can run: asked every time (no day, no Always, and a
+    // grant from before does not cover it); nobody watching, refused; the
+    // owner's own allow line still decides, and a deny line too
+    const bare = f.gate.decide(a, .own, "csv-sum", 1000, .{});
+    try t.expectEqual(.ask, bare.action);
+    try t.expect(!bare.allow_day);
+    try t.expect(bare.always == null);
+    try t.expectEqualStrings("a tool the agent wrote, and no sandbox can run here: asked every time", bare.why);
+    try t.expectEqual(.allow, f.act(.own, "csv-sum", boxed));
+    try t.expectEqual(.deny, f.act(.own, "csv-sum", .{ .scheduled = true }));
+    try t.expectEqual(.allow, f.act(.own, "sum", .{}));
+    try t.expectEqual(.deny, f.act(.own, "bad", .{}));
 }
 
 test "no_folders_ini_keeps_every_0_3_decision" {
@@ -2316,16 +2549,18 @@ test "people_is_never_for_members_or_rooms" {
 
 test "what_members_never_get" {
     var f: Fixture = undefined;
-    try f.init("allow shell *\n[member]\nallow shell *\nallow read_file *\nallow write_file *\nallow web *\nallow login *\nallow history *\nallow people *\nallow skill *\nallow skill_save *\nallow delegate *\nallow agent_save *\nallow trigger *\nallow workflow *\nallow ask_owner *\nallow snapshot *\nallow app_read *\nallow env_save *\nallow mail *\n");
+    try f.init("allow shell *\n[member]\nallow shell *\nallow read_file *\nallow write_file *\nallow web *\nallow login *\nallow history *\nallow people *\nallow skill *\nallow skill_save *\nallow delegate *\nallow agent_save *\nallow trigger *\nallow workflow *\nallow ask_owner *\nallow snapshot *\nallow app_read *\nallow env_save *\nallow mail *\nallow goal *\nallow tool_save *\nallow own *\n");
     defer f.deinit();
     const a = f.arena.allocator();
     const Call = struct { Tool, []const u8 };
     const calls = [_]Call{
+        .{ .goal, "add x" },            .{ .goal, "list" },          .{ .goal, "note x" },         .{ .goal, "done x" },
         .{ .shell, "ls" },              .{ .read_file, "notes.md" }, .{ .write_file, "notes.md" }, .{ .web, "example.com" },
         .{ .login, "bot example.com" }, .{ .people, "show x" },      .{ .history, "x" },           .{ .skill, "x" },
         .{ .skill_save, "x" },          .{ .delegate, "1 task" },    .{ .agent_save, "x" },        .{ .trigger, "add x" },
         .{ .trigger, "list" },          .{ .workflow, "save x" },    .{ .workflow, "list" },       .{ .ask_owner, "x?" },
         .{ .snapshot, "notes" },        .{ .app_read, "x log" },     .{ .env_save, "box" },        .{ .mail, "home" },
+        .{ .tool_save, "x" },           .{ .own, "x" },
     };
     for (calls) |c| {
         const d = f.gate.decide(a, c[0], c[1], 1000, .{ .who = anna });
@@ -2463,7 +2698,7 @@ test "a_rooms_defaults" {
         .{ .shell, "ls" },     .{ .read_file, "notes.md" }, .{ .write_file, "notes.md" }, .{ .web, "example.com" },
         .{ .recall, "x" },     .{ .remember, "x" },         .{ .history, "x" },           .{ .skill, "x" },
         .{ .delegate, "1" },   .{ .agent_save, "x" },       .{ .trigger, "add x" },       .{ .workflow, "save x" },
-        .{ .ask_owner, "x?" }, .{ .snapshot, "notes" },
+        .{ .ask_owner, "x?" }, .{ .snapshot, "notes" },     .{ .goal, "add x" },          .{ .goal, "note x" },
     }) |c| {
         const d = f.gate.decide(a, c[0], c[1], 1000, r);
         if (d.action != .deny) std.debug.print("{s} {s}: {s}\n", .{ @tagName(c[0]), c[1], @tagName(d.action) });

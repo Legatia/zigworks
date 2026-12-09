@@ -33,6 +33,7 @@ pub const Config = struct {
     inbox: Inbox = .{},
     triggers: Triggers = .{},
     workflows: Workflows = .{},
+    goals: Goals = .{},
     voice: Voice = .{},
     butler: Butler = .{},
     voice_agent: VoiceAgent = .{},
@@ -244,6 +245,12 @@ pub const Config = struct {
         /// Agent steps a day, all workflows together; past it they wait
         /// for the next day.
         agent_steps_per_day: u32 = 100,
+    };
+    /// Goals (goals.ini).
+    pub const Goals = struct {
+        /// Runs a day, all goals together; past it they wait for the
+        /// next day.
+        runs_per_day: u32 = 24,
     };
     /// Voice notes in Telegram: transcribed by an OpenAI-compatible
     /// `/audio/transcriptions` of a provider.
@@ -1357,14 +1364,16 @@ pub const Starter = struct {
     env_key: []const u8 = "",
     /// Whether it takes a key at all.
     keyed: bool = true,
+    /// The page where its key is made; "": none init names.
+    key_page: []const u8 = "",
 };
 
 /// init's choices, in its order. omnigate's are its route names.
 pub const starters = [_]Starter{
     // claude-haiku-5-5: the owner's choice, as in the desk app's setup (desk-app/src/setup.zig)
-    .{ .label = "Anthropic", .provider = "anthropic", .model = "claude-haiku-5-5", .worker_model = "claude-haiku-4-5", .memory_model = "claude-haiku-4-5", .env_key = "ANTHROPIC_API_KEY" },
-    .{ .label = "OpenAI", .provider = "openai", .model = "gpt-5", .worker_model = "gpt-5", .memory_model = "gpt-5", .env_key = "OPENAI_API_KEY" },
-    .{ .label = "OpenRouter", .provider = "openrouter", .model = "anthropic/claude-sonnet-4", .worker_model = "anthropic/claude-sonnet-4", .memory_model = "anthropic/claude-sonnet-4" },
+    .{ .label = "Anthropic", .provider = "anthropic", .model = "claude-haiku-5-5", .worker_model = "claude-haiku-4-5", .memory_model = "claude-haiku-4-5", .env_key = "ANTHROPIC_API_KEY", .key_page = "https://platform.claude.com/settings/keys" },
+    .{ .label = "OpenAI", .provider = "openai", .model = "gpt-5", .worker_model = "gpt-5", .memory_model = "gpt-5", .env_key = "OPENAI_API_KEY", .key_page = "https://platform.openai.com/api-keys" },
+    .{ .label = "OpenRouter", .provider = "openrouter", .model = "anthropic/claude-sonnet-4", .worker_model = "anthropic/claude-sonnet-4", .memory_model = "anthropic/claude-sonnet-4", .key_page = "https://openrouter.ai/settings/keys" },
     .{ .label = "Ollama, on this computer", .provider = "local", .model = "llama3.1:8b", .worker_model = "llama3.1:8b", .memory_model = "llama3.1:8b", .keyed = false },
     .{ .label = "omnigate", .provider = "omnigate", .model = "claude-sonnet", .worker_model = "claude-haiku", .memory_model = "claude-haiku" },
 };
@@ -1852,11 +1861,19 @@ pub const Task = struct {
     start_input: []const u8 = "",
     /// `do_file = NAME.md`: `do` is read from tasks/NAME.md (taskfiles.zig).
     do_file: []const u8 = "",
+    /// `tools = search, fetch`: what a `do` run may use, within its
+    /// definition's tools; null: all of them.
+    tools: ?[]const []const u8 = null,
 
     /// A copy whose every slice is in `a` (a background run's own).
     pub fn clone(tk: Task, a: std.mem.Allocator) !Task {
         var o = tk;
         inline for (.{ "name", "do", "to", "agent", "say", "start", "start_input", "do_file" }) |f| @field(o, f) = try a.dupe(u8, @field(tk, f));
+        if (tk.tools) |tl| {
+            const list = try a.alloc([]const u8, tl.len);
+            for (tl, list) |x, *l| l.* = try a.dupe(u8, x);
+            o.tools = list;
+        }
         return o;
     }
 };
@@ -1995,6 +2012,9 @@ pub const defaults_ini =
     \\instances = 50                      ; instances going at once, all workflows; past it a start is refused
     \\agent_steps_per_day = 100           ; agent steps a day, all workflows; past it they wait for the next day
     \\
+    \\[goals]                             ; goals (goals.ini)
+    \\runs_per_day = 24                   ; runs a day, all goals; past it they wait for the next day
+    \\
     \\[voice]                             ; voice notes in Telegram (README: Voice notes)
     \\; provider = groq                    ; openai, or a [provider NAME] with api = openai (Groq, a local whisper.cpp)
     \\; model = whisper-large-v3-turbo
@@ -2078,6 +2098,10 @@ pub const rules_example =
     \\# app_save (an app the agent built) and env_save (an environment it
     \\# proposes) are asked every time, whatever the rules; a deny rule stops
     \\# them. Not used yet (its tool comes later): mail asks.
+    \\# tool_save (a tool the agent wrote, after its check passed in a
+    \\# sandbox) is asked every time, whatever the rules; a call of such a
+    \\# tool (own NAME) runs unasked in its sandbox, and is asked every time
+    \\# where no sandbox can run; deny own NAME stops one.
     \\# A line [agent:NAME], [owner], [schedule:NAME], [trigger:NAME],
     \\# [app:NAME] (an approved app's reads and acts) or
     \\# [workflow:NAME] starts rules for those calls only (a workflow's tool
@@ -2674,6 +2698,17 @@ test "workflow_settings_read" {
     try t.expectEqual(7, c.workflows.agent_steps_per_day);
     try t.expectError(error.BadConfig, parse(a, "[workflows]\ninstances = 0\n"));
     try t.expectEqualDeep(d.workflows, (try parse(a, defaults_ini)).workflows);
+}
+
+test "goal_settings_read" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const d = try parse(a, "");
+    try t.expectEqual(24, d.goals.runs_per_day);
+    try t.expectEqual(3, (try parse(a, "[goals]\nruns_per_day = 3\n")).goals.runs_per_day);
+    try t.expectEqualDeep(d.goals, (try parse(a, defaults_ini)).goals);
+    try t.expect(std.mem.indexOf(u8, defaults_ini, "\n[goals]") != null);
 }
 
 test "voice_settings_read_and_checked" {

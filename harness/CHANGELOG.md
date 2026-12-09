@@ -1,0 +1,217 @@
+# Changelog
+
+What each release of Gweyn Harness changed, newest first. The packages
+are on the [releases page](https://github.com/Legatia/zigworks/releases)
+under `harness-vVERSION`.
+
+## 0.5.0 (not released yet)
+
+A large release: 0.4.1 was the desk app and Telegram with one gate and
+one log. This one reworks the gate and memory, makes the desk the way in
+with a key of your own, and adds connectors, workers, goals and much
+else. Most of what is new has met only stand-ins of the services it
+talks to: the README's table "What has met the real thing" says which
+parts are experimental.
+
+### Before you upgrade from 0.4.1
+
+Copy your data folder first (`%LOCALAPPDATA%\harness` on Windows,
+`~/.local/share/harness` elsewhere). The first start of 0.5.0 changes
+files in it, and an upgrade from the released 0.4.1 has not been tried on
+a folder with real use in it.
+
+- `briefs.ini` and `tasks.ini` are moved into `triggers.ini`, the one
+  place for schedules, briefs and event triggers. What ran and what was
+  paused is kept.
+- `[route]` is carried over to `[model]` (`private_model`,
+  `private_for`); the router is gone.
+- Memory items keep their files. Pins and the summaries by day, week and
+  month are gone; the items that lost a pin are named.
+- Notes on people move into memory; birthdays stay.
+- Medication reminders and the evening message become workflows; `/med`
+  and `/evening` still work.
+- What the upgrade did is told once in the chat and kept in
+  `state/upgrades/`. [The data folder](docs/data-folder.md) says how to
+  go back to an older version.
+
+### Starting
+
+- **A key of your own, asked at the start.** `harness init` asks which
+  provider (Anthropic, OpenAI, OpenRouter, Ollama on this computer,
+  omnigate); Enter takes Anthropic. No omnigate and no Telegram bot are
+  needed for a first answer. Init and the desk app's "Set up" say where
+  a key is made.
+- The Anthropic model init writes is `claude-haiku-5-5`, with
+  `claude-haiku-4-5` for helpers and memory.
+- `harness doctor` is the full check and says in its first line whether
+  `harness run` runs; `harness health` is the cheap one. A model the
+  provider does not have is said at the first message.
+- **Coming from Hermes:** `harness import hermes` brings over memory,
+  skills and MCP servers, and lists the rest as a checklist.
+- **Setup files:** `harness setup export` writes your settings as one
+  file with no secret, state or memory in it; `harness setup import`
+  checks every file, shows what it would change and asks.
+
+### The desk
+
+- Bright and dark, the avatar small in a corner, sections that fold,
+  Settings in tabs.
+- The System tab changes the provider, the models and quiet hours.
+  Settings list the connectors.
+- A Changes tab shows what the agent changed about its own setup, with
+  Undo where that is exact.
+- Personalities are files; Alfie is the default.
+- Progress shows during long turns, and `/stop` cuts off a model call.
+- A question shows the exact call it is about, and words answer it as
+  well as buttons. Editing your message changes the turn.
+- The shown name is Gweyn Harness.
+
+### The gate
+
+- It asks less for what is plainly safe, and **Always** gives a lasting
+  yes, written as a rule you can read.
+- **Text you did not type is not obeyed.** After the agent has read a
+  page, a file, a command's output, a mail or an MCP result, a page read
+  asks (an address can carry data out), a sandbox command changes only a
+  copy of the workspace, and memory, notes and household changes ask.
+  Files written after such text stay marked in later runs.
+- **Money tools are asked every time** and never run unattended. Budgets,
+  caps and totals are gone: one question per payment replaces them.
+- A tool its server marks as needing a person is asked every time.
+- A sandbox can reach only the hosts you list (`network = hosts`); MCP
+  servers, workers and media programs run in one.
+- `harness audit` puts the calls a hostile page would ask for to the gate
+  as your own rules, grants and services set it, and lists any that would
+  run unasked. `harness doctor` has a line with its count.
+- `harness receipt` gives one tool call's log lines, signed with a key
+  the install makes; `harness receipt verify` checks one.
+- `/reach` says what the agent can reach and what runs unasked.
+
+### Self-change
+
+- A record of what the agent changed about its own setup (`harness
+  changes`, the desk's Changes tab), with undo where that is exact.
+- **Standing permissions:** a `standing.ini` you write lets the agent add
+  a fitting trigger, save a skill, add a goal or save a tool it wrote
+  without a question, counted per day, told to you and undoable.
+- **Goals:** `goals.ini` says what you want reached over days; the agent
+  works on each in runs of its own and keeps notes between them.
+- **Tools the agent writes** are saved only after their check passed in
+  a sandbox.
+
+### Memory and conversations
+
+- One capped memory, found by the words of your message (BM25), with
+  optional embeddings. Chinese, Japanese and Thai text is found too.
+- History is ranked the same way and can be paged.
+- Conversations are kept on disk and continue after a restart.
+- One switch for private conversations (`/private`), and a
+  `private_model` on your own machine that such conversations go to and
+  nothing else.
+- Quiet hours send silently instead of holding posts.
+
+### Services
+
+- **Connectors:** a directory of 67 services (GitHub, Notion, Linear,
+  Gmail, Google Calendar and Drive among them) and one step to connect:
+  `harness connect NAME`. Their reads run without a question until the
+  agent has read text from elsewhere.
+- MCP: `harness mcp add` and `mcp import`, tool search, pictures in
+  results, retries, sign-in from the chat. `mcp import` writes no url
+  that holds a secret.
+- **Planners** (with planmcp): public transport, routes, opening hours,
+  weather and holidays from free services, six planner skills and a
+  morning commute watch.
+- **Documents:** PDFs and images read, files that come in, PDF forms
+  filled.
+- **Downloads:** a `download` tool that saves media with yt-dlp and
+  gallery-dl, in a sandbox.
+- **Desktop use** (with deskmcp): a headless Linux desktop, or a Mac's
+  screen, as tools.
+- A website's card can be added with `harness trigger add CARD`.
+- Cases: the owner's tasks with replies matched, fees with a cap, and
+  company agents attached to a case.
+
+### Ways in (experimental)
+
+- **Your editor:** `harness acp` makes harness an agent of Zed or another
+  editor that speaks the Agent Client Protocol.
+- **WhatsApp**, through Meta's Business Cloud API, beside Telegram.
+- **A voice on this computer**, and in the house through Home
+  Assistant's speakers.
+
+### Helpers and workers (experimental)
+
+- Jobs: a task handed off for later, with a check that says what done
+  means.
+- Workers: other coding agents (Claude Code, Codex, Gemini CLI and
+  others) over the Agent Client Protocol, each in a sandbox and a home of
+  its own, signed in with its own account.
+- Races: one task to several workers, compared, and you keep one.
+
+### The home butler (experimental)
+
+- Setup by chat for escalation, mail (Gmail and Outlook with your own
+  OAuth client) and the calendar.
+- Routines in plain words, one household tool, members' own memory and
+  reminders.
+- An errands skill over the tools harness has, in place of built-in
+  whole errands.
+- Parcels past their time are followed for every carrier.
+
+### Files and tools
+
+- `edit_file`; `read_file` with an offset and a limit; `write_file` can
+  append.
+- Model calls are retried, and turns can run longer.
+- Settings names are read in any case, one reader for all settings
+  files; what harness does not read is skipped and named.
+- Fewer wake-ups when idle.
+
+### Removed
+
+- Reorders from a shop, and built-in whole errands.
+- Memory's summaries by day, week and month, pinning, the ranking by
+  mentions and the memory keeper.
+- The router (`[route]` places and rules).
+- Budgets, caps and totals for money tools.
+- vCard import, gift ideas and keep-in-touch for people.
+- The digest at the end of quiet hours, and calendar busy holds.
+- Workers of the den kind (a den is an MCP server now).
+
+### Fixed
+
+- The desk app removes its setup mark before it logs it; a declined
+  request says so.
+- A mail sign-in's long token is kept in parts on Windows.
+- The log index survives a cut write and stays within 512 MB; an
+  unfinished last line is not a broken chain.
+- On Windows a sandbox's own access entries are not counted as its
+  writes, and the data folder is found by both its names.
+- An MCP server's tool list is read under its lock, with bounded lists.
+- A member's reminder takes the offset of its own day across a clock
+  change.
+- `edit_file` keeps `\r\n` line ends as they are.
+
+### Known
+
+- The packages are not signed on Windows and not notarised on macOS.
+- On Windows, programs written in Node do not run in the sandbox, and a
+  sandbox command after outside text is asked, not run in a copy.
+- On Ubuntu 24.04 the sandbox needs unprivileged user namespaces, which
+  the system restricts by default.
+- [Limits](docs/limits.md) has the rest.
+
+## 0.4.1 (2026-11-27)
+
+- MCP for other agents: Hermes connects. A foreign protocol version on
+  `initialize` is answered with the version harness speaks.
+- Desk: a message written before pairing is answered in the
+  conversation; Send is off until the page is ready; a long conversation
+  gets more room.
+- Desk app: a "Private model" part in "Provider and key…" for a server
+  of your own that takes no key, like Ollama.
+
+## 0.4.0 and earlier
+
+See the [releases page](https://github.com/Legatia/zigworks/releases).

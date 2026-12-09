@@ -324,8 +324,9 @@ fn knownTool(name: []const u8) bool {
     }
     const tl = gate.Tool.fromName(name) orelse return false;
     return switch (tl) {
-        // kinds, not tools: an MCP tool is `server/tool`; login is web's
-        .mcp, .money, .login => false,
+        // kinds, not tools: an MCP tool is `server/tool`; login is web's;
+        // a tool the agent wrote is `own/NAME`
+        .mcp, .money, .login, .own => false,
         else => true,
     };
 }

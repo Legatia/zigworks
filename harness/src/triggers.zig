@@ -398,7 +398,7 @@ fn oneOf(word: []const u8, words: []const []const u8) bool {
 /// Whether a key goes with a trigger of `kind`.
 fn keyFits(kind: Kind, key: []const u8) bool {
     return switch (kind) {
-        .schedule => oneOf(key, &.{ "every", "at", "days", "on", "late", "do", "do_file", "say", "start", "to", "subject", "agent", "urgent", "escalate", "tag", "announce", "speakers", "room" }),
+        .schedule => oneOf(key, &.{ "every", "at", "days", "on", "late", "do", "do_file", "say", "start", "to", "subject", "agent", "tools", "urgent", "escalate", "tag", "announce", "speakers", "room" }),
         .brief => oneOf(key, &.{ "topic", "at", "to" }),
         else => blk: {
             if (oneOf(key, &.{ "every", "at", "days", "match", "skip", "check", "do", "say", "start", "agent", "tools", "to", "subject", "max_runs", "max_events", "checks_per_day", "urgent", "announce", "speakers", "escalate", "while", "tag", "from" })) break :blk true;
@@ -751,7 +751,7 @@ fn workflowName(n: []const u8) bool {
 }
 
 /// A tool as files name it: a built-in's name, `SERVER/TOOL`, `SERVER/*`, `*`.
-fn toolName(n: []const u8) bool {
+pub fn toolName(n: []const u8) bool {
     if (n.len == 0 or n.len > 100) return false;
     var slashes: usize = 0;
     for (n) |ch| {
@@ -1080,10 +1080,13 @@ pub fn reading(a: Allocator, tr: Trigger, check_model: []const u8) ![]const u8 {
         .schedule => {
             try out.appendSlice(a, try when(a, tr, true));
             switch (tr.action) {
-                .do => |x| if (tr.do_file.len > 0)
-                    try out.print(a, ", a run of {s} with tasks/{s}", .{ tr.agent, tr.do_file })
-                else
-                    try out.print(a, ", a run of {s}: {s}", .{ tr.agent, util.cut(x, 200) }),
+                .do => |x| {
+                    if (tr.do_file.len > 0)
+                        try out.print(a, ", a run of {s} with tasks/{s}", .{ tr.agent, tr.do_file })
+                    else
+                        try out.print(a, ", a run of {s}: {s}", .{ tr.agent, util.cut(x, 200) });
+                    if (tr.tools) |tl| try out.print(a, " (with tools {s})", .{try std.mem.join(a, ", ", tl)});
+                },
                 .say => |x| try out.print(a, ", no model call, says: {s}", .{x}),
                 .start => |x| {
                     try out.print(a, ", starts workflow {s}", .{x});
@@ -1267,6 +1270,7 @@ pub fn tasksOf(a: Allocator, list: []const Trigger) ![]config.Task {
             .do_file = tr.do_file,
             .to = tr.to,
             .agent = tr.agent,
+            .tools = tr.tools,
         });
     }
     return out.items;
@@ -1555,6 +1559,26 @@ test "a_schedule_for_one_day_is_read_and_said_in_words" {
     try refused(a, "[x]\nevery = 15m\non = 2026-11-28\nsay = x\n", 3, "on needs at");
     try refused(a, "[x]\nat = 10:00\ndays = mon\non = 2026-11-28\nsay = x\n", 4, "on or days, not both");
     try refused(a, "[x]\nfeed = https://example.com/f.xml\non = 2026-11-28\nsay = x\n", 3, "on is not a key of a feed trigger");
+}
+
+test "a_schedules_run_may_name_its_tools" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const daily = try parseOne(a, "[daily]\nat = 09:00\ndo = Look for news.\ntools = search, fetch\n");
+    try t.expectEqual(Kind.schedule, daily.kind);
+    try t.expectEqual(2, daily.tools.?.len);
+    try t.expectEqualStrings("At 09:00, a run of main: Look for news. (with tools search, fetch).", try reading(a, daily, "claude-haiku"));
+    // the task that runs it is held to them, and a copy keeps them
+    const tk = try (try tasksOf(a, &.{daily}))[0].clone(a);
+    try t.expectEqualStrings("search", tk.tools.?[0]);
+    try t.expectEqualStrings("fetch", tk.tools.?[1]);
+    // a schedule without the key is as before: all of its definition's tools
+    const plain = try parseOne(a, "[plain]\nat = 09:00\ndo = Look for news.\n");
+    try t.expectEqual(null, (try tasksOf(a, &.{plain}))[0].tools);
+    try t.expectEqualStrings("At 09:00, a run of main: Look for news..", try reading(a, plain, "claude-haiku"));
+    // only a run has tools
+    try refused(a, "[x]\nat = 09:00\nsay = Morning.\ntools = search\n", 4, "tools go with do");
 }
 
 test "late_goes_with_at_on_a_schedule" {

@@ -7,8 +7,8 @@ parts. A task names the definition that does it (`agent`, default
 context, gets its definition's tools within those the task names and the
 delegating run has (never `delegate`, `job`, `remember`,
 `skill_save`, `send`, `ask_owner`, money tools, `web`, `people`,
-`household`, `reminder`, `agent_save`, `trigger`, `workflow`, `app_draft`, `app_save` or
-`env_save`; `case` only for a task that names a case, see [Cases](cases.md); a task
+`household`, `reminder`, `agent_save`, `trigger`, `workflow`, `app_draft`, `app_save`,
+`env_save` or `tool_save`; `case` only for a task that names a case, see [Cases](cases.md); a task
 that names none gets
 `helper`'s six: search, fetch, browse, read_file, recall, skill, or another
 definition's own tools), uses its definition's model, else
@@ -198,8 +198,8 @@ not check.
   `harness worker login NAME` runs its `login` command in that home, in
   your terminal; what you type goes to that program. A job for a worker
   that is not signed in fails with that command in its words. The
-  worker's model calls are the worker's, not harness's: "models only
-  through omnigate" holds for harness's own runs.
+  worker's model calls are the worker's, not harness's: `[model]`,
+  `private_model` and `hide` hold for harness's own runs only.
 - **A copy per attempt.** The worker is started in a fresh copy of the
   workspace and uses its own tools there. Nothing it does changes the
   workspace: what it changed comes back as the inbox item a run in a

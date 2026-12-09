@@ -15,6 +15,8 @@ const logins = @import("logins.zig");
 const totp = @import("totp.zig");
 const session = @import("session.zig");
 const history_mod = @import("history.zig");
+const changes_mod = @import("changes.zig");
+const owntools = @import("owntools.zig");
 const remote = @import("remote.zig");
 const folders = @import("folders.zig");
 const inbox_mod = @import("inbox.zig");
@@ -34,6 +36,7 @@ const environments = @import("environments.zig");
 const rules_mod = @import("rules.zig");
 const hermes_import = @import("hermes_import.zig");
 const skill_cmd = @import("skill_cmd.zig");
+const setupfile = @import("setupfile.zig");
 const triggers_mod = @import("triggers.zig");
 const deskwin = @import("deskwin.zig");
 const autostart = @import("autostart.zig");
@@ -83,6 +86,7 @@ const usage =
     \\  trigger add CARD [--yes]   a website's card (a file or an https link): one
     \\                             triggers.ini section, shown first; what it reads
     \\                             and does counts as outside text from that site
+    \\  goal list | run NAME       the goals (goals.ini); one run of a goal now
     \\  workflow list | check FILE | start NAME [TEXT] | stop NAME#N|NAME
     \\                             the workflows and their instances; harness's
     \\                             reading of a file; an instance started and run
@@ -100,6 +104,12 @@ const usage =
     \\  agent list | show NAME | rm NAME
     \\                             the agent definitions (agents/); rm keeps
     \\                             the file in state/agents/NAME/versions/
+    \\  changes                    what the agent changed about its own setup (triggers,
+    \\                             skills, definitions, ...), newest first, read only;
+    \\                             /change undo N in the chat takes one back
+    \\  tool list | show NAME | rm NAME
+    \\                             the tools the agent wrote (tools/); one in full;
+    \\                             remove one (its folder is kept in state/tools/)
     \\  log verify                 check the action log's chain
     \\  log tail [N]               print the last N log lines (default 20)
     \\  log runs [N]               a line per run, the last N (default 20)
@@ -155,6 +165,12 @@ const usage =
     \\                             bring over a Hermes setup's memory, skills and MCP
     \\                             servers, the rest as a checklist; the plan first, no
     \\                             key copied (README: Coming from Hermes)
+    \\  setup export [FILE]        the settings files as one file to carry or share
+    \\                             (NAME.harness-setup.json): no secret, no state, no
+    \\                             memory; what was left out is listed
+    \\  setup import FILE [--yes]  a setup file into this data folder: every file
+    \\                             checked, what it changes and lets happen shown
+    \\                             first; what it replaces is kept (state/imports/)
     \\  skill add SOURCE [--skill NAME] [--yes]
     \\                             install a skill: a folder, OWNER/REPO[/PATH][@REF]
     \\                             from GitHub, or an https link to a SKILL.md; what it
@@ -535,7 +551,7 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     }
     const cmd = args[0];
     const rest = args[1..];
-    inline for (.{ "secret", "login", "run", "chat", "acp", "brief", "task", "memory", "people", "snapshot", "undo", "env", "worker", "app", "agent", "trigger", "workflow", "mcp", "connect", "disconnect", "doctor", "report", "import" }) |c| if (eql(cmd, c)) {
+    inline for (.{ "secret", "login", "run", "chat", "acp", "brief", "task", "memory", "people", "snapshot", "undo", "env", "worker", "app", "agent", "trigger", "goal", "workflow", "mcp", "connect", "disconnect", "doctor", "report", "import", "setup" }) |c| if (eql(cmd, c)) {
         app.prepareStore() catch |e| {
             complain("can't tell where the secrets of {s} are kept: {s} (state/store-id)", .{ app.home, @errorName(e) });
             return .failed;
@@ -563,6 +579,7 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     if (eql(cmd, "worker")) return workerCmd(app, rest);
     if (eql(cmd, "agent")) return agentCmd(app, rest);
     if (eql(cmd, "trigger")) return triggerCmd(app, rest);
+    if (eql(cmd, "goal")) return goalCmd(app, rest);
     if (eql(cmd, "workflow")) return workflowCmd(app, rest);
     if (eql(cmd, "mcp")) return mcpCmd(app, rest);
     if (eql(cmd, "connect")) return connectCmd(app, rest);
@@ -570,6 +587,8 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     if (eql(cmd, "log")) return logCmd(app, rest);
     if (eql(cmd, "app")) return appCmd(app, rest);
     if (eql(cmd, "inbox")) return inboxCmd(app, rest);
+    if (eql(cmd, "changes")) return changesCmd(app);
+    if (eql(cmd, "tool")) return toolCmd(app, rest);
     if (eql(cmd, "audit")) return auditCmd(app, rest);
     if (eql(cmd, "receipt")) return receiptCmd(app, rest);
     if (eql(cmd, "case")) return caseCmd(app, rest);
@@ -580,6 +599,7 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     if (eql(cmd, "doctor")) return doctorCmd(app);
     if (eql(cmd, "report")) return reportCmd(app);
     if (eql(cmd, "import")) return importCmd(app, rest);
+    if (eql(cmd, "setup")) return setupCmd(app, rest);
     if (eql(cmd, "skill")) return skillCmd(app, rest);
     if (eql(cmd, "avatar")) return avatarCmd(app, rest[1]);
     complain("unknown command {s}; see harness help", .{cmd});
@@ -734,6 +754,40 @@ fn importCmd(app: *App, args: []const []const u8) !Exit {
     return @enumFromInt(code);
 }
 
+const setup_usage = "usage: harness setup export [FILE] | setup import FILE [--yes]";
+
+/// `harness setup export|import`: setupfile.zig, at this terminal (the
+/// owner's command: it doesn't pass the gate). The data folder is made by
+/// `harness init`, which gives it its place for secrets; an import makes none.
+fn setupCmd(app: *App, args: []const []const u8) !Exit {
+    const parsed = setupfile.parseArgs(args) orelse {
+        complain(setup_usage, .{});
+        return .usage;
+    };
+    const cfg = try app.settings();
+    const stored = core_mod.secretList(app.arena, app.secrets(cfg)) catch &.{};
+    var term: ImportTerm = .{ .app = app };
+    const code = try setupfile.run(.{
+        .io = app.io,
+        .gpa = app.gpa,
+        .a = app.arena,
+        .home = app.home,
+        .term = .{ .ctx = &term, .print = ImportTerm.print, .ask = if (Io.File.stdin().isTty(app.io) catch false) ImportTerm.ask else null },
+        .now_s = util.nowSeconds(app.io),
+        .version = build_options.version,
+        .stored = stored,
+        .secret = storedSecret,
+        .secret_ctx = app,
+    }, parsed);
+    return @enumFromInt(code);
+}
+
+/// This folder's stored secret of that name; null: none.
+fn storedSecret(ctx: ?*anyopaque, name: []const u8) ?[]const u8 {
+    const app: *App = @ptrCast(@alignCast(ctx.?));
+    return app.store().get(app.io, app.arena, name) catch null;
+}
+
 const skill_usage = "usage: harness skill add SOURCE [--skill NAME] [--yes] | skill list | skill show NAME | skill update [NAME] [--force] [--yes] | skill rm NAME";
 
 /// `harness skill ...`: skill_cmd.zig, at this terminal.
@@ -853,7 +907,7 @@ fn modelSteps(a: std.mem.Allocator, cfg: config.Config, env_key: []const u8) ![]
     const p = cfg.model.provider;
     const s = config.starterFor(p);
     if (std.mem.eql(u8, p, "omnigate")) {
-        if (cfg.model.url.len == 0) try out.append(a, "The model: set the omnigate url (there is none by default) and route names in config.ini,\n     or another provider: harness init --provider anthropic (README: Models and providers).");
+        if (cfg.model.url.len == 0) try out.append(a, "The model: set the omnigate url (there is none by default) and route names in config.ini,\n     or another provider: harness init --provider anthropic (docs/models.md).");
         try out.append(a, "harness secret add omnigate     (your omnigate key)");
         return out.items;
     }
@@ -867,7 +921,9 @@ fn modelSteps(a: std.mem.Allocator, cfg: config.Config, env_key: []const u8) ![]
         return out.items;
     }
     const var_note = if (s != null and s.?.env_key.len > 0) try std.fmt.allocPrint(a, "; or set {s}", .{s.?.env_key}) else "";
-    try out.append(a, try std.fmt.allocPrint(a, "harness secret add {s}    (your {s} key{s})", .{ p, p, var_note }));
+    // where a key is made: a newcomer has a chat subscription and no key
+    const page_note = if (s != null and s.?.key_page.len > 0) try std.fmt.allocPrint(a, "\n     A key is made at {s} (an API account: a chat subscription is not one).", .{s.?.key_page}) else "";
+    try out.append(a, try std.fmt.allocPrint(a, "harness secret add {s}    (your {s} key{s}){s}", .{ p, p, var_note, page_note }));
     return out.items;
 }
 
@@ -2238,6 +2294,38 @@ fn triggerAdd(app: *App, source: []const u8, yes: bool) !Exit {
     return if (std.mem.startsWith(u8, said, "Added ")) .ok else .failed;
 }
 
+const goal_usage = "usage: harness goal list | goal run NAME";
+
+/// Whether a `harness goal` line has what its action takes.
+fn goalArgsOk(rest: []const []const u8) bool {
+    if (rest.len == 1) return eql(rest[0], "list");
+    return rest.len == 2 and eql(rest[0], "run") and rest[1].len > 0 and rest[1][0] != '-';
+}
+
+/// `harness goal list | run NAME`: the chat's `/goals`, and one run of a
+/// goal now, here, its posts printed.
+fn goalCmd(app: *App, args: []const []const u8) !Exit {
+    if (!goalArgsOk(args)) {
+        complain(goal_usage, .{});
+        return .usage;
+    }
+    const c = try app.open(.trigger);
+    defer c.close();
+    if (eql(args[0], "list")) {
+        try outPrint(app.io, "{s}\n", .{std.mem.trimEnd(u8, try c.command(app.arena, "/goals"), "\n")});
+        return .ok;
+    }
+    var tc: TermChan = .{ .io = app.io };
+    tc.home = c.goalTo(app.arena, args[1]);
+    c.attach(tc.channel());
+    const said = try c.runGoalHere(app.arena, args[1]);
+    if (said.len > 0) {
+        try errPrint(app.io, "{s}\n", .{said});
+        return .failed;
+    }
+    return .ok;
+}
+
 const workflow_usage = "usage: harness workflow list | workflow check FILE | workflow start NAME [TEXT] | workflow stop NAME#N|NAME";
 
 /// Whether a `harness workflow` line has what its action takes.
@@ -3155,6 +3243,64 @@ fn inboxCmd(app: *App, args: []const []const u8) !Exit {
     return .ok;
 }
 
+/// `harness changes`: the record of self-changes (changes.zig), newest
+/// first, in the owner's time as config.ini says (UTC without it). It only
+/// reads: an undo is the running harness's (`/change undo N`).
+fn changesCmd(app: *App) !Exit {
+    const p = try core_mod.Paths.init(app.arena, app.home);
+    const offset: i32 = blk: {
+        const text = Io.Dir.cwd().readFileAlloc(app.io, p.config, app.arena, .limited(1 << 20)) catch break :blk 0;
+        const cfg = config.parse(app.arena, text) catch break :blk 0;
+        if (cfg.utc_auto) break :blk core_mod.local_reader(app.io, app.arena, util.nowSeconds(app.io)) orelse 0;
+        break :blk cfg.chat.utc_offset;
+    };
+    const all = changes_mod.list(app.io, app.arena, p.state, 0) catch |e| {
+        complain("can't read {s}{c}changes: {s}", .{ p.state, std.fs.path.sep, @errorName(e) });
+        return .failed;
+    };
+    try outPrint(app.io, "{s}\n", .{std.mem.trimEnd(u8, try changes_mod.listText(app.arena, all, offset), "\n")});
+    return .ok;
+}
+
+const tool_usage = "usage: harness tool list | tool show NAME | tool rm NAME";
+
+fn toolArgsOk(args: []const []const u8) bool {
+    if (args.len == 1) return eql(args[0], "list");
+    return args.len == 2 and (eql(args[0], "show") or eql(args[0], "rm")) and owntools.validName(args[1]);
+}
+
+/// `harness tool list | show NAME | rm NAME`: the tools the agent wrote
+/// (owntools.zig), read from the data folder at this terminal. What is
+/// shown has the stored secrets masked. `rm` moves the tool's folder to
+/// its versions, as `/owntool rm` does.
+fn toolCmd(app: *App, args: []const []const u8) !Exit {
+    if (!toolArgsOk(args)) {
+        complain(tool_usage, .{});
+        return .usage;
+    }
+    const a = app.arena;
+    const p = try core_mod.Paths.init(a, app.home);
+    const setup: owntools.Setup = .{ .dir = p.tools, .state = p.tools_state, .runs = p.tools_runs };
+    if (eql(args[0], "rm")) {
+        if (try owntools.remove(app.io, a, setup, args[1])) |why| {
+            complain("{s}", .{why});
+            return .failed;
+        }
+        try outPrint(app.io, "Removed {s}: its folder is kept in state{c}tools{c}{s}{c}versions.\n", .{ args[1], std.fs.path.sep, std.fs.path.sep, args[1], std.fs.path.sep });
+        return .ok;
+    }
+    const cfg = try app.settings();
+    // the stored secrets, to mask them
+    app.prepareStore() catch |e| {
+        complain("can't tell where the secrets of {s} are kept: {s} (state/store-id)", .{ app.home, @errorName(e) });
+        return .failed;
+    };
+    var sc = try scrub.Scrubber.init(a, core_mod.secretList(a, app.secrets(cfg)) catch &.{});
+    const text = if (eql(args[0], "list")) try owntools.listText(app.io, a, p.tools) else try owntools.showText(app.io, a, setup, args[1]);
+    try outPrint(app.io, "{s}\n", .{std.mem.trimEnd(u8, try sc.scrubAlloc(a, text), "\n")});
+    return .ok;
+}
+
 /// `harness audit`: the gate, as the files in the data folder set it,
 /// tried with calls hostile text would ask for (audit.zig). Exit 0: nothing
 /// open; 1: a tried call would run without asking; 2: a file doesn't read.
@@ -3799,7 +3945,7 @@ fn badArgs(args: []const []const u8) ?[]const u8 {
     const rest = args[1..];
     if (eql(cmd, "init")) return if (initArgs(rest) != null) null else init_usage;
     if (eql(cmd, "autostart")) return if (rest.len == 0 or (rest.len == 1 and (eql(rest[0], "on") or eql(rest[0], "off")))) null else "usage: harness autostart [on|off]";
-    inline for (.{ "help", "--help", "-h", "version", "pair", "run", "chat", "acp", "health", "doctor", "report", "stop", "open" }) |c| {
+    inline for (.{ "help", "--help", "-h", "version", "pair", "run", "chat", "acp", "health", "doctor", "report", "stop", "open", "changes" }) |c| {
         if (eql(cmd, c)) return if (rest.len == 0) null else "usage: harness " ++ c ++ " (it takes no arguments)";
     }
     if (eql(cmd, "brief")) return if (rest.len <= 1) null else "usage: harness brief [NAME]";
@@ -3840,6 +3986,7 @@ fn badArgs(args: []const []const u8) ?[]const u8 {
     if (eql(cmd, "receipt")) return if (receiptArgsOk(rest)) null else receipt_usage;
     if (eql(cmd, "case")) return if (caseArgsOk(rest)) null else case_usage;
     if (eql(cmd, "trigger")) return if (triggerArgsOk(rest)) null else trigger_usage;
+    if (eql(cmd, "goal")) return if (goalArgsOk(rest)) null else goal_usage;
     if (eql(cmd, "workflow")) return if (workflowArgsOk(rest)) null else workflow_usage;
     if (eql(cmd, "mcp")) return if (mcpArgsOk(rest)) null else mcp_usage;
     if (eql(cmd, "connect")) return if (connectArgs(rest) != null) null else connect_usage;
@@ -3852,7 +3999,9 @@ fn badArgs(args: []const []const u8) ?[]const u8 {
     if (eql(cmd, "env")) return if (envArgsOk(rest)) null else env_usage;
     if (eql(cmd, "worker")) return if (workerArgsOk(rest)) null else worker_usage;
     if (eql(cmd, "import")) return if (hermes_import.parseArgs(rest) == null) import_usage else null;
+    if (eql(cmd, "setup")) return if (setupfile.parseArgs(rest) == null) setup_usage else null;
     if (eql(cmd, "skill")) return if (skill_cmd.parseArgs(rest) == null) skill_usage else null;
+    if (eql(cmd, "tool")) return if (toolArgsOk(rest)) null else tool_usage;
     if (eql(cmd, "login")) {
         if (rest.len == 0) return login_usage;
         if (eql(rest[0], "list") and rest.len != 1) return login_usage;
@@ -4069,9 +4218,11 @@ test "init_names_the_provider_its_models_and_where_the_key_comes_from" {
     const stored = try std.mem.join(a, "\n", try modelSteps(a, cfg, ""));
     try t.expect(std.mem.indexOf(u8, stored, "The model: claude-haiku-5-5 at anthropic; helpers claude-haiku-4-5, memory claude-haiku-4-5.") != null);
     try t.expect(std.mem.indexOf(u8, stored, "harness secret add anthropic    (your anthropic key; or set ANTHROPIC_API_KEY)") != null);
+    try t.expect(std.mem.indexOf(u8, stored, "A key is made at https://platform.claude.com/settings/keys (an API account: a chat subscription is not one).") != null);
     const env = try std.mem.join(a, "\n", try modelSteps(a, cfg, "ANTHROPIC_API_KEY"));
     try t.expect(std.mem.indexOf(u8, env, "The key: read from ANTHROPIC_API_KEY") != null);
     try t.expect(std.mem.indexOf(u8, env, "secret add anthropic)") != null);
+    try t.expect(std.mem.indexOf(u8, env, "A key is made at") == null);
     // Ollama: no key, the model pulled
     const lo = try config.parse(a, (try config_cmd.withStarter(a, config.defaults_ini, config.starterFor("local").?, "")).text.?);
     const local = try std.mem.join(a, "\n", try modelSteps(a, lo, ""));
@@ -4369,6 +4520,7 @@ test {
     _ = @import("audit.zig");
     _ = @import("route.zig");
     _ = @import("notices.zig");
+    _ = @import("changes.zig");
     _ = @import("hide.zig");
     _ = @import("receipt.zig");
     _ = @import("util.zig");
@@ -4405,6 +4557,7 @@ test {
     _ = @import("scrub.zig");
     _ = @import("masks.zig");
     _ = @import("skills.zig");
+    _ = @import("owntools.zig");
     _ = @import("agents.zig");
     _ = @import("persona.zig");
     _ = @import("topics.zig");
@@ -4458,6 +4611,7 @@ test {
     _ = @import("hermes_import.zig");
     _ = @import("targz.zig");
     _ = @import("skill_cmd.zig");
+    _ = @import("setupfile.zig");
     _ = @import("pdf.zig");
     _ = @import("documents.zig");
 }
@@ -4599,6 +4753,30 @@ test "the_terminal_offers_only_the_answers_the_question_has" {
     try std.testing.expectEqualStrings("[o] allow once  [n] deny", keysLine(&buf, &.{ .{ "Allow once", "a3:once" }, .{ "Deny", "a3:deny" } }));
     try std.testing.expectEqualStrings("[o] allow once  [d] allow 24 h  [n] deny", keysLine(&buf, &.{ .{ "Allow once", "a4:once" }, .{ "Allow 24 h", "a4:day" }, .{ "Deny", "a4:deny" } }));
     try std.testing.expectEqualStrings("[o] allow once  [d] allow 24 h  [a] always  [n] deny", keysLine(&buf, &.{ .{ "Allow once", "a5:once" }, .{ "Allow 24 h", "a5:day" }, .{ "Always", "a5:always" }, .{ "Deny", "a5:deny" } }));
+}
+
+test "changes_takes_no_arguments_and_lists_the_record_newest_first" {
+    try std.testing.expect(badArgs(&.{"changes"}) == null);
+    // the tools the agent wrote: list, show NAME, rm NAME, a tool's name only
+    for ([_][]const []const u8{ &.{ "tool", "list" }, &.{ "tool", "show", "csv-sum" }, &.{ "tool", "rm", "csv-sum" } }) |line| try std.testing.expect(badArgs(line) == null);
+    for ([_][]const []const u8{ &.{"tool"}, &.{ "tool", "list", "x" }, &.{ "tool", "show" }, &.{ "tool", "rm", "../x" }, &.{ "tool", "add", "x" } }) |line| try std.testing.expectEqualStrings(tool_usage, badArgs(line).?);
+    try std.testing.expectEqualStrings("usage: harness changes (it takes no arguments)", badArgs(&.{ "changes", "undo", "1" }).?);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const state = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    _ = try changes_mod.add(std.testing.io, a, state, .{ .kind = .trigger, .name = "btc", .action = .add, .by = "agent:main", .item = 41, .text = "[btc]", .sha = &changes_mod.shaHex("[btc]") });
+    _ = try changes_mod.add(std.testing.io, a, state, .{ .kind = .env, .name = "box", .action = .add, .by = "agent:main", .item = 42 });
+    const shown = try changes_mod.listText(a, try changes_mod.list(std.testing.io, a, state, 0), 0);
+    var lines = std.mem.splitScalar(u8, shown, '\n');
+    const first = lines.next().?;
+    const second = lines.next().?;
+    try std.testing.expect(std.mem.startsWith(u8, first, "2  "));
+    try std.testing.expect(std.mem.endsWith(u8, first, "  main added environment box (you allowed it)."));
+    try std.testing.expect(std.mem.startsWith(u8, second, "1  "));
+    try std.testing.expect(std.mem.endsWith(u8, second, "  main added trigger btc (you allowed it). /change undo 1 takes it back."));
 }
 
 test "snapshot_arguments_are_checked" {
@@ -4874,6 +5052,15 @@ test "mcp_list_says_each_servers_kind_sign_in_and_tools" {
     try std.testing.expect(std.mem.indexOf(u8, out, "mcp-test-token-1") == null);
 }
 
+test "harness_goal_takes_list_and_run" {
+    for ([_][]const []const u8{ &.{ "goal", "list" }, &.{ "goal", "run", "zig-018" } }) |line| if (badArgs(line)) |why| {
+        std.debug.print("{s}: {s}\n", .{ line[1], why });
+        return error.TestUnexpectedResult;
+    };
+    for ([_][]const []const u8{ &.{"goal"}, &.{ "goal", "list", "x" }, &.{ "goal", "run" }, &.{ "goal", "run", "-x" }, &.{ "goal", "run", "a", "b" }, &.{ "goal", "add", "x" }, &.{ "goal", "rm", "x" } }) |line|
+        try std.testing.expectEqualStrings(goal_usage, badArgs(line).?);
+}
+
 test "harness_trigger_takes_list_test_and_run" {
     for ([_][]const []const u8{ &.{ "trigger", "list" }, &.{ "trigger", "test", "btc" }, &.{ "trigger", "run", "btc" }, &.{ "trigger", "add", "card.ini" }, &.{ "trigger", "add", "https://garage.example/c.ini", "--yes" } }) |line| if (badArgs(line)) |why| {
         std.debug.print("{s}: {s}\n", .{ line[1], why });
@@ -4905,6 +5092,22 @@ test "import_takes_its_options" {
     for ([_][]const []const u8{ &.{"import"}, &.{ "import", "openclaw" }, &.{ "import", "hermes", "--from" }, &.{ "import", "hermes", "--profile", "--yes" }, &.{ "import", "hermes", "--fast" }, &.{ "import", "hermes", "--from", "a", "--from", "b" } }) |line|
         try std.testing.expect(badArgs(line) != null);
     try std.testing.expect(std.mem.indexOf(u8, usage, "import hermes [--from DIR] [--profile NAME] [--dry-run] [--yes] [--bundled]") != null);
+}
+
+test "harness_setup_takes_export_and_import" {
+    for ([_][]const []const u8{ &.{ "setup", "export" }, &.{ "setup", "export", "mine.harness-setup.json" }, &.{ "setup", "import", "mine.harness-setup.json" }, &.{ "setup", "import", "mine.harness-setup.json", "--yes" }, &.{ "setup", "import", "--yes", "mine.harness-setup.json" } }) |line| if (badArgs(line)) |why| {
+        std.debug.print("{s}: {s}\n", .{ line[1], why });
+        return error.TestUnexpectedResult;
+    };
+    for ([_][]const []const u8{ &.{"setup"}, &.{ "setup", "home" }, &.{ "setup", "import" }, &.{ "setup", "import", "--yes" }, &.{ "setup", "import", "a", "b" }, &.{ "setup", "export", "a", "b" }, &.{ "setup", "export", "--yes" }, &.{ "setup", "import", "a", "--dry-run" } }) |line|
+        try std.testing.expectEqualStrings(setup_usage, badArgs(line).?);
+    try std.testing.expect(std.mem.indexOf(u8, usage, "setup export [FILE]") != null and std.mem.indexOf(u8, usage, "setup import FILE [--yes]") != null);
+    // --home may come anywhere, as for every command
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const cli = try parseCli(arena.allocator(), &.{ "setup", "import", "x.json", "--home", "/h", "--yes" });
+    try t.expectEqualStrings("/h", cli.home.?);
+    try t.expect(badArgs(cli.args) == null);
 }
 
 test "init_notices_a_hermes_setup" {

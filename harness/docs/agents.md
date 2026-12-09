@@ -122,7 +122,7 @@ Research one question at a time. Use at least two independent sources.
 | `name` | the file's name: a-z, 0-9 and `-` (up to 64), not `list`, `show` or `rm` | required |
 | `description` | one line: when to use it | required |
 | `model` | a model of `[model] provider`, or `PROVIDER:MODEL` (see Models and providers); a provider without its stored key refuses its runs with one line naming the secret to add | `[model] model`; delegated: `worker_model` (`strong`: `[model] model`) |
-| `tools` | tool names, `server/tool`, `server/*`, `*` for all, `none` | search, fetch, browse, read_file, recall, skill |
+| `tools` | tool names, `server/tool`, `server/*`, `own/NAME` and `own/*` (tools the agent wrote, see [Self-change](self-change.md#tools-the-agent-writes)), `*` for all, `none` | search, fetch, browse, read_file, recall, skill |
 | `skills` | skill names or patterns (`zig-*`), `*`, `none` | `*` |
 | `memory` | `shared` (the memory items in its prompt) or `pinned` (none; the name is from before) | `shared` |
 | `steps`, `tokens`, `seconds` | per run (tokens: input, summed) | `[limits]`; delegated: `[agents]` and the rest of the turn |

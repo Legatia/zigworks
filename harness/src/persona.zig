@@ -494,7 +494,7 @@ test "persona_bad_lines_are_refused" {
     try t.expectError(error.BadPreset, parse(a, "---\npersonality: Pirate King\n---\n"));
     try t.expectError(error.BadName, parse(a, "---\nname: sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789\n---\n"));
     try t.expectError(error.BadName, parse(a, "---\nname: " ++ long41 ++ "\n---\n"));
-    try t.expectError(error.BadAddress, parse(a, "---\naddress: {tobias}\n---\n"));
+    try t.expectError(error.BadAddress, parse(a, "---\naddress: {alex}\n---\n"));
     try t.expectError(error.BadLanguage, parse(a, "---\nlanguage: English please\n---\n"));
     try t.expectError(error.BadLine, parse(a, "---\njust words\n---\n"));
     try t.expectError(error.BadLine, parse(a, "---\npreset: butler\n"));
@@ -597,13 +597,13 @@ test "persona_the_block_has_the_parts_in_order" {
     defer arena.deinit();
     const a = arena.allocator();
     const alfie = find(t.io, a, "", "alfie").?;
-    const l: Loaded = .{ .present = true, .who = alfie, .p = .{ .personality = "alfie", .name = "Jeeves", .address = "Tobias", .language = "pl", .body = "Never cheerful before nine." } };
+    const l: Loaded = .{ .present = true, .who = alfie, .p = .{ .personality = "alfie", .name = "Jeeves", .address = "Alex", .language = "pl", .body = "Never cheerful before nine." } };
     const own = try block(a, l, .owner);
     const at = [_]usize{
         std.mem.indexOf(u8, own, shippedText("alfie")).?,
         std.mem.indexOf(u8, own, "Never cheerful before nine.").?,
         std.mem.indexOf(u8, own, "Your name is Jeeves.").?,
-        std.mem.indexOf(u8, own, "Address the owner as Tobias.").?,
+        std.mem.indexOf(u8, own, "Address the owner as Alex.").?,
         std.mem.indexOf(u8, own, "Write in the language with the code pl unless spoken to in another.").?,
         std.mem.indexOf(u8, own, fixed_line).?,
     };
@@ -614,7 +614,7 @@ test "persona_the_block_has_the_parts_in_order" {
     try t.expect(std.mem.indexOf(u8, others, shippedText("alfie")) != null);
     try t.expect(std.mem.indexOf(u8, others, "Your name is Jeeves.") != null);
     try t.expect(std.mem.indexOf(u8, others, fixed_line) != null);
-    for ([_][]const u8{ "Never cheerful", "Tobias", "the code pl" }) |w| try t.expect(std.mem.indexOf(u8, others, w) == null);
+    for ([_][]const u8{ "Never cheerful", "Alex", "the code pl" }) |w| try t.expect(std.mem.indexOf(u8, others, w) == null);
     // plain says nothing of an address; before any load: nothing at all
     const plain = try block(a, .{ .present = true, .who = find(t.io, a, "", "plain").?, .p = .{} }, .owner);
     try t.expect(std.mem.indexOf(u8, plain, "Address the owner") == null);
@@ -654,14 +654,14 @@ test "persona_load_falls_back_with_a_reason" {
     const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
     const path = try std.fs.path.join(a, &.{ dir, "persona.md" });
     // a good one
-    try tmp.dir.writeFile(t.io, .{ .sub_path = "persona.md", .data = "---\npreset: butler\naddress: Tobias\n---\nDry.\n" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "persona.md", .data = "---\npreset: butler\naddress: Alex\n---\nDry.\n" });
     const good = load(t.io, a, path, "");
     try t.expect(good.present);
-    try t.expectEqualStrings("Tobias", good.p.address);
+    try t.expectEqualStrings("Alex", good.p.address);
     try t.expectEqualStrings("Alfie", good.name());
     try t.expectEqualStrings("", good.note);
     // too big: the personality it names, nothing else, and why
-    try tmp.dir.writeFile(t.io, .{ .sub_path = "persona.md", .data = "---\npreset: butler\naddress: Tobias\n---\n" ++ over_body });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "persona.md", .data = "---\npreset: butler\naddress: Alex\n---\n" ++ over_body });
     const big = load(t.io, a, path, "");
     try t.expect(big.present);
     try t.expectEqualStrings("alfie", big.p.personality);

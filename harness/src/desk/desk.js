@@ -908,6 +908,8 @@ function showTab(tab, focus) {
     $(x.getAttribute("aria-controls")).hidden = !on;
   }
   if (focus) tab.focus();
+  if (tab.id === "tabConn") loadConnectors();
+  if (tab.id === "tabChanges") loadChanges();
 }
 for (const [i, x] of tabs.entries()) {
   x.addEventListener("click", () => showTab(x));
@@ -1012,6 +1014,130 @@ function renderSystem() {
 }
 
 const sysFields = [["sysModelIn", "model"], ["sysWorker", "worker_model"], ["sysMemory", "memory_model"]];
+
+// ---- Connectors: harness's directory, what is connected here, and how
+// to change it (each is the owner's to turn on, on the computer harness runs on)
+let connectors = null;
+
+async function loadConnectors() {
+  try {
+    connectors = await api("connectors");
+    note("connNote", connectors.note || "", true);
+  } catch (e) {
+    if (!(e instanceof SignedOut)) note("connNote", e.message, true);
+  }
+  renderConnectors();
+}
+
+const connStates = {
+  off: ["Not connected", (c) => "harness connect " + c.name],
+  on: ["Connected", (c) => "harness disconnect " + c.name + " turns it off"],
+  signed_in: ["Connected, signed in", (c) => "harness disconnect " + c.name + " turns it off"],
+  not_signed_in: ["In mcp.ini, not signed in", (c) => "/connect " + c.name + " in the chat, or harness mcp login " + c.name],
+  token_stored: ["Connected, token stored", (c) => "harness disconnect " + c.name + " turns it off"],
+  no_token: ["In mcp.ini, token not stored", (c) => "harness secret add " + (c.token || c.name)],
+};
+
+function renderConnectors() {
+  const list = $("connList");
+  list.textContent = "";
+  if (!connectors) return;
+  const all = connectors.entries || [];
+  const on = all.filter((c) => c.state !== "off").length;
+  $("connCount").textContent = all.length + " in the directory, " + (on === 0 ? "none" : on) + " set up here.";
+  const q = $("connFind").value.trim().toLowerCase();
+  // the connected first, then the directory's order
+  const shown = all.filter((c) => !q || (c.name + " " + c.title + " " + c.about).toLowerCase().includes(q));
+  shown.sort((x, y) => (x.state === "off") - (y.state === "off"));
+  for (const c of shown) {
+    const [said, how] = connStates[c.state] || connStates.off;
+    const li = el("li", c.state === "off" ? null : "on");
+    const head = el("div", "conn-head");
+    head.append(el("span", "name", c.title), el("span", "conn-state", said));
+    li.append(head, el("p", "fine", c.about + (c.local ? " Runs on this computer." : "")), el("p", "mono conn-how", how(c)));
+    list.append(li);
+  }
+  if (shown.length === 0) list.append(el("li", "empty", q ? "None matches." : "The directory is empty."));
+}
+
+$("connFind").addEventListener("input", renderConnectors);
+
+// ---- Changes: what the agent changed about its own setup, and Undo where
+// harness can put it back exactly (what was written stays in the chat's
+// /change N)
+let changes = null;
+
+/** The list again; `outcome` is what the Undo just pressed said. */
+async function loadChanges(outcome) {
+  note("chgNote", outcome ? outcome.said : "", outcome && !outcome.ok);
+  try {
+    changes = await api("changes");
+    if (changes.note) note("chgNote", changes.note, true);
+  } catch (e) {
+    if (!(e instanceof SignedOut)) note("chgNote", e.message, true);
+  }
+  renderChanges();
+}
+
+const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** "8 Dec 14:02", in harness's time. */
+function dayClock(at) {
+  const d = new Date((at + S.offset * 60) * 1000);
+  return d.getUTCDate() + " " + monthNames[d.getUTCMonth()] + " " + clock(at);
+}
+
+/** Undo for change `c`: the first click asks, the second takes it back. */
+function undoButton(c) {
+  const b = el("button", "btn cut-s", "Undo");
+  b.type = "button";
+  let armed = false;
+  b.addEventListener("click", async () => {
+    if (!armed) {
+      armed = true;
+      b.textContent = "Confirm undo";
+      note("chgNote", "Press it again to take this back: " + c.said + ".", false);
+      return;
+    }
+    armed = false;
+    b.disabled = true;
+    let outcome = null;
+    try {
+      const d = await post("change-undo", { n: c.n });
+      outcome = { said: d.said, ok: d.ok };
+    } catch (e) {
+      if (e instanceof SignedOut) return;
+      outcome = { said: e.message, ok: false };
+    }
+    loadChanges(outcome);
+  });
+  // leaving it takes the question back
+  b.addEventListener("blur", () => {
+    if (!armed) return;
+    armed = false;
+    b.textContent = "Undo";
+    note("chgNote", "");
+  });
+  return b;
+}
+
+function renderChanges() {
+  const list = $("chgList");
+  list.textContent = "";
+  if (!changes) return;
+  const all = changes.changes || [];
+  $("chgCount").textContent = all.length === 0 ? "" : all.length >= 100 ? "The newest 100, newest first. harness changes on the computer harness runs on lists them all." : "Newest first.";
+  for (const c of all) {
+    const li = el("li");
+    const head = el("div", "conn-head");
+    head.append(el("span", "chg-what", dayClock(c.at) + "  " + c.said));
+    if (c.undone_at) head.append(el("span", "conn-state", "Taken back " + dayClock(c.undone_at)));
+    else if (c.undo) head.append(undoButton(c));
+    li.append(head);
+    list.append(li);
+  }
+  if (all.length === 0) list.append(el("li", "empty", "Nothing yet: the agent has not changed its own setup."));
+}
 
 /** One change of the System tab; what harness says of it goes under its part. */
 async function setSystem(change, outcome) {
@@ -1287,6 +1413,8 @@ for (const b of document.querySelectorAll(".info > button")) {
 function openSettings() {
   renderSettings();
   if (!$("settings").open) $("settings").showModal();
+  if ($("tabConn").getAttribute("aria-selected") === "true") loadConnectors();
+  if ($("tabChanges").getAttribute("aria-selected") === "true") loadChanges();
   // a folder put in avatars/ since the page loaded is among the choices
   loadState();
 }

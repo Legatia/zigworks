@@ -1,7 +1,7 @@
 name: Release
 
 # Push a tag named <project>-v<version>, e.g. `trigrep-v0.2.0` or `headterm-v0.2.0`.
-# harness's package also holds TESTERS.md, its docs/ and its examples (the butler's
+# harness's package also holds TESTERS.md, CHANGELOG.md, its docs/ and its examples (the butler's
 # routines, the work morning); homemcp's and carcloud's hold their
 # stand-ins (homemcp-sim, carcloud-sim), so testers can try harness without
 # a home or a car. harness, homemcp and carcloud are built ReleaseSafe: they
@@ -106,7 +106,7 @@ jobs:
           if [ "${{ matrix.name }}" = x86_64-windows ]; then
             cp out/bin/"$project".exe README.md LICENSE "$pkg"/
             if [ "$project" = llmcheck ]; then cp out/bin/llmcheck-fake.exe "$pkg"/; fi
-            if [ "$project" = harness ]; then cp -r TESTERS.md examples docs "$pkg"/; fi
+            if [ "$project" = harness ]; then cp -r TESTERS.md CHANGELOG.md examples docs "$pkg"/; fi
             if [ "$project" = homemcp ] || [ "$project" = carcloud ]; then cp out/bin/"$project"-sim.exe "$pkg"/; fi
             7z a "$pkg.zip" "$pkg" > /dev/null
             sha256sum "$pkg.zip" > "$pkg.zip.sha256"
@@ -117,7 +117,7 @@ jobs:
           fi
           cp out/bin/"$project" README.md LICENSE "$pkg"/
           if [ "$project" = llmcheck ]; then cp out/bin/llmcheck-fake "$pkg"/; fi
-          if [ "$project" = harness ]; then cp -r TESTERS.md examples docs "$pkg"/; fi
+          if [ "$project" = harness ]; then cp -r TESTERS.md CHANGELOG.md examples docs "$pkg"/; fi
           if [ "$project" = homemcp ] || [ "$project" = carcloud ]; then cp out/bin/"$project"-sim "$pkg"/; fi
           if [ "$project" = headdesk ]; then cp out/bin/headdesk-testclient "$pkg"/; fi
           tar czf "$pkg.tar.gz" "$pkg"
