@@ -1833,13 +1833,17 @@ fn write(r: Run, paths: @import("core.zig").Paths, files: []const File, states: 
         if (std.fs.path.dirnamePosix(f.path)) |d| try missingDirs(r, d, &made);
         const step: anyerror!void = blk: {
             _ = Io.Dir.cwd().createDirPathStatus(r.io, std.fs.path.dirname(abs).?, agents.private_dir) catch |e| break :blk e;
-            break :blk util.writeReplace(r.io, abs, f.text);
+            break :blk util.writeReplaceWaiting(r.io, abs, f.text, held_wait_ms);
         };
         step catch |e| return fail(written.items, made.items, marks.items, try std.fmt.allocPrint(a, "{s} couldn't be written ({s})", .{ f.path, @errorName(e) }));
         try written.append(a, f.path);
     }
     return .{ .written = written.items, .made = made.items, .marks = marks.items };
 }
+
+/// How long a write waits for a program that holds the file (Windows);
+/// tests wait less.
+var held_wait_ms: u32 = 2000;
 
 /// Takes back what a stopped import wrote: a file it replaced from
 /// `kept_in`, a new one removed, the marks of its tools as they were, the
@@ -1858,7 +1862,7 @@ fn takeBack(r: Run, kept_in: []const u8, files: []const File, states: []const St
         const abs = try inHome(a, r.home, path);
         const ok = if (st == .replaces) blk: {
             const old = cwd.readFileAlloc(r.io, try inHome(a, r.home, try std.fmt.allocPrint(a, "{s}/{s}", .{ kept_in, path })), a, .limited(64 << 20)) catch break :blk false;
-            util.writeReplace(r.io, abs, old) catch break :blk false;
+            util.writeReplaceWaiting(r.io, abs, old, held_wait_ms) catch break :blk false;
             break :blk true;
         } else blk: {
             cwd.deleteFile(r.io, abs) catch |e| break :blk e == error.FileNotFound;
@@ -2864,6 +2868,135 @@ test "a_setup_import_writes_nothing_where_state_is_a_link_and_a_folder_leading_o
     f.tmp.dir.symLink(t.io, "b", "via", .{ .is_directory = true }) catch return error.SkipZigTest;
     try t.expectEqual(null, try linkProblem(t.io, f.al(), f.home("via"), "tasks/weekly.md"));
     try t.expectEqual(null, try linkProblem(t.io, f.al(), f.home("via"), "state/imports/x"));
+}
+
+/// Windows: a junction at `link` to the folder `target` (no administrator
+/// needed, unlike a symbolic link); the test is skipped if none can be made.
+fn junction(link: []const u8, target: []const u8) !void {
+    var child = try std.process.spawn(t.io, .{ .argv = &.{ "cmd.exe", "/c", "mklink", "/J", link, target }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore, .create_no_window = true });
+    const term = try child.wait(t.io);
+    if (!(term == .exited and term.exited == 0)) return error.SkipZigTest;
+}
+
+test "a_setup_import_writes_through_no_junction_and_a_data_folder_behind_one_is_itself_windows" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.al();
+    try f.put("b/rules", "deny shell rm *\n");
+    try f.tmp.dir.createDirPath(t.io, "elsewhere");
+    const elsewhere = try std.fs.path.join(a, &.{ f.base, "elsewhere" });
+    const file = try f.setup(&.{ .{ .path = "rules", .text = "allow shell ls *\n" }, .{ .path = "tasks/weekly.md", .text = "Look.\n" } });
+    // tasks/ is a junction to a folder outside the data folder
+    try junction(try std.fs.path.join(a, &.{ f.base, "b", "tasks" }), elsewhere);
+    try t.expectEqual(1, try runImport(f.at("b"), file, true));
+    try t.expect(f.said("Nothing imported"));
+    try t.expect(f.said("tasks is a link; harness writes through none") or f.said("tasks/weekly.md leads out of the data folder"));
+    try t.expectEqualStrings("deny shell rm *\n", try f.get("b/rules"));
+    try t.expect(!f.there("elsewhere/weekly.md") and !f.there("b/state"));
+    try f.tmp.dir.deleteDir(t.io, "b/tasks");
+    // state/ is one: the import's own record would leave the folder too
+    try junction(try std.fs.path.join(a, &.{ f.base, "b", "state" }), elsewhere);
+    f.out.clearRetainingCapacity();
+    try t.expectEqual(1, try runImport(f.at("b"), file, true));
+    try t.expect(f.said("Nothing imported"));
+    try t.expect(f.said("state is a link; harness writes through none") or f.said("leads out of the data folder"));
+    try t.expectEqualStrings("deny shell rm *\n", try f.get("b/rules"));
+    try t.expect(!f.there("b/tasks") and !f.there("elsewhere/imports"));
+    try f.tmp.dir.deleteDir(t.io, "b/state");
+    // the folder the system says a path is, as Windows writes it
+    try t.expect(within("C:\\d\\home", "C:\\d\\home") and within("C:\\d\\home", "C:\\d\\home\\tasks"));
+    try t.expect(!within("C:\\d\\home", "C:\\d\\home2\\tasks") and !within("C:\\d\\home", "C:\\d") and !within("C:\\d\\home", "D:\\d\\home\\tasks"));
+    // a data folder reached through a junction is still itself (main.zig
+    // hands on the folder it leads to)
+    try junction(try std.fs.path.join(a, &.{ f.base, "via" }), try std.fs.path.join(a, &.{ f.base, "b" }));
+    try t.expectEqual(null, try linkProblem(t.io, a, f.home("via"), "tasks/weekly.md"));
+    try t.expectEqual(null, try linkProblem(t.io, a, f.home("via"), "state/imports/x"));
+    try f.tmp.dir.deleteDir(t.io, "via");
+}
+
+/// Windows: `path` opened as many programs open a file (reading, sharing
+/// reads alone), so nothing can be renamed over it until it is closed.
+const Held = struct {
+    const windows = std.os.windows;
+    extern "kernel32" fn CreateFileW(name: [*:0]const u16, access: u32, share: u32, sa: ?*anyopaque, disposition: u32, flags: u32, template: ?windows.HANDLE) callconv(.winapi) windows.HANDLE;
+
+    fn open(a: Allocator, path: []const u8) !windows.HANDLE {
+        const h = CreateFileW(try std.unicode.utf8ToUtf16LeAllocZ(a, path), 0x80000000, 0x1, null, 3, 0, null);
+        if (h == windows.INVALID_HANDLE_VALUE) return error.Unexpected;
+        return h;
+    }
+
+    /// Opens `path` once it holds `text` (looked at for 0.6 s or more); `got` is the handle.
+    fn openOnce(path: []const u8, text: []const u8, got: *?windows.HANDLE) void {
+        var buf: [4096]u8 = undefined;
+        var fba: std.heap.FixedBufferAllocator = .init(&buf);
+        var tries: u32 = 0;
+        while (tries < 300) : (tries += 1) {
+            fba.reset();
+            const now = Io.Dir.cwd().readFileAlloc(t.io, path, fba.allocator(), .limited(1024)) catch "";
+            if (std.mem.eql(u8, now, text)) {
+                fba.reset();
+                got.* = open(fba.allocator(), path) catch null;
+                return;
+            }
+            t.io.sleep(.fromMilliseconds(2), .awake) catch {};
+        }
+    }
+};
+
+test "a_setup_import_stopped_by_a_program_that_holds_a_file_takes_back_what_it_wrote_windows" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const windows = std.os.windows;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.al();
+    // (each try at a held file prints std's trace of the status it has no name for)
+    held_wait_ms = 400;
+    defer held_wait_ms = 2000;
+    const coder_old = "---\nname: coder\ndescription: Wrote code once.\ntools: read_file\n---\nRead the code.\n";
+    try f.put("b/rules", "deny shell rm *\n");
+    try f.put("b/agents/coder.md", coder_old);
+    const before = try f.snapshot("b");
+    const coder_path = try std.fs.path.join(a, &.{ f.base, "b", "agents", "coder.md" });
+    const rules_path = try std.fs.path.join(a, &.{ f.base, "b", "rules" });
+    const file = try f.setup(&.{ .{ .path = "rules", .text = "allow shell ls *\n" }, .{ .path = "tasks/weekly.md", .text = "Look.\n" }, .{ .path = "agents/coder.md", .text = coder_md } });
+    {
+        // a program has agents/coder.md open and doesn't let go
+        const h = try Held.open(a, coder_path);
+        defer windows.CloseHandle(h);
+        try t.expectEqual(1, try runImport(f.at("b"), file, true));
+        try t.expect(f.said("Nothing imported: agents/coder.md couldn't be written"));
+        try t.expect(f.said("What it had written is taken back.\n"));
+        try t.expectEqualStrings("deny shell rm *\n", try f.get("b/rules"));
+        try t.expectEqualStrings(coder_old, try f.get("b/agents/coder.md"));
+        try t.expect(!f.there("b/tasks"));
+    }
+    // nothing but the import's own record
+    try f.tmp.dir.deleteTree(t.io, "b/state");
+    try f.tmp.dir.deleteTree(t.io, "b/log");
+    try t.expectEqualStrings(before, try f.snapshot("b"));
+    // a file it had replaced is held too when it is taken back: said, with
+    // where the owner's own is
+    f.out.clearRetainingCapacity();
+    const h = try Held.open(a, coder_path);
+    var h_rules: ?windows.HANDLE = null;
+    const th = try std.Thread.spawn(.{}, Held.openOnce, .{ rules_path, "allow shell ls *\n", &h_rules });
+    const code = runImport(f.at("b"), file, true);
+    th.join();
+    windows.CloseHandle(h);
+    if (h_rules) |x| windows.CloseHandle(x);
+    try t.expect(h_rules != null);
+    try t.expectEqual(1, try code);
+    try t.expect(f.said("Imported in part: agents/coder.md couldn't be written"));
+    try t.expect(f.said("These couldn't be taken back: rules. Your files as they were are in state/imports/"));
+    try t.expectEqualStrings("allow shell ls *\n", try f.get("b/rules"));
+    try t.expectEqualStrings(coder_old, try f.get("b/agents/coder.md"));
+    try t.expect(!f.there("b/tasks"));
+    // the owner's rules, kept before any was replaced
+    try t.expect(contains(try f.snapshot("b/state/imports"), "deny shell rm *\n"));
 }
 
 test "a_long_goal_or_standing_line_is_shown_whole" {

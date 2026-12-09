@@ -196,6 +196,9 @@ a folder with real use in it.
   unfinished last line is not a broken chain.
 - On Windows a sandbox's own access entries are not counted as its
   writes, and the data folder is found by both its names.
+- On Windows a data folder that is a junction (or a link to a folder)
+  is used as the folder it leads to; before, every command stopped with
+  NotDir.
 - An MCP server's tool list is read under its lock, with bounded lists.
 - A member's reminder takes the offset of its own day across a clock
   change.

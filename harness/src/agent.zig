@@ -10203,6 +10203,32 @@ test "tool_save_and_an_installed_tools_call_are_refused_where_no_sandbox_can_run
     try expectIn(try f.logText(), "\"tool\":\"own__say\",\"decision\":\"deny\",\"why\":\"the sandbox couldn't start");
 }
 
+test "an_owntool_is_neither_saved_nor_run_where_its_appcontainer_cannot_be_made_windows" {
+    if (!on_windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try useOwnTools(&f);
+    // one left from when a sandbox could start here
+    try installOwnTool(&f, "say", "echo ran-on-this-machine & " ++ own_echo);
+    sandbox.profile_fails = true;
+    defer sandbox.profile_fails = false;
+    try f.e.script(1, try callReply(a, "tu_1", "tool_save", try toolSaveInput(a, "other", own_echo, "echo checked", "")));
+    try f.e.script(2, try callReply(a, "tu_2", "own__say", "{\"text\":\"first\"}"));
+    try f.e.script(3, model.textReply("done"));
+    const r = try f.say("save a tool, then use the one you have");
+    freeResult(&f.run, r);
+    // its check could not start, so it is not saved: nobody is asked
+    try expectIn(try f.e.request(2), "not saved");
+    try t.expectEqualStrings("say,", try namesIn(&f, "tools"));
+    // the installed one is not run on this machine itself
+    try expectIn(try f.e.request(3), "not run: it could not be started (SandboxProfile)");
+    try expectNotIn(try f.e.request(3), "ran-on-this-machine");
+    try t.expectEqual(0, f.asked);
+    try t.expectEqualStrings("", try namesIn(&f, "state/toolruns"));
+}
+
 test "an_owntool_call_runs_in_its_sandbox_unasked_with_its_params_on_standard_input_and_marks_the_run" {
     var f: Fix = undefined;
     try f.init("");

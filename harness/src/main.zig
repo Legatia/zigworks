@@ -532,6 +532,7 @@ pub fn main(init: std.process.Init) u8 {
         complain("no home folder found; pass --home DIR", .{});
         return @intFromEnum(Exit.failed);
     };
+    app.home = throughLink(app.io, app.arena, app.home);
     const code = dispatch(&app, cli.args) catch |e| switch (e) {
         error.Reported => Exit.failed,
         else => blk: {
@@ -4043,6 +4044,16 @@ fn eql(a: []const u8, b: []const u8) bool {
 /// Whether two paths name the same folder: their real paths when they
 /// exist, else the paths made absolute (case ignored where the file system
 /// usually does).
+/// Windows: a data folder that is a junction or a link to a folder is
+/// used as the folder it leads to (no folder path that ends in one can be
+/// made there: NotDir). Any other, and one that leads nowhere, as given.
+fn throughLink(io: Io, a: std.mem.Allocator, home: []const u8) []const u8 {
+    if (builtin.os.tag != .windows) return home;
+    const st = Io.Dir.cwd().statFile(io, home, .{ .follow_symlinks = false }) catch return home;
+    if (st.kind != .sym_link) return home;
+    return Io.Dir.cwd().realPathFileAlloc(io, home, a) catch home;
+}
+
 fn samePath(io: Io, a: std.mem.Allocator, x: []const u8, y: []const u8) bool {
     const rx = absolute(io, a, x) orelse return false;
     const ry = absolute(io, a, y) orelse return false;
@@ -4058,6 +4069,31 @@ fn absolute(io: Io, a: std.mem.Allocator, p: []const u8) ?[]const u8 {
 }
 
 const t = std.testing;
+
+test "a_data_folder_that_is_a_junction_is_the_folder_it_leads_to_windows" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try tmp.dir.createDirPath(t.io, "real");
+    const base = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const real = try std.fs.path.join(a, &.{ base, "real" });
+    const link = try std.fs.path.join(a, &.{ base, "link" });
+    var child = try std.process.spawn(t.io, .{ .argv = &.{ "cmd.exe", "/c", "mklink", "/J", link, real }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore, .create_no_window = true });
+    const term = try child.wait(t.io);
+    if (!(term == .exited and term.exited == 0)) return error.SkipZigTest;
+    defer tmp.dir.deleteDir(t.io, "link") catch {};
+    // as std has it: no folder path that ends in the junction
+    try t.expectError(error.NotDir, Io.Dir.cwd().createDirPath(t.io, link));
+    try t.expectEqualStrings(real, throughLink(t.io, a, link));
+    try Io.Dir.cwd().createDirPath(t.io, throughLink(t.io, a, link));
+    // a plain folder, and one that isn't there, as given
+    try t.expectEqualStrings(real, throughLink(t.io, a, real));
+    const none = try std.fs.path.join(a, &.{ base, "none" });
+    try t.expectEqualStrings(none, throughLink(t.io, a, none));
+}
 
 test "global_options_count_anywhere_on_the_line" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);

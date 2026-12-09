@@ -910,9 +910,13 @@ fn cutOff(arena: std.mem.Allocator, path: []const u8, sid: win.PSID) !void {
     if (win.SetNamedSecurityInfoW(p16, win.SE_FILE_OBJECT, win.DACL_SECURITY_INFORMATION | win.PROTECTED_DACL_SECURITY_INFORMATION, null, null, acl, null) != 0) return error.AccessDenied;
 }
 
+/// Tests: no AppContainer profile can be made here.
+pub var profile_fails: bool = false;
+
 /// The SID of AppContainer `profile`, made the first time; FreeSid it.
 fn containerSid(arena: std.mem.Allocator, profile: []const u8) !win.PSID {
     if (!is_windows) return error.Unsupported;
+    if (builtin.is_test and profile_fails) return error.SandboxProfile;
     const name = try std.unicode.utf8ToUtf16LeAllocZ(arena, profile);
     const label = std.unicode.utf8ToUtf16LeStringLiteral("harness sandbox");
     var sid: ?win.PSID = null;
