@@ -85,6 +85,11 @@ BitLocker, LUKS) is what protects it when the computer is off.
 - Two listeners can be given an address on your home network, and are
   off until you set them up: Home Assistant's voice agent and WhatsApp's
   webhook. `0.0.0.0` is refused for both.
+- WhatsApp's webhook must be reachable from the internet: Meta posts to a
+  public https address, so you put it behind a tunnel or reverse proxy of
+  your own ([WhatsApp](whatsapp.md)). Anyone can then send it requests;
+  harness takes only posts signed with your app secret, and answers only
+  your numbers and your members'.
 - In Telegram, only the account you paired is heard, and the people of
   your household you add ([Household](household.md)). Messages from
   anyone else are dropped and logged.
@@ -93,8 +98,14 @@ BitLocker, LUKS) is what protects it when the computer is off.
 
 Stop harness (`harness stop`), then delete the data folder. On macOS and
 Windows the secrets are in the system's store: `harness secret list`
-names them and `harness secret rm NAME` removes each one; do that before
-deleting the folder. What a provider, Telegram or a connected service
+names the ones your current settings use (the model, bot and search keys,
+providers' keys, MCP servers' secrets and sign-ins) and `harness secret
+rm NAME` removes each one; `harness login list` and `harness login rm
+NAME` do the same for the agent's own logins. Do that before deleting the
+folder. A secret stored for a setting you have since removed is not
+listed: remove it by its name, or find it in the Keychain (service
+`harness` or `harness-…`) or the Credential Manager (`harness:NAME` or
+`harness-…:NAME`). What a provider, Telegram or a connected service
 received is theirs to delete, under their own terms.
 
 ## What we have not checked

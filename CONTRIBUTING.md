@@ -26,7 +26,7 @@ Zig 0.17.1, and nothing else for most projects.
 cd harness
 zig build                                # zig-out/bin/harness
 zig build test -Dbrowser-tests=false     # the unit tests and the end-to-end script
-zig build test -Dtest-filter=WORD        # only the tests whose name has WORD
+zig build unit -Dtest-filter=WORD        # only the unit tests whose name has WORD
 ```
 
 Harness's full run takes ten minutes or more. Its browser tests need
