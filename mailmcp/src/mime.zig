@@ -2106,7 +2106,7 @@ test "compose_round_trips" {
         "Pozdrawiam\n-- \nTomasz";
     const o: Outgoing = .{
         .from = "owner.name@example.pl",
-        .from_name = "Tadeusz Dudek-Żółkiewski",
+        .from_name = "Tadeusz Nowak-Żółkiewski",
         .to = &.{"anna.nowak@example.com"},
         .cc = &.{ "jan.kowalski@example.pl", "biuro.rachunkowe.kowalski@kowalski-ksiegowosc.pl", "zarzad@example.pl" },
         .subject = "Re: Przegląd kwartalny – zespół produktu i dział sprzedaży, Łódź i Kraków (grudzień 2026)",
@@ -2231,7 +2231,7 @@ test "compose_refuses_header_injection" {
 test "quoted_and_forwarded_parts_split_off" {
     const cases = [_][3][]const u8{
         .{ "Sounds good.\n\nOn Mon, Nov 23, 2026 at 6:02 PM Tomasz <owner.name@example.pl> wrote:\n> Thursday?\n", "Sounds good.", "On Mon, Nov 23, 2026 at 6:02 PM Tomasz <owner.name@example.pl> wrote:\n> Thursday?\n" },
-        .{ "Ok.\n\nOn Mon, Nov 23, 2026 at 6:02 PM Tomasz Dudek <\nowner.name@example.pl> wrote:\n\n> x", "Ok.", "On Mon, Nov 23, 2026 at 6:02 PM Tomasz Dudek <\nowner.name@example.pl> wrote:\n\n> x" },
+        .{ "Ok.\n\nOn Mon, Nov 23, 2026 at 6:02 PM Tomasz Nowak <\nowner.name@example.pl> wrote:\n\n> x", "Ok.", "On Mon, Nov 23, 2026 at 6:02 PM Tomasz Nowak <\nowner.name@example.pl> wrote:\n\n> x" },
         .{ "Dzięki!\n\nW dniu pon., 23 lis 2026 o 18:02 Tomasz <owner.name@example.pl> napisał(a):\n> Pasuje?", "Dzięki!", "W dniu pon., 23 lis 2026 o 18:02 Tomasz <owner.name@example.pl> napisał(a):\n> Pasuje?" },
         .{ "Dzięki!\n\npon., 23 lis 2026 o 18:02 Tomasz <owner.name@example.pl>\nnapisał(a):\n\n> Pasuje?", "Dzięki!", "pon., 23 lis 2026 o 18:02 Tomasz <owner.name@example.pl>\nnapisał(a):\n\n> Pasuje?" },
         .{ "Ok\n\nW dniu 23.11.2026 o 18:02, Jan Kowalski pisze:\n> a", "Ok", "W dniu 23.11.2026 o 18:02, Jan Kowalski pisze:\n> a" },

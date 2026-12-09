@@ -13,7 +13,7 @@ why and what it costs if it is wrong.
 $ headdesk start x --x11 -- xterm
 started x pid=812 size=1280x800 x11=:1
 $ headdesk windows x
-window 1 toplevel at=0,0 size=1280x800 keyboard app=XTerm x11 title="tobias@vm: ~"
+window 1 toplevel at=0,0 size=1280x800 keyboard app=XTerm x11 title="user@vm: ~"
 ```
 
 Every X window that an app maps is a headdesk window with its own number:
