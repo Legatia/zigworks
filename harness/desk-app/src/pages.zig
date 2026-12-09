@@ -62,7 +62,7 @@ fn setupPage(a: std.mem.Allocator, out: *std.ArrayList(u8), note: []const u8, ho
     try out.appendSlice(a, "</select><button class=\"i\" id=\"i-provider\" type=\"button\" aria-label=\"About Provider\" aria-expanded=\"false\">i</button></div>\n" ++
         "<div class=\"bubble\" id=\"bubble-provider\" hidden>The key comes from an API account at the provider; a chat subscription is not one. " ++
         "Anthropic: <code>platform.claude.com/settings/keys</code>. OpenAI: <code>platform.openai.com/api-keys</code>. " ++
-        "OpenRouter: <code>openrouter.ai/settings/keys</code>. opencode (OpenCode Zen): <code>opencode.ai/auth</code>. " ++
+        "OpenRouter: <code>openrouter.ai/settings/keys</code>. opencode (OpenCode Zen): <code>opencode.ai/console</code>. " ++
         "omnigate and Other: the key your server takes, or none.</div>\n" ++
         "<div class=\"row\"><label for=\"model\">Model</label><input id=\"model\" value=\"");
     try escape(out, a, f.model);
@@ -382,7 +382,7 @@ test "setup_page_has_the_fields_and_labels" {
     try t.expect(has(page, "<select id=\"provider\">"));
     try t.expect(has(page, "</select><button class=\"i\" id=\"i-provider\" type=\"button\" aria-label=\"About Provider\" aria-expanded=\"false\">i</button></div>"));
     try t.expect(has(page, "<div class=\"bubble\" id=\"bubble-provider\" hidden>"));
-    for ([_][]const u8{ "platform.claude.com/settings/keys", "platform.openai.com/api-keys", "openrouter.ai/settings/keys", "opencode.ai/auth" }) |where|
+    for ([_][]const u8{ "platform.claude.com/settings/keys", "platform.openai.com/api-keys", "openrouter.ai/settings/keys", "opencode.ai/console" }) |where|
         try t.expect(has(page, where));
     try t.expect(has(page, "info(\"provider\");"));
     try t.expect(!has(page, "id=\"key-from\""));
