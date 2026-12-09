@@ -20,7 +20,7 @@ machine ([Setup files](#setup-files)).
 about its setup: when, who (which definition, in which run), how it was
 allowed, what was written, and how to take it back. It is the agent's
 record: what you change yourself (`/trigger add`, `/agent rm`, a file you
-edit) is not in it.
+edit) is not in it; only your undos of its changes are.
 
 A line is written after the change succeeded, for:
 
@@ -110,6 +110,10 @@ Versions are kept ten deep, so a much older save's replaced file may be
 gone; then the undo is refused. An undo is recorded as a change of its
 own and can't itself be undone; a change is taken back once.
 
+The record is never read whole: harness reads it back from its end, a
+piece at a time, so however long it grows a line is still added and the
+newest are still listed.
+
 For other parts of harness: `changes.add`, `changes.list` and
 `changes.countSince` in `src/changes.zig`.
 
@@ -124,8 +128,9 @@ skipped, as [The gate](gate.md) says.
 question, within limits you write. You write it by hand, like `rules`;
 no tool or command of the agent writes it, and the data folder is not
 reachable by its tools. It is guarded and read like the other settings
-files: refused when other users can write it, a line that does not read
-is named, and it applies after `/reload`.
+files: refused when other users can write it (its group too) or when it
+is a link, a line that does not read is named, and it applies after
+`/reload`.
 
 ```ini
 ; what the agent may change about itself without asking, within these limits
@@ -168,21 +173,27 @@ per_day = 2                            ; tools the agent writes, after their che
   `Standing.ownWords` and the chat turn's line in `src/core.zig`.
 - *The proposal.* It passed harness's own checks (what `/trigger add`
   checks), its section starts with its header (harness's mark goes
-  right above it, and no line of the agent's between: the mark is how
-  the agent's own are counted), and it fits its section, below.
+  right above it: the mark is how the agent's own are counted), and it
+  fits its section, below. A section the agent proposes holds no comment
+  line at all, asked or not (`;` or `#` first; your own `/trigger add`
+  keeps yours), so no mark but harness's is ever above its header, and
+  an undo takes the mark with the section.
 - *The count.* Fewer than `per_day` changes of that kind were made under
   a standing permission since your day began (`[chat] utc_offset`; one
   you took back since still counts, it was made), and for triggers and
   goals fewer than `total` that the agent added are there now (those it
   was asked for count too: they carry its mark). If `state/changes` can't
-  be read, nothing is covered.
+  be read or written, nothing is covered; a change made under it that the
+  record missed all the same counts until the day ends. The counts are
+  read under one lock, so two runs at once never both take the last place.
 - *Your rules.* No `deny` line refuses it; a folder's role and a `deny`
   are looked at first and win.
 
 **A trigger fits `[triggers]`** when its kind is in `kinds`; it says a
 line (`say`) or, with `do` in `actions`, starts a run of `main` that
 names its tools (`tools =`), each one in the section's `tools`; it posts
-to a conversation only you read; and it polls or runs no more often
+to a conversation only you read (with `subject` and no `to` it is asked:
+where a subject posts is picked when it runs); and it polls or runs no more often
 than `every` (a trigger with `at` runs once a day). It never fits when
 it is urgent, announces on the speakers, escalates, starts a workflow,
 only feeds waiting workflows, has `from` (a website's card), polls an
@@ -200,7 +211,8 @@ So that a schedule's run can fit, a schedule in `triggers.ini` takes
 alone.
 
 **A skill fits `[skills]`** when it is new, or when the file that is
-there is the agent's own: as its last recorded save left it. One you
+there is main's own: as main's last recorded save left it (one another
+definition saved is asked). One you
 wrote, installed or changed by hand since is asked. An `ask skill_save`
 line of yours still asks; your `allow` lines and grants work as before.
 
@@ -211,8 +223,8 @@ covers no goal.
 
 **A tool the agent wrote fits `[tools]`** when its check passed in the
 sandbox (a save is not looked at before that, with or without this
-file), and it is new, or the folder that is there is the agent's own:
-every file as its last recorded save left it. One you changed by hand
+file), and it is new, or the folder that is there is main's own: every
+file as main's last recorded save left it. One you changed by hand
 since, or put there yourself, is asked. Where no sandbox can run no tool
 is saved at all. See [Tools the agent writes](#tools-the-agent-writes).
 A check that printed anything makes the rest of its run one that has

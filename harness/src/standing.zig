@@ -281,6 +281,9 @@ pub fn fitsTrigger(a: Allocator, s: Triggers, tr: triggers.Trigger, f: Facts) !?
     if (tr.kind == .brief) return "a brief is always asked";
     if (!s.kinds.has(tr.kind)) return try std.fmt.allocPrint(a, "kinds does not list {s}", .{@tagName(tr.kind)});
     if (tr.urgent) return "it is urgent (it would go through quiet hours)";
+    // routed when it runs (core.zig's routineTo): not a conversation that
+    // can be checked now
+    if (tr.subject.len > 0 and !tr.to_set) return "it posts to its subject's conversation, which is picked when it runs";
     if (tr.announce.len > 0) return "it announces on the house's speakers";
     if (tr.escalate != null) return "it escalates to the household";
     if (!tr.tag) return "its line would post without its name in front (tag = no)";
@@ -524,7 +527,11 @@ test "standing_covers_a_trigger_only_within_its_section" {
         .{ "[x]\nsearch = zig\nsay = {title}\nmax_events = 200\n", "raises max_runs" },
         .{ "[x]\nsearch = zig\ncheck = Is it a release?\nchecks_per_day = 500\nsay = {title}\n", "raises max_runs" },
         .{ "[x]\nat = 09:00\nsay = Morning.\ntag = no\n", "without its name in front" },
+        // where a subject posts is picked when it runs, and may be a conversation others read
+        .{ "[x]\nsearch = zig\nsay = {title}\nsubject = house\n", "its subject's conversation" },
     }) |c| try expectWhy(try fitsTrigger(a, s, try trig(a, c[0]), .{}), c[1]);
+    // its own `to` wins over the subject: that one is checked
+    try t.expectEqual(null, try fitsTrigger(a, s, try trig(a, "[x]\nsearch = zig\nsay = {title}\nsubject = house\nto = main\n"), .{}));
     // a money tool among its tools, a conversation others read
     const run = try trig(a, "[x]\nsearch = zig\ndo = Look.\ntools = search\n");
     try expectWhy(try fitsTrigger(a, s, run, .{ .money = true }), "moves money");
