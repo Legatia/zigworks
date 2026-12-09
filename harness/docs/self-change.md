@@ -542,7 +542,10 @@ fails, and its output says so.
 - `/owntool NAME`: `tool.ini`, each file's name and size, how many
   earlier versions are kept.
 - `/owntool rm NAME`: its folder moves to `state/tools/NAME/versions/`.
-- `harness tool list | show NAME | rm NAME` at the terminal.
+- `harness tool list | show NAME | check NAME | rm NAME` at the terminal.
+  `check` runs the tool's check in its sandbox, as a save does. A tool a
+  setup file brought in (`harness setup import`) is not offered until
+  its check passed here.
 - `/reach` says how many there are and how their calls are decided on
   this machine; `/reach NAME` lists those a definition is offered.
 

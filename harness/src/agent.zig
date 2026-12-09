@@ -2866,7 +2866,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
     // the tools the agent wrote, as they are installed now (a delegated
     // run has its starter's): one saved in this run is offered from the next
     const own_before = r.own_list;
-    if (r.starter == null) r.own_list = owntools.offered(r.io, a, r.own.dir);
+    if (r.starter == null) r.own_list = owntools.offered(r.io, a, r.own);
     defer r.own_list = own_before;
     const tn = try conv.begin();
     // a turn that fails half way could leave a tool call without its result,
@@ -10285,7 +10285,7 @@ test "an_owntool_is_offered_where_a_definitions_tools_take_it_and_a_helper_gets_
     try useOwnTools(&f);
     try installOwnTool(&f, "alpha", "echo a");
     try installOwnTool(&f, "beta", "echo b");
-    f.run.own_list = owntools.offered(t.io, a, f.run.own.dir);
+    f.run.own_list = owntools.offered(t.io, a, f.run.own);
     defer f.run.own_list = &.{};
     // `*`, `own/*` and `own/NAME` take it; a list without it, and `*/*`
     // (every MCP tool), don't

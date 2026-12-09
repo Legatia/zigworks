@@ -17216,7 +17216,7 @@ pub const Core = struct {
             }
             return "Use /skills or /skill rm NAME.";
         }
-        if (eql(u8, cmd, "/owntools")) return c.masks.scrubAlloc(a, try owntools.listText(c.io, a, c.paths.tools));
+        if (eql(u8, cmd, "/owntools")) return c.masks.scrubAlloc(a, try owntools.listText(c.io, a, c.ownSetup()));
         if (eql(u8, cmd, "/owntool")) return c.ownToolCommand(a, rest);
         return "Unknown command. Send /help for the list.";
     }
@@ -17417,7 +17417,7 @@ pub const Core = struct {
             } else false;
             if (!seen) try servers.append(a, mt.server.name);
         }
-        const own_tools = owntools.offered(c.io, a, c.paths.tools);
+        const own_tools = owntools.offered(c.io, a, c.ownSetup());
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(a, "Who can reach what, as the definitions and mcp.ini stand now. A line says what a definition is offered; your rules and questions still decide each call.\n");
         var shown: usize = 0;
@@ -17659,7 +17659,7 @@ pub const Core = struct {
             try out.append(a, '\n');
         }
         // the tools the agent wrote: where they run, and so how they are decided
-        const own_tools = owntools.offered(c.io, a, c.paths.tools);
+        const own_tools = owntools.offered(c.io, a, c.ownSetup());
         if (own_tools.len > 0) {
             if (try sandbox.unavailable(c.io, a)) |why|
                 try out.print(a, "Tools the agent wrote (tools/, /owntools): {d}. No sandbox can run here ({s}), so each call is asked every time and would run on this machine; tool_save is refused.\n", .{ own_tools.len, why })

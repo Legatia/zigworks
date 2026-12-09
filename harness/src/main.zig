@@ -107,9 +107,11 @@ const usage =
     \\  changes                    what the agent changed about its own setup (triggers,
     \\                             skills, definitions, ...), newest first, read only;
     \\                             /change undo N in the chat takes one back
-    \\  tool list | show NAME | rm NAME
+    \\  tool list | show NAME | check NAME | rm NAME
     \\                             the tools the agent wrote (tools/); one in full;
-    \\                             remove one (its folder is kept in state/tools/)
+    \\                             run its check in the sandbox (a tool a setup file
+    \\                             brought in is offered once it passed); remove one
+    \\                             (its folder is kept in state/tools/)
     \\  log verify                 check the action log's chain
     \\  log tail [N]               print the last N log lines (default 20)
     \\  log runs [N]               a line per run, the last N (default 20)
@@ -3262,17 +3264,19 @@ fn changesCmd(app: *App) !Exit {
     return .ok;
 }
 
-const tool_usage = "usage: harness tool list | tool show NAME | tool rm NAME";
+const tool_usage = "usage: harness tool list | tool show NAME | tool check NAME | tool rm NAME";
 
 fn toolArgsOk(args: []const []const u8) bool {
     if (args.len == 1) return eql(args[0], "list");
-    return args.len == 2 and (eql(args[0], "show") or eql(args[0], "rm")) and owntools.validName(args[1]);
+    return args.len == 2 and (eql(args[0], "show") or eql(args[0], "check") or eql(args[0], "rm")) and owntools.validName(args[1]);
 }
 
-/// `harness tool list | show NAME | rm NAME`: the tools the agent wrote
-/// (owntools.zig), read from the data folder at this terminal. What is
-/// shown has the stored secrets masked. `rm` moves the tool's folder to
-/// its versions, as `/owntool rm` does.
+/// `harness tool list | show NAME | check NAME | rm NAME`: the tools the
+/// agent wrote (owntools.zig), read from the data folder at this terminal.
+/// What is shown has the stored secrets masked. `check` runs a tool's
+/// check in its sandbox, as a save does (a tool a setup file brought in is
+/// offered once it passed); `rm` moves the tool's folder to its versions,
+/// as `/owntool rm` does.
 fn toolCmd(app: *App, args: []const []const u8) !Exit {
     if (!toolArgsOk(args)) {
         complain(tool_usage, .{});
@@ -3295,8 +3299,26 @@ fn toolCmd(app: *App, args: []const []const u8) !Exit {
         complain("can't tell where the secrets of {s} are kept: {s} (state/store-id)", .{ app.home, @errorName(e) });
         return .failed;
     };
-    var sc = try scrub.Scrubber.init(a, core_mod.secretList(a, app.secrets(cfg)) catch &.{});
-    const text = if (eql(args[0], "list")) try owntools.listText(app.io, a, p.tools) else try owntools.showText(app.io, a, setup, args[1]);
+    const secrets = core_mod.secretList(a, app.secrets(cfg)) catch &.{};
+    var sc = try scrub.Scrubber.init(a, secrets);
+    if (eql(args[0], "check")) {
+        var stop: std.atomic.Value(bool) = .init(false);
+        const tenv: @import("tools.zig").Env = .{
+            .gpa = app.gpa,
+            .io = app.io,
+            .workspace = "",
+            .stop = &stop,
+            .secrets = secrets,
+            .tool_output_bytes = cfg.limits.tool_output_bytes,
+            .path_var = app.env.get("PATH") orelse "/usr/local/bin:/usr/bin:/bin",
+            .system_vars = util.pickVars(app.arena, app.env, util.system_var_names) catch &.{},
+        };
+        const home_var = app.env.get(if (builtin.os.tag == .windows) "USERPROFILE" else "HOME") orelse "";
+        const got = try owntools.checkInstalled(tenv, a, setup, app.home, home_var, args[1]);
+        try outPrint(app.io, "{s}\n", .{std.mem.trimEnd(u8, try sc.scrubAlloc(a, got.said), "\n")});
+        return if (got.passed) .ok else .failed;
+    }
+    const text = if (eql(args[0], "list")) try owntools.listText(app.io, a, setup) else try owntools.showText(app.io, a, setup, args[1]);
     try outPrint(app.io, "{s}\n", .{std.mem.trimEnd(u8, try sc.scrubAlloc(a, text), "\n")});
     return .ok;
 }
@@ -4758,7 +4780,7 @@ test "the_terminal_offers_only_the_answers_the_question_has" {
 test "changes_takes_no_arguments_and_lists_the_record_newest_first" {
     try std.testing.expect(badArgs(&.{"changes"}) == null);
     // the tools the agent wrote: list, show NAME, rm NAME, a tool's name only
-    for ([_][]const []const u8{ &.{ "tool", "list" }, &.{ "tool", "show", "csv-sum" }, &.{ "tool", "rm", "csv-sum" } }) |line| try std.testing.expect(badArgs(line) == null);
+    for ([_][]const []const u8{ &.{ "tool", "list" }, &.{ "tool", "show", "csv-sum" }, &.{ "tool", "check", "csv-sum" }, &.{ "tool", "rm", "csv-sum" } }) |line| try std.testing.expect(badArgs(line) == null);
     for ([_][]const []const u8{ &.{"tool"}, &.{ "tool", "list", "x" }, &.{ "tool", "show" }, &.{ "tool", "rm", "../x" }, &.{ "tool", "add", "x" } }) |line| try std.testing.expectEqualStrings(tool_usage, badArgs(line).?);
     try std.testing.expectEqualStrings("usage: harness changes (it takes no arguments)", badArgs(&.{ "changes", "undo", "1" }).?);
     var tmp = std.testing.tmpDir(.{});
