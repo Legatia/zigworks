@@ -141,7 +141,7 @@ never has to manage them, or talk to them, unless they choose to.
 ---
 preset: butler          # butler | assistant | friend; default: assistant
 name: Jeeves            # what the agent calls itself; none: it uses no name
-address: Tobias         # how it addresses the owner: a name, "sir", "madam"; none: plainly
+address: Marek          # how it addresses the owner: a name, "sir", "madam"; none: plainly
 language: en            # the language it writes in unless spoken to in another
 ---
 The character, in the owner's own words. Up to 4 KB.

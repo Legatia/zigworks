@@ -53,7 +53,7 @@ The same without the app, from the `harness-VERSION-…` archive or your
 own build:
 
 ```
-harness init                       # asks which model provider; Enter takes Anthropic
+harness init                       # asks which model provider (see below)
 harness secret add anthropic       # your key, typed and not shown; or set ANTHROPIC_API_KEY
 harness run                        # keep it running
 harness open                       # the desk app (harness-desk), if it is beside harness
@@ -88,9 +88,13 @@ Harness acts for you, so what matters is what stops it.
 - **One gate.** Every tool call is allowed, asked or refused by your
   rules before it runs ([The gate](docs/gate.md)). Out of the box its
   commands run in a sandbox without the network and it writes files only
-  inside its own workspace. A command on your machine itself, a tool of
-  a connected service, a download and a change to its own setup are
-  asked. A tool that moves money is asked every time.
+  inside its own workspace. A command on your machine itself, a download
+  and a change to its own setup are asked. A tool of a connected service
+  is asked too, except a read: the directory's connectors say
+  `reads = hints`, so a tool the service marks read-only runs without a
+  question in a run you watch, until the run has read outside text from
+  somewhere else ([Reads that ask no one](docs/mcp-and-connectors.md#reads-that-ask-no-one-reads-)).
+  A tool that moves money is asked every time.
 - **Text it did not get from you is not obeyed.** After the agent has
   read a page, a file or a mail, calls that could carry your data out or
   change your setup are asked or refused, whatever the text said

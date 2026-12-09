@@ -37,7 +37,8 @@ has the current rules.
 | OpenRouter (many models, one key) | <https://openrouter.ai/settings/keys> | `harness secret add openrouter` |
 | Ollama, on this computer | No key. Install Ollama, `ollama pull llama3.1:8b`, keep it running | `harness init --provider local` |
 
-`harness init` asks which one and Enter takes Anthropic. A gateway of
+`harness init` asks which one; Enter takes the one whose key variable
+is set (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`), else Anthropic. A gateway of
 your own (omnigate, or anything that speaks the Anthropic Messages or
 OpenAI Chat Completions format) works too: [Models](models.md).
 

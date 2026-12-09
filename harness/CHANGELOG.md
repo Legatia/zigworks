@@ -38,8 +38,9 @@ a folder with real use in it.
 
 - **A key of your own, asked at the start.** `harness init` asks which
   provider (Anthropic, OpenAI, OpenRouter, Ollama on this computer,
-  omnigate); Enter takes Anthropic. No omnigate and no Telegram bot are
-  needed for a first answer. Init and the desk app's "Set up" say where
+  omnigate); Enter takes the one whose key variable is set
+  (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`), else Anthropic. No omnigate
+  and no Telegram bot are needed for a first answer. Init and the desk app's "Set up" say where
   a key is made.
 - The Anthropic model init writes is `claude-haiku-5-5`, with
   `claude-haiku-4-5` for helpers and memory.

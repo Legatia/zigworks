@@ -61,3 +61,5 @@ Binaries go to `zig-out/bin/` in each project. CI runs `zig build test` for ever
 ## License
 
 MIT: [LICENSE](LICENSE), and each project's own `LICENSE`.
+
+Third-party parts keep their own licences: the browser runtime in `gweyn-site/runtime/` is Apache-2.0, the fonts in `site/fonts/` and `gweyn-site/fonts/` are under the SIL Open Font License 1.1, and the desk's face-fitting files are MediaPipe's (Apache-2.0) and a head made from ICT-FaceKit (MIT), as `harness/licenses/` says.

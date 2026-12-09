@@ -77,12 +77,12 @@ these are experimental. The README's table [What has met
 the real thing](../README.md#what-has-met-the-real-thing) is the short
 form; the long form follows.
 
-**Tested by its own tests: 2,246 unit tests, of which 2,121 run on
-Windows 11 (the others are for macOS or Linux only, or need a browser or
-the network), among them the browser
+**Tested by its own tests: 2,246 unit tests, on macOS, Linux and
+Windows (some are for one system only, or need a browser or the
+network, and are skipped elsewhere), among them the browser
 and login tests against headless Chrome and local pages, and an
-end-to-end script (157 checks on Windows with no companion program
-built) that drives the real binary against
+end-to-end script (159 checks in a run on macOS with no companion
+program built; a few are skipped on Windows) that drives the real binary against
 stand-ins for omnigate and the other model providers, Telegram (voice
 notes and their files too), a transcription service, feeds, search, three
 MCP servers run as programs (one a shop's money tool, asked every time), and MCP
