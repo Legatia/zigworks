@@ -144,6 +144,9 @@ pub const Paths = struct {
     /// What you want reached over days, and each goal's state and notes.
     goals: []const u8,
     goals_state: []const u8,
+    /// Today's goal runs over all goals (outside `goals_state`, where a
+    /// goal's own folder is named as it is).
+    goals_day: []const u8,
     /// Snapshots of folders: the store.
     snapshots: []const u8,
     /// Where commands run: sandboxes and remotes.
@@ -220,6 +223,7 @@ pub const Paths = struct {
             .standing = try j(a, &.{ home, "standing.ini" }),
             .goals = try j(a, &.{ home, "goals.ini" }),
             .goals_state = try j(a, &.{ state, "goals" }),
+            .goals_day = try j(a, &.{ state, "goals-day" }),
             .snapshots = try j(a, &.{ home, "snapshots" }),
             .environments = try j(a, &.{ home, "environments.ini" }),
             .env_dir = try j(a, &.{ state, "env" }),
@@ -9101,7 +9105,7 @@ pub const Core = struct {
 
     /// A brief or task to run, a kept post to send again (its item), or a
     /// trigger's queued events to act on (its name).
-    const Job = union(enum) { brief: config.Brief, task: config.Task, resend: u64, trigger: []const u8, poll: []const u8, workflow: []const u8, later: u32, goal: []const u8 };
+    const Job = union(enum) { brief: config.Brief, task: config.Task, resend: u64, trigger: []const u8, poll: []const u8, workflow: []const u8, later: u32, goal: Goals.Started };
 
     /// A job and what it holds, copied for the thread that runs it: the
     /// settings it came from may be replaced meanwhile (triggers.ini at once).
@@ -9121,7 +9125,7 @@ pub const Core = struct {
                 .poll => |n| .{ .poll = a.dupe(u8, n) catch |e| return box.fail(gpa, e) },
                 .workflow => |n| .{ .workflow = a.dupe(u8, n) catch |e| return box.fail(gpa, e) },
                 .later => |n| .{ .later = n },
-                .goal => |n| .{ .goal = a.dupe(u8, n) catch |e| return box.fail(gpa, e) },
+                .goal => |g| .{ .goal = .{ .name = a.dupe(u8, g.name) catch |e| return box.fail(gpa, e), .counted = g.counted } },
             };
             return box;
         }
@@ -9440,16 +9444,21 @@ pub const Core = struct {
         // standing.ini: the run may propose what it could cover (a trigger
         // or a goal added, a skill saved); what it does not cover is
         // refused as ever
+        // the goal tool: where only the owner reads (a goal's notes are
+        // theirs to see)
+        const own_to = c.ownConversation(tk.to);
         if (c.standing.any() and Standing.ownWords(c, a, if (goal != null) .goal else .trigger, tk.name)) {
             run.standing = Standing.desk(c);
             if (c.standing.triggers != null) run.desk = c.desk();
-            if (c.standing.goals != null) run.gdesk = Goals.desk(c);
+            if (c.standing.goals != null and own_to) run.gdesk = Goals.desk(c);
         }
         if (goal) |g| {
             // a note written after text the owner did not type: the run
             // that reads it starts as one that has read such text
             run.start_marks = g.marks;
+            // posting where others read: its own notes and its end alone
             run.gdesk = Goals.desk(c);
+            run.gdesk.?.own_only = !own_to;
             g.ran = true;
         }
         run.extra_instructions = if (goal != null)
@@ -31098,6 +31107,91 @@ test "goal_commands_add_show_pause_resume_run_rm_and_goals_ini_is_guarded" {
     try t.expectEqual(7200, f.core.goal_list[0].every_s.?);
 }
 
+test "the_days_goal_runs_are_counted_outside_the_goals_folders_an_old_count_read_once_and_day_is_no_goals_name" {
+    var f: Fix = undefined;
+    try f.init("[goals]\nruns_per_day = 1\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // a count from before, where a goal's folder could have been
+    const old = try std.fs.path.join(a, &.{ f.core.paths.goals_state, "day" });
+    const new = try std.fs.path.join(a, &.{ f.core.paths.state, "goals-day" });
+    try Io.Dir.cwd().createDirPath(t.io, f.core.paths.goals_state);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = old, .data = try std.fmt.allocPrint(a, "{{\"day\":{d},\"runs\":1,\"told\":false}}\n", .{f.core.localDay(f.core.now())}) });
+    try setGoals(&f, "[first]\ngoal = Something.\nevery = 1h\n");
+    // read once: today's run is used already, so the goal waits
+    f.core.tick();
+    try f.rec.waitFor("Goals had their runs for today (1, [goals] runs_per_day)");
+    waitIdle(f.core);
+    try t.expectEqual(0, goalState(&f, "first").runs);
+    try t.expectError(error.FileNotFound, Io.Dir.cwd().access(t.io, old, .{}));
+    try expectHas(fileText(&f, new), "\"runs\":1,\"told\":true");
+    // a goal can't take the name
+    try expectHas(try f.core.command(a, "/goal add\n[day]\ngoal = Count.\n"), "a goal's name takes");
+}
+
+test "a_counted_goal_run_that_found_no_place_of_its_definition_gives_the_days_run_back" {
+    var f: Fix = undefined;
+    try f.init("[goals]\nruns_per_day = 5\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try addDefinition(&f, "researcher", "---\nname: researcher\ndescription: R.\nparallel: 1\n---\nR.\n");
+    try setGoals(&f, zig_goal ++ "agent = researcher\n");
+    const now = f.core.now();
+    const path = try std.fs.path.join(a, &.{ f.core.paths.state, "goals-day" });
+    try t.expect(Goals.takeRun(f.core, a, now));
+    try t.expectEqual(1, goals_mod.loadDay(t.io, a, path).runs);
+    // researcher's one place is taken: the run comes back later, its count with it
+    try t.expect(f.core.helper_pool.take(t.io, "researcher", 1));
+    defer f.core.helper_pool.give(t.io, "researcher");
+    Goals.job(f.core, .{ .name = "zig", .counted = now });
+    try t.expectEqual(0, goals_mod.loadDay(t.io, a, path).runs);
+    try t.expectEqual(0, goalState(&f, "zig").last);
+    try t.expectEqual(0, goalState(&f, "zig").runs);
+    // /goal run's (not counted): nothing given back
+    try t.expect(Goals.takeRun(f.core, a, now));
+    Goals.job(f.core, .{ .name = "zig" });
+    try t.expectEqual(1, goals_mod.loadDay(t.io, a, path).runs);
+}
+
+test "goal_note_and_done_are_refused_in_a_private_conversation" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try setGoals(&f, zig_goal);
+    try f.core.handleText("/private on");
+    try f.e.script(1, model.toolReply("n1", "goal", "{\"action\":\"note\",\"name\":\"zig\",\"text\":\"My private diagnosis is xyzzy.\"}"));
+    try f.e.script(2, model.toolReply("d1", "goal", "{\"action\":\"done\",\"name\":\"zig\",\"text\":\"Reached: xyzzy.\"}"));
+    try f.e.script(3, model.textReply("ok"));
+    f.core.chatTurn("note for zig: my private diagnosis xyzzy, and end it");
+    try expectHas(try f.e.request(2), "not written: this conversation is private");
+    try expectHas(try f.e.request(3), "not written: this conversation is private");
+    try t.expectEqualStrings("", goalNotes(&f, "zig"));
+    try t.expectEqual(goals_mod.Status.active, goalState(&f, "zig").status);
+}
+
+test "a_goal_run_posting_where_others_read_has_only_its_own_note_and_done_and_a_schedules_there_no_goal_tool" {
+    var f: Fix = undefined;
+    try f.init("", "", "[daily]\nat = 23:59\ndo = Look around.\nto = family\n");
+    defer f.deinit();
+    try addGroup(&f, "family", -100);
+    try setGoals(&f, "[house]\ngoal = Keep the house list short.\nevery = 1d\nto = family\n\n[secret]\ngoal = My own plans.\nevery = 1d\n");
+    _ = try (try Goals.dirOf(f.core, f.e.arena.allocator(), "secret")).addNote(f.e.arena.allocator(), .{ .at = 1796738520, .run = "goal secret/1", .text = "a note only the owner reads" });
+    try f.e.script(1, model.toolReply("l1", "goal", "{\"action\":\"list\"}"));
+    try f.e.script(2, model.toolReply("s1", "goal", "{\"action\":\"show\",\"name\":\"secret\"}"));
+    try f.e.script(3, model.toolReply("n1", "goal", "{\"action\":\"note\",\"name\":\"house\",\"text\":\"Three items left.\"}"));
+    try f.e.script(4, model.textReply("NOTHING"));
+    try runGoal(&f, "house");
+    try expectHas(try f.e.request(2), "this run posts where others read: here the goal tool only writes this goal's notes (note, done)");
+    try expectHas(try f.e.request(3), "this run posts where others read: here the goal tool only writes this goal's notes (note, done)");
+    try expectHas(try f.e.request(4), "noted for goal house");
+    for (1..5) |n| try t.expect(std.mem.indexOf(u8, try f.e.request(@intCast(n)), "a note only the owner reads") == null);
+    // a schedule of the owner's posting there: no goal tool, whatever standing.ini says
+    try setStanding(&f, "[goals]\ntools = search\n");
+    try f.e.script(5, model.textReply("NOTHING"));
+    _ = try f.core.runTask(try taskNamed(f.core, "daily"));
+    try t.expect(std.mem.indexOf(u8, try f.e.request(5), "\"name\":\"goal\"") == null);
+}
+
 test "standing_does_not_cover_the_runs_of_a_schedule_or_a_goal_the_agent_added_by_asking" {
     var f: Fix = undefined;
     try f.init("", "", "");
@@ -45276,7 +45370,7 @@ const Goals = struct {
             const key = Core.keyFor("goal", g.name);
             if (running(c, key.slice())) continue;
             if (!takeRun(c, a, now_s)) return;
-            if (c.startBackground(.{ .goal = g.name }, key.slice(), now_s) != .started) giveRun(c, a, now_s);
+            if (c.startBackground(.{ .goal = .{ .name = g.name, .counted = now_s } }, key.slice(), now_s) != .started) giveRun(c, a, now_s);
         }
     }
 
@@ -45287,30 +45381,44 @@ const Goals = struct {
         return c.running.contains(key);
     }
 
-    fn dayPath(c: *Core, a: std.mem.Allocator) ![]const u8 {
-        return std.fs.path.join(a, &.{ c.paths.goals_state, "day" });
+    /// The day's count as it is (under goal_mutex). One kept where it was
+    /// before (`state/goals/day`) is read once, and goes when this one is
+    /// written.
+    fn loadDay(c: *Core, a: std.mem.Allocator) goals_mod.Day {
+        if (Io.Dir.cwd().access(c.io, c.paths.goals_day, .{})) |_| {
+            return goals_mod.loadDay(c.io, a, c.paths.goals_day);
+        } else |_| {}
+        const old = std.fs.path.join(a, &.{ c.paths.goals_state, "day" }) catch return .{};
+        return goals_mod.loadDay(c.io, a, old);
+    }
+
+    /// Writes the day's count (under goal_mutex); the old one goes.
+    fn saveDay(c: *Core, a: std.mem.Allocator, d: goals_mod.Day) !void {
+        try goals_mod.saveDay(c.io, a, c.paths.goals_day, d);
+        const old = std.fs.path.join(a, &.{ c.paths.goals_state, "day" }) catch return;
+        // a file only: a folder there is no count
+        Io.Dir.cwd().deleteFile(c.io, old) catch {};
     }
 
     /// Counts a goal's run toward today's (`[goals] runs_per_day`, all
     /// goals, the owner's day): false past them, the owner told once a day.
     fn takeRun(c: *Core, a: std.mem.Allocator, now_s: i64) bool {
-        const path = dayPath(c, a) catch return false;
         var tell = false;
         const ok = blk: {
             c.goal_mutex.lockUncancelable(c.io);
             defer c.goal_mutex.unlock(c.io);
             const today = c.localDay(now_s);
-            var d = goals_mod.loadDay(c.io, a, path);
+            var d = loadDay(c, a);
             if (d.day != today) d = .{ .day = today };
             if (d.runs < c.cfg.goals.runs_per_day) {
                 d.runs += 1;
-                goals_mod.saveDay(c.io, a, path, d) catch break :blk false;
+                saveDay(c, a, d) catch break :blk false;
                 break :blk true;
             }
             if (!d.told) {
                 d.told = true;
                 tell = true;
-                goals_mod.saveDay(c.io, a, path, d) catch {};
+                saveDay(c, a, d) catch {};
             }
             break :blk false;
         };
@@ -45318,24 +45426,40 @@ const Goals = struct {
         return ok;
     }
 
-    /// A run that was counted and did not start: its place is given back.
+    /// A run that was counted at `now_s` and did not run: its place is
+    /// given back (on that day only).
     fn giveRun(c: *Core, a: std.mem.Allocator, now_s: i64) void {
-        const path = dayPath(c, a) catch return;
         c.goal_mutex.lockUncancelable(c.io);
         defer c.goal_mutex.unlock(c.io);
-        var d = goals_mod.loadDay(c.io, a, path);
+        var d = loadDay(c, a);
         if (d.day != c.localDay(now_s)) return;
         d.runs -|= 1;
-        goals_mod.saveDay(c.io, a, path, d) catch {};
+        saveDay(c, a, d) catch {};
     }
 
-    /// A background slot's run of goal `name`.
-    fn job(c: *Core, name: []const u8) void {
+    /// A goal's run started in a background slot: by the tick, counted
+    /// toward the day's runs at `counted` (the tick's time), or by `/goal
+    /// run` (not counted: null).
+    const Started = struct { name: []const u8, counted: ?i64 = null };
+
+    /// A background slot's run of a goal.
+    fn job(c: *Core, s: Started) void {
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        const g = (copy(c, a, name) catch return) orelse return;
-        runOnce(c, a, g) catch |e| c.log.write(.task, false, .{ .name = name, .event = "goal run failed", .why = @errorName(e) }) catch {};
+        const g = (copy(c, a, s.name) catch {
+            if (s.counted) |at| giveRun(c, a, at);
+            return;
+        }) orelse {
+            if (s.counted) |at| giveRun(c, a, at);
+            return;
+        };
+        const ran = runOnce(c, a, g) catch |e| blk: {
+            c.log.write(.task, false, .{ .name = s.name, .event = "goal run failed", .why = @errorName(e) }) catch {};
+            break :blk true;
+        };
+        // not run (no place of its definition free): the day's run it took goes back
+        if (!ran) if (s.counted) |at| giveRun(c, a, at);
     }
 
     /// What a goal's run differs in from a schedule's (`runTaskFor`), and
@@ -45366,7 +45490,8 @@ const Goals = struct {
     /// silent, skipped calls kept as items), its input the goal, its notes
     /// and what to do. Then its state: counted; five failed runs in a row,
     /// or a spent budget, pause it and the owner is told once.
-    fn runOnce(c: *Core, a: std.mem.Allocator, g: goals_mod.Goal) !void {
+    /// False: it did not run (no place of its definition was free).
+    fn runOnce(c: *Core, a: std.mem.Allocator, g: goals_mod.Goal) !bool {
         const d = try dirOf(c, a, g.name);
         const notes: []const goals_mod.Note = blk: {
             c.goal_mutex.lockUncancelable(c.io);
@@ -45388,7 +45513,7 @@ const Goals = struct {
         const tk: config.Task = .{ .name = g.name, .do = try goals_mod.runInput(a, g, notes, c.cfg.chat.utc_offset), .to = g.to, .agent = g.agent, .tools = g.tools };
         _ = c.runTaskFor(tk, null, &gr) catch |e| gr.fail(@errorName(e));
         // removed while it ran: nothing of it is written again
-        if ((copy(c, a, g.name) catch null) == null) return;
+        if ((copy(c, a, g.name) catch null) == null) return gr.ran or gr.failed != null;
         var tell: ?[]const u8 = null;
         {
             c.goal_mutex.lockUncancelable(c.io);
@@ -45397,7 +45522,8 @@ const Goals = struct {
             // not run (no place of its definition free): due again at the next tick
             if (!gr.ran and gr.failed == null) {
                 st.last = last_before;
-                return d.saveState(a, st);
+                try d.saveState(a, st);
+                return false;
             }
             st.runs += 1;
             if (gr.budget) {
@@ -45420,6 +45546,7 @@ const Goals = struct {
             c.log.write(.task, false, .{ .name = g.name, .event = "goal paused", .why = text }) catch {};
             c.say(text);
         }
+        return true;
     }
 
     // ---- the owner's commands ----
@@ -45481,7 +45608,7 @@ const Goals = struct {
         // run: now, in a background slot, whatever its time and the day's count
         c.settings_mutex.lockUncancelable(c.io);
         defer c.settings_mutex.unlock(c.io);
-        return switch (c.startBackground(.{ .goal = g.name }, Core.keyFor("goal", g.name).slice(), c.now())) {
+        return switch (c.startBackground(.{ .goal = .{ .name = g.name } }, Core.keyFor("goal", g.name).slice(), c.now())) {
             .started => std.fmt.allocPrint(a, "Running {s} now; what it has to say comes to {s}.", .{ g.name, g.to }),
             .already_running => std.fmt.allocPrint(a, "{s} is running already.", .{g.name}),
             .restarting => "Settings are being reloaded. Send it again in a moment.",
@@ -45493,7 +45620,7 @@ const Goals = struct {
     /// `harness goal run NAME`: one run now, here. A line for the terminal.
     fn runHere(c: *Core, a: std.mem.Allocator, name: []const u8) ![]const u8 {
         const g = (try copy(c, a, name)) orelse return std.fmt.allocPrint(a, "No goal called {s} in goals.ini.", .{name});
-        try runOnce(c, a, g);
+        _ = try runOnce(c, a, g);
         return "";
     }
 

@@ -90,6 +90,9 @@ pub const Read = union(enum) { tool: Tool, why: []const u8 };
 /// One process installs or removes a tool at a time.
 var lock: Io.Mutex = .init;
 
+/// Tests: putting a new tool's folder in place fails.
+var put_in_place_fails = false;
+
 /// a-z, 0-9 and `-`, up to 32, a letter or a digit first.
 pub fn validName(name: []const u8) bool {
     if (name.len == 0 or name.len > max_name) return false;
@@ -602,8 +605,9 @@ fn folderNames(io: Io, a: Allocator, dir: []const u8) ![]const []const u8 {
 }
 
 /// Moves the folder `from` into `state/tools/NAME/versions/` as its newest
-/// (`20261208T140211Z-001`, so the names sort in time order), then drops
-/// all but the last 10. Returns where it is now.
+/// (`20261208T140211Z-001`, so the names sort in time order). Returns where
+/// it is now. None is dropped here: `pruneVersions` does that once the
+/// change it was kept for is done (a version moved back stays one).
 fn keepVersion(io: Io, a: Allocator, state: []const u8, name: []const u8, from: []const u8) ![]const u8 {
     const cwd = Io.Dir.cwd();
     const vdir = try versionsDir(a, state, name);
@@ -625,9 +629,52 @@ fn keepVersion(io: Io, a: Allocator, state: []const u8, name: []const u8, from: 
     }
     const to = try std.fs.path.join(a, &.{ vdir, try std.fmt.allocPrint(a, "{s}-{d:0>3}", .{ stamp[0..n], last + 1 }) });
     try renameWaiting(io, from, to);
-    if (before.len + 1 > keep_versions) for (before[0 .. before.len + 1 - keep_versions]) |old| cwd.deleteTree(io, try std.fs.path.join(a, &.{ vdir, old })) catch {};
     return to;
 }
+
+/// Drops all but the last 10 versions of `name`.
+fn pruneVersions(io: Io, a: Allocator, state: []const u8, name: []const u8) void {
+    const vdir = versionsDir(a, state, name) catch return;
+    const all = folderNames(io, a, vdir) catch return;
+    if (all.len <= keep_versions) return;
+    for (all[0 .. all.len - keep_versions]) |old| Io.Dir.cwd().deleteTree(io, std.fs.path.join(a, &.{ vdir, old }) catch return) catch {};
+}
+
+/// The folders a save or an undo writes beside the tools before they are
+/// put in place (`.new-…`): any there while the lock is held were left by
+/// one that did not end (harness stopped mid-way), and go.
+fn sweepNew(io: Io, a: Allocator, dir: []const u8) void {
+    var d = Io.Dir.cwd().openDir(io, dir, .{ .iterate = true }) catch return;
+    defer d.close(io);
+    var left: std.ArrayList([]const u8) = .empty;
+    var it = d.iterate();
+    while (it.next(io) catch null) |e| {
+        if (e.kind == .directory and std.mem.startsWith(u8, e.name, ".new-")) left.append(a, a.dupe(u8, e.name) catch return) catch return;
+    }
+    for (left.items) |n| d.deleteTree(io, n) catch {};
+}
+
+/// The lock across processes (the daemon, and `harness tool rm` at a
+/// terminal), on `state/tools/.lock`, taken after `lock`: held, or null
+/// when another holds it for longer than 2 s.
+fn takeFileLock(io: Io, a: Allocator, s: Setup) ?Io.File {
+    const cwd = Io.Dir.cwd();
+    _ = cwd.createDirPathStatus(io, s.state, private_dir) catch return null;
+    const path = std.fs.path.join(a, &.{ s.state, ".lock" }) catch return null;
+    var tries: u32 = 0;
+    while (true) : (tries += 1) {
+        return cwd.createFile(io, path, .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true, .permissions = util.private_file }) catch |e| switch (e) {
+            error.WouldBlock => {
+                if (tries >= 100) return null;
+                io.sleep(.fromMilliseconds(20), .awake) catch {};
+                continue;
+            },
+            else => return null,
+        };
+    }
+}
+
+const busy = "another harness process is changing the tools; try again in a moment";
 
 /// A rename, tried again for up to 2 s on Windows while another program
 /// holds a file of the folder open.
@@ -668,7 +715,10 @@ pub fn install(io: Io, a: Allocator, s: Setup, tl: Tool, sha: []const u8) !Insta
     const cwd = Io.Dir.cwd();
     lock.lockUncancelable(io);
     defer lock.unlock(io);
+    const held = takeFileLock(io, a, s) orelse return .{ .why = busy ++ ": nothing is installed" };
+    defer held.close(io);
     _ = cwd.createDirPathStatus(io, s.dir, private_dir) catch |e| return .{ .why = try std.fmt.allocPrint(a, "the tools' folder could not be made ({s})", .{@errorName(e)}) };
+    sweepNew(io, a, s.dir);
     if (try fullWhy(io, a, s.dir, tl.name)) |why| return .{ .why = why };
     // a name no tool has, so no run lists it
     const tmp = try std.fs.path.join(a, &.{ s.dir, try randomName(io, a, ".new-") });
@@ -695,13 +745,20 @@ pub fn install(io: Io, a: Allocator, s: Setup, tl: Tool, sha: []const u8) !Insta
             return .{ .why = try std.fmt.allocPrint(a, "the tool it replaces could not be kept ({s}): nothing is installed", .{@errorName(e)}) };
         };
     } else |_| {}
-    renameWaiting(io, tmp, place) catch |e| {
+    putInPlace(io, tmp, place) catch |e| {
         cwd.deleteTree(io, tmp) catch {};
         // the one it replaced comes back
         if (kept.len > 0) renameWaiting(io, kept, place) catch {};
         return .{ .why = try std.fmt.allocPrint(a, "it could not be put in place ({s}): nothing is installed", .{@errorName(e)}) };
     };
+    if (kept.len > 0) pruneVersions(io, a, s.state, tl.name);
     return done;
+}
+
+/// The rename that puts a new tool's folder in place.
+fn putInPlace(io: Io, tmp: []const u8, place: []const u8) !void {
+    if (builtin.is_test and put_in_place_fails) return error.AccessDenied;
+    return renameWaiting(io, tmp, place);
 }
 
 /// Removes the tool `name`: its folder goes to its versions (the last 10
@@ -710,9 +767,12 @@ pub fn remove(io: Io, a: Allocator, s: Setup, name: []const u8) !?[]const u8 {
     if (!validName(name)) return "No such tool.";
     lock.lockUncancelable(io);
     defer lock.unlock(io);
+    const held = takeFileLock(io, a, s) orelse return "Not removed: " ++ busy ++ ".";
+    defer held.close(io);
     const place = try std.fs.path.join(a, &.{ s.dir, name });
     _ = Io.Dir.cwd().statFile(io, place, .{ .follow_symlinks = false }) catch return "No such tool.";
     _ = keepVersion(io, a, s.state, name, place) catch |e| return try std.fmt.allocPrint(a, "Not removed: its folder could not be moved to state/tools/{s}/versions/ ({s}).", .{ name, @errorName(e) });
+    pruneVersions(io, a, s.state, name);
     return null;
 }
 
@@ -723,6 +783,9 @@ pub fn restore(io: Io, a: Allocator, s: Setup, name: []const u8, was: []const u8
     const cwd = Io.Dir.cwd();
     lock.lockUncancelable(io);
     defer lock.unlock(io);
+    const held = takeFileLock(io, a, s) orelse return "Nothing undone: " ++ busy ++ ".";
+    defer held.close(io);
+    sweepNew(io, a, s.dir);
     const vdir = try versionsDir(a, s.state, name);
     const all = try folderNames(io, a, vdir);
     var i = all.len;
@@ -750,11 +813,12 @@ pub fn restore(io: Io, a: Allocator, s: Setup, name: []const u8, was: []const u8
         cwd.deleteTree(io, tmp) catch {};
         return try std.fmt.allocPrint(a, "Nothing undone: the tool as it is now could not be kept ({s}).", .{@errorName(e)});
     };
-    renameWaiting(io, tmp, place) catch |e| {
+    putInPlace(io, tmp, place) catch |e| {
         cwd.deleteTree(io, tmp) catch {};
         renameWaiting(io, kept, place) catch {};
         return try std.fmt.allocPrint(a, "Nothing undone: it could not be put in place ({s}).", .{@errorName(e)});
     };
+    pruneVersions(io, a, s.state, name);
     return null;
 }
 
@@ -828,9 +892,6 @@ pub const Boxed = struct {
     /// What `command` reads on its standard input; null: nothing.
     input: ?[]const u8 = null,
     seconds: u32,
-    /// false: on this machine without a sandbox, for a call the owner was
-    /// asked about where none can run.
-    sandboxed: bool = true,
 };
 
 /// A scratch folder left by a run that did not end (harness was stopped)
@@ -851,7 +912,7 @@ pub fn runBoxed(tenv: tools.Env, a: Allocator, o: Boxed) !tools.Output {
     const id = try randomName(io, a, "r");
     const made = try std.fs.path.join(a, &.{ o.runs, id });
     const profile = try sandbox.profileName(a, o.data, try std.fmt.allocPrint(a, "own-{s}", .{id}));
-    defer drop(io, a, made, if (o.sandboxed) profile else "");
+    defer drop(io, a, made, profile);
     const files_dir = try std.fs.path.join(a, &.{ made, "files" });
     writeFiles(io, a, files_dir, o.files) catch |e| return .{ .text = try std.fmt.allocPrint(a, "not run: its files could not be written to a scratch folder ({s})", .{@errorName(e)}), .is_error = true };
     const want = try digest(a, o.files);
@@ -871,13 +932,6 @@ pub fn runBoxed(tenv: tools.Env, a: Allocator, o: Boxed) !tools.Output {
     env.shell_seconds = @min(tenv.shell_seconds, o.seconds);
     env.read_outside = null;
     env.vars = &.{};
-    if (!o.sandboxed) {
-        var in: std.ArrayList(u8) = .empty;
-        try in.appendSlice(a, "{\"command\":");
-        try util.jsonString(&in, a, command);
-        try in.append(a, '}');
-        return tools.run(env, a, .shell, in.items);
-    }
     return sandbox.run(env, a, .{
         .env = &box,
         .command = command,
@@ -1228,6 +1282,48 @@ test "no_more_than_20_tools_are_installed_and_only_ten_versions_of_one_are_kept"
     }
     try t.expectEqual(keep_versions, (try versions(t.io, a, f.setup.state, "t05")).len);
     try t.expectEqualStrings("11", try f.tmp.dir.readFileAlloc(t.io, "data/tools/t05/n.txt", a, .unlimited));
+}
+
+test "an_install_that_fails_keeps_every_version_and_leftover_new_folders_are_swept" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    for (0..keep_versions + 1) |i| {
+        const tl = (try fromInput(a, try inputOf(a, "t05", try std.fmt.allocPrint(a, ",\"files\":{{\"n.txt\":\"{d}\"}}", .{i})))).tool;
+        try t.expectEqual(null, (try install(t.io, a, f.setup, tl, &(try digest(a, tl.files)))).why);
+    }
+    const before = try versions(t.io, a, f.setup.state, "t05");
+    try t.expectEqual(keep_versions, before.len);
+    // a crash mid-install left one beside the tools
+    try f.tmp.dir.createDirPath(t.io, "data/tools/.new-0123456789ab");
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "data/tools/.new-0123456789ab/n.txt", .data = "half" });
+    // the new one can't be put in place: the old comes back, and no version is lost
+    put_in_place_fails = true;
+    defer put_in_place_fails = false;
+    const tl = (try fromInput(a, try inputOf(a, "t05", ",\"files\":{\"n.txt\":\"new\"}"))).tool;
+    try expectHas((try install(t.io, a, f.setup, tl, &(try digest(a, tl.files)))).why.?, "it could not be put in place");
+    try t.expectEqualStrings("10", try f.tmp.dir.readFileAlloc(t.io, "data/tools/t05/n.txt", a, .unlimited));
+    const after = try versions(t.io, a, f.setup.state, "t05");
+    try t.expectEqual(before.len, after.len);
+    for (before, after) |x, y| try t.expectEqualStrings(x, y);
+    try t.expectError(error.FileNotFound, f.tmp.dir.access(t.io, "data/tools/.new-0123456789ab", .{}));
+}
+
+test "a_tool_is_not_removed_while_another_harness_process_changes_the_tools" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const tl = (try fromInput(a, try inputOf(a, "hello", ""))).tool;
+    try t.expectEqual(null, (try install(t.io, a, f.setup, tl, &(try digest(a, tl.files)))).why);
+    // another process (the daemon, or a terminal's harness tool rm) holds the lock
+    try Io.Dir.cwd().createDirPath(t.io, f.setup.state);
+    const held = try Io.Dir.cwd().createFile(t.io, try std.fs.path.join(a, &.{ f.setup.state, ".lock" }), .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true });
+    try expectHas((try remove(t.io, a, f.setup, "hello")).?, "another harness process is changing the tools");
+    try t.expect((try load(t.io, a, f.setup.dir, "hello")) == .tool);
+    held.close(t.io);
+    try t.expectEqual(null, try remove(t.io, a, f.setup, "hello"));
 }
 
 test "a_tools_folder_changed_by_hand_past_a_limit_or_with_a_link_is_not_run" {

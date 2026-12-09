@@ -214,7 +214,7 @@ sandbox (a save is not looked at before that, with or without this
 file), and it is new, or the folder that is there is the agent's own:
 every file as its last recorded save left it. One you changed by hand
 since, or put there yourself, is asked. Where no sandbox can run no tool
-is saved at all. See [Tools the agent writes](#tools-the-agent-writes).
+is saved at all, and none that is saved runs. See [Tools the agent writes](#tools-the-agent-writes).
 A check that printed anything makes the rest of its run one that has
 read text you did not type, as any command's output does: what that run
 proposes afterwards is asked.
@@ -222,7 +222,8 @@ proposes afterwards is asked.
 **What happens then.** The call runs without a question, also in a run
 nobody watches (a run of a schedule or a goal of yours is offered the
 `trigger` tool only when `standing.ini` has `[triggers]`, and a
-schedule's run the `goal` tool only when it has `[goals]`; what the file
+schedule's run the `goal` tool only when it has `[goals]` and the
+schedule posts where only you read; what the file
 does not cover is refused there and listed as skipped, as ever). You get
 one line in main, without a sound:
 
@@ -248,7 +249,7 @@ the file and today's counts; `/reach` has a short section.
 - `[tools]` does not judge what a tool does, only that its check passed
   and whose it is. A tool saved under it runs as every tool the agent
   wrote does: in a sandbox without the network that holds its own files
-  and its input, and asked every time where no sandbox can run.
+  and its input, and not at all where no sandbox can run.
 - It does not follow a change afterwards. A trigger added under it runs
   as any trigger does: its `do` runs have nobody to ask, and a run that
   has read what its trigger found is no clean run, so it adds nothing
@@ -293,7 +294,7 @@ A comment is a whole line starting with `;` or `#`, as in
 `triggers.ini`, so a goal's words keep both. `goal` is at most 2000
 bytes. With neither `every` nor `at` a goal runs once a day. Names
 follow the triggers' rule (a-z, 0-9, `-` and `_`, up to 64) and are none
-of add, rm, pause, resume, run, test, list, show, note and done. The
+of add, rm, pause, resume, run, test, list, show, note, done and day. The
 file holds at most 20 goals. It is guarded and read like the other
 settings files (refused when other users can write it, a line that does
 not read is named, a definition it names must exist); a change you make
@@ -336,7 +337,11 @@ price of notes that outside text may have shaped.
 
 **The `goal` tool.** Offered in your own conversations and in a goal's
 own runs (and in the run of a schedule you wrote when `standing.ini` has
-`[goals]`); never to helpers, household members or rooms.
+`[goals]` and the schedule posts to a conversation only you read); never
+to helpers, household members or rooms. A goal whose `to` is a
+conversation others read gets `note` and `done` of its own goal there,
+nothing else: no list, no other goal's notes. In a private conversation
+`note` and `done` are refused, as `remember` is.
 
 | action | what the gate does |
 |---|---|
@@ -510,12 +515,9 @@ A call:
 At the gate a call is `own NAME` ([The gate](gate.md)). It is allowed by
 default: it sees its own files and its input and reaches nothing.
 `deny own NAME` in rules stops a tool, `ask own NAME` asks before each
-call. **Where no sandbox can run** a call is asked every time, saying
-that it would run on this machine and can reach what you can (no
-"Allow 24 h", no "Always", and no grant from before covers it; in a run
-nobody watches it is refused and kept for you); allowed, it runs here in
-a scratch copy of its files. Only your own `allow own NAME` line makes
-that unasked.
+call. **Where no sandbox can run** (one saved while it could, and the
+sandbox can't start now) a call is refused, saying why: a tool of the
+agent's own never runs on this machine itself.
 
 **The sandbox** is the one environments use
 ([Folders and environments](folders-and-environments.md)), made for one
@@ -555,9 +557,9 @@ can't call a service: that is an MCP server's work
 ([MCP and connectors](mcp-and-connectors.md)). They are no workflow tool
 step, and outside workers are not offered them. On Windows a `run` with
 a `)` outside double quotes is refused (its input could not be given to
-it): put such code in a file. If an MCP server is named `own`, its tools
-keep their names, and a tool of the agent's with the same name is not
-offered.
+it): put such code in a file. No MCP server may be named `own`: its
+tools would share these names (`own__NAME`). A section `[own]` in
+`mcp.ini` is not started, and says so.
 
 ## Setup files
 

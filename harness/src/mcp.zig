@@ -301,6 +301,7 @@ pub fn configReason(e: anyerror) ?[]const u8 {
         error.BadGuest => "guest_of = a case's number (/cases) and company = the company's name go together, on a server at a url: a company's agent is no program on this machine",
         error.EnvironmentWithUrl => "environment = puts a program in a sandbox; a server at a url runs nothing on this machine (harness calls it)",
         error.BadEnvironmentName => "environment = a sandbox's name in environments.ini: a-z, 0-9, - and _, up to 32",
+        error.ReservedMcpName => "own is the name of the agent's own tools (own__NAME): give the server another name",
         else => null,
     };
 }
@@ -327,6 +328,7 @@ pub const ConfigError = error{
     BadGuest,
     EnvironmentWithUrl,
     BadEnvironmentName,
+    ReservedMcpName,
     OutOfMemory,
 };
 
@@ -424,6 +426,7 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
     var i: usize = 0;
     while (i < ls.len) {
         const name = ls[i].section;
+        if (std.mem.eql(u8, name, reserved_name)) return error.ReservedMcpName;
         if (!validName(name)) return error.BadConfig;
         for (out.items) |o| if (std.mem.eql(u8, o.name, name)) return error.BadConfig;
         var cfg: ServerConfig = .{ .name = name, .command = "", .secrets = &.{}, .money = &.{} };
@@ -650,9 +653,14 @@ fn items(arena: std.mem.Allocator, value: []const u8) error{ BadConfig, OutOfMem
     return out.items;
 }
 
-/// A server's name: a-z, 0-9, - and _, up to 32, no "__".
+/// The name of the agent's own tools (`own__NAME`, owntools.zig): no
+/// server takes it, or its tools and those would share their names.
+pub const reserved_name = "own";
+
+/// A server's name: a-z, 0-9, - and _, up to 32, no "__", not `own`.
 pub fn validName(name: []const u8) bool {
     if (name.len == 0 or name.len > 32 or std.mem.indexOf(u8, name, "__") != null) return false;
+    if (std.mem.eql(u8, name, reserved_name)) return false;
     for (name) |c| if (!(std.ascii.isLower(c) or std.ascii.isDigit(c) or c == '_' or c == '-')) return false;
     return true;
 }
@@ -2060,6 +2068,8 @@ test "bad_mcp_ini_sections_name_their_line" {
         .{ "[a]\nurl = https://mcp.example.com/mcp\ntoken = sk-live-4417aa_AbC\n", "mcp.ini line 3 has an error: token = … (token = the name of a stored secret" },
         // a program's variable with its value pasted in
         .{ "[a]\ncommand = x\nenv = api-key=sk-live-4417aa\n", "mcp.ini line 3 has an error: env = api-key= …" },
+        // the agent's own tools' name (own__NAME)
+        .{ "[own]\ncommand = x\n", "mcp.ini line 2 has an error: command = x (own is the name of the agent's own tools (own__NAME): give the server another name" },
     }) |c| {
         const why = (try parseProblem(a, "mcp.ini", c[0], parseConfig)) orelse return error.TestUnexpectedResult;
         if (!std.mem.startsWith(u8, why, c[1])) std.debug.print("said: {s}\n", .{why});

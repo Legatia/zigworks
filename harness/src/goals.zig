@@ -80,13 +80,15 @@ fn bad(diag: *Diag, n: usize, why: []const u8) Error {
 }
 
 /// The name rule: a trigger's (1 to 64 of a-z, 0-9, `-` and `_`, none of
-/// the commands' words), and not `note` or `done`.
+/// the commands' words), and not `note`, `done` or `day` (the day's count
+/// over all goals was `state/goals/day`, beside the goals' folders).
 pub fn validName(name: []const u8) bool {
     if (!triggers.validName(name)) return false;
-    return !(std.mem.eql(u8, name, "note") or std.mem.eql(u8, name, "done"));
+    for ([_][]const u8{ "note", "done", "day" }) |w| if (std.mem.eql(u8, name, w)) return false;
+    return true;
 }
 
-const name_rule = "a goal's name takes 1 to 64 of a-z, 0-9, - and _, starting with a letter or digit, and is none of add, rm, pause, resume, run, test, list, show, note and done";
+const name_rule = "a goal's name takes 1 to 64 of a-z, 0-9, - and _, starting with a letter or digit, and is none of add, rm, pause, resume, run, test, list, show, note, done and day";
 const keys_why = "a goal takes goal, every or at (with days), until, agent, tools and to";
 
 /// The mark of a comment line "; added by …" (from "added by"); "" for
@@ -423,7 +425,7 @@ pub fn due(g: Goal, s: State, now_s: i64, utc_offset: i32) Due {
 
 // ---- the day's runs, over all goals ----
 
-/// `state/goals/day`: the owner's day and how many goal runs it had.
+/// `state/goals-day`: the owner's day and how many goal runs it had.
 pub const Day = struct { day: i64 = 0, runs: u32 = 0, told: bool = false };
 
 pub fn loadDay(io: Io, a: Allocator, path: []const u8) Day {
@@ -515,6 +517,9 @@ test "goals_ini_names_the_line_that_does_not_read" {
     try refused(a, "[Bad Name]\ngoal = x\n", 1, "a goal's name takes");
     try refused(a, "[note]\ngoal = x\n", 1, "a goal's name takes");
     try refused(a, "[add]\ngoal = x\n", 1, "a goal's name takes");
+    // `day` is kept: the day's count over all goals was once state/goals/day
+    try refused(a, "[day]\ngoal = x\n", 1, "a goal's name takes");
+    try t.expect(!validName("day"));
     try refused(a, "[a]\nevery = 1d\n", 1, "a goal needs goal");
     try refused(a, "[a]\ngoal = x\n[b]\nevery = 1d\n", 3, "a goal needs goal");
     try refused(a, "[a]\ngoal = \n", 2, "goal needs its words");

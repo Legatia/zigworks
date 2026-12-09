@@ -2002,6 +2002,9 @@ pub const GoalDesk = struct {
     note: *const fn (ctx: *anyopaque, a: std.mem.Allocator, name: []const u8, text: []const u8, by: GoalBy) tools.Output,
     /// Ends the goal with its line; what the model is told.
     done: *const fn (ctx: *anyopaque, a: std.mem.Allocator, name: []const u8, line: []const u8, by: GoalBy) tools.Output,
+    /// A goal's run that posts where others read: note and done (of its
+    /// own goal) alone, so no other goal's notes or list reach there.
+    own_only: bool = false,
 };
 
 /// Why this run may not write goal `name`'s notes or end it; null: it
@@ -2041,6 +2044,8 @@ fn goalTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output
     const name = jv.str(jv.get(v, "name")) orelse "";
     const eql = std.mem.eql;
     const out: tools.Output = out: {
+        if (desk.own_only and !(eql(u8, action, "note") or eql(u8, action, "done")))
+            break :out .{ .text = "this run posts where others read: here the goal tool only writes this goal's notes (note, done)", .is_error = true };
         if (eql(u8, action, "add")) {
             if (text.len > goals_mod.max_section) break :out .{ .text = "not added: a goal's section is at most 4 KB", .is_error = true };
             const checked = desk.check(desk.ctx, a, text);
@@ -2084,6 +2089,8 @@ fn goalTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output
         }
         if (eql(u8, action, "note") or eql(u8, action, "done")) {
             const noting = eql(u8, action, "note");
+            // as remember: nothing of a private conversation is kept
+            if (r.isPrivate()) break :out .{ .text = "not written: this conversation is private", .is_error = true };
             if (try goalWriter(a, r.who.by, name)) |why| break :out .{ .text = try std.fmt.allocPrint(a, "not written: {s}", .{why}), .is_error = true };
             const most: usize = if (noting) goals_mod.max_note else goals_mod.max_done;
             if (text.len == 0) break :out .{ .text = if (noting) "note needs text: what you did and what comes next" else "done needs text: one line for the owner", .is_error = true };
@@ -4178,7 +4185,7 @@ const own_parallel = 4;
 /// One run of a tool's `check` or `run` (owntools.runBoxed), under this
 /// run's limits: its output masked and capped as a command's, `seconds`
 /// and no more than is left of the turn, a stop ending it.
-fn ownRun(r: *Run, a: std.mem.Allocator, files: []const owntools.File, command: []const u8, input: ?[]const u8, seconds: u32, sandboxed: bool) !tools.Output {
+fn ownRun(r: *Run, a: std.mem.Allocator, files: []const owntools.File, command: []const u8, input: ?[]const u8, seconds: u32) !tools.Output {
     var tenv = r.env;
     tenv.shell_seconds = seconds;
     if (r.deadline_s > 0) {
@@ -4198,7 +4205,6 @@ fn ownRun(r: *Run, a: std.mem.Allocator, files: []const owntools.File, command: 
         .command = command,
         .input = input,
         .seconds = tenv.shell_seconds,
-        .sandboxed = sandboxed,
     }) catch |e| switch (e) {
         error.OutOfMemory => return e,
         // it could not be started: not run, and said so (a check so: not passed)
@@ -4232,7 +4238,7 @@ fn toolSave(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output
             break :out .{ .text = try std.fmt.allocPrint(a, "not saved: no sandbox can run on this machine ({s}), and a tool is saved only after its check passed in one", .{why}), .is_error = true };
         // what is checked is what is installed: these bytes, by this digest
         const sha = try owntools.digest(a, tl.files);
-        const checked = try ownRun(r, a, tl.files, tl.check, null, tl.seconds, true);
+        const checked = try ownRun(r, a, tl.files, tl.check, null, tl.seconds);
         printed = commandPrinted(checked.text);
         try r.logRun(.config, false, .{ .event = "tool check", .name = tl.name, .passed = !checked.is_error, .sha = @as([]const u8, &sha) });
         if (checked.is_error)
@@ -4276,8 +4282,8 @@ fn toolSave(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output
 
 /// A call of a tool the agent wrote: `run` in the tool's sandbox, in a
 /// fresh scratch copy of its files as they are installed now, the call's
-/// input as JSON on its standard input. Where no sandbox can run the gate
-/// asks first (nobody watching: refused), and it runs on this machine.
+/// input as JSON on its standard input. Where no sandbox can run it is
+/// refused: a tool of the agent's own never runs on this machine itself.
 /// What it prints is text the owner did not type.
 fn ownCall(r: *Run, a: std.mem.Allocator, o: *const owntools.Offered, raw_input: []const u8) !tools.Output {
     const name = o.def.name;
@@ -4290,23 +4296,24 @@ fn ownCall(r: *Run, a: std.mem.Allocator, o: *const owntools.Offered, raw_input:
     const input = jv.canonical(a, raw_input) orelse return .{ .text = "the tool's input must be JSON with each field once", .is_error = true };
     if (input.len == 0 or input[0] != '{') return .{ .text = "the tool's input must be a JSON object: its params", .is_error = true };
     if (input.len > owntools.max_input) return .{ .text = try std.fmt.allocPrint(a, "the tool's input is {d} bytes: at most {d} KB", .{ input.len, owntools.max_input / 1024 }), .is_error = true };
-    const missing = try sandbox.unavailable(r.io, a);
-    const where = if (missing) |why|
-        try std.fmt.allocPrint(a, "No sandbox can run on this machine ({s}): it would run here, in a copy of its own files, and can reach what you can.", .{why})
-    else
-        owntools.sandbox_line;
+    // saved while a sandbox could run, and none can now: not run here
+    if (try sandbox.unavailable(r.io, a)) |missing| {
+        const why = try std.fmt.allocPrint(a, "the sandbox couldn't start on this machine ({s}), and a tool of the agent's own runs only in one", .{missing});
+        try r.logRun(.gate, r.isPrivate(), .{ .tool = name, .decision = "deny", .why = why, .arg = input });
+        return .{ .text = try std.fmt.allocPrint(a, "not run: {s}", .{why}), .is_error = true };
+    }
     // stored secrets masked, as in everything shown
     var sc = try scrub.Scrubber.init(a, r.env.secrets);
-    const detail = try sc.scrubAlloc(a, try std.fmt.allocPrint(a, "input: {s}\n{s}", .{ input, where }));
+    const detail = try sc.scrubAlloc(a, try std.fmt.allocPrint(a, "input: {s}\n{s}", .{ input, owntools.sandbox_line }));
     var out: tools.Output = out: {
-        if (try decideAndAskWith(r, a, .own, name, o.name, detail, r.now(), .{ .sandboxed = missing == null })) |why|
+        if (try decideAndAskWith(r, a, .own, name, o.name, detail, r.now(), .{ .sandboxed = true })) |why|
             break :out .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
         // as it is installed now: its lines and every file, within a tool's limits
         const tl = switch (try owntools.load(r.io, a, r.own.dir, o.name)) {
             .why => |why| break :out .{ .text = try std.fmt.allocPrint(a, "not run: tools/{s} does not read as a tool now ({s})", .{ o.name, why }), .is_error = true },
             .tool => |x| x,
         };
-        break :out try ownRun(r, a, tl.files, tl.run, input, tl.seconds, missing == null);
+        break :out try ownRun(r, a, tl.files, tl.run, input, tl.seconds);
     };
     // what it printed, as a command's output marks a run
     if (commandPrinted(out.text)) r.mark(outside_mod.unmarked);
@@ -4315,10 +4322,7 @@ fn ownCall(r: *Run, a: std.mem.Allocator, o: *const owntools.Offered, raw_input:
         const said = out.text[nl + 1 ..];
         out.text = if (std.mem.trim(u8, said, " \t\r\n").len > 0) said else "(it printed nothing)";
     };
-    if (missing == null)
-        try r.logRun(.tool, r.isPrivate(), .{ .tool = name, .arg = util.cut(input, 1500), .env = owntools.box.name, .is_error = out.is_error, .output = out.text, .bytes = out.text.len })
-    else
-        try r.logRun(.tool, r.isPrivate(), .{ .tool = name, .arg = util.cut(input, 1500), .is_error = out.is_error, .output = out.text, .bytes = out.text.len });
+    try r.logRun(.tool, r.isPrivate(), .{ .tool = name, .arg = util.cut(input, 1500), .env = owntools.box.name, .is_error = out.is_error, .output = out.text, .bytes = out.text.len });
     return out;
 }
 
@@ -10172,7 +10176,7 @@ test "tool_save_in_a_run_nobody_watches_is_refused_after_its_check_and_kept_as_s
     try t.expectEqualStrings("", try namesIn(&f, "state/toolruns"));
 }
 
-test "tool_save_is_refused_where_no_sandbox_can_run_and_an_installed_tool_asks_before_every_call" {
+test "tool_save_and_an_installed_tools_call_are_refused_where_no_sandbox_can_run" {
     var f: Fix = undefined;
     try f.init("");
     defer f.deinit();
@@ -10185,44 +10189,18 @@ test "tool_save_is_refused_where_no_sandbox_can_run_and_an_installed_tool_asks_b
     defer sandbox.unavailable_override = null;
     try f.e.script(1, try callReply(a, "tu_1", "tool_save", try toolSaveInput(a, "other", own_echo, "echo checked", "")));
     try f.e.script(2, try callReply(a, "tu_2", "own__say", "{\"text\":\"first\"}"));
-    try f.e.script(3, try callReply(a, "tu_3", "own__say", "{\"text\":\"second\"}"));
-    try f.e.script(4, model.textReply("done"));
-    // "Allow 24 h" pressed: the next call is asked all the same
-    f.answer = .day;
+    try f.e.script(3, model.textReply("done"));
     const r = try f.say("save a tool, then use the one you have");
     freeResult(&f.run, r);
     // not checked on this machine itself, so not saved: nobody is asked
     try expectIn(try f.e.request(2), "not saved: no sandbox can run on this machine (" ++ why ++ "), and a tool is saved only after its check passed in one");
     try t.expectEqualStrings("say,", try namesIn(&f, "tools"));
-    // each call of the installed one is asked, saying where it would run
-    try t.expectEqual(2, f.asked);
-    try t.expect(!f.last_allow_day);
-    try expectIn(f.last_what, "own__say: say, input: {\"text\":\"second\"}\nNo sandbox can run on this machine (" ++ why ++ "): it would run here, in a copy of its own files, and can reach what you can.");
-    try expectNotIn(f.asked_texts.items, "Allow 24 h grants");
-    try expectNotIn(f.asked_texts.items, "Always adds to rules");
-    try t.expect(!f.grants.has(.own, "say", util.nowSeconds(t.io)));
-    // allowed, it ran here with its input, in a scratch copy that is gone
-    try expectIn(try f.e.request(3), "ran-on-this-machine");
-    try expectIn(try f.e.request(3), "{\\\"text\\\":\\\"first\\\"}");
+    // the installed one is not run on this machine either: refused, nobody asked
+    try expectIn(try f.e.request(3), "not run: the sandbox couldn't start on this machine (" ++ why ++ "), and a tool of the agent's own runs only in one");
+    try expectNotIn(try f.e.request(3), "ran-on-this-machine");
+    try t.expectEqual(0, f.asked);
     try t.expectEqualStrings("", try namesIn(&f, "state/toolruns"));
-    try expectIn(try f.logText(), "\"tool\":\"own__say\",\"decision\":\"allow\",\"why\":\"allowed once by the owner");
-    // nobody watching: refused, kept for the owner, and no grant could lift it
-    f.run.scheduled = true;
-    f.run.asker = null;
-    f.run.who = .{ .by = "schedule:nightly", .agent = "main" };
-    var skipped: Skipped = .init(t.allocator);
-    defer skipped.deinit();
-    var keeper: SkipKeeper = .{ .a = a };
-    skipped.keeper = .{ .ctx = &keeper, .keep = SkipKeeper.keep };
-    f.run.skipped = &skipped;
-    try f.e.script(5, try callReply(a, "tu_5", "own__say", "{\"text\":\"third\"}"));
-    try f.e.script(6, model.textReply("NOTHING"));
-    const r2 = try f.say("Task nightly");
-    freeResult(&f.run, r2);
-    try expectIn(try f.e.request(6), "refused by the gate: no one to ask in a scheduled run");
-    try t.expectEqual(1, keeper.got.items.len);
-    try t.expectEqual(.own, keeper.got.items[0].tool);
-    try t.expect(!keeper.got.items[0].grantable);
+    try expectIn(try f.logText(), "\"tool\":\"own__say\",\"decision\":\"deny\",\"why\":\"the sandbox couldn't start");
 }
 
 test "an_owntool_call_runs_in_its_sandbox_unasked_with_its_params_on_standard_input_and_marks_the_run" {

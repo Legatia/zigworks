@@ -56,6 +56,7 @@ pub fn parse(arena: std.mem.Allocator, source: []const u8) ![]Entry {
     var out: std.ArrayList(Entry) = .empty;
     for (ls) |l| {
         if (out.items.len == 0 or !std.mem.eql(u8, out.items[out.items.len - 1].name, l.section)) {
+            if (std.mem.eql(u8, l.section, mcp.reserved_name)) return error.ReservedName;
             if (!mcp.validName(l.section)) return error.BadConfig;
             for (out.items) |e| if (std.mem.eql(u8, e.name, l.section)) return error.BadConfig;
             try out.append(arena, .{ .name = l.section });
@@ -109,8 +110,10 @@ pub fn forHome(arena: std.mem.Allocator, io: std.Io, home: []const u8) !Director
         return .{ .entries = base, .note = "connectors.ini in the data folder can be changed by other users (chmod 600 it): harness's own directory is used" };
     const own_text = cwd.readFileAlloc(io, path, arena, .limited(1 << 20)) catch |e|
         return .{ .entries = base, .note = try std.fmt.allocPrint(arena, "connectors.ini in the data folder can't be read ({s}): harness's own directory is used", .{@errorName(e)}) };
-    const own = parse(arena, own_text) catch
-        return .{ .entries = base, .note = "connectors.ini in the data folder doesn't read (each entry: title, about and url; sign_in oauth, token with token_help, or none): harness's own directory is used" };
+    const own = parse(arena, own_text) catch |e| return .{ .entries = base, .note = if (e == error.ReservedName)
+        "connectors.ini in the data folder names an entry " ++ mcp.reserved_name ++ ", which is the name of the agent's own tools (own__NAME): give it another name. Harness's own directory is used."
+    else
+        "connectors.ini in the data folder doesn't read (each entry: title, about and url; sign_in oauth, token with token_help, or none): harness's own directory is used" };
     return .{ .entries = try merged(arena, base, own) };
 }
 
@@ -308,6 +311,11 @@ test "the_owners_connectors_ini_replaces_and_adds_entries" {
     const bad = try forHome(a, t.io, home);
     try t.expectEqual(base.len, bad.entries.len);
     try t.expect(std.mem.startsWith(u8, bad.note, "connectors.ini in the data folder doesn't read"));
+    // `own` is the agent's own tools' name (own__NAME): no server takes it
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "connectors.ini", .data = "[own]\ntitle = Own\nabout = Mine.\nurl = https://own.example.com/mcp\nsign_in = none\n" });
+    const own = try forHome(a, t.io, home);
+    try t.expectEqual(base.len, own.entries.len);
+    try t.expectEqualStrings("connectors.ini in the data folder names an entry own, which is the name of the agent's own tools (own__NAME): give it another name. Harness's own directory is used.", own.note);
 }
 
 test "a_bad_directory_entry_is_refused" {
