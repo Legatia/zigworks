@@ -406,13 +406,19 @@ pub fn secretName(name: []const u8) bool {
     return false;
 }
 
+/// Whether `v` starts as a known kind of key does (`sk-`, `ghp_`, `AKIA` …).
+pub fn keyPrefix(v: []const u8) bool {
+    for ([_][]const u8{ "sk-", "sk_", "ghp_", "gho_", "ghs_", "ghu_", "github_pat_", "xoxb-", "xoxp-", "xoxa-", "glpat-", "AKIA", "AIza", "ya29.", "eyJ" }) |pre| {
+        if (std.mem.startsWith(u8, v, pre)) return true;
+    }
+    return false;
+}
+
 /// Whether a value alone looks like a key: a known prefix, or 24 or more
 /// letters and digits (with `-_.=+`) and no spaces.
 pub fn valueLooksSecret(value: []const u8) bool {
     const v = std.mem.trim(u8, value, " \t");
-    for ([_][]const u8{ "sk-", "sk_", "ghp_", "gho_", "ghs_", "ghu_", "github_pat_", "xoxb-", "xoxp-", "xoxa-", "glpat-", "AKIA", "AIza", "ya29.", "eyJ" }) |pre| {
-        if (std.mem.startsWith(u8, v, pre)) return true;
-    }
+    if (keyPrefix(v)) return true;
     if (v.len < 24) return false;
     var letters = false;
     var digits = false;
