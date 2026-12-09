@@ -1544,6 +1544,7 @@ pub const Core = struct {
         c.settings_mutex = .init;
         c.chan = null;
         c.beside = null;
+        c.imessage = null;
         c.alone = false;
         c.app_server = null;
         c.app_mutex = .init;
