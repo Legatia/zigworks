@@ -51,7 +51,12 @@ a folder with real use in it.
   skills and MCP servers, and lists the rest as a checklist.
 - **Setup files:** `harness setup export` writes your settings as one
   file with no secret, state or memory in it; `harness setup import`
-  checks every file, shows what it would change and asks.
+  checks every file, shows what it would change and asks. An import
+  keeps your own programs (the voice player, yt-dlp and the other
+  program paths, the media sandbox) and your privacy settings (`hide`,
+  `private_for`, `private_model`, `[route]`); a tool it brings is offered
+  only after `harness tool check NAME` passed here; an import that stops
+  part way is taken back.
 
 ### The desk
 
@@ -98,7 +103,9 @@ a folder with real use in it.
 - **Goals:** `goals.ini` says what you want reached over days; the agent
   works on each in runs of its own and keeps notes between them.
 - **Tools the agent writes** are saved only after their check passed in
-  a sandbox.
+  a sandbox, and run only in one: where no sandbox can start, they are
+  refused.
+- A goal can't be named `day`, and an MCP server can't be named `own`.
 
 ### Memory and conversations
 

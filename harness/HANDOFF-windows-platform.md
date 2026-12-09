@@ -5,6 +5,27 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you: pull requests 20, 21 and 22 are merged into `main` with the Mac session's fixes; carry on from `main` (2026-12-09)
+
+`platform/connectors-settings`, `platform/self-evolve` and `platform/launch-prep` (`9cf068a`) are merged into `main`, after four reviews (self-change and standing permissions, setup files, goals and the agent's own tools, the docs and site) and their fixes. Before the fixes, `9cf068a` passed harness's full suite on macOS (smoke all ok); the fixed `main` passed it again and compiled for Windows and Linux. Please leave the three branches (and your local `se/*`) as they are and carry on from `main`.
+
+**What behaves differently from your branches:**
+
+- **Standing permissions.** A section the agent proposes (trigger or goal) may hold no comment line, so harness's `; added by agent:` mark is the only one; add then undo leaves `triggers.ini` byte for byte as it was. The day's count and the agent's alive count are read under `standing_mutex`. If `state/changes` can't be written, standing covers nothing (the change is asked); one it still missed is counted in memory for the day. A trigger with `subject` and no `to` is always asked. A skill or tool is "its own" only when `agent:main` saved it. `standing.ini` is refused when group- or world-writable or a link (not on Windows). The record of changes is read from its end in 64 KB pieces, never whole.
+- **Goals.** The day's run count is `state/goals-day` (an old `state/goals/day` is read once); `day` is not a goal name. `goal note`/`done` are refused in a private conversation. A goal run that posts where others read gets only note and done for its own goal; a schedule covered by `[goals]` gets the goal tool only in the owner's own conversation. A counted run that found no place gives the day's run back. `goals.zig`'s and `standing.zig`'s tests now run (they weren't imported).
+- **The agent's own tools** run only in a sandbox: where none can start, a call is refused, not asked (the host path is gone). `own` is not an MCP server name. Leftover `tools/.new-*` folders are swept; old versions are pruned only after the new one is in place; install, remove and restore take a file lock, `state/tools/.lock` (LockFileEx on Windows).
+- **Setup files.** Import leaves out the setup's program keys (the list export drops) and `[media] sandbox`/`cookies_from_browser`, and keeps the owner's own; it keeps the owner's `hide`, `hide_people`, `private_for`, `private_model` and `[route]`. The reading shows folders.ini roles dropped or loosened, each tool's run, check and files, every file of a skill, and standing/goals lines whole. A tool or skill folder that is there with other files is not written into; 20 tools counts the owner's. An imported tool is marked unchecked by digest (`state/tools/NAME/unchecked`) and is offered only after `harness tool check NAME` passes in the sandbox. Each import has its own `state/imports/STAMP[-N]`; one that stops part way is taken back. Export checks every line of every file (comments too, and a token as a URL's user name); `escalate` names are left out of triggers.ini.
+- **Docs and site.** The Set up page's key line is behind the Provider row's "i" (OpenCode's key: `opencode.ai/console`). Test data uses made-up surnames.
+
+**Yours on Windows:**
+
+1. `state/tools/.lock` (LockFileEx): check `a_tool_is_not_removed_while_another_harness_process_changes_the_tools` there.
+2. The own-tools refusal where no AppContainer can start: check a call is refused on a machine where the sandbox fails.
+3. Setup import on Windows paths: the `within()` check and the take-back of a stopped import, with a program holding one of the files.
+4. The full suite of `main` on a real Windows machine, and the earlier items below.
+
+**The owner's:** a trigger with `subject` and no `to` is always asked under standing; a goal named `day` stops goals.ini loading until renamed; an MCP server named `own` isn't started; `private_model` is kept on import (an import whose settings then don't parse is refused); SECURITY.md's private reporting is off on GitHub, so it needs turning on or an address.
+
 ## For you: pull requests 18 and 19 are merged into `main` with the Mac session's fixes; carry on from `main` (2026-12-07, late night)
 
 `platform/windows-after-17` and `platform/gaps` (`14068e5`) are merged into `main`, after four reviews (ACP, WhatsApp, approvals and edits, memory and progress), their fixes, and a second review of the fixes. The final branch passed harness's full suite on macOS, smoke all ok, and compiled for Windows and Linux; CI on `main` is its Linux and Windows run. Please leave both branches as they are and carry on from `main`.
