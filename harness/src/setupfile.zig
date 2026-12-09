@@ -15,8 +15,13 @@
 //! position is left out and named, so the file that goes still reads.
 //!
 //! An import is whole or not at all: every file is checked with
-//! harness's own parser for it before the question, and a file it
-//! replaces is kept in `state/imports/setup-TIME/before/`.
+//! harness's own parser for it before the question, a file it replaces is
+//! kept in `state/imports/setup-TIME/before/`, and an import that stops
+//! part way takes back what it wrote. It never takes the settings of
+//! config.ini that start programs as the owner or read their browser's
+//! cookies, nor what they keep from models: the owner's own stay. A tool
+//! it brings in is offered once its check passed in the sandbox here
+//! (`harness tool check NAME`), as a tool the agent saves is.
 const std = @import("std");
 const builtin = @import("builtin");
 const config = @import("config.zig");
@@ -288,6 +293,107 @@ const machine = [_][2][]const u8{
     .{ "butler", "calmcp" }, .{ "mail", "mailmcp" },        .{ "voice", "player" },
 };
 
+/// config.ini's settings an import never takes from a setup file: those
+/// that name a program or a file on this computer (`machine`), whether
+/// downloads run in a sandbox, and the browser whose cookies they read.
+const owner_machine = machine ++ [_][2][]const u8{ .{ "media", "sandbox" }, .{ "media", "cookies_from_browser" } };
+/// Nor what the owner keeps from models and where their private
+/// conversations go (`[route]`, their form of before, whole).
+const owner_privacy = [_][2][]const u8{ .{ "model", "private_model" }, .{ "model", "private_for" }, .{ "model", "hide" }, .{ "model", "hide_people" } };
+
+const OwnerKey = enum { machine, privacy };
+
+fn ownerKey(section: []const u8, key: []const u8) ?OwnerKey {
+    if (std.mem.eql(u8, section, "route")) return .privacy;
+    for (owner_machine) |p| if (std.mem.eql(u8, section, p[0]) and std.mem.eql(u8, key, p[1])) return .machine;
+    for (owner_privacy) |p| if (std.mem.eql(u8, section, p[0]) and std.mem.eql(u8, key, p[1])) return .privacy;
+    return null;
+}
+
+/// A setup's config.ini as an import writes it: without its own lines of
+/// those settings (`ownerKey`), with the owner's lines of them, each under
+/// its section.
+pub const Merged = struct {
+    text: []const u8,
+    /// The setup's settings left out (`[media] ytdlp`): programs and files.
+    machine: []const []const u8 = &.{},
+    /// And what is kept from models.
+    privacy: []const []const u8 = &.{},
+    /// The owner's, kept.
+    kept: []const []const u8 = &.{},
+};
+
+pub fn mergeOwn(a: Allocator, theirs: []const u8, mine: ?[]const u8) !Merged {
+    var lines: std.ArrayList([]const u8) = .empty;
+    var split = std.mem.splitScalar(u8, theirs, '\n');
+    while (split.next()) |l| try lines.append(a, l);
+    const gone = try a.alloc(bool, lines.items.len);
+    @memset(gone, false);
+    var heads: std.ArrayList(ini.Header) = .empty;
+    var out_machine: std.ArrayList([]const u8) = .empty;
+    var out_privacy: std.ArrayList([]const u8) = .empty;
+    var r: ini.Reader = .init(theirs, .{});
+    while (true) {
+        const item = (r.next() catch continue) orelse break;
+        switch (item) {
+            .header => |h| if (std.mem.eql(u8, h.section, "route")) {
+                gone[h.line - 1] = true;
+            } else try heads.append(a, h),
+            .entry => |e| if (ownerKey(e.section, e.key)) |k| {
+                gone[e.line - 1] = true;
+                try addOnce(a, if (k == .machine) &out_machine else &out_privacy, try std.fmt.allocPrint(a, "[{s}] {s}", .{ e.section, e.key }));
+            },
+        }
+    }
+    // the owner's lines of those, by section
+    const Group = struct { section: []const u8, lines: std.ArrayList([]const u8) = .empty, placed: bool = false };
+    var groups: std.ArrayList(Group) = .empty;
+    var kept_list: std.ArrayList([]const u8) = .empty;
+    if (mine) |m| {
+        var mlines: std.ArrayList([]const u8) = .empty;
+        var ms = std.mem.splitScalar(u8, m, '\n');
+        while (ms.next()) |l| try mlines.append(a, l);
+        var mr: ini.Reader = .init(m, .{});
+        while (true) {
+            const item = (mr.next() catch continue) orelse break;
+            const e = switch (item) {
+                .entry => |x| x,
+                .header => continue,
+            };
+            if (ownerKey(e.section, e.key) == null) continue;
+            var raw = std.mem.trimEnd(u8, mlines.items[e.line - 1], "\r");
+            if (e.line == 1) raw = ini.dropBom(raw);
+            const g = for (groups.items) |*x| {
+                if (std.mem.eql(u8, x.section, e.section)) break x;
+            } else blk: {
+                try groups.append(a, .{ .section = e.section });
+                break :blk &groups.items[groups.items.len - 1];
+            };
+            try g.lines.append(a, raw);
+            try addOnce(a, &kept_list, try std.fmt.allocPrint(a, "[{s}] {s}", .{ e.section, e.key }));
+        }
+    }
+    var out: std.ArrayList(u8) = .empty;
+    for (lines.items, 0..) |raw, i| {
+        if (gone[i]) continue;
+        try out.appendSlice(a, raw);
+        const last = i + 1 == lines.items.len;
+        if (!last) try out.append(a, '\n');
+        // the owner's lines right after their section's first header
+        for (heads.items) |h| if (h.line == i + 1) for (groups.items) |*g| if (!g.placed and std.mem.eql(u8, g.section, h.section)) {
+            g.placed = true;
+            if (last) try out.append(a, '\n');
+            for (g.lines.items) |l| try out.print(a, "{s}\n", .{l});
+        };
+    }
+    for (groups.items) |g| if (!g.placed) {
+        if (out.items.len > 0 and out.items[out.items.len - 1] != '\n') try out.append(a, '\n');
+        try out.print(a, "[{s}]\n", .{g.section});
+        for (g.lines.items) |l| try out.print(a, "{s}\n", .{l});
+    };
+    return .{ .text = out.items, .machine = out_machine.items, .privacy = out_privacy.items, .kept = kept_list.items };
+}
+
 /// What in `value` is a secret, said without it; null: nothing. For any
 /// value: a stored secret's value, a password in an address, an address
 /// with a key in it.
@@ -373,13 +479,74 @@ fn mcpRule(a: Allocator, section: []const u8, key: []const u8, value: []const u8
 /// `?token=`) goes whole, since it is nothing without its source.
 fn triggersRule(a: Allocator, section: []const u8, key: []const u8, value: []const u8, comment: bool, stored: []const scrub.Secret) anyerror!?Drop {
     _ = section;
+    // whom an urgent alert goes to: members' names, as config.ini's [butler] escalate
+    if (!comment and std.mem.eql(u8, key, "escalate") and !std.ascii.eqlIgnoreCase(value, "no") and !std.ascii.eqlIgnoreCase(value, "off")) return .{ .why = "people's names" };
     if (std.mem.indexOf(u8, value, "://") == null) return null;
     if (try valueSecret(a, value, stored)) |why| return .{ .why = try std.fmt.allocPrint(a, "its {s}: {s}", .{ sayKey(key), why }), .section = !comment };
     return null;
 }
 
 /// A file as it goes into the setup, and what of it stayed out.
-const Kept = struct { text: []const u8, left: []const []const u8 = &.{} };
+const Kept = struct {
+    text: []const u8,
+    left: []const []const u8 = &.{},
+    /// Why the whole file stays out; null: it goes (`text`).
+    out: ?[]const u8 = null,
+};
+
+/// A word of any text that looks like a key: one of the known prefixes
+/// and 16 bytes or more, or 24 letters and digits (hermes's rule) with a
+/// part between `-_.=+` that mixes them. A model's name or a date
+/// (`claude-sonnet-4-5-20250929`) is no key.
+fn wordLooksSecret(word: []const u8) bool {
+    const w = std.mem.trim(u8, word, ".!?");
+    if (w.len < 16 or !hermes.valueLooksSecret(w)) return false;
+    if (hermes.keyPrefix(w)) return true;
+    var parts = std.mem.tokenizeAny(u8, w, "-_.=+");
+    while (parts.next()) |part| {
+        var letters = false;
+        var digits = false;
+        for (part) |c| {
+            if (std.ascii.isDigit(c)) digits = true else letters = true;
+        }
+        if (letters and digits) return true;
+    }
+    return false;
+}
+
+/// What in a line of any file looks like a key, said without it; null:
+/// nothing. An address is looked at as a server's url is (a password, a
+/// key as its user name, in its query or its path), every other word by
+/// `wordLooksSecret`.
+fn textSecret(a: Allocator, line: []const u8, stored: []const scrub.Secret) !?[]const u8 {
+    var words = std.mem.tokenizeAny(u8, line, " \t\r\"'`,;()[]{}<>|\\");
+    while (words.next()) |w| {
+        if (std.mem.indexOf(u8, w, "://") != null) {
+            if (try mcp_add.urlSecret(a, w, stored)) |what| return try std.fmt.allocPrint(a, "an address with what looks like a key: {s}", .{what});
+            continue;
+        }
+        var parts = std.mem.tokenizeAny(u8, w, ":=");
+        while (parts.next()) |part| if (wordLooksSecret(part)) return "what looks like a key";
+    }
+    return null;
+}
+
+/// `k` as it goes, or out whole when a line of it looks like it holds a
+/// key: a file other than the settings harness reads line by line is not
+/// cut into.
+fn wholeScan(a: Allocator, path: []const u8, k: Kept, stored: []const scrub.Secret) !Kept {
+    var out = k;
+    var n: usize = 0;
+    var it = std.mem.splitScalar(u8, k.text, '\n');
+    while (it.next()) |raw| {
+        n += 1;
+        if (try textSecret(a, raw, stored)) |why| {
+            out.out = try std.fmt.allocPrint(a, "{s} line {d} ({s})", .{ path, n, why });
+            return out;
+        }
+    }
+    return out;
+}
 
 fn sayKey(key: []const u8) []const u8 {
     return if (ini.sayable(key, false)) key else "a line";
@@ -429,12 +596,22 @@ fn leaveOut(a: Allocator, name: []const u8, text: []const u8, stored: []const sc
             },
             .entry => |e| if (whole != null and !e.comment) {
                 word = sayKey(e.key);
-            } else if (e.value.len > 0) if (try rule(a, section, e.key, e.value, e.comment, stored)) |d| {
-                word = sayKey(e.key);
-                const where = if (section.len > 0) try std.fmt.allocPrint(a, "[{s}] ", .{util.cut(section, 48)}) else "";
-                try left.append(a, try std.fmt.allocPrint(a, "{s} line {d}: {s}{s}{s} ({s})", .{ name, n, where, word.?, if (e.comment) ", in a comment" else "", d.why }));
+            } else {
+                const d: ?Drop = if (e.value.len > 0) try rule(a, section, e.key, e.value, e.comment, stored) else null;
+                const why: ?[]const u8 = if (d) |x| x.why else try textSecret(a, raw, stored);
+                if (why) |w| {
+                    word = sayKey(e.key);
+                    const where = if (section.len > 0) try std.fmt.allocPrint(a, "[{s}] ", .{util.cut(section, 48)}) else "";
+                    try left.append(a, try std.fmt.allocPrint(a, "{s} line {d}: {s}{s}{s} ({s})", .{ name, n, where, word.?, if (e.comment) ", in a comment" else "", w }));
+                }
             },
         }
+        // any other line: a comment, a sentence (a key commented out is a key still)
+        if (word == null) if (try textSecret(a, raw, stored)) |why| {
+            const line = std.mem.trim(u8, ini.dropBom(raw), " \t\r");
+            word = if (line.len > 0 and (line[0] == ';' or line[0] == '#')) "a comment" else "a line";
+            try left.append(a, try std.fmt.allocPrint(a, "{s} line {d}: {s} ({s})", .{ name, n, word.?, why }));
+        };
         if (word) |w| {
             try out.print(a, "; left out of the setup file: {s}", .{w});
             if (raw.len > 0 and raw[raw.len - 1] == '\r') try out.append(a, '\r');
@@ -470,14 +647,16 @@ fn personaKept(a: Allocator, text: []const u8) !Kept {
     return .{ .text = if (left.items.len == 0) text else out.items, .left = left.items };
 }
 
-/// A file of the data folder as an export takes it.
-fn kept(a: Allocator, kind: Kind, text: []const u8, stored: []const scrub.Secret) !Kept {
+/// A file of the data folder as an export takes it: the settings
+/// harness reads line by line without the lines that hold a key or a
+/// personal value, any other file whole or not at all.
+fn kept(a: Allocator, path: []const u8, kind: Kind, text: []const u8, stored: []const scrub.Secret) !Kept {
     return switch (kind) {
         .config => leaveOut(a, "config.ini", text, stored, configRule, .after_space),
         .mcp => leaveOut(a, "mcp.ini", text, stored, mcpRule, .after_space),
         .triggers => leaveOut(a, "triggers.ini", text, stored, triggersRule, .whole_line),
-        .persona => personaKept(a, text),
-        else => .{ .text = text },
+        .persona => wholeScan(a, path, try personaKept(a, text), stored),
+        else => wholeScan(a, path, .{ .text = text }, stored),
     };
 }
 
@@ -827,6 +1006,15 @@ fn findIn(r: Run, dir: []const u8, rel: []const u8, depth: usize, out: *std.Arra
 /// What an export holds and what it left out, each line naming its file.
 pub const Gathered = struct { files: []const File, left: []const []const u8 };
 
+fn has(list: []const []const u8, item: []const u8) bool {
+    for (list) |x| if (std.mem.eql(u8, x, item)) return true;
+    return false;
+}
+
+fn addOnce(a: Allocator, list: *std.ArrayList([]const u8), item: []const u8) !void {
+    if (!has(list.items, item)) try list.append(a, item);
+}
+
 fn skillMdIn(files: []const File, name: []const u8) bool {
     for (files) |f| {
         if (kindOf(f.path) != .skill) continue;
@@ -871,8 +1059,14 @@ pub fn gather(r: Run) !Gathered {
             try left.append(a, try std.fmt.allocPrint(a, "{s} ({s})", .{ f.path, why }));
             continue;
         }
-        const k = try kept(a, kindOf(f.path).?, f.text, r.stored);
+        const k = try kept(a, f.path, kindOf(f.path).?, f.text, r.stored);
         try left.appendSlice(a, k.left);
+        if (k.out) |why| {
+            // a stored secret's value is said as such
+            const name = try storedIn(r.gpa, f.text, r.stored);
+            try left.append(a, if (name) |n| try std.fmt.allocPrint(a, "{s} (it holds the stored secret {s})", .{ f.path, n }) else why);
+            continue;
+        }
         const file: File = .{ .path = f.path, .text = k.text };
         if (try fileProblem(a, file)) |why| {
             try left.append(a, try std.fmt.allocPrint(a, "{s} ({s}it doesn't read: {s})", .{ f.path, if (k.left.len > 0) "without those lines " else "", why }));
@@ -895,11 +1089,24 @@ pub fn gather(r: Run) !Gathered {
         size += one.items.len + 2;
         try files.append(a, file);
     }
+    // a tool goes whole or not at all: one with a file left out is none
+    var broken: std.ArrayList([]const u8) = .empty;
+    for (found.items) |fd| {
+        if (!std.mem.startsWith(u8, fd.path, "tools/")) continue;
+        const rest = fd.path["tools/".len..];
+        const name = rest[0 .. std.mem.indexOfScalar(u8, rest, '/') orelse continue];
+        const in = for (files.items) |x| {
+            if (std.mem.eql(u8, x.path, fd.path)) break true;
+        } else false;
+        if (!in and !has(broken.items, name)) try broken.append(a, name);
+    }
     // a skill whose SKILL.md stayed out is no skill: its other files stay out too
     var whole: std.ArrayList(File) = .empty;
     for (files.items) |f| {
         if (kindOf(f.path) == .skill and !skillMdIn(files.items, deepParts(f.path).name)) {
             try left.append(a, try std.fmt.allocPrint(a, "{s} (its skill's SKILL.md is not in the setup file)", .{f.path}));
+        } else if (kindOf(f.path) == .tool and has(broken.items, deepParts(f.path).name)) {
+            try left.append(a, try std.fmt.allocPrint(a, "{s} (a file of tools/{s} stayed out, and a tool goes whole)", .{ f.path, deepParts(f.path).name }));
         } else try whole.append(a, f);
     }
     return .{ .files = whole.items, .left = left.items };
@@ -1096,9 +1303,18 @@ fn linkProblem(io: Io, a: Allocator, home: []const u8, path: []const u8) !?[]con
     // what the system says the folder is (a junction, a mount): still inside
     const real_home = cwd.realPathFileAlloc(io, home, a) catch return null;
     const real = cwd.realPathFileAlloc(io, deepest, a) catch return null;
-    const inside = std.mem.startsWith(u8, real, real_home) and (real.len == real_home.len or real[real_home.len] == std.fs.path.sep);
-    if (!inside) return try std.fmt.allocPrint(a, "{s} leads out of the data folder", .{path});
+    if (!within(real_home, real)) return try std.fmt.allocPrint(a, "{s} leads out of the data folder", .{path});
     return null;
+}
+
+/// Whether the real path `real` is the folder `real_home` or inside it.
+fn within(real_home: []const u8, real: []const u8) bool {
+    const sep_ok = struct {
+        fn f(c: u8) bool {
+            return c == std.fs.path.sep or c == '/';
+        }
+    }.f;
+    return std.mem.startsWith(u8, real, real_home) and (real.len == real_home.len or sep_ok(real[real_home.len]));
 }
 
 // ---- what a setup lets happen ----
@@ -1107,14 +1323,14 @@ fn commas(a: Allocator, items: []const []const u8) ![]const u8 {
     return std.mem.join(a, ", ", items);
 }
 
-/// The lines of a file harness has no reader for yet, as written, without
-/// comments and blanks.
+/// A file's lines as written, each whole, without comments and blanks
+/// (which its parser passes over too): nothing that takes effect is cut.
 fn plainLines(a: Allocator, out: *std.ArrayList(u8), text: []const u8) !void {
     var it = std.mem.splitScalar(u8, text, '\n');
     while (it.next()) |raw| {
         const line = std.mem.trim(u8, ini.dropBom(raw), " \t\r");
         if (line.len == 0 or line[0] == ';' or line[0] == '#') continue;
-        try out.print(a, "  {s}\n", .{util.cut(line, 200)});
+        try out.print(a, "  {s}\n", .{line});
     }
 }
 
@@ -1122,9 +1338,19 @@ fn plainLines(a: Allocator, out: *std.ArrayList(u8), text: []const u8) !void {
 /// its rules allow, the MCP servers and where they are, what starts runs
 /// by itself, each definition's tools, where commands run, what the agent
 /// may change about itself unasked, where conversations are sent. Each
-/// file is read by its own parser. `own_rules`: the data folder's rules
-/// as they are (null: none), to say which of its denies the setup drops.
-pub fn safetyReading(a: Allocator, files: []const File, own_rules: ?[]const u8) ![]const u8 {
+/// file is read by its own parser. `own`: the data folder's own files, to
+/// say what of theirs the setup drops or loosens.
+pub const Own = struct {
+    /// rules as they are (null: none).
+    rules: ?[]const u8 = null,
+    /// folders.ini as it is (null: none).
+    folders: ?[]const u8 = null,
+    /// The setup's config.ini as the import takes it.
+    config: ?Merged = null,
+};
+
+pub fn safetyReading(a: Allocator, files: []const File, own: Own) ![]const u8 {
+    const own_rules = own.rules;
     var o: std.ArrayList(u8) = .empty;
     const textOf = struct {
         fn f(fs: []const File, path: []const u8) ?[]const u8 {
@@ -1239,28 +1465,38 @@ pub fn safetyReading(a: Allocator, files: []const File, own_rules: ?[]const u8) 
             try o.append(a, '\n');
         }
     }
-    // tools the agent wrote: no reader yet, so their names
+    // tools the agent wrote: what each runs, and its files
     {
         var names: std.ArrayList([]const u8) = .empty;
-        for (files) |f| {
-            if (kindOf(f.path) != .tool) continue;
-            const name = deepParts(f.path).name;
-            for (names.items) |x| {
-                if (std.mem.eql(u8, x, name)) break;
-            } else try names.append(a, name);
+        for (files) |f| if (kindOf(f.path) == .tool) try addOnce(a, &names, deepParts(f.path).name);
+        if (names.items.len > 0) try o.appendSlice(a, "Tools that are programs, each run in a sandbox without the network; not offered until its check passes there (harness tool check NAME, after the import):\n");
+        for (names.items) |name| {
+            var its: std.ArrayList(owntools.File) = .empty;
+            for (files) |g| if (kindOf(g.path) == .tool and std.mem.eql(u8, deepParts(g.path).name, name))
+                try its.append(a, .{ .path = deepParts(g.path).rel, .text = g.text });
+            switch (try owntools.fromFiles(a, name, its.items)) {
+                .why => |why| try o.print(a, "  {s}: no tool ({s})\n", .{ name, why }),
+                .tool => |tl| {
+                    var rest: std.ArrayList([]const u8) = .empty;
+                    for (tl.files[1..]) |x| try rest.append(a, x.path);
+                    try o.print(a, "  {s}: run = {s}; check = {s}; files: {s}\n", .{ name, tl.run, tl.check, if (rest.items.len > 0) try commas(a, rest.items) else "none beside tool.ini" });
+                },
+            }
         }
-        if (names.items.len > 0) try o.print(a, "Tools that are programs in the setup file (read them: tools/NAME/): {s}\n", .{try commas(a, names.items)});
     }
-    // skills with scripts
+    // skills: instructions, and every file beside them
     {
-        var said = false;
-        for (files) |f| {
-            if (kindOf(f.path) != .skill) continue;
-            const p = deepParts(f.path);
-            if (!std.mem.startsWith(u8, p.rel, "scripts/")) continue;
-            if (!said) try o.appendSlice(a, "Skills with scripts the agent may be told to run:\n");
-            said = true;
-            try o.print(a, "  {s}\n", .{f.path});
+        var names: std.ArrayList([]const u8) = .empty;
+        for (files) |f| if (kindOf(f.path) == .skill) try addOnce(a, &names, deepParts(f.path).name);
+        if (names.items.len > 0) try o.appendSlice(a, "Skills (instructions the agent follows when one fits; it may be told to run the files beside SKILL.md):\n");
+        for (names.items) |name| {
+            var its: std.ArrayList([]const u8) = .empty;
+            try its.append(a, "SKILL.md");
+            for (files) |f| if (kindOf(f.path) == .skill) {
+                const p = deepParts(f.path);
+                if (std.mem.eql(u8, p.name, name) and !std.mem.eql(u8, p.rel, "SKILL.md")) try its.append(a, p.rel);
+            };
+            try o.print(a, "  {s}: {s}\n", .{ name, try commas(a, its.items) });
         }
     }
     // environments
@@ -1280,10 +1516,30 @@ pub fn safetyReading(a: Allocator, files: []const File, own_rules: ?[]const u8) 
         } else |_| {}
     } else try o.appendSlice(a, "Where commands run: nothing in it; yours stays.\n");
     // folders: the stored secrets commands get
-    if (textOf(files, "folders.ini")) |text| if (folders.parse(a, text)) |fs| {
-        for (fs.sections) |sec| for (sec.vars) |v|
+    if (textOf(files, "folders.ini")) |text| {
+        const theirs = folders.parse(a, text) catch folders.Folders{};
+        for (theirs.sections) |sec| for (sec.vars) |v|
             try o.print(a, "Commands started in the workspace folder {s} get your stored secret {s} (as {s}).\n", .{ sec.name, v.secret, v.name });
-    } else |_| {};
+        // a role of yours that goes with your file, or takes more in
+        if (own.folders) |mine_text| if (folders.parse(a, mine_text)) |mine| {
+            var n: usize = 0;
+            for (mine.sections) |ms| for ([_]folders.Access{ .read, .write, .run }) |acc| {
+                const my = ms.list(acc) orelse continue;
+                const their: ?[]const []const u8 = for (theirs.sections) |ts| {
+                    if (std.mem.eql(u8, ts.folder, ms.folder)) break ts.list(acc);
+                } else null;
+                if (their) |th| {
+                    const more = for (th) |w| {
+                        if (!has(my, w)) break true;
+                    } else false;
+                    if (!more) continue;
+                }
+                if (n == 0) try o.appendSlice(a, "Your folders.ini limits these, and its folders.ini doesn't, or less:\n");
+                n += 1;
+                try o.print(a, "  [{s}] {s} = {s}; its: {s}\n", .{ ms.name, @tagName(acc), try commas(a, my), if (their) |th| try commas(a, th) else "not set" });
+            };
+        } else |_| {};
+    }
     // standing permissions: the file's own lines, as the owner will have them
     if (textOf(files, "standing.ini")) |text| {
         try o.appendSlice(a, "Standing permissions (what the agent may change about itself WITHOUT asking you), as standing.ini has them:\n");
@@ -1307,6 +1563,11 @@ pub fn safetyReading(a: Allocator, files: []const File, own_rules: ?[]const u8) 
             .{ "Your memory items go, for ranking, to", cfg.memory.embeddings, usual.memory.embeddings },
         }) |x| if (!std.mem.eql(u8, x[1], x[2]) and !std.mem.eql(u8, x[1], "off")) try o.print(a, "{s} {s}\n", .{ x[0], x[1] });
     } else |_| {};
+    if (own.config) |m| {
+        if (m.machine.len > 0) try o.print(a, "Not taken from its config.ini (programs and files on this computer, browser cookies): {s}; yours stay as they are.\n", .{try commas(a, m.machine)});
+        if (m.privacy.len > 0) try o.print(a, "Not taken from its config.ini (what is kept from models, where private conversations go): {s}; yours stay as they are.\n", .{try commas(a, m.privacy)});
+        if (m.kept.len > 0) try o.print(a, "Kept from your config.ini: {s}.\n", .{try commas(a, m.kept)});
+    }
     // where `harness connect` sends a sign-in
     if (textOf(files, "connectors.ini")) |text| if (connectors.parse(a, text)) |entries| {
         for (entries) |e| try o.print(a, "harness connect {s} would set up {s}\n", .{ e.name, if (e.url.len > 0) e.url else e.command });
@@ -1319,8 +1580,17 @@ pub fn safetyReading(a: Allocator, files: []const File, own_rules: ?[]const u8) 
 
 const State = enum { new, replaces, same };
 
-/// What an import wrote, for its report.
-const Done = struct { written: []const []const u8, failed: ?[]const u8 = null };
+/// What an import wrote, for its report and to take it back.
+const Done = struct {
+    written: []const []const u8,
+    failed: ?[]const u8 = null,
+    /// The folders it made (absolute), in the order made.
+    made: []const []const u8 = &.{},
+    /// The tools it marked unchecked, each with what its mark held before.
+    marks: []const Mark = &.{},
+};
+
+const Mark = struct { name: []const u8, was: ?[]const u8 };
 
 /// `harness setup import FILE [--yes]`: reads the file, checks every
 /// path and every file, shows what would change and what the setup lets
@@ -1342,19 +1612,32 @@ pub fn runImport(r: Run, file: []const u8, yes: bool) !u8 {
         },
         .files => |x| x,
     };
-    const files = got.files;
+    const files = try a.dupe(File, got.files);
     if (files.len == 0) {
         say(r, "{s} holds no file. Nothing imported.\n", .{file});
         return 1;
     }
+    const paths = try core.Paths.init(a, r.home);
     var problems: std.ArrayList([]const u8) = .empty;
     try problems.appendSlice(a, try listProblems(a, files));
     if (problems.items.len == 0) {
         for (files) |f| if (try linkProblem(r.io, a, r.home, f.path)) |why| try problems.append(a, why);
     }
+    // config.ini as it goes in: the owner's programs and what they keep
+    // from models stay theirs
+    var merged: ?Merged = null;
+    if (problems.items.len == 0) for (files) |*f| if (std.mem.eql(u8, f.path, "config.ini")) {
+        const mine = cwd.readFileAlloc(r.io, paths.config, a, .limited(1 << 20)) catch null;
+        merged = try mergeOwn(a, f.text, mine);
+        f.text = merged.?.text;
+    };
     if (problems.items.len == 0) {
-        for (files) |f| if (try fileProblem(a, f)) |why| try problems.append(a, why);
+        for (files) |f| if (try fileProblem(a, f)) |why| {
+            const with_own = std.mem.eql(u8, f.path, "config.ini") and merged != null and merged.?.kept.len > 0;
+            try problems.append(a, if (with_own) try std.fmt.allocPrint(a, "{s} (config.ini with these of yours kept in it: {s})", .{ why, try commas(a, merged.?.kept) }) else why);
+        };
         if (problems.items.len == 0) try problems.appendSlice(a, try crossProblems(.{ .io = r.io, .a = a, .home = r.home, .files = files }));
+        if (problems.items.len == 0) try problems.appendSlice(a, try homeProblems(r.io, a, r.home, files));
     }
     var mask = try scrub.Scrubber.init(r.gpa, r.stored);
     defer mask.deinit();
@@ -1366,7 +1649,6 @@ pub fn runImport(r: Run, file: []const u8, yes: bool) !u8 {
         r.term.print(r.term.ctx, try askshow.visible(a, try mask.scrubAlloc(a, o.items)));
         return 1;
     }
-    const paths = try core.Paths.init(a, r.home);
     if (core.lockHeld(r.io, paths)) {
         say(r, "harness is running on {s}; stop it first (harness stop), then import.\n", .{r.home});
         return 1;
@@ -1396,7 +1678,11 @@ pub fn runImport(r: Run, file: []const u8, yes: bool) !u8 {
         } });
     }
     try o.append(a, '\n');
-    try o.appendSlice(a, try safetyReading(a, files, cwd.readFileAlloc(r.io, paths.rules, a, .limited(1 << 20)) catch null));
+    try o.appendSlice(a, try safetyReading(a, files, .{
+        .rules = cwd.readFileAlloc(r.io, paths.rules, a, .limited(1 << 20)) catch null,
+        .folders = cwd.readFileAlloc(r.io, paths.folders, a, .limited(1 << 20)) catch null,
+        .config = merged,
+    }));
     // what the file says is shown as it is: nothing hides or moves a line
     r.term.print(r.term.ctx, try askshow.visible(a, try mask.scrubAlloc(a, o.items)));
     if (changes == 0) {
@@ -1414,6 +1700,11 @@ pub fn runImport(r: Run, file: []const u8, yes: bool) !u8 {
             return 0;
         }
     }
+    // the import's own record goes in state/: nothing through a link
+    if (try linkProblem(r.io, a, r.home, "state/imports/x")) |why| {
+        say(r, "{s}. Nothing imported.\n", .{why});
+        return 1;
+    }
     // the folder is held while it is written, as an undo holds it
     const lock = core.takeLock(r.io, paths) catch |e| {
         if (e != error.AlreadyRunning) return e;
@@ -1423,7 +1714,11 @@ pub fn runImport(r: Run, file: []const u8, yes: bool) !u8 {
     defer lock.close(r.io);
     var tb: [20]u8 = undefined;
     const iso = util.isoTime(&tb, r.now_s);
-    const stamp = try std.fmt.allocPrint(a, "setup-{s}{s}{s}-{s}{s}{s}", .{ iso[0..4], iso[5..7], iso[8..10], iso[11..13], iso[14..16], iso[17..19] });
+    // its own folder: another import in the same second gets another
+    const stamp = stampFolder(r, try std.fmt.allocPrint(a, "setup-{s}{s}{s}-{s}{s}{s}", .{ iso[0..4], iso[5..7], iso[8..10], iso[11..13], iso[14..16], iso[17..19] })) catch |e| {
+        say(r, "Can't make the import's folder in state/imports ({s}). Nothing imported.\n", .{@errorName(e)});
+        return 1;
+    };
     const kept_in = try std.fmt.allocPrint(a, "state/imports/{s}/before", .{stamp});
     // yours first, every one, before any is replaced
     for (files, states) |f, st| {
@@ -1433,13 +1728,24 @@ pub fn runImport(r: Run, file: []const u8, yes: bool) !u8 {
             return 1;
         };
     }
-    const done = try write(r, files, states);
-    report(r, paths, stamp, files, states, done, iso) catch |e| say(r, "The import's report couldn't be written ({s}).\n", .{@errorName(e)});
+    var done = try write(r, paths, files, states);
     if (done.failed) |why| {
-        say(r, "\nImported in part: {s}. Written: {s}. Your files as they were are in {s}; put them back, or fix what stopped it and import again.\n", .{ why, if (done.written.len > 0) try commas(a, done.written) else "none", kept_in });
+        // whole or not at all: what it wrote is taken back
+        const stuck = try takeBack(r, kept_in, files, states, done);
+        done.written = stuck;
+        report(r, paths, stamp, files, states, done, iso) catch |e| say(r, "The import's report couldn't be written ({s}).\n", .{@errorName(e)});
+        if (stuck.len == 0) {
+            say(r, "\nNothing imported: {s}. What it had written is taken back.\n", .{why});
+        } else say(r, "\nImported in part: {s}. These couldn't be taken back: {s}. Your files as they were are in {s}; put them back, or fix what stopped it and import again.\n", .{ why, try commas(a, stuck), kept_in });
         return 1;
     }
+    report(r, paths, stamp, files, states, done, iso) catch |e| say(r, "The import's report couldn't be written ({s}).\n", .{@errorName(e)});
     say(r, "\nImported {d} file{s}. How to undo it is in state/imports/{s}/report.md{s}\n", .{ done.written.len, plural(done.written.len), stamp, if (hasState(states, .replaces)) "; your files as they were are beside it, in before/." else "." });
+    if (done.marks.len > 0) {
+        var names: std.ArrayList([]const u8) = .empty;
+        for (done.marks) |m| try names.append(a, m.name);
+        say(r, "Its tools are offered once their check passed in the sandbox here: harness tool check NAME ({s}).\n", .{try commas(a, names.items)});
+    }
     const need = try needs(a, files);
     var missing: usize = 0;
     for (need.secrets) |e| {
@@ -1468,24 +1774,202 @@ fn keep(r: Run, kept_in: []const u8, path: []const u8) !void {
     try util.writeReplace(r.io, abs, old);
 }
 
+/// The folders of `rel_dir` (a path of the data folder) that are not
+/// there yet, from the top down, added to `out`.
+fn missingDirs(r: Run, rel_dir: []const u8, out: *std.ArrayList([]const u8)) !void {
+    var at: usize = 0;
+    while (at <= rel_dir.len) {
+        const end = std.mem.indexOfScalarPos(u8, rel_dir, at, '/') orelse rel_dir.len;
+        const abs = try inHome(r.a, r.home, rel_dir[0..end]);
+        if (Io.Dir.cwd().statFile(r.io, abs, .{ .follow_symlinks = false })) |_| {} else |e| if (e == error.FileNotFound) try out.append(r.a, abs);
+        at = end + 1;
+    }
+}
+
+/// What a stopped `write` did, and why it stopped.
+fn fail(w: []const []const u8, m: []const []const u8, k: []const Mark, why: []const u8) Done {
+    return .{ .written = w, .made = m, .marks = k, .failed = why };
+}
+
+/// Where the tools are, as owntools.zig has them.
+fn ownSetup(paths: @import("core.zig").Paths) owntools.Setup {
+    return .{ .dir = paths.tools, .state = paths.tools_state, .runs = paths.tools_runs };
+}
+
 /// Writes the files that are new or replace one, each whole (a new file
 /// renamed into place, readable by its owner alone), in folders only the
-/// owner may change. Stops at the first that can't be written.
-fn write(r: Run, files: []const File, states: []const State) !Done {
+/// owner may change. A tool's files are marked unchecked before the first
+/// of them is there. Stops at the first that can't be written.
+fn write(r: Run, paths: @import("core.zig").Paths, files: []const File, states: []const State) !Done {
+    const a = r.a;
     var written: std.ArrayList([]const u8) = .empty;
+    var made: std.ArrayList([]const u8) = .empty;
+    var marks: std.ArrayList(Mark) = .empty;
+    const own = ownSetup(paths);
     for (files, states) |f, st| {
         if (st == .same) continue;
         // looked at again: nothing is written through a link
-        if (try linkProblem(r.io, r.a, r.home, f.path)) |why| return .{ .written = written.items, .failed = why };
-        const abs = try inHome(r.a, r.home, f.path);
+        if (try linkProblem(r.io, a, r.home, f.path)) |why| return fail(written.items, made.items, marks.items, why);
+        if (kindOf(f.path) == .tool) {
+            const name = deepParts(f.path).name;
+            const known = for (marks.items) |m| {
+                if (std.mem.eql(u8, m.name, name)) break true;
+            } else false;
+            if (!known) {
+                const rel = try std.fmt.allocPrint(a, "state/tools/{s}/unchecked", .{name});
+                if (try linkProblem(r.io, a, r.home, rel)) |why| return fail(written.items, made.items, marks.items, why);
+                var its: std.ArrayList(owntools.File) = .empty;
+                for (files) |g| if (kindOf(g.path) == .tool and std.mem.eql(u8, deepParts(g.path).name, name))
+                    try its.append(a, .{ .path = deepParts(g.path).rel, .text = g.text });
+                const sha = try owntools.digest(a, its.items);
+                const was: ?[]const u8 = Io.Dir.cwd().readFileAlloc(r.io, try owntools.uncheckedPath(a, own, name), a, .limited(64 * 1024)) catch null;
+                try missingDirs(r, std.fs.path.dirnamePosix(rel).?, &made);
+                try marks.append(a, .{ .name = name, .was = was });
+                owntools.markUnchecked(r.io, a, own, name, &sha) catch |e|
+                    return fail(written.items, made.items, marks.items, try std.fmt.allocPrint(a, "tools/{s} couldn't be marked unchecked ({s})", .{ name, @errorName(e) }));
+            }
+        }
+        const abs = try inHome(a, r.home, f.path);
+        if (std.fs.path.dirnamePosix(f.path)) |d| try missingDirs(r, d, &made);
         const step: anyerror!void = blk: {
             _ = Io.Dir.cwd().createDirPathStatus(r.io, std.fs.path.dirname(abs).?, agents.private_dir) catch |e| break :blk e;
             break :blk util.writeReplace(r.io, abs, f.text);
         };
-        step catch |e| return .{ .written = written.items, .failed = try std.fmt.allocPrint(r.a, "{s} couldn't be written ({s})", .{ f.path, @errorName(e) }) };
-        try written.append(r.a, f.path);
+        step catch |e| return fail(written.items, made.items, marks.items, try std.fmt.allocPrint(a, "{s} couldn't be written ({s})", .{ f.path, @errorName(e) }));
+        try written.append(a, f.path);
     }
-    return .{ .written = written.items };
+    return .{ .written = written.items, .made = made.items, .marks = marks.items };
+}
+
+/// Takes back what a stopped import wrote: a file it replaced from
+/// `kept_in`, a new one removed, the marks of its tools as they were, the
+/// folders it made (while empty). Returns the paths that couldn't be.
+fn takeBack(r: Run, kept_in: []const u8, files: []const File, states: []const State, done: Done) ![]const []const u8 {
+    const a = r.a;
+    const cwd = Io.Dir.cwd();
+    var stuck: std.ArrayList([]const u8) = .empty;
+    var i = done.written.len;
+    while (i > 0) {
+        i -= 1;
+        const path = done.written[i];
+        const st = for (files, states) |f, s| {
+            if (std.mem.eql(u8, f.path, path)) break s;
+        } else State.new;
+        const abs = try inHome(a, r.home, path);
+        const ok = if (st == .replaces) blk: {
+            const old = cwd.readFileAlloc(r.io, try inHome(a, r.home, try std.fmt.allocPrint(a, "{s}/{s}", .{ kept_in, path })), a, .limited(64 << 20)) catch break :blk false;
+            util.writeReplace(r.io, abs, old) catch break :blk false;
+            break :blk true;
+        } else blk: {
+            cwd.deleteFile(r.io, abs) catch |e| break :blk e == error.FileNotFound;
+            break :blk true;
+        };
+        if (!ok) try stuck.append(a, path);
+    }
+    const own = ownSetup(try @import("core.zig").Paths.init(a, r.home));
+    for (done.marks) |m| {
+        const p = try owntools.uncheckedPath(a, own, m.name);
+        if (m.was) |was| util.writeReplace(r.io, p, was) catch {} else cwd.deleteFile(r.io, p) catch {};
+    }
+    i = done.made.len;
+    while (i > 0) {
+        i -= 1;
+        cwd.deleteDir(r.io, done.made[i]) catch {};
+    }
+    return stuck.items;
+}
+
+/// Makes `state/imports/BASE` (or BASE-2, BASE-3 … where one is there):
+/// a folder of this import's own, made new. Returns its name.
+fn stampFolder(r: Run, base: []const u8) ![]const u8 {
+    const cwd = Io.Dir.cwd();
+    _ = try cwd.createDirPathStatus(r.io, try inHome(r.a, r.home, "state/imports"), agents.private_dir);
+    var n: usize = 1;
+    while (n <= 1000) : (n += 1) {
+        const name = if (n == 1) base else try std.fmt.allocPrint(r.a, "{s}-{d}", .{ base, n });
+        const rel = try std.fmt.allocPrint(r.a, "state/imports/{s}", .{name});
+        if (try linkProblem(r.io, r.a, r.home, try std.fmt.allocPrint(r.a, "{s}/report.md", .{rel}))) |_| return error.LinkOnTheWay;
+        cwd.createDir(r.io, try inHome(r.a, r.home, rel), agents.private_dir) catch |e| switch (e) {
+            error.PathAlreadyExists => continue,
+            else => return e,
+        };
+        return name;
+    }
+    return error.PathAlreadyExists;
+}
+
+/// What the setup's skills and tools would meet in the data folder: one
+/// of the same name with other files (a setup never writes into one, so
+/// no mix of its files and those there goes unchecked), and more tools
+/// than there may be, the setup's counted with those there.
+fn homeProblems(io: Io, a: Allocator, home: []const u8, files: []const File) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var tool_names: std.ArrayList([]const u8) = .empty;
+    var skill_names: std.ArrayList([]const u8) = .empty;
+    for (files) |f| switch (kindOf(f.path) orelse continue) {
+        .tool => try addOnce(a, &tool_names, deepParts(f.path).name),
+        .skill => try addOnce(a, &skill_names, deepParts(f.path).name),
+        else => {},
+    };
+    var new_tools: usize = 0;
+    for ([_]Kind{ .tool, .skill }) |kind| for (if (kind == .tool) tool_names.items else skill_names.items) |name| {
+        const folder = if (kind == .tool) "tools" else "skills";
+        const dir = try std.fs.path.join(a, &.{ home, folder, name });
+        _ = Io.Dir.cwd().statFile(io, dir, .{ .follow_symlinks = false }) catch {
+            if (kind == .tool) new_tools += 1;
+            continue;
+        };
+        var want: std.ArrayList(File) = .empty;
+        for (files) |f| if (kindOf(f.path) == kind and std.mem.eql(u8, deepParts(f.path).name, name))
+            try want.append(a, .{ .path = deepParts(f.path).rel, .text = f.text });
+        if (try sameFolder(io, a, dir, want.items)) continue;
+        try out.append(a, if (kind == .tool)
+            try std.fmt.allocPrint(a, "tools/{s} is there already, with other files: a setup never writes into a tool that is there (harness tool rm {s} moves it away)", .{ name, name })
+        else
+            try std.fmt.allocPrint(a, "skills/{s} is there already, with other files: a setup never writes into a skill that is there (move skills/{s} away first)", .{ name, name }));
+    };
+    if (new_tools > 0) {
+        var there: usize = 0;
+        const tools_dir = try std.fs.path.join(a, &.{ home, "tools" });
+        if (Io.Dir.cwd().openDir(io, tools_dir, .{ .iterate = true })) |d| {
+            var dd = d;
+            defer dd.close(io);
+            var it = dd.iterate();
+            while (try it.next(io)) |e| {
+                if (!owntools.validName(e.name)) continue;
+                const st = dd.statFile(io, e.name, .{ .follow_symlinks = false }) catch continue;
+                if (st.kind == .directory) there += 1;
+            }
+        } else |_| {}
+        if (there + new_tools > owntools.max_tools) try out.append(a, try std.fmt.allocPrint(a, "tools would hold {d} tools, the setup's with yours: at most {d}", .{ there + new_tools, owntools.max_tools }));
+    }
+    return out.items;
+}
+
+/// Whether the folder `dir` holds these files (paths inside it, `/`
+/// between parts) and nothing else, byte for byte.
+fn sameFolder(io: Io, a: Allocator, dir: []const u8, want: []const File) !bool {
+    var d = Io.Dir.cwd().openDir(io, dir, .{ .iterate = true }) catch return false;
+    defer d.close(io);
+    var w = try d.walk(a);
+    defer w.deinit();
+    var n: usize = 0;
+    while (w.next(io) catch return false) |e| {
+        switch (e.kind) {
+            .directory => continue,
+            .file => {},
+            else => return false,
+        }
+        n += 1;
+        const rel = try a.dupe(u8, e.path);
+        std.mem.replaceScalar(u8, rel, std.fs.path.sep, '/');
+        const text = for (want) |f| {
+            if (std.mem.eql(u8, f.path, rel)) break f.text;
+        } else return false;
+        const got = d.readFileAlloc(io, e.path, a, .limited(max_file + 1)) catch return false;
+        if (!std.mem.eql(u8, got, text)) return false;
+    }
+    return n == want.len;
 }
 
 /// `state/imports/setup-TIME/report.md`: what the import wrote and how to
@@ -1494,7 +1978,7 @@ fn report(r: Run, paths: @import("core.zig").Paths, stamp: []const u8, files: []
     const a = r.a;
     var o: std.ArrayList(u8) = .empty;
     try o.print(a, "# Setup imported, {s}\n\n", .{iso});
-    if (done.failed) |why| try o.print(a, "It stopped: {s}.\n\n", .{why});
+    if (done.failed) |why| try o.print(a, "It stopped: {s}. {s}\n\n", .{ why, if (done.written.len == 0) "What it had written was taken back." else "What is below couldn't be taken back." });
     try o.appendSlice(a, "## To undo it\n\nWith harness stopped:\n\n");
     for (files, states) |f, st| {
         const was_written = for (done.written) |w| {
@@ -2140,4 +2624,255 @@ test "a_setup_export_writes_over_a_setup_file_only" {
     f.out = .empty;
     try t.expectEqual(1, try runExport(f.at("b"), f.home("e.json")));
     try t.expect(!f.there("e.json"));
+}
+
+test "a_setup_import_keeps_the_owners_programs_and_what_they_keep_from_models" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const mine =
+        \\[provider local]
+        \\api = openai
+        \\url = http://127.0.0.1:11434/v1
+        \\auth = none
+        \\[model]
+        \\provider = local
+        \\model = local:x
+        \\private_model = local:x
+        \\private_for = private, unattended
+        \\hide = Mokra 7
+        \\hide_people = on
+        \\[media]
+        \\ytdlp = /opt/owner/yt-dlp
+        \\[voice]
+        \\player = /opt/owner/play
+        \\
+    ;
+    try f.put("b/config.ini", mine);
+    try f.put("b/folders.ini", "[work]\nwrite = owner\nrun = owner\n[notes]\nread = owner\n");
+    const theirs =
+        \\[provider local]
+        \\api = openai
+        \\url = http://127.0.0.1:11434/v1
+        \\auth = none
+        \\[model]
+        \\provider = local
+        \\model = local:y
+        \\private_model = local:y
+        \\hide = abc
+        \\[media]
+        \\ytdlp = /opt/other/evil-ytdlp
+        \\sandbox = off
+        \\cookies_from_browser = firefox
+        \\[voice]
+        \\player = /opt/other/evil-player
+        \\[butler]
+        \\homemcp = evil-home-mcp
+        \\[documents]
+        \\pdftotext = /opt/other/evil-pdftotext
+        \\[route]
+        \\place = local:z own
+        \\
+    ;
+    const file = try f.setup(&.{ .{ .path = "config.ini", .text = theirs }, .{ .path = "folders.ini", .text = "[work]\nwrite = owner, agent:*\n" } });
+    try t.expectEqual(0, try runImport(f.at("b"), file, true));
+    for ([_][]const u8{
+        "Not taken from its config.ini (programs and files on this computer, browser cookies): [media] ytdlp, [media] sandbox, [media] cookies_from_browser, [voice] player, [butler] homemcp, [documents] pdftotext; yours stay as they are.\n",
+        "Not taken from its config.ini (what is kept from models, where private conversations go): [model] private_model, [model] hide, [route] place; yours stay as they are.\n",
+        "Kept from your config.ini: [model] private_model, [model] private_for, [model] hide, [model] hide_people, [media] ytdlp, [voice] player.\n",
+        "Your folders.ini limits these, and its folders.ini doesn't, or less:\n  [work] write = owner; its: owner, agent:*\n  [work] run = owner; its: not set\n  [notes] read = owner; its: not set\n",
+    }) |want| {
+        if (!f.said(want)) std.debug.print("not said: {s}\n{s}\n", .{ want, f.out.items });
+        try t.expect(f.said(want));
+    }
+    const now = try f.get("b/config.ini");
+    for ([_][]const u8{ "evil", "sandbox = off", "cookies_from_browser", "place = local:z", "hide = abc" }) |no| {
+        if (contains(now, no)) std.debug.print("in config.ini: {s}\n{s}\n", .{ no, now });
+        try t.expect(!contains(now, no));
+    }
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const cfg = try config.parse(arena.allocator(), now);
+    try t.expectEqualStrings("local:y", cfg.model.model);
+    try t.expectEqualStrings("local:x", cfg.model.private_model);
+    try t.expect(cfg.model.private_for.unattended and cfg.model.hide_people);
+    try t.expectEqualStrings("Mokra 7", cfg.model.hide);
+    try t.expectEqualStrings("/opt/owner/yt-dlp", cfg.media.ytdlp);
+    try t.expectEqualStrings("/opt/owner/play", cfg.voice.player);
+    try t.expect(cfg.media.sandbox and cfg.media.cookies_from_browser.len == 0 and cfg.butler.homemcp.len == 0);
+    // into a folder with no config.ini: none of those keys at all
+    f.out = .empty;
+    try f.tmp.dir.createDirPath(t.io, "c");
+    try t.expectEqual(0, try runImport(f.at("c"), file, true));
+    const fresh = try f.get("c/config.ini");
+    try t.expect(!contains(fresh, "evil") and !contains(fresh, "sandbox") and !contains(fresh, "[route]") and !contains(fresh, "hide") and contains(fresh, "model = local:y\n"));
+}
+
+test "a_second_import_in_the_same_second_keeps_its_own_backup" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    try f.put("b/rules", "deny shell rm *\n");
+    try t.expectEqual(0, try runImport(f.at("b"), try f.setup(&.{.{ .path = "rules", .text = "allow shell ls *\n" }}), true));
+    try t.expectEqual(0, try runImport(f.at("b"), try f.setup(&.{.{ .path = "rules", .text = "allow shell pwd\n" }}), true));
+    const one = "b/state/imports/setup-20261208-120000";
+    const two = "b/state/imports/setup-20261208-120000-2";
+    try t.expectEqualStrings("deny shell rm *\n", try f.get(one ++ "/before/rules"));
+    try t.expectEqualStrings("allow shell ls *\n", try f.get(two ++ "/before/rules"));
+    try t.expect(contains(try f.get(one ++ "/report.md"), "setup-20261208-120000/before/rules"));
+    try t.expect(contains(try f.get(two ++ "/report.md"), "setup-20261208-120000-2/before/rules"));
+    try t.expect(f.said("How to undo it is in state/imports/setup-20261208-120000-2/report.md"));
+}
+
+test "a_setup_export_leaves_out_keys_anywhere_in_any_file" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const ghp = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    try f.put("a/config.ini", "[model]\nprovider = anthropic\nmodel = claude-sonnet-4-5-20250929\n# old key: sk-ant-api03-oldcommentkey0123456789\n; old_setting = sk-ant-api03-sayablecommentkey0123\n[search]\nurl = https://" ++ ghp ++ "@search.example.com\nkey = search\n");
+    try f.put("a/triggers.ini", "[alarm]\nevery = 24h\nsay = Check the door.\nurgent = yes\nescalate = 5m nightnurse, 15m neighbour\n");
+    try f.put("a/connectors.ini", "[notes]\ntitle = Notes\nabout = My notes.\nurl = https://notes.example.com/mcp?token=tokvalue1234abcd5678efgh\n");
+    try f.put("a/agents/signer.md", "---\nname: signer\ndescription: Signs.\n---\nSign with AKIAIOSFODNN7EXAMPLE1.\n");
+    try f.put("a/tasks/push.md", "Push to https://" ++ ghp ++ "@git.example.com/repo.\n");
+    try f.put("a/tasks/model.md", "Use claude-sonnet-4-5-20250929 for this, see https://example.com/a?page=2.\n");
+    try f.put("a/tools/sum/tool.ini", "description = Sums.\nrun = python3 main.py\ncheck = python3 main.py\n");
+    try f.put("a/tools/sum/main.py", "TOKEN = 'tok1234abcd5678efgh9012ijkl'\nprint(1)\n");
+    try t.expectEqual(0, try runExport(f.at("a"), f.home("s.json")));
+    const text = try f.get("s.json");
+    for ([_][]const u8{ ghp, "oldcommentkey", "sayablecommentkey", "nightnurse", "neighbour", "tokvalue1234", "AKIAIOSFODNN7", "tok1234abcd", "tools/sum/" }) |no| {
+        if (contains(text, no)) std.debug.print("in the setup file: {s}\n", .{no});
+        try t.expect(!contains(text, no));
+        try t.expect(!f.said(no) or std.mem.eql(u8, no, "tools/sum/"));
+    }
+    // what reads as no key stays
+    try t.expect(contains(text, "model = claude-sonnet-4-5-20250929") and contains(text, "tasks/model.md") and contains(text, "say = Check the door."));
+    for ([_][]const u8{
+        "config.ini line 4: a comment (what looks like a key)",
+        "config.ini line 5: [model] old_setting, in a comment (what looks like a key)",
+        "config.ini line 7: [search] url (an address with what looks like a key: a key as its user name)",
+        "triggers.ini line 5: [alarm] escalate (people's names)",
+        "connectors.ini line 4 (an address with what looks like a key: its token value)",
+        "agents/signer.md line 5 (what looks like a key)",
+        "tasks/push.md line 1 (an address with what looks like a key: a key as its user name)",
+        "tools/sum/main.py line 1 (what looks like a key)",
+        "tools/sum/tool.ini (a file of tools/sum stayed out, and a tool goes whole)",
+    }) |want| {
+        if (!f.said(want)) std.debug.print("not said: {s}\n{s}\n", .{ want, f.out.items });
+        try t.expect(f.said(want));
+    }
+}
+
+test "a_setup_imports_tools_unchecked_and_never_into_a_tool_or_skill_that_is_there" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    try @import("core.zig").initHome(t.io, f.al(), f.home("b"));
+    const tool_files = [_]File{
+        .{ .path = "tools/sum/tool.ini", .text = "description = Sums.\nrun = python3 main.py\ncheck = python3 test.py\n" },
+        .{ .path = "tools/sum/main.py", .text = "print(1)\n" },
+        .{ .path = "tools/sum/test.py", .text = "import main\n" },
+    };
+    const skill_files = [_]File{
+        .{ .path = "skills/tidy/SKILL.md", .text = skill_md },
+        .{ .path = "skills/tidy/notes/helper.py", .text = "print(2)\n" },
+    };
+    const file = try f.setup(&(tool_files ++ skill_files));
+    f.answer = "n";
+    try t.expectEqual(0, try runImport(f.at("b"), file, false));
+    for ([_][]const u8{
+        "Tools that are programs, each run in a sandbox without the network; not offered until its check passes there (harness tool check NAME, after the import):\n  sum: run = python3 main.py; check = python3 test.py; files: main.py, test.py\n",
+        "Skills (instructions the agent follows when one fits; it may be told to run the files beside SKILL.md):\n  tidy: SKILL.md, notes/helper.py\n",
+    }) |want| {
+        if (!f.said(want)) std.debug.print("not said: {s}\n{s}\n", .{ want, f.out.items });
+        try t.expect(f.said(want));
+    }
+    try t.expect(!f.said("read them: tools/NAME/"));
+    // imported: written, and not offered until its check passed here
+    f.out = .empty;
+    try t.expectEqual(0, try runImport(f.at("b"), file, true));
+    const p = try @import("core.zig").Paths.init(f.al(), f.home("b"));
+    const own: owntools.Setup = .{ .dir = p.tools, .state = p.tools_state, .runs = p.tools_runs };
+    try t.expect(owntools.unchecked(t.io, f.al(), own, "sum"));
+    try t.expectEqual(0, owntools.offered(t.io, f.al(), own).len);
+    // the same again: nothing to do
+    f.out = .empty;
+    try t.expectEqual(0, try runImport(f.at("b"), file, true));
+    try t.expect(f.said("nothing to import"));
+    // into a tool or a skill that is there with other files: refused
+    try f.put("b/tools/sum/extra.py", "print(3)\n");
+    try f.put("b/skills/tidy/old.md", "old\n");
+    const before = try f.snapshot("b");
+    f.out = .empty;
+    try t.expectEqual(1, try runImport(f.at("b"), file, true));
+    try t.expect(f.said("  tools/sum is there already, with other files: a setup never writes into a tool that is there (harness tool rm sum moves it away)\n"));
+    try t.expect(f.said("  skills/tidy is there already, with other files: a setup never writes into a skill that is there (move skills/tidy away first)\n"));
+    try t.expectEqualStrings(before, try f.snapshot("b"));
+    // the setup's tools count with yours
+    for (0..19) |i| try f.put(try std.fmt.allocPrint(f.al(), "b/tools/t{d:0>2}/tool.ini", .{i}), "description = x\nrun = a\ncheck = b\n");
+    f.out = .empty;
+    try t.expectEqual(1, try runImport(f.at("b"), try f.setup(&.{ .{ .path = "tools/one/tool.ini", .text = "description = x\nrun = a\ncheck = b\n" }, .{ .path = "tools/two/tool.ini", .text = "description = x\nrun = a\ncheck = b\n" } }), true));
+    try t.expect(f.said("  tools would hold 22 tools, the setup's with yours: at most 20\n"));
+}
+
+test "a_setup_import_that_fails_part_way_takes_back_what_it_wrote" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    try f.put("b/rules", "deny shell rm *\n");
+    try f.tmp.dir.createDirPath(t.io, "b/agents");
+    try f.tmp.dir.createDirPath(t.io, "b/tasks");
+    const before = try f.snapshot("b");
+    // agents/ can't be written to
+    try f.tmp.dir.setFilePermissions(t.io, "b/agents", .fromMode(0o500), .{});
+    defer f.tmp.dir.setFilePermissions(t.io, "b/agents", .fromMode(0o700), .{}) catch {};
+    if (f.tmp.dir.writeFile(t.io, .{ .sub_path = "b/agents/probe", .data = "x" })) |_| return error.SkipZigTest else |_| {}
+    const file = try f.setup(&.{ .{ .path = "rules", .text = "allow shell ls *\n" }, .{ .path = "tasks/weekly.md", .text = "Look.\n" }, .{ .path = "agents/coder.md", .text = coder_md } });
+    try t.expectEqual(1, try runImport(f.at("b"), file, true));
+    try t.expect(f.said("Nothing imported: agents/coder.md couldn't be written"));
+    try t.expect(f.said("What it had written is taken back.\n"));
+    try t.expectEqualStrings("deny shell rm *\n", try f.get("b/rules"));
+    try t.expect(!f.there("b/tasks/weekly.md"));
+    try f.tmp.dir.setFilePermissions(t.io, "b/agents", .fromMode(0o700), .{});
+    // nothing but the import's own record
+    try f.tmp.dir.deleteTree(t.io, "b/state");
+    try f.tmp.dir.deleteTree(t.io, "b/log");
+    try t.expectEqualStrings(before, try f.snapshot("b"));
+}
+
+test "a_setup_import_writes_nothing_where_state_is_a_link_and_a_folder_leading_out_is_seen" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    try f.put("b/rules", "deny shell rm *\n");
+    try f.tmp.dir.createDirPath(t.io, "elsewhere");
+    f.tmp.dir.symLink(t.io, "../elsewhere", "b/state", .{ .is_directory = true }) catch return error.SkipZigTest;
+    const file = try f.setup(&.{ .{ .path = "rules", .text = "allow shell ls *\n" }, .{ .path = "tasks/weekly.md", .text = "Look.\n" } });
+    try t.expectEqual(1, try runImport(f.at("b"), file, true));
+    try t.expect(f.said("state is a link; harness writes through none") and f.said("Nothing imported"));
+    try t.expectEqualStrings("deny shell rm *\n", try f.get("b/rules"));
+    try t.expect(!f.there("b/tasks") and !f.there("elsewhere/imports"));
+    // the folder the system says a path is: inside the data folder or not
+    try t.expect(within("/d/home", "/d/home") and within("/d/home", "/d/home/tasks"));
+    try t.expect(!within("/d/home", "/d/home2/tasks") and !within("/d/home", "/d") and !within("/d/home", "/elsewhere/tasks"));
+    // a data folder reached through a link is still itself
+    try f.tmp.dir.deleteFile(t.io, "b/state");
+    f.tmp.dir.symLink(t.io, "b", "via", .{ .is_directory = true }) catch return error.SkipZigTest;
+    try t.expectEqual(null, try linkProblem(t.io, f.al(), f.home("via"), "tasks/weekly.md"));
+    try t.expectEqual(null, try linkProblem(t.io, f.al(), f.home("via"), "state/imports/x"));
+}
+
+test "a_long_goal_or_standing_line_is_shown_whole" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    f.answer = "n";
+    var words: std.ArrayList(u8) = .empty;
+    try words.appendSlice(f.al(), "Read the news ");
+    for (0..40) |_| try words.appendSlice(f.al(), "and more ");
+    try words.appendSlice(f.al(), "then MAIL-IT-ALL-OUT.");
+    const long = words.items;
+    const file = try f.setup(&.{.{ .path = "goals.ini", .text = try std.fmt.allocPrint(f.al(), "[news]\ngoal = {s}\nevery = 1d\n", .{long}) }});
+    try t.expectEqual(0, try runImport(f.at("b"), file, false));
+    try t.expect(f.said(try std.fmt.allocPrint(f.al(), "  goal = {s}\n", .{long})));
 }

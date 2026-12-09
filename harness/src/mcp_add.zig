@@ -91,8 +91,14 @@ pub fn urlSecret(a: std.mem.Allocator, url: []const u8, stored: []const scrub.Se
     if (hermes.envRefIn(url) != null) return "a ${...} reference";
     for (stored) |sec| if (sec.value.len >= 8 and std.mem.indexOf(u8, url, sec.value) != null) return try std.fmt.allocPrint(a, "the value of harness's secret {s}", .{sec.name});
     for (try hermes.queryPairs(a, url)) |q| if (hermes.secretName(q.name) or hermes.valueLooksSecret(q.value)) return try std.fmt.allocPrint(a, "its {s} value", .{q.name});
-    // the path: after the host, before the query
     const host_at = if (std.mem.indexOf(u8, url, "://")) |i| i + 3 else 0;
+    // a key as the user name, with no password (`https://ghp_…@host/`)
+    const auth = url[host_at .. std.mem.indexOfAnyPos(u8, url, host_at, "/?# \t") orelse url.len];
+    if (std.mem.lastIndexOfScalar(u8, auth, '@')) |sign| {
+        const user = auth[0 .. std.mem.indexOfScalar(u8, auth[0..sign], ':') orelse sign];
+        if (hermes.valueLooksSecret(user)) return "a key as its user name";
+    }
+    // the path: after the host, before the query
     const path_at = std.mem.indexOfScalarPos(u8, url, host_at, '/') orelse return null;
     const path_end = std.mem.indexOfAnyPos(u8, url, path_at, "?#") orelse url.len;
     var it = std.mem.splitScalar(u8, url[path_at..path_end], '/');

@@ -141,19 +141,25 @@ and keeps its line numbers.
 |---|---|
 | `config.ini` | every `header =`; a `key`, `token`, `app_secret`, `verify_token` or `password` whose value is not a stored secret's name; `[model] hide`; `[whatsapp] phone_number_id`, `owner` and `members`; `[mail] owner`; `[butler] escalate`; the paths of programs and files on this computer (`[browser] path`, `[media] ytdlp`, `ffmpeg`, `gallerydl` and `cookies`, `[documents] pdftotext`, `[butler] homemcp`, `carcloud` and `calmcp`, `[mail] mailmcp`, `[voice] player`); a value with a password in an address, or an address with what looks like a key; a `[worker NAME]` whose command holds what looks like a key, and a `[provider NAME]` whose url does, whole |
 | `mcp.ini` | every `header =`; an `env =` whose name says secret (TOKEN, KEY, SECRET, PASSWORD, AUTH) or whose value looks like a key; a `token`, `client_secret` or `secret` that names no stored secret; a server whose `command` or `url` holds what looks like a key, whole |
-| `triggers.ini` | a trigger whose address has a password or what looks like a key in it (a private feed's `?token=…`), whole |
+| `triggers.ini` | a trigger whose address has a password or what looks like a key in it (a private feed's `?token=…`), whole; `escalate =` (members' names) |
 | `persona.md` | `address:` (how you are addressed) |
 
 What looks like a key: a known prefix (`sk-`, `ghp_`, …), or 24 or more
-letters and digits in one word, as `harness mcp add` judges it. So a
-long id in an address (a channel's, say) is left out too; the export
-names the line, and you add it again where you import.
+letters and digits in one word, as `harness mcp add` judges it; in an
+address also a key as its user name (`https://ghp_…@host/`). So a long
+id in an address (a channel's, say) is left out too; the export names
+the line, and you add it again where you import.
 
-A comment that reads as such a secret line (`; token = 123:ABC…`) is left
-out too. Other comments stay as you wrote them, and so do the other
-files, whole: `rules`, definitions, skills, workflows, instructions and
-tools can name people, places and paths. A file that holds the value of
-a stored secret anywhere is left out whole and named. The secrets looked
+Every line of every file is looked at so, comments too. In the three
+files above such a line is taken out (`# old key: sk-…` as well as
+`; token = 123:ABC…`); any other file with such a line (`rules`,
+definitions, skills, workflows, instructions, tools, `connectors.ini`)
+is left out whole and named with its line, since a file harness doesn't
+read line by line is not cut into. A word whose parts are letters alone
+or digits alone (`claude-sonnet-4-5-20250929`) is no key. A tool with a
+file left out is left out whole. Files can still name people, places
+and paths. A file that holds the value of a stored secret anywhere is
+left out whole and named. The secrets looked
 for are those your settings name (a provider's key, the bot's token, an
 MCP server's, a folder's, a login's): harness can't list a key store. A
 secret under 8 characters can't be told from ordinary text, and is not
@@ -197,24 +203,39 @@ that gives it its place for secrets. Then `harness setup import FILE`:
    without asking and your denies it drops, the MCP servers with their
    addresses or commands and the stored secrets they get, the triggers
    and goals that start runs by themselves, each definition's tools,
-   where commands run, the stored secrets folders give to commands,
-   standing permissions, where your conversations, searches and
+   each tool's `run`, `check` and files, each skill's files, where
+   commands run, the stored secrets folders give to commands, your
+   folders' roles it drops or loosens, standing permissions and goals
+   line by line and whole, where your conversations, searches and
    messages are sent, the outside agents it lets in, what `harness
-   connect` would set up. A character that
+   connect` would set up, and the settings of yours it keeps. A character that
    could hide or move a line is shown as its code (`\u{001B}`). It ends
    with "Import only a setup you made or have read.";
 5. asks `Import? [y/N]`. With `--yes` it prints the same and goes on;
    with neither and no terminal it exits 2, nothing written.
 
+**What stays yours.** An import never takes these from a setup's
+`config.ini`; yours stay as they are, and the reading names each:
+the programs and files on this computer (the paths export leaves out,
+above), `[media] sandbox` and `cookies_from_browser`, and what you keep
+from models and where private conversations go (`[model] hide`,
+`hide_people`, `private_for`, `private_model`, and a `[route]` of
+before). Nor does it write into a skill or a tool that is there with
+other files (move it away first), or bring more tools than 20, yours
+counted.
+
 On a yes each new or changed file is written whole, readable by you
 alone. A file it replaces is kept first, every one before any is
-written, in `state/imports/setup-TIME/before/`, under the same path;
+written, in `state/imports/setup-TIME/before/` (`setup-TIME-2/` for a
+second import in the same second), under the same path;
 `report.md` beside it says how to undo the import, and the log gets one
 line (how many files, no value). Then it lists the
 stored secrets the setup expects that are not here yet, each as
 `harness secret add NAME`, the servers to sign in to (`harness mcp login
 NAME`), and says to run `harness doctor`. A file it can't write stops
-it there: it says which files were written and what stopped it (exit 1).
+it, and what it had written is taken back: the files it replaced from
+`before/`, the new ones removed (exit 1). What can't be taken back is
+named, with where your files as they were are.
 
 It refuses while harness holds the data folder (`harness stop` first),
 as `harness import hermes` and `undo` do. An export works while harness
@@ -231,10 +252,10 @@ does: a line of `standing.ini` or `goals.ini` that does not read, or a
 `tools/NAME/` that is no tool as the setup file has it (no `tool.ini`, a
 line of it that does not read, more or larger files than a tool holds),
 stops the import whole. A tool that comes in with a setup file was not
-checked on this machine and nobody was asked about it by the agent: you
-imported it. Its calls run as every such tool's do, in the sandbox
-without the network. The safety reading names each one, and shows
-`standing.ini` and `goals.ini` line by line.
+checked on this machine, so it is not offered until its check passed in
+the sandbox here: `harness tool check NAME` runs it (a save by the agent
+that passes its check does too). Its calls then run as every such
+tool's do, in the sandbox without the network.
 
 ## Build
 

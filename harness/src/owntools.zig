@@ -450,6 +450,86 @@ fn ofFiles(a: Allocator, name: []const u8, files: []File) !Read {
     return .{ .tool = tl };
 }
 
+/// Why a tool a setup file brought in is not offered (`{s}`: its name).
+pub const unchecked_why = "a setup file brought it in and its check has not run here (harness tool check {s} runs it)";
+
+/// Where the digests of a tool's unchecked files are kept:
+/// `state/tools/NAME/unchecked`, one to a line. A setup file's import
+/// (setupfile.zig) writes the digest of each tool it brings in; while the
+/// tool's files are one of those it is not offered. Its check passing in
+/// the sandbox (`harness tool check NAME`, or a save) takes it out.
+pub fn uncheckedPath(a: Allocator, s: Setup, name: []const u8) ![]const u8 {
+    return std.fs.path.join(a, &.{ s.state, name, "unchecked" });
+}
+
+fn uncheckedList(io: Io, a: Allocator, s: Setup, name: []const u8) []const []const u8 {
+    if (s.state.len == 0 or !validName(name)) return &.{};
+    const p = uncheckedPath(a, s, name) catch return &.{};
+    const text = Io.Dir.cwd().readFileAlloc(io, p, a, .limited(64 * 1024)) catch return &.{};
+    var out: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.tokenizeAny(u8, text, " \t\r\n");
+    while (it.next()) |d| out.append(a, d) catch return out.items;
+    return out.items;
+}
+
+/// Whether the tool `name` is one a setup file brought in that no check
+/// passed for here: its files as they are now are one of the unchecked
+/// sets (or can't be read to tell).
+pub fn unchecked(io: Io, a: Allocator, s: Setup, name: []const u8) bool {
+    const all = uncheckedList(io, a, s, name);
+    if (all.len == 0) return false;
+    const now = (installedDigest(io, a, s.dir, name) catch return true) orelse return true;
+    for (all) |d| if (std.mem.eql(u8, d, &now)) return true;
+    return false;
+}
+
+/// Adds `sha` (a digest of the tool's files) to `name`'s unchecked sets.
+pub fn markUnchecked(io: Io, a: Allocator, s: Setup, name: []const u8, sha: []const u8) !void {
+    const p = try uncheckedPath(a, s, name);
+    _ = try Io.Dir.cwd().createDirPathStatus(io, std.fs.path.dirname(p).?, private_dir);
+    const all = uncheckedList(io, a, s, name);
+    for (all) |d| if (std.mem.eql(u8, d, sha)) return;
+    var out: std.ArrayList(u8) = .empty;
+    for (all) |d| try out.print(a, "{s}\n", .{d});
+    try out.print(a, "{s}\n", .{sha});
+    try util.writeReplace(io, p, out.items);
+}
+
+/// Takes `sha` out of `name`'s unchecked sets: its check passed.
+pub fn clearUnchecked(io: Io, a: Allocator, s: Setup, name: []const u8, sha: []const u8) !void {
+    const all = uncheckedList(io, a, s, name);
+    if (all.len == 0) return;
+    var out: std.ArrayList(u8) = .empty;
+    for (all) |d| if (!std.mem.eql(u8, d, sha)) try out.print(a, "{s}\n", .{d});
+    const p = try uncheckedPath(a, s, name);
+    if (out.items.len == 0) return Io.Dir.cwd().deleteFile(io, p) catch |e| if (e != error.FileNotFound) return e;
+    try util.writeReplace(io, p, out.items);
+}
+
+/// What `harness tool check NAME` found.
+pub const Checked = struct { passed: bool, said: []const u8 };
+
+/// Runs the installed tool `name`'s check in its sandbox, as `tool_save`
+/// runs it before a save: in a scratch folder that holds its files and
+/// nothing else, without the network. Passed, those files are no longer
+/// unchecked, and the tool is offered.
+pub fn checkInstalled(tenv: tools.Env, a: Allocator, s: Setup, data: []const u8, owner_home: []const u8, name: []const u8) !Checked {
+    const io = tenv.io;
+    const tl = switch (try load(io, a, s.dir, name)) {
+        .why => |w| return .{ .passed = false, .said = try std.fmt.allocPrint(a, "tools/{s} does not read as a tool: {s}", .{ util.cut(name, 64), w }) },
+        .tool => |x| x,
+    };
+    if (try sandbox.unavailable(io, a)) |why| return .{ .passed = false, .said = try std.fmt.allocPrint(a, "No sandbox can run on this machine ({s}), and a tool's check runs only in one: tools/{s} stays not offered.", .{ why, name }) };
+    const sha = try digest(a, tl.files);
+    var env = tenv;
+    env.shell_seconds = tl.seconds;
+    const out = try runBoxed(env, a, .{ .runs = s.runs, .data = data, .owner_home = owner_home, .files = tl.files, .command = tl.check, .seconds = tl.seconds });
+    const tail = lastLines(out.text, 20, 1500);
+    if (out.is_error) return .{ .passed = false, .said = try std.fmt.allocPrint(a, "The check of {s} ({s}) did not pass: it is not offered. It said:\n{s}", .{ name, tl.check, tail }) };
+    try clearUnchecked(io, a, s, name, &sha);
+    return .{ .passed = true, .said = try std.fmt.allocPrint(a, "The check of {s} ({s}) passed in the sandbox: it is offered from the next run. Its last lines:\n{s}", .{ name, tl.check, tail }) };
+}
+
 /// Whether there is a folder for the tool `name` (one that reads or not).
 pub fn installed(io: Io, a: Allocator, dir: []const u8, name: []const u8) !bool {
     if (!validName(name)) return false;
@@ -506,7 +586,8 @@ pub const Listed = struct {
 };
 
 /// Every tool's folder, in the order of the names.
-pub fn list(io: Io, a: Allocator, dir: []const u8) ![]const Listed {
+pub fn list(io: Io, a: Allocator, s: Setup) ![]const Listed {
+    const dir = s.dir;
     const all = try toolNames(io, a, dir);
     const out = try a.alloc(Listed, all.len);
     for (all, out, 0..) |n, *o, i| {
@@ -520,6 +601,7 @@ pub fn list(io: Io, a: Allocator, dir: []const u8) ![]const Listed {
         };
         // past the most there can be (a folder put there by hand)
         if (i >= max_tools and o.why.len == 0) o.why = try std.fmt.allocPrint(a, "it is past the {d} tools there can be: not offered", .{max_tools});
+        if (o.why.len == 0 and unchecked(io, a, s, n)) o.why = try std.fmt.allocPrint(a, unchecked_why, .{n});
     }
     return out;
 }
@@ -551,7 +633,8 @@ fn schemaOf(a: Allocator, tl: Tool) ![]const u8 {
 /// `tool.ini` that doesn't read) is not offered: the folder is looked at
 /// as `load` reads it, without reading the files' bytes. A folder that
 /// can't be listed offers none.
-pub fn offered(io: Io, a: Allocator, dir: []const u8) []const Offered {
+pub fn offered(io: Io, a: Allocator, s: Setup) []const Offered {
+    const dir = s.dir;
     if (dir.len == 0) return &.{};
     const all = toolNames(io, a, dir) catch return &.{};
     var out: std.ArrayList(Offered) = .empty;
@@ -570,6 +653,8 @@ pub fn offered(io: Io, a: Allocator, dir: []const u8) []const Offered {
             .tool => |x| x,
         };
         if ((filesWhy(a, text.len, rest.items) catch continue) != null) continue;
+        // brought in by a setup file, and never checked here
+        if (unchecked(io, a, s, n)) continue;
         out.append(a, .{ .name = n, .def = .{
             .name = modelName(a, n) catch continue,
             .description = std.fmt.allocPrint(a, "{s} (A tool you wrote. It gets these params as JSON on its standard input, sees only its own files, and answers with what it prints.)", .{tl.description}) catch continue,
@@ -752,6 +837,8 @@ pub fn install(io: Io, a: Allocator, s: Setup, tl: Tool, sha: []const u8) !Insta
         return .{ .why = try std.fmt.allocPrint(a, "it could not be put in place ({s}): nothing is installed", .{@errorName(e)}) };
     };
     if (kept.len > 0) pruneVersions(io, a, s.state, tl.name);
+    // these files' check passed: they are no setup file's unchecked ones
+    clearUnchecked(io, a, s, tl.name, sha) catch {};
     return done;
 }
 
@@ -837,6 +924,7 @@ pub fn showText(io: Io, a: Allocator, s: Setup, name: []const u8) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.print(a, "{s} (the model calls it " ++ model_prefix ++ "{s}; a definition's tools name it own/{s})\ntool.ini:\n{s}", .{ name, name, name, tl.ini() });
     try out.appendSlice(a, try filesText(a, tl));
+    if (unchecked(io, a, s, name)) try out.print(a, "\nNot offered: " ++ unchecked_why ++ ".", .{name});
     const kept = try versions(io, a, s.state, name);
     if (kept.len > 0) try out.print(a, "\n{d} earlier version{s} in state/tools/{s}/versions/.", .{ kept.len, if (kept.len == 1) "" else "s", name });
     return out.items;
@@ -852,8 +940,8 @@ pub fn filesText(a: Allocator, tl: Tool) ![]const u8 {
 }
 
 /// The list as `/owntools` and `harness tool list` give it.
-pub fn listText(io: Io, a: Allocator, dir: []const u8) ![]const u8 {
-    const all = try list(io, a, dir);
+pub fn listText(io: Io, a: Allocator, s: Setup) ![]const u8 {
+    const all = try list(io, a, s);
     if (all.len == 0) return "No tools yet. The agent saves one with tool_save: harness runs its check in a sandbox first, then asks you.";
     var out: std.ArrayList(u8) = .empty;
     for (all) |l| {
@@ -1207,7 +1295,7 @@ test "a_tool_is_installed_only_as_the_files_that_were_checked_and_a_replaced_one
     const other = try digest(a, &.{.{ .path = "main.txt", .text = "two\n" }});
     const no = try install(t.io, a, f.setup, v1, &other);
     try t.expectEqualStrings("what was written is not what was checked: nothing is installed", no.why.?);
-    try t.expectEqual(0, (try list(t.io, a, f.setup.dir)).len);
+    try t.expectEqual(0, (try list(t.io, a, f.setup)).len);
     {
         var d = try Io.Dir.cwd().openDir(t.io, f.setup.dir, .{ .iterate = true });
         defer d.close(t.io);
@@ -1227,11 +1315,11 @@ test "a_tool_is_installed_only_as_the_files_that_were_checked_and_a_replaced_one
     try t.expectEqual(3, loaded.files.len);
     try t.expectEqualStrings("echo hello", loaded.run);
     // offered to the model by its name, with what tool.ini says
-    const offer = offered(t.io, a, f.setup.dir);
+    const offer = offered(t.io, a, f.setup);
     try t.expectEqual(1, offer.len);
     try t.expectEqualStrings("own__hello", offer[0].def.name);
     try expectHas(offer[0].def.description, "Says hello. (A tool you wrote.");
-    try expectHas(try listText(t.io, a, f.setup.dir), "hello: Says hello. (2 files, ");
+    try expectHas(try listText(t.io, a, f.setup), "hello: Says hello. (2 files, ");
     // a second save replaces it: the first is kept, with its digest
     const v2 = (try fromInput(a, try inputOf(a, "hello", ",\"files\":{\"main.txt\":\"two\\n\"}"))).tool;
     const sha2 = try digest(a, v2.files);
@@ -1257,7 +1345,7 @@ test "a_tool_is_installed_only_as_the_files_that_were_checked_and_a_replaced_one
     try t.expectEqualStrings("No such tool.", (try remove(t.io, a, f.setup, "hello")).?);
     try t.expectEqualStrings("No such tool.", (try remove(t.io, a, f.setup, "../hello")).?);
     try t.expectEqualStrings("No such tool. /owntools lists them.", try showText(t.io, a, f.setup, "hello"));
-    try expectHas(try listText(t.io, a, f.setup.dir), "No tools yet.");
+    try expectHas(try listText(t.io, a, f.setup), "No tools yet.");
 }
 
 test "no_more_than_20_tools_are_installed_and_only_ten_versions_of_one_are_kept" {
@@ -1274,7 +1362,7 @@ test "no_more_than_20_tools_are_installed_and_only_ten_versions_of_one_are_kept"
     const more = (try fromInput(a, try inputOf(a, "one-more", ""))).tool;
     try t.expectEqualStrings("there are 20 tools already, the most there can be: /owntool rm NAME removes one", (try install(t.io, a, f.setup, more, &(try digest(a, more.files)))).why.?);
     try t.expectError(error.FileNotFound, f.tmp.dir.access(t.io, "data/tools/one-more", .{}));
-    try t.expectEqual(max_tools, offered(t.io, a, f.setup.dir).len);
+    try t.expectEqual(max_tools, offered(t.io, a, f.setup).len);
     // one that is there may still be replaced, and keeps its last 10
     for (0..keep_versions + 2) |i| {
         const tl = (try fromInput(a, try inputOf(a, "t05", try std.fmt.allocPrint(a, ",\"files\":{{\"n.txt\":\"{d}\"}}", .{i})))).tool;
@@ -1326,6 +1414,51 @@ test "a_tool_is_not_removed_while_another_harness_process_changes_the_tools" {
     try t.expectEqual(null, try remove(t.io, a, f.setup, "hello"));
 }
 
+test "a_tool_a_setup_file_brought_in_is_offered_only_once_its_check_passed_here" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    // as an import writes it: the files, and their digest as unchecked
+    const tl = (try fromInput(a, try inputOf(a, "hello", ",\"files\":{\"main.txt\":\"one\\n\"}"))).tool;
+    const sha = try digest(a, tl.files);
+    try markUnchecked(t.io, a, f.setup, "hello", &sha);
+    try writeFiles(t.io, a, try std.fs.path.join(a, &.{ f.setup.dir, "hello" }), tl.files);
+    try t.expect(unchecked(t.io, a, f.setup, "hello"));
+    try t.expectEqual(0, offered(t.io, a, f.setup).len);
+    try expectHas(try listText(t.io, a, f.setup), "hello: not offered: a setup file brought it in and its check has not run here (harness tool check hello runs it)\n");
+    try expectHas(try showText(t.io, a, f.setup, "hello"), "Not offered: a setup file brought it in");
+    // a check that fails leaves it so
+    {
+        const bad = (try fromInput(a, "{\"name\":\"bad\",\"description\":\"Fails.\",\"run\":\"echo run\",\"check\":\"exit 3\"}")).tool;
+        const bad_sha = try digest(a, bad.files);
+        try markUnchecked(t.io, a, f.setup, "bad", &bad_sha);
+        try writeFiles(t.io, a, try std.fs.path.join(a, &.{ f.setup.dir, "bad" }), bad.files);
+        const failed = try checkInstalled(f.tenv(), a, f.setup, f.data, "", "bad");
+        try t.expect(!failed.passed);
+        try t.expect(unchecked(t.io, a, f.setup, "bad"));
+    }
+    // a save whose check passed takes its files out of the unchecked ones
+    try t.expectEqual(null, (try install(t.io, a, f.setup, tl, &sha)).why);
+    try t.expect(!unchecked(t.io, a, f.setup, "hello"));
+    try t.expectEqual(1, offered(t.io, a, f.setup).len);
+    try t.expectError(error.FileNotFound, f.tmp.dir.access(t.io, "data/state/tools/hello/unchecked", .{}));
+    // brought in again, it waits for `harness tool check`, which runs it in the sandbox
+    try markUnchecked(t.io, a, f.setup, "hello", &sha);
+    try t.expectEqual(0, offered(t.io, a, f.setup).len);
+    if (try sandbox.unavailable(t.io, a)) |_| {
+        const none = try checkInstalled(f.tenv(), a, f.setup, f.data, "", "hello");
+        try t.expect(!none.passed);
+        try expectHas(none.said, "No sandbox can run on this machine");
+        try t.expect(unchecked(t.io, a, f.setup, "hello"));
+        return;
+    }
+    const got = try checkInstalled(f.tenv(), a, f.setup, f.data, "", "hello");
+    try expectHas(got.said, "passed in the sandbox");
+    try t.expect(got.passed and !unchecked(t.io, a, f.setup, "hello"));
+    try t.expectEqual(1, offered(t.io, a, f.setup).len);
+}
+
 test "a_tools_folder_changed_by_hand_past_a_limit_or_with_a_link_is_not_run" {
     var f: Fix = undefined;
     try f.init();
@@ -1341,7 +1474,7 @@ test "a_tools_folder_changed_by_hand_past_a_limit_or_with_a_link_is_not_run" {
     // a name a tool's files never have
     try f.tmp.dir.writeFile(t.io, .{ .sub_path = "data/tools/hello/.env", .data = "x" });
     try t.expectEqualStrings(".env: no part of a path starts with \".\"", (try load(t.io, a, f.setup.dir, "hello")).why);
-    try expectHas(try listText(t.io, a, f.setup.dir), "hello: not offered: .env: no part of a path starts with \".\"\n");
+    try expectHas(try listText(t.io, a, f.setup), "hello: not offered: .env: no part of a path starts with \".\"\n");
     try f.tmp.dir.deleteFile(t.io, "data/tools/hello/.env");
     // a file over 256 KB
     const big = try a.alloc(u8, max_file + 1);
@@ -1352,7 +1485,7 @@ test "a_tools_folder_changed_by_hand_past_a_limit_or_with_a_link_is_not_run" {
     // tool.ini with a line that doesn't read, or gone
     try f.tmp.dir.writeFile(t.io, .{ .sub_path = "data/tools/hello/tool.ini", .data = "description = d\nrun = echo\ncheck = echo\nnetwork = on\n" });
     try expectHas((try load(t.io, a, f.setup.dir, "hello")).why, "tool.ini line 4 has a key harness doesn't know: network");
-    try t.expectEqual(0, offered(t.io, a, f.setup.dir).len);
+    try t.expectEqual(0, offered(t.io, a, f.setup).len);
     try f.tmp.dir.deleteFile(t.io, "data/tools/hello/tool.ini");
     try t.expectEqualStrings("it has no tool.ini", (try load(t.io, a, f.setup.dir, "hello")).why);
     try expectHas(try showText(t.io, a, f.setup, "hello"), "tools/hello does not read as a tool: it has no tool.ini. It is not offered.");
@@ -1365,7 +1498,7 @@ test "a_tools_folder_changed_by_hand_past_a_limit_or_with_a_link_is_not_run" {
         try t.expectEqual(null, try installedDigest(t.io, a, f.setup.dir, "hello"));
         try f.tmp.dir.symLink(t.io, "../workspace", "data/tools/linked", .{});
         try t.expectEqualStrings("its folder is a link or a file: a tool is a folder of its own", (try load(t.io, a, f.setup.dir, "linked")).why);
-        try t.expectEqual(0, offered(t.io, a, f.setup.dir).len);
+        try t.expectEqual(0, offered(t.io, a, f.setup).len);
     }
 }
 
