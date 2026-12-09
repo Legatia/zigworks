@@ -2856,7 +2856,11 @@ test "a_setup_import_writes_nothing_where_state_is_a_link_and_a_folder_leading_o
     try t.expect(within("/d/home", "/d/home") and within("/d/home", "/d/home/tasks"));
     try t.expect(!within("/d/home", "/d/home2/tasks") and !within("/d/home", "/d") and !within("/d/home", "/elsewhere/tasks"));
     // a data folder reached through a link is still itself
-    try f.tmp.dir.deleteFile(t.io, "b/state");
+    // a link to a folder is a folder's entry on Windows
+    f.tmp.dir.deleteFile(t.io, "b/state") catch |e| switch (e) {
+        error.IsDir => try f.tmp.dir.deleteDir(t.io, "b/state"),
+        else => return e,
+    };
     f.tmp.dir.symLink(t.io, "b", "via", .{ .is_directory = true }) catch return error.SkipZigTest;
     try t.expectEqual(null, try linkProblem(t.io, f.al(), f.home("via"), "tasks/weekly.md"));
     try t.expectEqual(null, try linkProblem(t.io, f.al(), f.home("via"), "state/imports/x"));
