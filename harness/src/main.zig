@@ -8,6 +8,7 @@ const core_mod = @import("core.zig");
 const store_mod = @import("store.zig");
 const telegram = @import("telegram.zig");
 const whatsapp = @import("whatsapp.zig");
+const imessage = @import("imessage.zig");
 const log_mod = @import("log.zig");
 const util = @import("util.zig");
 const agent = @import("agent.zig");
@@ -1561,13 +1562,16 @@ fn runCmd(app: *App) !Exit {
     // the owner's editors (`harness acp`), through the door; ended before the core
     var acp_hub: acpserve.Hub = .{ .gpa = app.gpa, .io = app.io, .version = build_options.version };
     var acp_door: ?*acpserve.Door = null;
-    // WhatsApp too; its webhook stops first (it talks to the core)
+    // WhatsApp and iMessage too; they stop first (they talk to the core)
     const wa = whatsappBridge(app, c);
+    const im = imessageBridge(app, c);
     defer {
         if (acp_door) |d| d.stop();
         if (wa) |w| w.stopHook();
+        if (im.bridge) |i| i.stop();
         c.close();
         if (wa) |w| w.deinit();
+        if (im.bridge) |i| i.deinit();
         if (tc_made) tc.deinit();
         acp_hub.deinit();
     }
@@ -1578,7 +1582,7 @@ fn runCmd(app: *App) !Exit {
         break :blk null;
     };
     // no Telegram: the desk is the only way in
-    const token = (if (c.cfg.chat.telegram) c.secrets.telegram else null) orelse return runAlone(app, c, wa);
+    const token = (if (c.cfg.chat.telegram) c.secrets.telegram else null) orelse return runAlone(app, c, wa, im);
     tc.init(app.gpa, app.io, c, c.cfg.chat.api, token) catch {
         complain("the Telegram api url in config.ini is not valid", .{});
         return .failed;
@@ -1586,6 +1590,7 @@ fn runCmd(app: *App) !Exit {
     tc_made = true;
     c.attach(tc.channel());
     whatsappListen(c, wa);
+    imessageListen(c, im);
     // the bot's name (a command may end in @ and it) and whether topics are on
     {
         var me_arena: std.heap.ArenaAllocator = .init(app.gpa);
@@ -1660,6 +1665,54 @@ fn whatsappListen(c: *Core, wa: ?*whatsapp.Bridge) void {
     };
 }
 
+/// `harness run`'s iMessage side, beside Telegram, WhatsApp or the desk:
+/// when `[imessage] on` (macOS only: elsewhere config.ini refuses it) and
+/// Messages' database reads; null otherwise, said why, also in main once
+/// the channel is attached. Set as the core's `imessage` before it
+/// attaches its channel. The programs are /usr/bin's;
+/// HARNESS_IMESSAGE_SQLITE and HARNESS_IMESSAGE_OSASCRIPT name stand-ins
+/// (scripts/smoke.sh), said at start when set.
+const IMessageSide = struct {
+    bridge: ?*imessage.Bridge = null,
+    /// Why it is off though [imessage] is on: said in main once attached.
+    off: ?[]const u8 = null,
+};
+
+fn imessageBridge(app: *App, c: *Core) IMessageSide {
+    if (!c.cfg.imessage.on) return .{};
+    const sqlite = app.env.get("HARNESS_IMESSAGE_SQLITE") orelse imessage.default_sqlite;
+    const osascript = app.env.get("HARNESS_IMESSAGE_OSASCRIPT") orelse imessage.default_osascript;
+    if (!std.mem.eql(u8, sqlite, imessage.default_sqlite) or !std.mem.eql(u8, osascript, imessage.default_osascript))
+        complain("imessage: stand-ins from HARNESS_IMESSAGE_SQLITE or HARNESS_IMESSAGE_OSASCRIPT: {s}, {s}", .{ sqlite, osascript });
+    const b = imessage.Bridge.init(app.gpa, app.io, c, .{
+        .sqlite = sqlite,
+        .osascript = osascript,
+        .home = app.env.get("HOME") orelse "",
+    }) catch |e| {
+        const why: []const u8 = switch (e) {
+            error.MayNotReadMessages => "harness can't read Messages' database: give Full Disk Access to the program that runs harness (System Settings, Privacy & Security, Full Disk Access), then restart harness",
+            error.HandleIsThisMac => "a handle in [imessage] owner or members is this Mac's own Messages account: sign Messages in with an Apple ID of harness's own (docs/imessage.md)",
+            error.NotMessagesDatabase => "[imessage] db is not Messages' database",
+            else => @errorName(e),
+        };
+        complain("imessage: {s}; iMessage is off", .{why});
+        return .{ .off = std.fmt.allocPrint(app.arena, "iMessage is off: {s}.", .{why}) catch "iMessage is off." };
+    };
+    c.imessage = b.beside();
+    return .{ .bridge = b };
+}
+
+/// iMessage's reading and sending, once the core's channel is attached;
+/// or why it is off, said in main.
+fn imessageListen(c: *Core, im: IMessageSide) void {
+    if (im.off) |why| c.say(why);
+    const b = im.bridge orelse return;
+    b.listen() catch |e| {
+        complain("imessage: can't start reading ({s})", .{@errorName(e)});
+        c.say("iMessage can't start reading Messages' database: nothing comes in from iMessage until harness restarts.");
+    };
+}
+
 /// What `harness run` says with no Telegram: why the desk is the only way
 /// in (`start`), or, with no desk server either, the one line it fails
 /// with (`fail`).
@@ -1682,7 +1735,7 @@ fn deskAlone(a: std.mem.Allocator, telegram_on: bool, token_name: []const u8, ap
 
 /// `harness run` with the desk as the only way in: the worker, the
 /// scheduler and the desk's server, no Telegram poller; until stopped.
-fn runAlone(app: *App, c: *Core, wa: ?*whatsapp.Bridge) !Exit {
+fn runAlone(app: *App, c: *Core, wa: ?*whatsapp.Bridge, im: IMessageSide) !Exit {
     const said = try deskAlone(app.arena, c.cfg.chat.telegram, c.cfg.chat.token, c.cfg.apps.on, c.app_server != null);
     if (said.fail) |line| {
         complain("{s}", .{line});
@@ -1691,6 +1744,7 @@ fn runAlone(app: *App, c: *Core, wa: ?*whatsapp.Bridge) !Exit {
     complain("{s}", .{said.start});
     c.attachAlone();
     whatsappListen(c, wa);
+    imessageListen(c, im);
     // once on the desk too, with what start found (said on stderr, which
     // nobody reads when the desk app or a login started harness)
     c.say(said.start);
@@ -3474,6 +3528,7 @@ fn doctorEnv(app: *App) doctor.Env {
         .exe_dir = std.process.executableDirPathAlloc(app.io, app.arena) catch "",
         .now_s = util.nowSeconds(app.io),
         .env_keys = .{ .anthropic = app.envKey("anthropic"), .openai = app.envKey("openai") },
+        .imessage_sqlite = app.env.get("HARNESS_IMESSAGE_SQLITE") orelse imessage.default_sqlite,
     };
 }
 
@@ -4555,6 +4610,7 @@ test {
     _ = @import("brief.zig");
     _ = @import("telegram.zig");
     _ = @import("whatsapp.zig");
+    _ = @import("imessage.zig");
     _ = @import("markdown.zig");
     _ = @import("core.zig");
     _ = @import("progress.zig");

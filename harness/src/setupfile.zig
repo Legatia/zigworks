@@ -282,6 +282,8 @@ const personal = [_][3][]const u8{
     .{ "whatsapp", "phone_number_id", "your WhatsApp number's id" },
     .{ "whatsapp", "owner", "phone numbers" },
     .{ "whatsapp", "members", "phone numbers" },
+    .{ "imessage", "owner", "phone numbers and addresses" },
+    .{ "imessage", "members", "phone numbers and addresses" },
     .{ "mail", "owner", "mail addresses" },
     .{ "butler", "escalate", "people's names" },
 };
@@ -290,7 +292,7 @@ const personal = [_][3][]const u8{
 const machine = [_][2][]const u8{
     .{ "browser", "path" },  .{ "media", "ytdlp" },         .{ "media", "ffmpeg" },   .{ "media", "gallerydl" },
     .{ "media", "cookies" }, .{ "documents", "pdftotext" }, .{ "butler", "homemcp" }, .{ "butler", "carcloud" },
-    .{ "butler", "calmcp" }, .{ "mail", "mailmcp" },        .{ "voice", "player" },
+    .{ "butler", "calmcp" }, .{ "mail", "mailmcp" },        .{ "voice", "player" },  .{ "imessage", "db" },
 };
 
 /// config.ini's settings an import never takes from a setup file: those

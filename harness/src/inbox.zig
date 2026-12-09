@@ -32,8 +32,9 @@ pub const Status = enum { open, answered, expired, void, withdrawn, done };
 pub const TextKind = enum { none, answer, draft, reason };
 /// `fallback`: an urgent routine's question nobody was on, answered by
 /// harness with its yes (its safe call). `whatsapp`: a button of one of
-/// the owner's WhatsApp numbers.
-pub const Via = enum { telegram, terminal, bar, harness, fallback, acp, whatsapp };
+/// the owner's WhatsApp numbers. `imessage`: a choice's number sent from
+/// one of the owner's iMessage handles.
+pub const Via = enum { telegram, terminal, bar, harness, fallback, acp, whatsapp, imessage };
 
 pub const Choice = struct { key: []const u8, label: []const u8 };
 

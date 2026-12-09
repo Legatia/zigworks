@@ -1308,6 +1308,99 @@ cp "$AH/config.ini" "$T/aconfig.before"
 check "a value that doesn't read is refused: non-zero, one line on stderr, the file untouched" '! HARNESS_HOME="$AH" "$H" config set chat.utc_offset 5 >/dev/null 2>"$T/acfg.err" && [ "$(wc -l <"$T/acfg.err" | tr -d " ")" = 1 ] && grep -qF "Not changed: config.ini line" "$T/acfg.err" && cmp -s "$T/aconfig.before" "$AH/config.ini"'
 check "a provider of one's own goes in with its api and url in one call" 'HARNESS_HOME="$AH" "$H" config set provider other.api openai "provider other.url" "$URL/v1" model.provider other >/dev/null && HARNESS_HOME="$AH" "$H" config get provider other.url | grep -qxF "$URL/v1" && HARNESS_HOME="$AH" "$H" config get model.provider | grep -qxF other'
 
+# iMessage (macOS only): the real binary against a stand-in of Messages'
+# database (made with sqlite3, the subset of its schema harness reads) and
+# a stand-in osascript that writes down what it was given; never the real
+# database, Messages or osascript
+if [ "$(uname -s)" = Darwin ] && [ -x /usr/bin/sqlite3 ]; then
+	IH="$T/imsg"
+	IS="$T/imsg-secrets"
+	IDB="$T/imsg-chat.db"
+	IOUT="$T/imsg-out"
+	ILOG="$IH/log/actions.jsonl"
+	HARNESS_HOME="$IH" HARNESS_STORE="$IS" "$H" init >/dev/null 2>&1
+	IPORT=$(sed -n 's/^port = \([0-9]*\).*/\1/p' "$IH/config.ini")
+	cat >"$IH/config.ini" <<EOF
+[model]
+url = $URL
+[search]
+url = $URL
+[chat]
+api = $URL
+utc_offset = +00:00
+[apps]
+port = $IPORT
+[imessage]
+on = yes
+owner = +15550100101
+poll = 1s
+db = $IDB
+EOF
+	chmod 600 "$IH/config.ini"
+	printf '[default]\nenv = host\n' >"$IH/environments.ini"
+	printf 'og-smoke-key-123\n' | HARNESS_HOME="$IH" HARNESS_STORE="$IS" "$H" secret add omnigate --stdin 2>/dev/null
+	/usr/bin/sqlite3 "$IDB" "CREATE TABLE handle (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, service TEXT NOT NULL); CREATE TABLE message (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, guid TEXT, text TEXT, attributedBody BLOB, handle_id INTEGER DEFAULT 0, service TEXT, date INTEGER DEFAULT 0, is_from_me INTEGER DEFAULT 0, item_type INTEGER DEFAULT 0, associated_message_type INTEGER DEFAULT 0, destination_caller_id TEXT, account TEXT); CREATE TABLE chat (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, chat_identifier TEXT, style INTEGER); CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER); CREATE TABLE attachment (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, filename TEXT, mime_type TEXT); CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);"
+	cat >"$T/osascript" <<'EOF'
+#!/bin/sh
+# osascript -e SCRIPT -- HANDLE TEXT
+[ "$1" = "-e" ] && [ "$3" = "--" ] || exit 2
+d="$(dirname "$0")/imsg-out"
+mkdir -p "$d"
+n=$(ls "$d" | grep -c '\.to$')
+printf '%s' "$5" >"$d/$n.text"
+printf '%s' "$4" >"$d/$n.to"
+EOF
+	chmod 755 "$T/osascript"
+	im_n=0
+	# imsg HANDLE TEXT [SERVICE] [STYLE] [SECONDS_FROM_NOW]: a message in the stand-in database
+	imsg() {
+		im_n=$((im_n + 1))
+		isvc=${3:-iMessage}
+		istyle=${4:-45}
+		idate=$((($(date +%s) + ${5:-0} - 978307200) * 1000000000))
+		ichat=$1
+		[ "$istyle" = 45 ] || ichat=group-1
+		/usr/bin/sqlite3 -cmd ".timeout 5000" "$IDB" "INSERT INTO handle(id, service) SELECT '$1', '$isvc' WHERE NOT EXISTS (SELECT 1 FROM handle WHERE id = '$1' AND service = '$isvc'); INSERT INTO chat(chat_identifier, style) SELECT '$ichat', $istyle WHERE NOT EXISTS (SELECT 1 FROM chat WHERE chat_identifier = '$ichat'); INSERT INTO message(guid, text, handle_id, service, date, destination_caller_id, account) VALUES ('g$im_n', '$2', (SELECT ROWID FROM handle WHERE id = '$1' AND service = '$isvc'), '$isvc', $idate, 'harness@example.com', 'E:harness@example.com'); INSERT INTO chat_message_join VALUES ((SELECT ROWID FROM chat WHERE chat_identifier = '$ichat'), (SELECT MAX(ROWID) FROM message));"
+	}
+	# imsg_sent TEXT [SECONDS]: until a message holding TEXT went out through the stand-in
+	imsg_sent() {
+		i=0
+		while [ $i -lt $((${2:-10} * 10)) ]; do
+			cat "$IOUT"/*.text 2>/dev/null | grep -qF -- "$1" && return 0
+			sleep 0.1
+			i=$((i + 1))
+		done
+		return 1
+	}
+	imsg_out() { ls "$IOUT" 2>/dev/null | grep -c '\.to$'; }
+	imsg +15550100101 'from before the start' iMessage 45 -60
+	HARNESS_HOME="$IH" HARNESS_STORE="$IS" HARNESS_IMESSAGE_SQLITE=/usr/bin/sqlite3 HARNESS_IMESSAGE_OSASCRIPT="$T/osascript" "$H" run >"$T/irun.out" 2>&1 &
+	RPID=$!
+	wait_for "$T/irun.out" "running on" 15
+	check "run with [imessage] on names its stand-ins and reads Messages' database" 'grep -qF "imessage: stand-ins from HARNESS_IMESSAGE_SQLITE" "$T/irun.out" && wait_for "$ILOG" "\"event\":\"imessage reading\"" 5'
+	reply "$(text_reply 'Hello over iMessage.')"
+	imsg +15550100101 'hello harness'
+	check "the owner's iMessage gets a reply through Messages, and what came before the start none" 'imsg_sent "Hello over iMessage." 15 && [ "$(cat "$IOUT/0.to")" = "+15550100101" ] && grep -qF "hello harness" "$(req)" && ! grep -qF "from before the start" "$(req)"'
+	ireq=$(ls "$S/requests" | wc -l)
+	iout=$(imsg_out)
+	imsg +15550100101 'an SMS from the owner' SMS
+	imsg +15550100199 'a stranger writes'
+	imsg +15550100101 'in a group' iMessage 43
+	imsg +15550100101 'two hours old' iMessage 45 -7200
+	check "an SMS from the owner's number, a stranger, a group and an old message get no reply" 'wait_for "$ILOG" "\"why\":\"not sent within the last hour\"" 10 && grep -qF "\"why\":\"not iMessage\"" "$ILOG" && grep -qF "\"why\":\"not an allowed handle\"" "$ILOG" && grep -qF "\"why\":\"a group chat\"" "$ILOG" && sleep 1 && [ "$(ls "$S/requests" | wc -l)" = "$ireq" ] && [ "$(imsg_out)" = "$iout" ] && ! grep -qF "a stranger writes" "$ILOG"'
+	reply "$(tool_reply tu_i1 'echo imsg-smoke')"
+	reply "$(text_reply 'Ran it over iMessage.')"
+	imsg +15550100101 'run it'
+	check "a question comes with its choices numbered and a code" 'imsg_sent "Reply with a number (code " 15 && imsg_sent "1 Allow once" && imsg_sent "echo imsg-smoke"'
+	imsg +15550100101 '2'
+	check "a question answered by 2: harness says which, and the run goes on" 'imsg_sent "Ran it over iMessage." 15 && imsg_sent "Answering " && grep -qF "\"via\":\"imessage\"" "$ILOG"'
+	HARNESS_HOME="$IH" "$H" stop >/dev/null 2>&1
+	wait "$RPID" 2>/dev/null
+	RPID=""
+else
+	echo "# iMessage checks skipped: not macOS"
+fi
+
 # Coming from Hermes: harness import hermes against a Hermes home of its
 # own (a fake key in .env and in a memory entry), then harness skill
 # against harness-fake's stand-in for GitHub's codeload
@@ -1369,6 +1462,7 @@ if [ $fail = 0 ]; then echo "smoke: all ok"; else
 	[ -f "$T/erun.out" ] && { echo "--- the errands' run output"; cat "$T/erun.out"; }
 	[ -f "$T/drun.out" ] && { echo "--- the desk's run output"; cat "$T/drun.out"; cat "$T/desk.out" 2>/dev/null; }
 	[ -f "$T/frun.out" ] && { echo "--- the fit files' run output"; cat "$T/frun.out"; cat "$T/fit1.out" "$T/fit2.out" 2>/dev/null; }
+	[ -f "$T/irun.out" ] && { echo "--- iMessage's run output"; cat "$T/irun.out"; }
 	[ -f "$T/arun.out" ] && { echo "--- the desk alone's run output"; cat "$T/arun.out"; cat "$T/ahist.out" 2>/dev/null; cat "$T/arun2.out" 2>/dev/null; }
 	for x in bcheck1 bcheck2 bcheck3 bcheck4; do [ -f "$T/$x.out" ] && { echo "--- $x"; cat "$T/$x.out"; }; done
 	for x in imp-dry imp-2 imp imp-mem skill skills; do [ -f "$T/$x.out" ] && { echo "--- $x"; cat "$T/$x.out"; }; done

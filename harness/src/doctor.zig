@@ -22,6 +22,7 @@ const environments = @import("environments.zig");
 const sandbox = @import("sandbox.zig");
 const audit = @import("audit.zig");
 const util = @import("util.zig");
+const imessage = @import("imessage.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -41,6 +42,9 @@ pub const Env = struct {
     /// Providers' keys from the environment (ANTHROPIC_API_KEY,
     /// OPENAI_API_KEY), used when none is stored.
     env_keys: EnvKeys = .{},
+    /// The sqlite3 that reads Messages' database (HARNESS_IMESSAGE_SQLITE
+    /// names a stand-in).
+    imessage_sqlite: []const u8 = imessage.default_sqlite,
 };
 
 pub const EnvKeys = struct {
@@ -127,7 +131,29 @@ pub fn check(a: Allocator, env: Env) ![]const Line {
     try out.append(a, try mediaLine(a, env, cfg));
     try out.append(a, try photoLine(a, env, cfg));
     try out.append(a, try mediaBoxLine(a, env, cfg));
+    if (try imessageLine(a, env, cfg, p)) |l| try out.append(a, l);
     return out.items;
+}
+
+/// iMessage, when `[imessage]` is on: whether Messages' database reads
+/// (Full Disk Access), and what Messages said of harness's last send
+/// (Automation). Nothing is sent, and no permission is asked for.
+pub fn imessageLine(a: Allocator, env: Env, cfg: config.Config, p: core.Paths) !?Line {
+    if (!cfg.imessage.on) return null;
+    const name = "iMessage";
+    const db = imessage.dbPath(a, cfg.imessage.db, env.home_var) catch return .{ .name = name, .text = "[imessage] db starts with ~/ and no home folder is set (HOME)", .ok = false };
+    var stop: std.atomic.Value(bool) = .init(false);
+    const poller: imessage.Poller = .{ .io = env.io, .sqlite = env.imessage_sqlite, .db = db };
+    _ = poller.newest(a, &stop) catch |e| {
+        const missing = if (Io.Dir.cwd().statFile(env.io, db, .{})) |_| false else |se| se == error.FileNotFound;
+        if (missing) return .{ .name = name, .text = try std.fmt.allocPrint(a, "no Messages database at {s}. Sign Messages in on this Mac with harness's own Apple ID (docs/imessage.md)", .{db}), .ok = false };
+        if (e == error.MayNotReadMessages) return .{ .name = name, .text = "harness can't read Messages' database. Give Full Disk Access to the program that runs harness: System Settings, Privacy & Security, Full Disk Access; then restart harness", .ok = false };
+        return .{ .name = name, .text = try std.fmt.allocPrint(a, "Messages' database at {s} doesn't read ({s})", .{ db, @errorName(e) }), .ok = false };
+    };
+    const st = std.mem.trim(u8, read(env, a, try std.fs.path.join(a, &.{ p.state, "imessage-automation" })), " \t\r\n");
+    if (std.mem.eql(u8, st, "refused")) return .{ .name = name, .text = "reads Messages' database; Messages refused to send for harness. Allow the program that runs harness to control Messages: System Settings, Privacy & Security, Automation; then restart harness", .ok = false };
+    if (std.mem.eql(u8, st, "ok")) return .{ .name = name, .text = "reads Messages' database and sends through Messages", .ok = true };
+    return .{ .name = name, .text = "reads Messages' database; whether Messages lets harness send is known at the first reply (Automation, docs/imessage.md)", .ok = true };
 }
 
 /// What the `download` tool has to work with: yt-dlp (for pages with a

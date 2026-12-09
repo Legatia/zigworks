@@ -38,7 +38,7 @@ pub fn keptName(name: []const u8) bool {
 pub const Audience = enum { own, shared };
 
 /// Where it is (`channel` in the file).
-pub const Kind = enum { telegram, terminal, whatsapp };
+pub const Kind = enum { telegram, terminal, whatsapp, imessage };
 
 /// The chat id of WhatsApp number `number` (its digits): the number with
 /// bit 60 set, apart from every Telegram chat (whose ids fit in 52 bits).
@@ -55,6 +55,28 @@ pub fn whatsappNumber(chat: i64) ?u64 {
 }
 
 const whatsapp_bit: u64 = 1 << 60;
+
+/// The chat id of iMessage handle `handle` (as `imessage.normHandle`
+/// writes it: `+` and digits, or an address in lower case): the first 52
+/// bits of its SHA-256 with bit 61 set, apart from every Telegram chat and
+/// every WhatsApp number's, the same after a restart.
+pub fn imessageChat(handle: []const u8) i64 {
+    var h: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(handle, &h, .{});
+    const v = std.mem.readInt(u64, h[0..8], .big) & (telegram_ids - 1);
+    return @intCast(imessage_bit | v);
+}
+
+/// Whether chat `chat` is an iMessage handle's.
+pub fn isImessage(chat: i64) bool {
+    if (chat <= 0) return false;
+    const u: u64 = @intCast(chat);
+    return u & imessage_bit != 0 and u & whatsapp_bit == 0;
+}
+
+const imessage_bit: u64 = 1 << 61;
+/// Telegram's chat ids fit in 52 bits.
+const telegram_ids: u64 = 1 << 52;
 
 pub const Entry = struct {
     name: []u8,
@@ -143,6 +165,7 @@ pub const Entry = struct {
     pub fn where(e: *const Entry) []const u8 {
         if (e.channel == .terminal) return "terminal";
         if (e.channel == .whatsapp) return if (e.audience == .shared) "WhatsApp chat, others read it" else "WhatsApp chat";
+        if (e.channel == .imessage) return if (e.audience == .shared) "iMessage chat, others read it" else "iMessage chat";
         if (e.audience == .shared) return if (e.thread != 0) "Telegram group topic, others read it" else "Telegram group, others read it";
         return if (e.thread != 0) "Telegram topic" else "Telegram chat";
     }
@@ -225,8 +248,9 @@ pub const List = struct {
         errdefer l.gpa.free(focus);
         const subject = try l.gpa.dupe(u8, n.subject);
         errdefer l.gpa.free(subject);
-        // a WhatsApp number's chat (a member's, made as Telegram's are) is WhatsApp's
-        const channel: Kind = if (n.channel == .telegram and whatsappNumber(n.chat) != null) .whatsapp else n.channel;
+        // a WhatsApp number's or an iMessage handle's chat (a member's, made
+        // as Telegram's are) is WhatsApp's or iMessage's
+        const channel: Kind = if (n.channel == .telegram and whatsappNumber(n.chat) != null) .whatsapp else if (n.channel == .telegram and isImessage(n.chat)) .imessage else n.channel;
         e.* = .{ .name = name, .channel = channel, .chat = n.chat, .thread = n.thread, .audience = n.audience, .private = .init(n.private), .created = n.created, .agent = agent, .title = title, .focus = focus, .subject = subject, .card = n.card };
         try l.items.append(l.gpa, e);
         return e;
@@ -306,8 +330,9 @@ pub const List = struct {
         return null;
     }
 
-    /// The Telegram or WhatsApp conversation in `chat`, topic `thread` (0:
-    /// the chat); their chats never share an id (`whatsappChat`).
+    /// The Telegram, WhatsApp or iMessage conversation in `chat`, topic
+    /// `thread` (0: the chat); their chats never share an id
+    /// (`whatsappChat`, `imessageChat`).
     pub fn at(l: *const List, chat: i64, thread: i64) ?*Entry {
         for (l.items.items) |e| if (e.channel != .terminal and e.chat == chat and e.thread == thread) return e;
         return null;

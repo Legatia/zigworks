@@ -1087,6 +1087,8 @@ pub const Core = struct {
     chan: ?Channel = null,
     /// WhatsApp beside the channel (whatsapp.zig), set before `attach`.
     beside: ?Beside = null,
+    /// iMessage beside the channel (imessage.zig), set before `attach`.
+    imessage: ?Beside = null,
     /// The desk is the only way in (`harness run` with no Telegram):
     /// `desk_only` is the channel behind the tee.
     alone: bool = false,
@@ -2774,6 +2776,7 @@ pub const Core = struct {
         // WhatsApp; an editor's session's to the editor (acpserve.zig)
         var inner = ch;
         if (c.beside) |b| inner = b.wrap(b.ctx, inner);
+        if (c.imessage) |b| inner = b.wrap(b.ctx, inner);
         if (c.acp_hub) |h| inner = h.wrap(inner);
         c.desk_tee = .{ .core = c, .inner = inner };
         c.chan = c.desk_tee.channel();
@@ -2993,17 +2996,23 @@ pub const Core = struct {
     /// `base` (`base-2`… when that is taken). A member's conversation of
     /// the same number (others read it) is never taken for it.
     pub fn whatsappConv(c: *Core, a: std.mem.Allocator, chat: i64, base: []const u8) ![]const u8 {
+        return c.ownChatConv(a, .whatsapp, chat, base);
+    }
+
+    /// The conversation only the owner reads of chat `chat` on `kind`
+    /// (WhatsApp or iMessage): `whatsappConv`'s rules.
+    fn ownChatConv(c: *Core, a: std.mem.Allocator, kind: conversations.Kind, chat: i64, base: []const u8) ![]const u8 {
         const chosen = blk: {
             c.convs.mutex.lockUncancelable(c.io);
             defer c.convs.mutex.unlock(c.io);
-            for (c.convs.items.items) |e| if (e.channel == .whatsapp and e.chat == chat and e.thread == 0 and e.audience == .own) return a.dupe(u8, e.name);
+            for (c.convs.items.items) |e| if (e.channel == kind and e.chat == chat and e.thread == 0 and e.audience == .own) return a.dupe(u8, e.name);
             var n: u32 = 1;
             const name = while (n < 100) : (n += 1) {
                 const cand = if (n == 1) base else try std.fmt.allocPrint(a, "{s}-{d}", .{ base, n });
                 if (conversations.validName(cand) and c.convs.find(cand) == null) break cand;
             } else return error.NoName;
-            _ = try c.convs.add(.{ .name = name, .channel = .whatsapp, .chat = chat, .created = util.nowSeconds(c.io) });
-            try c.log.write(.chat, false, .{ .event = "conversation added", .name = name, .channel = "whatsapp" });
+            _ = try c.convs.add(.{ .name = name, .channel = kind, .chat = chat, .created = util.nowSeconds(c.io) });
+            try c.log.write(.chat, false, .{ .event = "conversation added", .name = name, .channel = @tagName(kind) });
             break :blk name;
         };
         // a name used before: nothing of the conversation that had it
@@ -3035,6 +3044,36 @@ pub const Core = struct {
     pub fn whatsappOthers(c: *Core, m: Incoming) !void {
         if (try c.othersMessage(m)) return;
         try c.log.write(.chat, false, .{ .event = "dropped", .channel = "whatsapp", .why = "not a member who joined" });
+    }
+
+    // ---- iMessage (imessage.zig checks the handle, the service and the age first) ----
+
+    /// The conversation of one of the owner's iMessage handles (chat
+    /// `chat`): `whatsappConv`'s rules.
+    pub fn imessageConv(c: *Core, a: std.mem.Allocator, chat: i64, base: []const u8) ![]const u8 {
+        return c.ownChatConv(a, .imessage, chat, base);
+    }
+
+    /// The owner's message from one of their iMessage handles, in `conv`,
+    /// as typed in Telegram.
+    pub fn imessageText(c: *Core, conv: []const u8, text: []const u8) !void {
+        c.deskOwner(conv, text, "imessage");
+        return c.textIn(conv, text);
+    }
+
+    /// One of the owner's iMessage handles sent a choice's number of the
+    /// question in message `message_id` of chat `chat` (imessage.zig turns
+    /// it into that choice's button, `data`): checked as a press in Telegram.
+    pub fn imessagePress(c: *Core, chat: i64, message_id: i64, data: []const u8) void {
+        c.ownerPress(chat, 0, message_id, data, "");
+    }
+
+    /// A message from a member's iMessage handle (`m.from` and `m.chat` its
+    /// chat): as a member's in Telegram (`/join CODE`, their turns); never a
+    /// pairing.
+    pub fn imessageOthers(c: *Core, m: Incoming) !void {
+        if (try c.othersMessage(m)) return;
+        try c.log.write(.chat, false, .{ .event = "dropped", .channel = "imessage", .why = "not a member who joined" });
     }
 
     /// Sends to an account other than the owner, where the channel can.
@@ -4502,6 +4541,20 @@ pub const Core = struct {
         return c.queueItemFrom(conv, c.convAgent(&abuf, conv), text, null, chat, msg, false);
     }
 
+    /// Where the owner's words in `conv` come from, for an item they answer.
+    fn viaOf(c: *Core, conv: []const u8) inbox_mod.Via {
+        if (std.mem.eql(u8, conv, "terminal")) return .terminal;
+        c.convs.mutex.lockUncancelable(c.io);
+        defer c.convs.mutex.unlock(c.io);
+        const e = c.convs.find(conv) orelse return .telegram;
+        return switch (e.channel) {
+            .whatsapp => .whatsapp,
+            .imessage => .imessage,
+            .terminal => .terminal,
+            .telegram => .telegram,
+        };
+    }
+
     /// The owner's words in `conv`, not a reply to a message, while an
     /// approval of a run there waits: its text answer, as a reply to its
     /// message would be (the call is not made; the run goes on with the
@@ -4530,7 +4583,7 @@ pub const Core = struct {
             c.sayIn(conv, std.fmt.allocPrint(a, "Several questions wait here ({s}): reply to the one your words are for, or send /answer ID and your words.", .{ids.items}) catch "Several questions wait here: reply to the one your words are for.");
             return true;
         }
-        const took = c.answerItem(id, "", text, if (std.mem.eql(u8, conv, "terminal")) .terminal else .telegram);
+        const took = c.answerItem(id, "", text, c.viaOf(conv));
         switch (took) {
             .taken => if (msg != 0) {
                 c.queue_mutex.lockUncancelable(c.io);
@@ -5809,7 +5862,7 @@ pub const Core = struct {
                 var buf: [conversations.max_name]u8 = undefined;
                 c.sayIn(c.convAt(&buf, chat, thread), text);
             },
-            .take => switch (c.answerItem(p.id, p.key, null, if (conversations.whatsappNumber(chat) != null) .whatsapp else .telegram)) {
+            .take => switch (c.answerItem(p.id, p.key, null, if (conversations.whatsappNumber(chat) != null) .whatsapp else if (conversations.isImessage(chat)) .imessage else .telegram)) {
                 // another answer came first
                 .closed => {
                     const text = blk: {
@@ -7950,7 +8003,7 @@ pub const Core = struct {
         if (r.prefix != null) chan = null;
         // a WhatsApp chat's messages can't be changed or taken back: the
         // desk's line only
-        if (conversations.whatsappNumber(r.place.chat) != null) chan = null;
+        if (conversations.whatsappNumber(r.place.chat) != null or conversations.isImessage(r.place.chat)) chan = null;
         const feed: ?*deskwin.Feed = if (c.deskShows(conv)) &c.desk_feed else null;
         if (chan == null and feed == null) return false;
         chat.* = .{ .chan = chan, .place = r.place, .feed = feed, .conv = conv, .gpa = c.gpa };

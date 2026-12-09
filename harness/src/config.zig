@@ -3,6 +3,7 @@
 //! tasks.ini, read once to be moved into triggers.ini. Small INI files:
 //! `[section]`, `key = value`, comments after `;` or `#`.
 const std = @import("std");
+const builtin = @import("builtin");
 const conversations = @import("conversations.zig");
 const agents = @import("agents.zig");
 const model = @import("model.zig");
@@ -16,7 +17,7 @@ pub const Error = error{ BadConfig, OutOfMemory };
 
 /// What `parse` refuses besides a bad line: the `[provider NAME]`
 /// sections' problems, which `reason` says.
-pub const ParseError = Error || error{ BadProvider, BadHeader, ProviderNeedsApiAndUrl, UnknownProvider, BadVoice, BadVoiceAgent, BadDesk, SpeechOnlyModel, BadPrivateModel, PrivateForWithoutModel, BadProxy, BadClient, BadWorker, BadMedia, BadDocuments, BadWhatsApp };
+pub const ParseError = Error || error{ BadProvider, BadHeader, ProviderNeedsApiAndUrl, UnknownProvider, BadVoice, BadVoiceAgent, BadDesk, SpeechOnlyModel, BadPrivateModel, PrivateForWithoutModel, BadProxy, BadClient, BadWorker, BadMedia, BadDocuments, BadWhatsApp, BadIMessage, IMessageNotMac };
 
 pub const Config = struct {
     model: Model = .{},
@@ -39,6 +40,7 @@ pub const Config = struct {
     voice_agent: VoiceAgent = .{},
     mail: Mail = .{},
     whatsapp: WhatsApp = .{},
+    imessage: IMessage = .{},
     desk: Desk = .{},
     proxy: Proxy = .{},
     /// The `[client NAME]` sections, in the order their names first
@@ -359,6 +361,21 @@ pub const Config = struct {
         token: []const u8 = "whatsapp",
         app_secret: []const u8 = "whatsapp-app-secret",
         verify_token: []const u8 = "whatsapp-verify",
+    };
+    /// iMessage, through this Mac's own Messages app (docs/imessage.md):
+    /// its database is read, and Messages is told to send. macOS only.
+    pub const IMessage = struct {
+        on: bool = false,
+        /// The owner's handles: phone numbers in E.164 (+ and digits) or
+        /// Apple ID addresses, comma-separated: no other is answered.
+        owner: []const u8 = "",
+        /// Handles household members write from; each joins with /join
+        /// CODE, as in Telegram. "": none.
+        members: []const u8 = "",
+        /// How often the database is read, in seconds (1 to 60; `2s` reads too).
+        poll: u32 = 2,
+        /// Messages' database; `~/` is the home folder.
+        db: []const u8 = "~/Library/Messages/chat.db",
     };
     /// Mail (the email spec): the butler's own address is conversation
     /// `email`; `owner` says whose mail there is a message.
@@ -1158,6 +1175,9 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
     if (!mediaDir(dc.dir) or dc.max_mb < 1 or dc.max_mb > 20 or dc.turn_mb < 1 or dc.turn_mb > 24) return error.BadDocuments;
     if (dc.pdftotext.len > 0 and dc.pdftotext[0] == '-') return error.BadDocuments;
     if (!validWhatsApp(cfg.whatsapp)) return error.BadWhatsApp;
+    if (!validIMessage(cfg.imessage)) return error.BadIMessage;
+    // Messages and its database are on a Mac only
+    if (cfg.imessage.on and builtin.os.tag != .macos) return error.IMessageNotMac;
     const dk = cfg.desk;
     if (!avatarName(dk.avatar)) return error.BadDesk;
     if (!std.mem.eql(u8, dk.speak, "off") and !std.mem.eql(u8, dk.speak, "browser")) {
@@ -1231,6 +1251,75 @@ fn validWhatsApp(w: Config.WhatsApp) bool {
     if (!std.mem.startsWith(u8, w.api, "https://") and !std.mem.startsWith(u8, w.api, "http://")) return false;
     if (std.mem.indexOfAny(u8, w.api, " ?#@\r\n") != null) return false;
     return secretName(w.token) and secretName(w.app_secret) and secretName(w.verify_token);
+}
+
+/// The most handles `[imessage] owner` and `members` each name.
+pub const max_imessage_handles = 16;
+/// The longest handle (an address's limit).
+pub const max_handle = 254;
+
+/// An iMessage handle as Messages keeps it: a phone number in E.164
+/// (`+48 600 100 200`, `+1-555-0100101`) as `+` and its digits, 7 to 15
+/// of them; or an Apple ID's address in lower case. Written into `buf`
+/// (at least `max_handle` long); null for anything else.
+pub fn parseHandle(text: []const u8, buf: []u8) ?[]const u8 {
+    const v = std.mem.trim(u8, text, " \t");
+    if (v.len == 0 or v.len > max_handle or buf.len < v.len) return null;
+    if (v[0] == '+') {
+        var n: usize = 1;
+        buf[0] = '+';
+        for (v[1..]) |ch| {
+            if (ch == ' ' or ch == '-') continue;
+            if (!std.ascii.isDigit(ch)) return null;
+            buf[n] = ch;
+            n += 1;
+        }
+        if (n - 1 < 7 or n - 1 > 15 or v[v.len - 1] == ' ' or v[v.len - 1] == '-') return null;
+        return buf[0..n];
+    }
+    const at = std.mem.indexOfScalar(u8, v, '@') orelse return null;
+    if (at == 0 or at + 1 == v.len or std.mem.indexOfScalar(u8, v[at + 1 ..], '@') != null) return null;
+    const domain = v[at + 1 ..];
+    const dot = std.mem.lastIndexOfScalar(u8, domain, '.') orelse return null;
+    if (dot == 0 or dot + 1 == domain.len) return null;
+    for (v, 0..) |ch, i| {
+        if (ch <= ' ' or ch >= 0x7f or std.mem.indexOfScalar(u8, "\",;:<>()[]\\", ch) != null) return null;
+        buf[i] = std.ascii.toLower(ch);
+    }
+    return buf[0..v.len];
+}
+
+/// The handles of a comma-separated list, each as `parseHandle` writes it
+/// (in `a`); null when one doesn't read, one is named twice, or there are
+/// more than `max_imessage_handles`.
+pub fn parseHandles(a: std.mem.Allocator, list: []const u8) ?[]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    if (std.mem.trim(u8, list, " \t").len == 0) return out.items;
+    var it = std.mem.splitScalar(u8, list, ',');
+    while (it.next()) |part| {
+        var buf: [max_handle]u8 = undefined;
+        const h = parseHandle(part, &buf) orelse return null;
+        for (out.items) |x| if (std.mem.eql(u8, x, h)) return null;
+        if (out.items.len == max_imessage_handles) return null;
+        out.append(a, a.dupe(u8, h) catch return null) catch return null;
+    }
+    return out.items;
+}
+
+/// `[imessage]`: owner and members read (at least one owner's handle when
+/// it is on), none in both; poll 1 to 60 s; db a path that isn't an option.
+fn validIMessage(m: Config.IMessage) bool {
+    var mem: [2 * max_imessage_handles * (max_handle + 16) + 1024]u8 = undefined;
+    var fba: std.heap.FixedBufferAllocator = .init(&mem);
+    const a = fba.allocator();
+    const owners = parseHandles(a, m.owner) orelse return false;
+    const members = parseHandles(a, m.members) orelse return false;
+    if (m.on and owners.len == 0) return false;
+    for (members) |x| for (owners) |y| if (std.mem.eql(u8, x, y)) return false;
+    if (m.poll < 1 or m.poll > 60) return false;
+    if (m.db.len == 0 or m.db.len > 1024 or m.db[0] == '-') return false;
+    for (m.db) |ch| if (ch < 0x20) return false;
+    return true;
 }
 
 /// `[media] dir`: one or more plain names (a-z, A-Z, 0-9, `.`, `-`, `_`)
@@ -1447,6 +1536,8 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.BadDocuments => "[documents] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 20; turn_mb = 1 to 24; pdftotext is a path (not starting with -)",
         error.BadMedia => "[media] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 4096; max_height = 144 to 4320; seconds = 10 to 7200; max_items = 1 to 100; cookies_from_browser = brave, chrome, chromium, edge, firefox, opera, safari, vivaldi or whale; ytdlp, gallerydl, ffmpeg and cookies are paths (not starting with -)",
         error.BadWhatsApp => "[whatsapp] phone_number_id = the number's id in Meta's app (digits), or not set (off); owner = your own numbers, like +15550100001, comma-separated (at least one when it is on, at most 16); members = numbers household members write from (none of yours); listen = an IP address of this machine and a port, like 127.0.0.1:8771; path = like /whatsapp; version = like v27.0; api = http(s)://...; token, app_secret and verify_token = stored secrets' names (a-z, 0-9, - and _)",
+        error.BadIMessage => "[imessage] on = yes or no; owner = your own handles, comma-separated: phone numbers in E.164 like +15550100001, or Apple ID addresses (at least one when it is on, at most 16); members = handles household members write from (none of yours); poll = 1 to 60 seconds, like 2s; db = the path of Messages' database",
+        error.IMessageNotMac => "[imessage] on works only on macOS: harness reads this Mac's Messages app. Set on = no here",
         error.BadDesk => "[desk] avatar = a folder name in avatars/ (a-z, 0-9, -); speak = off, browser, openai, gemini, or a [provider NAME] with api = openai or gemini; speak_model and speak_voice are that provider's (unset: its default)",
         else => null,
     };
@@ -1649,6 +1740,11 @@ fn setField(sec: anytype, l: Line) Error!void {
             } else if (comptime std.mem.eql(u8, fname, "escalate")) {
                 // `parse` reads it (it needs the arena)
                 return error.BadConfig;
+            } else if (comptime T == Config.IMessage and std.mem.eql(u8, fname, "poll")) {
+                // seconds: "2" or "2s"
+                const v = std.mem.trim(u8, l.value, " \t");
+                const digits = if (std.mem.endsWith(u8, v, "s")) v[0 .. v.len - 1] else v;
+                @field(sec.*, fname) = std.fmt.parseInt(u32, digits, 10) catch return error.BadConfig;
             } else if (comptime T == Config.Butler and (std.mem.eql(u8, fname, "travel") or std.mem.eql(u8, fname, "away_after") or std.mem.eql(u8, fname, "airport"))) {
                 @field(sec.*, fname) = parseMinutes(l.value) orelse return error.BadConfig;
             } else if (comptime T == Config.Butler and std.mem.eql(u8, fname, "warm_below")) {
@@ -2066,6 +2162,13 @@ pub const defaults_ini =
     \\; listen = 127.0.0.1:8771            ; the webhook, behind your own tunnel or reverse proxy (default: this machine only, port 8771)
     \\; path = /whatsapp
     \\; version = v27.0                     ; the Graph API's
+    \\
+    \\[imessage]                          ; iMessage through this Mac's Messages app, macOS only (docs/imessage.md)
+    \\; on = yes                           ; needs an Apple ID of harness's own signed in to Messages, Full Disk Access and Automation
+    \\; owner = +15550100001, owner@example.com ; your own handles: no other is answered
+    \\; members = +15550100002              ; handles household members write from (they /join as in Telegram)
+    \\; poll = 2s                          ; how often Messages' database is read (1 to 60 s)
+    \\; db = ~/Library/Messages/chat.db    ; for tests and unusual setups
     \\
     \\[mail]                              ; mail (README: Mail); /setup mail writes it
     \\; owner = me@example.com             ; your addresses: only your mail to the butler's address is a message
