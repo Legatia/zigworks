@@ -22,8 +22,12 @@ pub const How = enum { asked, standing, owner, allowed };
 
 /// How much of what was written a line keeps (`bytes` says how long it was).
 pub const max_text = 4096;
-/// The record read whole, at most.
-const max_file = 64 << 20;
+/// How much of the record is read at a time, from its end: it is never
+/// read whole, so no length of it stops a line being added or the newest
+/// being listed (a var: tests make it small).
+var chunk: usize = 64 << 10;
+/// A longer line is not one harness wrote: left out.
+var max_line: usize = 1 << 20;
 
 /// One process adds a line at a time (its number is the last one's and one).
 var lock: Io.Mutex = .init;
@@ -116,8 +120,11 @@ pub fn add(io: Io, a: Allocator, state_dir: []const u8, new: New) !u64 {
     const p = try path(a, state_dir);
     lock.lockUncancelable(io);
     defer lock.unlock(io);
-    const before = try readAll(io, a, p);
-    const n = if (before.len > 0) before[before.len - 1].n + 1 else 1;
+    const n = blk: {
+        var back = try Back.open(io, a, p);
+        defer back.close();
+        break :blk if (try back.next()) |newest| newest.n + 1 else 1;
+    };
     var out: std.ArrayList(u8) = .empty;
     try out.print(a, "{{\"n\":{d},\"at\":{d},\"kind\":\"{s}\",\"name\":", .{ n, util.nowSeconds(io), @tagName(new.kind) });
     try util.jsonString(&out, a, new.name);
@@ -148,80 +155,178 @@ pub fn add(io: Io, a: Allocator, state_dir: []const u8, new: New) !u64 {
     return n;
 }
 
+/// Whether a line could be added now: the record opens for writing (made
+/// when there is none). A change counted only by its line is made only
+/// while this holds.
+pub fn writable(io: Io, state_dir: []const u8) bool {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const p = std.fmt.bufPrint(&buf, "{s}{c}changes", .{ state_dir, std.fs.path.sep }) catch return false;
+    Io.Dir.cwd().createDirPath(io, state_dir) catch return false;
+    var f = Io.Dir.cwd().createFile(io, p, .{ .truncate = false, .permissions = util.private_file }) catch return false;
+    f.close(io);
+    return true;
+}
+
 /// The newest `limit` lines, newest first (0: all of them), each with when
 /// it was taken back.
 pub fn list(io: Io, a: Allocator, state_dir: []const u8, limit: usize) ![]Change {
-    const all = try readAll(io, a, try path(a, state_dir));
-    const from = if (limit == 0 or all.len <= limit) 0 else all.len - limit;
-    const out = try a.alloc(Change, all.len - from);
-    for (out, 0..) |*o, i| o.* = all[all.len - 1 - i];
-    return out;
+    var back = try Back.open(io, a, try path(a, state_dir));
+    defer back.close();
+    var out: std.ArrayList(Change) = .empty;
+    while (limit == 0 or out.items.len < limit) {
+        try out.append(a, (try back.next()) orelse break);
+    }
+    return out.items;
 }
 
 /// Line `n`; null: there is none.
 pub fn find(io: Io, a: Allocator, state_dir: []const u8, n: u64) !?Change {
-    for (try readAll(io, a, try path(a, state_dir))) |c| if (c.n == n) return c;
+    var back = try Back.open(io, a, try path(a, state_dir));
+    defer back.close();
+    while (try back.next()) |c| {
+        if (c.n == n) return c;
+        // numbered in the order written: it is not further back
+        if (c.n < n) return null;
+    }
     return null;
 }
 
 /// How many changes of `kind` allowed `how` were made at `since_s` or
-/// later. One taken back since still counts: it was made.
+/// later. One taken back since still counts: it was made. Read back until
+/// a day before `since_s` (a clock set back a little is still counted).
 pub fn countSince(io: Io, a: Allocator, state_dir: []const u8, kind: Kind, how: How, since_s: i64) !usize {
+    var back = try Back.open(io, a, try path(a, state_dir));
+    defer back.close();
     var n: usize = 0;
-    for (try readAll(io, a, try path(a, state_dir))) |c| {
+    while (try back.next()) |c| {
+        if (c.at < since_s -| 86400) break;
         if (c.kind == kind and c.how == how and c.action != .undo and c.at >= since_s) n += 1;
     }
     return n;
 }
 
-/// Every line, oldest first, each with its undo's time. A line that does
-/// not read (a write cut short) is left out.
-fn readAll(io: Io, a: Allocator, p: []const u8) ![]Change {
-    const text = Io.Dir.cwd().readFileAlloc(io, p, a, .limited(max_file)) catch |e| switch (e) {
-        error.FileNotFound => return &.{},
-        else => return e,
+/// The record read from its end a chunk at a time: its lines newest
+/// first, each with when it was taken back (an undo is a line after the
+/// one it takes back, so it is read first). A line that does not read (a
+/// write cut short, or longer than any harness writes) is left out.
+/// Strings point into `a`.
+const Back = struct {
+    io: Io,
+    a: Allocator,
+    file: ?Io.File,
+    /// The file before `pos` is not read yet; `buf` holds what is read
+    /// from there on and not yet given, up to the end of a line given.
+    pos: u64,
+    buf: std.ArrayList(u8) = .empty,
+    /// The line being read is longer than `max_line`: it is dropped.
+    skipping: bool = false,
+    /// The undos read so far: the change each took back, its time and line.
+    undos: std.AutoHashMapUnmanaged(u64, struct { at: i64, n: u64 }) = .empty,
+
+    fn open(io: Io, a: Allocator, p: []const u8) !Back {
+        const f = Io.Dir.cwd().openFile(io, p, .{}) catch |e| switch (e) {
+            error.FileNotFound => return .{ .io = io, .a = a, .file = null, .pos = 0 },
+            else => return e,
+        };
+        errdefer f.close(io);
+        return .{ .io = io, .a = a, .file = f, .pos = try f.length(io) };
+    }
+
+    fn close(b: *Back) void {
+        if (b.file) |f| f.close(b.io);
+        b.file = null;
+    }
+
+    /// The next line back as a change; null: the start of the file.
+    fn next(b: *Back) !?Change {
+        while (try b.line()) |l| {
+            var c = parse(b.a, l) orelse continue;
+            if (c.action == .undo) {
+                if (c.of != 0) {
+                    // the newest undo of a change says when it was taken back
+                    const got = try b.undos.getOrPut(b.a, c.of);
+                    if (!got.found_existing) got.value_ptr.* = .{ .at = c.at, .n = c.n };
+                }
+            } else if (b.undos.get(c.n)) |u| {
+                c.undone_at = u.at;
+                c.undone_by = u.n;
+            }
+            return c;
+        }
+        return null;
+    }
+
+    /// The next line back, without its newline, in `a`; null: none left.
+    fn line(b: *Back) !?[]const u8 {
+        while (true) {
+            if (std.mem.lastIndexOfScalar(u8, b.buf.items, '\n')) |i| {
+                const l = try b.a.dupe(u8, b.buf.items[i + 1 ..]);
+                b.buf.shrinkRetainingCapacity(i);
+                if (b.skipping) {
+                    b.skipping = false;
+                    continue;
+                }
+                return l;
+            }
+            if (b.pos == 0) {
+                if (b.buf.items.len == 0 and !b.skipping) return null;
+                const l = try b.a.dupe(u8, b.buf.items);
+                b.buf.clearRetainingCapacity();
+                if (b.skipping) {
+                    b.skipping = false;
+                    return null;
+                }
+                return l;
+            }
+            // too long a line: what is read of it goes, the rest is dropped as read
+            if (b.buf.items.len > max_line) {
+                b.skipping = true;
+                b.buf.clearRetainingCapacity();
+            }
+            const n: usize = @intCast(@min(chunk, b.pos));
+            b.pos -= n;
+            const at = b.buf.items.len;
+            try b.buf.resize(b.a, at + n);
+            // the new chunk goes in front of what is there
+            std.mem.copyBackwards(u8, b.buf.items[n..], b.buf.items[0..at]);
+            const got = try b.file.?.readPositionalAll(b.io, b.buf.items[0..n], b.pos);
+            if (got != n) return error.EndOfStream;
+        }
+    }
+};
+
+/// A line of the record as a change (without when it was taken back);
+/// null: it does not read.
+fn parse(a: Allocator, l: []const u8) ?Change {
+    if (l.len == 0) return null;
+    const v = jv.parse(a, l) orelse return null;
+    const n = jv.int(jv.get(v, "n")) orelse return null;
+    if (n <= 0) return null;
+    const s = struct {
+        fn of(val: ?jv.Value, key: []const u8) []const u8 {
+            return jv.str(jv.get(val, key)) orelse "";
+        }
+        fn num(val: ?jv.Value, key: []const u8) u64 {
+            return @intCast(@max(0, jv.int(jv.get(val, key)) orelse 0));
+        }
     };
-    var out: std.ArrayList(Change) = .empty;
-    var it = std.mem.splitScalar(u8, text, '\n');
-    while (it.next()) |l| {
-        if (l.len == 0) continue;
-        const v = jv.parse(a, l) orelse continue;
-        const n = jv.int(jv.get(v, "n")) orelse continue;
-        if (n <= 0) continue;
-        const s = struct {
-            fn of(val: ?jv.Value, key: []const u8) []const u8 {
-                return jv.str(jv.get(val, key)) orelse "";
-            }
-            fn num(val: ?jv.Value, key: []const u8) u64 {
-                return @intCast(@max(0, jv.int(jv.get(val, key)) orelse 0));
-            }
-        };
-        try out.append(a, .{
-            .n = @intCast(n),
-            .at = jv.int(jv.get(v, "at")) orelse 0,
-            .kind = std.meta.stringToEnum(Kind, s.of(v, "kind")) orelse continue,
-            .name = s.of(v, "name"),
-            .action = std.meta.stringToEnum(Action, s.of(v, "action")) orelse continue,
-            .by = s.of(v, "by"),
-            .run = s.of(v, "run"),
-            .how = std.meta.stringToEnum(How, s.of(v, "how")) orelse continue,
-            .item = s.num(v, "item"),
-            .text = s.of(v, "text"),
-            .bytes = @intCast(s.num(v, "bytes")),
-            .undo = s.of(v, "undo"),
-            .sha = s.of(v, "sha"),
-            .was = s.of(v, "was"),
-            .of = s.num(v, "of"),
-        });
-    }
-    for (out.items) |u| {
-        if (u.action != .undo or u.of == 0) continue;
-        for (out.items) |*c| if (c.n == u.of and c.action != .undo) {
-            c.undone_at = u.at;
-            c.undone_by = u.n;
-        };
-    }
-    return out.items;
+    return .{
+        .n = @intCast(n),
+        .at = jv.int(jv.get(v, "at")) orelse 0,
+        .kind = std.meta.stringToEnum(Kind, s.of(v, "kind")) orelse return null,
+        .name = s.of(v, "name"),
+        .action = std.meta.stringToEnum(Action, s.of(v, "action")) orelse return null,
+        .by = s.of(v, "by"),
+        .run = s.of(v, "run"),
+        .how = std.meta.stringToEnum(How, s.of(v, "how")) orelse return null,
+        .item = s.num(v, "item"),
+        .text = s.of(v, "text"),
+        .bytes = @intCast(s.num(v, "bytes")),
+        .undo = s.of(v, "undo"),
+        .sha = s.of(v, "sha"),
+        .was = s.of(v, "was"),
+        .of = s.num(v, "of"),
+    };
 }
 
 /// "2026-12-08 14:02", `utc_offset` minutes from UTC.
@@ -402,6 +507,57 @@ test "changes_text_is_masked_and_cut_to_4_kb_saying_how_long_it_was" {
     // no undo is offered: the line says how to do it by hand
     try t.expect(std.mem.endsWith(u8, one, "\n/workflow rm w removes it."));
     try t.expect(std.mem.indexOf(u8, try line(a, c, 0), "/change undo") == null);
+}
+
+test "changes_past_the_read_limit_are_still_added_numbered_listed_and_counted" {
+    var x: Tmp = undefined;
+    try x.init();
+    defer x.deinit();
+    const a = x.arena.allocator();
+    // a chunk smaller than a line: the record is read from its end in
+    // pieces, never whole
+    const was = .{ chunk, max_line };
+    defer {
+        chunk = was[0];
+        max_line = was[1];
+    }
+    chunk = 256;
+    max_line = 4096;
+    const filler = try a.alloc(u8, 300);
+    @memset(filler, 'z');
+    var n: u64 = 0;
+    while (n < 40) {
+        n = try add(t.io, a, x.dir, .{ .kind = .trigger, .name = "t", .action = .add, .by = "agent:main", .how = .standing, .text = filler, .sha = &shaHex("x") });
+    }
+    const file = try Io.Dir.cwd().readFileAlloc(t.io, try path(a, x.dir), a, .unlimited);
+    try t.expect(file.len > 40 * chunk);
+    try t.expectEqual(40, std.mem.count(u8, file, "\n"));
+    try t.expectEqual(40, try countSince(t.io, a, x.dir, .trigger, .standing, util.nowSeconds(t.io) - 60));
+    // a line longer than any harness writes, and one a stop cut short, are
+    // left out, and the numbers go on
+    var f = try Io.Dir.cwd().openFile(t.io, try path(a, x.dir), .{ .mode = .read_write });
+    const huge = try a.alloc(u8, max_line + 10);
+    @memset(huge, 'q');
+    huge[huge.len - 1] = '\n';
+    try f.writePositionalAll(t.io, huge, file.len);
+    try f.writePositionalAll(t.io, "{\"n\":77,\"at\":1,\"ki", file.len + huge.len);
+    f.close(t.io);
+    try t.expectEqual(41, try add(t.io, a, x.dir, .{ .kind = .skill, .name = "s", .action = .add, .by = "agent:main" }));
+    try t.expectEqual(40, (try list(t.io, a, x.dir, 2))[1].n);
+    // the newest are listed, an undo of one of them marks it, and a
+    // recent one is found with its undo
+    try t.expectEqual(42, try add(t.io, a, x.dir, .{ .kind = .trigger, .name = "t", .action = .undo, .of = 39, .by = "owner", .how = .owner }));
+    const newest = try list(t.io, a, x.dir, 4);
+    try t.expectEqual(4, newest.len);
+    try t.expectEqual(42, newest[0].n);
+    try t.expectEqual(39, newest[3].n);
+    try t.expectEqual(42, newest[3].undone_by);
+    try t.expectEqual(0, newest[2].undone_by);
+    try t.expectEqual(42, (try find(t.io, a, x.dir, 39)).?.undone_by);
+    try t.expectEqual(40, (try find(t.io, a, x.dir, 40)).?.n);
+    try t.expect((try find(t.io, a, x.dir, 99)) == null);
+    try t.expectEqual(1, (try find(t.io, a, x.dir, 1)).?.n);
+    try t.expectEqual(42, (try list(t.io, a, x.dir, 0)).len);
 }
 
 test "changes_count_since_a_time_by_kind_and_how" {

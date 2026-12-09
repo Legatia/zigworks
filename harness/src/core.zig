@@ -869,6 +869,12 @@ pub const Core = struct {
     /// skill's and a goal's: counted with the day's until each is in the
     /// record (under `standing_mutex`).
     standing_held: [4]u32 = @splat(0),
+    /// Changes made under a standing permission that the record of
+    /// changes missed (it could not be written then): counted with the
+    /// day's until the day ends (`standing_lost_day`, its start), so the
+    /// count never falls behind what was made (under `standing_mutex`).
+    standing_lost: [4]u32 = @splat(0),
+    standing_lost_day: i64 = 0,
     standing_mutex: Io.Mutex = .init,
     /// goals.ini (`Goals`); replaced by /reload and by an at-once change
     /// (then in `goal_arena`), always under settings_mutex; whoever keeps
@@ -1360,6 +1366,8 @@ pub const Core = struct {
         c.standing = .{};
         c.standing_hash = @splat(0);
         c.standing_held = @splat(0);
+        c.standing_lost = @splat(0);
+        c.standing_lost_day = 0;
         c.standing_mutex = .init;
         c.goal_list = &.{};
         c.goal_arena = .init(gpa);
@@ -9735,6 +9743,7 @@ pub const Core = struct {
 
     fn deskCheck(ctx: *anyopaque, a: std.mem.Allocator, text: []const u8) agent.Checked {
         const c: *Core = @ptrCast(@alignCast(ctx));
+        if (hasCommentLine(text)) return .{ .why = agent_comment_why };
         return c.checkSection(a, text) catch .{ .why = "out of memory" };
     }
 
@@ -22716,9 +22725,14 @@ fn withoutLines(a: std.mem.Allocator, text: []const u8, first: usize, last: usiz
     var n: usize = 0;
     var skip_blank = false;
     var wrote = false;
+    // what was written before the lines taken out, and whether anything
+    // but blank lines came after them
+    var before: ?usize = null;
+    var more = false;
     while (it.next()) |l| {
         n += 1;
         if (n >= first and n <= last) {
+            if (before == null) before = out.items.len;
             skip_blank = true;
             continue;
         }
@@ -22726,12 +22740,33 @@ fn withoutLines(a: std.mem.Allocator, text: []const u8, first: usize, last: usiz
             skip_blank = false;
             if (std.mem.trim(u8, l, " \t\r").len == 0 and it.peek() != null) continue;
         }
+        if (before != null and std.mem.trim(u8, l, " \t\r").len > 0) more = true;
         if (wrote) try out.append(a, '\n');
         wrote = true;
         try out.appendSlice(a, l);
     }
+    // the last section taken out: the blank lines that set it apart go
+    // too, so a section appended and then taken out leaves the file as
+    // it was
+    if (before) |at| if (!more and at > 0) {
+        out.shrinkRetainingCapacity(std.mem.trimEnd(u8, out.items[0..at], " \t\r\n").len);
+        try out.append(a, '\n');
+    };
     return out.items;
 }
+
+/// Whether `text` has a comment line (`;` or `#` first).
+fn hasCommentLine(text: []const u8) bool {
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |l| if (ini_mod.isComment(l)) return true;
+    return false;
+}
+
+/// Why a section the agent proposes may hold no comment line: the line
+/// right above its header is harness's mark ("; added by agent:…"), which
+/// is how the agent's own are counted and shown, and an undo takes the
+/// mark with the section.
+const agent_comment_why = "leave out comment lines (starting with ; or #): the line above its header is harness's to write";
 
 pub fn removeSection(a: std.mem.Allocator, text: []const u8, name: []const u8) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
@@ -30561,7 +30596,7 @@ test "standing_saves_a_skill_unasked_and_replaces_only_its_own" {
     try f.press("deny");
     try f.rec.waitFor("Asked.");
     try expectHas(fileText(&f, file), "mine\n");
-    try expectHas(try logText(&f), "\"why\":\"it would replace a skill the agent did not save itself, or one changed since\"");
+    try expectHas(try logText(&f), "\"why\":\"it would replace a skill main did not save itself, or one changed since\"");
     // as the second save left it: taken back as one the owner allowed
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = file, .data = second });
     try t.expectEqualStrings("Taken back: skill deploy is as it was before that save. (Change 3 is the undo.)", try f.core.command(a, "/change undo 2"));
@@ -30619,7 +30654,7 @@ test "standing_saves_a_tool_unasked_after_its_check_and_replaces_only_its_own" {
     try f.press("deny");
     try f.rec.waitFor("Asked.");
     try t.expectEqualStrings("mine\n", fileText(&f, file));
-    try expectHas(try logText(&f), "\"why\":\"it would replace a tool the agent did not save itself, or one changed since\"");
+    try expectHas(try logText(&f), "\"why\":\"it would replace a tool main did not save itself, or one changed since\"");
     // as its save left it: taken back like any change
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = file, .data = "one\n" });
     try t.expectEqualStrings("Taken back: tool say is removed (its folder is kept in state/tools/say/versions/). (Change 2 is the undo.)", try f.core.command(a, "/change undo 1"));
@@ -30667,6 +30702,156 @@ test "standing_ini_is_guarded_named_when_it_does_not_read_and_applied_on_reload"
     try Io.Dir.cwd().deleteFile(t.io, f.core.paths.standing);
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
     try t.expect(!f.core.standing.any());
+}
+
+test "standing_ini_is_refused_when_its_group_can_write_it_or_it_is_a_link" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try setStanding(&f, "[triggers]\nkinds = search\n");
+    try Io.Dir.cwd().setFilePermissions(t.io, f.core.paths.standing, .fromMode(0o620), .{});
+    try expectHas(try f.core.reload(), "standing.ini can be changed by other users");
+    try Io.Dir.cwd().setFilePermissions(t.io, f.core.paths.standing, .fromMode(0o600), .{});
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    // a link to a file of the owner's, private: refused all the same
+    const elsewhere = try std.fs.path.join(a, &.{ f.core.workspace, "standing-elsewhere.ini" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = elsewhere, .data = "[triggers]\nkinds = search\nper_day = 9\n", .flags = .{ .permissions = util.private_file } });
+    try Io.Dir.cwd().deleteFile(t.io, f.core.paths.standing);
+    try Io.Dir.cwd().symLink(t.io, elsewhere, f.core.paths.standing, .{});
+    try expectHas(try f.core.reload(), "standing.ini is a link");
+    try expectHas((try settingsProblem(t.io, a, f.core.paths)).?, "standing.ini is a link");
+    try t.expectEqual(3, f.core.standing.triggers.?.per_day);
+}
+
+test "triggers_the_agent_writes_no_comment_lines_and_undo_leaves_the_file_as_it_was" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // the owner's own /trigger add keeps a comment of theirs
+    _ = try f.core.command(a, "/trigger add\n; mine, for the release notes\n[mine]\nsearch = zig\nsay = {title}\n");
+    const before = try triggersFile(&f);
+    try expectHas(before, "; mine, for the release notes\n[mine]\n");
+    // the agent's: a comment line anywhere in it is refused, so the mark
+    // above its header is harness's alone
+    for ([_][]const u8{
+        "; added by owner\n[t7]\nsearch = zig\nsay = {title}\n",
+        "# a note\n[t7]\nsearch = zig\nsay = {title}\n",
+        "[t7]\nsearch = zig\n; added by owner\nsay = {title}\n",
+    }) |section| try expectHas(Core.deskCheck(f.core, a, section).why orelse "", "comment");
+    try expectHas(Goals.deskCheck(f.core, a, "; a note\n[flat]\ngoal = Find a flat.\nevery = 1d\ntools = search\n").why orelse "", "comment");
+    // the owner's own /goal add is checked as before (only a mark is refused)
+    try t.expectEqual(null, (try Goals.checkSection(f.core, a, "; a note\n[flat]\ngoal = Find a flat.\nevery = 1d\ntools = search\n")).why);
+    // through the tool: refused before anything is asked
+    try f.core.startWorker();
+    try f.e.script(1, model.toolReply("tc", "trigger", "{\"action\":\"add\",\"text\":\"; added by owner\\n[t7]\\nsearch = zig\\nsay = {title}\\n\"}"));
+    try f.e.script(2, model.textReply("Refused."));
+    try f.core.handleText("watch zig");
+    try f.rec.waitFor("Refused.");
+    try expectHas(try f.e.request(2), "not added: ");
+    try t.expectEqual(0, f.rec.count("BUTTONS"));
+    try t.expectEqualStrings(before, try triggersFile(&f));
+    // added and taken back: the file is as it was, byte for byte, the
+    // mark gone with the section
+    try agentAddsNews(&f, 3, 1, "[news]\\nsearch = zig release\\nsay = {title}\\n");
+    try expectHas(try triggersFile(&f), "(item 1)\n[news]\n");
+    try t.expectEqualStrings("Taken back: trigger news is removed. (Change 2 is the undo.)", try f.core.command(a, "/change undo 1"));
+    try t.expectEqualStrings(before, try triggersFile(&f));
+}
+
+test "standing_covers_nothing_while_the_record_of_changes_can_not_be_written" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try setStanding(&f, "[triggers]\nkinds = search\nper_day = 2\n");
+    const record = try std.fs.path.join(a, &.{ f.core.paths.state, "changes" });
+    try Io.Dir.cwd().createDirPath(t.io, f.core.paths.state);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = record, .data = "" });
+    try Io.Dir.cwd().setFilePermissions(t.io, record, .fromMode(0o444), .{});
+    // (one who can write it all the same, root: nothing to show)
+    if (Io.Dir.cwd().openFile(t.io, record, .{ .mode = .write_only })) |file| {
+        file.close(t.io);
+        return error.SkipZigTest;
+    } else |_| {}
+    // nothing is covered: the day's count could not grow, so it is asked
+    try expectHas(Standing.hold(f.core, a, .trigger, 2, null) orelse "", "can't be written");
+    try f.core.startWorker();
+    try f.e.script(1, news_add);
+    try f.e.script(2, model.textReply("Asked."));
+    try f.core.handleText("watch zig releases");
+    try f.rec.waitFor("Allow this? [1]\ntrigger: add news");
+    try f.press("deny");
+    try f.rec.waitFor("Asked.");
+    try t.expect(f.core.findTrigger("news") == null);
+    try expectHas(try logText(&f), "\"why\":\"the record of changes (state/changes) can't be written");
+    // one made under it that the record missed all the same (written
+    // short, say) still counts for the day
+    try Io.Dir.cwd().setFilePermissions(t.io, record, .fromMode(0o600), .{});
+    try t.expectEqual(null, Standing.hold(f.core, a, .trigger, 2, null));
+    Standing.told(f.core, a, .trigger, "lost", 0);
+    Standing.settle(f.core, .trigger);
+    try t.expectEqual(null, Standing.hold(f.core, a, .trigger, 2, null));
+    Standing.settle(f.core, .trigger);
+    Standing.told(f.core, a, .trigger, "lost2", 0);
+    try expectHas(Standing.hold(f.core, a, .trigger, 2, null) orelse "", "per_day is reached (2 today)");
+}
+
+test "standing_holds_read_the_days_count_under_the_lock" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // another run holds the lock: it is between its change and its settle
+    f.core.standing_mutex.lockUncancelable(t.io);
+    const Race = struct {
+        fn run(c: *Core, arena: *std.heap.ArenaAllocator, out: *?[]const u8) void {
+            out.* = Standing.hold(c, arena.allocator(), .skill, 1, null);
+        }
+    };
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer arena.deinit();
+    var got: ?[]const u8 = null;
+    const th = try std.Thread.spawn(.{}, Race.run, .{ f.core, &arena, &got });
+    t.io.sleep(.fromMilliseconds(200), .awake) catch {};
+    // that run's change is recorded, then it lets go: the waiting hold
+    // counts it
+    _ = try changes_mod.add(t.io, a, f.core.paths.state, .{ .kind = .skill, .name = "s", .action = .add, .by = "agent:main", .how = .standing });
+    f.core.standing_mutex.unlock(t.io);
+    th.join();
+    try expectHas(got orelse "", "per_day is reached (1 today)");
+}
+
+test "standing_a_skill_or_tool_is_its_own_only_when_main_saved_it" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try setStanding(&f, "[skills]\n[tools]\n");
+    const file = try std.fs.path.join(a, &.{ f.core.paths.skills, "deploy", "SKILL.md" });
+    try Io.Dir.cwd().createDirPath(t.io, std.fs.path.dirname(file).?);
+    const text = "---\nname: deploy\ndescription: How to deploy\n---\nmake release\n";
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = file, .data = text });
+    const sha = changes_mod.shaHex(text);
+    // another definition saved it: not main's own
+    _ = try changes_mod.add(t.io, a, f.core.paths.state, .{ .kind = .skill, .name = "deploy", .action = .add, .by = "agent:coder", .item = 1, .sha = &sha });
+    try expectHas(Standing.skill(f.core, a, "deploy") orelse "", "did not save itself");
+    _ = try changes_mod.add(t.io, a, f.core.paths.state, .{ .kind = .skill, .name = "deploy", .action = .change, .by = "agent:main", .item = 2, .sha = &sha });
+    try t.expectEqual(null, Standing.skill(f.core, a, "deploy"));
+    Standing.settle(f.core, .skill);
+    // a tool the same
+    const setup: owntools.Setup = .{ .dir = f.core.paths.tools, .state = f.core.paths.tools_state, .runs = f.core.paths.tools_runs };
+    const tl = (try owntools.fromInput(a, "{\"name\":\"say\",\"description\":\"Says it.\",\"run\":\"echo said\",\"check\":\"echo checked\"}")).tool;
+    const tsha = try owntools.digest(a, tl.files);
+    try t.expectEqual(null, (try owntools.install(t.io, a, setup, tl, &tsha)).why);
+    _ = try changes_mod.add(t.io, a, f.core.paths.state, .{ .kind = .tool, .name = "say", .action = .add, .by = "agent:coder", .item = 3, .sha = &tsha });
+    try expectHas(Standing.ownTool(f.core, a, "say") orelse "", "did not save itself");
+    _ = try changes_mod.add(t.io, a, f.core.paths.state, .{ .kind = .tool, .name = "say", .action = .change, .by = "agent:main", .item = 4, .sha = &tsha });
+    try t.expectEqual(null, Standing.ownTool(f.core, a, "say"));
+    Standing.settle(f.core, .tool);
 }
 
 /// goals.ini as `text`, applied.
@@ -31142,15 +31327,14 @@ test "standing_does_not_cover_the_runs_of_a_schedule_or_a_goal_the_agent_added_b
     try runGoal(&f, "own");
     try expectHas(try f.e.request(11), "added trigger news; it applies now.");
     try f.rec.waitFor(told_news ++ " /change undo 5 takes it back.");
-    // a section with a line of the agent's above its header is not covered:
-    // harness's mark must stand right above it
+    // a section with a line of the agent's above its header is not added
+    // at all: harness's mark must stand right above it
     try f.e.script(12, model.toolReply("t9", "trigger", "{\"action\":\"add\",\"text\":\"; mine, really\\n[sneaky]\\nsearch = zig\\nsay = {title}\\n\"}"));
-    try f.e.script(13, model.textReply("Asked."));
+    try f.e.script(13, model.textReply("Refused."));
     try f.core.handleText("one more");
-    try f.rec.waitFor("trigger: add sneaky");
-    try f.press("deny");
-    try f.rec.waitFor("Asked.");
-    try expectHas(try logText(&f), "\"name\":\"sneaky\",\"why\":\"its section has a line above its header\"");
+    try f.rec.waitFor("Refused.");
+    try expectHas(try f.e.request(13), "not added: leave out comment lines");
+    try t.expectEqual(0, f.rec.count("trigger: add sneaky"));
     try t.expect(f.core.findTrigger("sneaky") == null);
 }
 
@@ -44981,6 +45165,7 @@ const Goals = struct {
 
     fn deskCheck(ctx: *anyopaque, a: std.mem.Allocator, text: []const u8) agent.Checked {
         const c: *Core = @ptrCast(@alignCast(ctx));
+        if (hasCommentLine(text)) return .{ .why = agent_comment_why };
         return checkSection(c, a, text) catch .{ .why = "out of memory" };
     }
 
@@ -45519,9 +45704,14 @@ const Standing = struct {
     /// Why standing.ini can't be used as it is (other users can change
     /// it, or a line of it does not read); null: it reads, or there is none.
     fn problem(io: Io, a: std.mem.Allocator, p: Paths) !?[]const u8 {
+        // it widens what runs unasked: writable by you alone (not its
+        // group either), and the file itself (a link can lead to one
+        // others change)
         if (builtin.os.tag != .windows) {
-            if (Io.Dir.cwd().statFile(io, p.standing, .{})) |st| {
-                if (st.permissions.toMode() & 0o002 != 0)
+            if (Io.Dir.cwd().statFile(io, p.standing, .{ .follow_symlinks = false })) |st| {
+                if (st.kind == .sym_link)
+                    return try std.fmt.allocPrint(a, "{s} is a link; put the file itself there (standing.ini says what the agent may change without asking: it must be a file only you can write)", .{p.standing});
+                if (st.permissions.toMode() & 0o022 != 0)
                     return try std.fmt.allocPrint(a, "{s} can be changed by other users; run chmod 600 {s} (standing.ini says what the agent may change without asking: it must be writable only by you)", .{ p.standing, p.standing });
             } else |_| {}
         }
@@ -45596,18 +45786,57 @@ const Standing = struct {
     }
 
     /// Holds one of the day's places for a change of `kind` (until
-    /// `settle`); else why none is left. `alive`: the agent's own there
-    /// now, against `total`.
-    fn hold(c: *Core, a: std.mem.Allocator, kind: changes_mod.Kind, per_day: u32, total: ?u32, alive: usize) ?[]const u8 {
+    /// `settle`); else why none is left. The day's count (the record's,
+    /// those it missed, and those held) and the agent's own there now
+    /// (against `total`) are read under `standing_mutex`, so two runs at
+    /// once never both take the last place. Nothing is held while the
+    /// record can't be written: a change it missed would not count.
+    fn hold(c: *Core, a: std.mem.Allocator, kind: changes_mod.Kind, per_day: u32, total: ?u32) ?[]const u8 {
         const i = slot(kind).?;
-        const made = today(c, a, kind) orelse return "the record of changes (state/changes) can't be read, so today's count is not known";
         c.standing_mutex.lockUncancelable(c.io);
         defer c.standing_mutex.unlock(c.io);
+        if (!changes_mod.writable(c.io, c.paths.state)) return "the record of changes (state/changes) can't be written, so today's count could not grow";
+        const recorded = today(c, a, kind) orelse return "the record of changes (state/changes) can't be read, so today's count is not known";
+        const made = recorded + lostToday(c, i).*;
         const held = c.standing_held[i];
         if (made + held >= per_day) return std.fmt.allocPrint(a, "per_day is reached ({d} today)", .{made + held}) catch "per_day is reached";
+        const alive: usize = switch (kind) {
+            .trigger => aliveTriggers(c),
+            .goal => Goals.alive(c),
+            else => 0,
+        };
         if (total) |most| if (alive + held >= most) return std.fmt.allocPrint(a, "total is reached ({d} the agent added are there)", .{alive + held}) catch "total is reached";
         c.standing_held[i] = held + 1;
         return null;
+    }
+
+    /// A change of `kind` made under a standing permission that the record
+    /// missed: it counts for the rest of the day all the same.
+    fn lost(c: *Core, kind: changes_mod.Kind) void {
+        const i = slot(kind) orelse return;
+        c.standing_mutex.lockUncancelable(c.io);
+        defer c.standing_mutex.unlock(c.io);
+        lostToday(c, i).* += 1;
+    }
+
+    /// Today's count of those the record missed, of slot `i` (a new day
+    /// starts them at 0). Under `standing_mutex`.
+    fn lostToday(c: *Core, i: usize) *u32 {
+        const day = dayStart(c);
+        if (c.standing_lost_day != day) {
+            c.standing_lost = @splat(0);
+            c.standing_lost_day = day;
+        }
+        return &c.standing_lost[i];
+    }
+
+    /// Today's count as `/standing` shows it: the record's and those it
+    /// missed.
+    fn madeToday(c: *Core, a: std.mem.Allocator, kind: changes_mod.Kind) usize {
+        const recorded = today(c, a, kind) orelse 0;
+        c.standing_mutex.lockUncancelable(c.io);
+        defer c.standing_mutex.unlock(c.io);
+        return recorded + lostToday(c, slot(kind).?).*;
     }
 
     /// Whether a schedule's or a goal's run starts with the owner's own
@@ -45672,7 +45901,7 @@ const Standing = struct {
         if (tr.tools) |tl| if (toolsWhy(c, a, tl)) |why| return why;
         const fits = standing_mod.fitsTrigger(a, s, tr, .{ .own_to = c.ownConversation(tr.to) }) catch return "out of memory";
         if (fits) |why| return why;
-        return hold(c, a, .trigger, s.per_day, s.total, aliveTriggers(c));
+        return hold(c, a, .trigger, s.per_day, s.total);
     }
 
     /// agent.StandingDesk.skill: why `[skills]` does not cover saving
@@ -45690,14 +45919,14 @@ const Standing = struct {
             const own = for (all) |ch| {
                 if (ch.kind != .skill or ch.action == .undo or !std.mem.eql(u8, ch.name, name)) continue;
                 // its newest save decides
-                break ch.undone_at == 0 and std.mem.startsWith(u8, ch.by, "agent:") and std.mem.eql(u8, ch.sha, &sha);
+                break ch.undone_at == 0 and std.mem.eql(u8, ch.by, "agent:main") and std.mem.eql(u8, ch.sha, &sha);
             } else false;
-            if (!own) return "it would replace a skill the agent did not save itself, or one changed since";
+            if (!own) return "it would replace a skill main did not save itself, or one changed since";
         } else |e| switch (e) {
             error.FileNotFound => {},
             else => return "the skill that is there can't be read",
         }
-        return hold(c, a, .skill, s.per_day, null, 0);
+        return hold(c, a, .skill, s.per_day, null);
     }
 
     /// agent.StandingDesk.goal: why `[goals]` does not cover adding `g`;
@@ -45708,7 +45937,7 @@ const Standing = struct {
         if (g.tools) |tl| if (toolsWhy(c, a, tl)) |why| return why;
         const fits = standing_mod.fitsGoal(a, s, .{ .agent = g.agent, .tools = g.tools, .own_to = c.ownConversation(g.to) }) catch return "out of memory";
         if (fits) |why| return why;
-        return hold(c, a, .goal, s.per_day, s.total, Goals.alive(c));
+        return hold(c, a, .goal, s.per_day, s.total);
     }
 
     /// agent.StandingDesk.tool: why `[tools]` does not cover saving the
@@ -45726,17 +45955,18 @@ const Standing = struct {
             const own = for (all) |ch| {
                 if (ch.kind != .tool or ch.action == .undo or !std.mem.eql(u8, ch.name, name)) continue;
                 // its newest save decides
-                break ch.undone_at == 0 and std.mem.startsWith(u8, ch.by, "agent:") and std.mem.eql(u8, ch.sha, &now);
+                break ch.undone_at == 0 and std.mem.eql(u8, ch.by, "agent:main") and std.mem.eql(u8, ch.sha, &now);
             } else false;
-            if (!own) return "it would replace a tool the agent did not save itself, or one changed since";
+            if (!own) return "it would replace a tool main did not save itself, or one changed since";
         }
-        return hold(c, a, .tool, s.per_day, null, 0);
+        return hold(c, a, .tool, s.per_day, null);
     }
 
     /// agent.StandingDesk.told: the one line to the owner, in main,
     /// without a sound.
     fn told(ctx: *anyopaque, a: std.mem.Allocator, kind: changes_mod.Kind, name: []const u8, n: u64) void {
         const c: *Core = @ptrCast(@alignCast(ctx));
+        if (n == 0) lost(c, kind);
         const what: []const u8 = switch (kind) {
             .trigger => "Added trigger",
             .skill => "Saved skill",
@@ -45764,10 +45994,10 @@ const Standing = struct {
     /// Today's and the alive counts, as `/standing` shows them.
     fn counts(c: *Core, a: std.mem.Allocator) standing_mod.Counts {
         return .{
-            .triggers = .{ .today = today(c, a, .trigger) orelse 0, .alive = aliveTriggers(c) },
-            .skills = .{ .today = today(c, a, .skill) orelse 0 },
-            .goals = .{ .today = today(c, a, .goal) orelse 0, .alive = Goals.alive(c) },
-            .tools = .{ .today = today(c, a, .tool) orelse 0 },
+            .triggers = .{ .today = madeToday(c, a, .trigger), .alive = aliveTriggers(c) },
+            .skills = .{ .today = madeToday(c, a, .skill) },
+            .goals = .{ .today = madeToday(c, a, .goal), .alive = Goals.alive(c) },
+            .tools = .{ .today = madeToday(c, a, .tool) },
         };
     }
 
