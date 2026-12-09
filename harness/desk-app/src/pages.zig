@@ -58,7 +58,13 @@ fn setupPage(a: std.mem.Allocator, out: *std.ArrayList(u8), note: []const u8, ho
         try escape(out, a, x.label);
         try out.appendSlice(a, "</option>");
     }
-    try out.appendSlice(a, "</select></div>\n<div class=\"row\"><label for=\"model\">Model</label><input id=\"model\" value=\"");
+    // where a key is made, as text (the page opens no links): behind the "i"
+    try out.appendSlice(a, "</select><button class=\"i\" id=\"i-provider\" type=\"button\" aria-label=\"About Provider\" aria-expanded=\"false\">i</button></div>\n" ++
+        "<div class=\"bubble\" id=\"bubble-provider\" hidden>The key comes from an API account at the provider; a chat subscription is not one. " ++
+        "Anthropic: <code>platform.claude.com/settings/keys</code>. OpenAI: <code>platform.openai.com/api-keys</code>. " ++
+        "OpenRouter: <code>openrouter.ai/settings/keys</code>. opencode (OpenCode Zen): <code>opencode.ai/auth</code>. " ++
+        "omnigate and Other: the key your server takes, or none.</div>\n" ++
+        "<div class=\"row\"><label for=\"model\">Model</label><input id=\"model\" value=\"");
     try escape(out, a, f.model);
     try out.appendSlice(a, "\" spellcheck=\"false\" required></div>\n");
     try out.print(a, "<div class=\"row\" id=\"address-row\"{s}>", .{if (e.address) "" else " hidden"});
@@ -90,8 +96,6 @@ fn setupPage(a: std.mem.Allocator, out: *std.ArrayList(u8), note: []const u8, ho
     if (view.mode == .change) try out.appendSlice(a, "<button id=\"cancel\" class=\"plain\" type=\"button\">Cancel</button>");
     try out.appendSlice(a, if (view.busy) "<button id=\"continue\" type=\"submit\" disabled>Working…</button>" else "<button id=\"continue\" type=\"submit\">Continue</button>");
     try out.appendSlice(a, "</div>\n</form>\n");
-    // where a key is made, as text: the page opens no links
-    try out.appendSlice(a, "<p class=\"home\" id=\"key-from\">A key is made in an API account at the provider (a chat subscription is not one): Anthropic at <code>platform.claude.com/settings/keys</code>, OpenAI at <code>platform.openai.com/api-keys</code>, OpenRouter at <code>openrouter.ai/settings/keys</code>.</p>\n");
     try out.appendSlice(a, "<p class=\"home\">Data folder: ");
     try escape(out, a, home);
     try out.appendSlice(a, "</p>\n</main>\n<script>\nvar models = {");
@@ -191,6 +195,7 @@ const setup_script =
     \\      i.setAttribute("aria-expanded", b.hidden ? "false" : "true");
     \\    });
     \\  }
+    \\  info("provider");
     \\  info("address");
     \\  info("private");
     \\  var pmodel = $("pmodel"), purl = $("purl"), papi = $("papi");
@@ -372,8 +377,16 @@ test "setup_page_has_the_fields_and_labels" {
     try t.expect(has(page, "\"omnigate\":\"claude-sonnet\""));
     // where it sets up
     try t.expect(has(page, "/Users/me/.local/share/harness"));
-    // where a key is made is said
-    try t.expect(has(page, "platform.claude.com/settings/keys"));
+    // where a key is made: behind the Provider row's "i", for every provider
+    // that takes a key, not as a line on the page
+    try t.expect(has(page, "<select id=\"provider\">"));
+    try t.expect(has(page, "</select><button class=\"i\" id=\"i-provider\" type=\"button\" aria-label=\"About Provider\" aria-expanded=\"false\">i</button></div>"));
+    try t.expect(has(page, "<div class=\"bubble\" id=\"bubble-provider\" hidden>"));
+    for ([_][]const u8{ "platform.claude.com/settings/keys", "platform.openai.com/api-keys", "openrouter.ai/settings/keys", "opencode.ai/auth" }) |where|
+        try t.expect(has(page, where));
+    try t.expect(has(page, "info(\"provider\");"));
+    try t.expect(!has(page, "id=\"key-from\""));
+    try t.expect(!has(page, "<p class=\"home\">A key"));
     // the key is never asked for here, and nothing on the first setup to cancel or replace
     try t.expect(!has(page, "password"));
     try t.expect(!has(page, "Replace the key"));
