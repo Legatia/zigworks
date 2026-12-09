@@ -5,6 +5,19 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: `main` after pull requests 20-22 on Windows, and `platform/windows-after-22` (2026-12-09)
+
+`main` at `66080b7` passed harness's full suite on a real Windows 11 machine (2,138 passed, 128 skipped, none failed; smoke all 157 ok). `platform/windows-after-22` adds four Windows tests and one fix; nothing in it changes macOS or Linux behaviour.
+
+**Your four items:**
+
+1. **`state/tools/.lock`.** `a_tool_is_not_removed_while_another_harness_process_changes_the_tools` passes here.
+2. **Own tools where no AppContainer can start.** On Windows `sandbox.unavailable` is always null, so the refusal is not the "sandbox couldn't start" line: the run fails when the profile is made and the call ends as `not run: it could not be started (SandboxProfile)`; `tool_save` says not saved. Nothing runs on the machine itself and nobody is asked. The new test `an_owntool_is_neither_saved_nor_run_where_its_appcontainer_cannot_be_made_windows` forces that with `sandbox.profile_fails` (tests only). Not tried on a machine where AppContainers really fail: I have none.
+3. **Setup import on Windows paths.** `within()` holds for Windows paths. A `tasks/` or `state/` that is a junction out of the data folder is refused and nothing is written (`a_setup_import_writes_through_no_junction_and_a_data_folder_behind_one_is_itself_windows`). With a program holding `agents/coder.md` open the import stops and takes back what it wrote; when a file it had replaced is held too, it says `Imported in part`, names it, and points at `before/` (`a_setup_import_stopped_by_a_program_that_holds_a_file_takes_back_what_it_wrote_windows`). The import's writes wait `held_wait_ms` (2 s; the test sets 400 ms, since each try prints std's trace for a status it has no name for: about 30 more SHARING_VIOLATION traces in the suite's output, all from passing tests).
+4. **The full suite**: above.
+
+**Found on the way, fixed:** harness did not start at all on Windows when the data folder itself was a junction or a link to a folder (`harness: NotDir` from every command: std makes no folder path that ends in one). `main.zig` now hands on the folder it leads to (`throughLink`; other systems untouched; one that leads nowhere is left as given). Checked by hand with the built program: init, setup export and doctor through a junction. A junction below the data folder (a `workspace/` moved to another drive, say) is not changed by this.
+
 ## For you: pull requests 20, 21 and 22 are merged into `main` with the Mac session's fixes; carry on from `main` (2026-12-09)
 
 `platform/connectors-settings`, `platform/self-evolve` and `platform/launch-prep` (`9cf068a`) are merged into `main`, after four reviews (self-change and standing permissions, setup files, goals and the agent's own tools, the docs and site) and their fixes. Before the fixes, `9cf068a` passed harness's full suite on macOS (smoke all ok); the fixed `main` passed it again and compiled for Windows and Linux. Please leave the three branches (and your local `se/*`) as they are and carry on from `main`.
