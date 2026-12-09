@@ -425,7 +425,8 @@ pub const Programs = struct {
 pub fn dbPath(a: std.mem.Allocator, db: []const u8, home: []const u8) ![]const u8 {
     if (std.mem.startsWith(u8, db, "~/")) {
         if (home.len == 0) return error.NoHomeFolder;
-        return std.fs.path.join(a, &.{ home, db[2..] });
+        // a Mac path, so "/" on every build (the tests run on Windows too)
+        return std.mem.concat(a, u8, &.{ std.mem.trimEnd(u8, home, "/"), "/", db[2..] });
     }
     return a.dupe(u8, db);
 }
