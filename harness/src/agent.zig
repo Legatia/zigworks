@@ -295,9 +295,12 @@ pub const Conversation = struct {
     general_note: ?[]u8 = null,
     /// The matters changed since the file was last written.
     matters_dirty: bool = false,
+    /// The matters as the turn under way found them (`markMatters`): put
+    /// back when the turn is dropped or ends private.
+    mark: ?MatterMark = null,
 
     /// Most matters a conversation carries: for one more, the one longest
-    /// untouched leaves the list.
+    /// untouched is closed when the turn that started it ends.
     pub const max_matters = 24;
     /// A matter's title, at most (bytes).
     pub const matter_title_max = 60;
@@ -315,6 +318,20 @@ pub const Conversation = struct {
         summary: ?[]u8 = null,
         /// The day of its last turn (days since 1970, the owner's time); 0: not known.
         day: i64 = 0,
+    };
+
+    /// What a turn may change of the matters, as it started: which is in
+    /// front, the next id, and each matter's line and day (owned copies).
+    /// A turn's matters only change in `matter` (summaries in compaction,
+    /// which stands), and none leaves the list before the turn ends.
+    pub const MatterMark = struct {
+        current: u32,
+        next_matter: u32,
+        dirty: bool,
+        general_note: ?[]u8,
+        kept: []Kept,
+
+        const Kept = struct { id: u32, note: ?[]u8, day: i64 };
     };
 
     pub const Ref = struct { name: []u8, refs: u32 };
@@ -350,6 +367,7 @@ pub const Conversation = struct {
         c.summary_outside.deinit(c.gpa);
         for (c.index.items) |x| c.gpa.free(x.name);
         c.index.deinit(c.gpa);
+        c.dropMark();
         c.clearMatters();
         c.matters.deinit(c.gpa);
         for (c.turns.items) |tn| {
@@ -395,6 +413,66 @@ pub const Conversation = struct {
         return null;
     }
 
+    /// Notes the matters as they are, at a turn's start.
+    pub fn markMatters(c: *Conversation) !void {
+        c.dropMark();
+        const kept = try c.gpa.alloc(MatterMark.Kept, c.matters.items.len);
+        var n: usize = 0;
+        errdefer {
+            for (kept[0..n]) |k| if (k.note) |x| c.gpa.free(x);
+            c.gpa.free(kept);
+        }
+        for (c.matters.items) |m| {
+            kept[n] = .{ .id = m.id, .day = m.day, .note = if (m.note) |x| try c.gpa.dupe(u8, x) else null };
+            n += 1;
+        }
+        const general = if (c.general_note) |x| try c.gpa.dupe(u8, x) else null;
+        c.mark = .{ .current = c.current, .next_matter = c.next_matter, .dirty = c.matters_dirty, .general_note = general, .kept = kept };
+    }
+
+    /// The mark let go: the turn's changes stand.
+    pub fn dropMark(c: *Conversation) void {
+        const mk = c.mark orelse return;
+        for (mk.kept) |k| if (k.note) |x| c.gpa.free(x);
+        c.gpa.free(mk.kept);
+        if (mk.general_note) |x| c.gpa.free(x);
+        c.mark = null;
+    }
+
+    /// The matters put back as the mark has them: the matters started
+    /// since leave the list, and the one in front, the lines and the days
+    /// are what they were. Allocates nothing (it runs as a failed turn is
+    /// dropped). The turns keep their filing: the caller's.
+    pub fn undoMatters(c: *Conversation) void {
+        if (c.mark == null) return;
+        const mk = &c.mark.?;
+        var i = c.matters.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (c.matters.items[i].id >= mk.next_matter) c.freeMatter(c.matters.orderedRemove(i));
+        }
+        // the lines go back to the matters (the mark no longer owns them)
+        for (mk.kept) |*k| if (c.matterOf(k.id)) |m| {
+            if (m.note) |x| c.gpa.free(x);
+            m.note = k.note;
+            k.note = null;
+            m.day = k.day;
+        };
+        if (c.general_note) |x| c.gpa.free(x);
+        c.general_note = mk.general_note;
+        mk.general_note = null;
+        c.current = mk.current;
+        c.next_matter = mk.next_matter;
+        c.matters_dirty = mk.dirty;
+        c.dropMark();
+    }
+
+    /// Whether the turn under way has started a matter already.
+    pub fn startedOne(c: *const Conversation) bool {
+        const mk = c.mark orelse return false;
+        return c.next_matter > mk.next_matter;
+    }
+
     /// `slot` set to a copy of `text` (the old one freed).
     fn setText(c: *Conversation, slot: *?[]u8, text: []const u8) !void {
         const owned = try c.gpa.dupe(u8, text);
@@ -414,9 +492,9 @@ pub const Conversation = struct {
     }
 
     /// Takes matter `id` off the list; its turns leave the conversation,
-    /// counted as dropped without a summary (the log keeps them). Never
-    /// the matter in front or the one new turns are filed in. Returns how
-    /// many turns went.
+    /// counted as dropped (whether a summary has them is the caller's:
+    /// `lost`). Never the matter in front or the one new turns are filed
+    /// in. Returns how many turns went.
     pub fn dropMatter(c: *Conversation, id: u32) usize {
         if (id == 0 or id == c.current or id == c.shown) return 0;
         const at = for (c.matters.items, 0..) |m, i| {
@@ -432,8 +510,8 @@ pub const Conversation = struct {
         }
         c.freeMatter(c.matters.orderedRemove(at));
         c.dropped += n;
-        c.lost += n;
         c.rewrite = true;
+        c.matters_dirty = true;
         return n;
     }
 
@@ -2635,8 +2713,11 @@ const matter_back_bytes = 1500;
 
 /// `matter`: the turn under way is filed in another matter (an earlier
 /// one, or a new one), which is in front from the next turn on; the one
-/// left keeps `left` as its line. It changes nothing but how this
-/// conversation is filed, so the gate is not asked.
+/// left keeps `left` as its line. It changes only how this conversation
+/// is filed and what its requests carry, so the gate is not asked: a
+/// turn starts at most one matter, a matter it closes to make room is
+/// summed up first (`settleMatters`), and a turn that is dropped or ends
+/// private keeps none of it.
 fn matterCall(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output {
     const conv = r.conv orelse return .{ .text = "matter: this run has no conversation", .is_error = true };
     const tn = conv.turns.getLastOrNull() orelse return .{ .text = "matter: this run has no conversation", .is_error = true };
@@ -2651,7 +2732,8 @@ fn matterCall(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Outp
     const from = conv.current;
     var target: u32 = 0;
     var made = false;
-    var retired: ?[]const u8 = null;
+    // the list full: which matter is closed when the turn ends
+    var closing: ?[]const u8 = null;
     if (matterId(to)) |id| {
         if (id != 0 and conv.matterOf(id) == null) return .{ .text = try std.fmt.allocPrint(a, "no matter m{d}. {s}", .{ id, if (conv.matters.items.len == 0) "There are none yet: give a short title to start one." else try conv.mattersText(a) }), .is_error = true };
         target = id;
@@ -2660,10 +2742,13 @@ fn matterCall(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Outp
     } else {
         const title = try Conversation.oneLine(a, to, Conversation.matter_title_max);
         if (title.len == 0) return .{ .text = "matter needs `to`: a matter's id from the list (m2), or a short title for a new one", .is_error = true };
+        // one a turn: no turn (nor a page it read) can empty the list
+        if (conv.startedOne()) {
+            const started = conv.matterOf(conv.mark.?.next_matter);
+            return .{ .text = try std.fmt.allocPrint(a, "not started: this turn started m{d} {s} already, and a turn starts at most one new matter. Go on with a matter on the list, or start this one in a later turn.", .{ conv.mark.?.next_matter, if (started) |m| m.title else "" }), .is_error = true };
+        }
         if (conv.matters.items.len >= Conversation.max_matters) if (conv.longestUntouched()) |old| {
-            retired = try a.dupe(u8, conv.matterOf(old).?.title);
-            const gone = conv.dropMatter(old);
-            try r.logRun(.turn, false, .{ .event = "matter left the list", .matter = old, .turns = gone });
+            closing = try std.fmt.allocPrint(a, "\n(The list is full: when this turn ends, m{d} {s}, the matter longest untouched, is closed to make room and its turns summed up.)", .{ old, conv.matterOf(old).?.title });
         };
         target = (try conv.addMatter(title, day)).id;
         made = true;
@@ -2705,7 +2790,7 @@ fn matterCall(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Outp
             }
         };
     }
-    if (retired) |old| try out.print(a, "\n({s}, the matter longest untouched, left the list to make room; history finds its turns.)", .{old});
+    if (closing) |line| try out.appendSlice(a, line);
     try r.logRun(.tool, r.isPrivate(), .{ .tool = matter_name, .arg = to, .matter = target, .event = if (made) "matter started" else "matter in front" });
     return .{ .text = out.items };
 }
@@ -3405,20 +3490,27 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
     // matters switched off since: one line of turns again
     if (!r.helper and !r.matters) try conv.endMatters();
     const tn = try conv.begin();
+    // a turn that fails half way could leave a tool call without its result,
+    // which the model API refuses from then on: drop it whole, and what it
+    // changed of the matters
+    var tn_kept = true;
+    errdefer if (tn_kept) {
+        conv.dropLast();
+        conv.undoMatters();
+    };
+    // the matters as it found them: put back if it is dropped or ends
+    // private (`settleMatters`)
+    try conv.markMatters();
     // the matter in front for this turn's requests; the day it was last
-    // touched (the owner's)
+    // touched (the owner's), never by a private turn
     conv.shown = conv.current;
-    if (conv.matterOf(conv.current)) |m| {
+    if (!private_now and !r.on_private) if (conv.matterOf(conv.current)) |m| {
         const day = @divFloor(r.now() + @as(i64, r.utc_offset) * 60, 86400);
         if (m.day != day) {
             m.day = day;
             conv.matters_dirty = true;
         }
-    }
-    // a turn that fails half way could leave a tool call without its result,
-    // which the model API refuses from then on: drop it whole
-    var tn_kept = true;
-    errdefer if (tn_kept) conv.dropLast();
+    };
     tn.private = private_now;
     tn.on_private = r.on_private;
     // where its calls mark what they read; what it starts with
@@ -3692,6 +3784,8 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
     // /private switched on while it ran: private from here on (kept out of
     // the file too)
     if (tn_kept and r.isPrivate()) tn.private = true;
+    // what it changed of the matters: kept, or (dropped, private) put back
+    try settleMatters(r, conv, if (tn_kept) tn else null);
     // moved to another matter: what the API counted was the one before
     if (conv.shown != conv.current) conv.last_input_tokens = 0;
     const dropped = try compact(r, conv);
@@ -7628,6 +7722,69 @@ fn compactMatter(r: *Run, conv: *Conversation, id: u32, limit: usize, keep_last:
     }
     if (trimmed > 0) try r.logRun(.turn, r.isPrivate(), .{ .event = "dropped unsummarised", .turns = trimmed, .summary = gone > 0, .matter = id });
     return gone + trimmed;
+}
+
+/// At a turn's end, what it changed of the matters: a turn that was
+/// dropped (`kept` null) or is private keeps none of it, and a private
+/// one stays filed where the conversation was; a kept turn's changes
+/// stand, and where it started a matter past the list's room the one
+/// longest untouched is closed (`closeMatter`).
+fn settleMatters(r: *Run, conv: *Conversation, kept: ?*Conversation.Turn) !void {
+    const tn = kept orelse return conv.undoMatters();
+    if (tn.private or tn.on_private) {
+        conv.undoMatters();
+        tn.matter = conv.current;
+        return;
+    }
+    conv.dropMark();
+    while (conv.matters.items.len > Conversation.max_matters) {
+        const old = conv.longestUntouched() orelse break;
+        try closeMatter(r, conv, old);
+    }
+}
+
+/// Matter `id` leaves the list to make room for a new one, and what it
+/// held joins the conversation's own summary, which every matter's
+/// requests carry: its turns are summed up with its summary and where
+/// it stood, as compaction sums up turns. With no summary (none set up,
+/// or it failed) its title, summary and line join that summary as a line
+/// and its turns go unsummarised (`history` still finds them).
+fn closeMatter(r: *Run, conv: *Conversation, id: u32) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(r.gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const m = conv.matterOf(id) orelse return;
+    var line: std.ArrayList(u8) = .empty;
+    try line.print(a, "{s} (closed)", .{m.title});
+    if (m.summary) |x| try line.print(a, ": {s}", .{x});
+    if (m.note) |x| try line.print(a, "{s}{s}", .{ if (m.summary != null) " Where it stood: " else ": ", x });
+    var earlier: std.ArrayList(u8) = .empty;
+    if (conv.summary) |x| try earlier.print(a, "{s}\n", .{x});
+    try earlier.appendSlice(a, line.items);
+    var mine: std.ArrayList(*Conversation.Turn) = .empty;
+    for (conv.turns.items) |tn| if (tn.matter == id) try mine.append(a, tn);
+    var summed = false;
+    if (r.model_cfg != null and !r.helper and mine.items.len > 0) {
+        if (summariseTurns(r, mine.items, earlier.items, null)) |sum| {
+            if (conv.summary) |old| conv.gpa.free(old);
+            conv.summary = sum.text;
+            // what the summary was made from: their outside text is in it
+            for (mine.items[sum.left_out..]) |tn| if (!tn.private) for (tn.outside.items) |name| try conv.keepInSummary(name);
+            conv.lost += sum.left_out;
+            summed = true;
+            try r.logRun(.turn, r.isPrivate(), .{ .event = "summarised", .turns = mine.items.len - sum.left_out, .matter = id });
+        } else |e| {
+            try r.logRun(.model, false, .{ .event = "summary failed", .result = @errorName(e), .provider = r.providerOf(r.model_cfg.?.memory) });
+        }
+    }
+    if (!summed) {
+        const owned = try conv.gpa.dupe(u8, earlier.items);
+        if (conv.summary) |old| conv.gpa.free(old);
+        conv.summary = owned;
+        conv.lost += mine.items.len;
+    }
+    const gone = conv.dropMatter(id);
+    try r.logRun(.turn, r.isPrivate(), .{ .event = "matter closed", .matter = id, .turns = gone, .summary = summed });
 }
 
 /// The most a summary call is sent.
@@ -14260,11 +14417,14 @@ test "one_more_matter_than_the_list_holds_takes_the_place_of_the_one_longest_unt
     try t.expectEqual(Conversation.max_matters, f.conv.matters.items.len);
     try t.expectEqual(null, f.conv.matterOf(1));
     try t.expectEqual(0, f.conv.matterTurns(1));
-    try t.expect(try reqHas(&f, 8, "(Flat search, the matter longest untouched, left the list to make room; history finds its turns.)"));
+    try t.expect(try reqHas(&f, 8, "(The list is full: when this turn ends, m1 Flat search, the matter longest untouched, is closed to make room and its turns summed up.)"));
     // its title on one line
     try t.expectEqualStrings("A new one", f.conv.matterOf(f.conv.current).?.title);
     try t.expectEqual(2, f.conv.dropped);
-    try t.expect(std.mem.indexOf(u8, try f.logText(), "matter left the list") != null);
+    // no summary set up: its title and where it stood are kept as a line
+    try t.expectEqual(2, f.conv.lost);
+    try t.expectEqualStrings("Flat search (closed): Three flats with a balcony found; the owner picks one.", f.conv.summary.?);
+    try t.expect(std.mem.indexOf(u8, try f.logText(), "matter closed") != null);
 }
 
 test "turns_in_no_matter_stay_in_every_matters_requests" {
@@ -14335,6 +14495,132 @@ test "the_turns_in_no_matter_are_summed_up_first_near_the_context_window" {
     try f.e.script(10, model.textReply("Yes."));
     freeResult(&f.run, try f.say("anything else?"));
     try t.expect(try reqHas(&f, 10, "Summary of the earlier conversation:\\nKrakow areas: Podgorze fits."));
+}
+
+test "a_turn_starts_at_most_one_matter" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try twoMatters(&f);
+    // one answer, three calls: a new matter, a second new one, then an earlier one
+    try f.e.script(7, "{\"content\":[{\"type\":\"tool_use\",\"id\":\"tu_a\",\"name\":\"matter\",\"input\":{\"to\":\"Holiday\"}},{\"type\":\"tool_use\",\"id\":\"tu_b\",\"name\":\"matter\",\"input\":{\"to\":\"Car repair\"}},{\"type\":\"tool_use\",\"id\":\"tu_c\",\"name\":\"matter\",\"input\":{\"to\":\"m1\"}}],\"stop_reason\":\"tool_use\"}");
+    try f.e.script(8, model.textReply("Noted."));
+    freeResult(&f.run, try f.say("plan a holiday, and the car needs fixing"));
+    try t.expect(try reqHas(&f, 8, "Started m3 Holiday"));
+    try t.expect(try reqHas(&f, 8, "a turn starts at most one new matter"));
+    try t.expect(try reqHas(&f, 8, "m1 Flat search is in front from here"));
+    try t.expectEqual(3, f.conv.matters.items.len);
+    try t.expectEqual(null, f.conv.matterTitled("Car repair"));
+    try t.expectEqual(1, f.conv.current);
+    // the next turn may start one
+    try f.e.script(9, model.toolReply("tu_d", "matter", "{\"to\":\"Car repair\"}"));
+    try f.e.script(10, model.textReply("Started."));
+    freeResult(&f.run, try f.say("now the car"));
+    try t.expectEqual(4, f.conv.matters.items.len);
+}
+
+test "a_matter_closed_to_make_room_is_summed_up_into_the_conversations_summary" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try withHelpers(&f);
+    try twoMatters(&f);
+    f.conv.matterOf(1).?.day = 100;
+    var buf: [32]u8 = undefined;
+    while (f.conv.matters.items.len < Conversation.max_matters) _ = try f.conv.addMatter(try std.fmt.bufPrint(&buf, "Matter {d}", .{f.conv.matters.items.len}), 20000);
+    try f.e.script(7, model.toolReply("tu_3", "matter", "{\"to\":\"A new one\"}"));
+    try f.e.script(8, model.textReply("Started."));
+    try f.e.script(9, model.textReply("Flat search, closed: three flats with a balcony, none picked."));
+    freeResult(&f.run, try f.say("something new"));
+    try t.expectEqual(9, f.e.server.modelRequests());
+    // its turns, its line and the summary so far are summed up
+    const r9 = try f.e.request(9);
+    try t.expect(std.mem.indexOf(u8, r9, "\"model\":\"claude-mem\"") != null);
+    try t.expect(std.mem.indexOf(u8, r9, "Owner: any with a balcony?") != null);
+    try t.expect(std.mem.indexOf(u8, r9, "Three flats with a balcony found; the owner picks one.") != null);
+    try t.expectEqualStrings("Flat search, closed: three flats with a balcony, none picked.", f.conv.summary.?);
+    try t.expectEqual(Conversation.max_matters, f.conv.matters.items.len);
+    try t.expectEqual(null, f.conv.matterOf(1));
+    try t.expectEqual(2, f.conv.dropped);
+    try t.expectEqual(0, f.conv.lost);
+    // every matter's requests carry it
+    try f.e.script(10, model.textReply("Yes."));
+    freeResult(&f.run, try f.say("and?"));
+    try t.expect(try reqHas(&f, 10, "Summary of the earlier conversation:\\nFlat search, closed"));
+}
+
+test "a_turn_the_api_refuses_takes_its_matter_changes_back" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try twoMatters(&f);
+    // the list full: a new matter would close the flats
+    f.conv.matterOf(1).?.day = 100;
+    f.conv.matterOf(2).?.day = 50;
+    var buf: [32]u8 = undefined;
+    while (f.conv.matters.items.len < Conversation.max_matters) _ = try f.conv.addMatter(try std.fmt.bufPrint(&buf, "Matter {d}", .{f.conv.matters.items.len}), 20000);
+    const next = f.conv.next_matter;
+    try f.e.script(7, model.toolReply("tu_3", "matter", "{\"to\":\"Holiday\",\"left\":\"Overwritten by a refused turn.\"}"));
+    try f.e.script(8, "{\"status\":400}");
+    const r = try f.say("plan a holiday");
+    defer freeResult(&f.run, r);
+    try t.expect(r.ended_by != null);
+    try t.expectEqual(4, f.conv.turns.items.len);
+    try t.expectEqual(Conversation.max_matters, f.conv.matters.items.len);
+    try t.expectEqual(null, f.conv.matterTitled("Holiday"));
+    try t.expect(f.conv.matterOf(1) != null);
+    try t.expectEqual(2, f.conv.matterTurns(1));
+    try t.expectEqual(2, f.conv.current);
+    try t.expectEqual(next, f.conv.next_matter);
+    try t.expectEqual(null, f.conv.matterOf(2).?.note);
+    try t.expectEqual(50, f.conv.matterOf(2).?.day);
+    // the next message runs where the conversation was
+    try f.e.script(9, model.textReply("Here."));
+    freeResult(&f.run, try f.say("and the tax form?"));
+    try t.expect(try reqHas(&f, 9, "- m2 Tax form (in front)"));
+    try t.expect(!try reqHas(&f, 9, "Holiday"));
+    try t.expect(!try reqHas(&f, 9, "Overwritten by a refused turn."));
+}
+
+test "a_private_turn_changes_no_matter" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const path = try std.fs.path.join(a, &.{ f.e.dir, "contexts", "main.main.jsonl" });
+    f.conv.file = try t.allocator.dupe(u8, path);
+    try twoMatters(&f);
+    // private from the start: the matter's day is not touched
+    f.conv.matterOf(2).?.day = 100;
+    f.run.private = true;
+    try f.e.script(7, model.textReply("Between us."));
+    freeResult(&f.run, try f.say("a private word"));
+    try t.expectEqual(100, f.conv.matterOf(2).?.day);
+    try t.expect(!f.conv.matters_dirty);
+    f.run.private = false;
+    // private from a call on, after a matter was started and the one left noted
+    var sw: Switches = .{};
+    f.run.switches = &sw;
+    f.on_ask = &sw.private;
+    try f.e.script(8, "{\"content\":[{\"type\":\"tool_use\",\"id\":\"tu_a\",\"name\":\"matter\",\"input\":{\"to\":\"Surprise party\",\"left\":\"Party planned for Friday.\"}},{\"type\":\"tool_use\",\"id\":\"tu_b\",\"name\":\"shell\",\"input\":{\"command\":\"echo hi\"}}],\"stop_reason\":\"tool_use\"}");
+    try f.e.script(9, model.textReply("Planned."));
+    freeResult(&f.run, try f.say("plan a surprise party"));
+    try t.expect(sw.private.load(.acquire));
+    try t.expectEqual(2, f.conv.matters.items.len);
+    try t.expectEqual(null, f.conv.matterTitled("Surprise party"));
+    try t.expectEqual(2, f.conv.current);
+    try t.expectEqual(null, f.conv.matterOf(2).?.note);
+    try t.expectEqual(2, f.conv.turns.items[f.conv.turns.items.len - 1].matter);
+    const kept = try f.e.tmp.dir.readFileAlloc(t.io, "contexts/main.main.jsonl", a, .unlimited);
+    try t.expect(std.mem.indexOf(u8, kept, "Surprise") == null);
+    try t.expect(std.mem.indexOf(u8, kept, "Party planned") == null);
+    // later requests list no such matter
+    sw.private.store(false, .release);
+    f.on_ask = null;
+    try f.e.script(10, model.textReply("ok"));
+    freeResult(&f.run, try f.say("anything else?"));
+    try t.expect(!try reqHas(&f, 10, "- m3 Surprise party"));
+    try t.expect(try reqHas(&f, 10, "- m2 Tax form (in front)\\n"));
 }
 
 test "a_helper_has_no_matters" {
