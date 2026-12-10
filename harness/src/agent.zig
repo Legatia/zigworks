@@ -407,7 +407,8 @@ pub const Conversation = struct {
         return null;
     }
 
-    /// The matter titled `title` (letters' case aside).
+    /// The matter titled `title` (letters' case aside), given as titles
+    /// are kept (`oneLine`, cut to `matter_title_max`).
     pub fn matterTitled(c: *const Conversation, title: []const u8) ?*Matter {
         for (c.matters.items) |*m| if (std.ascii.eqlIgnoreCase(m.title, title)) return m;
         return null;
@@ -613,7 +614,8 @@ pub const Conversation = struct {
         for (out) |*ch| if (ch.* == '\n' or ch.* == '\r' or ch.* == '\t') {
             ch.* = ' ';
         };
-        return out;
+        // (cut where a space was)
+        return std.mem.trimEnd(u8, out, " ");
     }
 
     /// The matters as the instructions list them ("" with none): a line
@@ -622,7 +624,7 @@ pub const Conversation = struct {
     pub fn mattersText(c: *const Conversation, a: std.mem.Allocator) ![]const u8 {
         if (c.matters.items.len == 0) return "";
         var out: std.ArrayList(u8) = .empty;
-        try out.appendSlice(a, "Matters:\n- m0 everything else");
+        try out.appendSlice(a, "Matters:\n- m0 no matter (its turns are shown with every matter)");
         // its turns and its summary are in every request: its line is the note alone
         if (c.shown == 0) try out.appendSlice(a, " (in front)");
         if (c.general_note) |x| try out.print(a, ": {s}", .{try oneLine(a, x, matter_note_max)});
@@ -2690,8 +2692,8 @@ pub const matter_name = "matter";
 
 const matter_def: model.ToolDef = .{
     .name = matter_name,
-    .description = "Put another matter of this conversation in front, or start one. This turn is filed in it, and from your next turn its turns are the ones you are shown. For an earlier matter the result gives where it stood and its last turns.",
-    .schema_json = "{\"type\":\"object\",\"properties\":{\"to\":{\"type\":\"string\",\"description\":\"a matter's id from the list (m2; m0: none of them), or a short title for a new one\"},\"left\":{\"type\":\"string\",\"description\":\"where the matter you leave stands now, in a sentence or two: kept as its line\"}},\"required\":[\"to\"]}",
+    .description = "Put another matter of this conversation in front, or start one (at most one new matter a turn). This turn is filed in it, and from your next turn its turns, with those filed in no matter, are the ones you are shown. For an earlier matter the result gives where it stood and its last turns.",
+    .schema_json = "{\"type\":\"object\",\"properties\":{\"to\":{\"type\":\"string\",\"description\":\"a matter's id exactly as the list gives it (m2), or m0 or none for no matter; anything else is a title: an earlier matter's, or a short one for a new matter\"},\"left\":{\"type\":\"string\",\"description\":\"where the matter you leave stands now, in a sentence or two: kept as its line\"}},\"required\":[\"to\"]}",
 };
 
 /// Whether this run's conversation carries matters: the owner's own
@@ -2700,10 +2702,12 @@ fn offersMatters(r: *const Run) bool {
     return r.matters and !r.helper;
 }
 
-/// `m12` (or `M12`) as 12, `none` as 0; null: a title.
+/// `to` as an id, exactly as the list gives it: `m12` as 12, `m0` and
+/// `none` as 0; null: a title (`M1`, `None` and `m 1` are titles).
 fn matterId(to: []const u8) ?u32 {
-    if (std.ascii.eqlIgnoreCase(to, "none")) return 0;
-    if (to.len < 2 or to.len > 10 or (to[0] != 'm' and to[0] != 'M')) return null;
+    if (std.mem.eql(u8, to, "none")) return 0;
+    if (to.len < 2 or to.len > 10 or to[0] != 'm') return null;
+    for (to[1..]) |ch| if (!std.ascii.isDigit(ch)) return null;
     return std.fmt.parseInt(u32, to[1..], 10) catch null;
 }
 
@@ -2734,13 +2738,16 @@ fn matterCall(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Outp
     var made = false;
     // the list full: which matter is closed when the turn ends
     var closing: ?[]const u8 = null;
+    // a title as it is kept: on one line, cut to its length
+    const as_title = try Conversation.oneLine(a, to, Conversation.matter_title_max);
     if (matterId(to)) |id| {
+        // an id no longer on the list is not taken for a title
         if (id != 0 and conv.matterOf(id) == null) return .{ .text = try std.fmt.allocPrint(a, "no matter m{d}. {s}", .{ id, if (conv.matters.items.len == 0) "There are none yet: give a short title to start one." else try conv.mattersText(a) }), .is_error = true };
         target = id;
-    } else if (conv.matterTitled(to)) |m| {
+    } else if (conv.matterTitled(as_title)) |m| {
         target = m.id;
     } else {
-        const title = try Conversation.oneLine(a, to, Conversation.matter_title_max);
+        const title = as_title;
         if (title.len == 0) return .{ .text = "matter needs `to`: a matter's id from the list (m2), or a short title for a new one", .is_error = true };
         // one a turn: no turn (nor a page it read) can empty the list
         if (conv.startedOne()) {
@@ -2753,7 +2760,7 @@ fn matterCall(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Outp
         target = (try conv.addMatter(title, day)).id;
         made = true;
     }
-    const title: []const u8 = if (conv.matterOf(target)) |m| m.title else "everything else";
+    const title: []const u8 = if (conv.matterOf(target)) |m| m.title else "(no matter)";
     if (target == from) return .{ .text = try std.fmt.allocPrint(a, "m{d} {s} is in front already.", .{ target, title }) };
     if (left.len > 0) {
         const note = util.cut(left, Conversation.matter_note_max);
@@ -14621,6 +14628,67 @@ test "a_private_turn_changes_no_matter" {
     freeResult(&f.run, try f.say("anything else?"));
     try t.expect(!try reqHas(&f, 10, "- m3 Surprise party"));
     try t.expect(try reqHas(&f, 10, "- m2 Tax form (in front)\\n"));
+}
+
+test "a_long_or_broken_title_names_the_same_matter_again" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    f.run.matters = true;
+    const long = "A very long title for a matter that goes on well past sixty bytes in all";
+    try f.e.script(1, model.toolReply("tu_1", "matter", "{\"to\":\"" ++ long ++ "\"}"));
+    try f.e.script(2, model.textReply("ok"));
+    freeResult(&f.run, try f.say("one"));
+    try f.e.script(3, model.toolReply("tu_2", "matter", "{\"to\":\"none\"}"));
+    try f.e.script(4, model.textReply("ok"));
+    freeResult(&f.run, try f.say("two"));
+    try f.e.script(5, model.toolReply("tu_3", "matter", "{\"to\":\"" ++ long ++ "\"}"));
+    try f.e.script(6, model.textReply("ok"));
+    freeResult(&f.run, try f.say("three"));
+    try t.expectEqual(1, f.conv.matters.items.len);
+    try t.expectEqual(1, f.conv.current);
+    try f.e.script(7, model.toolReply("tu_4", "matter", "{\"to\":\"Tax\\nform\"}"));
+    try f.e.script(8, model.textReply("ok"));
+    freeResult(&f.run, try f.say("four"));
+    try t.expectEqualStrings("Tax form", f.conv.matterOf(2).?.title);
+    try f.e.script(9, model.toolReply("tu_5", "matter", "{\"to\":\"m1\"}"));
+    try f.e.script(10, model.textReply("ok"));
+    freeResult(&f.run, try f.say("five"));
+    try f.e.script(11, model.toolReply("tu_6", "matter", "{\"to\":\"Tax\\tform\"}"));
+    try f.e.script(12, model.textReply("ok"));
+    freeResult(&f.run, try f.say("six"));
+    try t.expectEqual(2, f.conv.matters.items.len);
+    try t.expectEqual(2, f.conv.current);
+}
+
+test "only_a_matters_id_as_listed_or_none_is_an_id" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try twoMatters(&f);
+    try f.e.script(7, model.toolReply("tu_3", "matter", "{\"to\":\"M1\"}"));
+    try f.e.script(8, model.textReply("ok"));
+    freeResult(&f.run, try f.say("one"));
+    try t.expect(try reqHas(&f, 8, "Started m3 M1"));
+    try f.e.script(9, model.toolReply("tu_4", "matter", "{\"to\":\"M7\"}"));
+    try f.e.script(10, model.textReply("ok"));
+    freeResult(&f.run, try f.say("two"));
+    try t.expect(try reqHas(&f, 10, "Started m4 M7"));
+    try f.e.script(11, model.toolReply("tu_5", "matter", "{\"to\":\"None\"}"));
+    try f.e.script(12, model.textReply("ok"));
+    freeResult(&f.run, try f.say("three"));
+    try t.expect(try reqHas(&f, 12, "Started m5 None"));
+    try t.expectEqual(5, f.conv.current);
+    // as listed: an id
+    try f.e.script(13, model.toolReply("tu_6", "matter", "{\"to\":\"m1\"}"));
+    try f.e.script(14, model.textReply("ok"));
+    freeResult(&f.run, try f.say("four"));
+    try t.expectEqual(1, f.conv.current);
+    try f.e.script(15, model.toolReply("tu_7", "matter", "{\"to\":\"none\"}"));
+    try f.e.script(16, model.textReply("ok"));
+    freeResult(&f.run, try f.say("five"));
+    try t.expectEqual(0, f.conv.current);
+    try t.expectEqual(5, f.conv.matters.items.len);
 }
 
 test "a_helper_has_no_matters" {
