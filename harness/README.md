@@ -3,9 +3,9 @@
 A personal agent that runs on your own computer. You talk to it in its
 own window, the desk. It does research, sends a morning brief on the
 topics you follow, runs scheduled tasks, uses the services you connect,
-and remembers what you ask it to. You talk to it in one conversation
-about everything: it keeps the subjects apart itself, so you never start
-a new chat for another one. Every action it takes passes one gate,
+and remembers what you ask it to. You can talk to it in one
+conversation about everything: it keeps the subjects apart itself, so a
+new subject needs no new chat. Every action it takes passes one gate,
 which asks you before anything risky, and is written to one log you can
 check.
 
