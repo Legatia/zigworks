@@ -115,15 +115,23 @@ a folder with real use in it.
 - Conversations are kept on disk and continue after a restart.
 - A memory can be corrected in place: `/correct ID TEXT`, and the agent's
   `remember` with `replaces`. The item keeps its id and says the new
-  text; what it said before is kept nowhere. Before, a correction was a
-  second item beside the first.
+  text; what it said before is gone from the item's file, the word index
+  and `vectors.txt` (it may still be in the conversation, the question
+  you were asked, the chat's messages and the log). Before, a correction
+  was a second item beside the first. After text you did not type, a
+  correction by the agent is asked every time, whatever your rules and
+  grants say, and refused where nobody watches.
 - Lessons (experimental): one sentence on how you want the agent to
-  work, in every later conversation before what is known about you. You
-  type one with `/lesson TEXT`; when you correct the agent it proposes
-  one, and you are asked every time. At most 30, `/forget ID` drops one.
+  work, in every later conversation before what is known about you,
+  whole and outside `[memory] max_bytes`. You type one with `/lesson
+  TEXT`; when you correct the agent it proposes one, and you are asked
+  every time; it keeps the sentence you approved and nothing else. At
+  most 30 of 400 bytes, `/forget ID` drops one.
 - Your own conversations show the agent your goals that are not reached
-  yet, each with its last note, so a talk about one starts where its
-  last run left it and what the talk changes is noted for the next run.
+  yet, each with its last note (4 KB in all at most), so a talk about one
+  starts where its last run left it and what the talk changes can be
+  noted for the next run (`goal note`). A private conversation gets no
+  goals and notes nothing.
 - One conversation for every subject (experimental): a new subject
   needs no new chat. The agent files each turn in a matter, a request
   carries the turns of the matter in front, those filed in no matter
