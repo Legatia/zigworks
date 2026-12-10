@@ -475,11 +475,14 @@ pub const Conversation = struct {
     }
 
     /// Whether turn `ti` goes in a request: with no matters every turn;
-    /// else the turns of the matter in front, and the newest (the turn
+    /// else the turns of the matter in front, those filed in no matter
+    /// (shared background: before the first matter, and a conversation's
+    /// turns from before there were matters), and the newest (the turn
     /// under way, wherever it was filed since).
     fn inView(c: *const Conversation, ti: usize) bool {
         if (c.matters.items.len == 0) return true;
-        return ti + 1 == c.turns.items.len or c.turns.items[ti].matter == c.shown;
+        const m = c.turns.items[ti].matter;
+        return ti + 1 == c.turns.items.len or m == c.shown or m == 0;
     }
 
     /// The bytes of the turns filed in matter `id`.
@@ -542,8 +545,9 @@ pub const Conversation = struct {
         if (c.matters.items.len == 0) return "";
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(a, "Matters:\n- m0 everything else");
+        // its turns and its summary are in every request: its line is the note alone
         if (c.shown == 0) try out.appendSlice(a, " (in front)");
-        if (c.general_note orelse c.summary) |x| if (c.shown != 0 or c.general_note != null) try out.print(a, ": {s}", .{try oneLine(a, x, if (c.general_note != null) matter_note_max else 300)});
+        if (c.general_note) |x| try out.print(a, ": {s}", .{try oneLine(a, x, matter_note_max)});
         try out.append(a, '\n');
         for (c.matters.items) |m| {
             try out.print(a, "- m{d} {s}", .{ m.id, m.title });
@@ -2682,12 +2686,13 @@ fn matterCall(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Outp
         try out.print(a, "Started m{d} {s}: this turn is filed in it, and from your next turn its turns are the ones you are shown.", .{ target, title });
     } else {
         try out.print(a, "m{d} {s} is in front from here: this turn is filed in it, and from your next turn its turns are the ones you are shown.", .{ target, title });
-        // its turns are not in this turn's requests: where it stood, and its last ones
-        if (target != conv.shown) {
-            const note: ?[]const u8 = if (conv.matterOf(target)) |m| m.note else conv.general_note;
-            const summary: ?[]const u8 = if (conv.matterOf(target)) |m| m.summary else conv.summary;
-            if (note) |x| try out.print(a, "\nWhere it stood: {s}", .{x});
-            if (summary) |x| try out.print(a, "\nEarlier: {s}", .{x});
+        // its turns are not in this turn's requests: where it stood, and
+        // its last ones (those in no matter are in every request)
+        if (target == 0) {
+            if (conv.general_note) |x| try out.print(a, "\nWhere it stood: {s}", .{x});
+        } else if (target != conv.shown) if (conv.matterOf(target)) |m| {
+            if (m.note) |x| try out.print(a, "\nWhere it stood: {s}", .{x});
+            if (m.summary) |x| try out.print(a, "\nEarlier: {s}", .{x});
             var last: std.ArrayList(*Conversation.Turn) = .empty;
             for (conv.turns.items) |t2| if (t2 != tn and t2.matter == target) try last.append(a, t2);
             const back = last.items[last.items.len -| matter_back_turns..];
@@ -2698,7 +2703,7 @@ fn matterCall(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Outp
                 // what they had read is in front of the model again
                 if (!hidden) for (t2.outside.items) |n| try conv.markTurn(tn, n);
             }
-        }
+        };
     }
     if (retired) |old| try out.print(a, "\n({s}, the matter longest untouched, left the list to make room; history finds its turns.)", .{old});
     try r.logRun(.tool, r.isPrivate(), .{ .tool = matter_name, .arg = to, .matter = target, .event = if (made) "matter started" else "matter in front" });
@@ -3211,10 +3216,13 @@ pub const Past = struct {
     about: ?[]const u8 = null,
     /// The matters' list (`Conversation.mattersText`); "": none.
     matters: []const u8 = "",
+    /// With another matter in front: the conversation's own summary (of
+    /// the turns in no matter, which every request carries).
+    background: ?[]const u8 = null,
 
     fn of(c: *const Conversation) Past {
         if (c.matters.items.len > 0 and c.shown != 0) if (c.matterOf(c.shown)) |m|
-            return .{ .summary = m.summary, .about = m.title, .dropped = c.dropped, .lost = c.lost };
+            return .{ .summary = m.summary, .about = m.title, .dropped = c.dropped, .lost = c.lost, .background = c.summary };
         return .{ .summary = c.summary, .dropped = c.dropped, .lost = c.lost };
     }
 };
@@ -3268,6 +3276,7 @@ pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown,
         }
     }
     if (shown.left_out > 0) try out.print(arena, "({d} older memory item{s} not shown here{s}.)\n", .{ shown.left_out, if (shown.left_out == 1) " is" else "s are", if (r.allows(.recall)) "; recall finds them" else "" });
+    if (past.background) |bg| try out.print(arena, "\nSummary of the earlier conversation:\n{s}\n", .{bg});
     if (past.summary) |sm| {
         if (past.about) |title|
             try out.print(arena, "\nSummary of the earlier turns on {s}:\n{s}\n", .{ title, sm })
@@ -3782,8 +3791,13 @@ pub fn overflowed(c: *const model.Client, e: anyerror) bool {
 fn makeRoom(r: *Run, conv: *Conversation, why: []const u8) !bool {
     const before = conv.bytes();
     const cut = try conv.cutToolResults();
-    // with matters, the request is the matter in front
-    const dropped = if (conv.matters.items.len > 0) try compactMatter(r, conv, conv.shown, conv.matterBytes(conv.shown) / 2, 4) else try compactTo(r, conv, conv.bytes() / 2);
+    // with matters, the request is the matter in front and the turns in
+    // no matter (those first: they are in every matter's requests)
+    var dropped: usize = 0;
+    if (conv.matters.items.len > 0) {
+        if (conv.shown != 0) dropped += try compactMatter(r, conv, 0, 0, 2);
+        dropped += try compactMatter(r, conv, conv.shown, conv.matterBytes(conv.shown) / 2, 4);
+    } else dropped = try compactTo(r, conv, conv.bytes() / 2);
     conv.last_input_tokens = 0;
     try r.logRun(.turn, r.isPrivate(), .{ .event = "made room", .why = why, .bytes = before, .cut_bytes = cut, .dropped_turns = dropped });
     return conv.bytes() < before;
@@ -7526,20 +7540,24 @@ fn compactTo(r: *Run, conv: *Conversation, limit: usize) !usize {
     return gone + trimmed;
 }
 
-/// `compact` for a conversation with matters. The matter in front is
-/// summed up when its last request used over 70% of `context_tokens`
-/// (down to about half); the whole conversation over its size limit has
-/// the matters longest untouched summed up first (each keeps its last 2
-/// turns whole), then the one in front.
+/// `compact` for a conversation with matters. What the requests carry
+/// (the matter in front and the turns in no matter) is summed up when
+/// its last request used over 70% of `context_tokens` (down to about
+/// half): the turns in no matter first, as they are in every matter's
+/// requests (they keep their last 2 whole), then the matter in front.
+/// The whole conversation over its size limit has the turns in no
+/// matter and the matters longest untouched summed up first (each keeps
+/// its last 2 turns whole), then the one in front.
 fn compactMatters(r: *Run, conv: *Conversation) !usize {
     const front = conv.current;
     var gone: usize = 0;
     const window: u64 = r.limits.context_tokens;
     if (window > 0 and conv.last_input_tokens * 10 > window * 7) {
-        const b = conv.matterBytes(front);
-        const by_tokens: usize = @intCast(@as(u64, b) * (window / 2) / conv.last_input_tokens);
+        const by_tokens: usize = @intCast(@as(u64, conv.viewBytes()) * (window / 2) / conv.last_input_tokens);
         try r.logRun(.turn, r.isPrivate(), .{ .event = "near the context window", .input_tokens = conv.last_input_tokens, .context_tokens = window });
-        gone += try compactMatter(r, conv, front, by_tokens, 4);
+        if (front != 0 and conv.viewBytes() > by_tokens) gone += try compactMatter(r, conv, 0, 0, 2);
+        const rest = conv.viewBytes() -| conv.matterBytes(front);
+        gone += try compactMatter(r, conv, front, by_tokens -| rest, 4);
     }
     const limit: usize = r.limits.conversation_bytes;
     while (conv.bytes() > limit) {
@@ -14247,6 +14265,76 @@ test "one_more_matter_than_the_list_holds_takes_the_place_of_the_one_longest_unt
     try t.expectEqualStrings("A new one", f.conv.matterOf(f.conv.current).?.title);
     try t.expectEqual(2, f.conv.dropped);
     try t.expect(std.mem.indexOf(u8, try f.logText(), "matter left the list") != null);
+}
+
+test "turns_in_no_matter_stay_in_every_matters_requests" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    f.run.matters = true;
+    // before any matter (as is a conversation's history from before matters)
+    try f.e.script(1, model.textReply("Podgorze and Grzegorzek fit that."));
+    freeResult(&f.run, try f.say("which Krakow area has two rooms under 3000 PLN?"));
+    try f.e.script(2, model.toolReply("tu_1", "matter", "{\"to\":\"Flat search\"}"));
+    try f.e.script(3, model.textReply("Two listings in Podgorze."));
+    freeResult(&f.run, try f.say("find me listings there"));
+    try f.e.script(4, model.textReply("The cheaper one is 2800 PLN."));
+    freeResult(&f.run, try f.say("which is cheaper?"));
+    try t.expectEqual(0, f.conv.turns.items[0].matter);
+    // in the flats' requests, in time order
+    const r4 = try f.e.request(4);
+    const asked = std.mem.indexOf(u8, r4, "under 3000 PLN") orelse return error.TestUnexpectedResult;
+    const answered = std.mem.indexOf(u8, r4, "Podgorze and Grzegorzek fit that.") orelse return error.TestUnexpectedResult;
+    const listings = std.mem.indexOf(u8, r4, "find me listings there") orelse return error.TestUnexpectedResult;
+    try t.expect(asked < answered and answered < listings);
+    // and in another matter's, where the flats' turns are not
+    try f.e.script(5, model.toolReply("tu_2", "matter", "{\"to\":\"Tax form\",\"left\":\"The 2800 PLN flat is the pick.\"}"));
+    try f.e.script(6, model.textReply("Due 30 April."));
+    freeResult(&f.run, try f.say("when is my tax form due?"));
+    try f.e.script(7, model.textReply("Yes."));
+    freeResult(&f.run, try f.say("can I send it online?"));
+    const r7 = try f.e.request(7);
+    try t.expect(std.mem.indexOf(u8, r7, "under 3000 PLN") != null);
+    try t.expect(std.mem.indexOf(u8, r7, "Podgorze and Grzegorzek fit that.") != null);
+    try t.expect(std.mem.indexOf(u8, r7, "find me listings there") == null);
+    try t.expect(std.mem.indexOf(u8, r7, "when is my tax form due?") != null);
+}
+
+test "the_turns_in_no_matter_are_summed_up_first_near_the_context_window" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try withHelpers(&f);
+    f.run.matters = true;
+    var long_text: std.ArrayList(u8) = .empty;
+    try long_text.appendSlice(f.e.arena.allocator(), "about the Krakow areas: ");
+    for (0..30) |_| try long_text.appendSlice(f.e.arena.allocator(), "Podgorze has quiet streets and a tram line, ");
+    const long = long_text.items;
+    for (1..5) |n| try f.e.script(@intCast(n), model.textReply("Noted about the area."));
+    for (0..4) |_| freeResult(&f.run, try f.say(long));
+    try f.e.script(5, model.toolReply("tu_1", "matter", "{\"to\":\"Tax form\"}"));
+    try f.e.script(6, model.textReply("Due 30 April."));
+    freeResult(&f.run, try f.say("when is my tax form due?"));
+    try f.e.script(7, model.textReply("Yes."));
+    freeResult(&f.run, try f.say("can I send it online?"));
+    try t.expectEqual(4, f.conv.matterTurns(0));
+    // the next request is counted at over 70% of the window
+    f.run.limits.context_tokens = 200000;
+    try f.e.script(8, "{\"content\":[{\"type\":\"text\",\"text\":\"Noted.\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":150000,\"output_tokens\":3}}");
+    try f.e.script(9, model.textReply("Krakow areas: Podgorze fits."));
+    freeResult(&f.run, try f.say("and one more"));
+    // the turns in no matter (in every matter's requests) go first, as the conversation's summary
+    try t.expect(try reqHas(&f, 9, "Summarise this conversation"));
+    try t.expect(try reqHas(&f, 9, "Podgorze has quiet streets"));
+    try t.expect(!try reqHas(&f, 9, "tax form"));
+    try t.expectEqualStrings("Krakow areas: Podgorze fits.", f.conv.summary.?);
+    try t.expectEqual(2, f.conv.matterTurns(0));
+    try t.expectEqual(3, f.conv.matterTurns(1));
+    try t.expectEqual(null, f.conv.matterOf(1).?.summary);
+    // and the tax form's requests carry that summary whole
+    try f.e.script(10, model.textReply("Yes."));
+    freeResult(&f.run, try f.say("anything else?"));
+    try t.expect(try reqHas(&f, 10, "Summary of the earlier conversation:\\nKrakow areas: Podgorze fits."));
 }
 
 test "a_helper_has_no_matters" {
