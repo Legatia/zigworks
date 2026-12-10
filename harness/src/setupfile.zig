@@ -1850,7 +1850,12 @@ var held_wait_ms: u32 = 2000;
 /// Takes back what a stopped import wrote: a file it replaced from
 /// `kept_in`, a new one removed, the marks of its tools as they were, the
 /// folders it made (while empty). Returns the paths that couldn't be.
+/// Tests: called as a take-back starts (a program takes hold of a file
+/// the import wrote, at the one moment it matters).
+var before_take_back: ?*const fn () void = null;
+
 fn takeBack(r: Run, kept_in: []const u8, files: []const File, states: []const State, done: Done) ![]const []const u8 {
+    if (builtin.is_test) if (before_take_back) |hook| hook();
     const a = r.a;
     const cwd = Io.Dir.cwd();
     var stuck: std.ArrayList([]const u8) = .empty;
@@ -2930,21 +2935,20 @@ const Held = struct {
         return h;
     }
 
-    /// Opens `path` once it holds `text` (looked at for 0.6 s or more); `got` is the handle.
-    fn openOnce(path: []const u8, text: []const u8, got: *?windows.HANDLE) void {
+    /// The file `takeHold` opens, and what it holds when it does.
+    var hold_path: []const u8 = "";
+    var hold_text: []const u8 = "";
+    var held: ?windows.HANDLE = null;
+
+    /// As a take-back starts: `hold_path` opened, if it holds `hold_text`
+    /// (what the import wrote), and kept in `held`.
+    fn takeHold() void {
         var buf: [4096]u8 = undefined;
         var fba: std.heap.FixedBufferAllocator = .init(&buf);
-        var tries: u32 = 0;
-        while (tries < 300) : (tries += 1) {
-            fba.reset();
-            const now = Io.Dir.cwd().readFileAlloc(t.io, path, fba.allocator(), .limited(1024)) catch "";
-            if (std.mem.eql(u8, now, text)) {
-                fba.reset();
-                got.* = open(fba.allocator(), path) catch null;
-                return;
-            }
-            t.io.sleep(.fromMilliseconds(2), .awake) catch {};
-        }
+        const now = Io.Dir.cwd().readFileAlloc(t.io, hold_path, fba.allocator(), .limited(1024)) catch return;
+        if (!std.mem.eql(u8, now, hold_text)) return;
+        fba.reset();
+        held = open(fba.allocator(), hold_path) catch null;
     }
 };
 
@@ -2986,11 +2990,15 @@ test "a_setup_import_stopped_by_a_program_that_holds_a_file_takes_back_what_it_w
     // where the owner's own is
     f.out.clearRetainingCapacity();
     const h = try Held.open(a, coder_path);
-    var h_rules: ?windows.HANDLE = null;
-    const th = try std.Thread.spawn(.{}, Held.openOnce, .{ rules_path, "allow shell ls *\n", &h_rules });
+    // rules, which it had replaced, is taken hold of as the take-back starts
+    Held.hold_path = rules_path;
+    Held.hold_text = "allow shell ls *\n";
+    Held.held = null;
+    before_take_back = Held.takeHold;
     const code = runImport(f.at("b"), file, true);
-    th.join();
+    before_take_back = null;
     windows.CloseHandle(h);
+    const h_rules = Held.held;
     if (h_rules) |x| windows.CloseHandle(x);
     try t.expect(h_rules != null);
     try t.expectEqual(1, try code);

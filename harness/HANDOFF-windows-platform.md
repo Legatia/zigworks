@@ -20,7 +20,7 @@ environments (gap 2), the open Windows items and the hosted design notes.
 **Yours on Windows:**
 
 1. The full suite of `main` on your Windows 11 machine, and the exit time there and under WSL.
-2. `a_setup_import_stopped_by_a_program_that_holds_a_file_takes_back_what_it_wrote_windows`: with `held_wait_ms = 0` the thread that holds `rules` has only the time the import takes to write two more files to catch it between its write and its take-back. It passed in CI, but watch it for flakes; a hook in `takeBack` (tests only) would make it certain.
+2. `a_setup_import_stopped_by_a_program_that_holds_a_file_takes_back_what_it_wrote_windows` failed in `main`'s ReleaseSafe run: its thread missed the moment between the import's write of `rules` and the take-back. The thread is gone; a hook that runs only in tests (`before_take_back`) takes hold of `rules` as the take-back starts, so the case is certain. It compiles for Windows (Debug and ReleaseSafe) but has run only in CI: please run it there.
 3. CI: upload `$RUNNER_TEMP/test.log` when a test job fails, so a runner that dies without naming a test can be read.
 
 **The owner's:** matters are on by default where only the owner reads; a lesson is in every prompt, so 30 of them are up to about 12 KB per request on top of memory; SECURITY.md's private reporting is still off; pull request 22 is still open on GitHub (closing it was left to the owner).
