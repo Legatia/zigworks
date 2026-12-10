@@ -124,11 +124,14 @@ a folder with real use in it.
 - Your own conversations show the agent your goals that are not reached
   yet, each with its last note, so a talk about one starts where its
   last run left it and what the talk changes is noted for the next run.
-- One conversation for every subject (experimental): you never open a
-  new chat for another one. The agent files each turn in a matter, a
-  request carries the turns of the matter in front and a line for each
-  other, and each matter is summed up on its own. `/matters` lists them;
-  `[chat] matters = off` gives one line of turns as before.
+- One conversation for every subject (experimental): a new subject
+  needs no new chat. The agent files each turn in a matter, a request
+  carries the turns of the matter in front, those filed in no matter
+  (a conversation's history from before matters among them) and a line
+  for each other matter, and each matter is summed up on its own. A turn
+  starts at most one matter; one closed to make room is summed up first,
+  and a turn that fails or ends private changes no matter. `/matters`
+  lists them; `[chat] matters = off` gives one line of turns as before.
 - One switch for private conversations (`/private`), and a
   `private_model` on your own machine that such conversations go to and
   nothing else.

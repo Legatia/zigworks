@@ -3322,7 +3322,7 @@ pub const Past = struct {
 /// How a conversation with matters is kept (`Run.matters`).
 const matters_guide =
     \\
-    \\This one conversation carries every subject: the owner never opens another chat for another one, and you keep the subjects apart. A matter is a subject that takes more than a moment (a trip, a purchase, a piece of work). The turns you are shown are those of the matter in front; of the other matters you have a line each, below. A message goes on with the matter in front unless it is plainly about another one or starts a new one: then call `matter` first, before you answer or use another tool, with that matter's id or a short title for a new one, and say in `left` where the matter you leave stands. Small talk and a question answered at once need no matter. Never tell the owner to open a new chat or a new conversation.
+    \\This one conversation carries every subject the owner raises in it, and you keep the subjects apart: a new subject needs no new chat or topic. A matter is a subject that takes more than a moment (a trip, a purchase, a piece of work). The turns you are shown are those of the matter in front and those filed in no matter; of the other matters you have a line each, below. A message goes on with the matter in front, and is filed there, unless it is plainly about another one or starts a new one: then call `matter` first, before you answer or use another tool, with that matter's id or a short title for a new one, and say in `left` where the matter you leave stands. Small talk and a question answered at once need no call. A turn starts at most one new matter. Don't send the owner to another chat or topic to keep a subject apart.
     \\
 ;
 
