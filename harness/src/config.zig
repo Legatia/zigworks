@@ -135,6 +135,7 @@ pub const Config = struct {
     pub const Memory = struct {
         /// The memory items in every prompt, at most this many bytes; past
         /// it the least recently touched are left out (and kept on disk).
+        /// Lessons are outside it (memory.max_lessons of max_lesson bytes).
         max_bytes: u32 = 8000,
         /// "URL MODEL": an OpenAI-compatible /v1/embeddings service whose
         /// vectors help rank the items; "" (or off): none is called.
@@ -2061,7 +2062,7 @@ pub const defaults_ini =
     \\mcp_tools_inline = 40               ; MCP tools sent whole; past it the model finds them (find_tools)
     \\
     \\[memory]
-    \\max_bytes = 8000                   ; memory items in every prompt, at most: those the message is about first, then the most recently touched
+    \\max_bytes = 8000                   ; memory items in every prompt, at most: those the message is about first, then the most recently touched (lessons come on top)
     \\; embeddings = URL MODEL            ; an OpenAI-compatible /v1/embeddings service whose vectors help rank the items (off unless set)
     \\
     \\[agents]                            ; helpers started with delegate
