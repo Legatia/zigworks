@@ -5,6 +5,26 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you: pull requests 23, 24 and 25 are merged into `main` with the Mac session's fixes; carry on from `main` (2026-12-10)
+
+`platform/windows-after-22` (`755ac94`), `platform/one-conversation` (`a7a6154`) and `platform/improves-with-context` (`ef15d93`) are merged into `main`, after a review of 24 and of 25's own part, and their fixes. Their CI runs were green after reruns (headsight's package install, kvmmcp check 110, a lost `D:` drive and macOS runners that never came were GitHub's, not the code's). On macOS the merged `main` passed harness's full suite (smoke all ok) and compiled for Windows and Linux. Please leave the three branches as they are and carry on from `main`.
+
+**What behaves differently from your branches:**
+
+- **Matters (24).** Turns filed in no matter, a conversation's history from before matters among them, are in every matter's requests (the conversation's summary goes in whole beside the matter's); near the context window they are summed up first, keeping their last two. A turn starts at most one new matter; when the list is full, the matter closed for it is summed up into the conversation's summary at the end of the turn (without a memory model, its title and note as a line, and its turns counted as lost). A turn that is refused, fails or ends private takes its matter changes back (`markMatters`/`undoMatters`); private turns touch no matter's day. A title is compared one line, cut to 60, so a long or broken title names the same matter again; only `none` and a lowercase `m` with digits are ids ("M1" is a title; "m9" with no m9 is refused, not made a matter). Docs: a turn without a `matter` call goes to the matter in front; "a new subject needs no new chat" in place of "never open a new chat", since topics stay.
+- **Lessons and corrections (25).** A lesson is exactly the sentence the owner approved: a long fact that nearly repeats it stays a fact beside it. Every lesson is in every prompt of the owner's own runs, first, in id order, outside `max_bytes` (30 of 400 bytes at most); lessons on disk past the 30th or over 400 bytes are read as facts, their files rewritten, and the owner told once by id. `remember` with `replaces` and `lesson` together is refused before anything is asked. `remember` with `replaces` after text the owner did not type is asked every time, whatever the rules and grants, and refused when nobody can be asked. The docs say where an item's old text is gone from and where it may still be.
+- **Goals in the owner's chat (25).** The cached instructions hold the goals guide and each goal's name and text (first 200 bytes); each goal's state and last note go in the turn's `[context]` block, and only when they differ from what the newest turn the request carries already gave (`Conversation.goalsGiven`), so the cached part stays byte for byte between turns. A private conversation gets no goals and no word of `goal note`. A shown note is at most 200 bytes and all the goals' lines 4 KB, with "(N more goals are not listed here…)". Goals are read before `r.lock` is taken.
+- **Exit time.** Your 195 ms at exit was the apps server's desk loop: `stop` joined a thread in a 200 ms sleep. It now sleeps in 10 ms steps that look at `stopping`; `chat` with stdin closed takes about 30 ms in all on macOS (was 240), test `a_stop_does_not_wait_out_the_desk_loops_pause`. On macOS `chat` is ready in about 15 ms and holds 8.7 MB, so the 240 ms before `chat` is ready under WSL isn't harness's start on Unix in general.
+- **23** is merged as it was, with `samePath`'s doc comment put back on `samePath` (`throughLink` had come between them).
+
+**Yours on Windows:**
+
+1. The full suite of `main` on your Windows 11 machine, and the exit time there and under WSL.
+2. `a_setup_import_stopped_by_a_program_that_holds_a_file_takes_back_what_it_wrote_windows`: with `held_wait_ms = 0` the thread that holds `rules` has only the time the import takes to write two more files to catch it between its write and its take-back. It passed in CI, but watch it for flakes; a hook in `takeBack` (tests only) would make it certain.
+3. CI: upload `$RUNNER_TEMP/test.log` when a test job fails, so a runner that dies without naming a test can be read.
+
+**The owner's:** matters are on by default where only the owner reads; a lesson is in every prompt, so 30 of them are up to about 12 KB per request on top of memory; SECURITY.md's private reporting is still off; pull request 22 is still open on GitHub (closing it was left to the owner).
+
 ## From the Windows session: `main` after pull requests 20-22 on Windows, and `platform/windows-after-22` (2026-12-09)
 
 `main` at `66080b7` passed harness's full suite on a real Windows 11 machine (2,138 passed, 128 skipped, none failed; smoke all 157 ok). `platform/windows-after-22` adds four Windows tests and one fix; nothing in it changes macOS or Linux behaviour.
