@@ -4,8 +4,10 @@
 //! prompt; they stay on disk and `recall` finds them.
 //!
 //! An item's file: `id:`, `created:` and `touched:` lines (and
-//! `embeddings: no` for one never sent to `[memory] embeddings`), `---`,
-//! then the text. Files of before (with `mentions:`, `pinned:` and `terms:` lines)
+//! `embeddings: no` for one never sent to `[memory] embeddings`, `kind:
+//! lesson` for a lesson), `---`, then the text. A lesson says how the
+//! owner wants the agent to work, kept from a correction of theirs: it is
+//! in every prompt, before the other items. Files of before (with `mentions:`, `pinned:` and `terms:` lines)
 //! are read and written again in this form when the folder is loaded:
 //! nothing of their text is lost, the last mention becomes `touched`, and
 //! a pinned item counts as touched at that moment. Each such file is kept
@@ -23,6 +25,9 @@ pub const same_item: f64 = 0.8;
 pub const max_recalled = 8;
 const max_terms = 12;
 const max_body = 2000;
+/// The most lessons kept, and the longest one: they are in every prompt.
+pub const max_lessons = 30;
+pub const max_lesson = 400;
 
 pub const Item = struct {
     id: []u8,
@@ -32,6 +37,9 @@ pub const Item = struct {
     body: []u8,
     /// False: never sent to `[memory] embeddings`.
     embed: bool = true,
+    /// How the owner wants the agent to work (`kind: lesson`): in every
+    /// prompt, first.
+    lesson: bool = false,
 
     fn deinit(it: *Item, gpa: std.mem.Allocator) void {
         gpa.free(it.id);
@@ -166,6 +174,9 @@ pub const Shown = struct { items: []*Item, left_out: usize };
 
 pub const AddResult = struct { id: []const u8, merged: bool };
 
+/// An item whose text was replaced: its id, and what it said before.
+pub const Corrected = struct { id: []const u8, was: []const u8, lesson: bool };
+
 pub const Store = struct {
     gpa: std.mem.Allocator,
     io: Io,
@@ -296,7 +307,92 @@ pub const Store = struct {
             try s.touch(it, now_s);
             return .{ .id = it.id, .merged = true };
         }
-        return s.newItem(body, now_s);
+        return s.newItem(body, now_s, false);
+    }
+
+    /// How many items are lessons.
+    pub fn lessons(s: *const Store) usize {
+        var n: usize = 0;
+        for (s.items.items) |it| {
+            if (it.lesson) n += 1;
+        }
+        return n;
+    }
+
+    /// Writes a lesson (at most `max_lesson` bytes, `max_lessons` of
+    /// them), or makes the item it nearly repeats one (`merged`: it was a
+    /// lesson already).
+    pub fn addLesson(s: *Store, body_in: []const u8, now_s: i64) !AddResult {
+        var arena: std.heap.ArenaAllocator = .init(s.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const body = try s.cleaned(a, body_in);
+        if (body.len == 0) return error.EmptyMemory;
+        if (body.len > max_lesson) return error.LessonTooLong;
+        if (try s.repeatOf(a, body)) |it| {
+            if (it.lesson) {
+                try s.touch(it, now_s);
+                return .{ .id = it.id, .merged = true };
+            }
+            if (s.lessons() >= max_lessons) return error.TooManyLessons;
+            it.lesson = true;
+            it.touched_s = @max(it.touched_s, now_s);
+            s.save(it) catch |e| {
+                it.lesson = false;
+                return e;
+            };
+            return .{ .id = it.id, .merged = false };
+        }
+        if (s.lessons() >= max_lessons) return error.TooManyLessons;
+        return s.newItem(body, now_s, true);
+    }
+
+    /// The item `key` names: by its id, or by its whole text (as the
+    /// prompt shows it).
+    pub fn findBy(s: *Store, key_in: []const u8) ?*Item {
+        const key = std.mem.trim(u8, key_in, " \t\r\n");
+        if (key.len == 0) return null;
+        if (s.find(key)) |it| return it;
+        for (s.items.items) |it| if (std.mem.eql(u8, it.body, key)) return it;
+        return null;
+    }
+
+    /// Item `key` (`findBy`) says `body_in` from now on: the same id, the
+    /// same file, its text of before gone from it (and from the files
+    /// made from the items); touched now. Null: no such item. What it
+    /// said before is in `arena`.
+    pub fn correct(s: *Store, arena: std.mem.Allocator, key: []const u8, body_in: []const u8, now_s: i64) !?Corrected {
+        const it = s.findBy(key) orelse return null;
+        const body = try s.cleaned(arena, body_in);
+        if (body.len == 0) return error.EmptyMemory;
+        if (it.lesson and body.len > max_lesson) return error.LessonTooLong;
+        const was = try arena.dupe(u8, it.body);
+        const id = try arena.dupe(u8, it.id);
+        if (std.mem.eql(u8, was, body)) return .{ .id = id, .was = was, .lesson = it.lesson };
+        const owned = try s.gpa.dupe(u8, body);
+        const old_body = it.body;
+        const old_touched = it.touched_s;
+        it.body = owned;
+        it.touched_s = @max(old_touched, now_s);
+        s.save(it) catch |e| {
+            it.body = old_body;
+            it.touched_s = old_touched;
+            s.gpa.free(owned);
+            return e;
+        };
+        s.gpa.free(old_body);
+        // what it said before is kept nowhere: not beside it (a file of
+        // the form of before), not in its words or its vector
+        var buf: [80]u8 = undefined;
+        if (std.fmt.bufPrint(&buf, "{s}.md.migrated", .{id})) |old| {
+            if (Io.Dir.cwd().openDir(s.io, s.dir, .{})) |dir| {
+                var d = dir;
+                defer d.close(s.io);
+                d.deleteFile(s.io, old) catch {};
+            } else |_| {}
+        } else |_| {}
+        @import("recall.zig").dropItem(s, id);
+        return .{ .id = id, .was = was, .lesson = it.lesson };
     }
 
     /// Writes an item of its own, made and touched at `when_s` (a fact
@@ -310,17 +406,17 @@ pub const Store = struct {
         const body = try s.cleaned(arena.allocator(), body_in);
         if (body.len == 0) return error.EmptyMemory;
         for (s.items.items) |it| if (std.mem.eql(u8, it.body, body)) return .{ .id = it.id, .merged = true };
-        return s.newItem(body, when_s);
+        return s.newItem(body, when_s, false);
     }
 
-    fn newItem(s: *Store, body: []const u8, when_s: i64) !AddResult {
+    fn newItem(s: *Store, body: []const u8, when_s: i64, lesson: bool) !AddResult {
         const item = try s.gpa.create(Item);
         errdefer s.gpa.destroy(item);
         const id = try s.newId(when_s);
         errdefer s.gpa.free(id);
         const owned = try s.gpa.dupe(u8, body);
         errdefer s.gpa.free(owned);
-        item.* = .{ .id = id, .created_s = when_s, .touched_s = when_s, .body = owned };
+        item.* = .{ .id = id, .created_s = when_s, .touched_s = when_s, .body = owned, .lesson = lesson };
         try s.items.append(s.gpa, item);
         errdefer _ = s.items.pop();
         try s.save(item);
@@ -408,7 +504,7 @@ pub const Store = struct {
         defer out.deinit(s.gpa);
         var tb: [20]u8 = undefined;
         var tb2: [20]u8 = undefined;
-        try out.print(s.gpa, "id: {s}\ncreated: {s}\ntouched: {s}\n{s}---\n{s}\n", .{ it.id, util.isoTime(&tb, it.created_s), util.isoTime(&tb2, it.touched_s), if (it.embed) "" else "embeddings: no\n", it.body });
+        try out.print(s.gpa, "id: {s}\ncreated: {s}\ntouched: {s}\n{s}{s}---\n{s}\n", .{ it.id, util.isoTime(&tb, it.created_s), util.isoTime(&tb2, it.touched_s), if (it.embed) "" else "embeddings: no\n", if (it.lesson) "kind: lesson\n" else "", it.body });
         var d = try Io.Dir.cwd().openDir(s.io, s.dir, .{});
         defer d.close(s.io);
         var name_buf: [64]u8 = undefined;
@@ -470,9 +566,9 @@ pub const Store = struct {
                 if (x == it) break true;
             } else false;
             var tb: [20]u8 = undefined;
-            try out.print(arena, "{s}  {s}{s}  {s}\n", .{ it.id, util.isoTime(&tb, it.touched_s)[0..10], if (in) "" else "  (not in the prompt)", util.cut(firstLine(it.body), 80) });
+            try out.print(arena, "{s}  {s}{s}{s}  {s}\n", .{ it.id, util.isoTime(&tb, it.touched_s)[0..10], if (it.lesson) "  (lesson)" else "", if (in) "" else "  (not in the prompt)", util.cut(firstLine(it.body), 80) });
         }
-        if (shown.left_out > 0) try out.print(arena, "{d} item{s} over [memory] max_bytes ({d}) {s} left out of the prompt; recall finds them, /forget ID drops one.\n", .{ shown.left_out, if (shown.left_out == 1) "" else "s", max_bytes, if (shown.left_out == 1) "is" else "are" });
+        if (shown.left_out > 0) try out.print(arena, "{d} item{s} over [memory] max_bytes ({d}) {s} left out of the prompt; recall finds them, /forget ID drops one, /correct ID TEXT changes what one says.\n", .{ shown.left_out, if (shown.left_out == 1) "" else "s", max_bytes, if (shown.left_out == 1) "is" else "are" });
         return out.items;
     }
 };
@@ -493,6 +589,20 @@ pub fn savedNote(arena: std.mem.Allocator, id: []const u8, body: []const u8) ![]
     const short = util.cut(body, 200);
     const line = try std.mem.replaceOwned(u8, arena, short, "\n", " ");
     return std.fmt.allocPrint(arena, "Saved to memory: {s}{s} (/forget {s})", .{ line, if (short.len < body.len) "…" else "", id });
+}
+
+/// What the owner is told when the agent changes what an item says: the
+/// new text, the one it took the place of, and how to drop it.
+pub fn correctedNote(arena: std.mem.Allocator, id: []const u8, body: []const u8, was: []const u8) ![]u8 {
+    const new = try std.mem.replaceOwned(u8, arena, util.cut(body, 200), "\n", " ");
+    const old = try std.mem.replaceOwned(u8, arena, util.cut(was, 200), "\n", " ");
+    return std.fmt.allocPrint(arena, "Corrected in memory: {s}{s} (it said: {s}{s}) (/forget {s})", .{ new, if (new.len < body.len) "…" else "", old, if (old.len < was.len) "…" else "", id });
+}
+
+/// What the owner is told when a lesson is kept.
+pub fn lessonNote(arena: std.mem.Allocator, id: []const u8, body: []const u8) ![]u8 {
+    const line = try std.mem.replaceOwned(u8, arena, body, "\n", " ");
+    return std.fmt.allocPrint(arena, "Kept as a lesson, in every later conversation: {s} (/forget {s})", .{ line, id });
 }
 
 fn firstLine(s: []const u8) []const u8 {
@@ -537,6 +647,7 @@ fn parseItem(gpa: std.mem.Allocator, id_s: []const u8, text: []const u8, now_s: 
     var touched: ?i64 = null;
     var pinned = false;
     var embed = true;
+    var lesson = false;
     var it = std.mem.splitScalar(u8, text[0..sep], '\n');
     while (it.next()) |line| {
         const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
@@ -558,6 +669,8 @@ fn parseItem(gpa: std.mem.Allocator, id_s: []const u8, text: []const u8, now_s: 
             pinned = std.mem.eql(u8, val, "yes");
         } else if (std.mem.eql(u8, key, "embeddings")) {
             embed = !std.mem.eql(u8, val, "no");
+        } else if (std.mem.eql(u8, key, "kind")) {
+            lesson = std.mem.eql(u8, val, "lesson");
         } else if (std.mem.eql(u8, key, "terms")) was_old.* = true;
     }
     was_pinned.* = pinned;
@@ -566,7 +679,7 @@ fn parseItem(gpa: std.mem.Allocator, id_s: []const u8, text: []const u8, now_s: 
     errdefer gpa.free(body);
     const item = try gpa.create(Item);
     errdefer gpa.destroy(item);
-    item.* = .{ .id = try gpa.dupe(u8, id_s), .created_s = created_s, .touched_s = if (pinned) @max(now_s, created_s) else @max(touched orelse created_s, created_s), .body = body, .embed = embed };
+    item.* = .{ .id = try gpa.dupe(u8, id_s), .created_s = created_s, .touched_s = if (pinned) @max(now_s, created_s) else @max(touched orelse created_s, created_s), .body = body, .embed = embed, .lesson = lesson };
     return item;
 }
 
@@ -882,4 +995,73 @@ test "repeat_of_finds_what_add_would_merge" {
     try t.expect(try f.store.repeatOf(a, "Something else entirely about gardening") == null);
     // nothing written
     try t.expectEqual(2, f.store.items.items.len);
+}
+
+test "a_corrected_item_says_the_new_text_under_its_id_and_the_old_text_is_gone" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const res = try f.store.add("The dentist is on Tuesday at 9", now);
+    const id = try a.dupe(u8, res.id);
+    _ = try f.store.add("The owner drinks green tea", now);
+    // by its id
+    const c1 = (try f.store.correct(a, id, "The dentist is on Thursday at 10", now + day)).?;
+    try t.expectEqualStrings(id, c1.id);
+    try t.expectEqualStrings("The dentist is on Tuesday at 9", c1.was);
+    try t.expectEqual(2, f.store.items.items.len);
+    try t.expectEqualStrings("The dentist is on Thursday at 10", f.store.find(id).?.body);
+    try t.expectEqual(now + day, f.store.find(id).?.touched_s);
+    try t.expectEqual(now, f.store.find(id).?.created_s);
+    // by its whole text, as the prompt shows it
+    const c2 = (try f.store.correct(a, "The owner drinks green tea", "The owner drinks black tea", now + day)).?;
+    try t.expectEqualStrings("The owner drinks green tea", c2.was);
+    // no such item; an empty text
+    try t.expect(try f.store.correct(a, "20200101-0001", "x y z", now) == null);
+    try t.expect(try f.store.correct(a, "The owner drinks", "x y z", now) == null);
+    try t.expectError(error.EmptyMemory, f.store.correct(a, id, "  ", now));
+    // read again from the folder: the new texts alone
+    var again = try Store.load(t.allocator, t.io, f.store.dir);
+    defer again.deinit();
+    try t.expectEqual(2, again.items.items.len);
+    try t.expectEqualStrings("The dentist is on Thursday at 10", again.find(id).?.body);
+    const file = try Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(a, &.{ f.store.dir, try std.fmt.allocPrint(a, "{s}.md", .{id}) }), a, .unlimited);
+    try t.expect(std.mem.indexOf(u8, file, "Tuesday") == null);
+    const note = try correctedNote(a, id, "The dentist is on Thursday at 10", c1.was);
+    try t.expect(std.mem.indexOf(u8, note, "(it said: The dentist is on Tuesday at 9)") != null);
+}
+
+test "a_lesson_is_marked_in_its_file_and_there_are_at_most_thirty" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const res = try f.store.addLesson("Answer in two sentences unless asked for more", now);
+    try t.expect(!res.merged);
+    const id = try a.dupe(u8, res.id);
+    try t.expect(f.store.find(id).?.lesson);
+    // said again: the same lesson
+    try t.expect((try f.store.addLesson("Answer in two sentences unless asked for more", now + 1)).merged);
+    // a fact known already becomes a lesson
+    const fact = try f.store.add("Prices are wanted in zloty with the euro price after", now);
+    const made = try f.store.addLesson("Prices are wanted in zloty with the euro price after", now + 2);
+    try t.expectEqualStrings(fact.id, made.id);
+    try t.expect(!made.merged);
+    try t.expectEqual(2, f.store.lessons());
+    const long: [max_lesson + 1]u8 = @splat('w');
+    try t.expectError(error.LessonTooLong, f.store.addLesson(&long, now));
+    var again = try Store.load(t.allocator, t.io, f.store.dir);
+    defer again.deinit();
+    try t.expect(again.find(id).?.lesson);
+    try t.expectEqual(2, again.lessons());
+    try t.expectEqual(0, again.moved);
+    try t.expect(std.mem.indexOf(u8, try again.render(a, 8000), "(lesson)") != null);
+    // thirty, no more
+    var i: usize = 2;
+    while (i < max_lessons) : (i += 1) _ = try f.store.addLesson(try std.fmt.allocPrint(a, "lesson number {d} about topic{d} alone", .{ i, i }), now);
+    try t.expectEqual(max_lessons, f.store.lessons());
+    try t.expectError(error.TooManyLessons, f.store.addLesson("one more than fits here", now));
+    // forgotten like any item
+    try t.expect(try f.store.forget(id));
+    try t.expectEqual(max_lessons - 1, f.store.lessons());
 }

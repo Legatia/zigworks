@@ -43,6 +43,10 @@
   model that does not make the call leaves the turn with the matter in
   front; harness does not check its filing. A turn filed wrongly stays
   where it is: there is no command to move one.
+- **Lessons are proposed by the model, or typed by you.** Harness does
+  not notice a correction by itself, and does not check that a later
+  answer followed a lesson. Two lessons that disagree are both in the
+  prompt until you drop one.
 - **Memory and `history` rank by words.** Words are made alike in a
   small way: lower case, no punctuation, English plurals; another
   language's endings only as far as a word's start finds longer words
