@@ -2955,8 +2955,10 @@ test "a_setup_import_stopped_by_a_program_that_holds_a_file_takes_back_what_it_w
     try f.init();
     defer f.deinit();
     const a = f.al();
-    // (each try at a held file prints std's trace of the status it has no name for)
-    held_wait_ms = 400;
+    // one try at each held file: every try prints std's trace of the status
+    // it has no name for, and past some 64 KB of them on a pipe (CI's log)
+    // zig's build runner itself aborts (exit code 3, no test named)
+    held_wait_ms = 0;
     defer held_wait_ms = 2000;
     const coder_old = "---\nname: coder\ndescription: Wrote code once.\ntools: read_file\n---\nRead the code.\n";
     try f.put("b/rules", "deny shell rm *\n");
