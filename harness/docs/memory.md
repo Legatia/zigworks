@@ -8,15 +8,18 @@ that does not fit. The others are left out of that prompt, with a line
 saying how many (they stay on disk, and `recall` finds them). So memory
 can grow far past 8000 bytes and a message still brings in what it is
 about. An item is touched when it is written, said again (a repeat is not
-saved twice) or found by `recall`. A correction (another number, or a
-"not") is a new item.
+saved twice), corrected or found by `recall`. A text that only differs
+from an item by a number or a "not" is not taken for a repeat: said with
+plain `remember` it becomes a second item, so a change is made with a
+correction (Correcting an item, below).
 
 Items are written by you (`/remember TEXT`) and by the agent
 (`remember`; you get one line: "Saved to memory: … (/forget ID)"). After
 a run has read outside text, or any text you did not type (a file, a
 command's output, a household list, a job's report), `remember` is
 asked, and refused when nobody watches (Prompt injection). Commands: `/memory` (touched last first, and
-which are left out), `/forget ID`, `harness memory [list|forget ID]`,
+which are left out), `/correct ID TEXT`, `/lesson TEXT`, `/forget ID`,
+`harness memory [list|forget ID|correct ID TEXT|lesson TEXT]`,
 `/private on|off` (on: nothing is written to memory, and the log keeps
 only sizes and hashes keyed with `state/log-key`; `[model]
 private_model` gives private conversations a model of their own: Models
@@ -30,6 +33,46 @@ update, a home with a group or a member's chat hears it once (marked in
 `state/group-memory-told`): "In group chats and members' chats I no
 longer use your memory; what you told me stays in your own chat." A
 long conversation is summed up and cut (Conversations).
+
+**Correcting an item.** When a fact has changed or was wrong, the item
+itself is changed: it keeps its id and its file, says the new text, and
+what it said before is kept nowhere (not in the file, not in the word
+index, not in `vectors.txt`). You do it with `/correct ID TEXT` (or
+`harness memory correct ID TEXT`); the answer shows what it said, once.
+The agent does it with `remember` and `replaces` (the item's id, or its
+exact text as the prompt shows it); you get one line: "Corrected in
+memory: … (it said: …) (/forget ID)". It is decided by the gate like any
+`remember`: unasked in a run with only your words, asked after outside
+text, and the question shows the item it would replace, whole. In a
+private conversation nothing is changed. The log keeps that an item was
+corrected and by whom, never its text.
+
+**Lessons.** A lesson is one sentence on how you want the agent to work
+("Give prices in zloty first", "Answer in two sentences unless I ask for
+more"). It is a memory item marked `kind: lesson`, and it is in every
+prompt of your own runs, before what is known about you, under "How the
+owner wants you to work": lessons are picked first, whatever the message
+is about, within `[memory] max_bytes`. This is how a correction of yours
+lasts past the conversation it was made in:
+
+- You write one with `/lesson TEXT` (or `harness memory lesson TEXT`).
+- When you correct the agent, or say how you want something done from
+  now on, it proposes one (`remember` with `lesson`). You are asked every
+  time, with the sentence: no rule, grant, "Allow 24 h" or "Always" lets
+  a lesson in unasked, and where nobody can be asked (a schedule, a goal,
+  a trigger) it is refused. Kept, you get one line: "Kept as a lesson, in
+  every later conversation: … (/forget ID)". Changing what a lesson says
+  (`replaces`) is asked the same way.
+- `/memory` marks them `(lesson)`, `/correct ID TEXT` changes one,
+  `/forget ID` drops one.
+
+A lesson is at most 400 bytes, and 30 are kept: one more is refused until
+you drop one. A helper, a household member, a room and a conversation
+others read get none (they get none of your memory). What this does not
+do: it does not notice a correction by itself (the model proposes, or you
+type `/lesson`), it does not check that an answer followed a lesson, and
+it does not weigh lessons against each other: two that disagree are both
+in the prompt until you drop one.
 
 **Finding by words.** The prompt's pick, `recall` and `history` rank by
 words (BM25): a word counts more the rarer it is and the more often it

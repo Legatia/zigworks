@@ -814,19 +814,10 @@ pub fn relevance(a: std.mem.Allocator, docs: []const ItemDoc, text: []const u8, 
     return out;
 }
 
-/// Whether an item is pinned: memory items hold no pin yet; when
-/// `memory.Item` gets a `pinned` field, it is read here.
+/// Whether an item is in every prompt it fits, before the others: a
+/// lesson is (how the owner wants the agent to work).
 pub fn pinnedOf(it: *const memory.Item) bool {
-    if (comptime @hasField(memory.Item, "pinned")) {
-        const v = it.pinned;
-        return switch (@typeInfo(@TypeOf(v))) {
-            .bool => v,
-            .optional => v != null,
-            .int => v != 0,
-            else => @compileError("recall.pinnedOf: say how a pinned item is told"),
-        };
-    }
-    return false;
+    return it.lesson;
 }
 
 pub const Why = enum { pinned, relevant, recent };
@@ -1015,7 +1006,7 @@ pub fn render(a: std.mem.Allocator, s: *memory.Store, max_bytes: usize) ![]const
         if (s.find(id) == null) continue;
         n += 1;
         switch (why) {
-            .pinned => try body.print(a, "{s}  pinned\n", .{id}),
+            .pinned => try body.print(a, "{s}  a lesson: in every prompt\n", .{id}),
             .recent => try body.print(a, "{s}  touched lately\n", .{id}),
             .relevant => {
                 const ws = f.next() orelse "";
