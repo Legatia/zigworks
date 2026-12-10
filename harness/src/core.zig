@@ -1508,6 +1508,14 @@ pub const Core = struct {
             c.noteMigrated(sa, c.mem.movedShort(sa) catch "");
             c.notice(upgrade_by, "memory", mem_line, true);
         }
+        // lessons past their limits, read as facts (written so: said once;
+        // ids only, so the line may go to stderr too)
+        const demoted_line = c.mem.demotedNote(sa) catch "";
+        if (demoted_line.len > 0) {
+            c.log.write(.memory, false, .{ .event = "lessons read as facts", .items = c.mem.demoted.items.len }) catch {};
+            c.noteMigrated(sa, demoted_line);
+            c.notice(upgrade_by, "memory-lessons", demoted_line, true);
+        }
         c.mem.secrets = c.secret_list;
         c.no_mem = .{ .gpa = gpa, .io = io, .dir = &.{} };
         // values added later (a sign-up password, a secret found on

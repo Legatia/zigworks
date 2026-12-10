@@ -1,7 +1,8 @@
 # Memory
 
-Each item is a plain file in `memory/`. Items go into the prompt of your
-runs up to `[memory] max_bytes` (8000) in all: first the items your
+Each item is a plain file in `memory/`. Lessons (below) are in every
+prompt of your own runs, whole, outside the cap. The other items go into
+the prompt up to `[memory] max_bytes` (8000) in all: first the items your
 message is about (by its words: Finding by words), best first, each that
 fits; then, in the room left, the items touched last, up to the first
 that does not fit. The others are left out of that prompt, with a line
@@ -36,24 +37,38 @@ long conversation is summed up and cut (Conversations).
 
 **Correcting an item.** When a fact has changed or was wrong, the item
 itself is changed: it keeps its id and its file, says the new text, and
-what it said before is kept nowhere (not in the file, not in the word
-index, not in `vectors.txt`). You do it with `/correct ID TEXT` (or
-`harness memory correct ID TEXT`); the answer shows what it said, once.
-The agent does it with `remember` and `replaces` (the item's id, or its
-exact text as the prompt shows it); you get one line: "Corrected in
-memory: … (it said: …) (/forget ID)". It is decided by the gate like any
-`remember`: unasked in a run with only your words, asked after outside
-text, and the question shows the item it would replace, whole. In a
-private conversation nothing is changed. The log keeps that an item was
-corrected and by whom, never its text.
+what it said before is gone from memory: from the item's file, from the
+word index (`memory/index.txt`), from `vectors.txt`, and from the old
+file kept beside it (`ID.md.migrated`), so no prompt, `recall` or
+`/memory` shows it again. It is not wiped from everything else: it may
+still be in the conversation it was said in (its turns, and their file
+on disk, until they are summed up or dropped), in the question you were
+asked (the inbox keeps it), in the chat's messages (the line below, the
+answer to `/correct`), and in the log's record of those turns, which
+`history` searches. You do it with `/correct ID TEXT` (or `harness
+memory correct ID TEXT`); the answer shows what it said, once. The agent
+does it with `remember` and `replaces` (the item's id, or its exact text
+as the prompt shows it); you get one line: "Corrected in memory: … (it
+said: …) (/forget ID)". It is decided by the gate like `remember`:
+unasked in a run with only your words. After outside text, or any text
+you did not type, it is asked every time, whatever your rules and grants
+say (an `allow remember *` lets a new item in, never a change to one you
+have), and refused where nobody watches; the question shows the item it
+would replace, whole. `replaces` and `lesson` do not go together: the
+agent is told to change a lesson with `replaces` alone. In a private
+conversation nothing is changed. The log's memory line keeps that an
+item was corrected and by whom, never its text.
 
 **Lessons.** A lesson is one sentence on how you want the agent to work
 ("Give prices in zloty first", "Answer in two sentences unless I ask for
 more"). It is a memory item marked `kind: lesson`, and it is in every
 prompt of your own runs, before what is known about you, under "How the
-owner wants you to work": lessons are picked first, whatever the message
-is about, within `[memory] max_bytes`. This is how a correction of yours
-lasts past the conversation it was made in:
+owner wants you to work": every lesson, whole, in the order they were
+written (by id; a lesson said again or found by `recall` does not move),
+whatever the message is about. They are outside `[memory] max_bytes`,
+which the other items keep for themselves; at most 30 lessons of 400
+bytes, so about 12 KB. This is how a correction of yours lasts past the
+conversation it was made in:
 
 - You write one with `/lesson TEXT` (or `harness memory lesson TEXT`).
 - When you correct the agent, or say how you want something done from
@@ -67,7 +82,12 @@ lasts past the conversation it was made in:
   `/forget ID` drops one.
 
 A lesson is at most 400 bytes, and 30 are kept: one more is refused until
-you drop one. A helper, a household member, a room and a conversation
+you drop one. Its text is the sentence you approved, nothing else: a
+fact that nearly says the same (its first words, then more of its own)
+stays a fact beside the new lesson; a fact that says it word for word
+becomes the lesson. A file in `memory/` marked `kind: lesson` that is
+over 400 bytes, or past the 30th (by id), is read as a fact and written
+so at the next start, and you are told once which ones. A helper, a household member, a room and a conversation
 others read get none (they get none of your memory). What this does not
 do: it does not notice a correction by itself (the model proposes, or you
 type `/lesson`), it does not check that an answer followed a lesson, and
