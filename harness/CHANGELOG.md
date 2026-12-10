@@ -128,8 +128,10 @@ a folder with real use in it.
   every time; it keeps the sentence you approved and nothing else. At
   most 30 of 400 bytes, `/forget ID` drops one.
 - Your own conversations show the agent your goals that are not reached
-  yet, each with its last note, so a talk about one starts where its
-  last run left it and what the talk changes is noted for the next run.
+  yet, each with its last note (4 KB in all at most), so a talk about one
+  starts where its last run left it and what the talk changes can be
+  noted for the next run (`goal note`). A private conversation gets no
+  goals and notes nothing.
 - One conversation for every subject (experimental): you never open a
   new chat for another one. The agent files each turn in a matter, a
   request carries the turns of the matter in front and a line for each

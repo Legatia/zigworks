@@ -1022,6 +1022,26 @@ pub const Conversation = struct {
         return out.items;
     }
 
+    /// How the goals stood as the newest turn a request would carry gave
+    /// it (from `goals_now_head` to the end of its context block); null:
+    /// none of those turns gave it.
+    pub fn goalsGiven(c: *const Conversation, leave_private: bool) ?[]const u8 {
+        var ti = c.turns.items.len;
+        while (ti > 0) {
+            ti -= 1;
+            if (!c.inView(ti)) continue;
+            const tn = c.turns.items[ti];
+            if (leave_private and tn.on_private) continue;
+            for (tn.messages.items) |m| {
+                if (m.role != .user) continue;
+                for (m.blocks) |b| if (b == .text and std.mem.startsWith(u8, b.text, context_mark)) {
+                    if (std.mem.indexOf(u8, b.text, goals_now_head)) |at| return b.text[at..];
+                };
+            }
+        }
+        return null;
+    }
+
     /// Adds `m`: to the last message when that has its role (the API takes
     /// the roles in turn), else as the next.
     fn joined(out: *std.ArrayList(model.Message), arena: std.mem.Allocator, m: model.Message) !void {
@@ -2346,19 +2366,33 @@ pub const GoalDesk = struct {
     /// A goal's run that posts where others read: note and done (of its
     /// own goal) alone, so no other goal's notes or list reach there.
     own_only: bool = false,
-    /// The goals not yet reached, a line each with where its last note
-    /// left it, for the prompt of the owner's own conversations ("": none).
-    /// A note written after text the owner did not type is named, not
-    /// shown.
-    brief: ?*const fn (ctx: *anyopaque, a: std.mem.Allocator) []const u8 = null,
+    /// The goals not yet reached, for the prompt of the owner's own
+    /// conversations: what each is, and how each stands (read from disk:
+    /// called outside the memory lock).
+    brief: ?*const fn (ctx: *anyopaque, a: std.mem.Allocator) GoalBrief = null,
+};
+
+/// The goals' lines for a conversation's prompt ("": none).
+pub const GoalBrief = struct {
+    /// A line a goal, what it is (from goals.ini): in the cached
+    /// instructions, which change only when goals.ini does, or a goal is
+    /// reached.
+    goals: []const u8 = "",
+    /// A line a goal, how it stands (paused, its last note; a note written
+    /// after text the owner did not type is named, not shown): with the
+    /// owner's message, and only when it changed (`goals_now_head`).
+    now: []const u8 = "",
 };
 
 /// Before the goals' lines in a conversation's prompt.
 const goals_guide =
     \\
-    \\What the owner is working towards (their goals; harness also runs you on each on its schedule, and `goal show NAME` has all its notes). When this conversation moves one forward, changes it or settles it, write that down with `goal note NAME` so the next run starts from it, and say so in a few words:
+    \\What the owner is working towards (their goals; harness also runs you on each on its schedule, and `goal show NAME` has all its notes). How each stands (paused or not, its last note) comes with the owner's messages, after "Where the owner's goals stand", whenever that changes: the newest is how they stand. When this conversation moves one forward, changes it or settles it, write that down with `goal note NAME` so the next run starts from it, and say so in a few words:
     \\
 ;
+
+/// Starts the goals' state in a turn's context block: always its last part.
+const goals_now_head = "\nWhere the owner's goals stand (the newest such list in this conversation is how they stand now):\n";
 
 /// Why a memory call failed, for the model.
 fn memoryWhy(e: anyerror) []const u8 {
@@ -3207,11 +3241,13 @@ const delegate_guide =
 pub const context_mark = "[context]";
 
 /// The system prompt in two parts: `stable` stays the same from call to
-/// call (it is marked for the prompt cache), `changing` is the rest.
-pub const Prompt = struct { stable: []const u8, changing: []const u8 };
+/// call (it is marked for the prompt cache), `changing` is the rest; and
+/// how the owner's goals stand (`goals_now_head` and their lines; ""
+/// none), which goes with a message only when it changed.
+pub const Prompt = struct { stable: []const u8, changing: []const u8, goals_now: []const u8 = "" };
 
 pub fn systemPrompt(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown, dropped: usize, now_s: i64) ![]const u8 {
-    const p = try systemParts(arena, r, shown, .{ .dropped = dropped, .lost = dropped }, now_s);
+    const p = try systemParts(arena, r, shown, .{ .dropped = dropped, .lost = dropped }, .{}, now_s);
     return std.mem.concat(arena, u8, &.{ p.stable, p.changing });
 }
 
@@ -3242,7 +3278,7 @@ const matters_guide =
     \\
 ;
 
-pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown, past: Past, now_s: i64) !Prompt {
+pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown, past: Past, goals: GoalBrief, now_s: i64) !Prompt {
     var out: std.ArrayList(u8) = .empty;
     // the definition's instructions, then harness's own lines
     try out.appendSlice(arena, std.mem.trimEnd(u8, r.def.body, " \t\r\n"));
@@ -3295,15 +3331,12 @@ pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown,
         try out.appendSlice(arena, matters_guide);
         try out.appendSlice(arena, past.matters);
     }
-    // the owner's goals, where they talk with the agent themselves (a
-    // goal's own run has its goal and notes as its input)
-    if (!r.helper and !r.scheduled and r.allows(.goal)) if (r.gdesk) |g| if (!g.own_only) if (g.brief) |brief| {
-        const text = brief(g.ctx, arena);
-        if (text.len > 0) {
-            try out.appendSlice(arena, goals_guide);
-            try out.appendSlice(arena, text);
-        }
-    };
+    // the owner's goals (`goalsFor`): what each is; how each stands goes
+    // with a message, so a note does not change these
+    if (goals.goals.len > 0) {
+        try out.appendSlice(arena, goals_guide);
+        try out.appendSlice(arena, goals.goals);
+    }
     const stable = out.items;
 
     out = .empty;
@@ -3313,7 +3346,20 @@ pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown,
     try out.print(arena, "\nNow: {d}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2} (owner's time, UTC{s}{d}min).\n", .{ @as(u64, @intCast(c.y)), c.m, c.d, @as(u64, @intCast(@divFloor(mins, 60))), @as(u64, @intCast(@mod(mins, 60))), if (r.utc_offset >= 0) "+" else "-", @abs(r.utc_offset) });
     // where the run is: with the message, so the cached instructions hold
     if (r.context_note.len > 0) try out.print(arena, "{s}\n", .{r.context_note});
-    return .{ .stable = stable, .changing = out.items };
+    const goals_now = if (goals.goals.len > 0 and goals.now.len > 0) try std.mem.concat(arena, u8, &.{ goals_now_head, goals.now }) else "";
+    return .{ .stable = stable, .changing = out.items, .goals_now = goals_now };
+}
+
+/// The owner's goals for this run's prompt: where they talk with the agent
+/// themselves (a goal's own run has its goal and notes as its input), and
+/// never in a private conversation (nothing is noted there: `goal note`
+/// is refused). Read from disk: called outside the memory lock.
+fn goalsFor(r: *const Run, a: std.mem.Allocator) GoalBrief {
+    if (r.helper or r.scheduled or r.isPrivate() or !r.allows(.goal)) return .{};
+    const g = r.gdesk orelse return .{};
+    if (g.own_only) return .{};
+    const brief = g.brief orelse return .{};
+    return brief(g.ctx, a);
 }
 
 /// One turn.
@@ -3437,8 +3483,11 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
     var system = try turnSystem(r, a, conv, user_text, started);
     // the time goes with the message, not the system prompt: the system
     // prompt and every earlier turn then stay the same from call to call,
-    // and the prompt cache holds across turns
-    const context = try std.fmt.allocPrint(a, "{s}{s}", .{ context_mark, system.changing });
+    // and the prompt cache holds across turns. How the goals stand goes
+    // with it only when it is not what the newest turn in view gave (so
+    // not in every kept turn; again after that turn was dropped)
+    const goals_now = if (system.goals_now.len > 0 and !std.mem.eql(u8, conv.goalsGiven(leave_private) orelse "", system.goals_now)) system.goals_now else "";
+    const context = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ context_mark, system.changing, goals_now });
     try keep(tn, .{ .role = .user, .blocks = &.{ .{ .text = context }, .{ .text = user_text } } });
     r.deadline_s = deadline;
 
@@ -3766,6 +3815,8 @@ fn nearFor(r: *Run, a: std.mem.Allocator, text: []const u8) ?recall_mod.Near {
 fn turnSystem(r: *Run, a: std.mem.Allocator, conv: *const Conversation, user_text: []const u8, started: i64) !Prompt {
     // a definition with `memory: pinned` (helpers') gets no items
     const shared = r.def.memory == .shared;
+    // the goals are read from disk: before the lock every run needs
+    const goals = goalsFor(r, a);
     // with embeddings, the vectors before the lock (the service may be
     // slow); a private message is never sent (`mayEmbed`)
     const near = if (shared) nearFor(r, a, user_text) else null;
@@ -3775,7 +3826,7 @@ fn turnSystem(r: *Run, a: std.mem.Allocator, conv: *const Conversation, user_tex
     const shown: memory.Shown = if (shared) (try recall_mod.inPrompt(a, r.mem, .{ .max_bytes = r.memory_bytes, .message = user_text, .near = if (near) |*n| n else null, .note = !r.isPrivate() })).shown() else .{ .items = &.{}, .left_out = 0 };
     var past: Past = .of(conv);
     if (offersMatters(r)) past.matters = try conv.mattersText(a);
-    return systemParts(a, r, shown, past, started);
+    return systemParts(a, r, shown, past, goals, started);
 }
 
 /// Whether the model API refused a request as too long for the model's
