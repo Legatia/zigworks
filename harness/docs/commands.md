@@ -20,7 +20,7 @@ check|rm NAME`, `/quiet [on|off|HH:MM-HH:MM]`, `/say here TEXT`, `/dryrun on|off
 `/workflow start|stop|resume|rm`, `/members`, `/member add|rm NAME`,
 `/setup [home|car|calendar|mail|routines|upkeep|butler|topics|escalate]`, `/med add|rm|tell`, `/meds`,
 `/bedtime [HH:MM|off]`, `/evening [HH:MM|off|now]`, `/persona [NAME|name|address|language|write|reset]`,
-`/overview`, `/focus WORDS`, `/card`, `/work`, `/help`. `/new`, `/private`, `/agent`, `/focus`, `/card` and `/work`
+`/overview`, `/matters`, `/focus WORDS`, `/card`, `/work`, `/help`. `/new`, `/private`, `/agent`, `/focus`, `/card` and `/work`
 act on the conversation they are sent in; `/stop` and `/dryrun` on
 everything. Household members have `/help`, `/list`
 and `/join CODE`; any other command of theirs is answered with a no.

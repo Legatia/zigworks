@@ -103,6 +103,11 @@ pub const Config = struct {
         api: []const u8 = "https://api.telegram.org",
         /// Minutes east of UTC.
         utc_offset: i32 = 0,
+        /// One conversation for every subject: the agent keeps the
+        /// subjects apart as matters, and a request carries the turns of
+        /// the one in front (where only the owner reads). Off: one line
+        /// of turns, summed up as it grows.
+        matters: bool = true,
     };
     pub const Limits = struct {
         steps_per_turn: u32 = 100,
@@ -2040,6 +2045,7 @@ pub const defaults_ini =
     \\token = telegram                    ; secret holding the bot token
     \\api = https://api.telegram.org
     \\utc_offset = auto                   ; times: this computer's zone, or +HH:MM
+    \\matters = on                        ; one conversation for every subject, kept apart by the agent (/matters); off: one line of turns
     \\
     \\[limits]
     \\steps_per_turn = 100
@@ -2368,6 +2374,16 @@ test "a_key_at_hand_with_no_provider_set_up_picks_that_provider" {
     try t.expectEqualStrings("claude-haiku-4-5", m.model.memory_model);
     // every choice init offers is a provider harness has (a preset, or init's local section)
     for (starters) |s| try t.expect(model.chatPreset(s.provider) or std.mem.eql(u8, s.provider, "local"));
+}
+
+test "matters_are_on_unless_switched_off" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try t.expect((try parse(a, "")).chat.matters);
+    try t.expect((try parse(a, defaults_ini)).chat.matters);
+    try t.expect(!(try parse(a, "[chat]\nmatters = off\n")).chat.matters);
+    try t.expect(std.mem.indexOf(u8, defaults_ini, "\nmatters = on ") != null);
 }
 
 test "utc_offset_auto_is_the_computers_zone" {

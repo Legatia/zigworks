@@ -113,6 +113,11 @@ a folder with real use in it.
   optional embeddings. Chinese, Japanese and Thai text is found too.
 - History is ranked the same way and can be paged.
 - Conversations are kept on disk and continue after a restart.
+- One conversation for every subject (experimental): you never open a
+  new chat for another one. The agent files each turn in a matter, a
+  request carries the turns of the matter in front and a line for each
+  other, and each matter is summed up on its own. `/matters` lists them;
+  `[chat] matters = off` gives one line of turns as before.
 - One switch for private conversations (`/private`), and a
   `private_model` on your own machine that such conversations go to and
   nothing else.

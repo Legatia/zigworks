@@ -276,6 +276,46 @@ pub const Conversation = struct {
     /// The file no longer matches the turns (compacted, a turn dropped or
     /// cut, a bad line read): written whole at the next save.
     rewrite: bool = true,
+    /// The matters this conversation carries: several subjects in the one
+    /// conversation, kept apart. Each turn is filed in one, and a request
+    /// carries the turns of the one in front; of the others the
+    /// instructions carry a line each. By id, the oldest first. None: every
+    /// turn goes in every request, as before there were matters.
+    matters: std.ArrayList(Matter) = .empty,
+    /// The matter new turns are filed in; 0: none.
+    current: u32 = 0,
+    /// The matter whose turns the requests carry: `current` as the turn
+    /// started (a turn that moves to another matter keeps what it was
+    /// sent, so its requests stay the same but for what it adds).
+    shown: u32 = 0,
+    /// The next matter's id.
+    next_matter: u32 = 1,
+    /// Where the turns filed in no matter stood when they were last left
+    /// (owned).
+    general_note: ?[]u8 = null,
+    /// The matters changed since the file was last written.
+    matters_dirty: bool = false,
+
+    /// Most matters a conversation carries: for one more, the one longest
+    /// untouched leaves the list.
+    pub const max_matters = 24;
+    /// A matter's title, at most (bytes).
+    pub const matter_title_max = 60;
+    /// Where a matter stood when it was left, at most (bytes).
+    pub const matter_note_max = 600;
+
+    /// One subject of the conversation.
+    pub const Matter = struct {
+        id: u32,
+        /// Owned.
+        title: []u8,
+        /// Where it stood when it was last left, in the model's words (owned).
+        note: ?[]u8 = null,
+        /// What its turns summarised away said (owned).
+        summary: ?[]u8 = null,
+        /// The day of its last turn (days since 1970, the owner's time); 0: not known.
+        day: i64 = 0,
+    };
 
     pub const Ref = struct { name: []u8, refs: u32 };
 
@@ -293,6 +333,8 @@ pub const Conversation = struct {
         outside: std.ArrayList([]const u8) = .empty,
         /// Its conversation was marked (had read outside text) when it ended.
         marked: bool = false,
+        /// The matter it is filed in; 0: none.
+        matter: u32 = 0,
     };
 
     pub fn init(gpa: std.mem.Allocator) Conversation {
@@ -308,6 +350,8 @@ pub const Conversation = struct {
         c.summary_outside.deinit(c.gpa);
         for (c.index.items) |x| c.gpa.free(x.name);
         c.index.deinit(c.gpa);
+        c.clearMatters();
+        c.matters.deinit(c.gpa);
         for (c.turns.items) |tn| {
             tn.arena.deinit();
             c.gpa.destroy(tn);
@@ -317,10 +361,266 @@ pub const Conversation = struct {
 
     fn begin(c: *Conversation) !*Turn {
         const tn = try c.gpa.create(Turn);
-        tn.* = .{ .arena = .init(c.gpa) };
+        tn.* = .{ .arena = .init(c.gpa), .matter = c.current };
         errdefer c.gpa.destroy(tn);
         try c.turns.append(c.gpa, tn);
         return tn;
+    }
+
+    // ---- matters ----
+
+    fn freeMatter(c: *Conversation, m: Matter) void {
+        c.gpa.free(m.title);
+        if (m.note) |x| c.gpa.free(x);
+        if (m.summary) |x| c.gpa.free(x);
+    }
+
+    /// The list emptied (the turns keep their numbers: `endMatters` and
+    /// `load` put those right).
+    fn clearMatters(c: *Conversation) void {
+        for (c.matters.items) |m| c.freeMatter(m);
+        c.matters.clearRetainingCapacity();
+        if (c.general_note) |x| c.gpa.free(x);
+        c.general_note = null;
+    }
+
+    pub fn matterOf(c: *const Conversation, id: u32) ?*Matter {
+        for (c.matters.items) |*m| if (m.id == id) return m;
+        return null;
+    }
+
+    /// The matter titled `title` (letters' case aside).
+    pub fn matterTitled(c: *const Conversation, title: []const u8) ?*Matter {
+        for (c.matters.items) |*m| if (std.ascii.eqlIgnoreCase(m.title, title)) return m;
+        return null;
+    }
+
+    /// `slot` set to a copy of `text` (the old one freed).
+    fn setText(c: *Conversation, slot: *?[]u8, text: []const u8) !void {
+        const owned = try c.gpa.dupe(u8, text);
+        if (slot.*) |old| c.gpa.free(old);
+        slot.* = owned;
+        c.matters_dirty = true;
+    }
+
+    /// A new matter, the newest of the list.
+    pub fn addMatter(c: *Conversation, title: []const u8, day: i64) !*Matter {
+        const owned = try c.gpa.dupe(u8, title);
+        errdefer c.gpa.free(owned);
+        try c.matters.append(c.gpa, .{ .id = c.next_matter, .title = owned, .day = day });
+        c.next_matter += 1;
+        c.matters_dirty = true;
+        return &c.matters.items[c.matters.items.len - 1];
+    }
+
+    /// Takes matter `id` off the list; its turns leave the conversation,
+    /// counted as dropped without a summary (the log keeps them). Never
+    /// the matter in front or the one new turns are filed in. Returns how
+    /// many turns went.
+    pub fn dropMatter(c: *Conversation, id: u32) usize {
+        if (id == 0 or id == c.current or id == c.shown) return 0;
+        const at = for (c.matters.items, 0..) |m, i| {
+            if (m.id == id) break i;
+        } else return 0;
+        var n: usize = 0;
+        var i = c.turns.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (c.turns.items[i].matter != id) continue;
+            c.freeTurn(c.turns.orderedRemove(i));
+            n += 1;
+        }
+        c.freeMatter(c.matters.orderedRemove(at));
+        c.dropped += n;
+        c.lost += n;
+        c.rewrite = true;
+        return n;
+    }
+
+    /// The matter longest untouched that is neither in front nor the one
+    /// new turns are filed in (the lowest id of two as old).
+    pub fn longestUntouched(c: *const Conversation) ?u32 {
+        var best: ?*const Matter = null;
+        for (c.matters.items) |*m| {
+            if (m.id == c.current or m.id == c.shown) continue;
+            if (best == null or m.day < best.?.day) best = m;
+        }
+        return if (best) |m| m.id else null;
+    }
+
+    /// No matters any more (the setting was switched off): every turn is
+    /// in every request again, and what the matters' turns summarised away
+    /// said joins the conversation's summary under each one's title.
+    pub fn endMatters(c: *Conversation) !void {
+        if (c.matters.items.len == 0 and c.general_note == null) return;
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(c.gpa);
+        if (c.summary) |sm| try text.appendSlice(c.gpa, sm);
+        for (c.matters.items) |m| {
+            const said = m.summary orelse m.note orelse continue;
+            if (text.items.len > 0) try text.append(c.gpa, '\n');
+            try text.print(c.gpa, "{s}: {s}", .{ m.title, said });
+        }
+        if (text.items.len > 0) {
+            const owned = try c.gpa.dupe(u8, text.items);
+            if (c.summary) |old| c.gpa.free(old);
+            c.summary = owned;
+        }
+        for (c.turns.items) |tn| tn.matter = 0;
+        c.clearMatters();
+        c.current = 0;
+        c.shown = 0;
+        c.matters_dirty = false;
+        c.rewrite = true;
+    }
+
+    /// Whether turn `ti` goes in a request: with no matters every turn;
+    /// else the turns of the matter in front, and the newest (the turn
+    /// under way, wherever it was filed since).
+    fn inView(c: *const Conversation, ti: usize) bool {
+        if (c.matters.items.len == 0) return true;
+        return ti + 1 == c.turns.items.len or c.turns.items[ti].matter == c.shown;
+    }
+
+    /// The bytes of the turns filed in matter `id`.
+    pub fn matterBytes(c: *const Conversation, id: u32) usize {
+        var n: usize = 0;
+        for (c.turns.items) |tn| if (tn.matter == id) {
+            n += tn.bytes;
+        };
+        return n;
+    }
+
+    /// How many turns are filed in matter `id`.
+    pub fn matterTurns(c: *const Conversation, id: u32) usize {
+        var n: usize = 0;
+        for (c.turns.items) |tn| if (tn.matter == id) {
+            n += 1;
+        };
+        return n;
+    }
+
+    /// The bytes of the turns a request carries.
+    pub fn viewBytes(c: *const Conversation) usize {
+        var n: usize = 0;
+        for (c.turns.items, 0..) |tn, ti| if (c.inView(ti)) {
+            n += tn.bytes;
+        };
+        return n;
+    }
+
+    /// The oldest `n` turns of matter `id` leave (their summary is the
+    /// caller's).
+    fn dropOfMatter(c: *Conversation, id: u32, n: usize) void {
+        var left = n;
+        var i: usize = 0;
+        while (left > 0 and i < c.turns.items.len) {
+            if (c.turns.items[i].matter != id) {
+                i += 1;
+                continue;
+            }
+            c.freeTurn(c.turns.orderedRemove(i));
+            left -= 1;
+        }
+        c.dropped += n - left;
+        if (n > left) c.rewrite = true;
+    }
+
+    /// `text` on one line, at most `max` bytes.
+    fn oneLine(a: std.mem.Allocator, text: []const u8, max: usize) ![]const u8 {
+        const out = try a.dupe(u8, util.cut(std.mem.trim(u8, text, " \t\r\n"), max));
+        for (out) |*ch| if (ch.* == '\n' or ch.* == '\r' or ch.* == '\t') {
+            ch.* = ' ';
+        };
+        return out;
+    }
+
+    /// The matters as the instructions list them ("" with none): a line
+    /// each, in id order, and nothing in it that changes while the same
+    /// matter stays in front (the prompt cache holds).
+    pub fn mattersText(c: *const Conversation, a: std.mem.Allocator) ![]const u8 {
+        if (c.matters.items.len == 0) return "";
+        var out: std.ArrayList(u8) = .empty;
+        try out.appendSlice(a, "Matters:\n- m0 everything else");
+        if (c.shown == 0) try out.appendSlice(a, " (in front)");
+        if (c.general_note orelse c.summary) |x| if (c.shown != 0 or c.general_note != null) try out.print(a, ": {s}", .{try oneLine(a, x, if (c.general_note != null) matter_note_max else 300)});
+        try out.append(a, '\n');
+        for (c.matters.items) |m| {
+            try out.print(a, "- m{d} {s}", .{ m.id, m.title });
+            if (m.id == c.shown) {
+                try out.appendSlice(a, " (in front)");
+            } else if (m.day != 0) {
+                const d = util.civil(m.day);
+                try out.print(a, " (last on {d}-{d:0>2}-{d:0>2})", .{ @as(u64, @intCast(d.y)), d.m, d.d });
+            }
+            if (m.note) |x| {
+                try out.print(a, ": {s}", .{try oneLine(a, x, matter_note_max)});
+            } else if (m.summary) |x| if (m.id != c.shown) try out.print(a, ": {s}", .{try oneLine(a, x, 300)});
+            try out.append(a, '\n');
+        }
+        return out.items;
+    }
+
+    /// What the owner is shown of the matters (`/matters`).
+    pub fn mattersShown(c: *const Conversation, a: std.mem.Allocator) ![]const u8 {
+        if (c.matters.items.len == 0) return "No matters yet: this conversation is one line of turns. The agent starts one when a subject takes more than a moment.";
+        var out: std.ArrayList(u8) = .empty;
+        try out.print(a, "{d} matter{s} in this conversation. In front: {s}.", .{ c.matters.items.len, if (c.matters.items.len == 1) "" else "s", if (c.matterOf(c.current)) |m| m.title else "none" });
+        for (c.matters.items) |m| {
+            try out.print(a, "\nm{d} {s}", .{ m.id, m.title });
+            if (m.day != 0 and m.id != c.current) {
+                const d = util.civil(m.day);
+                try out.print(a, " (last on {d}-{d:0>2}-{d:0>2})", .{ @as(u64, @intCast(d.y)), d.m, d.d });
+            }
+            if (m.note orelse m.summary) |x| try out.print(a, ": {s}", .{try oneLine(a, x, 300)});
+        }
+        return out.items;
+    }
+
+    fn mattersJson(c: *const Conversation, out: *std.ArrayList(u8), a: std.mem.Allocator, sc: *scrub.Scrubber) !void {
+        try out.print(a, "\"current\":{d},\"next_matter\":{d}", .{ c.current, c.next_matter });
+        if (c.general_note) |x| {
+            try out.appendSlice(a, ",\"general_note\":");
+            try util.jsonString(out, a, try sc.scrubAlloc(a, x));
+        }
+        try out.appendSlice(a, ",\"matters\":[");
+        for (c.matters.items, 0..) |m, i| {
+            if (i > 0) try out.append(a, ',');
+            try out.print(a, "{{\"id\":{d},\"day\":{d},\"title\":", .{ m.id, m.day });
+            try util.jsonString(out, a, try sc.scrubAlloc(a, m.title));
+            if (m.note) |x| {
+                try out.appendSlice(a, ",\"note\":");
+                try util.jsonString(out, a, try sc.scrubAlloc(a, x));
+            }
+            if (m.summary) |x| {
+                try out.appendSlice(a, ",\"summary\":");
+                try util.jsonString(out, a, try sc.scrubAlloc(a, x));
+            }
+            try out.append(a, '}');
+        }
+        try out.append(a, ']');
+    }
+
+    /// The matters of a line of the file, in place of those read so far.
+    fn loadMatters(c: *Conversation, v: jv.Value) !void {
+        const list = jv.arr(jv.get(v, "matters")) orelse return;
+        c.clearMatters();
+        if (jv.str(jv.get(v, "general_note"))) |x| c.general_note = try c.gpa.dupe(u8, x);
+        var top: u32 = 0;
+        for (list) |mv| {
+            const id: u32 = @intCast(std.math.clamp(jv.int(jv.get(mv, "id")) orelse continue, 0, std.math.maxInt(u32) - 1));
+            const title = jv.str(jv.get(mv, "title")) orelse continue;
+            if (id == 0 or c.matterOf(id) != null) continue;
+            const owned = try c.gpa.dupe(u8, title);
+            errdefer c.gpa.free(owned);
+            try c.matters.append(c.gpa, .{ .id = id, .title = owned, .day = jv.int(jv.get(mv, "day")) orelse 0 });
+            const m = &c.matters.items[c.matters.items.len - 1];
+            if (jv.str(jv.get(mv, "note"))) |x| m.note = try c.gpa.dupe(u8, x);
+            if (jv.str(jv.get(mv, "summary"))) |x| m.summary = try c.gpa.dupe(u8, x);
+            top = @max(top, id);
+        }
+        c.current = @intCast(std.math.clamp(jv.int(jv.get(v, "current")) orelse 0, 0, std.math.maxInt(u32)));
+        c.next_matter = @max(top + 1, @as(u32, @intCast(std.math.clamp(jv.int(jv.get(v, "next_matter")) orelse 1, 1, std.math.maxInt(u32)))));
     }
 
     /// One more turn (or the summary) carries `name`.
@@ -479,6 +779,15 @@ pub const Conversation = struct {
             }
             try out.appendSlice(a, ",\"summary_outside\":");
             try nameList(&out, a, c.summary_outside.items);
+            if (c.matters.items.len > 0 or c.general_note != null) {
+                try out.append(a, ',');
+                try c.mattersJson(&out, a, &sc);
+            }
+            try out.appendSlice(a, "}\n");
+        } else if (c.matters_dirty) {
+            // the matters as they are now: the last such line counts
+            try out.appendSlice(a, "{\"matters_now\":1,");
+            try c.mattersJson(&out, a, &sc);
             try out.appendSlice(a, "}\n");
         }
         for (c.turns.items[if (whole) 0 else c.saved..]) |tn| {
@@ -495,6 +804,7 @@ pub const Conversation = struct {
         }
         c.saved = c.turns.items.len;
         c.rewrite = false;
+        c.matters_dirty = false;
     }
 
     fn nameList(out: *std.ArrayList(u8), a: std.mem.Allocator, names: anytype) !void {
@@ -508,6 +818,7 @@ pub const Conversation = struct {
 
     fn turnLine(out: *std.ArrayList(u8), a: std.mem.Allocator, sc: *scrub.Scrubber, tn: *const Turn) !void {
         try out.print(a, "{{\"turn\":{{\"marked\":{s}", .{if (tn.marked) "true" else "false"});
+        if (tn.matter != 0) try out.print(a, ",\"matter\":{d}", .{tn.matter});
         try out.appendSlice(a, ",\"outside\":");
         try nameList(out, a, tn.outside.items);
         try out.appendSlice(a, ",\"messages\":[");
@@ -587,6 +898,11 @@ pub const Conversation = struct {
                     c.summary = try c.gpa.dupe(u8, sm);
                 }
                 for (jv.arr(jv.get(v, "summary_outside")) orelse &.{}) |n| if (jv.str(n)) |s| try c.keepInSummary(s);
+                try c.loadMatters(v);
+                continue;
+            }
+            if (jv.get(v, "matters_now") != null) {
+                try c.loadMatters(v);
                 continue;
             }
             const tv = jv.get(v, "turn") orelse {
@@ -595,6 +911,13 @@ pub const Conversation = struct {
             };
             if (!try c.loadTurn(a, tv)) bad = true;
         }
+        // a turn of a matter no longer listed is filed nowhere
+        for (c.turns.items) |tn| if (tn.matter != 0 and c.matterOf(tn.matter) == null) {
+            tn.matter = 0;
+        };
+        if (c.current != 0 and c.matterOf(c.current) == null) c.current = 0;
+        c.shown = c.current;
+        c.matters_dirty = false;
         c.saved = c.turns.items.len;
         c.rewrite = bad;
         return true;
@@ -625,6 +948,7 @@ pub const Conversation = struct {
             return e;
         };
         tn.marked = jv.boolean(jv.get(tv, "marked")) orelse false;
+        tn.matter = @intCast(std.math.clamp(jv.int(jv.get(tv, "matter")) orelse 0, 0, std.math.maxInt(u32)));
         for (jv.arr(jv.get(tv, "outside")) orelse &.{}) |n| if (jv.str(n)) |s| try c.markTurn(tn, s);
         return true;
     }
@@ -660,8 +984,14 @@ pub const Conversation = struct {
         var out: std.ArrayList(model.Message) = .empty;
         // turns were left out since the last message taken
         var gap = false;
+        // and turns of other matters
+        var other = false;
         for (c.turns.items, 0..) |tn, ti| {
             const newest = ti + 1 == c.turns.items.len;
+            if (!c.inView(ti)) {
+                other = true;
+                continue;
+            }
             if (leave_private and tn.on_private) {
                 gap = true;
                 continue;
@@ -672,9 +1002,13 @@ pub const Conversation = struct {
                 // a file read is shown within its own turn; later, its text
                 if (!newest) m.blocks = try withoutMedia(arena, m.blocks);
                 if (m.blocks.len == 0) continue;
-                if (gap) {
+                if (gap or other) {
+                    var lines: std.ArrayList(model.Block) = .empty;
+                    if (other) try lines.append(arena, .{ .text = other_gap });
+                    if (gap) try lines.append(arena, .{ .text = private_gap });
                     gap = false;
-                    const line = try arena.dupe(model.Block, &.{.{ .text = private_gap }});
+                    other = false;
+                    const line = lines.items;
                     // a turn starts with a user message: the line leads it;
                     // before the agent's words it is a message of its own
                     if (m.role == .user)
@@ -703,6 +1037,9 @@ pub const Conversation = struct {
 /// What stands, in a request to another model, where turns said while
 /// private were (`[model] private_model`).
 pub const private_gap = "(a private part of this conversation is left out here)";
+
+/// What stands, in a request, where turns of other matters were.
+pub const other_gap = "(turns on other matters are left out here)";
 
 /// `blocks` without the model's thinking (the same slice when it has none).
 fn withoutThinking(arena: std.mem.Allocator, blocks: []const model.Block) ![]const model.Block {
@@ -898,6 +1235,10 @@ pub const Run = struct {
     /// The MCP tools its conversation found with `find_tools` (set for
     /// the turn); null: none kept.
     found: ?*std.ArrayList([]u8) = null,
+    /// Its conversation carries matters (`[chat] matters`): the model
+    /// files each turn itself (`matter`), and a request carries the turns
+    /// of the matter in front. Off: one line of turns, as before.
+    matters: bool = false,
     /// An outside agent's call (`client:NAME`) may move money: its
     /// section's `money = on`.
     client_money: bool = false,
@@ -2190,6 +2531,7 @@ pub fn toolDefs(r: *const Run, arena: std.mem.Allocator) ![]const model.ToolDef 
     if (r.allows(.app_save)) try out.append(arena, app_save_def);
     if (r.allows(.goal)) try out.append(arena, goal_def);
     if (r.allows(.tool_save)) try out.append(arena, tool_save_def);
+    if (offersMatters(r)) try out.append(arena, matter_def);
     // the tools the agent wrote (one an MCP tool shares its name with is
     // left out: a name means one tool)
     own: for (r.own_list) |o| {
@@ -2228,6 +2570,107 @@ pub fn toolDefs(r: *const Run, arena: std.mem.Allocator) ![]const model.ToolDef 
 
 /// Most tools one request carries: OpenAI's format takes no more than 128.
 pub const max_request_tools = 128;
+
+pub const matter_name = "matter";
+
+const matter_def: model.ToolDef = .{
+    .name = matter_name,
+    .description = "Put another matter of this conversation in front, or start one. This turn is filed in it, and from your next turn its turns are the ones you are shown. For an earlier matter the result gives where it stood and its last turns.",
+    .schema_json = "{\"type\":\"object\",\"properties\":{\"to\":{\"type\":\"string\",\"description\":\"a matter's id from the list (m2; m0: none of them), or a short title for a new one\"},\"left\":{\"type\":\"string\",\"description\":\"where the matter you leave stands now, in a sentence or two: kept as its line\"}},\"required\":[\"to\"]}",
+};
+
+/// Whether this run's conversation carries matters: the owner's own
+/// turns where it is on, never a helper's.
+fn offersMatters(r: *const Run) bool {
+    return r.matters and !r.helper;
+}
+
+/// `m12` (or `M12`) as 12, `none` as 0; null: a title.
+fn matterId(to: []const u8) ?u32 {
+    if (std.ascii.eqlIgnoreCase(to, "none")) return 0;
+    if (to.len < 2 or to.len > 10 or (to[0] != 'm' and to[0] != 'M')) return null;
+    return std.fmt.parseInt(u32, to[1..], 10) catch null;
+}
+
+/// Most turns of a matter its return shows again, and bytes of each.
+const matter_back_turns = 3;
+const matter_back_bytes = 1500;
+
+/// `matter`: the turn under way is filed in another matter (an earlier
+/// one, or a new one), which is in front from the next turn on; the one
+/// left keeps `left` as its line. It changes nothing but how this
+/// conversation is filed, so the gate is not asked.
+fn matterCall(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output {
+    const conv = r.conv orelse return .{ .text = "matter: this run has no conversation", .is_error = true };
+    const tn = conv.turns.getLastOrNull() orelse return .{ .text = "matter: this run has no conversation", .is_error = true };
+    const v = jv.parse(a, input_json);
+    const to = std.mem.trim(u8, jv.str(jv.get(v, "to")) orelse "", " \t\r\n\"");
+    if (to.len == 0) return .{ .text = "matter needs `to`: a matter's id from the list (m2), or a short title for a new one", .is_error = true };
+    // nothing of a private turn is kept: where it was filed neither, and
+    // no title or line written in it
+    if (r.isPrivate() or tn.private or r.on_private) return .{ .text = "not filed: this turn is private, and nothing of a private turn is kept. Go on with the matter in front.", .is_error = true };
+    const left = std.mem.trim(u8, jv.str(jv.get(v, "left")) orelse "", " \t\r\n");
+    const day = @divFloor(r.now() + @as(i64, r.utc_offset) * 60, 86400);
+    const from = conv.current;
+    var target: u32 = 0;
+    var made = false;
+    var retired: ?[]const u8 = null;
+    if (matterId(to)) |id| {
+        if (id != 0 and conv.matterOf(id) == null) return .{ .text = try std.fmt.allocPrint(a, "no matter m{d}. {s}", .{ id, if (conv.matters.items.len == 0) "There are none yet: give a short title to start one." else try conv.mattersText(a) }), .is_error = true };
+        target = id;
+    } else if (conv.matterTitled(to)) |m| {
+        target = m.id;
+    } else {
+        const title = try Conversation.oneLine(a, to, Conversation.matter_title_max);
+        if (title.len == 0) return .{ .text = "matter needs `to`: a matter's id from the list (m2), or a short title for a new one", .is_error = true };
+        if (conv.matters.items.len >= Conversation.max_matters) if (conv.longestUntouched()) |old| {
+            retired = try a.dupe(u8, conv.matterOf(old).?.title);
+            const gone = conv.dropMatter(old);
+            try r.logRun(.turn, false, .{ .event = "matter left the list", .matter = old, .turns = gone });
+        };
+        target = (try conv.addMatter(title, day)).id;
+        made = true;
+    }
+    const title: []const u8 = if (conv.matterOf(target)) |m| m.title else "everything else";
+    if (target == from) return .{ .text = try std.fmt.allocPrint(a, "m{d} {s} is in front already.", .{ target, title }) };
+    if (left.len > 0) {
+        const note = util.cut(left, Conversation.matter_note_max);
+        if (conv.matterOf(from)) |m| try conv.setText(&m.note, note) else try conv.setText(&conv.general_note, note);
+        // written after what the model had read: that stays marked while
+        // the line is kept
+        for (try conv.outsideAll(a)) |n| try conv.keepInSummary(n);
+    }
+    tn.matter = target;
+    conv.current = target;
+    conv.matters_dirty = true;
+    if (conv.matterOf(target)) |m| m.day = day;
+    var out: std.ArrayList(u8) = .empty;
+    if (made) {
+        try out.print(a, "Started m{d} {s}: this turn is filed in it, and from your next turn its turns are the ones you are shown.", .{ target, title });
+    } else {
+        try out.print(a, "m{d} {s} is in front from here: this turn is filed in it, and from your next turn its turns are the ones you are shown.", .{ target, title });
+        // its turns are not in this turn's requests: where it stood, and its last ones
+        if (target != conv.shown) {
+            const note: ?[]const u8 = if (conv.matterOf(target)) |m| m.note else conv.general_note;
+            const summary: ?[]const u8 = if (conv.matterOf(target)) |m| m.summary else conv.summary;
+            if (note) |x| try out.print(a, "\nWhere it stood: {s}", .{x});
+            if (summary) |x| try out.print(a, "\nEarlier: {s}", .{x});
+            var last: std.ArrayList(*Conversation.Turn) = .empty;
+            for (conv.turns.items) |t2| if (t2 != tn and t2.matter == target) try last.append(a, t2);
+            const back = last.items[last.items.len -| matter_back_turns..];
+            if (back.len > 0) try out.appendSlice(a, "\nIts last turns:");
+            for (back) |t2| {
+                const hidden = t2.private or t2.on_private;
+                try out.print(a, "\n{s}", .{util.cut(std.mem.trimEnd(u8, try turnText(a, t2, hidden), "\n"), matter_back_bytes)});
+                // what they had read is in front of the model again
+                if (!hidden) for (t2.outside.items) |n| try conv.markTurn(tn, n);
+            }
+        }
+    }
+    if (retired) |old| try out.print(a, "\n({s}, the matter longest untouched, left the list to make room; history finds its turns.)", .{old});
+    try r.logRun(.tool, r.isPrivate(), .{ .tool = matter_name, .arg = to, .matter = target, .event = if (made) "matter started" else "matter in front" });
+    return .{ .text = out.items };
+}
 
 pub const find_tools_name = "find_tools";
 
@@ -2730,11 +3173,25 @@ pub const Past = struct {
     dropped: usize = 0,
     /// Turns gone without a summary.
     lost: usize = 0,
+    /// The matter in front, whose summary `summary` is; null: the
+    /// conversation's own.
+    about: ?[]const u8 = null,
+    /// The matters' list (`Conversation.mattersText`); "": none.
+    matters: []const u8 = "",
 
     fn of(c: *const Conversation) Past {
+        if (c.matters.items.len > 0 and c.shown != 0) if (c.matterOf(c.shown)) |m|
+            return .{ .summary = m.summary, .about = m.title, .dropped = c.dropped, .lost = c.lost };
         return .{ .summary = c.summary, .dropped = c.dropped, .lost = c.lost };
     }
 };
+
+/// How a conversation with matters is kept (`Run.matters`).
+const matters_guide =
+    \\
+    \\This one conversation carries every subject: the owner never opens another chat for another one, and you keep the subjects apart. A matter is a subject that takes more than a moment (a trip, a purchase, a piece of work). The turns you are shown are those of the matter in front; of the other matters you have a line each, below. A message goes on with the matter in front unless it is plainly about another one or starts a new one: then call `matter` first, before you answer or use another tool, with that matter's id or a short title for a new one, and say in `left` where the matter you leave stands. Small talk and a question answered at once need no matter. Never tell the owner to open a new chat or a new conversation.
+    \\
+;
 
 pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown, past: Past, now_s: i64) !Prompt {
     var out: std.ArrayList(u8) = .empty;
@@ -2767,9 +3224,16 @@ pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown,
     }
     if (shown.left_out > 0) try out.print(arena, "({d} older memory item{s} not shown here{s}.)\n", .{ shown.left_out, if (shown.left_out == 1) " is" else "s are", if (r.allows(.recall)) "; recall finds them" else "" });
     if (past.summary) |sm| {
-        try out.print(arena, "\nSummary of the earlier conversation:\n{s}\n", .{sm});
+        if (past.about) |title|
+            try out.print(arena, "\nSummary of the earlier turns on {s}:\n{s}\n", .{ title, sm })
+        else
+            try out.print(arena, "\nSummary of the earlier conversation:\n{s}\n", .{sm});
         if (past.lost > 0) try out.print(arena, "{d} turns of this conversation were dropped without being summarised, to keep it short.\n", .{past.lost});
-    } else if (past.dropped > 0) try out.print(arena, "\n{d} earlier turns of this conversation were dropped to keep it short.\n", .{past.dropped});
+    } else if (past.dropped > 0 and past.matters.len == 0) try out.print(arena, "\n{d} earlier turns of this conversation were dropped to keep it short.\n", .{past.dropped});
+    if (offersMatters(r)) {
+        try out.appendSlice(arena, matters_guide);
+        try out.appendSlice(arena, past.matters);
+    }
     const stable = out.items;
 
     out = .empty;
@@ -2875,7 +3339,19 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
     const own_before = r.own_list;
     if (r.starter == null) r.own_list = owntools.offered(r.io, a, r.own);
     defer r.own_list = own_before;
+    // matters switched off since: one line of turns again
+    if (!r.helper and !r.matters) try conv.endMatters();
     const tn = try conv.begin();
+    // the matter in front for this turn's requests; the day it was last
+    // touched (the owner's)
+    conv.shown = conv.current;
+    if (conv.matterOf(conv.current)) |m| {
+        const day = @divFloor(r.now() + @as(i64, r.utc_offset) * 60, 86400);
+        if (m.day != day) {
+            m.day = day;
+            conv.matters_dirty = true;
+        }
+    }
     // a turn that fails half way could leave a tool call without its result,
     // which the model API refuses from then on: drop it whole
     var tn_kept = true;
@@ -3153,6 +3629,8 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
     // /private switched on while it ran: private from here on (kept out of
     // the file too)
     if (tn_kept and r.isPrivate()) tn.private = true;
+    // moved to another matter: what the API counted was the one before
+    if (conv.shown != conv.current) conv.last_input_tokens = 0;
     const dropped = try compact(r, conv);
     // kept for after a restart: the turn, or the whole conversation anew
     conv.save(r.io, if (r.masks) |m| try m.snapshot(a) else r.env.secrets) catch |e|
@@ -3225,7 +3703,9 @@ fn turnSystem(r: *Run, a: std.mem.Allocator, conv: *const Conversation, user_tex
     defer r.lock.unlock(r.io);
     // the items the message is about first, within the cap
     const shown: memory.Shown = if (shared) (try recall_mod.inPrompt(a, r.mem, .{ .max_bytes = r.memory_bytes, .message = user_text, .near = if (near) |*n| n else null, .note = !r.isPrivate() })).shown() else .{ .items = &.{}, .left_out = 0 };
-    return systemParts(a, r, shown, .of(conv), started);
+    var past: Past = .of(conv);
+    if (offersMatters(r)) past.matters = try conv.mattersText(a);
+    return systemParts(a, r, shown, past, started);
 }
 
 /// Whether the model API refused a request as too long for the model's
@@ -3248,7 +3728,8 @@ pub fn overflowed(c: *const model.Client, e: anyerror) bool {
 fn makeRoom(r: *Run, conv: *Conversation, why: []const u8) !bool {
     const before = conv.bytes();
     const cut = try conv.cutToolResults();
-    const dropped = try compactTo(r, conv, conv.bytes() / 2);
+    // with matters, the request is the matter in front
+    const dropped = if (conv.matters.items.len > 0) try compactMatter(r, conv, conv.shown, conv.matterBytes(conv.shown) / 2, 4) else try compactTo(r, conv, conv.bytes() / 2);
     conv.last_input_tokens = 0;
     try r.logRun(.turn, r.isPrivate(), .{ .event = "made room", .why = why, .bytes = before, .cut_bytes = cut, .dropped_turns = dropped });
     return conv.bytes() < before;
@@ -3374,6 +3855,11 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     if (std.mem.eql(u8, name, find_tools_name)) {
         if (!try findsTools(r, a)) return refuseUnknown(r, name, raw_input, "no such tool");
         return findTools(r, a, raw_input);
+    }
+    // how its own conversation is filed, where it has matters: nothing to gate
+    if (std.mem.eql(u8, name, matter_name)) {
+        if (!offersMatters(r)) return refuseUnknown(r, name, raw_input, "no such tool");
+        return matterCall(r, a, raw_input);
     }
     // what to mask: as the list is now (a password made a moment ago too)
     if (r.masks) |m| r.env.secrets = try m.snapshot(a);
@@ -6914,6 +7400,7 @@ const summary_prompt =
 /// Also when the last request used over 70% of `context_tokens`: then
 /// down to about half the window, by the bytes the tokens came from.
 fn compact(r: *Run, conv: *Conversation) !usize {
+    if (conv.matters.items.len > 0) return compactMatters(r, conv);
     var limit: usize = r.limits.conversation_bytes;
     const window: u64 = r.limits.context_tokens;
     if (window > 0 and conv.last_input_tokens * 10 > window * 7) {
@@ -6955,6 +7442,92 @@ fn compactTo(r: *Run, conv: *Conversation, limit: usize) !usize {
     return gone + trimmed;
 }
 
+/// `compact` for a conversation with matters. The matter in front is
+/// summed up when its last request used over 70% of `context_tokens`
+/// (down to about half); the whole conversation over its size limit has
+/// the matters longest untouched summed up first (each keeps its last 2
+/// turns whole), then the one in front.
+fn compactMatters(r: *Run, conv: *Conversation) !usize {
+    const front = conv.current;
+    var gone: usize = 0;
+    const window: u64 = r.limits.context_tokens;
+    if (window > 0 and conv.last_input_tokens * 10 > window * 7) {
+        const b = conv.matterBytes(front);
+        const by_tokens: usize = @intCast(@as(u64, b) * (window / 2) / conv.last_input_tokens);
+        try r.logRun(.turn, r.isPrivate(), .{ .event = "near the context window", .input_tokens = conv.last_input_tokens, .context_tokens = window });
+        gone += try compactMatter(r, conv, front, by_tokens, 4);
+    }
+    const limit: usize = r.limits.conversation_bytes;
+    while (conv.bytes() > limit) {
+        // the one longest untouched that still has turns to sum up
+        var victim: ?u32 = null;
+        var victim_day: i64 = 0;
+        if (front != 0 and conv.matterTurns(0) > 2) victim = 0;
+        for (conv.matters.items) |m| {
+            if (m.id == front or conv.matterTurns(m.id) <= 2) continue;
+            if (victim == null or m.day < victim_day) {
+                victim = m.id;
+                victim_day = m.day;
+            }
+        }
+        const n = try compactMatter(r, conv, victim orelse break, 0, 2);
+        if (n == 0) break;
+        gone += n;
+    }
+    if (conv.bytes() > limit) gone += try compactMatter(r, conv, front, conv.matterBytes(front) -| (conv.bytes() - limit), 4);
+    // still over: the oldest go whole, and it is said
+    const trimmed = conv.trim(limit);
+    if (trimmed > 0) try r.logRun(.turn, r.isPrivate(), .{ .event = "dropped unsummarised", .turns = trimmed, .summary = conv.summary != null });
+    return gone + trimmed;
+}
+
+/// Matter `id`'s turns down to `limit` bytes: its oldest (all but its
+/// last `keep_last`) become its summary; where that fails or is not set
+/// up, or it is still over, they are dropped, all but its last (with
+/// `limit` 0, a matter set aside: all but its last `keep_last`). Returns
+/// how many turns went.
+fn compactMatter(r: *Run, conv: *Conversation, id: u32, limit: usize, keep_last: usize) !usize {
+    if (conv.matterBytes(id) <= limit) return 0;
+    // what was counted no longer stands
+    conv.last_input_tokens = 0;
+    var arena_state: std.heap.ArenaAllocator = .init(r.gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var mine: std.ArrayList(*Conversation.Turn) = .empty;
+    for (conv.turns.items) |tn| if (tn.matter == id) try mine.append(a, tn);
+    var gone: usize = 0;
+    if (r.model_cfg != null and !r.helper and mine.items.len > keep_last) {
+        const n = mine.items.len - keep_last;
+        const earlier: ?[]const u8 = if (conv.matterOf(id)) |m| m.summary else conv.summary;
+        if (summariseTurns(r, mine.items[0..n], earlier, if (conv.matterOf(id)) |m| m.title else null)) |sum| {
+            if (conv.matterOf(id)) |m| {
+                if (m.summary) |old| conv.gpa.free(old);
+                m.summary = sum.text;
+            } else {
+                if (conv.summary) |old| conv.gpa.free(old);
+                conv.summary = sum.text;
+            }
+            conv.matters_dirty = true;
+            for (mine.items[sum.left_out..n]) |tn| if (!tn.private) for (tn.outside.items) |name| try conv.keepInSummary(name);
+            conv.dropOfMatter(id, n);
+            conv.lost += sum.left_out;
+            gone = n;
+            try r.logRun(.turn, r.isPrivate(), .{ .event = "summarised", .turns = n - sum.left_out, .matter = id });
+            if (sum.left_out > 0) try r.logRun(.turn, r.isPrivate(), .{ .event = "dropped unsummarised", .turns = sum.left_out, .summary = true, .matter = id });
+        } else |e| {
+            try r.logRun(.model, false, .{ .event = "summary failed", .result = @errorName(e), .provider = r.providerOf(r.model_cfg.?.memory) });
+        }
+    }
+    var trimmed: usize = 0;
+    const least: usize = if (limit == 0) keep_last else 1;
+    while (conv.matterBytes(id) > limit and conv.matterTurns(id) > least) : (trimmed += 1) {
+        conv.dropOfMatter(id, 1);
+        conv.lost += 1;
+    }
+    if (trimmed > 0) try r.logRun(.turn, r.isPrivate(), .{ .event = "dropped unsummarised", .turns = trimmed, .summary = gone > 0, .matter = id });
+    return gone + trimmed;
+}
+
 /// The most a summary call is sent.
 const summary_input_max = 60000;
 
@@ -6967,6 +7540,42 @@ const Summary = struct {
 
 /// A summary of the oldest `n` turns (with the earlier summary).
 fn summarise(r: *Run, conv: *Conversation, n: usize) !Summary {
+    return summariseTurns(r, conv.turns.items[0..n], conv.summary, null);
+}
+
+/// A matter's turns are summed up with its title, its state first.
+const matter_summary_prompt =
+    \\Summarise this part of a conversation between an agent and its owner, all of it about one matter, for the agent's own later use. Start with one sentence on where the matter stands now; then what the owner wants, facts and decisions, links found, open tasks. Plain text, at most 250 words. If an earlier summary is given, fold it in. The matter:
+;
+
+/// One turn as the text a summary is made from; `hidden`: a private
+/// turn, of which only that it was there is said.
+fn turnText(a: std.mem.Allocator, tn: *const Conversation.Turn, hidden: bool) ![]const u8 {
+    var turn_text: std.ArrayList(u8) = .empty;
+    for (tn.messages.items) |m| for (m.blocks) |b| {
+        // private turns never leave their turn: not into memory, not here
+        if (hidden) {
+            if (m.role == .user and b == .text and !std.mem.startsWith(u8, b.text, context_mark)) try turn_text.appendSlice(a, "(a private part of the conversation, left out)\n");
+            continue;
+        }
+        switch (b) {
+            .text => |x| if (!std.mem.startsWith(u8, x, context_mark)) try turn_text.print(a, "{s}: {s}\n", .{ if (m.role == .user) "Owner" else "Agent", util.cut(x, 2000) }),
+            // what it posted is the agent's words
+            .tool_use => |u| if (sentText(a, u.name, u.input_json)) |x|
+                try turn_text.print(a, "Agent: {s}\n", .{util.cut(x, 2000)})
+            else
+                try turn_text.print(a, "(tool {s}: {s})\n", .{ u.name, util.cut(u.input_json, 300) }),
+            .tool_result => |x| try turn_text.print(a, "(result: {s})\n", .{util.cut(x.content, 500)}),
+            .thinking => {},
+        }
+    };
+    return turn_text.items;
+}
+
+/// A summary of `turns` (oldest first) with `earlier`, the summary before
+/// it; `about`: the matter they are all filed in.
+fn summariseTurns(r: *Run, turns: []const *Conversation.Turn, earlier: ?[]const u8, about: ?[]const u8) !Summary {
+    const n = turns.len;
     var arena_state: std.heap.ArenaAllocator = .init(r.gpa);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -6977,31 +7586,11 @@ fn summarise(r: *Run, conv: *Conversation, n: usize) !Summary {
     // asked of it then; without one set now, they are left out as private
     // turns are
     var any_on_private = false;
-    for (conv.turns.items[0..n]) |tn| any_on_private = any_on_private or (tn.on_private and !tn.private);
+    for (turns) |tn| any_on_private = any_on_private or (tn.on_private and !tn.private);
     const to_private = any_on_private and cfg.private.len > 0;
-    for (conv.turns.items[0..n], parts) |tn, *part| {
-        var turn_text: std.ArrayList(u8) = .empty;
-        for (tn.messages.items) |m| for (m.blocks) |b| {
-            // private turns never leave their turn: not into memory, not here
-            if (tn.private or (tn.on_private and !to_private)) {
-                if (m.role == .user and b == .text and !std.mem.startsWith(u8, b.text, context_mark)) try turn_text.appendSlice(a, "(a private part of the conversation, left out)\n");
-                continue;
-            }
-            switch (b) {
-                .text => |x| if (!std.mem.startsWith(u8, x, context_mark)) try turn_text.print(a, "{s}: {s}\n", .{ if (m.role == .user) "Owner" else "Agent", util.cut(x, 2000) }),
-                // what it posted is the agent's words
-                .tool_use => |u| if (sentText(a, u.name, u.input_json)) |x|
-                    try turn_text.print(a, "Agent: {s}\n", .{util.cut(x, 2000)})
-                else
-                    try turn_text.print(a, "(tool {s}: {s})\n", .{ u.name, util.cut(u.input_json, 300) }),
-                .tool_result => |x| try turn_text.print(a, "(result: {s})\n", .{util.cut(x.content, 500)}),
-                .thinking => {},
-            }
-        };
-        part.* = turn_text.items;
-    }
+    for (turns, parts) |tn, *part| part.* = try turnText(a, tn, tn.private or (tn.on_private and !to_private));
     var text: std.ArrayList(u8) = .empty;
-    if (conv.summary) |old| try text.print(a, "Earlier summary:\n{s}\n\n", .{old});
+    if (earlier) |old| try text.print(a, "Earlier summary:\n{s}\n\n", .{old});
     // over the limit, the oldest turns are left out: the newest matter most
     var first = n;
     var size = text.items.len;
@@ -7014,7 +7603,8 @@ fn summarise(r: *Run, conv: *Conversation, n: usize) !Summary {
     } else for (parts[first..]) |part| try text.appendSlice(a, part);
     var client = try r.modelClient(if (to_private) cfg.private else cfg.memory, 1024);
     defer client.deinit();
-    const reply = try client.send(a, summary_prompt, &.{.{ .role = .user, .blocks = &.{.{ .text = text.items }} }}, &.{});
+    const prompt = if (about) |title| try std.fmt.allocPrint(a, "{s} {s}", .{ matter_summary_prompt, title }) else summary_prompt;
+    const reply = try client.send(a, prompt, &.{.{ .role = .user, .blocks = &.{.{ .text = text.items }} }}, &.{});
     try r.logRun(.model, false, .{ .result = "ok", .provider = client.provider, .purpose = "summary", .input_tokens = reply.input_tokens, .output_tokens = reply.output_tokens });
     const out = try reply.text(a);
     if (out.len == 0) return error.EmptySummary;
@@ -13277,4 +13867,315 @@ test "the_owners_own_changes_after_a_sandbox_command_ended_make_no_host_command_
     const r2 = try f.say("the status");
     freeResult(&f.run, r2);
     try t.expect(std.mem.indexOf(u8, try f.e.request(6), "refused by the gate") == null);
+}
+
+// ---- matters: every subject in the one conversation ----
+
+/// Whether request `n` has `text`.
+fn reqHas(f: *Fix, n: u32, text: []const u8) !bool {
+    return std.mem.indexOf(u8, try f.e.request(n), text) != null;
+}
+
+/// Two matters in one conversation: a flat search (2 turns), then a tax
+/// form (2 turns); 6 model requests.
+fn twoMatters(f: *Fix) !void {
+    f.run.matters = true;
+    try f.e.script(1, model.toolReply("tu_1", "matter", "{\"to\":\"Flat search\"}"));
+    try f.e.script(2, model.textReply("Looking at flats near Kazimierz."));
+    freeResult(&f.run, try f.say("find me a flat near Kazimierz, two rooms"));
+    try f.e.script(3, model.textReply("Three have a balcony."));
+    freeResult(&f.run, try f.say("any with a balcony?"));
+    try f.e.script(4, model.toolReply("tu_2", "matter", "{\"to\":\"Tax form\",\"left\":\"Three flats with a balcony found; the owner picks one.\"}"));
+    try f.e.script(5, model.textReply("It is due on 30 April."));
+    freeResult(&f.run, try f.say("when is my tax form due?"));
+    try f.e.script(6, model.textReply("Yes, on the ministry's site."));
+    freeResult(&f.run, try f.say("can I send it online?"));
+}
+
+test "one_conversation_keeps_its_matters_apart_and_brings_one_back" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try twoMatters(&f);
+    // the tool is offered, and the instructions say how the conversation is kept
+    try t.expect(try reqHas(&f, 1, "\"name\":\"matter\""));
+    try t.expect(try reqHas(&f, 1, "This one conversation carries every subject"));
+    // no matter yet: no list
+    try t.expect(!try reqHas(&f, 1, "Matters:"));
+    try t.expectEqual(2, f.conv.matters.items.len);
+    try t.expectEqual(2, f.conv.current);
+    try t.expectEqual(2, f.conv.matterTurns(1));
+    try t.expectEqual(2, f.conv.matterTurns(2));
+    try t.expectEqualStrings("Three flats with a balcony found; the owner picks one.", f.conv.matterOf(1).?.note.?);
+    // the turn that moves keeps what it was sent: the flats are still in it
+    try t.expect(try reqHas(&f, 4, "Kazimierz"));
+    try t.expect(try reqHas(&f, 5, "Kazimierz"));
+    try t.expect(try reqHas(&f, 5, "Started m2 Tax form"));
+    // from the next turn the tax form's turns alone, the flats as their line
+    const r6 = try f.e.request(6);
+    try t.expect(std.mem.indexOf(u8, r6, "Kazimierz") == null);
+    try t.expect(std.mem.indexOf(u8, r6, "any with a balcony?") == null);
+    try t.expect(std.mem.indexOf(u8, r6, "when is my tax form due?") != null);
+    try t.expect(std.mem.indexOf(u8, r6, "It is due on 30 April.") != null);
+    try t.expect(std.mem.indexOf(u8, r6, other_gap) != null);
+    try t.expect(std.mem.indexOf(u8, r6, "- m2 Tax form (in front)") != null);
+    try t.expect(std.mem.indexOf(u8, r6, "- m1 Flat search (last on ") != null);
+    try t.expect(std.mem.indexOf(u8, r6, "): Three flats with a balcony found; the owner picks one.") != null);
+    // back to the flats: where they stood and their last turns come with the call
+    try f.e.script(7, model.toolReply("tu_3", "matter", "{\"to\":\"m1\",\"left\":\"Due 30 April; it can be sent online.\"}"));
+    try f.e.script(8, model.textReply("The one on Jozefa street."));
+    freeResult(&f.run, try f.say("back to the flats: which balcony faces south?"));
+    const r8 = try f.e.request(8);
+    try t.expect(std.mem.indexOf(u8, r8, "m1 Flat search is in front from here") != null);
+    try t.expect(std.mem.indexOf(u8, r8, "Where it stood: Three flats with a balcony found") != null);
+    try t.expect(std.mem.indexOf(u8, r8, "Its last turns:") != null);
+    try t.expect(std.mem.indexOf(u8, r8, "Owner: any with a balcony?") != null);
+    try t.expectEqual(1, f.conv.current);
+    try t.expectEqual(3, f.conv.matterTurns(1));
+    // and from the next turn its turns whole, the tax form as its line
+    try f.e.script(9, model.textReply("Booked for Friday."));
+    freeResult(&f.run, try f.say("book a viewing there"));
+    const r9 = try f.e.request(9);
+    try t.expect(std.mem.indexOf(u8, r9, "find me a flat near Kazimierz, two rooms") != null);
+    try t.expect(std.mem.indexOf(u8, r9, "Three have a balcony.") != null);
+    try t.expect(std.mem.indexOf(u8, r9, "can I send it online?") == null);
+    try t.expect(std.mem.indexOf(u8, r9, "- m1 Flat search (in front)") != null);
+    try t.expect(std.mem.indexOf(u8, r9, "): Due 30 April; it can be sent online.") != null);
+    // the same matter again, an unknown one, and none given
+    try f.e.script(10, model.toolReply("tu_4", "matter", "{\"to\":\"flat SEARCH\"}"));
+    try f.e.script(11, model.toolReply("tu_5", "matter", "{\"to\":\"m9\"}"));
+    try f.e.script(12, model.toolReply("tu_6", "matter", "{}"));
+    try f.e.script(13, model.textReply("Done."));
+    freeResult(&f.run, try f.say("and the deposit?"));
+    try t.expect(try reqHas(&f, 11, "m1 Flat search is in front already."));
+    try t.expect(try reqHas(&f, 12, "no matter m9. Matters:"));
+    try t.expect(try reqHas(&f, 13, "matter needs `to`"));
+    try t.expectEqual(2, f.conv.matters.items.len);
+    try t.expectEqual(1, f.conv.current);
+    const lt = try f.logText();
+    try t.expect(std.mem.indexOf(u8, lt, "\"event\":\"matter started\"") != null);
+    try t.expect(std.mem.indexOf(u8, lt, "\"event\":\"matter in front\"") != null);
+}
+
+test "a_conversation_without_matters_is_one_line_of_turns_and_has_no_matter_tool" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    // off (the default of a run): the model's call is to no tool
+    try f.e.script(1, model.toolReply("tu_1", "matter", "{\"to\":\"Flat search\"}"));
+    try f.e.script(2, model.textReply("ok"));
+    freeResult(&f.run, try f.say("find me a flat"));
+    try t.expect(!try reqHas(&f, 1, "\"name\":\"matter\""));
+    try t.expect(!try reqHas(&f, 1, "This one conversation carries every subject"));
+    try t.expect(try reqHas(&f, 2, "no such tool"));
+    try t.expectEqual(0, f.conv.matters.items.len);
+    try t.expectEqual(0, f.conv.turns.items[0].matter);
+}
+
+test "matters_switched_off_join_the_one_line_of_turns_again" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try twoMatters(&f);
+    f.run.matters = false;
+    try f.e.script(7, model.textReply("All of it is here."));
+    freeResult(&f.run, try f.say("what did we talk about?"));
+    const r7 = try f.e.request(7);
+    try t.expect(std.mem.indexOf(u8, r7, "Kazimierz") != null);
+    try t.expect(std.mem.indexOf(u8, r7, "when is my tax form due?") != null);
+    try t.expect(std.mem.indexOf(u8, r7, other_gap) == null);
+    try t.expect(std.mem.indexOf(u8, r7, "Matters:") == null);
+    try t.expectEqual(0, f.conv.matters.items.len);
+    try t.expectEqual(0, f.conv.current);
+    for (f.conv.turns.items) |tn| try t.expectEqual(0, tn.matter);
+    // what the flats' line said is kept in the summary
+    try t.expectEqualStrings("Flat search: Three flats with a balcony found; the owner picks one.", f.conv.summary.?);
+}
+
+test "matters_are_kept_in_the_file_and_read_back_after_a_restart" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const path = try std.fs.path.join(a, &.{ f.e.dir, "contexts", "main.main.jsonl" });
+    f.conv.file = try t.allocator.dupe(u8, path);
+    f.run.env.secrets = &.{.{ .name = "apikey", .value = "sk-test-123456" }};
+    try twoMatters(&f);
+    try f.e.script(7, model.toolReply("tu_3", "matter", "{\"to\":\"none\",\"left\":\"Sent online with sk-test-123456.\"}"));
+    try f.e.script(8, model.textReply("Good evening."));
+    freeResult(&f.run, try f.say("thanks, good evening"));
+    const kept = try f.e.tmp.dir.readFileAlloc(t.io, "contexts/main.main.jsonl", a, .unlimited);
+    // added to as the turns end: the matters as they are now on a line of their own
+    try t.expect(std.mem.indexOf(u8, kept, "{\"matters_now\":1,\"current\":0,\"next_matter\":3,") != null);
+    try t.expect(std.mem.indexOf(u8, kept, "\"matter\":2") != null);
+    try t.expect(std.mem.indexOf(u8, kept, "sk-test-123456") == null);
+    var back: Conversation = .init(t.allocator);
+    defer back.deinit();
+    back.file = try t.allocator.dupe(u8, path);
+    try t.expect(try back.load(t.io));
+    try t.expectEqual(2, back.matters.items.len);
+    try t.expectEqual(0, back.current);
+    try t.expectEqual(0, back.shown);
+    try t.expectEqual(3, back.next_matter);
+    try t.expectEqualStrings("Flat search", back.matterOf(1).?.title);
+    try t.expectEqualStrings("Three flats with a balcony found; the owner picks one.", back.matterOf(1).?.note.?);
+    try t.expect(std.mem.indexOf(u8, back.matterOf(2).?.note.?, "Sent online with ") != null);
+    try t.expect(back.matterOf(2).?.day > 0);
+    try t.expectEqual(5, back.turns.items.len);
+    try t.expectEqual(2, back.matterTurns(1));
+    try t.expectEqual(2, back.matterTurns(2));
+    try t.expectEqual(1, back.matterTurns(0));
+    const shown = try back.mattersShown(a);
+    try t.expect(std.mem.startsWith(u8, shown, "2 matters in this conversation. In front: none.\nm1 Flat search (last on "));
+    try t.expect(std.mem.indexOf(u8, shown, "\nm2 Tax form (last on ") != null);
+    // a whole rewrite carries them in its first line, and reads back the same
+    back.rewrite = true;
+    try back.save(t.io, &.{});
+    const whole = try f.e.tmp.dir.readFileAlloc(t.io, "contexts/main.main.jsonl", a, .unlimited);
+    try t.expect(std.mem.startsWith(u8, whole, "{\"context\":1,"));
+    try t.expect(std.mem.indexOf(u8, whole, "matters_now") == null);
+    var again: Conversation = .init(t.allocator);
+    defer again.deinit();
+    again.file = try t.allocator.dupe(u8, path);
+    try t.expect(try again.load(t.io));
+    try t.expectEqual(2, again.matters.items.len);
+    try t.expectEqualStrings("Tax form", again.matterOf(2).?.title);
+    try t.expectEqual(2, again.matterTurns(1));
+    // a file of before the matters reads as one line of turns
+    try t.expectEqualStrings("No matters yet: this conversation is one line of turns. The agent starts one when a subject takes more than a moment.", try (Conversation.init(t.allocator)).mattersShown(a));
+}
+
+test "a_long_conversation_sums_up_the_matter_longest_untouched_first" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try withHelpers(&f);
+    f.run.matters = true;
+    try f.e.script(1, model.toolReply("tu_1", "matter", "{\"to\":\"Flat search\"}"));
+    for (2..7) |n| try f.e.script(@intCast(n), model.textReply("Looking at flats near Kazimierz with two rooms and a balcony."));
+    for (0..5) |_| freeResult(&f.run, try f.say("find me a flat near Kazimierz please, two rooms"));
+    try f.e.script(7, model.toolReply("tu_2", "matter", "{\"to\":\"Tax form\"}"));
+    try f.e.script(8, model.textReply("It is due on 30 April."));
+    freeResult(&f.run, try f.say("when is my tax form due?"));
+    try t.expectEqual(5, f.conv.matterTurns(1));
+    // from here it is over its size: the flats (not in front) are summed up, their last 2 turns kept
+    f.run.limits.conversation_bytes = @intCast(f.conv.bytes());
+    try f.e.script(9, model.textReply("Yes, on the ministry's site."));
+    try f.e.script(10, model.textReply("Flats near Kazimierz: three seen, none chosen yet."));
+    freeResult(&f.run, try f.say("can I send it online?"));
+    try t.expectEqual(10, f.e.server.modelRequests());
+    const r10 = try f.e.request(10);
+    try t.expect(std.mem.indexOf(u8, r10, "\"model\":\"claude-mem\"") != null);
+    try t.expect(std.mem.indexOf(u8, r10, "all of it about one matter") != null);
+    try t.expect(std.mem.indexOf(u8, r10, "The matter: Flat search") != null);
+    try t.expect(std.mem.indexOf(u8, r10, "tax form") == null);
+    try t.expectEqualStrings("Flats near Kazimierz: three seen, none chosen yet.", f.conv.matterOf(1).?.summary.?);
+    try t.expectEqual(2, f.conv.matterTurns(1));
+    try t.expectEqual(2, f.conv.matterTurns(2));
+    try t.expectEqual(null, f.conv.summary);
+    try t.expectEqual(null, f.conv.matterOf(2).?.summary);
+    // the tax form's requests carry the flats' summary as their line
+    f.run.limits.conversation_bytes = 600000;
+    try f.e.script(11, model.textReply("You are welcome."));
+    freeResult(&f.run, try f.say("thanks"));
+    try t.expect(try reqHas(&f, 11, "): Flats near Kazimierz: three seen, none chosen yet."));
+    try t.expect(!try reqHas(&f, 11, "Summary of the earlier"));
+    // back in front, its summary is given whole
+    try f.e.script(12, model.toolReply("tu_3", "matter", "{\"to\":\"m1\"}"));
+    try f.e.script(13, model.textReply("Still three."));
+    freeResult(&f.run, try f.say("and the flats?"));
+    try t.expect(try reqHas(&f, 13, "Earlier: Flats near Kazimierz: three seen, none chosen yet."));
+    try f.e.script(14, model.textReply("Yes."));
+    freeResult(&f.run, try f.say("any news there?"));
+    try t.expect(try reqHas(&f, 14, "Summary of the earlier turns on Flat search:"));
+}
+
+test "the_matter_in_front_is_summed_up_near_the_context_window" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try withHelpers(&f);
+    try twoMatters(&f);
+    for (7..11) |n| try f.e.script(@intCast(n), model.textReply("Noted for the tax form."));
+    for (0..4) |_| freeResult(&f.run, try f.say("one more thing about the tax form"));
+    try t.expectEqual(6, f.conv.matterTurns(2));
+    // the next request is counted at over 70% of the window
+    f.run.limits.context_tokens = 200000;
+    try f.e.script(11, "{\"content\":[{\"type\":\"text\",\"text\":\"Noted.\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":150000,\"output_tokens\":3}}");
+    try f.e.script(12, model.textReply("Tax form: due 30 April, sent online."));
+    freeResult(&f.run, try f.say("and one more"));
+    try t.expect(try reqHas(&f, 12, "The matter: Tax form"));
+    try t.expect(!try reqHas(&f, 12, "Kazimierz"));
+    try t.expectEqualStrings("Tax form: due 30 April, sent online.", f.conv.matterOf(2).?.summary.?);
+    try t.expectEqual(4, f.conv.matterTurns(2));
+    // the flats, not in front, are whole
+    try t.expectEqual(2, f.conv.matterTurns(1));
+    try t.expectEqual(null, f.conv.matterOf(1).?.summary);
+    try t.expect(std.mem.indexOf(u8, try f.logText(), "near the context window") != null);
+}
+
+test "a_private_turn_is_filed_in_no_other_matter_and_names_none" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try twoMatters(&f);
+    f.run.private = true;
+    try f.e.script(7, model.toolReply("tu_3", "matter", "{\"to\":\"A secret plan\",\"left\":\"secret words\"}"));
+    try f.e.script(8, model.textReply("Kept to ourselves."));
+    freeResult(&f.run, try f.say("a private word about a plan"));
+    try t.expect(try reqHas(&f, 8, "not filed: this turn is private"));
+    try t.expectEqual(2, f.conv.matters.items.len);
+    try t.expectEqual(2, f.conv.current);
+    try t.expectEqual(null, f.conv.matterOf(2).?.note);
+    try t.expectEqual(2, f.conv.turns.items[f.conv.turns.items.len - 1].matter);
+    // a matter's return shows nothing of a private turn
+    f.run.private = false;
+    try f.e.script(9, model.toolReply("tu_4", "matter", "{\"to\":\"m1\"}"));
+    try f.e.script(10, model.textReply("Here."));
+    freeResult(&f.run, try f.say("the flats again"));
+    try f.e.script(11, model.toolReply("tu_5", "matter", "{\"to\":\"m2\"}"));
+    try f.e.script(12, model.textReply("Here."));
+    freeResult(&f.run, try f.say("the tax form again"));
+    const r12 = try f.e.request(12);
+    const at = std.mem.indexOf(u8, r12, "Its last turns:").?;
+    try t.expect(std.mem.indexOf(u8, r12[at..], "(a private part of the conversation, left out)") != null);
+    try t.expect(std.mem.indexOf(u8, r12[at..], "a private word about a plan") == null);
+    try t.expect(std.mem.indexOf(u8, r12[at..], "Owner: can I send it online?") != null);
+}
+
+test "one_more_matter_than_the_list_holds_takes_the_place_of_the_one_longest_untouched" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try twoMatters(&f);
+    // the flats last touched long ago; the list full
+    f.conv.matterOf(1).?.day = 100;
+    var buf: [32]u8 = undefined;
+    while (f.conv.matters.items.len < Conversation.max_matters) _ = try f.conv.addMatter(try std.fmt.bufPrint(&buf, "Matter {d}", .{f.conv.matters.items.len}), 20000);
+    try f.e.script(7, model.toolReply("tu_3", "matter", "{\"to\":\"  A new\\none  \"}"));
+    try f.e.script(8, model.textReply("Started."));
+    freeResult(&f.run, try f.say("something new"));
+    try t.expectEqual(Conversation.max_matters, f.conv.matters.items.len);
+    try t.expectEqual(null, f.conv.matterOf(1));
+    try t.expectEqual(0, f.conv.matterTurns(1));
+    try t.expect(try reqHas(&f, 8, "(Flat search, the matter longest untouched, left the list to make room; history finds its turns.)"));
+    // its title on one line
+    try t.expectEqualStrings("A new one", f.conv.matterOf(f.conv.current).?.title);
+    try t.expectEqual(2, f.conv.dropped);
+    try t.expect(std.mem.indexOf(u8, try f.logText(), "matter left the list") != null);
+}
+
+test "a_helper_has_no_matters" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try withHelpers(&f);
+    f.run.matters = true;
+    try f.e.script(1, model.toolReply("tu_1", "delegate", "{\"tasks\":[{\"task\":\"find a\"}]}"));
+    try f.e.script(2, model.textReply("helper answer"));
+    try f.e.script(3, model.textReply("Combined."));
+    freeResult(&f.run, try f.say("research one thing"));
+    try t.expect(try reqHas(&f, 1, "\"name\":\"matter\""));
+    try t.expect(!try reqHas(&f, 2, "\"name\":\"matter\""));
+    try t.expect(!try reqHas(&f, 2, "This one conversation carries every subject"));
 }
