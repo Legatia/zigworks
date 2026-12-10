@@ -3,7 +3,9 @@
 A personal agent that runs on your own computer. You talk to it in its
 own window, the desk. It does research, sends a morning brief on the
 topics you follow, runs scheduled tasks, uses the services you connect,
-and remembers what you ask it to. Every action it takes passes one gate,
+and remembers what you ask it to. You talk to it in one conversation
+about everything: it keeps the subjects apart itself, so you never start
+a new chat for another one. Every action it takes passes one gate,
 which asks you before anything risky, and is written to one log you can
 check.
 
@@ -125,6 +127,7 @@ service. "Experimental" means it has not: it may fail on first contact.
 | Connectors (67 services) | More than ten were signed in to for real and listed their tools (Notion, Cloudflare, Miro, Box, HubSpot, Asana, PagerDuty and Zoom among them). No tool of a connector has been called on a real account. Experimental |
 | The proxy for other agents | Claude Code and Hermes connected and listed tools. No tool call. Experimental |
 | Downloads (`download`) | Run with the real yt-dlp and gallery-dl |
+| One conversation for every subject (matters) | Stand-in model only: no real model has filed a turn yet. Experimental |
 | Telegram | Stand-in only: it has not met a real bot. Experimental |
 | WhatsApp | Stand-in only: it has not met Meta's API. Experimental |
 | iMessage (macOS) | Stand-ins only: a made-up Messages database and osascript; it has not met the real Messages app. Experimental |
@@ -199,7 +202,7 @@ Each file names the sections it holds.
 - [Prompt injection](docs/security-and-injection.md): Prompt injection;
   Your own settings: `harness audit`; Receipts: `harness receipt`.
 - [The log](docs/log.md): The log.
-- [Conversations](docs/conversations.md): Conversations; Topics; Inbox;
+- [Conversations](docs/conversations.md): Conversations; One conversation, every subject; Topics; Inbox;
   Quiet hours.
 - [Agents](docs/agents.md): Persona; Agent definitions.
 - [Self-change](docs/self-change.md): The record of changes; Standing

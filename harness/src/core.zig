@@ -7923,6 +7923,9 @@ pub const Core = struct {
         run.context_note = c.contextNote(arena.allocator(), conv) catch "";
         if (note) |n| run.context_note = std.fmt.allocPrint(arena.allocator(), "{s}\n{s}", .{ run.context_note, n }) catch run.context_note;
         run.asker = .{ .ctx = &ask, .ask = askOwner };
+        // every subject in the one conversation, kept apart as matters:
+        // where only the owner reads (an editor has sessions of its own)
+        run.matters = c.cfg.chat.matters and c.ownConversation(conv) and !c.acpHas(conv);
         // the trigger and workflow tools: only in runs the owner started
         // from a conversation
         run.desk = c.desk();
@@ -8514,6 +8517,19 @@ pub const Core = struct {
             if (!(std.ascii.isAlphanumeric(ch.*) or ch.* == '-' or ch.* == '_' or ch.* == '.')) ch.* = '_';
         }
         return std.fs.path.join(c.gpa, &.{ c.paths.state, "contexts", file });
+    }
+
+    /// `/matters`: the subjects conversation `conv` carries, as its kept
+    /// file has them (the turn under way writes it when it ends).
+    fn mattersText(c: *Core, a: std.mem.Allocator, conv: []const u8) ![]const u8 {
+        if (!c.cfg.chat.matters) return "Matters are off ([chat] matters = off): this conversation is one line of turns.";
+        if (!c.ownConversation(conv) or c.acpHas(conv)) return "Matters are kept where only you read: this conversation is one line of turns.";
+        var buf: [agents_name_max]u8 = undefined;
+        var kept: agent.Conversation = .init(c.gpa);
+        defer kept.deinit();
+        kept.file = try c.contextFile(conv, c.convAgent(&buf, conv));
+        _ = kept.load(c.io) catch return "The conversation's file can't be read now; try again in a moment.";
+        return kept.mattersShown(a);
     }
 
     /// /new done: the context starts empty, and its file goes.
@@ -17047,6 +17063,7 @@ pub const Core = struct {
         \\/persona [NAME]: how the agent talks (alfie, plain, friend or your own); /persona name, address or language WORDS; /persona write; /persona reset
         \\/setup topics: House, Travel, Errands, Mail and diary and Work, each a topic of this chat
         \\/overview: a line per topic, with links (in main)
+        \\/matters: the subjects this conversation carries, and the one in front
         \\/focus WORDS: what this topic is about; /card: post and pin this topic's card
         \\/work: the latest helpers' work here (the Work topic has each)
         \\/jobs: tasks the agent handed on for later; /job N shows one, /job stop N stops it
@@ -17107,6 +17124,7 @@ pub const Core = struct {
         if (eql(u8, cmd, "/focus")) return Topics.focusCommand(c, a, conv, rest);
         if (eql(u8, cmd, "/card")) return Topics.cardCommand(c, a, conv);
         if (eql(u8, cmd, "/overview")) return Topics.overview(c, a, conv);
+        if (eql(u8, cmd, "/matters")) return c.mattersText(a, conv);
         if (eql(u8, cmd, "/work")) return WorkTopic.command(c, a, conv);
         if (eql(u8, cmd, "/away")) return c.awayCommand(a, rest);
         if (eql(u8, cmd, "/trips")) return c.tripsCommand(a);
@@ -23628,6 +23646,52 @@ test "a_reply_goes_to_the_conversation_the_message_came_from" {
     // a command's reply goes where the command came from
     try f.core.handleIncoming(inTopic(5012, null, "/memory"));
     try f.rec.waitIn("house-search", "No memories");
+}
+
+test "every_subject_goes_in_the_one_chat_and_matters_lists_them" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try f.e.script(1, model.toolReply("tu_1", "matter", "{\"to\":\"Flat search\"}"));
+    try f.e.script(2, model.textReply("Three flats match."));
+    try f.e.script(3, model.toolReply("tu_2", "matter", "{\"to\":\"Tax form\",\"left\":\"Three flats found; the owner picks one.\"}"));
+    try f.e.script(4, model.textReply("Due on 30 April."));
+    try f.e.script(5, model.textReply("Yes, on the ministry's site."));
+    try f.core.startWorker();
+    try f.core.handleText("/matters");
+    try f.rec.waitFor("No matters yet: this conversation is one line of turns.");
+    try f.core.handleText("find flats near Kazimierz");
+    try f.rec.waitFor("Three flats match.");
+    try f.core.handleText("when is my tax form due?");
+    try f.rec.waitFor("Due on 30 April.");
+    try f.core.handleText("can I send it online?");
+    try f.rec.waitFor("Yes, on the ministry's site.");
+    // the tax form's turn has none of the flats' turns, and their line
+    const r5 = try f.e.request(5);
+    try t.expect(std.mem.indexOf(u8, r5, "find flats near Kazimierz") == null);
+    try t.expect(std.mem.indexOf(u8, r5, "when is my tax form due?") != null);
+    try t.expect(std.mem.indexOf(u8, r5, "- m1 Flat search (last on ") != null);
+    try t.expect(std.mem.indexOf(u8, r5, "): Three flats found; the owner picks one.") != null);
+    try t.expect(std.mem.indexOf(u8, r5, "- m2 Tax form (in front)") != null);
+    try f.core.handleText("/matters");
+    try f.rec.waitFor("2 matters in this conversation. In front: Tax form.\nm1 Flat search (last on ");
+    try f.rec.waitFor("): Three flats found; the owner picks one.\nm2 Tax form");
+    try t.expect(std.mem.indexOf(u8, Core.help_text, "/matters: ") != null);
+}
+
+test "with_matters_off_the_chat_is_one_line_of_turns" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nmatters = off\n", "", "");
+    defer f.deinit();
+    try f.e.script(1, model.textReply("Three flats match."));
+    try f.core.startWorker();
+    try f.core.handleText("find flats near Kazimierz");
+    try f.rec.waitFor("Three flats match.");
+    const r1 = try f.e.request(1);
+    try t.expect(std.mem.indexOf(u8, r1, "\"name\":\"matter\"") == null);
+    try t.expect(std.mem.indexOf(u8, r1, "This one conversation carries every subject") == null);
+    try f.core.handleText("/matters");
+    try f.rec.waitFor("Matters are off ([chat] matters = off): this conversation is one line of turns.");
 }
 
 test "two_conversations_run_at_once_and_one_conversations_messages_in_order" {

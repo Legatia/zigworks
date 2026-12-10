@@ -38,6 +38,11 @@
   `mcp_tools_inline` a run sees only the tools it found; what it found
   is kept per conversation in memory (not across a restart: it finds
   them again).
+- **Matters are the model's to file.** One conversation carries every
+  subject, and the model says which a message belongs to (`matter`). A
+  model that does not make the call leaves the turn with the matter in
+  front; harness does not check its filing. A turn filed wrongly stays
+  where it is: there is no command to move one.
 - **Memory and `history` rank by words.** Words are made alike in a
   small way: lower case, no punctuation, English plurals; another
   language's endings only as far as a word's start finds longer words

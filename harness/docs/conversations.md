@@ -156,7 +156,56 @@ the last runs; `harness log session RID [--json]` shows one with its
 helpers, whole or as its log lines. In the terminal every post is
 printed, with `[NAME]` in front when it is for another conversation.
 
+## One conversation, every subject (experimental)
+
+You never open a new chat for another subject. One conversation carries
+all of them, and the agent keeps them apart itself, as a person you talk
+to does. Each subject that takes more than a moment (a trip, a purchase,
+a piece of work) is a matter of the conversation.
+
+- **How it is kept.** Each turn is filed in one matter. A request to the
+  model carries the turns of the matter in front, whole; of the other
+  matters it carries one line each (the title, the day of the last turn,
+  where it stood). So the flat search is not in front of the model while
+  you talk about the tax form, and a long talk about one never pushes the
+  other out.
+- **Who files.** The agent does, with its `matter` tool: when your
+  message is plainly about another matter or starts a new one, it calls
+  `matter` with that matter's id or a title for a new one, and writes in
+  a sentence or two where the one it leaves stands. You say "back to the
+  flats", no command. Small talk and a question answered at once are
+  filed in no matter. The gate is not asked: the call changes nothing but
+  how this conversation is filed. The log has a line for each (`matter
+  started`, `matter in front`).
+- **Coming back.** The call's answer gives the agent where the matter
+  stood and its last 3 turns; from your next message on, its turns are
+  the ones the model is sent again.
+- **Growing.** A matter is summed up on its own (`[model] memory_model`),
+  its state first. When the whole conversation passes `[limits]
+  conversation_bytes`, the matters longest untouched are summed up
+  first, each keeping its last 2 turns whole; the one in front last.
+  When the matter in front nears `context_tokens`, only it is summed up.
+  A conversation holds 24 matters: for one more, the one longest
+  untouched leaves the list with its turns (`history` still finds them).
+- **`/matters`** lists them and says which is in front.
+- **Where.** In conversations only you read (`main`, your topics,
+  `terminal`), for every definition that answers there; never a helper,
+  a group, a member's chat or an editor's session. A private turn is filed where the
+  conversation was and can't move it or name a matter: nothing of a
+  private turn is kept. Outside text a matter read keeps the conversation
+  marked as before (the marks are the whole conversation's).
+- **Off.** `[chat] matters = off`: one line of turns, summed up as it
+  grows. A conversation that had matters gets all its turns back in
+  front at its next message, and what the matters' summaries said joins
+  its summary under each title.
+- **What it rests on.** The model has to make the call. One that does
+  not files the turn with the matter in front, and the conversation is
+  as mixed as it would be without matters, no worse. This has run
+  against a stand-in model only.
+
 ## Topics
+
+One chat with one agent, filed by subject:## Topics
 
 One chat with one agent, filed by subject: `main` carries the day's
 summaries, urgent alerts and what waits on you; each subject has a topic
