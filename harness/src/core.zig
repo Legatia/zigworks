@@ -49321,7 +49321,14 @@ test "a_task_for_later_becomes_a_job_and_its_answer_starts_a_turn" {
     // the tick starts it in a background slot; its end starts a turn here
     f.core.tick();
     try f.rec.waitFor("The comparison is done: A beats B.");
-    const done = try jobState(&f, 1);
+    // the job is marked told just after its turn is queued, so the turn's
+    // reply can come first (it did in a ReleaseSafe run)
+    var done = try jobState(&f, 1);
+    var waited: u32 = 0;
+    while (!done.told and waited < 2000) : (waited += 10) {
+        t.io.sleep(.fromMilliseconds(10), .awake) catch {};
+        done = try jobState(&f, 1);
+    }
     try t.expectEqual(jobs_mod.Status.completed, done.status);
     try t.expectEqual(@as(u32, 1), done.attempt);
     try t.expectEqualStrings("report: A beats B", done.answer);
