@@ -219,6 +219,8 @@ a folder with real use in it.
   is used as the folder it leads to; before, every command stopped with
   NotDir.
 - An MCP server's tool list is read under its lock, with bounded lists.
+- `chat` and the other commands that start the apps server end at once;
+  before, each exit waited up to 200 ms for the desk's polling loop.
 - A member's reminder takes the offset of its own day across a clock
   change.
 - `edit_file` keeps `\r\n` line ends as they are.
