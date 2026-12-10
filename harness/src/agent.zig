@@ -2346,7 +2346,40 @@ pub const GoalDesk = struct {
     /// A goal's run that posts where others read: note and done (of its
     /// own goal) alone, so no other goal's notes or list reach there.
     own_only: bool = false,
+    /// The goals not yet reached, a line each with where its last note
+    /// left it, for the prompt of the owner's own conversations ("": none).
+    /// A note written after text the owner did not type is named, not
+    /// shown.
+    brief: ?*const fn (ctx: *anyopaque, a: std.mem.Allocator) []const u8 = null,
 };
+
+/// Before the goals' lines in a conversation's prompt.
+const goals_guide =
+    \\
+    \\What the owner is working towards (their goals; harness also runs you on each on its schedule, and `goal show NAME` has all its notes). When this conversation moves one forward, changes it or settles it, write that down with `goal note NAME` so the next run starts from it, and say so in a few words:
+    \\
+;
+
+/// Why a memory call failed, for the model.
+fn memoryWhy(e: anyerror) []const u8 {
+    return switch (e) {
+        error.LessonTooLong => "a lesson is one sentence, at most 400 bytes",
+        error.TooManyLessons => "30 lessons are kept already: the owner drops one with /forget ID first (/memory lists them)",
+        error.EmptyMemory => "nothing to save: text is empty",
+        else => @errorName(e),
+    };
+}
+
+/// Whether a `remember` call is about a lesson: it saves one, or changes
+/// what one says. The owner is asked for each.
+fn lessonCall(r: *Run, a: std.mem.Allocator, input_json: []const u8) bool {
+    const v = jv.parse(a, input_json);
+    if (jv.boolean(jv.get(v, "lesson")) orelse false) return true;
+    const key = jv.str(jv.get(v, "replaces")) orelse return false;
+    r.lock.lockUncancelable(r.io);
+    defer r.lock.unlock(r.io);
+    return if (r.mem.findBy(key)) |it| it.lesson else false;
+}
 
 /// Why this run may not write goal `name`'s notes or end it; null: it
 /// may. A goal's own run writes its own goal alone; a run the owner
@@ -3218,9 +3251,21 @@ pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown,
     }
     // in id order: a touch changes no byte here while the same items
     // fit, and the prompt cache holds
-    if (shown.items.len > 0) {
+    var lessons: usize = 0;
+    for (shown.items) |it| {
+        if (it.lesson) lessons += 1;
+    }
+    if (lessons > 0) {
+        try out.appendSlice(arena, "\nHow the owner wants you to work (kept from their corrections; follow these):\n");
+        for (shown.items) |it| {
+            if (it.lesson) try out.print(arena, "- {s}\n", .{it.body});
+        }
+    }
+    if (shown.items.len > lessons) {
         try out.appendSlice(arena, "\nWhat you know about the owner:\n");
-        for (shown.items) |it| try out.print(arena, "- {s}\n", .{it.body});
+        for (shown.items) |it| {
+            if (!it.lesson) try out.print(arena, "- {s}\n", .{it.body});
+        }
     }
     if (shown.left_out > 0) try out.print(arena, "({d} older memory item{s} not shown here{s}.)\n", .{ shown.left_out, if (shown.left_out == 1) " is" else "s are", if (r.allows(.recall)) "; recall finds them" else "" });
     if (past.summary) |sm| {
@@ -3234,6 +3279,15 @@ pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown,
         try out.appendSlice(arena, matters_guide);
         try out.appendSlice(arena, past.matters);
     }
+    // the owner's goals, where they talk with the agent themselves (a
+    // goal's own run has its goal and notes as its input)
+    if (!r.helper and !r.scheduled and r.allows(.goal)) if (r.gdesk) |g| if (!g.own_only) if (g.brief) |brief| {
+        const text = brief(g.ctx, arena);
+        if (text.len > 0) {
+            try out.appendSlice(arena, goals_guide);
+            try out.appendSlice(arena, text);
+        }
+    };
     const stable = out.items;
 
     out = .empty;
@@ -4064,6 +4118,17 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
             if (std.mem.startsWith(u8, in.action, "meds_") and in.text.len > 0) break :blk try std.fmt.allocPrint(a, "text: {s}", .{in.text});
             break :blk "";
         },
+        // the item it takes the place of, whole; a lesson, named as one
+        .remember => blk: {
+            const v = jv.parse(a, input_json);
+            const lesson_line = "a lesson: it is in every later conversation, before what is known about you";
+            const key = jv.str(jv.get(v, "replaces")) orelse "";
+            if (key.len == 0) break :blk if (jv.boolean(jv.get(v, "lesson")) orelse false) lesson_line else "";
+            r.lock.lockUncancelable(r.io);
+            defer r.lock.unlock(r.io);
+            const it = r.mem.findBy(key) orelse break :blk "";
+            break :blk try std.fmt.allocPrint(a, "in place of memory item {s}{s}, which says: {s}", .{ it.id, if (it.lesson) " (a lesson)" else "", it.body });
+        },
         // what the agent will read as instructions in later turns
         .skill_save => blk: {
             const v = jv.parse(a, input_json);
@@ -4075,6 +4140,10 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     };
     var asked_item: u64 = 0;
     const guest_every = if (mt) |m| m.guest_case != 0 and !m.read else false;
+    // a lesson shapes every later conversation: each is the owner's yes
+    // (a private conversation writes none: nothing to ask)
+    // (a member's run keeps none: lessons are the owner's)
+    const lesson_every = tool == .remember and !r.isPrivate() and !who_mod.isMember(r.who.by) and lessonCall(r, a, input_json);
     // in a copy of the workspace, its changes dropped (see decideAndAskWith)
     var in_copy = false;
     const keep_changes = tool == .shell and (jv.boolean(jv.get(jv.parse(a, input_json), "keep")) orelse false);
@@ -4083,7 +4152,7 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     const st_fits = if (st) |s| standingSays(r, "skill", arg, s.skill(s.ctx, a, arg)) else false;
     defer if (st_fits) st.?.settle(st.?.ctx, .skill);
     var by_standing = false;
-    if (try decideAndAskWith(r, a, tool, name, arg, detail, now_s, .{ .standing = st_fits, .by_standing = &by_standing, .dir = dir, .env = where.name, .env_note = where.note, .start = if (tool == .shell) where.start(r.copy_run != null) else .workspace, .unseen = where.unseen(), .payable = tool == .money and mt.?.amount == .name and !mail_mod.isSendCall(arg) and !std.mem.startsWith(u8, r.who.by, "harness:"), .read = if (mt) |m| m.read else false, .read_server = if (mt) |m| m.server.name else "", .own_server = if (mt) |m| m.own else false, .sandboxed = where.sandboxed(), .item = &asked_item, .every_time = if (guest_every) "a company's agent's call that is not a read" else null, .mcp_read_only = if (mt) |m| mcpReadOnly(m) else false, .copyable = where.writesWorkspace(), .keep = keep_changes, .in_copy = &in_copy })) |refused| {
+    if (try decideAndAskWith(r, a, tool, name, arg, detail, now_s, .{ .standing = st_fits, .by_standing = &by_standing, .dir = dir, .env = where.name, .env_note = where.note, .start = if (tool == .shell) where.start(r.copy_run != null) else .workspace, .unseen = where.unseen(), .payable = tool == .money and mt.?.amount == .name and !mail_mod.isSendCall(arg) and !std.mem.startsWith(u8, r.who.by, "harness:"), .read = if (mt) |m| m.read else false, .read_server = if (mt) |m| m.server.name else "", .own_server = if (mt) |m| m.own else false, .sandboxed = where.sandboxed(), .item = &asked_item, .every_time = if (guest_every) "a company's agent's call that is not a read" else if (lesson_every) "a lesson is in every later conversation: each is asked" else null, .mcp_read_only = if (mt) |m| mcpReadOnly(m) else false, .copyable = where.writesWorkspace(), .keep = keep_changes, .in_copy = &in_copy })) |refused| {
         return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{refused}), .is_error = true };
     }
     // speech's line on the speakers: one a minute a room
@@ -4154,16 +4223,31 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
             // the network while every run needs the lock
             var note: ?[]const u8 = null;
             const no_embed = embedsNothing(r, a);
+            const rv = jv.parse(a, input_json);
+            const replaces = jv.str(jv.get(rv, "replaces")) orelse "";
+            const as_lesson = jv.boolean(jv.get(rv, "lesson")) orelse false;
+            if (as_lesson and who_mod.isMember(r.who.by)) break :blk tools.Output{ .text = "not kept: lessons are the owner's to give; save it as a fact without lesson", .is_error = true };
             const said = said: {
                 r.lock.lockUncancelable(r.io);
                 defer r.lock.unlock(r.io);
-                const res = r.mem.add(arg, now_s) catch |e| break :blk tools.Output{ .text = @errorName(e), .is_error = true };
+                // in place of an item: that one says the new text, the old is gone
+                if (replaces.len > 0) {
+                    const got = (r.mem.correct(a, replaces, arg, now_s) catch |e| break :blk tools.Output{ .text = memoryWhy(e), .is_error = true }) orelse
+                        break :blk tools.Output{ .text = "no memory item with that id or that exact text: recall finds an item and gives its id", .is_error = true };
+                    const it = r.mem.find(got.id).?;
+                    if (std.mem.eql(u8, it.body, got.was)) break :said try std.fmt.allocPrint(a, "{s} says that already", .{got.id});
+                    if (no_embed) r.mem.keepFromEmbeddings(it) catch {};
+                    try r.log.write(.memory, false, .{ .event = "correct", .id = got.id, .by = "agent" });
+                    if (r.notice != null) note = try memory.correctedNote(a, it.id, it.body, got.was);
+                    break :said try std.fmt.allocPrint(a, "corrected {s}: it says the new text now, and what it said before is gone", .{got.id});
+                }
+                const res = (if (as_lesson) r.mem.addLesson(arg, now_s) else r.mem.add(arg, now_s)) catch |e| break :blk tools.Output{ .text = memoryWhy(e), .is_error = true };
                 if (!res.merged and no_embed) if (r.mem.find(res.id)) |it| r.mem.keepFromEmbeddings(it) catch {};
-                try r.log.write(.memory, false, .{ .event = if (res.merged) "known" else "add", .id = res.id, .by = "agent" });
+                try r.log.write(.memory, false, .{ .event = if (res.merged) "known" else if (as_lesson) "lesson" else "add", .id = res.id, .by = "agent" });
                 if (!res.merged and r.notice != null) if (r.mem.find(res.id)) |it| {
-                    note = try memory.savedNote(a, it.id, it.body);
+                    note = if (as_lesson) try memory.lessonNote(a, it.id, it.body) else try memory.savedNote(a, it.id, it.body);
                 };
-                break :said try std.fmt.allocPrint(a, "{s} {s}", .{ if (res.merged) "already in memory as" else "saved as", res.id });
+                break :said try std.fmt.allocPrint(a, "{s} {s}", .{ if (res.merged) "already in memory as" else if (as_lesson) "kept as a lesson," else "saved as", res.id });
             };
             if (note) |text| r.notice.?.say(r.notice.?.ctx, text);
             break :blk .{ .text = said };
@@ -14152,4 +14236,108 @@ test "a_helper_has_no_matters" {
     try t.expect(try reqHas(&f, 1, "\"name\":\"matter\""));
     try t.expect(!try reqHas(&f, 2, "\"name\":\"matter\""));
     try t.expect(!try reqHas(&f, 2, "This one conversation carries every subject"));
+}
+
+test "remember_with_replaces_changes_the_item_in_place_and_the_old_text_leaves_the_prompt" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const res = try f.mem.add("The dentist is on Tuesday at 9", util.nowSeconds(t.io));
+    const id = try a.dupe(u8, res.id);
+    // by its exact text, as the prompt shows it; a clean run is not asked
+    try f.e.script(1, model.toolReply("tu_1", "remember", "{\"text\":\"The dentist is on Thursday at 10\",\"replaces\":\"The dentist is on Tuesday at 9\"}"));
+    try f.e.script(2, model.textReply("Changed."));
+    const r1 = try f.say("the dentist moved to Thursday at 10");
+    defer freeResult(&f.run, r1);
+    try t.expectEqual(0, f.asked);
+    try t.expectEqual(1, f.mem.items.items.len);
+    try t.expectEqualStrings("The dentist is on Thursday at 10", f.mem.find(id).?.body);
+    try t.expect(try reqHas(&f, 2, "it says the new text now, and what it said before is gone"));
+    // by its id; an item that is not there is said, and nothing is added
+    try f.e.script(3, try callReply(a, "tu_2", "remember", try std.fmt.allocPrint(a, "{{\"text\":\"The dentist is on Friday at 8\",\"replaces\":\"{s}\"}}", .{id})));
+    try f.e.script(4, model.toolReply("tu_3", "remember", "{\"text\":\"The vet is on Monday\",\"replaces\":\"20200101-0009\"}"));
+    try f.e.script(5, model.textReply("Done."));
+    const r2 = try f.say("no, Friday at 8");
+    defer freeResult(&f.run, r2);
+    try t.expectEqualStrings("The dentist is on Friday at 8", f.mem.find(id).?.body);
+    try t.expectEqual(1, f.mem.items.items.len);
+    try t.expect(try reqHas(&f, 5, "no memory item with that id or that exact text"));
+    // the turn's prompt had the text of then; the next has the new one alone
+    try t.expect(try reqHas(&f, 3, "- The dentist is on Thursday at 10"));
+    try t.expect(!try reqHas(&f, 3, "Tuesday at 9\\n"));
+    try f.e.script(6, model.textReply("Friday at 8."));
+    const r3 = try f.say("when is the dentist?");
+    defer freeResult(&f.run, r3);
+    try t.expect(try reqHas(&f, 6, "- The dentist is on Friday at 8"));
+    try t.expect(!try reqHas(&f, 6, "- The dentist is on Thursday at 10"));
+    try t.expect(std.mem.indexOf(u8, try f.logText(), "\"event\":\"correct\"") != null);
+}
+
+test "a_lesson_is_asked_every_time_leads_every_prompt_and_is_refused_where_nobody_can_be_asked" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    _ = try f.mem.add("plays chess on weekends", util.nowSeconds(t.io));
+    try f.e.script(1, model.toolReply("tu_1", "remember", "{\"text\":\"Give prices in zloty first, the euro price after\",\"lesson\":true}"));
+    try f.e.script(2, model.textReply("I will."));
+    const r1 = try f.say("no, zloty first. always.");
+    defer freeResult(&f.run, r1);
+    try t.expectEqual(1, f.asked);
+    try t.expect(std.mem.indexOf(u8, f.last_what, "Give prices in zloty first") != null);
+    try t.expect(std.mem.indexOf(u8, f.last_what, "a lesson") != null);
+    // "Allow 24 h" is not offered: each is asked
+    try t.expect(!f.last_allow_day);
+    try t.expectEqual(1, f.mem.lessons());
+    try t.expect(try reqHas(&f, 2, "kept as a lesson,"));
+    // from the next turn on: first, under its own heading
+    try f.e.script(3, model.textReply("120 zl (28 EUR)."));
+    const r2 = try f.say("what does the ticket cost?");
+    defer freeResult(&f.run, r2);
+    const req = try f.e.request(3);
+    const how = std.mem.indexOf(u8, req, "How the owner wants you to work").?;
+    const know = std.mem.indexOf(u8, req, "What you know about the owner").?;
+    try t.expect(how < know);
+    const lesson_at = std.mem.indexOf(u8, req, "- Give prices in zloty first, the euro price after").?;
+    try t.expect(how < lesson_at and lesson_at < know);
+    try t.expect(std.mem.indexOf(u8, req, "- plays chess on weekends").? > know);
+    // the owner says no: nothing is kept
+    f.answer = .deny;
+    try f.e.script(4, model.toolReply("tu_2", "remember", "{\"text\":\"Never use lists in answers\",\"lesson\":true}"));
+    try f.e.script(5, model.textReply("Fine."));
+    const r3 = try f.say("that list was too long");
+    defer freeResult(&f.run, r3);
+    try t.expectEqual(2, f.asked);
+    try t.expectEqual(1, f.mem.lessons());
+    try t.expectEqual(2, f.mem.items.items.len);
+    // changing what a lesson says is asked too
+    f.answer = .once;
+    try f.e.script(6, model.toolReply("tu_3", "remember", "{\"text\":\"Give prices in zloty only\",\"replaces\":\"Give prices in zloty first, the euro price after\"}"));
+    try f.e.script(7, model.textReply("Zloty only."));
+    const r4 = try f.say("drop the euro price");
+    defer freeResult(&f.run, r4);
+    try t.expectEqual(3, f.asked);
+    try t.expect(std.mem.indexOf(u8, f.last_what, "(a lesson), which says: Give prices in zloty first, the euro price after") != null);
+    try t.expectEqual(1, f.mem.lessons());
+    try t.expect(f.mem.findBy("Give prices in zloty only").?.lesson);
+    // nobody to ask: refused, said so
+    f.run.asker = null;
+    try f.e.script(8, model.toolReply("tu_4", "remember", "{\"text\":\"Answer in Polish\",\"lesson\":true}"));
+    try f.e.script(9, model.textReply("Not kept."));
+    const r5 = try f.say("answer in Polish from now on");
+    defer freeResult(&f.run, r5);
+    try t.expect(try reqHas(&f, 9, "no one can be asked"));
+    try t.expectEqual(1, f.mem.lessons());
+    // a private conversation writes none, and asks nothing
+    f.run.asker = .{ .ctx = &f, .ask = Fix.askFn };
+    var sw: Switches = .{};
+    sw.private.store(true, .release);
+    f.run.switches = &sw;
+    try f.e.script(10, model.toolReply("tu_5", "remember", "{\"text\":\"Answer in Polish\",\"lesson\":true}"));
+    try f.e.script(11, model.textReply("Not kept."));
+    const r6 = try f.say("answer in Polish from now on");
+    defer freeResult(&f.run, r6);
+    try t.expectEqual(3, f.asked);
+    try t.expect(try reqHas(&f, 11, "not saved: this conversation is private"));
+    try t.expectEqual(1, f.mem.lessons());
 }

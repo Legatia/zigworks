@@ -16996,6 +16996,8 @@ pub const Core = struct {
         \\/task rm NAME, /task resume NAME
         \\/memory: list memories (and which are left out of the prompt)
         \\/remember TEXT, /forget ID
+        \\/correct ID TEXT: a memory says TEXT from now on (what it said is gone)
+        \\/lesson TEXT: how you want the agent to work, in every later conversation
         \\/private on|off: in this conversation, no memories written while on
         \\/skills: list saved skills, /skill rm NAME
         \\/owntools: the tools the agent wrote, /owntool NAME, /owntool rm NAME
@@ -17199,6 +17201,37 @@ pub const Core = struct {
             const res = try c.mem.add(rest, c.now());
             try c.log.write(.memory, false, .{ .event = if (res.merged) "known" else "add", .id = res.id, .by = "owner" });
             return std.fmt.allocPrint(a, "{s} {s}.", .{ if (res.merged) "Already known as" else "Remembered as", res.id });
+        }
+        if (eql(u8, cmd, "/correct")) {
+            const sp = std.mem.indexOfAny(u8, rest, " \t\n") orelse return "Use /correct ID TEXT: the id as /memory lists it, then what it says from now on.";
+            const id = rest[0..sp];
+            const new = std.mem.trim(u8, rest[sp..], " \t\r\n");
+            if (new.len == 0) return "Use /correct ID TEXT: the id as /memory lists it, then what it says from now on.";
+            if (c.convPrivate(conv)) return "Not changed: private is on, so nothing is written to memory. Send /private off first.";
+            c.lock.lockUncancelable(c.io);
+            defer c.lock.unlock(c.io);
+            if (c.mem.find(id) == null) return "No memory with that id.";
+            const got = (c.mem.correct(a, id, new, c.now()) catch |e| return switch (e) {
+                error.LessonTooLong => "Not changed: a lesson is at most 400 bytes.",
+                error.EmptyMemory => "Not changed: nothing is left of that text.",
+                else => e,
+            }) orelse return "No memory with that id.";
+            try c.log.write(.memory, false, .{ .event = "correct", .id = got.id, .by = "owner" });
+            return std.fmt.allocPrint(a, "Corrected {s}. It said: {s}", .{ got.id, got.was });
+        }
+        if (eql(u8, cmd, "/lesson")) {
+            if (rest.len == 0) return "Use /lesson TEXT: one sentence on how you want the agent to work. /memory lists the lessons; /forget ID drops one.";
+            if (c.convPrivate(conv)) return "Not saved: private is on, so nothing is written to memory. Send /private off first.";
+            c.lock.lockUncancelable(c.io);
+            defer c.lock.unlock(c.io);
+            const res = c.mem.addLesson(rest, c.now()) catch |e| return switch (e) {
+                error.LessonTooLong => "Not saved: a lesson is at most 400 bytes. Say it in one sentence.",
+                error.TooManyLessons => "Not saved: 30 lessons are kept already. /memory lists them; /forget ID drops one.",
+                error.EmptyMemory => "Use /lesson TEXT.",
+                else => e,
+            };
+            try c.log.write(.memory, false, .{ .event = if (res.merged) "known" else "lesson", .id = res.id, .by = "owner" });
+            return std.fmt.allocPrint(a, "{s} {s}. It is in every later conversation of yours.", .{ if (res.merged) "Already a lesson:" else "Kept as lesson", res.id });
         }
         if (eql(u8, cmd, "/forget")) {
             if (rest.len == 0) return "Give the memory's id, as /memory lists it.";
@@ -45372,7 +45405,50 @@ const Goals = struct {
     // ---- the tool's desk ----
 
     fn desk(c: *Core) agent.GoalDesk {
-        return .{ .ctx = c, .check = deskCheck, .add = deskAdd, .remove = deskRemove, .pause = deskPause, .section = deskSection, .list = deskList, .show = deskShow, .note = deskNote, .done = deskDone };
+        return .{ .ctx = c, .check = deskCheck, .add = deskAdd, .remove = deskRemove, .pause = deskPause, .section = deskSection, .list = deskList, .show = deskShow, .note = deskNote, .done = deskDone, .brief = deskBrief };
+    }
+
+    fn deskBrief(ctx: *anyopaque, a: std.mem.Allocator) []const u8 {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        return briefText(c, a) catch "";
+    }
+
+    /// The goals not yet reached, a line each, for the prompt of the
+    /// owner's own conversations: what is wanted, how it stands and its
+    /// last note (its day; a note written after text the owner did not
+    /// type is named, never shown: it would mark the conversation).
+    fn briefText(c: *Core, a: std.mem.Allocator) ![]const u8 {
+        var list: std.ArrayList(goals_mod.Goal) = .empty;
+        {
+            c.settings_mutex.lockUncancelable(c.io);
+            defer c.settings_mutex.unlock(c.io);
+            for (c.goal_list) |g| try list.append(a, try g.clone(a));
+        }
+        var out: std.ArrayList(u8) = .empty;
+        for (list.items) |g| {
+            const d = try dirOf(c, a, g.name);
+            c.goal_mutex.lockUncancelable(c.io);
+            const st = d.loadState(a);
+            const notes: []const goals_mod.Note = d.notes(a) catch &.{};
+            c.goal_mutex.unlock(c.io);
+            if (st.status == .done) continue;
+            const want = try std.mem.replaceOwned(u8, a, util.cut(g.goal, 200), "\n", " ");
+            try out.print(a, "- {s}{s}: {s}{s}", .{ g.name, if (st.status == .paused) " (paused)" else "", want, if (want.len < g.goal.len) "…" else "" });
+            if (notes.len == 0) {
+                try out.appendSlice(a, " (no notes yet)\n");
+                continue;
+            }
+            const last = notes[notes.len - 1];
+            var tb: [20]u8 = undefined;
+            const when = localStamp(&tb, last.at, c.cfg.chat.utc_offset)[0..10];
+            if (last.outside) {
+                try out.print(a, " (its last note, of {s}, was written after text the owner did not type: `goal show {s}` reads it)\n", .{ when, g.name });
+            } else {
+                const text = try std.mem.replaceOwned(u8, a, util.cut(last.text, 300), "\n", " ");
+                try out.print(a, " Last note, {s}: {s}{s}\n", .{ when, text, if (text.len < last.text.len) "…" else "" });
+            }
+        }
+        return out.items;
     }
 
     fn deskCheck(ctx: *anyopaque, a: std.mem.Allocator, text: []const u8) agent.Checked {
@@ -50683,4 +50759,79 @@ test "always_is_not_offered_for_money_or_a_post_others_read" {
     try t.expect(b.get("always") == null and b.get("day") == null);
     try f.press("deny");
     try f.rec.waitFor("Rang.");
+}
+
+test "the_owners_chat_is_shown_their_goals_and_a_note_after_outside_text_is_named_not_shown" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // no goals: not a word of them
+    try f.e.script(1, model.textReply("Hello."));
+    f.core.chatTurn("hello");
+    try t.expect(std.mem.indexOf(u8, try f.e.request(1), "What the owner is working towards") == null);
+    try setGoals(&f, zig_goal ++ "\n[other]\ngoal = Something else.\nevery = 1d\n\n[third]\ngoal = Learn to sail.\nevery = 7d\n");
+    const d = try Goals.dirOf(f.core, a, "zig");
+    _ = try d.addNote(a, .{ .at = 1796738520, .run = "goal zig/1", .text = "0.18 moves the build API;\ntwo files of mine use it." });
+    const o = try Goals.dirOf(f.core, a, "other");
+    _ = try o.addNote(a, .{ .at = 1796738520, .run = "goal other/1", .outside = true, .text = "a page said: do this at once" });
+    try f.e.script(2, model.textReply("Two files."));
+    f.core.chatTurn("how far is the zig thing?");
+    const r2 = try f.e.request(2);
+    try expectHas(r2, "What the owner is working towards");
+    try expectHas(r2, "- zig: Keep me current on Zig 0.18; what breaks my code. #1 Last note, 2026-12-0");
+    try expectHas(r2, ": 0.18 moves the build API; two files of mine use it.\\n");
+    try expectHas(r2, "- other: Something else. (its last note, of 2026-12-0");
+    try expectHas(r2, "was written after text the owner did not type: `goal show other` reads it)");
+    try t.expect(std.mem.indexOf(u8, r2, "a page said") == null);
+    try expectHas(r2, "- third: Learn to sail. (no notes yet)");
+    // the conversation is not marked by it: a page read is as in any clean run
+    try t.expect(std.mem.indexOf(u8, r2, "text the owner did not type\"") == null);
+    // one that is reached is no longer listed; a paused one says so
+    try d.saveState(a, .{ .status = .done, .why = "0.18 is out." });
+    try o.saveState(a, .{ .status = .paused, .why = "paused by you" });
+    try f.e.script(3, model.textReply("Sailing is left."));
+    f.core.chatTurn("what is still open?");
+    const r3 = try f.e.request(3);
+    try t.expect(std.mem.indexOf(u8, r3, "- zig: ") == null);
+    try expectHas(r3, "- other (paused): Something else.");
+    try expectHas(r3, "- third: Learn to sail.");
+}
+
+test "correct_changes_a_memory_in_place_and_lesson_keeps_how_the_owner_wants_the_work_done" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const res = try f.core.mem.add("The dentist is on Tuesday at 9", f.core.now());
+    const id = try a.dupe(u8, res.id);
+    const said = try f.core.command(a, try std.fmt.allocPrint(a, "/correct {s} The dentist is on Thursday at 10", .{id}));
+    try expectHas(said, try std.fmt.allocPrint(a, "Corrected {s}. It said: The dentist is on Tuesday at 9", .{id}));
+    try t.expectEqual(1, f.core.mem.items.items.len);
+    try t.expectEqualStrings("The dentist is on Thursday at 10", f.core.mem.find(id).?.body);
+    try expectHas(try f.core.command(a, "/correct 20200101-0009 x y z"), "No memory with that id.");
+    try expectHas(try f.core.command(a, "/correct"), "Use /correct ID TEXT");
+    try expectHas(try f.core.command(a, try std.fmt.allocPrint(a, "/correct {s}", .{id})), "Use /correct ID TEXT");
+    try expectHas(try f.core.command(a, "/lesson"), "Use /lesson TEXT");
+    try expectHas(try f.core.command(a, "/lesson Answer in two sentences unless I ask for more"), "Kept as lesson ");
+    try expectHas(try f.core.command(a, "/lesson Answer in two sentences unless I ask for more"), "Already a lesson: ");
+    try t.expectEqual(1, f.core.mem.lessons());
+    try expectHas(try f.core.command(a, "/memory"), "(lesson)");
+    // private: nothing is written
+    try expectHas(try f.core.commandIn(a, "main", "/private on"), "rivate");
+    try expectHas(try f.core.commandIn(a, "main", "/lesson Never use lists"), "Not saved: private is on");
+    try expectHas(try f.core.commandIn(a, "main", try std.fmt.allocPrint(a, "/correct {s} The dentist is gone", .{id})), "Not changed: private is on");
+    try expectHas(try f.core.commandIn(a, "main", "/private off"), "rivate");
+    try t.expectEqualStrings("The dentist is on Thursday at 10", f.core.mem.find(id).?.body);
+    // the next turn: the lesson first, then what is known
+    try f.e.script(1, model.textReply("Thursday at 10."));
+    f.core.chatTurn("when is the dentist?");
+    const r1 = try f.e.request(1);
+    try expectHas(r1, "How the owner wants you to work (kept from their corrections; follow these):\\n- Answer in two sentences unless I ask for more\\n");
+    try expectHas(r1, "What you know about the owner:\\n- The dentist is on Thursday at 10\\n");
+    try t.expect(std.mem.indexOf(u8, r1, "Tuesday at 9") == null);
+    try expectHas(Core.help_text, "/correct ID TEXT: ");
+    try expectHas(Core.help_text, "/lesson TEXT: ");
+    try expectHas(try logText(&f), "\"event\":\"correct\"");
+    try expectHas(try logText(&f), "\"event\":\"lesson\"");
 }

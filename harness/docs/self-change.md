@@ -347,6 +347,17 @@ standing permission covers anything in it. So a goal that reads the web
 will, from its second run on, need its hosts allowed by you. That is the
 price of notes that outside text may have shaped.
 
+**In your own conversations.** Where only you read, the agent's prompt
+lists your goals that are not reached yet, a line each: its name, what
+you want, and its last note with its day (a paused one says so). So when
+you talk about something a goal is about, the agent knows where its last
+run left it, and is told to write down what the conversation changes
+(`goal note`), which the goal's next run starts from. A last note written
+after text you did not type is named with its day, never shown: the
+conversation would count as having read that text. `goal show NAME` reads
+it, as before. A helper, a schedule's run and a conversation others read
+get no such list.
+
 **The `goal` tool.** Offered in your own conversations and in a goal's
 own runs (and in the run of a schedule you wrote when `standing.ini` has
 `[goals]` and the schedule posts to a conversation only you read); never

@@ -113,6 +113,17 @@ a folder with real use in it.
   optional embeddings. Chinese, Japanese and Thai text is found too.
 - History is ranked the same way and can be paged.
 - Conversations are kept on disk and continue after a restart.
+- A memory can be corrected in place: `/correct ID TEXT`, and the agent's
+  `remember` with `replaces`. The item keeps its id and says the new
+  text; what it said before is kept nowhere. Before, a correction was a
+  second item beside the first.
+- Lessons (experimental): one sentence on how you want the agent to
+  work, in every later conversation before what is known about you. You
+  type one with `/lesson TEXT`; when you correct the agent it proposes
+  one, and you are asked every time. At most 30, `/forget ID` drops one.
+- Your own conversations show the agent your goals that are not reached
+  yet, each with its last note, so a talk about one starts where its
+  last run left it and what the talk changes is noted for the next run.
 - One conversation for every subject (experimental): you never open a
   new chat for another one. The agent files each turn in a matter, a
   request carries the turns of the matter in front and a line for each

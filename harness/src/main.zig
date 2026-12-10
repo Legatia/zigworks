@@ -92,7 +92,7 @@ const usage =
     \\                             the workflows and their instances; harness's
     \\                             reading of a file; an instance started and run
     \\                             here until it waits; one stopped
-    \\  memory [list|forget ID]
+    \\  memory [list|forget ID|correct ID TEXT|lesson TEXT]
     \\  people list | show NAME    the people you deal with, for their birthdays
     \\                             (state/people/): a line each, one in full
     \\  snapshot list FOLDER | take FOLDER [LABEL] | changes FOLDER ID | restore FOLDER ID
@@ -1985,8 +1985,11 @@ fn memoryCmd(app: *App, args: []const []const u8) !Exit {
         "/memory"
     else if (args.len == 2 and eql(args[0], "forget"))
         try std.fmt.allocPrint(app.arena, "/{s} {s}", .{ args[0], args[1] })
+    else if ((args.len >= 3 and eql(args[0], "correct")) or (args.len >= 2 and eql(args[0], "lesson")))
+        // the words as typed, one space between them
+        try std.fmt.allocPrint(app.arena, "/{s} {s}", .{ args[0], try std.mem.join(app.arena, " ", args[1..]) })
     else {
-        complain("usage: harness memory [list|forget ID]", .{});
+        complain("usage: harness memory [list|forget ID|correct ID TEXT|lesson TEXT]", .{});
         return .usage;
     };
     const c = try app.open(.memory);
@@ -4031,7 +4034,9 @@ fn badArgs(args: []const []const u8) ?[]const u8 {
     if (eql(cmd, "memory")) {
         if (rest.len == 0 or (rest.len == 1 and eql(rest[0], "list"))) return null;
         if (rest.len == 2 and eql(rest[0], "forget")) return null;
-        return "usage: harness memory [list|forget ID]";
+        if (rest.len >= 3 and eql(rest[0], "correct")) return null;
+        if (rest.len >= 2 and eql(rest[0], "lesson")) return null;
+        return "usage: harness memory [list|forget ID|correct ID TEXT|lesson TEXT]";
     }
     if (eql(cmd, "log")) {
         if (rest.len == 1 and eql(rest[0], "verify")) return null;

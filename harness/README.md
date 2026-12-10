@@ -128,6 +128,7 @@ service. "Experimental" means it has not: it may fail on first contact.
 | The proxy for other agents | Claude Code and Hermes connected and listed tools. No tool call. Experimental |
 | Downloads (`download`) | Run with the real yt-dlp and gallery-dl |
 | One conversation for every subject (matters) | Stand-in model only: no real model has filed a turn yet. Experimental |
+| Lessons from your corrections, and goals in your own conversations | Stand-in model only: no real model has proposed a lesson or noted a goal from a conversation yet. Experimental |
 | Telegram | Stand-in only: it has not met a real bot. Experimental |
 | WhatsApp | Stand-in only: it has not met Meta's API. Experimental |
 | iMessage (macOS) | Stand-ins only: a made-up Messages database and osascript; it has not met the real Messages app. Experimental |

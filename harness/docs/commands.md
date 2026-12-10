@@ -2,6 +2,7 @@
 
 `/stop [NAME]`, `/new`, `/status`, `/brief [NAME]`, `/topics`, `/topic add|rm`, `/tasks`,
 `/task add|rm|resume`, `/memory`, `/remember`,
+`/correct ID TEXT` (a memory says TEXT from now on), `/lesson TEXT` (how you want the agent to work: [Memory](memory.md)),
 `/forget`, `/private on|off`, `/skills`, `/skill rm`, `/logins`,
 `/folders`, `/access WHO`, `/snapshots [FOLDER]`, `/snapshot FOLDER
 [LABEL]`, `/changes FOLDER ID`, `/restore FOLDER ID`, `/undo [RUN]`, `/envs`, `/env
@@ -27,7 +28,7 @@ and `/join CODE`; any other command of theirs is answered with a no.
 
 CLI: `init [--butler] [--provider NAME]`, `config set|get`, `secret add|rm|list`, `login add|list|rm`, `pair`, `run`, `chat`, `acp`, `brief [NAME]`,
 `task run NAME`, `trigger list|test|run|add`, `goal list|run`, `workflow list|check|start|stop`,
-`memory [list|forget ID]`, `people list|show`,
+`memory [list|forget ID|correct ID TEXT|lesson TEXT]`, `people list|show`,
 `snapshot list|take|changes|restore`, `undo RUN`, `env list|check|rm|key`,
 `agent list|show|rm`, `changes`, `tool list|show|rm`, `mcp list|login|logout|add|import`, `connect [NAME]`, `disconnect NAME`, `log verify|tail|runs|session|search`, `receipt N|verify|key`, `case N record|verify`, `inbox [--json]`,
 `app list|approve|rm|fork|versions|revert`, `import hermes`, `setup export|import`, `skill add|list|show|update|rm`, `avatar check NAME`,
