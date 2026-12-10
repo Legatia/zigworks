@@ -14458,3 +14458,25 @@ test "remember_with_replaces_after_text_the_owner_did_not_type_is_asked_every_ti
     try t.expect(try reqHas(&f, 9, "no one can be asked"));
     try t.expectEqualStrings("The owner banks with PKO and mBank", f.mem.find(id).?.body);
 }
+
+test "every_lesson_leads_the_prompt_whole_past_max_bytes_and_a_touch_moves_none" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const now_s = util.nowSeconds(t.io);
+    _ = try f.mem.addLesson("Answer in two sentences unless asked for more", now_s - 300);
+    _ = try f.mem.addLesson("Give prices in zloty first, the euro price after", now_s - 200);
+    _ = try f.mem.addLesson("Never book a flight before 7 am", now_s - 100);
+    _ = try f.mem.add("plays chess on weekends", now_s);
+    // room for the one fact alone
+    f.run.memory_bytes = 30;
+    try f.e.script(1, model.textReply("Fine."));
+    freeResult(&f.run, try f.say("hello"));
+    const want = "How the owner wants you to work (kept from their corrections; follow these):\\n- Answer in two sentences unless asked for more\\n- Give prices in zloty first, the euro price after\\n- Never book a flight before 7 am\\n\\nWhat you know about the owner:\\n- plays chess on weekends\\n";
+    try t.expect(try reqHas(&f, 1, want));
+    // the first lesson said again (touched now): the same lines, the same order
+    try t.expect((try f.mem.addLesson("Answer in two sentences unless asked for more", now_s + 10)).merged);
+    try f.e.script(2, model.textReply("Fine."));
+    freeResult(&f.run, try f.say("hello again"));
+    try t.expect(try reqHas(&f, 2, want));
+}
