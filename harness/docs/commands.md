@@ -3,6 +3,7 @@
 `/stop [NAME]`, `/new`, `/status`, `/brief [NAME]`, `/topics`, `/topic add|rm`, `/tasks`,
 `/task add|rm|resume`, `/memory`, `/remember`,
 `/correct ID TEXT` (a memory says TEXT from now on), `/lesson TEXT` (how you want the agent to work: [Memory](memory.md)),
+`/record` (the agent's record as harness counted it: [What the agent has earned](conversations.md#what-the-agent-has-earned-and-how-sure-it-is-experimental)),
 `/order`, `/order status` (the agent goes over what is open and reports: [Putting things in order](conversations.md#putting-things-in-order-experimental)),
 `/promises`, `/promise drop ID` (what the agent said it would do later: [The agent's promises](conversations.md#the-agents-promises-experimental)),
 `/principles`, `/principle TEXT`, `/principle rm N` (what you stand for: [Your principles](conversations.md#your-principles)) and `/objections`, `/objection ID right|wrong`

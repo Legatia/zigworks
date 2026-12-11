@@ -195,6 +195,28 @@ pub const Store = struct {
         return .{ .open = open, .past = past };
     }
 
+    /// How the promises on record ended (the closed ones kept: the last
+    /// `max_kept`).
+    pub const Tally = struct { kept: usize = 0, dropped: usize = 0, open: usize = 0, past: usize = 0, moves: usize = 0 };
+
+    pub fn tally(s: *Store, now_s: i64) Tally {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        var n: Tally = .{};
+        for (s.list.items) |p| {
+            n.moves += p.moved;
+            switch (p.status) {
+                .kept => n.kept += 1,
+                .dropped => n.dropped += 1,
+                .open => {
+                    n.open += 1;
+                    if (p.due <= now_s) n.past += 1;
+                },
+            }
+        }
+        return n;
+    }
+
     /// One text of a promise as it is kept: stored values masked, one
     /// line, at most `max_text`.
     fn cleaned(a: std.mem.Allocator, secrets: []const scrub.Secret, raw: []const u8) ![]const u8 {

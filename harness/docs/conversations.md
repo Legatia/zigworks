@@ -278,6 +278,44 @@ for your answer in the inbox.
   turn of the model like any message of yours. No real model has done
   one yet.
 
+## What the agent has earned, and how sure it is (experimental)
+
+Two things that let you trust the agent as far as it has shown it can
+be trusted, and no further.
+
+**Earned.** Harness counts how you answer the agent's questions for
+approval, by the rules line Always would add for the call.
+
+- After 5 yeses on 3 different days, with no refusal since, the call's
+  next question says so: "You have allowed this 5 times on 3 days and
+  not refused it since: Always would end the asking."
+- That line is all. Harness adds no rule and widens nothing by itself:
+  you press Always, or you go on being asked. One refusal and the count
+  for that call starts again.
+- Only your own answers count (not one harness made when nobody
+  answered in time), and nothing of a private conversation. Calls Always
+  is never offered for (money among them) are never said to be earned.
+- The counts are in `state/earned.jsonl`: at most 200 lines, each a
+  rules line and numbers.
+
+**`/record`** shows the agent's record as harness counted it, not as the
+agent tells it: promises kept, dropped, open and past their time; your
+verdicts on its objections (where talking back is on); how many of its
+questions you allowed and refused; and what it has earned.
+
+**How sure it is.** The agent is told that what it states as fact is one
+of three, and that you must be able to tell which: checked in this turn,
+on record from before, or its belief. It is told never to present as
+checked what it did not check, to say first when a step failed or was
+left out, and not to hedge everything.
+
+- **Off.** `[chat] earned = off`: no count and no line in questions.
+  `[chat] confidence = off`: no such instructions.
+- **Limits.** The count is harness's and exact. Whether the agent marks
+  what it did not check is the model's doing: harness does not check its
+  answers against what it ran. No real model has run under these
+  instructions yet.
+
 ## Acting without being asked (experimental)
 
 Where you talk with the agent yourself, it may take a step nobody asked

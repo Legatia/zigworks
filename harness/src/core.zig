@@ -58,6 +58,7 @@ const standing_mod = @import("standing.zig");
 const goals_mod = @import("goals.zig");
 const objections = @import("objections.zig");
 const promises = @import("promises.zig");
+const earned_mod = @import("earned.zig");
 const order_mod = @import("order.zig");
 const tstate = @import("tstate.zig");
 const sources = @import("sources.zig");
@@ -195,6 +196,8 @@ pub const Paths = struct {
     promises: []const u8,
     /// When things were last put in order, `state/order` (order.zig).
     order: []const u8,
+    /// How the owner answered the agent's questions, `state/earned.jsonl`.
+    earned: []const u8,
 
     pub fn init(a: std.mem.Allocator, home: []const u8) !Paths {
         const j = struct {
@@ -258,6 +261,7 @@ pub const Paths = struct {
             .objections = try j(a, &.{ state, "objections.jsonl" }),
             .promises = try j(a, &.{ state, "promises.jsonl" }),
             .order = try j(a, &.{ state, "order" }),
+            .earned = try j(a, &.{ state, "earned.jsonl" }),
         };
     }
 };
@@ -1016,6 +1020,7 @@ pub const Core = struct {
     objs: objections.Store,
     /// What the agent promised the owner, open and closed (promises.zig).
     proms: promises.Store,
+    earned: earned_mod.Store,
     /// No memory: what the owner's runs get where others read (`runIn`).
     no_mem: memory.Store,
     lock: Io.Mutex = .init,
@@ -1522,6 +1527,8 @@ pub const Core = struct {
         errdefer c.objs.deinit();
         c.proms = try promises.Store.load(gpa, io, c.paths.promises);
         errdefer c.proms.deinit();
+        c.earned = try earned_mod.Store.load(gpa, io, c.paths.earned);
+        errdefer c.earned.deinit();
         // memory items of before, in the new form: where the old files are
         // and which were pinned (their text kept out of the log)
         const mem_line = c.mem.movedNote(sa) catch "";
@@ -1928,6 +1935,7 @@ pub const Core = struct {
         c.mem.deinit();
         c.objs.deinit();
         c.proms.deinit();
+        c.earned.deinit();
         c.log.close();
         c.grants.deinit();
         c.masks.deinit();
@@ -6917,6 +6925,7 @@ pub const Core = struct {
             .written = &c.written,
             // an answer's "Always" adds its line to rules
             .always = if (builtin.is_test and !test_always) null else c.alwaysDesk(),
+            .earned = if (c.cfg.chat.earned) &c.earned else null,
             .room_pace = &c.room_pace,
             .snaps = &c.snaps,
             .defs = &c.defs,
@@ -7958,6 +7967,7 @@ pub const Core = struct {
         if (c.ownConversation(conv)) {
             run.principles = c.principlesPrompt(arena.allocator());
             run.initiative = c.cfg.chat.initiative;
+            run.confidence = c.cfg.chat.confidence;
             if (c.cfg.chat.promises) {
                 run.promised = true;
                 run.proms = &c.proms;
@@ -8762,6 +8772,35 @@ pub const Core = struct {
                 return if (c.cfg.chat.objections) "Added. The agent decides by it, and says so, once, before it does something that cuts against it. /principles lists them." else "Added. The agent decides by it where it has a choice. /principles lists them.";
             },
         }
+    }
+
+    /// `/record`: the agent's record, from harness's own counts alone.
+    fn recordText(c: *Core, a: std.mem.Allocator) ![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        try out.appendSlice(a, "The agent's record, as harness counted it (not the agent's own account):\n");
+        if (c.cfg.chat.promises) {
+            const p = c.proms.tally(c.now());
+            if (p.kept + p.dropped + p.open == 0)
+                try out.appendSlice(a, "Promises: none on record.\n")
+            else
+                try out.print(a, "Promises: {d} kept, {d} dropped, {d} open ({d} past {s} time); moved {d} time{s} in all. (/promises)\n", .{ p.kept, p.dropped, p.open, p.past, if (p.past == 1) "its" else "their", p.moves, if (p.moves == 1) "" else "s" });
+        } else try out.appendSlice(a, "Promises: not kept ([chat] promises = off).\n");
+        if (c.cfg.chat.objections) {
+            const o = c.objs.judged();
+            try out.print(a, "Objections: {d} you judged right, {d} wrong, {d} not judged. (/objections)\n", .{ o.right, o.wrong, o.unjudged });
+        }
+        if (c.cfg.chat.earned) {
+            const n = c.earned.totalsNow();
+            if (n.since == 0) {
+                try out.appendSlice(a, "Questions for your approval: none answered yet.\n");
+            } else {
+                var tb: [20]u8 = undefined;
+                try out.print(a, "Questions for your approval since {s}: {d} allowed, {d} refused.\n", .{ util.isoTime(&tb, n.since * 86400)[0..10], n.allowed, n.refused });
+            }
+            try out.appendSlice(a, try c.earned.listing(a));
+            try out.print(a, "A call is said to be earned in its question after {d} yeses on {d} days with no refusal since. Harness adds no rule by itself: Always is yours to press.", .{ earned_mod.min_allowed, earned_mod.min_days });
+        } else try out.appendSlice(a, "Your answers to its questions: not counted ([chat] earned = off).");
+        return out.items;
     }
 
     /// What harness counts for a review now.
@@ -17266,6 +17305,7 @@ pub const Core = struct {
         \\/setup topics: House, Travel, Errands, Mail and diary and Work, each a topic of this chat
         \\/overview: a line per topic, with links (in main)
         \\/matters: the subjects this conversation carries, and the one in front
+        \\/record: the agent's record as harness counted it: promises kept and dropped, your answers to its questions, what it has earned
         \\/order: the agent goes over what is open (its promises, your goals, this conversation's matters, the inbox) and reports; /order status: when it last did
         \\/promises: what the agent said it would do later, and what became of each; /promise drop ID releases it from one
         \\/principles: what you stand for, which the agent decides by; /principle TEXT adds one, /principle rm N takes one off
@@ -17332,6 +17372,7 @@ pub const Core = struct {
         if (eql(u8, cmd, "/overview")) return Topics.overview(c, a, conv);
         if (eql(u8, cmd, "/matters")) return c.mattersText(a, conv);
         if (eql(u8, cmd, "/order")) return c.orderCommand(a, conv, rest);
+        if (eql(u8, cmd, "/record")) return c.recordText(a);
         if (eql(u8, cmd, "/promises")) return c.proms.listing(a, c.now(), c.cfg.chat.utc_offset);
         if (eql(u8, cmd, "/promise")) return c.promiseCommand(a, rest);
         if (eql(u8, cmd, "/principles")) return c.principleCommand(a, "");
@@ -23334,6 +23375,7 @@ test {
     _ = @import("objections.zig");
     _ = @import("promises.zig");
     _ = @import("order.zig");
+    _ = @import("earned.zig");
     _ = @import("aloud.zig");
     _ = @import("here.zig");
     _ = @import("voiceagent.zig");
@@ -51232,4 +51274,68 @@ test "order_is_a_review_on_the_owners_word_and_the_regular_one_runs_only_where_s
     try t.expectEqual(2, try reviews(&f));
     try t.expect(order_mod.readLast(try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.order, a, .unlimited)).? == noon + 7 * 86400);
     try t.expect(std.mem.indexOf(u8, Core.help_text, "/order: ") != null);
+}
+
+test "a_call_allowed_often_is_said_to_be_earned_in_its_question_and_harness_adds_no_rule_itself" {
+    test_always = true;
+    defer test_always = false;
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try expectHas(try f.core.command(a, "/record"), "Promises: none on record.\nQuestions for your approval: none answered yet.\nA call is said to be earned in its question after 5 yeses on 3 days with no refusal since. Harness adds no rule by itself: Always is yours to press.");
+    // four yeses on the two days before
+    const ls = "allow shell@host ls *";
+    const today = @divFloor(util.nowSeconds(t.io), 86400);
+    for ([_]i64{ today - 2, today - 2, today - 1, today - 1 }) |d| try f.core.earned.allowed("agent:main", ls, d);
+    const earned_line = "\nAlways adds to rules: allow shell@host ls *\nYou have allowed this 5 times on 3 days and not refused it since: Always would end the asking.";
+    try f.core.startWorker();
+    // not earned yet: the question as ever; the yes is counted
+    try f.e.script(1, model.toolReply("tu", "shell", "{\"command\":\"ls -a\"}"));
+    try f.e.script(2, model.textReply("Done 1."));
+    try f.core.handleText("run it");
+    try f.rec.waitFor("BUTTONS Allow this? [1]\nshell: ls -a\n");
+    try t.expectEqual(0, f.rec.count("Allow this? [1]\nshell: ls -a\nRuns on this machine (host), in the workspace.\nAllow 24 h grants: shell@host ls *\nAlways adds to rules: allow shell@host ls *\nYou have"));
+    try f.press("once");
+    try f.rec.waitFor("Done 1.");
+    try expectHas(try f.e.request(1), "How sure you are. What you tell the owner as fact is one of three");
+    // earned: the next question says so, and offers what it always did
+    try f.e.script(3, model.toolReply("tu", "shell", "{\"command\":\"ls -l\"}"));
+    try f.e.script(4, model.textReply("Done 2."));
+    try f.core.handleText("again");
+    try f.rec.waitFor("BUTTONS Allow this? [2]\nshell: ls -l\n");
+    try f.rec.waitFor("Allow this? [2]\nshell: ls -l\nRuns on this machine (host), in the workspace.\nAllow 24 h grants: shell@host ls *" ++ earned_line);
+    try expectHas(try f.core.command(a, "/record"), ": 5 allowed, 0 refused.\nAllowed often and not refused since (Always in its next question would end the asking):\n- allow shell@host ls *  [agent:main]: 5 times on 3 days\nA call is said");
+    // a refusal: the count starts again
+    try f.press("deny");
+    try f.rec.waitFor("Done 2.");
+    try f.e.script(5, model.toolReply("tu", "shell", "{\"command\":\"ls -la\"}"));
+    try f.e.script(6, model.textReply("Done 3."));
+    try f.core.handleText("once more");
+    try f.rec.waitFor("BUTTONS Allow this? [3]\nshell: ls -la\n");
+    try t.expectEqual(0, f.rec.count("Allow this? [3]\nshell: ls -la\nRuns on this machine (host), in the workspace.\nAllow 24 h grants: shell@host ls *\nAlways adds to rules: allow shell@host ls *\nYou have"));
+    try t.expect(f.core.earned.earned("agent:main", ls) == null);
+    try f.press("once");
+    try f.rec.waitFor("Done 3.");
+    const rec = try f.core.command(a, "/record");
+    try expectHas(rec, ": 6 allowed, 1 refused.\nA call is said");
+    // nothing was added to rules: every call was asked
+    try t.expect(std.mem.indexOf(u8, fileText(&f, f.core.paths.rules), ls) == null);
+    try t.expectEqual(3, f.rec.count("BUTTONS Allow this?"));
+    // switched off: not counted, not said, and no such instructions
+    f.core.cfg.chat.earned = false;
+    f.core.cfg.chat.confidence = false;
+    try f.core.earned.allowed("agent:main", ls, today);
+    for ([_]i64{ today - 2, today - 2, today - 1, today - 1 }) |d| try f.core.earned.allowed("agent:main", ls, d);
+    try f.e.script(7, model.toolReply("tu", "shell", "{\"command\":\"ls -lh\"}"));
+    try f.e.script(8, model.textReply("Done 4."));
+    try f.core.handleText("and again");
+    try f.rec.waitFor("BUTTONS Allow this? [4]\nshell: ls -lh\n");
+    try t.expectEqual(0, f.rec.count("Allow this? [4]\nshell: ls -lh\nRuns on this machine (host), in the workspace.\nAllow 24 h grants: shell@host ls *\nAlways adds to rules: allow shell@host ls *\nYou have"));
+    try f.press("once");
+    try f.rec.waitFor("Done 4.");
+    try t.expect(std.mem.indexOf(u8, try f.e.request(7), "How sure you are.") == null);
+    try t.expectEqual(11, f.core.earned.totalsNow().allowed);
+    try expectHas(try f.core.command(a, "/record"), "Your answers to its questions: not counted ([chat] earned = off).");
+    try t.expect(std.mem.indexOf(u8, Core.help_text, "/record: ") != null);
 }
