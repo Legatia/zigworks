@@ -47,6 +47,12 @@
   not notice a correction by itself, and does not check that a later
   answer followed a lesson. Two lessons that disagree are both in the
   prompt until you drop one.
+- **A promise is kept only if the agent records it.** Harness tells the
+  agent to record what it says it will do later, keeps each one in front
+  of it, and tells you when one is moved, dropped or past its time. It
+  does not read the agent's answers for promises it did not record, does
+  not check that a promise marked kept was kept, and does not run the
+  agent when one falls due.
 - **Acting unasked is the model's judgement.** Harness tells the agent
   to go by actions and facts and never by a guess at what you think,
   and to keep unasked steps small. It does not check any of that; what
