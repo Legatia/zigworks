@@ -74,7 +74,19 @@ pub fn shippedText(comptime id: []const u8) []const u8 {
     @compileError("no shipped personality " ++ id);
 }
 
-pub const Error = error{ BadLine, BadPreset, BadName, BadAddress, BadLanguage, TooBig, OutOfMemory };
+pub const Error = error{ BadLine, BadPreset, BadName, BadAddress, BadLanguage, BadChoice, TooBig, OutOfMemory };
+
+/// How long the owner likes a reply.
+pub const Length = enum { unset, short, fuller };
+/// Whether a reply may carry a list.
+pub const Lists = enum { unset, never, needed };
+/// Whether a reply may carry an emoji.
+pub const Emoji = enum { unset, no, yes };
+
+fn choice(comptime E: type, value: []const u8) Error!E {
+    if (std.mem.eql(u8, value, "none") or std.mem.eql(u8, value, "unset")) return .unset;
+    return std.meta.stringToEnum(E, value) orelse error.BadChoice;
+}
 
 /// A file's frontmatter (between `---` lines, `\r\n` read as `\n`, a BOM
 /// dropped) as `key: value` pairs with their lines, and its body (trimmed).
@@ -205,6 +217,11 @@ pub const Persona = struct {
     address: []const u8 = "",
     /// The language's code it writes in unless spoken to in another; "": as spoken to.
     language: []const u8 = "",
+    /// How the owner likes replies (`length`, `lists`, `emoji`); unset:
+    /// nothing is said of it.
+    length: Length = .unset,
+    lists: Lists = .unset,
+    emoji: Emoji = .unset,
     /// The character in the owner's own words.
     body: []const u8 = "",
     /// The frontmatter's keys harness doesn't read, with their lines
@@ -244,6 +261,12 @@ pub fn parseOpts(a: std.mem.Allocator, text: []const u8, drop_big_body: bool) Er
         } else if (std.mem.eql(u8, key, "language")) {
             if (!none and !languageOk(value)) return error.BadLanguage;
             p.language = if (none) "" else value;
+        } else if (std.mem.eql(u8, key, "length")) {
+            p.length = try choice(Length, value);
+        } else if (std.mem.eql(u8, key, "lists")) {
+            p.lists = try choice(Lists, value);
+        } else if (std.mem.eql(u8, key, "emoji")) {
+            p.emoji = try choice(Emoji, value);
         } else if (ini.sayable(key, false)) {
             try skipped.append(a, try std.fmt.allocPrint(a, "{s} (line {d})", .{ key, kv.line }));
         } else {
@@ -322,6 +345,7 @@ pub fn load(io: Io, a: std.mem.Allocator, path: []const u8, dir: []const u8) Loa
         error.BadName => ": name is up to 40 letters, spaces, . ' and -",
         error.BadAddress => ": address is up to 40 letters, spaces, . ' and -",
         error.BadLanguage => ": language is a language's code, like en or pl",
+        error.BadChoice => ": length is short or fuller, lists is never or needed, emoji is no or yes",
         error.BadLine => ": a line doesn't read (personality, name, address and language between --- lines)",
         error.OutOfMemory => "can't be read (out of memory)",
     });
@@ -401,6 +425,9 @@ pub fn fileText(a: std.mem.Allocator, p: Persona) ![]const u8 {
     if (p.no_name) try out.appendSlice(a, "name: none\n") else if (p.name.len > 0) try out.print(a, "name: {s}\n", .{p.name});
     if (p.address.len > 0) try out.print(a, "address: {s}\n", .{p.address});
     if (p.language.len > 0) try out.print(a, "language: {s}\n", .{p.language});
+    if (p.length != .unset) try out.print(a, "length: {s}\n", .{@tagName(p.length)});
+    if (p.lists != .unset) try out.print(a, "lists: {s}\n", .{@tagName(p.lists)});
+    if (p.emoji != .unset) try out.print(a, "emoji: {s}\n", .{@tagName(p.emoji)});
     try out.appendSlice(a, "---\n");
     if (p.body.len > 0) try out.print(a, "{s}\n", .{p.body});
     return out.items;
@@ -424,6 +451,21 @@ pub fn block(a: std.mem.Allocator, l: Loaded, scope: Scope) ![]const u8 {
             try out.print(a, "Address the owner as {s}.\n", .{p.address});
         } else if (l.who.plainly) try out.appendSlice(a, "Address the owner plainly, with no name or title.\n");
         if (p.language.len > 0) try out.print(a, "Write in the language with the code {s} unless spoken to in another.\n", .{p.language});
+        // how the owner likes replies: said as what to do
+        switch (p.length) {
+            .unset => {},
+            .short => try out.appendSlice(a, "The owner likes short replies: a sentence or two, more only when they ask.\n"),
+            .fuller => try out.appendSlice(a, "The owner likes fuller replies: the result first, then the reasoning and the detail behind it.\n"),
+        }
+        switch (p.lists) {
+            .unset, .needed => {},
+            .never => try out.appendSlice(a, "Write to the owner in sentences only: what would be a list is told one item after another.\n"),
+        }
+        switch (p.emoji) {
+            .unset => {},
+            .no => try out.appendSlice(a, "Write to the owner in words alone, with no emoji.\n"),
+            .yes => try out.appendSlice(a, "An emoji now and then is welcome to the owner.\n"),
+        }
     }
     try out.print(a, "{s}\n", .{fixed_line});
     return out.items;
@@ -496,6 +538,27 @@ test "persona_bad_lines_are_refused" {
     try t.expectError(error.BadName, parse(a, "---\nname: " ++ long41 ++ "\n---\n"));
     try t.expectError(error.BadAddress, parse(a, "---\naddress: {alex}\n---\n"));
     try t.expectError(error.BadLanguage, parse(a, "---\nlanguage: English please\n---\n"));
+    // how the owner likes replies: one of two words each, none clears
+    const liked = try parse(a, "---\nlength: short\nlists: never\nemoji: no\n---\n");
+    try t.expect(liked.length == .short and liked.lists == .never and liked.emoji == .no);
+    try t.expectEqual(0, liked.skipped.len);
+    const other = try parse(a, "---\nlength: fuller\nlists: needed\nemoji: yes\n---\n");
+    try t.expect(other.length == .fuller and other.lists == .needed and other.emoji == .yes);
+    const cleared = try parse(a, "---\nlength: none\n---\n");
+    try t.expect(cleared.length == .unset and cleared.lists == .unset and cleared.emoji == .unset);
+    try t.expectError(error.BadChoice, parse(a, "---\nlength: long\n---\n"));
+    try t.expectError(error.BadChoice, parse(a, "---\nemoji: lots\n---\n"));
+    // written back as read, and said to the model for the owner alone
+    const back_text = try fileText(a, liked);
+    try t.expect(std.mem.indexOf(u8, back_text, "length: short\nlists: never\nemoji: no\n---\n") != null);
+    try t.expect(std.mem.indexOf(u8, try fileText(a, cleared), "length") == null);
+    const who_plain: Personality = .{ .id = "plain", .name = "", .text = "You talk plainly." };
+    const own_block = try block(a, .{ .present = true, .who = who_plain, .p = liked }, .owner);
+    try t.expect(std.mem.indexOf(u8, own_block, "The owner likes short replies: a sentence or two, more only when they ask.\nWrite to the owner in sentences only: what would be a list is told one item after another.\nWrite to the owner in words alone, with no emoji.\n") != null);
+    try t.expect(std.mem.indexOf(u8, try block(a, .{ .present = true, .who = who_plain, .p = liked }, .others), "The owner likes") == null);
+    const other_block = try block(a, .{ .present = true, .who = who_plain, .p = other }, .owner);
+    try t.expect(std.mem.indexOf(u8, other_block, "The owner likes fuller replies: the result first, then the reasoning and the detail behind it.\nAn emoji now and then is welcome to the owner.\n") != null);
+    try t.expect(std.mem.indexOf(u8, other_block, "sentences only") == null);
     try t.expectError(error.BadLine, parse(a, "---\njust words\n---\n"));
     try t.expectError(error.BadLine, parse(a, "---\npreset: butler\n"));
     // a key it doesn't take: skipped and named with its line

@@ -140,6 +140,9 @@ pub const Config = struct {
         /// Harness counts the shape of the agent's replies (length, how
         /// they open and end, formatting): numbers only (/record).
         reply_counts: bool = true,
+        /// Harness takes filler off a reply before it is posted: a stock
+        /// opener, a stock sign-off, heading marks. It only deletes.
+        tidy: bool = true,
     };
     pub const Limits = struct {
         steps_per_turn: u32 = 100,
@@ -2082,6 +2085,7 @@ pub const defaults_ini =
     \\promises = on                       ; what the agent says it will do later is kept until it is done, moved or dropped (/promises); you are told when one passes its time
     \\earned = on                         ; harness counts your answers to the agent's questions; a call you allowed often and never refused is said so in its next question (/record). It adds no rule itself
     \\voice = on                          ; the agent is told how to write to you: the result first, plain sentences, as long as the question needs, no agreeing to please
+    \\tidy = on                           ; harness takes filler off a reply before posting: a stock opener ("Great question!"), a stock sign-off ("Let me know if you need anything else."), heading marks. It only deletes, and never a question about what to do
     \\reply_counts = on                   ; harness counts the shape of the agent's replies (length, openings, endings, formatting), numbers only (/record)
     \\confidence = on                     ; the agent is told to mark what it did not check (checked now, on record, or its belief)
     \\order_days = 0                      ; N: every N days the agent puts things in order in main and reports (/order does it now); 0: only when you ask
@@ -2444,6 +2448,8 @@ test "matters_are_on_unless_switched_off" {
     try t.expect(!(try parse(a, "[chat]\nvoice = off\n")).chat.voice);
     try t.expect((try parse(a, "")).chat.reply_counts and (try parse(a, defaults_ini)).chat.reply_counts);
     try t.expect(!(try parse(a, "[chat]\nreply_counts = off\n")).chat.reply_counts);
+    try t.expect((try parse(a, "")).chat.tidy and (try parse(a, defaults_ini)).chat.tidy);
+    try t.expect(!(try parse(a, "[chat]\ntidy = off\n")).chat.tidy);
     // the regular review is for those who set it
     try t.expectEqual(0, (try parse(a, "")).chat.order_days);
     try t.expectEqual(0, (try parse(a, defaults_ini)).chat.order_days);

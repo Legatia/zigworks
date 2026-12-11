@@ -24,6 +24,8 @@ pub const Shape = struct {
     heading: bool = false,
     emoji: bool = false,
     exclaim: bool = false,
+    /// Harness took filler off it before it was posted (tidy.zig).
+    tidied: bool = false,
 };
 
 const openers = [_][]const u8{ "great question", "good question", "excellent question", "great point", "good point", "excellent", "great,", "great!", "absolutely", "certainly", "of course", "sure,", "sure!", "sure thing", "you're right", "you are right", "you're absolutely", "you are absolutely", "i'd be happy", "i would be happy", "happy to", "i'm happy to", "thanks for", "thank you for", "what a ", "that's a great", "that's a good", "that is a great", "i understand", "i apologize", "i'm sorry", "sorry for", "no problem", "got it" };
@@ -113,9 +115,10 @@ pub const Tally = struct {
     heading: u64 = 0,
     emoji: u64 = 0,
     exclaim: u64 = 0,
+    tidied: u64 = 0,
 };
 
-const counted = [_][]const u8{ "replies", "words", "opener", "ends_offer", "ends_question", "list", "bold", "heading", "emoji", "exclaim" };
+const counted = [_][]const u8{ "replies", "words", "opener", "ends_offer", "ends_question", "list", "bold", "heading", "emoji", "exclaim", "tidied" };
 
 pub const Store = struct {
     io: Io,
@@ -140,7 +143,7 @@ pub const Store = struct {
     fn save(s: *Store) !void {
         var buf: [512]u8 = undefined;
         const t = s.tally;
-        const text = try std.fmt.bufPrint(&buf, "{{\"since\":{d},\"replies\":{d},\"words\":{d},\"opener\":{d},\"ends_offer\":{d},\"ends_question\":{d},\"list\":{d},\"bold\":{d},\"heading\":{d},\"emoji\":{d},\"exclaim\":{d}}}\n", .{ t.since, t.replies, t.words, t.opener, t.ends_offer, t.ends_question, t.list, t.bold, t.heading, t.emoji, t.exclaim });
+        const text = try std.fmt.bufPrint(&buf, "{{\"since\":{d},\"replies\":{d},\"words\":{d},\"opener\":{d},\"ends_offer\":{d},\"ends_question\":{d},\"list\":{d},\"bold\":{d},\"heading\":{d},\"emoji\":{d},\"exclaim\":{d},\"tidied\":{d}}}\n", .{ t.since, t.replies, t.words, t.opener, t.ends_offer, t.ends_question, t.list, t.bold, t.heading, t.emoji, t.exclaim, t.tidied });
         if (std.fs.path.dirname(s.path)) |dir| try Io.Dir.cwd().createDirPath(s.io, dir);
         try util.writeReplaceOwnerOnly(s.io, s.path, text);
     }
@@ -152,7 +155,7 @@ pub const Store = struct {
         if (s.tally.since == 0) s.tally.since = day;
         s.tally.replies += 1;
         s.tally.words += sh.words;
-        inline for (.{ "opener", "ends_offer", "ends_question", "list", "bold", "heading", "emoji", "exclaim" }) |name| {
+        inline for (.{ "opener", "ends_offer", "ends_question", "list", "bold", "heading", "emoji", "exclaim", "tidied" }) |name| {
             if (@field(sh, name)) @field(s.tally, name) += 1;
         }
         try s.save();
@@ -169,7 +172,7 @@ pub const Store = struct {
 pub fn line(a: std.mem.Allocator, t: Tally) ![]const u8 {
     if (t.replies == 0) return "Its replies: none counted yet.\n";
     var tb: [20]u8 = undefined;
-    return std.fmt.allocPrint(a, "Its replies since {s}: {d}, {d} words on average. Opening with praise or an acknowledgement: {d}. Ending on an offer: {d}; on a question: {d}. With a list: {d}; bold: {d}; a heading: {d}; an emoji: {d}; an exclamation mark: {d}. (Counted by pattern; openers and offers in English only.)\n", .{ util.isoTime(&tb, t.since * 86400)[0..10], t.replies, (t.words + t.replies / 2) / t.replies, t.opener, t.ends_offer, t.ends_question, t.list, t.bold, t.heading, t.emoji, t.exclaim });
+    return std.fmt.allocPrint(a, "Its replies since {s}: {d}, {d} words on average. Opening with praise or an acknowledgement: {d}. Ending on an offer: {d}; on a question: {d}. With a list: {d}; bold: {d}; a heading: {d}; an emoji: {d}; an exclamation mark: {d}. Tidied by harness before posting: {d}. (Counted as the model wrote them, by pattern; openers and offers in English only.)\n", .{ util.isoTime(&tb, t.since * 86400)[0..10], t.replies, (t.words + t.replies / 2) / t.replies, t.opener, t.ends_offer, t.ends_question, t.list, t.bold, t.heading, t.emoji, t.exclaim, t.tidied });
 }
 
 // ---- tests ----
@@ -218,7 +221,7 @@ test "the_counts_of_replies_add_up_are_kept_in_the_file_and_read_as_a_line" {
     }
     var s = Store.load(testing.allocator, testing.io, path);
     try testing.expectEqual(Tally{ .since = 20798, .replies = 3, .words = 15, .opener = 1, .ends_offer = 1, .ends_question = 1, .list = 1, .exclaim = 1 }, s.now());
-    try testing.expectEqualStrings("Its replies since 2026-12-11: 3, 5 words on average. Opening with praise or an acknowledgement: 1. Ending on an offer: 1; on a question: 1. With a list: 1; bold: 0; a heading: 0; an emoji: 0; an exclamation mark: 1. (Counted by pattern; openers and offers in English only.)\n", try line(a, s.now()));
+    try testing.expectEqualStrings("Its replies since 2026-12-11: 3, 5 words on average. Opening with praise or an acknowledgement: 1. Ending on an offer: 1; on a question: 1. With a list: 1; bold: 0; a heading: 0; an emoji: 0; an exclamation mark: 1. Tidied by harness before posting: 0. (Counted as the model wrote them, by pattern; openers and offers in English only.)\n", try line(a, s.now()));
     // a file that is not the counts reads as none
     try util.writeReplace(testing.io, path, "not json");
     var none = Store.load(testing.allocator, testing.io, path);

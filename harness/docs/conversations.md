@@ -304,10 +304,28 @@ can ask for more at once.
   totals; the log has the numbers per reply. Numbers only: nothing of a
   reply's text is kept in `state/replies.json`, and nothing of a private
   conversation is counted.
+- **Tidied.** Before a reply is posted in a conversation of your own,
+  harness takes off what is only filler: a first sentence that is
+  nothing but praise of the question or the agent's willingness ("Great
+  question!", "Certainly!"), a last sentence that is a stock sign-off
+  ("Let me know if you need anything else.", "I hope this helps!"), and
+  the marks of a heading. It only deletes, by a short fixed list, with
+  no model. A sentence that says anything else stays whole, and so does
+  a question about what to do ("Would you like me to book it?"). A reply
+  that would be left empty is not touched, nor is anything in a code
+  block. Each deletion is in the log (what kind, how many bytes), and
+  `/record` says how many replies were tidied. The conversation's own
+  record keeps what the model wrote.
+- **Yours to set.** `length`, `lists` and `emoji` in `persona.md`
+  ([Persona](agents.md#persona)). A correction you give in the chat
+  ("stop ending with a question") can be kept as a lesson, as any
+  correction of how it works.
 - **Off.** `[chat] voice = off`: only the definition's and the persona's
-  words. `[chat] reply_counts = off`: no count.
-- **Limits.** How the agent then writes is the model's doing: harness
-  changes no reply. The count goes by pattern, and its openers and
+  words. `[chat] reply_counts = off`: no count. `[chat] tidy = off`:
+  replies are posted as written.
+- **Limits.** How the agent writes is the model's doing: beyond that
+  short list harness changes no reply. The tidying is English only, and
+  a sign-off worded another way passes. The count goes by pattern, and its openers and
   offers are English phrases, so it undercounts in other languages. It
   is there to see whether a change helped, not to judge a reply. No real
   model has run under these instructions yet.

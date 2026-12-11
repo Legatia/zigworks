@@ -60,6 +60,7 @@ const objections = @import("objections.zig");
 const promises = @import("promises.zig");
 const earned_mod = @import("earned.zig");
 const shape_mod = @import("shape.zig");
+const tidy_mod = @import("tidy.zig");
 const order_mod = @import("order.zig");
 const tstate = @import("tstate.zig");
 const sources = @import("sources.zig");
@@ -8105,7 +8106,12 @@ pub const Core = struct {
             run.log.write(.chat, false, .{ .event = "reply already sent", .conversation = conv, .bytes = text.len }) catch {};
             return;
         }
-        const got = agent.postReply(run, a, text) catch |e| {
+        // filler taken off before it is posted: only deleted, and logged
+        // (the conversation keeps what the model wrote)
+        const mine = !run.helper and c.ownConversation(conv);
+        const tidied: tidy_mod.Result = if (mine and c.cfg.chat.tidy) (tidy_mod.tidy(a, text) catch tidy_mod.Result{ .text = text }) else .{ .text = text };
+        if (tidied.changed()) run.log.write(.chat, false, .{ .event = "reply tidied", .conversation = conv, .opener = tidied.opener, .closer = tidied.closer, .headings = tidied.headings, .bytes = text.len - tidied.text.len }) catch {};
+        const got = agent.postReply(run, a, tidied.text) catch |e| {
             c.sayIn(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{@errorName(e)}) catch "The answer was not posted.");
             return;
         };
@@ -8115,10 +8121,11 @@ pub const Core = struct {
         }
         // the shape of what it wrote to the owner, counted: numbers only,
         // and nothing of a private conversation
-        if (c.cfg.chat.reply_counts and !run.helper and !run.scheduled and !run.isPrivate() and c.ownConversation(conv)) {
-            const sh = shape_mod.measure(text);
+        if (c.cfg.chat.reply_counts and mine and !run.scheduled and !run.isPrivate()) {
+            var sh = shape_mod.measure(text);
+            sh.tidied = tidied.changed();
             c.shapes.add(sh, c.localDay(c.now())) catch {};
-            run.log.write(.chat, false, .{ .event = "reply shape", .conversation = conv, .words = sh.words, .opener = sh.opener, .ends_offer = sh.ends_offer, .ends_question = sh.ends_question, .list = sh.list, .bold = sh.bold, .heading = sh.heading, .emoji = sh.emoji, .exclaim = sh.exclaim }) catch {};
+            run.log.write(.chat, false, .{ .event = "reply shape", .conversation = conv, .words = sh.words, .opener = sh.opener, .ends_offer = sh.ends_offer, .ends_question = sh.ends_question, .list = sh.list, .bold = sh.bold, .heading = sh.heading, .emoji = sh.emoji, .exclaim = sh.exclaim, .tidied = sh.tidied }) catch {};
         }
     }
 
@@ -23395,6 +23402,7 @@ test {
     _ = @import("order.zig");
     _ = @import("earned.zig");
     _ = @import("shape.zig");
+    _ = @import("tidy.zig");
     _ = @import("aloud.zig");
     _ = @import("here.zig");
     _ = @import("voiceagent.zig");
@@ -51367,7 +51375,9 @@ test "the_agent_is_told_how_to_write_reminded_with_each_message_and_its_replies_
     try f.core.startWorker();
     try f.e.script(1, model.textReply("Great question! Here is the list:\\n- the refund\\n- the hotel\\nWould you like me to check the dates?"));
     try f.core.handleText("what is open?");
-    try f.rec.waitFor("Would you like me to check the dates?");
+    // (the opener is taken off; the question about what to do stays)
+    try f.rec.waitFor("Here is the list:\n- the refund\n- the hotel\nWould you like me to check the dates?");
+    try t.expectEqual(0, f.rec.count("Great question!"));
     try f.e.script(2, model.textReply("The refund arrived on Monday."));
     try f.core.handleText("and the refund?");
     try f.rec.waitFor("The refund arrived on Monday.");
@@ -51383,14 +51393,16 @@ test "the_agent_is_told_how_to_write_reminded_with_each_message_and_its_replies_
     try t.expectEqual(1, std.mem.count(u8, try f.e.request(1), "Your reply: the result first, in plain sentences, as long as the question needs; then stop."));
     try t.expectEqual(2, std.mem.count(u8, try f.e.request(2), "Your reply: the result first, in plain sentences, as long as the question needs; then stop."));
     // what it wrote, counted: numbers in the log and the file, no text
-    try expectHas(try f.core.command(a, "/record"), ": 2, 13 words on average. Opening with praise or an acknowledgement: 1. Ending on an offer: 1; on a question: 1. With a list: 1; bold: 0; a heading: 0; an emoji: 0; an exclamation mark: 1. (Counted by pattern; openers and offers in English only.)\n");
+    try expectHas(try f.core.command(a, "/record"), ": 2, 13 words on average. Opening with praise or an acknowledgement: 1. Ending on an offer: 1; on a question: 1. With a list: 1; bold: 0; a heading: 0; an emoji: 0; an exclamation mark: 1. Tidied by harness before posting: 1. (Counted as the model wrote them, by pattern; openers and offers in English only.)\n");
     const lt = try logText(&f);
+    try expectHas(lt, "\"event\":\"reply tidied\",\"conversation\":\"main\",\"opener\":true,\"closer\":false,\"headings\":0,\"bytes\":16");
     try expectHas(lt, "\"event\":\"reply shape\",\"conversation\":\"main\",\"words\":20,\"opener\":true,\"ends_offer\":true,\"ends_question\":true,\"list\":true,\"bold\":false");
     try expectHas(lt, "\"event\":\"reply shape\",\"conversation\":\"main\",\"words\":5,\"opener\":false,\"ends_offer\":false");
     try t.expect(std.mem.indexOf(u8, fileText(&f, f.core.paths.replies), "refund") == null);
     // switched off: no such instructions, no line, no count
     f.core.cfg.chat.voice = false;
     f.core.cfg.chat.reply_counts = false;
+    f.core.cfg.chat.tidy = false;
     try f.core.handleText("/new");
     try f.e.script(3, model.textReply("Certainly! Done."));
     try f.core.handleText("do it");

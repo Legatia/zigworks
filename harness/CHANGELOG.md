@@ -144,6 +144,12 @@ a folder with real use in it.
   please), and reminded in a line with each message. Harness counts the
   shape of its replies in numbers (`/record`). `[chat] voice` and
   `[chat] reply_counts` switch them off.
+- Replies tidied (experimental): before a reply is posted, harness
+  deletes a stock opener ("Great question!"), a stock sign-off ("Let me
+  know if you need anything else.") and heading marks. It only deletes,
+  never a question about what to do; `[chat] tidy = off` stops it.
+  `persona.md` takes `length`, `lists` and `emoji` for how you like
+  replies.
 - What the agent has earned (experimental): harness counts your answers
   to its questions for approval. A call allowed 5 times on 3 days and
   not refused since is said so in its next question; Always stays yours
