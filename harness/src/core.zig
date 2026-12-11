@@ -57,6 +57,7 @@ const triggers = @import("triggers.zig");
 const standing_mod = @import("standing.zig");
 const goals_mod = @import("goals.zig");
 const objections = @import("objections.zig");
+const promises = @import("promises.zig");
 const tstate = @import("tstate.zig");
 const sources = @import("sources.zig");
 const workflows = @import("workflows.zig");
@@ -189,6 +190,8 @@ pub const Paths = struct {
     principles: []const u8,
     /// What the agent objected to, `state/objections.jsonl`.
     objections: []const u8,
+    /// What the agent said it would do later, `state/promises.jsonl`.
+    promises: []const u8,
 
     pub fn init(a: std.mem.Allocator, home: []const u8) !Paths {
         const j = struct {
@@ -250,6 +253,7 @@ pub const Paths = struct {
             .personalities = try j(a, &.{ home, "personalities" }),
             .principles = try j(a, &.{ home, "principles.md" }),
             .objections = try j(a, &.{ state, "objections.jsonl" }),
+            .promises = try j(a, &.{ state, "promises.jsonl" }),
         };
     }
 };
@@ -1006,6 +1010,8 @@ pub const Core = struct {
     /// What the agent objected to in the owner's conversations, and what
     /// the owner decided (objections.zig).
     objs: objections.Store,
+    /// What the agent promised the owner, open and closed (promises.zig).
+    proms: promises.Store,
     /// No memory: what the owner's runs get where others read (`runIn`).
     no_mem: memory.Store,
     lock: Io.Mutex = .init,
@@ -1510,6 +1516,8 @@ pub const Core = struct {
         errdefer c.mem.deinit();
         c.objs = try objections.Store.load(gpa, io, c.paths.objections);
         errdefer c.objs.deinit();
+        c.proms = try promises.Store.load(gpa, io, c.paths.promises);
+        errdefer c.proms.deinit();
         // memory items of before, in the new form: where the old files are
         // and which were pinned (their text kept out of the log)
         const mem_line = c.mem.movedNote(sa) catch "";
@@ -1915,6 +1923,7 @@ pub const Core = struct {
         c.snaps.deinit();
         c.mem.deinit();
         c.objs.deinit();
+        c.proms.deinit();
         c.log.close();
         c.grants.deinit();
         c.masks.deinit();
@@ -7945,6 +7954,10 @@ pub const Core = struct {
         if (c.ownConversation(conv)) {
             run.principles = c.principlesPrompt(arena.allocator());
             run.initiative = c.cfg.chat.initiative;
+            if (c.cfg.chat.promises) {
+                run.promised = true;
+                run.proms = &c.proms;
+            }
             if (c.cfg.chat.objections) {
                 run.objects = true;
                 run.objs = &c.objs;
@@ -8747,6 +8760,38 @@ pub const Core = struct {
         }
     }
 
+    /// Says each promise of the agent's that passed its time to the owner,
+    /// once, where it was made (main when that can't be reached).
+    fn promisesDue(c: *Core, now_s: i64) void {
+        if (!c.cfg.chat.promises) return;
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const over = c.proms.takeOverdue(a, now_s) catch return;
+        for (over) |p| {
+            const when = promises.whenText(a, p.due, p.day_only, c.cfg.chat.utc_offset) catch continue;
+            const text = std.fmt.allocPrint(a, "A promise of the agent's has passed its time: p{d}, due {s}: {s}\nAsk it here to do it now, or /promise drop p{d} releases it. /promises lists them.", .{ p.id, when, p.what, p.id }) catch continue;
+            c.log.write(.chat, false, .{ .event = "promise past its time", .id = p.id, .conversation = p.conv }) catch {};
+            c.deliverIn(p.conv, text) catch c.deliverIn("main", text) catch {};
+        }
+    }
+
+    /// `/promise drop ID`: the owner releases the agent from a promise.
+    fn promiseCommand(c: *Core, a: std.mem.Allocator, rest: []const u8) ![]const u8 {
+        const usage = "Use /promise drop ID, the id as /promises lists it (p3): the agent is released from that promise.";
+        var words = std.mem.tokenizeAny(u8, rest, " \t");
+        if (!std.mem.eql(u8, words.next() orelse return usage, "drop")) return usage;
+        const id = promises.parseId(words.next() orelse return usage) orelse return usage;
+        return switch (try c.proms.close(id, .dropped, "released by you", c.now(), &.{})) {
+            .none => "No promise with that id. /promises lists them.",
+            .closed => "That promise is closed already. /promises lists them.",
+            .ok => blk: {
+                try c.log.write(.chat, false, .{ .event = "promise released", .id = id, .by = "owner" });
+                break :blk std.fmt.allocPrint(a, "Released: the agent no longer owes p{d}.", .{id});
+            },
+        };
+    }
+
     /// `/objection ID right|wrong`: the owner's verdict on an objection.
     fn objectionCommand(c: *Core, a: std.mem.Allocator, rest: []const u8) ![]const u8 {
         const usage = "Use /objection ID right or /objection ID wrong, the id as /objections lists it (o3).";
@@ -9040,6 +9085,8 @@ pub const Core = struct {
         for (c.tasks) |tk| c.taskIfDue(tk, now_s);
         // goals.ini's goals at their time (/goal pause holds one)
         Goals.due(c, now_s);
+        // the agent's promises that passed their time: said once each
+        c.promisesDue(now_s);
         // a trigger's queued events: its action, in a background slot
         for (c.trig_list) |tr| if (tr.isEvent()) c.triggerIfReady(tr, now_s);
         // workflow instances due: their steps, in background slots
@@ -17136,6 +17183,7 @@ pub const Core = struct {
         \\/setup topics: House, Travel, Errands, Mail and diary and Work, each a topic of this chat
         \\/overview: a line per topic, with links (in main)
         \\/matters: the subjects this conversation carries, and the one in front
+        \\/promises: what the agent said it would do later, and what became of each; /promise drop ID releases it from one
         \\/principles: what you stand for, which the agent decides by; /principle TEXT adds one, /principle rm N takes one off
         \\/objections: what the agent objected to and what you decided, where talking back is on ([chat] objections); /objection ID right or wrong: your verdict
         \\/focus WORDS: what this topic is about; /card: post and pin this topic's card
@@ -17199,6 +17247,8 @@ pub const Core = struct {
         if (eql(u8, cmd, "/card")) return Topics.cardCommand(c, a, conv);
         if (eql(u8, cmd, "/overview")) return Topics.overview(c, a, conv);
         if (eql(u8, cmd, "/matters")) return c.mattersText(a, conv);
+        if (eql(u8, cmd, "/promises")) return c.proms.listing(a, c.now(), c.cfg.chat.utc_offset);
+        if (eql(u8, cmd, "/promise")) return c.promiseCommand(a, rest);
         if (eql(u8, cmd, "/principles")) return c.principleCommand(a, "");
         if (eql(u8, cmd, "/principle")) return if (rest.len == 0) "Use /principle TEXT: what you stand for or put first, in a sentence. /principle rm N takes one off; /principles lists them." else c.principleCommand(a, rest);
         if (eql(u8, cmd, "/objections")) {
@@ -23197,6 +23247,7 @@ const t = std.testing;
 test {
     _ = @import("speech.zig");
     _ = @import("objections.zig");
+    _ = @import("promises.zig");
     _ = @import("aloud.zig");
     _ = @import("here.zig");
     _ = @import("voiceagent.zig");
@@ -50996,4 +51047,47 @@ test "the_owner_keeps_principles_the_agents_objection_is_on_record_and_the_owner
     try t.expect(std.mem.indexOf(u8, r4, "Record an objection as you make it to the owner") == null);
     try t.expect(std.mem.indexOf(u8, Core.help_text, "/principles: ") != null);
     try t.expect(std.mem.indexOf(u8, Core.help_text, "/objections: ") != null);
+}
+
+test "the_agents_promise_is_listed_said_once_when_it_passes_its_time_and_the_owner_can_release_it" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try expectHas(try f.core.command(a, "/promises"), "No promises on record");
+    try f.e.script(1, model.toolReply("tu_1", "promise", "{\"action\":\"make\",\"what\":\"check whether the airline refund arrived\",\"by\":\"2099-03-05\",\"next\":\"look at the bank statement\"}"));
+    try f.e.script(2, model.textReply("Not yet. I will check on 5 March."));
+    f.core.chatTurn("did my refund arrive?");
+    try expectHas(try f.e.request(1), "Your promises. When you tell the owner you will do something later");
+    try expectHas(try f.e.request(2), "Recorded as p1, due 2099-03-05.");
+    try expectHas(try f.core.command(a, "/promises"), "1 open promise, soonest first:\np1  due 2099-03-05  main: check whether the airline refund arrived\n  Next: look at the bank statement\n/promise drop ID releases the agent from one.");
+    const said = "A promise of the agent's has passed its time: p1, due 2099-03-05: check whether the airline refund arrived";
+    // before its time nothing is said; after it, once
+    tickAt(&f, util.parseIso("2099-03-05T12:00:00Z").?);
+    try t.expectEqual(0, f.rec.countIn("main", said));
+    tickAt(&f, util.parseIso("2099-03-06T12:00:00Z").?);
+    try t.expectEqual(1, f.rec.countIn("main", said));
+    try t.expectEqual(1, f.rec.countIn("main", "/promise drop p1 releases it."));
+    tickAt(&f, util.parseIso("2099-03-06T12:01:00Z").?);
+    try t.expectEqual(1, f.rec.countIn("main", said));
+    try expectHas(try logText(&f), "\"event\":\"promise past its time\",\"id\":1");
+    try expectHas(try f.core.command(a, "/promises"), "p1  due 2099-03-05, past its time  main: check whether");
+    // it is in the file: there after a restart, and not said again
+    var again = try promises.Store.load(t.allocator, t.io, f.core.paths.promises);
+    defer again.deinit();
+    try t.expectEqual(1, again.list.items.len);
+    try t.expect(again.list.items[0].told);
+    // the owner releases the agent from it
+    try expectHas(try f.core.command(a, "/promise"), "Use /promise drop ID");
+    try expectHas(try f.core.command(a, "/promise drop p9"), "No promise with that id.");
+    try expectHas(try f.core.command(a, "/promise drop p1"), "Released: the agent no longer owes p1.");
+    try expectHas(try f.core.command(a, "/promise drop p1"), "That promise is closed already.");
+    try expectHas(try f.core.command(a, "/promises"), "No open promises.\nClosed, newest first:\np1  dropped 2099-03-06  check whether the airline refund arrived (released by you)");
+    // switched off: no instructions, no tool, nothing said
+    f.core.fixed_now = null;
+    f.core.cfg.chat.promises = false;
+    try f.e.script(3, model.textReply("Hello."));
+    f.core.chatTurn("hello");
+    try t.expect(std.mem.indexOf(u8, try f.e.request(3), "Your promises. When you tell the owner") == null);
+    try t.expect(std.mem.indexOf(u8, Core.help_text, "/promises: ") != null);
 }

@@ -127,6 +127,11 @@ a folder with real use in it.
 - Your principles: `/principle TEXT` keeps what you stand for
   (`principles.md`), and the agent decides by them in your own
   conversations.
+- The agent's promises (experimental): what it says it will do later is
+  recorded with a time and stays in front of it until it is kept, moved
+  or dropped. You are told of a move or a drop with its reason, and once
+  when a promise passes its time. `/promises` lists them, `/promise drop
+  ID` releases it from one, `[chat] promises = off` switches it off.
 - Acting without being asked (experimental): in your own conversations
   the agent may take the next step unasked when it follows from what was
   done or is on record, never from a guess at what you think. Small and

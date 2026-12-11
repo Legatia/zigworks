@@ -118,6 +118,11 @@ pub const Config = struct {
         /// is on record, never from a guess at what the owner thinks; the
         /// gate decides as for any action. Off: it does what it is asked.
         initiative: bool = true,
+        /// Where the owner talks with the agent themselves, what it says
+        /// it will do later is kept as a promise (/promises): in front of
+        /// it until it is kept, moved or dropped, and said to the owner
+        /// when it passes its time. Off: no such record.
+        promises: bool = true,
     };
     pub const Limits = struct {
         steps_per_turn: u32 = 100,
@@ -2057,6 +2062,7 @@ pub const defaults_ini =
     \\utc_offset = auto                   ; times: this computer's zone, or +HH:MM
     \\matters = on                        ; one conversation for every subject, kept apart by the agent (/matters); off: one line of turns
     \\objections = off                    ; on: the agent talks back: it says so, once, before doing what it thinks is a mistake (/objections)
+    \\promises = on                       ; what the agent says it will do later is kept until it is done, moved or dropped (/promises); you are told when one passes its time
     \\initiative = on                     ; the agent may take the next step unasked when it follows from what was done or is on record (the gate decides as ever); off: only what it is asked
     \\
     \\[limits]
@@ -2403,6 +2409,9 @@ test "matters_are_on_unless_switched_off" {
     try t.expect((try parse(a, "")).chat.initiative);
     try t.expect((try parse(a, defaults_ini)).chat.initiative);
     try t.expect(!(try parse(a, "[chat]\ninitiative = off\n")).chat.initiative);
+    try t.expect((try parse(a, "")).chat.promises);
+    try t.expect((try parse(a, defaults_ini)).chat.promises);
+    try t.expect(!(try parse(a, "[chat]\npromises = off\n")).chat.promises);
 }
 
 test "utc_offset_auto_is_the_computers_zone" {

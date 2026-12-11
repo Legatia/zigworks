@@ -212,6 +212,41 @@ yourself; at most 20, each at most 300 bytes. The agent has no tool that
 writes them. In conversations only you read, the agent is shown them and
 told to decide by them where it has a choice.
 
+## The agent's promises (experimental)
+
+When the agent tells you it will do something later ("I will check on
+Friday"), it is told to record that as a promise: what, by when, and its
+next step.
+
+- **Three ways out.** A promise is kept, moved to another time with a
+  reason, or dropped with a reason. There is no fourth: an open promise
+  is shown to the agent with every message of yours until one of the
+  three happens.
+- **You are told.** When the agent moves or drops a promise, harness
+  tells you beside its answer, with the reason it gave. When a promise
+  passes its time, harness says so once, in the conversation it was made
+  in (in `main` when that one can't be reached); after a move, again if
+  the new time passes too.
+- **`/promises`** lists the open ones, soonest first, and the last ten
+  closed with how each ended. `/promise drop ID` releases the agent from
+  one.
+- **A time is required.** `YYYY-MM-DD` (by the end of that day) or
+  `YYYY-MM-DD HH:MM`, in your time, and ahead. At most 30 are open; the
+  same promise made twice in a conversation is one.
+- **What it does not do.** Recording a promise runs nothing: harness
+  does not start the agent when one falls due. What must happen at a
+  time needs a schedule ([Triggers](triggers-and-workflows.md)), and the
+  agent is told so. The record is `state/promises.jsonl`; stored values
+  are masked in it, and the log has a promise's number, not its text.
+- **Where.** In conversations only you read (an editor's session too);
+  never a helper, a run on a schedule, a group or a member's chat.
+  Nothing of a private conversation is recorded.
+- **Off.** `[chat] promises = off`: no such instructions, no tool, and
+  nothing said when a time passes. The record stays where it is.
+- **Limits.** Whether the agent records what it says it will do is the
+  model's doing: harness can't hear a promise it was not given. No real
+  model has made one yet.
+
 ## Acting without being asked (experimental)
 
 Where you talk with the agent yourself, it may take a step nobody asked
