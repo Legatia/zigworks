@@ -124,6 +124,13 @@ a folder with real use in it.
 - Your own conversations show the agent your goals that are not reached
   yet, each with its last note, so a talk about one starts where its
   last run left it and what the talk changes is noted for the next run.
+- The agent says so before it does what it thinks is a mistake
+  (experimental): once, with its reason and what it would do instead,
+  and then the decision is yours. `/principle TEXT` keeps what you stand
+  for (`principles.md`), which it objects from; `/objections` lists what
+  it objected to and what you decided, and `/objection ID right|wrong`
+  is your verdict. The same objection is made twice at most.
+  `[chat] objections = off` switches it off.
 - One conversation for every subject (experimental): you never open a
   new chat for another one. The agent files each turn in a matter, a
   request carries the turns of the matter in front and a line for each

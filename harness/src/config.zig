@@ -108,6 +108,11 @@ pub const Config = struct {
         /// the one in front (where only the owner reads). Off: one line
         /// of turns, summed up as it grows.
         matters: bool = true,
+        /// Where the owner talks with the agent themselves, it has their
+        /// principles (principles.md) and is told to object, once, before
+        /// it does what it thinks is a mistake; what it objected to is
+        /// kept (/objections). Off: no such instructions, no record.
+        objections: bool = true,
     };
     pub const Limits = struct {
         steps_per_turn: u32 = 100,
@@ -2046,6 +2051,7 @@ pub const defaults_ini =
     \\api = https://api.telegram.org
     \\utc_offset = auto                   ; times: this computer's zone, or +HH:MM
     \\matters = on                        ; one conversation for every subject, kept apart by the agent (/matters); off: one line of turns
+    \\objections = on                     ; the agent says so, once, before doing what it thinks is a mistake (/principles, /objections); off: it does not
     \\
     \\[limits]
     \\steps_per_turn = 100
@@ -2384,6 +2390,9 @@ test "matters_are_on_unless_switched_off" {
     try t.expect((try parse(a, defaults_ini)).chat.matters);
     try t.expect(!(try parse(a, "[chat]\nmatters = off\n")).chat.matters);
     try t.expect(std.mem.indexOf(u8, defaults_ini, "\nmatters = on ") != null);
+    try t.expect((try parse(a, "")).chat.objections);
+    try t.expect((try parse(a, defaults_ini)).chat.objections);
+    try t.expect(!(try parse(a, "[chat]\nobjections = off\n")).chat.objections);
 }
 
 test "utc_offset_auto_is_the_computers_zone" {

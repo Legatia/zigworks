@@ -24,6 +24,7 @@ copy carries them. With `HARNESS_STORE=DIR` they are files in DIR.
 | `folders.ini` | roles on workspace folders: who may read, write and start commands there, their variables, snapshots (see Folders) |
 | `environments.ini` | where commands can run: sandboxes on this machine, remote machines (see Environments) |
 | `goals.ini` | optional: what you want reached over days, a section a goal; harness runs the agent on each on a schedule (see [Goals](self-change.md#goals)) |
+| `principles.md` | optional: what you stand for, a line each, which the agent objects from (`/principle TEXT`; see [When the agent disagrees](conversations.md#when-the-agent-disagrees-experimental)); what it objected to is in `state/objections.jsonl` |
 | `standing.ini` | optional, written by you alone: what the agent may change about its own setup without asking, within limits (see [Standing permissions](self-change.md#standing-permissions)); without it every such change is asked |
 | `logins.ini` | the agent's own logins: name, site, username (no secrets) |
 | `profiles/` | each login's browser profile (its cookies) |
@@ -65,6 +66,7 @@ stay in the value for its own reader (`command` in mcp.ini).
 | `triggers.ini`, `goals.ini` | a whole line starting with `;` or `#`, so `say = PR #{number}; done` keeps both |
 | `rules` | a whole line starting with `#`; a `;` line does not read, and `# …` after a rule is part of its pattern |
 | `persona.md`, `agents/*.md`, skills | a line of the header starting with `#`; in `persona.md` also ` #` after a value |
+| `principles.md` | a line starting with `#` |
 | `workflows/*.wf` | a line starting with `#` |
 
 So in `config.ini` and `mcp.ini` a value ends at ` ;` or ` #`: write

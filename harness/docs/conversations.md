@@ -203,9 +203,45 @@ a piece of work) is a matter of the conversation.
   as mixed as it would be without matters, no worse. This has run
   against a stand-in model only.
 
-## Topics
+## When the agent disagrees (experimental)
 
-One chat with one agent, filed by subject:## Topics
+Where you talk with the agent yourself, it is told to say so before it
+does something it thinks is a mistake: what you ask cuts against one of
+your principles, a goal of yours or something you told it, or is likely
+to cost you (money, a promise, something that can't be undone).
+
+- **Once, then it is your call.** It says what, why and what it would do
+  instead, and waits for your answer. When you say go ahead, it does it
+  in full. It may make the same objection a second time only when
+  something new has come up; a third is not recorded, and it is told to
+  leave it.
+- **Your principles.** `/principle TEXT` adds one: what you stand for or
+  put first, in a sentence. `/principles` lists them and `/principle rm
+  N` takes one off. They are lines of `principles.md` in the data folder,
+  which you can edit yourself; at most 20, each at most 300 bytes. The
+  agent has no tool that writes them.
+- **The record.** `/objections` lists what it objected to, newest first
+  (20 of the 200 kept), each with its reason, what it offered instead
+  and what you decided. `/objection o3 right` or `/objection o3 wrong`
+  is your verdict. Once you have judged three, the agent is told how its
+  objections went, and to object less readily when more were wrong than
+  right.
+- **What it does not do.** An objection stops nothing: the gate decides
+  what runs, as before. Recording one asks you nothing and changes only
+  `state/objections.jsonl`; stored values are masked in it, and the log
+  has the objection's number, not its text.
+- **Where.** In conversations only you read (an editor's session too);
+  never a helper, a run on a schedule, a group or a member's chat.
+  Nothing of a private conversation is recorded.
+- **Off.** `[chat] objections = off`: no such instructions and no tool.
+  Your principles and the record stay where they are.
+- **Limits.** Whether it objects, and to what, is the model's judgement;
+  harness only keeps and counts. "The same objection" is one in the same
+  conversation, made in the last 30 days, whose subject shares most of
+  its words, until you changed or dropped the plan. No real model has
+  made an objection yet.
+
+## Topics
 
 One chat with one agent, filed by subject: `main` carries the day's
 summaries, urgent alerts and what waits on you; each subject has a topic
