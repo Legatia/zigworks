@@ -124,6 +124,20 @@ a folder with real use in it.
 - Your own conversations show the agent your goals that are not reached
   yet, each with its last note, so a talk about one starts where its
   last run left it and what the talk changes is noted for the next run.
+- Your principles: `/principle TEXT` keeps what you stand for
+  (`principles.md`), and the agent decides by them in your own
+  conversations.
+- Acting without being asked (experimental): in your own conversations
+  the agent may take the next step unasked when it follows from what was
+  done or is on record, never from a guess at what you think. Small and
+  undoable steps only, said in a line afterwards, and decided by the
+  gate as any other. `[chat] initiative = off` switches it off.
+- Talking back (opt-in, experimental): with `[chat] objections = on` the
+  agent says so before it does what it thinks is a mistake, once, with
+  its reason and what it would do instead; then the decision is yours.
+  `/objections` lists what it objected to and what you decided, and
+  `/objection ID right|wrong` is your verdict. The same objection is
+  made twice at most.
 - One conversation for every subject (experimental): you never open a
   new chat for another one. The agent files each turn in a matter, a
   request carries the turns of the matter in front and a line for each

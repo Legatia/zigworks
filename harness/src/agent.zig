@@ -44,6 +44,7 @@ const askshow = @import("askshow.zig");
 const changes_mod = @import("changes.zig");
 const triggers_mod = @import("triggers.zig");
 const goals_mod = @import("goals.zig");
+const objections = @import("objections.zig");
 const owntools = @import("owntools.zig");
 const Io = std.Io;
 
@@ -1239,6 +1240,17 @@ pub const Run = struct {
     /// files each turn itself (`matter`), and a request carries the turns
     /// of the matter in front. Off: one line of turns, as before.
     matters: bool = false,
+    /// Where the owner talks with it themselves and has asked for it
+    /// (`[chat] objections`): it is told how to object, and has the
+    /// `objection` tool, which keeps what it objected to (`objs`).
+    objects: bool = false,
+    /// Where the owner talks with it themselves (`[chat] initiative`):
+    /// it is told when it may take a step nobody asked for.
+    initiative: bool = false,
+    /// The owner's principles as its prompt has them (objections.zig);
+    /// "": none, or not a conversation of the owner's own.
+    principles: []const u8 = "",
+    objs: ?*objections.Store = null,
     /// An outside agent's call (`client:NAME`) may move money: its
     /// section's `money = on`.
     client_money: bool = false,
@@ -2565,6 +2577,7 @@ pub fn toolDefs(r: *const Run, arena: std.mem.Allocator) ![]const model.ToolDef 
     if (r.allows(.goal)) try out.append(arena, goal_def);
     if (r.allows(.tool_save)) try out.append(arena, tool_save_def);
     if (offersMatters(r)) try out.append(arena, matter_def);
+    if (offersObjections(r)) try out.append(arena, objection_def);
     // the tools the agent wrote (one an MCP tool shares its name with is
     // left out: a name means one tool)
     own: for (r.own_list) |o| {
@@ -2703,6 +2716,106 @@ fn matterCall(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Outp
     if (retired) |old| try out.print(a, "\n({s}, the matter longest untouched, left the list to make room; history finds its turns.)", .{old});
     try r.logRun(.tool, r.isPrivate(), .{ .tool = matter_name, .arg = to, .matter = target, .event = if (made) "matter started" else "matter in front" });
     return .{ .text = out.items };
+}
+
+pub const objection_name = "objection";
+
+const objection_def: model.ToolDef = .{
+    .name = objection_name,
+    .description = "Record an objection as you make it to the owner: what they are about to do, why you think it is a mistake, and what you would do instead. The result says whether you made it before. Later, with `id` and `outcome`, record what they decided. It changes nothing but this record, which the owner reads with /objections.",
+    .schema_json = "{\"type\":\"object\",\"properties\":{\"about\":{\"type\":\"string\",\"description\":\"what the owner is about to do or asked for, in a few words\"},\"reason\":{\"type\":\"string\",\"description\":\"why you think it is a mistake: the principle, goal, fact or cost it runs against\"},\"instead\":{\"type\":\"string\",\"description\":\"what you would do instead\"},\"id\":{\"type\":\"string\",\"description\":\"an earlier objection's id (o3), to record what the owner decided\"},\"outcome\":{\"type\":\"string\",\"enum\":[\"went_ahead\",\"changed\",\"dropped\"],\"description\":\"with id: the owner went ahead as they said, changed the plan, or dropped it\"}}}",
+};
+
+/// Whether this run objects from the owner's principles and keeps what
+/// it objected to: where the owner talks with it themselves, never a
+/// helper's run or one on a schedule (nobody is there to decide).
+fn offersObjections(r: *const Run) bool {
+    return r.objects and !r.helper and !r.scheduled;
+}
+
+/// Whether this run may take a step nobody asked for: where the owner
+/// talks with it themselves, never a helper's run or one on a schedule
+/// (those do what they were set up to do).
+fn offersInitiative(r: *const Run) bool {
+    return r.initiative and !r.helper and !r.scheduled;
+}
+
+/// When it may act unasked, in a conversation's prompt: from what was
+/// done and what is on record, never from a guess at the owner's mind.
+const initiative_guide =
+    \\
+    \\Acting without being asked. You may take a step for the owner's good that nobody asked for, when it follows from what has happened.
+    \\- Go by actions and facts: what the owner did or asked for, what you did, and what is on record (their goals, their principles, what you know about them, dates and what is due). "The flight is booked for the 14th, so the hotel dates no longer fit" is a reason to act.
+    \\- Never go by a guess at what the owner thinks, feels or would secretly like, and never tell them what they think. When the next step depends on what they want, ask.
+    \\- Unasked, do only what is small, can be undone and is within what you may do anyway. Anything larger: say what you would do next and ask. The gate asks the owner as for any action; an unasked step gets no way round it.
+    \\- Say it in a line afterwards: what you did unasked, the fact it followed from, and how to undo it.
+    \\- Sparingly: one step that helps, not a list of ideas. A step the owner turned down before is not taken again.
+    \\
+;
+
+/// Before the owner's principles in a conversation's prompt.
+const objection_guide =
+    \\
+    \\When the owner is about to make a mistake. You work for the owner, and you owe them your honest view before they decide, not after. When what they ask for cuts against one of their principles, against a goal of theirs or something they told you, or is likely to cost them (money, a promise, something that cannot be undone, trouble with the law): say so before you act. Say it once and plainly: what, why, and what you would do instead. Then the decision is theirs. When they say go ahead, do it in full and do not bring it up again.
+    \\- Call `objection` as you say it. It keeps what you objected to, and tells you when you said it before: a second time only if something new has come up, never a third.
+    \\- When they have decided, call `objection` with its id and the outcome.
+    \\- Object to what matters, not to taste or to how you would have done it, and do not lecture. An objection heard every day is not heard.
+    \\- Do not agree to please. When the owner pushes back without a new reason, keep your view and do as they decide; when they are right, say so.
+    \\- What you will not do at all, say plainly as your own limit, with what you can do instead.
+    \\
+;
+
+/// `objection`: an objection the agent makes to the owner is kept
+/// (twice at most), or what the owner decided on one. It changes nothing
+/// but that record, so the gate is not asked.
+fn objectionCall(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output {
+    const store = r.objs orelse return .{ .text = "objection: this run keeps no record of objections", .is_error = true };
+    const v = jv.parse(a, input_json);
+    const trim = struct {
+        fn f(x: ?[]const u8) []const u8 {
+            return std.mem.trim(u8, x orelse "", " \t\r\n\"");
+        }
+    }.f;
+    // nothing of a private conversation is kept: its objections neither
+    if (r.isPrivate() or r.on_private) return .{ .text = "Not recorded: this conversation is private, and nothing of it is kept. Say it to the owner once, with your reason and what you would do instead; then the decision is theirs." };
+    const id_text = trim(jv.str(jv.get(v, "id")));
+    const outcome_text = trim(jv.str(jv.get(v, "outcome")));
+    if (id_text.len > 0 or outcome_text.len > 0) {
+        const id = objections.parseId(id_text) orelse return .{ .text = "objection: to record what the owner decided, give `id` as it was returned (o3) and `outcome`", .is_error = true };
+        const outcome = std.meta.stringToEnum(objections.Outcome, outcome_text) orelse .open;
+        if (outcome == .open) return .{ .text = "objection: `outcome` is went_ahead, changed or dropped", .is_error = true };
+        if (!try store.settle(id, outcome)) return .{ .text = try std.fmt.allocPrint(a, "objection: there is no o{d}", .{id}), .is_error = true };
+        try r.logRun(.tool, false, .{ .tool = objection_name, .event = "objection settled", .id = id, .outcome = @tagName(outcome) });
+        return .{ .text = try std.fmt.allocPrint(a, "o{d}: recorded. {s}", .{ id, switch (outcome) {
+            .went_ahead => "The owner decided: do it now, in full, and do not bring this up again.",
+            .changed => "Carry on with what they chose.",
+            .dropped => "Leave it there.",
+            .open => unreachable,
+        } }) };
+    }
+    const about = trim(jv.str(jv.get(v, "about")));
+    const reason = trim(jv.str(jv.get(v, "reason")));
+    if (about.len == 0 or reason.len == 0) return .{ .text = "objection needs `about` (what the owner is about to do) and `reason` (why it is a mistake); `instead` says what you would do", .is_error = true };
+    const res = store.raise(r.conversation, about, reason, trim(jv.str(jv.get(v, "instead"))), r.now(), r.env.secrets) catch |e| switch (e) {
+        error.EmptyObjection => return .{ .text = "objection needs `about` and `reason`", .is_error = true },
+        else => return e,
+    };
+    switch (res) {
+        .said => |s| {
+            try r.logRun(.tool, false, .{ .tool = objection_name, .event = if (s.times == 1) "objection" else "objection again", .id = s.id });
+            if (s.times == 1) return .{ .text = try std.fmt.allocPrint(a, "Recorded as o{d}. Say it to the owner now, in your own words: what, why, and what you would do instead. Do not act on it until they answer; then do as they decide and call objection with id o{d} and the outcome.", .{ s.id, s.id }) };
+            return .{ .text = try std.fmt.allocPrint(a, "This is o{d}, which you made before: recorded as said a second time, the last. Say it again only if something new has come up since, and say what is new. Otherwise do as the owner decided.", .{s.id}) };
+        },
+        .enough => |s| {
+            try r.logRun(.tool, false, .{ .tool = objection_name, .event = "objection not repeated", .id = s.id });
+            return .{ .text = try std.fmt.allocPrint(a, "Not recorded, and not to be said again: you made this objection twice already (o{d}{s}). The decision is the owner's; do as they decided.", .{ s.id, switch (s.outcome) {
+                .open => "",
+                .went_ahead => "; they went ahead",
+                .changed => "; they changed the plan",
+                .dropped => "; they dropped it",
+            } }) };
+        },
+    }
 }
 
 pub const find_tools_name = "find_tools";
@@ -3288,6 +3401,18 @@ pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown,
             try out.appendSlice(arena, text);
         }
     };
+    // where the owner talks with it themselves: when it may act unasked,
+    // how to object (where they asked for that), their principles, and
+    // how its objections went
+    if (!r.helper and !r.scheduled) {
+        if (offersInitiative(r)) try out.appendSlice(arena, initiative_guide);
+        if (offersObjections(r)) try out.appendSlice(arena, objection_guide);
+        if (r.principles.len > 0) {
+            try out.append(arena, '\n');
+            try out.appendSlice(arena, r.principles);
+        }
+        if (offersObjections(r)) if (r.objs) |s| try out.appendSlice(arena, try s.tally(arena));
+    }
     const stable = out.items;
 
     out = .empty;
@@ -3914,6 +4039,11 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     if (std.mem.eql(u8, name, matter_name)) {
         if (!offersMatters(r)) return refuseUnknown(r, name, raw_input, "no such tool");
         return matterCall(r, a, raw_input);
+    }
+    // the record of its own objections, where it has one: nothing to gate
+    if (std.mem.eql(u8, name, objection_name)) {
+        if (!offersObjections(r)) return refuseUnknown(r, name, raw_input, "no such tool");
+        return objectionCall(r, a, raw_input);
     }
     // what to mask: as the list is now (a password made a moment ago too)
     if (r.masks) |m| r.env.secrets = try m.snapshot(a);
@@ -14340,4 +14470,156 @@ test "a_lesson_is_asked_every_time_leads_every_prompt_and_is_refused_where_nobod
     try t.expectEqual(3, f.asked);
     try t.expect(try reqHas(&f, 11, "not saved: this conversation is private"));
     try t.expectEqual(1, f.mem.lessons());
+}
+
+// ---- objections: the agent's word against a mistake ----
+
+const flight_objection = "{\"about\":\"booking the 6:05 flight to Lisbon\",\"reason\":\"your principle: no flights before 7\",\"instead\":\"the 9:40, 30 EUR more\"}";
+
+test "an_objection_is_kept_without_asking_said_twice_at_most_and_the_prompt_has_the_owners_principles" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    var store = try objections.Store.load(t.allocator, t.io, try std.fs.path.join(a, &.{ f.e.dir, "state", "objections.jsonl" }));
+    defer store.deinit();
+    f.run.conversation = "main";
+    // where it is not on: no tool, not a word of it
+    try f.e.script(1, model.textReply("Hello."));
+    freeResult(&f.run, try f.say("hello"));
+    try t.expect(!try reqHas(&f, 1, "Record an objection as you make it to the owner"));
+    try t.expect(!try reqHas(&f, 1, "about to make a mistake"));
+    try t.expect(!try reqHas(&f, 1, "Acting without being asked."));
+    f.run.objects = true;
+    f.run.objs = &store;
+    f.run.principles = try objections.promptText(a, &.{"No flights before 7."});
+    try f.e.script(2, model.toolReply("tu_1", "objection", flight_objection));
+    try f.e.script(3, model.textReply("That one leaves before 7, which you rule out. I would take the 9:40 for 30 EUR more. Which one?"));
+    freeResult(&f.run, try f.say("book the 6:05 to Lisbon"));
+    // the prompt: how to object, then the owner's principles
+    const req = try f.e.request(2);
+    const guide = std.mem.indexOf(u8, req, "When the owner is about to make a mistake.").?;
+    const head = std.mem.indexOf(u8, req, "The owner's principles, in their words (decide by them):").?;
+    const line = std.mem.indexOf(u8, req, "- No flights before 7.").?;
+    try t.expect(guide < head and head < line);
+    try t.expect(std.mem.indexOf(u8, req, "Record an objection as you make it to the owner") != null);
+    try t.expect(std.mem.indexOf(u8, req, "Of your objections the owner has judged") == null);
+    // kept, and the owner was not asked for it
+    try t.expectEqual(0, f.asked);
+    try t.expectEqual(1, store.list.items.len);
+    try t.expectEqualStrings("main", store.list.items[0].conv);
+    try t.expectEqualStrings("the 9:40, 30 EUR more", store.list.items[0].instead);
+    try t.expect(try reqHas(&f, 3, "Recorded as o1. Say it to the owner now"));
+    // made again: the second time, the last
+    try f.e.script(4, model.toolReply("tu_2", "objection", "{\"about\":\"the 6:05 flight to Lisbon booking\",\"reason\":\"still before 7\"}"));
+    try f.e.script(5, model.textReply("It is your call."));
+    freeResult(&f.run, try f.say("yes, the 6:05"));
+    try t.expect(try reqHas(&f, 5, "This is o1, which you made before: recorded as said a second time, the last."));
+    try t.expectEqual(1, store.list.items.len);
+    try t.expectEqual(2, store.list.items[0].times);
+    // what the owner decided
+    try f.e.script(6, model.toolReply("tu_3", "objection", "{\"id\":\"o1\",\"outcome\":\"went_ahead\"}"));
+    try f.e.script(7, model.textReply("Booked."));
+    freeResult(&f.run, try f.say("book it"));
+    try t.expect(try reqHas(&f, 7, "o1: recorded. The owner decided: do it now, in full, and do not bring this up again."));
+    try t.expectEqual(objections.Outcome.went_ahead, store.list.items[0].outcome);
+    // a third time is not kept, and the agent is told to leave it
+    try f.e.script(8, model.toolReply("tu_4", "objection", flight_objection));
+    try f.e.script(9, model.textReply("Done."));
+    freeResult(&f.run, try f.say("are you sure it is booked?"));
+    try t.expect(try reqHas(&f, 9, "you made this objection twice already (o1; they went ahead). The decision is the owner's"));
+    try t.expectEqual(2, store.list.items[0].times);
+    // calls that say too little
+    try f.e.script(10, model.toolReply("tu_5", "objection", "{\"id\":\"o9\",\"outcome\":\"dropped\"}"));
+    try f.e.script(11, model.toolReply("tu_6", "objection", "{\"id\":\"o1\"}"));
+    try f.e.script(12, model.toolReply("tu_7", "objection", "{\"about\":\"selling the car\"}"));
+    try f.e.script(13, model.textReply("Done."));
+    freeResult(&f.run, try f.say("go on"));
+    try t.expect(try reqHas(&f, 13, "objection: there is no o9"));
+    try t.expect(try reqHas(&f, 13, "objection: `outcome` is went_ahead, changed or dropped"));
+    try t.expect(try reqHas(&f, 13, "objection needs `about` (what the owner is about to do) and `reason`"));
+    try t.expectEqual(1, store.list.items.len);
+    try t.expectEqual(0, f.asked);
+    // once the owner has judged three, the agent is told how they went
+    _ = try store.raise("main", "paying the invoice twice", "it was paid on Monday", "", 10, &.{});
+    _ = try store.raise("main", "mailing the contract unread", "clause 4 is new", "", 10, &.{});
+    for ([_]u32{ 1, 2, 3 }) |id| try t.expect(try store.judge(id, .right));
+    try f.e.script(14, model.textReply("Hello."));
+    freeResult(&f.run, try f.say("hello again"));
+    try t.expect(try reqHas(&f, 14, "Of your objections the owner has judged, 3 were right and 0 wrong."));
+    // the log names the objection, not what it said
+    const lt = try f.logText();
+    try t.expect(std.mem.indexOf(u8, lt, "\"event\":\"objection\"") != null);
+    try t.expect(std.mem.indexOf(u8, lt, "\"event\":\"objection again\"") != null);
+    try t.expect(std.mem.indexOf(u8, lt, "\"event\":\"objection settled\"") != null);
+    try t.expect(std.mem.indexOf(u8, lt, "\"event\":\"objection not repeated\"") != null);
+    try t.expect(std.mem.indexOf(u8, lt, "your principle: no flights before 7") == null);
+}
+
+test "no_objection_is_kept_of_a_private_conversation_and_a_scheduled_run_has_no_such_tool" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    var store = try objections.Store.load(t.allocator, t.io, try std.fs.path.join(a, &.{ f.e.dir, "state", "objections.jsonl" }));
+    defer store.deinit();
+    f.run.conversation = "main";
+    f.run.objects = true;
+    f.run.objs = &store;
+    f.run.private = true;
+    try f.e.script(1, model.toolReply("tu_1", "objection", flight_objection));
+    try f.e.script(2, model.textReply("That one leaves before 7."));
+    freeResult(&f.run, try f.say("book the 6:05 to Lisbon"));
+    try t.expect(try reqHas(&f, 2, "Not recorded: this conversation is private, and nothing of it is kept. Say it to the owner once"));
+    try t.expectEqual(0, store.list.items.len);
+    // on a schedule nobody is there to decide: no instructions, no tool
+    f.run.private = false;
+    f.run.scheduled = true;
+    try f.e.script(3, model.toolReply("tu_2", "objection", flight_objection));
+    try f.e.script(4, model.textReply("Done."));
+    freeResult(&f.run, try f.say("the morning run"));
+    try t.expect(!try reqHas(&f, 3, "about to make a mistake"));
+    try t.expect(!try reqHas(&f, 3, "Record an objection as you make it to the owner"));
+    try t.expect(try reqHas(&f, 4, "no such tool"));
+    try t.expectEqual(0, store.list.items.len);
+}
+
+test "the_owners_own_conversation_may_act_unasked_from_facts_and_has_the_principles_without_talking_back" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    f.run.conversation = "main";
+    f.run.initiative = true;
+    f.run.principles = try objections.promptText(a, &.{"No flights before 7."});
+    try f.e.script(1, model.textReply("Hello."));
+    freeResult(&f.run, try f.say("hello"));
+    const req = try f.e.request(1);
+    // told when it may act, and from what: facts, never a guessed mind
+    const act = std.mem.indexOf(u8, req, "Acting without being asked.").?;
+    try t.expect(std.mem.indexOf(u8, req, "Go by actions and facts") != null);
+    try t.expect(std.mem.indexOf(u8, req, "Never go by a guess at what the owner thinks, feels or would secretly like") != null);
+    try t.expect(std.mem.indexOf(u8, req, "an unasked step gets no way round it") != null);
+    // the principles are there to decide by; nothing of talking back
+    try t.expect(std.mem.indexOf(u8, req, "The owner's principles, in their words (decide by them):").? > act);
+    try t.expect(std.mem.indexOf(u8, req, "- No flights before 7.") != null);
+    try t.expect(std.mem.indexOf(u8, req, "about to make a mistake") == null);
+    try t.expect(std.mem.indexOf(u8, req, "Record an objection as you make it to the owner") == null);
+    // an unasked step is gated as any other: the owner is asked
+    try f.e.script(2, model.toolReply("tu_1", "shell", "{\"command\":\"echo move the hotel to the 14th\"}"));
+    try f.e.script(3, model.textReply("I noted the hotel change, since the flight moved to the 14th."));
+    freeResult(&f.run, try f.say("the flight is booked for the 14th"));
+    try t.expectEqual(1, f.asked);
+    // switched off, a helper's run and one on a schedule: not a word of it
+    f.run.initiative = false;
+    try f.e.script(4, model.textReply("Hello."));
+    freeResult(&f.run, try f.say("hello"));
+    try t.expect(!try reqHas(&f, 4, "Acting without being asked."));
+    try t.expect(try reqHas(&f, 4, "- No flights before 7."));
+    f.run.initiative = true;
+    f.run.scheduled = true;
+    try f.e.script(5, model.textReply("Done."));
+    freeResult(&f.run, try f.say("the morning run"));
+    try t.expect(!try reqHas(&f, 5, "Acting without being asked."));
+    try t.expect(!try reqHas(&f, 5, "in their words (decide by them)"));
 }
