@@ -57,7 +57,7 @@ const usage =
     \\  init [--butler] [--provider NAME]
     \\                             write the data folder with commented defaults; asks
     \\                             which model provider (anthropic, openai, openrouter,
-    \\                             local, omnigate) and whether it is a home butler
+    \\                             local, omnigate, venice) and whether it is a home butler
     \\  config set SECTION.KEY VALUE
     \\                             write one setting in config.ini (comments kept; a
     \\                             value that doesn't read is refused, the file untouched)
@@ -631,7 +631,9 @@ fn initCmd(app: *App, args: []const []const u8) !Exit {
     if (choice == null and fresh) {
         if (at_terminal) choice = try askProvider(app) else if (app.envKey("anthropic") != null) {
             choice = config.starterFor("anthropic").?;
-        } else if (app.envKey("openai") != null) choice = config.starterFor("openai").?;
+        } else if (app.envKey("openai") != null) {
+            choice = config.starterFor("openai").?;
+        } else if (app.envKey("venice") != null) choice = config.starterFor("venice").?;
     }
     if (choice) |s| {
         if (std.mem.eql(u8, s.provider, "omnigate") and at_terminal) {
@@ -876,7 +878,7 @@ fn initArgs(args: []const []const u8) ?InitArgs {
     return out;
 }
 
-const init_usage = "usage: harness init [--butler] [--provider anthropic|openai|openrouter|local|omnigate]";
+const init_usage = "usage: harness init [--butler] [--provider anthropic|openai|openrouter|local|omnigate|venice]";
 
 /// init's question at a terminal: which provider. Enter takes the one
 /// whose key is in the environment, else Anthropic.
@@ -3531,7 +3533,7 @@ fn doctorEnv(app: *App) doctor.Env {
         .system_vars = util.pickVars(app.arena, app.env, util.system_var_names) catch &.{},
         .exe_dir = std.process.executableDirPathAlloc(app.io, app.arena) catch "",
         .now_s = util.nowSeconds(app.io),
-        .env_keys = .{ .anthropic = app.envKey("anthropic"), .openai = app.envKey("openai") },
+        .env_keys = .{ .anthropic = app.envKey("anthropic"), .openai = app.envKey("openai"), .venice = app.envKey("venice") },
         .imessage_sqlite = app.env.get("HARNESS_IMESSAGE_SQLITE") orelse imessage.default_sqlite,
     };
 }
@@ -4330,6 +4332,7 @@ test "init_names_the_provider_its_models_and_where_the_key_comes_from" {
     try t.expect(initArgs(&.{ "--butler", "--provider", "local" }).?.butler);
     for ([_][]const []const u8{ &.{"--provider"}, &.{ "--provider", "nope" }, &.{ "--provider", "openai", "--provider", "openai" }, &.{ "--butler", "--butler" } }) |args| try t.expect(initArgs(args) == null);
     try t.expect(badArgs(&.{ "init", "--provider", "openrouter" }) == null);
+    try t.expectEqualStrings("venice", initArgs(&.{ "--provider", "venice" }).?.provider);
     // Anthropic: its models, the key stored or from the environment (its name only)
     const an = (try config_cmd.withStarter(a, config.defaults_ini, config.starterFor("anthropic").?, "")).text.?;
     const cfg = try config.parse(a, an);

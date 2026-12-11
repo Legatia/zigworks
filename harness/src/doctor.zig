@@ -50,10 +50,12 @@ pub const Env = struct {
 pub const EnvKeys = struct {
     anthropic: ?[]const u8 = null,
     openai: ?[]const u8 = null,
+    venice: ?[]const u8 = null,
 
     fn of(k: EnvKeys, provider: []const u8) ?[]const u8 {
         if (std.mem.eql(u8, provider, "anthropic")) return k.anthropic;
         if (std.mem.eql(u8, provider, "openai")) return k.openai;
+        if (std.mem.eql(u8, provider, "venice")) return k.venice;
         return null;
     }
 };
@@ -422,6 +424,7 @@ pub fn storedSecrets(a: Allocator, env: Env) ![]const scrub.Secret {
     // the environment's keys too, under their variables' names
     if (env.env_keys.anthropic) |v| try out.append(a, .{ .name = "ANTHROPIC_API_KEY", .value = v });
     if (env.env_keys.openai) |v| try out.append(a, .{ .name = "OPENAI_API_KEY", .value = v });
+    if (env.env_keys.venice) |v| try out.append(a, .{ .name = "VENICE_API_KEY", .value = v });
     for (cfgs) |sc| {
         for (sc.secrets) |es| try names.append(a, es.secret);
         if (sc.token.len > 0) try names.append(a, sc.token);

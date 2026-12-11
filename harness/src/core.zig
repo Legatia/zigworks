@@ -292,6 +292,7 @@ fn ownProvider(a: std.mem.Allocator, p: model.Provider) !model.Provider {
     o.key_name = try a.dupe(u8, p.key_name);
     o.key = try a.dupe(u8, p.key);
     o.tokens_field = try a.dupe(u8, p.tokens_field);
+    o.body = try a.dupe(u8, p.body);
     const hs = try a.alloc(model.Header, p.headers.len);
     for (p.headers, hs) |h, *d| d.* = .{ .name = try a.dupe(u8, h.name), .value = try a.dupe(u8, h.value) };
     o.headers = hs;

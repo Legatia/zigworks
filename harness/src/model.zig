@@ -250,6 +250,9 @@ pub const Preset = struct {
     cache: bool,
     key: []const u8,
     tokens_field: []const u8 = "max_tokens",
+    /// JSON members its every request carries besides harness's own
+    /// (OpenAI format); "": none.
+    body: []const u8 = "",
 };
 
 /// The providers that need no section. omnigate's url and key secret are
@@ -262,6 +265,9 @@ pub const presets = [_]Preset{
     .{ .name = "opencode", .api = .openai, .url = "https://opencode.ai/zen/v1", .auth = .bearer, .cache = false, .key = "opencode" },
     // OpenAI caches by itself, and refuses max_tokens for its reasoning models
     .{ .name = "openai", .api = .openai, .url = "https://api.openai.com/v1", .auth = .bearer, .cache = false, .key = "openai", .tokens_field = "max_completion_tokens" },
+    // Venice puts a system prompt of its own beside the caller's unless
+    // told not to: harness's instructions are the only ones
+    .{ .name = "venice", .api = .openai, .url = "https://api.venice.ai/api/v1", .auth = .bearer, .cache = false, .key = "venice", .body = "\"venice_parameters\":{\"include_venice_system_prompt\":false}" },
     // the Gemini API, for the desk's voice only for now
     .{ .name = "gemini", .api = .gemini, .url = "https://generativelanguage.googleapis.com/v1beta", .auth = .x_goog_api_key, .cache = false, .key = "gemini" },
 };
@@ -318,6 +324,9 @@ pub const Provider = struct {
     key: []const u8 = "",
     /// The request's field for the most tokens an answer may have.
     tokens_field: []const u8 = "max_tokens",
+    /// JSON members its every request carries besides harness's own
+    /// (a preset's; OpenAI format); "": none.
+    body: []const u8 = "",
     /// The files its requests may carry; null: its format's default.
     files: ?Files = null,
 
@@ -387,7 +396,7 @@ pub const Providers = struct {
         var list: std.ArrayList(Provider) = .empty;
         for (presets) |pr| {
             const omni = std.mem.eql(u8, pr.name, "omnigate");
-            var p: Provider = .{ .name = pr.name, .api = pr.api, .url = if (omni) s.omnigate_url else pr.url, .auth = pr.auth, .cache = pr.cache, .key_name = if (omni) s.omnigate_key else pr.key, .tokens_field = pr.tokens_field };
+            var p: Provider = .{ .name = pr.name, .api = pr.api, .url = if (omni) s.omnigate_url else pr.url, .auth = pr.auth, .cache = pr.cache, .key_name = if (omni) s.omnigate_key else pr.key, .tokens_field = pr.tokens_field, .body = pr.body };
             if (sectionOf(s.sections, pr.name)) |sec| p.override(sec);
             if (omni) p.url = try omnigateUrl(arena, p.url);
             try list.append(arena, p);
@@ -522,6 +531,8 @@ pub const Client = struct {
     /// Where requests go, after the address's path.
     path: []const u8 = "/v1/messages",
     tokens_field: []const u8 = "max_tokens",
+    /// JSON members its every request carries besides harness's own.
+    body: []const u8 = "",
     /// The files its requests may carry.
     files: Files = .{},
     /// The error message the provider gave with the last failure, if any.
@@ -590,6 +601,7 @@ pub const Client = struct {
                 .gemini => "/models",
             },
             .tokens_field = p.tokens_field,
+            .body = p.body,
             .files = p.files orelse Files.of(p.api),
         };
     }
@@ -722,7 +734,7 @@ pub const Client = struct {
     fn sendBody(c: *Client, arena: std.mem.Allocator, system: System, messages: []const Message, tools: []const ToolDef, lim: Limits) Error!Reply {
         const body = switch (c.api) {
             .anthropic => try anthropicBodyWith(arena, c.model, c.max_tokens, system, messages, tools, c.cache, c.files),
-            .openai => try openaiBodyWith(arena, c.model, c.tokens_field, c.max_tokens, system, messages, tools, c.cache, c.files),
+            .openai => try withMembers(arena, try openaiBodyWith(arena, c.model, c.tokens_field, c.max_tokens, system, messages, tools, c.cache, c.files), c.body),
             .gemini => unreachable,
         };
         var tries: u8 = 0;
@@ -1024,6 +1036,14 @@ pub fn openaiBody(arena: std.mem.Allocator, model: []const u8, tokens_field: []c
 /// text only: the images (and PDFs, as `file` parts) its results show go
 /// in a user message after the tool messages, one line naming the call
 /// before each.
+/// `body`, a JSON object, with `members` added at its end ("": as it is).
+fn withMembers(arena: std.mem.Allocator, body: []u8, members: []const u8) ![]u8 {
+    if (members.len == 0) return body;
+    const end = std.mem.trimEnd(u8, body, " \n");
+    std.debug.assert(end.len > 1 and end[end.len - 1] == '}');
+    return std.mem.concat(arena, u8, &.{ end[0 .. end.len - 1], ",", members, "}" });
+}
+
 pub fn openaiBodyWith(arena: std.mem.Allocator, model: []const u8, tokens_field: []const u8, max_tokens: u32, system: System, messages: []const Message, tools: []const ToolDef, marks: bool, files: Files) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(arena, "{\"model\":");
@@ -1808,6 +1828,7 @@ test "provider_presets_resolve_and_old_settings_still_reach_omnigate" {
         .{ .name = "openrouter", .api = .openai, .url = "https://openrouter.ai/api/v1", .auth = .bearer, .cache = true, .key = "openrouter" },
         .{ .name = "opencode", .api = .openai, .url = "https://opencode.ai/zen/v1", .auth = .bearer, .cache = false, .key = "opencode" },
         .{ .name = "openai", .api = .openai, .url = "https://api.openai.com/v1", .auth = .bearer, .cache = false, .key = "openai" },
+        .{ .name = "venice", .api = .openai, .url = "https://api.venice.ai/api/v1", .auth = .bearer, .cache = false, .key = "venice" },
         // the desk's voice (speech only)
         .{ .name = "gemini", .api = .gemini, .url = "https://generativelanguage.googleapis.com/v1beta", .auth = .x_goog_api_key, .cache = false, .key = "gemini" },
     };
@@ -1823,6 +1844,37 @@ test "provider_presets_resolve_and_old_settings_still_reach_omnigate" {
     try t.expectEqualStrings("max_completion_tokens", set.find("openai").?.tokens_field);
     try t.expectEqualStrings("max_tokens", set.find("openrouter").?.tokens_field);
     try t.expectEqualStrings("og-test-key", set.find("omnigate").?.key);
+}
+
+test "venice_requests_turn_off_venices_own_system_prompt_and_others_carry_nothing_of_it" {
+    var e: TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    const a = e.arena.allocator();
+    for (1..3) |n| try e.script(@intCast(n), oaTextReply("ok"));
+    const set = try Providers.resolve(a, .{}, no_keys);
+    const venice = set.find("venice").?;
+    try t.expectEqualStrings("https://api.venice.ai/api/v1", venice.url);
+    try t.expectEqual(Auth.bearer, venice.auth);
+    // the preset at the fake server: Venice adds a system prompt of its own
+    // unless told not to, and harness's instructions are the only ones
+    var p = try e.provider("venice", .openai, .bearer, "VENICE_INFERENCE_KEY_test");
+    p.body = venice.body;
+    var c = try e.clientFor(p, "deepseek-v4-1-flash-1017");
+    defer c.deinit();
+    _ = try c.send(a, "harness's instructions", hi, &.{});
+    const v = jv.parse(a, try e.request(1)).?;
+    try t.expectEqualStrings("/v1/chat/completions", jv.str(jv.get(v, "target")).?);
+    try t.expectEqualStrings("Bearer VENICE_INFERENCE_KEY_test", jv.str(jv.at(v, &.{ "headers", "Authorization" })).?);
+    try t.expectEqualStrings("deepseek-v4-1-flash-1017", jv.str(jv.at(v, &.{ "body", "model" })).?);
+    try t.expectEqual(false, jv.at(v, &.{ "body", "venice_parameters", "include_venice_system_prompt" }).?.bool);
+    try t.expect(jv.at(v, &.{ "body", "messages" }) != null);
+    // another OpenAI-format provider gets nothing of it
+    var o = try e.clientFor(try e.provider("openrouter", .openai, .bearer, "sk-or-test"), "x/y");
+    defer o.deinit();
+    _ = try o.send(a, "harness's instructions", hi, &.{});
+    const w = jv.parse(a, try e.request(2)).?;
+    try t.expect(jv.at(w, &.{ "body", "venice_parameters" }) == null);
 }
 
 test "bearer_and_none_auth_send_the_right_headers" {

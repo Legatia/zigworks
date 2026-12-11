@@ -63,9 +63,10 @@ harness chat                       # or talk to it in this terminal
 ```
 
 `harness init` offers Anthropic, OpenAI, OpenRouter, Ollama on this
-computer and omnigate. Enter takes the one whose key variable is set,
+computer, omnigate and Venice. Enter takes the one whose key variable is set,
 else Anthropic. Without a terminal it asks nothing: `--provider NAME`
-picks one (anthropic, openai, openrouter, local for Ollama, omnigate).
+picks one (anthropic, openai, openrouter, local for Ollama, omnigate,
+venice).
 It then says the next steps itself, and `harness doctor` says what is
 still missing.
 

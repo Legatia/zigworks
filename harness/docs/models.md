@@ -16,8 +16,21 @@ section in `config.ini`.
 | `openrouter` | OpenAI Chat Completions | `https://openrouter.ai/api/v1` | `Authorization: Bearer` | yes (for Anthropic's models) | `openrouter` |
 | `opencode` (OpenCode Zen) | OpenAI Chat Completions | `https://opencode.ai/zen/v1` | `Authorization: Bearer` | no | `opencode` |
 | `openai` | OpenAI Chat Completions | `https://api.openai.com/v1` | `Authorization: Bearer` | no (OpenAI caches by itself) | `openai` |
+| `venice` | OpenAI Chat Completions | `https://api.venice.ai/api/v1` | `Authorization: Bearer` | no | `venice` |
 
-A sixth preset, `gemini` (the Gemini API), is for the desk's voice only for
+Every request to `venice` carries `"venice_parameters":
+{"include_venice_system_prompt": false}`: Venice otherwise adds a system
+prompt of its own beside harness's instructions. `harness init` writes
+Venice's own models (`deepseek-v4-1-flash-1017`, with
+`mistral-small-3-2-24b-instruct` for helpers and memory). Venice calls
+these "private" and says it keeps no prompt or answer from them. Its
+other models (Claude, GPT, Gemini and more) it calls "anonymized": it
+passes the request on without your account, and that provider keeps
+what it keeps. Venice's model list says which is which. Venice's word is
+a promise, not something harness can check, so a model there is no
+`private_model` in harness's sense (one on your own computer).
+
+A seventh preset, `gemini` (the Gemini API), is for the desk's voice only for
 now (Desk, Speech): a model named on it, or on any section with `api =
 gemini`, is refused with the reason.
 
