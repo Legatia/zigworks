@@ -23,6 +23,8 @@ environments (gap 2), the open Windows items and the hosted design notes.
 2. `a_setup_import_stopped_by_a_program_that_holds_a_file_takes_back_what_it_wrote_windows` failed in `main`'s ReleaseSafe run: its thread missed the moment between the import's write of `rules` and the take-back. The thread is gone; a hook that runs only in tests (`before_take_back`) takes hold of `rules` as the take-back starts, so the case is certain. It compiles for Windows (Debug and ReleaseSafe) but has run only in CI: please run it there.
 3. CI: upload `$RUNNER_TEMP/test.log` when a test job fails, so a runner that dies without naming a test can be read.
 
+4. **Venice in the desk app's Set up** (2026-12-11). `venice` is a preset and a choice in `harness init` (`78fc70a`); the desk app doesn't offer it yet, since its smoke check of the Provider list is in `scripts/smoke-other.sh` too. To add it: `.venice` after `.opencode` in `setup.zig`'s `Provider` and `entries` (label "Venice", name "venice", model `deepseek-v4-1-flash-1017`, helper `mistral-small-3-2-24b-instruct`, no address), "Venice: <code>venice.ai/settings/api</code>." in the Provider bubble in `pages.zig`, and "Venice" between opencode and omnigate in both smokes' `expect_probe` and in docs/desk-app.md.
+
 **The owner's:** matters are on by default where only the owner reads; a lesson is in every prompt, so 30 of them are up to about 12 KB per request on top of memory; SECURITY.md's private reporting is still off; pull request 22 is still open on GitHub (closing it was left to the owner).
 
 ## From the Windows session: `main` after pull requests 20-22 on Windows, and `platform/windows-after-22` (2026-12-09)

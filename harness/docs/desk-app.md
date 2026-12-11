@@ -34,8 +34,8 @@ port, and runs its own copy of harness:
   [Start harness];
 - then "Connecting…", and the desk.
 
-**Set up.** Provider (Anthropic, OpenAI, OpenRouter, opencode, Venice,
-omnigate, or Other: an address that speaks OpenAI's or Anthropic's format), Model
+**Set up.** Provider (Anthropic, OpenAI, OpenRouter, opencode, omnigate,
+or Other: an address that speaks OpenAI's or Anthropic's format), Model
 (filled in with the one harness's docs use for that provider; none for
 opencode and Other), Address (omnigate and Other only) and, for Other,
 Format. [Continue] first asks for the key, in a field of the app's own (not

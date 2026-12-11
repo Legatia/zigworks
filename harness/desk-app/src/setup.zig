@@ -4,7 +4,7 @@
 //! `harness secret add NAME --stdin`). The key itself never comes here.
 const std = @import("std");
 
-pub const Provider = enum { anthropic, openai, openrouter, opencode, venice, omnigate, other };
+pub const Provider = enum { anthropic, openai, openrouter, opencode, omnigate, other };
 
 /// The format an address of one's own speaks (`[provider NAME] api`).
 pub const Api = enum { openai, anthropic };
@@ -37,8 +37,6 @@ pub const entries = [_]Entry{
     .{ .id = .openai, .label = "OpenAI", .name = "openai", .model = "gpt-5", .helper = null, .address = false },
     .{ .id = .openrouter, .label = "OpenRouter", .name = "openrouter", .model = "anthropic/claude-sonnet-4", .helper = null, .address = false },
     .{ .id = .opencode, .label = "opencode", .name = "opencode", .model = "", .helper = null, .address = false },
-    // Venice's own "private" models, as harness init's (config.zig's starters)
-    .{ .id = .venice, .label = "Venice", .name = "venice", .model = "deepseek-v4-1-flash-1017", .helper = "mistral-small-3-2-24b-instruct", .address = false },
     // harness init's routes
     .{ .id = .omnigate, .label = "omnigate", .name = "omnigate", .model = "claude-sonnet", .helper = "claude-haiku", .address = true },
     .{ .id = .other, .label = "Other", .name = "", .model = "", .helper = null, .address = true },
@@ -375,7 +373,7 @@ fn expectArgv(want: []const []const u8, got: []const []const u8) !void {
 
 test "provider_table_matches_harness" {
     // the order and labels the screen shows
-    const labels = [_][]const u8{ "Anthropic", "OpenAI", "OpenRouter", "opencode", "Venice", "omnigate", "Other" };
+    const labels = [_][]const u8{ "Anthropic", "OpenAI", "OpenRouter", "opencode", "omnigate", "Other" };
     try t.expectEqual(labels.len, entries.len);
     for (labels, entries, 0..) |l, e, i| {
         try t.expectEqualStrings(l, e.label);
@@ -386,7 +384,6 @@ test "provider_table_matches_harness" {
     try t.expectEqualStrings("openai", entry(.openai).name);
     try t.expectEqualStrings("openrouter", entry(.openrouter).name);
     try t.expectEqualStrings("opencode", entry(.opencode).name);
-    try t.expectEqualStrings("venice", entry(.venice).name);
     try t.expectEqualStrings("omnigate", entry(.omnigate).name);
     try t.expectEqualStrings("", entry(.other).name);
     // the usual models, as harness's own code and README use them
@@ -396,8 +393,6 @@ test "provider_table_matches_harness" {
     try t.expectEqualStrings("claude-haiku-4-5", entry(.anthropic).helper.?);
     try t.expectEqualStrings("gpt-5", entry(.openai).model);
     try t.expectEqualStrings("anthropic/claude-sonnet-4", entry(.openrouter).model);
-    try t.expectEqualStrings("deepseek-v4-1-flash-1017", entry(.venice).model);
-    try t.expectEqualStrings("mistral-small-3-2-24b-instruct", entry(.venice).helper.?);
     // none named for these: the owner types it
     try t.expectEqualStrings("", entry(.opencode).model);
     try t.expectEqualStrings("", entry(.other).model);
