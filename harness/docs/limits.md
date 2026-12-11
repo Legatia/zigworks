@@ -53,6 +53,9 @@
   does not read the agent's answers for promises it did not record, does
   not check that a promise marked kept was kept, and does not run the
   agent when one falls due.
+- **A review is the model's report.** `/order` gives the agent rules and
+  harness's counts; harness does not check that the report covers
+  everything open, or that what it says it closed was right to close.
 - **Acting unasked is the model's judgement.** Harness tells the agent
   to go by actions and facts and never by a guess at what you think,
   and to keep unasked steps small. It does not check any of that; what

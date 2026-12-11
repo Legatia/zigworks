@@ -219,6 +219,17 @@ pub const Store = struct {
         return .{ .said = .{ .id = o.id, .times = 1 } };
     }
 
+    /// How many objections the owner has not decided.
+    pub fn undecided(s: *Store) usize {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        var n: usize = 0;
+        for (s.list.items) |o| {
+            if (o.outcome == .open) n += 1;
+        }
+        return n;
+    }
+
     /// What the owner decided on objection `id`; false: no such one.
     pub fn settle(s: *Store, id: u32, outcome: Outcome) !bool {
         s.mutex.lockUncancelable(s.io);

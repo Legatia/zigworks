@@ -132,6 +132,12 @@ a folder with real use in it.
   or dropped. You are told of a move or a drop with its reason, and once
   when a promise passes its time. `/promises` lists them, `/promise drop
   ID` releases it from one, `[chat] promises = off` switches it off.
+- Putting things in order (experimental): `/order` has the agent go
+  over what is open on record (its promises, your goals, the
+  conversation's matters, the inbox) and report in a few lines: what it
+  closed itself, what is for you to decide, what is in order.
+  `[chat] order_days = N` makes it regular, every N days by day; off
+  unless you set it.
 - Acting without being asked (experimental): in your own conversations
   the agent may take the next step unasked when it follows from what was
   done or is on record, never from a guess at what you think. Small and
