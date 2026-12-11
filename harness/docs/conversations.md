@@ -278,6 +278,40 @@ for your answer in the inbox.
   turn of the model like any message of yours. No real model has done
   one yet.
 
+## How the agent writes to you (experimental)
+
+Beside its definition and its persona, the agent is told what a reply to
+you is, with the reason: you read it in a chat between other things and
+can ask for more at once.
+
+- **What it is told.** A reply as long as the question needs; the result
+  first, then what needs your attention, then stop. Plain sentences; a
+  list only for separate items or when you ask; bold for the one thing
+  that must not be missed. What happened in your terms, not tool names
+  or raw data. A question only when the answer changes what it does
+  next, one at a time; an offer of a further step only when a decision
+  hangs on it. To agree when it has checked, to keep its view when you
+  push back with no new reason, and to say so plainly when you are
+  right. No praise of your question, no announced willingness, no
+  apology in place of the thing done.
+- **A line with each message.** One sentence of this goes with every
+  message of yours, because a way of writing drifts back over a long
+  conversation.
+- **Counted.** Harness counts the shape of each reply in your own
+  conversations: words, whether it opens with praise or an
+  acknowledgement, ends on an offer or a question, and carries a list,
+  bold, a heading, an emoji or an exclamation mark. `/record` shows the
+  totals; the log has the numbers per reply. Numbers only: nothing of a
+  reply's text is kept in `state/replies.json`, and nothing of a private
+  conversation is counted.
+- **Off.** `[chat] voice = off`: only the definition's and the persona's
+  words. `[chat] reply_counts = off`: no count.
+- **Limits.** How the agent then writes is the model's doing: harness
+  changes no reply. The count goes by pattern, and its openers and
+  offers are English phrases, so it undercounts in other languages. It
+  is there to see whether a change helped, not to judge a reply. No real
+  model has run under these instructions yet.
+
 ## What the agent has earned, and how sure it is (experimental)
 
 Two things that let you trust the agent as far as it has shown it can

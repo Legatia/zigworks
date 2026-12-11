@@ -133,6 +133,13 @@ pub const Config = struct {
         /// The agent is told to mark what it did not check: checked now,
         /// on record, or its belief. Off: no such instructions.
         confidence: bool = true,
+        /// The agent is told how to write to the owner: the result first,
+        /// plain sentences, no longer than the question needs, no agreeing
+        /// to please. Off: only the definition's and the persona's words.
+        voice: bool = true,
+        /// Harness counts the shape of the agent's replies (length, how
+        /// they open and end, formatting): numbers only (/record).
+        reply_counts: bool = true,
     };
     pub const Limits = struct {
         steps_per_turn: u32 = 100,
@@ -2074,6 +2081,8 @@ pub const defaults_ini =
     \\objections = off                    ; on: the agent talks back: it says so, once, before doing what it thinks is a mistake (/objections)
     \\promises = on                       ; what the agent says it will do later is kept until it is done, moved or dropped (/promises); you are told when one passes its time
     \\earned = on                         ; harness counts your answers to the agent's questions; a call you allowed often and never refused is said so in its next question (/record). It adds no rule itself
+    \\voice = on                          ; the agent is told how to write to you: the result first, plain sentences, as long as the question needs, no agreeing to please
+    \\reply_counts = on                   ; harness counts the shape of the agent's replies (length, openings, endings, formatting), numbers only (/record)
     \\confidence = on                     ; the agent is told to mark what it did not check (checked now, on record, or its belief)
     \\order_days = 0                      ; N: every N days the agent puts things in order in main and reports (/order does it now); 0: only when you ask
     \\initiative = on                     ; the agent may take the next step unasked when it follows from what was done or is on record (the gate decides as ever); off: only what it is asked
@@ -2430,6 +2439,11 @@ test "matters_are_on_unless_switched_off" {
     try t.expect(!(try parse(a, "[chat]\nearned = off\n")).chat.earned);
     try t.expect((try parse(a, "")).chat.confidence and (try parse(a, defaults_ini)).chat.confidence);
     try t.expect(!(try parse(a, "[chat]\nconfidence = off\n")).chat.confidence);
+    // how it writes, and the count of how it did: on unless switched off
+    try t.expect((try parse(a, "")).chat.voice and (try parse(a, defaults_ini)).chat.voice);
+    try t.expect(!(try parse(a, "[chat]\nvoice = off\n")).chat.voice);
+    try t.expect((try parse(a, "")).chat.reply_counts and (try parse(a, defaults_ini)).chat.reply_counts);
+    try t.expect(!(try parse(a, "[chat]\nreply_counts = off\n")).chat.reply_counts);
     // the regular review is for those who set it
     try t.expectEqual(0, (try parse(a, "")).chat.order_days);
     try t.expectEqual(0, (try parse(a, defaults_ini)).chat.order_days);

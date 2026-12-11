@@ -138,6 +138,12 @@ a folder with real use in it.
   closed itself, what is for you to decide, what is in order.
   `[chat] order_days = N` makes it regular, every N days by day; off
   unless you set it.
+- How the agent writes to you (experimental): it is told what a reply
+  is (the result first, plain sentences, as long as the question needs,
+  a question or an offer only when something hangs on it, no agreeing to
+  please), and reminded in a line with each message. Harness counts the
+  shape of its replies in numbers (`/record`). `[chat] voice` and
+  `[chat] reply_counts` switch them off.
 - What the agent has earned (experimental): harness counts your answers
   to its questions for approval. A call allowed 5 times on 3 days and
   not refused since is said so in its next question; Always stays yours

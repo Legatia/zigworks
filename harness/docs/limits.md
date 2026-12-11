@@ -53,6 +53,10 @@
   does not read the agent's answers for promises it did not record, does
   not check that a promise marked kept was kept, and does not run the
   agent when one falls due.
+- **How the agent writes is asked for, not enforced.** Harness tells
+  it how to write to you and counts the shape of what it wrote; it
+  rewrites nothing. The count goes by pattern (English openers and
+  offers) and says nothing of whether a reply was right.
 - **Earned is a count, not a judgement.** Harness says a call is earned
   from your answers alone (5 yeses on 3 days, no refusal since). It does
   not know whether the calls turned out well, and it adds no rule: the

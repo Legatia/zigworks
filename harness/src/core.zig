@@ -59,6 +59,7 @@ const goals_mod = @import("goals.zig");
 const objections = @import("objections.zig");
 const promises = @import("promises.zig");
 const earned_mod = @import("earned.zig");
+const shape_mod = @import("shape.zig");
 const order_mod = @import("order.zig");
 const tstate = @import("tstate.zig");
 const sources = @import("sources.zig");
@@ -198,6 +199,8 @@ pub const Paths = struct {
     order: []const u8,
     /// How the owner answered the agent's questions, `state/earned.jsonl`.
     earned: []const u8,
+    /// The shape of the agent's replies, counted, `state/replies.json`.
+    replies: []const u8,
 
     pub fn init(a: std.mem.Allocator, home: []const u8) !Paths {
         const j = struct {
@@ -262,6 +265,7 @@ pub const Paths = struct {
             .promises = try j(a, &.{ state, "promises.jsonl" }),
             .order = try j(a, &.{ state, "order" }),
             .earned = try j(a, &.{ state, "earned.jsonl" }),
+            .replies = try j(a, &.{ state, "replies.json" }),
         };
     }
 };
@@ -1021,6 +1025,7 @@ pub const Core = struct {
     /// What the agent promised the owner, open and closed (promises.zig).
     proms: promises.Store,
     earned: earned_mod.Store,
+    shapes: shape_mod.Store,
     /// No memory: what the owner's runs get where others read (`runIn`).
     no_mem: memory.Store,
     lock: Io.Mutex = .init,
@@ -1529,6 +1534,7 @@ pub const Core = struct {
         errdefer c.proms.deinit();
         c.earned = try earned_mod.Store.load(gpa, io, c.paths.earned);
         errdefer c.earned.deinit();
+        c.shapes = shape_mod.Store.load(gpa, io, c.paths.replies);
         // memory items of before, in the new form: where the old files are
         // and which were pinned (their text kept out of the log)
         const mem_line = c.mem.movedNote(sa) catch "";
@@ -7968,6 +7974,7 @@ pub const Core = struct {
             run.principles = c.principlesPrompt(arena.allocator());
             run.initiative = c.cfg.chat.initiative;
             run.confidence = c.cfg.chat.confidence;
+            run.voice = c.cfg.chat.voice;
             if (c.cfg.chat.promises) {
                 run.promised = true;
                 run.proms = &c.proms;
@@ -8102,7 +8109,17 @@ pub const Core = struct {
             c.sayIn(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{@errorName(e)}) catch "The answer was not posted.");
             return;
         };
-        if (got.refused) |why| c.sayIn(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{why}) catch "The answer was not posted.");
+        if (got.refused) |why| {
+            c.sayIn(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{why}) catch "The answer was not posted.");
+            return;
+        }
+        // the shape of what it wrote to the owner, counted: numbers only,
+        // and nothing of a private conversation
+        if (c.cfg.chat.reply_counts and !run.helper and !run.scheduled and !run.isPrivate() and c.ownConversation(conv)) {
+            const sh = shape_mod.measure(text);
+            c.shapes.add(sh, c.localDay(c.now())) catch {};
+            run.log.write(.chat, false, .{ .event = "reply shape", .conversation = conv, .words = sh.words, .opener = sh.opener, .ends_offer = sh.ends_offer, .ends_question = sh.ends_question, .list = sh.list, .bold = sh.bold, .heading = sh.heading, .emoji = sh.emoji, .exclaim = sh.exclaim }) catch {};
+        }
     }
 
     /// A run's way to post (its `agent.Outbox`): the conversations, and the
@@ -8789,6 +8806,7 @@ pub const Core = struct {
             const o = c.objs.judged();
             try out.print(a, "Objections: {d} you judged right, {d} wrong, {d} not judged. (/objections)\n", .{ o.right, o.wrong, o.unjudged });
         }
+        if (c.cfg.chat.reply_counts) try out.appendSlice(a, try shape_mod.line(a, c.shapes.now()));
         if (c.cfg.chat.earned) {
             const n = c.earned.totalsNow();
             if (n.since == 0) {
@@ -23376,6 +23394,7 @@ test {
     _ = @import("promises.zig");
     _ = @import("order.zig");
     _ = @import("earned.zig");
+    _ = @import("shape.zig");
     _ = @import("aloud.zig");
     _ = @import("here.zig");
     _ = @import("voiceagent.zig");
@@ -51283,7 +51302,7 @@ test "a_call_allowed_often_is_said_to_be_earned_in_its_question_and_harness_adds
     try f.init("", "", "");
     defer f.deinit();
     const a = f.e.arena.allocator();
-    try expectHas(try f.core.command(a, "/record"), "Promises: none on record.\nQuestions for your approval: none answered yet.\nA call is said to be earned in its question after 5 yeses on 3 days with no refusal since. Harness adds no rule by itself: Always is yours to press.");
+    try expectHas(try f.core.command(a, "/record"), "Promises: none on record.\nIts replies: none counted yet.\nQuestions for your approval: none answered yet.\nA call is said to be earned in its question after 5 yeses on 3 days with no refusal since. Harness adds no rule by itself: Always is yours to press.");
     // four yeses on the two days before
     const ls = "allow shell@host ls *";
     const today = @divFloor(util.nowSeconds(t.io), 86400);
@@ -51338,4 +51357,48 @@ test "a_call_allowed_often_is_said_to_be_earned_in_its_question_and_harness_adds
     try t.expectEqual(11, f.core.earned.totalsNow().allowed);
     try expectHas(try f.core.command(a, "/record"), "Your answers to its questions: not counted ([chat] earned = off).");
     try t.expect(std.mem.indexOf(u8, Core.help_text, "/record: ") != null);
+}
+
+test "the_agent_is_told_how_to_write_reminded_with_each_message_and_its_replies_are_counted_in_numbers" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try f.core.startWorker();
+    try f.e.script(1, model.textReply("Great question! Here is the list:\\n- the refund\\n- the hotel\\nWould you like me to check the dates?"));
+    try f.core.handleText("what is open?");
+    try f.rec.waitFor("Would you like me to check the dates?");
+    try f.e.script(2, model.textReply("The refund arrived on Monday."));
+    try f.core.handleText("and the refund?");
+    try f.rec.waitFor("The refund arrived on Monday.");
+    waitIdle(f.core);
+    // how to write: once in the instructions, and a line with each message
+    for ([_]u32{ 1, 2 }) |n| {
+        const req = try f.e.request(n);
+        try t.expectEqual(1, std.mem.count(u8, req, "How you write to the owner. They read your reply in a chat, between other things"));
+        try expectHas(req, "Ask only when the answer changes what you do next, one question at a time, and offer a further step only when a decision hangs on it.");
+        try expectHas(req, "Agree when you have checked and it is so.");
+        try expectHas(req, "the outcome, not the names of your tools or the data they returned");
+    }
+    try t.expectEqual(1, std.mem.count(u8, try f.e.request(1), "Your reply: the result first, in plain sentences, as long as the question needs; then stop."));
+    try t.expectEqual(2, std.mem.count(u8, try f.e.request(2), "Your reply: the result first, in plain sentences, as long as the question needs; then stop."));
+    // what it wrote, counted: numbers in the log and the file, no text
+    try expectHas(try f.core.command(a, "/record"), ": 2, 13 words on average. Opening with praise or an acknowledgement: 1. Ending on an offer: 1; on a question: 1. With a list: 1; bold: 0; a heading: 0; an emoji: 0; an exclamation mark: 1. (Counted by pattern; openers and offers in English only.)\n");
+    const lt = try logText(&f);
+    try expectHas(lt, "\"event\":\"reply shape\",\"conversation\":\"main\",\"words\":20,\"opener\":true,\"ends_offer\":true,\"ends_question\":true,\"list\":true,\"bold\":false");
+    try expectHas(lt, "\"event\":\"reply shape\",\"conversation\":\"main\",\"words\":5,\"opener\":false,\"ends_offer\":false");
+    try t.expect(std.mem.indexOf(u8, fileText(&f, f.core.paths.replies), "refund") == null);
+    // switched off: no such instructions, no line, no count
+    f.core.cfg.chat.voice = false;
+    f.core.cfg.chat.reply_counts = false;
+    try f.core.handleText("/new");
+    try f.e.script(3, model.textReply("Certainly! Done."));
+    try f.core.handleText("do it");
+    try f.rec.waitFor("Certainly! Done.");
+    waitIdle(f.core);
+    const off = try f.e.request(3);
+    try t.expect(std.mem.indexOf(u8, off, "How you write to the owner.") == null);
+    try t.expect(std.mem.indexOf(u8, off, "Your reply: the result first") == null);
+    try t.expectEqual(2, f.core.shapes.now().replies);
+    try t.expect(std.mem.indexOf(u8, try f.core.command(a, "/record"), "Its replies") == null);
 }
