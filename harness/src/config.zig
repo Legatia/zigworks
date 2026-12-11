@@ -123,6 +123,9 @@ pub const Config = struct {
         /// it until it is kept, moved or dropped, and said to the owner
         /// when it passes its time. Off: no such record.
         promises: bool = true,
+        /// The regular review of what is open (/order does one now):
+        /// every so many days, in `main`, by day. 0: only when asked.
+        order_days: u32 = 0,
     };
     pub const Limits = struct {
         steps_per_turn: u32 = 100,
@@ -2063,6 +2066,7 @@ pub const defaults_ini =
     \\matters = on                        ; one conversation for every subject, kept apart by the agent (/matters); off: one line of turns
     \\objections = off                    ; on: the agent talks back: it says so, once, before doing what it thinks is a mistake (/objections)
     \\promises = on                       ; what the agent says it will do later is kept until it is done, moved or dropped (/promises); you are told when one passes its time
+    \\order_days = 0                      ; N: every N days the agent puts things in order in main and reports (/order does it now); 0: only when you ask
     \\initiative = on                     ; the agent may take the next step unasked when it follows from what was done or is on record (the gate decides as ever); off: only what it is asked
     \\
     \\[limits]
@@ -2412,6 +2416,10 @@ test "matters_are_on_unless_switched_off" {
     try t.expect((try parse(a, "")).chat.promises);
     try t.expect((try parse(a, defaults_ini)).chat.promises);
     try t.expect(!(try parse(a, "[chat]\npromises = off\n")).chat.promises);
+    // the regular review is for those who set it
+    try t.expectEqual(0, (try parse(a, "")).chat.order_days);
+    try t.expectEqual(0, (try parse(a, defaults_ini)).chat.order_days);
+    try t.expectEqual(7, (try parse(a, "[chat]\norder_days = 7\n")).chat.order_days);
 }
 
 test "utc_offset_auto_is_the_computers_zone" {

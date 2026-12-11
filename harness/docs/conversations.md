@@ -247,6 +247,37 @@ next step.
   model's doing: harness can't hear a promise it was not given. No real
   model has made one yet.
 
+## Putting things in order (experimental)
+
+`/order` has the agent go over what is open on record and report: its
+promises, your goals, the matters of the conversation, and what waits
+for your answer in the inbox.
+
+- **The report.** At most twelve lines, in up to three parts: what it
+  closed or put right itself in that turn, what is for you to decide
+  (with what it would do and the fact it rests on), and what is open and
+  in order. If nothing is open it says so in a line.
+- **What it may do itself.** Only what is small, can be undone and
+  within what it may do anyway: keep, move or drop a promise of its own
+  with a reason, note where a goal stands, file a turn where it belongs.
+  It is told to start no new work and make no new promise in a review,
+  and to go by what is on record, never by a guess at what you think.
+  The gate is the same as for any turn.
+- **Regular, if you set it.** `harness config set chat.order_days 7`:
+  every 7 days a review runs in `main`, between 9:00 and 20:00 your
+  time. The days count from the last review, yours with `/order`
+  included; switched on with none on record, from then. `0` (the
+  default): only when you ask.
+- **`/order status`** says when things were last put in order and
+  whether a regular review is set. The time is kept in `state/order`.
+- **Where.** `/order` works in conversations only you read.
+- **Limits.** Harness gives the agent the review's rules and its own
+  counts (open promises and those past their time, inbox items waiting
+  and the oldest's age, undecided objections). What the report says, and
+  whether it is complete, is the model's doing. A regular review is a
+  turn of the model like any message of yours. No real model has done
+  one yet.
+
 ## Acting without being asked (experimental)
 
 Where you talk with the agent yourself, it may take a step nobody asked

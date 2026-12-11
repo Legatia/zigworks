@@ -181,6 +181,20 @@ pub const Store = struct {
         return n;
     }
 
+    /// How many are open, and how many of those are past their time.
+    pub fn counts(s: *Store, now_s: i64) struct { open: usize, past: usize } {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        var open: usize = 0;
+        var past: usize = 0;
+        for (s.list.items) |p| {
+            if (p.status != .open) continue;
+            open += 1;
+            if (p.due <= now_s) past += 1;
+        }
+        return .{ .open = open, .past = past };
+    }
+
     /// One text of a promise as it is kept: stored values masked, one
     /// line, at most `max_text`.
     fn cleaned(a: std.mem.Allocator, secrets: []const scrub.Secret, raw: []const u8) ![]const u8 {

@@ -58,6 +58,7 @@ const standing_mod = @import("standing.zig");
 const goals_mod = @import("goals.zig");
 const objections = @import("objections.zig");
 const promises = @import("promises.zig");
+const order_mod = @import("order.zig");
 const tstate = @import("tstate.zig");
 const sources = @import("sources.zig");
 const workflows = @import("workflows.zig");
@@ -192,6 +193,8 @@ pub const Paths = struct {
     objections: []const u8,
     /// What the agent said it would do later, `state/promises.jsonl`.
     promises: []const u8,
+    /// When things were last put in order, `state/order` (order.zig).
+    order: []const u8,
 
     pub fn init(a: std.mem.Allocator, home: []const u8) !Paths {
         const j = struct {
@@ -254,6 +257,7 @@ pub const Paths = struct {
             .principles = try j(a, &.{ home, "principles.md" }),
             .objections = try j(a, &.{ state, "objections.jsonl" }),
             .promises = try j(a, &.{ state, "promises.jsonl" }),
+            .order = try j(a, &.{ state, "order" }),
         };
     }
 };
@@ -8760,6 +8764,83 @@ pub const Core = struct {
         }
     }
 
+    /// What harness counts for a review now.
+    fn orderFacts(c: *Core, now_s: i64, regular: bool) order_mod.Facts {
+        var f: order_mod.Facts = .{ .regular = regular, .days = c.cfg.chat.order_days };
+        if (c.cfg.chat.promises) {
+            const n = c.proms.counts(now_s);
+            f.promises_open = n.open;
+            f.promises_past = n.past;
+        }
+        if (c.cfg.chat.objections) f.objections_open = c.objs.undecided();
+        c.inbox.mutex.lockUncancelable(c.io);
+        defer c.inbox.mutex.unlock(c.io);
+        var oldest: i64 = now_s;
+        for (c.inbox.items.items) |it| {
+            if (it.status != .open) continue;
+            f.inbox_open += 1;
+            oldest = @min(oldest, it.created);
+        }
+        f.inbox_oldest_days = @divFloor(now_s - oldest, 86400);
+        return f;
+    }
+
+    /// When things were last put in order (null: never, or not on record).
+    fn orderLast(c: *Core, a: std.mem.Allocator) ?i64 {
+        return order_mod.readLast(Io.Dir.cwd().readFileAlloc(c.io, c.paths.order, a, .limited(64)) catch return null);
+    }
+
+    fn orderMark(c: *Core, now_s: i64) !void {
+        var buf: [24]u8 = undefined;
+        try util.writeReplace(c.io, c.paths.order, try std.fmt.bufPrint(&buf, "{d}\n", .{now_s}));
+    }
+
+    /// A review's turn in `conv`: the agent goes over what is open on
+    /// record and reports. Written down first, so a turn that fails is
+    /// not started again at every tick.
+    fn orderStart(c: *Core, a: std.mem.Allocator, conv: []const u8, now_s: i64, regular: bool) !void {
+        try c.orderMark(now_s);
+        try c.log.write(.chat, false, .{ .event = "order review", .conversation = conv, .by = if (regular) "harness" else "owner" });
+        try c.queueMessage(conv, if (regular) order_mod.regular_ask else order_mod.ask, try order_mod.note(a, c.orderFacts(now_s, regular)));
+    }
+
+    /// `/order`: a review now, here. `/order status`: when the last was,
+    /// and whether a regular one is set.
+    fn orderCommand(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8) ![]const u8 {
+        const now_s = c.now();
+        if (std.mem.eql(u8, rest, "status")) {
+            var out: std.ArrayList(u8) = .empty;
+            if (c.orderLast(a)) |last| {
+                var tb: [20]u8 = undefined;
+                try out.print(a, "Things were last put in order on {s}.", .{util.isoTime(&tb, last + @as(i64, c.cfg.chat.utc_offset) * 60)[0..10]});
+            } else try out.appendSlice(a, "Things have not been put in order yet.");
+            if (c.cfg.chat.order_days > 0)
+                try out.print(a, " The regular review is every {d} day{s}, in main, between {d}:00 and {d}:00.", .{ c.cfg.chat.order_days, if (c.cfg.chat.order_days == 1) "" else "s", order_mod.from_hour, order_mod.to_hour })
+            else
+                try out.appendSlice(a, " No regular review is set: /order does one now; harness config set chat.order_days 7 sets one every 7 days.");
+            return out.items;
+        }
+        if (rest.len > 0) return "Use /order: the agent goes over what is open and reports. /order status says when it last did.";
+        if (!c.ownConversation(conv)) return "Use /order in a conversation only you read: what is open is yours.";
+        try c.orderStart(a, conv, now_s, false);
+        return "";
+    }
+
+    /// The regular review in `main`, when it is due (`[chat] order_days`).
+    fn orderDue(c: *Core, now_s: i64) void {
+        if (c.cfg.chat.order_days == 0) return;
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        switch (order_mod.due(c.orderLast(a), c.cfg.chat.order_days, now_s, c.cfg.chat.utc_offset)) {
+            .no => {},
+            .start => c.orderMark(now_s) catch {},
+            .yes => c.orderStart(a, "main", now_s, true) catch |e| {
+                c.log.write(.chat, false, .{ .event = "order review not started", .why = @errorName(e) }) catch {};
+            },
+        }
+    }
+
     /// Says each promise of the agent's that passed its time to the owner,
     /// once, where it was made (main when that can't be reached).
     fn promisesDue(c: *Core, now_s: i64) void {
@@ -9087,6 +9168,8 @@ pub const Core = struct {
         Goals.due(c, now_s);
         // the agent's promises that passed their time: said once each
         c.promisesDue(now_s);
+        // the regular review of what is open, where the owner set one
+        c.orderDue(now_s);
         // a trigger's queued events: its action, in a background slot
         for (c.trig_list) |tr| if (tr.isEvent()) c.triggerIfReady(tr, now_s);
         // workflow instances due: their steps, in background slots
@@ -17183,6 +17266,7 @@ pub const Core = struct {
         \\/setup topics: House, Travel, Errands, Mail and diary and Work, each a topic of this chat
         \\/overview: a line per topic, with links (in main)
         \\/matters: the subjects this conversation carries, and the one in front
+        \\/order: the agent goes over what is open (its promises, your goals, this conversation's matters, the inbox) and reports; /order status: when it last did
         \\/promises: what the agent said it would do later, and what became of each; /promise drop ID releases it from one
         \\/principles: what you stand for, which the agent decides by; /principle TEXT adds one, /principle rm N takes one off
         \\/objections: what the agent objected to and what you decided, where talking back is on ([chat] objections); /objection ID right or wrong: your verdict
@@ -17247,6 +17331,7 @@ pub const Core = struct {
         if (eql(u8, cmd, "/card")) return Topics.cardCommand(c, a, conv);
         if (eql(u8, cmd, "/overview")) return Topics.overview(c, a, conv);
         if (eql(u8, cmd, "/matters")) return c.mattersText(a, conv);
+        if (eql(u8, cmd, "/order")) return c.orderCommand(a, conv, rest);
         if (eql(u8, cmd, "/promises")) return c.proms.listing(a, c.now(), c.cfg.chat.utc_offset);
         if (eql(u8, cmd, "/promise")) return c.promiseCommand(a, rest);
         if (eql(u8, cmd, "/principles")) return c.principleCommand(a, "");
@@ -23248,6 +23333,7 @@ test {
     _ = @import("speech.zig");
     _ = @import("objections.zig");
     _ = @import("promises.zig");
+    _ = @import("order.zig");
     _ = @import("aloud.zig");
     _ = @import("here.zig");
     _ = @import("voiceagent.zig");
@@ -51090,4 +51176,60 @@ test "the_agents_promise_is_listed_said_once_when_it_passes_its_time_and_the_own
     f.core.chatTurn("hello");
     try t.expect(std.mem.indexOf(u8, try f.e.request(3), "Your promises. When you tell the owner") == null);
     try t.expect(std.mem.indexOf(u8, Core.help_text, "/promises: ") != null);
+}
+
+test "order_is_a_review_on_the_owners_word_and_the_regular_one_runs_only_where_set_and_by_day" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try expectHas(try f.core.command(a, "/order status"), "Things have not been put in order yet. No regular review is set: /order does one now");
+    try expectHas(try f.core.command(a, "/order now please"), "Use /order: the agent goes over what is open and reports.");
+    // on the owner's word: a turn with the review's rules and harness's counts
+    try f.e.script(1, model.textReply("Nothing is open."));
+    try f.core.startWorker();
+    try f.core.handleText("/order");
+    try f.rec.waitFor("Nothing is open.");
+    const r1 = try f.e.request(1);
+    try expectHas(r1, "Put things in order.");
+    try expectHas(r1, "Putting things in order. The owner asked for it.");
+    try expectHas(r1, "never by a guess at what the owner thinks. Start no new work and make no new promise in this turn.");
+    try expectHas(r1, "Harness counts: no open promises of yours; nothing waits for the owner's answer.");
+    try expectHas(try f.core.command(a, "/order status"), "Things were last put in order on 20");
+    const reviews = struct {
+        fn n(fx: *Fix) !usize {
+            return std.mem.count(u8, try logText(fx), "\"event\":\"order review\"");
+        }
+    }.n;
+    try t.expectEqual(1, try reviews(&f));
+    // no regular review unless the owner set one
+    const day = @divFloor(util.nowSeconds(t.io), 86400) + 9;
+    const noon = day * 86400 + 12 * 3600;
+    tickAt(&f, noon);
+    try t.expectEqual(1, try reviews(&f));
+    // set to every 7 days: not at night, then once by day
+    f.core.cfg.chat.order_days = 7;
+    try expectHas(try f.core.command(a, "/order status"), "The regular review is every 7 days, in main, between 9:00 and 20:00.");
+    _ = try f.core.proms.make("main", "check whether the airline refund arrived", "", .{ .at = noon - 3600, .day_only = false }, util.nowSeconds(t.io), &.{});
+    tickAt(&f, day * 86400 + 2 * 3600);
+    try t.expectEqual(1, try reviews(&f));
+    try f.e.script(2, model.textReply("For you to decide: the refund check is past its time."));
+    tickAt(&f, noon);
+    try f.rec.waitFor("For you to decide: the refund check is past its time.");
+    const r2 = try f.e.request(2);
+    try expectHas(r2, "Put things in order (the regular review).");
+    try expectHas(r2, "This is the regular review the owner set, every 7 days; they did not just ask for it.");
+    try expectHas(r2, "Harness counts: 1 open promise of yours, 1 past its time; nothing waits for the owner's answer.");
+    try t.expectEqual(2, try reviews(&f));
+    try expectHas(try logText(&f), "\"event\":\"order review\",\"conversation\":\"main\",\"by\":\"harness\"");
+    // the next one is seven days on
+    tickAt(&f, noon + 3600);
+    tickAt(&f, noon + 6 * 86400);
+    try t.expectEqual(2, try reviews(&f));
+    // switched on with nothing on record: the days count from then
+    try Io.Dir.cwd().deleteFile(t.io, f.core.paths.order);
+    tickAt(&f, noon + 7 * 86400);
+    try t.expectEqual(2, try reviews(&f));
+    try t.expect(order_mod.readLast(try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.order, a, .unlimited)).? == noon + 7 * 86400);
+    try t.expect(std.mem.indexOf(u8, Core.help_text, "/order: ") != null);
 }
