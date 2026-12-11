@@ -294,9 +294,12 @@ can ask for more at once.
   push back with no new reason, and to say so plainly when you are
   right. No praise of your question, no announced willingness, no
   apology in place of the thing done.
-- **A line with each message.** One sentence of this goes with every
+- **A line with each message.** A sentence of this goes with every
   message of yours, because a way of writing drifts back over a long
-  conversation.
+  conversation. It carries what you set in `persona.md` (`length:
+  short`, `lists: never`): in a run with a real model, said once in the
+  instructions alone, `lists: never` was not kept; said with each
+  message, it was.
 - **Counted.** Harness counts the shape of each reply in your own
   conversations: words, whether it opens with praise or an
   acknowledgement, ends on an offer or a question, and carries a list,
@@ -327,8 +330,10 @@ can ask for more at once.
   short list harness changes no reply. The tidying is English only, and
   a sign-off worded another way passes. The count goes by pattern, and its openers and
   offers are English phrases, so it undercounts in other languages. It
-  is there to see whether a change helped, not to judge a reply. No real
-  model has run under these instructions yet.
+  is there to see whether a change helped, not to judge a reply. One short
+  run with a real model (Claude Haiku 5.5, about twenty messages) is all
+  the evidence there is: it kept to sentences, ended without offers and
+  held its answer when told, wrongly, that it was mistaken.
 
 ## What the agent has earned, and how sure it is (experimental)
 

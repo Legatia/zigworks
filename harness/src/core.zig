@@ -7976,6 +7976,7 @@ pub const Core = struct {
             run.initiative = c.cfg.chat.initiative;
             run.confidence = c.cfg.chat.confidence;
             run.voice = c.cfg.chat.voice;
+            run.voice_set = c.personaReminder();
             if (c.cfg.chat.promises) {
                 run.promised = true;
                 run.proms = &c.proms;
@@ -8681,6 +8682,14 @@ pub const Core = struct {
         c.persona_owner = owner;
         c.persona_others = others;
         if (loaded.note.len > 0) c.log.write(.config, false, .{ .event = "persona fell back", .why = loaded.note }) catch {};
+    }
+
+    /// What the owner set of how they like replies, for the line that
+    /// goes with each message (a constant text).
+    fn personaReminder(c: *Core) []const u8 {
+        c.persona_mutex.lockUncancelable(c.io);
+        defer c.persona_mutex.unlock(c.io);
+        return persona_mod.reminder(c.persona.p);
     }
 
     fn freePersona(c: *Core) void {
@@ -51390,8 +51399,8 @@ test "the_agent_is_told_how_to_write_reminded_with_each_message_and_its_replies_
         try expectHas(req, "Agree when you have checked and it is so.");
         try expectHas(req, "the outcome, not the names of your tools or the data they returned");
     }
-    try t.expectEqual(1, std.mem.count(u8, try f.e.request(1), "Your reply: the result first, in plain sentences, as long as the question needs; then stop."));
-    try t.expectEqual(2, std.mem.count(u8, try f.e.request(2), "Your reply: the result first, in plain sentences, as long as the question needs; then stop."));
+    try t.expectEqual(1, std.mem.count(u8, try f.e.request(1), "Your reply: the result first, in plain sentences, as long as the question needs. End on the result: no offer of more unless a decision hangs on it."));
+    try t.expectEqual(2, std.mem.count(u8, try f.e.request(2), "Your reply: the result first, in plain sentences, as long as the question needs. End on the result: no offer of more unless a decision hangs on it."));
     // what it wrote, counted: numbers in the log and the file, no text
     try expectHas(try f.core.command(a, "/record"), ": 2, 13 words on average. Opening with praise or an acknowledgement: 1. Ending on an offer: 1; on a question: 1. With a list: 1; bold: 0; a heading: 0; an emoji: 0; an exclamation mark: 1. Tidied by harness before posting: 1. (Counted as the model wrote them, by pattern; openers and offers in English only.)\n");
     const lt = try logText(&f);

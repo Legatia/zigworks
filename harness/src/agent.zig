@@ -1259,6 +1259,8 @@ pub const Run = struct {
     /// The agent is told how to write to the owner (`voice_guide`), and
     /// reminded in a line with each message.
     voice: bool = false,
+    /// What the owner set of how they like replies, for that line.
+    voice_set: []const u8 = "",
     /// Where the owner talks with it themselves (`[chat] initiative`):
     /// it is told when it may take a step nobody asked for.
     initiative: bool = false,
@@ -3416,12 +3418,12 @@ const delegated_gate_line =
 /// How it writes to the owner: said as what a reply is, with the reason,
 /// in the register wanted of it.
 pub const voice_guide =
-    \\How you write to the owner. They read your reply in a chat, between other things, and can ask for more at once. So a reply is as long as the question needs and no longer: a short question gets a sentence or two. Begin with the result or the answer itself, then what needs their attention, then stop; the result is the last thing they read. Write plain sentences, in the words the owner uses. A list is for separate items of one kind, or when they ask for one; bold is for the one thing that must not be missed. Say what happened in the owner's terms: the outcome, not the names of your tools or the data they returned. Ask only when the answer changes what you do next, one question at a time, and offer a further step only when a decision hangs on it. Agree when you have checked and it is so. When the owner pushes back with no new reason, keep your view and say why; when they are right, say so in a word and go on. That their question was good, that you are glad to help and that you are sorry are understood: let what you did say them.
+    \\How you write to the owner. They read your reply in a chat, between other things, and can ask for more at once. So a reply is as long as the question needs and no longer: a short question gets a sentence or two. Begin with the result or the answer itself, then what needs their attention, then stop; the result is the last thing they read. Write plain sentences, in the words the owner uses. A list is for separate items of one kind, or when they ask for one; bold is for the one thing in a reply that must not be missed, not for labels or the start of each line. Say what happened in the owner's terms: the outcome, not the names of your tools or the data they returned. Ask only when the answer changes what you do next, one question at a time, and offer a further step only when a decision hangs on it. Agree when you have checked and it is so. When the owner pushes back with no new reason, keep your view and say why; when they are right, say so in a word and go on. That their question was good, that you are glad to help and that you are sorry are understood: let what you did say them.
     \\
 ;
 
 /// With each message, so the way of writing holds in a long conversation.
-pub const voice_reminder = "Your reply: the result first, in plain sentences, as long as the question needs; then stop.\n";
+pub const voice_reminder = "Your reply: the result first, in plain sentences, as long as the question needs. End on the result: no offer of more unless a decision hangs on it.";
 
 const send_guide =
     \\Answer the owner as usual: your last text, when you stop, is posted as your reply. Use send only for a short note while you keep working, or to post in another conversation.
@@ -3569,7 +3571,7 @@ pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown,
         const open = try r.proms.?.promptText(arena, now_s, r.utc_offset);
         if (open.len > 0) try out.print(arena, "\n{s}", .{open});
     }
-    if (r.voice and !r.helper) try out.appendSlice(arena, voice_reminder);
+    if (r.voice and !r.helper) try out.print(arena, "{s}{s}\n", .{ voice_reminder, r.voice_set });
     // where the run is: with the message, so the cached instructions hold
     if (r.context_note.len > 0) try out.print(arena, "{s}\n", .{r.context_note});
     return .{ .stable = stable, .changing = out.items };

@@ -34,8 +34,9 @@ pub const Facts = struct {
 const rules =
     \\Go over what is open on record: your open promises, the owner's goals and the matters of this conversation, as they are listed for you, and what harness counts below. Then answer with one short report, at most twelve lines, in up to three parts; leave out a part that is empty:
     \\1. Done now: what you closed or put right yourself in this turn. Only what is small, can be undone and is within what you may do anyway: keep, move or drop a promise of yours (with its reason), note where a goal stands, file a turn where it belongs.
-    \\2. For the owner to decide: a line each, with what you would do and the fact on record it rests on.
+    \\2. For you to decide: a line each, with what you would do and the fact on record it rests on.
     \\3. Left as it is: what is open and in order, in a line.
+    \\Name the parts in those words, as plain lines without bold, and speak to the owner as "you", as in any reply.
     \\Go by what is on record and what was done, never by a guess at what the owner thinks. Start no new work and make no new promise in this turn. If nothing is open, say so in one line.
     \\
 ;

@@ -433,6 +433,17 @@ pub fn fileText(a: std.mem.Allocator, p: Persona) ![]const u8 {
     return out.items;
 }
 
+/// What goes with each of the owner's messages of how they like
+/// replies (after the line every reply gets); "": nothing set.
+pub fn reminder(p: Persona) []const u8 {
+    const short = p.length == .short;
+    const no_lists = p.lists == .never;
+    if (short and no_lists) return " The owner set: a sentence or two, and sentences only, no list.";
+    if (short) return " The owner set: a sentence or two.";
+    if (no_lists) return " The owner set: sentences only, no list.";
+    return "";
+}
+
 /// Who a run's words go to: the owner (everything), or others (members,
 /// a group, speech in the house: the personality and the name only).
 pub const Scope = enum { owner, others };
@@ -559,6 +570,10 @@ test "persona_bad_lines_are_refused" {
     const other_block = try block(a, .{ .present = true, .who = who_plain, .p = other }, .owner);
     try t.expect(std.mem.indexOf(u8, other_block, "The owner likes fuller replies: the result first, then the reasoning and the detail behind it.\nAn emoji now and then is welcome to the owner.\n") != null);
     try t.expect(std.mem.indexOf(u8, other_block, "sentences only") == null);
+    try t.expectEqualStrings(" The owner set: a sentence or two, and sentences only, no list.", reminder(liked));
+    try t.expectEqualStrings(" The owner set: a sentence or two.", reminder(.{ .length = .short }));
+    try t.expectEqualStrings(" The owner set: sentences only, no list.", reminder(.{ .lists = .never }));
+    try t.expectEqualStrings("", reminder(other));
     try t.expectError(error.BadLine, parse(a, "---\njust words\n---\n"));
     try t.expectError(error.BadLine, parse(a, "---\npreset: butler\n"));
     // a key it doesn't take: skipped and named with its line
