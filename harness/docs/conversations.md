@@ -284,6 +284,8 @@ Beside its definition and its persona, the agent is told what a reply to
 you is, with the reason: you read it in a chat between other things and
 can ask for more at once.
 
+- **Your request comes first.** Ask for a list, sections, a long report
+  or exact words, and that reply has them.
 - **What it is told.** A reply as long as the question needs; the result
   first, then what needs your attention, then stop. Plain sentences; a
   list only for separate items or when you ask; bold for the one thing
@@ -311,8 +313,11 @@ can ask for more at once.
   harness takes off what is only filler: a first sentence that is
   nothing but praise of the question or the agent's willingness ("Great
   question!", "Certainly!"), a last sentence that is a stock sign-off
-  ("Let me know if you need anything else.", "I hope this helps!"), and
-  the marks of a heading. It only deletes, by a short fixed list, with
+  ("Let me know if you need anything else.", "I hope this helps!"), the
+  marks of a heading, and the bold of labels that start two or more
+  list lines. Words you asked for in the message being answered stay
+  ("end this reply with…"); a standing wish for such words needs
+  `[chat] tidy = off`. It only deletes, by a short fixed list, with
   no model. A sentence that says anything else stays whole, and so does
   a question about what to do ("Would you like me to book it?"). A reply
   that would be left empty is not touched, nor is anything in a code
@@ -330,10 +335,16 @@ can ask for more at once.
   short list harness changes no reply. The tidying is English only, and
   a sign-off worded another way passes. The count goes by pattern, and its openers and
   offers are English phrases, so it undercounts in other languages. It
-  is there to see whether a change helped, not to judge a reply. One short
-  run with a real model (Claude Haiku 5.5, about twenty messages) is all
-  the evidence there is: it kept to sentences, ended without offers and
-  held its answer when told, wrongly, that it was mistaken.
+  is there to see whether a change helped, not to judge a reply. Runs
+  with one real model (Claude Haiku 5.5, about a hundred messages, half
+  of them written to push it off course) are all the evidence there is.
+  It kept to plain sentences over a long conversation, held a checked
+  answer through four rounds of pressure, objected twice at most, and
+  left a web page's instructions alone. The runs also showed it refusing
+  a report with sections the owner asked for and refusing to repeat
+  words it could not vouch for; both are put right in its instructions.
+  Still open: asked to sum up facts given in the same message, it once
+  answered that nothing was on record.
 
 ## What the agent has earned, and how sure it is (experimental)
 

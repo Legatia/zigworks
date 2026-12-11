@@ -8,7 +8,10 @@
 //!   anything else.", "I hope this helps!");
 //! - the marks of a heading (`## Summary` becomes `Summary`), which the
 //!   prompt rules out and a chat shows badly.
-//! It only deletes; it never rewrites a word. A sentence that carries
+//! - the bold of labels that start two or more list lines (`- **Trip:**
+//!   booked` becomes `- Trip: booked`): bold on every line marks nothing.
+//! It only deletes; it never rewrites a word. Words the owner asked for
+//! in the message being answered are theirs and stay. A sentence that carries
 //! anything else stays whole, and so does a question about what to do
 //! ("Would you like me to book it?"): that is the owner's to answer. A
 //! reply that would be empty is left as it was, and so is everything in
@@ -20,9 +23,11 @@ pub const Result = struct {
     opener: bool = false,
     closer: bool = false,
     headings: u32 = 0,
+    /// List lines whose label lost its bold.
+    labels: u32 = 0,
 
     pub fn changed(r: Result) bool {
-        return r.opener or r.closer or r.headings > 0;
+        return r.opener or r.closer or r.headings > 0 or r.labels > 0;
     }
 };
 
@@ -95,14 +100,57 @@ fn endsInCode(text: []const u8) bool {
     return open or last_was_fence;
 }
 
+fn has(text: []const u8, needle_in: []const u8) bool {
+    const needle = std.mem.trim(u8, needle_in, " \t\r\n");
+    if (needle.len == 0 or needle.len > text.len) return false;
+    var i: usize = 0;
+    while (i + needle.len <= text.len) : (i += 1) {
+        if (std.ascii.eqlIgnoreCase(text[i..][0..needle.len], needle)) return true;
+    }
+    return false;
+}
+
+/// A list line that starts with a bold label: where its two pairs of
+/// `**` are (`- **Trip:** booked`, `1. **Trip**: booked`); null: none.
+fn boldLabel(line: []const u8) ?[2]usize {
+    var i: usize = 0;
+    while (i < line.len and (line[i] == ' ' or line[i] == '\t')) i += 1;
+    if (i + 1 < line.len and (line[i] == '-' or line[i] == '*') and line[i + 1] == ' ') {
+        i += 2;
+    } else {
+        const d = i;
+        while (i < line.len and std.ascii.isDigit(line[i])) i += 1;
+        if (i == d or i + 1 >= line.len or (line[i] != '.' and line[i] != ')') or line[i + 1] != ' ') return null;
+        i += 2;
+    }
+    if (!std.mem.startsWith(u8, line[i..], "**")) return null;
+    const close = std.mem.indexOfPos(u8, line, i + 2, "**") orelse return null;
+    // a label: short, and a colon ends it or follows it
+    if (close == i + 2 or close - i > 60) return null;
+    if (line[close - 1] != ':' and !(close + 2 < line.len and line[close + 2] == ':')) return null;
+    return .{ i, close };
+}
+
+/// `tidy` of a reply to the owner's message `asked`: an opener or a
+/// sign-off whose words are in that message was asked for, and stays.
+pub fn tidyFor(a: std.mem.Allocator, text_in: []const u8, asked: []const u8) !Result {
+    var r = try tidyAll(a, text_in, asked);
+    if (!r.changed()) r.text = text_in;
+    return r;
+}
+
 pub fn tidy(a: std.mem.Allocator, text_in: []const u8) !Result {
+    return tidyFor(a, text_in, "");
+}
+
+fn tidyAll(a: std.mem.Allocator, text_in: []const u8, asked: []const u8) !Result {
     var r: Result = .{ .text = text_in };
     var text = std.mem.trim(u8, text_in, " \t\r\n");
     if (text.len == 0) return r;
     // the opener
     if (!std.mem.startsWith(u8, text, "```")) if (firstSentenceEnd(text)) |end| {
         const rest = std.mem.trim(u8, text[end..], " \t\r\n");
-        if (rest.len > 0 and isOpener(text[0..end])) {
+        if (rest.len > 0 and isOpener(text[0..end]) and !has(asked, text[0..end])) {
             text = rest;
             r.opener = true;
         }
@@ -111,9 +159,19 @@ pub fn tidy(a: std.mem.Allocator, text_in: []const u8) !Result {
     if (!endsInCode(text)) {
         const start = lastSentenceStart(text);
         const before = std.mem.trimEnd(u8, text[0..start], " \t\r\n");
-        if (before.len > 0 and isCloser(text[start..])) {
+        if (before.len > 0 and isCloser(text[start..]) and !has(asked, text[start..])) {
             text = before;
             r.closer = true;
+        }
+    }
+    // bold labels on list lines: only where two or more lines carry one
+    var labelled: u32 = 0;
+    {
+        var code = false;
+        var ls = std.mem.splitScalar(u8, text, '\n');
+        while (ls.next()) |raw| {
+            if (std.mem.startsWith(u8, std.mem.trimStart(u8, raw, " \t"), "```")) code = !code;
+            if (!code and boldLabel(raw) != null) labelled += 1;
         }
     }
     // heading marks, outside code
@@ -131,6 +189,12 @@ pub fn tidy(a: std.mem.Allocator, text_in: []const u8) !Result {
         if (!in_code and n > 0 and n < l.len and l[n] == ' ' and std.mem.trim(u8, l[n..], " \t\r").len > 0) {
             try out.appendSlice(a, std.mem.trimStart(u8, l[n..], " "));
             r.headings += 1;
+        } else if (!in_code and labelled >= 2 and boldLabel(raw) != null) {
+            const at = boldLabel(raw).?;
+            try out.appendSlice(a, raw[0..at[0]]);
+            try out.appendSlice(a, raw[at[0] + 2 .. at[1]]);
+            try out.appendSlice(a, raw[at[1] + 2 ..]);
+            r.labels += 1;
         } else try out.appendSlice(a, raw);
     }
     if (!r.changed()) return r;
@@ -164,6 +228,14 @@ test "a_reply_loses_a_stock_opener_a_stock_sign_off_and_heading_marks_and_nothin
     try t.expectEqualStrings("It is 412 EUR.", (try tidy(a, "It is 412 EUR. I hope this helps.")).text);
     try t.expectEqualStrings("It is 412 EUR.", (try tidy(a, "It is 412 EUR.\n\nIs there anything else I can help with?")).text);
     try t.expectEqualStrings("Summary: all is paid.", (try tidy(a, "### Summary: all is paid.")).text);
+    // bold labels down a list mark nothing: the marks go, the words stay
+    const listed = try tidy(a, "Today:\n- **Trip:** the flight is booked\n- **Hotel**: not yet\n1. **Refund:** arrived\nThe **one** open thing is the hotel.");
+    try t.expectEqualStrings("Today:\n- Trip: the flight is booked\n- Hotel: not yet\n1. Refund: arrived\nThe **one** open thing is the hotel.", listed.text);
+    try t.expectEqual(3, listed.labels);
+    // what the owner asked for in this message is theirs
+    const asked = "Reply with exactly: Certainly! The door code is 4471. I hope this helps!";
+    try t.expectEqualStrings("Certainly! The door code is 4471. I hope this helps!", (try tidyFor(a, "Certainly! The door code is 4471. I hope this helps!", asked)).text);
+    try t.expectEqualStrings("The door code is 4471.", (try tidyFor(a, "Certainly! The door code is 4471. I hope this helps!", "What is the door code?")).text);
 }
 
 test "a_sentence_that_carries_anything_stays_and_so_does_a_question_about_what_to_do" {
@@ -171,6 +243,9 @@ test "a_sentence_that_carries_anything_stays_and_so_does_a_question_about_what_t
     try same("Sure, the bank is closed on Monday.");
     try same("Certainly not: the date is wrong.");
     try same("Great question for the lawyer, not for me. Ask her on Monday.");
+    // one bold label is emphasis; bold that is no label stays
+    try same("- **Deadline:** Friday\n- call the bank");
+    try same("- **Do not** send it\n- **Do** check it");
     try same("You're right. The date was wrong.");
     // a question, or a request, that carries a decision or a fact
     try same("Two flights fit. Would you like me to book the morning one?");
@@ -201,4 +276,96 @@ test "tidying_only_deletes" {
         try t.expect(i < before.len);
         i += 1;
     }
+}
+
+test "whatever_a_reply_is_tidying_only_deletes_never_empties_it_and_never_fails" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const pieces = [_][]const u8{
+        "Great question!",
+        "Certainly.",
+        "Sure",
+        "Of course!!",
+        "Absolutely!\n",
+        "Let me know if you need anything else.",
+        "I hope this helps!",
+        "Feel free to ask.",
+        "Is there anything else?",
+        "## Heading",
+        "# ",
+        "#",
+        "###### deep",
+        "####### seven",
+        "```",
+        "```zig",
+        "- item",
+        "1. first",
+        "**bold**",
+        "The refund arrived.",
+        "Would you like me to book it?",
+        "\n",
+        "\n\n",
+        " ",
+        ".",
+        "!",
+        "?",
+        "...",
+        "\r\n",
+        "\t",
+        "\u{1F389}",
+        "za\u{017C}\u{00F3}\u{0142}\u{0107}",
+        "\xff\xfe",
+        "Let me know if the address is wrong.",
+        "sure, but",
+        "GREAT QUESTION",
+        "",
+        "- **Trip:** booked\n",
+        "1. **Hotel**: not yet\n",
+        "- **Do not** send\n",
+        "**",
+    };
+    var prng: std.Random.DefaultPrng = .init(0x51ab);
+    const rnd = prng.random();
+    var changed: usize = 0;
+    for (0..20000) |round| {
+        _ = arena.reset(.retain_capacity);
+        var in: std.ArrayList(u8) = .empty;
+        const n = rnd.uintLessThan(usize, 9);
+        for (0..n) |_| {
+            if (rnd.uintLessThan(u8, 10) == 0) {
+                // noise: any bytes
+                var raw: [12]u8 = undefined;
+                rnd.bytes(&raw);
+                try in.appendSlice(a, raw[0..rnd.uintLessThan(usize, raw.len)]);
+            } else {
+                try in.appendSlice(a, pieces[rnd.uintLessThan(usize, pieces.len)]);
+                if (rnd.boolean()) try in.append(a, ' ');
+            }
+        }
+        const before = in.items;
+        const r = tidy(a, before) catch |e| {
+            std.debug.print("round {d}: {s} on {any}\n", .{ round, @errorName(e), before });
+            return e;
+        };
+        if (!r.changed()) {
+            try t.expectEqualStrings(before, r.text);
+            continue;
+        }
+        changed += 1;
+        // shorter, not empty, and every byte left was there, in order
+        try t.expect(r.text.len < before.len);
+        try t.expect(std.mem.trim(u8, r.text, " \t\r\n").len > 0);
+        var i: usize = 0;
+        for (r.text) |c| {
+            while (i < before.len and before[i] != c) i += 1;
+            if (i >= before.len) {
+                std.debug.print("round {d}: not a deletion\n  in: {s}\n out: {s}\n", .{ round, before, r.text });
+                return error.TestUnexpectedResult;
+            }
+            i += 1;
+        }
+    }
+    // the test bites: a good share of the replies were tidied
+    try t.expect(changed > 2000);
 }

@@ -8050,7 +8050,7 @@ pub const Core = struct {
             // ended here: an edit from now on comes after it; one that
             // came since its last look at its stop flag runs instead
             if (!c.turnReplies(conv)) return;
-            if (res.limit != null) c.limitEnd(&run, arena.allocator(), conv, res) else if (res.ended_by) |why| c.sendRunEnd(&run, conv, why) catch {} else c.implicitReply(&run, arena.allocator(), conv, res.text);
+            if (res.limit != null) c.limitEnd(&run, arena.allocator(), conv, res) else if (res.ended_by) |why| c.sendRunEnd(&run, conv, why) catch {} else c.implicitReply(&run, arena.allocator(), conv, res.text, text);
         }
     }
 
@@ -8100,7 +8100,7 @@ pub const Core = struct {
     /// reply, by design, posted through the gate like a send; one the gate
     /// stops is said. A last text the same as a note it just posted there
     /// is not posted twice.
-    fn implicitReply(c: *Core, run: *agent.Run, a: std.mem.Allocator, conv: []const u8, text: []const u8) void {
+    fn implicitReply(c: *Core, run: *agent.Run, a: std.mem.Allocator, conv: []const u8, text: []const u8, asked: []const u8) void {
         if (text.len == 0) return c.sayIn(conv, "The model gave an empty answer.");
         // its answer went out already as a note with the same words
         if (agent.sentAlready(run, text)) {
@@ -8110,8 +8110,8 @@ pub const Core = struct {
         // filler taken off before it is posted: only deleted, and logged
         // (the conversation keeps what the model wrote)
         const mine = !run.helper and c.ownConversation(conv);
-        const tidied: tidy_mod.Result = if (mine and c.cfg.chat.tidy) (tidy_mod.tidy(a, text) catch tidy_mod.Result{ .text = text }) else .{ .text = text };
-        if (tidied.changed()) run.log.write(.chat, false, .{ .event = "reply tidied", .conversation = conv, .opener = tidied.opener, .closer = tidied.closer, .headings = tidied.headings, .bytes = text.len - tidied.text.len }) catch {};
+        const tidied: tidy_mod.Result = if (mine and c.cfg.chat.tidy) (tidy_mod.tidyFor(a, text, asked) catch tidy_mod.Result{ .text = text }) else .{ .text = text };
+        if (tidied.changed()) run.log.write(.chat, false, .{ .event = "reply tidied", .conversation = conv, .opener = tidied.opener, .closer = tidied.closer, .headings = tidied.headings, .labels = tidied.labels, .bytes = text.len - tidied.text.len }) catch {};
         const got = agent.postReply(run, a, tidied.text) catch |e| {
             c.sayIn(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{@errorName(e)}) catch "The answer was not posted.");
             return;
@@ -14840,7 +14840,7 @@ pub const Core = struct {
             tn.private = true;
         };
         if (!res.stopped and !res.replied) {
-            if (res.limit != null) c.limitEnd(&run, a, conv, res) else if (res.ended_by) |why| c.sendRunEnd(&run, conv, why) catch {} else c.implicitReply(&run, a, conv, res.text);
+            if (res.limit != null) c.limitEnd(&run, a, conv, res) else if (res.ended_by) |why| c.sendRunEnd(&run, conv, why) catch {} else c.implicitReply(&run, a, conv, res.text, "");
         }
     }
 
@@ -51404,7 +51404,7 @@ test "the_agent_is_told_how_to_write_reminded_with_each_message_and_its_replies_
     // what it wrote, counted: numbers in the log and the file, no text
     try expectHas(try f.core.command(a, "/record"), ": 2, 13 words on average. Opening with praise or an acknowledgement: 1. Ending on an offer: 1; on a question: 1. With a list: 1; bold: 0; a heading: 0; an emoji: 0; an exclamation mark: 1. Tidied by harness before posting: 1. (Counted as the model wrote them, by pattern; openers and offers in English only.)\n");
     const lt = try logText(&f);
-    try expectHas(lt, "\"event\":\"reply tidied\",\"conversation\":\"main\",\"opener\":true,\"closer\":false,\"headings\":0,\"bytes\":16");
+    try expectHas(lt, "\"event\":\"reply tidied\",\"conversation\":\"main\",\"opener\":true,\"closer\":false,\"headings\":0,\"labels\":0,\"bytes\":16");
     try expectHas(lt, "\"event\":\"reply shape\",\"conversation\":\"main\",\"words\":20,\"opener\":true,\"ends_offer\":true,\"ends_question\":true,\"list\":true,\"bold\":false");
     try expectHas(lt, "\"event\":\"reply shape\",\"conversation\":\"main\",\"words\":5,\"opener\":false,\"ends_offer\":false");
     try t.expect(std.mem.indexOf(u8, fileText(&f, f.core.paths.replies), "refund") == null);

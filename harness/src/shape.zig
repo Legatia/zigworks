@@ -227,3 +227,25 @@ test "the_counts_of_replies_add_up_are_kept_in_the_file_and_read_as_a_line" {
     var none = Store.load(testing.allocator, testing.io, path);
     try testing.expectEqual(Tally{}, none.now());
 }
+
+test "any_bytes_can_be_measured" {
+    var prng: std.Random.DefaultPrng = .init(0x5a9e);
+    const rnd = prng.random();
+    var raw: [300]u8 = undefined;
+    for (0..20000) |_| {
+        const n = rnd.uintLessThan(usize, raw.len);
+        rnd.bytes(raw[0..n]);
+        // more of what the patterns look at
+        for (raw[0..n]) |*c| {
+            if (rnd.uintLessThan(u8, 4) == 0) c.* = "\n#-*`.!? 1)\xf0\x9f\xe2\x98"[rnd.uintLessThan(usize, 16)];
+        }
+        const s = measure(raw[0..n]);
+        try testing.expect(s.words <= n);
+    }
+    // a very long reply
+    const long = try testing.allocator.alloc(u8, 2 << 20);
+    defer testing.allocator.free(long);
+    @memset(long, 'a');
+    for (0..long.len / 7) |i| long[i * 7] = ' ';
+    try testing.expect(measure(long).words > 100000);
+}
