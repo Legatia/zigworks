@@ -47,7 +47,12 @@
   not notice a correction by itself, and does not check that a later
   answer followed a lesson. Two lessons that disagree are both in the
   prompt until you drop one.
-- **Objections are the model's judgement.** Harness tells the agent
+- **Acting unasked is the model's judgement.** Harness tells the agent
+  to go by actions and facts and never by a guess at what you think,
+  and to keep unasked steps small. It does not check any of that; what
+  it enforces is the gate, which decides an unasked step as any other.
+- **Objections are the model's judgement.** Where talking back is on,
+  harness tells the agent
   when and how to object, keeps what it objected to and stops a third
   saying of the same one. It does not check that an objection was
   warranted, that the agent waited for your answer, or that it stayed

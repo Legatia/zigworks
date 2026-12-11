@@ -203,23 +203,61 @@ a piece of work) is a matter of the conversation.
   as mixed as it would be without matters, no worse. This has run
   against a stand-in model only.
 
-## When the agent disagrees (experimental)
+## Your principles
 
-Where you talk with the agent yourself, it is told to say so before it
-does something it thinks is a mistake: what you ask cuts against one of
-your principles, a goal of yours or something you told it, or is likely
-to cost you (money, a promise, something that can't be undone).
+`/principle TEXT` adds one: what you stand for or put first, in a
+sentence. `/principles` lists them and `/principle rm N` takes one off.
+They are lines of `principles.md` in the data folder, which you can edit
+yourself; at most 20, each at most 300 bytes. The agent has no tool that
+writes them. In conversations only you read, the agent is shown them and
+told to decide by them where it has a choice.
+
+## Acting without being asked (experimental)
+
+Where you talk with the agent yourself, it may take a step nobody asked
+for, when that step follows from what has happened.
+
+- **From actions and facts.** What you did or asked for, what it did,
+  and what is on record: your goals, your principles, what it knows
+  about you, dates and what is due. "The flight is booked for the 14th,
+  so the hotel dates no longer fit" is a reason to act.
+- **Never from a guess at your mind.** It is told not to go by what you
+  might think, feel or secretly like, and not to tell you what you
+  think. When the next step depends on what you want, it asks.
+- **Small and undoable.** Unasked it does only what is small, can be
+  undone and is within what it may do anyway. For anything larger it
+  says what it would do next and asks.
+- **The gate is the same.** An unasked step is decided by your rules and
+  asked about exactly as a step you ordered: it gets no way round the
+  gate, and it is in the log like any other.
+- **It tells you.** In a line afterwards: what it did unasked, the fact
+  it followed from, and how to undo it. One step that helps, not a list
+  of ideas; one you turned down before is not taken again.
+- **Where.** In conversations only you read (an editor's session too);
+  never a helper, a run on a schedule, a group or a member's chat.
+- **Off.** `[chat] initiative = off`: it does what it is asked.
+- **Limits.** These are instructions to the model. Harness does not
+  check that a step followed from a fact, that it was small, or that
+  you were told; what it does enforce is the gate. No real model has
+  been run with them yet.
+
+## Talking back (opt-in, experimental)
+
+Off unless you switch it on: `harness config set chat.objections on`
+(it says what the change waits for). Not everyone wants an agent that
+disagrees.
+
+With it on, where you talk with the agent yourself, it is told to say so
+before it does something it thinks is a mistake: what you ask cuts
+against one of your principles, a goal of yours or something you told
+it, or is likely to cost you (money, a promise, something that can't be
+undone).
 
 - **Once, then it is your call.** It says what, why and what it would do
   instead, and waits for your answer. When you say go ahead, it does it
   in full. It may make the same objection a second time only when
   something new has come up; a third is not recorded, and it is told to
   leave it.
-- **Your principles.** `/principle TEXT` adds one: what you stand for or
-  put first, in a sentence. `/principles` lists them and `/principle rm
-  N` takes one off. They are lines of `principles.md` in the data folder,
-  which you can edit yourself; at most 20, each at most 300 bytes. The
-  agent has no tool that writes them.
 - **The record.** `/objections` lists what it objected to, newest first
   (20 of the 200 kept), each with its reason, what it offered instead
   and what you decided. `/objection o3 right` or `/objection o3 wrong`
@@ -233,8 +271,8 @@ to cost you (money, a promise, something that can't be undone).
 - **Where.** In conversations only you read (an editor's session too);
   never a helper, a run on a schedule, a group or a member's chat.
   Nothing of a private conversation is recorded.
-- **Off.** `[chat] objections = off`: no such instructions and no tool.
-  Your principles and the record stay where they are.
+- **Off again.** `[chat] objections = off`: no such instructions and no
+  tool. Your principles and the record stay where they are.
 - **Limits.** Whether it objects, and to what, is the model's judgement;
   harness only keeps and counts. "The same objection" is one in the same
   conversation, made in the last 30 days, whose subject shares most of

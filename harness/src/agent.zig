@@ -1240,11 +1240,15 @@ pub const Run = struct {
     /// files each turn itself (`matter`), and a request carries the turns
     /// of the matter in front. Off: one line of turns, as before.
     matters: bool = false,
-    /// Where the owner talks with it themselves (`[chat] objections`):
-    /// it is shown their principles and told how to object, and has the
+    /// Where the owner talks with it themselves and has asked for it
+    /// (`[chat] objections`): it is told how to object, and has the
     /// `objection` tool, which keeps what it objected to (`objs`).
     objects: bool = false,
-    /// The owner's principles as its prompt has them (objections.zig).
+    /// Where the owner talks with it themselves (`[chat] initiative`):
+    /// it is told when it may take a step nobody asked for.
+    initiative: bool = false,
+    /// The owner's principles as its prompt has them (objections.zig);
+    /// "": none, or not a conversation of the owner's own.
     principles: []const u8 = "",
     objs: ?*objections.Store = null,
     /// An outside agent's call (`client:NAME`) may move money: its
@@ -2729,6 +2733,26 @@ fn offersObjections(r: *const Run) bool {
     return r.objects and !r.helper and !r.scheduled;
 }
 
+/// Whether this run may take a step nobody asked for: where the owner
+/// talks with it themselves, never a helper's run or one on a schedule
+/// (those do what they were set up to do).
+fn offersInitiative(r: *const Run) bool {
+    return r.initiative and !r.helper and !r.scheduled;
+}
+
+/// When it may act unasked, in a conversation's prompt: from what was
+/// done and what is on record, never from a guess at the owner's mind.
+const initiative_guide =
+    \\
+    \\Acting without being asked. You may take a step for the owner's good that nobody asked for, when it follows from what has happened.
+    \\- Go by actions and facts: what the owner did or asked for, what you did, and what is on record (their goals, their principles, what you know about them, dates and what is due). "The flight is booked for the 14th, so the hotel dates no longer fit" is a reason to act.
+    \\- Never go by a guess at what the owner thinks, feels or would secretly like, and never tell them what they think. When the next step depends on what they want, ask.
+    \\- Unasked, do only what is small, can be undone and is within what you may do anyway. Anything larger: say what you would do next and ask. The gate asks the owner as for any action; an unasked step gets no way round it.
+    \\- Say it in a line afterwards: what you did unasked, the fact it followed from, and how to undo it.
+    \\- Sparingly: one step that helps, not a list of ideas. A step the owner turned down before is not taken again.
+    \\
+;
+
 /// Before the owner's principles in a conversation's prompt.
 const objection_guide =
     \\
@@ -3377,11 +3401,17 @@ pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown,
             try out.appendSlice(arena, text);
         }
     };
-    // how to object, the owner's principles and how its objections went
-    if (offersObjections(r)) {
-        try out.appendSlice(arena, objection_guide);
-        try out.appendSlice(arena, r.principles);
-        if (r.objs) |s| try out.appendSlice(arena, try s.tally(arena));
+    // where the owner talks with it themselves: when it may act unasked,
+    // how to object (where they asked for that), their principles, and
+    // how its objections went
+    if (!r.helper and !r.scheduled) {
+        if (offersInitiative(r)) try out.appendSlice(arena, initiative_guide);
+        if (offersObjections(r)) try out.appendSlice(arena, objection_guide);
+        if (r.principles.len > 0) {
+            try out.append(arena, '\n');
+            try out.appendSlice(arena, r.principles);
+        }
+        if (offersObjections(r)) if (r.objs) |s| try out.appendSlice(arena, try s.tally(arena));
     }
     const stable = out.items;
 
@@ -14459,6 +14489,7 @@ test "an_objection_is_kept_without_asking_said_twice_at_most_and_the_prompt_has_
     freeResult(&f.run, try f.say("hello"));
     try t.expect(!try reqHas(&f, 1, "Record an objection as you make it to the owner"));
     try t.expect(!try reqHas(&f, 1, "about to make a mistake"));
+    try t.expect(!try reqHas(&f, 1, "Acting without being asked."));
     f.run.objects = true;
     f.run.objs = &store;
     f.run.principles = try objections.promptText(a, &.{"No flights before 7."});
@@ -14468,7 +14499,7 @@ test "an_objection_is_kept_without_asking_said_twice_at_most_and_the_prompt_has_
     // the prompt: how to object, then the owner's principles
     const req = try f.e.request(2);
     const guide = std.mem.indexOf(u8, req, "When the owner is about to make a mistake.").?;
-    const head = std.mem.indexOf(u8, req, "The owner's principles, in their words:").?;
+    const head = std.mem.indexOf(u8, req, "The owner's principles, in their words (decide by them):").?;
     const line = std.mem.indexOf(u8, req, "- No flights before 7.").?;
     try t.expect(guide < head and head < line);
     try t.expect(std.mem.indexOf(u8, req, "Record an objection as you make it to the owner") != null);
@@ -14551,4 +14582,44 @@ test "no_objection_is_kept_of_a_private_conversation_and_a_scheduled_run_has_no_
     try t.expect(!try reqHas(&f, 3, "Record an objection as you make it to the owner"));
     try t.expect(try reqHas(&f, 4, "no such tool"));
     try t.expectEqual(0, store.list.items.len);
+}
+
+test "the_owners_own_conversation_may_act_unasked_from_facts_and_has_the_principles_without_talking_back" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    f.run.conversation = "main";
+    f.run.initiative = true;
+    f.run.principles = try objections.promptText(a, &.{"No flights before 7."});
+    try f.e.script(1, model.textReply("Hello."));
+    freeResult(&f.run, try f.say("hello"));
+    const req = try f.e.request(1);
+    // told when it may act, and from what: facts, never a guessed mind
+    const act = std.mem.indexOf(u8, req, "Acting without being asked.").?;
+    try t.expect(std.mem.indexOf(u8, req, "Go by actions and facts") != null);
+    try t.expect(std.mem.indexOf(u8, req, "Never go by a guess at what the owner thinks, feels or would secretly like") != null);
+    try t.expect(std.mem.indexOf(u8, req, "an unasked step gets no way round it") != null);
+    // the principles are there to decide by; nothing of talking back
+    try t.expect(std.mem.indexOf(u8, req, "The owner's principles, in their words (decide by them):").? > act);
+    try t.expect(std.mem.indexOf(u8, req, "- No flights before 7.") != null);
+    try t.expect(std.mem.indexOf(u8, req, "about to make a mistake") == null);
+    try t.expect(std.mem.indexOf(u8, req, "Record an objection as you make it to the owner") == null);
+    // an unasked step is gated as any other: the owner is asked
+    try f.e.script(2, model.toolReply("tu_1", "shell", "{\"command\":\"echo move the hotel to the 14th\"}"));
+    try f.e.script(3, model.textReply("I noted the hotel change, since the flight moved to the 14th."));
+    freeResult(&f.run, try f.say("the flight is booked for the 14th"));
+    try t.expectEqual(1, f.asked);
+    // switched off, a helper's run and one on a schedule: not a word of it
+    f.run.initiative = false;
+    try f.e.script(4, model.textReply("Hello."));
+    freeResult(&f.run, try f.say("hello"));
+    try t.expect(!try reqHas(&f, 4, "Acting without being asked."));
+    try t.expect(try reqHas(&f, 4, "- No flights before 7."));
+    f.run.initiative = true;
+    f.run.scheduled = true;
+    try f.e.script(5, model.textReply("Done."));
+    freeResult(&f.run, try f.say("the morning run"));
+    try t.expect(!try reqHas(&f, 5, "Acting without being asked."));
+    try t.expect(!try reqHas(&f, 5, "in their words (decide by them)"));
 }

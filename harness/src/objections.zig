@@ -252,7 +252,7 @@ pub const Store = struct {
     pub fn listing(s: *Store, a: std.mem.Allocator, utc_offset: i32) ![]const u8 {
         s.mutex.lockUncancelable(s.io);
         defer s.mutex.unlock(s.io);
-        if (s.list.items.len == 0) return "No objections yet: the agent has not spoken against anything you asked. /principles shows what it objects from.";
+        if (s.list.items.len == 0) return "No objections yet: the agent has not spoken against anything you asked.";
         var out: std.ArrayList(u8) = .empty;
         var right: usize = 0;
         var wrong: usize = 0;
@@ -341,17 +341,17 @@ pub fn readFile(a: std.mem.Allocator, io: Io, path: []const u8) ![]const u8 {
 pub fn promptText(a: std.mem.Allocator, list: []const []const u8) ![]const u8 {
     if (list.len == 0) return "";
     var out: std.ArrayList(u8) = .empty;
-    try out.appendSlice(a, "The owner's principles, in their words:\n");
+    try out.appendSlice(a, "The owner's principles, in their words (decide by them):\n");
     for (list) |p| try out.print(a, "- {s}\n", .{p});
     return out.items;
 }
 
 /// `/principles`: numbered, with how to change them.
 pub fn listText(a: std.mem.Allocator, list: []const []const u8) ![]const u8 {
-    if (list.len == 0) return "No principles yet. /principle TEXT adds one: what you stand for or put first, in a sentence. The agent speaks up, once, before it does something that cuts against one; the decision stays yours.";
+    if (list.len == 0) return "No principles yet. /principle TEXT adds one: what you stand for or put first, in a sentence. The agent decides by them where it has a choice.";
     var out: std.ArrayList(u8) = .empty;
     for (list, 1..) |p, n| try out.print(a, "{d}. {s}\n", .{ n, p });
-    try out.appendSlice(a, "/principle TEXT adds one, /principle rm N takes one off. They are lines of principles.md in the data folder. /objections lists what the agent objected to.");
+    try out.appendSlice(a, "/principle TEXT adds one, /principle rm N takes one off. They are lines of principles.md in the data folder. The agent decides by them where it has a choice.");
     return out.items;
 }
 
@@ -504,7 +504,7 @@ test "principles_are_lines_of_a_file_added_and_taken_off_with_its_comments_kept"
     try t.expectEqual(3, list.len);
     try t.expectEqualStrings("No flights before 7.", list[0]);
     try t.expectEqualStrings("Pay small suppliers first.", list[2]);
-    try t.expectEqualStrings("The owner's principles, in their words:\n- No flights before 7.\n- Family dinners are not moved for work.\n- Pay small suppliers first.\n", try promptText(a, list));
+    try t.expectEqualStrings("The owner's principles, in their words (decide by them):\n- No flights before 7.\n- Family dinners are not moved for work.\n- Pay small suppliers first.\n", try promptText(a, list));
     try t.expectEqualStrings("", try promptText(a, &.{}));
     try t.expect(std.mem.startsWith(u8, try listText(a, list), "1. No flights before 7.\n2. Family dinners"));
     try t.expect(std.mem.startsWith(u8, try listText(a, &.{}), "No principles yet."));

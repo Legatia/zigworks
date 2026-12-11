@@ -7939,12 +7939,16 @@ pub const Core = struct {
         // every subject in the one conversation, kept apart as matters:
         // where only the owner reads (an editor has sessions of its own)
         run.matters = c.cfg.chat.matters and c.ownConversation(conv) and !c.acpHas(conv);
-        // the owner's principles, and the agent's word against a mistake:
-        // where only the owner reads
-        if (c.cfg.chat.objections and c.ownConversation(conv)) {
-            run.objects = true;
-            run.objs = &c.objs;
+        // where only the owner reads: their principles to decide by, a
+        // step taken unasked, and, for an owner who asked for it, the
+        // agent's word against a mistake
+        if (c.ownConversation(conv)) {
             run.principles = c.principlesPrompt(arena.allocator());
+            run.initiative = c.cfg.chat.initiative;
+            if (c.cfg.chat.objections) {
+                run.objects = true;
+                run.objs = &c.objs;
+            }
         }
         // the trigger and workflow tools: only in runs the owner started
         // from a conversation
@@ -8738,7 +8742,7 @@ pub const Core = struct {
             .text => |more| {
                 try util.writeReplaceOwnerOnly(c.io, c.paths.principles, more);
                 try c.log.write(.config, false, .{ .event = "principle added", .by = "owner" });
-                return "Added. The agent says so, once, before it does something that cuts against it; the decision stays yours. /principles lists them.";
+                return if (c.cfg.chat.objections) "Added. The agent decides by it, and says so, once, before it does something that cuts against it. /principles lists them." else "Added. The agent decides by it where it has a choice. /principles lists them.";
             },
         }
     }
@@ -17132,8 +17136,8 @@ pub const Core = struct {
         \\/setup topics: House, Travel, Errands, Mail and diary and Work, each a topic of this chat
         \\/overview: a line per topic, with links (in main)
         \\/matters: the subjects this conversation carries, and the one in front
-        \\/principles: what you stand for, which the agent objects from; /principle TEXT adds one, /principle rm N takes one off
-        \\/objections: what the agent objected to and what you decided; /objection ID right or wrong: your verdict
+        \\/principles: what you stand for, which the agent decides by; /principle TEXT adds one, /principle rm N takes one off
+        \\/objections: what the agent objected to and what you decided, where talking back is on ([chat] objections); /objection ID right or wrong: your verdict
         \\/focus WORDS: what this topic is about; /card: post and pin this topic's card
         \\/work: the latest helpers' work here (the Work topic has each)
         \\/jobs: tasks the agent handed on for later; /job N shows one, /job stop N stops it
@@ -17197,7 +17201,11 @@ pub const Core = struct {
         if (eql(u8, cmd, "/matters")) return c.mattersText(a, conv);
         if (eql(u8, cmd, "/principles")) return c.principleCommand(a, "");
         if (eql(u8, cmd, "/principle")) return if (rest.len == 0) "Use /principle TEXT: what you stand for or put first, in a sentence. /principle rm N takes one off; /principles lists them." else c.principleCommand(a, rest);
-        if (eql(u8, cmd, "/objections")) return c.objs.listing(a, c.cfg.chat.utc_offset);
+        if (eql(u8, cmd, "/objections")) {
+            const listed = try c.objs.listing(a, c.cfg.chat.utc_offset);
+            if (c.cfg.chat.objections) return listed;
+            return std.fmt.allocPrint(a, "Talking back is off: the agent does as you say without objecting. To have it say so, once, before it does what it thinks is a mistake: harness config set chat.objections on\n{s}", .{listed});
+        }
         if (eql(u8, cmd, "/objection")) return c.objectionCommand(a, rest);
         if (eql(u8, cmd, "/work")) return WorkTopic.command(c, a, conv);
         if (eql(u8, cmd, "/away")) return c.awayCommand(a, rest);
@@ -50916,24 +50924,39 @@ test "the_owner_keeps_principles_the_agents_objection_is_on_record_and_the_owner
     const a = f.e.arena.allocator();
     try expectHas(try f.core.command(a, "/principles"), "No principles yet.");
     try expectHas(try f.core.command(a, "/principle"), "Use /principle TEXT");
+    // talking back is off until the owner asks for it; acting unasked is on
+    try t.expect(!f.core.cfg.chat.objections and f.core.cfg.chat.initiative);
+    try expectHas(try f.core.command(a, "/objections"), "Talking back is off: the agent does as you say without objecting.");
+    try expectHas(try f.core.command(a, "/objections"), "harness config set chat.objections on");
+    try expectHas(try f.core.command(a, "/principle No flights before 7."), "Added. The agent decides by it where it has a choice.");
+    try f.e.script(1, model.textReply("Hello."));
+    f.core.chatTurn("hello");
+    const r0 = try f.e.request(1);
+    try expectHas(r0, "Acting without being asked.");
+    try expectHas(r0, "The owner's principles, in their words (decide by them):");
+    try expectHas(r0, "- No flights before 7.");
+    try t.expect(std.mem.indexOf(u8, r0, "about to make a mistake") == null);
+    try t.expect(std.mem.indexOf(u8, r0, "Record an objection as you make it to the owner") == null);
+    // the owner asks for it
+    f.core.cfg.chat.objections = true;
     try expectHas(try f.core.command(a, "/objections"), "No objections yet");
-    try expectHas(try f.core.command(a, "/principle No flights before 7."), "Added.");
-    try expectHas(try f.core.command(a, "/principle Family dinners are not moved for work."), "Added.");
+    try t.expect(std.mem.indexOf(u8, try f.core.command(a, "/objections"), "Talking back is off") == null);
+    try expectHas(try f.core.command(a, "/principle Family dinners are not moved for work."), "Added. The agent decides by it, and says so, once,");
     try expectHas(try f.core.command(a, "/principle no flights before 7."), "among your principles already");
     try expectHas(try f.core.command(a, "/principles"), "1. No flights before 7.\n2. Family dinners are not moved for work.\n");
     // they are lines of the owner's file
     try t.expectEqualStrings("- No flights before 7.\n- Family dinners are not moved for work.\n", try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.principles, a, .unlimited));
     // the agent has them where the owner talks with it, and its objection is kept
-    try f.e.script(1, model.toolReply("tu_1", "objection", "{\"about\":\"booking the 6:05 flight to Lisbon\",\"reason\":\"your principle: no flights before 7\",\"instead\":\"the 9:40, 30 EUR more\"}"));
-    try f.e.script(2, model.textReply("That one leaves too early for you. I would take the 9:40 for 30 EUR more. Which one?"));
+    try f.e.script(2, model.toolReply("tu_1", "objection", "{\"about\":\"booking the 6:05 flight to Lisbon\",\"reason\":\"your principle: no flights before 7\",\"instead\":\"the 9:40, 30 EUR more\"}"));
+    try f.e.script(3, model.textReply("That one leaves too early for you. I would take the 9:40 for 30 EUR more. Which one?"));
     f.core.chatTurn("book the 6:05 to Lisbon");
-    const r1 = try f.e.request(1);
+    const r1 = try f.e.request(2);
     try expectHas(r1, "When the owner is about to make a mistake.");
-    try expectHas(r1, "The owner's principles, in their words:");
+    try expectHas(r1, "The owner's principles, in their words (decide by them):");
     try expectHas(r1, "- No flights before 7.");
     try expectHas(r1, "- Family dinners are not moved for work.");
     try expectHas(r1, "Record an objection as you make it to the owner");
-    try expectHas(try f.e.request(2), "Recorded as o1.");
+    try expectHas(try f.e.request(3), "Recorded as o1.");
     const listing = try f.core.command(a, "/objections");
     try expectHas(listing, "1 objection on record. Newest first:\no1  ");
     try expectHas(listing, ": booking the 6:05 flight to Lisbon\n  Why: your principle: no flights before 7\n  Instead: the 9:40, 30 EUR more\n  Said once; not decided yet; was it right? /objection o1 right or /objection o1 wrong\n");
@@ -50952,9 +50975,9 @@ test "the_owner_keeps_principles_the_agents_objection_is_on_record_and_the_owner
     try expectHas(try f.core.command(a, "/principle rm 1"), "Taken off: No flights before 7.");
     try expectHas(try f.core.command(a, "/principle rm 5"), "No principle with that number.");
     try expectHas(try f.core.command(a, "/principle rm x"), "Use /principle rm N");
-    try f.e.script(3, model.textReply("Hello."));
+    try f.e.script(4, model.textReply("Hello."));
     f.core.chatTurn("hello");
-    const r3 = try f.e.request(3);
+    const r3 = try f.e.request(4);
     try t.expect(std.mem.indexOf(u8, r3, "- No flights before 7.") == null);
     try expectHas(r3, "- Family dinners are not moved for work.");
     // a file that is no principles file is left as it is
@@ -50964,10 +50987,12 @@ test "the_owner_keeps_principles_the_agents_objection_is_on_record_and_the_owner
     try t.expectEqual(big.len, (try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.principles, a, .unlimited)).len);
     // switched off: no instructions, no tool
     f.core.cfg.chat.objections = false;
-    try f.e.script(4, model.textReply("Hello."));
+    f.core.cfg.chat.initiative = false;
+    try f.e.script(5, model.textReply("Hello."));
     f.core.chatTurn("hello once more");
-    const r4 = try f.e.request(4);
+    const r4 = try f.e.request(5);
     try t.expect(std.mem.indexOf(u8, r4, "about to make a mistake") == null);
+    try t.expect(std.mem.indexOf(u8, r4, "Acting without being asked.") == null);
     try t.expect(std.mem.indexOf(u8, r4, "Record an objection as you make it to the owner") == null);
     try t.expect(std.mem.indexOf(u8, Core.help_text, "/principles: ") != null);
     try t.expect(std.mem.indexOf(u8, Core.help_text, "/objections: ") != null);
