@@ -53,6 +53,12 @@
   does not read the agent's answers for promises it did not record, does
   not check that a promise marked kept was kept, and does not run the
   agent when one falls due.
+- **Earned is a count, not a judgement.** Harness says a call is earned
+  from your answers alone (5 yeses on 3 days, no refusal since). It does
+  not know whether the calls turned out well, and it adds no rule: the
+  line Always would add is as wide as it always was, so read it.
+- **How sure the agent is, is its word.** It is told to mark what it did
+  not check; harness does not compare its answers with what it ran.
 - **A review is the model's report.** `/order` gives the agent rules and
   harness's counts; harness does not check that the report covers
   everything open, or that what it says it closed was right to close.

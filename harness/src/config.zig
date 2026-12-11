@@ -126,6 +126,13 @@ pub const Config = struct {
         /// The regular review of what is open (/order does one now):
         /// every so many days, in `main`, by day. 0: only when asked.
         order_days: u32 = 0,
+        /// Harness counts how the owner answers the agent's questions for
+        /// approval; a call allowed often and not refused since is said
+        /// so in its next question (/record). Off: no count, no line.
+        earned: bool = true,
+        /// The agent is told to mark what it did not check: checked now,
+        /// on record, or its belief. Off: no such instructions.
+        confidence: bool = true,
     };
     pub const Limits = struct {
         steps_per_turn: u32 = 100,
@@ -2066,6 +2073,8 @@ pub const defaults_ini =
     \\matters = on                        ; one conversation for every subject, kept apart by the agent (/matters); off: one line of turns
     \\objections = off                    ; on: the agent talks back: it says so, once, before doing what it thinks is a mistake (/objections)
     \\promises = on                       ; what the agent says it will do later is kept until it is done, moved or dropped (/promises); you are told when one passes its time
+    \\earned = on                         ; harness counts your answers to the agent's questions; a call you allowed often and never refused is said so in its next question (/record). It adds no rule itself
+    \\confidence = on                     ; the agent is told to mark what it did not check (checked now, on record, or its belief)
     \\order_days = 0                      ; N: every N days the agent puts things in order in main and reports (/order does it now); 0: only when you ask
     \\initiative = on                     ; the agent may take the next step unasked when it follows from what was done or is on record (the gate decides as ever); off: only what it is asked
     \\
@@ -2416,6 +2425,11 @@ test "matters_are_on_unless_switched_off" {
     try t.expect((try parse(a, "")).chat.promises);
     try t.expect((try parse(a, defaults_ini)).chat.promises);
     try t.expect(!(try parse(a, "[chat]\npromises = off\n")).chat.promises);
+    // the count of answers and the marking of what is not checked: on unless switched off
+    try t.expect((try parse(a, "")).chat.earned and (try parse(a, defaults_ini)).chat.earned);
+    try t.expect(!(try parse(a, "[chat]\nearned = off\n")).chat.earned);
+    try t.expect((try parse(a, "")).chat.confidence and (try parse(a, defaults_ini)).chat.confidence);
+    try t.expect(!(try parse(a, "[chat]\nconfidence = off\n")).chat.confidence);
     // the regular review is for those who set it
     try t.expectEqual(0, (try parse(a, "")).chat.order_days);
     try t.expectEqual(0, (try parse(a, defaults_ini)).chat.order_days);

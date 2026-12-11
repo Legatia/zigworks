@@ -46,6 +46,7 @@ const triggers_mod = @import("triggers.zig");
 const goals_mod = @import("goals.zig");
 const objections = @import("objections.zig");
 const promises = @import("promises.zig");
+const earned_mod = @import("earned.zig");
 const owntools = @import("owntools.zig");
 const Io = std.Io;
 
@@ -1250,6 +1251,11 @@ pub const Run = struct {
     /// tool, and its open promises are in its prompt.
     promised: bool = false,
     proms: ?*promises.Store = null,
+    /// Harness's count of the owner's answers to questions for approval
+    /// (earned.zig); null: not counted.
+    earned: ?*earned_mod.Store = null,
+    /// The agent is told to mark what it did not check.
+    confidence: bool = false,
     /// Where the owner talks with it themselves (`[chat] initiative`):
     /// it is told when it may take a step nobody asked for.
     initiative: bool = false,
@@ -2863,6 +2869,17 @@ const initiative_guide =
     \\
 ;
 
+/// How sure it is: what is checked, what is on record, what is belief.
+const confidence_guide =
+    \\
+    \\How sure you are. What you tell the owner as fact is one of three, and they must be able to tell which:
+    \\- Checked in this turn: you ran it, read it or looked it up just now. Say it plainly; name what you checked when it matters.
+    \\- On record: from memory, an earlier turn or a file you did not open again now. Say where from, and that it may have changed, when that matters.
+    \\- Your belief: not checked. Say so in a word or two ("I believe", "not checked"), and offer to check when a decision hangs on it.
+    \\Never present as checked what you did not check, and never say a thing is done that you did not see done. When a step failed or was left out, say that first. Mark only what is not checked: an answer hedged all over tells the owner nothing.
+    \\
+;
+
 /// Before the owner's principles in a conversation's prompt.
 const objection_guide =
     \\
@@ -3515,6 +3532,7 @@ pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown,
     // how to object (where they asked for that), their principles, and
     // how its objections went
     if (!r.helper and !r.scheduled) {
+        if (r.confidence) try out.appendSlice(arena, confidence_guide);
         if (offersPromises(r)) try out.appendSlice(arena, promise_guide);
         if (offersInitiative(r)) try out.appendSlice(arena, initiative_guide);
         if (offersObjections(r)) try out.appendSlice(arena, objection_guide);
@@ -6266,7 +6284,10 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         // because of the files written, a dot file a post carries, or a
         // company's agent (asked every time)
         const always: ?[]const u8 = if (r.always == null or wrote != null or ask_why != null or forced != null) null else d.always;
-        const always_note: []const u8 = if (always) |l| try std.fmt.allocPrint(a, "\nAlways adds to rules: {s}", .{l}) else "";
+        // a call allowed often and not refused since: said so, no more
+        // (the owner presses Always or goes on being asked)
+        const earned_note: []const u8 = if (always) |l| (if (r.earned) |es| (if (es.earned(try dayWho(r, a), l)) |e| try earned_mod.hint(a, e) else "") else "") else "";
+        const always_note: []const u8 = if (always) |l| try std.fmt.allocPrint(a, "\nAlways adds to rules: {s}{s}", .{ l, earned_note }) else "";
         // what "Allow 24 h" grants when that is more than the call shown:
         // a command's first words, every address on a host, an MCP tool
         // with any arguments (the question shows one call's)
@@ -6315,6 +6336,19 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         if (!allow_day and ans == .day) ans = .once;
         // nor "Always" where it was not offered
         if (always == null and ans == .always) ans = .once;
+        // the owner's own answer is counted (not one harness made for
+        // them, and nothing of a private conversation)
+        if (r.earned) |es| if (!r.isPrivate()) {
+            const day = @divFloor(r.now() + @as(i64, r.utc_offset) * 60, 86400);
+            const section = try dayWho(r, a);
+            switch (ans) {
+                .once => if (!std.mem.eql(u8, got.key, "fallback")) es.allowed(section, always, day) catch {},
+                .day => es.allowed(section, always, day) catch {},
+                .always => es.ruled(section, always.?, day) catch {},
+                .deny => es.refused(section, always, day) catch {},
+                else => {},
+            }
+        };
         switch (ans) {
             .once => {
                 action = .allow;

@@ -219,6 +219,21 @@ pub const Store = struct {
         return .{ .said = .{ .id = o.id, .times = 1 } };
     }
 
+    /// How the owner judged the objections on record.
+    pub const Judged = struct { right: usize = 0, wrong: usize = 0, unjudged: usize = 0 };
+
+    pub fn judged(s: *Store) Judged {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        var n: Judged = .{};
+        for (s.list.items) |o| switch (o.verdict) {
+            .right => n.right += 1,
+            .wrong => n.wrong += 1,
+            .none => n.unjudged += 1,
+        };
+        return n;
+    }
+
     /// How many objections the owner has not decided.
     pub fn undecided(s: *Store) usize {
         s.mutex.lockUncancelable(s.io);

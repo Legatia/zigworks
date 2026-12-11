@@ -138,6 +138,13 @@ a folder with real use in it.
   closed itself, what is for you to decide, what is in order.
   `[chat] order_days = N` makes it regular, every N days by day; off
   unless you set it.
+- What the agent has earned (experimental): harness counts your answers
+  to its questions for approval. A call allowed 5 times on 3 days and
+  not refused since is said so in its next question; Always stays yours
+  to press, and harness adds no rule itself. `/record` shows the agent's
+  record as harness counted it. The agent is also told to mark what it
+  did not check (checked now, on record, or its belief).
+  `[chat] earned` and `[chat] confidence` switch them off.
 - Acting without being asked (experimental): in your own conversations
   the agent may take the next step unasked when it follows from what was
   done or is on record, never from a guess at what you think. Small and
