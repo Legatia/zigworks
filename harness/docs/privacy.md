@@ -22,7 +22,7 @@ Each row happens only after you set that thing up.
 
 | To | What goes | When |
 |---|---|---|
-| Your model provider (Anthropic, OpenAI, OpenRouter, opencode, an omnigate or gateway of yours) | The conversation, harness's instructions to the model, what tools returned (pages read, files read, command output), and pictures or PDFs you allow it to read. Your key, as a header | Every model call, once a provider and its key are set |
+| Your model provider (Anthropic, OpenAI, OpenRouter, opencode, Venice, an omnigate or gateway of yours; Venice passes its "anonymized" models' requests on to their makers, [Models](models.md)) | The conversation, harness's instructions to the model, what tools returned (pages read, files read, command output), and pictures or PDFs you allow it to read. Your key, as a header | Every model call, once a provider and its key are set |
 | A model on your own computer (Ollama, or another server at 127.0.0.1) | The same, and it stays on the machine | If you choose it, or for private conversations ([Models](models.md)) |
 | Brave Search | The search words | When the agent searches, with a search key stored |
 | The sites the agent reads | An ordinary web request, straight from your computer | `fetch`, `browse`, `download`, feeds and pages your triggers watch. Each passes the gate |

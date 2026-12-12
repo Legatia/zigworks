@@ -140,6 +140,9 @@ pub const Config = struct {
         /// Harness counts the shape of the agent's replies (length, how
         /// they open and end, formatting): numbers only (/record).
         reply_counts: bool = true,
+        /// Harness takes filler off a reply before it is posted: a stock
+        /// opener, a stock sign-off, heading marks. It only deletes.
+        tidy: bool = true,
     };
     pub const Limits = struct {
         steps_per_turn: u32 = 100,
@@ -167,6 +170,7 @@ pub const Config = struct {
     pub const Memory = struct {
         /// The memory items in every prompt, at most this many bytes; past
         /// it the least recently touched are left out (and kept on disk).
+        /// Lessons are outside it (memory.max_lessons of max_lesson bytes).
         max_bytes: u32 = 8000,
         /// "URL MODEL": an OpenAI-compatible /v1/embeddings service whose
         /// vectors help rank the items; "" (or off): none is called.
@@ -1502,6 +1506,9 @@ pub const starters = [_]Starter{
     .{ .label = "OpenRouter", .provider = "openrouter", .model = "anthropic/claude-sonnet-4", .worker_model = "anthropic/claude-sonnet-4", .memory_model = "anthropic/claude-sonnet-4", .key_page = "https://openrouter.ai/settings/keys" },
     .{ .label = "Ollama, on this computer", .provider = "local", .model = "llama3.1:8b", .worker_model = "llama3.1:8b", .memory_model = "llama3.1:8b", .keyed = false },
     .{ .label = "omnigate", .provider = "omnigate", .model = "claude-sonnet", .worker_model = "claude-haiku", .memory_model = "claude-haiku" },
+    // Venice's own "private" models, which keep no prompt by Venice's
+    // word; its other models are third parties' (docs/models.md)
+    .{ .label = "Venice", .provider = "venice", .model = "deepseek-v4-1-flash-1017", .worker_model = "deepseek-v4-1-flash-1017", .memory_model = "mistral-small-3-2-24b-instruct", .env_key = "VENICE_API_KEY", .key_page = "https://venice.ai/settings/api" },
 };
 
 /// The `[provider local]` init writes for Ollama.
@@ -1561,7 +1568,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.BadProvider => "a [provider NAME] section takes api = anthropic, openai or gemini (speech only), url = http(s)://..., auth = x-api-key, x-goog-api-key, bearer or none, key = a stored secret's name, cache = on or off, files = images, pdf (or images, pdf, none), and header = Name: value; NAME uses a-z, 0-9, - and _",
         error.BadHeader => "header = Name: value, at most 8 a provider; not Authorization, x-api-key or x-goog-api-key (the key is the stored secret key = names), nor Host, Connection, Content-Length, Content-Type, Transfer-Encoding or anthropic-version",
         error.ProviderNeedsApiAndUrl => "a provider that is not a preset needs api = (anthropic, openai or gemini) and url =",
-        error.UnknownProvider => "no provider has that name: use a preset (omnigate, anthropic, openrouter, opencode, openai) or a [provider NAME] section with api and url",
+        error.UnknownProvider => "no provider has that name: use a preset (omnigate, anthropic, openrouter, opencode, openai, venice) or a [provider NAME] section with api and url",
         error.BadVoice => "[voice] provider = openai or a [provider NAME] section with api = openai (Groq, a whisper.cpp server), model = its transcription model (whisper-large-v3-turbo at Groq, gpt-4o-mini-transcribe at OpenAI), language = a two-letter code (pl) or nothing; here = on or off; player = a program and its words (\"double quotes\" group), not starting with -",
         error.BadVoiceAgent => "[voice_agent] listen = an IP address of this machine and a port, like 127.0.0.1:8765 or 192.168.1.20:8765 (not a name, not 0.0.0.0 or ::), or off; seconds = 5 to 60; ask_seconds = 5 to 120, or 0; token = a stored secret's name (a-z, 0-9, - and _)",
         error.BadProxy => "[proxy] listen = 127.0.0.1 or [::1] and a port, like 127.0.0.1:8766, or off (the proxy answers on this machine only; from another one, use an SSH tunnel)",
@@ -2056,7 +2063,7 @@ pub const defaults_ini =
     \\; harness settings. A comment starts at ; or # at the start of a line or after a space.
     \\; A section or key harness doesn't read is skipped and named at start and at /reload.
     \\[model]
-    \\provider = omnigate                 ; the default provider: omnigate, anthropic, openrouter, opencode, openai or a [provider NAME] section
+    \\provider = omnigate                 ; the default provider: omnigate, anthropic, openrouter, opencode, openai, venice or a [provider NAME] section
     \\                                    ; omnigate with no url, and ANTHROPIC_API_KEY or OPENAI_API_KEY set: that provider and its models
     \\url =                               ; omnigate's address (required for omnigate), like https://omnigate.example.com
     \\model = claude-sonnet               ; the agent's model (PROVIDER:MODEL picks another provider)
@@ -2082,6 +2089,7 @@ pub const defaults_ini =
     \\promises = on                       ; what the agent says it will do later is kept until it is done, moved or dropped (/promises); you are told when one passes its time
     \\earned = on                         ; harness counts your answers to the agent's questions; a call you allowed often and never refused is said so in its next question (/record). It adds no rule itself
     \\voice = on                          ; the agent is told how to write to you: the result first, plain sentences, as long as the question needs, no agreeing to please
+    \\tidy = on                           ; harness takes filler off a reply before posting: a stock opener ("Great question!"), a stock sign-off ("Let me know if you need anything else."), heading marks. It only deletes, and never a question about what to do
     \\reply_counts = on                   ; harness counts the shape of the agent's replies (length, openings, endings, formatting), numbers only (/record)
     \\confidence = on                     ; the agent is told to mark what it did not check (checked now, on record, or its belief)
     \\order_days = 0                      ; N: every N days the agent puts things in order in main and reports (/order does it now); 0: only when you ask
@@ -2101,7 +2109,7 @@ pub const defaults_ini =
     \\mcp_tools_inline = 40               ; MCP tools sent whole; past it the model finds them (find_tools)
     \\
     \\[memory]
-    \\max_bytes = 8000                   ; memory items in every prompt, at most: those the message is about first, then the most recently touched
+    \\max_bytes = 8000                   ; memory items in every prompt, at most: those the message is about first, then the most recently touched (lessons come on top)
     \\; embeddings = URL MODEL            ; an OpenAI-compatible /v1/embeddings service whose vectors help rank the items (off unless set)
     \\
     \\[agents]                            ; helpers started with delegate
@@ -2315,6 +2323,25 @@ pub const triggers_example =
 
 const t = std.testing;
 
+test "venice_is_an_init_choice_with_its_key_page_and_variable_and_private_models" {
+    const s = starterFor("venice").?;
+    try t.expectEqualStrings("Venice", s.label);
+    try t.expectEqualStrings("VENICE_API_KEY", s.env_key);
+    try t.expectEqualStrings("https://venice.ai/settings/api", s.key_page);
+    // Venice's own models (no prompt kept), with tools; none of the
+    // third-party ones Venice passes on
+    try t.expectEqualStrings("deepseek-v4-1-flash-1017", s.model);
+    try t.expectEqualStrings("deepseek-v4-1-flash-1017", s.worker_model);
+    try t.expectEqualStrings("mistral-small-3-2-24b-instruct", s.memory_model);
+    // after the earlier choices, so their numbers in init's question stay
+    try t.expectEqualStrings("venice", starters[starters.len - 1].provider);
+    // a preset: it needs no section
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const c = try parse(arena.allocator(), "[model]\nprovider = venice\nmodel = deepseek-v4-1-flash-1017\n");
+    try t.expectEqualStrings("venice", c.model.provider);
+}
+
 
 test "a_route_of_before_is_read_as_private_model_private_for_and_hide" {
     var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
@@ -2444,6 +2471,8 @@ test "matters_are_on_unless_switched_off" {
     try t.expect(!(try parse(a, "[chat]\nvoice = off\n")).chat.voice);
     try t.expect((try parse(a, "")).chat.reply_counts and (try parse(a, defaults_ini)).chat.reply_counts);
     try t.expect(!(try parse(a, "[chat]\nreply_counts = off\n")).chat.reply_counts);
+    try t.expect((try parse(a, "")).chat.tidy and (try parse(a, defaults_ini)).chat.tidy);
+    try t.expect(!(try parse(a, "[chat]\ntidy = off\n")).chat.tidy);
     // the regular review is for those who set it
     try t.expectEqual(0, (try parse(a, "")).chat.order_days);
     try t.expectEqual(0, (try parse(a, defaults_ini)).chat.order_days);

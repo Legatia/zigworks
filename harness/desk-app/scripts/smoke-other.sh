@@ -235,7 +235,7 @@ expect_log "show setup" "no config.ini: the Set up screen"
 expect_log "menu start=0 stop=0 autostart=- provider=0" "nothing to start or change before it is set up"
 wait_page 1
 probe options "Array.prototype.map.call(document.querySelectorAll('#provider option'), function (o) { return o.textContent; }).join(',')"
-expect_probe "Anthropic,OpenAI,OpenRouter,opencode,omnigate,Other" "Provider offers Anthropic, OpenAI, OpenRouter, opencode, omnigate and Other"
+expect_probe "Anthropic,OpenAI,OpenRouter,opencode,Venice,omnigate,Other" "Provider offers Anthropic, OpenAI, OpenRouter, opencode, Venice, omnigate and Other"
 probe model "document.getElementById('model').value"
 expect_probe '"claude-haiku-5-5"' "Model starts with Anthropic's usual one"
 probe fields "[document.querySelectorAll('input[type=password]').length, document.getElementById('address-row').hidden, document.getElementById('api-row').hidden].join(',')"

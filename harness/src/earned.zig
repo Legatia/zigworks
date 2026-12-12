@@ -319,3 +319,51 @@ test "two_hundred_lines_are_counted_at_most_and_the_one_answered_longest_ago_goe
     try t.expectEqual(1, again.list.items.len);
     try t.expectEqual(Earned{ .allowed = 9, .days = 4 }, again.earned("agent:main", "allow shell@host ls *").?);
 }
+
+test "many_answers_on_many_lines_keep_the_count_exact_and_the_file_small" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    var s = try Store.load(t.allocator, t.io, f.path);
+    defer s.deinit();
+    var prng: std.Random.DefaultPrng = .init(0xea12);
+    const rnd = prng.random();
+    var yes: u64 = 0;
+    var no: u64 = 0;
+    for (0..3000) |i| {
+        const line = try std.fmt.allocPrint(a, "allow shell@host tool{d} *", .{rnd.uintLessThan(u32, 400)});
+        const day: i64 = @intCast(1000 + i / 20);
+        switch (rnd.uintLessThan(u8, 10)) {
+            0 => {
+                try s.refused("agent:main", line, day);
+                no += 1;
+            },
+            1 => {
+                try s.ruled("agent:main", line, day);
+                yes += 1;
+            },
+            2 => {
+                try s.allowed("agent:main", null, day);
+                yes += 1;
+            },
+            else => {
+                try s.allowed("agent:main", line, day);
+                yes += 1;
+            },
+        }
+        try t.expect(s.list.items.len <= max_kept);
+    }
+    try t.expectEqual(Totals{ .allowed = yes, .refused = no, .since = 1000 }, s.totalsNow());
+    // what is earned is earned by the rule, whatever the order
+    for (s.list.items) |e| {
+        try t.expect(e.days <= e.allowed and e.allowed > 0);
+        try t.expectEqual(e.allowed >= min_allowed and e.days >= min_days, s.earned(e.section, e.line) != null);
+    }
+    var again = try Store.load(t.allocator, t.io, f.path);
+    defer again.deinit();
+    try t.expectEqual(s.list.items.len, again.list.items.len);
+    try t.expectEqual(s.totalsNow(), again.totalsNow());
+    const size = (try Io.Dir.cwd().readFileAlloc(t.io, f.path, a, .unlimited)).len;
+    try t.expect(size < 40000);
+}

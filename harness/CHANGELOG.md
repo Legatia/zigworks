@@ -42,6 +42,9 @@ a folder with real use in it.
   (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`), else Anthropic. No omnigate
   and no Telegram bot are needed for a first answer. Init and the desk app's "Set up" say where
   a key is made.
+- **Venice** as a provider (`venice`, and a choice in `harness init` and
+  the desk app's Set up) with its own models, which Venice says keep no
+  prompt; harness turns off the system prompt Venice would add.
 - The Anthropic model init writes is `claude-haiku-5-5`, with
   `claude-haiku-4-5` for helpers and memory.
 - `harness doctor` is the full check and says in its first line whether
@@ -115,15 +118,23 @@ a folder with real use in it.
 - Conversations are kept on disk and continue after a restart.
 - A memory can be corrected in place: `/correct ID TEXT`, and the agent's
   `remember` with `replaces`. The item keeps its id and says the new
-  text; what it said before is kept nowhere. Before, a correction was a
-  second item beside the first.
+  text; what it said before is gone from the item's file, the word index
+  and `vectors.txt` (it may still be in the conversation, the question
+  you were asked, the chat's messages and the log). Before, a correction
+  was a second item beside the first. After text you did not type, a
+  correction by the agent is asked every time, whatever your rules and
+  grants say, and refused where nobody watches.
 - Lessons (experimental): one sentence on how you want the agent to
-  work, in every later conversation before what is known about you. You
-  type one with `/lesson TEXT`; when you correct the agent it proposes
-  one, and you are asked every time. At most 30, `/forget ID` drops one.
+  work, in every later conversation before what is known about you,
+  whole and outside `[memory] max_bytes`. You type one with `/lesson
+  TEXT`; when you correct the agent it proposes one, and you are asked
+  every time; it keeps the sentence you approved and nothing else. At
+  most 30 of 400 bytes, `/forget ID` drops one.
 - Your own conversations show the agent your goals that are not reached
-  yet, each with its last note, so a talk about one starts where its
-  last run left it and what the talk changes is noted for the next run.
+  yet, each with its last note (4 KB in all at most), so a talk about one
+  starts where its last run left it and what the talk changes can be
+  noted for the next run (`goal note`). A private conversation gets no
+  goals and notes nothing.
 - Your principles: `/principle TEXT` keeps what you stand for
   (`principles.md`), and the agent decides by them in your own
   conversations.
@@ -144,6 +155,12 @@ a folder with real use in it.
   please), and reminded in a line with each message. Harness counts the
   shape of its replies in numbers (`/record`). `[chat] voice` and
   `[chat] reply_counts` switch them off.
+- Replies tidied (experimental): before a reply is posted, harness
+  deletes a stock opener ("Great question!"), a stock sign-off ("Let me
+  know if you need anything else.") and heading marks. It only deletes,
+  never a question about what to do; `[chat] tidy = off` stops it.
+  `persona.md` takes `length`, `lists` and `emoji` for how you like
+  replies.
 - What the agent has earned (experimental): harness counts your answers
   to its questions for approval. A call allowed 5 times on 3 days and
   not refused since is said so in its next question; Always stays yours
@@ -162,11 +179,14 @@ a folder with real use in it.
   `/objections` lists what it objected to and what you decided, and
   `/objection ID right|wrong` is your verdict. The same objection is
   made twice at most.
-- One conversation for every subject (experimental): you never open a
-  new chat for another one. The agent files each turn in a matter, a
-  request carries the turns of the matter in front and a line for each
-  other, and each matter is summed up on its own. `/matters` lists them;
-  `[chat] matters = off` gives one line of turns as before.
+- One conversation for every subject (experimental): a new subject
+  needs no new chat. The agent files each turn in a matter, a request
+  carries the turns of the matter in front, those filed in no matter
+  (a conversation's history from before matters among them) and a line
+  for each other matter, and each matter is summed up on its own. A turn
+  starts at most one matter; one closed to make room is summed up first,
+  and a turn that fails or ends private changes no matter. `/matters`
+  lists them; `[chat] matters = off` gives one line of turns as before.
 - One switch for private conversations (`/private`), and a
   `private_model` on your own machine that such conversations go to and
   nothing else.
@@ -253,7 +273,12 @@ a folder with real use in it.
   unfinished last line is not a broken chain.
 - On Windows a sandbox's own access entries are not counted as its
   writes, and the data folder is found by both its names.
+- On Windows a data folder that is a junction (or a link to a folder)
+  is used as the folder it leads to; before, every command stopped with
+  NotDir.
 - An MCP server's tool list is read under its lock, with bounded lists.
+- `chat` and the other commands that start the apps server end at once;
+  before, each exit waited up to 200 ms for the desk's polling loop.
 - A member's reminder takes the offset of its own day across a clock
   change.
 - `edit_file` keeps `\r\n` line ends as they are.

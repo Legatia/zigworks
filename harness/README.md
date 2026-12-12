@@ -3,9 +3,9 @@
 A personal agent that runs on your own computer. You talk to it in its
 own window, the desk. It does research, sends a morning brief on the
 topics you follow, runs scheduled tasks, uses the services you connect,
-and remembers what you ask it to. You talk to it in one conversation
-about everything: it keeps the subjects apart itself, so you never start
-a new chat for another one. Every action it takes passes one gate,
+and remembers what you ask it to. You can talk to it in one
+conversation about everything: it keeps the subjects apart itself, so a
+new subject needs no new chat. Every action it takes passes one gate,
 which asks you before anything risky, and is written to one log you can
 check.
 
@@ -63,9 +63,10 @@ harness chat                       # or talk to it in this terminal
 ```
 
 `harness init` offers Anthropic, OpenAI, OpenRouter, Ollama on this
-computer and omnigate. Enter takes the one whose key variable is set,
+computer, omnigate and Venice. Enter takes the one whose key variable is set,
 else Anthropic. Without a terminal it asks nothing: `--provider NAME`
-picks one (anthropic, openai, openrouter, local for Ollama, omnigate).
+picks one (anthropic, openai, openrouter, local for Ollama, omnigate,
+venice).
 It then says the next steps itself, and `harness doctor` says what is
 still missing.
 

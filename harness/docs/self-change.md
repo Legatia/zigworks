@@ -348,15 +348,24 @@ will, from its second run on, need its hosts allowed by you. That is the
 price of notes that outside text may have shaped.
 
 **In your own conversations.** Where only you read, the agent's prompt
-lists your goals that are not reached yet, a line each: its name, what
-you want, and its last note with its day (a paused one says so). So when
-you talk about something a goal is about, the agent knows where its last
-run left it, and is told to write down what the conversation changes
-(`goal note`), which the goal's next run starts from. A last note written
-after text you did not type is named with its day, never shown: the
-conversation would count as having read that text. `goal show NAME` reads
-it, as before. A helper, a schedule's run and a conversation others read
-get no such list.
+lists your goals that are not reached yet, a line each: its name and what
+you want (its first 200 bytes). How each stands, paused or not, with its
+last note and the note's day (the note's first 200 bytes), comes with
+your message, and only when it changed since the last time the
+conversation was told: the list of goals stays in the cached
+instructions, so a note written while you talk does not make the next
+request start over. All these lines together are at most 4 KB: past
+that, the goals that do not fit (in `goals.ini`'s order) are left out,
+with a line saying how many (`goal list` lists them). So when you talk
+about something a goal is about, the agent knows where its last run left
+it, and is told to write down what the conversation changes (`goal
+note`), which the goal's next run starts from. A last note written after
+text you did not type is named with its day, never shown: the
+conversation would count as having read that text. `goal show NAME`
+reads it, as before. A helper, a schedule's run, a conversation others
+read and a private conversation get no such list: in a private one
+`goal note` is refused, so nothing a private talk changes is noted for
+the next run.
 
 **The `goal` tool.** Offered in your own conversations and in a goal's
 own runs (and in the run of a schedule you wrote when `standing.ini` has

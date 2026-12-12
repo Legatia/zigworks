@@ -63,6 +63,7 @@ fn setupPage(a: std.mem.Allocator, out: *std.ArrayList(u8), note: []const u8, ho
         "<div class=\"bubble\" id=\"bubble-provider\" hidden>The key comes from an API account at the provider; a chat subscription is not one. " ++
         "Anthropic: <code>platform.claude.com/settings/keys</code>. OpenAI: <code>platform.openai.com/api-keys</code>. " ++
         "OpenRouter: <code>openrouter.ai/settings/keys</code>. opencode (OpenCode Zen): <code>opencode.ai/console</code>. " ++
+        "Venice: <code>venice.ai/settings/api</code>. " ++
         "omnigate and Other: the key your server takes, or none.</div>\n" ++
         "<div class=\"row\"><label for=\"model\">Model</label><input id=\"model\" value=\"");
     try escape(out, a, f.model);
@@ -359,7 +360,7 @@ test "setup_page_has_the_fields_and_labels" {
     const a = arena.allocator();
     const page = try html(a, .setup, "", "/Users/me/.local/share/harness", .{ .form = .{ .provider = .anthropic, .model = "claude-haiku-5-5" } });
     try t.expect(has(page, "<h1>Set up</h1>"));
-    for ([_][]const u8{ "Anthropic", "OpenAI", "OpenRouter", "opencode", "omnigate", "Other" }) |label| {
+    for ([_][]const u8{ "Anthropic", "OpenAI", "OpenRouter", "opencode", "Venice", "omnigate", "Other" }) |label| {
         try t.expect(has(page, try std.fmt.allocPrint(a, ">{s}</option>", .{label})));
     }
     try t.expect(has(page, "<option value=\"anthropic\" selected>Anthropic</option>"));
@@ -382,7 +383,7 @@ test "setup_page_has_the_fields_and_labels" {
     try t.expect(has(page, "<select id=\"provider\">"));
     try t.expect(has(page, "</select><button class=\"i\" id=\"i-provider\" type=\"button\" aria-label=\"About Provider\" aria-expanded=\"false\">i</button></div>"));
     try t.expect(has(page, "<div class=\"bubble\" id=\"bubble-provider\" hidden>"));
-    for ([_][]const u8{ "platform.claude.com/settings/keys", "platform.openai.com/api-keys", "openrouter.ai/settings/keys", "opencode.ai/console" }) |where|
+    for ([_][]const u8{ "platform.claude.com/settings/keys", "platform.openai.com/api-keys", "openrouter.ai/settings/keys", "opencode.ai/console", "venice.ai/settings/api" }) |where|
         try t.expect(has(page, where));
     try t.expect(has(page, "info(\"provider\");"));
     try t.expect(!has(page, "id=\"key-from\""));

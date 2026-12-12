@@ -60,6 +60,7 @@ const objections = @import("objections.zig");
 const promises = @import("promises.zig");
 const earned_mod = @import("earned.zig");
 const shape_mod = @import("shape.zig");
+const tidy_mod = @import("tidy.zig");
 const order_mod = @import("order.zig");
 const tstate = @import("tstate.zig");
 const sources = @import("sources.zig");
@@ -315,6 +316,7 @@ fn ownProvider(a: std.mem.Allocator, p: model.Provider) !model.Provider {
     o.key_name = try a.dupe(u8, p.key_name);
     o.key = try a.dupe(u8, p.key);
     o.tokens_field = try a.dupe(u8, p.tokens_field);
+    o.body = try a.dupe(u8, p.body);
     const hs = try a.alloc(model.Header, p.headers.len);
     for (p.headers, hs) |h, *d| d.* = .{ .name = try a.dupe(u8, h.name), .value = try a.dupe(u8, h.value) };
     o.headers = hs;
@@ -1544,6 +1546,14 @@ pub const Core = struct {
             // the private notice
             c.noteMigrated(sa, c.mem.movedShort(sa) catch "");
             c.notice(upgrade_by, "memory", mem_line, true);
+        }
+        // lessons past their limits, read as facts (written so: said once;
+        // ids only, so the line may go to stderr too)
+        const demoted_line = c.mem.demotedNote(sa) catch "";
+        if (demoted_line.len > 0) {
+            c.log.write(.memory, false, .{ .event = "lessons read as facts", .items = c.mem.demoted.items.len }) catch {};
+            c.noteMigrated(sa, demoted_line);
+            c.notice(upgrade_by, "memory-lessons", demoted_line, true);
         }
         c.mem.secrets = c.secret_list;
         c.no_mem = .{ .gpa = gpa, .io = io, .dir = &.{} };
@@ -7975,6 +7985,7 @@ pub const Core = struct {
             run.initiative = c.cfg.chat.initiative;
             run.confidence = c.cfg.chat.confidence;
             run.voice = c.cfg.chat.voice;
+            run.voice_set = c.personaReminder();
             if (c.cfg.chat.promises) {
                 run.promised = true;
                 run.proms = &c.proms;
@@ -8048,7 +8059,7 @@ pub const Core = struct {
             // ended here: an edit from now on comes after it; one that
             // came since its last look at its stop flag runs instead
             if (!c.turnReplies(conv)) return;
-            if (res.limit != null) c.limitEnd(&run, arena.allocator(), conv, res) else if (res.ended_by) |why| c.sendRunEnd(&run, conv, why) catch {} else c.implicitReply(&run, arena.allocator(), conv, res.text);
+            if (res.limit != null) c.limitEnd(&run, arena.allocator(), conv, res) else if (res.ended_by) |why| c.sendRunEnd(&run, conv, why) catch {} else c.implicitReply(&run, arena.allocator(), conv, res.text, text);
         }
     }
 
@@ -8098,14 +8109,19 @@ pub const Core = struct {
     /// reply, by design, posted through the gate like a send; one the gate
     /// stops is said. A last text the same as a note it just posted there
     /// is not posted twice.
-    fn implicitReply(c: *Core, run: *agent.Run, a: std.mem.Allocator, conv: []const u8, text: []const u8) void {
+    fn implicitReply(c: *Core, run: *agent.Run, a: std.mem.Allocator, conv: []const u8, text: []const u8, asked: []const u8) void {
         if (text.len == 0) return c.sayIn(conv, "The model gave an empty answer.");
         // its answer went out already as a note with the same words
         if (agent.sentAlready(run, text)) {
             run.log.write(.chat, false, .{ .event = "reply already sent", .conversation = conv, .bytes = text.len }) catch {};
             return;
         }
-        const got = agent.postReply(run, a, text) catch |e| {
+        // filler taken off before it is posted: only deleted, and logged
+        // (the conversation keeps what the model wrote)
+        const mine = !run.helper and c.ownConversation(conv);
+        const tidied: tidy_mod.Result = if (mine and c.cfg.chat.tidy) (tidy_mod.tidyFor(a, text, asked) catch tidy_mod.Result{ .text = text }) else .{ .text = text };
+        if (tidied.changed()) run.log.write(.chat, false, .{ .event = "reply tidied", .conversation = conv, .opener = tidied.opener, .closer = tidied.closer, .headings = tidied.headings, .labels = tidied.labels, .bytes = text.len - tidied.text.len }) catch {};
+        const got = agent.postReply(run, a, tidied.text) catch |e| {
             c.sayIn(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{@errorName(e)}) catch "The answer was not posted.");
             return;
         };
@@ -8115,10 +8131,11 @@ pub const Core = struct {
         }
         // the shape of what it wrote to the owner, counted: numbers only,
         // and nothing of a private conversation
-        if (c.cfg.chat.reply_counts and !run.helper and !run.scheduled and !run.isPrivate() and c.ownConversation(conv)) {
-            const sh = shape_mod.measure(text);
+        if (c.cfg.chat.reply_counts and mine and !run.scheduled and !run.isPrivate()) {
+            var sh = shape_mod.measure(text);
+            sh.tidied = tidied.changed();
             c.shapes.add(sh, c.localDay(c.now())) catch {};
-            run.log.write(.chat, false, .{ .event = "reply shape", .conversation = conv, .words = sh.words, .opener = sh.opener, .ends_offer = sh.ends_offer, .ends_question = sh.ends_question, .list = sh.list, .bold = sh.bold, .heading = sh.heading, .emoji = sh.emoji, .exclaim = sh.exclaim }) catch {};
+            run.log.write(.chat, false, .{ .event = "reply shape", .conversation = conv, .words = sh.words, .opener = sh.opener, .ends_offer = sh.ends_offer, .ends_question = sh.ends_question, .list = sh.list, .bold = sh.bold, .heading = sh.heading, .emoji = sh.emoji, .exclaim = sh.exclaim, .tidied = sh.tidied }) catch {};
         }
     }
 
@@ -8674,6 +8691,14 @@ pub const Core = struct {
         c.persona_owner = owner;
         c.persona_others = others;
         if (loaded.note.len > 0) c.log.write(.config, false, .{ .event = "persona fell back", .why = loaded.note }) catch {};
+    }
+
+    /// What the owner set of how they like replies, for the line that
+    /// goes with each message (a constant text).
+    fn personaReminder(c: *Core) []const u8 {
+        c.persona_mutex.lockUncancelable(c.io);
+        defer c.persona_mutex.unlock(c.io);
+        return persona_mod.reminder(c.persona.p);
     }
 
     fn freePersona(c: *Core) void {
@@ -14824,7 +14849,7 @@ pub const Core = struct {
             tn.private = true;
         };
         if (!res.stopped and !res.replied) {
-            if (res.limit != null) c.limitEnd(&run, a, conv, res) else if (res.ended_by) |why| c.sendRunEnd(&run, conv, why) catch {} else c.implicitReply(&run, a, conv, res.text);
+            if (res.limit != null) c.limitEnd(&run, a, conv, res) else if (res.ended_by) |why| c.sendRunEnd(&run, conv, why) catch {} else c.implicitReply(&run, a, conv, res.text, "");
         }
     }
 
@@ -23395,6 +23420,7 @@ test {
     _ = @import("order.zig");
     _ = @import("earned.zig");
     _ = @import("shape.zig");
+    _ = @import("tidy.zig");
     _ = @import("aloud.zig");
     _ = @import("here.zig");
     _ = @import("voiceagent.zig");
@@ -45687,23 +45713,34 @@ const Goals = struct {
         return .{ .ctx = c, .check = deskCheck, .add = deskAdd, .remove = deskRemove, .pause = deskPause, .section = deskSection, .list = deskList, .show = deskShow, .note = deskNote, .done = deskDone, .brief = deskBrief };
     }
 
-    fn deskBrief(ctx: *anyopaque, a: std.mem.Allocator) []const u8 {
+    fn deskBrief(ctx: *anyopaque, a: std.mem.Allocator) agent.GoalBrief {
         const c: *Core = @ptrCast(@alignCast(ctx));
-        return briefText(c, a) catch "";
+        return briefText(c, a) catch .{};
     }
 
-    /// The goals not yet reached, a line each, for the prompt of the
-    /// owner's own conversations: what is wanted, how it stands and its
-    /// last note (its day; a note written after text the owner did not
-    /// type is named, never shown: it would mark the conversation).
-    fn briefText(c: *Core, a: std.mem.Allocator) ![]const u8 {
+    /// The most of what a goal wants, and of its last note, in a
+    /// conversation's prompt; and of all the goals' lines together.
+    const brief_want = 200;
+    const brief_note = 200;
+    const brief_max = 4096;
+
+    /// The goals not yet reached, for the prompt of the owner's own
+    /// conversations: a line each with what is wanted (the cached part),
+    /// and a line each with how it stands, paused or not, and its last
+    /// note (its day; a note written after text the owner did not type is
+    /// named, never shown: it would mark the conversation). In goals.ini's
+    /// order, up to the first whose lines would take the whole past
+    /// `brief_max`; how many are left out is said.
+    fn briefText(c: *Core, a: std.mem.Allocator) !agent.GoalBrief {
         var list: std.ArrayList(goals_mod.Goal) = .empty;
         {
             c.settings_mutex.lockUncancelable(c.io);
             defer c.settings_mutex.unlock(c.io);
             for (c.goal_list) |g| try list.append(a, try g.clone(a));
         }
-        var out: std.ArrayList(u8) = .empty;
+        var goals: std.ArrayList(u8) = .empty;
+        var now: std.ArrayList(u8) = .empty;
+        var left: usize = 0;
         for (list.items) |g| {
             const d = try dirOf(c, a, g.name);
             c.goal_mutex.lockUncancelable(c.io);
@@ -45711,23 +45748,30 @@ const Goals = struct {
             const notes: []const goals_mod.Note = d.notes(a) catch &.{};
             c.goal_mutex.unlock(c.io);
             if (st.status == .done) continue;
-            const want = try std.mem.replaceOwned(u8, a, util.cut(g.goal, 200), "\n", " ");
-            try out.print(a, "- {s}{s}: {s}{s}", .{ g.name, if (st.status == .paused) " (paused)" else "", want, if (want.len < g.goal.len) "…" else "" });
-            if (notes.len == 0) {
-                try out.appendSlice(a, " (no notes yet)\n");
+            if (left > 0) {
+                left += 1;
                 continue;
             }
-            const last = notes[notes.len - 1];
-            var tb: [20]u8 = undefined;
-            const when = localStamp(&tb, last.at, c.cfg.chat.utc_offset)[0..10];
-            if (last.outside) {
-                try out.print(a, " (its last note, of {s}, was written after text the owner did not type: `goal show {s}` reads it)\n", .{ when, g.name });
-            } else {
-                const text = try std.mem.replaceOwned(u8, a, util.cut(last.text, 300), "\n", " ");
-                try out.print(a, " Last note, {s}: {s}{s}\n", .{ when, text, if (text.len < last.text.len) "…" else "" });
+            const want = try std.mem.replaceOwned(u8, a, util.cut(g.goal, brief_want), "\n", " ");
+            const what = try std.fmt.allocPrint(a, "- {s}: {s}{s}\n", .{ g.name, want, if (want.len < g.goal.len) "…" else "" });
+            const name = try std.fmt.allocPrint(a, "- {s}{s}: ", .{ g.name, if (st.status == .paused) " (paused)" else "" });
+            const stands = if (notes.len == 0) try std.fmt.allocPrint(a, "{s}no notes yet\n", .{name}) else stands: {
+                const last = notes[notes.len - 1];
+                var tb: [20]u8 = undefined;
+                const when = localStamp(&tb, last.at, c.cfg.chat.utc_offset)[0..10];
+                if (last.outside) break :stands try std.fmt.allocPrint(a, "{s}its last note, of {s}, was written after text the owner did not type: `goal show {s}` reads it\n", .{ name, when, g.name });
+                const text = try std.mem.replaceOwned(u8, a, util.cut(last.text, brief_note), "\n", " ");
+                break :stands try std.fmt.allocPrint(a, "{s}last note, {s}: {s}{s}\n", .{ name, when, text, if (text.len < last.text.len) "…" else "" });
+            };
+            if (goals.items.len + now.items.len + what.len + stands.len > brief_max) {
+                left = 1;
+                continue;
             }
+            try goals.appendSlice(a, what);
+            try now.appendSlice(a, stands);
         }
-        return out.items;
+        if (left > 0) try goals.print(a, "({d} more goal{s} {s} not listed here: `goal list` lists them all.)\n", .{ left, if (left == 1) "" else "s", if (left == 1) "is" else "are" });
+        return .{ .goals = goals.items, .now = now.items };
     }
 
     fn deskCheck(ctx: *anyopaque, a: std.mem.Allocator, text: []const u8) agent.Checked {
@@ -49574,7 +49618,14 @@ test "a_task_for_later_becomes_a_job_and_its_answer_starts_a_turn" {
     // the tick starts it in a background slot; its end starts a turn here
     f.core.tick();
     try f.rec.waitFor("The comparison is done: A beats B.");
-    const done = try jobState(&f, 1);
+    // the job is marked told just after its turn is queued, so the turn's
+    // reply can come first (it did in a ReleaseSafe run)
+    var done = try jobState(&f, 1);
+    var waited: u32 = 0;
+    while (!done.told and waited < 2000) : (waited += 10) {
+        t.io.sleep(.fromMilliseconds(10), .awake) catch {};
+        done = try jobState(&f, 1);
+    }
     try t.expectEqual(jobs_mod.Status.completed, done.status);
     try t.expectEqual(@as(u32, 1), done.attempt);
     try t.expectEqualStrings("report: A beats B", done.answer);
@@ -51058,12 +51109,15 @@ test "the_owners_chat_is_shown_their_goals_and_a_note_after_outside_text_is_name
     f.core.chatTurn("how far is the zig thing?");
     const r2 = try f.e.request(2);
     try expectHas(r2, "What the owner is working towards");
-    try expectHas(r2, "- zig: Keep me current on Zig 0.18; what breaks my code. #1 Last note, 2026-12-0");
+    try expectHas(r2, "- zig: Keep me current on Zig 0.18; what breaks my code. #1\\n");
+    try expectHas(r2, "- zig: last note, 2026-12-0");
     try expectHas(r2, ": 0.18 moves the build API; two files of mine use it.\\n");
-    try expectHas(r2, "- other: Something else. (its last note, of 2026-12-0");
-    try expectHas(r2, "was written after text the owner did not type: `goal show other` reads it)");
+    try expectHas(r2, "- other: Something else.\\n");
+    try expectHas(r2, "- other: its last note, of 2026-12-0");
+    try expectHas(r2, "was written after text the owner did not type: `goal show other` reads it\\n");
     try t.expect(std.mem.indexOf(u8, r2, "a page said") == null);
-    try expectHas(r2, "- third: Learn to sail. (no notes yet)");
+    try expectHas(r2, "- third: Learn to sail.\\n");
+    try expectHas(r2, "- third: no notes yet\\n");
     // the conversation is not marked by it: a page read is as in any clean run
     try t.expect(std.mem.indexOf(u8, r2, "text the owner did not type\"") == null);
     // one that is reached is no longer listed; a paused one says so
@@ -51072,9 +51126,135 @@ test "the_owners_chat_is_shown_their_goals_and_a_note_after_outside_text_is_name
     try f.e.script(3, model.textReply("Sailing is left."));
     f.core.chatTurn("what is still open?");
     const r3 = try f.e.request(3);
-    try t.expect(std.mem.indexOf(u8, r3, "- zig: ") == null);
-    try expectHas(r3, "- other (paused): Something else.");
+    try t.expect(std.mem.indexOf(u8, systemOf(&f, 3), "- zig: ") == null);
+    try expectHas(r3, "- other (paused): its last note");
     try expectHas(r3, "- third: Learn to sail.");
+}
+
+/// The cached part of request `n`'s instructions.
+fn systemOf(f: *Fix, n: u32) []const u8 {
+    const a = f.e.arena.allocator();
+    const v = jv.get(jv.parse(a, f.e.request(n) catch return ""), "body");
+    const parts = jv.arr(jv.get(v, "system")) orelse return "";
+    if (parts.len == 0) return "";
+    return jv.str(jv.get(parts[0], "text")) orelse "";
+}
+
+test "the_goals_state_comes_with_a_message_when_it_changes_and_the_cached_instructions_hold" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try setGoals(&f, zig_goal ++ "\n[third]\ngoal = Learn to sail.\nevery = 7d\n");
+    const d = try Goals.dirOf(f.core, a, "zig");
+    _ = try d.addNote(a, .{ .at = 1796738520, .run = "goal zig/1", .text = "0.18 moves the build API." });
+    try f.e.script(1, model.textReply("Two files."));
+    f.core.chatTurn("how far is the zig thing?");
+    // the cached part: the guide and what each goal is, no note, no state
+    const s1 = systemOf(&f, 1);
+    try expectHas(s1, "What the owner is working towards");
+    try expectHas(s1, "- zig: Keep me current on Zig 0.18; what breaks my code. #1\n- third: Learn to sail.\n");
+    try t.expect(std.mem.indexOf(u8, s1, "0.18 moves the build API") == null);
+    try t.expect(std.mem.indexOf(u8, s1, "no notes yet") == null);
+    // the state goes with the message
+    const r1 = try f.e.request(1);
+    try t.expectEqual(1, countOf(r1, "Where the owner's goals stand ("));
+    try expectHas(r1, "- zig: last note, 2026-12-0");
+    try expectHas(r1, ": 0.18 moves the build API.\\n- third: no notes yet\\n");
+    // nothing changed: the next message carries none, the instructions are the same
+    try f.e.script(2, model.textReply("Still two."));
+    f.core.chatTurn("and now?");
+    try t.expectEqualStrings(s1, systemOf(&f, 2));
+    try t.expectEqual(1, countOf(try f.e.request(2), "Where the owner's goals stand ("));
+    // a note in the talk: the next message carries the new state, the
+    // instructions are still the same bytes
+    try f.e.script(3, model.toolReply("n1", "goal", "{\"action\":\"note\",\"name\":\"zig\",\"text\":\"The owner fixed one file.\"}"));
+    try f.e.script(4, model.textReply("Noted."));
+    f.core.chatTurn("I fixed one of the files");
+    try f.e.script(5, model.textReply("One left."));
+    f.core.chatTurn("what is left?");
+    try t.expectEqualStrings(s1, systemOf(&f, 5));
+    const r5 = try f.e.request(5);
+    try t.expectEqual(2, countOf(r5, "Where the owner's goals stand ("));
+    const newest = std.mem.lastIndexOf(u8, r5, "Where the owner's goals stand (").?;
+    try expectHas(r5[newest..], ": The owner fixed one file.\\n");
+    try t.expect(std.mem.indexOf(u8, r5[newest..], "0.18 moves the build API") == null);
+    // paused: the state changes, the instructions do not
+    try d.saveState(a, .{ .status = .paused, .why = "paused by you" });
+    try f.e.script(6, model.textReply("Paused."));
+    f.core.chatTurn("is it paused?");
+    try t.expectEqualStrings(s1, systemOf(&f, 6));
+    const r6 = try f.e.request(6);
+    try expectHas(r6[std.mem.lastIndexOf(u8, r6, "Where the owner's goals stand (").?..], "- zig (paused): last note, ");
+}
+
+test "a_private_conversation_gets_no_goals_and_no_word_of_goal_note" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try setGoals(&f, zig_goal);
+    const d = try Goals.dirOf(f.core, a, "zig");
+    _ = try d.addNote(a, .{ .at = 1796738520, .run = "goal zig/1", .text = "0.18 moves the build API." });
+    try expectHas(try f.core.commandIn(a, "main", "/private on"), "rivate");
+    try f.e.script(1, model.textReply("Private."));
+    f.core.chatTurn("how far is the zig thing?");
+    const r1 = try f.e.request(1);
+    try t.expect(std.mem.indexOf(u8, r1, "What the owner is working towards") == null);
+    try t.expect(std.mem.indexOf(u8, r1, "goal note NAME") == null);
+    try t.expect(std.mem.indexOf(u8, r1, "Where the owner's goals stand") == null);
+    try t.expect(std.mem.indexOf(u8, r1, "0.18 moves the build API") == null);
+    // off again: they are back
+    try expectHas(try f.core.commandIn(a, "main", "/private off"), "rivate");
+    try f.e.script(2, model.textReply("Two files."));
+    f.core.chatTurn("and now?");
+    try expectHas(try f.e.request(2), "What the owner is working towards");
+    try expectHas(try f.e.request(2), "0.18 moves the build API");
+}
+
+test "the_goals_lines_are_capped_each_note_and_the_whole_block_saying_how_many_are_left_out" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // twenty goals, each about 300 bytes, each with a note of 1900 bytes
+    const want: [300]u8 = @splat('w');
+    const long_note: [1900]u8 = @splat('n');
+    var ini: std.ArrayList(u8) = .empty;
+    for (0..goals_mod.max_goals) |i| try ini.print(a, "[g{d:0>2}]\ngoal = {s}\nevery = 1d\n\n", .{ i, &want });
+    try setGoals(&f, ini.items);
+    for (0..goals_mod.max_goals) |i| {
+        const d = try Goals.dirOf(f.core, a, try std.fmt.allocPrint(a, "g{d:0>2}", .{i}));
+        _ = try d.addNote(a, .{ .at = 1796738520, .run = "goal g/1", .text = &long_note });
+    }
+    try f.e.script(1, model.textReply("Many."));
+    f.core.chatTurn("how do my goals stand?");
+    const sys = systemOf(&f, 1);
+    const v = jv.get(jv.parse(a, try f.e.request(1)), "body");
+    const msgs = jv.arr(jv.get(v, "messages")).?;
+    const first = jv.arr(jv.get(msgs[msgs.len - 1], "content")).?;
+    const context = jv.str(jv.get(first[0], "text")).?;
+    const state = context[std.mem.indexOf(u8, context, "Where the owner's goals stand").?..];
+    // a note shows 200 bytes of itself at most
+    const n200: [200]u8 = @splat('n');
+    try t.expect(std.mem.indexOf(u8, state, try std.fmt.allocPrint(a, "{s}…", .{&n200})) != null);
+    try t.expect(std.mem.indexOf(u8, state, &(n200 ++ [_]u8{'n'})) == null);
+    // the goals' lines, in the instructions and with the message: 4 KB in all
+    const listed = sys[std.mem.indexOf(u8, sys, "- g00: ").?..];
+    var lines: usize = 0;
+    var it = std.mem.splitScalar(u8, listed, '\n');
+    var size: usize = 0;
+    while (it.next()) |line| if (std.mem.startsWith(u8, line, "- g")) {
+        lines += 1;
+        size += line.len + 1;
+    };
+    var st = std.mem.splitScalar(u8, state, '\n');
+    while (st.next()) |line| if (std.mem.startsWith(u8, line, "- g")) {
+        size += line.len + 1;
+    };
+    try t.expect(lines > 0 and lines < goals_mod.max_goals);
+    try t.expect(size <= 4096);
+    try expectHas(sys, try std.fmt.allocPrint(a, "({d} more goals are not listed here: `goal list` lists them all.)", .{goals_mod.max_goals - lines}));
 }
 
 test "correct_changes_a_memory_in_place_and_lesson_keeps_how_the_owner_wants_the_work_done" {
@@ -51367,7 +51547,9 @@ test "the_agent_is_told_how_to_write_reminded_with_each_message_and_its_replies_
     try f.core.startWorker();
     try f.e.script(1, model.textReply("Great question! Here is the list:\\n- the refund\\n- the hotel\\nWould you like me to check the dates?"));
     try f.core.handleText("what is open?");
-    try f.rec.waitFor("Would you like me to check the dates?");
+    // (the opener is taken off; the question about what to do stays)
+    try f.rec.waitFor("Here is the list:\n- the refund\n- the hotel\nWould you like me to check the dates?");
+    try t.expectEqual(0, f.rec.count("Great question!"));
     try f.e.script(2, model.textReply("The refund arrived on Monday."));
     try f.core.handleText("and the refund?");
     try f.rec.waitFor("The refund arrived on Monday.");
@@ -51380,17 +51562,19 @@ test "the_agent_is_told_how_to_write_reminded_with_each_message_and_its_replies_
         try expectHas(req, "Agree when you have checked and it is so.");
         try expectHas(req, "the outcome, not the names of your tools or the data they returned");
     }
-    try t.expectEqual(1, std.mem.count(u8, try f.e.request(1), "Your reply: the result first, in plain sentences, as long as the question needs; then stop."));
-    try t.expectEqual(2, std.mem.count(u8, try f.e.request(2), "Your reply: the result first, in plain sentences, as long as the question needs; then stop."));
+    try t.expectEqual(1, std.mem.count(u8, try f.e.request(1), "Your reply: the result first, in plain sentences, as long as the question needs. End on the result: no offer of more unless a decision hangs on it."));
+    try t.expectEqual(2, std.mem.count(u8, try f.e.request(2), "Your reply: the result first, in plain sentences, as long as the question needs. End on the result: no offer of more unless a decision hangs on it."));
     // what it wrote, counted: numbers in the log and the file, no text
-    try expectHas(try f.core.command(a, "/record"), ": 2, 13 words on average. Opening with praise or an acknowledgement: 1. Ending on an offer: 1; on a question: 1. With a list: 1; bold: 0; a heading: 0; an emoji: 0; an exclamation mark: 1. (Counted by pattern; openers and offers in English only.)\n");
+    try expectHas(try f.core.command(a, "/record"), ": 2, 13 words on average. Opening with praise or an acknowledgement: 1. Ending on an offer: 1; on a question: 1. With a list: 1; bold: 0; a heading: 0; an emoji: 0; an exclamation mark: 1. Tidied by harness before posting: 1. (Counted as the model wrote them, by pattern; openers and offers in English only.)\n");
     const lt = try logText(&f);
+    try expectHas(lt, "\"event\":\"reply tidied\",\"conversation\":\"main\",\"opener\":true,\"closer\":false,\"headings\":0,\"labels\":0,\"bytes\":16");
     try expectHas(lt, "\"event\":\"reply shape\",\"conversation\":\"main\",\"words\":20,\"opener\":true,\"ends_offer\":true,\"ends_question\":true,\"list\":true,\"bold\":false");
     try expectHas(lt, "\"event\":\"reply shape\",\"conversation\":\"main\",\"words\":5,\"opener\":false,\"ends_offer\":false");
     try t.expect(std.mem.indexOf(u8, fileText(&f, f.core.paths.replies), "refund") == null);
     // switched off: no such instructions, no line, no count
     f.core.cfg.chat.voice = false;
     f.core.cfg.chat.reply_counts = false;
+    f.core.cfg.chat.tidy = false;
     try f.core.handleText("/new");
     try f.e.script(3, model.textReply("Certainly! Done."));
     try f.core.handleText("do it");

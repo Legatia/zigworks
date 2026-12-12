@@ -25,7 +25,7 @@ export HERMES_HOME="$T/no-hermes"
 # a sign-in's link is opened by harness-fake here, never in a real browser
 export HARNESS_NO_BROWSER=1
 # no provider key from the environment: init and the notes as with none
-unset ANTHROPIC_API_KEY OPENAI_API_KEY
+unset ANTHROPIC_API_KEY OPENAI_API_KEY VENICE_API_KEY
 S="$T/script"
 mkdir -p "$S"
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) windows=1 ;; *) windows=0 ;; esac
@@ -141,6 +141,8 @@ check "a command says when no omnigate key or url is set" '"$H" memory list >/de
 KH="$T/keyed"
 check "init with ANTHROPIC_API_KEY set writes Anthropic and its models, never the key" 'ANTHROPIC_API_KEY=sk-ant-smoke-not-a-key-0001 HARNESS_HOME="$KH" "$H" init >"$T/kinit.out" 2>&1 </dev/null && grep -qE "^provider = anthropic( |$)" "$KH/config.ini" && grep -qE "^model = claude-haiku-5-5( |$)" "$KH/config.ini" && grep -qE "^memory_model = claude-haiku-4-5( |$)" "$KH/config.ini" && grep -qF "The key: read from ANTHROPIC_API_KEY" "$T/kinit.out" && ! grep -rqF "sk-ant-smoke-not-a-key-0001" "$KH" "$T/kinit.out"'
 check "with the key from the environment nothing says a key is missing, and secret list names the variable" 'ANTHROPIC_API_KEY=sk-ant-smoke-not-a-key-0001 HARNESS_HOME="$KH" "$H" memory list >/dev/null 2>"$T/knotes.err"; ! grep -qF "key stored" "$T/knotes.err" && ANTHROPIC_API_KEY=sk-ant-smoke-not-a-key-0001 HARNESS_HOME="$KH" "$H" secret list >"$T/klist.out" 2>&1 && grep -qF "anthropic (anthropic key): not stored; read from ANTHROPIC_API_KEY" "$T/klist.out" && ! grep -qF "sk-ant-smoke" "$T/klist.out"'
+check "init --provider venice writes Venice and its models, names VENICE_API_KEY and its key page, and stores no key" 'HARNESS_HOME="$T/venice" "$H" init --provider venice >"$T/vinit.out" 2>&1 </dev/null && grep -qE "^provider = venice( |$)" "$T/venice/config.ini" && grep -qE "^model = deepseek-v4-1-flash-1017( |$)" "$T/venice/config.ini" && grep -qF "harness secret add venice" "$T/vinit.out" && grep -qF "VENICE_API_KEY" "$T/vinit.out" && grep -qF "https://venice.ai/settings/api" "$T/vinit.out"'
+check "init with only VENICE_API_KEY set writes Venice, never the key" 'VENICE_API_KEY=VENICE_INFERENCE_KEY_smoke_not_a_key HARNESS_HOME="$T/venice-env" "$H" init >"$T/veinit.out" 2>&1 </dev/null && grep -qE "^provider = venice( |$)" "$T/venice-env/config.ini" && grep -qF "The key: read from VENICE_API_KEY" "$T/veinit.out" && ! grep -rqF "VENICE_INFERENCE_KEY_smoke" "$T/venice-env" "$T/veinit.out"'
 check "init --provider local writes Ollama with no key to store" 'HARNESS_HOME="$T/local" "$H" init --provider local >"$T/linit.out" 2>&1 </dev/null && grep -qF "[provider local]" "$T/local/config.ini" && grep -qF "ollama pull llama3.1:8b" "$T/linit.out" && ! grep -qF "secret add local" "$T/linit.out"'
 cat >"$HARNESS_HOME/config.ini" <<EOF
 [model]
@@ -438,8 +440,27 @@ wait_for "$OUT" "Dry run is off: approved money calls are made."
 # snapshotted around the runs that change it
 printf '[notes]\nwrite = agent:main\nsnapshots = on\n' >"$HARNESS_HOME/folders.ini"
 chmod 600 "$HARNESS_HOME/folders.ini"
-say "/reload"
-check "folders.ini applies after /reload" 'wait_for "$OUT" "Settings reloaded."'
+# the run before may still be ending: /reload then says Busy and to send it
+# again, which is what the owner would do
+reload_now() {
+	done0=$(grep -cF "Settings reloaded." "$OUT" 2>/dev/null)
+	r=0
+	while [ $r -lt 10 ]; do
+		busy0=$(grep -cF "Busy; send /reload again" "$OUT" 2>/dev/null)
+		say "/reload"
+		i=0
+		while [ $i -lt 100 ]; do
+			[ "$(grep -cF "Settings reloaded." "$OUT" 2>/dev/null)" -gt "${done0:-0}" ] && return 0
+			[ "$(grep -cF "Busy; send /reload again" "$OUT" 2>/dev/null)" -gt "${busy0:-0}" ] && break
+			sleep 0.1
+			i=$((i + 1))
+		done
+		sleep 0.5
+		r=$((r + 1))
+	done
+	return 1
+}
+check "folders.ini applies after /reload" 'reload_now'
 reply "$(call_reply tu_f1 delegate '{"tasks":[{"task":"write the note","tools":["write_file"]}]}')"
 reply "$(call_reply tu_f2 write_file '{"path":"notes/h.md","content":"from the helper"}')"
 reply "$(text_reply 'the helper could not')"
@@ -512,7 +533,7 @@ check "/session in the topic lists its tool call" 'wait_for "$OUT" "recall flats
 # a task whose to = names the topic posts there, with its name in front
 printf '[watch]\nevery = 5m\nto = house-search\ndo = Look for new flats.\n' >>"$HARNESS_HOME/tasks.ini"
 reply "$(text_reply 'Two new flats.')"
-say "/reload"
+reload_now
 check "a task with to = posts to its topic" 'wait_for "$OUT" "\"message_thread_id\":5012,\"text\":\"[watch] Two new flats.\"" 30'
 check "a tasks.ini written later moves on /reload, the old one kept beside the first" 'wait_for "$OUT" "tasks.ini is in triggers.ini now (the old file kept as tasks.ini.migrated-2)." && grep -qxF "[watch]" "$HARNESS_HOME/triggers.ini" && [ -f "$HARNESS_HOME/tasks.ini.migrated" ]'
 

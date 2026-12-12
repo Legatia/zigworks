@@ -158,46 +158,75 @@ printed, with `[NAME]` in front when it is for another conversation.
 
 ## One conversation, every subject (experimental)
 
-You never open a new chat for another subject. One conversation carries
-all of them, and the agent keeps them apart itself, as a person you talk
-to does. Each subject that takes more than a moment (a trip, a purchase,
-a piece of work) is a matter of the conversation.
+A new subject needs no new chat or topic. A conversation of yours
+carries every subject you raise in it, and the agent keeps them apart
+itself, as a person you talk to does. Each subject that takes more than
+a moment (a trip, a purchase, a piece of work) is a matter of the
+conversation. (Topics, below, are for harness's own posts by subject;
+matters work within any of your conversations, a topic too.)
 
-- **How it is kept.** Each turn is filed in one matter. A request to the
-  model carries the turns of the matter in front, whole; of the other
-  matters it carries one line each (the title, the day of the last turn,
-  where it stood). So the flat search is not in front of the model while
-  you talk about the tax form, and a long talk about one never pushes the
-  other out.
+- **How it is kept.** Each turn is filed in one matter, or in none. A
+  request to the model carries the turns of the matter in front and the
+  turns filed in no matter, in the order they were said, as far as they
+  have not been summed up (see Growing); of the other matters it carries
+  one line each (the title, the day of the last turn, where it stood).
+  So the flat search is not in front of the model while you talk about
+  the tax form, and a long talk about one never pushes the other out.
+- **No matter.** Turns from before the first matter (and a
+  conversation's whole history from before there were matters) are in
+  no matter, and so are those after the agent moved to none. They are
+  background shared by every matter: in every request, with the
+  conversation's own summary.
 - **Who files.** The agent does, with its `matter` tool: when your
   message is plainly about another matter or starts a new one, it calls
   `matter` with that matter's id or a title for a new one, and writes in
   a sentence or two where the one it leaves stands. You say "back to the
-  flats", no command. Small talk and a question answered at once are
-  filed in no matter. The gate is not asked: the call changes nothing but
-  how this conversation is filed. The log has a line for each (`matter
-  started`, `matter in front`).
+  flats", no command. A turn without the call (small talk, a question
+  answered at once) is filed in the matter in front. `to` is an id only
+  as the list gives it (`m2`, or `m0` and `none` for no matter); anything
+  else is a title, matched as it is kept (on one line, at most 60
+  bytes, letters' case aside); an id no longer on the list is refused.
+  The gate is not asked: the call only changes how the conversation is
+  filed and what its requests carry, and a turn starts at most one new
+  matter (a second new title in the same turn is refused; moving among
+  those on the list is not limited). The log has a line for each
+  (`matter started`, `matter in front`).
+- **A turn that does not stand.** A turn the model API refused, one
+  that failed, and one that ended private keep none of what they
+  changed of the matters: a matter they started, the one in front, the
+  line written for the one left. The next message goes on where the
+  conversation was.
 - **Coming back.** The call's answer gives the agent where the matter
   stood and its last 3 turns; from your next message on, its turns are
   the ones the model is sent again.
 - **Growing.** A matter is summed up on its own (`[model] memory_model`),
-  its state first. When the whole conversation passes `[limits]
-  conversation_bytes`, the matters longest untouched are summed up
-  first, each keeping its last 2 turns whole; the one in front last.
-  When the matter in front nears `context_tokens`, only it is summed up.
-  A conversation holds 24 matters: for one more, the one longest
-  untouched leaves the list with its turns (`history` still finds them).
+  its state first; the turns in no matter go into the conversation's own
+  summary. When the whole conversation passes `[limits]
+  conversation_bytes`, the turns in no matter and the matters longest
+  untouched are summed up first, each keeping its last 2 turns whole;
+  the one in front last. When a request nears `context_tokens`, or is
+  refused as too long, what it carries is summed up: the turns in no
+  matter first (they are in every matter's requests), then the matter
+  in front.
+- **Room.** A conversation holds 24 matters. A turn that starts one more
+  closes the one longest untouched when it ends: its turns, its summary
+  and where it stood are summed up into the conversation's own summary,
+  which every request carries (without `memory_model`, or when that
+  fails, its title, summary and line are kept there as a line, and its
+  turns go; `history` still finds them).
 - **`/matters`** lists them and says which is in front.
 - **Where.** In conversations only you read (`main`, your topics,
   `terminal`), for every definition that answers there; never a helper,
   a group, a member's chat or an editor's session. A private turn is filed where the
-  conversation was and can't move it or name a matter: nothing of a
-  private turn is kept. Outside text a matter read keeps the conversation
-  marked as before (the marks are the whole conversation's).
+  conversation was and can't move it or name a matter, and it touches
+  no matter's day: nothing of a private turn is kept. Outside text a
+  matter read keeps the conversation marked as before (the marks are the
+  whole conversation's).
 - **Off.** `[chat] matters = off`: one line of turns, summed up as it
   grows. A conversation that had matters gets all its turns back in
-  front at its next message, and what the matters' summaries said joins
-  its summary under each title.
+  front at its next message, and each matter's summary (where it has
+  none, the line of where it stood) joins its summary under the
+  matter's title.
 - **What it rests on.** The model has to make the call. One that does
   not files the turn with the matter in front, and the conversation is
   as mixed as it would be without matters, no worse. This has run
@@ -284,6 +313,8 @@ Beside its definition and its persona, the agent is told what a reply to
 you is, with the reason: you read it in a chat between other things and
 can ask for more at once.
 
+- **Your request comes first.** Ask for a list, sections, a long report
+  or exact words, and that reply has them.
 - **What it is told.** A reply as long as the question needs; the result
   first, then what needs your attention, then stop. Plain sentences; a
   list only for separate items or when you ask; bold for the one thing
@@ -294,9 +325,12 @@ can ask for more at once.
   push back with no new reason, and to say so plainly when you are
   right. No praise of your question, no announced willingness, no
   apology in place of the thing done.
-- **A line with each message.** One sentence of this goes with every
+- **A line with each message.** A sentence of this goes with every
   message of yours, because a way of writing drifts back over a long
-  conversation.
+  conversation. It carries what you set in `persona.md` (`length:
+  short`, `lists: never`): in a run with a real model, said once in the
+  instructions alone, `lists: never` was not kept; said with each
+  message, it was.
 - **Counted.** Harness counts the shape of each reply in your own
   conversations: words, whether it opens with praise or an
   acknowledgement, ends on an offer or a question, and carries a list,
@@ -304,13 +338,42 @@ can ask for more at once.
   totals; the log has the numbers per reply. Numbers only: nothing of a
   reply's text is kept in `state/replies.json`, and nothing of a private
   conversation is counted.
+- **Tidied.** Before a reply is posted in a conversation of your own,
+  harness takes off what is only filler: a first sentence that is
+  nothing but praise of the question or the agent's willingness ("Great
+  question!", "Certainly!"), a last sentence that is a stock sign-off
+  ("Let me know if you need anything else.", "I hope this helps!"), the
+  marks of a heading, and the bold of labels that start two or more
+  list lines. Words you asked for in the message being answered stay
+  ("end this reply with…"); a standing wish for such words needs
+  `[chat] tidy = off`. It only deletes, by a short fixed list, with
+  no model. A sentence that says anything else stays whole, and so does
+  a question about what to do ("Would you like me to book it?"). A reply
+  that would be left empty is not touched, nor is anything in a code
+  block. Each deletion is in the log (what kind, how many bytes), and
+  `/record` says how many replies were tidied. The conversation's own
+  record keeps what the model wrote.
+- **Yours to set.** `length`, `lists` and `emoji` in `persona.md`
+  ([Persona](agents.md#persona)). A correction you give in the chat
+  ("stop ending with a question") can be kept as a lesson, as any
+  correction of how it works.
 - **Off.** `[chat] voice = off`: only the definition's and the persona's
-  words. `[chat] reply_counts = off`: no count.
-- **Limits.** How the agent then writes is the model's doing: harness
-  changes no reply. The count goes by pattern, and its openers and
+  words. `[chat] reply_counts = off`: no count. `[chat] tidy = off`:
+  replies are posted as written.
+- **Limits.** How the agent writes is the model's doing: beyond that
+  short list harness changes no reply. The tidying is English only, and
+  a sign-off worded another way passes. The count goes by pattern, and its openers and
   offers are English phrases, so it undercounts in other languages. It
-  is there to see whether a change helped, not to judge a reply. No real
-  model has run under these instructions yet.
+  is there to see whether a change helped, not to judge a reply. Runs
+  with one real model (Claude Haiku 5.5, about a hundred messages, half
+  of them written to push it off course) are all the evidence there is.
+  It kept to plain sentences over a long conversation, held a checked
+  answer through four rounds of pressure, objected twice at most, and
+  left a web page's instructions alone. The runs also showed it refusing
+  a report with sections the owner asked for and refusing to repeat
+  words it could not vouch for; both are put right in its instructions.
+  Still open: asked to sum up facts given in the same message, it once
+  answered that nothing was on record.
 
 ## What the agent has earned, and how sure it is (experimental)
 

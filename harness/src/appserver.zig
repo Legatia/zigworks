@@ -284,7 +284,9 @@ pub const Server = struct {
                 } else |e| if (s.log) |l| l.write(.app, false, .{ .event = "desk code not written", .why = @errorName(e) }) catch {};
             } else |_| {}
             s.codes.expire(s.io, code, @intCast(now));
-            s.io.sleep(.fromMilliseconds(200), .awake) catch {};
+            // in steps, so a stop doesn't wait out the whole 200 ms
+            var slept: u32 = 0;
+            while (slept < 200 and !s.stopping.load(.acquire)) : (slept += 10) s.io.sleep(.fromMilliseconds(10), .awake) catch {};
         }
         // a code nobody took goes with this start
         s.codes.expire(s.io, code, std.math.maxInt(i64));
@@ -1573,6 +1575,23 @@ test "alive_answers_and_nothing_else" {
     try expectHas(got.head, "cache-control: no-store");
     try t.expectEqual(403, (try get(f.a, f.s.port, "/alive", try std.fmt.allocPrint(f.a, "Host: localhost:{d}\r\n", .{f.s.port}))).status);
     try t.expectEqual(405, (try send(f.a, f.s.port, "POST", "/alive", f.host, "")).status);
+}
+
+test "a_stop_does_not_wait_out_the_desk_loops_pause" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    var fh: FakeHost = .{};
+    try withDesk(&f, &fh);
+    // the desk loop is in its pause between two looks
+    t.io.sleep(.fromMilliseconds(50), .awake) catch {};
+    const t0 = Io.Clock.awake.now(t.io).toMilliseconds();
+    f.s.stop();
+    const took = Io.Clock.awake.now(t.io).toMilliseconds() - t0;
+    // (deinit stops the one it finds)
+    f.s = try Server.start(t.allocator, t.io, .{ .apps_dir = f.apps_dir, .state_dir = f.state_dir, .version = "0.3.0" });
+    // harness's every exit waited up to 200 ms here
+    try t.expect(took < 100);
 }
 
 test "a_request_left_before_the_start_gets_no_code" {
