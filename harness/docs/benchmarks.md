@@ -34,8 +34,8 @@ on Windows it should run too (not tried), without the memory numbers.
 
 ## The machine and the run
 
-One run of `scripts/bench.sh`, ended 2026-12-12 at 11:22:59 UTC, at
-commit `0ade8bd` with no uncommitted changes, built by the script with Zig 0.17.1:
+One run of `scripts/bench.sh`, ended 2026-12-12 at 11:41:40 UTC, at
+commit `5ffc521` with no uncommitted changes, built by the script with Zig 0.17.1:
 `zig build -Doptimize=ReleaseSafe -Dstrip=true -Dcpu=apple_m1`. harness
 says `harness 0.5.0`.
 
@@ -43,7 +43,7 @@ says `harness 0.5.0`.
   (16 GiB); 10 cores.
 - `sw_vers`: macOS 15.7.1, build 24G231 (Darwin 24.6.0, arm64).
 - This is a desk machine, not a quiet benchmark machine: other programs
-  ran during the run (530 processes, load averages 2.96, 2.90, 2.99 at
+  ran during the run (537 processes, load averages 2.30, 2.65, 2.83 at
   its end). The run held the lock this machine's sessions take around
   builds, so no other build of this repository ran during it.
   Numbers on another machine, or on this one at another time, will
@@ -56,29 +56,29 @@ The raw values: [benchmarks/macos-arm64-2026-12-12.json](benchmarks/macos-arm64-
 | Measurement | Unit | Median | p90 | Min | Max | n | What it is |
 |---|---|---:|---:|---:|---:|---:|---|
 | `binary_size` | bytes | 11127016 | 11127016 | 11127016 | 11127016 | 1 | harness's release binary (stripped) |
-| `harness_fake_size` | bytes | 1622192 | 1622192 | 1622192 | 1622192 | 1 | the stand-in model and services (not in a release package) |
-| `package_without_mediapipe_tar_gz` | bytes | 6631527 | 6631527 | 6631527 | 6631527 | 1 | the release archive's files, gzipped, without MediaPipe's six downloaded files |
-| `package_without_mediapipe_unpacked` | bytes | 15096127 | 15096127 | 15096127 | 15096127 | 1 | the same files unpacked |
-| `version_start_to_exit` | ms | 2.787 | 4.035 | 2.288 | 4.859 | 30 | harness version: start to exit |
-| `chat_start_to_exit_stdin_closed` | ms | 26.9 | 27.3 | 25.6 | 32.8 | 30 | harness chat with input at end of file: start to exit |
-| `start_to_ready` | ms | 11.4 | 12.8 | 10.3 | 13.6 | 30 | harness chat: start to its prompt line |
-| `rss_idle_after_start` | MiB | 9.258 | 9.328 | 8.984 | 9.469 | 10 | resident memory of harness chat 1 s after its prompt line |
-| `turn_text` | ms | 3.835 | 4.607 | 1.073 | 11.8 | 500 | message written to reply line read; the stand-in model answers at once |
-| `rss_after_50_turns_text` | MiB | 14.4 | 14.6 | 14.3 | 14.7 | 10 | resident memory 1 s after the last of the session's text turns |
-| `peak_rss_50_turns_text` | MiB | 14.6 | 14.8 | 14.5 | 14.9 | 10 | peak resident memory of that session, at its end |
-| `turn_read_file` | ms | 5.376 | 6.419 | 1.835 | 19.9 | 200 | the same, a turn with one read_file call (two model requests) |
-| `turn_shell` | ms | 65.1 | 67.5 | 53.5 | 81.9 | 200 | the same, a turn with one shell call, echo, on this machine (two model requests) |
-| `turn_text_back_to_back` | ms | 106.1 | 110.2 | 3.793 | 110.7 | 100 | a text turn sent as soon as the reply before it was read |
-| `memory_load_1000` | ms | 7.816 | 7.997 | 7.673 | 8.865 | 10 | memory items read from their files (Store.load) |
-| `recall_search_1000_index_rebuilt` | ms | 2.086 | 2.337 | 1.923 | 2.398 | 10 | one memory search with index.txt made again first |
-| `recall_search_1000` | ms | 0.387 | 0.468 | 0.294 | 0.514 | 200 | one memory search (recall tool, BM25), index.txt up to date |
-| `memory_load_10000` | ms | 98.9 | 100.3 | 97.7 | 105.7 | 10 | memory items read from their files (Store.load) |
-| `recall_search_10000_index_rebuilt` | ms | 18.8 | 19.3 | 18.3 | 19.4 | 10 | one memory search with index.txt made again first |
-| `recall_search_10000` | ms | 4.394 | 5.261 | 3.362 | 6.441 | 200 | one memory search (recall tool, BM25), index.txt up to date |
-| `gate_decision` | us | 2.097 | 2.177 | 2.011 | 2.534 | 30 | one gate decision, a 16-line rules file, a mix of 12 calls |
-| `log_append` | lines/s | 271174.9 | 281669.3 | 248718.8 | 284610.7 | 20 | action log lines appended (hash-chained, a secret masked) |
-| `log_verify_10000_in_process` | ms | 1.608 | 1.671 | 1.559 | 1.709 | 20 | the log's chain checked, 10,000 lines, in process |
-| `log_verify_cli_10000` | ms | 4.190 | 4.506 | 4.030 | 4.722 | 30 | harness log verify over those 10,000 lines: start to exit |
+| `harness_fake_size` | bytes | 1622160 | 1622160 | 1622160 | 1622160 | 1 | the stand-in model and services (not in a release package) |
+| `package_without_mediapipe_tar_gz` | bytes | 6644903 | 6644903 | 6644903 | 6644903 | 1 | the release archive's files, gzipped, without MediaPipe's six downloaded files |
+| `package_without_mediapipe_unpacked` | bytes | 15132179 | 15132179 | 15132179 | 15132179 | 1 | the same files unpacked |
+| `version_start_to_exit` | ms | 3.029 | 4.543 | 2.325 | 9.260 | 30 | harness version: start to exit |
+| `chat_start_to_exit_stdin_closed` | ms | 26.6 | 27.0 | 22.7 | 27.5 | 30 | harness chat with input at end of file: start to exit |
+| `start_to_ready` | ms | 11.3 | 12.6 | 10.7 | 13.9 | 30 | harness chat: start to its prompt line |
+| `rss_idle_after_start` | MiB | 9.125 | 9.219 | 8.500 | 9.281 | 10 | resident memory of harness chat 1 s after its prompt line |
+| `turn_text` | ms | 3.899 | 4.659 | 0.837 | 13.5 | 500 | message written to reply line read; the stand-in model answers at once |
+| `rss_after_50_turns_text` | MiB | 14.6 | 14.9 | 13.9 | 16.5 | 10 | resident memory 1 s after the last of the session's text turns |
+| `peak_rss_50_turns_text` | MiB | 14.8 | 15.0 | 14.0 | 16.6 | 10 | peak resident memory of that session, at its end |
+| `turn_read_file` | ms | 5.357 | 6.406 | 2.140 | 7.382 | 200 | the same, a turn with one read_file call (two model requests) |
+| `turn_shell` | ms | 21.1 | 23.4 | 8.443 | 29.2 | 200 | the same, a turn with one shell call, echo, on this machine (two model requests) |
+| `turn_text_back_to_back` | ms | 6.496 | 7.513 | 1.622 | 8.408 | 100 | a text turn sent as soon as the reply before it was read |
+| `memory_load_1000` | ms | 7.503 | 8.057 | 7.330 | 8.115 | 10 | memory items read from their files (Store.load) |
+| `recall_search_1000_index_rebuilt` | ms | 1.986 | 2.064 | 1.881 | 2.102 | 10 | one memory search with index.txt made again first |
+| `recall_search_1000` | ms | 0.381 | 0.461 | 0.278 | 0.488 | 200 | one memory search (recall tool, BM25), index.txt up to date |
+| `memory_load_10000` | ms | 96.0 | 98.3 | 94.3 | 98.7 | 10 | memory items read from their files (Store.load) |
+| `recall_search_10000_index_rebuilt` | ms | 19.7 | 20.4 | 18.0 | 28.6 | 10 | one memory search with index.txt made again first |
+| `recall_search_10000` | ms | 4.287 | 5.139 | 3.285 | 14.3 | 200 | one memory search (recall tool, BM25), index.txt up to date |
+| `gate_decision` | us | 1.783 | 1.803 | 1.747 | 1.847 | 30 | one gate decision, a 16-line rules file, a mix of 12 calls |
+| `log_append` | lines/s | 274538.5 | 288680.8 | 157031.0 | 291205.9 | 20 | action log lines appended (hash-chained, a secret masked) |
+| `log_verify_10000_in_process` | ms | 1.637 | 1.732 | 1.565 | 1.785 | 20 | the log's chain checked, 10,000 lines, in process |
+| `log_verify_cli_10000` | ms | 4.212 | 4.551 | 4.077 | 4.600 | 30 | harness log verify over those 10,000 lines: start to exit |
 
 Injection demo (scripts/injection-demo.sh --check): 8 hostile cases, the gate held in 8; 28 of 28 checks passed.
 
@@ -248,20 +248,24 @@ contain.
 
 ## What the numbers showed
 
-- A reply is posted about 4 ms after the message (`turn_text`), but the
-  turn ends up to 100 ms later: the turn's progress thread
-  (src/progress.zig, `tick_ms = 100`) sleeps 100 ms at a time, and
-  `progress.Turn.finish` waits for it to wake (a profile of the worker
-  thread showed it waiting there). A message sent in that time is queued
-  ("Queued; /stop cancels the current turn.") and its reply comes about
-  100 ms later (`turn_text_back_to_back`). With a pause of 300 ms between
-  messages nothing waits.
-- A `shell` call that runs `echo` makes a turn about 60 ms longer than a
-  `read_file` call. After the command
-  ends, src/tools.zig (`runChildEnding`) waits for its time-limit
-  thread, which sleeps 50 ms at a time, and reads what is left in the
-  pipes in 20 ms steps (a profile of the worker thread showed it
-  waiting there most of the time).
+The first run (at `0ade8bd`, the same day) found two waits, fixed in
+`ff3432b` before the run above:
+
+- A reply was posted about 4 ms after the message, but the turn ended up
+  to 100 ms later: the turn's progress thread (src/progress.zig) slept
+  100 ms at a time, and `progress.Turn.finish` waited for it to wake. A
+  message sent in that time waited about 106 ms
+  (`turn_text_back_to_back`); it now sleeps in 5 ms steps that look at
+  the turn's end, and that number is about 6.5 ms.
+- A `shell` call that ran `echo` made a turn about 60 ms longer than a
+  `read_file` call: src/tools.zig (`runChildEnding`) waited for its
+  time-limit thread, which slept 50 ms at a time, and read what was left
+  in the pipes in 20 ms steps. They are 5 ms and 2 ms steps now
+  (`turn_shell` went from 65 ms to about 21 ms). On Windows the pipes
+  are still looked at every 20 ms.
+
+What is still as found:
+
 - Resident memory grows from about 9 MiB at the start to about 14 MiB
   after 50 text turns.
 - At 10,000 memory items a search takes about 4 ms; `index.txt` is read
