@@ -57,7 +57,7 @@ const usage =
     \\  init [--butler] [--provider NAME]
     \\                             write the data folder with commented defaults; asks
     \\                             which model provider (anthropic, openai, openrouter,
-    \\                             local, omnigate) and whether it is a home butler
+    \\                             local, omnigate, venice) and whether it is a home butler
     \\  config set SECTION.KEY VALUE
     \\                             write one setting in config.ini (comments kept; a
     \\                             value that doesn't read is refused, the file untouched)
@@ -533,6 +533,7 @@ pub fn main(init: std.process.Init) u8 {
         complain("no home folder found; pass --home DIR", .{});
         return @intFromEnum(Exit.failed);
     };
+    app.home = throughLink(app.io, app.arena, app.home);
     const code = dispatch(&app, cli.args) catch |e| switch (e) {
         error.Reported => Exit.failed,
         else => blk: {
@@ -630,7 +631,9 @@ fn initCmd(app: *App, args: []const []const u8) !Exit {
     if (choice == null and fresh) {
         if (at_terminal) choice = try askProvider(app) else if (app.envKey("anthropic") != null) {
             choice = config.starterFor("anthropic").?;
-        } else if (app.envKey("openai") != null) choice = config.starterFor("openai").?;
+        } else if (app.envKey("openai") != null) {
+            choice = config.starterFor("openai").?;
+        } else if (app.envKey("venice") != null) choice = config.starterFor("venice").?;
     }
     if (choice) |s| {
         if (std.mem.eql(u8, s.provider, "omnigate") and at_terminal) {
@@ -875,7 +878,7 @@ fn initArgs(args: []const []const u8) ?InitArgs {
     return out;
 }
 
-const init_usage = "usage: harness init [--butler] [--provider anthropic|openai|openrouter|local|omnigate]";
+const init_usage = "usage: harness init [--butler] [--provider anthropic|openai|openrouter|local|omnigate|venice]";
 
 /// init's question at a terminal: which provider. Enter takes the one
 /// whose key is in the environment, else Anthropic.
@@ -3530,7 +3533,7 @@ fn doctorEnv(app: *App) doctor.Env {
         .system_vars = util.pickVars(app.arena, app.env, util.system_var_names) catch &.{},
         .exe_dir = std.process.executableDirPathAlloc(app.io, app.arena) catch "",
         .now_s = util.nowSeconds(app.io),
-        .env_keys = .{ .anthropic = app.envKey("anthropic"), .openai = app.envKey("openai") },
+        .env_keys = .{ .anthropic = app.envKey("anthropic"), .openai = app.envKey("openai"), .venice = app.envKey("venice") },
         .imessage_sqlite = app.env.get("HARNESS_IMESSAGE_SQLITE") orelse imessage.default_sqlite,
     };
 }
@@ -4100,6 +4103,16 @@ fn eql(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
 }
 
+/// Windows: a data folder that is a junction or a link to a folder is
+/// used as the folder it leads to (no folder path that ends in one can be
+/// made there: NotDir). Any other, and one that leads nowhere, as given.
+fn throughLink(io: Io, a: std.mem.Allocator, home: []const u8) []const u8 {
+    if (builtin.os.tag != .windows) return home;
+    const st = Io.Dir.cwd().statFile(io, home, .{ .follow_symlinks = false }) catch return home;
+    if (st.kind != .sym_link) return home;
+    return Io.Dir.cwd().realPathFileAlloc(io, home, a) catch home;
+}
+
 /// Whether two paths name the same folder: their real paths when they
 /// exist, else the paths made absolute (case ignored where the file system
 /// usually does).
@@ -4118,6 +4131,31 @@ fn absolute(io: Io, a: std.mem.Allocator, p: []const u8) ?[]const u8 {
 }
 
 const t = std.testing;
+
+test "a_data_folder_that_is_a_junction_is_the_folder_it_leads_to_windows" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try tmp.dir.createDirPath(t.io, "real");
+    const base = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const real = try std.fs.path.join(a, &.{ base, "real" });
+    const link = try std.fs.path.join(a, &.{ base, "link" });
+    var child = try std.process.spawn(t.io, .{ .argv = &.{ "cmd.exe", "/c", "mklink", "/J", link, real }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore, .create_no_window = true });
+    const term = try child.wait(t.io);
+    if (!(term == .exited and term.exited == 0)) return error.SkipZigTest;
+    defer tmp.dir.deleteDir(t.io, "link") catch {};
+    // as std has it: no folder path that ends in the junction
+    try t.expectError(error.NotDir, Io.Dir.cwd().createDirPath(t.io, link));
+    try t.expectEqualStrings(real, throughLink(t.io, a, link));
+    try Io.Dir.cwd().createDirPath(t.io, throughLink(t.io, a, link));
+    // a plain folder, and one that isn't there, as given
+    try t.expectEqualStrings(real, throughLink(t.io, a, real));
+    const none = try std.fs.path.join(a, &.{ base, "none" });
+    try t.expectEqualStrings(none, throughLink(t.io, a, none));
+}
 
 test "global_options_count_anywhere_on_the_line" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
@@ -4294,6 +4332,7 @@ test "init_names_the_provider_its_models_and_where_the_key_comes_from" {
     try t.expect(initArgs(&.{ "--butler", "--provider", "local" }).?.butler);
     for ([_][]const []const u8{ &.{"--provider"}, &.{ "--provider", "nope" }, &.{ "--provider", "openai", "--provider", "openai" }, &.{ "--butler", "--butler" } }) |args| try t.expect(initArgs(args) == null);
     try t.expect(badArgs(&.{ "init", "--provider", "openrouter" }) == null);
+    try t.expectEqualStrings("venice", initArgs(&.{ "--provider", "venice" }).?.provider);
     // Anthropic: its models, the key stored or from the environment (its name only)
     const an = (try config_cmd.withStarter(a, config.defaults_ini, config.starterFor("anthropic").?, "")).text.?;
     const cfg = try config.parse(a, an);

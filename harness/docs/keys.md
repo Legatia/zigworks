@@ -35,10 +35,11 @@ has the current rules.
 | Anthropic (Claude) | <https://platform.claude.com/settings/keys>, in the Claude Console | `harness secret add anthropic`, or `ANTHROPIC_API_KEY` |
 | OpenAI | <https://platform.openai.com/api-keys> | `harness secret add openai`, or `OPENAI_API_KEY` |
 | OpenRouter (many models, one key) | <https://openrouter.ai/settings/keys> | `harness secret add openrouter` |
+| Venice | <https://venice.ai/settings/api> (an "Inference Only" key is enough) | `harness secret add venice`, or `VENICE_API_KEY` |
 | Ollama, on this computer | No key. Install Ollama, `ollama pull llama3.1:8b`, keep it running | `harness init --provider local` |
 
 `harness init` asks which one; Enter takes the one whose key variable
-is set (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`), else Anthropic. A gateway of
+is set (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `VENICE_API_KEY`), else Anthropic. A gateway of
 your own (omnigate, or anything that speaks the Anthropic Messages or
 OpenAI Chat Completions format) works too: [Models](models.md).
 

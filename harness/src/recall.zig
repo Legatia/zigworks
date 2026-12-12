@@ -814,8 +814,9 @@ pub fn relevance(a: std.mem.Allocator, docs: []const ItemDoc, text: []const u8, 
     return out;
 }
 
-/// Whether an item is in every prompt it fits, before the others: a
-/// lesson is (how the owner wants the agent to work).
+/// Whether an item is in every prompt, whole and outside `max_bytes`: a
+/// lesson is (how the owner wants the agent to work; at most
+/// `memory.max_lessons` of `memory.max_lesson` bytes).
 pub fn pinnedOf(it: *const memory.Item) bool {
     return it.lesson;
 }
@@ -844,10 +845,10 @@ fn touchedFirst(items: []const *memory.Item, x: usize, y: usize) bool {
     return std.mem.order(u8, a.id, c.id) == .gt;
 }
 
-/// The pick, from what is known of each item: pinned ones first, then the
-/// relevant ones best first, each that fits in `max_bytes` (an item counts
-/// its text and 3 bytes); then those touched last, up to the first that
-/// does not fit.
+/// The pick, from what is known of each item: every pinned one, outside
+/// `max_bytes`; then the relevant ones best first, each that fits in
+/// `max_bytes` (an item counts its text and 3 bytes); then those touched
+/// last, up to the first that does not fit.
 pub fn choose(a: std.mem.Allocator, items: []const *memory.Item, pinned: []const bool, rels: []const Rel, max_bytes: usize) !Picked {
     const n = items.len;
     const taken = try a.alloc(?Why, n);
@@ -864,11 +865,7 @@ pub fn choose(a: std.mem.Allocator, items: []const *memory.Item, pinned: []const
         }
     }.lt);
     for (order) |i| if (pinned[i]) {
-        const need = items[i].body.len + 3;
-        if (size + need <= max_bytes) {
-            size += need;
-            taken[i] = .pinned;
-        }
+        taken[i] = .pinned;
     };
     // relevant, best first
     const rel_order = try a.dupe(usize, order);
@@ -1165,7 +1162,7 @@ test "recall_prompt_picks_by_relevance_within_the_cap" {
     try t.expect(kept);
 }
 
-test "recall_pinned_items_come_first" {
+test "recall_pinned_items_are_in_outside_the_cap" {
     var f: Fix = undefined;
     try f.init();
     defer f.deinit();
@@ -1181,17 +1178,61 @@ test "recall_pinned_items_come_first" {
     const pinned = try a.alloc(bool, docs.len);
     for (items, pinned) |it, *p| p.* = it == order;
     const rels = try relevance(a, docs, "kayak", null);
-    // room for one: the pinned one, though the message is about another
-    var p = try choose(a, items, pinned, rels, order.body.len + 3);
+    // no room at all: the pinned one still, outside the cap
+    var p = try choose(a, items, pinned, rels, 0);
     try t.expectEqual(1, p.items.len);
     try t.expectEqual(order, p.items[0]);
     try t.expectEqual(Why.pinned, p.why[0]);
-    // room for two: pinned, then relevant; the recent one is out
-    p = try choose(a, items, pinned, rels, order.body.len + kayak.body.len + 6);
+    // room for one: pinned, then relevant; the recent one is out
+    p = try choose(a, items, pinned, rels, kayak.body.len + 3);
     try t.expectEqual(2, p.items.len);
     try t.expectEqual(1, p.left_out);
     for (p.items, p.why) |it, w| try t.expect((it == order and w == .pinned) or (it == kayak and w == .relevant));
     try t.expect(tea != p.items[0] and tea != p.items[1]);
+}
+
+test "every_lesson_is_in_the_prompt_whole_and_first_outside_the_cap_in_a_stable_order" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    // thirty lessons of about 390 bytes: some 12 KB, past max_bytes
+    var lessons: [memory.max_lessons]*memory.Item = undefined;
+    for (&lessons, 0..) |*l, i| {
+        var body: std.ArrayList(u8) = .empty;
+        try body.print(a, "Lesson rule {d}:", .{i});
+        while (body.items.len < 385) try body.appendSlice(a, " keep it short");
+        const res = try f.store.addLesson(body.items, now - @as(i64, @intCast(i)) * day);
+        l.* = f.store.find(res.id).?;
+    }
+    // and facts, touched after every lesson
+    var facts: [10]*memory.Item = undefined;
+    for (&facts, 0..) |*x, i| x.* = try f.add(try std.fmt.allocPrint(a, "Fact {d} about the owner's garden and the kayak", .{i}), now + @as(i64, @intCast(i)));
+    var p = try inPrompt(a, &f.store, .{ .max_bytes = 8000, .message = "kayak" });
+    var lessons_in: usize = 0;
+    for (p.items, p.why) |it, w| {
+        if (it.lesson) {
+            lessons_in += 1;
+            try t.expectEqual(Why.pinned, w);
+        }
+    }
+    // every lesson, whole; the facts have max_bytes to themselves
+    try t.expectEqual(memory.max_lessons, lessons_in);
+    try t.expectEqual(memory.max_lessons + facts.len, p.items.len);
+    try t.expectEqual(0, p.left_out);
+    // a small cap: every lesson still, the facts within it
+    const one = facts[9].body.len + 3;
+    p = try inPrompt(a, &f.store, .{ .max_bytes = one });
+    try t.expectEqual(memory.max_lessons + 1, p.items.len);
+    try t.expectEqual(facts.len - 1, p.left_out);
+    // a lesson touched (said again) moves nothing: the lessons in id order
+    const before = try a.dupe(*memory.Item, p.items[0..memory.max_lessons]);
+    try t.expect((try f.store.addLesson(lessons[29].body, now + 100)).merged);
+    p = try inPrompt(a, &f.store, .{ .max_bytes = one });
+    try t.expectEqualSlices(*memory.Item, before, p.items[0..memory.max_lessons]);
+    // the listing's own pick agrees
+    const plain = try f.store.inPrompt(a, one);
+    try t.expectEqual(memory.max_lessons + 1, plain.items.len);
 }
 
 test "recall_index_is_a_plain_file_rebuilt_after_a_change_or_deletion" {

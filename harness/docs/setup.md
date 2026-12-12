@@ -10,12 +10,12 @@ harness open                      # the desk
 ```
 
 `harness init` asks which provider: Anthropic, OpenAI, OpenRouter, Ollama
-on this computer, or omnigate. It writes that provider and models it has
+on this computer, omnigate or Venice. It writes that provider and models it has
 into `config.ini` (for Anthropic `claude-haiku-5-5`, with
 `claude-haiku-4-5` for helpers and memory: their calls are small and
 capped, and it thinks only when asked) and
 says what comes next. Without a terminal it asks nothing: `harness init
---provider NAME` (anthropic, openai, openrouter, local, omnigate) picks
+--provider NAME` (anthropic, openai, openrouter, local, omnigate, venice) picks
 one, and with none named the one whose key is in the environment is
 written (with no such key, none is, and `harness doctor` says what is
 missing). [A model key](keys.md) says where a key is made.
