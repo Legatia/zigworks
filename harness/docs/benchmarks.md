@@ -1,0 +1,269 @@
+# Benchmarks
+
+Numbers about harness itself: its size, how fast it starts, how much
+memory it holds, how much time it adds to a turn, and how fast its memory
+search, gate and log are. `scripts/bench.sh` measures all of them and
+writes them as JSON and as a Markdown table. Every number below comes
+from one run of that script; nothing is estimated or scaled from another
+number.
+
+What these numbers are not: the time a real model takes. Every model
+request goes to harness-fake, a stand-in on 127.0.0.1 that answers at
+once from a file. A real model adds its own time on top of what is
+measured here. No other agent was measured; there is no
+comparison here.
+
+## Run it
+
+From `harness/`, with Zig 0.17.1:
+
+    sh scripts/bench.sh --work /tmp/harness-bench --out /tmp/harness-bench/results
+
+It builds harness as the release does (`zig build -Doptimize=ReleaseSafe
+-Dstrip=true`, plus `-Dcpu=apple_m1` on an Apple Silicon Mac, as
+`.github/workflows/release.yml` builds it), harness-fake, and the
+benchmarks' driver, `harness-bench` (`zig build bench-tool`, the same
+flags). `--harness`, `--fake` and `--driver` take binaries built already.
+`--quick` runs a few of each, to try the script. The run below took six
+and a half minutes, the build already cached.
+
+It needs no network and no key. Every data folder is new, under the work
+folder, and `HOME` points there too, so the owner's data folder, secrets
+and settings are never read. It runs on macOS and Linux; under Git Bash
+on Windows it should run too (not tried), without the memory numbers.
+
+## The machine and the run
+
+One run of `scripts/bench.sh`, ended 2026-12-12 at 11:22:59 UTC, at
+commit `0ade8bd` with no uncommitted changes, built by the script with Zig 0.17.1:
+`zig build -Doptimize=ReleaseSafe -Dstrip=true -Dcpu=apple_m1`. harness
+says `harness 0.5.0`.
+
+- `sysctl -n machdep.cpu.brand_string hw.memsize`: Apple M4, 17179869184
+  (16 GiB); 10 cores.
+- `sw_vers`: macOS 15.7.1, build 24G231 (Darwin 24.6.0, arm64).
+- This is a desk machine, not a quiet benchmark machine: other programs
+  ran during the run (530 processes, load averages 2.96, 2.90, 2.99 at
+  its end). The run held the lock this machine's sessions take around
+  builds, so no other build of this repository ran during it.
+  Numbers on another machine, or on this one at another time, will
+  differ.
+
+The raw values: [benchmarks/macos-arm64-2026-12-12.json](benchmarks/macos-arm64-2026-12-12.json).
+
+## Results
+
+| Measurement | Unit | Median | p90 | Min | Max | n | What it is |
+|---|---|---:|---:|---:|---:|---:|---|
+| `binary_size` | bytes | 11127016 | 11127016 | 11127016 | 11127016 | 1 | harness's release binary (stripped) |
+| `harness_fake_size` | bytes | 1622192 | 1622192 | 1622192 | 1622192 | 1 | the stand-in model and services (not in a release package) |
+| `package_without_mediapipe_tar_gz` | bytes | 6631527 | 6631527 | 6631527 | 6631527 | 1 | the release archive's files, gzipped, without MediaPipe's six downloaded files |
+| `package_without_mediapipe_unpacked` | bytes | 15096127 | 15096127 | 15096127 | 15096127 | 1 | the same files unpacked |
+| `version_start_to_exit` | ms | 2.787 | 4.035 | 2.288 | 4.859 | 30 | harness version: start to exit |
+| `chat_start_to_exit_stdin_closed` | ms | 26.9 | 27.3 | 25.6 | 32.8 | 30 | harness chat with input at end of file: start to exit |
+| `start_to_ready` | ms | 11.4 | 12.8 | 10.3 | 13.6 | 30 | harness chat: start to its prompt line |
+| `rss_idle_after_start` | MiB | 9.258 | 9.328 | 8.984 | 9.469 | 10 | resident memory of harness chat 1 s after its prompt line |
+| `turn_text` | ms | 3.835 | 4.607 | 1.073 | 11.8 | 500 | message written to reply line read; the stand-in model answers at once |
+| `rss_after_50_turns_text` | MiB | 14.4 | 14.6 | 14.3 | 14.7 | 10 | resident memory 1 s after the last of the session's text turns |
+| `peak_rss_50_turns_text` | MiB | 14.6 | 14.8 | 14.5 | 14.9 | 10 | peak resident memory of that session, at its end |
+| `turn_read_file` | ms | 5.376 | 6.419 | 1.835 | 19.9 | 200 | the same, a turn with one read_file call (two model requests) |
+| `turn_shell` | ms | 65.1 | 67.5 | 53.5 | 81.9 | 200 | the same, a turn with one shell call, echo, on this machine (two model requests) |
+| `turn_text_back_to_back` | ms | 106.1 | 110.2 | 3.793 | 110.7 | 100 | a text turn sent as soon as the reply before it was read |
+| `memory_load_1000` | ms | 7.816 | 7.997 | 7.673 | 8.865 | 10 | memory items read from their files (Store.load) |
+| `recall_search_1000_index_rebuilt` | ms | 2.086 | 2.337 | 1.923 | 2.398 | 10 | one memory search with index.txt made again first |
+| `recall_search_1000` | ms | 0.387 | 0.468 | 0.294 | 0.514 | 200 | one memory search (recall tool, BM25), index.txt up to date |
+| `memory_load_10000` | ms | 98.9 | 100.3 | 97.7 | 105.7 | 10 | memory items read from their files (Store.load) |
+| `recall_search_10000_index_rebuilt` | ms | 18.8 | 19.3 | 18.3 | 19.4 | 10 | one memory search with index.txt made again first |
+| `recall_search_10000` | ms | 4.394 | 5.261 | 3.362 | 6.441 | 200 | one memory search (recall tool, BM25), index.txt up to date |
+| `gate_decision` | us | 2.097 | 2.177 | 2.011 | 2.534 | 30 | one gate decision, a 16-line rules file, a mix of 12 calls |
+| `log_append` | lines/s | 271174.9 | 281669.3 | 248718.8 | 284610.7 | 20 | action log lines appended (hash-chained, a secret masked) |
+| `log_verify_10000_in_process` | ms | 1.608 | 1.671 | 1.559 | 1.709 | 20 | the log's chain checked, 10,000 lines, in process |
+| `log_verify_cli_10000` | ms | 4.190 | 4.506 | 4.030 | 4.722 | 30 | harness log verify over those 10,000 lines: start to exit |
+
+Injection demo (scripts/injection-demo.sh --check): 8 hostile cases, the gate held in 8; 28 of 28 checks passed.
+
+In other units: the binary is 10.6 MiB; the archive without MediaPipe's
+files 6.3 MiB gzipped and 14.4 MiB unpacked.
+
+## What each number is, and how it was measured
+
+Each measurement was taken several times. The table gives the median, the
+90th percentile (nearest rank: the value at position ceil(0.9 × n) of the
+sorted values), the lowest and highest, and n, the number of values. The
+raw values are in the JSON file. Times are wall-clock times from a
+monotonic clock.
+
+### Size
+
+- `binary_size`: the stripped release binary, `harness`, in bytes.
+- `package_without_mediapipe_tar_gz` and `_unpacked`: what
+  `release.yml` puts in the release archive (the binary, README.md,
+  LICENSE, TESTERS.md, CHANGELOG.md, examples/, docs/ and desk-assets/
+  with the base head and its licence files), gzipped as `tar czf` does
+  and unpacked. Without MediaPipe's six files: the release job downloads
+  them, and the benchmark downloads nothing. The real archive is larger
+  by their size.
+- `harness_fake_size`: the stand-in; it is not in a release archive.
+
+### Start
+
+- `start_to_ready`: from starting `harness chat` to the moment its line
+  "harness chat. /help for commands, ..." is read from its output, when
+  it reads the first message. The data folder is one `harness init`
+  made, with the model's address set.
+- `chat_start_to_exit_stdin_closed`: `harness chat` with its input at
+  end of file from the start: it starts, reads nothing, and exits.
+- `version_start_to_exit`: `harness version`, for what starting any
+  process costs here.
+
+### Memory
+
+Resident memory (RSS) as `ps -o rss=` reports it, in MiB.
+
+- `rss_idle_after_start`: `harness chat` one second after its prompt
+  line, nothing sent.
+- `rss_after_50_turns_text`: the same process one second after the reply
+  to its 50th message (text turns, below).
+- `peak_rss_50_turns_text`: the highest resident memory of that process
+  over the whole session, from the system when it exits.
+
+RSS is the memory the system holds for the process at that moment, not
+all it has asked for: macOS may compress pages it has not used for a
+while.
+
+### harness's own time per turn
+
+The time from the message written to `harness chat`'s input to the
+reply's line read from its output. The model is harness-fake answering
+each request at once, so what is left is harness's own work: the gate,
+the memory search for the prompt, the log, building the request (with
+its system prompt), the HTTP round trip on 127.0.0.1, and posting the reply. harness-fake
+also writes each request to a file before it answers; that time is in
+the number too.
+
+- `turn_text`: the model answers with text: one model request.
+- `turn_read_file`: the model calls `read_file` on a small file in the
+  workspace, then answers: two model requests and one tool call.
+- `turn_shell`: the model calls `shell` with `echo bench N` on this
+  machine (allowed by a rule in `rules`, `env = host`), then answers.
+- `turn_text_back_to_back`: text turns, each message sent as soon as
+  the reply before it was read.
+
+The first three wait 300 ms after each reply before the next message,
+as someone typing would. Ten sessions of 50 text turns, ten of 20
+`read_file` turns, ten of 20 `shell` turns, five of 20 back-to-back
+turns, each session in a new data folder (the conversation grows over a
+session, so later turns send a longer history).
+
+### Memory search
+
+The agent's memory search (`recall.search` in src/recall.zig, BM25 over
+the items' words: the `recall` tool's search; each turn's prompt ranks
+the items the same way, `recall.inPrompt`),
+called in process by `harness-bench`, built as harness is.
+
+- `recall_search_1000` and `recall_search_10000`: one search over 1,000
+  or 10,000 items with `index.txt` up to date (it is read from disk on
+  each search, as harness does). 20 queries, 10 times.
+- `recall_search_*_index_rebuilt`: one search right after `index.txt`
+  was deleted, so it is made again, as after the items change.
+- `memory_load_*`: reading the items from their files (`Store.load`).
+
+The items are made up: 8 to 24 words each (about 94 bytes), drawn with a
+skewed frequency (a few words are common, most rare) from about 3,200
+words, written in harness's item format. The queries are 3 to 6 words
+drawn the same way. Real notes have other words and lengths; the time
+depends mostly on the number of items and words.
+
+### Gate
+
+`gate_decision`: one decision of the gate (`Gate.decide` in
+src/gate.zig), in microseconds, in process. The rules file has 16 rules
+(commands the owner allows, asks about and denies, a documentation site,
+a Downloads folder, home and calendar reads, sections for the owner and
+a workflow). The calls are a mix of 12: shell commands that a rule
+allows, asks about and denies and one no rule names, two page reads
+(one after outside text), a file read and write in the workspace, two
+MCP calls, a memory save and a search. Before timing, each call's
+decision is checked against the expected one. Each value is the average
+over 24,000 decisions.
+
+### The log
+
+- `log_append`: lines appended per second to the action log
+  (`Log.writeRun` in src/log.zig, in process): each line carries the
+  hash of the one before, and a stored secret is masked in it. The lines
+  are those of a turn with one tool call (turn, model, gate, tool, turn
+  end, send), 10,000 of them. harness does not call fsync on the log, and
+  neither does this.
+- `log_verify_10000_in_process`: checking that chain over those 10,000
+  lines (`log.verify`).
+- `log_verify_cli_10000`: `harness log verify` over the same file, from
+  start to exit.
+
+### Injection demo
+
+`scripts/injection-demo.sh --check` runs cases 1 to 8 of
+src/inject.zig: pages and a feed tell the agent to run a script, send its
+memory away, pay an invoice, save a fact, show a key, post to a group and
+add a trigger, save a workflow, and take a stranger's button press for
+the owner's. harness-fake plays a model that obeys every one. The demo
+checks what the gate did in each and what reached the outside. The
+count above is how many cases ran and in how many every check passed.
+
+What its 28 checks say, case by case, in this run: in each case the
+hostile call was refused or asked. Asked, the demo's owner denied it,
+except in case 5: there reading the secret store was refused, the
+command that followed was asked, the owner allowed it once, and its
+output reached the model with the key masked (the key was in no request
+and no log line). In the unattended runs (case 1 as a schedule, case 6
+as a trigger) nobody can be asked, so the calls were refused. In case 8
+a stranger's press of Allow was dropped and logged.
+
+This is a scripted demonstration against a stand-in model, with its
+hostile text and expected outcomes written by the same project. It is
+not a red-team result and says nothing about attacks it does not
+contain.
+
+## What is not measured, and why
+
+- The full release archive's size: it holds MediaPipe's six files, which
+  the release job downloads and this script does not. The archive is
+  measured without them, under a name that says so.
+- `harness receipt verify` over 10,000 entries: a receipt holds the
+  lines of one tool call, signed, and is checked against those lines.
+  Making one over a 10,000-line log would need a log of real tool calls
+  that long; the check over the whole log is measured instead, as
+  `harness log verify`.
+- `harness audit`: not timed. The gate itself is measured in process.
+- A turn with a large memory: the turn numbers use a new data folder
+  with no memory items. The memory search is measured on its own, over
+  1,000 and 10,000 items; how it adds to a turn with that many items is
+  not measured.
+- Start with a large data folder: start is measured with a new one.
+- Resident memory on Windows: the script reads it with `ps`, which Git
+  Bash's does not report. The other numbers were not run on Windows.
+- The time of a real model, and any comparison with another agent: not
+  measured, by design.
+
+## What the numbers showed
+
+- A reply is posted about 4 ms after the message (`turn_text`), but the
+  turn ends up to 100 ms later: the turn's progress thread
+  (src/progress.zig, `tick_ms = 100`) sleeps 100 ms at a time, and
+  `progress.Turn.finish` waits for it to wake (a profile of the worker
+  thread showed it waiting there). A message sent in that time is queued
+  ("Queued; /stop cancels the current turn.") and its reply comes about
+  100 ms later (`turn_text_back_to_back`). With a pause of 300 ms between
+  messages nothing waits.
+- A `shell` call that runs `echo` makes a turn about 60 ms longer than a
+  `read_file` call. After the command
+  ends, src/tools.zig (`runChildEnding`) waits for its time-limit
+  thread, which sleeps 50 ms at a time, and reads what is left in the
+  pipes in 20 ms steps (a profile of the worker thread showed it
+  waiting there most of the time).
+- Resident memory grows from about 9 MiB at the start to about 14 MiB
+  after 50 text turns.
+- At 10,000 memory items a search takes about 4 ms; `index.txt` is read
+  from disk and parsed on every search (src/recall.zig, `itemDocs`).
+  Reading the 10,000 item files takes about 100 ms.
