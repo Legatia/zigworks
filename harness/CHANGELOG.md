@@ -17,22 +17,27 @@ parts are experimental.
 
 Copy your data folder first (`%LOCALAPPDATA%\harness` on Windows,
 `~/.local/share/harness` elsewhere). The first start of 0.5.0 changes
-files in it, and an upgrade from the released 0.4.1 has not been tried on
-a folder with real use in it.
+files in it. The upgrade from the released 0.4.1 was tried on a folder
+0.4.1 made and used (against a stand-in model), not yet on one with
+months of real use in it.
 
 - `briefs.ini` and `tasks.ini` are moved into `triggers.ini`, the one
   place for schedules, briefs and event triggers. What ran and what was
   paused is kept.
-- `[route]` is carried over to `[model]` (`private_model`,
-  `private_for`); the router is gone.
-- Memory items keep their files. Pins and the summaries by day, week and
-  month are gone; the items that lost a pin are named.
-- Notes on people move into memory; birthdays stay.
+- `[route]` (in builds of main after 0.4.1; 0.4.1 has none) is carried
+  over to `[model]` (`private_model`, `private_for`, `hide`); the router
+  is gone.
+- Memory items keep their files. Pins, mention counts and the summaries
+  by day, week and month are gone (the summaries' files stay in
+  `state/summaries/`, no longer read); the items that lost a pin are
+  named.
+- Notes on people move into memory; birthdays stay. Keep-in-touch
+  reminders stop, and the people they stop for are named.
 - Medication reminders and the evening message become workflows; `/med`
   and `/evening` still work.
 - What the upgrade did is told once in the chat and kept in
-  `state/upgrades/`. [The data folder](docs/data-folder.md) says how to
-  go back to an older version.
+  `state/upgrades/notices.txt`. [The data folder](docs/data-folder.md)
+  says how to go back to an older version; it was tried back to 0.4.1.
 
 ### Starting
 

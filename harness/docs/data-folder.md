@@ -41,7 +41,7 @@ copy carries them. With `HARNESS_STORE=DIR` they are files in DIR.
 | `state/people/` | the people you deal with, for their birthdays, a file each (`NAME.txt`, see Birthdays); what of them was said, in `state/people-told`; a file of before kept as `NAME.txt.migrated` once its notes moved into memory, and that they moved, in `state/people-moved` |
 | `state/errand-records/` | whole errands of before, a file each, no longer read; `.parked` says the open ones were named once (see The errands skill) |
 | `state/meds.migrated`, `state/bedtime`, `state/habits`, `state/evening.migrated`, `state/evening-moved` | the medication reminders of before, kept once they became workflows (`workflows/med-N.wf`), the night bedtime's line was said, the week's look at your habits and its suggestions, the evening last said before it became a workflow, and that `[butler] evening` was moved (see Health, habits and the evening) |
-| `state/` | grants, seen feed items, owner, the conversations (`conversations`), what waits for you (`inbox`), speech's calls waiting for you (`room-asks`), quiet hours' switch (`quiet`), status, lock, `upgrades/` (what a first start after an upgrade did), `notices` (what an upgrade moved, kept until it reached main) and `notices-told` (each such notice said, so none twice), `changes` (what the agent's own tools changed about its setup, a line each, see [Self-change](self-change.md)), the log's key, `store-id`, files the agent wrote since you last allowed a command, who wrote them and how (`written`: a path, who and the run, then `command`, `outside` and `printed` as they hold, as in `command printed` for a file a sandbox command changed whose own output was its run's first text you did not type), `mcp/NAME` (each MCP server's own folder), `agents/NAME/versions/` (each definition's earlier files), `tools/NAME/versions/` (each tool's replaced or removed folders, the last 10), `toolruns/` (the scratch folder of a tool's check or call while it runs; empty otherwise), `triggers/NAME/` (each trigger's state, seen items and queue), `goals/NAME/` (each goal's `state` and its `notes`, 16 KB of them), `goals-day` (today's goal runs; read once from `goals/day`, where earlier versions kept it), `env/NAME` (each environment's own: a sandbox's home and, on macOS, its temp; a remote's key), `workflows/NAME/` (each workflow's instances, `N/`, its starts waiting in line, earlier files in `versions/`, a removed file as `removed.wf`), `workflows/day.json` (today's agent steps), `mail/` (the butler's mail already handled, others' mail for the day's line) |
+| `state/` | grants, seen feed items, owner, the conversations (`conversations`), what waits for you (`inbox`), speech's calls waiting for you (`room-asks`), quiet hours' switch (`quiet`), status, lock, `upgrades/` (what a first start after an upgrade did: `notices.txt`, each thing it told you, with its time, kept after it was said), `notices` (what an upgrade moved, kept until it reached main) and `notices-told` (each such notice said, so none twice), `changes` (what the agent's own tools changed about its setup, a line each, see [Self-change](self-change.md)), the log's key, `store-id`, files the agent wrote since you last allowed a command, who wrote them and how (`written`: a path, who and the run, then `command`, `outside` and `printed` as they hold, as in `command printed` for a file a sandbox command changed whose own output was its run's first text you did not type), `mcp/NAME` (each MCP server's own folder), `agents/NAME/versions/` (each definition's earlier files), `tools/NAME/versions/` (each tool's replaced or removed folders, the last 10), `toolruns/` (the scratch folder of a tool's check or call while it runs; empty otherwise), `triggers/NAME/` (each trigger's state, seen items and queue), `goals/NAME/` (each goal's `state` and its `notes`, 16 KB of them), `goals-day` (today's goal runs; read once from `goals/day`, where earlier versions kept it), `env/NAME` (each environment's own: a sandbox's home and, on macOS, its temp; a remote's key), `workflows/NAME/` (each workflow's instances, `N/`, its starts waiting in line, earlier files in `versions/`, a removed file as `removed.wf`), `workflows/day.json` (today's agent steps), `mail/` (the butler's mail already handled, others' mail for the day's line) |
 
 On macOS and Linux, `config.ini`, `rules`, `logins.ini`, `mcp.ini`,
 `folders.ini`, `triggers.ini`, `environments.ini`, `standing.ini`, `goals.ini`, the folders `agents/` and `workflows/` and
@@ -162,18 +162,32 @@ version on this folder, stop harness, copy the folder, then edit the copy:
   …)`).
 - `workflows/`: move `med-*.wf` (and any other workflow with a `remind`
   step) out of the folder, and rename `state/meds.migrated` to
-  `state/meds`.
+  `state/meds`. Move `evening.wf` out too when the first start wrote it
+  (its first line says `added by /setup routines`): an older version
+  refuses a workflow started by a schedule `triggers.ini` no longer has.
+  Rename `state/evening.migrated` to `state/evening`; `[butler] evening`
+  is still in config.ini, so the evening message comes back as it was.
 - `briefs.ini.migrated`, `tasks.ini.migrated`: rename them back.
 - `config.ini`: delete `private_for`, `hide` and `hide_people` under
-  `[model]`. An older version still reads `[route]`: take the `; ` off its
+  `[model]`; note them, to put them back when you return. A build
+  between 0.4.1 and 0.5.0 still reads `[route]`: take the `; ` off its
   lines (below the line that says it was carried over), or its runs and
-  hidden values go to the usual model.
+  hidden values go to the usual model. 0.4.1 refuses a `[route]`
+  section: for it, leave those lines as they are (then the new version
+  does not carry them over again).
 - `memory/`, `rules`, `state/people/`: `ID.md.migrated`,
   `rules.migrated` and `NAME.txt.migrated` are the files as they were;
-  rename them back for pins, mention counts and people's notes.
+  rename them back for pins, mention counts and people's notes. The
+  items the notes became ("About NAME: …") stay in `memory/`, and an
+  older version reads them too.
+- `state/evening-moved`, `state/people-moved`: delete them, so the next
+  start of the new version moves the evening message and people's notes
+  again (a note in memory already is not added twice).
 - `state/written` needs no edit: an older version reads a file marked
   `outside` (or `command outside`) as one the agent wrote, named before
   a command only after outside text, and one marked `command printed` as
   any other file a sandbox command changed.
 
-When you start the new version again, it moves them again.
+When you start the new version again, it moves them again. What it says
+it did is said once: a text the chat was told before is not told again
+(it is in `state/upgrades/notices.txt`).

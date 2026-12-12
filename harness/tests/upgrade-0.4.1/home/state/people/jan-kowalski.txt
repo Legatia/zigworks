@@ -1,0 +1,7 @@
+name = Jan Kowalski
+relation = brother
+birthday = 1985-06-02
+called = Janek
+preference = likes dark chocolate
+note = moved to Gdansk in 2025
+keep in touch = 3 weeks

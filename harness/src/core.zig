@@ -1352,14 +1352,14 @@ pub const Core = struct {
     meds_mutex: Io.Mutex,
     /// state/meds of before was looked at to move it (once a process:
     /// a move that failed is tried again at the next start).
-    meds_moved: bool,
+    meds_moved: std.atomic.Value(bool),
     /// Habits: the week's look and what was suggested (state/habits; see
     /// Habits), and whether a look is going, on a thread of its own.
     habits: habits_mod.State,
     habits_running: std.atomic.Value(bool),
     /// `[butler] evening` of before was looked at to move it into
     /// triggers.ini (once a process; see Evening.moveOld).
-    evening_moved: bool,
+    evening_moved: std.atomic.Value(bool),
     /// A mail sign-in waits for its browser (`/setup mail signin`).
     mail_signin_running: std.atomic.Value(bool),
     /// The look at the mail sign-ins' tokens: running, and when next (s).
@@ -1478,6 +1478,7 @@ pub const Core = struct {
             .io = io,
             .path = try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "notices" }),
             .told_path = try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "notices-told" }),
+            .record_path = try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "upgrades", "notices.txt" }),
         };
         c.notices_waiting = .init(true);
         c.notices_busy = .init(false);
@@ -1728,12 +1729,12 @@ pub const Core = struct {
         c.case_look = .init(0);
         c.case_mail_next = .init(0);
         c.meds_mutex = .init;
-        c.meds_moved = false;
+        c.meds_moved = .init(false);
         c.habits = .init(gpa, io, try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "habits" }));
         errdefer c.habits.deinit();
         c.habits.load() catch |e| c.log.write(.config, false, .{ .event = "habits not read", .why = @errorName(e) }) catch {};
         c.habits_running = .init(false);
-        c.evening_moved = false;
+        c.evening_moved = .init(false);
         c.mail_signin_running = .init(false);
         c.mail_tokens_running = .init(false);
         c.mail_tokens_next = .init(0);
@@ -40883,8 +40884,11 @@ const Meds = struct {
         return null;
     }
 
-    /// `/med …` and `/meds`.
+    /// `/med …` and `/meds`. Where harness runs, state/meds of before is
+    /// moved first: a /meds at the first start, before its first tick,
+    /// lists what was set.
     fn command(c: *Core, a: std.mem.Allocator, cmd: []const u8, rest: []const u8) ![]const u8 {
+        if (c.poller_on) moveOld(c);
         const got = try meds_mod.parseCommand(a, cmd, rest);
         if (got == .usage) return got.usage;
         // a member named must be one
@@ -41033,8 +41037,8 @@ const Meds = struct {
     /// Anything failing: logged and said, the file left, tried again at the
     /// next start.
     fn moveOld(c: *Core) void {
-        if (c.meds_moved) return;
-        c.meds_moved = true;
+        // the tick's or a command's, whichever comes first
+        if (c.meds_moved.swap(true, .acq_rel)) return;
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -41744,6 +41748,41 @@ test "a_move_that_fails_keeps_state_meds_and_is_tried_again" {
     try t.expect(std.ascii.findIgnoreCase(try logText(&f), "iron") == null);
 }
 
+test "med_and_evening_at_the_first_start_answer_with_what_was_set_before" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try withButler(&f, true);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.fmt.allocPrint(a, "{s}[butler]\nevening = 21:30\n", .{fileText(&f, f.core.paths.config)}) });
+    _ = try f.core.reload();
+    // as harness of before kept them
+    const meds = try std.fs.path.join(a, &.{ f.core.paths.state, "meds" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = meds, .data = "{\"med\":\"Metformin\",\"times\":[\"08:00\",\"20:00\"],\"tell\":\"\",\"from\":0}\n" });
+    f.core.fixed_now = medAt(7 * 60);
+    // the first start, before its first tick: the owner asks at once
+    f.core.poller_on = true;
+    try t.expectEqualStrings("Metformin: 08:00, 20:00.", try f.core.command(a, "/meds"));
+    try t.expectEqualStrings("The evening message: at 21:30. /evening now tries it; /evening off stops it.", try f.core.command(a, "/evening"));
+    try f.rec.waitIn("main", "Your medication reminder is a workflow now (/meds lists it).");
+    try f.rec.waitIn("main", "The evening message is a workflow now");
+    // the tick moves nothing again, and says nothing twice
+    runWorkflows(&f);
+    try t.expectEqual(1, f.rec.count("medication reminder is a workflow now"));
+    try t.expectEqual(1, f.rec.count("The evening message is a workflow now"));
+    try t.expectEqualStrings("", try medFile(&f, "med-2"));
+    // a command where harness doesn't run (harness memory list and the
+    // like) moves nothing
+    var g: Fix = undefined;
+    try g.init("", "", "");
+    defer g.deinit();
+    const gmeds = try std.fs.path.join(a, &.{ g.core.paths.state, "meds" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = gmeds, .data = "{\"med\":\"Iron\",\"times\":[\"09:00\"],\"tell\":\"\",\"from\":0}\n" });
+    _ = try g.core.command(a, "/meds");
+    try t.expect(exists(gmeds));
+    try t.expectEqualStrings("", try medFile(&g, "med-1"));
+}
+
 test "members_cant_use_med" {
     var f: Fix = undefined;
     try f.init("", "", "");
@@ -42263,8 +42302,10 @@ const Evening = struct {
         return "\nEvening: off. /setup routines offers the evening message.";
     }
 
-    /// `/evening [HH:MM|off|now]`.
+    /// `/evening [HH:MM|off|now]`. Where harness runs, `[butler] evening`
+    /// of before is moved first, as Meds.command does.
     fn command(c: *Core, a: std.mem.Allocator, rest: []const u8) ![]const u8 {
+        if (c.poller_on) moveOld(c);
         var b: [5]u8 = undefined;
         if (rest.len == 0) {
             const m = at(c) orelse return "The evening message is off. /evening 21:00 turns it on: one message about tomorrow (the first event and when to leave, the weather, the car, bills due).";
@@ -42404,8 +42445,8 @@ const Evening = struct {
     /// start and at /reload as no longer used. Anything failing: logged
     /// and said, tried again at the next start.
     fn moveOld(c: *Core) void {
-        if (c.evening_moved) return;
-        c.evening_moved = true;
+        // the tick's or a command's, whichever comes first
+        if (c.evening_moved.swap(true, .acq_rel)) return;
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();
