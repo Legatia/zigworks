@@ -343,6 +343,14 @@ fn triggerLines(a: Allocator, env: Env, p: core.Paths) ![]const Line {
         }
     }
     if (bad == 0) try out.append(a, .{ .name = "Triggers", .text = if (list.len == 0) "none in triggers.ini" else try std.fmt.allocPrint(a, "{d} in triggers.ini, none paused or failing", .{list.len}), .ok = true });
+    // briefs.ini and tasks.ini of before (0.4.1): doctor reads, the next
+    // start moves them, so the count above is not all there is
+    const briefs = if (Io.Dir.cwd().access(env.io, p.briefs, .{})) |_| true else |_| false;
+    const tasks = if (Io.Dir.cwd().access(env.io, p.tasks, .{})) |_| true else |_| false;
+    if (briefs or tasks) {
+        const which = if (briefs and tasks) "briefs.ini and tasks.ini of before move" else if (briefs) "briefs.ini of before moves" else "tasks.ini of before moves";
+        try out.append(a, .{ .name = "Triggers", .text = try std.fmt.allocPrint(a, "{s} into triggers.ini at harness's next start, and {s} not looked at here", .{ which, if (briefs and tasks) "are" else "is" }), .ok = true });
+    }
     return out.items;
 }
 
@@ -668,6 +676,22 @@ test "doctor_says_where_routines_commands_run_and_when_they_cannot" {
     // a remote
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.p.environments, .data = "[default]\nunattended = far\n[far]\nkind = remote\nhost = a@192.0.2.1\n" });
     try expectLine(try check(a, f.env), name, true, "run in far (remote a@192.0.2.1)");
+}
+
+test "doctor_names_briefs_and_tasks_of_before_waiting_to_move" {
+    var f: Fold = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.p.triggers, .data = "[news]\nfeed = https://z.org/f\nsay = {title}\n" });
+    // as 0.4.1 left them: doctor reads, the next start moves them
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.p.briefs, .data = "[morning]\nat = 07:30\ntopic = Zig | https://z.org/f\n" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.p.tasks, .data = "[watch]\nevery = 1h\ndo = Look.\n" });
+    const lines = try check(a, f.env);
+    try expectLine(lines, "Triggers", true, "briefs.ini and tasks.ini of before move into triggers.ini at harness's next start, and are not looked at here");
+    try expectLine(lines, "Triggers", true, "1 in triggers.ini, none paused or failing");
+    try Io.Dir.cwd().deleteFile(t.io, f.p.briefs);
+    try expectLine(try check(a, f.env), "Triggers", true, "tasks.ini of before moves into triggers.ini at harness's next start, and is not looked at here");
 }
 
 test "doctor_says_all_is_well_when_it_is" {
