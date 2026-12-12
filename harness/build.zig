@@ -40,6 +40,21 @@ pub fn build(b: *std.Build) void {
     // packages copy harness alone)
     b.installArtifact(fake);
 
+    // The benchmarks' driver (scripts/bench.sh, docs/benchmarks.md): built
+    // by its own step only, never installed with harness nor run as a test.
+    const bench_mod = b.createModule(.{
+        .root_source_file = b.path("src/bench_main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .link_libc = target.result.os.tag == .macos,
+    });
+    bench_mod.addOptions("build_options", options);
+    bench_mod.addImport("butler_files", butler_files);
+    linkSystem(b, bench_mod, target);
+    const bench = b.addExecutable(.{ .name = "harness-bench", .root_module = bench_mod });
+    b.step("bench-tool", "Build the benchmarks' driver, harness-bench (scripts/bench.sh runs it)").dependOn(&b.addInstallArtifact(bench, .{}).step);
+
     const run = b.addRunArtifact(exe);
     run.step.dependOn(b.getInstallStep());
     run.addPassthruArgs();
