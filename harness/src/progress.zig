@@ -17,6 +17,7 @@
 //! All channel calls are made on the turn's own thread, never on the
 //! agent's, so a slow Telegram never holds up a step.
 const std = @import("std");
+const proc = @import("proc.zig");
 const scrub = @import("scrub.zig");
 const tools = @import("tools.zig");
 const util = @import("util.zig");
@@ -242,7 +243,7 @@ pub const Turn = struct {
             // (the owner's next message waited for it)
             var slept: u32 = 0;
             while (slept < p.timing.tick_ms and !p.done.load(.acquire)) : (slept += 5)
-                p.io.sleep(.fromMilliseconds(5), .awake) catch {};
+                proc.sleepShort(p.io, 5);
         }
     }
 

@@ -432,7 +432,7 @@ const Watch = struct {
                 break;
             }
             // short: the call's end joins this thread
-            w.io.sleep(.fromMilliseconds(5), .awake) catch {};
+            proc.sleepShort(w.io, 5);
         }
         if (w.reason != null) w.killAll();
     }
@@ -552,7 +552,7 @@ pub fn runChildEnding(env: Env, arena: std.mem.Allocator, child: *std.process.Ch
         // what is left in the pipes, for up to 2 s; a process that left the
         // group and kept them open is not waited for
         var waited: u32 = 0;
-        while (col.finished.load(.acquire) < 2 and waited < 2000) : (waited += 2) env.io.sleep(.fromMilliseconds(2), .awake) catch {};
+        while (col.finished.load(.acquire) < 2 and waited < 2000) : (waited += 2) proc.sleepShort(env.io, 2);
         ended.store(true, .release);
         th_out.join();
         th_err.join();
