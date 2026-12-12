@@ -1,6 +1,9 @@
 # Files harness builds in or reads byte for byte, and shell scripts, keep
 # \n line ends on every system (a Windows checkout would make them \r\n)
 harness/examples/** text eol=lf
+# a data folder as an earlier harness left it: byte for byte (its log is a
+# hash chain)
+harness/tests/** -text
 harness/src/personalities/*.md text eol=lf
 *.wf text eol=lf
 *.sh text eol=lf

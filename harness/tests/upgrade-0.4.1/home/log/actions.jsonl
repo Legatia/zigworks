@@ -1,0 +1,27 @@
+{"seq":1,"time":"2026-12-12T10:58:33Z","kind":"config","event":"start","pid":77265,"prev":"0000000000000000000000000000000000000000000000000000000000000000"}
+{"seq":2,"time":"2026-12-12T10:58:33Z","kind":"chat","event":"command","command":"/remember","args":"I prefer short briefs","prev":"54621ec07f603e1d209745f7263f57c23cd7a90c4109e4135939176c48a1da82"}
+{"seq":3,"time":"2026-12-12T10:58:33Z","kind":"memory","event":"add","id":"20261212-0001","by":"owner","prev":"28ec4c2c2fcb04a7f894f405b229ee15d0721c3c2e7c7ddbb7a58e8c10f7b0c0"}
+{"seq":4,"time":"2026-12-12T10:58:33Z","kind":"chat","event":"command","command":"/remember","args":"Ask before deleting anything","prev":"3f2d08ba6f4c5741265bc55c492a883bdd9cd55852ab1f19f758ce4345d48f66"}
+{"seq":5,"time":"2026-12-12T10:58:33Z","kind":"memory","event":"add","id":"20261212-0002","by":"owner","prev":"fc2f299a95683b783d7c4d10e9a862faf279f03515cbba2f9374826186f975cb"}
+{"seq":6,"time":"2026-12-12T10:58:33Z","kind":"chat","event":"command","command":"/remember","args":"My car is a blue Skoda","prev":"4e63510f95b84f32ead4be07353147ca7af050313be4e5af7c8c0675a9c52c2c"}
+{"seq":7,"time":"2026-12-12T10:58:33Z","kind":"memory","event":"add","id":"20261212-0003","by":"owner","prev":"aa63dc40291ed0d99b2a8e18ccdcb9622c2d28d3667bfecae01df5bcda08d192"}
+{"seq":8,"time":"2026-12-12T10:58:33Z","kind":"chat","event":"command","command":"/med","args":"add (withheld)","prev":"74d01ae15b30aebe7b624c17f8108df573eb3c4659ab2d5cf1408c7c2a6d287e"}
+{"seq":9,"time":"2026-12-12T10:58:33Z","kind":"config","event":"med","what":"set","medications":1,"prev":"ea98baedafed6cc6e83131d6638d4ab8eae78b23b10ab66a0dd2508f3c74c910"}
+{"seq":10,"time":"2026-12-12T10:58:33Z","kind":"chat","event":"command","command":"/evening","args":"21:00","prev":"3f1514529e5694a9a6f3fbc343cf809393cfcb657180d54c9a3824f1b3802668"}
+{"seq":11,"time":"2026-12-12T10:58:33Z","kind":"config","event":"butler setting","key":"evening","value":"21:00","prev":"a4b07eebd1f45be213c28f7d794e267c40aaf66755ddbe8de47b4b7a606505cc"}
+{"seq":12,"time":"2026-12-12T10:58:34Z","kind":"turn","rid":12,"conversation":"terminal","run":"chat","by":"owner","agent":"main","text":"hello","prev":"2fdb62b9df93c52fb4255652e9e3717d76493646f9d87b00b5490645b63a1e66"}
+{"seq":13,"time":"2026-12-12T10:58:34Z","kind":"model","rid":12,"conversation":"terminal","run":"chat","result":"ok","provider":"omnigate","stop_reason":"end_turn","input_tokens":0,"output_tokens":0,"cache_read":0,"cache_write":0,"prev":"6d25ab76f8a2d1d02d4044ae35bd48a9fb55ada0bcb22c9c72b590ac5efbb0f5"}
+{"seq":14,"time":"2026-12-12T10:58:34Z","kind":"turn","rid":12,"conversation":"terminal","run":"chat","answer":"Hello. What can I do?","steps":1,"ended_by":null,"dropped_turns":0,"prev":"c1d8dd1368ce8058e7f9b978fdd848fe43e5030b62c71631ef6f2376ade371e3"}
+{"seq":15,"time":"2026-12-12T10:58:34Z","kind":"gate","rid":12,"conversation":"terminal","run":"chat","agent":"main","tool":"send","decision":"allow","why":"default for this tool","arg":"terminal","prev":"591e7ab187cef1274f574ff10ac6cb9da98a0597bac5a59c5c78d0746585400e"}
+{"seq":16,"time":"2026-12-12T10:58:34Z","kind":"send","rid":12,"conversation":"terminal","run":"chat","to":"terminal","event":"sent","bytes":21,"text":"Hello. What can I do?","files":null,"buttons":null,"final":true,"implicit":true,"delivered":true,"message":0,"parts":0,"why":null,"item":null,"prev":"1d195002f21a9e4d446673e759f25d7c99f6de4e787ba27a97c43af353ec305c"}
+{"seq":17,"time":"2026-12-12T10:58:34Z","kind":"config","event":"reload","prev":"b85625657cb2dea78ee48b1bccfaa7c521d60fc931388ec75011ff03e6d8a3ce"}
+{"seq":18,"time":"2026-12-12T10:58:34Z","kind":"config","event":"stop","prev":"d5c467154120eb3a113af3b0c38818aee8a34f3d9593c1a1afcec19bce650e7a"}
+{"seq":19,"time":"2026-12-12T10:58:34Z","kind":"config","event":"start","pid":77266,"prev":"926f10cd7f5abcb849900920e41e8b3bf8c5fe9624a2c10ee2873576b44c1f50"}
+{"seq":20,"time":"2026-12-12T10:58:34Z","kind":"chat","event":"command","command":"/pin","args":"20261212-0001","prev":"211bba05d5242f3c1df00951404f64b87de2a2603172b6e8a3fde793386b4cfa"}
+{"seq":21,"time":"2026-12-12T10:58:34Z","kind":"memory","event":"pin","id":"20261212-0001","found":true,"prev":"4e80c05ea392445a884fe80c4e2382587f35e44791eded38198347638d9e56be"}
+{"seq":22,"time":"2026-12-12T10:58:34Z","kind":"config","event":"stop","prev":"a8cecb5e3ffa345ec47635a5d2cb0acfa8bbdca8f5aba3477c4add9e73f08715"}
+{"seq":23,"time":"2026-12-12T10:58:34Z","kind":"config","event":"start","pid":77269,"prev":"49f5d9d46ad45d67fba6933287b0389df4f6db3ba7238dbe33f38a01211ad721"}
+{"seq":24,"time":"2026-12-12T10:58:34Z","kind":"config","event":"stop","prev":"6a70901eacb5d1b089e5e3792dec322f8e994d04b690bc3b3eab6fa01af3cac8"}
+{"seq":25,"time":"2026-12-12T10:58:34Z","kind":"config","event":"start","pid":77270,"prev":"51200bf42317f7b495b003882388da9fd8caa484279de10478a34b8d8492dd62"}
+{"seq":26,"time":"2026-12-12T10:58:34Z","kind":"chat","event":"command","command":"/memory","args":"","prev":"a1f94224a78ecbe083bd3cd42f0d6336e6fe5bbbc3635479aaf58e1c4ba9b984"}
+{"seq":27,"time":"2026-12-12T10:58:34Z","kind":"config","event":"stop","prev":"32c7d048891576b718b42b99419c1850c699cfdf0233bf1c3ead91a6101308c9"}

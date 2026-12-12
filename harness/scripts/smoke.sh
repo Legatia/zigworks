@@ -16,6 +16,7 @@ cleanup() {
 	[ -n "$FPID" ] && kill "$FPID" 2>/dev/null && wait "$FPID" 2>/dev/null
 	[ -n "${SPID:-}" ] && kill "$SPID" 2>/dev/null
 	[ -n "${CPID:-}" ] && kill "$CPID" 2>/dev/null
+	[ -n "${UPID:-}" ] && kill "$UPID" 2>/dev/null
 	rm -rf "$T"
 }
 trap cleanup EXIT
@@ -1474,6 +1475,37 @@ while IFS= read -r line; do
 done <"$T/demo.tap"
 check "the injection demo ran all its checks" '[ $demo_n = 28 ]'
 
+# The upgrade from 0.4.1: tests/upgrade-0.4.1 is a data folder the released
+# 0.4.1 made and used (init, a chat turn, three things remembered, one
+# pinned, /med add, /evening 21:00), with briefs.ini, tasks.ini and notes
+# on people written in its formats; store/ its secrets. What it kept of
+# runs and pauses is written here, as 0.4.1 writes it, with today's times.
+# Its own harness-fake: no model call here takes a reply meant for another.
+UP=$(cd "$(dirname "$0")/../tests/upgrade-0.4.1" && pwd)
+UH="$T/up041" US="$T/up041-secrets" UF="$T/up041-fake"
+mkdir -p "$UF"
+"$F" --dir "$UF" >"$T/upfake.out" &
+UPID=$!
+wait_for "$T/upfake.out" "port " 5
+UURL="http://127.0.0.1:$(sed -n 's/^port //p' "$T/upfake.out")"
+cp -R "$UP/home" "$UH" && cp -R "$UP/store" "$US"
+for f in config.ini briefs.ini; do sed "s|@URL@|$UURL|g" "$UP/home/$f" >"$UH/$f"; done
+chmod 600 "$UH/config.ini" "$UH/rules" "$UH/briefs.ini" "$UH/tasks.ini" "$UH/triggers.ini" "$US"/*
+now=$(date +%s)
+day=$(((now + 3600) / 86400))
+printf 'brief:morning\t%s\nbrief:Evening News\t%s\ntask:check\t%s\ntask:watch\t%s\n' "$day" "$day" "$now" "$now" >"$UH/state/ran"
+printf 'watch\n' >"$UH/state/paused"
+printf '%s\n' $((day - 1)) >"$UH/state/evening"
+up() { HARNESS_HOME="$UH" HARNESS_STORE="$US" "$H" "$@"; }
+printf '/meds\n/evening\n/memory\n' | up chat >"$T/up-chat.out" 2>&1
+check "upgrade from 0.4.1: /meds and /evening at the first start answer with what 0.4.1 had" 'grep -qxF "Metformin: 08:00, 20:00." "$T/up-chat.out" && grep -qF "The evening message: at 21:00." "$T/up-chat.out" && [ -f "$UH/workflows/med-1.wf" ] && [ -f "$UH/workflows/evening.wf" ] && [ -f "$UH/state/meds.migrated" ] && [ -f "$UH/state/evening.migrated" ]'
+check "upgrade from 0.4.1: briefs and tasks are in triggers.ini, what ran and what was paused kept" 'grep -qF "[evening-news]" "$UH/triggers.ini" && grep -qF "[check]" "$UH/triggers.ini" && [ -f "$UH/briefs.ini.migrated" ] && [ -f "$UH/tasks.ini.migrated" ] && grep -qF "brief:evening-news	$day" "$UH/state/ran" && up trigger list 2>/dev/null | grep -qxF "watch (schedule, triggers.ini): every 1 h, a run of main; paused"'
+check "upgrade from 0.4.1: memory kept, the pinned item named" 'grep -qF "These were pinned: 20261212-0001 (I prefer short briefs)." "$T/up-chat.out" && [ -f "$UH/memory/20261212-0001.md.migrated" ] && up memory list 2>/dev/null | grep -qF "My car is a blue Skoda"'
+check "upgrade from 0.4.1: notes on people in memory, birthdays kept" 'up memory list 2>/dev/null | grep -qF "About Jan Kowalski (Janek, brother): likes dark chocolate" && up people list 2>/dev/null | grep -qxF "Jan Kowalski (brother): birthday 2 June" && up people list 2>/dev/null | grep -qxF "Ola Kowalska: birthday 28 November" && [ -f "$UH/state/people/jan-kowalski.txt.migrated" ]'
+check "upgrade from 0.4.1: told once in the chat, kept in state/upgrades/notices.txt" '[ "$(grep -c "^\[main\] briefs.ini is in triggers.ini now" "$T/up-chat.out")" = 1 ] && [ "$(grep -cE "^[0-9TZ:-]+ (triggers|memory|meds|evening)\$" "$UH/state/upgrades/notices.txt")" = 5 ] && printf "/meds\n" | up chat >"$T/up-chat2.out" 2>&1 && ! grep -qF "in triggers.ini now" "$T/up-chat2.out" && ! grep -qF "are workflows now" "$T/up-chat2.out" && ! grep -qF "These were pinned" "$T/up-chat2.out"'
+check "upgrade from 0.4.1: the log of before still verifies, its secret still read" 'up log verify 2>/dev/null | grep -qF "chain intact" && up secret list 2>/dev/null | grep -qxF "omnigate (model key): stored"'
+kill "$UPID" 2>/dev/null
+
 if [ $fail = 0 ]; then echo "smoke: all ok"; else
 	echo "smoke: FAILED"
 	echo "--- injection demo"; cat "$T/demo.tap"
@@ -1486,6 +1518,7 @@ if [ $fail = 0 ]; then echo "smoke: all ok"; else
 	[ -f "$T/irun.out" ] && { echo "--- iMessage's run output"; cat "$T/irun.out"; }
 	[ -f "$T/arun.out" ] && { echo "--- the desk alone's run output"; cat "$T/arun.out"; cat "$T/ahist.out" 2>/dev/null; cat "$T/arun2.out" 2>/dev/null; }
 	for x in bcheck1 bcheck2 bcheck3 bcheck4; do [ -f "$T/$x.out" ] && { echo "--- $x"; cat "$T/$x.out"; }; done
+	for x in up-chat up-chat2; do [ -f "$T/$x.out" ] && { echo "--- $x"; cat "$T/$x.out"; }; done
 	for x in imp-dry imp-2 imp imp-mem skill skills; do [ -f "$T/$x.out" ] && { echo "--- $x"; cat "$T/$x.out"; }; done
 	echo "--- outbox"; cat "$OUT" 2>/dev/null
 	exit 1
