@@ -26,10 +26,14 @@ pub const Pending = struct {
     path: []const u8,
     /// state/notices-told: the SHA-256 of each text delivered, a line each.
     told_path: []const u8,
+    /// state/upgrades/notices.txt: every notice as it was added, kept after
+    /// it was delivered (a block each: its time and label, then its text);
+    /// "": none kept.
+    record_path: []const u8 = "",
     mutex: Io.Mutex = .init,
 
-    /// Keeps `n` until it is delivered. False when the same text is waiting
-    /// already or was delivered before.
+    /// Keeps `n` until it is delivered, and in the record for good. False
+    /// when the same text is waiting already or was delivered before.
     pub fn add(p: *Pending, a: Allocator, n: Notice) !bool {
         p.mutex.lockUncancelable(p.io);
         defer p.mutex.unlock(p.io);
@@ -41,7 +45,22 @@ pub const Pending = struct {
         try line(&out, a, n);
         if (std.fs.path.dirname(p.path)) |d| try Io.Dir.cwd().createDirPath(p.io, d);
         try util.writeReplace(p.io, p.path, out.items);
+        // a copy: one not written still waits above and is said
+        p.recordLocked(a, n) catch {};
         return true;
+    }
+
+    /// `n` added to the record.
+    fn recordLocked(p: *Pending, a: Allocator, n: Notice) !void {
+        if (p.record_path.len == 0) return;
+        const before = Io.Dir.cwd().readFileAlloc(p.io, p.record_path, a, .limited(4 << 20)) catch |e| switch (e) {
+            error.FileNotFound => "",
+            else => return e,
+        };
+        var tb: [20]u8 = undefined;
+        const text = try std.fmt.allocPrint(a, "{s}{s} {s}\n{s}\n\n", .{ before, util.isoTime(&tb, util.nowSeconds(p.io)), n.label, n.text });
+        if (std.fs.path.dirname(p.record_path)) |d| try Io.Dir.cwd().createDirPath(p.io, d);
+        try util.writeReplaceOwnerOnly(p.io, p.record_path, text);
     }
 
     /// The notices waiting, oldest first.
@@ -150,4 +169,34 @@ test "a_notice_waits_until_it_is_delivered_and_is_said_once" {
     // delivered once: never added again
     try t.expect(!try again.add(a, .{ .by = "harness:upgrade", .label = "triggers", .text = "briefs.ini is in triggers.ini now." }));
     try t.expectEqual(1, (try again.list(a)).len);
+}
+
+test "what_an_upgrade_said_is_kept_in_state_upgrades_after_it_was_delivered" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const record = try std.fs.path.join(a, &.{ dir, "upgrades", "notices.txt" });
+    var p: Pending = .{ .io = t.io, .path = try std.fs.path.join(a, &.{ dir, "notices" }), .told_path = try std.fs.path.join(a, &.{ dir, "notices-told" }), .record_path = record };
+    try t.expect(try p.add(a, .{ .by = "harness:upgrade", .label = "triggers", .text = "briefs.ini is in triggers.ini now." }));
+    try t.expect(try p.add(a, .{ .by = "harness:meds", .label = "meds", .text = "Your 2 medication reminders\nare workflows now." }));
+    // not twice
+    try t.expect(!try p.add(a, .{ .by = "harness:upgrade", .label = "triggers", .text = "briefs.ini is in triggers.ini now." }));
+    for (try p.list(a)) |n| try p.done(a, n.text);
+    try t.expectEqual(0, (try p.list(a)).len);
+    // the delivered notices are gone from state/notices, kept here: a
+    // block each, its time and label, then its text
+    const kept = try Io.Dir.cwd().readFileAlloc(t.io, record, a, .unlimited);
+    var blocks = std.mem.splitSequence(u8, kept, "\n\n");
+    const first = blocks.next().?;
+    try t.expect(std.mem.endsWith(u8, first, "Z triggers\nbriefs.ini is in triggers.ini now."));
+    try t.expect(std.mem.startsWith(u8, first, "20"));
+    const second = blocks.next().?;
+    try t.expect(std.mem.endsWith(u8, second, "Z meds\nYour 2 medication reminders\nare workflows now."));
+    try t.expectEqualStrings("", blocks.rest());
+    // added again after it was told: nothing more kept
+    try t.expect(!try p.add(a, .{ .by = "harness:upgrade", .label = "triggers", .text = "briefs.ini is in triggers.ini now." }));
+    try t.expectEqualStrings(kept, try Io.Dir.cwd().readFileAlloc(t.io, record, a, .unlimited));
 }

@@ -1478,6 +1478,7 @@ pub const Core = struct {
             .io = io,
             .path = try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "notices" }),
             .told_path = try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "notices-told" }),
+            .record_path = try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "upgrades", "notices.txt" }),
         };
         c.notices_waiting = .init(true);
         c.notices_busy = .init(false);
