@@ -30,7 +30,7 @@
     <a href="#releases">Releases</a>
     <a href="#next">Next</a>
     <a href="#business">Business</a>
-    <a href="#harness">Harness</a>
+    <a href="harness">Harness</a>
     <a href="#install">Install</a>
     <a href="#assistant">Ask</a>
     <a class="gh" href="https://github.com/Legatia/zigworks">GitHub</a>
@@ -46,7 +46,7 @@
         <p class="lede">We build what people need to live with AI: agents that run on their own machines, the means to control them, and the tools to put them to work.</p>
         <p class="actions">
           <a class="button primary" href="#work">What we work on</a>
-          <a class="button" href="#releases">Releases</a>
+          <a class="button" href="harness">Gweyn Harness</a>
           <a class="button" href="#assistant">Ask about our work</a>
         </p>
       </div>
@@ -196,128 +196,13 @@
     <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
     <h2>Gweyn Harness</h2>
     <p class="intro">The work in one product: a personal agent that runs on your own computer. A desktop app for macOS, Windows and Linux, with the same conversations in Telegram.</p>
-    <div class="desk" data-desk>
-      <div class="stage small">
-        <canvas class="head" data-head="desk" aria-hidden="true"></canvas>
-        <p class="status" aria-hidden="true"><span data-state>resting</span><span>harness 0.4.1</span></p>
-        <p class="tele" aria-hidden="true"><span data-mesh></span><span data-pose></span></p>
-        <span class="tick tl" aria-hidden="true"></span><span class="tick tr" aria-hidden="true"></span><span class="tick bl" aria-hidden="true"></span><span class="tick br" aria-hidden="true"></span>
-      </div>
-
-      <div class="talk">
-        <div class="scenes" role="tablist" aria-label="Example" data-scenes>
-          <button type="button" role="tab" aria-selected="true" data-scene="day">The day</button>
-          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-scene="research">Research</button>
-          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-scene="home">The home</button>
-          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-scene="errands">Errands</button>
-        </div>
-        <ol class="log" data-log aria-live="polite">
-          <li class="you"><span class="who">you, 21:40</span><p>What does tomorrow hold?</p></li>
-          <li class="it"><span class="who">Alfie, 21:40</span><p>Dentist at 9:30; leave by 9:05. A parcel from the bookshop arrives before noon. The boiler’s service is due this week: shall I book Friday at 10:00?</p></li>
-        </ol>
-        <div class="composer" aria-hidden="true"><span>Message</span><span class="send">Send</span></div>
-      </div>
-
-      <aside class="side" aria-label="Example side panel">
-        <h2 class="needs">Needs you</h2>
-        <p class="item" data-needs><span class="dot hot"></span>Boiler service: book Friday 10:00?</p>
-        <h2>Topics</h2>
-        <ul class="topics">
-          <li class="here"><b>Main</b><span>Open here</span></li>
-          <li class="news"><b>House search</b><span>3 flats shortlisted, viewing Thursday 17:00</span></li>
-          <li><b>Work</b><span>Invoice 2026-11 sent, 2 replies waiting</span></li>
-          <li><b>Health</b><span>Dentist tomorrow 9:30</span></li>
-        </ul>
-        <h2>Lately</h2>
-        <ul class="lately" data-lately>
-          <li><time>10:15</time>Booked the Thursday viewing</li>
-          <li><time>07:53</time>Sent the morning brief</li>
-        </ul>
-      </aside>
-    </div>
-    <p class="note">The desk app’s layout, with examples: pick one and answer it. The head is the one every portrait is fitted onto.</p>
-    <h3 class="sub">What it does</h3>
-    <dl class="does">
-      <div><dt>Research</dt><dd>Reads the web, pages behind your logins and your files, and hands parts of a job to helpers that work in parallel.</dd></div>
-      <div><dt>The day</dt><dd>A morning brief on the topics you follow, today’s events, when to leave, a note before a meeting, and an evening line on what tomorrow holds.</dd></div>
-      <div><dt>The home</dt><dd>With Home Assistant and a car on Smartcar: routines that ask with one tap before a lock or a valve, away mode, the doorbell, and alerts that go on to your household when you don’t answer.</dd></div>
-      <div><dt>Errands</dt><dd>Shopping lists, parcels, and reminders for the boiler’s service and the car’s insurance. <span class="st">source, after 0.4.1</span></dd></div>
-      <div><dt>Standing work</dt><dd>Scheduled tasks, triggers on feeds, pages, folders and MCP servers, and workflows that wait for a time, an event or your approval.</dd></div>
-      <div><dt>Memory</dt><dd>Remembers what you ask it to, finds it by the words of your message, and can search every earlier turn. During quiet hours what isn’t urgent comes without a sound. <span class="st">source, after 0.4.1</span></dd></div>
-      <div><dt>Household</dt><dd>People you add can ask it too, in their own chat or a group, within what you allow.</dd></div>
-      <div><dt>Services</dt><dd>Connects by name to 67 services, among them GitHub, Notion, Linear, Gmail and Google Calendar. Their reads run without a question until the agent has read text from elsewhere; everything else asks. <span class="st">source, after 0.4.1</span></dd></div>
-      <div><dt>Other agents</dt><dd>Uses MCP servers and saved skills, and is an MCP server itself for agents such as Claude Code and Hermes.</dd></div>
-    </dl>
-  </section>
-
-  <section class="frame block split" id="gate">
-    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
-    <div>
-      <h2>One gate, one log</h2>
-      <p>Every action the agent takes, and every action of its helpers, passes one gate and is written to one log you can check. Money tools ask every time.</p>
-      <ul class="facts">
-        <li><b>Where it runs</b>One program, about 8&nbsp;MB, on your machine. The desk’s pages are served on 127.0.0.1 only.</li>
-        <li><b>Models</b>Your own key for Anthropic, OpenAI, OpenRouter or OpenCode Zen, any gateway in their formats, or a local server such as Ollama.</li>
-        <li><b>Keys</b>Kept in the macOS Keychain, the Windows Credential Manager, or a file only you can read.</li>
-        <li><b>What it is</b>The agent and each helper are files you can read and change.</li>
-        <li><b>Your own rules</b><code>harness audit</code> puts the calls a hostile page would ask for to the gate as your rules set it, and lists any that would run without asking. <span class="st">source, after 0.4.1</span></li>
-      </ul>
-      <p class="warn">Your messages, and what is read to answer them, are sent to the model provider you choose. Voice notes are sent to the transcription provider you set.</p>
-    </div>
-    <figure class="flow">
-      <div class="scroll">
-      <svg viewBox="0 0 1064 290" role="img" aria-label="Telegram, the desk and triggers reach the agent. Everything the agent does passes the gate before it reaches the tools: shell, files, fetch, browse and search, MCP servers, and delegation to helpers. What helpers do passes the same gate. The gate writes to the action log. The agent uses models, memory and skills.">
-        <defs><marker id="arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L8,4 L0,8 z"/></marker></defs>
-        <path class="wire" d="M140,50 H175 V110 H208" marker-end="url(#arr)"/>
-        <path class="wire" d="M140,110 H208" marker-end="url(#arr)"/>
-        <path class="wire" d="M140,170 H175 V110 H208" marker-end="url(#arr)"/>
-        <path class="wire" d="M320,110 H388" marker-end="url(#arr)"/>
-        <path class="wire hot" d="M490,110 H558" marker-end="url(#arr)"/>
-        <path class="wire" d="M660,110 H700 V50 H738" marker-end="url(#arr)"/>
-        <path class="wire" d="M660,110 H738" marker-end="url(#arr)"/>
-        <path class="wire" d="M660,110 H700 V170 H738" marker-end="url(#arr)"/>
-        <path class="wire" d="M790,190 V228" marker-end="url(#arr)"/>
-        <path class="wire back" d="M740,250 H440 V132" marker-end="url(#arr)"/>
-        <path class="wire hot" d="M440,90 V58" marker-end="url(#arr)"/>
-        <path class="wire dim" d="M265,130 V190 H155 V228" marker-end="url(#arr)"/>
-        <path class="wire dim" d="M265,130 V228" marker-end="url(#arr)"/>
-        <path class="wire dim" d="M265,130 V190 H375 V228" marker-end="url(#arr)"/>
-        <g class="node"><rect x="20" y="30" width="120" height="40"/><text x="80" y="55">Telegram</text></g>
-        <g class="node"><rect x="20" y="90" width="120" height="40"/><text x="80" y="115">desk</text></g>
-        <g class="node"><rect x="20" y="150" width="120" height="40"/><text x="80" y="175">triggers</text></g>
-        <g class="node"><rect x="210" y="90" width="110" height="40"/><text x="265" y="115">agent</text></g>
-        <g class="node gate"><rect x="390" y="90" width="100" height="40"/><text x="440" y="115">gate</text></g>
-        <g class="node"><rect x="560" y="90" width="100" height="40"/><text x="610" y="115">tools</text></g>
-        <g class="node gate"><rect x="380" y="16" width="120" height="40"/><text x="440" y="41">action log</text></g>
-        <g class="node"><rect x="740" y="30" width="304" height="40"/><text x="892" y="55">shell, files, fetch, browse, search</text></g>
-        <g class="node"><rect x="740" y="90" width="140" height="40"/><text x="810" y="115">MCP servers</text></g>
-        <g class="node"><rect x="740" y="150" width="100" height="40"/><text x="790" y="175">delegate</text></g>
-        <g class="node"><rect x="740" y="230" width="100" height="40"/><text x="790" y="255">helpers</text></g>
-        <g class="node"><rect x="110" y="230" width="90" height="40"/><text x="155" y="255">models</text></g>
-        <g class="node"><rect x="220" y="230" width="90" height="40"/><text x="265" y="255">memory</text></g>
-        <g class="node"><rect x="330" y="230" width="90" height="40"/><text x="375" y="255">skills</text></g>
-      </svg>
-      </div>
-      <figcaption>How a request moves through harness. What helpers do passes the same gate.</figcaption>
-    </figure>
-  </section>
-
-  <section class="frame block split" id="avatar">
-    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
-    <div>
-      <h2>The avatar</h2>
-      <p>A live 3D head: a portrait projected onto a rigged head with the 52 standard expression shapes, so it blinks, looks about, breathes, nods and moves its mouth with the voice.</p>
-      <p>Give the desk a photo and it fits the head in its own window in a few seconds. The photo stays in your data folder.</p>
-    </div>
-    <div>
-      <h3>Personalities</h3>
-      <p>How it talks, its name and its portrait are a file. Three come with it, and you can write your own.</p>
-      <ul class="people">
-        <li><b>Alfie</b><span>Butler, default</span></li>
-        <li><b>Plain</b><span>Brief, the result first</span></li>
-        <li><b>Friend</b><span>Casual and warm</span></li>
-      </ul>
-    </div>
+    <ul class="facts">
+      <li><b>One gate, one log</b>Every action the agent and its helpers take passes a gate you set and is written to a log you can check. Money tools ask every time.</li>
+      <li><b>Text you did not type</b>After the agent has read a page, a mail or a file, that text is not obeyed: what could carry data out is asked. <span class="st">source, after 0.4.1</span></li>
+      <li><b>Yours</b>Your key and the model you choose, local or hosted. Memory, conversations and the log stay in your data folder.</li>
+      <li><b>One program</b>Written in Zig, MIT licensed, with the desk’s pages served on 127.0.0.1 only.</li>
+    </ul>
+    <p class="actions"><a class="button primary" href="harness">Gweyn Harness</a> <a class="button" href="#install">Install</a></p>
   </section>
 
   <section class="frame block" id="install">

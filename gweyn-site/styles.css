@@ -148,6 +148,15 @@ h3 { font-family: var(--display); font-weight: 600; font-size: 1.15rem; letter-s
 
 /* Releases */
 .tablewrap { overflow-x: auto; }
+/* harness's page: what has been tested, a part and its state; stacked on phones */
+.releases.tested { min-width: 0; }
+.releases.tested tbody th { width: 38%; padding-right: 24px; }
+@media (max-width: 559px) {
+  .releases.tested thead { display: none; }
+  .releases.tested tr { display: block; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .releases.tested th, .releases.tested td { display: block; width: auto; padding: 0; border: 0; }
+  .releases.tested td { margin-top: 4px; }
+}
 .releases { width: 100%; min-width: 560px; border-collapse: collapse; font-size: 15px; border-top: 1px solid var(--text); }
 .releases th, .releases td { text-align: left; padding: 12px 16px 12px 0; border-bottom: 1px solid var(--line); font-weight: 400; vertical-align: baseline; }
 .releases thead th { font-size: 13px; color: var(--muted); font-weight: 500; }

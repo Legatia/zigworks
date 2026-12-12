@@ -168,3 +168,20 @@ test("no published file names a person, an email address or a user's folder", ()
     }
   }
 });
+
+test("harness's own page: its downloads are the landing page's, its scripts are files, and no benchmark placeholder is left", () => {
+  const page = readFileSync(path.join(SITE, "harness.html"), "utf8");
+  const landing = readFileSync(path.join(SITE, "index.html"), "utf8");
+  const downloads = (html) => [...html.matchAll(/href="(https:\/\/github\.com\/Legatia\/zigworks\/releases\/download\/[^"]+)"/g)].map((m) => m[1]).sort();
+  assert.ok(downloads(page).length >= 3);
+  assert.deepEqual(downloads(page), downloads(landing));
+  assert.match(page, /<title>Gweyn Harness<\/title>/);
+  // the site's policy runs scripts from files only
+  for (const m of page.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)) {
+    assert.match(m[1], /\bsrc="/, "a script has a src");
+    assert.equal(m[2].trim(), "", "no inline script");
+  }
+  assert.doesNotMatch(page, /BENCH_[A-Z]+/);
+  // the landing page links to it
+  assert.match(landing, /href="harness"/);
+});
