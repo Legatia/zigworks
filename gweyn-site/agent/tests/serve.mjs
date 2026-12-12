@@ -19,6 +19,12 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const SITE = path.resolve(here, "../..");
 export const PARTNER = path.join(SITE, "partner-demo");
+/** gweyn.si's agent files naming the partner demo: served in place of the
+ * published ones (which name no partner) whenever the demo runs beside it. */
+export const WITH_PARTNER = {
+  "/agent-manifest.json": path.join(here, "fixtures", "with-partner", "agent-manifest.json"),
+  "/gweyn.network.json": path.join(here, "fixtures", "with-partner", "gweyn.network.json"),
+};
 
 const TYPES = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
@@ -133,7 +139,7 @@ export function stop(server) {
 
 /** gweyn.si on 127.0.0.1:8090 and the partner on port 8091 (open it as localhost). */
 export async function serveBoth({ gweynLog = [], partnerLog = [], overrides = {} } = {}) {
-  const gweyn = await serve({ root: SITE, port: 8090, vercel: true, log: gweynLog, overrides });
+  const gweyn = await serve({ root: SITE, port: 8090, vercel: true, log: gweynLog, overrides: { ...WITH_PARTNER, ...overrides } });
   const partner = await serve({ root: PARTNER, port: 8091, mounts: { "/runtime/": path.join(SITE, "runtime") }, log: partnerLog });
   // close() stops the servers these properties hold then (a test may replace one)
   return { gweyn, partner, close() { return Promise.all([this.gweyn, this.partner].map(stop)); } };

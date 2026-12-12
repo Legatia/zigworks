@@ -25,13 +25,11 @@
     "mock": false,
     "byok_router": "https://api.otari.ai/api/v1"
   },
-  "allowed_peers": [
-    "http://localhost:8091"
-  ],
+  "allowed_peers": [],
   "peer_policy": {
     "mode": "closed",
     "deny_origins": [],
-    "note": "Calls only the partner sites in allowed_peers, after the visitor agrees on a card, plus this page's own actions, each through the gate in agent-rules.ini."
+    "note": "Calls no partner site (allowed_peers is empty); only this page's own actions, each through the gate in agent-rules.ini."
   },
   "agent_mcp": {
     "protocol": "nsdeploy-agent-mcp/v1",

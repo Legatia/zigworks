@@ -185,3 +185,27 @@ test("harness's own page: its downloads are the landing page's, its scripts are 
   // the landing page links to it
   assert.match(landing, /href="harness"/);
 });
+
+test("the published agent files name no partner and no local address; the test fixtures are them plus the partner demo", () => {
+  const published = { manifest: json("agent-manifest.json"), network: json("gweyn.network.json") };
+  for (const [name, value] of Object.entries(published)) {
+    assert.doesNotMatch(JSON.stringify(value), /localhost|127\.0\.0\.1|\[::1\]/, `${name}: no local address`);
+  }
+  assert.deepEqual(published.manifest.allowed_peers, []);
+  const fixture = {
+    manifest: json("agent/tests/fixtures/with-partner/agent-manifest.json"),
+    network: json("agent/tests/fixtures/with-partner/gweyn.network.json"),
+  };
+  // take the partner out of the fixtures: what is left is what is published
+  const m = structuredClone(fixture.manifest);
+  m.allowed_peers = [];
+  m.peer_policy.note = published.manifest.peer_policy.note;
+  assert.deepEqual(m, published.manifest);
+  const n = structuredClone(fixture.network);
+  n.link_labels = {};
+  for (const agent of n.tools) {
+    agent.tools = (agent.tools || []).filter((ref) => typeof ref !== "string" || !/^https?:/.test(ref));
+    agent.instructions = agent.instructions.replace("- For what the tool directory lists about a project, ask partner_demo.\n{partner_rules}\n", "");
+  }
+  assert.deepEqual(n, published.network);
+});

@@ -1,0 +1,87 @@
+{
+  "brand": "Gweyn Research",
+  "networks": [
+    {
+      "name": "gweyn",
+      "front_man": "gweyn_assistant",
+      "hocon": "./gweyn.network.json",
+      "description": "Answers questions about Gweyn Research's open-source projects, their status and how to install them, and keeps your install plan on this page.",
+      "tags": [
+        "agentified-website"
+      ],
+      "sample_queries": [
+        "Which projects have a tagged release?",
+        "What is trigrep, and how do I build it?",
+        "How do I install harness on Linux?",
+        "Add headterm to my install plan.",
+        "Hand the releases card to my butler.",
+        "What does the tool directory say about harness?",
+        "Can you install harness on my computer for me?"
+      ]
+    }
+  ],
+  "llm_router": {
+    "base_url": "https://api.otari.ai/api/v1",
+    "mock": false,
+    "byok_router": "https://api.otari.ai/api/v1"
+  },
+  "allowed_peers": [
+    "http://localhost:8091"
+  ],
+  "peer_policy": {
+    "mode": "closed",
+    "deny_origins": [],
+    "note": "Calls only the partner sites in allowed_peers, after the visitor agrees on a card, plus this page's own actions, each through the gate in agent-rules.ini."
+  },
+  "agent_mcp": {
+    "protocol": "nsdeploy-agent-mcp/v1",
+    "network": "gweyn",
+    "front_man": "gweyn_assistant",
+    "available": false,
+    "reason": "This is a static bundle; a public MCP facade requires an application host."
+  },
+  "theme": {
+    "primary": "#1F3FE0"
+  },
+  "linking": {
+    "protocol": "nsdeploy-link/v1",
+    "exports": [
+      {
+        "network": "gweyn",
+        "front_man": "gweyn_assistant",
+        "aliases": [
+          "gweyn",
+          "gweyn_assistant"
+        ],
+        "url": "gweyn"
+      }
+    ],
+    "imports": [],
+    "link_updates": {
+      "mode": "browser-local"
+    }
+  },
+  "deployment": {
+    "mode": "static",
+    "self_contained_runtime": true,
+    "browser_mock": false,
+    "direct_byok": true,
+    "direct_mcp_requires_cors": true,
+    "public_mcp_facade": false
+  },
+  "actions": {
+    "version": 1,
+    "module": "./site-actions.js",
+    "bridge": "./bridge/action-bridge.html",
+    "agentTools": [
+      "list_projects",
+      "get_project",
+      "get_install_steps",
+      "get_plan",
+      "add_to_plan",
+      "remove_from_plan",
+      "clear_plan",
+      "hand_to_butler"
+    ]
+  }
+}

@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, readdir, writeFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { serve, serveBoth, stop, SITE } from "./serve.mjs";
+import { serve, serveBoth, stop, SITE, WITH_PARTNER } from "./serve.mjs";
 import { startMockModel, PARTNER_REQUEST } from "./mock-model.mjs";
 import { Chrome } from "./cdp.mjs";
 import { RULES, firstRule, harness } from "./helpers.mjs";
@@ -228,7 +228,7 @@ test("a partner's reply: the request loses its email and phone, and a write the 
   const rulesFile = path.join(rulesDir, "agent-rules.ini");
   await writeFile(rulesFile, RULES.replace("ask mcp site/add_to_plan *", "allow mcp site/add_to_plan *"));
   await stop(servers.gweyn);
-  servers.gweyn = await serve({ root: SITE, port: 8090, vercel: true, log: gweynLog, overrides: { "/agent-rules.ini": rulesFile } });
+  servers.gweyn = await serve({ root: SITE, port: 8090, vercel: true, log: gweynLog, overrides: { ...WITH_PARTNER, "/agent-rules.ini": rulesFile } });
   try {
     const page = await open();
     // before: the rules let it through unasked

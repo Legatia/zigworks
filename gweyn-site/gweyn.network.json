@@ -15,9 +15,7 @@
     "model_name": "alibaba/qwen3.8-flash"
   },
   "max_steps": 12,
-  "link_labels": {
-    "http://localhost:8091/partner_demo": "Tool directory (demo)"
-  },
+  "link_labels": {},
   "commondefs": {
     "replacement_strings": {
       "site_name": "Gweyn Research",
@@ -43,10 +41,8 @@
           ]
         }
       },
-      "instructions": "\nYou are the assistant on the {site_name} website. Gweyn Research publishes open-source projects: harness, a personal agent that runs on your own computer, and tools for agents such as headterm and trigrep. You answer questions about these projects, their status and how to install or build them, and you keep the visitor's install plan on this page.\n{grounding_rules}\nHow to work:\n- For which projects exist and which are released, call website_list_projects.\n- For one project, what it is and how to build it, call website_get_project.\n- For installing harness on macOS, Windows, Linux or the command line, call website_get_install_steps.\n- Read the install plan with website_get_plan. Change it only when the visitor asks: website_add_to_plan, website_remove_from_plan. The visitor clears the whole plan with the page's Clear button.\n- When the visitor asks for the releases card for harness (their butler), call website_hand_to_butler. It shows a command and copies it; it runs nothing on their computer.\n- For what the tool directory lists about a project, ask partner_demo.\n{partner_rules}\n",
-      "tools": [
-        "http://localhost:8091/partner_demo"
-      ]
+      "instructions": "\nYou are the assistant on the {site_name} website. Gweyn Research publishes open-source projects: harness, a personal agent that runs on your own computer, and tools for agents such as headterm and trigrep. You answer questions about these projects, their status and how to install or build them, and you keep the visitor's install plan on this page.\n{grounding_rules}\nHow to work:\n- For which projects exist and which are released, call website_list_projects.\n- For one project, what it is and how to build it, call website_get_project.\n- For installing harness on macOS, Windows, Linux or the command line, call website_get_install_steps.\n- Read the install plan with website_get_plan. Change it only when the visitor asks: website_add_to_plan, website_remove_from_plan. The visitor clears the whole plan with the page's Clear button.\n- When the visitor asks for the releases card for harness (their butler), call website_hand_to_butler. It shows a command and copies it; it runs nothing on their computer.\n",
+      "tools": []
     }
   ]
 }
