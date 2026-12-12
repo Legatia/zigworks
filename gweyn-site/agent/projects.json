@@ -9,7 +9,7 @@
     },
     "headdesk": {
       "readme": "https://github.com/Legatia/zigworks/blob/main/headdesk/README.md",
-      "summary": "A headless desktop for AI agents on Linux. headdesk is its own Wayland display server: graphical apps run inside it with no monitor and no GPU, and an agent lists their windows, takes pictures of them, clicks, types, waits until they have stopped drawing, and can freeze them and let single frames through. \"headterm, but for graphical apps.\" With --sandbox the apps run in a box: they read the system but write only into the box, their home is empty, and what they changed can be listed, kept as a snapshot or thrown away.",
+      "summary": "A headless desktop for AI agents on Linux. headdesk is its own Wayland display server: graphical apps run inside it with no monitor and no GPU, and an agent lists their windows, takes pictures of them, clicks, types, waits until they have stopped drawing, and can freeze them and let single frames through. \"headterm, but for graphical apps.\" X11 apps run in it too, through Xwayland, each X window a window of its own. With --sandbox the apps run in a box: they read the system but write only into the box, their home is empty, and what they changed can be listed, kept as a snapshot or thrown away.",
       "build": "zig build -Doptimize=ReleaseSafe",
       "zig": "0.17.1"
     },
@@ -27,7 +27,7 @@
     },
     "harness": {
       "readme": "https://github.com/Legatia/zigworks/blob/main/harness/README.md",
-      "summary": "A personal agent you talk to on the desk, in Telegram or in the terminal, in writing or with voice notes. It does research, sends a morning brief on the topics you follow, runs scheduled tasks, triggers and workflows, uses MCP servers and skills, and remembers what you ask it to. Every action it takes passes one gate and is written to one log you can check. It is one binary for macOS, Linux and Windows, by Gweyn Research. The command, its settings and its folders are named harness.",
+      "summary": "A personal agent that runs on your own computer. You talk to it in its own window, the desk. It does research, sends a morning brief on the topics you follow, runs scheduled tasks, uses the services you connect, and remembers what you ask it to. You can talk to it in one conversation about everything: it keeps the subjects apart itself, so a new subject needs no new chat. Every action it takes passes one gate, which asks you before anything risky, and is written to one log you can check.",
       "build": "zig build -Doptimize=ReleaseSafe",
       "zig": "0.17.1"
     },

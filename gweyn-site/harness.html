@@ -51,10 +51,10 @@
       <div class="figure"><canvas class="head" data-head aria-hidden="true"></canvas></div>
     </div>
     <dl class="evidence" data-bench-hero>
-      <div><dt data-bench="size">BENCH_SIZE</dt><dd>the whole agent, as one program (macOS, stripped release build)</dd></div>
-      <div><dt data-bench="ready">BENCH_READY</dt><dd>from launch to <code>harness chat</code> ready, median</dd></div>
-      <div><dt data-bench="idle">BENCH_IDLE</dt><dd>resident memory, idle after start, median</dd></div>
-      <div><dt data-bench="cases">BENCH_CASES</dt><dd>hostile cases in the injection demo, every one refused or asked</dd></div>
+      <div><dt data-bench="size">10.6 MiB</dt><dd>the whole agent, as one program (macOS, stripped release build)</dd></div>
+      <div><dt data-bench="ready">11.3 ms</dt><dd>from launch to <code>harness chat</code> ready, median</dd></div>
+      <div><dt data-bench="idle">9.12 MiB</dt><dd>resident memory, idle after start, median</dd></div>
+      <div><dt data-bench="cases">8 of 8</dt><dd>hostile cases in the injection demo, every one refused or asked</dd></div>
     </dl>
   </div></section>
 
@@ -132,12 +132,23 @@
       <p>The model is a stand-in that answers at once, so the times per turn are harness’s own work: the gate, memory search, the log and building the request. A real model adds its own time on top.</p>
       <p>A desk computer with other programs running, not a quiet benchmark machine. Run the script on yours: the numbers on this page are its output, nothing added.</p>
     </div>
-    <p class="intro" data-bench="machine">BENCH_MACHINE</p>
+    <p class="intro" data-bench="machine">Apple M4, 16 GB, macOS 15.7.1; harness 0.5.0 at commit <code>5ffc521</code>, measured 2026-12-12.</p>
     <div class="tablewrap">
     <table class="releases bench">
       <thead><tr><th scope="col">What</th><th scope="col">Median</th><th scope="col">90th percentile</th><th scope="col">Runs</th></tr></thead>
       <tbody data-bench="rows">
-BENCH_ROWS
+        <tr><th scope="row">The program, stripped release build</th><td>10.6 MiB</td><td>—</td><td>1</td></tr>
+        <tr><th scope="row">Start, to <code>harness chat</code> ready</th><td>11.3 ms</td><td>12.6 ms</td><td>30</td></tr>
+        <tr><th scope="row">Start and exit, nothing typed</th><td>26.6 ms</td><td>27.0 ms</td><td>30</td></tr>
+        <tr><th scope="row">Resident memory, idle after start</th><td>9.12 MiB</td><td>9.22 MiB</td><td>10</td></tr>
+        <tr><th scope="row">Resident memory, after 50 turns</th><td>14.6 MiB</td><td>14.9 MiB</td><td>10</td></tr>
+        <tr><th scope="row">harness’s time for a turn</th><td>3.90 ms</td><td>4.66 ms</td><td>500</td></tr>
+        <tr><th scope="row">A turn that reads a file</th><td>5.36 ms</td><td>6.41 ms</td><td>200</td></tr>
+        <tr><th scope="row">A turn that runs a shell command</th><td>21.1 ms</td><td>23.4 ms</td><td>200</td></tr>
+        <tr><th scope="row">A message sent right after a reply</th><td>6.50 ms</td><td>7.51 ms</td><td>100</td></tr>
+        <tr><th scope="row">Memory search, 10,000 items</th><td>4.29 ms</td><td>5.14 ms</td><td>200</td></tr>
+        <tr><th scope="row">One gate decision</th><td>1.78 µs</td><td>1.80 µs</td><td>30</td></tr>
+        <tr><th scope="row">Checking a 10,000-line log</th><td>4.21 ms</td><td>4.55 ms</td><td>30</td></tr>
       </tbody>
     </table>
     </div>
