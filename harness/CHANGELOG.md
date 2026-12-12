@@ -290,6 +290,9 @@ months of real use in it.
 - A message sent right after a reply is taken at once (it waited up to
   100 ms for the turn's progress thread), and a quick shell command
   takes a few milliseconds of harness's time, not some 60.
+- On Windows a short wait takes the time asked: a sleep there ended at
+  the system's next timer tick (about 15 ms), which made a shell call
+  and a turn's end slower than on other systems.
 - A member's reminder takes the offset of its own day across a clock
   change.
 - `edit_file` keeps `\r\n` line ends as they are.
