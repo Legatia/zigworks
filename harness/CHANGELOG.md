@@ -287,6 +287,9 @@ months of real use in it.
 - An MCP server's tool list is read under its lock, with bounded lists.
 - `chat` and the other commands that start the apps server end at once;
   before, each exit waited up to 200 ms for the desk's polling loop.
+- A message sent right after a reply is taken at once (it waited up to
+  100 ms for the turn's progress thread), and a quick shell command
+  takes a few milliseconds of harness's time, not some 60.
 - A member's reminder takes the offset of its own day across a clock
   change.
 - `edit_file` keeps `\r\n` line ends as they are.

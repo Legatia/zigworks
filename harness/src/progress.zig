@@ -238,7 +238,11 @@ pub const Turn = struct {
     fn loop(p: *Turn) void {
         while (!p.done.load(.acquire)) {
             p.tick();
-            p.io.sleep(.fromMilliseconds(p.timing.tick_ms), .awake) catch {};
+            // in steps, so the turn's end doesn't wait out the whole pause
+            // (the owner's next message waited for it)
+            var slept: u32 = 0;
+            while (slept < p.timing.tick_ms and !p.done.load(.acquire)) : (slept += 5)
+                p.io.sleep(.fromMilliseconds(5), .awake) catch {};
         }
     }
 
@@ -553,6 +557,22 @@ test "progress_step_lines_are_short_and_masked" {
     // a tool whose argument is words of the owner's: its name alone
     try t.expectEqualStrings("remember", try stepLine(a, "remember", "{\"text\":\"my bank PIN hint\"}", secrets));
     try t.expectEqualStrings("fake/echo", try stepLine(a, "fake/echo", "{\"text\":\"x\"}", secrets));
+}
+
+test "progress_a_turn_ends_without_waiting_out_its_threads_pause" {
+    var time: Fake = .{};
+    var seen: Seen = .init(&time);
+    defer seen.deinit();
+    // the real clock and a real thread, at the usual look every 100 ms
+    var p: Turn = .init(t.io, seen.lines(), .{});
+    p.start();
+    // the thread is in its pause between two looks
+    t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    const t0 = Io.Clock.awake.now(t.io).toMilliseconds();
+    p.finish();
+    const took = Io.Clock.awake.now(t.io).toMilliseconds() - t0;
+    // the owner's next message waited for this, up to 100 ms
+    try t.expect(took < 50);
 }
 
 test "progress_shows_nothing_for_a_short_turn" {

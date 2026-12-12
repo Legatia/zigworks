@@ -431,7 +431,8 @@ const Watch = struct {
                 w.reason = "time limit reached";
                 break;
             }
-            w.io.sleep(.fromMilliseconds(50), .awake) catch {};
+            // short: the call's end joins this thread
+            w.io.sleep(.fromMilliseconds(5), .awake) catch {};
         }
         if (w.reason != null) w.killAll();
     }
@@ -551,7 +552,7 @@ pub fn runChildEnding(env: Env, arena: std.mem.Allocator, child: *std.process.Ch
         // what is left in the pipes, for up to 2 s; a process that left the
         // group and kept them open is not waited for
         var waited: u32 = 0;
-        while (col.finished.load(.acquire) < 2 and waited < 2000) : (waited += 20) env.io.sleep(.fromMilliseconds(20), .awake) catch {};
+        while (col.finished.load(.acquire) < 2 and waited < 2000) : (waited += 2) env.io.sleep(.fromMilliseconds(2), .awake) catch {};
         ended.store(true, .release);
         th_out.join();
         th_err.join();
@@ -1744,6 +1745,25 @@ test "shell_runs_in_workspace_with_reduced_env" {
     const bad = try f.call(.shell, "{\"command\":\"exit 3\"}");
     try t.expect(bad.is_error);
     try t.expect(std.mem.startsWith(u8, bad.text, "exit code 3"));
+}
+
+test "a_quick_shell_command_is_not_held_by_the_watchers_pauses" {
+    if (is_windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    _ = try f.call(.shell, "{\"command\":\"true\"}");
+    // the best of five: a busy machine may slow one
+    var best: i64 = std.math.maxInt(i64);
+    for (0..5) |_| {
+        const t0 = Io.Clock.awake.now(t.io).toMilliseconds();
+        const o = try f.call(.shell, "{\"command\":\"true\"}");
+        best = @min(best, Io.Clock.awake.now(t.io).toMilliseconds() - t0);
+        try t.expect(!o.is_error);
+    }
+    // the time limit's watcher slept 50 ms at a time, and the pipes were
+    // looked at every 20 ms: some 60 ms for every command
+    try t.expect(best < 25);
 }
 
 test "system_vars_reach_a_shell_command" {
