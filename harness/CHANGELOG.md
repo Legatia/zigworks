@@ -135,6 +135,21 @@ a folder with real use in it.
   starts where its last run left it and what the talk changes can be
   noted for the next run (`goal note`). A private conversation gets no
   goals and notes nothing.
+- One conversation for every subject (experimental): a new subject
+  needs no new chat. The agent files each turn in a matter, a request
+  carries the turns of the matter in front, those filed in no matter
+  (a conversation's history from before matters among them) and a line
+  for each other matter, and each matter is summed up on its own. A turn
+  starts at most one matter; one closed to make room is summed up first,
+  and a turn that fails or ends private changes no matter. `/matters`
+  lists them; `[chat] matters = off` gives one line of turns as before.
+- One switch for private conversations (`/private`), and a
+  `private_model` on your own machine that such conversations go to and
+  nothing else.
+- Quiet hours send silently instead of holding posts.
+
+### How the agent talks and acts
+
 - Your principles: `/principle TEXT` keeps what you stand for
   (`principles.md`), and the agent decides by them in your own
   conversations.
@@ -179,18 +194,6 @@ a folder with real use in it.
   `/objections` lists what it objected to and what you decided, and
   `/objection ID right|wrong` is your verdict. The same objection is
   made twice at most.
-- One conversation for every subject (experimental): a new subject
-  needs no new chat. The agent files each turn in a matter, a request
-  carries the turns of the matter in front, those filed in no matter
-  (a conversation's history from before matters among them) and a line
-  for each other matter, and each matter is summed up on its own. A turn
-  starts at most one matter; one closed to make room is summed up first,
-  and a turn that fails or ends private changes no matter. `/matters`
-  lists them; `[chat] matters = off` gives one line of turns as before.
-- One switch for private conversations (`/private`), and a
-  `private_model` on your own machine that such conversations go to and
-  nothing else.
-- Quiet hours send silently instead of holding posts.
 
 ### Services
 
