@@ -162,18 +162,32 @@ version on this folder, stop harness, copy the folder, then edit the copy:
   …)`).
 - `workflows/`: move `med-*.wf` (and any other workflow with a `remind`
   step) out of the folder, and rename `state/meds.migrated` to
-  `state/meds`.
+  `state/meds`. Move `evening.wf` out too when the first start wrote it
+  (its first line says `added by /setup routines`): an older version
+  refuses a workflow started by a schedule `triggers.ini` no longer has.
+  Rename `state/evening.migrated` to `state/evening`; `[butler] evening`
+  is still in config.ini, so the evening message comes back as it was.
 - `briefs.ini.migrated`, `tasks.ini.migrated`: rename them back.
 - `config.ini`: delete `private_for`, `hide` and `hide_people` under
-  `[model]`. An older version still reads `[route]`: take the `; ` off its
+  `[model]`; note them, to put them back when you return. A build
+  between 0.4.1 and 0.5.0 still reads `[route]`: take the `; ` off its
   lines (below the line that says it was carried over), or its runs and
-  hidden values go to the usual model.
+  hidden values go to the usual model. 0.4.1 refuses a `[route]`
+  section: for it, leave those lines as they are (then the new version
+  does not carry them over again).
 - `memory/`, `rules`, `state/people/`: `ID.md.migrated`,
   `rules.migrated` and `NAME.txt.migrated` are the files as they were;
-  rename them back for pins, mention counts and people's notes.
+  rename them back for pins, mention counts and people's notes. The
+  items the notes became ("About NAME: …") stay in `memory/`, and an
+  older version reads them too.
+- `state/evening-moved`, `state/people-moved`: delete them, so the next
+  start of the new version moves the evening message and people's notes
+  again (a note in memory already is not added twice).
 - `state/written` needs no edit: an older version reads a file marked
   `outside` (or `command outside`) as one the agent wrote, named before
   a command only after outside text, and one marked `command printed` as
   any other file a sandbox command changed.
 
-When you start the new version again, it moves them again.
+When you start the new version again, it moves them again. What it says
+it did is said once: a text the chat was told before is not told again
+(it is in `state/upgrades/notices.txt`).
