@@ -108,6 +108,41 @@ pub const Config = struct {
         /// the one in front (where only the owner reads). Off: one line
         /// of turns, summed up as it grows.
         matters: bool = true,
+        /// Talking back, for an owner who wants it: where they talk with
+        /// the agent themselves, it is told to object, once, before it
+        /// does what it thinks is a mistake; what it objected to is kept
+        /// (/objections). Off: no such instructions, no record.
+        objections: bool = false,
+        /// Where the owner talks with the agent themselves, it may take
+        /// the next step unasked when that follows from what was done or
+        /// is on record, never from a guess at what the owner thinks; the
+        /// gate decides as for any action. Off: it does what it is asked.
+        initiative: bool = true,
+        /// Where the owner talks with the agent themselves, what it says
+        /// it will do later is kept as a promise (/promises): in front of
+        /// it until it is kept, moved or dropped, and said to the owner
+        /// when it passes its time. Off: no such record.
+        promises: bool = true,
+        /// The regular review of what is open (/order does one now):
+        /// every so many days, in `main`, by day. 0: only when asked.
+        order_days: u32 = 0,
+        /// Harness counts how the owner answers the agent's questions for
+        /// approval; a call allowed often and not refused since is said
+        /// so in its next question (/record). Off: no count, no line.
+        earned: bool = true,
+        /// The agent is told to mark what it did not check: checked now,
+        /// on record, or its belief. Off: no such instructions.
+        confidence: bool = true,
+        /// The agent is told how to write to the owner: the result first,
+        /// plain sentences, no longer than the question needs, no agreeing
+        /// to please. Off: only the definition's and the persona's words.
+        voice: bool = true,
+        /// Harness counts the shape of the agent's replies (length, how
+        /// they open and end, formatting): numbers only (/record).
+        reply_counts: bool = true,
+        /// Harness takes filler off a reply before it is posted: a stock
+        /// opener, a stock sign-off, heading marks. It only deletes.
+        tidy: bool = true,
     };
     pub const Limits = struct {
         steps_per_turn: u32 = 100,
@@ -2050,6 +2085,15 @@ pub const defaults_ini =
     \\api = https://api.telegram.org
     \\utc_offset = auto                   ; times: this computer's zone, or +HH:MM
     \\matters = on                        ; one conversation for every subject, kept apart by the agent (/matters); off: one line of turns
+    \\objections = off                    ; on: the agent talks back: it says so, once, before doing what it thinks is a mistake (/objections)
+    \\promises = on                       ; what the agent says it will do later is kept until it is done, moved or dropped (/promises); you are told when one passes its time
+    \\earned = on                         ; harness counts your answers to the agent's questions; a call you allowed often and never refused is said so in its next question (/record). It adds no rule itself
+    \\voice = on                          ; the agent is told how to write to you: the result first, plain sentences, as long as the question needs, no agreeing to please
+    \\tidy = on                           ; harness takes filler off a reply before posting: a stock opener ("Great question!"), a stock sign-off ("Let me know if you need anything else."), heading marks. It only deletes, and never a question about what to do
+    \\reply_counts = on                   ; harness counts the shape of the agent's replies (length, openings, endings, formatting), numbers only (/record)
+    \\confidence = on                     ; the agent is told to mark what it did not check (checked now, on record, or its belief)
+    \\order_days = 0                      ; N: every N days the agent puts things in order in main and reports (/order does it now); 0: only when you ask
+    \\initiative = on                     ; the agent may take the next step unasked when it follows from what was done or is on record (the gate decides as ever); off: only what it is asked
     \\
     \\[limits]
     \\steps_per_turn = 100
@@ -2407,6 +2451,32 @@ test "matters_are_on_unless_switched_off" {
     try t.expect((try parse(a, defaults_ini)).chat.matters);
     try t.expect(!(try parse(a, "[chat]\nmatters = off\n")).chat.matters);
     try t.expect(std.mem.indexOf(u8, defaults_ini, "\nmatters = on ") != null);
+    // talking back is for those who ask for it; acting unasked is on
+    try t.expect(!(try parse(a, "")).chat.objections);
+    try t.expect(!(try parse(a, defaults_ini)).chat.objections);
+    try t.expect((try parse(a, "[chat]\nobjections = on\n")).chat.objections);
+    try t.expect((try parse(a, "")).chat.initiative);
+    try t.expect((try parse(a, defaults_ini)).chat.initiative);
+    try t.expect(!(try parse(a, "[chat]\ninitiative = off\n")).chat.initiative);
+    try t.expect((try parse(a, "")).chat.promises);
+    try t.expect((try parse(a, defaults_ini)).chat.promises);
+    try t.expect(!(try parse(a, "[chat]\npromises = off\n")).chat.promises);
+    // the count of answers and the marking of what is not checked: on unless switched off
+    try t.expect((try parse(a, "")).chat.earned and (try parse(a, defaults_ini)).chat.earned);
+    try t.expect(!(try parse(a, "[chat]\nearned = off\n")).chat.earned);
+    try t.expect((try parse(a, "")).chat.confidence and (try parse(a, defaults_ini)).chat.confidence);
+    try t.expect(!(try parse(a, "[chat]\nconfidence = off\n")).chat.confidence);
+    // how it writes, and the count of how it did: on unless switched off
+    try t.expect((try parse(a, "")).chat.voice and (try parse(a, defaults_ini)).chat.voice);
+    try t.expect(!(try parse(a, "[chat]\nvoice = off\n")).chat.voice);
+    try t.expect((try parse(a, "")).chat.reply_counts and (try parse(a, defaults_ini)).chat.reply_counts);
+    try t.expect(!(try parse(a, "[chat]\nreply_counts = off\n")).chat.reply_counts);
+    try t.expect((try parse(a, "")).chat.tidy and (try parse(a, defaults_ini)).chat.tidy);
+    try t.expect(!(try parse(a, "[chat]\ntidy = off\n")).chat.tidy);
+    // the regular review is for those who set it
+    try t.expectEqual(0, (try parse(a, "")).chat.order_days);
+    try t.expectEqual(0, (try parse(a, defaults_ini)).chat.order_days);
+    try t.expectEqual(7, (try parse(a, "[chat]\norder_days = 7\n")).chat.order_days);
 }
 
 test "utc_offset_auto_is_the_computers_zone" {

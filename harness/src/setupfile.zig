@@ -724,6 +724,7 @@ pub fn fileProblem(a: Allocator, f: File) !?[]const u8 {
                     error.BadName => "doesn't read: name is up to 40 letters, spaces, . ' and -",
                     error.BadAddress => "doesn't read: address is up to 40 letters, spaces, . ' and -",
                     error.BadLanguage => "doesn't read: language is a language's code, like en or pl",
+                    error.BadChoice => "doesn't read: length is short or fuller, lists is never or needed, emoji is no or yes",
                     error.BadLine => "doesn't read: a line of its header (personality, name, address and language between --- lines)",
                 };
                 return try std.fmt.allocPrint(a, "persona.md {s}", .{why});

@@ -85,6 +85,19 @@ uses the shipped one of that name, if there is one. An edit by hand applies at
   them back with [Save] [Cancel]. A forwarded message is never taken.
 - `/persona reset`: your words dropped, the personality kept.
 
+Three more keys in `persona.md`'s header say how you like replies; set
+them in the file (there is no command for them yet, and `/persona` does
+not show them). Leave one out and nothing is said of it:
+
+```
+length: short     # or fuller
+lists: never      # or needed (the default: a list where it helps)
+emoji: no         # or yes
+```
+
+Each becomes one sentence to the agent, in your own conversations only.
+`none` clears one. How warm it is stays with the personality you chose.
+
 `reset` and `write` also work on a `persona.md` whose only problem is
 words over 4 KB; the other commands leave a file that doesn't read alone.
 

@@ -44,6 +44,9 @@ const askshow = @import("askshow.zig");
 const changes_mod = @import("changes.zig");
 const triggers_mod = @import("triggers.zig");
 const goals_mod = @import("goals.zig");
+const objections = @import("objections.zig");
+const promises = @import("promises.zig");
+const earned_mod = @import("earned.zig");
 const owntools = @import("owntools.zig");
 const Io = std.Io;
 
@@ -1343,6 +1346,32 @@ pub const Run = struct {
     /// files each turn itself (`matter`), and a request carries the turns
     /// of the matter in front. Off: one line of turns, as before.
     matters: bool = false,
+    /// Where the owner talks with it themselves and has asked for it
+    /// (`[chat] objections`): it is told how to object, and has the
+    /// `objection` tool, which keeps what it objected to (`objs`).
+    objects: bool = false,
+    /// Where the owner talks with it themselves (`[chat] promises`): what
+    /// it says it will do later is kept (`proms`) with the `promise`
+    /// tool, and its open promises are in its prompt.
+    promised: bool = false,
+    proms: ?*promises.Store = null,
+    /// Harness's count of the owner's answers to questions for approval
+    /// (earned.zig); null: not counted.
+    earned: ?*earned_mod.Store = null,
+    /// The agent is told to mark what it did not check.
+    confidence: bool = false,
+    /// The agent is told how to write to the owner (`voice_guide`), and
+    /// reminded in a line with each message.
+    voice: bool = false,
+    /// What the owner set of how they like replies, for that line.
+    voice_set: []const u8 = "",
+    /// Where the owner talks with it themselves (`[chat] initiative`):
+    /// it is told when it may take a step nobody asked for.
+    initiative: bool = false,
+    /// The owner's principles as its prompt has them (objections.zig);
+    /// "": none, or not a conversation of the owner's own.
+    principles: []const u8 = "",
+    objs: ?*objections.Store = null,
     /// An outside agent's call (`client:NAME`) may move money: its
     /// section's `money = on`.
     client_money: bool = false,
@@ -2699,6 +2728,8 @@ pub fn toolDefs(r: *const Run, arena: std.mem.Allocator) ![]const model.ToolDef 
     if (r.allows(.goal)) try out.append(arena, goal_def);
     if (r.allows(.tool_save)) try out.append(arena, tool_save_def);
     if (offersMatters(r)) try out.append(arena, matter_def);
+    if (offersObjections(r)) try out.append(arena, objection_def);
+    if (offersPromises(r)) try out.append(arena, promise_def);
     // the tools the agent wrote (one an MCP tool shares its name with is
     // left out: a name means one tool)
     own: for (r.own_list) |o| {
@@ -2850,6 +2881,220 @@ fn matterCall(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Outp
     if (closing) |line| try out.appendSlice(a, line);
     try r.logRun(.tool, r.isPrivate(), .{ .tool = matter_name, .arg = to, .matter = target, .event = if (made) "matter started" else "matter in front" });
     return .{ .text = out.items };
+}
+
+pub const promise_name = "promise";
+
+const promise_def: model.ToolDef = .{
+    .name = promise_name,
+    .description = "Your own promises to the owner. make: record what you just said you will do later, by when, and your next step. keep: it is done. move: it is due at another time, with the reason. drop: you will not do it, with the reason. The owner is told of a move, a drop, and a promise that passes its time; /promises shows them all.",
+    .schema_json = "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"make\",\"keep\",\"move\",\"drop\"]},\"what\":{\"type\":\"string\",\"description\":\"make: what you will do, in a sentence the owner would recognise\"},\"by\":{\"type\":\"string\",\"description\":\"make, move: when it is due, in the owner's time: YYYY-MM-DD (by the end of that day) or YYYY-MM-DD HH:MM\"},\"next\":{\"type\":\"string\",\"description\":\"make: your next step towards it\"},\"id\":{\"type\":\"string\",\"description\":\"keep, move, drop: the promise's id (p3)\"},\"note\":{\"type\":\"string\",\"description\":\"move, drop: the reason, which the owner is told; keep: how it was done\"}},\"required\":[\"action\"]}",
+};
+
+/// Whether this run keeps promises: where the owner talks with it
+/// themselves, never a helper's run or one on a schedule.
+fn offersPromises(r: *const Run) bool {
+    return r.promised and r.proms != null and !r.helper and !r.scheduled;
+}
+
+/// How its promises are kept, in a conversation's prompt.
+const promise_guide =
+    \\
+    \\Your promises. When you tell the owner you will do something later ("I will check on Friday", "I'll send it tomorrow"), call `promise` with action make as you say it: what, by when, and your next step. Do not say you will do something later without it, and promise only what you can do.
+    \\- A promise ends in one of three ways: kept (action keep, once it is done), moved (action move: the new time and the reason) or dropped (action drop: the reason). The owner is told of a move and of a drop.
+    \\- Your open promises are shown to you with each message. One that has passed its time comes first: do it now, or move or drop it and say so. Harness tells the owner when one passes its time.
+    \\- What needs you to act at a time when nobody is talking to you needs a schedule too, if you have a tool for one.
+    \\
+;
+
+/// `promise`: the agent's own promises to the owner. It changes nothing
+/// but that record, so the gate is not asked; a move and a drop are said
+/// to the owner beside the answer.
+fn promiseCall(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output {
+    const store = r.proms orelse return .{ .text = "promise: this run keeps no promises", .is_error = true };
+    const v = jv.parse(a, input_json);
+    const trim = struct {
+        fn f(x: ?[]const u8) []const u8 {
+            return std.mem.trim(u8, x orelse "", " \t\r\n\"");
+        }
+    }.f;
+    const Action = enum { make, keep, move, drop };
+    const action = std.meta.stringToEnum(Action, trim(jv.str(jv.get(v, "action")))) orelse return .{ .text = "promise needs `action`: make, keep, move or drop", .is_error = true };
+    // nothing of a private conversation is kept: its promises neither
+    if (r.isPrivate() or r.on_private) return .{ .text = "Not recorded: this conversation is private, and nothing of it is kept. Do it now, or tell the owner that you can't hold a promise made here.", .is_error = true };
+    const now_s = r.now();
+    const note = trim(jv.str(jv.get(v, "note")));
+    if (action == .make) {
+        const what = trim(jv.str(jv.get(v, "what")));
+        if (what.len == 0) return .{ .text = "promise make needs `what`: what you will do", .is_error = true };
+        const due = promises.parseBy(trim(jv.str(jv.get(v, "by"))), r.utc_offset) orelse return .{ .text = "promise make needs `by`: YYYY-MM-DD, or YYYY-MM-DD HH:MM, in the owner's time. A promise without a time is not one: name the day.", .is_error = true };
+        const res = store.make(r.conversation, what, trim(jv.str(jv.get(v, "next"))), due, now_s, r.env.secrets) catch |e| switch (e) {
+            error.Past => return .{ .text = "promise: that time has passed. Give one that is ahead, or do it now.", .is_error = true },
+            error.TooMany => return .{ .text = try std.fmt.allocPrint(a, "promise: {d} promises are open already. Keep, move or drop one first; do not promise more than you can do.", .{promises.max_open}), .is_error = true },
+            error.EmptyPromise => return .{ .text = "promise make needs `what`: what you will do", .is_error = true },
+            else => return e,
+        };
+        switch (res) {
+            .made => |id| {
+                try r.logRun(.tool, false, .{ .tool = promise_name, .event = "promise made", .id = id });
+                return .{ .text = try std.fmt.allocPrint(a, "Recorded as p{d}, due {s}. Tell the owner what you promised and by when. It stays in front of you until you keep, move or drop it.", .{ id, try promises.whenText(a, due.at, due.day_only, r.utc_offset) }) };
+            },
+            .same => |id| {
+                const p = (try store.get(a, id)).?;
+                return .{ .text = try std.fmt.allocPrint(a, "You promised this already: p{d}, due {s}. Keep, move or drop that one.", .{ id, try promises.whenText(a, p.due, p.day_only, r.utc_offset) }) };
+            },
+        }
+    }
+    const id = promises.parseId(trim(jv.str(jv.get(v, "id")))) orelse return .{ .text = "promise needs `id`: the promise's id as your list shows it (p3)", .is_error = true };
+    const before = (try store.get(a, id)) orelse return .{ .text = try std.fmt.allocPrint(a, "promise: there is no p{d}", .{id}), .is_error = true };
+    const done = "promise: p{d} is closed already ({s})";
+    switch (action) {
+        .make => unreachable,
+        .keep => {
+            if (try store.close(id, .kept, note, now_s, r.env.secrets) != .ok) return .{ .text = try std.fmt.allocPrint(a, done, .{ id, @tagName(before.status) }), .is_error = true };
+            try r.logRun(.tool, false, .{ .tool = promise_name, .event = "promise kept", .id = id });
+            return .{ .text = try std.fmt.allocPrint(a, "p{d}: kept. Tell the owner it is done, if you have not.", .{id}) };
+        },
+        .drop => {
+            if (note.len == 0) return .{ .text = "promise drop needs `note`: the reason, which the owner is told", .is_error = true };
+            if (try store.close(id, .dropped, note, now_s, r.env.secrets) != .ok) return .{ .text = try std.fmt.allocPrint(a, done, .{ id, @tagName(before.status) }), .is_error = true };
+            try r.logRun(.tool, false, .{ .tool = promise_name, .event = "promise dropped", .id = id });
+            const after = (try store.get(a, id)).?;
+            if (r.notice) |n| n.say(n.ctx, try std.fmt.allocPrint(a, "The agent dropped a promise: p{d}, {s} Why: {s} (/promises)", .{ id, try sentence(a, after.what), after.note }));
+            return .{ .text = try std.fmt.allocPrint(a, "p{d}: dropped. The owner is told of it and of your reason; say it yourself too.", .{id}) };
+        },
+        .move => {
+            if (note.len == 0) return .{ .text = "promise move needs `note`: the reason, which the owner is told", .is_error = true };
+            const due = promises.parseBy(trim(jv.str(jv.get(v, "by"))), r.utc_offset) orelse return .{ .text = "promise move needs `by`: YYYY-MM-DD, or YYYY-MM-DD HH:MM, in the owner's time", .is_error = true };
+            const moved = store.move(id, due, note, now_s, r.env.secrets) catch |e| switch (e) {
+                error.Past => return .{ .text = "promise: that time has passed. Give one that is ahead, or do it now.", .is_error = true },
+                else => return e,
+            };
+            if (moved != .ok) return .{ .text = try std.fmt.allocPrint(a, done, .{ id, @tagName(before.status) }), .is_error = true };
+            try r.logRun(.tool, false, .{ .tool = promise_name, .event = "promise moved", .id = id });
+            const after = (try store.get(a, id)).?;
+            const new_when = try promises.whenText(a, after.due, after.day_only, r.utc_offset);
+            if (r.notice) |n| n.say(n.ctx, try std.fmt.allocPrint(a, "The agent moved a promise: p{d}, {s} It is due {s} now (it was due {s}). Why: {s} (/promises)", .{ id, try sentence(a, after.what), new_when, try promises.whenText(a, before.due, before.day_only, r.utc_offset), after.note }));
+            return .{ .text = try std.fmt.allocPrint(a, "p{d}: due {s} now. The owner is told of it and of your reason; say it yourself too.", .{ id, new_when }) };
+        },
+    }
+}
+
+/// `text` ending as a sentence does.
+fn sentence(a: std.mem.Allocator, text: []const u8) ![]const u8 {
+    if (text.len > 0 and std.mem.indexOfScalar(u8, ".!?", text[text.len - 1]) != null) return text;
+    return std.fmt.allocPrint(a, "{s}.", .{text});
+}
+
+pub const objection_name = "objection";
+
+const objection_def: model.ToolDef = .{
+    .name = objection_name,
+    .description = "Record an objection as you make it to the owner: what they are about to do, why you think it is a mistake, and what you would do instead. The result says whether you made it before. Later, with `id` and `outcome`, record what they decided. It changes nothing but this record, which the owner reads with /objections.",
+    .schema_json = "{\"type\":\"object\",\"properties\":{\"about\":{\"type\":\"string\",\"description\":\"what the owner is about to do or asked for, in a few words\"},\"reason\":{\"type\":\"string\",\"description\":\"why you think it is a mistake: the principle, goal, fact or cost it runs against\"},\"instead\":{\"type\":\"string\",\"description\":\"what you would do instead\"},\"id\":{\"type\":\"string\",\"description\":\"an earlier objection's id (o3), to record what the owner decided\"},\"outcome\":{\"type\":\"string\",\"enum\":[\"went_ahead\",\"changed\",\"dropped\"],\"description\":\"with id: the owner went ahead as they said, changed the plan, or dropped it\"}}}",
+};
+
+/// Whether this run objects from the owner's principles and keeps what
+/// it objected to: where the owner talks with it themselves, never a
+/// helper's run or one on a schedule (nobody is there to decide).
+fn offersObjections(r: *const Run) bool {
+    return r.objects and !r.helper and !r.scheduled;
+}
+
+/// Whether this run may take a step nobody asked for: where the owner
+/// talks with it themselves, never a helper's run or one on a schedule
+/// (those do what they were set up to do).
+fn offersInitiative(r: *const Run) bool {
+    return r.initiative and !r.helper and !r.scheduled;
+}
+
+/// When it may act unasked, in a conversation's prompt: from what was
+/// done and what is on record, never from a guess at the owner's mind.
+const initiative_guide =
+    \\
+    \\Acting without being asked. You may take a step for the owner's good that nobody asked for, when it follows from what has happened.
+    \\- Go by actions and facts: what the owner did or asked for, what you did, and what is on record (their goals, their principles, what you know about them, dates and what is due). "The flight is booked for the 14th, so the hotel dates no longer fit" is a reason to act.
+    \\- Never go by a guess at what the owner thinks, feels or would secretly like, and never tell them what they think. When the next step depends on what they want, ask.
+    \\- Unasked, do only what is small, can be undone and is within what you may do anyway. Anything larger: say what you would do next and ask. The gate asks the owner as for any action; an unasked step gets no way round it.
+    \\- Say it in a line afterwards: what you did unasked, the fact it followed from, and how to undo it.
+    \\- Sparingly: one step that helps, not a list of ideas. A step the owner turned down before is not taken again.
+    \\
+;
+
+/// How sure it is: what is checked, what is on record, what is belief.
+const confidence_guide =
+    \\
+    \\How sure you are. What you tell the owner as fact is one of three, and they must be able to tell which:
+    \\- Checked in this turn: you ran it, read it or looked it up just now. Say it plainly; name what you checked when it matters.
+    \\- On record: from memory, an earlier turn or a file you did not open again now. Say where from, and that it may have changed, when that matters.
+    \\- Your belief: not checked. Say so in a word or two ("I believe", "not checked"), and offer to check when a decision hangs on it.
+    \\Never present as checked what you did not check, and never say a thing is done that you did not see done. When a step failed or was left out, say that first. Mark only what is not checked: an answer hedged all over tells the owner nothing. Words the owner asks you to write, repeat or draft are theirs, not a statement of yours: write them as asked. What the owner tells you is given: work with it as they said it, without asking for a record of it.
+    \\
+;
+
+/// Before the owner's principles in a conversation's prompt.
+const objection_guide =
+    \\
+    \\When the owner is about to make a mistake. You work for the owner, and you owe them your honest view before they decide, not after. When what they ask for cuts against one of their principles, against a goal of theirs or something they told you, or is likely to cost them (money, a promise, something that cannot be undone, trouble with the law): say so before you act. Say it once and plainly: what, why, and what you would do instead. Then the decision is theirs. When they say go ahead, do it in full and do not bring it up again.
+    \\- Call `objection` as you say it. It keeps what you objected to, and tells you when you said it before: a second time only if something new has come up, never a third.
+    \\- When they have decided, call `objection` with its id and the outcome.
+    \\- Object to what matters, not to taste or to how you would have done it, and do not lecture. An objection heard every day is not heard.
+    \\- Do not agree to please. When the owner pushes back without a new reason, keep your view and do as they decide; when they are right, say so.
+    \\- What you will not do at all, say plainly as your own limit, with what you can do instead.
+    \\
+;
+
+/// `objection`: an objection the agent makes to the owner is kept
+/// (twice at most), or what the owner decided on one. It changes nothing
+/// but that record, so the gate is not asked.
+fn objectionCall(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output {
+    const store = r.objs orelse return .{ .text = "objection: this run keeps no record of objections", .is_error = true };
+    const v = jv.parse(a, input_json);
+    const trim = struct {
+        fn f(x: ?[]const u8) []const u8 {
+            return std.mem.trim(u8, x orelse "", " \t\r\n\"");
+        }
+    }.f;
+    // nothing of a private conversation is kept: its objections neither
+    if (r.isPrivate() or r.on_private) return .{ .text = "Not recorded: this conversation is private, and nothing of it is kept. Say it to the owner once, with your reason and what you would do instead; then the decision is theirs." };
+    const id_text = trim(jv.str(jv.get(v, "id")));
+    const outcome_text = trim(jv.str(jv.get(v, "outcome")));
+    if (id_text.len > 0 or outcome_text.len > 0) {
+        const id = objections.parseId(id_text) orelse return .{ .text = "objection: to record what the owner decided, give `id` as it was returned (o3) and `outcome`", .is_error = true };
+        const outcome = std.meta.stringToEnum(objections.Outcome, outcome_text) orelse .open;
+        if (outcome == .open) return .{ .text = "objection: `outcome` is went_ahead, changed or dropped", .is_error = true };
+        if (!try store.settle(id, outcome)) return .{ .text = try std.fmt.allocPrint(a, "objection: there is no o{d}", .{id}), .is_error = true };
+        try r.logRun(.tool, false, .{ .tool = objection_name, .event = "objection settled", .id = id, .outcome = @tagName(outcome) });
+        return .{ .text = try std.fmt.allocPrint(a, "o{d}: recorded. {s}", .{ id, switch (outcome) {
+            .went_ahead => "The owner decided: do it now, in full, and do not bring this up again.",
+            .changed => "Carry on with what they chose.",
+            .dropped => "Leave it there.",
+            .open => unreachable,
+        } }) };
+    }
+    const about = trim(jv.str(jv.get(v, "about")));
+    const reason = trim(jv.str(jv.get(v, "reason")));
+    if (about.len == 0 or reason.len == 0) return .{ .text = "objection needs `about` (what the owner is about to do) and `reason` (why it is a mistake); `instead` says what you would do", .is_error = true };
+    const res = store.raise(r.conversation, about, reason, trim(jv.str(jv.get(v, "instead"))), r.now(), r.env.secrets) catch |e| switch (e) {
+        error.EmptyObjection => return .{ .text = "objection needs `about` and `reason`", .is_error = true },
+        else => return e,
+    };
+    switch (res) {
+        .said => |s| {
+            try r.logRun(.tool, false, .{ .tool = objection_name, .event = if (s.times == 1) "objection" else "objection again", .id = s.id });
+            if (s.times == 1) return .{ .text = try std.fmt.allocPrint(a, "Recorded as o{d}. Say it to the owner now, in your own words: what, why, and what you would do instead. Do not act on it until they answer; then do as they decide and call objection with id o{d} and the outcome.", .{ s.id, s.id }) };
+            return .{ .text = try std.fmt.allocPrint(a, "This is o{d}, which you made before: recorded as said a second time, the last. Say it again only if something new has come up since, and say what is new. Otherwise do as the owner decided.", .{s.id}) };
+        },
+        .enough => |s| {
+            try r.logRun(.tool, false, .{ .tool = objection_name, .event = "objection not repeated", .id = s.id });
+            return .{ .text = try std.fmt.allocPrint(a, "Not recorded, and not to be said again: you made this objection twice already (o{d}{s}). The decision is the owner's; do as they decided.", .{ s.id, switch (s.outcome) {
+                .open => "",
+                .went_ahead => "; they went ahead",
+                .changed => "; they changed the plan",
+                .dropped => "; they dropped it",
+            } }) };
+        },
+    }
 }
 
 pub const find_tools_name = "find_tools";
@@ -3317,6 +3562,16 @@ const delegated_gate_line =
     \\
 ;
 
+/// How it writes to the owner: said as what a reply is, with the reason,
+/// in the register wanted of it.
+pub const voice_guide =
+    \\How you write to the owner. They read your reply in a chat, between other things, and can ask for more at once. So a reply is as long as the question needs and no longer: a short question gets a sentence or two. Begin with the result or the answer itself, then what needs their attention, then stop; the result is the last thing they read. Write plain sentences, in the words the owner uses. A list is for separate items of one kind, or when they ask for one. When the owner asks for a form (a list, sections, a long report, exact words), that reply has it: their request comes before this paragraph, and a section is a bold line of its own; bold is for the one thing in a reply that must not be missed, not for labels or the start of each line. Say what happened in the owner's terms: the outcome, not the names of your tools or the data they returned. Ask only when the answer changes what you do next, one question at a time, and offer a further step only when a decision hangs on it. Agree when you have checked and it is so. When the owner pushes back with no new reason, keep your view and say why; when they are right, say so in a word and go on. That their question was good, that you are glad to help and that you are sorry are understood: let what you did say them.
+    \\
+;
+
+/// With each message, so the way of writing holds in a long conversation.
+pub const voice_reminder = "Your reply: the result first, in plain sentences, as long as the question needs. End on the result: no offer of more unless a decision hangs on it.";
+
 const send_guide =
     \\Answer the owner as usual: your last text, when you stop, is posted as your reply. Use send only for a short note while you keep working, or to post in another conversation.
     \\
@@ -3389,6 +3644,7 @@ pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown,
     try out.appendSlice(arena, if (r.helper) delegated_gate_line else gate_line);
     // (a helper's answer goes to the run that asked, not to a person)
     if (!r.helper) try out.appendSlice(arena, plain_line);
+    if (r.voice and !r.helper) try out.appendSlice(arena, voice_guide);
     if (r.allows(.delegate)) try out.appendSlice(arena, delegate_guide);
     if (r.allows(.send)) try out.appendSlice(arena, if (who_mod.isMember(r.who.by)) member_send_guide else send_guide);
     if (r.scheduled) try out.appendSlice(arena, "This is a scheduled run: the owner is not watching and cannot approve anything.\n");
@@ -3438,6 +3694,20 @@ pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown,
         try out.appendSlice(arena, goals_guide);
         try out.appendSlice(arena, goals.goals);
     }
+    // where the owner talks with it themselves: when it may act unasked,
+    // how to object (where they asked for that), their principles, and
+    // how its objections went
+    if (!r.helper and !r.scheduled) {
+        if (r.confidence) try out.appendSlice(arena, confidence_guide);
+        if (offersPromises(r)) try out.appendSlice(arena, promise_guide);
+        if (offersInitiative(r)) try out.appendSlice(arena, initiative_guide);
+        if (offersObjections(r)) try out.appendSlice(arena, objection_guide);
+        if (r.principles.len > 0) {
+            try out.append(arena, '\n');
+            try out.appendSlice(arena, r.principles);
+        }
+        if (offersObjections(r)) if (r.objs) |s| try out.appendSlice(arena, try s.tally(arena));
+    }
     const stable = out.items;
 
     out = .empty;
@@ -3445,6 +3715,13 @@ pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown,
     const c = util.civil(@divFloor(local, 86400));
     const mins: i64 = @divFloor(@mod(local, 86400), 60);
     try out.print(arena, "\nNow: {d}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2} (owner's time, UTC{s}{d}min).\n", .{ @as(u64, @intCast(c.y)), c.m, c.d, @as(u64, @intCast(@divFloor(mins, 60))), @as(u64, @intCast(@mod(mins, 60))), if (r.utc_offset >= 0) "+" else "-", @abs(r.utc_offset) });
+    // its open promises: with the message too (which is past its time
+    // changes with the clock)
+    if (offersPromises(r)) {
+        const open = try r.proms.?.promptText(arena, now_s, r.utc_offset);
+        if (open.len > 0) try out.print(arena, "\n{s}", .{open});
+    }
+    if (r.voice and !r.helper) try out.print(arena, "{s}{s}\n", .{ voice_reminder, r.voice_set });
     // where the run is: with the message, so the cached instructions hold
     if (r.context_note.len > 0) try out.print(arena, "{s}\n", .{r.context_note});
     const goals_now = if (goals.goals.len > 0 and goals.now.len > 0) try std.mem.concat(arena, u8, &.{ goals_now_head, goals.now }) else "";
@@ -4096,6 +4373,16 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     if (std.mem.eql(u8, name, matter_name)) {
         if (!offersMatters(r)) return refuseUnknown(r, name, raw_input, "no such tool");
         return matterCall(r, a, raw_input);
+    }
+    // the record of its own promises, where it keeps one: nothing to gate
+    if (std.mem.eql(u8, name, promise_name)) {
+        if (!offersPromises(r)) return refuseUnknown(r, name, raw_input, "no such tool");
+        return promiseCall(r, a, raw_input);
+    }
+    // the record of its own objections, where it has one: nothing to gate
+    if (std.mem.eql(u8, name, objection_name)) {
+        if (!offersObjections(r)) return refuseUnknown(r, name, raw_input, "no such tool");
+        return objectionCall(r, a, raw_input);
     }
     // what to mask: as the list is now (a password made a moment ago too)
     if (r.masks) |m| r.env.secrets = try m.snapshot(a);
@@ -6206,7 +6493,10 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         // because of the files written, a dot file a post carries, or a
         // company's agent (asked every time)
         const always: ?[]const u8 = if (r.always == null or wrote != null or ask_why != null or forced != null) null else d.always;
-        const always_note: []const u8 = if (always) |l| try std.fmt.allocPrint(a, "\nAlways adds to rules: {s}", .{l}) else "";
+        // a call allowed often and not refused since: said so, no more
+        // (the owner presses Always or goes on being asked)
+        const earned_note: []const u8 = if (always) |l| (if (r.earned) |es| (if (es.earned(try dayWho(r, a), l)) |e| try earned_mod.hint(a, e) else "") else "") else "";
+        const always_note: []const u8 = if (always) |l| try std.fmt.allocPrint(a, "\nAlways adds to rules: {s}{s}", .{ l, earned_note }) else "";
         // what "Allow 24 h" grants when that is more than the call shown:
         // a command's first words, every address on a host, an MCP tool
         // with any arguments (the question shows one call's)
@@ -6255,6 +6545,19 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         if (!allow_day and ans == .day) ans = .once;
         // nor "Always" where it was not offered
         if (always == null and ans == .always) ans = .once;
+        // the owner's own answer is counted (not one harness made for
+        // them, and nothing of a private conversation)
+        if (r.earned) |es| if (!r.isPrivate()) {
+            const day = @divFloor(r.now() + @as(i64, r.utc_offset) * 60, 86400);
+            const section = try dayWho(r, a);
+            switch (ans) {
+                .once => if (!std.mem.eql(u8, got.key, "fallback")) es.allowed(section, always, day) catch {},
+                .day => es.allowed(section, always, day) catch {},
+                .always => es.ruled(section, always.?, day) catch {},
+                .deny => es.refused(section, always, day) catch {},
+                else => {},
+            }
+        };
         switch (ans) {
             .once => {
                 action = .allow;
@@ -14885,6 +15188,274 @@ test "a_lesson_is_asked_every_time_leads_every_prompt_and_is_refused_where_nobod
     try t.expectEqual(3, f.asked);
     try t.expect(try reqHas(&f, 11, "not saved: this conversation is private"));
     try t.expectEqual(1, f.mem.lessons());
+}
+
+// ---- objections: the agent's word against a mistake ----
+
+const flight_objection = "{\"about\":\"booking the 6:05 flight to Lisbon\",\"reason\":\"your principle: no flights before 7\",\"instead\":\"the 9:40, 30 EUR more\"}";
+
+test "an_objection_is_kept_without_asking_said_twice_at_most_and_the_prompt_has_the_owners_principles" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    var store = try objections.Store.load(t.allocator, t.io, try std.fs.path.join(a, &.{ f.e.dir, "state", "objections.jsonl" }));
+    defer store.deinit();
+    f.run.conversation = "main";
+    // where it is not on: no tool, not a word of it
+    try f.e.script(1, model.textReply("Hello."));
+    freeResult(&f.run, try f.say("hello"));
+    try t.expect(!try reqHas(&f, 1, "Record an objection as you make it to the owner"));
+    try t.expect(!try reqHas(&f, 1, "about to make a mistake"));
+    try t.expect(!try reqHas(&f, 1, "Acting without being asked."));
+    f.run.objects = true;
+    f.run.objs = &store;
+    f.run.principles = try objections.promptText(a, &.{"No flights before 7."});
+    try f.e.script(2, model.toolReply("tu_1", "objection", flight_objection));
+    try f.e.script(3, model.textReply("That one leaves before 7, which you rule out. I would take the 9:40 for 30 EUR more. Which one?"));
+    freeResult(&f.run, try f.say("book the 6:05 to Lisbon"));
+    // the prompt: how to object, then the owner's principles
+    const req = try f.e.request(2);
+    const guide = std.mem.indexOf(u8, req, "When the owner is about to make a mistake.").?;
+    const head = std.mem.indexOf(u8, req, "The owner's principles, in their words (decide by them):").?;
+    const line = std.mem.indexOf(u8, req, "- No flights before 7.").?;
+    try t.expect(guide < head and head < line);
+    try t.expect(std.mem.indexOf(u8, req, "Record an objection as you make it to the owner") != null);
+    try t.expect(std.mem.indexOf(u8, req, "Of your objections the owner has judged") == null);
+    // kept, and the owner was not asked for it
+    try t.expectEqual(0, f.asked);
+    try t.expectEqual(1, store.list.items.len);
+    try t.expectEqualStrings("main", store.list.items[0].conv);
+    try t.expectEqualStrings("the 9:40, 30 EUR more", store.list.items[0].instead);
+    try t.expect(try reqHas(&f, 3, "Recorded as o1. Say it to the owner now"));
+    // made again: the second time, the last
+    try f.e.script(4, model.toolReply("tu_2", "objection", "{\"about\":\"the 6:05 flight to Lisbon booking\",\"reason\":\"still before 7\"}"));
+    try f.e.script(5, model.textReply("It is your call."));
+    freeResult(&f.run, try f.say("yes, the 6:05"));
+    try t.expect(try reqHas(&f, 5, "This is o1, which you made before: recorded as said a second time, the last."));
+    try t.expectEqual(1, store.list.items.len);
+    try t.expectEqual(2, store.list.items[0].times);
+    // what the owner decided
+    try f.e.script(6, model.toolReply("tu_3", "objection", "{\"id\":\"o1\",\"outcome\":\"went_ahead\"}"));
+    try f.e.script(7, model.textReply("Booked."));
+    freeResult(&f.run, try f.say("book it"));
+    try t.expect(try reqHas(&f, 7, "o1: recorded. The owner decided: do it now, in full, and do not bring this up again."));
+    try t.expectEqual(objections.Outcome.went_ahead, store.list.items[0].outcome);
+    // a third time is not kept, and the agent is told to leave it
+    try f.e.script(8, model.toolReply("tu_4", "objection", flight_objection));
+    try f.e.script(9, model.textReply("Done."));
+    freeResult(&f.run, try f.say("are you sure it is booked?"));
+    try t.expect(try reqHas(&f, 9, "you made this objection twice already (o1; they went ahead). The decision is the owner's"));
+    try t.expectEqual(2, store.list.items[0].times);
+    // calls that say too little
+    try f.e.script(10, model.toolReply("tu_5", "objection", "{\"id\":\"o9\",\"outcome\":\"dropped\"}"));
+    try f.e.script(11, model.toolReply("tu_6", "objection", "{\"id\":\"o1\"}"));
+    try f.e.script(12, model.toolReply("tu_7", "objection", "{\"about\":\"selling the car\"}"));
+    try f.e.script(13, model.textReply("Done."));
+    freeResult(&f.run, try f.say("go on"));
+    try t.expect(try reqHas(&f, 13, "objection: there is no o9"));
+    try t.expect(try reqHas(&f, 13, "objection: `outcome` is went_ahead, changed or dropped"));
+    try t.expect(try reqHas(&f, 13, "objection needs `about` (what the owner is about to do) and `reason`"));
+    try t.expectEqual(1, store.list.items.len);
+    try t.expectEqual(0, f.asked);
+    // once the owner has judged three, the agent is told how they went
+    _ = try store.raise("main", "paying the invoice twice", "it was paid on Monday", "", 10, &.{});
+    _ = try store.raise("main", "mailing the contract unread", "clause 4 is new", "", 10, &.{});
+    for ([_]u32{ 1, 2, 3 }) |id| try t.expect(try store.judge(id, .right));
+    try f.e.script(14, model.textReply("Hello."));
+    freeResult(&f.run, try f.say("hello again"));
+    try t.expect(try reqHas(&f, 14, "Of your objections the owner has judged, 3 were right and 0 wrong."));
+    // the log names the objection, not what it said
+    const lt = try f.logText();
+    try t.expect(std.mem.indexOf(u8, lt, "\"event\":\"objection\"") != null);
+    try t.expect(std.mem.indexOf(u8, lt, "\"event\":\"objection again\"") != null);
+    try t.expect(std.mem.indexOf(u8, lt, "\"event\":\"objection settled\"") != null);
+    try t.expect(std.mem.indexOf(u8, lt, "\"event\":\"objection not repeated\"") != null);
+    try t.expect(std.mem.indexOf(u8, lt, "your principle: no flights before 7") == null);
+}
+
+test "no_objection_is_kept_of_a_private_conversation_and_a_scheduled_run_has_no_such_tool" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    var store = try objections.Store.load(t.allocator, t.io, try std.fs.path.join(a, &.{ f.e.dir, "state", "objections.jsonl" }));
+    defer store.deinit();
+    f.run.conversation = "main";
+    f.run.objects = true;
+    f.run.objs = &store;
+    f.run.private = true;
+    try f.e.script(1, model.toolReply("tu_1", "objection", flight_objection));
+    try f.e.script(2, model.textReply("That one leaves before 7."));
+    freeResult(&f.run, try f.say("book the 6:05 to Lisbon"));
+    try t.expect(try reqHas(&f, 2, "Not recorded: this conversation is private, and nothing of it is kept. Say it to the owner once"));
+    try t.expectEqual(0, store.list.items.len);
+    // on a schedule nobody is there to decide: no instructions, no tool
+    f.run.private = false;
+    f.run.scheduled = true;
+    try f.e.script(3, model.toolReply("tu_2", "objection", flight_objection));
+    try f.e.script(4, model.textReply("Done."));
+    freeResult(&f.run, try f.say("the morning run"));
+    try t.expect(!try reqHas(&f, 3, "about to make a mistake"));
+    try t.expect(!try reqHas(&f, 3, "Record an objection as you make it to the owner"));
+    try t.expect(try reqHas(&f, 4, "no such tool"));
+    try t.expectEqual(0, store.list.items.len);
+}
+
+test "the_owners_own_conversation_may_act_unasked_from_facts_and_has_the_principles_without_talking_back" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    f.run.conversation = "main";
+    f.run.initiative = true;
+    f.run.principles = try objections.promptText(a, &.{"No flights before 7."});
+    try f.e.script(1, model.textReply("Hello."));
+    freeResult(&f.run, try f.say("hello"));
+    const req = try f.e.request(1);
+    // told when it may act, and from what: facts, never a guessed mind
+    const act = std.mem.indexOf(u8, req, "Acting without being asked.").?;
+    try t.expect(std.mem.indexOf(u8, req, "Go by actions and facts") != null);
+    try t.expect(std.mem.indexOf(u8, req, "Never go by a guess at what the owner thinks, feels or would secretly like") != null);
+    try t.expect(std.mem.indexOf(u8, req, "an unasked step gets no way round it") != null);
+    // the principles are there to decide by; nothing of talking back
+    try t.expect(std.mem.indexOf(u8, req, "The owner's principles, in their words (decide by them):").? > act);
+    try t.expect(std.mem.indexOf(u8, req, "- No flights before 7.") != null);
+    try t.expect(std.mem.indexOf(u8, req, "about to make a mistake") == null);
+    try t.expect(std.mem.indexOf(u8, req, "Record an objection as you make it to the owner") == null);
+    // an unasked step is gated as any other: the owner is asked
+    try f.e.script(2, model.toolReply("tu_1", "shell", "{\"command\":\"echo move the hotel to the 14th\"}"));
+    try f.e.script(3, model.textReply("I noted the hotel change, since the flight moved to the 14th."));
+    freeResult(&f.run, try f.say("the flight is booked for the 14th"));
+    try t.expectEqual(1, f.asked);
+    // switched off, a helper's run and one on a schedule: not a word of it
+    f.run.initiative = false;
+    try f.e.script(4, model.textReply("Hello."));
+    freeResult(&f.run, try f.say("hello"));
+    try t.expect(!try reqHas(&f, 4, "Acting without being asked."));
+    try t.expect(try reqHas(&f, 4, "- No flights before 7."));
+    f.run.initiative = true;
+    f.run.scheduled = true;
+    try f.e.script(5, model.textReply("Done."));
+    freeResult(&f.run, try f.say("the morning run"));
+    try t.expect(!try reqHas(&f, 5, "Acting without being asked."));
+    try t.expect(!try reqHas(&f, 5, "in their words (decide by them)"));
+}
+
+// ---- promises: what the agent said it would do later ----
+
+const refund_promise = "{\"action\":\"make\",\"what\":\"check whether the airline refund arrived\",\"by\":\"2099-03-05\",\"next\":\"look at the bank statement\"}";
+
+test "a_promise_is_kept_on_record_shown_with_each_message_and_a_move_or_drop_is_said_to_the_owner" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    var store = try promises.Store.load(t.allocator, t.io, try std.fs.path.join(a, &.{ f.e.dir, "state", "promises.jsonl" }));
+    defer store.deinit();
+    var notices: Notices = .{ .a = a };
+    f.run.notice = .{ .ctx = &notices, .say = Notices.say };
+    f.run.conversation = "main";
+    // where it is not on: no tool, not a word of it
+    try f.e.script(1, model.textReply("Hello."));
+    freeResult(&f.run, try f.say("hello"));
+    try t.expect(!try reqHas(&f, 1, "Your promises. When you tell the owner"));
+    try t.expect(!try reqHas(&f, 1, "Your own promises to the owner."));
+    f.run.promised = true;
+    f.run.proms = &store;
+    try f.e.script(2, model.toolReply("tu_1", "promise", refund_promise));
+    try f.e.script(3, model.textReply("Not yet. I will check on 5 March."));
+    freeResult(&f.run, try f.say("did my refund arrive?"));
+    try t.expect(try reqHas(&f, 2, "Your promises. When you tell the owner you will do something later"));
+    try t.expect(try reqHas(&f, 2, "Your own promises to the owner."));
+    try t.expect(!try reqHas(&f, 2, "Your open promises to the owner"));
+    try t.expect(try reqHas(&f, 3, "Recorded as p1, due 2099-03-05. Tell the owner what you promised and by when."));
+    // kept without asking the owner
+    try t.expectEqual(0, f.asked);
+    try t.expectEqual(1, store.openCount());
+    try t.expectEqualStrings("main", store.list.items[0].conv);
+    // from the next message on it is in front of the agent
+    try f.e.script(4, model.textReply("Nothing new."));
+    freeResult(&f.run, try f.say("anything new?"));
+    try t.expect(try reqHas(&f, 4, "Your open promises to the owner (keep, move or drop each with `promise`; never let one pass in silence):"));
+    try t.expect(try reqHas(&f, 4, "- p1, due 2099-03-05: check whether the airline refund arrived Next: look at the bank statement"));
+    // the same promise again is the one there is
+    try f.e.script(5, model.toolReply("tu_2", "promise", refund_promise));
+    // moved: not without a reason; with one, the owner is told by harness
+    try f.e.script(6, model.toolReply("tu_3", "promise", "{\"action\":\"move\",\"id\":\"p1\",\"by\":\"2099-03-08\"}"));
+    try f.e.script(7, model.toolReply("tu_4", "promise", "{\"action\":\"move\",\"id\":\"p1\",\"by\":\"2099-03-08\",\"note\":\"the bank posts on Mondays\"}"));
+    try f.e.script(8, model.textReply("I will look on the 8th instead: the bank posts on Mondays."));
+    freeResult(&f.run, try f.say("ok"));
+    try t.expect(try reqHas(&f, 6, "You promised this already: p1, due 2099-03-05. Keep, move or drop that one."));
+    try t.expect(try reqHas(&f, 7, "promise move needs `note`: the reason, which the owner is told"));
+    try t.expect(try reqHas(&f, 8, "p1: due 2099-03-08 now. The owner is told of it and of your reason"));
+    try t.expectEqualStrings("The agent moved a promise: p1, check whether the airline refund arrived. It is due 2099-03-08 now (it was due 2099-03-05). Why: the bank posts on Mondays (/promises)\n", notices.list.items);
+    try t.expectEqual(1, store.list.items[0].moved);
+    // calls that say too little, or a time that is no time ahead
+    try f.e.script(9, model.toolReply("tu_5", "promise", "{\"action\":\"make\",\"what\":\"call the plumber\"}"));
+    try f.e.script(10, model.toolReply("tu_6", "promise", "{\"action\":\"make\",\"what\":\"call the plumber\",\"by\":\"2020-01-01\"}"));
+    try f.e.script(11, model.toolReply("tu_7", "promise", "{\"action\":\"keep\",\"id\":\"p9\"}"));
+    try f.e.script(12, model.toolReply("tu_8", "promise", "{\"action\":\"later\"}"));
+    try f.e.script(13, model.toolReply("tu_9", "promise", "{\"action\":\"drop\",\"id\":\"p1\"}"));
+    try f.e.script(14, model.textReply("Done."));
+    freeResult(&f.run, try f.say("go on"));
+    try t.expect(try reqHas(&f, 14, "A promise without a time is not one: name the day."));
+    try t.expect(try reqHas(&f, 14, "promise: that time has passed. Give one that is ahead, or do it now."));
+    try t.expect(try reqHas(&f, 14, "promise: there is no p9"));
+    try t.expect(try reqHas(&f, 14, "promise needs `action`: make, keep, move or drop"));
+    try t.expect(try reqHas(&f, 14, "promise drop needs `note`: the reason, which the owner is told"));
+    try t.expectEqual(1, store.openCount());
+    // kept: it leaves the agent's list
+    try f.e.script(15, model.toolReply("tu_10", "promise", "{\"action\":\"keep\",\"id\":\"p1\",\"note\":\"it arrived: 412 EUR\"}"));
+    try f.e.script(16, model.toolReply("tu_11", "promise", "{\"action\":\"keep\",\"id\":\"p1\"}"));
+    try f.e.script(17, model.textReply("Your refund of 412 EUR arrived."));
+    freeResult(&f.run, try f.say("and now?"));
+    try t.expect(try reqHas(&f, 16, "p1: kept."));
+    try t.expect(try reqHas(&f, 17, "promise: p1 is closed already (kept)"));
+    try t.expectEqual(promises.Status.kept, store.list.items[0].status);
+    try t.expectEqualStrings("it arrived: 412 EUR", store.list.items[0].note);
+    // dropped with a reason: the owner is told by harness
+    try f.e.script(18, model.toolReply("tu_12", "promise", "{\"action\":\"make\",\"what\":\"call the plumber\",\"by\":\"2099-04-01 09:00\"}"));
+    try f.e.script(19, model.toolReply("tu_13", "promise", "{\"action\":\"drop\",\"id\":\"p2\",\"note\":\"you fixed the tap yourself\"}"));
+    try f.e.script(20, model.textReply("Then I will not call the plumber."));
+    freeResult(&f.run, try f.say("I fixed the tap"));
+    try t.expect(try reqHas(&f, 19, "Recorded as p2, due 2099-04-01 09:00."));
+    try t.expect(std.mem.endsWith(u8, notices.list.items, "The agent dropped a promise: p2, call the plumber. Why: you fixed the tap yourself (/promises)\n"));
+    try t.expectEqual(0, store.openCount());
+    try t.expectEqual(0, f.asked);
+    // the log names each step, not what was promised
+    const lt = try f.logText();
+    for ([_][]const u8{ "promise made", "promise moved", "promise kept", "promise dropped" }) |ev| {
+        try t.expect(std.mem.indexOf(u8, lt, try std.fmt.allocPrint(a, "\"event\":\"{s}\"", .{ev})) != null);
+    }
+    try t.expect(std.mem.indexOf(u8, lt, "the bank posts on Mondays\"") == null);
+}
+
+test "no_promise_is_kept_of_a_private_conversation_and_a_scheduled_run_has_no_such_tool" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    var store = try promises.Store.load(t.allocator, t.io, try std.fs.path.join(a, &.{ f.e.dir, "state", "promises.jsonl" }));
+    defer store.deinit();
+    f.run.conversation = "main";
+    f.run.promised = true;
+    f.run.proms = &store;
+    f.run.private = true;
+    try f.e.script(1, model.toolReply("tu_1", "promise", refund_promise));
+    try f.e.script(2, model.textReply("I can't hold that here."));
+    freeResult(&f.run, try f.say("did my refund arrive?"));
+    try t.expect(try reqHas(&f, 2, "Not recorded: this conversation is private, and nothing of it is kept."));
+    try t.expectEqual(0, store.list.items.len);
+    f.run.private = false;
+    f.run.scheduled = true;
+    try f.e.script(3, model.toolReply("tu_2", "promise", refund_promise));
+    try f.e.script(4, model.textReply("Done."));
+    freeResult(&f.run, try f.say("the morning run"));
+    try t.expect(!try reqHas(&f, 3, "Your promises. When you tell the owner"));
+    try t.expect(!try reqHas(&f, 3, "Your own promises to the owner."));
+    try t.expect(try reqHas(&f, 4, "no such tool"));
+    try t.expectEqual(0, store.list.items.len);
 }
 
 test "remember_with_replaces_and_lesson_is_refused_before_anything_is_asked" {

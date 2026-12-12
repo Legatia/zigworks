@@ -42,8 +42,8 @@ a folder with real use in it.
   (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`), else Anthropic. No omnigate
   and no Telegram bot are needed for a first answer. Init and the desk app's "Set up" say where
   a key is made.
-- **Venice** as a provider (`venice`, and a choice in `harness init`)
-  with its own models, which Venice says keep no
+- **Venice** as a provider (`venice`, and a choice in `harness init` and
+  the desk app's Set up) with its own models, which Venice says keep no
   prompt; harness turns off the system prompt Venice would add.
 - The Anthropic model init writes is `claude-haiku-5-5`, with
   `claude-haiku-4-5` for helpers and memory.
@@ -135,6 +135,50 @@ a folder with real use in it.
   starts where its last run left it and what the talk changes can be
   noted for the next run (`goal note`). A private conversation gets no
   goals and notes nothing.
+- Your principles: `/principle TEXT` keeps what you stand for
+  (`principles.md`), and the agent decides by them in your own
+  conversations.
+- The agent's promises (experimental): what it says it will do later is
+  recorded with a time and stays in front of it until it is kept, moved
+  or dropped. You are told of a move or a drop with its reason, and once
+  when a promise passes its time. `/promises` lists them, `/promise drop
+  ID` releases it from one, `[chat] promises = off` switches it off.
+- Putting things in order (experimental): `/order` has the agent go
+  over what is open on record (its promises, your goals, the
+  conversation's matters, the inbox) and report in a few lines: what it
+  closed itself, what is for you to decide, what is in order.
+  `[chat] order_days = N` makes it regular, every N days by day; off
+  unless you set it.
+- How the agent writes to you (experimental): it is told what a reply
+  is (the result first, plain sentences, as long as the question needs,
+  a question or an offer only when something hangs on it, no agreeing to
+  please), and reminded in a line with each message. Harness counts the
+  shape of its replies in numbers (`/record`). `[chat] voice` and
+  `[chat] reply_counts` switch them off.
+- Replies tidied (experimental): before a reply is posted, harness
+  deletes a stock opener ("Great question!"), a stock sign-off ("Let me
+  know if you need anything else.") and heading marks. It only deletes,
+  never a question about what to do; `[chat] tidy = off` stops it.
+  `persona.md` takes `length`, `lists` and `emoji` for how you like
+  replies.
+- What the agent has earned (experimental): harness counts your answers
+  to its questions for approval. A call allowed 5 times on 3 days and
+  not refused since is said so in its next question; Always stays yours
+  to press, and harness adds no rule itself. `/record` shows the agent's
+  record as harness counted it. The agent is also told to mark what it
+  did not check (checked now, on record, or its belief).
+  `[chat] earned` and `[chat] confidence` switch them off.
+- Acting without being asked (experimental): in your own conversations
+  the agent may take the next step unasked when it follows from what was
+  done or is on record, never from a guess at what you think. Small and
+  undoable steps only, said in a line afterwards, and decided by the
+  gate as any other. `[chat] initiative = off` switches it off.
+- Talking back (opt-in, experimental): with `[chat] objections = on` the
+  agent says so before it does what it thinks is a mistake, once, with
+  its reason and what it would do instead; then the decision is yours.
+  `/objections` lists what it objected to and what you decided, and
+  `/objection ID right|wrong` is your verdict. The same objection is
+  made twice at most.
 - One conversation for every subject (experimental): a new subject
   needs no new chat. The agent files each turn in a matter, a request
   carries the turns of the matter in front, those filed in no matter

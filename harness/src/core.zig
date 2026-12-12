@@ -56,6 +56,12 @@ const inbox_mod = @import("inbox.zig");
 const triggers = @import("triggers.zig");
 const standing_mod = @import("standing.zig");
 const goals_mod = @import("goals.zig");
+const objections = @import("objections.zig");
+const promises = @import("promises.zig");
+const earned_mod = @import("earned.zig");
+const shape_mod = @import("shape.zig");
+const tidy_mod = @import("tidy.zig");
+const order_mod = @import("order.zig");
 const tstate = @import("tstate.zig");
 const sources = @import("sources.zig");
 const workflows = @import("workflows.zig");
@@ -184,6 +190,18 @@ pub const Paths = struct {
     persona: []const u8,
     /// The owner's own personalities (persona.zig): NAME.md each.
     personalities: []const u8,
+    /// What the owner stands for, a line each (objections.zig): their file.
+    principles: []const u8,
+    /// What the agent objected to, `state/objections.jsonl`.
+    objections: []const u8,
+    /// What the agent said it would do later, `state/promises.jsonl`.
+    promises: []const u8,
+    /// When things were last put in order, `state/order` (order.zig).
+    order: []const u8,
+    /// How the owner answered the agent's questions, `state/earned.jsonl`.
+    earned: []const u8,
+    /// The shape of the agent's replies, counted, `state/replies.json`.
+    replies: []const u8,
 
     pub fn init(a: std.mem.Allocator, home: []const u8) !Paths {
         const j = struct {
@@ -243,6 +261,12 @@ pub const Paths = struct {
             .tasks_dir = try j(a, &.{ home, "tasks" }),
             .persona = try j(a, &.{ home, "persona.md" }),
             .personalities = try j(a, &.{ home, "personalities" }),
+            .principles = try j(a, &.{ home, "principles.md" }),
+            .objections = try j(a, &.{ state, "objections.jsonl" }),
+            .promises = try j(a, &.{ state, "promises.jsonl" }),
+            .order = try j(a, &.{ state, "order" }),
+            .earned = try j(a, &.{ state, "earned.jsonl" }),
+            .replies = try j(a, &.{ state, "replies.json" }),
         };
     }
 };
@@ -997,6 +1021,13 @@ pub const Core = struct {
     /// Where runs' `history` reads the log.
     history_src: history_mod.Source,
     mem: memory.Store,
+    /// What the agent objected to in the owner's conversations, and what
+    /// the owner decided (objections.zig).
+    objs: objections.Store,
+    /// What the agent promised the owner, open and closed (promises.zig).
+    proms: promises.Store,
+    earned: earned_mod.Store,
+    shapes: shape_mod.Store,
     /// No memory: what the owner's runs get where others read (`runIn`).
     no_mem: memory.Store,
     lock: Io.Mutex = .init,
@@ -1499,6 +1530,13 @@ pub const Core = struct {
         if (learned_line.len > 0) c.notice(upgrade_by, "learned", learned_line, false);
         c.mem = try memory.Store.load(gpa, io, c.paths.memory);
         errdefer c.mem.deinit();
+        c.objs = try objections.Store.load(gpa, io, c.paths.objections);
+        errdefer c.objs.deinit();
+        c.proms = try promises.Store.load(gpa, io, c.paths.promises);
+        errdefer c.proms.deinit();
+        c.earned = try earned_mod.Store.load(gpa, io, c.paths.earned);
+        errdefer c.earned.deinit();
+        c.shapes = shape_mod.Store.load(gpa, io, c.paths.replies);
         // memory items of before, in the new form: where the old files are
         // and which were pinned (their text kept out of the log)
         const mem_line = c.mem.movedNote(sa) catch "";
@@ -1911,6 +1949,9 @@ pub const Core = struct {
         c.written.deinit();
         c.snaps.deinit();
         c.mem.deinit();
+        c.objs.deinit();
+        c.proms.deinit();
+        c.earned.deinit();
         c.log.close();
         c.grants.deinit();
         c.masks.deinit();
@@ -6900,6 +6941,7 @@ pub const Core = struct {
             .written = &c.written,
             // an answer's "Always" adds its line to rules
             .always = if (builtin.is_test and !test_always) null else c.alwaysDesk(),
+            .earned = if (c.cfg.chat.earned) &c.earned else null,
             .room_pace = &c.room_pace,
             .snaps = &c.snaps,
             .defs = &c.defs,
@@ -7935,6 +7977,24 @@ pub const Core = struct {
         // every subject in the one conversation, kept apart as matters:
         // where only the owner reads (an editor has sessions of its own)
         run.matters = c.cfg.chat.matters and c.ownConversation(conv) and !c.acpHas(conv);
+        // where only the owner reads: their principles to decide by, a
+        // step taken unasked, and, for an owner who asked for it, the
+        // agent's word against a mistake
+        if (c.ownConversation(conv)) {
+            run.principles = c.principlesPrompt(arena.allocator());
+            run.initiative = c.cfg.chat.initiative;
+            run.confidence = c.cfg.chat.confidence;
+            run.voice = c.cfg.chat.voice;
+            run.voice_set = c.personaReminder();
+            if (c.cfg.chat.promises) {
+                run.promised = true;
+                run.proms = &c.proms;
+            }
+            if (c.cfg.chat.objections) {
+                run.objects = true;
+                run.objs = &c.objs;
+            }
+        }
         // the trigger and workflow tools: only in runs the owner started
         // from a conversation
         run.desk = c.desk();
@@ -7999,7 +8059,7 @@ pub const Core = struct {
             // ended here: an edit from now on comes after it; one that
             // came since its last look at its stop flag runs instead
             if (!c.turnReplies(conv)) return;
-            if (res.limit != null) c.limitEnd(&run, arena.allocator(), conv, res) else if (res.ended_by) |why| c.sendRunEnd(&run, conv, why) catch {} else c.implicitReply(&run, arena.allocator(), conv, res.text);
+            if (res.limit != null) c.limitEnd(&run, arena.allocator(), conv, res) else if (res.ended_by) |why| c.sendRunEnd(&run, conv, why) catch {} else c.implicitReply(&run, arena.allocator(), conv, res.text, text);
         }
     }
 
@@ -8049,18 +8109,34 @@ pub const Core = struct {
     /// reply, by design, posted through the gate like a send; one the gate
     /// stops is said. A last text the same as a note it just posted there
     /// is not posted twice.
-    fn implicitReply(c: *Core, run: *agent.Run, a: std.mem.Allocator, conv: []const u8, text: []const u8) void {
+    fn implicitReply(c: *Core, run: *agent.Run, a: std.mem.Allocator, conv: []const u8, text: []const u8, asked: []const u8) void {
         if (text.len == 0) return c.sayIn(conv, "The model gave an empty answer.");
         // its answer went out already as a note with the same words
         if (agent.sentAlready(run, text)) {
             run.log.write(.chat, false, .{ .event = "reply already sent", .conversation = conv, .bytes = text.len }) catch {};
             return;
         }
-        const got = agent.postReply(run, a, text) catch |e| {
+        // filler taken off before it is posted: only deleted, and logged
+        // (the conversation keeps what the model wrote)
+        const mine = !run.helper and c.ownConversation(conv);
+        const tidied: tidy_mod.Result = if (mine and c.cfg.chat.tidy) (tidy_mod.tidyFor(a, text, asked) catch tidy_mod.Result{ .text = text }) else .{ .text = text };
+        if (tidied.changed()) run.log.write(.chat, false, .{ .event = "reply tidied", .conversation = conv, .opener = tidied.opener, .closer = tidied.closer, .headings = tidied.headings, .labels = tidied.labels, .bytes = text.len - tidied.text.len }) catch {};
+        const got = agent.postReply(run, a, tidied.text) catch |e| {
             c.sayIn(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{@errorName(e)}) catch "The answer was not posted.");
             return;
         };
-        if (got.refused) |why| c.sayIn(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{why}) catch "The answer was not posted.");
+        if (got.refused) |why| {
+            c.sayIn(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{why}) catch "The answer was not posted.");
+            return;
+        }
+        // the shape of what it wrote to the owner, counted: numbers only,
+        // and nothing of a private conversation
+        if (c.cfg.chat.reply_counts and mine and !run.scheduled and !run.isPrivate()) {
+            var sh = shape_mod.measure(text);
+            sh.tidied = tidied.changed();
+            c.shapes.add(sh, c.localDay(c.now())) catch {};
+            run.log.write(.chat, false, .{ .event = "reply shape", .conversation = conv, .words = sh.words, .opener = sh.opener, .ends_offer = sh.ends_offer, .ends_question = sh.ends_question, .list = sh.list, .bold = sh.bold, .heading = sh.heading, .emoji = sh.emoji, .exclaim = sh.exclaim, .tidied = sh.tidied }) catch {};
+        }
     }
 
     /// A run's way to post (its `agent.Outbox`): the conversations, and the
@@ -8617,6 +8693,14 @@ pub const Core = struct {
         if (loaded.note.len > 0) c.log.write(.config, false, .{ .event = "persona fell back", .why = loaded.note }) catch {};
     }
 
+    /// What the owner set of how they like replies, for the line that
+    /// goes with each message (a constant text).
+    fn personaReminder(c: *Core) []const u8 {
+        c.persona_mutex.lockUncancelable(c.io);
+        defer c.persona_mutex.unlock(c.io);
+        return persona_mod.reminder(c.persona.p);
+    }
+
     fn freePersona(c: *Core) void {
         for (c.persona_old.items) |*x| x.deinit();
         c.persona_old.deinit(c.gpa);
@@ -8697,6 +8781,191 @@ pub const Core = struct {
             n.core.sayIn(n.conv, text);
         }
     };
+
+    /// The owner's principles as a run's prompt has them ("": none, or
+    /// principles.md can't be read).
+    fn principlesPrompt(c: *Core, a: std.mem.Allocator) []const u8 {
+        const text = objections.readFile(a, c.io, c.paths.principles) catch return "";
+        return objections.promptText(a, objections.principles(a, text) catch return "") catch "";
+    }
+
+    /// `/principles` (no `rest`), `/principle TEXT` and `/principle rm N`:
+    /// the owner's principles, lines of principles.md.
+    fn principleCommand(c: *Core, a: std.mem.Allocator, rest: []const u8) ![]const u8 {
+        c.lock.lockUncancelable(c.io);
+        defer c.lock.unlock(c.io);
+        const text = objections.readFile(a, c.io, c.paths.principles) catch |e|
+            return std.fmt.allocPrint(a, "principles.md can't be read ({s}; it holds at most 16 KB): nothing was changed.", .{@errorName(e)});
+        if (rest.len == 0) return objections.listText(a, try objections.principles(a, text));
+        var words = std.mem.tokenizeAny(u8, rest, " \t");
+        if (std.mem.eql(u8, words.next().?, "rm")) {
+            const n = std.fmt.parseInt(usize, std.mem.trim(u8, words.rest(), " \t"), 10) catch return "Use /principle rm N: the number as /principles lists it.";
+            var gone: []const u8 = "";
+            const less = try objections.removed(a, text, n, &gone) orelse return "No principle with that number. /principles lists them.";
+            try util.writeReplaceOwnerOnly(c.io, c.paths.principles, less);
+            try c.log.write(.config, false, .{ .event = "principle taken off", .by = "owner" });
+            return std.fmt.allocPrint(a, "Taken off: {s}", .{gone});
+        }
+        switch (try objections.added(a, text, rest)) {
+            .why => |w| return w,
+            .text => |more| {
+                try util.writeReplaceOwnerOnly(c.io, c.paths.principles, more);
+                try c.log.write(.config, false, .{ .event = "principle added", .by = "owner" });
+                return if (c.cfg.chat.objections) "Added. The agent decides by it, and says so, once, before it does something that cuts against it. /principles lists them." else "Added. The agent decides by it where it has a choice. /principles lists them.";
+            },
+        }
+    }
+
+    /// `/record`: the agent's record, from harness's own counts alone.
+    fn recordText(c: *Core, a: std.mem.Allocator) ![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        try out.appendSlice(a, "The agent's record, as harness counted it (not the agent's own account):\n");
+        if (c.cfg.chat.promises) {
+            const p = c.proms.tally(c.now());
+            if (p.kept + p.dropped + p.open == 0)
+                try out.appendSlice(a, "Promises: none on record.\n")
+            else
+                try out.print(a, "Promises: {d} kept, {d} dropped, {d} open ({d} past {s} time); moved {d} time{s} in all. (/promises)\n", .{ p.kept, p.dropped, p.open, p.past, if (p.past == 1) "its" else "their", p.moves, if (p.moves == 1) "" else "s" });
+        } else try out.appendSlice(a, "Promises: not kept ([chat] promises = off).\n");
+        if (c.cfg.chat.objections) {
+            const o = c.objs.judged();
+            try out.print(a, "Objections: {d} you judged right, {d} wrong, {d} not judged. (/objections)\n", .{ o.right, o.wrong, o.unjudged });
+        }
+        if (c.cfg.chat.reply_counts) try out.appendSlice(a, try shape_mod.line(a, c.shapes.now()));
+        if (c.cfg.chat.earned) {
+            const n = c.earned.totalsNow();
+            if (n.since == 0) {
+                try out.appendSlice(a, "Questions for your approval: none answered yet.\n");
+            } else {
+                var tb: [20]u8 = undefined;
+                try out.print(a, "Questions for your approval since {s}: {d} allowed, {d} refused.\n", .{ util.isoTime(&tb, n.since * 86400)[0..10], n.allowed, n.refused });
+            }
+            try out.appendSlice(a, try c.earned.listing(a));
+            try out.print(a, "A call is said to be earned in its question after {d} yeses on {d} days with no refusal since. Harness adds no rule by itself: Always is yours to press.", .{ earned_mod.min_allowed, earned_mod.min_days });
+        } else try out.appendSlice(a, "Your answers to its questions: not counted ([chat] earned = off).");
+        return out.items;
+    }
+
+    /// What harness counts for a review now.
+    fn orderFacts(c: *Core, now_s: i64, regular: bool) order_mod.Facts {
+        var f: order_mod.Facts = .{ .regular = regular, .days = c.cfg.chat.order_days };
+        if (c.cfg.chat.promises) {
+            const n = c.proms.counts(now_s);
+            f.promises_open = n.open;
+            f.promises_past = n.past;
+        }
+        if (c.cfg.chat.objections) f.objections_open = c.objs.undecided();
+        c.inbox.mutex.lockUncancelable(c.io);
+        defer c.inbox.mutex.unlock(c.io);
+        var oldest: i64 = now_s;
+        for (c.inbox.items.items) |it| {
+            if (it.status != .open) continue;
+            f.inbox_open += 1;
+            oldest = @min(oldest, it.created);
+        }
+        f.inbox_oldest_days = @divFloor(now_s - oldest, 86400);
+        return f;
+    }
+
+    /// When things were last put in order (null: never, or not on record).
+    fn orderLast(c: *Core, a: std.mem.Allocator) ?i64 {
+        return order_mod.readLast(Io.Dir.cwd().readFileAlloc(c.io, c.paths.order, a, .limited(64)) catch return null);
+    }
+
+    fn orderMark(c: *Core, now_s: i64) !void {
+        var buf: [24]u8 = undefined;
+        try util.writeReplace(c.io, c.paths.order, try std.fmt.bufPrint(&buf, "{d}\n", .{now_s}));
+    }
+
+    /// A review's turn in `conv`: the agent goes over what is open on
+    /// record and reports. Written down first, so a turn that fails is
+    /// not started again at every tick.
+    fn orderStart(c: *Core, a: std.mem.Allocator, conv: []const u8, now_s: i64, regular: bool) !void {
+        try c.orderMark(now_s);
+        try c.log.write(.chat, false, .{ .event = "order review", .conversation = conv, .by = if (regular) "harness" else "owner" });
+        try c.queueMessage(conv, if (regular) order_mod.regular_ask else order_mod.ask, try order_mod.note(a, c.orderFacts(now_s, regular)));
+    }
+
+    /// `/order`: a review now, here. `/order status`: when the last was,
+    /// and whether a regular one is set.
+    fn orderCommand(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8) ![]const u8 {
+        const now_s = c.now();
+        if (std.mem.eql(u8, rest, "status")) {
+            var out: std.ArrayList(u8) = .empty;
+            if (c.orderLast(a)) |last| {
+                var tb: [20]u8 = undefined;
+                try out.print(a, "Things were last put in order on {s}.", .{util.isoTime(&tb, last + @as(i64, c.cfg.chat.utc_offset) * 60)[0..10]});
+            } else try out.appendSlice(a, "Things have not been put in order yet.");
+            if (c.cfg.chat.order_days > 0)
+                try out.print(a, " The regular review is every {d} day{s}, in main, between {d}:00 and {d}:00.", .{ c.cfg.chat.order_days, if (c.cfg.chat.order_days == 1) "" else "s", order_mod.from_hour, order_mod.to_hour })
+            else
+                try out.appendSlice(a, " No regular review is set: /order does one now; harness config set chat.order_days 7 sets one every 7 days.");
+            return out.items;
+        }
+        if (rest.len > 0) return "Use /order: the agent goes over what is open and reports. /order status says when it last did.";
+        if (!c.ownConversation(conv)) return "Use /order in a conversation only you read: what is open is yours.";
+        try c.orderStart(a, conv, now_s, false);
+        return "";
+    }
+
+    /// The regular review in `main`, when it is due (`[chat] order_days`).
+    fn orderDue(c: *Core, now_s: i64) void {
+        if (c.cfg.chat.order_days == 0) return;
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        switch (order_mod.due(c.orderLast(a), c.cfg.chat.order_days, now_s, c.cfg.chat.utc_offset)) {
+            .no => {},
+            .start => c.orderMark(now_s) catch {},
+            .yes => c.orderStart(a, "main", now_s, true) catch |e| {
+                c.log.write(.chat, false, .{ .event = "order review not started", .why = @errorName(e) }) catch {};
+            },
+        }
+    }
+
+    /// Says each promise of the agent's that passed its time to the owner,
+    /// once, where it was made (main when that can't be reached).
+    fn promisesDue(c: *Core, now_s: i64) void {
+        if (!c.cfg.chat.promises) return;
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const over = c.proms.takeOverdue(a, now_s) catch return;
+        for (over) |p| {
+            const when = promises.whenText(a, p.due, p.day_only, c.cfg.chat.utc_offset) catch continue;
+            const text = std.fmt.allocPrint(a, "A promise of the agent's has passed its time: p{d}, due {s}: {s}\nAsk it here to do it now, or /promise drop p{d} releases it. /promises lists them.", .{ p.id, when, p.what, p.id }) catch continue;
+            c.log.write(.chat, false, .{ .event = "promise past its time", .id = p.id, .conversation = p.conv }) catch {};
+            c.deliverIn(p.conv, text) catch c.deliverIn("main", text) catch {};
+        }
+    }
+
+    /// `/promise drop ID`: the owner releases the agent from a promise.
+    fn promiseCommand(c: *Core, a: std.mem.Allocator, rest: []const u8) ![]const u8 {
+        const usage = "Use /promise drop ID, the id as /promises lists it (p3): the agent is released from that promise.";
+        var words = std.mem.tokenizeAny(u8, rest, " \t");
+        if (!std.mem.eql(u8, words.next() orelse return usage, "drop")) return usage;
+        const id = promises.parseId(words.next() orelse return usage) orelse return usage;
+        return switch (try c.proms.close(id, .dropped, "released by you", c.now(), &.{})) {
+            .none => "No promise with that id. /promises lists them.",
+            .closed => "That promise is closed already. /promises lists them.",
+            .ok => blk: {
+                try c.log.write(.chat, false, .{ .event = "promise released", .id = id, .by = "owner" });
+                break :blk std.fmt.allocPrint(a, "Released: the agent no longer owes p{d}.", .{id});
+            },
+        };
+    }
+
+    /// `/objection ID right|wrong`: the owner's verdict on an objection.
+    fn objectionCommand(c: *Core, a: std.mem.Allocator, rest: []const u8) ![]const u8 {
+        const usage = "Use /objection ID right or /objection ID wrong, the id as /objections lists it (o3).";
+        var words = std.mem.tokenizeAny(u8, rest, " \t");
+        const id = objections.parseId(words.next() orelse return usage) orelse return usage;
+        const word = words.next() orelse return usage;
+        const verdict: objections.Verdict = if (std.ascii.eqlIgnoreCase(word, "right")) .right else if (std.ascii.eqlIgnoreCase(word, "wrong")) .wrong else return usage;
+        if (!try c.objs.judge(id, verdict)) return "No objection with that id. /objections lists them.";
+        try c.log.write(.chat, false, .{ .event = "objection judged", .id = id, .verdict = @tagName(verdict) });
+        return std.fmt.allocPrint(a, "Noted: o{d} was {s}. Once you have judged three, the agent is told how its objections went.", .{ id, if (verdict == .right) "right to raise" else "not worth raising" });
+    }
 
     /// Whether only the owner reads conversation `conv` (main before an
     /// owner is paired, and the terminal, too).
@@ -8979,6 +9248,10 @@ pub const Core = struct {
         for (c.tasks) |tk| c.taskIfDue(tk, now_s);
         // goals.ini's goals at their time (/goal pause holds one)
         Goals.due(c, now_s);
+        // the agent's promises that passed their time: said once each
+        c.promisesDue(now_s);
+        // the regular review of what is open, where the owner set one
+        c.orderDue(now_s);
         // a trigger's queued events: its action, in a background slot
         for (c.trig_list) |tr| if (tr.isEvent()) c.triggerIfReady(tr, now_s);
         // workflow instances due: their steps, in background slots
@@ -14576,7 +14849,7 @@ pub const Core = struct {
             tn.private = true;
         };
         if (!res.stopped and !res.replied) {
-            if (res.limit != null) c.limitEnd(&run, a, conv, res) else if (res.ended_by) |why| c.sendRunEnd(&run, conv, why) catch {} else c.implicitReply(&run, a, conv, res.text);
+            if (res.limit != null) c.limitEnd(&run, a, conv, res) else if (res.ended_by) |why| c.sendRunEnd(&run, conv, why) catch {} else c.implicitReply(&run, a, conv, res.text, "");
         }
     }
 
@@ -17075,6 +17348,11 @@ pub const Core = struct {
         \\/setup topics: House, Travel, Errands, Mail and diary and Work, each a topic of this chat
         \\/overview: a line per topic, with links (in main)
         \\/matters: the subjects this conversation carries, and the one in front
+        \\/record: the agent's record as harness counted it: promises kept and dropped, your answers to its questions, what it has earned
+        \\/order: the agent goes over what is open (its promises, your goals, this conversation's matters, the inbox) and reports; /order status: when it last did
+        \\/promises: what the agent said it would do later, and what became of each; /promise drop ID releases it from one
+        \\/principles: what you stand for, which the agent decides by; /principle TEXT adds one, /principle rm N takes one off
+        \\/objections: what the agent objected to and what you decided, where talking back is on ([chat] objections); /objection ID right or wrong: your verdict
         \\/focus WORDS: what this topic is about; /card: post and pin this topic's card
         \\/work: the latest helpers' work here (the Work topic has each)
         \\/jobs: tasks the agent handed on for later; /job N shows one, /job stop N stops it
@@ -17136,6 +17414,18 @@ pub const Core = struct {
         if (eql(u8, cmd, "/card")) return Topics.cardCommand(c, a, conv);
         if (eql(u8, cmd, "/overview")) return Topics.overview(c, a, conv);
         if (eql(u8, cmd, "/matters")) return c.mattersText(a, conv);
+        if (eql(u8, cmd, "/order")) return c.orderCommand(a, conv, rest);
+        if (eql(u8, cmd, "/record")) return c.recordText(a);
+        if (eql(u8, cmd, "/promises")) return c.proms.listing(a, c.now(), c.cfg.chat.utc_offset);
+        if (eql(u8, cmd, "/promise")) return c.promiseCommand(a, rest);
+        if (eql(u8, cmd, "/principles")) return c.principleCommand(a, "");
+        if (eql(u8, cmd, "/principle")) return if (rest.len == 0) "Use /principle TEXT: what you stand for or put first, in a sentence. /principle rm N takes one off; /principles lists them." else c.principleCommand(a, rest);
+        if (eql(u8, cmd, "/objections")) {
+            const listed = try c.objs.listing(a, c.cfg.chat.utc_offset);
+            if (c.cfg.chat.objections) return listed;
+            return std.fmt.allocPrint(a, "Talking back is off: the agent does as you say without objecting. To have it say so, once, before it does what it thinks is a mistake: harness config set chat.objections on\n{s}", .{listed});
+        }
+        if (eql(u8, cmd, "/objection")) return c.objectionCommand(a, rest);
         if (eql(u8, cmd, "/work")) return WorkTopic.command(c, a, conv);
         if (eql(u8, cmd, "/away")) return c.awayCommand(a, rest);
         if (eql(u8, cmd, "/trips")) return c.tripsCommand(a);
@@ -23125,6 +23415,12 @@ const t = std.testing;
 // speech in the house (Home Assistant's voice agent): their own tests
 test {
     _ = @import("speech.zig");
+    _ = @import("objections.zig");
+    _ = @import("promises.zig");
+    _ = @import("order.zig");
+    _ = @import("earned.zig");
+    _ = @import("shape.zig");
+    _ = @import("tidy.zig");
     _ = @import("aloud.zig");
     _ = @import("here.zig");
     _ = @import("voiceagent.zig");
@@ -50997,4 +51293,296 @@ test "correct_changes_a_memory_in_place_and_lesson_keeps_how_the_owner_wants_the
     try expectHas(Core.help_text, "/lesson TEXT: ");
     try expectHas(try logText(&f), "\"event\":\"correct\"");
     try expectHas(try logText(&f), "\"event\":\"lesson\"");
+}
+
+test "the_owner_keeps_principles_the_agents_objection_is_on_record_and_the_owner_judges_it" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try expectHas(try f.core.command(a, "/principles"), "No principles yet.");
+    try expectHas(try f.core.command(a, "/principle"), "Use /principle TEXT");
+    // talking back is off until the owner asks for it; acting unasked is on
+    try t.expect(!f.core.cfg.chat.objections and f.core.cfg.chat.initiative);
+    try expectHas(try f.core.command(a, "/objections"), "Talking back is off: the agent does as you say without objecting.");
+    try expectHas(try f.core.command(a, "/objections"), "harness config set chat.objections on");
+    try expectHas(try f.core.command(a, "/principle No flights before 7."), "Added. The agent decides by it where it has a choice.");
+    try f.e.script(1, model.textReply("Hello."));
+    f.core.chatTurn("hello");
+    const r0 = try f.e.request(1);
+    try expectHas(r0, "Acting without being asked.");
+    try expectHas(r0, "The owner's principles, in their words (decide by them):");
+    try expectHas(r0, "- No flights before 7.");
+    try t.expect(std.mem.indexOf(u8, r0, "about to make a mistake") == null);
+    try t.expect(std.mem.indexOf(u8, r0, "Record an objection as you make it to the owner") == null);
+    // the owner asks for it
+    f.core.cfg.chat.objections = true;
+    try expectHas(try f.core.command(a, "/objections"), "No objections yet");
+    try t.expect(std.mem.indexOf(u8, try f.core.command(a, "/objections"), "Talking back is off") == null);
+    try expectHas(try f.core.command(a, "/principle Family dinners are not moved for work."), "Added. The agent decides by it, and says so, once,");
+    try expectHas(try f.core.command(a, "/principle no flights before 7."), "among your principles already");
+    try expectHas(try f.core.command(a, "/principles"), "1. No flights before 7.\n2. Family dinners are not moved for work.\n");
+    // they are lines of the owner's file
+    try t.expectEqualStrings("- No flights before 7.\n- Family dinners are not moved for work.\n", try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.principles, a, .unlimited));
+    // the agent has them where the owner talks with it, and its objection is kept
+    try f.e.script(2, model.toolReply("tu_1", "objection", "{\"about\":\"booking the 6:05 flight to Lisbon\",\"reason\":\"your principle: no flights before 7\",\"instead\":\"the 9:40, 30 EUR more\"}"));
+    try f.e.script(3, model.textReply("That one leaves too early for you. I would take the 9:40 for 30 EUR more. Which one?"));
+    f.core.chatTurn("book the 6:05 to Lisbon");
+    const r1 = try f.e.request(2);
+    try expectHas(r1, "When the owner is about to make a mistake.");
+    try expectHas(r1, "The owner's principles, in their words (decide by them):");
+    try expectHas(r1, "- No flights before 7.");
+    try expectHas(r1, "- Family dinners are not moved for work.");
+    try expectHas(r1, "Record an objection as you make it to the owner");
+    try expectHas(try f.e.request(3), "Recorded as o1.");
+    const listing = try f.core.command(a, "/objections");
+    try expectHas(listing, "1 objection on record. Newest first:\no1  ");
+    try expectHas(listing, ": booking the 6:05 flight to Lisbon\n  Why: your principle: no flights before 7\n  Instead: the 9:40, 30 EUR more\n  Said once; not decided yet; was it right? /objection o1 right or /objection o1 wrong\n");
+    // the owner's verdict
+    try expectHas(try f.core.command(a, "/objection o1 right"), "Noted: o1 was right to raise.");
+    try expectHas(try f.core.command(a, "/objections"), "1 objection on record; you judged 1: 1 right, 0 wrong.");
+    try expectHas(try f.core.command(a, "/objection o7 wrong"), "No objection with that id.");
+    try expectHas(try f.core.command(a, "/objection o1 maybe"), "Use /objection ID right");
+    try expectHas(try f.core.command(a, "/objection"), "Use /objection ID right");
+    // in its file: there after a restart
+    var again = try objections.Store.load(t.allocator, t.io, f.core.paths.objections);
+    defer again.deinit();
+    try t.expectEqual(1, again.list.items.len);
+    try t.expectEqual(objections.Verdict.right, again.list.items[0].verdict);
+    // one taken off is no longer in the prompt
+    try expectHas(try f.core.command(a, "/principle rm 1"), "Taken off: No flights before 7.");
+    try expectHas(try f.core.command(a, "/principle rm 5"), "No principle with that number.");
+    try expectHas(try f.core.command(a, "/principle rm x"), "Use /principle rm N");
+    try f.e.script(4, model.textReply("Hello."));
+    f.core.chatTurn("hello");
+    const r3 = try f.e.request(4);
+    try t.expect(std.mem.indexOf(u8, r3, "- No flights before 7.") == null);
+    try expectHas(r3, "- Family dinners are not moved for work.");
+    // a file that is no principles file is left as it is
+    const big: [20 * 1024]u8 = @splat('x');
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.principles, .data = &big });
+    try expectHas(try f.core.command(a, "/principle Pay small suppliers first."), "principles.md can't be read");
+    try t.expectEqual(big.len, (try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.principles, a, .unlimited)).len);
+    // switched off: no instructions, no tool
+    f.core.cfg.chat.objections = false;
+    f.core.cfg.chat.initiative = false;
+    try f.e.script(5, model.textReply("Hello."));
+    f.core.chatTurn("hello once more");
+    const r4 = try f.e.request(5);
+    try t.expect(std.mem.indexOf(u8, r4, "about to make a mistake") == null);
+    try t.expect(std.mem.indexOf(u8, r4, "Acting without being asked.") == null);
+    try t.expect(std.mem.indexOf(u8, r4, "Record an objection as you make it to the owner") == null);
+    try t.expect(std.mem.indexOf(u8, Core.help_text, "/principles: ") != null);
+    try t.expect(std.mem.indexOf(u8, Core.help_text, "/objections: ") != null);
+}
+
+test "the_agents_promise_is_listed_said_once_when_it_passes_its_time_and_the_owner_can_release_it" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try expectHas(try f.core.command(a, "/promises"), "No promises on record");
+    try f.e.script(1, model.toolReply("tu_1", "promise", "{\"action\":\"make\",\"what\":\"check whether the airline refund arrived\",\"by\":\"2099-03-05\",\"next\":\"look at the bank statement\"}"));
+    try f.e.script(2, model.textReply("Not yet. I will check on 5 March."));
+    f.core.chatTurn("did my refund arrive?");
+    try expectHas(try f.e.request(1), "Your promises. When you tell the owner you will do something later");
+    try expectHas(try f.e.request(2), "Recorded as p1, due 2099-03-05.");
+    try expectHas(try f.core.command(a, "/promises"), "1 open promise, soonest first:\np1  due 2099-03-05  main: check whether the airline refund arrived\n  Next: look at the bank statement\n/promise drop ID releases the agent from one.");
+    const said = "A promise of the agent's has passed its time: p1, due 2099-03-05: check whether the airline refund arrived";
+    // before its time nothing is said; after it, once
+    tickAt(&f, util.parseIso("2099-03-05T12:00:00Z").?);
+    try t.expectEqual(0, f.rec.countIn("main", said));
+    tickAt(&f, util.parseIso("2099-03-06T12:00:00Z").?);
+    try t.expectEqual(1, f.rec.countIn("main", said));
+    try t.expectEqual(1, f.rec.countIn("main", "/promise drop p1 releases it."));
+    tickAt(&f, util.parseIso("2099-03-06T12:01:00Z").?);
+    try t.expectEqual(1, f.rec.countIn("main", said));
+    try expectHas(try logText(&f), "\"event\":\"promise past its time\",\"id\":1");
+    try expectHas(try f.core.command(a, "/promises"), "p1  due 2099-03-05, past its time  main: check whether");
+    // it is in the file: there after a restart, and not said again
+    var again = try promises.Store.load(t.allocator, t.io, f.core.paths.promises);
+    defer again.deinit();
+    try t.expectEqual(1, again.list.items.len);
+    try t.expect(again.list.items[0].told);
+    // the owner releases the agent from it
+    try expectHas(try f.core.command(a, "/promise"), "Use /promise drop ID");
+    try expectHas(try f.core.command(a, "/promise drop p9"), "No promise with that id.");
+    try expectHas(try f.core.command(a, "/promise drop p1"), "Released: the agent no longer owes p1.");
+    try expectHas(try f.core.command(a, "/promise drop p1"), "That promise is closed already.");
+    try expectHas(try f.core.command(a, "/promises"), "No open promises.\nClosed, newest first:\np1  dropped 2099-03-06  check whether the airline refund arrived (released by you)");
+    // switched off: no instructions, no tool, nothing said
+    f.core.fixed_now = null;
+    f.core.cfg.chat.promises = false;
+    try f.e.script(3, model.textReply("Hello."));
+    f.core.chatTurn("hello");
+    try t.expect(std.mem.indexOf(u8, try f.e.request(3), "Your promises. When you tell the owner") == null);
+    try t.expect(std.mem.indexOf(u8, Core.help_text, "/promises: ") != null);
+}
+
+test "order_is_a_review_on_the_owners_word_and_the_regular_one_runs_only_where_set_and_by_day" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try expectHas(try f.core.command(a, "/order status"), "Things have not been put in order yet. No regular review is set: /order does one now");
+    try expectHas(try f.core.command(a, "/order now please"), "Use /order: the agent goes over what is open and reports.");
+    // on the owner's word: a turn with the review's rules and harness's counts
+    try f.e.script(1, model.textReply("Nothing is open."));
+    try f.core.startWorker();
+    try f.core.handleText("/order");
+    try f.rec.waitFor("Nothing is open.");
+    const r1 = try f.e.request(1);
+    try expectHas(r1, "Put things in order.");
+    try expectHas(r1, "Putting things in order. The owner asked for it.");
+    try expectHas(r1, "never by a guess at what the owner thinks. Start no new work and make no new promise in this turn.");
+    try expectHas(r1, "Harness counts: no open promises of yours; nothing waits for the owner's answer.");
+    try expectHas(try f.core.command(a, "/order status"), "Things were last put in order on 20");
+    const reviews = struct {
+        fn n(fx: *Fix) !usize {
+            return std.mem.count(u8, try logText(fx), "\"event\":\"order review\"");
+        }
+    }.n;
+    try t.expectEqual(1, try reviews(&f));
+    // no regular review unless the owner set one
+    const day = @divFloor(util.nowSeconds(t.io), 86400) + 9;
+    const noon = day * 86400 + 12 * 3600;
+    tickAt(&f, noon);
+    try t.expectEqual(1, try reviews(&f));
+    // set to every 7 days: not at night, then once by day
+    f.core.cfg.chat.order_days = 7;
+    try expectHas(try f.core.command(a, "/order status"), "The regular review is every 7 days, in main, between 9:00 and 20:00.");
+    _ = try f.core.proms.make("main", "check whether the airline refund arrived", "", .{ .at = noon - 3600, .day_only = false }, util.nowSeconds(t.io), &.{});
+    tickAt(&f, day * 86400 + 2 * 3600);
+    try t.expectEqual(1, try reviews(&f));
+    try f.e.script(2, model.textReply("For you to decide: the refund check is past its time."));
+    tickAt(&f, noon);
+    try f.rec.waitFor("For you to decide: the refund check is past its time.");
+    const r2 = try f.e.request(2);
+    try expectHas(r2, "Put things in order (the regular review).");
+    try expectHas(r2, "This is the regular review the owner set, every 7 days; they did not just ask for it.");
+    try expectHas(r2, "Harness counts: 1 open promise of yours, 1 past its time; nothing waits for the owner's answer.");
+    try t.expectEqual(2, try reviews(&f));
+    try expectHas(try logText(&f), "\"event\":\"order review\",\"conversation\":\"main\",\"by\":\"harness\"");
+    // the next one is seven days on
+    tickAt(&f, noon + 3600);
+    tickAt(&f, noon + 6 * 86400);
+    try t.expectEqual(2, try reviews(&f));
+    // switched on with nothing on record: the days count from then
+    try Io.Dir.cwd().deleteFile(t.io, f.core.paths.order);
+    tickAt(&f, noon + 7 * 86400);
+    try t.expectEqual(2, try reviews(&f));
+    try t.expect(order_mod.readLast(try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.order, a, .unlimited)).? == noon + 7 * 86400);
+    try t.expect(std.mem.indexOf(u8, Core.help_text, "/order: ") != null);
+}
+
+test "a_call_allowed_often_is_said_to_be_earned_in_its_question_and_harness_adds_no_rule_itself" {
+    test_always = true;
+    defer test_always = false;
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try expectHas(try f.core.command(a, "/record"), "Promises: none on record.\nIts replies: none counted yet.\nQuestions for your approval: none answered yet.\nA call is said to be earned in its question after 5 yeses on 3 days with no refusal since. Harness adds no rule by itself: Always is yours to press.");
+    // four yeses on the two days before
+    const ls = "allow shell@host ls *";
+    const today = @divFloor(util.nowSeconds(t.io), 86400);
+    for ([_]i64{ today - 2, today - 2, today - 1, today - 1 }) |d| try f.core.earned.allowed("agent:main", ls, d);
+    const earned_line = "\nAlways adds to rules: allow shell@host ls *\nYou have allowed this 5 times on 3 days and not refused it since: Always would end the asking.";
+    try f.core.startWorker();
+    // not earned yet: the question as ever; the yes is counted
+    try f.e.script(1, model.toolReply("tu", "shell", "{\"command\":\"ls -a\"}"));
+    try f.e.script(2, model.textReply("Done 1."));
+    try f.core.handleText("run it");
+    try f.rec.waitFor("BUTTONS Allow this? [1]\nshell: ls -a\n");
+    try t.expectEqual(0, f.rec.count("Allow this? [1]\nshell: ls -a\nRuns on this machine (host), in the workspace.\nAllow 24 h grants: shell@host ls *\nAlways adds to rules: allow shell@host ls *\nYou have"));
+    try f.press("once");
+    try f.rec.waitFor("Done 1.");
+    try expectHas(try f.e.request(1), "How sure you are. What you tell the owner as fact is one of three");
+    // earned: the next question says so, and offers what it always did
+    try f.e.script(3, model.toolReply("tu", "shell", "{\"command\":\"ls -l\"}"));
+    try f.e.script(4, model.textReply("Done 2."));
+    try f.core.handleText("again");
+    try f.rec.waitFor("BUTTONS Allow this? [2]\nshell: ls -l\n");
+    try f.rec.waitFor("Allow this? [2]\nshell: ls -l\nRuns on this machine (host), in the workspace.\nAllow 24 h grants: shell@host ls *" ++ earned_line);
+    try expectHas(try f.core.command(a, "/record"), ": 5 allowed, 0 refused.\nAllowed often and not refused since (Always in its next question would end the asking):\n- allow shell@host ls *  [agent:main]: 5 times on 3 days\nA call is said");
+    // a refusal: the count starts again
+    try f.press("deny");
+    try f.rec.waitFor("Done 2.");
+    try f.e.script(5, model.toolReply("tu", "shell", "{\"command\":\"ls -la\"}"));
+    try f.e.script(6, model.textReply("Done 3."));
+    try f.core.handleText("once more");
+    try f.rec.waitFor("BUTTONS Allow this? [3]\nshell: ls -la\n");
+    try t.expectEqual(0, f.rec.count("Allow this? [3]\nshell: ls -la\nRuns on this machine (host), in the workspace.\nAllow 24 h grants: shell@host ls *\nAlways adds to rules: allow shell@host ls *\nYou have"));
+    try t.expect(f.core.earned.earned("agent:main", ls) == null);
+    try f.press("once");
+    try f.rec.waitFor("Done 3.");
+    const rec = try f.core.command(a, "/record");
+    try expectHas(rec, ": 6 allowed, 1 refused.\nA call is said");
+    // nothing was added to rules: every call was asked
+    try t.expect(std.mem.indexOf(u8, fileText(&f, f.core.paths.rules), ls) == null);
+    try t.expectEqual(3, f.rec.count("BUTTONS Allow this?"));
+    // switched off: not counted, not said, and no such instructions
+    f.core.cfg.chat.earned = false;
+    f.core.cfg.chat.confidence = false;
+    try f.core.earned.allowed("agent:main", ls, today);
+    for ([_]i64{ today - 2, today - 2, today - 1, today - 1 }) |d| try f.core.earned.allowed("agent:main", ls, d);
+    try f.e.script(7, model.toolReply("tu", "shell", "{\"command\":\"ls -lh\"}"));
+    try f.e.script(8, model.textReply("Done 4."));
+    try f.core.handleText("and again");
+    try f.rec.waitFor("BUTTONS Allow this? [4]\nshell: ls -lh\n");
+    try t.expectEqual(0, f.rec.count("Allow this? [4]\nshell: ls -lh\nRuns on this machine (host), in the workspace.\nAllow 24 h grants: shell@host ls *\nAlways adds to rules: allow shell@host ls *\nYou have"));
+    try f.press("once");
+    try f.rec.waitFor("Done 4.");
+    try t.expect(std.mem.indexOf(u8, try f.e.request(7), "How sure you are.") == null);
+    try t.expectEqual(11, f.core.earned.totalsNow().allowed);
+    try expectHas(try f.core.command(a, "/record"), "Your answers to its questions: not counted ([chat] earned = off).");
+    try t.expect(std.mem.indexOf(u8, Core.help_text, "/record: ") != null);
+}
+
+test "the_agent_is_told_how_to_write_reminded_with_each_message_and_its_replies_are_counted_in_numbers" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try f.core.startWorker();
+    try f.e.script(1, model.textReply("Great question! Here is the list:\\n- the refund\\n- the hotel\\nWould you like me to check the dates?"));
+    try f.core.handleText("what is open?");
+    // (the opener is taken off; the question about what to do stays)
+    try f.rec.waitFor("Here is the list:\n- the refund\n- the hotel\nWould you like me to check the dates?");
+    try t.expectEqual(0, f.rec.count("Great question!"));
+    try f.e.script(2, model.textReply("The refund arrived on Monday."));
+    try f.core.handleText("and the refund?");
+    try f.rec.waitFor("The refund arrived on Monday.");
+    waitIdle(f.core);
+    // how to write: once in the instructions, and a line with each message
+    for ([_]u32{ 1, 2 }) |n| {
+        const req = try f.e.request(n);
+        try t.expectEqual(1, std.mem.count(u8, req, "How you write to the owner. They read your reply in a chat, between other things"));
+        try expectHas(req, "Ask only when the answer changes what you do next, one question at a time, and offer a further step only when a decision hangs on it.");
+        try expectHas(req, "Agree when you have checked and it is so.");
+        try expectHas(req, "the outcome, not the names of your tools or the data they returned");
+    }
+    try t.expectEqual(1, std.mem.count(u8, try f.e.request(1), "Your reply: the result first, in plain sentences, as long as the question needs. End on the result: no offer of more unless a decision hangs on it."));
+    try t.expectEqual(2, std.mem.count(u8, try f.e.request(2), "Your reply: the result first, in plain sentences, as long as the question needs. End on the result: no offer of more unless a decision hangs on it."));
+    // what it wrote, counted: numbers in the log and the file, no text
+    try expectHas(try f.core.command(a, "/record"), ": 2, 13 words on average. Opening with praise or an acknowledgement: 1. Ending on an offer: 1; on a question: 1. With a list: 1; bold: 0; a heading: 0; an emoji: 0; an exclamation mark: 1. Tidied by harness before posting: 1. (Counted as the model wrote them, by pattern; openers and offers in English only.)\n");
+    const lt = try logText(&f);
+    try expectHas(lt, "\"event\":\"reply tidied\",\"conversation\":\"main\",\"opener\":true,\"closer\":false,\"headings\":0,\"labels\":0,\"bytes\":16");
+    try expectHas(lt, "\"event\":\"reply shape\",\"conversation\":\"main\",\"words\":20,\"opener\":true,\"ends_offer\":true,\"ends_question\":true,\"list\":true,\"bold\":false");
+    try expectHas(lt, "\"event\":\"reply shape\",\"conversation\":\"main\",\"words\":5,\"opener\":false,\"ends_offer\":false");
+    try t.expect(std.mem.indexOf(u8, fileText(&f, f.core.paths.replies), "refund") == null);
+    // switched off: no such instructions, no line, no count
+    f.core.cfg.chat.voice = false;
+    f.core.cfg.chat.reply_counts = false;
+    f.core.cfg.chat.tidy = false;
+    try f.core.handleText("/new");
+    try f.e.script(3, model.textReply("Certainly! Done."));
+    try f.core.handleText("do it");
+    try f.rec.waitFor("Certainly! Done.");
+    waitIdle(f.core);
+    const off = try f.e.request(3);
+    try t.expect(std.mem.indexOf(u8, off, "How you write to the owner.") == null);
+    try t.expect(std.mem.indexOf(u8, off, "Your reply: the result first") == null);
+    try t.expectEqual(2, f.core.shapes.now().replies);
+    try t.expect(std.mem.indexOf(u8, try f.core.command(a, "/record"), "Its replies") == null);
 }

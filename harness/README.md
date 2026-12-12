@@ -130,6 +130,7 @@ service. "Experimental" means it has not: it may fail on first contact.
 | Downloads (`download`) | Run with the real yt-dlp and gallery-dl |
 | One conversation for every subject (matters) | Stand-in model only: no real model has filed a turn yet. Experimental |
 | Lessons from your corrections, and goals in your own conversations | Stand-in model only: no real model has proposed a lesson or noted a goal from a conversation yet. Experimental |
+| The agent's promises, putting things in order (`/order`), what it has earned (`/record`), how it writes to you, acting without being asked, and talking back (opt-in) | Stand-in model only: no real model has recorded a promise, done a review, marked what it did not check, acted unasked under these instructions or made an objection yet. Experimental |
 | Telegram | Stand-in only: it has not met a real bot. Experimental |
 | WhatsApp | Stand-in only: it has not met Meta's API. Experimental |
 | iMessage (macOS) | Stand-ins only: a made-up Messages database and osascript; it has not met the real Messages app. Experimental |

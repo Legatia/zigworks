@@ -47,6 +47,37 @@
   not notice a correction by itself, and does not check that a later
   answer followed a lesson. Two lessons that disagree are both in the
   prompt until you drop one.
+- **A promise is kept only if the agent records it.** Harness tells the
+  agent to record what it says it will do later, keeps each one in front
+  of it, and tells you when one is moved, dropped or past its time. It
+  does not read the agent's answers for promises it did not record, does
+  not check that a promise marked kept was kept, and does not run the
+  agent when one falls due.
+- **How the agent writes is asked for, and barely enforced.** Harness
+  tells it how to write to you, counts the shape of what it wrote, and
+  deletes a stock opener, a stock sign-off and heading marks by a short
+  English list. It rewrites nothing else. The count goes by pattern (English openers and
+  offers) and says nothing of whether a reply was right.
+- **Earned is a count, not a judgement.** Harness says a call is earned
+  from your answers alone (5 yeses on 3 days, no refusal since). It does
+  not know whether the calls turned out well, and it adds no rule: the
+  line Always would add is as wide as it always was, so read it.
+- **How sure the agent is, is its word.** It is told to mark what it did
+  not check; harness does not compare its answers with what it ran.
+- **A review is the model's report.** `/order` gives the agent rules and
+  harness's counts; harness does not check that the report covers
+  everything open, or that what it says it closed was right to close.
+- **Acting unasked is the model's judgement.** Harness tells the agent
+  to go by actions and facts and never by a guess at what you think,
+  and to keep unasked steps small. It does not check any of that; what
+  it enforces is the gate, which decides an unasked step as any other.
+- **Objections are the model's judgement.** Where talking back is on,
+  harness tells the agent
+  when and how to object, keeps what it objected to and stops a third
+  saying of the same one. It does not check that an objection was
+  warranted, that the agent waited for your answer, or that it stayed
+  silent afterwards. Your verdicts are told to the agent as counts; they
+  change nothing else.
 - **Memory and `history` rank by words.** Words are made alike in a
   small way: lower case, no punctuation, English plurals; another
   language's endings only as far as a word's start finds longer words

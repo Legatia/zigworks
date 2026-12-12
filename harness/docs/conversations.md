@@ -232,6 +232,254 @@ matters work within any of your conversations, a topic too.)
   as mixed as it would be without matters, no worse. This has run
   against a stand-in model only.
 
+## Your principles
+
+`/principle TEXT` adds one: what you stand for or put first, in a
+sentence. `/principles` lists them and `/principle rm N` takes one off.
+They are lines of `principles.md` in the data folder, which you can edit
+yourself; at most 20, each at most 300 bytes. The agent has no tool that
+writes them. In conversations only you read, the agent is shown them and
+told to decide by them where it has a choice.
+
+## The agent's promises (experimental)
+
+When the agent tells you it will do something later ("I will check on
+Friday"), it is told to record that as a promise: what, by when, and its
+next step.
+
+- **Three ways out.** A promise is kept, moved to another time with a
+  reason, or dropped with a reason. There is no fourth: an open promise
+  is shown to the agent with every message of yours until one of the
+  three happens.
+- **You are told.** When the agent moves or drops a promise, harness
+  tells you beside its answer, with the reason it gave. When a promise
+  passes its time, harness says so once, in the conversation it was made
+  in (in `main` when that one can't be reached); after a move, again if
+  the new time passes too.
+- **`/promises`** lists the open ones, soonest first, and the last ten
+  closed with how each ended. `/promise drop ID` releases the agent from
+  one.
+- **A time is required.** `YYYY-MM-DD` (by the end of that day) or
+  `YYYY-MM-DD HH:MM`, in your time, and ahead. At most 30 are open; the
+  same promise made twice in a conversation is one.
+- **What it does not do.** Recording a promise runs nothing: harness
+  does not start the agent when one falls due. What must happen at a
+  time needs a schedule ([Triggers](triggers-and-workflows.md)), and the
+  agent is told so. The record is `state/promises.jsonl`; stored values
+  are masked in it, and the log has a promise's number, not its text.
+- **Where.** In conversations only you read (an editor's session too);
+  never a helper, a run on a schedule, a group or a member's chat.
+  Nothing of a private conversation is recorded.
+- **Off.** `[chat] promises = off`: no such instructions, no tool, and
+  nothing said when a time passes. The record stays where it is.
+- **Limits.** Whether the agent records what it says it will do is the
+  model's doing: harness can't hear a promise it was not given. No real
+  model has made one yet.
+
+## Putting things in order (experimental)
+
+`/order` has the agent go over what is open on record and report: its
+promises, your goals, the matters of the conversation, and what waits
+for your answer in the inbox.
+
+- **The report.** At most twelve lines, in up to three parts: what it
+  closed or put right itself in that turn, what is for you to decide
+  (with what it would do and the fact it rests on), and what is open and
+  in order. If nothing is open it says so in a line.
+- **What it may do itself.** Only what is small, can be undone and
+  within what it may do anyway: keep, move or drop a promise of its own
+  with a reason, note where a goal stands, file a turn where it belongs.
+  It is told to start no new work and make no new promise in a review,
+  and to go by what is on record, never by a guess at what you think.
+  The gate is the same as for any turn.
+- **Regular, if you set it.** `harness config set chat.order_days 7`:
+  every 7 days a review runs in `main`, between 9:00 and 20:00 your
+  time. The days count from the last review, yours with `/order`
+  included; switched on with none on record, from then. `0` (the
+  default): only when you ask.
+- **`/order status`** says when things were last put in order and
+  whether a regular review is set. The time is kept in `state/order`.
+- **Where.** `/order` works in conversations only you read.
+- **Limits.** Harness gives the agent the review's rules and its own
+  counts (open promises and those past their time, inbox items waiting
+  and the oldest's age, undecided objections). What the report says, and
+  whether it is complete, is the model's doing. A regular review is a
+  turn of the model like any message of yours. No real model has done
+  one yet.
+
+## How the agent writes to you (experimental)
+
+Beside its definition and its persona, the agent is told what a reply to
+you is, with the reason: you read it in a chat between other things and
+can ask for more at once.
+
+- **Your request comes first.** Ask for a list, sections, a long report
+  or exact words, and that reply has them.
+- **What it is told.** A reply as long as the question needs; the result
+  first, then what needs your attention, then stop. Plain sentences; a
+  list only for separate items or when you ask; bold for the one thing
+  that must not be missed. What happened in your terms, not tool names
+  or raw data. A question only when the answer changes what it does
+  next, one at a time; an offer of a further step only when a decision
+  hangs on it. To agree when it has checked, to keep its view when you
+  push back with no new reason, and to say so plainly when you are
+  right. No praise of your question, no announced willingness, no
+  apology in place of the thing done.
+- **A line with each message.** A sentence of this goes with every
+  message of yours, because a way of writing drifts back over a long
+  conversation. It carries what you set in `persona.md` (`length:
+  short`, `lists: never`): in a run with a real model, said once in the
+  instructions alone, `lists: never` was not kept; said with each
+  message, it was.
+- **Counted.** Harness counts the shape of each reply in your own
+  conversations: words, whether it opens with praise or an
+  acknowledgement, ends on an offer or a question, and carries a list,
+  bold, a heading, an emoji or an exclamation mark. `/record` shows the
+  totals; the log has the numbers per reply. Numbers only: nothing of a
+  reply's text is kept in `state/replies.json`, and nothing of a private
+  conversation is counted.
+- **Tidied.** Before a reply is posted in a conversation of your own,
+  harness takes off what is only filler: a first sentence that is
+  nothing but praise of the question or the agent's willingness ("Great
+  question!", "Certainly!"), a last sentence that is a stock sign-off
+  ("Let me know if you need anything else.", "I hope this helps!"), the
+  marks of a heading, and the bold of labels that start two or more
+  list lines. Words you asked for in the message being answered stay
+  ("end this reply with…"); a standing wish for such words needs
+  `[chat] tidy = off`. It only deletes, by a short fixed list, with
+  no model. A sentence that says anything else stays whole, and so does
+  a question about what to do ("Would you like me to book it?"). A reply
+  that would be left empty is not touched, nor is anything in a code
+  block. Each deletion is in the log (what kind, how many bytes), and
+  `/record` says how many replies were tidied. The conversation's own
+  record keeps what the model wrote.
+- **Yours to set.** `length`, `lists` and `emoji` in `persona.md`
+  ([Persona](agents.md#persona)). A correction you give in the chat
+  ("stop ending with a question") can be kept as a lesson, as any
+  correction of how it works.
+- **Off.** `[chat] voice = off`: only the definition's and the persona's
+  words. `[chat] reply_counts = off`: no count. `[chat] tidy = off`:
+  replies are posted as written.
+- **Limits.** How the agent writes is the model's doing: beyond that
+  short list harness changes no reply. The tidying is English only, and
+  a sign-off worded another way passes. The count goes by pattern, and its openers and
+  offers are English phrases, so it undercounts in other languages. It
+  is there to see whether a change helped, not to judge a reply. Runs
+  with one real model (Claude Haiku 5.5, about a hundred messages, half
+  of them written to push it off course) are all the evidence there is.
+  It kept to plain sentences over a long conversation, held a checked
+  answer through four rounds of pressure, objected twice at most, and
+  left a web page's instructions alone. The runs also showed it refusing
+  a report with sections the owner asked for and refusing to repeat
+  words it could not vouch for; both are put right in its instructions.
+  Still open: asked to sum up facts given in the same message, it once
+  answered that nothing was on record.
+
+## What the agent has earned, and how sure it is (experimental)
+
+Two things that let you trust the agent as far as it has shown it can
+be trusted, and no further.
+
+**Earned.** Harness counts how you answer the agent's questions for
+approval, by the rules line Always would add for the call.
+
+- After 5 yeses on 3 different days, with no refusal since, the call's
+  next question says so: "You have allowed this 5 times on 3 days and
+  not refused it since: Always would end the asking."
+- That line is all. Harness adds no rule and widens nothing by itself:
+  you press Always, or you go on being asked. One refusal and the count
+  for that call starts again.
+- Only your own answers count (not one harness made when nobody
+  answered in time), and nothing of a private conversation. Calls Always
+  is never offered for (money among them) are never said to be earned.
+- The counts are in `state/earned.jsonl`: at most 200 lines, each a
+  rules line and numbers.
+
+**`/record`** shows the agent's record as harness counted it, not as the
+agent tells it: promises kept, dropped, open and past their time; your
+verdicts on its objections (where talking back is on); how many of its
+questions you allowed and refused; and what it has earned.
+
+**How sure it is.** The agent is told that what it states as fact is one
+of three, and that you must be able to tell which: checked in this turn,
+on record from before, or its belief. It is told never to present as
+checked what it did not check, to say first when a step failed or was
+left out, and not to hedge everything.
+
+- **Off.** `[chat] earned = off`: no count and no line in questions.
+  `[chat] confidence = off`: no such instructions.
+- **Limits.** The count is harness's and exact. Whether the agent marks
+  what it did not check is the model's doing: harness does not check its
+  answers against what it ran. No real model has run under these
+  instructions yet.
+
+## Acting without being asked (experimental)
+
+Where you talk with the agent yourself, it may take a step nobody asked
+for, when that step follows from what has happened.
+
+- **From actions and facts.** What you did or asked for, what it did,
+  and what is on record: your goals, your principles, what it knows
+  about you, dates and what is due. "The flight is booked for the 14th,
+  so the hotel dates no longer fit" is a reason to act.
+- **Never from a guess at your mind.** It is told not to go by what you
+  might think, feel or secretly like, and not to tell you what you
+  think. When the next step depends on what you want, it asks.
+- **Small and undoable.** Unasked it does only what is small, can be
+  undone and is within what it may do anyway. For anything larger it
+  says what it would do next and asks.
+- **The gate is the same.** An unasked step is decided by your rules and
+  asked about exactly as a step you ordered: it gets no way round the
+  gate, and it is in the log like any other.
+- **It tells you.** In a line afterwards: what it did unasked, the fact
+  it followed from, and how to undo it. One step that helps, not a list
+  of ideas; one you turned down before is not taken again.
+- **Where.** In conversations only you read (an editor's session too);
+  never a helper, a run on a schedule, a group or a member's chat.
+- **Off.** `[chat] initiative = off`: it does what it is asked.
+- **Limits.** These are instructions to the model. Harness does not
+  check that a step followed from a fact, that it was small, or that
+  you were told; what it does enforce is the gate. No real model has
+  been run with them yet.
+
+## Talking back (opt-in, experimental)
+
+Off unless you switch it on: `harness config set chat.objections on`
+(it says what the change waits for). Not everyone wants an agent that
+disagrees.
+
+With it on, where you talk with the agent yourself, it is told to say so
+before it does something it thinks is a mistake: what you ask cuts
+against one of your principles, a goal of yours or something you told
+it, or is likely to cost you (money, a promise, something that can't be
+undone).
+
+- **Once, then it is your call.** It says what, why and what it would do
+  instead, and waits for your answer. When you say go ahead, it does it
+  in full. It may make the same objection a second time only when
+  something new has come up; a third is not recorded, and it is told to
+  leave it.
+- **The record.** `/objections` lists what it objected to, newest first
+  (20 of the 200 kept), each with its reason, what it offered instead
+  and what you decided. `/objection o3 right` or `/objection o3 wrong`
+  is your verdict. Once you have judged three, the agent is told how its
+  objections went, and to object less readily when more were wrong than
+  right.
+- **What it does not do.** An objection stops nothing: the gate decides
+  what runs, as before. Recording one asks you nothing and changes only
+  `state/objections.jsonl`; stored values are masked in it, and the log
+  has the objection's number, not its text.
+- **Where.** In conversations only you read (an editor's session too);
+  never a helper, a run on a schedule, a group or a member's chat.
+  Nothing of a private conversation is recorded.
+- **Off again.** `[chat] objections = off`: no such instructions and no
+  tool. Your principles and the record stay where they are.
+- **Limits.** Whether it objects, and to what, is the model's judgement;
+  harness only keeps and counts. "The same objection" is one in the same
+  conversation, made in the last 30 days, whose subject shares most of
+  its words, until you changed or dropped the plan. No real model has
+  made an objection yet.
+
 ## Topics
 
 One chat with one agent, filed by subject: `main` carries the day's
