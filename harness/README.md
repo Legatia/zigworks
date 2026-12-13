@@ -20,6 +20,8 @@ thing](#what-has-met-the-real-thing) says exactly how little.
 [Limits](docs/limits.md) says what it does not do, and
 [the changelog](CHANGELOG.md) what each release changed.
 
+Invited to test it? [Trying Gweyn Harness](docs/trying-it.md) walks through a first hour.
+
 ## Get it
 
 **1. Download the desk app** for your system from

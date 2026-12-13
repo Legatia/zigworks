@@ -1,5 +1,7 @@
 # Testing harness as a home butler
 
+This page is for the home butler. To try harness without a home, see [Trying Gweyn Harness](docs/trying-it.md).
+
 Thank you for trying it. harness is an assistant that runs on a computer
 of yours. You talk to it on its desk (a window on that computer) and,
 once you add a bot, in Telegram on your phone. As a home butler
