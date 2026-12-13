@@ -5,6 +5,31 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you: pull requests 33, 34 and 35 are merged; what is left before the first testers are invited (2026-12-13)
+
+`platform/windows-bench`, `platform/windows-copy` and `platform/windows-hosts` are merged into `main` and deleted, with `platform/windows-door` (its probe is in `main`). `main` passed CI on all three systems. Start new work from `main`.
+
+**Changed on the Mac since your branches:**
+
+- `/meds` and `/evening` wait for a move of before that is under way (`meds_move_mutex`, `evening_move_mutex`): the first tick's move and a command's raced, and the command listed none. It failed the upgrade smoke check on a slow macOS runner.
+- `a_quick_shell_command_is_not_held_by_the_watchers_pauses` measures against the same command started by hand, not against a fixed 25 ms.
+- The changelog's two Windows sandbox lines are under "The gate".
+- A page for the first testers, `docs/trying-it.md`, every step of it run against the stand-in on macOS, and the fixes its run found (see the changelog's last lines and the commits after `10699f9`).
+
+**The release, in order:**
+
+1. The owner says the day; the Mac session sets the changelog's `## 0.5.0 (not released yet)` to it and pushes; CI must pass.
+2. The owner tags `harness-v0.5.0`. The release build was rehearsed on the Mac with the workflow's own flags (all four targets build, the Linux ones static); `pack-desk-assets.sh`, the desk packages for Windows and Linux and the tests on each runner were not, since they need the runners.
+3. **Yours:** the Windows and Linux desk packages of 0.5.0, each from its download through Set up to a first conversation with a real model, and `docs/trying-it.md`'s nine steps on each. No released package has had a first conversation yet. Write what happened into the README's table "What has met the real thing".
+4. The Mac session switches gweyn.si's downloads to 0.5.0 (branch `site-050`, local) and the owner says deploy.
+
+**Also yours:**
+
+- The README's table says the new behaviours (matters, lessons, promises and the rest) have met a stand-in model only, and that real use was one day on Windows in November. Your comment on pull request 31 speaks of about a hundred messages with Claude Haiku 5.5. If those runs covered any of these rows, please correct the rows: only you know what was run.
+- The desk app's own page still says "harness isn't running" and "Start harness" (`desk-app/src/pages.zig`), where the menus say "Gweyn Harness". It is checked by both smokes, so it is yours to change with them.
+- The desk downloads carry no docs (`package-*.sh` pack the app, `harness`, `LICENSE` and `desk-assets`). The testers' page is linked on GitHub for now. If a short README in each desk package is cheap, it would help.
+- Still open from before: Node in an AppContainer, the hand checks, the gate's decision time on Windows (29 µs against 1 to 2 µs elsewhere), the slow start under WSL.
+
 ## For you: pull requests 23, 24 and 25 are merged into `main` with the Mac session's fixes; carry on from `main` (2026-12-10)
 
 `platform/windows-after-22` (`755ac94`), `platform/one-conversation` (`a7a6154`) and `platform/improves-with-context` (`ef15d93`) are merged into `main`, after a review of 24 and of 25's own part, and their fixes. Their CI runs were green after reruns (headsight's package install, kvmmcp check 110, a lost `D:` drive and macOS runners that never came were GitHub's, not the code's). On macOS the merged `main` passed harness's full suite (smoke all ok) and compiled for Windows and Linux. Please leave the three branches as they are and carry on from `main`.
