@@ -957,6 +957,18 @@ fn initText(a: std.mem.Allocator, home: []const u8, butler_on: bool, asked: bool
     return o.items;
 }
 
+/// `harness secret list`'s first lines: omnigate's key, the bot's token
+/// and the search key (`have`: whether each is stored). omnigate's is
+/// listed where omnigate is a provider in use, or a key is stored for it;
+/// the other two say they are optional while nothing is stored.
+fn ownSecretLines(a: std.mem.Allocator, cfg: config.Config, omnigate_used: bool, have: [3]bool) ![]const u8 {
+    var o: std.ArrayList(u8) = .empty;
+    if (omnigate_used or have[0]) try o.print(a, "{s} (model key): {s}\n", .{ cfg.model.key, if (have[0]) "stored" else "not stored" });
+    try o.print(a, "{s} (bot token): {s}\n", .{ cfg.chat.token, if (have[1]) "stored" else "not stored (optional: Telegram, for your phone)" });
+    try o.print(a, "{s} (search key): {s}\n", .{ cfg.search.key, if (have[2]) "stored" else "not stored (optional: web search)" });
+    return o.items;
+}
+
 /// a-z, 0-9, - and _, starting with a letter or digit (so an option like
 /// `--stdin` is never taken for a name).
 fn validName(n: []const u8) bool {
@@ -974,14 +986,16 @@ fn secretCmd(app: *App, args: []const []const u8) !Exit {
     const s = app.store();
     if (sa.op == .list) {
         const cfg = try app.settings();
-        for ([_][2][]const u8{ .{ "model key", cfg.model.key }, .{ "bot token", cfg.chat.token }, .{ "search key", cfg.search.key } }) |pair| {
-            const v = s.get(app.io, app.arena, pair[1]) catch null;
-            try outPrint(app.io, "{s} ({s}): {s}\n", .{ pair[1], pair[0], if (v != null) "stored" else "not stored" });
-        }
-        // the keys of the other providers in use or with a section
         const set = try model.Providers.resolve(app.arena, config.providerSettings(cfg), model.no_keys);
         var model_values: [4][]const u8 = undefined;
         const used = try set.used(app.arena, config.modelValues(cfg, &model_values));
+        const omnigate_used = for (used) |p| {
+            if (std.mem.eql(u8, p.name, "omnigate")) break true;
+        } else false;
+        var have: [3]bool = undefined;
+        for ([_][]const u8{ cfg.model.key, cfg.chat.token, cfg.search.key }, &have) |name, *h| h.* = (s.get(app.io, app.arena, name) catch null) != null;
+        try outAll(app.io, try ownSecretLines(app.arena, cfg, omnigate_used, have));
+        // the keys of the other providers in use or with a section
         const voice_service = set.find(cfg.voice.provider);
         // the desk's voice too
         const desk_voice = set.find(cfg.desk.speak);
@@ -3561,7 +3575,7 @@ fn reportCmd(app: *App) !Exit {
         path = try std.fs.path.join(app.arena, &.{ app.home, name });
         try util.writeReplace(app.io, path, text);
     };
-    try outPrint(app.io, "Wrote {s} ({d} KB): the version, the settings files and the log's last 200 lines, every stored secret masked, and harness doctor's lines.\nRead it before you send it: the log has what you and harness said in conversations that are not private. Send it as TESTERS.md says.\n", .{ path, (text.len + 1023) / 1024 });
+    try outAll(app.io, try doctor.reportNote(app.arena, env, path, (text.len + 1023) / 1024));
     return .ok;
 }
 
@@ -4131,6 +4145,19 @@ fn absolute(io: Io, a: std.mem.Allocator, p: []const u8) ?[]const u8 {
 }
 
 const t = std.testing;
+
+test "secret_list_names_omnigates_key_only_where_omnigate_is_used_and_says_what_is_optional" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cfg = try config.parse(a, "[model]\nprovider = anthropic\nmodel = claude-haiku-5-5\n");
+    // another provider in use, nothing stored: no line for omnigate's key
+    try std.testing.expectEqualStrings("telegram (bot token): not stored (optional: Telegram, for your phone)\nsearch (search key): not stored (optional: web search)\n", try ownSecretLines(a, cfg, false, .{ false, false, false }));
+    // a key stored for it is listed all the same (it is there to remove)
+    try std.testing.expectEqualStrings("omnigate (model key): stored\ntelegram (bot token): stored\nsearch (search key): stored\n", try ownSecretLines(a, cfg, false, .{ true, true, true }));
+    // omnigate in use: its key is asked for
+    try std.testing.expectEqualStrings("omnigate (model key): not stored\ntelegram (bot token): stored\nsearch (search key): not stored (optional: web search)\n", try ownSecretLines(a, try config.parse(a, "[model]\nurl = https://omnigate.example.com\n"), true, .{ false, true, false }));
+}
 
 test "a_data_folder_that_is_a_junction_is_the_folder_it_leads_to_windows" {
     if (builtin.os.tag != .windows) return error.SkipZigTest;

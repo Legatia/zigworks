@@ -427,16 +427,19 @@ pub fn reason(e: anyerror) ?[]const u8 {
 /// owner writes a section.
 pub const example =
     \\; Where commands run. Without a section your own runs' commands run in
-    \\; the workspace on this machine (host), and those of runs nobody watches
-    \\; (schedules, triggers, workflows) in the built-in sandbox: the
-    \\; workspace read-write, no network, no home folder. A sandbox runs
-    \\; commands on this machine without the data folder, your home, your
-    \\; secrets or the network unless allowed; a remote runs them on another
-    \\; machine over SSH (harness env key NAME makes its own key). Changes
-    \\; apply after /reload.
+    \\; the built-in sandbox where one can run here (else in the workspace on
+    \\; this machine, host), and those of runs nobody watches (schedules,
+    \\; triggers, workflows) always in the sandbox: the workspace read-write,
+    \\; no network, no home folder. A command in a sandbox without the
+    \\; network runs unasked; one on this machine (host) is asked. A sandbox
+    \\; runs commands on this machine without the data folder, your home,
+    \\; your secrets or the network unless allowed; a remote runs them on
+    \\; another machine over SSH (harness env key NAME makes its own key).
+    \\; Changes apply after /reload.
     \\;
     \\; [default]
-    \\; env = host               ; a run's environment unless named below
+    \\; env = host               ; your own runs' commands on this machine,
+    \\;                          ; each asked (unset: the sandbox, as above)
     \\; unattended = sandbox     ; the same for runs nobody watches; host
     \\;                          ; puts them on this machine as before
     \\;

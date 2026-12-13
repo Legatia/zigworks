@@ -121,8 +121,12 @@ pub fn check(a: Allocator, env: Env) ![]const Line {
     } else try out.append(a, .{ .name = "Settings", .text = "every file reads", .ok = true });
     try out.append(a, try bot(a, env, cfg, p));
     try out.append(a, try modelLine(a, env, cfg));
-    try out.append(a, try program(a, env, p, "home"));
-    try out.append(a, try program(a, env, p, "car"));
+    // the home and the car: where either is connected, or the folder is a
+    // home butler's; an install with neither has nothing to connect
+    if (butlerFolder(a, env, cfg, p)) {
+        try out.append(a, try program(a, env, p, "home"));
+        try out.append(a, try program(a, env, p, "car"));
+    }
     try out.append(a, try sandboxLine(a, env, p));
     try out.append(a, try auditLine(a, env, p));
     try out.appendSlice(a, try triggerLines(a, env, p));
@@ -257,6 +261,22 @@ fn modelLine(a: Allocator, env: Env, cfg: config.Config) !Line {
     };
     const ms = util.nowMs(env.io) - started;
     return .{ .name = "Model", .text = try std.fmt.allocPrint(a, "{s} at {s} answers ({d}.{d} s; doctor's one short request)", .{ choice.model, choice.provider.name, @divFloor(ms, 1000), @divFloor(@mod(ms, 1000), 100) }), .ok = true };
+}
+
+/// Whether the folder is a home butler's: `harness init --butler` was run
+/// (quiet hours on in config.ini, or the errands skill it writes), the
+/// home or the car is in mcp.ini, `/setup` wrote a file for one, or a
+/// token for one is stored.
+fn butlerFolder(a: Allocator, env: Env, cfg: config.Config, p: core.Paths) bool {
+    if (cfg.butler.quiet != null) return true;
+    for (mcp.parseConfig(a, read(env, a, p.mcp)) catch &.{}) |sc| {
+        if (std.mem.eql(u8, sc.name, "home") or std.mem.eql(u8, sc.name, "car")) return true;
+    }
+    for ([_][]const []const u8{ &.{ env.home, "home.ini" }, &.{ env.home, "car.ini" }, &.{ p.skills, "errands", "SKILL.md" } }) |parts| {
+        const path = std.fs.path.join(a, parts) catch continue;
+        if (Io.Dir.cwd().statFile(env.io, path, .{})) |_| return true else |_| {}
+    }
+    return stored(env, a, "ha") != null or stored(env, a, "smartcar") != null;
 }
 
 /// The home (`home`, homemcp) or the car (`car`, carcloud): mcp.ini's
@@ -515,6 +535,15 @@ pub fn report(a: Allocator, env: Env, version: []const u8, doctor_text: []const 
     return redact(a, try mask.scrubAlloc(a, o.items));
 }
 
+/// What `harness report` prints: where the file is, what it holds, and
+/// where sending it is described (a home butler's folder: TESTERS.md).
+pub fn reportNote(a: Allocator, env: Env, path: []const u8, kb: usize) ![]const u8 {
+    const p = try core.Paths.init(a, env.home);
+    // a config.ini that does not read is told by what else the folder holds
+    const butler = butlerFolder(a, env, config.parse(a, read(env, a, p.config)) catch .{}, p);
+    return std.fmt.allocPrint(a, "Wrote {s} ({d} KB): the version, the settings files and the log's last 200 lines, every stored secret masked, and harness doctor's lines.\nRead it before you send it: the log has what you and harness said in conversations that are not private. How to send it: {s} (Sending a report) or CONTRIBUTING.md, at https://github.com/Legatia/zigworks.\n", .{ path, kb, if (butler) "harness/TESTERS.md" else "harness/docs/trying-it.md" });
+}
+
 /// What looks like a secret no store names: a Telegram bot token
 /// (digits:35 more), a password in an address (`://user:pass@`).
 fn redact(a: Allocator, s: []const u8) ![]const u8 {
@@ -595,6 +624,27 @@ fn expectLine(lines: []const Line, name: []const u8, ok: bool, has: []const u8) 
     std.debug.print("no line {s} with {s} in:\n", .{ name, has });
     for (lines) |l| std.debug.print("  {s}: {s}\n", .{ l.name, l.text });
     return error.TestUnexpectedResult;
+}
+
+test "doctor_has_no_line_for_a_home_or_a_car_where_no_butler_is_set_up" {
+    var f: Fold = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // a folder as harness init leaves it: neither is anyone's to connect
+    for (try check(a, f.env)) |l| try t.expect(!std.mem.eql(u8, l.name, "Home") and !std.mem.eql(u8, l.name, "Car"));
+    // a home butler's (init --butler turns the quiet hours on): both, with what to do
+    var b: Fold = undefined;
+    try b.init("[butler]\nquiet = 22:00-07:00\n");
+    defer b.deinit();
+    const lines = try check(b.e.arena.allocator(), b.env);
+    try expectLine(lines, "Home", true, "not connected. In the chat: /setup home");
+    try expectLine(lines, "Car", true, "not connected. In the chat: /setup car, if your car is on Smartcar");
+    // one connected, and nothing else of a butler: the other is said too
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.p.mcp, .data = "[car]\ncommand = carcloud car.ini extra\n" });
+    const one = try check(a, f.env);
+    try expectLine(one, "Car", true, "is not as /setup writes it");
+    try expectLine(one, "Home", true, "not connected. In the chat: /setup home");
 }
 
 test "doctor_names_each_broken_piece" {
@@ -816,6 +866,32 @@ test "media_sandbox_line_says_where_yt_dlp_runs" {
     try expectLine(try check(a, f.env), "Media sandbox", true, if (builtin.os.tag == .windows) "their sandbox is not built on Windows yet" else "cookies_from_browser has them read the browser's cookie store");
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.p.config, .data = try std.fmt.allocPrint(a, "{s}[media]\nsandbox = off\n", .{cfg_text}) });
     try expectLine(try check(a, f.env), "Media sandbox", true, "([media] sandbox = off)");
+}
+
+test "report_says_where_sending_it_is_described" {
+    var f: Fold = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // no home set up: the page for testers, and the repository's own
+    const plain = try reportNote(a, f.env, "/tmp/harness-report-1.txt", 46);
+    try t.expect(std.mem.startsWith(u8, plain, "Wrote /tmp/harness-report-1.txt (46 KB): "));
+    try t.expect(std.mem.indexOf(u8, plain, "Read it before you send it") != null);
+    try t.expect(std.mem.indexOf(u8, plain, "docs/trying-it.md") != null);
+    try t.expect(std.mem.indexOf(u8, plain, "CONTRIBUTING.md") != null);
+    try t.expect(std.mem.indexOf(u8, plain, "TESTERS.md") == null);
+    try t.expect(std.mem.endsWith(u8, plain, "\n"));
+    // a home butler's folder (here home.ini, which /setup home writes): its own page
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.env.home, "home.ini" }), .data = "[home]\nurl = http://192.168.1.5:8123\n" });
+    const butler = try reportNote(a, f.env, "/tmp/harness-report-1.txt", 46);
+    try t.expect(std.mem.indexOf(u8, butler, "TESTERS.md") != null);
+    try t.expect(std.mem.indexOf(u8, butler, "CONTRIBUTING.md") != null);
+    try t.expect(std.mem.indexOf(u8, butler, "docs/trying-it.md") == null);
+    // and one harness init --butler made, before any home is connected
+    var b: Fold = undefined;
+    try b.init("[butler]\nquiet = 22:00-07:00\n");
+    defer b.deinit();
+    try t.expect(std.mem.indexOf(u8, try reportNote(b.e.arena.allocator(), b.env, "r.txt", 1), "harness/TESTERS.md (Sending a report)") != null);
 }
 
 test "report_holds_no_secret" {

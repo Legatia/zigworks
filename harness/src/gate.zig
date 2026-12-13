@@ -817,6 +817,10 @@ pub const Gate = struct {
             } else |_| {
                 // a read outside the workspace is asked (a rule naming its
                 // absolute or ~ path may allow it); a write never happens
+                // `~/…` that leads into the workspace: said, with the path to use
+                if (underHome(arg)) if (expandHome(arena, g.home, arg)) |full| {
+                    if (confined(arena, g.io, g.workspace, full)) |cf| return .{ .action = .deny, .why = std.fmt.allocPrint(arena, "in the workspace: name it by its path there, {s}", .{if (cf.rel.len == 0) "." else cf.rel}) catch "in the workspace: name it by its path there" } else |_| {}
+                } else |_| {};
                 if (tool == .write_file) return .{ .action = .deny, .why = "outside the workspace" };
                 subject = g.outsidePath(arena, arg) catch |e| return .{ .action = .deny, .why = if (e == error.DataFolder) own_files_why else "outside the workspace" };
                 outside_ws = true;
@@ -1223,6 +1227,8 @@ pub const Confined = struct {
 
 pub fn confined(arena: std.mem.Allocator, io: Io, workspace: []const u8, path: []const u8) !Confined {
     if (path.len == 0 or std.mem.indexOfScalar(u8, path, 0) != null) return error.OutsideWorkspace;
+    // `~` is the owner's home, never a folder of that name here (`./~` is)
+    if (underHome(path)) return error.OutsideWorkspace;
     const joined = if (std.fs.path.isAbsolute(path)) path else try std.fs.path.join(arena, &.{ workspace, path });
     const resolved = try std.fs.path.resolve(arena, &.{joined});
     if (!inside(workspace, resolved)) return error.OutsideWorkspace;
@@ -1294,6 +1300,14 @@ fn insideFold(root_in: []const u8, p: []const u8) bool {
         break :blk true;
     } else std.mem.eql(u8, head, root);
     return same and (p.len == root.len or p[root.len] == '/' or p[root.len] == '\\');
+}
+
+/// Whether `p` names the owner's home: `~`, or `~/...` (on Windows `~\...`
+/// too). Such a path is outside the workspace whatever the workspace
+/// holds; a file or folder named `~` there is `./~`.
+pub fn underHome(p: []const u8) bool {
+    if (p.len == 0 or p[0] != '~') return false;
+    return p.len == 1 or p[1] == '/' or (builtin.os.tag == .windows and p[1] == '\\');
 }
 
 /// `~` or `~/...` with the home in front; anything else as it is.
@@ -2962,6 +2976,65 @@ test "a_read_outside_the_workspace_asks_and_a_rule_naming_its_path_allows_it" {
     try t.expectEqual(.deny, f.act(.read_file, "../../x", .{}));
     // a write outside stays refused
     try t.expectEqual(.deny, f.act(.write_file, dl, .{}));
+}
+
+test "a_path_under_tilde_is_the_home_folder_never_a_folder_named_tilde_in_the_workspace" {
+    var f: Fixture = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.tmp.dir.createDirPath(t.io, "home/Desktop");
+    try f.tmp.dir.createDirPath(t.io, "data");
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "home/Desktop/todo.txt", .data = "milk" });
+    f.gate.home = try f.tmp.dir.realPathFileAlloc(t.io, "home", a);
+    f.gate.data_home = try f.tmp.dir.realPathFileAlloc(t.io, "data", a);
+    const real = slashes(a, util.longPath(a, try f.tmp.dir.realPathFileAlloc(t.io, "home/Desktop/todo.txt", a)));
+    // asked, like the file's full path, and the question names that path
+    const d = f.gate.decide(a, .read_file, "~/Desktop/todo.txt", 1000, .{});
+    try t.expectEqual(.ask, d.action);
+    try t.expectEqualStrings(real, d.subject);
+    try t.expectEqualStrings("outside the workspace: a read there asks by default", d.why);
+    try t.expectEqualStrings(real, try f.gate.outsidePath(a, "~/Desktop/todo.txt"));
+    // the home itself, and a file not there yet
+    try t.expectEqual(.ask, f.act(.read_file, "~", .{}));
+    try t.expectEqual(.ask, f.act(.read_file, "~/none.txt", .{}));
+    // nobody to ask: refused
+    try t.expectEqual(.deny, f.act(.read_file, "~/Desktop/todo.txt", .{ .scheduled = true }));
+    // a write there never happens (edit_file is decided as write_file)
+    const w = f.gate.decide(a, .write_file, "~/Desktop/todo.txt", 1000, .{});
+    try t.expectEqual(.deny, w.action);
+    try t.expectEqualStrings("outside the workspace", w.why);
+    try t.expectEqual(.deny, f.act(.write_file, "~/.zshrc", .{}));
+    // no path under ~ is a path in the workspace, for any tool that asks
+    try t.expectError(error.OutsideWorkspace, confined(a, t.io, f.gate.workspace, "~"));
+    try t.expectError(error.OutsideWorkspace, confined(a, t.io, f.gate.workspace, "~/Desktop/todo.txt"));
+    if (builtin.os.tag == .windows) try t.expectError(error.OutsideWorkspace, confined(a, t.io, f.gate.workspace, "~\\Desktop\\todo.txt"));
+    // a file or a folder named ~ in the workspace is reached as ./~
+    try f.tmp.dir.createDirPath(t.io, "ws/~");
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/~/note.txt", .data = "kept" });
+    const in = f.gate.decide(a, .read_file, "./~/note.txt", 1000, .{});
+    try t.expectEqual(.allow, in.action);
+    try t.expectEqualStrings("~/note.txt", in.subject);
+    try t.expectEqual(.allow, f.act(.write_file, "./~/note.txt", .{}));
+    try t.expectEqualStrings("~/note.txt", (try confined(a, t.io, f.gate.workspace, "./~/note.txt")).rel);
+    // a name that only starts with ~ is a name like any other
+    try t.expectEqual(.allow, f.act(.read_file, "~notes.txt", .{}));
+    try t.expectEqual(.allow, f.act(.write_file, "~notes.txt", .{}));
+}
+
+test "a_tilde_path_into_the_workspace_is_refused_with_the_path_to_use" {
+    var f: Fixture = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/a.txt", .data = "x" });
+    // the home holds the workspace, as ~/.local/share/harness/workspace does
+    f.gate.home = try f.tmp.dir.realPathFileAlloc(t.io, ".", a);
+    for ([_]Tool{ .read_file, .write_file }) |tool| {
+        const d = f.gate.decide(a, tool, "~/ws/a.txt", 1000, .{});
+        try t.expectEqual(.deny, d.action);
+        try t.expectEqualStrings("in the workspace: name it by its path there, a.txt", d.why);
+    }
 }
 
 test "the_data_folder_is_never_read_by_its_short_name_or_its_long_one_windows" {

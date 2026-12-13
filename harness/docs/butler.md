@@ -176,7 +176,8 @@ else on PATH.
 **`harness doctor`** says, a line each, whether `harness run` runs, the
 settings files read, the bot answers and you are paired, the model answers
 (one short request), the home and the car answer (homemcp's and carcloud's
-own `check`), a trigger is paused or failing, voice notes have their key,
+own `check`; these two lines come only for a home butler's folder: `harness
+init --butler` was run, or one of the two is connected), a trigger is paused or failing, voice notes have their key,
 and the quiet hours; each that doesn't work says what to do, like "Bot: no
 bot token stored. Store the one @BotFather gave you: harness secret add
 telegram". It takes no lock, so it works while harness runs. One line,
@@ -186,13 +187,16 @@ are yours to write, so it never counts as a piece that doesn't work.
 
 **`harness report`** writes one file for a bug report,
 `harness-report-YYYYMMDD-HHMMSS.txt` in the folder you run it from (else
-the data folder): the version, doctor's lines, the settings files
-(home.ini, car.ini and the workflows too), `state/status` and the log's
-last 200 lines. Every stored secret the settings name (and, with the file
-store, every one stored) is masked as `[secret:NAME]`; what looks like a
-bot token or a password in an address is taken out. The log holds what
-you and harness said in conversations that are not private: read it
-before you send it.
+the data folder): the version, the data folder's path, doctor's lines,
+the settings files whole (logins.ini, home.ini, car.ini and the workflows
+too), `state/status` and the log's last 200 lines. Every stored secret
+the settings name (and, with the file store, every one stored) is masked
+as `[secret:NAME]`; what looks like a bot token or a password in an
+address is taken out. The log holds what you and harness said in
+conversations that are not private, and the settings hold what you wrote
+in them (numbers, addresses, names, a medicine's name): read it before
+you send it. [TESTERS.md](../TESTERS.md#sending-a-report) lists all it
+holds and leaves out.
 
 ### Away and travel
 

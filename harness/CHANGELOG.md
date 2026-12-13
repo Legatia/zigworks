@@ -55,6 +55,9 @@ months of real use in it.
 - `harness doctor` is the full check and says in its first line whether
   `harness run` runs; `harness health` is the cheap one. A model the
   provider does not have is said at the first message.
+- **For the first testers:** [Trying Gweyn Harness](docs/trying-it.md),
+  an hour's walk through a first conversation, with what leaves your
+  computer and how to remove everything.
 - **Coming from Hermes:** `harness import hermes` brings over memory,
   skills and MCP servers, and lists the rest as a checklist.
 - **Setup files:** `harness setup export` writes your settings as one
@@ -304,6 +307,28 @@ months of real use in it.
 - A member's reminder takes the offset of its own day across a clock
   change.
 - `edit_file` keeps `\r\n` line ends as they are.
+- A path under `~` is your home folder for every file tool: reading
+  `~/notes.txt` asks, by the file's full path, and a write there is
+  refused. Before, it was taken for a folder named `~` in the workspace
+  (nothing outside was read; the file was "not found"). A file or folder
+  named `~` in the workspace is `./~`.
+- A stored secret's value that you type in a message, or in your words
+  answering a question, goes to the model and into the conversation's
+  file as `[secret:NAME]`, and you are told in one line. Before, only
+  the log and tool output were masked.
+- `harness init --provider venice` writes `mistral-small-3-2-24b-instruct`
+  for helpers too, as the desk app does.
+- `harness secret list` names omnigate's key only where omnigate is in
+  use or a key is stored for it, and says that the bot token and the
+  search key are optional.
+- `harness doctor` has no line for a home or a car where no home butler
+  is set up.
+- `harness report` says where sending it is described
+  (`docs/trying-it.md`, or `TESTERS.md` for a home butler).
+- `/memory` says "had no items." when the last prompt had none.
+- The comments `harness init` writes into `environments.ini` and `rules`
+  say what happens now: your own runs' commands run in the sandbox, and
+  after text you did not type every page read asks.
 
 ### Known
 

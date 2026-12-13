@@ -54,7 +54,12 @@ What holds:
   an answer: whatever would be asked is refused, and you get a skipped
   item.
 - Secrets never reach the model, and tool output is masked, including a
-  value's unbroken base64, hex and URL-encoded forms.
+  value's unbroken base64, hex and URL-encoded forms. What you type is
+  masked the same way: a stored secret's value in a message of yours, or
+  in your words answering a question, goes to the model and into the
+  conversation's file as `[secret:NAME]`, and you are told in one line,
+  by the secret's name. Harness knows only the secrets it has stored: a
+  key typed before `harness secret add` goes as typed.
 - Outside text marks the conversation that read it: pages (`fetch`,
   `browse`, the `web` browser's hosts), a `download`'s answer (a title
   and a file name are a stranger's words), search results, what a trigger or
