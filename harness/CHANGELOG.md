@@ -47,8 +47,6 @@ months of real use in it.
   (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`), else Anthropic. No omnigate
   and no Telegram bot are needed for a first answer. Init and the desk app's "Set up" say where
   a key is made.
-- On Windows a sandbox command after text you did not type runs in a
-  copy of the workspace, as on macOS and Linux; before, it was asked.
 - **Venice** as a provider (`venice`, and a choice in `harness init` and
   the desk app's Set up) with its own models, which Venice says keep no
   prompt; harness turns off the system prompt Venice would add.
@@ -96,6 +94,11 @@ months of real use in it.
 - A tool its server marks as needing a person is asked every time.
 - A sandbox can reach only the hosts you list (`network = hosts`); MCP
   servers, workers and media programs run in one.
+- On Windows too: a sandbox there reaches the hosts its environment
+  lists, through its door, and nothing else (before, such an
+  environment's commands were refused there), and a sandbox command
+  after text you did not type runs in a copy of the workspace, as on
+  macOS and Linux (before, it was asked).
 - `harness audit` puts the calls a hostile page would ask for to the gate
   as your own rules, grants and services set it, and lists any that would
   run unasked. `harness doctor` has a line with its count.

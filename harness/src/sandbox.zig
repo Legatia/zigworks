@@ -92,7 +92,6 @@ pub fn needsDoor(req: Request) bool {
 /// (Linux). Close it once the sandbox's process has ended.
 pub fn openDoor(io: Io, gpa: std.mem.Allocator, req: Request) !?*netproxy.Door {
     if (!needsDoor(req)) return null;
-    if (is_windows) return error.NoHostsHere;
     var o: netproxy.Options = .{
         .hosts = req.env.hosts,
         .env = req.env.name,
@@ -110,6 +109,9 @@ pub fn openDoor(io: Io, gpa: std.mem.Allocator, req: Request) !?*netproxy.Door {
         o.unix_dir = try std.fmt.bufPrint(&pb, "/tmp/harness-door-{s}", .{std.fmt.bytesToHex(rnd, .lower)});
         if (!req.env.network) o.forwards = req.local_ports;
     }
+    // Windows: a pipe only this box's AppContainer may open
+    var sb: [200]u8 = undefined;
+    if (is_windows) o.pipe_sid = try containerSidText(&sb, req.profile);
     return try netproxy.Door.open(gpa, io, o);
 }
 
@@ -141,7 +143,8 @@ fn proxyVars(vars: *std.process.Environ.Map, req: Request) !void {
     if (d.entries.len == 0) return;
     var buf: [40]u8 = undefined;
     const url = try std.fmt.bufPrint(&buf, "http://127.0.0.1:{d}", .{if (is_linux) netproxy.inside_port else d.tcpPort()});
-    for ([_][]const u8{ "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy" }) |k| try vars.put(k, url);
+    // Windows: the relay in the box takes a free port and says which
+    if (!is_windows) for ([_][]const u8{ "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy" }) |k| try vars.put(k, url);
     try vars.put("NO_PROXY", "127.0.0.1");
     try vars.put("no_proxy", "127.0.0.1");
     // Node's own fetch reads them only when told to
@@ -236,7 +239,6 @@ pub fn profileName(arena: std.mem.Allocator, data_home: []const u8, name: []cons
 pub fn run(tenv: tools.Env, arena: std.mem.Allocator, req: Request) !tools.Output {
     std.debug.assert(req.env.kind == .sandbox);
     if (try unavailable(tenv.io, arena)) |why| return .{ .text = try std.fmt.allocPrint(arena, "not run: {s}", .{why}), .is_error = true };
-    if (is_windows and req.env.hosts.len > 0) return .{ .text = "not run: network = hosts is not built on Windows yet; use network = on or off for this environment", .is_error = true };
     const home = try std.fs.path.join(arena, &.{ req.dir, "home" });
     try Io.Dir.cwd().createDirPath(tenv.io, home);
     var r = req;
@@ -337,7 +339,6 @@ pub fn endTagged(io: Io, tag: []const u8) bool {
 pub fn spawnChild(io: Io, arena: std.mem.Allocator, req: Request) !std.process.Child {
     std.debug.assert(req.env.kind == .sandbox);
     if (try unavailable(io, arena) != null) return error.NoSandbox;
-    if (is_windows and req.env.hosts.len > 0) return error.NoHostsHere;
     if (needsDoor(req) and req.door == null) return error.NoDoor;
     const home = try std.fs.path.join(arena, &.{ req.dir, "home" });
     try Io.Dir.cwd().createDirPath(io, home);
@@ -914,6 +915,42 @@ fn cutOff(arena: std.mem.Allocator, path: []const u8, sid: win.PSID) !void {
 pub var profile_fails: bool = false;
 
 /// The SID of AppContainer `profile`, made the first time; FreeSid it.
+/// The SID of `profile`'s AppContainer as text ("S-1-15-2-…").
+fn containerSidText(buf: []u8, profile: []const u8) ![]const u8 {
+    if (!is_windows) return error.Unsupported;
+    var ab: [1024]u8 = undefined;
+    var fba: std.heap.FixedBufferAllocator = .init(&ab);
+    const sid = try containerSid(fba.allocator(), profile);
+    defer _ = win.FreeSid(sid);
+    var text: ?[*:0]u16 = null;
+    if (!win.ConvertSidToStringSidW(sid, &text).toBool()) return error.Unexpected;
+    defer _ = win.LocalFree(text);
+    const n = try std.unicode.utf16LeToUtf8(buf, std.mem.span(text.?));
+    return buf[0..n];
+}
+
+/// Windows: the relay a box with a door starts with (netproxy.relayMain):
+/// a copy of harness itself in `DIR/relay`, which the box may read and
+/// run (it may not read where harness is installed). Copied again when
+/// harness's own file has changed; a copy still running is used as it is.
+fn relayCopy(io: Io, arena: std.mem.Allocator, req: Request, sid: win.PSID) ![2][]const u8 {
+    const from = try launcher(io, arena);
+    const arg = if (builtin.is_test) "--" ++ netproxy.relay_arg else netproxy.relay_arg;
+    const dir = try std.fs.path.join(arena, &.{ req.dir, "relay" });
+    const to = try std.fs.path.join(arena, &.{ dir, "harness-relay.exe" });
+    const want = try Io.Dir.cwd().statFile(io, from[0], .{});
+    const same = if (Io.Dir.cwd().statFile(io, to, .{})) |have| have.size == want.size and have.mtime.nanoseconds >= want.mtime.nanoseconds else |_| false;
+    if (!same) {
+        try Io.Dir.cwd().createDirPath(io, dir);
+        Io.Dir.cwd().copyFile(from[0], Io.Dir.cwd(), to, io, .{}) catch |e| {
+            // in use by a box that is still running: that copy will do
+            _ = Io.Dir.cwd().statFile(io, to, .{}) catch return e;
+        };
+        try setAce(arena, dir, sid, read_access, win.SET_ACCESS);
+    }
+    return .{ to, arg };
+}
+
 fn containerSid(arena: std.mem.Allocator, profile: []const u8) !win.PSID {
     if (!is_windows) return error.Unsupported;
     if (builtin.is_test and profile_fails) return error.SandboxProfile;
@@ -948,7 +985,7 @@ fn windowsVars(arena: std.mem.Allocator, req: Request, home: []const u8) !std.pr
     try m.put("HOME", home);
     try m.put("LANG", "C.UTF-8");
     try m.put("TERM", "dumb");
-    for (req.extra_vars) |v| try m.put(v.name, v.value);
+    try extraVars(&m, req);
     return m;
 }
 
@@ -1006,6 +1043,9 @@ fn spawnAppContainer(io: Io, arena: std.mem.Allocator, req: Request, home: []con
     const sys = try proc.systemDir(arena);
     const cmd_exe = try std.fs.path.join(arena, &.{ sys, "cmd.exe" });
     const sees = req.env.workspace != .none;
+    // a door: the relay is what is started, and cmd is its child
+    const relay: ?[2][]const u8 = if (req.door) |d| (if (d.pipe_name.len > 0) try relayCopy(io, arena, req, sid) else null) else null;
+    const relay_line = if (relay) |r| try std.fmt.allocPrint(arena, "\"{s}\" {s} 0={s} -- \"{s}\" ", .{ r[0], r[1], req.door.?.pipe_name, cmd_exe }) else "";
     // with drives of its own (see proc.zig): the workspace's (the home's,
     // where it doesn't see the workspace) and the home's, whose folders
     // its variables then name. The launcher starts in the home by its real
@@ -1019,8 +1059,8 @@ fn spawnAppContainer(io: Io, arena: std.mem.Allocator, req: Request, home: []con
         const start = if (!sees) try onDrive(arena, letters[0], home, home) else try onDrive(arena, letters[0], req.workspace, if (req.cwd.len > 0) req.cwd else req.workspace);
         const spawn: proc.SessionSpawn = .{
             .launcher = try launcher(io, arena),
-            .app = cmd_exe,
-            .command_line = try proc.cmdLine(arena, try std.fmt.allocPrint(arena, "cd /d \"{s}\"||exit 1&{s}", .{ start, req.command })),
+            .app = if (relay) |r| r[0] else cmd_exe,
+            .command_line = try relayed(arena, relay_line, try proc.cmdLine(arena, try std.fmt.allocPrint(arena, "cd /d \"{s}\"||exit 1&{s}", .{ start, req.command }))),
             .env = &on,
             .cwd = home,
             .profile = req.profile,
@@ -1048,13 +1088,20 @@ fn spawnAppContainer(io: Io, arena: std.mem.Allocator, req: Request, home: []con
         }
     };
     return proc.spawnRaw(io, arena, .{
-        .app = cmd_exe,
-        .command_line = try proc.cmdLine(arena, req.command),
+        .app = if (relay) |r| r[0] else cmd_exe,
+        .command_line = try relayed(arena, relay_line, try proc.cmdLine(arena, req.command)),
         .env = &vars,
         .cwd = if (!sees) home else if (req.cwd.len > 0) req.cwd else req.workspace,
         .security_capabilities = &sc,
         .stdin_pipe = req.interactive,
     });
+}
+
+/// `cmd_line` (proc.cmdLine: `cmd.exe /d /s /c "…"`) behind the relay's
+/// own words, cmd.exe by its full path; "": as it is.
+fn relayed(arena: std.mem.Allocator, relay_line: []const u8, cmd_line: []const u8) ![]const u8 {
+    if (relay_line.len == 0) return cmd_line;
+    return std.mem.concat(arena, u8, &.{ relay_line, cmd_line["cmd.exe ".len..] });
 }
 
 /// Tests: off, a sandbox runs by its real paths, as where no logon
@@ -1568,7 +1615,6 @@ const Web = struct {
 };
 
 test "sandbox_with_network_hosts_reaches_its_hosts_through_its_door_and_nothing_else" {
-    if (is_windows) return error.SkipZigTest;
     var web: Web = .{ .l = try @import("sock.zig").Listener.open(0) };
     try web.start();
     defer web.stop();
@@ -1581,7 +1627,7 @@ test "sandbox_with_network_hosts_reaches_its_hosts_through_its_door_and_nothing_
     door_reaches_this_machine = true;
     defer door_reaches_this_machine = false;
     const a = f.a;
-    if (has((try f.run("command -v curl || echo NOCURL")).text, "NOCURL")) return error.SkipZigTest;
+    if (has((try f.run(if (is_windows) "curl --version || echo NOCURL" else "command -v curl || echo NOCURL")).text, "NOCURL")) return error.SkipZigTest;
     var req = f.request("");
     req.run_label = "run 7";
     const door = (try openDoor(t.io, t.allocator, req)).?;
@@ -1595,7 +1641,7 @@ test "sandbox_with_network_hosts_reaches_its_hosts_through_its_door_and_nothing_
     try t.expect(door.saw("localhost", true));
     // https goes through it too (CONNECT): the stand-in speaks no TLS, but
     // the door let the tunnel through
-    req.command = try std.fmt.allocPrint(a, "curl -s -m 5 https://localhost:{d}/ ; true", .{web.l.port});
+    req.command = try std.fmt.allocPrint(a, "curl -s -m 5 https://localhost:{d}/ {s}", .{ web.l.port, if (is_windows) "& ver >nul" else "; true" });
     _ = try sandboxRun(&f, req);
     // another host: refused by the door, in words
     req.command = "curl -s -m 5 http://blocked.example/";
@@ -1604,13 +1650,31 @@ test "sandbox_with_network_hosts_reaches_its_hosts_through_its_door_and_nothing_
     try t.expect(door.saw("blocked.example", false));
     // past the door, straight to the stand-in: no route out of the box
     const before = web.hits.load(.acquire);
-    req.command = try std.fmt.allocPrint(a, "curl -s -m 3 --noproxy '*' http://127.0.0.1:{d}/ && echo REACHED || echo BLOCKED", .{web.l.port});
+    req.command = try std.fmt.allocPrint(a, "curl -s -m 3 --noproxy {s} http://127.0.0.1:{d}/ && echo REACHED || echo BLOCKED", .{ if (is_windows) "\"*\"" else "'*'", web.l.port });
     const past = try sandboxRun(&f, req);
     try expectHas(past.text, "BLOCKED");
     try t.expectEqual(before, web.hits.load(.acquire));
     // a command `run` is given without a door opens its own
     const own = try f.run(try std.fmt.allocPrint(a, "curl -s -m 5 http://localhost:{d}/y", .{web.l.port}));
     try expectHas(own.text, "hello from the stand-in");
+    if (!is_windows) return;
+    // Windows: the same where a box runs by its real paths (no logon
+    // session of its own), and the command's exit code comes through
+    // the relay
+    drive_letters = false;
+    defer drive_letters = true;
+    const real = try f.run(try std.fmt.allocPrint(a, "curl -s -m 5 http://localhost:{d}/z & curl -s -m 5 http://blocked.example/ & exit 7", .{web.l.port}));
+    try expectHas(real.text, "hello from the stand-in");
+    try expectHas(real.text, "harness: blocked.example (port 80) is not in the hosts of environment box (environments.ini)");
+    try expectHas(real.text, "exit code 7");
+    // and for a program that is talked to (an MCP server): its input
+    // and outputs pass through the relay to it
+    drive_letters = true;
+    req.interactive = true;
+    req.command = try std.fmt.allocPrint(a, "curl -s -m 5 http://localhost:{d}/i", .{web.l.port});
+    try expectHas((try sandboxRun(&f, req)).text, "hello from the stand-in");
+    // the relay is a copy the box may read, in the environment's folder
+    _ = try Io.Dir.cwd().statFile(t.io, try std.fs.path.join(a, &.{ req.dir, "relay", "harness-relay.exe" }), .{});
 }
 
 test "sandbox_reaches_this_machines_ports_it_is_given_and_no_others" {
