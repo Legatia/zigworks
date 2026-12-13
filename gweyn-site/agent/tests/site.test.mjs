@@ -209,3 +209,15 @@ test("the published agent files name no partner and no local address; the test f
   }
   assert.deepEqual(n, published.network);
 });
+
+test("every in-page link on both pages has its target, and a link to the other page's section names one that is there", () => {
+  const pages = { "index.html": readFileSync(path.join(SITE, "index.html"), "utf8"), "harness.html": readFileSync(path.join(SITE, "harness.html"), "utf8") };
+  const ids = (html) => new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
+  for (const [name, html] of Object.entries(pages)) {
+    for (const m of html.matchAll(/href="#([^"]+)"/g)) assert.ok(ids(html).has(m[1]), `${name}: #${m[1]} is on the page`);
+    for (const m of html.matchAll(/href="(harness|\.\/)#([^"]+)"/g)) {
+      const other = m[1] === "harness" ? "harness.html" : "index.html";
+      assert.ok(ids(pages[other]).has(m[2]), `${name}: ${m[1]}#${m[2]} is on ${other}`);
+    }
+  }
+});
