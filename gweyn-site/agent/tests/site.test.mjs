@@ -221,3 +221,9 @@ test("every in-page link on both pages has its target, and a link to the other p
     }
   }
 });
+
+test("no release placeholder is left on either page", () => {
+  for (const name of ["index.html", "harness.html"]) {
+    assert.doesNotMatch(readFileSync(path.join(SITE, name), "utf8"), /RELEASE_[A-Z]+/, `${name}: a release placeholder`);
+  }
+});
