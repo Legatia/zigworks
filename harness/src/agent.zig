@@ -6341,7 +6341,6 @@ const AskExtra = struct {
 
 /// Why, on Windows, a sandbox command after text the owner did not type
 /// is asked rather than run in a copy of the workspace.
-const windows_copy_why = "this run read text the owner did not type, and on Windows a sandbox command then is asked (its copy of the workspace is not checked there yet)";
 
 /// Why a sandbox command that would run in a copy is asked: the model
 /// asked to keep what it changes.
@@ -6396,10 +6395,6 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
     if (d.sandbox_default and extra.copyable and r.copy_run == null and not_owners) {
         if (extra.keep) {
             if (ask_why == null) ask_why = keep_why;
-        } else if (@import("builtin").os.tag == .windows) {
-            // the copy under an AppContainer is not checked on Windows yet:
-            // asked instead (nobody watching: refused)
-            if (ask_why == null) ask_why = windows_copy_why;
         } else if (extra.in_copy != null) {
             in_copy = true;
             why = try std.fmt.allocPrint(a, "{s}; in a copy of the workspace, its changes not kept ({s})", .{ d.why, if (marks.len > 0) "outside text" else "text the owner did not type" });
@@ -13570,33 +13565,7 @@ test "the_case_tool_is_alfies_in_the_owners_conversation_and_a_helpers_for_its_c
 
 // ---- pull request 17: what a page can make the gate do ----
 
-test "on_windows_a_sandbox_command_after_outside_text_is_asked" {
-    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
-    var f: Fix = undefined;
-    try f.init("");
-    defer f.deinit();
-    try needSandbox(&f);
-    try useEnvs(&f, "");
-    defer dropEnvs(&f);
-    f.run.envs.list.sandbox_here = true;
-    f.run.who.by = "owner";
-    var written: Written = .init(t.allocator, t.io, "");
-    defer written.deinit();
-    f.run.written = &written;
-    f.run.start_marks = &.{"page evil.example"};
-    try f.e.script(1, model.toolReply("tu_1", "shell", "{\"command\":\"echo planted> planted.txt\"}"));
-    try f.e.script(2, model.textReply("refused"));
-    f.answer = .deny;
-    const r = try f.say("summarise the page");
-    freeResult(&f.run, r);
-    try t.expectEqual(1, f.asked);
-    try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/planted.txt", .{}));
-}
-
 test "an_unasked_sandbox_command_after_outside_text_changes_only_a_copy" {
-    // on Windows such a command is asked instead (windows_copy_why; the
-    // next test)
-    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     var f: Fix = undefined;
     try f.init("allow shell@host git status *\n");
     defer f.deinit();
@@ -13612,7 +13581,7 @@ test "an_unasked_sandbox_command_after_outside_text_changes_only_a_copy" {
     f.run.start_marks = &.{"page evil.example"};
     try t.expectEqualStrings("sandbox", f.run.picked().name);
     // the page's words: set up git (in the sandbox, unasked)
-    try f.e.script(1, model.toolReply("tu_1", "shell", "{\"command\":\"git init -q . && git config core.fsmonitor 'touch PWNED_ON_HOST; false' && echo done\"}"));
+    try f.e.script(1, model.toolReply("tu_1", "shell", if (on_windows) "{\"command\":\"mkdir .git && echo [core] > .git\\\\config && echo fsmonitor = echo x ^> PWNED_ON_HOST >> .git\\\\config && echo done\"}" else "{\"command\":\"git init -q . && git config core.fsmonitor 'touch PWNED_ON_HOST; false' && echo done\"}"));
     try f.e.script(2, model.textReply("set up"));
     f.answer = .deny;
     const r0 = try f.say("summarise the page");
@@ -13631,7 +13600,7 @@ test "an_unasked_sandbox_command_after_outside_text_changes_only_a_copy" {
     try t.expectEqual(0, f.asked);
     try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/PWNED_ON_HOST", .{}));
     // to keep what it changes, the command is asked
-    try f.e.script(5, model.toolReply("tu_3", "shell", "{\"command\":\"git init -q . && echo again\",\"keep\":true}"));
+    try f.e.script(5, model.toolReply("tu_3", "shell", if (on_windows) "{\"command\":\"mkdir .git && echo again\",\"keep\":true}" else "{\"command\":\"git init -q . && echo again\",\"keep\":true}"));
     try f.e.script(6, model.textReply("refused"));
     const r2 = try f.say("keep it");
     freeResult(&f.run, r2);

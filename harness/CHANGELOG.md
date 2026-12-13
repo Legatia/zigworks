@@ -47,6 +47,8 @@ months of real use in it.
   (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`), else Anthropic. No omnigate
   and no Telegram bot are needed for a first answer. Init and the desk app's "Set up" say where
   a key is made.
+- On Windows a sandbox command after text you did not type runs in a
+  copy of the workspace, as on macOS and Linux; before, it was asked.
 - **Venice** as a provider (`venice`, and a choice in `harness init` and
   the desk app's Set up) with its own models, which Venice says keep no
   prompt; harness turns off the system prompt Venice would add.
