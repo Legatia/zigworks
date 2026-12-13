@@ -914,7 +914,6 @@ fn cutOff(arena: std.mem.Allocator, path: []const u8, sid: win.PSID) !void {
 /// Tests: no AppContainer profile can be made here.
 pub var profile_fails: bool = false;
 
-/// The SID of AppContainer `profile`, made the first time; FreeSid it.
 /// The SID of `profile`'s AppContainer as text ("S-1-15-2-…").
 fn containerSidText(buf: []u8, profile: []const u8) ![]const u8 {
     if (!is_windows) return error.Unsupported;
@@ -951,6 +950,7 @@ fn relayCopy(io: Io, arena: std.mem.Allocator, req: Request, sid: win.PSID) ![2]
     return .{ to, arg };
 }
 
+/// The SID of AppContainer `profile`, made the first time; FreeSid it.
 fn containerSid(arena: std.mem.Allocator, profile: []const u8) !win.PSID {
     if (!is_windows) return error.Unsupported;
     if (builtin.is_test and profile_fails) return error.SandboxProfile;

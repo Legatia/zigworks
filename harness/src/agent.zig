@@ -6339,9 +6339,6 @@ const AskExtra = struct {
     by_standing: ?*bool = null,
 };
 
-/// Why, on Windows, a sandbox command after text the owner did not type
-/// is asked rather than run in a copy of the workspace.
-
 /// Why a sandbox command that would run in a copy is asked: the model
 /// asked to keep what it changes.
 const keep_why = "a command in the sandbox after text the owner did not type runs in a copy of the workspace; keeping its changes is asked";
