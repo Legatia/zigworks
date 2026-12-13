@@ -67,6 +67,7 @@ pub const Server = struct {
     }
 
     pub fn close(s: *Server) void {
+        if (!is_windows) return;
         s.stopping.store(true, .release);
         if (s.thread) |th| th.join();
         {
