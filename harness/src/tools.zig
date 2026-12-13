@@ -1753,17 +1753,25 @@ test "a_quick_shell_command_is_not_held_by_the_watchers_pauses" {
     try f.init();
     defer f.deinit();
     _ = try f.call(.shell, "{\"command\":\"true\"}");
-    // the best of five: a busy machine may slow one
-    var best: i64 = std.math.maxInt(i64);
-    for (0..5) |_| {
-        const t0 = Io.Clock.awake.now(t.io).toMilliseconds();
+    // the best of seven each: a busy machine may slow one. What the
+    // command costs when started by hand is taken off, so a slow machine
+    // (a CI runner) is slow on both sides
+    var tool: i64 = std.math.maxInt(i64);
+    var bare: i64 = std.math.maxInt(i64);
+    for (0..7) |_| {
+        const t0 = Io.Clock.awake.now(t.io).nanoseconds;
         const o = try f.call(.shell, "{\"command\":\"true\"}");
-        best = @min(best, Io.Clock.awake.now(t.io).toMilliseconds() - t0);
+        const t1 = Io.Clock.awake.now(t.io).nanoseconds;
         try t.expect(!o.is_error);
+        var child = try std.process.spawn(t.io, .{ .argv = &.{ "/bin/sh", "-c", "true" }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore });
+        _ = try child.wait(t.io);
+        const t2 = Io.Clock.awake.now(t.io).nanoseconds;
+        tool = @min(tool, @as(i64, @intCast(@divFloor(t1 - t0, std.time.ns_per_ms))));
+        bare = @min(bare, @as(i64, @intCast(@divFloor(t2 - t1, std.time.ns_per_ms))));
     }
     // the time limit's watcher slept 50 ms at a time, and the pipes were
-    // looked at every 20 ms: some 60 ms for every command
-    try t.expect(best < 25);
+    // looked at every 20 ms: some 45 to 60 ms on top of every command
+    try t.expect(tool - bare < 30);
 }
 
 test "system_vars_reach_a_shell_command" {

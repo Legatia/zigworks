@@ -1353,6 +1353,10 @@ pub const Core = struct {
     /// state/meds of before was looked at to move it (once a process:
     /// a move that failed is tried again at the next start).
     meds_moved: std.atomic.Value(bool),
+    /// Held through a move of state/meds, and of `[butler] evening`: the
+    /// tick or a command that comes second waits for the first to be done.
+    meds_move_mutex: Io.Mutex,
+    evening_move_mutex: Io.Mutex,
     /// Habits: the week's look and what was suggested (state/habits; see
     /// Habits), and whether a look is going, on a thread of its own.
     habits: habits_mod.State,
@@ -1730,6 +1734,8 @@ pub const Core = struct {
         c.case_mail_next = .init(0);
         c.meds_mutex = .init;
         c.meds_moved = .init(false);
+        c.meds_move_mutex = .init;
+        c.evening_move_mutex = .init;
         c.habits = .init(gpa, io, try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "habits" }));
         errdefer c.habits.deinit();
         c.habits.load() catch |e| c.log.write(.config, false, .{ .event = "habits not read", .why = @errorName(e) }) catch {};
@@ -41036,9 +41042,17 @@ const Meds = struct {
     /// line in main that names no medicine.
     /// Anything failing: logged and said, the file left, tried again at the
     /// next start.
+    /// Tests: called once a move has begun, before it reads the file.
+    var move_pause: ?*const fn () void = null;
+
     fn moveOld(c: *Core) void {
-        // the tick's or a command's, whichever comes first
+        // the tick's or a command's, whichever comes first; the other
+        // waits here until the move is done, so a /meds asked meanwhile
+        // lists what was moved (it said there were none)
+        c.meds_move_mutex.lockUncancelable(c.io);
+        defer c.meds_move_mutex.unlock(c.io);
         if (c.meds_moved.swap(true, .acq_rel)) return;
+        if (builtin.is_test) if (move_pause) |pause| pause();
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -41748,6 +41762,59 @@ test "a_move_that_fails_keeps_state_meds_and_is_tried_again" {
     try t.expect(std.ascii.findIgnoreCase(try logText(&f), "iron") == null);
 }
 
+/// A move of state/meds held half way (tests): entered, and let go.
+const MovePause = struct {
+    var entered: std.atomic.Value(bool) = .init(false);
+    var go: std.atomic.Value(bool) = .init(false);
+
+    fn hold() void {
+        entered.store(true, .release);
+        while (!go.load(.acquire)) t.io.sleep(.fromMilliseconds(2), .awake) catch {};
+    }
+
+    fn tick(c: *Core) void {
+        Meds.moveOld(c);
+    }
+
+    fn ask(c: *Core, a: std.mem.Allocator, out: *[]const u8, done: *std.atomic.Value(bool)) void {
+        out.* = c.command(a, "/meds") catch "failed";
+        done.store(true, .release);
+    }
+};
+
+test "meds_asked_while_the_first_tick_moves_them_waits_for_the_move" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try withButler(&f, true);
+    const meds = try std.fs.path.join(a, &.{ f.core.paths.state, "meds" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = meds, .data = "{\"med\":\"Metformin\",\"times\":[\"08:00\",\"20:00\"],\"tell\":\"\",\"from\":0}\n" });
+    f.core.fixed_now = medAt(7 * 60);
+    f.core.poller_on = true;
+    // the first tick has begun the move and is not through it yet
+    MovePause.entered.store(false, .release);
+    MovePause.go.store(false, .release);
+    Meds.move_pause = MovePause.hold;
+    defer Meds.move_pause = null;
+    const mover = try std.Thread.spawn(.{}, MovePause.tick, .{f.core});
+    while (!MovePause.entered.load(.acquire)) t.io.sleep(.fromMilliseconds(2), .awake) catch {};
+    // the owner asks now: no answer before the move is done (it said
+    // "No medication reminders" here, on a slow machine)
+    var answer: []const u8 = "";
+    var answered: std.atomic.Value(bool) = .init(false);
+    var arena2: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena2.deinit();
+    const asker = try std.Thread.spawn(.{}, MovePause.ask, .{ f.core, arena2.allocator(), &answer, &answered });
+    t.io.sleep(.fromMilliseconds(60), .awake) catch {};
+    const early = answered.load(.acquire);
+    MovePause.go.store(true, .release);
+    mover.join();
+    asker.join();
+    try t.expect(!early);
+    try t.expectEqualStrings("Metformin: 08:00, 20:00.", answer);
+}
+
 test "med_and_evening_at_the_first_start_answer_with_what_was_set_before" {
     var f: Fix = undefined;
     try f.init("[chat]\nutc_offset = +01:00\n", "", "");
@@ -42445,7 +42512,10 @@ const Evening = struct {
     /// start and at /reload as no longer used. Anything failing: logged
     /// and said, tried again at the next start.
     fn moveOld(c: *Core) void {
-        // the tick's or a command's, whichever comes first
+        // the tick's or a command's, whichever comes first; the other
+        // waits here until the move is done (as Meds.moveOld)
+        c.evening_move_mutex.lockUncancelable(c.io);
+        defer c.evening_move_mutex.unlock(c.io);
         if (c.evening_moved.swap(true, .acq_rel)) return;
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
