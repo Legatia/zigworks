@@ -1508,7 +1508,7 @@ pub const starters = [_]Starter{
     .{ .label = "omnigate", .provider = "omnigate", .model = "claude-sonnet", .worker_model = "claude-haiku", .memory_model = "claude-haiku" },
     // Venice's own "private" models, which keep no prompt by Venice's
     // word; its other models are third parties' (docs/models.md)
-    .{ .label = "Venice", .provider = "venice", .model = "deepseek-v4-1-flash-1017", .worker_model = "deepseek-v4-1-flash-1017", .memory_model = "mistral-small-3-2-24b-instruct", .env_key = "VENICE_API_KEY", .key_page = "https://venice.ai/settings/api" },
+    .{ .label = "Venice", .provider = "venice", .model = "deepseek-v4-1-flash-1017", .worker_model = "mistral-small-3-2-24b-instruct", .memory_model = "mistral-small-3-2-24b-instruct", .env_key = "VENICE_API_KEY", .key_page = "https://venice.ai/settings/api" },
 };
 
 /// The `[provider local]` init writes for Ollama.
@@ -2242,8 +2242,9 @@ pub const rules_example =
     \\# (.git/config, .npmrc: programs read those as settings) ask; read_file
     \\# outside the workspace asks (allow read_file ~/Downloads/* lets those
     \\# through); fetch and browse read unasked, but once the run read outside
-    \\# text an address with a path or query asks; money tools are asked every
-    \\# time, whatever the rules; household asks for a medicine's reminders
+    \\# text, or any text you did not type, every page read asks (its address
+    \\# could carry what was read); money tools are asked every time,
+    \\# whatever the rules; household asks for a medicine's reminders
     \\# every time, whatever the rules (meds_add, meds_remove: they write a
     \\# workflow and its schedules); the others are allowed.
     \\# send (a post) to a conversation others read is asked every time
@@ -2331,7 +2332,9 @@ test "venice_is_an_init_choice_with_its_key_page_and_variable_and_private_models
     // Venice's own models (no prompt kept), with tools; none of the
     // third-party ones Venice passes on
     try t.expectEqualStrings("deepseek-v4-1-flash-1017", s.model);
-    try t.expectEqualStrings("deepseek-v4-1-flash-1017", s.worker_model);
+    // the smaller one for helpers and memory, as the desk app's Set up
+    // writes (desk-app/src/setup.zig) and docs/models.md says
+    try t.expectEqualStrings("mistral-small-3-2-24b-instruct", s.worker_model);
     try t.expectEqualStrings("mistral-small-3-2-24b-instruct", s.memory_model);
     // after the earlier choices, so their numbers in init's question stay
     try t.expectEqualStrings("venice", starters[starters.len - 1].provider);
