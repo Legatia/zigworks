@@ -564,16 +564,18 @@ test "progress_a_turn_ends_without_waiting_out_its_threads_pause" {
     var time: Fake = .{};
     var seen: Seen = .init(&time);
     defer seen.deinit();
-    // the real clock and a real thread, at the usual look every 100 ms
-    var p: Turn = .init(t.io, seen.lines(), .{});
+    // the real clock and a real thread. A look every 2 s here (100 ms as
+    // harness runs), so that a slow machine can't be taken for the wait:
+    // waited out, the pause is some 2 s; not waited out, a few ms
+    var p: Turn = .init(t.io, seen.lines(), .{ .tick_ms = 2000 });
     p.start();
     // the thread is in its pause between two looks
     t.io.sleep(.fromMilliseconds(20), .awake) catch {};
     const t0 = Io.Clock.awake.now(t.io).toMilliseconds();
     p.finish();
     const took = Io.Clock.awake.now(t.io).toMilliseconds() - t0;
-    // the owner's next message waited for this, up to 100 ms
-    try t.expect(took < 50);
+    // the owner's next message waited for this, the pause's whole length
+    try t.expect(took < 1000);
 }
 
 test "progress_shows_nothing_for_a_short_turn" {
