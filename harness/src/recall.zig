@@ -1015,7 +1015,10 @@ pub fn render(a: std.mem.Allocator, s: *memory.Store, max_bytes: usize) ![]const
         }
     }
     var tb: [20]u8 = undefined;
-    try out.print(a, "\nThe last prompt ({s} UTC) had {d} item{s}:\n{s}", .{ util.isoTime(&tb, when)[0..16], n, if (n == 1) "" else "s", body.items });
+    if (n == 0)
+        try out.print(a, "\nThe last prompt ({s} UTC) had no items.\n", .{util.isoTime(&tb, when)[0..16]})
+    else
+        try out.print(a, "\nThe last prompt ({s} UTC) had {d} item{s}:\n{s}", .{ util.isoTime(&tb, when)[0..16], n, if (n == 1) "" else "s", body.items });
     return out.items;
 }
 
@@ -1319,6 +1322,20 @@ test "recall_memory_command_says_what_the_last_prompt_got" {
     try t.expect(std.mem.indexOf(u8, shown, " UTC) had 2 items:\n") != null);
     try t.expect(std.mem.indexOf(u8, shown, try std.fmt.allocPrint(a, "{s}  the message's words: kayak, norway\n", .{kayak.id})) != null);
     try t.expect(std.mem.indexOf(u8, shown, try std.fmt.allocPrint(a, "{s}  touched lately\n", .{tea.id})) != null);
+}
+
+test "recall_memory_command_says_so_when_the_last_prompt_had_no_item" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    // a prompt made while memory was empty, then an item saved
+    _ = try inPrompt(a, &f.store, .{ .max_bytes = 8000, .message = "hello", .note = true });
+    _ = try f.add("Prefers tea to coffee in the morning", now - day);
+    const shown = try render(a, &f.store, 8000);
+    // a sentence, not a heading with nothing under it
+    try t.expect(std.mem.endsWith(u8, shown, " UTC) had no items.\n"));
+    try t.expect(std.mem.indexOf(u8, shown, "had 0 items") == null);
 }
 
 /// A stand-in for an OpenAI-compatible /v1/embeddings service: a text's

@@ -2,23 +2,23 @@
 
 ## Desk app (macOS)
 
-`harness-desk` shows the desk in a window of its own: "harness" in the
-Dock, with a badge counting what needs you. It needs macOS 12 or later. It
+`harness-desk` shows the desk in a window of its own: "Gweyn Harness" in
+the Dock, with a badge counting what needs you. It needs macOS 12 or later. It
 connects to the harness running on this Mac and can start it, but doesn't
 own it: closing the window or quitting the app leaves harness running.
 
 **Install.** Download `harness-desk-VERSION-macos.zip` from the release,
-open it, and move `harness-desk.app` to Applications (it shows as "harness"
-in the Dock). One bundle runs on Apple Silicon and Intel Macs. It carries
+open it, and move `harness-desk.app` to Applications (it shows as "Gweyn
+Harness" in the Dock). One bundle runs on Apple Silicon and Intel Macs. It carries
 harness itself (`Contents/MacOS/harness`) and the fit files
 (`Contents/Resources/desk-assets/`): nothing else to install.
 
 **The first run.** The app is signed ad hoc, not with an Apple developer
-account, so macOS stops it the first time ("harness" can't be opened).
-Open System Settings › Privacy & Security, click Open Anyway next to the
-line about harness, and confirm; after that it opens normally. (On macOS
+account, so macOS stops it the first time (it says the app can't be
+opened). Open System Settings › Privacy & Security, click Open Anyway next
+to the line about the app, and confirm; after that it opens normally. (On macOS
 14 and earlier, Control-click the app › Open does the same.) The first
-time you talk to the desk, macOS asks to let harness use the microphone.
+time you talk to the desk, macOS asks to let the app use the microphone.
 
 **Opening it.** `harness open` starts it, or brings its window to the
 front, on your data folder. Opened from the Dock or Launchpad it uses the
@@ -30,8 +30,8 @@ its own Dock icon. It reads
 port, and runs its own copy of harness:
 
 - no `config.ini` in the data folder: "Set up" (below);
-- while nothing answers on harness's port: "harness isn't running", with
-  [Start harness];
+- while nothing answers on harness's port: the page "harness isn't
+  running", with its button [Start harness];
 - then "Connecting…", and the desk.
 
 **Set up.** Provider (Anthropic, OpenAI, OpenRouter, opencode, Venice,
@@ -75,19 +75,22 @@ you click it, and a page can't send the window or your browser elsewhere
 by itself. Sound and speech
 play without a click. Only the desk page itself may use the microphone,
 not an app shown inside it; the camera is never allowed. The window
-remembers its size and place. Closing it keeps the app running with its
+remembers its size and place: macOS keeps them in the app's preferences,
+outside the data folder
+(`~/Library/Preferences/io.github.legatia.harness-desk.plist`; `defaults
+delete io.github.legatia.harness-desk` removes them). Closing it keeps the app running with its
 badge; click the Dock icon to bring the window back.
 
-**The menu** (harness, in the menu bar):
+**The menu** (Gweyn Harness, in the menu bar):
 
 | Item | What it does |
 |---|---|
-| Start harness | runs `harness run` in the background; it keeps running after you quit the app |
-| Stop harness | runs `harness stop`: harness exits cleanly on its next tick |
+| Start Gweyn Harness | runs `harness run` in the background; it keeps running after you quit the app |
+| Stop Gweyn Harness | runs `harness stop`: harness exits cleanly on its next tick |
 | Open at login | runs `harness autostart on` or `off`; checked when harness starts at login (the app itself doesn't) |
 | Provider and key… | the Set up screen with the values in use (`harness config get`); the key is asked for again only when you tick Replace the key, pick a provider whose key is stored under another name, or change the Address to another host (a new port or path on the same host doesn't ask). Under them, Private model: the model, address and format of a keyless server of your own for the conversations set to `/private on` (see Private conversations); shown and not changeable when config.ini's private model is another provider's. While harness runs, it shows `harness config set`'s own line ("send /reload to use it") and goes back to the desk; you send `/reload` in the chat |
 | Reload (⌘R) | loads the desk again |
-| Quit harness (⌘Q) | quits the app; harness keeps running |
+| Quit Gweyn Harness (⌘Q) | quits the app; harness keeps running |
 
 The commands run the app's own copy of harness, with `--home` set to the
 data folder and the PATH harness itself started with. (An app built
@@ -121,9 +124,9 @@ DESK_ASSETS=none scripts/package-macos.sh 0.0.0 test.zip
 
 ## Desk app (Windows)
 
-`harness-desk.exe` is the same window on Windows 10 and 11: "harness" on
-the taskbar, with the count of what needs you in its title ("harness
-(2)") and a red dot on its taskbar icon. It behaves as the macOS app
+`harness-desk.exe` is the same window on Windows 10 and 11: "Gweyn
+Harness" on the taskbar, with the count of what needs you in its title
+("Gweyn Harness (2)") and a red dot on its taskbar icon. It behaves as the macOS app
 does (what it says before harness runs, getting in by a one-time code,
 the menu, what the window may open); what differs:
 
@@ -154,8 +157,8 @@ front, on your data folder; started by itself it uses the default one
 shows the first.
 
 **The window.** Closing it sends it to the taskbar, with its badge; the
-taskbar button brings it back. Quit harness (Ctrl+Q) in the harness menu
-ends the app, and harness keeps running. Reload is Ctrl+R or F5. The web
+taskbar button brings it back. Quit Gweyn Harness (Ctrl+Q) in the Gweyn
+Harness menu ends the app, and harness keeps running. Reload is Ctrl+R or F5. The web
 view runs InPrivate, so no cookie or storage outlives the app; its own
 working folder is `desk-webview` in the data folder, which also holds the
 window's place. An urgent item flashes the taskbar button.
@@ -205,9 +208,9 @@ has no key store on Linux: `harness secret add` keeps it in `secrets/` in
 the data folder, in a file only you can read, and the dialog says that
 instead of "this computer's key store".
 
-**The window.** The count of what needs you is in the title ("harness
-(2)"); an urgent item sets the window's urgency hint, which most desktops
-show on the taskbar. Closing the window minimizes it; Quit harness
+**The window.** The count of what needs you is in the title ("Gweyn
+Harness (2)"); an urgent item sets the window's urgency hint, which most desktops
+show on the taskbar. Closing the window minimizes it; Quit Gweyn Harness
 (Ctrl+Q) ends the app. Nothing of the web view reaches disk. A second
 start shows the first window where your session has a D-Bus session bus,
 and ends quietly where it has none.

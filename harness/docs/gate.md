@@ -47,7 +47,9 @@ Every tool call is decided in one place, in this order:
      to that server), unless the server is your own (`own = yes`).
    - `read_file` reads the workspace unasked; a file outside it (an
      absolute path, or `~/…`) asks, and `allow read_file ~/Downloads/*`
-     lets those through. `write_file` never writes outside the workspace,
+     lets those through. `~` is always your home folder: the question
+     names the file's full path, and a file or folder named `~` in the
+     workspace is `./~`. `write_file` never writes outside the workspace,
      and asks for a path with a part starting with "." (`.git/config`,
      `.npmrc`).
    - `download`, `web`, `login` and `skill_save` ask; search, memory,

@@ -1,5 +1,7 @@
 # Testing harness as a home butler
 
+This page is for the home butler. To try harness without a home, see [Trying Gweyn Harness](docs/trying-it.md).
+
 Thank you for trying it. harness is an assistant that runs on a computer
 of yours. You talk to it on its desk (a window on that computer) and,
 once you add a bot, in Telegram on your phone. As a home butler
@@ -298,13 +300,52 @@ Tell us about anything like this, with the time it happened:
 harness report
 ```
 
-writes one file (`harness-report-….txt` in the folder you ran it from):
-the version, your settings files, the log's last 200 lines and harness
-doctor's lines. Every secret harness has stored is masked in it. The log
-does hold what you and harness said in conversations that are not
-private: **read the file before you send it**, and take out anything you'd
-rather not share. Send it to the person who asked you to test, with a line
-on what you did, what happened, and what you expected.
+writes one file (`harness-report-….txt` in the folder you ran it from).
+It runs `harness doctor`, so it makes one short request to the model.
+
+**What the file holds:**
+
+- the time, the version, your system and processor type, and the path
+  of the data folder (your user name is in that path);
+- `harness doctor`'s lines: the model and provider, the bot's name and
+  whether you are paired, your home's name and Home Assistant's address
+  where one is connected, the triggers' names, and the paths of programs
+  it found;
+- each settings file that exists, whole: `config.ini`, `rules`,
+  `mcp.ini`, `triggers.ini`, `folders.ini`, `environments.ini`,
+  `logins.ini`, `standing.ini`, `goals.ini`, the home butler's
+  `home.ini` and `car.ini`, and older `tasks.ini` and `briefs.ini`.
+  What you wrote in them is in the report: phone numbers, handles and
+  mail addresses (`owner`, `members`), the names in `[butler] escalate`
+  and `[model] hide`, addresses of your own servers, paths on your
+  computer, the feeds, pages and searches you follow with your tasks'
+  instructions, your goals, the devices and rooms of your home, and each
+  login's name, site and user name (`logins.ini`; never its password);
+- every file in `workflows/`, whole: the butler's routines, and a
+  medicine's name and times where you set a reminder;
+- `state/status`: the process id, the last tick's time, and the hash of
+  the log's last line;
+- the log's last 200 lines. They hold your recent messages and the
+  replies, the commands you typed with their text (`/remember …` too),
+  each tool call with up to 2 KB of its input and of its result (so the
+  start of a page or a file it read), and each decision of the gate.
+
+**What it leaves out:**
+
+- the value of every stored secret your settings name (on Linux, every
+  stored one), replaced by `[secret:NAME]` wherever it appears, and
+  anything that looks like a Telegram bot token or a password in an
+  address. A token you typed into a settings file yourself (a `header =`
+  or `env =` line) is not a stored secret and stays as typed;
+- the words of a private conversation: the log has only their sizes and
+  hashes;
+- the files in `memory/` and `workspace/`, the saved conversations
+  (`state/contexts/`), `persona.md`, `principles.md`, the people file,
+  skills, definitions, and `mail.ini`.
+
+**Read the file before you send it**, and take out anything you'd rather
+not share. Send it to the person who asked you to test, with a line on
+what you did, what happened, and what you expected.
 
 ## What harness will never do in your home
 
