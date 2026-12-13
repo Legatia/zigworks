@@ -10,3 +10,6 @@ zig-out/
 # xmcp keeps its drafts and its count of reads beside the x file
 *.drafts.jsonl
 *.state.json
+
+# the new Alfie portrait pack: not committed until its images' terms are checked
+alfie-avatar/
