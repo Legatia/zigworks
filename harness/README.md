@@ -48,8 +48,10 @@ type the key into the field it opens. The key goes to your system's key
 store. Then the desk opens, and you can write to it.
 
 If the newest release is older than the version this page names, this
-page is ahead of the download: use the `README.md` inside the archive,
-or build from source.
+page is ahead of the download: read the docs at that release's tag on
+GitHub (`harness-vVERSION`), or build from source. The desk downloads
+carry the app, harness and the licence, no docs; the command-line
+archives (`harness-VERSION-…`) have `README.md` and `docs/` inside.
 
 ## From the command line
 

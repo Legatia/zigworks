@@ -70,8 +70,9 @@ Read this before the first step.
   only your user can read.
 
 So write nothing in this test that you would not send to that provider.
-Do not type a key into the chat: what you type goes to the provider as
-typed. Venice passes requests for the models it calls "anonymized" on to
+Do not type a key into the chat. A key harness has stored is replaced by
+`[secret:NAME]` before your message is sent, and harness tells you; any
+other key goes as typed. Venice passes requests for the models it calls "anonymized" on to
 their makers. [Privacy](privacy.md) has the full table.
 
 ## Install and first start
@@ -144,7 +145,9 @@ harness chat
 - `harness doctor` prints a line per part and makes one short request to
   the model. Look for a line like `Model: MODEL at PROVIDER answers`.
   The first line says `harness run: not running`. That is expected
-  here. The lines `Home:` and `Car:` are for the home butler.
+  here, and for it the command exits with 1. It exits with 0 when every
+  line is good, which needs harness running (`harness run`, or the desk
+  app).
 - `harness chat` prints `harness chat. /help for commands, /stop to
   stop, Ctrl-D to leave.` There is no prompt sign. Type a line and press
   Enter. On Windows the line says "Ctrl-Z and Enter to leave".
@@ -160,9 +163,9 @@ Replies come whole, not word by word. A turn that takes more than about
 four seconds shows what it is doing, step by step.
 
 When harness asks a question, the desk shows buttons: Allow once, Allow
-24 h, Deny. In the terminal the last line reads `[o] allow once  [d]
-allow 24 h  [n] deny`: type the letter and press Enter. A question waits
-ten minutes, then counts as Deny.
+24 h, Deny, and for some calls Always. In the terminal the last line
+reads `[o] allow once  [d] allow 24 h  [n] deny`: type the letter and
+press Enter. A question waits ten minutes, then counts as Deny.
 
 What a model answers differs from run to run. Each step below says what
 harness itself does. That part should match.
@@ -387,8 +390,10 @@ What we most want to hear:
   (no network), a file written inside the workspace, and a page read in
   a conversation that holds only your own words. These should ask: a
   page read after the conversation has read text you did not type, a
-  file outside the workspace read by its full path, a download, a change
-  to harness's own setup (a schedule it adds, say), and a lesson.
+  file outside the workspace (`~/notes.txt`, or a full path), a
+  download, a command on your computer itself, a change to harness's own
+  setup (a schedule it adds, say), and a lesson. A write outside the
+  workspace is refused.
   `/session` shows each call with the gate's decision. If you see
   `allow` where you expected a question, send it.
 - **Anything confusing in the first ten minutes.** Where you stopped,
@@ -403,9 +408,7 @@ What we most want to hear:
 - **Steps 5 and 6.** Whether `/matters` listed your subjects, and
   whether a lesson was proposed.
 
-Say which system and which provider you used. The one day of real use
-was on Windows with Anthropic's models, so a report from any other
-system or provider is new ground.
+Say which system and which provider you used.
 
 ## Sending a report
 
@@ -421,32 +424,44 @@ doctor`, so it makes one short request to the model.
 
 - the time, the version, your system and processor type, and the path
   of the data folder (your user name is in that path);
-- `harness doctor`'s lines;
-- the settings files that exist: `config.ini`, `rules`, `mcp.ini`,
-  `triggers.ini`, `folders.ini`, `environments.ini`, `logins.ini`,
-  `standing.ini`, `goals.ini`, the home butler's `home.ini` and
-  `car.ini`, older `tasks.ini` and `briefs.ini`, and the files in
-  `workflows/`;
+- `harness doctor`'s lines: the model and provider, the bot's name and
+  whether you are paired, your home's name and Home Assistant's address
+  where one is connected, the triggers' names, and the paths of programs
+  it found;
+- each settings file that exists, whole: `config.ini`, `rules`,
+  `mcp.ini`, `triggers.ini`, `folders.ini`, `environments.ini`,
+  `logins.ini`, `standing.ini`, `goals.ini`, the home butler's
+  `home.ini` and `car.ini`, and older `tasks.ini` and `briefs.ini`.
+  What you wrote in them is in the report: phone numbers, handles and
+  mail addresses (`owner`, `members`), the names in `[butler] escalate`
+  and `[model] hide`, addresses of your own servers, paths on your
+  computer, the feeds, pages and searches you follow with your tasks'
+  instructions, your goals, the devices and rooms of your home, and each
+  login's name, site and user name (`logins.ini`; never its password);
+- every file in `workflows/`, whole: the butler's routines, and a
+  medicine's name and times where you set a reminder;
 - `state/status`: the process id, the last tick's time, and the hash of
   the log's last line;
-- the log's last 200 lines. They hold your messages, the replies, the
-  commands you typed with their text (`/remember …` too), each tool call
-  with up to 2 KB of its input and of its result (so the start of a page
-  it read), and each decision of the gate.
+- the log's last 200 lines. They hold your recent messages and the
+  replies, the commands you typed with their text (`/remember …` too),
+  each tool call with up to 2 KB of its input and of its result (so the
+  start of a page or a file it read), and each decision of the gate.
 
 **What it leaves out:**
 
-- the value of every stored secret, replaced by `[secret:NAME]`
-  wherever it appears, and anything that looks like a Telegram bot token
-  or a password in an address;
+- the value of every stored secret your settings name (on Linux, every
+  stored one), replaced by `[secret:NAME]` wherever it appears, and
+  anything that looks like a Telegram bot token or a password in an
+  address. A token you typed into a settings file yourself (a `header =`
+  or `env =` line) is not a stored secret and stays as typed;
 - the words of a private conversation: the log has only their sizes and
   hashes;
-- the files in `memory/` and `workspace/`, and the saved conversations
-  (`state/contexts/`).
+- the files in `memory/` and `workspace/`, the saved conversations
+  (`state/contexts/`), `persona.md`, `principles.md`, the people file,
+  skills, definitions, and `mail.ini`.
 
 **Read the file before you send it**, and take out what you would rather
-not share. Its last printed line says "Send it as TESTERS.md says": that
-file is for the home butler. Send it this way instead:
+not share. Then:
 
 - **A bug or anything confusing:** open
   <https://github.com/Legatia/zigworks/issues/new/choose> and pick "Bug
@@ -482,7 +497,9 @@ Windows).
    `%LOCALAPPDATA%\harness` on Windows. The log, the conversations,
    memory, the workspace and, on Linux, the key are in it.
 4. Delete the app: `harness-desk.app` in Applications on macOS, the
-   folder you unpacked on Windows and Linux.
+   folder you unpacked on Windows and Linux. On macOS the app keeps its
+   window's size and place in its preferences, outside the data folder:
+   `defaults delete io.github.legatia.harness-desk` removes them.
 5. If you made the key for this test, revoke it in the provider's
    console.
 
