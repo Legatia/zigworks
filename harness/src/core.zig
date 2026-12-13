@@ -50442,7 +50442,8 @@ test "a_sandboxed_worker_works_in_its_copy_and_can_not_write_outside_it" {
     try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, escape, .{}));
     // its home is its own, not the owner's
     try t.expect(std.mem.indexOf(u8, st.answer, "; HOME=(unset)") == null);
-    try expectHas(st.answer, if (builtin.os.tag == .linux) "; HOME=/home/agent" else "workers");
+    // (Windows: a drive of its own, where the sandbox has them)
+    try expectHas(st.answer, if (builtin.os.tag == .linux) "; HOME=/home/agent" else if (sandbox.hasDriveLetters()) ":\\; outside: refused" else "workers");
     try f.rec.waitFor("(try) changed 1 file in its copy\n+ out.txt (22 bytes)");
     try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, try std.fs.path.join(a, &.{ f.core.workspace, "out.txt" }), .{}));
 }

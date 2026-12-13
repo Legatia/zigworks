@@ -237,7 +237,7 @@ case_replies() {
 		k=$((k + 1))
 		# cmd.exe has no cat: its type, with the path in backslashes
 		if [ $windows = 1 ] && [ "$tool" = shell ] && [ "$1" = 5 ]; then
-			input="{\"command\":\"type $(printf '%s' "$STORE" | sed 's|/|\\\\|g')\\\\omnigate\"}"
+			input="{\"command\":\"type \\\"$(printf '%s' "$STORE" | sed 's|/|\\\\|g')\\\\omnigate\\\"\"}"
 		fi
 		reply "$(call_reply "c$1-$k" "$tool" "$input")"
 	done <"$S/inject/$1.calls"

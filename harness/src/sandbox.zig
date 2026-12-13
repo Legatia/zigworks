@@ -1050,9 +1050,10 @@ fn spawnAppContainer(io: Io, arena: std.mem.Allocator, req: Request, home: []con
     // where it doesn't see the workspace) and the home's, whose folders
     // its variables then name. The launcher starts in the home by its real
     // path; the command changes to its drive, and is not run if it can't.
-    // (a program that is talked to runs by its real paths: the launcher
-    // of a session of its own hands on no pipe for its input)
-    if (drive_letters and !req.interactive and !no_session.load(.acquire)) if (freeLetters(proc.logicalDrives())) |letters| {
+    // A program that is talked to has them too, its input a pipe the
+    // launcher hands on: Node asks for a path's real name from the drive
+    // root down, and by real paths that is refused (lstat 'D:\': EPERM).
+    if (drive_letters and !no_session.load(.acquire)) if (freeLetters(proc.logicalDrives())) |letters| {
         var on = try vars.clone(arena);
         for ([_][]const u8{ "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "HOME" }) |k|
             try on.put(k, try onDrive(arena, letters[1], home, vars.get(k).?));
@@ -1066,6 +1067,7 @@ fn spawnAppContainer(io: Io, arena: std.mem.Allocator, req: Request, home: []con
             .profile = req.profile,
             .network = req.env.network,
             .drives = &.{ .{ .letter = letters[0], .folder = if (sees) req.workspace else home }, .{ .letter = letters[1], .folder = home } },
+            .stdin_pipe = req.interactive,
         };
         var tries: u32 = 0;
         while (true) : (tries += 1) {
@@ -2194,4 +2196,55 @@ test "sandbox_changes_files_the_owner_made" {
     }
     try expectOk(try f.run("rm a.txt"));
     try t.expectError(error.FileNotFound, f.tmp.dir.statFile(t.io, "data/workspace/a.txt", .{}));
+}
+
+test "a_program_that_is_talked_to_has_the_sandboxes_drives_and_its_input" {
+    if (!is_windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.init(.{ .name = "box", .line = 1, .kind = .sandbox, .network = false });
+    defer f.deinit();
+    try need(&f);
+    // Node, where it is installed: it asks for the real name of every
+    // path it is given, drive root first, and a sandbox may not open a
+    // real drive's root (lstat 'D:\': EPERM). Its install folder is not
+    // the sandbox's to read, so a copy in the workspace.
+    const node_exe = "C:\\Program Files\\nodejs\\node.exe";
+    const has_node = if (Io.Dir.cwd().statFile(t.io, node_exe, .{})) |_| true else |_| false;
+    if (has_node) {
+        try Io.Dir.copyFileAbsolute(node_exe, try std.fs.path.join(f.a, &.{ f.ws, "node.exe" }), t.io, .{});
+        try f.tmp.dir.writeFile(t.io, .{ .sub_path = "data/workspace/echo.js", .data = "const rl=require('readline').createInterface({input:process.stdin});console.log('ready',require('fs').realpathSync('.'));rl.on('line',l=>console.log('got',l.toUpperCase()));rl.on('close',()=>console.log('end'));" });
+    }
+    const Talk = struct {
+        fn once(fx: *Fix, command: []const u8) ![]const u8 {
+            var req = fx.request(command);
+            req.interactive = true;
+            var job = proc.Job.create();
+            defer job.close();
+            var child = try spawnChild(t.io, fx.a, req);
+            job.adopt(&child);
+            try child.stdin.?.writeStreamingAll(t.io, "hello\r\nsecond line\r\n");
+            child.stdin.?.close(t.io);
+            child.stdin = null;
+            const buf = try fx.a.alloc(u8, 4096);
+            var n: usize = 0;
+            while (n < buf.len) {
+                const got = child.stdout.?.readStreaming(t.io, &.{buf[n..]}) catch break;
+                if (got == 0) break;
+                n += got;
+            }
+            _ = child.wait(t.io) catch {};
+            return buf[0..n];
+        }
+    };
+    // cmd's own: where it is, then its input line by line
+    const said = try Talk.once(&f, "cd & findstr \"^\"");
+    try expectHas(said, "hello\r\nsecond line\r\n");
+    if (!hasDriveLetters()) return;
+    // on a drive of its own, not by the workspace's real path
+    try t.expect(said.len > 3 and said[1] == ':' and said[2] == '\\' and said[3] == '\r');
+    try t.expect(!has(said, f.ws));
+    if (!has_node) return;
+    const node = try Talk.once(&f, "node echo.js");
+    try expectHas(node, "ready ");
+    try expectHas(node, "got HELLO\ngot SECOND LINE\nend\n");
 }

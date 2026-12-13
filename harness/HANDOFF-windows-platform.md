@@ -5,6 +5,27 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: Node in an AppContainer, what was found and what is proposed; the hand checks (2026-12-13)
+
+**Node, tried with Node 22.16 on Windows 11** (a copy of `node.exe` in the workspace, in the test fixture's sandbox):
+
+- With the sandbox's own drive letters everything tried works: a script, `require`, `import`, `child_process`, `os.homedir()`, a temporary folder, `fs.realpathSync`.
+- By real paths every one that resolves a path stops at `EPERM: operation not permitted, lstat 'D:\'`: Node asks for a path's real name from the drive root down, and the root is not the sandbox's to open. That was the failure "on the drive root". Only talked-to programs ran by real paths (`!req.interactive` in `spawnAppContainer`), and those are the Node ones: MCP servers, the ACP adapters.
+- The Secondary Logon service does hand on a pipe as standard input. So this branch gives a talked-to program the drive letters too (`SessionSpawn.stdin_pipe`); `a_program_that_is_talked_to_has_the_sandboxes_drives_and_its_input` talks to cmd and, where Node is installed, to a Node script. **A local user per worker is not needed for this.**
+
+Still in Node's way, not built; proposed in this order:
+
+1. **A script named by its real path** (`node D:\x\server.js`) fails the same way even with the drives. Proposal: `spawnAppContainer` rewrites, in the command line and in the variables it sets, a path that begins with the workspace's or the home's real path to its drive (`onDrive` does one path already). For an MCP server that covers its own folder (its workspace). A folder the environment only reads (`read =`) has no letter: either one more drive per such folder (the launcher takes a list already) or leave it.
+2. **Node's install folder.** `C:\Program Files\nodejs` on this machine has an access list without `ALL APPLICATION PACKAGES` (the installer's own), so the sandbox gets "Access is denied" starting `node.exe`, and harness cannot add an entry without an administrator. Proposal: `harness doctor` and `/env check NAME` say so when a configured server's or worker's program is not readable by its sandbox, naming the folder; the docs say to install Node in a folder of the owner's (a per-user install, nvm-windows, fnm, volta) and list it under `read =`. Not proposed: copying the program into the home (a Node install is a tree, and it would go stale).
+3. **Drive letters are few.** Each talked-to program holds two for as long as it runs. With none free the next start runs by real paths, as before this change (so a Node one fails again). Proposal: say in `harness doctor` when the letters ran out; nothing else until a real setup shows it happens. Not measured: how many boxed programs a real setup runs at once.
+4. Not tried at all: `npx` (it needs the network and a cache in the home), the Claude, Codex and Gemini adapters themselves, a worker (`serveWorker` is not on Windows yet), Windows Server.
+
+**The hand checks:**
+
+- **A short-name data folder:** `harness --home C:\...\828859~1\SCRATC~1\hand\LONGFO~1\home init`, `doctor`: fine. The injection demo with its folders under that short name: 28 of 28 (case 5 is the store read by its long name while harness has the short one: refused). It first failed on check 16 for another reason, a space in the folder's long name: the demo's `type PATH` was unquoted. Quoted now (`scripts/injection-demo.sh`).
+- **The upgrade from `a6088a0`:** it is version 0.4.1, the version `tests/upgrade-0.4.1` was made with, and the six upgrade checks of the smoke pass on Windows. In addition: a data folder made by `a6088a0`'s own `init` on Windows, with a `[route]` section added (two places, `unattended`, `member`, `owner`, `hide`), then main's binary twice. `[route]` became `private_model`, `private_for` and `hide` in `[model]` and was kept as comments; the notice came at the first start only; `briefs.ini` and `tasks.ini` became `.migrated`; no file was removed; `log verify`: chain intact.
+- **A planted `.git/config`:** not done by hand in a real home. Both tests of it run on Windows against a real AppContainer and pass: after a page read the plant lands in a copy and is not kept (`an_unasked_sandbox_command_after_outside_text_changes_only_a_copy`), and without one it is kept and the next `git status` on the machine is asked, naming `.git/config` (`files_a_sandbox_command_changes_count_as_written_for_the_next_command_on_the_host`).
+
 ## For you: pull requests 23, 24 and 25 are merged into `main` with the Mac session's fixes; carry on from `main` (2026-12-10)
 
 `platform/windows-after-22` (`755ac94`), `platform/one-conversation` (`a7a6154`) and `platform/improves-with-context` (`ef15d93`) are merged into `main`, after a review of 24 and of 25's own part, and their fixes. Their CI runs were green after reruns (headsight's package install, kvmmcp check 110, a lost `D:` drive and macOS runners that never came were GitHub's, not the code's). On macOS the merged `main` passed harness's full suite (smoke all ok) and compiled for Windows and Linux. Please leave the three branches as they are and carry on from `main`.

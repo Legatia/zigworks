@@ -355,6 +355,9 @@ pub const SessionSpawn = struct {
     profile: []const u8,
     network: bool,
     drives: []const Drive,
+    /// Its standard input is a pipe the caller writes (`Child.stdin`),
+    /// handed on to the sandbox's command; else NUL.
+    stdin_pipe: bool = false,
 };
 
 /// Windows: starts the launcher suspended (for Job.adopt) in a logon
@@ -391,12 +394,17 @@ pub fn spawnInSession(io: Io, arena: std.mem.Allocator, o: SessionSpawn) !std.pr
     for ([_]windows.HANDLE{ out.write.handle, err.write.handle }) |h| {
         if (!win.SetHandleInformation(h, win.HANDLE_FLAG_INHERIT, win.HANDLE_FLAG_INHERIT).toBool()) return error.Unexpected;
     }
+    // talked to: its input is a pipe whose reading end goes the same way
+    const in: ?Pipe = if (o.stdin_pipe) try Pipe.open() else null;
+    errdefer if (in) |p| p.write.close(io);
+    defer if (in) |p| p.read.close(io);
+    if (in) |p| if (!win.SetHandleInformation(p.read.handle, win.HANDLE_FLAG_INHERIT, win.HANDLE_FLAG_INHERIT).toBool()) return error.Unexpected;
     // (the service copies these three to the new process; it passes on no
     // other handle)
     var si: win.STARTUPINFOW = std.mem.zeroes(win.STARTUPINFOW);
     si.cb = @sizeOf(win.STARTUPINFOW);
     si.dwFlags = win.STARTF_USESTDHANDLES;
-    si.hStdInput = nul;
+    si.hStdInput = if (in) |p| p.read.handle else nul;
     si.hStdOutput = out.write.handle;
     si.hStdError = err.write.handle;
     var pi: win.PROCESS_INFORMATION = undefined;
@@ -417,7 +425,7 @@ pub fn spawnInSession(io: Io, arena: std.mem.Allocator, o: SessionSpawn) !std.pr
     return .{
         .id = pi.process,
         .thread_handle = pi.thread,
-        .stdin = null,
+        .stdin = if (in) |p| p.write else null,
         .stdout = out.read,
         .stderr = err.read,
         .request_resource_usage_statistics = false,

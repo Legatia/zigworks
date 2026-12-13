@@ -47,6 +47,10 @@ months of real use in it.
   (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`), else Anthropic. No omnigate
   and no Telegram bot are needed for a first answer. Init and the desk app's "Set up" say where
   a key is made.
+- On Windows a sandboxed program that is talked to (an MCP server with
+  `environment =`, a worker) has the sandbox's own drive letters, as
+  commands have. Node programs need them: by real paths they stopped
+  at `lstat 'D:\'`.
 - **Venice** as a provider (`venice`, and a choice in `harness init` and
   the desk app's Set up) with its own models, which Venice says keep no
   prompt; harness turns off the system prompt Venice would add.
