@@ -29,8 +29,8 @@ and a half minutes, the build already cached.
 
 It needs no network and no key. Every data folder is new, under the work
 folder, and `HOME` points there too, so the owner's data folder, secrets
-and settings are never read. It runs on macOS and Linux; under Git Bash
-on Windows it should run too (not tried), without the memory numbers.
+and settings are never read. It runs on macOS and Linux, and under Git Bash
+on Windows, there with the peak memory only (see below).
 
 ## The machine and the run
 
@@ -242,7 +242,8 @@ contain.
   not measured.
 - Start with a large data folder: start is measured with a new one.
 - Resident memory on Windows: the script reads it with `ps`, which Git
-  Bash's does not report. The other numbers were not run on Windows.
+  Bash's does not report; only the peak, which harness-bench reads
+  itself, is there.
 - The time of a real model, and any comparison with another agent: not
   measured, by design.
 
@@ -261,8 +262,62 @@ The first run (at `0ade8bd`, the same day) found two waits, fixed in
   `read_file` call: src/tools.zig (`runChildEnding`) waited for its
   time-limit thread, which slept 50 ms at a time, and read what was left
   in the pipes in 20 ms steps. They are 5 ms and 2 ms steps now
-  (`turn_shell` went from 65 ms to about 21 ms). On Windows the pipes
-  are still looked at every 20 ms.
+  (`turn_shell` went from 65 ms to about 21 ms).
+
+## Windows and Linux under WSL
+
+The same script on one more machine, 2026-12-12, at commit `3d44305`
+with no uncommitted changes: a 12th Gen Intel Core i7-12700T (20
+logical cores, 32 GB), Windows 11 (10.0.26300), once under Git Bash and
+once in WSL 2 (Ubuntu 24.04, kernel 6.18, 12 GB given to it). A desk
+machine too, with other programs running. The raw values:
+[benchmarks/windows-x86_64-2026-12-12.json](benchmarks/windows-x86_64-2026-12-12.json),
+[benchmarks/linux-x86_64-wsl2-2026-12-12.json](benchmarks/linux-x86_64-wsl2-2026-12-12.json).
+Medians, with the macOS run's beside them (another machine, so the
+columns say how each system behaves, not which is faster):
+
+| Measurement | Unit | Windows | WSL 2 | macOS (above) |
+|---|---|---:|---:|---:|
+| `binary_size` | bytes | 13917184 | 13030504 | 11127016 |
+| `version_start_to_exit` | ms | 23.4 | 0.473 | 3.029 |
+| `start_to_ready` | ms | 68.7 | 286.0 | 11.3 |
+| `chat_start_to_exit_stdin_closed` | ms | 96.3 | 289.4 | 26.6 |
+| `turn_text` | ms | 11.5 | 6.917 | 3.899 |
+| `turn_read_file` | ms | 20.1 | 7.525 | 5.357 |
+| `turn_shell` | ms | 94.6 | 14.0 | 21.1 |
+| `turn_text_back_to_back` | ms | 9.786 | 10.4 | 6.496 |
+| `peak_rss_50_turns_text` | MiB | 17.2 | 13.1 | 14.8 |
+| `memory_load_1000` | ms | 104.4 | 3.798 | 7.503 |
+| `memory_load_10000` | ms | 1031.3 | 39.7 | 96.0 |
+| `recall_search_10000` | ms | 14.7 | 8.259 | 4.287 |
+| `gate_decision` | us | 29.0 | 1.072 | 1.783 |
+| `log_append` | lines/s | 85674.9 | 195355.8 | 274538.5 |
+| `log_verify_cli_10000` | ms | 26.8 | 3.656 | 4.212 |
+
+The injection demo held in 8 of 8 cases on both, 28 of 28 checks.
+
+What these showed:
+
+- **Sleeps on Windows.** A sleep there ends at the system's next timer
+  tick, so a 1 ms sleep took about 14 ms on this machine. The 5 ms and
+  2 ms steps of `ff3432b` and the pipe check's 20 ms steps each waited
+  that long: the progress thread's 100 ms pause took about 300 ms.
+  `3d44305` sleeps on a high-resolution timer in those places
+  (`proc.sleepShort`) and looks at a pipe every millisecond at first;
+  the Windows column is from after it.
+- **Start under WSL.** The 286 ms is harness looking for programs on
+  `PATH`: WSL puts Windows's folders on it (62 here), each looked at
+  through the slow bridge to the Windows disk. With
+  `PATH=/usr/bin:/bin` the same start to exit took about 20 ms, against
+  about 230 ms. A Linux machine without such folders on `PATH` was not
+  measured.
+- **Windows is slower where a process starts or a file is opened.**
+  `harness version` takes 23 ms, a turn with a shell call 95 ms (the
+  shell is a new process), reading 1,000 memory files
+  104 ms (one run took 4.9 s, the 10,000-file one 50 s once: the
+  maximum, likely the system's virus scanner at the files' first read).
+- `gate_decision` is 29 µs on Windows against 1 to 2 µs elsewhere. Why
+  was not looked into.
 
 What is still as found:
 

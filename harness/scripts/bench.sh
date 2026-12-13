@@ -266,8 +266,10 @@ if [ "$(uname -s)" = Darwin ]; then
 elif [ -r /proc/cpuinfo ]; then
 	cpu=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -n 1)
 	mem_bytes=$(awk '/^MemTotal:/ { print $2 * 1024 }' /proc/meminfo 2>/dev/null || true)
-	os_name=$(. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME" || true)
+	if [ -r /etc/os-release ]; then os_name=$(. /etc/os-release && echo "$PRETTY_NAME" || true); fi
 fi
+# Git Bash on Windows: no os-release; the system says its own version
+case "$(uname -s)" in MINGW* | MSYS*) os_name=$(cmd //c ver 2>/dev/null | tr -d '\r' | sed -n '/./{p;q;}' || true) ;; esac
 cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo "")
 commit=$(git -C "$here" rev-parse HEAD 2>/dev/null || echo unknown)
 dirty=false

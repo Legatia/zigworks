@@ -51177,8 +51177,8 @@ test "always_adds_the_line_to_rules_and_it_holds_at_once" {
     try f.rec.waitFor("BUTTONS Allow this? [2]\nshell: ls; rm x");
     try f.press("deny");
     try f.rec.waitFor("Done 3.");
-    // /reload reads the file as written
-    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    // /reload reads the file as written (the turn may still be ending)
+    try t.expectEqualStrings("Settings reloaded.", try reloadIdle(&f));
     const lt = try logText(&f);
     try expectHas(lt, "\"event\":\"rule added\",\"line\":\"allow shell@host ls *\",\"section\":\"agent:main\",\"by\":\"always\"");
     try expectHas(lt, "allowed by the owner, always: allow shell@host ls *");

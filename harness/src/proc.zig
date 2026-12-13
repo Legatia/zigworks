@@ -121,20 +121,43 @@ pub fn waitReadable(io: Io, f: Io.File, ended: *const std.atomic.Value(bool)) bo
 /// `ms` (true: a read now returns at once).
 pub fn readableWithin(io: Io, f: Io.File, ms: u32) bool {
     if (is_windows) {
-        var waited: u32 = 0;
-        while (true) : (waited += 20) {
+        // looked at every millisecond at first, when an answer is most
+        // likely on its way (a shell call's output, a server's reply),
+        // then every 5 ms; the time is the clock's, not the steps' sum
+        const start = Io.Clock.awake.now(io);
+        while (true) {
             var avail: u32 = 0;
             // fails when the writers are gone: the read then sees the end
             if (!win.PeekNamedPipe(f.handle, null, 0, null, &avail, null).toBool()) return true;
             if (avail > 0) return true;
+            const waited: u64 = @intCast(@max(0, @divFloor(start.durationTo(Io.Clock.awake.now(io)).nanoseconds, std.time.ns_per_ms)));
             if (waited >= ms) return false;
-            io.sleep(.fromMilliseconds(20), .awake) catch {};
+            sleepShort(io, @intCast(@min(ms - waited, if (waited < 50) @as(u64, 1) else 5)));
         }
     } else {
         var fds = [_]std.posix.pollfd{.{ .fd = f.handle, .events = std.posix.POLL.IN, .revents = 0 }};
         const n = std.posix.poll(&fds, @intCast(ms)) catch return true;
         return n > 0;
     }
+}
+
+/// Sleeps `ms` milliseconds and no longer. Windows: its usual sleep ends
+/// at the system's next tick (15.6 ms apart unless some program asked for
+/// more), so a 1 ms sleep takes about 15; a high-resolution timer does not
+/// wait for the tick (Windows 10 1803 and later; the usual sleep before).
+pub fn sleepShort(io: Io, ms: u32) void {
+    if (is_windows) {
+        if (win.CreateWaitableTimerExW(null, null, win.timer_high_resolution, win.timer_all_access)) |timer| {
+            defer windows.CloseHandle(timer);
+            // negative: from now, in 100 ns units
+            var due: i64 = -@as(i64, ms) * 10_000;
+            if (win.SetWaitableTimer(timer, &due, 0, null, null, .FALSE).toBool()) {
+                _ = win.WaitForSingleObject(timer, ms + 50);
+                return;
+            }
+        }
+    }
+    io.sleep(.fromMilliseconds(ms), .awake) catch {};
 }
 
 /// Windows: an anonymous pipe; neither end is inherited by children unless
@@ -557,6 +580,10 @@ const win = struct {
     extern "kernel32" fn TerminateJobObject(job: windows.HANDLE, code: u32) callconv(.winapi) windows.BOOL;
     extern "kernel32" fn TerminateProcess(process: windows.HANDLE, code: u32) callconv(.winapi) windows.BOOL;
     extern "kernel32" fn ResumeThread(thread: windows.HANDLE) callconv(.winapi) u32;
+    const timer_high_resolution: u32 = 0x2;
+    const timer_all_access: u32 = 0x1F0003;
+    extern "kernel32" fn CreateWaitableTimerExW(attrs: ?*anyopaque, name: ?[*:0]const u16, flags: u32, access: u32) callconv(.winapi) ?windows.HANDLE;
+    extern "kernel32" fn SetWaitableTimer(timer: windows.HANDLE, due: *const i64, period: i32, routine: ?*anyopaque, arg: ?*anyopaque, resume_it: windows.BOOL) callconv(.winapi) windows.BOOL;
     extern "kernel32" fn PeekNamedPipe(pipe: windows.HANDLE, buf: ?*anyopaque, buf_len: u32, read: ?*u32, avail: ?*u32, left: ?*u32) callconv(.winapi) windows.BOOL;
     extern "kernel32" fn GetSystemDirectoryW(buf: [*]u16, size: u32) callconv(.winapi) u32;
     extern "kernel32" fn CreatePipe(read: *windows.HANDLE, write: *windows.HANDLE, attributes: ?*anyopaque, size: u32) callconv(.winapi) windows.BOOL;
@@ -718,4 +745,25 @@ test "the_sandbox_launcher_starts_nothing_it_was_not_told_to" {
     try t.expectError(error.NotALauncher, launchIn(arena.allocator(), &none));
     try none.put("HARNESS_SBX_APP", "cmd.exe");
     try t.expectError(error.NotALauncher, launchIn(arena.allocator(), &none));
+}
+
+test "a_short_sleep_is_short_and_a_pipe_wait_takes_the_time_asked" {
+    // Windows: the usual sleep ends at the system's tick, some 15 ms away
+    const a0 = Io.Clock.awake.now(t.io);
+    for (0..50) |_| sleepShort(t.io, 1);
+    const slept = @divFloor(a0.durationTo(Io.Clock.awake.now(t.io)).nanoseconds, std.time.ns_per_ms);
+    try t.expect(slept >= 50);
+    // elsewhere a busy machine is the only thing that makes it long
+    if (!is_windows) return;
+    try t.expect(slept < 500);
+    const p = try Pipe.open();
+    defer p.read.close(t.io);
+    defer p.write.close(t.io);
+    const b0 = Io.Clock.awake.now(t.io);
+    try t.expect(!readableWithin(t.io, p.read, 100));
+    const waited = @divFloor(b0.durationTo(Io.Clock.awake.now(t.io)).nanoseconds, std.time.ns_per_ms);
+    try t.expect(waited >= 100);
+    try t.expect(waited < 200);
+    try p.write.writeStreamingAll(t.io, "x");
+    try t.expect(readableWithin(t.io, p.read, 100));
 }
