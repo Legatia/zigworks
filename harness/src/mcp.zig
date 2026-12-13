@@ -865,7 +865,6 @@ pub fn placement(arena: std.mem.Allocator, io: std.Io, envs: environments.Enviro
     if (cfg.environment.len == 0 or cfg.url.len > 0) return .host;
     const e = envs.find(cfg.environment) orelse return .{ .refused = try std.fmt.allocPrint(arena, "not started: its environment {s} is not in environments.ini", .{cfg.environment}) };
     if (e.kind != .sandbox) return .{ .refused = try std.fmt.allocPrint(arena, "not started: its environment {s} is a remote; a server runs on this machine, in a sandbox or not", .{e.name}) };
-    if (is_windows and e.hosts.len > 0) return .{ .refused = try std.fmt.allocPrint(arena, "not started: its environment {s} has network = hosts, which is not built on Windows yet", .{e.name}) };
     if (try sandbox.unavailable(io, arena)) |why| return .{ .refused = try std.fmt.allocPrint(arena, "not started: its environment {s} is a sandbox, and none can be made here ({s})", .{ e.name, why }) };
     return .{ .box = e };
 }

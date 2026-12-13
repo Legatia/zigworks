@@ -17,12 +17,17 @@
 //! `harness net-relay` inside passes 127.0.0.1:3128 there to that socket
 //! (`relayMain`). A door also passes this machine's own ports into a Linux
 //! box that way (`forwards`: harness's MCP proxy, for a sandboxed worker).
+//! Windows: the box reaches no listener of this machine, so the door
+//! listens on 127.0.0.1 and a named pipe only the box may open leads to
+//! it (pipedoor.zig); `harness net-relay` inside passes a free port of
+//! 127.0.0.1 there to the pipe, and tells the program that port.
 const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
 const net = std.Io.net;
 const sock = @import("sock.zig");
 const log_mod = @import("log.zig");
+const pipedoor = @import("pipedoor.zig");
 
 const is_windows = builtin.os.tag == .windows;
 
@@ -196,6 +201,9 @@ pub const Options = struct {
     /// This machine's ports the box reaches through the door, a unix
     /// socket each (Linux); needs `unix_dir`.
     forwards: []const u16 = &.{},
+    /// Windows: the SID (as text) of the AppContainer the door is for;
+    /// a pipe only it may open then leads to the proxy (`pipeName`).
+    pipe_sid: []const u8 = "",
     /// Tests: this machine's addresses are reached too.
     this_machine: bool = false,
 };
@@ -222,6 +230,9 @@ pub const Door = struct {
     proxy: ?sock.Listener = null,
     proxy_path: []const u8 = "",
     fwds: []Fwd = &.{},
+    /// Windows: the pipe that leads to the proxy, and its name.
+    pipe: ?*pipedoor.Server = null,
+    pipe_name: []const u8 = "",
     accept_threads: std.ArrayList(std.Thread) = .empty,
     stopping: std.atomic.Value(bool) = .init(false),
     mutex: Io.Mutex = .init,
@@ -241,6 +252,7 @@ pub const Door = struct {
             d.stopping.store(true, .release);
             for (d.accept_threads.items) |th| th.join();
             d.accept_threads.deinit(gpa);
+            if (d.pipe) |p| p.close();
             d.closeListeners();
             d.arena_state.deinit();
             gpa.destroy(d);
@@ -260,6 +272,11 @@ pub const Door = struct {
                 d.proxy = try sock.listenUnix(d.proxy_path);
             } else d.proxy = try sock.Listener.open(0);
             try d.accept_threads.append(gpa, try std.Thread.spawn(.{}, acceptLoop, .{ d, d.proxy.?, @as(u16, 0) }));
+            if (is_windows and o.pipe_sid.len > 0) {
+                var nb: [64]u8 = undefined;
+                d.pipe_name = try a.dupe(u8, pipedoor.newName(io, &nb));
+                d.pipe = try pipedoor.Server.open(gpa, io, d.pipe_name, o.pipe_sid, d.proxy.?.port);
+            }
         }
         if (o.forwards.len > 0 and o.unix_dir.len == 0) return error.ForwardsNeedUnix;
         d.fwds = try a.alloc(Fwd, o.forwards.len);
@@ -281,6 +298,8 @@ pub const Door = struct {
 
     /// Stops listening, ends its connections and waits for them.
     pub fn close(d: *Door) void {
+        // first: what comes through the pipe is the proxy's to end
+        if (d.pipe) |p| p.close();
         d.stopping.store(true, .release);
         for (d.accept_threads.items) |th| th.join();
         d.accept_threads.deinit(d.gpa);
@@ -550,6 +569,7 @@ fn startsWithIgnoreCase(text: []const u8, prefix: []const u8) bool {
 /// code.
 pub fn relayMain(io: Io, gpa: std.mem.Allocator, args: []const []const u8) u8 {
     const err = Io.File.stderr();
+    if (is_windows) return relayWindows(io, gpa, args);
     var i: usize = 0;
     while (i < args.len and !std.mem.eql(u8, args[i], "--")) : (i += 1) {
         const eq = std.mem.indexOfScalar(u8, args[i], '=') orelse return usage(io, err);
@@ -568,13 +588,38 @@ pub fn relayMain(io: Io, gpa: std.mem.Allocator, args: []const []const u8) u8 {
         err.writeStreamingAll(io, std.fmt.bufPrint(&b, "harness net-relay: {s} could not be started ({s})\n", .{ args[i + 1], @errorName(e) }) catch "harness net-relay: could not start\n") catch {};
         return 127;
     };
-    _ = gpa;
     const term = child.wait(io) catch return 1;
     return switch (term) {
         .exited => |c| c,
         .signal => |s| @truncate(128 +% @as(u32, @intFromEnum(s))),
         else => 1,
     };
+}
+
+/// Windows, inside an AppContainer: `harness net-relay 0=PIPE -- COMMAND
+/// LINE`. Listens on a free port of 127.0.0.1, passes each connection to
+/// the door's pipe, tells the program that port (HTTP_PROXY and the
+/// like: another box, or this machine, may hold any fixed port), runs the
+/// command line as it was given and ends with its exit code.
+fn relayWindows(io: Io, gpa: std.mem.Allocator, args: []const []const u8) u8 {
+    const err = Io.File.stderr();
+    if (args.len < 3 or !std.mem.startsWith(u8, args[0], "0=") or !std.mem.eql(u8, args[1], "--")) return usage(io, err);
+    const rest = pipedoor.afterDashes() orelse return usage(io, err);
+    const l = sock.Listener.open(0) catch |e| {
+        var b: [160]u8 = undefined;
+        err.writeStreamingAll(io, std.fmt.bufPrint(&b, "harness net-relay: 127.0.0.1 can't be listened on ({s})\n", .{@errorName(e)}) catch "harness net-relay: can't listen\n") catch {};
+        return 125;
+    };
+    const th = std.Thread.spawn(.{}, pipedoor.relay, .{ gpa, l, args[0][2..] }) catch return 125;
+    th.detach();
+    var ub: [40]u8 = undefined;
+    const url = std.fmt.bufPrint(&ub, "http://127.0.0.1:{d}", .{l.port}) catch unreachable;
+    for ([_][]const u8{ "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy" }) |k| pipedoor.setVar(k, url);
+    const code = pipedoor.runInherited(gpa, rest) orelse {
+        err.writeStreamingAll(io, "harness net-relay: the command could not be started\n") catch {};
+        return 127;
+    };
+    pipedoor.exit(code);
 }
 
 fn usage(io: Io, err: Io.File) u8 {

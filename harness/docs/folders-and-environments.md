@@ -278,8 +278,13 @@ weather`), the host and port, and whether it was let through. On macOS
 the door listens on 127.0.0.1 and the sandbox's profile allows that one
 port; on Linux it listens on a unix socket bound into the sandbox, and a
 small relay inside (`harness net-relay`) passes 127.0.0.1:3128 there to
-it. Not built on Windows yet: such an environment's commands are refused
-there.
+it. On Windows the sandbox reaches no port of this machine, so the door
+has a named pipe that only that sandbox may open, and the relay inside
+(a copy of harness in the environment's folder, `relay`) listens on a
+free port of 127.0.0.1, names it in the proxy variables and passes it to
+the pipe. A connection there ends both ways as soon as one side has sent
+all it had (a pipe has no half-close). Tried on Windows 11 with `curl`;
+a worker in such a sandbox was not tried.
 
 `/envs` lists them and whether each can run here; `/env check NAME` runs
 a few probes inside a sandbox and says what it can read and write and

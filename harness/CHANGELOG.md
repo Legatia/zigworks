@@ -47,6 +47,9 @@ months of real use in it.
   (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`), else Anthropic. No omnigate
   and no Telegram bot are needed for a first answer. Init and the desk app's "Set up" say where
   a key is made.
+- `network = hosts` on Windows: a sandbox there reaches the hosts its
+  environment lists, through its door, and nothing else. Before, such
+  an environment's commands were refused on Windows.
 - **Venice** as a provider (`venice`, and a choice in `harness init` and
   the desk app's Set up) with its own models, which Venice says keep no
   prompt; harness turns off the system prompt Venice would add.
