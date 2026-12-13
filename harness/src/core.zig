@@ -7075,26 +7075,48 @@ pub const Core = struct {
     }
 
     fn findBrowser(c: *Core) void {
-        c.browser = (page.findBrowser(c.settings_arena.allocator(), c.io, c.cfg.browser.path, "", c.path_var) catch null) orelse "";
-        c.findMedia();
+        const a = c.settings_arena.allocator();
+        // not on Windows: PATH is gone through once for all of them (see
+        // util.pathFolders), and each search is given the folder it would
+        // have come to, or none
+        const wanted = [_]util.Wanted{
+            .{ .name = page.path_names[0], .folders = false }, .{ .name = page.path_names[1], .folders = false },
+            .{ .name = page.path_names[2], .folders = false }, .{ .name = page.path_names[3], .folders = false },
+            .{ .name = "yt-dlp" },                             .{ .name = "ffmpeg" },
+            .{ .name = "gallery-dl" },
+        };
+        comptime std.debug.assert(page.path_names.len == 4);
+        const at: ?[]const []const u8 = if (builtin.os.tag == .windows) null else util.pathFolders(c.io, a, &wanted, c.path_var) catch null;
+        c.browser = (page.findBrowser(a, c.io, c.cfg.browser.path, "", if (at) |f| firstOnPath(c.path_var, f[0..4]) else c.path_var) catch null) orelse "";
+        c.findMedia(if (at) |f| f[4..7].* else @splat(c.path_var));
+    }
+
+    /// Of `folders` (PATH's, "" for none), the one that comes first on
+    /// `path_var`; "": all are "".
+    fn firstOnPath(path_var: []const u8, folders: []const []const u8) []const u8 {
+        var it = std.mem.tokenizeScalar(u8, path_var, ':');
+        while (it.next()) |d| for (folders) |f| if (f.len > 0 and std.mem.eql(u8, f, d)) return f;
+        return "";
     }
 
     /// yt-dlp and ffmpeg for `download`, as the settings and this machine
     /// have them now (at start and on /reload, with the browser).
-    fn findMedia(c: *Core) void {
+    /// `paths`: where on PATH to look for yt-dlp, ffmpeg and gallery-dl
+    /// (all of it, or the folder that has each).
+    fn findMedia(c: *Core, paths: [3][]const u8) void {
         const a = c.settings_arena.allocator();
         const m = c.cfg.media;
         c.media = .{
-            .ytdlp = c.findProgram(a, "yt-dlp", m.ytdlp) orelse "",
+            .ytdlp = util.findProgram(c.io, a, "yt-dlp", m.ytdlp, c.exe_dir, paths[0]) orelse "",
             // ffmpeg does not come with harness: the setting, else PATH
-            .ffmpeg = util.findProgram(c.io, a, "ffmpeg", m.ffmpeg, "", c.path_var) orelse "",
+            .ffmpeg = util.findProgram(c.io, a, "ffmpeg", m.ffmpeg, "", paths[1]) orelse "",
             .dir = m.dir,
             .max_bytes = @as(u64, m.max_mb) << 20,
             .max_height = m.max_height,
             .seconds = m.seconds,
             .cookies = m.cookies,
             .cookies_from_browser = m.cookies_from_browser,
-            .gallerydl = c.findProgram(a, "gallery-dl", m.gallerydl) orelse "",
+            .gallerydl = util.findProgram(c.io, a, "gallery-dl", m.gallerydl, c.exe_dir, paths[2]) orelse "",
             .max_items = m.max_items,
             .box = c.mediaBox(a),
         };
