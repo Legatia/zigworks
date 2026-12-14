@@ -4659,6 +4659,8 @@ test "login_add_and_rm_say_exactly_what_they_stored_and_removed" {
 }
 
 test {
+    _ = @import("ws.zig");
+    _ = @import("relay.zig");
     _ = @import("config.zig");
     _ = @import("ini.zig");
     _ = @import("config_cmd.zig");
