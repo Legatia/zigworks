@@ -115,6 +115,70 @@ numbers out, as it does your WhatsApp numbers.
 the number ending 0001; calls are served on 127.0.0.1:8772." or why it
 doesn't run. Calls are served by `harness run` only.
 
+## Calls to your number
+
+Off until you ask for it:
+
+```ini
+[phone]
+dial_in = on
+dial_seconds = 300    ; the longest such a call may last
+```
+
+With it on, a call to your Twilio number is answered. The first sentence
+says an AI answers. Then one of two things happens.
+
+**Anyone can leave a message.** What the caller says is kept as the
+phone heard it, up to 1,500 characters, and when they hang up it goes to
+your chat: "Someone called from a number ending 0077 and left a message.
+As the phone heard it:" and their words in quotes. No model reads a
+message, so nothing a stranger says can make harness do anything. The
+caller's number is shown by its last four digits only, and it proves
+nothing: a caller can show any number.
+
+**A caller who keys the PIN talks to the agent.** They key the PIN and
+then the hash key (a star starts over). harness says how many questions
+wait for your answer in the chat, and from then on what the caller says
+is answered by the agent, the way a voice in the house is
+([Home Assistant](homeassistant.md)): the main agent's tools, your
+permissions as they are, no memory, nothing of your files or
+conversations. A PIN is no proof of who is calling, so:
+
+- anything guarded (a lock, the alarm, money, a tool you keep) still
+  becomes a question in your chat, and a yes said on the call approves
+  nothing;
+- three wrong PINs end the call; five in a row, over any calls, and no
+  PIN is taken for an hour (your chat says so). Messages are still
+  taken.
+
+"Goodbye" or "that's all" ends the call. So do two silences, and
+`dial_seconds`.
+
+Two secrets, both yours to store:
+
+```
+harness secret add twilio-dial-in    # a long random text of your choice
+harness secret add phone-pin         # 6 to 8 digits
+```
+
+Without the first, calls are not answered. Without the second, only
+messages are taken. Then point your Twilio number at this TwiML (a TwiML
+Bin will do), with your address and the first secret in it:
+
+```xml
+<Response>
+  <Connect>
+    <ConversationRelay url="wss://calls.example.com/phone" dtmfDetection="true">
+      <Parameter name="key" value="THE-TEXT-YOU-STORED-AS-twilio-dial-in"/>
+    </ConversationRelay>
+  </Connect>
+</Response>
+```
+
+harness says the greeting itself, so the TwiML needs none. One call at a
+time: while one is going, another caller is turned away, and a call step
+of an alert says so in your chat and goes on to its next step.
+
 ## What can go wrong
 
 - **Twilio refuses the call** (a number not verified on a trial account,

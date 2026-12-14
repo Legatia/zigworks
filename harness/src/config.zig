@@ -430,6 +430,16 @@ pub const Config = struct {
         max_seconds: u32 = 120,
         /// Twilio's API.
         api: []const u8 = "https://api.twilio.com",
+        /// Calls to the Twilio number are answered: a caller leaves a
+        /// message, and one who keys the PIN talks to the agent as a voice
+        /// in the house does. Off: only calls harness placed are served.
+        dial_in: bool = false,
+        /// The stored secrets' names: the key the number's TwiML carries,
+        /// and the PIN (6 to 8 digits; not stored: messages only).
+        dial_key: []const u8 = "twilio-dial-in",
+        pin: []const u8 = "phone-pin",
+        /// The longest a call to harness may last, 30 to 900 s.
+        dial_seconds: u32 = 300,
     };
     /// iMessage, through this Mac's own Messages app (docs/imessage.md):
     /// its database is read, and Messages is told to send. macOS only.
@@ -1360,6 +1370,9 @@ fn validPhone(p: Config.Phone) bool {
     if (p.language.len < 2 or p.language.len > 12) return false;
     for (p.language) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '-')) return false;
     if (p.ring_seconds < 10 or p.ring_seconds > 60 or p.max_seconds < 30 or p.max_seconds > 600) return false;
+    if (p.dial_seconds < 30 or p.dial_seconds > 900 or !secretName(p.dial_key) or !secretName(p.pin)) return false;
+    // calls are answered where calls are served: the account's settings
+    if (p.dial_in and p.account.len == 0) return false;
     if (!std.mem.startsWith(u8, p.api, "https://") and !std.mem.startsWith(u8, p.api, "http://")) return false;
     if (std.mem.indexOfAny(u8, p.api, " ?#@\r\n") != null) return false;
     return secretName(p.token);
@@ -1652,7 +1665,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.BadMedia => "[media] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 4096; max_height = 144 to 4320; seconds = 10 to 7200; max_items = 1 to 100; cookies_from_browser = brave, chrome, chromium, edge, firefox, opera, safari, vivaldi or whale; ytdlp, gallerydl, ffmpeg and cookies are paths (not starting with -)",
         error.BadWhatsApp => "[whatsapp] phone_number_id = the number's id in Meta's app (digits), or not set (off); owner = your own numbers, like +15550100001, comma-separated (at least one when it is on, at most 16); members = numbers household members write from (none of yours); listen = an IP address of this machine and a port, like 127.0.0.1:8771; path = like /whatsapp; version = like v27.0; api = http(s)://...; token, app_secret and verify_token = stored secrets' names (a-z, 0-9, - and _)",
         error.BadIMessage => "[imessage] on = yes or no; owner = your own handles, comma-separated: phone numbers in E.164 like +15550100001, or Apple ID addresses (at least one when it is on, at most 16); members = handles household members write from (none of yours); poll = 1 to 60 seconds, like 2s; db = the path of Messages' database",
-        error.BadPhone => "[phone] account = the Twilio account's id (AC and 32 hex digits), or not set (off); from = your Twilio number and owner = your own number, each like +15550100001 with no spaces (both, and not the same, when it is on); url = the public address Twilio dials, like wss://calls.example.com/phone; listen = an IP address of this machine and a port, like 127.0.0.1:8772; language = like en-US or pl-PL; ring_seconds = 10 to 60; max_seconds = 30 to 600; api = http(s)://...; token = a stored secret's name (a-z, 0-9, - and _)",
+        error.BadPhone => "[phone] account = the Twilio account's id (AC and 32 hex digits), or not set (off); from = your Twilio number and owner = your own number, each like +15550100001 with no spaces (both, and not the same, when it is on); url = the public address Twilio dials, like wss://calls.example.com/phone; listen = an IP address of this machine and a port, like 127.0.0.1:8772; language = like en-US or pl-PL; ring_seconds = 10 to 60; max_seconds = 30 to 600; api = http(s)://...; dial_in = on or off (on needs the account's lines); dial_seconds = 30 to 900; token, dial_key and pin = stored secrets' names (a-z, 0-9, - and _)",
         error.IMessageNotMac => "[imessage] on works only on macOS: harness reads this Mac's Messages app. Set on = no here",
         error.BadDesk => "[desk] avatar = a folder name in avatars/ (a-z, 0-9, -); speak = off, browser, openai, gemini, or a [provider NAME] with api = openai or gemini; speak_model and speak_voice are that provider's (unset: its default)",
         else => null,
@@ -2298,6 +2311,8 @@ pub const defaults_ini =
     \\; language = en-US                    ; spoken and heard (pl-PL)
     \\; ring_seconds = 30                   ; how long it rings
     \\; max_seconds = 120                   ; a call's longest
+    \\; dial_in = on                        ; calls to your Twilio number are answered: a message is taken; with the PIN (harness secret add phone-pin) the agent answers
+    \\; dial_seconds = 300                  ; the longest a call to harness may last
     \\
     \\[imessage]                          ; iMessage through this Mac's Messages app, macOS only (docs/imessage.md)
     \\; on = yes                           ; needs an Apple ID of harness's own signed in to Messages, Full Disk Access and Automation
@@ -3442,6 +3457,12 @@ test "phone_settings_read_and_checked" {
     try t.expectEqualStrings("+15550100001", p.owner);
     try t.expectEqualStrings("/phone", wssPath(p.url).?);
     try t.expectEqualStrings("pl-PL", (try parse(a, on ++ "language = pl-PL\n")).phone.language);
+    // answering calls is off until asked for, and needs the account
+    try t.expect(!d.phone.dial_in and !p.dial_in);
+    try t.expectEqual(300, d.phone.dial_seconds);
+    try t.expect((try parse(a, on ++ "dial_in = on\ndial_seconds = 600\n")).phone.dial_in);
+    try t.expectError(error.BadPhone, parse(a, "[phone]\ndial_in = on\n"));
+    try t.expectError(error.BadPhone, parse(a, on ++ "dial_seconds = 1000\n"));
     // an account with no numbers or no address, a number with spaces, the
     // same number twice, an address that is not wss: refused
     for ([_][]const u8{

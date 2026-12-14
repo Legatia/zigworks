@@ -287,6 +287,90 @@ pub fn line(lang: Lang, l: Line) []const u8 {
     };
 }
 
+// ---- a call to harness (dial-in) ----
+
+/// The longest message a caller leaves, in bytes: what was heard past it
+/// is not kept.
+pub const max_message = 1500;
+/// A PIN is 6 to 8 digits.
+pub const pin_min = 6;
+pub const pin_max = 8;
+/// Wrong PINs in one call before it ends, and in a row over calls before
+/// the PIN is refused for `pin_lock_s`.
+pub const pin_tries = 3;
+pub const pin_fails = 5;
+pub const pin_lock_s = 3600;
+
+pub fn validPin(pin: []const u8) bool {
+    if (pin.len < pin_min or pin.len > pin_max) return false;
+    for (pin) |c| if (!std.ascii.isDigit(c)) return false;
+    return true;
+}
+
+pub const InLine = enum { hello, noted_first, noted, too_much, pin_ok, pin_wrong, pin_out, pin_locked, no_pin, there, bye, failed };
+
+/// The fixed lines of a call to harness. The first says an AI answers.
+pub fn inLine(lang: Lang, l: InLine) []const u8 {
+    return switch (lang) {
+        .en => switch (l) {
+            .hello => "Hello, this is an assistant, an AI. You can leave a message now, and I'll pass it on.",
+            .noted_first => "I have that. Say more if you like, or hang up when you're done.",
+            .noted => "Noted.",
+            .too_much => "That is as much as I can take in one message. I'll pass it on. Goodbye.",
+            .pin_ok => "Thank you. What can I do for you?",
+            .pin_wrong => "That is not it. Enter it again, then the hash key.",
+            .pin_out => "That is not it. Goodbye.",
+            .pin_locked => "The PIN is not taken for now. You can still leave a message.",
+            .no_pin => "No PIN is set here. You can leave a message.",
+            .there => "Are you still there?",
+            .bye => "Goodbye.",
+            .failed => "I couldn't do that just now.",
+        },
+        .pl => switch (l) {
+            .hello => "Dzień dobry, tu asystent, sztuczna inteligencja. Możesz teraz zostawić wiadomość, przekażę ją.",
+            .noted_first => "Mam to. Powiedz więcej, jeśli chcesz, albo rozłącz się, gdy skończysz.",
+            .noted => "Zapisane.",
+            .too_much => "Więcej w jednej wiadomości nie zmieszczę. Przekażę ją. Do usłyszenia.",
+            .pin_ok => "Dziękuję. W czym mogę pomóc?",
+            .pin_wrong => "To nie ten. Wpisz jeszcze raz i naciśnij krzyżyk.",
+            .pin_out => "To nie ten. Do usłyszenia.",
+            .pin_locked => "PIN nie jest teraz przyjmowany. Możesz zostawić wiadomość.",
+            .no_pin => "Nie ustawiono tu PIN-u. Możesz zostawić wiadomość.",
+            .there => "Jesteś tam jeszcze?",
+            .bye => "Do usłyszenia.",
+            .failed => "Nie udało mi się tego teraz zrobić.",
+        },
+    };
+}
+
+/// What is said once the PIN was right: how many questions wait for the
+/// owner's answer (a number tells nothing private), then the floor.
+pub fn afterPin(a: std.mem.Allocator, lang: Lang, open: usize) ![]const u8 {
+    return switch (lang) {
+        .en => switch (open) {
+            0 => a.dupe(u8, "Thank you. Nothing waits for your answer. What can I do for you?"),
+            1 => a.dupe(u8, "Thank you. One question waits for your answer in the chat. What can I do for you?"),
+            else => std.fmt.allocPrint(a, "Thank you. {d} questions wait for your answer in the chat. What can I do for you?", .{open}),
+        },
+        .pl => switch (open) {
+            0 => a.dupe(u8, "Dziękuję. Nic nie czeka na twoją odpowiedź. W czym mogę pomóc?"),
+            1 => a.dupe(u8, "Dziękuję. Jedno pytanie czeka na twoją odpowiedź na czacie. W czym mogę pomóc?"),
+            else => std.fmt.allocPrint(a, "Dziękuję. Pytań czekających na twoją odpowiedź na czacie: {d}. W czym mogę pomóc?", .{open}),
+        },
+    };
+}
+
+const bye_phrases = [_][]const u8{ "goodbye", "good bye", "bye", "that's all", "that is all", "thats all", "hang up", "do widzenia", "do usłyszenia", "to wszystko", "pa" };
+
+/// "Goodbye", "That's all, thanks": a short sentence that ends the call.
+pub fn saysGoodbye(a: std.mem.Allocator, said: []const u8) !bool {
+    const text = try plain(a, said);
+    var words: usize = 0;
+    var it = std.mem.tokenizeScalar(u8, text, ' ');
+    while (it.next()) |_| words += 1;
+    return words > 0 and words <= 5 and hasAny(text, &bye_phrases);
+}
+
 /// A number's last four digits, for the log and the chat.
 pub fn lastFour(number: []const u8) []const u8 {
     return number[number.len -| 4..];
@@ -377,6 +461,21 @@ test "a_post_takes_on_it_and_a_question_with_choices_its_labels_own_words" {
     try t.expect(try heard(a, q, "yes") == .unclear);
     try t.expect(try heard(a, q, "lock the car or leave it open") == .unclear);
     try t.expect(try heard(a, q, "unlock the car") == .unclear);
+}
+
+test "a_pin_is_six_to_eight_digits_and_a_short_goodbye_ends_a_call" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try t.expect(validPin("123456") and validPin("12345678"));
+    for ([_][]const u8{ "", "12345", "123456789", "12345a", "12 456" }) |bad| try t.expect(!validPin(bad));
+    for ([_][]const u8{ "Goodbye.", "Bye!", "That's all, thanks.", "OK, bye", "Do widzenia" }) |said| try t.expect(try saysGoodbye(a, said));
+    for ([_][]const u8{ "", "Tell Anna goodbye from me when she comes home tonight", "Is the bypass open?", "pay the bill" }) |said| try t.expect(!try saysGoodbye(a, said));
+    try t.expectEqualStrings("Thank you. 3 questions wait for your answer in the chat. What can I do for you?", try afterPin(a, .en, 3));
+    try t.expect(std.mem.indexOf(u8, try afterPin(a, .en, 0), "Nothing waits") != null);
+    try t.expect(std.mem.indexOf(u8, try afterPin(a, .pl, 1), "Jedno pytanie") != null);
+    try t.expect(std.mem.indexOf(u8, inLine(.en, .hello), "an AI") != null);
+    try t.expect(std.mem.indexOf(u8, inLine(.pl, .hello), "sztuczna inteligencja") != null);
 }
 
 test "keys_answer_too_and_nine_says_it_again" {

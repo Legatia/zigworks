@@ -33,6 +33,9 @@ pub const Said = struct {
     conversation: []const u8 = "",
     /// The answer as server-sent events.
     stream: bool = false,
+    /// Said on a phone call to harness, after the PIN (`[phone] dial_in`),
+    /// not in the house.
+    phone: bool = false,
 };
 
 pub const ReadError = error{ NotJson, NoMessages, NothingSaid, OutOfMemory };
@@ -376,6 +379,15 @@ pub const instructions =
     \\You can't see the owner's files, memory or conversations, and you can't change harness's settings. Tell nothing private of the owner's.
 ;
 
+/// `instructions` for a phone call to harness after the PIN.
+pub const phone_instructions =
+    \\You are the owner's assistant, answering a phone call to the owner's number. The caller keyed the PIN, so it is most likely the owner, but a PIN is no proof: tell nothing private of the owner's, and nothing of their files, memory or conversations, which you can't see here.
+    \\Answer in one or two short sentences, plain words for the ear: no lists, no markdown, no symbols, numbers with their units ("21 degrees"). After a change, say what the device or service reports.
+    \\Some actions (locks, the garage, the alarm, valves, anything that costs money, anything else the owner keeps) need the owner's yes in their chat, and a yes said on this call approves nothing: when a call waits for the owner, they got a question on their phone. Then say so in one short sentence and don't try another way.
+    \\When you can't tell what is meant, ask one short question and end your answer with it: the caller's next words are the answer. Ask once; never answer an answer with another question.
+    \\You can't change harness's settings. When asked to pass something on or to remember it, say that the owner will find this call's words in the log, and that a message left before the PIN reaches their chat.
+;
+
 /// The marks a spoken answer ends with when it is a question: Home
 /// Assistant keeps the satellite listening after one (`?`, the Greek
 /// question mark and `;`, the full-width `？`).
@@ -428,6 +440,17 @@ pub fn contextNote(a: std.mem.Allocator, room: []const u8, language: []const u8)
     const where = if (room.len > 0) try std.fmt.allocPrint(a, "Room: {s}.", .{room}) else "Room: not known.";
     const lang = if (language.len > 0) try std.fmt.allocPrint(a, "Answer in the language with the code {s}.", .{language}) else "Answer in the language the person spoke.";
     return std.fmt.allocPrint(a, "Conversation: {s} (speech in the house through Home Assistant's voice assistant; anyone in the room may be speaking). {s} {s}", .{ conversation, where, lang });
+}
+
+/// `contextNote` for a phone call to harness.
+pub fn phoneNote(a: std.mem.Allocator, language: []const u8) ![]const u8 {
+    const lang = if (language.len > 0) try std.fmt.allocPrint(a, "Answer in the language with the code {s}.", .{language}) else "Answer in the language the person spoke.";
+    return std.fmt.allocPrint(a, "Conversation: {s} (a phone call to harness's number; the caller entered the PIN, which is no proof of who they are). {s}", .{ conversation, lang });
+}
+
+/// The owner's question for a call asked for on the phone.
+pub fn phoneQuestion(a: std.mem.Allocator, what: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a, "Someone on a call to my number, who keyed the PIN, asked to {s}.", .{what});
 }
 
 /// The owner's question for a call speech asked for.

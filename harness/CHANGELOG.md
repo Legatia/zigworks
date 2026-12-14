@@ -13,6 +13,13 @@ under `harness-vVERSION`.
   as yours. Off until `[phone]` is set, and it calls no number but the one
   you name there. Experimental: tested against stand-ins only, no real
   call yet. [docs/phone.md](docs/phone.md).
+- **Calls to your Twilio number can be answered** (`[phone] dial_in =
+  on`). Anyone can leave a message: it reaches your chat as the phone
+  heard it, and no model reads it. A caller who keys your PIN talks to
+  the agent as a voice in the house does; anything guarded still becomes
+  a question in your chat, and a yes said on the call approves nothing.
+  Wrong PINs end the call, and five in a row stop the PIN for an hour.
+  Experimental: stand-ins only.
 
 ## 0.5.0 (2026-12-14)
 
