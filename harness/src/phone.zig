@@ -292,14 +292,35 @@ pub const Server = struct {
             s.note(.{ .event = "phone refused", .why = "busy" });
             return refuse(&req, .service_unavailable);
         }
-        defer _ = s.calls.fetchSub(1, .acq_rel);
+        var held = true;
+        defer s.release(&held);
         var head: std.ArrayList(u8) = .empty;
         ws.switching(&head, a, k) catch return;
         sock.sendAll(conn, head.items, 5000) catch return;
         // what came after the head is already the first frame's
         var in: std.ArrayList(u8) = .empty;
         in.appendSlice(a, sk.reader.buffer[sk.reader.seek..sk.reader.end]) catch return;
-        s.session(a, conn, &in, how);
+        s.session(a, conn, &in, how, &held);
+    }
+
+    /// Gives the call's place back, once.
+    fn release(s: *Server, held: *bool) void {
+        if (!held.*) return;
+        held.* = false;
+        _ = s.calls.fetchSub(1, .acq_rel);
+    }
+
+    /// The call is over: the brain is told and the place is free again.
+    /// Before the closing frames go out, so that whoever sees the call
+    /// closed can ring again at once.
+    fn over(s: *Server, call: *Call, live: bool, started: i128, held: *bool) void {
+        if (!held.*) return;
+        if (live) {
+            s.o.brain.ended(s.o.brain.ctx, call);
+            const secs: i64 = @intCast(@divFloor(sock.nowNs(s.io) - started, std.time.ns_per_s));
+            s.note(.{ .event = "phone call ended", .call = call.sid(), .seconds = secs });
+        }
+        s.release(held);
     }
 
     fn refuse(req: *std.http.Server.Request, status: std.http.Status) void {
@@ -316,16 +337,12 @@ pub const Server = struct {
     }
 
     /// The call, from the first frame to its end.
-    fn session(s: *Server, a: std.mem.Allocator, conn: sock.Handle, in: *std.ArrayList(u8), how: Signed) void {
+    fn session(s: *Server, a: std.mem.Allocator, conn: sock.Handle, in: *std.ArrayList(u8), how: Signed, held: *bool) void {
         const started = sock.nowNs(s.io);
         var call: Call = .{ .gpa = s.gpa, .io = s.io };
         defer call.deinit();
         var live = false;
-        defer if (live) {
-            s.o.brain.ended(s.o.brain.ctx, &call);
-            const secs: i64 = @intCast(@divFloor(sock.nowNs(s.io) - started, std.time.ns_per_s));
-            s.note(.{ .event = "phone call ended", .call = call.sid(), .seconds = secs });
-        };
+        defer s.over(&call, live, started, held);
         var message: std.ArrayList(u8) = .empty;
         var out: std.ArrayList(u8) = .empty;
         var chunk: [4096]u8 = undefined;
@@ -399,6 +416,7 @@ pub const Server = struct {
                     .pong => {},
                     .close => {
                         why = "hung up";
+                        s.over(&call, live, started, held);
                         var bye: std.ArrayList(u8) = .empty;
                         defer bye.deinit(a);
                         ws.putClose(&bye, a, 1000) catch {};
@@ -436,6 +454,7 @@ pub const Server = struct {
             }
         }
         // ours to end: Twilio's end message, then the WebSocket's close
+        s.over(&call, live, started, held);
         out.clearRetainingCapacity();
         if (live) {
             relay.end(&out, a, null) catch {};
@@ -755,6 +774,28 @@ test "a_call_without_the_key_is_ended_without_a_word" {
     }
     try t.expectEqual(0, f.echo.count("begun"));
     try t.expectEqual(0, f.echo.count("ended_n"));
+}
+
+test "the_place_is_free_again_by_the_time_a_refused_call_is_seen_closed" {
+    var f: Fix = undefined;
+    try f.init(.{ .listen = "127.0.0.1:0", .brain = undefined });
+    defer f.deinit();
+    var round: u32 = 0;
+    while (round < 40) : (round += 1) {
+        var bad = try f.dial(.{});
+        defer bad.close();
+        try t.expectEqual(101, bad.status);
+        try bad.send("{\"type\":\"setup\",\"sessionId\":\"VX1\",\"callSid\":\"CA1\",\"customParameters\":{\"key\":\"k2\"}}");
+        try t.expect((try bad.next(3000)) == .closed);
+        try t.expectEqual(0, f.s.calls.load(.acquire));
+        // at once, with no wait: the next call is let in
+        var d = try f.dial(.{});
+        try t.expectEqual(101, d.status);
+        d.close();
+        var waited: u32 = 0;
+        while (f.s.calls.load(.acquire) > 0 and waited < 3000) : (waited += 5) t.io.sleep(.fromMilliseconds(5), .awake) catch {};
+    }
+    try t.expectEqual(0, f.echo.count("begun"));
 }
 
 test "only_the_path_and_a_websocket_handshake_are_answered" {
