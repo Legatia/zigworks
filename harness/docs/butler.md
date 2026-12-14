@@ -345,6 +345,11 @@ escalate = 5m anna, 15m piotr      ; members ([Household](household.md)), each t
   isn't about the home (a server down) says `escalate = no` if your
   household shouldn't read it. Up to 5 steps, from 1 minute to 24 hours
   after the alert, each later than the one before.
+- **Your own phone.** A step may be `call` where a member's name would
+  be: `escalate = 3m call, 10m anna` rings your own phone after 3
+  minutes, reads the alert out, and takes your yes or no
+  ([Your phone](phone.md); it needs `[phone]` and a Twilio account, and
+  is off without them).
 - **What they get.** The alert's first line in their own chat with the bot,
   and [I'm on it]: never its buttons. Members approve nothing; their "I'm
   on it" answers it for everyone (no one else is told, nothing is made by

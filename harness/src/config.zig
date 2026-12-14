@@ -17,7 +17,7 @@ pub const Error = error{ BadConfig, OutOfMemory };
 
 /// What `parse` refuses besides a bad line: the `[provider NAME]`
 /// sections' problems, which `reason` says.
-pub const ParseError = Error || error{ BadProvider, BadHeader, ProviderNeedsApiAndUrl, UnknownProvider, BadVoice, BadVoiceAgent, BadDesk, SpeechOnlyModel, BadPrivateModel, PrivateForWithoutModel, BadProxy, BadClient, BadWorker, BadMedia, BadDocuments, BadWhatsApp, BadIMessage, IMessageNotMac };
+pub const ParseError = Error || error{ BadProvider, BadHeader, ProviderNeedsApiAndUrl, UnknownProvider, BadVoice, BadVoiceAgent, BadDesk, SpeechOnlyModel, BadPrivateModel, PrivateForWithoutModel, BadProxy, BadClient, BadWorker, BadMedia, BadDocuments, BadWhatsApp, BadIMessage, IMessageNotMac, BadPhone };
 
 pub const Config = struct {
     model: Model = .{},
@@ -41,6 +41,7 @@ pub const Config = struct {
     mail: Mail = .{},
     whatsapp: WhatsApp = .{},
     imessage: IMessage = .{},
+    phone: Phone = .{},
     desk: Desk = .{},
     proxy: Proxy = .{},
     /// The `[client NAME]` sections, in the order their names first
@@ -402,6 +403,33 @@ pub const Config = struct {
         token: []const u8 = "whatsapp",
         app_secret: []const u8 = "whatsapp-app-secret",
         verify_token: []const u8 = "whatsapp-verify",
+    };
+    /// The owner's phone, rung through Twilio when an urgent alert's
+    /// `escalate` comes to its `call` step (docs/phone.md). The auth token
+    /// is stored with `harness secret add`.
+    pub const Phone = struct {
+        /// The Twilio account's id (AC and 32 hex digits); "": no calls.
+        account: []const u8 = "",
+        /// The stored secret's name: the account's auth token.
+        token: []const u8 = "twilio",
+        /// The Twilio number calls come from, and the owner's own number
+        /// they go to: + and digits. No other number is ever called.
+        from: []const u8 = "",
+        owner: []const u8 = "",
+        /// The public address Twilio dials for a call's WebSocket:
+        /// wss://HOST/PATH, the owner's tunnel or reverse proxy in front
+        /// of `listen`.
+        url: []const u8 = "",
+        /// Where the call's WebSocket listens (`parseListen`'s rules).
+        listen: []const u8 = "127.0.0.1:8772",
+        /// The language spoken and heard, as Twilio takes it (en-US, pl-PL).
+        language: []const u8 = "en-US",
+        /// How long the phone rings, 10 to 60 s, and how long a call may
+        /// last, 30 to 600 s.
+        ring_seconds: u32 = 30,
+        max_seconds: u32 = 120,
+        /// Twilio's API.
+        api: []const u8 = "https://api.twilio.com",
     };
     /// iMessage, through this Mac's own Messages app (docs/imessage.md):
     /// its database is read, and Messages is told to send. macOS only.
@@ -1217,6 +1245,7 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
     if (dc.pdftotext.len > 0 and dc.pdftotext[0] == '-') return error.BadDocuments;
     if (!validWhatsApp(cfg.whatsapp)) return error.BadWhatsApp;
     if (!validIMessage(cfg.imessage)) return error.BadIMessage;
+    if (!validPhone(cfg.phone)) return error.BadPhone;
     // Messages and its database are on a Mac only
     if (cfg.imessage.on and builtin.os.tag != .macos) return error.IMessageNotMac;
     const dk = cfg.desk;
@@ -1292,6 +1321,48 @@ fn validWhatsApp(w: Config.WhatsApp) bool {
     if (!std.mem.startsWith(u8, w.api, "https://") and !std.mem.startsWith(u8, w.api, "http://")) return false;
     if (std.mem.indexOfAny(u8, w.api, " ?#@\r\n") != null) return false;
     return secretName(w.token) and secretName(w.app_secret) and secretName(w.verify_token);
+}
+
+/// A phone number as Twilio takes it: + and 8 to 15 digits, no spaces.
+pub fn e164(text: []const u8) bool {
+    if (text.len < 9 or text.len > 16 or text[0] != '+' or text[1] == '0') return false;
+    for (text[1..]) |ch| if (!std.ascii.isDigit(ch)) return false;
+    return true;
+}
+
+/// The path of a `wss://HOST/PATH` address; null when it isn't one.
+pub fn wssPath(url: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, url, "wss://") or url.len > 200) return null;
+    const rest = url["wss://".len..];
+    const slash = std.mem.indexOfScalar(u8, rest, '/') orelse return null;
+    if (slash == 0) return null;
+    for (rest[0..slash]) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '.' or ch == '-' or ch == ':')) return null;
+    const path = rest[slash..];
+    if (path.len < 2 or path.len > 64 or std.mem.indexOf(u8, path, "..") != null) return null;
+    for (path) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '/' or ch == '-' or ch == '_' or ch == '.')) return null;
+    return path;
+}
+
+/// `[phone]`: off (no account) with its other lines well formed, or on
+/// with the account's id, both numbers (two different ones) and the
+/// public address.
+fn validPhone(p: Config.Phone) bool {
+    if (p.account.len > 0) {
+        if (p.account.len != 34 or !std.mem.startsWith(u8, p.account, "AC")) return false;
+        for (p.account[2..]) |ch| if (!std.ascii.isHex(ch)) return false;
+        if (!e164(p.from) or !e164(p.owner) or std.mem.eql(u8, p.from, p.owner)) return false;
+        if (wssPath(p.url) == null) return false;
+    }
+    if (p.from.len > 0 and !e164(p.from)) return false;
+    if (p.owner.len > 0 and !e164(p.owner)) return false;
+    if (p.url.len > 0 and wssPath(p.url) == null) return false;
+    if (parseListen(p.listen) == null) return false;
+    if (p.language.len < 2 or p.language.len > 12) return false;
+    for (p.language) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '-')) return false;
+    if (p.ring_seconds < 10 or p.ring_seconds > 60 or p.max_seconds < 30 or p.max_seconds > 600) return false;
+    if (!std.mem.startsWith(u8, p.api, "https://") and !std.mem.startsWith(u8, p.api, "http://")) return false;
+    if (std.mem.indexOfAny(u8, p.api, " ?#@\r\n") != null) return false;
+    return secretName(p.token);
 }
 
 /// The most handles `[imessage] owner` and `members` each name.
@@ -1581,6 +1652,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.BadMedia => "[media] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 4096; max_height = 144 to 4320; seconds = 10 to 7200; max_items = 1 to 100; cookies_from_browser = brave, chrome, chromium, edge, firefox, opera, safari, vivaldi or whale; ytdlp, gallerydl, ffmpeg and cookies are paths (not starting with -)",
         error.BadWhatsApp => "[whatsapp] phone_number_id = the number's id in Meta's app (digits), or not set (off); owner = your own numbers, like +15550100001, comma-separated (at least one when it is on, at most 16); members = numbers household members write from (none of yours); listen = an IP address of this machine and a port, like 127.0.0.1:8771; path = like /whatsapp; version = like v27.0; api = http(s)://...; token, app_secret and verify_token = stored secrets' names (a-z, 0-9, - and _)",
         error.BadIMessage => "[imessage] on = yes or no; owner = your own handles, comma-separated: phone numbers in E.164 like +15550100001, or Apple ID addresses (at least one when it is on, at most 16); members = handles household members write from (none of yours); poll = 1 to 60 seconds, like 2s; db = the path of Messages' database",
+        error.BadPhone => "[phone] account = the Twilio account's id (AC and 32 hex digits), or not set (off); from = your Twilio number and owner = your own number, each like +15550100001 with no spaces (both, and not the same, when it is on); url = the public address Twilio dials, like wss://calls.example.com/phone; listen = an IP address of this machine and a port, like 127.0.0.1:8772; language = like en-US or pl-PL; ring_seconds = 10 to 60; max_seconds = 30 to 600; api = http(s)://...; token = a stored secret's name (a-z, 0-9, - and _)",
         error.IMessageNotMac => "[imessage] on works only on macOS: harness reads this Mac's Messages app. Set on = no here",
         error.BadDesk => "[desk] avatar = a folder name in avatars/ (a-z, 0-9, -); speak = off, browser, openai, gemini, or a [provider NAME] with api = openai or gemini; speak_model and speak_voice are that provider's (unset: its default)",
         else => null,
@@ -2217,6 +2289,16 @@ pub const defaults_ini =
     \\; path = /whatsapp
     \\; version = v27.0                     ; the Graph API's
     \\
+    \\[phone]                             ; your phone rung for an urgent alert nobody answers, through Twilio (docs/phone.md)
+    \\; account = AC...                     ; the Twilio account's id (AC and 32 hex digits); not set: off. Its auth token: harness secret add twilio
+    \\; from = +15550100002                 ; your Twilio number
+    \\; owner = +15550100001                ; your own number: no other is ever called
+    \\; url = wss://calls.example.com/phone ; the public address Twilio dials: your tunnel or reverse proxy, in front of listen
+    \\; listen = 127.0.0.1:8772            ; where a call's WebSocket listens (default: this machine only, port 8772)
+    \\; language = en-US                    ; spoken and heard (pl-PL)
+    \\; ring_seconds = 30                   ; how long it rings
+    \\; max_seconds = 120                   ; a call's longest
+    \\
     \\[imessage]                          ; iMessage through this Mac's Messages app, macOS only (docs/imessage.md)
     \\; on = yes                           ; needs an Apple ID of harness's own signed in to Messages, Full Disk Access and Automation
     \\; owner = +15550100001, owner@example.com ; your own handles: no other is answered
@@ -2391,8 +2473,9 @@ test "config_defaults_when_empty" {
     // no omnigate address until the owner sets one: a default could hand the key to whatever listens there
     try t.expectEqualStrings("", c.model.url);
     try t.expectEqualStrings("", (try parse(arena.allocator(), "[model]\nurl =\n")).model.url);
-    // (the one 127.0.0.1 is WhatsApp's webhook's own default, where it listens)
-    try t.expectEqual(1, std.mem.count(u8, defaults_ini, "127.0.0.1"));
+    // (the two 127.0.0.1 are where WhatsApp's webhook and a phone call's socket listen by default)
+    try t.expectEqual(2, std.mem.count(u8, defaults_ini, "127.0.0.1"));
+    try t.expect(std.mem.indexOf(u8, defaults_ini, "; listen = 127.0.0.1:8772 ") != null);
     try t.expect(std.mem.indexOf(u8, defaults_ini, "; listen = 127.0.0.1:8771 ") != null);
     try t.expectError(error.BadConfig, parse(arena.allocator(), "[model]\nmodel =\n"));
     try t.expectError(error.BadConfig, parse(arena.allocator(), "[search]\nurl =\n"));
@@ -3337,6 +3420,53 @@ test "voice_agent_settings_read_and_checked" {
     }
     const why = (try @import("core.zig").parseProblem(a, "config.ini", "[voice_agent]\nlisten = 0.0.0.0:8765\n", parse)).?;
     try t.expect(std.mem.indexOf(u8, why, "an IP address of this machine and a port") != null);
+}
+
+/// 32 hex digits, for a made-up Twilio account id in the tests.
+const hex32 = "0123456789abcdef" ++ "0123456789abcdef";
+
+test "phone_settings_read_and_checked" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // off until an account is named
+    const d = try parse(a, "");
+    try t.expectEqualStrings("", d.phone.account);
+    try t.expectEqualStrings("twilio", d.phone.token);
+    try t.expectEqualStrings("127.0.0.1:8772", d.phone.listen);
+    try t.expectEqual(30, d.phone.ring_seconds);
+    try t.expectEqual(120, d.phone.max_seconds);
+    try t.expectEqualDeep(d.phone, (try parse(a, defaults_ini)).phone);
+    const on = "[phone]\naccount = AC" ++ hex32 ++ "\nfrom = +15550100002\nowner = +15550100001\nurl = wss://calls.example.com/phone\n";
+    const p = (try parse(a, on)).phone;
+    try t.expectEqualStrings("+15550100001", p.owner);
+    try t.expectEqualStrings("/phone", wssPath(p.url).?);
+    try t.expectEqualStrings("pl-PL", (try parse(a, on ++ "language = pl-PL\n")).phone.language);
+    // an account with no numbers or no address, a number with spaces, the
+    // same number twice, an address that is not wss: refused
+    for ([_][]const u8{
+        "[phone]\naccount = AC" ++ hex32 ++ "\n",
+        "[phone]\naccount = AC" ++ hex32 ++ "\nfrom = +15550100002\nowner = +15550100001\n",
+        "[phone]\naccount = AC" ++ hex32 ++ "\nfrom = +15550100001\nowner = +15550100001\nurl = wss://calls.example.com/phone\n",
+        "[phone]\naccount = AC123\n",
+        "[phone]\nowner = +1 555 0100 001\n",
+        "[phone]\nowner = 15550100001\n",
+        "[phone]\nurl = https://calls.example.com/phone\n",
+        "[phone]\nurl = wss://calls.example.com\n",
+        "[phone]\nurl = wss://calls.example.com/phone?x=1\n",
+        "[phone]\nlisten = 0.0.0.0:8772\n",
+        "[phone]\nring_seconds = 5\n",
+        "[phone]\nmax_seconds = 900\n",
+        "[phone]\ntoken = Bad Name\n",
+        "[phone]\nlanguage = en US\n",
+    }) |text| {
+        if (parse(a, text)) |_| {
+            std.debug.print("read: {s}\n", .{text});
+            return error.TestUnexpectedResult;
+        } else |_| {}
+    }
+    const why = (try @import("core.zig").parseProblem(a, "config.ini", "[phone]\nowner = 15550100001\n", parse)).?;
+    try t.expect(std.mem.indexOf(u8, why, "your own number") != null);
 }
 
 test "butler_away_and_travel_read" {

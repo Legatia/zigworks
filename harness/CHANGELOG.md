@@ -4,6 +4,16 @@ What each release of Gweyn Harness changed, newest first. The packages
 are on the [releases page](https://github.com/Legatia/zigworks/releases)
 under `harness-vVERSION`.
 
+## 0.5.1 (not released yet)
+
+- **Your phone can ring for an urgent alert nobody answered.** A step of
+  `escalate` may be `call`: `escalate = 3m call, 10m anna` rings your own
+  number through Twilio after 3 minutes, says an AI is calling, reads the
+  alert out and takes a plain yes or no (or a key) as your answer, logged
+  as yours. Off until `[phone]` is set, and it calls no number but the one
+  you name there. Experimental: tested against stand-ins only, no real
+  call yet. [docs/phone.md](docs/phone.md).
+
 ## 0.5.0 (2026-12-14)
 
 A large release: 0.4.1 was the desk app and Telegram with one gate and

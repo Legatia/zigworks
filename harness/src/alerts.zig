@@ -12,15 +12,23 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
 /// A step of escalation: `member` is told when nobody acknowledged the
-/// alert `after_s` seconds after its first message.
+/// alert `after_s` seconds after its first message. The member `call` is
+/// no member: the owner's own phone rings (`[phone]`).
 pub const Step = struct { after_s: u32, member: []const u8 };
+
+/// The step that rings the owner's phone, as `escalate` writes it.
+pub const call_word = "call";
+
+pub fn isCall(member: []const u8) bool {
+    return std.mem.eql(u8, member, call_word);
+}
 
 /// Steps of one escalation, at most.
 pub const max_steps = 5;
 
 pub const ParseError = error{ BadEscalate, OutOfMemory };
 
-const shape = "escalate = DURATION MEMBER, DURATION MEMBER (like 5m anna, 15m piotr), or no";
+const shape = "escalate = DURATION MEMBER, DURATION MEMBER (like 5m anna, 15m piotr; call for MEMBER rings your own phone), or no";
 
 /// `5m anna, 15m piotr` → its steps; `no` or `off` → none. A line that
 /// doesn't read says why in `why`.
@@ -36,7 +44,7 @@ pub fn parseEscalate(a: Allocator, text_in: []const u8, why: *[]const u8) ParseE
         if (words.next() != null) return bad(why, shape);
         const secs = duration(d) orelse return bad(why, "each step is a duration like 5m or 1h, then a member's name");
         if (secs < 60 or secs > 86400) return bad(why, "a step comes from 1 minute to 24 hours after the alert");
-        if (!household.validName(name)) return bad(why, "a step names a member: a member's name as /members lists it (a-z, 0-9, - and _)");
+        if (!isCall(name) and !household.validName(name)) return bad(why, "a step names a member: a member's name as /members lists it (a-z, 0-9, - and _)");
         for (out.items) |o| if (std.mem.eql(u8, o.member, name)) {
             why.* = try std.fmt.allocPrint(a, "{s} comes twice: a member is told once", .{name});
             return error.BadEscalate;
@@ -78,7 +86,7 @@ pub fn minutesText(a: Allocator, secs: u32) ![]const u8 {
 /// "anna after 5 min, then piotr after 15 min", as readings say steps.
 pub fn stepsText(a: Allocator, steps: []const Step) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
-    for (steps, 0..) |s, i| try out.print(a, "{s}{s} after {s}", .{ if (i > 0) ", then " else "", s.member, try minutesText(a, s.after_s) });
+    for (steps, 0..) |s, i| try out.print(a, "{s}{s} after {s}", .{ if (i > 0) ", then " else "", if (isCall(s.member)) "a call to your phone" else s.member, try minutesText(a, s.after_s) });
     return out.items;
 }
 
@@ -407,6 +415,15 @@ pub const Store = struct {
         try s.save();
     }
 
+    /// Alert `id`'s step `index` was the owner's phone: made, whether it rang or not.
+    pub fn callMade(s: *Store, id: u64, index: u32) !void {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        const x = s.find(id) orelse return;
+        x.next = @max(x.next, index + 1);
+        try s.save();
+    }
+
     /// Alert `id`'s fallback was made at `at`.
     pub fn fallbackMade(s: *Store, id: u64, at: i64) !void {
         s.mutex.lockUncancelable(s.io);
@@ -575,4 +592,19 @@ test "the_store_keeps_alerts_across_a_load" {
     try t.expectEqual(p, s2.byMessage(42, 101).?);
     try t.expect(s2.byMessage(42, 102) == null);
     try t.expect(s2.byMessage(43, 100) == null);
+}
+
+test "call_in_escalate_is_the_owners_phone_and_reads_so" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var why: []const u8 = "";
+    const steps = try parseEscalate(a, "3m call, 10m anna", &why);
+    try std.testing.expectEqual(2, steps.len);
+    try std.testing.expect(isCall(steps[0].member) and !isCall(steps[1].member));
+    try std.testing.expectEqual(180, steps[0].after_s);
+    try std.testing.expectEqualStrings("a call to your phone after 3 min, then anna after 10 min", try stepsText(a, steps));
+    // once, like a member
+    try std.testing.expectError(error.BadEscalate, parseEscalate(a, "3m call, 10m call", &why));
+    try std.testing.expectEqualStrings("call comes twice: a member is told once", why);
 }

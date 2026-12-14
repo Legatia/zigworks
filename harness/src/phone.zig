@@ -35,6 +35,10 @@ pub const Brain = struct {
     key: *const fn (ctx: *anyopaque, call: *Call, digit: u8) void,
     /// The call is over, however it ended. `call` is gone after this returns.
     ended: *const fn (ctx: *anyopaque, call: *Call) void,
+    /// Nothing has been heard for `ms` since the last words were spoken
+    /// (by the estimate) or the person last said something: told about
+    /// once a second while it lasts. Null: silence is left alone.
+    quiet: ?*const fn (ctx: *anyopaque, call: *Call, ms: u32) void = null,
 };
 
 pub const Options = struct {
@@ -56,6 +60,9 @@ pub const Options = struct {
     max_ms: u32 = 10 * 60 * 1000,
     /// Calls at once; one more is refused with 503.
     max_calls: u32 = 1,
+    /// How long the TwiML's own greeting is taken to last: the brain's
+    /// first words are counted as spoken after it.
+    greeting_ms: u32 = 0,
     /// How long one spoken character is taken to last, when the call is to
     /// end after the last words: Twilio's `end` is not known to wait for them.
     ms_per_char: u32 = 75,
@@ -82,6 +89,8 @@ pub const Call = struct {
     queue: std.ArrayList(Out) = .empty,
     /// The brain's own, for telling its calls apart.
     tag: u64 = 0,
+    /// Whole utterances and keys heard so far (the call's thread only).
+    heard_n: u32 = 0,
 
     pub fn sid(c: *const Call) []const u8 {
         return c.sid_buf[0..c.sid_len];
@@ -323,6 +332,9 @@ pub const Server = struct {
         // when the last words queued will have been spoken, by the estimate
         var spoken_by: i128 = started;
         var hangup_at: ?i128 = null;
+        // when the person was last heard, and the brain last told of silence
+        var heard_at: i128 = started;
+        var quiet_told: i128 = started;
         var why: []const u8 = "closed";
         loop: while (true) {
             const now = sock.nowNs(s.io);
@@ -362,6 +374,13 @@ pub const Server = struct {
                 spoken_by = base + @as(i128, o.text.len) * s.o.ms_per_char * std.time.ns_per_ms;
                 if (o.hangup) hangup_at = spoken_by + 800 * std.time.ns_per_ms;
             }
+            if (live and hangup_at == null) if (s.o.brain.quiet) |quiet| {
+                const since = @max(spoken_by, heard_at);
+                if (now > since and now - quiet_told >= std.time.ns_per_s) {
+                    quiet_told = now;
+                    quiet(s.o.brain.ctx, &call, @intCast(@min(@divFloor(now - since, std.time.ns_per_ms), std.math.maxInt(u32))));
+                }
+            };
             const n = (sock.recvWithin(conn, &chunk, 50) catch break) orelse continue;
             if (n == 0) break;
             in.appendSlice(a, chunk[0..n]) catch break;
@@ -393,14 +412,20 @@ pub const Server = struct {
                         }
                         message.appendSlice(a, f.payload) catch break :loop;
                         if (f.fin) {
+                            const was_live = live;
+                            const heard_before = call.heard_n;
                             const keep = s.take(a, &call, &live, message.items, how);
                             message.clearRetainingCapacity();
+                            heard_at = sock.nowNs(s.io);
+                            // Twilio is saying the greeting from now
+                            if (live and !was_live) spoken_by = heard_at + @as(i128, s.o.greeting_ms) * std.time.ns_per_ms;
                             if (!keep) {
                                 why = "not ours";
                                 break :loop;
                             }
-                            // an interruption drops what was being said
-                            if (hangup_at == null) spoken_by = @min(spoken_by, sock.nowNs(s.io) + 60 * std.time.ns_per_s);
+                            // the person spoke or pressed a key: what was being said is
+                            // over or was cut off, so the next words start now
+                            if (hangup_at == null and call.heard_n != heard_before) spoken_by = @min(spoken_by, heard_at);
                         }
                     },
                     _ => {},
@@ -437,8 +462,14 @@ pub const Server = struct {
                 live.* = true;
                 s.note(.{ .event = "phone call", .call = call.sid(), .direction = setup.direction, .signature = @tagName(how) });
             },
-            .prompt => |p| if (live.* and p.last and p.said.len > 0) s.o.brain.heard(s.o.brain.ctx, call, p.said),
-            .dtmf => |d| if (live.*) s.o.brain.key(s.o.brain.ctx, call, d),
+            .prompt => |p| if (live.* and p.last and p.said.len > 0) {
+                call.heard_n +%= 1;
+                s.o.brain.heard(s.o.brain.ctx, call, p.said);
+            },
+            .dtmf => |d| if (live.*) {
+                call.heard_n +%= 1;
+                s.o.brain.key(s.o.brain.ctx, call, d);
+            },
             .interrupt => {},
             .failed => |d| s.note(.{ .event = "phone told", .description = d[0..@min(d.len, 300)] }),
             .other => {},
@@ -552,6 +583,17 @@ const Echo = struct {
     heard_len: usize = 0,
     keys: [8]u8 = undefined,
     keys_len: usize = 0,
+    nudges: u32 = 0,
+
+    /// Silence of 300 ms: asked once, then the call ends.
+    fn quietly(ctx: *anyopaque, call: *Call, ms: u32) void {
+        const e: *Echo = @ptrCast(@alignCast(ctx));
+        if (ms < 300) return;
+        e.mutex.lockUncancelable(t.io);
+        defer e.mutex.unlock(t.io);
+        e.nudges += 1;
+        if (e.nudges == 1) call.say("Are you there?") else call.finish("Goodbye.");
+    }
 
     fn brain(e: *Echo) Brain {
         return .{ .ctx = e, .begin = begin, .heard = heard, .key = key, .ended = ended };
@@ -767,6 +809,30 @@ test "a_second_call_at_once_is_refused_and_a_hang_up_ends_the_first" {
     var third = try f.dial(.{});
     defer third.close();
     try t.expectEqual(101, third.status);
+}
+
+test "silence_is_told_to_the_brain_after_the_greeting_and_the_words_had_their_time" {
+    var echo: Echo = .{};
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    var b = echo.brain();
+    b.quiet = Echo.quietly;
+    // the greeting Twilio speaks takes 1.5 s here: nothing is silence before it is over
+    const s = try Server.start(t.allocator, t.io, .{ .listen = "127.0.0.1:0", .brain = b, .ms_per_char = 2, .greeting_ms = 1500 });
+    defer s.stop();
+    var d = try Dial.open(t.io, arena.allocator(), "127.0.0.1", s.port, .{});
+    defer d.close();
+    const t0 = sock.nowNs(t.io);
+    try d.send(setup_k1);
+    for (0..3) |_| _ = try d.next(3000);
+    try expectText(try d.next(6000), "{\"type\":\"text\",\"token\":\"Are you there?\",\"last\":true}");
+    try t.expect(sock.nowNs(t.io) - t0 >= 1800 * std.time.ns_per_ms);
+    // the person speaks: the silence starts over
+    try d.send("{\"type\":\"prompt\",\"voicePrompt\":\"hm\",\"lang\":\"en-US\",\"last\":true}");
+    try expectText(try d.next(3000), "{\"type\":\"text\",\"token\":\"hm\",\"last\":true}");
+    try expectText(try d.next(6000), "{\"type\":\"text\",\"token\":\"Goodbye.\",\"last\":true}");
+    try expectText(try d.next(5000), "{\"type\":\"end\"}");
+    try t.expectEqual(2, echo.count("nudges"));
 }
 
 test "a_stop_ends_a_call_with_the_end_message" {

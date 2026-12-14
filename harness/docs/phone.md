@@ -1,0 +1,138 @@
+# Your phone
+
+harness can ring your own phone when an urgent alert has had no answer.
+The call goes through [Twilio](https://www.twilio.com/): harness asks
+Twilio to place it, Twilio does the hearing and the speaking
+(ConversationRelay), and what crosses to harness is text.
+
+**State: experimental.** It is tested against a stand-in of Twilio's API
+and a stand-in for the call's WebSocket only. It has not placed a real
+call yet, so expect the first real setup to turn something up, and
+please report it.
+
+It is off until you set it up, and even then nothing rings unless an
+urgent trigger or workflow has a `call` step in its `escalate` line.
+
+## What a call is
+
+```
+03:12  Butler, in your chat:  Water leak: Sink leak, Kitchen.   [Close the water main] [Ignore]
+03:15  Your phone rings.
+       "Hello, this is your assistant, an AI. I'm calling because
+        something urgent has had no answer."
+       "Water leak: Sink leak, Kitchen. Say yes, or press 1, for: Close
+        the water main. Say no, or press 2, for: Ignore."
+       You: "Yes."
+       "All right, I'm going ahead. Goodbye."
+03:15  Butler, in your chat:  Water main closed (it reports closed).
+```
+
+- **Who is called.** The one number `[phone] owner` names. No other
+  number is ever called: not a member's, not one a message, a page or
+  the model names.
+- **The first sentence** always says an AI is on the line. It is fixed
+  in the program.
+- **One alert, one call.** A call is about the alert that placed it and
+  nothing else. It takes no other request.
+- **What counts as an answer.** A short, plain yes or no, or a key: 1
+  for yes, 2 for no, 9 to hear it again. A question, a long sentence, or
+  a sentence with both a yes and a no in it is asked again, up to three
+  times; then the call ends and the alert stays open in your chat. A
+  call is a poor place to guess an approval.
+- **What an answer does.** Exactly what a tap on the question's button
+  does, and it is logged as yours, with `via: phone`. For a post with no
+  question ("The smoke alarm in the hall went off.") you say you're on
+  it, or press 1, and it stops being passed on. An approval's yes is
+  "allow once": "always" can't be said on a call.
+- **What is not read out.** An alert marked private is not read on the
+  phone: the call says it waits in your chat, and ends. A question that
+  wants an answer in your own words is read out and left in your chat.
+- **Silence.** After about nine seconds of nothing the call asks whether
+  you are there; after nine more it ends. Nobody picking up, or a call
+  that brought no answer, is said in your chat. The escalation's later
+  steps still come.
+- **Why your yes on this call is taken.** harness placed the call
+  itself, to your own number, and the call carries a key made for that
+  one call. A call that doesn't carry it is ended without a word. Calls
+  *to* harness are not answered at all for now: a caller's number is no
+  proof of who is calling.
+
+No audio is kept by harness, and no transcript of what you say: the log
+has that a call was placed, whether it was answered, and the answer
+taken. The alert's text is sent to Twilio so that it can be spoken; see
+Twilio's own terms for what it keeps.
+
+## What it needs
+
+These are yours to do; harness does none of them.
+
+1. **A Twilio account** with a voice number, and ConversationRelay
+   allowed on it (Twilio asks you to accept its terms for AI features in
+   the Console first). Calls cost what Twilio charges for them.
+2. **The account's auth token**, stored on this machine:
+
+   ```
+   harness secret add twilio
+   ```
+
+3. **A public `wss://` address** that reaches harness. Twilio dials only
+   `wss://`, and harness listens plainly on this machine
+   (`127.0.0.1:8772`), so your own tunnel or reverse proxy stands in
+   front and gives it its TLS, as for WhatsApp.
+
+## Settings
+
+```ini
+[phone]
+account = ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx   ; the Twilio account's id; not set: off
+from = +15550100002                             ; your Twilio number
+owner = +15550100001                            ; your own number
+url = wss://calls.example.com/phone             ; the public address Twilio dials
+; listen = 127.0.0.1:8772                       ; where a call's WebSocket listens
+; language = en-US                              ; spoken and heard (pl-PL for Polish)
+; ring_seconds = 30                             ; how long it rings
+; max_seconds = 120                             ; a call's longest
+; token = twilio                                ; the stored secret's name
+```
+
+Then name the call as a step of an escalation
+([Emergencies](butler.md#emergencies)), for everything urgent or for one
+trigger or workflow:
+
+```ini
+[butler]
+escalate = 3m call, 10m anna       ; your phone after 3 minutes, then Anna after 10
+```
+
+`/setup escalate 3m call, 10m anna` does the same from the chat. `call`
+may come once in a line, anywhere in it. In an `escalate` line `call` is
+always your phone, so a household member named `call` can't be a step.
+
+A setup file (`harness setup export`) leaves the account's id and both
+numbers out, as it does your WhatsApp numbers.
+
+`/status` has a line for it: "Phone: an urgent alert's call step rings
+the number ending 0001; calls are served on 127.0.0.1:8772." or why it
+doesn't run. Calls are served by `harness run` only.
+
+## What can go wrong
+
+- **Twilio refuses the call** (a number not verified on a trial account,
+  no balance, a wrong token): your chat gets "I couldn't ring your phone
+  about it:" with Twilio's own sentence and code.
+- **The address doesn't reach harness**: the phone rings, you pick up,
+  and Twilio has nothing to connect to. Your chat gets "I rang your
+  phone about it, and nobody picked up." after the ringing time. The log
+  has no "phone call" line for it.
+- **Your voicemail picks up.** harness can't tell it from you: the alert
+  is read to your voicemail, nothing is heard back, and the call ends
+  after the two silences. Your chat says the call brought no answer. An
+  alert you would not want on your voicemail should be marked private or
+  have no call step.
+- **Twilio's signature.** Twilio signs the request that opens the
+  WebSocket. harness checks it and logs what it found (`signature` in
+  the "phone call" line), but doesn't refuse on it yet: which address
+  Twilio signs for a WebSocket is not on its pages, and this has met no
+  real call. The key in the call is what keeps strangers out.
+- **One call at a time.** A second alert that comes to its call step
+  while a call is going says so in your chat and is not rung.

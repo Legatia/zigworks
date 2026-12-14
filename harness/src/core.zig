@@ -75,6 +75,10 @@ const household = @import("household.zig");
 const people_mod = @import("people.zig");
 const speech = @import("speech.zig");
 const voiceagent = @import("voiceagent.zig");
+const phone_mod = @import("phone.zig");
+const http = @import("http.zig");
+const twilio = @import("twilio.zig");
+const ring_mod = @import("ring.zig");
 const aloud = @import("aloud.zig");
 const markdown = @import("markdown.zig");
 const here_mod = @import("here.zig");
@@ -1145,6 +1149,18 @@ pub const Core = struct {
     voice_warn_buf: [300]u8,
     /// The address and token it runs with (SHA-256), for /reload.
     voice_key: [32]u8,
+    /// The owner's phone (`[phone]`): where a call's WebSocket is served,
+    /// while `harness run` has the account's token; what it runs with
+    /// (SHA-256, for /reload) and the strings it borrows.
+    phone: ?*phone_mod.Server = null,
+    phone_key: [32]u8 = @splat(0),
+    phone_arena: ?std.heap.ArenaAllocator = null,
+    /// What /status says of it when it doesn't run ("": nothing to say).
+    phone_note_buf: [240]u8 = undefined,
+    phone_note_len: usize = 0,
+    /// The one call placed and not over yet (under `phone_mutex`).
+    phone_mutex: Io.Mutex = .init,
+    phone_ring: ?PhoneCall.Ring = null,
     /// The MCP proxy for other agents (mcpserve.zig), while `harness run`
     /// serves at least one client.
     proxy: ?*mcpserve.Server,
@@ -1637,7 +1653,14 @@ pub const Core = struct {
         c.voice_note_len = 0;
         @memset(&c.voice_warn_buf, 0);
         c.voice_key = @splat(0);
+        c.phone = null;
+        c.phone_key = @splat(0);
+        c.phone_arena = null;
+        c.phone_note_len = 0;
+        c.phone_mutex = .init;
+        c.phone_ring = null;
         c.proxy = null;
+
         c.acp_hub = null;
         c.proxy_active = .init(0);
         c.proxy_key = @splat(0);
@@ -1881,6 +1904,8 @@ pub const Core = struct {
         c.chat_running = .empty;
         // no speech from now on; its requests going end (their runs stopped)
         c.stopVoiceAgent();
+        // a phone call going is told to end
+        c.stopPhone();
         // no call of another agent's from now on; those waiting are withdrawn
         c.stopProxy();
         // no call of an app from now on; those going end (their runs stopped)
@@ -2302,6 +2327,7 @@ pub const Core = struct {
         const said = try c.restartMcp();
         // the voice agent's address or token changed: it starts again
         if (std.mem.eql(u8, c.role, "run")) c.startVoiceAgent();
+        if (std.mem.eql(u8, c.role, "run")) c.startPhone();
         const note = c.settingsNote();
         // what mcp.ini kept out or no longer reads, as start says it
         const mcp_note = mcpWarnNote(c.settings_arena.allocator(), c.mcp_warn);
@@ -3959,6 +3985,96 @@ pub const Core = struct {
         if (c.voice_agent) |s| return std.fmt.allocPrint(a, "\nVoice agent: Home Assistant's requests on {s}.", .{s.address()});
         if (c.voice_note_len == 0) return "";
         return std.fmt.allocPrint(a, "\nVoice agent: {s}.", .{c.voice_note_buf[0..c.voice_note_len]});
+    }
+
+    // ---- the owner's phone (phone.zig, twilio.zig, ring.zig) ----
+
+    /// Starts, keeps or stops the listener of a call's WebSocket as
+    /// `[phone]` and the stored token say now; `harness run` only.
+    fn startPhone(c: *Core) void {
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const p = c.cfg.phone;
+        if (p.account.len == 0) {
+            c.stopPhone();
+            return c.setPhoneNote("");
+        }
+        const store = c.store orelse return;
+        const token = (store.get(c.io, a, p.token) catch null) orelse {
+            c.stopPhone();
+            return c.setPhoneNote(std.fmt.allocPrint(a, "no calls: the Twilio auth token is not stored (harness secret add {s})", .{p.token}) catch "no calls: the Twilio auth token is not stored");
+        };
+        if (c.phone != null and std.mem.eql(u8, &c.phone_key, &phoneKey(p, token))) return;
+        _ = c.startPhoneWith(token, p.listen) catch |e| {
+            const why: []const u8 = switch (e) {
+                error.AddressInUse => "its address is in use by another program",
+                else => @errorName(e),
+            };
+            c.setPhoneNote(std.fmt.allocPrint(a, "no calls: the listener didn't start on {s} ({s})", .{ p.listen, why }) catch "no calls: the listener didn't start");
+            c.log.write(.chat, false, .{ .event = "phone not started", .address = p.listen, .why = @errorName(e) }) catch {};
+        };
+    }
+
+    /// The listener on `listen`, with the account's `token`; its port.
+    pub fn startPhoneWith(c: *Core, token: []const u8, listen: []const u8) !u16 {
+        c.stopPhone();
+        const p = c.cfg.phone;
+        c.masks.add(p.token, token) catch {};
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        errdefer arena.deinit();
+        const a = arena.allocator();
+        const lang = ring_mod.Lang.of(p.language);
+        const s = try phone_mod.Server.start(c.gpa, c.io, .{
+            .listen = try a.dupe(u8, listen),
+            .path = try a.dupe(u8, config.wssPath(p.url) orelse "/phone"),
+            .brain = PhoneCall.brain(c),
+            .log = &c.log,
+            .auth_token = try a.dupe(u8, token),
+            .url = try a.dupe(u8, p.url),
+            .max_ms = p.max_seconds * 1000,
+            .greeting_ms = @intCast(ring_mod.greeting(lang).len * 75),
+        });
+        c.phone = s;
+        c.phone_arena = arena;
+        c.phone_key = phoneKey(p, token);
+        c.setPhoneNote("");
+        return s.port;
+    }
+
+    fn stopPhone(c: *Core) void {
+        const s = c.phone orelse return;
+        c.phone = null;
+        c.phone_key = @splat(0);
+        s.stop();
+        if (c.phone_arena) |*ar| ar.deinit();
+        c.phone_arena = null;
+    }
+
+    fn phoneKey(p: config.Config.Phone, token: []const u8) [32]u8 {
+        var h = std.crypto.hash.sha2.Sha256.init(.{});
+        for ([_][]const u8{ p.listen, p.url, p.language, token }) |part| {
+            h.update(part);
+            h.update("\x00");
+        }
+        var n: [4]u8 = undefined;
+        std.mem.writeInt(u32, &n, p.max_seconds, .little);
+        h.update(&n);
+        return h.finalResult();
+    }
+
+    fn setPhoneNote(c: *Core, text: []const u8) void {
+        const n = @min(text.len, c.phone_note_buf.len);
+        @memcpy(c.phone_note_buf[0..n], text[0..n]);
+        c.phone_note_len = n;
+    }
+
+    /// /status's line: whether your phone can be rung, or why not (nothing
+    /// when `[phone]` isn't set up).
+    fn phoneStatus(c: *Core, a: std.mem.Allocator) ![]const u8 {
+        if (c.phone) |s| return std.fmt.allocPrint(a, "\nPhone: an urgent alert's call step rings the number ending {s}; calls are served on {s}.", .{ ring_mod.lastFour(c.cfg.phone.owner), s.address() });
+        if (c.phone_note_len == 0) return "";
+        return std.fmt.allocPrint(a, "\nPhone: {s}.", .{c.phone_note_buf[0..c.phone_note_len]});
     }
 
     // ---- the MCP proxy for other agents (mcpserve.zig) ----
@@ -7001,6 +7117,7 @@ pub const Core = struct {
         c.startMcp();
         // Home Assistant's conversation agent: with `harness run` only
         if (std.mem.eql(u8, c.role, "run")) c.startVoiceAgent();
+        if (std.mem.eql(u8, c.role, "run")) c.startPhone();
         // other agents' proxy over the servers just started
         c.startProxy();
     }
@@ -16689,7 +16806,7 @@ pub const Core = struct {
     /// "Anna after 5 minutes, then Piotr after 15 minutes".
     fn escalateWords(a: std.mem.Allocator, steps: []const alerts_mod.Step) ![]const u8 {
         var o: std.ArrayList(u8) = .empty;
-        for (steps, 0..) |st, i| try o.print(a, "{s}{s} after {s}", .{ if (i > 0) ", then " else "", try butler.capital(a, st.member), try spanWords(a, @intCast(st.after_s)) });
+        for (steps, 0..) |st, i| try o.print(a, "{s}{s} after {s}", .{ if (i > 0) ", then " else "", if (alerts_mod.isCall(st.member)) "a call to your phone" else try butler.capital(a, st.member), try spanWords(a, @intCast(st.after_s)) });
         return o.items;
     }
 
@@ -16725,6 +16842,11 @@ pub const Core = struct {
             c.members.mutex.lockUncancelable(c.io);
             defer c.members.mutex.unlock(c.io);
             for (steps) |st| {
+                // `call` is your own phone, no member
+                if (alerts_mod.isCall(st.member)) {
+                    if (c.cfg.phone.account.len == 0) return "A call step rings your phone through Twilio: set [phone] in config.ini first (docs/phone.md).";
+                    continue;
+                }
                 const mb = c.members.find(st.member) orelse return std.fmt.allocPrint(a, "No member called {s}: /member add {s} first (/members lists them).", .{ st.member, st.member });
                 if (mb.user == 0) try waiting.print(a, " {s} hasn't joined yet: they are told once they have.", .{try butler.capital(a, st.member)});
             }
@@ -17450,7 +17572,7 @@ pub const Core = struct {
             var snap_note = std.mem.trimEnd(u8, try c.snaps.note(a), "\n");
             snap_note = try std.mem.replaceOwned(u8, a, snap_note, "\n", "; ");
             const mcp_text = try c.mcpStatus(a);
-            return std.fmt.allocPrint(a, "Chat: {s}. Background runs: {d}. Queued: {d}.\nPrivate: {s}. Dry run: {s}.\nBrowser: {s}. Logins: {d}.\nProviders: {s}.{s}{s}{s}{s}{s}{s}{s}", .{
+            return std.fmt.allocPrint(a, "Chat: {s}. Background runs: {d}. Queued: {d}.\nPrivate: {s}. Dry run: {s}.\nBrowser: {s}. Logins: {d}.\nProviders: {s}.{s}{s}{s}{s}{s}{s}{s}{s}", .{
                 if (c.busy.load(.acquire)) "working" else "idle",
                 c.bg_active.load(.acquire),
                 c.queue.items.len,
@@ -17464,6 +17586,7 @@ pub const Core = struct {
                 if (snap_note.len > 0) "\nSnapshots: " else "",
                 snap_note,
                 try c.voiceStatus(a),
+                try c.phoneStatus(a),
                 try c.proxyStatus(a),
                 try c.personaStatus(a),
             });
@@ -36749,6 +36872,275 @@ test {
 /// an urgent trigger's run or workflow's instance; a tap on it or a reply
 /// acknowledges it; else the household is told in turn, the speakers say
 /// it again, and a routine's question may make its safe call itself.
+/// The call to the owner's own phone that an urgent alert's `call` step
+/// places (`[phone]`, through Twilio): the alert read out, and a plain yes
+/// or no (or a key) taken as the owner's answer. One call at a time, to
+/// the one number config.ini names; a call that did not start from here
+/// (its key is not the one made for it) is ended without a word.
+const PhoneCall = struct {
+    pub const Ring = struct {
+        /// In the call's TwiML, and back in its first message.
+        key: [32]u8,
+        alert: u64,
+        placed: i64,
+        /// Answered: its WebSocket is open.
+        live: bool = false,
+        /// Nothing more to tell the owner in the chat when it ends.
+        done: bool = false,
+        tries: u8 = 0,
+        nudged: bool = false,
+    };
+
+    /// How long after the last ring a call that never came is given up.
+    const slack_s = 20;
+    /// Silence before "are you there", and then before the call ends.
+    const quiet_ms = 9000;
+
+    fn brain(c: *Core) phone_mod.Brain {
+        return .{ .ctx = c, .begin = begin, .heard = heardWords, .key = heardKey, .ended = ended, .quiet = quiet };
+    }
+
+    /// Alert `x`'s step `index` is the phone: rung, or said why not.
+    fn step(c: *Core, a: std.mem.Allocator, x: alerts_mod.Alert, index: u32) void {
+        const why = place(c, a, x);
+        c.alerts.callMade(x.id, index) catch |e| c.log.write(.alert, false, .{ .event = "not written", .alert = x.id, .why = @errorName(e) }) catch {};
+        c.log.write(.alert, x.private, .{ .event = "rang", .alert = x.id, .step = index + 1, .to = ring_mod.lastFour(c.cfg.phone.owner), .placed = why == null, .why = why }) catch {};
+        if (why) |w| c.sayIn(x.conv, std.fmt.allocPrint(a, "I couldn't ring your phone about it: {s}.", .{w}) catch return);
+    }
+
+    /// Asks Twilio for the call; null when it took it, else why not.
+    fn place(c: *Core, a: std.mem.Allocator, x: alerts_mod.Alert) ?[]const u8 {
+        const p = c.cfg.phone;
+        if (p.account.len == 0) return "[phone] is not set up in config.ini (docs/phone.md)";
+        if (c.phone == null) return if (c.phone_note_len > 0) c.phone_note_buf[0..c.phone_note_len] else "harness is not serving calls (they are served by harness run)";
+        const token = c.secretValue(a, p.token) orelse return "the Twilio auth token is not stored";
+        const target = http.Target.parse(p.api) catch return "[phone] api is not an address";
+        // the tests ask their stand-in only, whatever their settings say
+        if (builtin.is_test and !std.mem.startsWith(u8, p.api, "http://127.0.0.1:")) return "a test's call must go to the stand-in Twilio";
+        var raw: [16]u8 = undefined;
+        c.io.random(&raw);
+        const key = std.fmt.bytesToHex(raw, .lower);
+        {
+            c.phone_mutex.lockUncancelable(c.io);
+            defer c.phone_mutex.unlock(c.io);
+            if (c.phone_ring != null) return "I am on a call to you about something else";
+            c.phone_ring = .{ .key = key, .alert = x.id, .placed = c.now() };
+        }
+        var words: std.ArrayList(u8) = .empty;
+        const lang = ring_mod.Lang.of(p.language);
+        twilio.twiml(&words, a, .{ .url = p.url, .key = &key, .greeting = ring_mod.greeting(lang), .language = p.language }) catch return forget(c, "out of memory");
+        var client = http.Client.init(c.gpa, c.io, target);
+        defer client.deinit();
+        const got = twilio.place(&client, a, .{ .account = p.account, .token = token, .to = p.owner, .from = p.from, .twiml = words.items, .ring_s = p.ring_seconds, .limit_s = p.max_seconds, .limits = .{ .idle_ms = 10_000, .total_ms = 15_000 } }) catch |e|
+            return forget(c, std.fmt.allocPrint(a, "Twilio could not be reached ({s})", .{@errorName(e)}) catch "Twilio could not be reached");
+        switch (got) {
+            .ok => |ok| {
+                c.log.write(.alert, false, .{ .event = "call placed", .alert = x.id, .call = ok.sid, .status = ok.status }) catch {};
+                return null;
+            },
+            .refused => |no| return forget(c, std.fmt.allocPrint(a, "Twilio refused the call ({d}, its code {d}): {s}", .{ no.status, no.code, util.cut(std.mem.trimEnd(u8, no.message, " ."), 160) }) catch "Twilio refused the call"),
+        }
+    }
+
+    fn forget(c: *Core, why: []const u8) []const u8 {
+        c.phone_mutex.lockUncancelable(c.io);
+        defer c.phone_mutex.unlock(c.io);
+        c.phone_ring = null;
+        return why;
+    }
+
+    /// A call that rang out with nobody picking up: said, and forgotten.
+    fn due(c: *Core, a: std.mem.Allocator, now_s: i64) void {
+        const r = blk: {
+            c.phone_mutex.lockUncancelable(c.io);
+            defer c.phone_mutex.unlock(c.io);
+            const r = c.phone_ring orelse return;
+            if (r.live or now_s - r.placed < c.cfg.phone.ring_seconds + slack_s) return;
+            c.phone_ring = null;
+            break :blk r;
+        };
+        const x = c.alerts.get(a, r.alert) orelse return;
+        c.log.write(.alert, false, .{ .event = "call not answered", .alert = r.alert }) catch {};
+        if (x.ended.len == 0) c.sayIn(x.conv, "I rang your phone about it, and nobody picked up.");
+    }
+
+    /// What a call about alert `x` asks: null when there is nothing left
+    /// to ask (answered or closed meanwhile).
+    /// `body`: its question's whole text, when it is one.
+    fn askOf(c: *Core, a: std.mem.Allocator, x: alerts_mod.Alert, body: ?*[]const u8) ?ring_mod.Ask {
+        if (x.ended.len > 0) return null;
+        if (x.item == 0) return .on_it;
+        var list: std.ArrayList(inbox_mod.Choice) = .empty;
+        {
+            c.inbox.mutex.lockUncancelable(c.io);
+            defer c.inbox.mutex.unlock(c.io);
+            const it = c.inbox.find(x.item) orelse return null;
+            if (it.status != .open) return null;
+            if (body) |b| b.* = a.dupe(u8, it.body) catch "";
+            for (it.choices) |ch| list.append(a, .{ .key = a.dupe(u8, ch.key) catch return null, .label = a.dupe(u8, ch.label) catch return null }) catch return null;
+        }
+        return ring_mod.askOf(a, list.items) catch null;
+    }
+
+    const Scene = struct { x: alerts_mod.Alert, ask: ring_mod.Ask, lang: ring_mod.Lang, words: []const u8 };
+
+    /// The alert of the live call, what it asks and its opening words;
+    /// null when there is nothing left to ask.
+    fn scene(c: *Core, a: std.mem.Allocator, alert: u64) ?Scene {
+        const x = c.alerts.get(a, alert) orelse return null;
+        var body: []const u8 = "";
+        const ask = askOf(c, a, x, &body) orelse return null;
+        const lang = ring_mod.Lang.of(c.cfg.phone.language);
+        const text = speech.forTheEar(a, if (body.len > 0) body else x.text) catch return null;
+        return .{ .x = x, .ask = ask, .lang = lang, .words = ring_mod.opening(a, lang, text, x.private, ask) catch return null };
+    }
+
+    fn begin(ctx: *anyopaque, call: *phone_mod.Call, setup: @import("relay.zig").Setup) bool {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        const key = setup.parameter("key") orelse return false;
+        const alert = blk: {
+            c.phone_mutex.lockUncancelable(c.io);
+            defer c.phone_mutex.unlock(c.io);
+            const r = &(c.phone_ring orelse return false);
+            if (r.live or key.len != r.key.len) return false;
+            if (!std.crypto.timing_safe.eql([32]u8, key[0..32].*, r.key)) return false;
+            r.live = true;
+            break :blk r.alert;
+        };
+        call.tag = alert;
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        c.log.write(.alert, false, .{ .event = "call answered", .alert = alert, .call = call.sid() }) catch {};
+        const sc = scene(c, a, alert) orelse {
+            _ = mark(c, .done);
+            call.finish(ring_mod.line(ring_mod.Lang.of(c.cfg.phone.language), .answered_meanwhile));
+            return true;
+        };
+        if (ring_mod.opensAndEnds(sc.x.private, sc.ask)) {
+            _ = mark(c, .done);
+            call.finish(sc.words);
+        } else call.say(sc.words);
+        return true;
+    }
+
+    const Mark = enum { done, tried, nudged, spoke };
+
+    /// Notes `m` on the live call; the tries so far.
+    fn mark(c: *Core, m: Mark) u8 {
+        c.phone_mutex.lockUncancelable(c.io);
+        defer c.phone_mutex.unlock(c.io);
+        const r = &(c.phone_ring orelse return 0);
+        switch (m) {
+            .done => r.done = true,
+            .tried => r.tries += 1,
+            .nudged => r.nudged = true,
+            .spoke => r.nudged = false,
+        }
+        return r.tries;
+    }
+
+    /// The live call's alert; null when the call has had its answer.
+    fn open(c: *Core) ?Ring {
+        c.phone_mutex.lockUncancelable(c.io);
+        defer c.phone_mutex.unlock(c.io);
+        const r = c.phone_ring orelse return null;
+        return if (r.live and !r.done) r else null;
+    }
+
+    fn heardWords(ctx: *anyopaque, call: *phone_mod.Call, said: []const u8) void {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        took(c, call, said, null);
+    }
+
+    fn heardKey(ctx: *anyopaque, call: *phone_mod.Call, digit: u8) void {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        took(c, call, "", digit);
+    }
+
+    /// The owner said `said` or pressed `digit`.
+    fn took(c: *Core, call: *phone_mod.Call, said: []const u8, digit: ?u8) void {
+        const r = open(c) orelse return;
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        _ = mark(c, .spoke);
+        const lang = ring_mod.Lang.of(c.cfg.phone.language);
+        const sc = scene(c, a, r.alert) orelse {
+            _ = mark(c, .done);
+            return call.finish(ring_mod.line(lang, .answered_meanwhile));
+        };
+        const h: ring_mod.Heard = if (digit) |d| ring_mod.pressed(sc.ask, d) else ring_mod.heard(a, sc.ask, said) catch .unclear;
+        switch (h) {
+            .again => call.say(std.fmt.allocPrint(a, "{s} {s}", .{ ring_mod.line(lang, .again_lead), sc.words }) catch return),
+            .unclear => {
+                if (mark(c, .tried) >= 3) return call.finish(ring_mod.line(lang, .gave_up));
+                call.say(std.fmt.allocPrint(a, "{s} {s}", .{ ring_mod.line(lang, .unclear_lead), ring_mod.how(a, lang, sc.ask) catch return }) catch return);
+            },
+            .not_now => {
+                _ = mark(c, .done);
+                c.log.write(.alert, false, .{ .event = "call answered no", .alert = r.alert }) catch {};
+                call.finish(ring_mod.line(lang, .not_now));
+            },
+            .pick => |key| {
+                _ = mark(c, .done);
+                if (sc.x.item == 0) {
+                    Emergency.ack(c, r.alert, "owner", "phone");
+                    return call.finish(ring_mod.line(lang, .on_it_noted));
+                }
+                const got = c.answerItem(sc.x.item, key, null, .phone);
+                c.log.write(.alert, false, .{ .event = "call answer", .alert = r.alert, .item = sc.x.item, .key = key, .took = @tagName(got) }) catch {};
+                call.finish(ring_mod.line(lang, switch (got) {
+                    .taken => switch (sc.ask) {
+                        .yes_no => |yn| if (std.mem.eql(u8, key, yn.yes)) .yes_done else .no_done,
+                        else => .chosen,
+                    },
+                    .closed, .unknown => .closed_already,
+                    else => .failed,
+                }));
+            },
+        }
+    }
+
+    /// Nothing heard for `ms`: asked once whether anyone is there, then
+    /// the call ends and the alert stays open.
+    fn quiet(ctx: *anyopaque, call: *phone_mod.Call, ms: u32) void {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        if (ms < quiet_ms) return;
+        const r = open(c) orelse return;
+        const lang = ring_mod.Lang.of(c.cfg.phone.language);
+        if (r.nudged) return call.finish(ring_mod.line(lang, .left_open));
+        _ = mark(c, .nudged);
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const sc = scene(c, a, r.alert) orelse {
+            _ = mark(c, .done);
+            return call.finish(ring_mod.line(lang, .answered_meanwhile));
+        };
+        call.say(std.fmt.allocPrint(a, "{s} {s}", .{ ring_mod.line(lang, .there), ring_mod.how(a, lang, sc.ask) catch return }) catch return);
+    }
+
+    /// The call is over: one that brought no answer is said in the chat.
+    fn ended(ctx: *anyopaque, call: *phone_mod.Call) void {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        _ = call;
+        const r = blk: {
+            c.phone_mutex.lockUncancelable(c.io);
+            defer c.phone_mutex.unlock(c.io);
+            const r = c.phone_ring orelse return;
+            c.phone_ring = null;
+            break :blk r;
+        };
+        c.log.write(.alert, false, .{ .event = "call over", .alert = r.alert, .answered = r.done }) catch {};
+        if (r.done) return;
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const x = c.alerts.get(arena.allocator(), r.alert) orelse return;
+        if (x.ended.len == 0) c.sayIn(x.conv, "I rang your phone about it and got no answer I could take. It is still open.");
+    }
+};
+
 const Emergency = struct {
     const on_it = "I'm on it";
 
@@ -37017,6 +37409,7 @@ const Emergency = struct {
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();
+        PhoneCall.due(c, a, now_s);
         const list = c.alerts.due(a, now_s) catch return;
         for (list) |d| switch (d) {
             .step => |st| step(c, a, st.id, st.index),
@@ -37089,6 +37482,11 @@ const Emergency = struct {
         // on it meanwhile, or made already
         if (x.ended.len > 0 or index < x.next or index >= x.steps.len) return;
         const member = x.steps[index].member;
+        if (alerts_mod.isCall(member)) {
+            PhoneCall.step(c, a, x, index);
+            if (x.speak) |sp| startSpeak(c, id, index + 1, sp);
+            return;
+        }
         const got = tell(c, a, x, member);
         const told: ?alerts_mod.Told = switch (got) {
             .told => |tw| tw,
@@ -51697,4 +52095,231 @@ test "the_agent_is_told_how_to_write_reminded_with_each_message_and_its_replies_
     try t.expect(std.mem.indexOf(u8, off, "Your reply: the result first") == null);
     try t.expectEqual(2, f.core.shapes.now().replies);
     try t.expect(std.mem.indexOf(u8, try f.core.command(a, "/record"), "Its replies") == null);
+}
+
+// ---- the owner's phone ----
+
+/// 32 hex digits, for a made-up Twilio account id.
+const hex32 = "0123456789abcdef" ++ "0123456789abcdef";
+const phone_cfg = "[phone]\naccount = AC" ++ hex32 ++ "\nfrom = +15550100002\nowner = +15550100001\nurl = wss://calls.example.com/phone\n";
+
+/// `[phone]` at the stand-in Twilio, its token given, calls served on a
+/// free port (returned).
+fn withPhone(f: *Fix) !u16 {
+    // in the file, so that a later reload keeps it
+    const a = f.e.arena.allocator();
+    const line = "url = wss://calls.example.com/phone\n";
+    const text = fileText(f, f.core.paths.config);
+    try t.expectEqual(1, std.mem.count(u8, text, line));
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.mem.replaceOwned(u8, a, text, line, try std.fmt.allocPrint(a, "{s}api = {s}\n", .{ line, try f.e.url() })) });
+    try t.expectEqualStrings("Settings reloaded.", try reloadIdle(f));
+    try expectHas(f.core.cfg.phone.api, "http://127.0.0.1:");
+    f.core.secrets.named = &.{.{ .name = "twilio", .value = "twilio-token-for-tests" }};
+    return f.core.startPhoneWith("twilio-token-for-tests", "127.0.0.1:0");
+}
+
+/// What the stand-in Twilio was asked so far, a call a line.
+fn ringsAsked(f: *Fix) []const u8 {
+    return f.e.tmp.dir.readFileAlloc(t.io, "twilio/calls.jsonl", f.e.arena.allocator(), .unlimited) catch "";
+}
+
+/// The key in the TwiML of the last call asked for.
+fn ringKey(f: *Fix) ![]const u8 {
+    const text = std.mem.trimEnd(u8, ringsAsked(f), "\n");
+    const line = text[if (std.mem.lastIndexOfScalar(u8, text, '\n')) |i| i + 1 else 0..];
+    const mark = "name%3D%22key%22%20value%3D%22";
+    const i = std.mem.indexOf(u8, line, mark) orelse return error.NoKey;
+    return line[i + mark.len ..][0..32];
+}
+
+/// Twilio's side of an answered call: the socket open and the setup sent.
+fn answerRing(f: *Fix, port: u16, key: []const u8) !phone_mod.Dial {
+    const a = f.e.arena.allocator();
+    var d = try phone_mod.Dial.open(t.io, a, "127.0.0.1", port, .{});
+    errdefer d.close();
+    try t.expectEqual(101, d.status);
+    try d.send(try std.fmt.allocPrint(a, "{{\"type\":\"setup\",\"sessionId\":\"VX1\",\"callSid\":\"CAfake1\",\"from\":\"+15550100002\",\"to\":\"+15550100001\",\"direction\":\"outbound-api\",\"customParameters\":{{\"key\":\"{s}\"}}}}", .{key}));
+    return d;
+}
+
+/// What the call says next, its sentences joined; "(end)" when it ends.
+fn ringSays(f: *Fix, d: *phone_mod.Dial) ![]const u8 {
+    const a = f.e.arena.allocator();
+    var out: std.ArrayList(u8) = .empty;
+    while (true) {
+        switch (try d.next(8000)) {
+            .text => |x| {
+                const v = jv.parse(a, x);
+                if (std.mem.eql(u8, jv.str(jv.get(v, "type")) orelse "", "end")) return "(end)";
+                try out.appendSlice(a, jv.str(jv.get(v, "token")) orelse "");
+                if (jv.boolean(jv.get(v, "last")) orelse false) return out.items;
+            },
+            .closed => return "(closed)",
+            .nothing => return error.NothingSaid,
+        }
+    }
+}
+
+fn ringOver(f: *Fix) !void {
+    var waited: u32 = 0;
+    while (true) : (waited += 5) {
+        f.core.phone_mutex.lockUncancelable(t.io);
+        const going = f.core.phone_ring != null;
+        f.core.phone_mutex.unlock(t.io);
+        if (!going) return;
+        if (waited > 5000) return error.Timeout;
+        t.io.sleep(.fromMilliseconds(5), .awake) catch {};
+    }
+}
+
+test "a_call_step_rings_the_owner_and_on_it_said_on_the_phone_acknowledges" {
+    var f: Fix = undefined;
+    try f.init("[butler]\nescalate = 5m call, 10m anna\n" ++ phone_cfg, "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try joinMember(&f, "anna", 77);
+    const port = try withPhone(&f);
+    try expectHas(try f.core.command(a, "/status"), "\nPhone: an urgent alert's call step rings the number ending 0001; calls are served on 127.0.0.1:");
+    const t0 = try leakAlert(&f, "urgent = yes\n");
+    try leakReads(&f, "wet");
+    try f.rec.waitFor("BUTTONS [leak] Water under the kitchen sink. [e");
+    const b = f.rec.buttonsWith("[leak] Water under the kitchen sink.") orelse return error.NoButton;
+    // no call before its time
+    tickAt(&f, t0 + 299);
+    try t.expectEqualStrings("", ringsAsked(&f));
+    // 5 minutes: Twilio is asked once, for the owner's number, with the greeting that says an AI calls
+    tickAt(&f, t0 + 300);
+    tickAt(&f, t0 + 305);
+    const asked = ringsAsked(&f);
+    try t.expectEqual(1, std.mem.count(u8, asked, "\n"));
+    try expectHas(asked, "\"target\":\"/2010-04-01/Accounts/AC" ++ hex32 ++ "/Calls.json\"");
+    try expectHas(asked, "\"body\":\"To=%2B15550100001&From=%2B15550100002&Twiml=");
+    try expectHas(asked, "wss%3A%2F%2Fcalls.example.com%2Fphone");
+    try expectHas(asked, "this%20is%20your%20assistant%2C%20an%20AI.");
+    try expectHas(asked, "&Timeout=30&TimeLimit=120\"");
+    // the token is the request's password, and nowhere in the log
+    try t.expect(std.mem.indexOf(u8, try logText(&f), "twilio-token-for-tests") == null);
+    // a call that is not the one placed (another key) is ended without a word
+    var stranger = try answerRing(&f, port, "0123456789abcdef0123456789abcdef");
+    try t.expectEqualStrings("(closed)", try ringSays(&f, &stranger));
+    stranger.close();
+    // the call is answered: the alert, and how to answer
+    var d = try answerRing(&f, port, try ringKey(&f));
+    defer d.close();
+    try t.expectEqualStrings("Water under the kitchen sink. Say you're on it, or press 1, and I'll stop passing it on.", try ringSays(&f, &d));
+    try d.send("{\"type\":\"prompt\",\"voicePrompt\":\"What do you mean?\",\"lang\":\"en-US\",\"last\":true}");
+    try t.expectEqualStrings("Sorry, I didn't catch that. Say you're on it, or press 1, and I'll stop passing it on.", try ringSays(&f, &d));
+    try d.send("{\"type\":\"prompt\",\"voicePrompt\":\"Say that again.\",\"lang\":\"en-US\",\"last\":true}");
+    try t.expectEqualStrings("Again: Water under the kitchen sink. Say you're on it, or press 1, and I'll stop passing it on.", try ringSays(&f, &d));
+    try d.send("{\"type\":\"prompt\",\"voicePrompt\":\"I'm on it.\",\"lang\":\"en-US\",\"last\":true}");
+    try t.expectEqualStrings("Thank you. I've noted that you're on it. Goodbye.", try ringSays(&f, &d));
+    try t.expectEqualStrings("(end)", try ringSays(&f, &d));
+    try ringOver(&f);
+    // as a tap of I'm on it would: the post says so, and nobody else is told
+    try f.rec.waitFor(try std.fmt.allocPrint(a, "EDIT {d}: [leak] Water under the kitchen sink.\nYou're on it, ", .{b.msg}));
+    tickAt(&f, t0 + 900);
+    try t.expectEqual(0, f.rec.countIn("anna", "Nobody has answered"));
+    try t.expectEqual(0, f.rec.count("I rang your phone"));
+    try t.expectEqual(0, f.rec.count("I couldn't ring"));
+    const lt = try logText(&f);
+    try expectHas(lt, "\"event\":\"rang\",\"alert\":1,\"step\":1,\"to\":\"0001\",\"placed\":true");
+    try expectHas(lt, "\"event\":\"call placed\",\"alert\":1,\"call\":\"CAfake1\",\"status\":\"queued\"");
+    try expectHas(lt, "\"event\":\"acknowledged\",\"alert\":1,\"by\":\"owner\",\"via\":\"phone\"");
+    try expectHas(lt, "\"event\":\"phone refused\"");
+    try t.expect(std.mem.indexOf(u8, lt, "+15550100001") == null);
+}
+
+test "a_question_is_answered_by_a_key_on_the_call_as_the_owners_own_yes" {
+    var f: Fix = undefined;
+    try f.init("[butler]\nquiet = 22:00-07:00\nescalate = 3m call\n" ++ phone_cfg, "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const port = try withPhone(&f);
+    const t0 = try leakAtNight(&f, false);
+    const q = f.rec.buttonsWith("Water leak: Sink leak, Kitchen.") orelse return error.NoQuestion;
+    workflowsAt(&f, t0 + 180);
+    tickAt(&f, t0 + 181);
+    try t.expectEqual(1, std.mem.count(u8, ringsAsked(&f), "\n"));
+    var d = try answerRing(&f, port, try ringKey(&f));
+    defer d.close();
+    const said = try ringSays(&f, &d);
+    try expectHas(said, "Water leak: Sink leak, Kitchen.");
+    try expectHas(said, " Say yes, or press 1, for: Close the water main. Say no, or press 2, for: ");
+    // a 3 is no answer; a 1 is the yes
+    try d.send("{\"type\":\"dtmf\",\"digit\":\"3\"}");
+    try expectHas(try ringSays(&f, &d), "Sorry, I didn't catch that. Say yes, or press 1, for: Close the water main.");
+    try expectHas(try homeCall(&f, "home_state", "{\"device\":\"water_main\"}"), "open");
+    try d.send("{\"type\":\"dtmf\",\"digit\":\"1\"}");
+    try t.expectEqualStrings("All right, I'm going ahead. Goodbye.", try ringSays(&f, &d));
+    try t.expectEqualStrings("(end)", try ringSays(&f, &d));
+    try ringOver(&f);
+    workflowsAt(&f, t0 + 200);
+    try expectHas(try homeCall(&f, "home_state", "{\"device\":\"water_main\"}"), "closed");
+    try f.rec.waitFor(try std.fmt.allocPrint(a, "EDIT {d}: Water leak: Sink leak, Kitchen.\nClose the water main, ", .{q.msg}));
+    const lt = try logText(&f);
+    try expectHas(lt, "\"event\":\"call answer\",\"alert\":1,\"item\":1,\"key\":\"approve\",\"took\":\"taken\"");
+    try expectHas(lt, "\"via\":\"phone\"");
+    try t.expect(std.mem.indexOf(u8, lt, "made by harness: no one answered") == null);
+    try t.expectEqual(0, f.rec.count("I rang your phone"));
+}
+
+test "a_call_twilio_refuses_or_nobody_picks_up_is_said_in_the_chat" {
+    var f: Fix = undefined;
+    try f.init("[butler]\nescalate = 5m call, 10m anna\n" ++ phone_cfg, "", "");
+    defer f.deinit();
+    try joinMember(&f, "anna", 77);
+    _ = try withPhone(&f);
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "twilio/fail.json", .data = "{\"status\":400,\"code\":21219,\"message\":\"The number +15550100001 is unverified.\",\"count\":1}" });
+    const t0 = try leakAlert(&f, "urgent = yes\n");
+    try leakReads(&f, "wet");
+    try f.rec.waitFor("BUTTONS [leak] Water under the kitchen sink. [e");
+    tickAt(&f, t0 + 300);
+    try f.rec.waitIn("main", "I couldn't ring your phone about it: Twilio refused the call (400, its code 21219): The number +15550100001 is unverified.");
+    // the next step still comes
+    tickAt(&f, t0 + 600);
+    try f.rec.waitIn("anna", "Nobody has answered this yet: Water under the kitchen sink.");
+    // a second leak: the call is placed, and nobody picks up
+    const ab = f.rec.buttonsWith("Nobody has answered this yet") orelse return error.NoButton;
+    f.core.handleCallbackIn(77, 77, 0, ab.msg, ab.get("onit").?);
+    try leakReads(&f, "dry");
+    tickAt(&f, t0 + 1000);
+    try leakReads(&f, "wet");
+    try f.rec.waitFor("BUTTONS [leak] Water under the kitchen sink. [e2-");
+    tickAt(&f, t0 + 1000 + 300);
+    try t.expectEqual(1, std.mem.count(u8, ringsAsked(&f), "\n"));
+    tickAt(&f, t0 + 1000 + 300 + 49);
+    try t.expectEqual(0, f.rec.count("nobody picked up"));
+    tickAt(&f, t0 + 1000 + 300 + 50);
+    try f.rec.waitIn("main", "I rang your phone about it, and nobody picked up.");
+    const lt = try logText(&f);
+    try expectHas(lt, "\"event\":\"rang\",\"alert\":1,\"step\":1,\"to\":\"0001\",\"placed\":false");
+    try expectHas(lt, "\"event\":\"call not answered\",\"alert\":2");
+}
+
+test "without_phone_settings_a_call_step_says_so_and_the_rest_goes_on" {
+    var f: Fix = undefined;
+    try f.init("[butler]\nescalate = 5m call, 10m anna\n", "", "");
+    defer f.deinit();
+    try joinMember(&f, "anna", 77);
+    const t0 = try leakAlert(&f, "urgent = yes\n");
+    try leakReads(&f, "wet");
+    try f.rec.waitFor("BUTTONS [leak] Water under the kitchen sink. [e");
+    tickAt(&f, t0 + 300);
+    try f.rec.waitIn("main", "I couldn't ring your phone about it: [phone] is not set up in config.ini (docs/phone.md).");
+    tickAt(&f, t0 + 600);
+    try f.rec.waitIn("anna", "Nobody has answered this yet: Water under the kitchen sink.");
+    try t.expectEqualStrings("", try f.core.phoneStatus(f.e.arena.allocator()));
+    // /setup escalate takes a call step only once [phone] is set
+    try t.expectEqualStrings("A call step rings your phone through Twilio: set [phone] in config.ini first (docs/phone.md).", try f.core.command(f.e.arena.allocator(), "/setup escalate 3m call, 10m anna"));
+}
+
+test "setup_escalate_takes_a_call_step_once_the_phone_is_set" {
+    var f: Fix = undefined;
+    try f.init(phone_cfg, "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try joinMember(&f, "anna", 77);
+    try t.expectEqualStrings("", try f.core.command(a, "/setup escalate 3m call, 10m anna"));
+    try f.rec.waitFor("config.ini gets, under [butler]:\n\nescalate = 3m call, 10m anna");
+    try f.rec.waitFor("An urgent alert you don't answer goes to a call to your phone after 3 minutes, then Anna after 10 minutes.");
 }
