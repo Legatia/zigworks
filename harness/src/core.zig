@@ -29015,7 +29015,8 @@ fn addDefinition(f: *Fix, name: []const u8, text: []const u8) !void {
     const a = f.e.arena.allocator();
     const path = try std.fs.path.join(a, &.{ f.core.paths.agents, try std.fmt.allocPrint(a, "{s}.md", .{name}) });
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = text, .flags = .{ .permissions = util.private_file } });
-    const said = try f.core.reload();
+    // after a turn the worker may still be finishing (see reloadIdle)
+    const said = try reloadIdle(f);
     if (!std.mem.eql(u8, said, "Settings reloaded.")) std.debug.print("reload: {s}\n", .{said});
     try t.expectEqualStrings("Settings reloaded.", said);
 }
