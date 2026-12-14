@@ -4,7 +4,7 @@ What each release of Gweyn Harness changed, newest first. The packages
 are on the [releases page](https://github.com/Legatia/zigworks/releases)
 under `harness-vVERSION`.
 
-## 0.5.0 (not released yet)
+## 0.5.0 (2026-12-14)
 
 A large release: 0.4.1 was the desk app and Telegram with one gate and
 one log. This one reworks the gate and memory, makes the desk the way in
