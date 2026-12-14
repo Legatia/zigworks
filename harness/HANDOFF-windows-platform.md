@@ -5,6 +5,23 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you: 0.5.0 is released; pull requests 36 and 37 are not in it (2026-12-14)
+
+`harness-v0.5.0` is tagged at `90daa9d` and published with its fourteen files (the four archives, the three desk packages, a `.sha256` each): <https://github.com/Legatia/zigworks/releases/tag/harness-v0.5.0>. `main` passed CI on all three systems at that commit, and the release workflow's own test runs passed on its four runners. gweyn.si's downloads point at 0.5.0.
+
+**Changed on the Mac since `68c6633`:**
+
+- The changelog's heading is `## 0.5.0 (2026-12-14)`.
+- `addDefinition` (core.zig's tests) reloads through `reloadIdle`: `changes_undo_takes_back_a_definition_agent_save_made_changed_or_retired` got "Busy" from its reload on a Linux runner, after a turn whose reply was already posted. About 220 other test lines still call `f.core.reload()` directly; those that follow a turn can fail the same way.
+- `a_sandboxed_worker_works_in_its_copy_and_can_not_write_outside_it` failed once on the Mac in a full run and passed in the four runs after it, one of them with the same seed. The output of the failed run was not kept.
+
+**Pull requests 36 and 37** were opened after the last review and are not in 0.5.0. They are not reviewed on the Mac yet. 37 conflicts with `main` in this file only. Their changelog lines are in 0.5.0's section (under "Starting") and need a new heading above it (`## 0.5.1 (not released yet)`), since 0.5.0's section is what was released.
+
+**Yours now:**
+
+1. The Windows and Linux desk packages of 0.5.0, each from its download through Set up to a first conversation with a real model, and `docs/trying-it.md`'s nine steps on each (item 3 of the section below). No released package has had a first conversation yet; the owner does the same on macOS.
+2. What 0.5.0 does with a sandboxed Node program on Windows (your pull request 37 says it stops at `lstat` of the drive's root): the release notes do not say so. If it holds for the released package, say which cases, and the notes get a line.
+
 ## For you: pull requests 33, 34 and 35 are merged; what is left before the first testers are invited (2026-12-13)
 
 `platform/windows-bench`, `platform/windows-copy` and `platform/windows-hosts` are merged into `main` and deleted, with `platform/windows-door` (its probe is in `main`). `main` passed CI on all three systems. Start new work from `main`.
