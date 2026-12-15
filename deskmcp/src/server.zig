@@ -716,6 +716,16 @@ pub const Server = struct {
         return out.items;
     }
 
+    /// Whether the Mac's screen is locked, as `headsight check` says. A
+    /// check that does not answer counts as not locked: headsight itself
+    /// sends no input to a locked screen.
+    fn screenLocked(s: *Server, a: Allocator, d: *const config.Desk) !bool {
+        const r = try s.runner.run(a, try backend.plainArgv(a, s.cfg, d, "check"), 15_000);
+        var it = std.mem.splitScalar(u8, r.out, '\n');
+        while (it.next()) |line| if (std.mem.startsWith(u8, line, "screen locked")) return true;
+        return false;
+    }
+
     fn endLive(s: *Server, a: Allocator, d: *const config.Desk, why: []const u8) void {
         const l = s.live orelse return;
         if (!l.dry) if (s.guard) |g| g.end();
@@ -762,6 +772,8 @@ pub const Server = struct {
             why = "nothing was asked of it for 2 minutes";
         } else if ((try s.appWindows(a, d, l.app())).len == 0) {
             why = try std.fmt.allocPrint(a, "{s} has no window any more", .{l.app()});
+        } else if (try s.screenLocked(a, d)) {
+            why = "the screen is locked";
         }
         if (why) |w| {
             s.endLive(a, d, w);
@@ -849,6 +861,7 @@ pub const Server = struct {
             if (std.mem.indexOf(u8, have.items, w.app) == null) try have.print(a, "{s}{s}", .{ if (have.items.len > 0) ", " else "", w.app });
         }
         if (app.len == 0 or app.len > 128) return s.refuse(a, d, "desk_live", "", try std.fmt.allocPrint(a, "{s} has no window on {s}; the apps with one: {s}", .{ try shown(a, app_asked), d.name, if (have.items.len > 0) have.items else "none" }), id);
+        if (try s.screenLocked(a, d)) return s.refuse(a, d, "desk_live", "", "the screen of this Mac is locked: a live session is for a person at the screen", id);
         if (!dry) {
             const g = s.guard orelse return s.refuse(a, d, "desk_live", "", "no live session without a guard: nothing here can tell the owner's Esc from the agent's own keys. headsight guard listens for it, and this deskmcp has none. A dry session (dry: true) needs none: it does nothing", id);
             if (try g.start(a, try backend.plainArgv(a, s.cfg, d, "guard"))) |why| return s.refuse(a, d, "desk_live", "", try std.fmt.allocPrint(a, "the guard did not start: {s}. No live session without it; a dry session (dry: true) needs none", .{why}), id);

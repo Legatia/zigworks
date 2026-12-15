@@ -32,7 +32,7 @@ agent ◀─MCP, stdio─▶ deskmcp ─┬─ headdesk CMD NAME ...            
   stand-in only, and so has the guard that hears the owner's Esc
   (`headsight guard`): no real session has run on a Mac yet. The first is
   the owner's to run, dry first.
-- 43 unit tests and a smoke script of 42 checks, on macOS (the Linux run of
+- 44 unit tests and a smoke script of 42 checks, on macOS (the Linux run of
   the newest tests and checks is CI's).
 
 One binary, nothing beyond the Zig standard library (and libc on macOS).
@@ -186,8 +186,8 @@ While a session runs, on that desktop:
   as ever.
 
 It ends after its minutes (10, at most 60), after 2 minutes with nothing
-asked of it, when the app has no window left, and when the owner presses
-Esc twice. After Esc twice nothing is done on that desktop at all until
+asked of it, when the app has no window left, when the screen is locked
+(none starts while it is), and when the owner presses Esc twice. After Esc twice nothing is done on that desktop at all until
 the owner starts a session again or says to go on (`resume`). The owner's
 own key or click pauses what posts input (`desk_click`, `desk_type`,
 `desk_key`, `desk_scroll`); `desk_press` and `desk_fill` go on.

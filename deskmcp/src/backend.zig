@@ -363,3 +363,20 @@ test "a_failure_is_said_in_the_program's_own_words" {
     try testing.expectEqualStrings("too slow", (Ran{ .code = 255, .failed = "too slow" }).why());
     try testing.expect((Ran{ .code = 0 }).ok());
 }
+
+test "the_guards_lines_are_taken_one_by_one_and_an_unknown_one_means_nothing" {
+    var l: Listener = .{ .io = undefined };
+    for ([_][]const u8{ "", "ready", "touched key", "typed hunter2", "deaf" }) |line| l.take(line);
+    try testing.expect(l.ready.load(.acquire) and l.touched.load(.acquire) and l.deaf.load(.acquire));
+    try testing.expect(!l.stop.load(.acquire) and !l.gone.load(.acquire));
+    l.take("hearing");
+    try testing.expect(!l.deaf.load(.acquire));
+    l.take("touched mouse");
+    l.take("stop");
+    try testing.expect(l.stop.load(.acquire));
+    l.take("lost");
+    try testing.expect(l.gone.load(.acquire));
+    // nothing was started, so nothing listens: that is said as gone, after a stop that was heard
+    try testing.expectEqual(Signal.stop, l.guard().poll());
+    try testing.expectEqual(Signal.gone, l.guard().poll());
+}

@@ -40,6 +40,8 @@ const Fake = struct {
     guard_why: ?[]const u8 = null,
     guard_on: bool = false,
     guard_starts: u32 = 0,
+    /// The Mac's screen is locked (`headsight check` says so).
+    locked: bool = false,
     /// The command line the guard was started with.
     guard_words: [200]u8 = undefined,
     guard_words_len: usize = 0,
@@ -118,7 +120,7 @@ const Fake = struct {
         try f.note(words[i..]);
         if (std.mem.eql(u8, cmd, "box")) return .{ .code = 0, .out = if (std.mem.eql(u8, rest[0], "diff")) "added   /root/note.txt\n1 changed in box demo\n" else "" };
         if (std.mem.eql(u8, cmd, "version")) return .{ .code = 0, .out = "headdesk 0.1.0\n" };
-        if (std.mem.eql(u8, cmd, "check")) return .{ .code = 0, .out = "sandbox yes\n" };
+        if (std.mem.eql(u8, cmd, "check")) return .{ .code = 0, .out = if (!mac) "sandbox yes\n" else if (f.locked) "host app=\"Terminal\"\naccessibility yes\nscreen-recording yes\ninput-monitoring yes\nscreen locked: act sends no pointer or keyboard input until it is unlocked\n" else "host app=\"Terminal\"\naccessibility yes\nscreen-recording yes\ninput-monitoring yes\nscreen unlocked\n" };
         if (!mac) {
             if (std.mem.eql(u8, cmd, "start")) {
                 f.running = true;
@@ -732,6 +734,17 @@ test "a_live_session_ends_by_its_time_by_quiet_and_when_the_app_is_gone" {
     r.fake.mac_windows = "id=9 app=\"Mail\" title=\"Inbox\" size=300x200 at=700,0\n";
     _ = try r.expect("desk_press", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"name\":\"Open\"}", true, "The live session on mine ended: Demo has no window any more. Nothing was done");
     try testing.expect(!r.fake.guard_on);
+    // the screen was locked: nobody is watching
+    r.fake.mac_windows = "id=7 app=\"Demo\" title=\"Demo\" size=640x400 at=0,0\n";
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Demo\"}", false, "Live on mine");
+    r.fake.locked = true;
+    _ = try r.expect("desk_press", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"name\":\"Open\"}", true, "The live session on mine ended: the screen is locked. Nothing was done");
+    try testing.expect(!r.fake.guard_on);
+    // and none starts while it is
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Demo\"}", true, "the screen of this Mac is locked: a live session is for a person at the screen");
+    try testing.expectEqual(@as(u32, 4), r.fake.guard_starts);
+    r.fake.locked = false;
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Demo\",\"dry\":true}", false, "Live on mine");
 }
 
 test "esc_twice_stops_everything_and_the_owners_own_input_pauses_what_posts_input" {

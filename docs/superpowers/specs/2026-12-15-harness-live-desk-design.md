@@ -274,7 +274,7 @@ owner's yes, the frame check, the action, 300 ms, the picture after.
    deskmcp starting the guard with a session and ending it with it.
    **Done on 2026-12-16**, as far as it can be without the permission:
    the guard's rules and its refusal are tested on the Mac, deskmcp
-   against a stand-in guard (43 unit tests, 42 smoke checks). The
+   against a stand-in guard (44 unit tests, 42 smoke checks). The
    listener itself has not heard a real key on the owner's Mac; on a CI
    machine with the permissions on, the smoke script sends keys and
    checks what the guard says.
