@@ -3,7 +3,11 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include "capture.h"
 #include "hands.h"
@@ -20,6 +24,13 @@ int hs_ax_trusted(void) {
 int hs_post_access(void) { return CGPreflightPostEventAccess() ? 1 : 0; }
 
 int hs_screen_preflight(void) { return CGPreflightScreenCaptureAccess() ? 1 : 0; }
+
+int hs_listen_access(void) { return CGPreflightListenEventAccess() ? 1 : 0; }
+
+// In HIToolbox, and no longer in the SDK's headers (Technical Note TN2150).
+extern Boolean IsSecureEventInputEnabled(void);
+
+int hs_secure_input(void) { return IsSecureEventInputEnabled() ? 1 : 0; }
 
 // ---- the display and the window server's list ----
 
@@ -333,8 +344,18 @@ int hs_key_for_char(uint32_t ch, uint16_t *code, int *shift) {
 
 // ---- input ----
 
+// On every event headsight posts ("hsguard1"), so that the guard can tell
+// them from the owner's own.
+#define HS_MARK 0x6873677561726431LL
+
+// HEADSIGHT_TEST_UNMARKED leaves the mark off, for the test that the guard
+// hears an event without it (scripts/smoke.sh, on a CI machine). All it can
+// do is make the guard take headsight's input for the owner's.
 static void post(CGEventRef e) {
     if (!e) return;
+    static int unmarked = -1;
+    if (unmarked < 0) unmarked = getenv("HEADSIGHT_TEST_UNMARKED") != NULL;
+    if (!unmarked) CGEventSetIntegerValueField(e, kCGEventSourceUserData, HS_MARK);
     CGEventPost(kCGHIDEventTap, e);
     CFRelease(e);
 }
@@ -471,4 +492,103 @@ int hs_post_unicode(const uint16_t *units, int len) {
     post(u);
     pause_ms(5);
     return HS_OK;
+}
+
+// ---- the guard ----
+
+static struct {
+    hs_guard_cb cb;
+    void *ctx;
+    CFMachPortRef tap;
+    volatile int done, lost;
+} guard;
+
+static int64_t guard_ms(void) { return (int64_t)(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1000000ULL); }
+
+// Listen only: whatever this returns, the event goes on unchanged.
+static CGEventRef guard_heard(CGEventTapProxy proxy, CGEventType type, CGEventRef e, void *info) {
+    (void)proxy;
+    (void)info;
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        CGEventTapEnable(guard.tap, true);
+        if (!CGEventTapIsEnabled(guard.tap)) {
+            guard.lost = 1;
+            guard.cb(guard.ctx, HS_GUARD_LOST, guard_ms());
+        }
+        return e;
+    }
+    if (CGEventGetIntegerValueField(e, kCGEventSourceUserData) == HS_MARK) return e; // headsight's own
+    int what;
+    switch (type) {
+    case kCGEventKeyDown:
+        if (CGEventGetIntegerValueField(e, kCGKeyboardEventAutorepeat) != 0) return e; // a held key is one press
+        // the only look at which key it is
+        what = CGEventGetIntegerValueField(e, kCGKeyboardEventKeycode) == kVK_Escape ? HS_GUARD_ESCAPE : HS_GUARD_KEY;
+        break;
+    case kCGEventLeftMouseDown:
+    case kCGEventRightMouseDown:
+    case kCGEventOtherMouseDown:
+    case kCGEventScrollWheel:
+        what = HS_GUARD_MOUSE;
+        break;
+    default:
+        return e;
+    }
+    guard.cb(guard.ctx, what, guard_ms());
+    return e;
+}
+
+// Standard input ending is how the program that started the guard ends it,
+// also when that program dies.
+static void *guard_stdin(void *arg) {
+    (void)arg;
+    char buf[256];
+    for (;;) {
+        ssize_t n = read(0, buf, sizeof buf);
+        if (n == 0 || (n < 0 && errno != EINTR)) break;
+    }
+    guard.done = 1;
+    return NULL;
+}
+
+void hs_guard_stop(void) { guard.done = 1; }
+
+int hs_guard_run(hs_guard_cb cb, void *ctx) {
+    // Asked first: opening the tap without the permission makes macOS show a prompt.
+    if (!CGPreflightListenEventAccess()) return HS_PERMISSION;
+    guard.cb = cb;
+    guard.ctx = ctx;
+    guard.done = 0;
+    guard.lost = 0;
+    CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventRightMouseDown) |
+                       CGEventMaskBit(kCGEventOtherMouseDown) | CGEventMaskBit(kCGEventScrollWheel);
+    guard.tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly, mask, guard_heard, NULL);
+    if (!guard.tap) return HS_FAIL;
+    CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(NULL, guard.tap, 0);
+    if (!src) {
+        CFRelease(guard.tap);
+        guard.tap = NULL;
+        return HS_FAIL;
+    }
+    CFRunLoopAddSource(CFRunLoopGetCurrent(), src, kCFRunLoopDefaultMode);
+    CGEventTapEnable(guard.tap, true);
+    pthread_t t;
+    if (pthread_create(&t, NULL, guard_stdin, NULL) == 0) pthread_detach(t);
+    cb(ctx, HS_GUARD_READY, guard_ms());
+    int secure = 0;
+    while (!guard.done && !guard.lost) {
+        // while a password field has the keyboard, no listener is passed a key
+        int now = IsSecureEventInputEnabled() ? 1 : 0;
+        if (now != secure) {
+            secure = now;
+            cb(ctx, now ? HS_GUARD_SECURE_ON : HS_GUARD_SECURE_OFF, guard_ms());
+        }
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.25, false);
+    }
+    CGEventTapEnable(guard.tap, false);
+    CFRunLoopRemoveSource(CFRunLoopGetCurrent(), src, kCFRunLoopDefaultMode);
+    CFRelease(src);
+    CFRelease(guard.tap);
+    guard.tap = NULL;
+    return guard.lost ? HS_FAIL : HS_OK;
 }

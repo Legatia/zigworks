@@ -126,11 +126,29 @@ Nothing above is built before this is.
   with the session and reads its lines. Why headsight: it has the Mac's
   hands already, and it must tell its own posted input from the
   owner's (its own events are marked when posted).
-- **Call: no guard, no session.** If the tap cannot be opened (macOS
-  asks for Input Monitoring for it; to be checked against Apple's
-  documentation when built), `desk_live` refuses and says which switch
-  in System Settings is off. `headsight check` gets a third line for it.
-  Cost: a third permission for the owner to give.
+- **Call: no guard, no session.** A listen-only tap needs Input
+  Monitoring (Apple's WWDC 2019 session 701: without it the tap is not
+  made and macOS shows a prompt). So `headsight guard` asks whether the
+  permission is on before it opens anything, and no prompt appears; if
+  it is off, `desk_live` refuses and passes on headsight's line, which
+  names the switch in System Settings. `headsight check` has a third
+  line for it. Cost: a third permission for the owner to give. If the
+  guard ends during a session, the session ends.
+- **Call: while a password field has the keyboard, nothing is done.**
+  macOS passes keys to no listener while secure event input is on
+  (Apple's Technical Note TN2150), so Esc twice would not be heard. The
+  guard says `deaf` and `hearing`; deskmcp refuses every acting call in
+  between and the session goes on after. Cost: with Terminal's Secure
+  Keyboard Entry on, a session does nothing while Terminal is in front.
+  Without this call there would be moments when the stop key does not
+  work and nothing says so.
+- **Call: the owner's next request is their word to go on.** After a
+  pause (their own key or click), what posts input waits until the owner
+  says so; a new request from them in the desk, typed or spoken, counts
+  as saying so, and harness sends the resume with it (step 3). Without
+  this, holding the talk key to say the next thing would pause every
+  session it is used in. A stop (Esc twice) is not lifted that way: it
+  takes a new `/live`.
 - The stop takes hold in deskmcp, not in harness, on purpose: a model
   call under way in harness must not be what the stop waits for.
 
@@ -252,7 +270,14 @@ owner's yes, the frame check, the action, 300 ms, the picture after.
    Against the stand-in for headsight. **Done on 2026-12-15** (42 unit
    tests, 37 smoke checks), but for the times, which go with step 3.
 2. headsight: `guard`, the mark on its own posted events, `check`'s
-   third line, no password values in a tree.
+   third line (a tree already left out a password field's value), and
+   deskmcp starting the guard with a session and ending it with it.
+   **Done on 2026-12-16**, as far as it can be without the permission:
+   the guard's rules and its refusal are tested on the Mac, deskmcp
+   against a stand-in guard (43 unit tests, 42 smoke checks). The
+   listener itself has not heard a real key on the owner's Mac; on a CI
+   machine with the permissions on, the smoke script sends keys and
+   checks what the guard says.
 3. harness: `/live`, what its gate lets through while a session holds,
    the ends of a session, the desk's strip, the notice, the times in
    the receipt.

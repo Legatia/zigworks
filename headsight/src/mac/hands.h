@@ -7,6 +7,8 @@
 int hs_ax_trusted(void);   // 1: Accessibility is on for the calling app (never prompts)
 int hs_post_access(void);  // 1: may post input events (never prompts)
 int hs_screen_preflight(void); // 1: Screen Recording is on (never prompts)
+int hs_listen_access(void);    // 1: Input Monitoring is on (never prompts)
+int hs_secure_input(void);     // 1: a password field has the keyboard (secure event input)
 
 // The main display: pixels per point and its size in pixels. No permission needed.
 int hs_main_display(double *scale, int *w_px, int *h_px);
@@ -61,3 +63,15 @@ int hs_post_click(double x, double y, int button, int count); // button 0 left, 
 int hs_post_scroll(int steps);  // positive: down
 int hs_post_chord(uint16_t code, int mods);
 int hs_post_unicode(const uint16_t *units, int len);
+
+// The guard: listens to the keyboard and the mouse without changing or
+// keeping anything, and tells `cb` what the person at the Mac does. What
+// the hs_post_ functions above send is marked and not told. Returns when
+// standard input ends or hs_guard_stop is called (HS_OK), or when macOS
+// turns the listening off for good (HS_FAIL, after HS_GUARD_LOST).
+// HS_PERMISSION without Input Monitoring, before anything is opened: it
+// never makes macOS show a prompt. `ms` is a clock that only goes forward.
+enum { HS_GUARD_READY, HS_GUARD_KEY, HS_GUARD_ESCAPE, HS_GUARD_MOUSE, HS_GUARD_SECURE_ON, HS_GUARD_SECURE_OFF, HS_GUARD_LOST };
+typedef void (*hs_guard_cb)(void *ctx, int what, int64_t ms);
+int hs_guard_run(hs_guard_cb cb, void *ctx);
+void hs_guard_stop(void);

@@ -29,11 +29,11 @@ agent ◀─MCP, stdio─▶ deskmcp ─┬─ headdesk CMD NAME ...            
   stand-in that answers as headsight's new commands do (`shot`, `tree`,
   `find`, `act ...`, `hash`, `check`).
 - Live sessions on the Mac (`desk_live`) are new and have met the
-  stand-in only. A real one does not start yet: it needs a guard that
-  hears the owner's Esc, which headsight does not have yet. A dry session
-  does.
-- 42 unit tests and a smoke script of 37 checks, on macOS (the Linux run of
-  the newest six tests and four checks is CI's).
+  stand-in only, and so has the guard that hears the owner's Esc
+  (`headsight guard`): no real session has run on a Mac yet. The first is
+  the owner's to run, dry first.
+- 43 unit tests and a smoke script of 42 checks, on macOS (the Linux run of
+  the newest tests and checks is CI's).
 
 One binary, nothing beyond the Zig standard library (and libc on macOS).
 
@@ -192,9 +192,22 @@ the owner starts a session again or says to go on (`resume`). The owner's
 own key or click pauses what posts input (`desk_click`, `desk_type`,
 `desk_key`, `desk_scroll`); `desk_press` and `desk_fill` go on.
 
-**The guard.** Esc and the owner's input are heard by a guard
-(`headsight guard`, not written yet). Without one no session starts,
-except a dry one.
+**The guard.** Esc and the owner's input are heard by
+[`headsight guard`](../headsight/README.md#the-guard), which deskmcp
+starts with the session and ends with it (the guard also ends by itself
+if deskmcp dies). Without it no session starts, except a dry one: if the
+guard can't listen, `desk_live` answers with headsight's own reason, such
+as Input Monitoring being off for the app that runs the agent, a third
+switch in System Settings next to Accessibility and Screen Recording.
+deskmcp asks the guard before every call, not in the middle of one.
+
+- **While a password field has the keyboard nothing is done.** macOS
+  passes keys to no listener then, so Esc twice would not be heard.
+  Acting calls are refused until the field is left; the session goes on.
+  Terminal's Secure Keyboard Entry has the same effect while Terminal is
+  in front.
+- **If the guard ends** (macOS turned the listening off, or headsight
+  died), the session ends with it.
 
 **A dry session** (`"dry":true`) checks every call as a real one (the
 frame, the app, the name, the irreversible words), answers "It would:

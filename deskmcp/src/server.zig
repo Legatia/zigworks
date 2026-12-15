@@ -74,6 +74,8 @@ const Live = struct {
     dry: bool,
     /// The owner used the keyboard or the mouse: what posts input waits.
     paused: bool = false,
+    /// A password field had the keyboard when the guard was last asked.
+    deaf: bool = false,
 
     fn app(l: *const Live) []const u8 {
         return l.app_buf[0..l.app_len];
@@ -737,8 +739,21 @@ pub const Server = struct {
                 s.seats[s.cfg.index(d)].halted = true;
                 return try std.fmt.allocPrint(a, "stopped by the owner (Esc twice): the live session on {s} ended and nothing was done. Do nothing more on it; tell the owner what was done so far.", .{d.name});
             },
-            .touched => l.paused = true,
-            .none => {},
+            .gone => {
+                s.endLive(a, d, "the guard stopped listening");
+                return try std.fmt.allocPrint(a, "The live session on {s} ended: the guard stopped listening (headsight guard ended), and without it the owner's Esc is not heard. Nothing was done; from here an acting call is an ordinary one, decided on the frame of a look.", .{d.name});
+            },
+            .deaf => {
+                l.deaf = true;
+                l.asked_ms = now;
+                if (acting) return try std.fmt.allocPrint(a, "a password field has the keyboard on this Mac, and while it does the owner's Esc is not heard: nothing is done on {s} until the field is left (Secure Keyboard Entry in Terminal does the same while Terminal is in front). Nothing was done; the live session goes on.", .{d.name});
+                return null;
+            },
+            .touched => {
+                l.deaf = false;
+                l.paused = true;
+            },
+            .none => l.deaf = false,
         };
         var why: ?[]const u8 = null;
         if (now >= l.until_ms) {
@@ -752,7 +767,6 @@ pub const Server = struct {
             s.endLive(a, d, w);
             return try std.fmt.allocPrint(a, "The live session on {s} ended: {s}. Nothing was done; from here an acting call is an ordinary one, decided on the frame of a look.", .{ d.name, w });
         }
-        _ = acting;
         l.asked_ms = now;
         return null;
     }
@@ -811,7 +825,7 @@ pub const Server = struct {
             _ = try s.liveCheck(a, d, false);
             if (s.liveOn(d)) |l| {
                 const left = @divFloor(l.until_ms - s.nowMs() + minute_ms - 1, minute_ms);
-                return s.text(a, id, try std.fmt.allocPrint(a, "Live on {s} with {s}, {d} minute{s} left{s}{s}.", .{ d.name, l.app(), left, if (left == 1) "" else "s", if (l.paused) ", paused: the owner is using the keyboard or the mouse" else "", if (l.dry) ", dry" else "" }), false);
+                return s.text(a, id, try std.fmt.allocPrint(a, "Live on {s} with {s}, {d} minute{s} left{s}{s}.", .{ d.name, l.app(), left, if (left == 1) "" else "s", if (l.paused) ", paused: the owner is using the keyboard or the mouse" else "", if (l.deaf) ", not acting while a password field has the keyboard" else if (l.dry) ", dry" else "" }), false);
             }
             return s.text(a, id, try std.fmt.allocPrint(a, "No live session on {s}.{s}{s}", .{ d.name, if (s.ended_len > 0) try std.fmt.allocPrint(a, " The last one ended: {s}.", .{s.ended_buf[0..s.ended_len]}) else "", if (seat.halted) " Stopped by the owner (Esc twice)." else "" }), false);
         };
@@ -837,7 +851,7 @@ pub const Server = struct {
         if (app.len == 0 or app.len > 128) return s.refuse(a, d, "desk_live", "", try std.fmt.allocPrint(a, "{s} has no window on {s}; the apps with one: {s}", .{ try shown(a, app_asked), d.name, if (have.items.len > 0) have.items else "none" }), id);
         if (!dry) {
             const g = s.guard orelse return s.refuse(a, d, "desk_live", "", "no live session without a guard: nothing here can tell the owner's Esc from the agent's own keys. headsight guard listens for it, and this deskmcp has none. A dry session (dry: true) needs none: it does nothing", id);
-            if (try g.start(a)) |why| return s.refuse(a, d, "desk_live", "", try std.fmt.allocPrint(a, "the guard did not start: {s}. No live session without it; a dry session (dry: true) needs none", .{why}), id);
+            if (try g.start(a, try backend.plainArgv(a, s.cfg, d, "guard"))) |why| return s.refuse(a, d, "desk_live", "", try std.fmt.allocPrint(a, "the guard did not start: {s}. No live session without it; a dry session (dry: true) needs none", .{why}), id);
         }
         const now = s.nowMs();
         var l: Live = .{ .desk = s.cfg.index(d), .minutes = @intCast(minutes), .until_ms = now + minutes * minute_ms, .asked_ms = now, .dry = dry };
@@ -1111,8 +1125,9 @@ pub const Server = struct {
 
 /// Serves MCP on stdin and stdout until stdin closes; then ends the
 /// desktops it started.
-pub fn run(gpa: Allocator, io: Io, cfg: *const config.Config, runner: backend.Runner) !void {
+pub fn run(gpa: Allocator, io: Io, cfg: *const config.Config, runner: backend.Runner, guard: ?backend.Guard) !void {
     var s = try Server.init(gpa, io, cfg, runner);
+    s.guard = guard;
     defer s.deinit();
     defer s.endStarted();
     const buf = try gpa.alloc(u8, 1 << 20);

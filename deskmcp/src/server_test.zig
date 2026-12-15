@@ -40,6 +40,9 @@ const Fake = struct {
     guard_why: ?[]const u8 = null,
     guard_on: bool = false,
     guard_starts: u32 = 0,
+    /// The command line the guard was started with.
+    guard_words: [200]u8 = undefined,
+    guard_words_len: usize = 0,
     calls: std.ArrayList([]u8) = .empty,
 
     fn runner(f: *Fake) backend.Runner {
@@ -50,8 +53,11 @@ const Fake = struct {
         return .{ .ctx = f, .startFn = guardStart, .pollFn = guardPoll, .endFn = guardEnd };
     }
 
-    fn guardStart(ctx: *anyopaque, _: Allocator) Allocator.Error!?[]const u8 {
+    fn guardStart(ctx: *anyopaque, a: Allocator, words: []const []const u8) Allocator.Error!?[]const u8 {
         const f: *Fake = @ptrCast(@alignCast(ctx));
+        const line = try std.mem.join(a, " ", words);
+        f.guard_words_len = @min(line.len, f.guard_words.len);
+        @memcpy(f.guard_words[0..f.guard_words_len], line[0..f.guard_words_len]);
         if (f.guard_why) |w| return w;
         f.guard_on = true;
         f.guard_starts += 1;
@@ -598,6 +604,8 @@ test "a_live_session_is_one_app_on_the_mac_for_a_while_and_needs_a_guard" {
     try testing.expect(has(got.text, "until 10:10:00"));
     try testing.expect(has(got.text, "Esc twice"));
     try testing.expect(r.fake.guard_on);
+    // the guard is the desktop's own headsight
+    try testing.expectEqualStrings("headsight guard", r.fake.guard_words[0..r.fake.guard_words_len]);
     try testing.expect(has(try r.log(), "\"tool\":\"desk_live\",\"what\":\"started with Demo for 10 minutes\""));
     // one at a time
     _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Demo\"}", true, "a live session with Demo is running on mine");
@@ -763,4 +771,34 @@ test "esc_twice_stops_everything_and_the_owners_own_input_pauses_what_posts_inpu
     _ = try r.expect("desk_press", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"name\":\"Open\"}", true, "stopped by the owner (Esc twice)");
     _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Demo\"}", false, "Live on mine");
     _ = try r.expect("desk_press", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"name\":\"Open\"}", false, "Done on mine");
+}
+
+test "while_a_password_field_keeps_esc_from_being_heard_nothing_is_done_and_a_guard_that_is_gone_ends_the_session" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    r.server.guard = r.fake.guard();
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Demo\"}", false, "Live on mine");
+    // a password field has the keyboard: macOS passes no key to any listener
+    const n = r.calls("headsight act");
+    r.fake.signal = .deaf;
+    _ = try r.expect("desk_press", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"name\":\"Open\"}", true, "a password field has the keyboard on this Mac, and while it does the owner's Esc is not heard: nothing is done on mine until the field is left");
+    r.fake.signal = .deaf;
+    const h = try lookWindow(&r); // a look goes on
+    r.fake.signal = .deaf;
+    _ = try r.expect("desk_type", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"say hello\",\"text\":\"hello\"}}", .{h}), true, "Nothing was done; the live session goes on");
+    try testing.expectEqual(n, r.calls("headsight act"));
+    // the session is still there, and goes on when keys are heard again
+    r.fake.signal = .deaf;
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\"}", false, "Live on mine with Demo, 10 minutes left, not acting while a password field has the keyboard");
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\"}", false, "Live on mine with Demo, 10 minutes left.");
+    _ = try r.expect("desk_press", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"name\":\"Open\"}", false, "Done on mine");
+    // the guard ended (macOS turned the listening off, or its program died): no guard, no session
+    r.fake.signal = .gone;
+    _ = try r.expect("desk_press", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"name\":\"Open\"}", true, "The live session on mine ended: the guard stopped listening");
+    try testing.expect(!r.fake.guard_on);
+    try testing.expect(has(try r.log(), "\"what\":\"ended: the guard stopped listening\""));
+    // that is an end, not a stop: an ordinary call is taken
+    const whole = try r.look("mine");
+    _ = try r.expect("desk_press", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"open it\",\"name\":\"Open\"}}", .{whole}), false, "Done on mine");
 }

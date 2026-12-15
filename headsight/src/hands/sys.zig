@@ -40,11 +40,19 @@ const CgWinCb = *const fn (?*anyopaque, u32, c_int, c_int, f64, f64, f64, f64) c
 const AppCb = *const fn (?*anyopaque, c_int, [*:0]const u8, c_int, c_int, c_int) callconv(.c) void;
 const AxCb = *const fn (?*anyopaque, *const RawC) callconv(.c) c_int;
 const AxWinCb = *const fn (?*anyopaque, ?*anyopaque, f64, f64, f64, f64) callconv(.c) void;
+pub const GuardCb = *const fn (?*anyopaque, c_int, i64) callconv(.c) void;
+
+/// What the guard's callback is told (hands.h).
+pub const Heard = enum(c_int) { ready, key, escape, mouse, secure_on, secure_off, lost, _ };
 
 const c = struct {
     extern fn hs_ax_trusted() c_int;
     extern fn hs_post_access() c_int;
     extern fn hs_screen_preflight() c_int;
+    extern fn hs_listen_access() c_int;
+    extern fn hs_secure_input() c_int;
+    extern fn hs_guard_run(cb: GuardCb, ctx: ?*anyopaque) c_int;
+    extern fn hs_guard_stop() void;
     extern fn hs_main_display(scale: *f64, w: *c_int, h: *c_int) c_int;
     extern fn hs_cg_windows(cb: CgWinCb, ctx: ?*anyopaque) c_int;
     extern fn hs_cg_window(id: u32, pid: *c_int, x: *f64, y: *f64, w: *f64, h: *f64) c_int;
@@ -91,6 +99,27 @@ pub fn postAccess() bool {
 /// Screen Recording is on. Never prompts.
 pub fn screenPreflight() bool {
     return supported and c.hs_screen_preflight() == 1;
+}
+
+/// Input Monitoring is on. Never prompts.
+pub fn listenAccess() bool {
+    return supported and c.hs_listen_access() == 1;
+}
+
+/// A password field has the keyboard, and no listener is passed a key.
+pub fn secureInput() bool {
+    return supported and c.hs_secure_input() == 1;
+}
+
+/// Listens until standard input ends or `guardStop`; `cb` is told what the
+/// person at the Mac does. error.Permission without Input Monitoring.
+pub fn guardRun(cb: GuardCb, ctx: ?*anyopaque) Error!void {
+    if (!supported) return error.Unsupported;
+    try check(c.hs_guard_run(cb, ctx));
+}
+
+pub fn guardStop() void {
+    if (supported) c.hs_guard_stop();
 }
 
 pub fn mainDisplay() Error!ax.Display {
@@ -326,6 +355,8 @@ test "the_permission_checks_answer_without_a_prompt" {
     _ = axTrusted();
     _ = postAccess();
     _ = screenPreflight();
+    _ = listenAccess();
+    _ = secureInput();
 }
 
 test "the_main_display_has_a_scale" {

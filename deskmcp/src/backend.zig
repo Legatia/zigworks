@@ -5,6 +5,7 @@
 //!   vm        limactl shell --workdir / VM -- headdesk CMD NAME ARGS...
 //!   mac       headsight CMD ARGS...   (acting commands as `act CMD`)
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const config = @import("config.zig");
@@ -45,22 +46,25 @@ pub const Runner = struct {
     }
 };
 
-/// What the guard saw since it was last asked: the owner's own key or
-/// click, or Esc twice within a second.
-pub const Signal = enum { none, touched, stop };
+/// What the guard says when asked: the owner's own key or click since the
+/// last time (`touched`, once), Esc twice within a second (`stop`, once),
+/// that a password field has the keyboard so that no key is heard now
+/// (`deaf`, for as long as it is so), or that it listens no more (`gone`).
+pub const Signal = enum { none, touched, deaf, stop, gone };
 
 /// What listens to the owner's keyboard and mouse during a live session
 /// (headsight guard). Tests have their own.
 pub const Guard = struct {
     ctx: *anyopaque,
-    /// Starts listening. Null when it does; else why it can't.
-    startFn: *const fn (ctx: *anyopaque, a: Allocator) Allocator.Error!?[]const u8,
-    /// The strongest thing seen since the last call, once.
+    /// Starts listening with the command line `words` (the desktop's
+    /// `headsight guard`). Null when it does; else why it can't.
+    startFn: *const fn (ctx: *anyopaque, a: Allocator, words: []const []const u8) Allocator.Error!?[]const u8,
+    /// The strongest thing to say now: stop, gone, deaf, touched.
     pollFn: *const fn (ctx: *anyopaque) Signal,
     endFn: *const fn (ctx: *anyopaque) void,
 
-    pub fn start(g: Guard, a: Allocator) Allocator.Error!?[]const u8 {
-        return g.startFn(g.ctx, a);
+    pub fn start(g: Guard, a: Allocator, words: []const []const u8) Allocator.Error!?[]const u8 {
+        return g.startFn(g.ctx, a, words);
     }
     pub fn poll(g: Guard) Signal {
         return g.pollFn(g.ctx);
@@ -98,6 +102,144 @@ pub const Process = struct {
             .exited => |c| .{ .code = c, .out = r.stdout, .err = r.stderr },
             else => .{ .code = 255, .out = r.stdout, .err = r.stderr, .failed = "it was ended by a signal" },
         };
+    }
+};
+
+/// The real guard: `headsight guard`, started with a live session and read
+/// a line at a time by a thread of its own. Its standard input is a pipe
+/// that closes when the session ends or deskmcp dies, and then it ends.
+pub const Listener = struct {
+    io: Io,
+    child: ?std.process.Child = null,
+    out: ?Io.File = null,
+    in: ?Io.File = null,
+    reader: ?std.Thread = null,
+    ready: std.atomic.Value(bool) = .init(false),
+    stop: std.atomic.Value(bool) = .init(false),
+    touched: std.atomic.Value(bool) = .init(false),
+    deaf: std.atomic.Value(bool) = .init(false),
+    gone: std.atomic.Value(bool) = .init(false),
+
+    /// headsight says ready at once; a slow machine gets this long.
+    const ready_ms = 5000;
+
+    pub fn guard(l: *Listener) Guard {
+        return .{ .ctx = l, .startFn = startFn, .pollFn = pollFn, .endFn = endFn };
+    }
+
+    /// What one line of `headsight guard` means here.
+    fn take(l: *Listener, line: []const u8) void {
+        const eq = std.mem.eql;
+        if (eq(u8, line, "ready")) l.ready.store(true, .release);
+        if (eq(u8, line, "stop")) l.stop.store(true, .release);
+        if (std.mem.startsWith(u8, line, "touched")) l.touched.store(true, .release);
+        if (eq(u8, line, "deaf")) l.deaf.store(true, .release);
+        if (eq(u8, line, "hearing")) l.deaf.store(false, .release);
+        if (eq(u8, line, "lost")) l.gone.store(true, .release);
+    }
+
+    fn read(l: *Listener, out: Io.File) void {
+        var chunk: [256]u8 = undefined;
+        var line: [64]u8 = undefined;
+        var n: usize = 0;
+        while (true) {
+            const got = out.readStreaming(l.io, &.{&chunk}) catch break;
+            if (got == 0) break;
+            for (chunk[0..got]) |c| {
+                if (c == '\n') {
+                    l.take(std.mem.trim(u8, line[0..@min(n, line.len)], " \r"));
+                    n = 0;
+                } else {
+                    if (n < line.len) line[n] = c;
+                    n += 1;
+                }
+            }
+        }
+        l.gone.store(true, .release);
+    }
+
+    fn startFn(ctx: *anyopaque, a: Allocator, words: []const []const u8) Allocator.Error!?[]const u8 {
+        const l: *Listener = @ptrCast(@alignCast(ctx));
+        if (builtin.os.tag == .windows) return "a live session is on a Mac's own screen";
+        l.end();
+        for ([_]*std.atomic.Value(bool){ &l.ready, &l.stop, &l.touched, &l.deaf, &l.gone }) |f| f.store(false, .release);
+        const prog = std.fs.path.basename(words[0]);
+        var child = std.process.spawn(l.io, .{ .argv = words, .stdin = .pipe, .stdout = .pipe, .stderr = .pipe, .pgid = 0 }) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.FileNotFound => try std.fmt.allocPrint(a, "the program {s} is not there", .{prog}),
+            else => try std.fmt.allocPrint(a, "{s} could not be run ({s})", .{ prog, @errorName(e) }),
+        };
+        // the pipes are ours: `wait` must not close them under the reader
+        l.in = child.stdin;
+        l.out = child.stdout;
+        const err = child.stderr;
+        child.stdin = null;
+        child.stdout = null;
+        child.stderr = null;
+        l.child = child;
+        l.reader = std.Thread.spawn(.{}, read, .{ l, l.out.? }) catch null;
+        var why: ?[]const u8 = null;
+        if (l.reader == null) {
+            why = "no thread to read the guard with";
+        } else {
+            var waited: u32 = 0;
+            while (!l.ready.load(.acquire) and !l.gone.load(.acquire) and waited < ready_ms) : (waited += 10) l.io.sleep(.fromMilliseconds(10), .awake) catch break;
+            if (!l.ready.load(.acquire)) why = if (l.gone.load(.acquire)) "" else try std.fmt.allocPrint(a, "{s} guard did not say ready within {d} s", .{ prog, ready_ms / 1000 });
+        }
+        if (why) |w| {
+            // ended, so that what it wrote can be read to its end
+            l.end();
+            var said: []const u8 = w;
+            if (w.len == 0) {
+                var buf: [1500]u8 = undefined;
+                var n: usize = 0;
+                if (err) |f| while (n < buf.len) {
+                    const got = f.readStreaming(l.io, &.{buf[n..]}) catch break;
+                    if (got == 0) break;
+                    n += got;
+                };
+                said = (Ran{ .code = 1, .err = try a.dupe(u8, buf[0..n]) }).why();
+                if (std.mem.eql(u8, said, "it gave no reason")) said = try std.fmt.allocPrint(a, "{s} guard ended before it said ready, and gave no reason (a headsight older than the guard?)", .{prog});
+            }
+            if (err) |f| f.close(l.io);
+            return said;
+        }
+        // from here nothing reads what it writes to stderr, and nothing is written there
+        if (err) |f| f.close(l.io);
+        return null;
+    }
+
+    fn pollFn(ctx: *anyopaque) Signal {
+        const l: *Listener = @ptrCast(@alignCast(ctx));
+        if (l.stop.swap(false, .acq_rel)) return .stop;
+        if (l.child == null or l.gone.load(.acquire)) return .gone;
+        if (l.deaf.load(.acquire)) return .deaf;
+        if (l.touched.swap(false, .acq_rel)) return .touched;
+        return .none;
+    }
+
+    fn endFn(ctx: *anyopaque) void {
+        const l: *Listener = @ptrCast(@alignCast(ctx));
+        l.end();
+    }
+
+    /// Ends the guard: its input closes and it goes; one that does not
+    /// within a second is killed, with whatever it started.
+    pub fn end(l: *Listener) void {
+        var child = l.child orelse return;
+        l.child = null;
+        if (l.in) |f| f.close(l.io);
+        l.in = null;
+        var waited: u32 = 0;
+        while (l.reader != null and !l.gone.load(.acquire) and waited < 1000) : (waited += 10) l.io.sleep(.fromMilliseconds(10), .awake) catch break;
+        if (builtin.os.tag != .windows) {
+            if (child.id) |pid| std.posix.kill(-pid, .KILL) catch {};
+        }
+        _ = child.wait(l.io) catch {};
+        if (l.reader) |t| t.join();
+        l.reader = null;
+        if (l.out) |f| f.close(l.io);
+        l.out = null;
     }
 };
 

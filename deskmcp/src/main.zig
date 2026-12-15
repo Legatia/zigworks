@@ -71,7 +71,9 @@ pub fn main(init: std.process.Init) !u8 {
     if (cfg.limactl.len == 0) cfg.limactl = findLimactl(io);
     var proc: backend.Process = .{ .io = io };
     if (check) return checkFile(a, io, &cfg, proc.runner());
-    try server.run(init.gpa, io, &cfg, proc.runner());
+    var listener: backend.Listener = .{ .io = io };
+    defer listener.end();
+    try server.run(init.gpa, io, &cfg, proc.runner(), listener.guard());
     return 0;
 }
 
