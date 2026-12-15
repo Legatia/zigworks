@@ -2,7 +2,7 @@
 const std = @import("std");
 const Fps = @import("markers.zig").Fps;
 
-pub const Command = enum { info, scan, sounds, speech, voice, transcribe, cut, trim, normalize, convert, declick, dehum, listen, help, version };
+pub const Command = enum { info, scan, sounds, speech, voice, voiceprint, match, transcribe, cut, trim, normalize, convert, declick, dehum, listen, help, version };
 
 pub const Request = struct {
     cmd: Command,
@@ -52,6 +52,8 @@ pub const Request = struct {
     words: bool = false,
     /// listen: say what was said, too.
     text: bool = false,
+    /// voiceprint, match: only the band a telephone carries.
+    phone: bool = false,
 
     /// Every file named in `argv` (the same argv given to `parse`).
     pub fn files(_: Request, argv: []const []const u8) FileIterator {
@@ -61,7 +63,7 @@ pub const Request = struct {
     /// Several files: the measuring commands, without marker files.
     pub fn manyAllowed(r: Request) bool {
         const measuring = switch (r.cmd) {
-            .info, .scan, .sounds, .speech, .voice, .transcribe => true,
+            .info, .scan, .sounds, .speech, .voice, .voiceprint, .transcribe => true,
             else => false,
         };
         return measuring and r.markers == null and r.labels == null and r.cue == null and
@@ -111,7 +113,7 @@ pub const Diag = struct {
 
 pub const Error = error{Usage};
 
-const Flag = enum { out, json, min_pause, pause, pad, from, to, lufs, peak, rate, mono, bits, timeout, silence, max, input, markers, labels, cue, audition, edl, midi, subtitles, fps, edl_start, sounds, min_confidence, list, freq, lang, words, text };
+const Flag = enum { out, json, min_pause, pause, pad, from, to, lufs, peak, rate, mono, bits, timeout, silence, max, input, markers, labels, cue, audition, edl, midi, subtitles, fps, edl_start, sounds, min_confidence, list, freq, lang, words, text, phone };
 
 fn isMarkerFlag(f: Flag) bool {
     return switch (f) {
@@ -127,6 +129,7 @@ fn allowed(cmd: Command, f: Flag) bool {
         .sounds => f == .json or f == .min_confidence or f == .list or isMarkerFlag(f),
         .speech => f == .json or f == .min_pause or isMarkerFlag(f),
         .voice => f == .json or f == .min_pause,
+        .voiceprint, .match => f == .json or f == .phone,
         .transcribe => f == .json or f == .lang or f == .words or isMarkerFlag(f),
         .declick => f == .out or f == .json,
         .dehum => f == .out or f == .json or f == .freq,
@@ -156,7 +159,7 @@ fn allowed(cmd: Command, f: Flag) bool {
 
 fn takesValue(f: Flag) bool {
     return switch (f) {
-        .json, .mono, .sounds, .list, .words, .text => false,
+        .json, .mono, .sounds, .list, .words, .text, .phone => false,
         else => true,
     };
 }
@@ -260,6 +263,7 @@ pub fn parse(argv: []const []const u8, diag: *Diag) Error!Request {
             .list => r.list = true,
             .words => r.words = true,
             .text => r.text = true,
+            .phone => r.phone = true,
             .lang => {
                 if (!@import("transcript.zig").validLocale(value)) {
                     diag.set("--lang is a language and region, as en-US or en-GB", .{});
@@ -303,7 +307,7 @@ pub fn parse(argv: []const []const u8, diag: *Diag) Error!Request {
 
 fn check(r: *Request, diag: *Diag) Error!void {
     const needs_file = switch (r.cmd) {
-        .info, .scan, .speech, .voice, .transcribe, .cut, .trim, .normalize, .convert, .declick, .dehum => true,
+        .info, .scan, .speech, .voice, .voiceprint, .transcribe, .cut, .trim, .normalize, .convert, .declick, .dehum => true,
         .sounds => !r.list,
         else => false,
     };
@@ -311,7 +315,12 @@ fn check(r: *Request, diag: *Diag) Error!void {
         diag.set("{s}: which file? (headsound {s} FILE)", .{ @tagName(r.cmd), @tagName(r.cmd) });
         return error.Usage;
     }
-    if (r.file_count > 1 and !r.manyAllowed()) {
+    if (r.cmd == .match) {
+        if (r.file_count != 2) {
+            diag.set("match: which two files? (headsound match A B)", .{});
+            return error.Usage;
+        }
+    } else if (r.file_count > 1 and !r.manyAllowed()) {
         if (r.cmd == .listen) {
             diag.set("listen takes no file; to listen to a recording use --input FILE", .{});
         } else if (r.cmd == .help or r.cmd == .version or r.out != null or r.cmd == .cut or r.cmd == .trim or r.cmd == .normalize or r.cmd == .convert or r.cmd == .declick or r.cmd == .dehum) {
@@ -556,6 +565,20 @@ test "transcribe_options" {
     try bad(&.{ "transcribe", "a.wav", "--lang", "en US" }, "en-US");
     try bad(&.{"transcribe"}, "which file?");
     try bad(&.{ "scan", "a.wav", "--words" }, "doesn't take --words");
+}
+
+test "a_voiceprint_takes_files_and_a_match_exactly_two" {
+    try testing.expect((try ok(&.{ "voiceprint", "a.wav", "--phone" })).phone);
+    try testing.expectEqual(@as(usize, 2), (try ok(&.{ "voiceprint", "a.wav", "b.wav" })).file_count);
+    const r = try ok(&.{ "match", "a.wav", "--json", "b.wav" });
+    try testing.expectEqualStrings("a.wav", r.file.?);
+    try testing.expectEqualStrings("b.wav", r.second_file);
+    try bad(&.{"voiceprint"}, "which file?");
+    try bad(&.{"match"}, "which two files?");
+    try bad(&.{ "match", "a.wav" }, "which two files?");
+    try bad(&.{ "match", "a.wav", "b.wav", "c.wav" }, "which two files?");
+    try bad(&.{ "match", "a.wav", "b.wav", "-o", "c.wav" }, "doesn't take --out");
+    try bad(&.{ "voice", "a.wav", "--phone" }, "doesn't take --phone");
 }
 
 test "options_that_would_be_ignored_are_refused" {

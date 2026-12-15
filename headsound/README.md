@@ -5,7 +5,8 @@ for anyone editing audio. headsound measures a recording (loudness, loudness
 range, true peak, clipping, background level), finds what an editor would fix
 and where (clicks, clipping, dropouts, mains hum, "p" pops, harsh s, DC
 offset, phase), says what is heard when (speech, music, laughter... on the
-Mac), finds the speech, transcribes it on the Mac, describes the voice, repairs clicks and hum, edits
+Mac), finds the speech, transcribes it on the Mac, describes the voice, says how alike the voices of two
+recordings are, repairs clicks and hum, edits
 files, and marks everything it finds for the editor you use: cue points that GoldWave,
 Audition, Sound Forge, WaveLab and Reaper show, an Audacity label track, an
 Audition marker list, DaVinci Resolve timeline markers, or subtitles.
@@ -25,7 +26,7 @@ sent anywhere.
 Put headsound on PATH and add one line to the agent's instructions (for Claude Code, `CLAUDE.md`):
 
 ```
-For audio files and the microphone use the headsound CLI: `headsound info|scan|sounds|speech|voice|transcribe FILE...` to measure or transcribe, `headsound declick|dehum|cut|trim|normalize|convert FILE -o OUT.wav` to repair and edit, `headsound listen [--text]` to record one spoken answer; `headsound help` has the details.
+For audio files and the microphone use the headsound CLI: `headsound info|scan|sounds|speech|voice|voiceprint|transcribe FILE...` to measure or transcribe, `headsound match A B` to compare two voices, `headsound declick|dehum|cut|trim|normalize|convert FILE -o OUT.wav` to repair and edit, `headsound listen [--text]` to record one spoken answer; `headsound help` has the details.
 ```
 
 ## Quick start
@@ -65,7 +66,7 @@ heard after=0.99s duration=3.55s file=first.wav
 ```
 
 Every command takes `--json` for one JSON object per line instead. `info`,
-`scan`, `sounds`, `speech`, `voice` and `transcribe` take several files
+`scan`, `sounds`, `speech`, `voice`, `voiceprint` and `transcribe` take several files
 (`headsound scan *.wav`): each file's lines follow a `file path=...` line,
 and a last line counts them (`files count=12 ok=11 nothing_found=0
 failed=1`). A file that can't be read is reported and the rest still run.
@@ -118,6 +119,8 @@ formats mark each stretch as a range.
 | `speech FILE` | Start and end of each stretch of speech, then a total. `--min-pause MS` (default 300) sets the shortest pause that splits two stretches |
 | `transcribe FILE` | What is said, one line per phrase with its start and end, then a total; `--words` adds each word with its confidence, `--lang en-GB` picks the language (default: yours). With `--subtitles` it writes captions. macOS |
 | `voice FILE` | Median pitch and its 10th–90th percentile range, seconds spoken, pauses, longest pause, syllables per second |
+| `voiceprint FILE` | The voice as numbers: seconds of voiced sound, median pitch, and the mean (`c1`–`c12`) and spread (`s1`–`s12`) of 12 cepstral coefficients. `--phone` takes them from a telephone's band. Exit 1 under 3 s of voiced sound |
+| `match A B` | How far the voices of two recordings are apart: a distance, the pitches apart in semitones and a verdict (`alike`, `unsure`, `apart`). `--phone` as above. Exit 0 when alike, else 1 |
 | `declick FILE -o OUT` | Rebuilds each click `scan` reports from the sound on both sides; every other sample is left as it was (bit for bit in 16- and 24-bit WAV) |
 | `dehum FILE -o OUT` | Removes the hum `scan` reports with notch filters (1 Hz wide), forwards and backwards; `--freq 50\|60` removes it even when none was found |
 | `cut FILE -o OUT` | Shortens pauses longer than `--pause MS` (default 500) to that length, and silence at the ends to half of it; 5 ms fades at the joins |
@@ -165,6 +168,17 @@ written) or timeout, 2 usage error, 3 permission missing, 4 failed
   hiss and clicks don't. Music with a clear pitch can count as speech.
 - **Pitch** is YIN (de Cheveigné & Kawahara) between 60 and 500 Hz, with a
   check against the common octave-down mistake.
+- **A voiceprint** is taken at 16 kHz mono from the voiced frames only: 32 ms
+  frames every 10 ms, pre-emphasis, a Hann window, 24 triangular mel filters
+  from 100 to 7000 Hz (15 from 300 to 3400 Hz with `--phone`, and always for
+  a file under 16 kHz), their logs through a cosine transform, coefficients 1
+  to 12. Coefficient 0, the level, is left out, so gain changes nothing. The
+  print is each coefficient's mean and standard deviation and the median
+  pitch. **match** compares two prints as two Gaussians (the symmetric
+  Kullback-Leibler divergence, averaged over the 12 coefficients). Under 0.12
+  is called alike and over 0.25 apart (0.10 and 0.20 in the telephone's
+  band); median pitches more than 7 semitones apart are apart whatever the
+  rest says.
 - **Pace** counts loudness peaks in voiced frames. It is an estimate: within
   about 10% at ordinary speaking rates (4 to 5 syllables a second), too high
   for slow speech and too low for very fast speech.
@@ -208,6 +222,16 @@ the private folder (mode 0700) are deleted after a day.
 - `declick` doesn't repair crackle longer than about 4 ms, clicks inside a
   pop, a harsh s, clipping or a dropout, or clicks in the first or last 12 ms
   of a file.
+- `match` measures likeness and proves nothing about who speaks. Its
+  thresholds come from three synthetic voices (Windows' Hazel, Zira and
+  Paulina, three sentences each of about 3.5 s voiced): the same voice came
+  out 0.02 to 0.10 apart and different voices 0.22 to 0.78; in the
+  telephone's band 0.03 to 0.15 and 0.15 to 0.50, which overlap. No human
+  voice, second microphone, noisy room or real telephone line has been
+  measured, and all of those move the numbers; so do the words, since a
+  print follows which vowels were said. A cloned or imitated voice can come
+  out alike, and nothing here tells a synthetic voice from a person. Don't
+  let it open or approve anything.
 - Speech to text has the on-device model's accuracy, which is below the best
   server recognisers, and leaves out filler words like "um", so `cut` removes
   pauses, not fillers. Off the Mac, use your own recogniser (`convert --rate
