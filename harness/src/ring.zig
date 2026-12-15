@@ -371,6 +371,146 @@ pub fn saysGoodbye(a: std.mem.Allocator, said: []const u8) !bool {
     return words > 0 and words <= 5 and hasAny(text, &bye_phrases);
 }
 
+/// A try call (`[phone] try_calls`): a call someone asked for on the try
+/// page, to the number typed there. It opens with a practice alert, takes
+/// its answer as a real one is taken, and then the person may talk to the
+/// agent as a guest.
+pub fn tryGreeting(lang: Lang) []const u8 {
+    return switch (lang) {
+        .en => "Hello, this is a demonstration call from a home assistant, an AI. Someone asked for it on the web for this number. This is how I ring when something urgent has had no answer.",
+        .pl => "Dzień dobry, to pokazowe połączenie od asystenta domowego, sztucznej inteligencji. Ktoś poprosił o nie w sieci, podając ten numer. Tak dzwonię, gdy pilna sprawa czeka bez odpowiedzi.",
+    };
+}
+
+pub const TryLine = enum { on_it, not_now, gave_up };
+
+/// What a try call says once its practice alert had its answer.
+pub fn tryLine(lang: Lang, l: TryLine) []const u8 {
+    return switch (lang) {
+        .en => switch (l) {
+            .on_it => "Thank you. With a real alert I'd now note that you're on it and stop passing it on. This home is made up. Ask me about it if you like, or say goodbye.",
+            .not_now => "All right. A real alert would stay open and go to the next person. This home is made up. Ask me about it if you like, or say goodbye.",
+            .gave_up => "I didn't catch an answer, so a real alert would stay open. This home is made up. Ask me about it if you like, or say goodbye.",
+        },
+        .pl => switch (l) {
+            .on_it => "Dziękuję. Przy prawdziwym alarmie zostałoby teraz zapisane, że się tym zajmujesz, i nikt więcej nie byłby powiadamiany. Ten dom jest zmyślony. Zapytaj mnie o niego, jeśli chcesz, albo powiedz do widzenia.",
+            .not_now => "Dobrze. Prawdziwy alarm pozostałby otwarty i trafiłby do następnej osoby. Ten dom jest zmyślony. Zapytaj mnie o niego, jeśli chcesz, albo powiedz do widzenia.",
+            .gave_up => "Nie udało się usłyszeć odpowiedzi, więc prawdziwy alarm pozostałby otwarty. Ten dom jest zmyślony. Zapytaj mnie o niego, jeśli chcesz, albo powiedz do widzenia.",
+        },
+    };
+}
+
+/// A number typed on the try page as Twilio takes it: `+` and 8 to 15
+/// digits, written into `buf`. Spaces, dashes, dots and brackets between
+/// the digits are dropped; anything else, or no `+`, is no number.
+pub fn tryNumber(buf: *[16]u8, typed: []const u8) ?[]const u8 {
+    const v = std.mem.trim(u8, typed, " \t\r\n");
+    if (v.len < 2 or v[0] != '+') return null;
+    buf[0] = '+';
+    var n: usize = 1;
+    for (v[1..]) |ch| switch (ch) {
+        '0'...'9' => {
+            if (n >= buf.len) return null;
+            buf[n] = ch;
+            n += 1;
+        },
+        ' ', '-', '.', '(', ')' => {},
+        else => return null,
+    };
+    if (n - 1 < 8 or buf[1] == '0') return null;
+    return buf[0..n];
+}
+
+/// Whether `number` begins with one of `prefixes` (`+1, +48`). Numbers
+/// that cost the called or the caller more than a call (+1 900, +1 976)
+/// are never rung.
+pub fn tryAllowed(number: []const u8, prefixes: []const u8) bool {
+    for ([_][]const u8{ "+1900", "+1976" }) |no| if (std.mem.startsWith(u8, number, no)) return false;
+    var it = std.mem.tokenizeAny(u8, prefixes, ", ");
+    while (it.next()) |p| if (std.mem.startsWith(u8, number, p)) return true;
+    return false;
+}
+
+/// `[phone] try_prefixes` as it must be written: one to eight entries,
+/// each `+` and one to eight digits.
+pub fn validPrefixes(prefixes: []const u8) bool {
+    var n: usize = 0;
+    var it = std.mem.tokenizeAny(u8, prefixes, ", ");
+    while (it.next()) |p| : (n += 1) {
+        if (p.len < 2 or p.len > 9 or p[0] != '+') return false;
+        for (p[1..]) |ch| if (!std.ascii.isDigit(ch)) return false;
+    }
+    return n >= 1 and n <= 8;
+}
+
+/// The value of `name` in a form's body (`application/x-www-form-urlencoded`),
+/// decoded; null when it is not there or not well formed.
+pub fn formValue(a: std.mem.Allocator, body: []const u8, name: []const u8) !?[]const u8 {
+    var it = std.mem.splitScalar(u8, body, '&');
+    while (it.next()) |pair| {
+        const eq = std.mem.indexOfScalar(u8, pair, '=') orelse continue;
+        if (!std.mem.eql(u8, pair[0..eq], name)) continue;
+        const raw = pair[eq + 1 ..];
+        var out: std.ArrayList(u8) = .empty;
+        var i: usize = 0;
+        while (i < raw.len) : (i += 1) switch (raw[i]) {
+            '+' => try out.append(a, ' '),
+            '%' => {
+                if (i + 2 >= raw.len) return null;
+                const b = std.fmt.parseInt(u8, raw[i + 1 .. i + 3], 16) catch return null;
+                try out.append(a, b);
+                i += 2;
+            },
+            else => |ch| try out.append(a, ch),
+        };
+        return out.items;
+    }
+    return null;
+}
+
+/// The try page: what the call is, the number and the code asked for,
+/// and `note` (what came of the last request) above them. `note` is
+/// harness's own words; it is escaped all the same.
+pub fn tryPage(out: *std.ArrayList(u8), a: std.mem.Allocator, note: ?[]const u8) !void {
+    try out.appendSlice(a,
+        \\<!doctype html>
+        \\<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+        \\<meta name="robots" content="noindex"><title>Try a call from the butler</title>
+        \\<style>body{font:16px/1.5 system-ui,sans-serif;max-width:34rem;margin:2rem auto;padding:0 1rem;color:#1b1b1b;background:#fff}
+        \\label{display:block;margin-top:1rem;font-weight:600}input{font:inherit;padding:.5rem;width:100%;box-sizing:border-box}
+        \\button{font:inherit;margin-top:1.25rem;padding:.6rem 1.2rem}.note{padding:.75rem 1rem;border-left:4px solid #555;background:#f2f2f2}
+        \\small{color:#444}</style></head><body>
+        \\<h1>Try a call from the butler</h1>
+        \\
+    );
+    if (note) |n| {
+        try out.appendSlice(a, "<p class=\"note\" role=\"status\">");
+        for (n) |ch| switch (ch) {
+            '<' => try out.appendSlice(a, "&lt;"),
+            '>' => try out.appendSlice(a, "&gt;"),
+            '&' => try out.appendSlice(a, "&amp;"),
+            '"' => try out.appendSlice(a, "&quot;"),
+            else => try out.append(a, ch),
+        };
+        try out.appendSlice(a, "</p>\n");
+    }
+    try out.appendSlice(a,
+        \\<p>An AI assistant rings the number you give, once, about a practice alert in a made-up home.
+        \\Say you're on it, or press 1. After that you can ask it about the home, and say goodbye to end.
+        \\Nothing here is a real home or a real alarm.</p>
+        \\<form method="post" autocomplete="off">
+        \\<label for="number">Your own phone number</label>
+        \\<input id="number" name="number" type="tel" inputmode="tel" required maxlength="24" placeholder="+1 555 010 0123">
+        \\<small>With the country code. Give only a number that is yours: it is rung right away. It is kept for the call and for today's count, and logged by its last four digits.</small>
+        \\<label for="code">Code</label>
+        \\<input id="code" name="code" type="password" required maxlength="64">
+        \\<small>You got it with the link to this page.</small>
+        \\<button type="submit">Ring me</button>
+        \\</form></body></html>
+        \\
+    );
+}
+
 /// A number's last four digits, for the log and the chat.
 pub fn lastFour(number: []const u8) []const u8 {
     return number[number.len -| 4..];
@@ -461,6 +601,44 @@ test "a_post_takes_on_it_and_a_question_with_choices_its_labels_own_words" {
     try t.expect(try heard(a, q, "yes") == .unclear);
     try t.expect(try heard(a, q, "lock the car or leave it open") == .unclear);
     try t.expect(try heard(a, q, "unlock the car") == .unclear);
+}
+
+test "a_try_number_is_plus_and_digits_from_an_allowed_country_and_never_a_premium_one" {
+    var buf: [16]u8 = undefined;
+    try t.expectEqualStrings("+15550100123", tryNumber(&buf, " +1 (555) 010-0123 ").?);
+    try t.expectEqualStrings("+48600100200", tryNumber(&buf, "+48 600.100.200").?);
+    for ([_][]const u8{ "", "+", "15550100123", "+1555", "+1 555 010 0123 4567 89", "+1555010x123", "+05550100123", "+1555;0100123" }) |bad|
+        try t.expect(tryNumber(&buf, bad) == null);
+    try t.expect(tryAllowed("+15550100123", "+1"));
+    try t.expect(tryAllowed("+48600100200", "+1, +48"));
+    try t.expect(!tryAllowed("+48600100200", "+1"));
+    try t.expect(!tryAllowed("+19005550100", "+1"));
+    try t.expect(!tryAllowed("+19765550100", "+1, +48"));
+    try t.expect(validPrefixes("+1") and validPrefixes("+1, +48,+44"));
+    for ([_][]const u8{ "", "1", "+", "+1x", "+123456789", "+1,+2,+3,+4,+5,+6,+7,+8,+9" }) |bad| try t.expect(!validPrefixes(bad));
+}
+
+test "a_forms_values_are_decoded_and_the_try_page_escapes_its_note" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const body = "number=%2B1+555+010+0123&code=a%26b%3Dc";
+    try t.expectEqualStrings("+1 555 010 0123", (try formValue(a, body, "number")).?);
+    try t.expectEqualStrings("a&b=c", (try formValue(a, body, "code")).?);
+    try t.expect((try formValue(a, body, "cod")) == null);
+    try t.expect((try formValue(a, "code=%2", "code")) == null);
+    try t.expect((try formValue(a, "code=%zz", "code")) == null);
+    var out: std.ArrayList(u8) = .empty;
+    try tryPage(&out, a, "a <b> & \"c\"");
+    try t.expect(std.mem.indexOf(u8, out.items, "a &lt;b&gt; &amp; &quot;c&quot;") != null);
+    try t.expect(std.mem.indexOf(u8, out.items, "<form method=\"post\"") != null);
+    try t.expect(std.mem.indexOf(u8, out.items, "an AI") == null and std.mem.indexOf(u8, out.items, "An AI assistant") != null);
+    // every try line says the home is made up, in both languages
+    for ([_]Lang{ .en, .pl }) |l| {
+        try t.expect(std.mem.indexOf(u8, tryGreeting(l), if (l == .en) "an AI" else "sztucznej inteligencji") != null);
+        for ([_]TryLine{ .on_it, .not_now, .gave_up }) |x|
+            try t.expect(std.mem.indexOf(u8, tryLine(l, x), if (l == .en) "made up" else "zmyślony") != null);
+    }
 }
 
 test "a_pin_is_six_to_eight_digits_and_a_short_goodbye_ends_a_call" {

@@ -6,6 +6,17 @@ under `harness-vVERSION`.
 
 ## 0.5.1 (not released yet)
 
+- **Try calls, for showing harness to someone else** (`[phone] try_calls
+  = on`, off as it comes). A page at the calls' address with `/try` added
+  asks for a phone number and a code; with the code, harness rings that
+  number once, says an AI is calling for a demonstration, reads a
+  practice alert and takes "I'm on it" as a real alert's call does. After
+  that the person talks to the agent as a guest: a guarded action still
+  becomes your question in the chat. Limits: the code (ten wrong ones
+  stop it for an hour), the countries in `try_prefixes`, `try_per_day`
+  calls a day and two to one number. For a made-up home only, never your
+  own data folder; [docs/phone.md](docs/phone.md) shows one built on
+  homemcp's stand-in flat. Experimental: stand-ins only, no real call.
 - **Your phone can ring for an urgent alert nobody answered.** A step of
   `escalate` may be `call`: `escalate = 3m call, 10m anna` rings your own
   number through Twilio after 3 minutes, says an AI is calling, reads the

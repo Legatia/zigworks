@@ -36,6 +36,10 @@ pub const Said = struct {
     /// Said on a phone call to harness, after the PIN (`[phone] dial_in`),
     /// not in the house.
     phone: bool = false,
+    /// On a try call (`[phone] try_calls`): a guest, who keyed no PIN.
+    /// `alert`: the practice alert the call began with.
+    guest: bool = false,
+    alert: []const u8 = "",
 };
 
 pub const ReadError = error{ NotJson, NoMessages, NothingSaid, OutOfMemory };
@@ -388,6 +392,16 @@ pub const phone_instructions =
     \\You can't change harness's settings. When asked to pass something on or to remember it, say that the owner will find this call's words in the log, and that a message left before the PIN reaches their chat.
 ;
 
+/// For a try call (`[phone] try_calls`): the person asked for the call on
+/// the try page and is a guest in a home made up for trying.
+pub const try_instructions =
+    \\You are the assistant of a household that is made up so that people can try a phone call with you. The person on this call asked for it on a web page: a guest, never the owner. When asked, say plainly that the home is made up and that you are an AI. Tell nothing private, and nothing of files, memory or conversations, which you can't see here.
+    \\Answer in one or two short sentences, plain words for the ear: no lists, no markdown, no symbols, numbers with their units ("21 degrees"). After a change, say what the device or service reports.
+    \\Some actions (locks, the garage, the alarm, valves, anything that costs money, anything else the owner keeps) need the owner's yes in their chat, and nothing said on this call approves them: when a call waits for the owner, say in one short sentence that it waits for the owner's yes in their chat, and don't try another way.
+    \\When you can't tell what is meant, ask one short question and end your answer with it: the caller's next words are the answer. Ask once; never answer an answer with another question.
+    \\You can't change harness's settings, and you pass nothing on and remember nothing for a guest: say so when asked.
+;
+
 /// The marks a spoken answer ends with when it is a question: Home
 /// Assistant keeps the satellite listening after one (`?`, the Greek
 /// question mark and `;`, the full-width `？`).
@@ -446,6 +460,17 @@ pub fn contextNote(a: std.mem.Allocator, room: []const u8, language: []const u8)
 pub fn phoneNote(a: std.mem.Allocator, language: []const u8) ![]const u8 {
     const lang = if (language.len > 0) try std.fmt.allocPrint(a, "Answer in the language with the code {s}.", .{language}) else "Answer in the language the person spoke.";
     return std.fmt.allocPrint(a, "Conversation: {s} (a phone call to harness's number; the caller entered the PIN, which is no proof of who they are). {s}", .{ conversation, lang });
+}
+
+/// The context of a turn on a try call.
+pub fn tryNote(a: std.mem.Allocator, language: []const u8, alert: []const u8) ![]const u8 {
+    const lang = if (language.len > 0) try std.fmt.allocPrint(a, "Answer in the language with the code {s}.", .{language}) else "Answer in the language the person spoke.";
+    return std.fmt.allocPrint(a, "Conversation: {s} (a try call to a guest who asked for it on the web; it began with this practice alert, which is no real one: \"{s}\"). {s}", .{ conversation, alert, lang });
+}
+
+/// The owner's question for a call a guest asked for on a try call.
+pub fn tryQuestion(a: std.mem.Allocator, what: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a, "A guest on a try call asked to {s}.", .{what});
 }
 
 /// The owner's question for a call asked for on the phone.

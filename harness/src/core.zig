@@ -1172,6 +1172,17 @@ pub const Core = struct {
     phone_pin_fails: u32 = 0,
     phone_pin_locked: i64 = 0,
     phone_jobs: std.atomic.Value(u32) = .init(0),
+    /// Try calls (`[phone] try_calls`, `Try`): the one placed and not
+    /// answered yet, the page's code as stored ("": none), the day's
+    /// count, wrong codes in a row and until when none is taken, and the
+    /// numbers rung today, as hashes (all under `phone_mutex`).
+    phone_try: ?Try.Placed = null,
+    phone_try_code: []const u8 = "",
+    phone_try_day: i64 = 0,
+    phone_try_n: u32 = 0,
+    phone_try_bad: u32 = 0,
+    phone_try_locked: i64 = 0,
+    phone_try_seen: [64]Try.Seen = @splat(.{}),
     /// The MCP proxy for other agents (mcpserve.zig), while `harness run`
     /// serves at least one client.
     proxy: ?*mcpserve.Server,
@@ -1677,6 +1688,13 @@ pub const Core = struct {
         c.phone_pin_fails = 0;
         c.phone_pin_locked = 0;
         c.phone_jobs = .init(0);
+        c.phone_try = null;
+        c.phone_try_code = "";
+        c.phone_try_day = 0;
+        c.phone_try_n = 0;
+        c.phone_try_bad = 0;
+        c.phone_try_locked = 0;
+        c.phone_try_seen = @splat(.{});
         c.proxy = null;
 
         c.acp_hub = null;
@@ -4026,8 +4044,10 @@ pub const Core = struct {
         // calls to harness: the key their TwiML carries, and the PIN
         const dial_key: []const u8 = if (p.dial_in) (store.get(c.io, a, p.dial_key) catch null) orelse "" else "";
         const pin: []const u8 = if (p.dial_in) (store.get(c.io, a, p.pin) catch null) orelse "" else "";
-        if (c.phone != null and std.mem.eql(u8, &c.phone_key, &phoneKey(p, token, dial_key, pin))) return;
-        _ = c.startPhoneFull(token, p.listen, dial_key, pin) catch |e| {
+        // try calls: the code their page asks for
+        const try_code: []const u8 = if (p.try_calls) (store.get(c.io, a, p.try_code) catch null) orelse "" else "";
+        if (c.phone != null and std.mem.eql(u8, &c.phone_key, &phoneKey(p, token, dial_key, pin, try_code))) return;
+        _ = c.startPhoneAll(token, p.listen, dial_key, pin, try_code) catch |e| {
             const why: []const u8 = switch (e) {
                 error.AddressInUse => "its address is in use by another program",
                 else => @errorName(e),
@@ -4045,11 +4065,19 @@ pub const Core = struct {
     /// `startPhoneWith`, answering calls to harness too when `[phone]
     /// dial_in` is on and `dial_key` is given; `pin` "": messages only.
     pub fn startPhoneFull(c: *Core, token: []const u8, listen: []const u8, dial_key: []const u8, pin: []const u8) !u16 {
+        return c.startPhoneAll(token, listen, dial_key, pin, "");
+    }
+
+    /// `startPhoneFull`, with the try page too when `[phone] try_calls`
+    /// is on and `try_code` is given.
+    pub fn startPhoneAll(c: *Core, token: []const u8, listen: []const u8, dial_key: []const u8, pin: []const u8, try_code: []const u8) !u16 {
         c.stopPhone();
         const p = c.cfg.phone;
         c.masks.add(p.token, token) catch {};
         if (dial_key.len > 0) c.masks.add(p.dial_key, dial_key) catch {};
         if (pin.len > 0) c.masks.add(p.pin, pin) catch {};
+        if (try_code.len > 0) c.masks.add(p.try_code, try_code) catch {};
+        const trying = p.try_calls and try_code.len > 0;
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         errdefer arena.deinit();
         const a = arena.allocator();
@@ -4061,8 +4089,9 @@ pub const Core = struct {
             .log = &c.log,
             .auth_token = try a.dupe(u8, token),
             .url = try a.dupe(u8, p.url),
-            .max_ms = (if (p.dial_in) @max(p.max_seconds, p.dial_seconds) else p.max_seconds) * 1000,
+            .max_ms = @max(p.max_seconds, if (p.dial_in) p.dial_seconds else 0, if (trying) p.try_seconds else 0) * 1000,
             .greeting_ms = @intCast(ring_mod.greeting(lang).len * 75),
+            .page = if (trying) Try.page(c) else null,
         });
         c.phone = s;
         {
@@ -4071,9 +4100,10 @@ pub const Core = struct {
             c.phone_dial_key = if (p.dial_in) a.dupe(u8, dial_key) catch "" else "";
             // a PIN that is no PIN (too short, not digits) is none
             c.phone_pin = if (p.dial_in and ring_mod.validPin(pin)) a.dupe(u8, pin) catch "" else "";
+            c.phone_try_code = if (trying) a.dupe(u8, try_code) catch "" else "";
         }
         c.phone_arena = arena;
-        c.phone_key = phoneKey(p, token, dial_key, pin);
+        c.phone_key = phoneKey(p, token, dial_key, pin, try_code);
         c.setPhoneNote("");
         return s.port;
     }
@@ -4090,14 +4120,16 @@ pub const Core = struct {
             defer c.phone_mutex.unlock(c.io);
             c.phone_dial_key = "";
             c.phone_pin = "";
+            c.phone_try_code = "";
+            c.phone_try = null;
         }
         if (c.phone_arena) |*ar| ar.deinit();
         c.phone_arena = null;
     }
 
-    fn phoneKey(p: config.Config.Phone, token: []const u8, dial_key: []const u8, pin: []const u8) [32]u8 {
+    fn phoneKey(p: config.Config.Phone, token: []const u8, dial_key: []const u8, pin: []const u8, try_code: []const u8) [32]u8 {
         var h = std.crypto.hash.sha2.Sha256.init(.{});
-        for ([_][]const u8{ p.listen, p.url, p.language, token, if (p.dial_in) "in" else "", dial_key, pin }) |part| {
+        for ([_][]const u8{ p.listen, p.url, p.language, token, if (p.dial_in) "in" else "", dial_key, pin, if (p.try_calls) "try" else "", try_code }) |part| {
             h.update(part);
             h.update("\x00");
         }
@@ -4105,6 +4137,8 @@ pub const Core = struct {
         std.mem.writeInt(u32, &n, p.max_seconds, .little);
         h.update(&n);
         std.mem.writeInt(u32, &n, p.dial_seconds, .little);
+        h.update(&n);
+        std.mem.writeInt(u32, &n, p.try_seconds, .little);
         h.update(&n);
         return h.finalResult();
     }
@@ -4126,7 +4160,15 @@ pub const Core = struct {
                 if (c.phone_dial_key.len == 0) break :blk std.fmt.allocPrint(a, " Calls to your number are not answered: their key is not stored (harness secret add {s}).", .{c.cfg.phone.dial_key}) catch "";
                 break :blk if (c.phone_pin.len > 0) " Calls to your number are answered: a message is taken, and the PIN reaches the agent." else " Calls to your number are answered: a message is taken (no PIN of 6 to 8 digits is stored).";
             };
-            return std.fmt.allocPrint(a, "\nPhone: an urgent alert's call step rings the number ending {s}; calls are served on {s}.{s}", .{ ring_mod.lastFour(c.cfg.phone.owner), s.address(), in });
+            const trying: []const u8 = blk: {
+                c.phone_mutex.lockUncancelable(c.io);
+                defer c.phone_mutex.unlock(c.io);
+                if (!c.cfg.phone.try_calls) break :blk "";
+                if (c.phone_try_code.len == 0) break :blk std.fmt.allocPrint(a, " Try calls are not placed: their code is not stored (harness secret add {s}).", .{c.cfg.phone.try_code}) catch "";
+                const today = if (c.phone_try_day == @divFloor(c.now(), 86400)) c.phone_try_n else 0;
+                break :blk std.fmt.allocPrint(a, " Try calls are on: whoever has the code is rung from the page at the calls' address with /try added, and talks to the agent as a guest ({d} of {d} placed today).", .{ today, c.cfg.phone.try_per_day }) catch "";
+            };
+            return std.fmt.allocPrint(a, "\nPhone: an urgent alert's call step rings the number ending {s}; calls are served on {s}.{s}{s}", .{ ring_mod.lastFour(c.cfg.phone.owner), s.address(), in, trying });
         }
         if (c.phone_note_len == 0) return "";
         return std.fmt.allocPrint(a, "\nPhone: {s}.", .{c.phone_note_buf[0..c.phone_note_len]});
@@ -4460,7 +4502,7 @@ pub const Core = struct {
     /// owner's question (`RoomAsk`).
     fn speechTurn(c: *Core, a: std.mem.Allocator, said: speech.Said, by: []const u8, lang: speech.Lang) ![]const u8 {
         var def = (try c.defs.get(a, "main")) orelse agents.builtin_main;
-        def.body = if (said.phone) speech.phone_instructions else speech.instructions;
+        def.body = if (said.guest) speech.try_instructions else if (said.phone) speech.phone_instructions else speech.instructions;
         const va = c.cfg.voice_agent;
         var client = try c.modelClient(if (va.model.len > 0) va.model else if (def.model.len > 0) def.model else c.cfg.model.model, c.cfg.model.max_tokens);
         defer client.deinit();
@@ -4493,9 +4535,9 @@ pub const Core = struct {
                 c.log.write(.chat, false, .{ .event = "speech answer", .by = by }) catch {};
             },
         };
-        const note = if (said.phone) try speech.phoneNote(a, said.language) else try speech.contextNote(a, said.room, said.language);
+        const note = if (said.guest) try speech.tryNote(a, said.language, said.alert) else if (said.phone) try speech.phoneNote(a, said.language) else try speech.contextNote(a, said.room, said.language);
         run.context_note = if (answering) |q| try std.fmt.allocPrint(a, "{s} You asked: \"{s}\" What was said now is the answer. Don't ask another question.", .{ note, q }) else note;
-        var ask: RoomAsk = .{ .core = c, .room = by["room:".len..], .shown = said.room, .phone = said.phone };
+        var ask: RoomAsk = .{ .core = c, .room = by["room:".len..], .shown = said.room, .phone = said.phone, .guest = said.guest };
         run.asker = .{ .ctx = &ask, .ask = RoomAsk.ask };
         var fresh: agent.Conversation = .init(c.gpa);
         defer fresh.deinit();
@@ -4552,6 +4594,8 @@ pub const Core = struct {
         asked: bool = false,
         /// Asked on a phone call to harness, not in a room.
         phone: bool = false,
+        /// On a try call, by a guest.
+        guest: bool = false,
 
         fn ask(ctx: *anyopaque, a: std.mem.Allocator, q: agent.Question) agent.Reply {
             const ra: *RoomAsk = @ptrCast(@alignCast(ctx));
@@ -4578,9 +4622,9 @@ pub const Core = struct {
         if (c.room_asks.countOf(ra.room) >= household.max_asks)
             return .{ .answer = .full, .text = try std.fmt.allocPrint(a, "{d} requests from this room already wait for the owner", .{household.max_asks}) };
         const what = try household.plainCall(a, q.arg);
-        const title = try c.masks.scrubAlloc(a, if (ra.phone) try speech.phoneQuestion(a, what) else try speech.question(a, ra.shown, what));
+        const title = try c.masks.scrubAlloc(a, if (ra.guest) try speech.tryQuestion(a, what) else if (ra.phone) try speech.phoneQuestion(a, what) else try speech.question(a, ra.shown, what));
         const dry: []const u8 = if (tool == .money and c.switches.dry_run.load(.acquire)) "\nDry run is on: this call is not made." else "";
-        const tail: []const u8 = if (ra.phone) "A PIN is no proof of who called. Nothing is said on the call afterwards." else "Anyone in a room can speak: harness can't tell who it was. Nothing is said in the room afterwards.";
+        const tail: []const u8 = if (ra.guest) "A guest is whoever had the try page's code. Nothing is said on the call afterwards." else if (ra.phone) "A PIN is no proof of who called. Nothing is said on the call afterwards." else "Anyone in a room can speak: harness can't tell who it was. Nothing is said in the room afterwards.";
         const body = try std.fmt.allocPrint(a, "{s}{s}\n{s}", .{ title, dry, tail });
         if (body.len > inbox_mod.max_body) return .{ .answer = .full, .text = "too long to ask the owner: make the call smaller" };
         const choices = [_]inbox_mod.Choice{ .{ .key = "once", .label = try household.yesLabel(a, q.arg) }, .{ .key = "deny", .label = "No" } };
@@ -36960,7 +37004,7 @@ const PhoneCall = struct {
 
     // a call harness placed, or one to harness (`DialIn`)
     fn beginAny(ctx: *anyopaque, call: *phone_mod.Call, setup: @import("relay.zig").Setup) bool {
-        return begin(ctx, call, setup) or DialIn.begin(@ptrCast(@alignCast(ctx)), call, setup);
+        return begin(ctx, call, setup) or Try.begin(@ptrCast(@alignCast(ctx)), call, setup) or DialIn.begin(@ptrCast(@alignCast(ctx)), call, setup);
     }
     fn heardAny(ctx: *anyopaque, call: *phone_mod.Call, said: []const u8) void {
         const c: *Core = @ptrCast(@alignCast(ctx));
@@ -37004,6 +37048,7 @@ const PhoneCall = struct {
             defer c.phone_mutex.unlock(c.io);
             if (c.phone_ring != null) return "I am on a call to you about something else";
             if (c.phone_in != null) return "someone is on a call to me, and I take one call at a time";
+            if (c.phone_try != null) return "a try call is being placed, and I take one call at a time";
             c.phone_ring = .{ .key = key, .alert = x.id, .placed = c.now() };
         }
         var words: std.ArrayList(u8) = .empty;
@@ -37031,6 +37076,7 @@ const PhoneCall = struct {
 
     /// A call that rang out with nobody picking up: said, and forgotten.
     fn due(c: *Core, a: std.mem.Allocator, now_s: i64) void {
+        Try.due(c, now_s);
         const r = blk: {
             c.phone_mutex.lockUncancelable(c.io);
             defer c.phone_mutex.unlock(c.io);
@@ -37250,6 +37296,9 @@ const DialIn = struct {
         pending: ?[]u8 = null,
         working: bool = false,
         nudged: bool = false,
+        /// A try call (`Try`): its practice alert waits for an answer, or
+        /// had it and the guest talks to the agent.
+        trial: enum { no, asking, talking } = .no,
     };
 
     const quiet_ms = 9000;
@@ -37295,7 +37344,18 @@ const DialIn = struct {
         return true;
     }
 
+    /// Whether the call is a try call whose practice alert waits.
+    fn asking(c: *Core) bool {
+        c.phone_mutex.lockUncancelable(c.io);
+        defer c.phone_mutex.unlock(c.io);
+        const in = &(c.phone_in orelse return false);
+        if (in.trial != .asking) return false;
+        in.nudged = false;
+        return true;
+    }
+
     fn heard(c: *Core, call: *phone_mod.Call, said: []const u8) void {
+        if (asking(c)) return Try.answer(c, call, said, null);
         const l = lang(c);
         var start: ?u64 = null;
         var line: ?ring_mod.InLine = null;
@@ -37361,11 +37421,13 @@ const DialIn = struct {
         var id_buf: [32]u8 = undefined;
         const id = std.fmt.bufPrint(&id_buf, "phone-{d}", .{gen}) catch return;
         while (true) {
+            var guest = false;
             const text = blk: {
                 c.phone_mutex.lockUncancelable(c.io);
                 defer c.phone_mutex.unlock(c.io);
                 const in = &(c.phone_in orelse return);
                 if (in.gen != gen) return;
+                guest = in.trial != .no;
                 const text = in.pending orelse {
                     in.working = false;
                     return;
@@ -37380,7 +37442,7 @@ const DialIn = struct {
             const code: []const u8 = if (lang(c) == .pl) "pl" else "en";
             const sl = speech.langOf(code, text);
             const started = util.nowMs(c.io);
-            const raw = c.speak(a, .{ .text = text, .language = code, .conversation = id, .phone = true }, "room:phone", sl) catch |e| err: {
+            const raw = c.speak(a, .{ .text = text, .language = code, .conversation = id, .phone = true, .guest = guest, .alert = if (guest) c.cfg.phone.try_alert else "" }, "room:phone", sl) catch |e| err: {
                 c.log.write(.chat, false, .{ .event = "speech failed", .by = "room:phone", .why = @errorName(e) }) catch {};
                 break :err speech.own(sl, .failed);
             };
@@ -37395,6 +37457,7 @@ const DialIn = struct {
     }
 
     fn onKey(c: *Core, call: *phone_mod.Call, digit: u8) void {
+        if (asking(c)) return Try.answer(c, call, "", digit);
         const l = lang(c);
         var line: ?ring_mod.InLine = null;
         var end = false;
@@ -37499,6 +37562,10 @@ const DialIn = struct {
         defer in.message.deinit(c.gpa);
         if (in.pending) |p| c.gpa.free(p);
         const from = in.from[0..in.from_len];
+        if (in.trial != .no) {
+            c.log.write(.chat, false, .{ .event = "try call over", .to = from, .talked = in.trial == .talking }) catch {};
+            return;
+        }
         c.log.write(.chat, false, .{ .event = "call in over", .from = from, .pin = in.owner, .message = in.message.items.len }) catch {};
         if (in.message.items.len == 0) return;
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
@@ -37506,6 +37573,237 @@ const DialIn = struct {
         const a = arena.allocator();
         const who = if (from.len > 0) std.fmt.allocPrint(a, "from a number ending {s}", .{from}) catch return else "from a number that was not shown";
         c.sayIn("main", std.fmt.allocPrint(a, "Someone called {s} and left a message. As the phone heard it:\n\n\u{201C}{s}\u{201D}", .{ who, in.message.items }) catch return);
+    }
+};
+
+/// A try call (`[phone] try_calls`), for a home made up to show harness:
+/// someone gives the code and a number on the try page, and that number
+/// is rung once. The call opens with the practice alert and takes its
+/// answer as a real alert's is taken; after that the person talks to the
+/// agent as a guest (`speechTurn`, the try instructions): a guarded call
+/// still becomes the owner's question in the chat. The page gives away
+/// nothing but its own words; the number is kept for the call and, as a
+/// hash, for the day's count, and logged by its last four digits.
+const Try = struct {
+    pub const Placed = struct { key: [32]u8, placed: i64, to: [4]u8 = @splat('?'), to_len: u8 = 0 };
+    pub const Seen = struct { hash: u64 = 0, day: i64 = 0, n: u8 = 0 };
+
+    /// Calls a day to one number, wrong codes in a row before none is
+    /// taken, and for how long.
+    const per_number = 2;
+    const bad_codes = 10;
+    const lock_s = 3600;
+
+    fn page(c: *Core) phone_mod.Page {
+        return .{ .ctx = c, .serve = serve };
+    }
+
+    fn serve(ctx: *anyopaque, a: std.mem.Allocator, post: ?[]const u8) []const u8 {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        var out: std.ArrayList(u8) = .empty;
+        ring_mod.tryPage(&out, a, if (post) |body| ask(c, a, body) else null) catch return "";
+        return out.items;
+    }
+
+    const No = enum { off, locked, code, number, prefix, busy, day, often };
+
+    fn words(no: No) []const u8 {
+        return switch (no) {
+            .off => "Try calls are off here.",
+            .locked => "Too many wrong codes came in. No call is placed for an hour.",
+            .code => "That is not the code.",
+            .number => "That is no phone number I can ring. Write it with the country code, like +1 555 010 0123.",
+            .prefix => "Numbers of that country are not rung from here.",
+            .busy => "A call is going. Try again in a few minutes.",
+            .day => "Today's try calls are used up. Try again tomorrow.",
+            .often => "That number was rung twice today already.",
+        };
+    }
+
+    fn slot(c: *Core, hash: u64, day: i64) ?*Seen {
+        for (&c.phone_try_seen) |*s| if (s.day == day and s.hash == hash) return s;
+        return null;
+    }
+
+    /// The form came in: the call is placed, or not. The page's words.
+    fn ask(c: *Core, a: std.mem.Allocator, body: []const u8) []const u8 {
+        const code = (ring_mod.formValue(a, body, "code") catch null) orelse "";
+        const typed = (ring_mod.formValue(a, body, "number") catch null) orelse "";
+        var buf: [16]u8 = undefined;
+        const number = ring_mod.tryNumber(&buf, typed);
+        const hash = std.hash.Wyhash.hash(0x7472, number orelse "");
+        const now = c.now();
+        const day = @divFloor(now, 86400);
+        const p = c.cfg.phone;
+        var raw: [16]u8 = undefined;
+        c.io.random(&raw);
+        const key = std.fmt.bytesToHex(raw, .lower);
+        var locked_now = false;
+        const no: ?No = blk: {
+            c.phone_mutex.lockUncancelable(c.io);
+            defer c.phone_mutex.unlock(c.io);
+            if (!p.try_calls or c.phone_try_code.len == 0) break :blk .off;
+            if (now < c.phone_try_locked) break :blk .locked;
+            if (!DialIn.same(code, c.phone_try_code)) {
+                c.phone_try_bad += 1;
+                if (c.phone_try_bad >= bad_codes) {
+                    c.phone_try_bad = 0;
+                    c.phone_try_locked = now + lock_s;
+                    locked_now = true;
+                }
+                break :blk .code;
+            }
+            c.phone_try_bad = 0;
+            const n = number orelse break :blk .number;
+            if (!ring_mod.tryAllowed(n, p.try_prefixes)) break :blk .prefix;
+            if (c.phone_ring != null or c.phone_in != null or c.phone_try != null) break :blk .busy;
+            if (c.phone_try_day != day) {
+                c.phone_try_day = day;
+                c.phone_try_n = 0;
+            }
+            if (c.phone_try_n >= p.try_per_day) break :blk .day;
+            if (slot(c, hash, day)) |s| if (s.n >= per_number) break :blk .often;
+            var placed: Placed = .{ .key = key, .placed = now };
+            for (ring_mod.lastFour(n)) |ch| {
+                placed.to[placed.to_len] = ch;
+                placed.to_len += 1;
+            }
+            c.phone_try = placed;
+            break :blk null;
+        };
+        if (locked_now) c.sayIn("main", "A wrong code came in ten times in a row on the try page. No try call is placed for an hour.");
+        if (no) |x| {
+            c.log.write(.chat, false, .{ .event = "try call refused", .why = @tagName(x) }) catch {};
+            return words(x);
+        }
+        const n = number.?;
+        const to = ring_mod.lastFour(n);
+        if (dial(c, a, n, &key)) |why| {
+            c.phone_mutex.lockUncancelable(c.io);
+            c.phone_try = null;
+            c.phone_mutex.unlock(c.io);
+            c.log.write(.chat, false, .{ .event = "try call not placed", .to = to, .why = why }) catch {};
+            // why is harness's and Twilio's business, not the page's
+            return "The call could not be placed. Try again in a minute.";
+        }
+        {
+            c.phone_mutex.lockUncancelable(c.io);
+            defer c.phone_mutex.unlock(c.io);
+            c.phone_try_n += 1;
+            if (slot(c, hash, day)) |s| {
+                s.n += 1;
+            } else {
+                // a place of another day, or the one the hash falls on
+                var at: usize = @intCast(hash % c.phone_try_seen.len);
+                for (&c.phone_try_seen, 0..) |*s, i| if (s.day != day) {
+                    at = i;
+                    break;
+                };
+                c.phone_try_seen[at] = .{ .hash = hash, .day = day, .n = 1 };
+            }
+        }
+        return std.fmt.allocPrint(a, "Ringing the number ending {s} now.", .{to}) catch "Ringing now.";
+    }
+
+    /// Asks Twilio for the call to `number`; null when it took it.
+    fn dial(c: *Core, a: std.mem.Allocator, number: []const u8, key: *const [32]u8) ?[]const u8 {
+        const p = c.cfg.phone;
+        if (c.phone == null) return "harness is not serving calls";
+        const token = c.secretValue(a, p.token) orelse return "the Twilio auth token is not stored";
+        const target = http.Target.parse(p.api) catch return "[phone] api is not an address";
+        // the tests ask their stand-in only, whatever their settings say
+        if (builtin.is_test and !std.mem.startsWith(u8, p.api, "http://127.0.0.1:")) return "a test's call must go to the stand-in Twilio";
+        var tw: std.ArrayList(u8) = .empty;
+        twilio.twiml(&tw, a, .{ .url = p.url, .key = key, .greeting = ring_mod.tryGreeting(DialIn.lang(c)), .language = p.language }) catch return "out of memory";
+        var client = http.Client.init(c.gpa, c.io, target);
+        defer client.deinit();
+        const got = twilio.place(&client, a, .{ .account = p.account, .token = token, .to = number, .from = p.from, .twiml = tw.items, .ring_s = p.ring_seconds, .limit_s = p.try_seconds, .limits = .{ .idle_ms = 10_000, .total_ms = 15_000 } }) catch |e| return @errorName(e);
+        switch (got) {
+            .ok => |ok| {
+                c.log.write(.chat, false, .{ .event = "try call placed", .to = ring_mod.lastFour(number), .call = ok.sid, .status = ok.status }) catch {};
+                return null;
+            },
+            .refused => |x| return std.fmt.allocPrint(a, "Twilio refused the call ({d}, its code {d}): {s}", .{ x.status, x.code, util.cut(std.mem.trimEnd(u8, x.message, " ."), 160) }) catch "Twilio refused the call",
+        }
+    }
+
+    /// A try call that nobody picked up: forgotten.
+    fn due(c: *Core, now_s: i64) void {
+        {
+            c.phone_mutex.lockUncancelable(c.io);
+            defer c.phone_mutex.unlock(c.io);
+            const tr = c.phone_try orelse return;
+            if (now_s - tr.placed < c.cfg.phone.ring_seconds + PhoneCall.slack_s) return;
+            c.phone_try = null;
+        }
+        c.log.write(.chat, false, .{ .event = "try call not answered" }) catch {};
+    }
+
+    /// The call asked for was answered: the practice alert is said.
+    fn begin(c: *Core, call: *phone_mod.Call, setup: @import("relay.zig").Setup) bool {
+        const key = setup.parameter("key") orelse return false;
+        var to: [4]u8 = undefined;
+        var to_len: u8 = 0;
+        {
+            c.phone_mutex.lockUncancelable(c.io);
+            defer c.phone_mutex.unlock(c.io);
+            const tr = c.phone_try orelse return false;
+            if (key.len != tr.key.len or !std.crypto.timing_safe.eql([32]u8, key[0..32].*, tr.key)) return false;
+            if (c.phone_ring != null or c.phone_in != null) return false;
+            c.phone_try = null;
+            c.phone_gen += 1;
+            c.phone_in = .{ .gen = c.phone_gen, .call = call, .from = tr.to, .from_len = tr.to_len, .trial = .asking };
+            call.tag = c.phone_gen;
+            to = tr.to;
+            to_len = tr.to_len;
+        }
+        c.log.write(.chat, false, .{ .event = "try call answered", .to = to[0..to_len], .call = call.sid() }) catch {};
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        call.say(opening(c, a) catch return true);
+        return true;
+    }
+
+    fn opening(c: *Core, a: std.mem.Allocator) ![]const u8 {
+        return ring_mod.opening(a, DialIn.lang(c), try speech.forTheEar(a, c.cfg.phone.try_alert), false, .on_it);
+    }
+
+    /// The practice alert's answer, said or pressed; then the guest may
+    /// talk to the agent.
+    fn answer(c: *Core, call: *phone_mod.Call, said: []const u8, digit: ?u8) void {
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const l = DialIn.lang(c);
+        const on_it: ring_mod.Ask = .on_it;
+        const h: ring_mod.Heard = if (digit) |d| ring_mod.pressed(on_it, d) else ring_mod.heard(a, on_it, said) catch .unclear;
+        const line: ring_mod.TryLine = switch (h) {
+            .again => return call.say(std.fmt.allocPrint(a, "{s} {s}", .{ ring_mod.line(l, .again_lead), opening(c, a) catch return }) catch return),
+            .unclear => blk: {
+                const tries = t: {
+                    c.phone_mutex.lockUncancelable(c.io);
+                    defer c.phone_mutex.unlock(c.io);
+                    const in = &(c.phone_in orelse return);
+                    in.tries += 1;
+                    break :t in.tries;
+                };
+                if (tries < 3) return call.say(std.fmt.allocPrint(a, "{s} {s}", .{ ring_mod.line(l, .unclear_lead), ring_mod.how(a, l, on_it) catch return }) catch return);
+                break :blk .gave_up;
+            },
+            .not_now => .not_now,
+            .pick => .on_it,
+        };
+        {
+            c.phone_mutex.lockUncancelable(c.io);
+            defer c.phone_mutex.unlock(c.io);
+            const in = &(c.phone_in orelse return);
+            in.trial = .talking;
+            in.owner = true;
+            in.tries = 0;
+        }
+        c.log.write(.chat, false, .{ .event = "try call answer", .took = @tagName(line) }) catch {};
+        call.say(ring_mod.tryLine(l, line));
     }
 };
 
@@ -52876,6 +53174,149 @@ test "wrong_pins_end_the_call_and_five_in_a_row_stop_the_pin_for_an_hour" {
     try keysIn(&f, &d, "482913#");
     try t.expectEqualStrings("Thank you. Nothing waits for your answer. What can I do for you?", try ringSays(&f, &d));
     try t.expectEqual(0, f.e.server.modelRequests());
+}
+
+const test_try_code = "try-code-for-tests";
+
+/// `withPhone`, with the try page (the test's settings have `try_calls`).
+fn withTry(f: *Fix) !u16 {
+    _ = try withPhone(f);
+    try t.expect(f.core.cfg.phone.try_calls);
+    return f.core.startPhoneAll("twilio-token-for-tests", "127.0.0.1:0", "", "", test_try_code);
+}
+
+/// The try page's form sent; the note it answers with.
+fn tryAsks(f: *Fix, port: u16, number: []const u8, code: []const u8) ![]const u8 {
+    const a = f.e.arena.allocator();
+    var body: std.ArrayList(u8) = .empty;
+    try twilio.form(&body, a, &.{ .{ "number", number }, .{ "code", code } });
+    const got = try phone_mod.Dial.ask(t.io, a, "127.0.0.1", port, "/phone/try", body.items, null);
+    try t.expectEqual(200, got.status);
+    const mark = "<p class=\"note\" role=\"status\">";
+    const i = std.mem.indexOf(u8, got.text, mark) orelse return error.NoNote;
+    const rest = got.text[i + mark.len ..];
+    return rest[0 .. std.mem.indexOf(u8, rest, "</p>") orelse return error.NoNote];
+}
+
+test "a_try_call_rings_the_number_typed_and_the_guest_talks_to_the_agent" {
+    var f: Fix = undefined;
+    try f.init(phone_cfg ++ "try_calls = on\ntry_prefixes = +1, +48\n", "", "");
+    defer f.deinit();
+    try withHome(&f);
+    const port = try withTry(&f);
+    const a = f.e.arena.allocator();
+    // the page says what the call is, and asks for a number and the code
+    const shown = try phone_mod.Dial.ask(t.io, a, "127.0.0.1", port, "/phone/try", null, null);
+    try t.expectEqual(200, shown.status);
+    for ([_][]const u8{ "An AI assistant rings the number you give, once", "made-up home", "name=\"number\"", "name=\"code\"" }) |needle| try expectHas(shown.text, needle);
+    try t.expect(std.mem.indexOf(u8, shown.text, test_try_code) == null);
+    // nothing is rung without the code, for no number, a country not allowed or a premium number
+    try t.expectEqualStrings("That is not the code.", try tryAsks(&f, port, "+15550100177", "guess"));
+    try t.expectEqualStrings("That is not the code.", try tryAsks(&f, port, "+15550100177", ""));
+    try expectHas(try tryAsks(&f, port, "555 0100", test_try_code), "That is no phone number I can ring.");
+    try t.expectEqualStrings("Numbers of that country are not rung from here.", try tryAsks(&f, port, "+4915550100177", test_try_code));
+    try t.expectEqualStrings("Numbers of that country are not rung from here.", try tryAsks(&f, port, "+19005550100", test_try_code));
+    try t.expectEqualStrings("", ringsAsked(&f));
+    // with the code: Twilio is asked once, for that number, and the greeting says an AI calls and why
+    try t.expectEqualStrings("Ringing the number ending 0177 now.", try tryAsks(&f, port, "+1 (555) 010-0177", test_try_code));
+    const asked = ringsAsked(&f);
+    try t.expectEqual(1, std.mem.count(u8, asked, "\n"));
+    try expectHas(asked, "\"body\":\"To=%2B15550100177&From=%2B15550100002&Twiml=");
+    try expectHas(asked, "demonstration%20call%20from%20a%20home%20assistant%2C%20an%20AI.");
+    try expectHas(asked, "&Timeout=30&TimeLimit=180\"");
+    // one call at a time
+    try t.expectEqualStrings("A call is going. Try again in a few minutes.", try tryAsks(&f, port, "+15550100188", test_try_code));
+    // a call with another key is not it
+    var stranger = try answerRing(&f, port, "0123456789abcdef0123456789abcdef");
+    try t.expectEqualStrings("(closed)", try ringSays(&f, &stranger));
+    stranger.close();
+    // answered: the practice alert, asked as a real one is
+    var d = try answerRing(&f, port, try ringKey(&f));
+    defer d.close();
+    try t.expectEqualStrings("Water under the kitchen sink. Say you're on it, or press 1, and I'll stop passing it on.", try ringSays(&f, &d));
+    try hears(&f, &d, "Who is this?");
+    try t.expectEqualStrings("Sorry, I didn't catch that. Say you're on it, or press 1, and I'll stop passing it on.", try ringSays(&f, &d));
+    try t.expectEqual(0, f.e.server.modelRequests());
+    try keysIn(&f, &d, "1");
+    try t.expectEqualStrings("Thank you. With a real alert I'd now note that you're on it and stop passing it on. This home is made up. Ask me about it if you like, or say goodbye.", try ringSays(&f, &d));
+    // now the agent answers a guest: the try instructions, and the gate as ever
+    try f.e.script(1, model.toolReply("h1", "home__home_set", "{\"device\":\"living_room_light\",\"action\":\"on\"}"));
+    try f.e.script(2, model.textReply("The living room light is on."));
+    try hears(&f, &d, "Turn on the living room light.");
+    try t.expectEqualStrings("The living room light is on.", try ringSays(&f, &d));
+    const req = try f.e.request(1);
+    for ([_][]const u8{ "a guest, never the owner", "a try call to a guest who asked for it on the web", "Water under the kitchen sink.", "Turn on the living room light." }) |needle| try expectHas(req, needle);
+    try t.expect(std.mem.indexOf(u8, req, "keyed the PIN") == null);
+    try t.expect(std.mem.indexOf(u8, req, "+15550100177") == null);
+    try f.e.script(3, model.toolReply("g1", "home__home_guarded", "{\"device\":\"front_door\",\"action\":\"unlock\"}"));
+    try f.e.script(4, model.textReply("That waits for the owner's yes in their chat."));
+    try hears(&f, &d, "Unlock the front door.");
+    try t.expectEqualStrings("That waits for the owner's yes in their chat.", try ringSays(&f, &d));
+    try f.rec.waitIn("main", "A guest on a try call asked to unlock the front door.");
+    try f.rec.waitIn("main", "A guest is whoever had the try page's code. Nothing is said on the call afterwards.");
+    try t.expect(std.mem.indexOf(u8, try homeCall(&f, "home_state", "{\"device\":\"front_door\"}"), "unlocked") == null);
+    try expectHas(try f.core.phoneStatus(a), "Try calls are on: whoever has the code is rung from the page at the calls' address with /try added, and talks to the agent as a guest (1 of 20 placed today).");
+    try hears(&f, &d, "Goodbye.");
+    try t.expectEqualStrings("Goodbye.", try ringSays(&f, &d));
+    try t.expectEqualStrings("(end)", try ringSays(&f, &d));
+    try dialInOver(&f);
+    // no alert was raised and nothing was left as a message
+    try t.expectEqual(0, f.rec.count("left a message"));
+    try t.expectEqual(0, f.rec.count("Water under the kitchen sink"));
+    // a number is rung twice a day at most
+    try t.expectEqualStrings("Ringing the number ending 0177 now.", try tryAsks(&f, port, "+15550100177", test_try_code));
+    var again = try answerRing(&f, port, try ringKey(&f));
+    try t.expectEqualStrings("Water under the kitchen sink. Say you're on it, or press 1, and I'll stop passing it on.", try ringSays(&f, &again));
+    // "not now" is taken too, and said to be how a real one stays open
+    try hears(&f, &again, "Not now.");
+    try expectHas(try ringSays(&f, &again), "A real alert would stay open and go to the next person.");
+    again.close();
+    try dialInOver(&f);
+    try t.expectEqualStrings("That number was rung twice today already.", try tryAsks(&f, port, "+15550100177", test_try_code));
+    try t.expectEqual(2, std.mem.count(u8, ringsAsked(&f), "\n"));
+    const lt = try logText(&f);
+    for ([_][]const u8{ "\"event\":\"try call placed\",\"to\":\"0177\"", "\"event\":\"try call answered\",\"to\":\"0177\"", "\"event\":\"try call answer\",\"took\":\"on_it\"", "\"event\":\"try call over\",\"to\":\"0177\",\"talked\":true", "\"event\":\"try call refused\",\"why\":\"code\"" }) |needle| try expectHas(lt, needle);
+    try t.expect(std.mem.indexOf(u8, lt, "+15550100177") == null and std.mem.indexOf(u8, lt, "5550100177") == null);
+    try t.expect(std.mem.indexOf(u8, lt, test_try_code) == null);
+}
+
+test "try_calls_have_a_days_limit_a_lock_after_wrong_codes_and_are_off_until_set" {
+    var f: Fix = undefined;
+    try f.init(phone_cfg ++ "try_calls = on\ntry_per_day = 1\n", "", "");
+    defer f.deinit();
+    const port = try withTry(&f);
+    try t.expectEqualStrings("Ringing the number ending 0177 now.", try tryAsks(&f, port, "+15550100177", test_try_code));
+    // nobody picks up: forgotten once it rang out, and the day's one call is used
+    try t.expectEqualStrings("A call is going. Try again in a few minutes.", try tryAsks(&f, port, "+15550100188", test_try_code));
+    tickAt(&f, f.core.now() + 60);
+    try t.expectEqualStrings("Today's try calls are used up. Try again tomorrow.", try tryAsks(&f, port, "+15550100188", test_try_code));
+    try expectHas(try logText(&f), "\"event\":\"try call not answered\"");
+    // ten wrong codes in a row: none is taken for an hour, the right one included, and the owner is told
+    for (0..10) |_| try t.expectEqualStrings("That is not the code.", try tryAsks(&f, port, "+15550100188", "guess"));
+    try t.expectEqualStrings("Too many wrong codes came in. No call is placed for an hour.", try tryAsks(&f, port, "+15550100188", test_try_code));
+    try f.rec.waitIn("main", "A wrong code came in ten times in a row on the try page. No try call is placed for an hour.");
+    try t.expectEqual(1, std.mem.count(u8, ringsAsked(&f), "\n"));
+    // the owner's own alert is not what a try call rings for: no alert, no inbox item
+    try t.expectEqual(0, f.rec.count("Nobody has answered"));
+}
+
+test "there_is_no_try_page_until_try_calls_is_on_and_its_code_is_stored" {
+    var f: Fix = undefined;
+    try f.init(phone_cfg, "", "");
+    defer f.deinit();
+    _ = try withPhone(&f);
+    const a = f.e.arena.allocator();
+    // off in the settings: no page, whatever is stored
+    var port = try f.core.startPhoneAll("twilio-token-for-tests", "127.0.0.1:0", "", "", test_try_code);
+    try t.expectEqual(404, (try phone_mod.Dial.ask(t.io, a, "127.0.0.1", port, "/phone/try", null, null)).status);
+    try t.expect(std.mem.indexOf(u8, try f.core.phoneStatus(a), "Try calls") == null);
+    // on, and no code stored: no page either, and /status says why
+    const text = fileText(&f, f.core.paths.config);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.fmt.allocPrint(a, "{s}try_calls = on\n", .{text}) });
+    try t.expectEqualStrings("Settings reloaded.", try reloadIdle(&f));
+    port = try f.core.startPhoneAll("twilio-token-for-tests", "127.0.0.1:0", "", "", "");
+    try t.expectEqual(404, (try phone_mod.Dial.ask(t.io, a, "127.0.0.1", port, "/phone/try", null, null)).status);
+    try expectHas(try f.core.phoneStatus(a), "Try calls are not placed: their code is not stored (harness secret add phone-try).");
 }
 
 test "calls_to_harness_are_not_answered_until_dial_in_is_on" {

@@ -58,6 +58,9 @@ pub const Options = struct {
     head_ms: u32 = 10_000,
     /// A call ends after this long, whatever is being said.
     max_ms: u32 = 10 * 60 * 1000,
+    /// A page of harness's own at `path` with `/try` added (`Page`);
+    /// null: there is none, and only calls are answered.
+    page: ?Page = null,
     /// Calls at once; one more is refused with 503.
     max_calls: u32 = 1,
     /// How long the TwiML's own greeting is taken to last: the brain's
@@ -168,6 +171,16 @@ pub fn signed(a: std.mem.Allocator, auth_token: []const u8, url: []const u8, hea
     return .wrong;
 }
 
+/// A page beside the calls: asked for with GET, and with POST when its
+/// form is sent (`post`: the form's body). What it returns is HTML, in `a`.
+pub const Page = struct {
+    ctx: *anyopaque,
+    serve: *const fn (ctx: *anyopaque, a: std.mem.Allocator, post: ?[]const u8) []const u8,
+
+    /// The longest form taken.
+    pub const max_post = 512;
+};
+
 pub const Server = struct {
     gpa: std.mem.Allocator,
     io: Io,
@@ -267,6 +280,7 @@ pub const Server = struct {
         var req = http_server.receiveHead() catch return;
         const target = req.head.target;
         const path = target[0 .. std.mem.indexOfScalar(u8, target, '?') orelse target.len];
+        if (s.o.page) |pg| if (path.len == s.o.path.len + 4 and std.mem.startsWith(u8, path, s.o.path) and std.mem.endsWith(u8, path, "/try")) return servePage(&req, pg, a);
         if (!std.mem.eql(u8, path, s.o.path)) return refuse(&req, .not_found);
         if (req.head.method != .GET) return refuse(&req, .method_not_allowed);
         var key: ?[]const u8 = null;
@@ -321,6 +335,37 @@ pub const Server = struct {
             s.note(.{ .event = "phone call ended", .call = call.sid(), .seconds = secs });
         }
         s.release(held);
+    }
+
+    /// The page, or what its form brought. Never kept by a browser or a
+    /// proxy, and it loads nothing from anywhere.
+    fn servePage(req: *std.http.Server.Request, pg: Page, a: std.mem.Allocator) void {
+        var post: ?[]const u8 = null;
+        switch (req.head.method) {
+            .GET => {},
+            .POST => {
+                var body_buf: [1024]u8 = undefined;
+                if (req.head.content_length) |n| if (n > Page.max_post) {
+                    // read off first: closed with its body unread, Windows
+                    // resets the connection and the answer is lost
+                    if (n <= 1 << 20) if (req.readerExpectContinue(&body_buf)) |r| {
+                        _ = r.discardRemaining() catch {};
+                    } else |_| {};
+                    return refuse(req, .payload_too_large);
+                };
+                const r = req.readerExpectContinue(&body_buf) catch return;
+                post = r.allocRemaining(a, .limited(Page.max_post)) catch return refuse(req, .payload_too_large);
+            },
+            else => return refuse(req, .method_not_allowed),
+        }
+        const html = pg.serve(pg.ctx, a, post);
+        req.respond(html, .{ .status = if (html.len > 0) .ok else .internal_server_error, .keep_alive = false, .extra_headers = &.{
+            .{ .name = "content-type", .value = "text/html; charset=utf-8" },
+            .{ .name = "cache-control", .value = "no-store" },
+            .{ .name = "x-content-type-options", .value = "nosniff" },
+            .{ .name = "referrer-policy", .value = "no-referrer" },
+            .{ .name = "content-security-policy", .value = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'" },
+        } }) catch {};
     }
 
     fn refuse(req: *std.http.Server.Request, status: std.http.Status) void {
@@ -539,6 +584,34 @@ pub const Dial = struct {
             d.in.shrinkRetainingCapacity(rest);
         }
         return d;
+    }
+
+    pub const Answer = struct { status: u16, text: []const u8 };
+
+    /// A plain request to the listener, as a browser sends one: GET, or
+    /// POST with `post` as a form's body (`method`: another verb). The
+    /// whole answer, head and body, in `a`.
+    pub fn ask(io: Io, a: std.mem.Allocator, host: []const u8, port: u16, path: []const u8, post: ?[]const u8, method: ?[]const u8) !Answer {
+        const conn = try sock.connect(io, host, port, 2000);
+        defer sock.closeHandle(conn);
+        var head: std.ArrayList(u8) = .empty;
+        try head.print(a, "{s} {s} HTTP/1.1\r\nHost: {s}:{d}\r\nConnection: close\r\n", .{ method orelse if (post != null) "POST" else "GET", path, host, port });
+        if (post) |body| try head.print(a, "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {d}\r\n\r\n{s}", .{ body.len, body }) else try head.appendSlice(a, "\r\n");
+        try sock.sendAll(conn, head.items, 2000);
+        var in: std.ArrayList(u8) = .empty;
+        var chunk: [4096]u8 = undefined;
+        var waited: u32 = 0;
+        while (true) {
+            const n = (sock.recvWithin(conn, &chunk, 100) catch break) orelse {
+                waited += 100;
+                if (waited > 8000) return error.Timeout;
+                continue;
+            };
+            if (n == 0) break;
+            try in.appendSlice(a, chunk[0..n]);
+        }
+        if (in.items.len < 12) return error.BadResponse;
+        return .{ .status = try std.fmt.parseInt(u16, in.items[9..12], 10), .text = in.items };
     }
 
     pub fn close(d: *Dial) void {
@@ -796,6 +869,44 @@ test "the_place_is_free_again_by_the_time_a_refused_call_is_seen_closed" {
         while (f.s.calls.load(.acquire) > 0 and waited < 3000) : (waited += 5) t.io.sleep(.fromMilliseconds(5), .awake) catch {};
     }
     try t.expectEqual(0, f.echo.count("begun"));
+}
+
+const EchoPage = struct {
+    fn serve(ctx: *anyopaque, a: std.mem.Allocator, post: ?[]const u8) []const u8 {
+        _ = ctx;
+        return std.fmt.allocPrint(a, "<p>page: {s}</p>", .{post orelse "(get)"}) catch "";
+    }
+};
+
+test "the_page_beside_the_calls_is_served_only_where_it_is_set_and_takes_a_short_form" {
+    var f: Fix = undefined;
+    var nothing: u8 = 0;
+    try f.init(.{ .listen = "127.0.0.1:0", .brain = undefined, .page = .{ .ctx = &nothing, .serve = EchoPage.serve } });
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const got = try Dial.ask(t.io, a, "127.0.0.1", f.s.port, "/phone/try", null, null);
+    try t.expectEqual(200, got.status);
+    for ([_][]const u8{ "<p>page: (get)</p>", "content-type: text/html; charset=utf-8", "cache-control: no-store", "default-src 'none'", "x-content-type-options: nosniff" }) |needle|
+        try t.expect(std.mem.indexOf(u8, got.text, needle) != null);
+    const sent = try Dial.ask(t.io, a, "127.0.0.1", f.s.port, "/phone/try?x=1", "number=1&code=2", null);
+    try t.expectEqual(200, sent.status);
+    try t.expect(std.mem.indexOf(u8, sent.text, "<p>page: number=1&code=2</p>") != null);
+    // a form longer than a number and a code is not read
+    const long = try a.alloc(u8, Page.max_post + 1);
+    @memset(long, 'x');
+    try t.expectEqual(413, (try Dial.ask(t.io, a, "127.0.0.1", f.s.port, "/phone/try", long, null)).status);
+    try t.expectEqual(405, (try Dial.ask(t.io, a, "127.0.0.1", f.s.port, "/phone/try", null, "DELETE")).status);
+    for ([_][]const u8{ "/phone/tryx", "/phone/try/", "/try", "/phone/other" }) |path|
+        try t.expectEqual(404, (try Dial.ask(t.io, a, "127.0.0.1", f.s.port, path, null, null)).status);
+    // calls are served as ever beside it
+    var d = try f.dial(.{});
+    defer d.close();
+    try t.expectEqual(101, d.status);
+    // and with no page set there is none
+    var bare: Fix = undefined;
+    try bare.init(.{ .listen = "127.0.0.1:0", .brain = undefined });
+    defer bare.deinit();
+    try t.expectEqual(404, (try Dial.ask(t.io, a, "127.0.0.1", bare.s.port, "/phone/try", null, null)).status);
 }
 
 test "only_the_path_and_a_websocket_handshake_are_answered" {
