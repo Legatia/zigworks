@@ -45,6 +45,31 @@ pub const Runner = struct {
     }
 };
 
+/// What the guard saw since it was last asked: the owner's own key or
+/// click, or Esc twice within a second.
+pub const Signal = enum { none, touched, stop };
+
+/// What listens to the owner's keyboard and mouse during a live session
+/// (headsight guard). Tests have their own.
+pub const Guard = struct {
+    ctx: *anyopaque,
+    /// Starts listening. Null when it does; else why it can't.
+    startFn: *const fn (ctx: *anyopaque, a: Allocator) Allocator.Error!?[]const u8,
+    /// The strongest thing seen since the last call, once.
+    pollFn: *const fn (ctx: *anyopaque) Signal,
+    endFn: *const fn (ctx: *anyopaque) void,
+
+    pub fn start(g: Guard, a: Allocator) Allocator.Error!?[]const u8 {
+        return g.startFn(g.ctx, a);
+    }
+    pub fn poll(g: Guard) Signal {
+        return g.pollFn(g.ctx);
+    }
+    pub fn end(g: Guard) void {
+        g.endFn(g.ctx);
+    }
+};
+
 /// A picture is at most this many bytes.
 pub const max_bytes = 16 << 20;
 

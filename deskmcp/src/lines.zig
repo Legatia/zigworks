@@ -25,6 +25,8 @@ pub const Window = struct {
     rect: Rect,
     keyboard: bool = false,
     title: []const u8 = "",
+    /// headsight: the app the window is of.
+    app: []const u8 = "",
 };
 
 pub fn parseWindows(a: Allocator, text: []const u8) ![]Window {
@@ -53,6 +55,8 @@ pub fn parseWindows(a: Allocator, text: []const u8) ![]Window {
             if (std.mem.indexOf(u8, line, " title=\"")) |t| {
                 const rest = line[t + 8 ..];
                 w.title = rest[0 .. std.mem.lastIndexOf(u8, rest, "\" size=") orelse rest.len];
+                // the app stands before the title, in quotes too
+                if (std.mem.indexOf(u8, line[0..t], " app=\"")) |p| w.app = std.mem.trimEnd(u8, line[p + 6 .. t], "\"");
             }
             try out.append(a, w);
             continue;
@@ -338,6 +342,7 @@ test "window_lines_are_read" {
     try testing.expect(findWindow(ws, 3) == null);
     // headsight's own format
     const mac = try parseWindows(arena.allocator(), "id=4211 app=\"Safari\" title=\"Start \"Page\"\" size=1440x900 at=0,25\n");
+    try testing.expectEqualStrings("Safari", mac[0].app);
     try testing.expectEqual(@as(u32, 4211), mac[0].n);
     try testing.expectEqualStrings("Start \"Page\"", mac[0].title);
     try testing.expectEqual(@as(i32, 25), mac[0].rect.y);

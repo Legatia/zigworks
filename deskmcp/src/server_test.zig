@@ -32,10 +32,43 @@ const Fake = struct {
     still: bool = false,
     /// The app did not start: no window.
     no_window: bool = false,
+    /// What `headsight windows` says, front to back.
+    mac_windows: []const u8 = "id=7 app=\"Demo\" title=\"Demo\" size=640x400 at=0,0\n",
+    /// The guard: what it says at the next poll, why it can't start,
+    /// and what was done with it.
+    signal: backend.Signal = .none,
+    guard_why: ?[]const u8 = null,
+    guard_on: bool = false,
+    guard_starts: u32 = 0,
     calls: std.ArrayList([]u8) = .empty,
 
     fn runner(f: *Fake) backend.Runner {
         return .{ .ctx = f, .runFn = runFn };
+    }
+
+    fn guard(f: *Fake) backend.Guard {
+        return .{ .ctx = f, .startFn = guardStart, .pollFn = guardPoll, .endFn = guardEnd };
+    }
+
+    fn guardStart(ctx: *anyopaque, _: Allocator) Allocator.Error!?[]const u8 {
+        const f: *Fake = @ptrCast(@alignCast(ctx));
+        if (f.guard_why) |w| return w;
+        f.guard_on = true;
+        f.guard_starts += 1;
+        return null;
+    }
+
+    /// What happened since the last poll, once.
+    fn guardPoll(ctx: *anyopaque) backend.Signal {
+        const f: *Fake = @ptrCast(@alignCast(ctx));
+        const s = f.signal;
+        f.signal = .none;
+        return s;
+    }
+
+    fn guardEnd(ctx: *anyopaque) void {
+        const f: *Fake = @ptrCast(@alignCast(ctx));
+        f.guard_on = false;
     }
 
     fn deinit(f: *Fake) void {
@@ -94,7 +127,7 @@ const Fake = struct {
             f.running = false;
             return .{ .code = 0 };
         }
-        if (std.mem.eql(u8, cmd, "windows")) return .{ .code = 0, .out = if (mac) "id=7 app=\"Demo\" title=\"Demo\" size=640x400 at=0,0\n" else "window 1 toplevel at=0,0 size=640x400 keyboard app=demo title=\"Demo\"\nwindow 2 popup at=20,60 size=120x80 parent=1\n" };
+        if (std.mem.eql(u8, cmd, "windows")) return .{ .code = 0, .out = if (mac) f.mac_windows else "window 1 toplevel at=0,0 size=640x400 keyboard app=demo title=\"Demo\"\nwindow 2 popup at=20,60 size=120x80 parent=1\n" };
         if (std.mem.eql(u8, cmd, "hash")) {
             if (f.change_behind) {
                 f.change_behind = false;
@@ -262,7 +295,7 @@ test "reading_tools_are_marked_read_only_and_acting_ones_ask_a_person" {
     r.out.clearRetainingCapacity();
     try r.server.handleLine("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}");
     const t = jv.arr(jv.at(jv.parse(a, try a.dupe(u8, r.out.items)).?, &.{ "result", "tools" })).?;
-    const want = [_][]const u8{ "desk_list", "desk_look", "desk_tree", "desk_find", "desk_wait", "desk_changes", "desk_click", "desk_press", "desk_fill", "desk_type", "desk_key", "desk_scroll", "desk_stop" };
+    const want = [_][]const u8{ "desk_list", "desk_look", "desk_tree", "desk_find", "desk_wait", "desk_changes", "desk_click", "desk_press", "desk_fill", "desk_type", "desk_key", "desk_scroll", "desk_live", "desk_stop" };
     try testing.expectEqual(want.len, t.len);
     for (t, want, 0..) |tool, name, i| {
         try testing.expectEqualStrings(name, jv.str(jv.get(tool, "name")).?);
@@ -273,7 +306,8 @@ test "reading_tools_are_marked_read_only_and_acting_ones_ask_a_person" {
             try testing.expect(jv.boolean(jv.at(tool, &.{ "annotations", "destructiveHint" })).?);
             try testing.expect(jv.boolean(jv.at(tool, &.{ "_meta", "anthropic/requiresUserInteraction" })).?);
             const names = jv.arr(jv.at(tool, &.{ "inputSchema", "properties", "desk", "enum" })).?;
-            try testing.expectEqual(@as(usize, 3), names.len); // not wall
+            // not wall; a live session only where the screen is this Mac's
+            try testing.expectEqual(@as(usize, if (i == 12) 1 else 3), names.len);
         }
         if (i >= 6 and i < 12) {
             const req = jv.arr(jv.at(tool, &.{ "inputSchema", "required" })).?;
@@ -522,4 +556,211 @@ test "a_look_at_an_empty_desktop_says_what_became_of_its_app" {
     defer r.done();
     r.fake.no_window = true;
     _ = try r.expect("desk_look", "{\"desk\":\"demo\"}", false, "No window is open on demo. Its app pid=2 exited=127 dbus-run-session.");
+}
+
+// ---- live sessions ----
+
+const two_apps = "id=9 app=\"Mail\" title=\"Inbox\" size=300x200 at=700,0\nid=7 app=\"Demo\" title=\"Demo\" size=640x400 at=0,0\n";
+
+/// A look at the Mac's window 7, and its frame's hash.
+fn lookWindow(r: *Rig) ![]const u8 {
+    const got = try r.expect("desk_look", "{\"desk\":\"mine\",\"window\":7}", false, "mine: frame ");
+    const at = std.mem.indexOf(u8, got.text, ": frame ").? + 8;
+    return r.arena.allocator().dupe(u8, got.text[at .. at + 16]);
+}
+
+test "a_live_session_is_one_app_on_the_mac_for_a_while_and_needs_a_guard" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    // listed with the acting tools, and marked as they are
+    const a = r.arena.allocator();
+    r.out.clearRetainingCapacity();
+    try r.server.handleLine("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}");
+    const listed = try a.dupe(u8, r.out.items);
+    const at = std.mem.indexOf(u8, listed, "\"name\":\"desk_live\"").?;
+    try testing.expect(has(listed[at..], "anthropic/requiresUserInteraction"));
+    // not on a headless desktop, not with an app that has no window
+    _ = try r.expect("desk_live", "{\"desk\":\"demo\",\"app\":\"Demo\"}", true, "a live session is on this Mac's own screen");
+    _ = try r.expect("desk_live", "{\"desk\":\"wall\",\"app\":\"Demo\"}", true, "may only be looked at");
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Notes\"}", true, "\"Notes\" has no window on mine; the apps with one: Demo");
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Demo\",\"minutes\":0}", true, "minutes is from 1 to 60");
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Demo\",\"minutes\":61}", true, "minutes is from 1 to 60");
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\"}", false, "No live session on mine");
+    // no guard, no session: nothing can tell the owner's Esc
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Demo\"}", true, "no live session without a guard");
+    r.server.guard = r.fake.guard();
+    r.fake.guard_why = "Input Monitoring is off for \"Terminal\"";
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Demo\"}", true, "the guard did not start: Input Monitoring is off for \"Terminal\"");
+    r.fake.guard_why = null;
+    // the app's name as the Mac writes it, whatever the call's capitals
+    const got = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"demo\"}", false, "Live on mine with Demo for 10 minutes");
+    try testing.expect(has(got.text, "until 10:10:00"));
+    try testing.expect(has(got.text, "Esc twice"));
+    try testing.expect(r.fake.guard_on);
+    try testing.expect(has(try r.log(), "\"tool\":\"desk_live\",\"what\":\"started with Demo for 10 minutes\""));
+    // one at a time
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Demo\"}", true, "a live session with Demo is running on mine");
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\"}", false, "Live on mine with Demo, 10 minutes left");
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"end\":true}", false, "The live session on mine ended: asked to");
+    try testing.expect(!r.fake.guard_on);
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"end\":true}", false, "No live session on mine");
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Demo\",\"minutes\":30}", false, "for 30 minutes");
+}
+
+test "in_a_live_session_every_action_stays_in_the_app" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    r.server.guard = r.fake.guard();
+    r.fake.mac_windows = two_apps;
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Demo\"}", false, "Live on mine with Demo");
+    // a named thing is looked for in the app, and acted on there
+    var h = try lookWindow(&r);
+    var got = try r.expect("desk_press", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"open it\",\"name\":\"Open\"}}", .{h}), false, "Done on mine: press push button \"Open\"");
+    try testing.expect(r.fake.asked("headsight find Open --app Demo"));
+    try testing.expect(r.fake.asked("headsight act press Open --app Demo"));
+    h = try r.afterFrame(got);
+    got = try r.expect("desk_fill", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"say who\",\"field\":\"Name\",\"text\":\"Ada\"}}", .{h}), false, "Done on mine: fill text box \"Name\"");
+    try testing.expect(r.fake.asked("headsight act fill Name Ada --app Demo"));
+    h = try r.afterFrame(got);
+    got = try r.expect("desk_click", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"open it\",\"name\":\"Open\"}}", .{h}), false, "Done on mine: click on push button \"Open\"");
+    try testing.expect(r.fake.asked("headsight act click --name Open --app Demo"));
+    // a point: only in a frame of one of the app's windows
+    h = try r.afterFrame(got);
+    _ = try r.expect("desk_click", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"open it\",\"x\":250,\"y\":20}}", .{h}), false, "click at 250,20");
+    const whole = try r.look("mine");
+    _ = try r.expect("desk_click", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"open it\",\"x\":250,\"y\":20}}", .{whole}), true, "in a live session a point is in a frame of one of Demo's windows (7): look at one with desk_look and its window");
+    _ = try r.expect("desk_scroll", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"go down\",\"steps\":3,\"x\":250,\"y\":20}}", .{whole}), true, "in a live session a point is in a frame of one of Demo's windows");
+    // keys, typing and a scroll where the pointer is go to whatever is in
+    // front, and that is Mail
+    const n = r.calls("headsight act");
+    h = try lookWindow(&r);
+    _ = try r.expect("desk_type", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"say hello\",\"text\":\"hello\"}}", .{h}), true, "Demo is not in front on mine (Mail is), and typing goes to whatever is in front: nothing was done. desk_press and desk_fill reach Demo without it");
+    _ = try r.expect("desk_key", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"save\",\"keys\":\"cmd+s\"}}", .{h}), true, "Demo is not in front on mine (Mail is), and keys go to whatever is in front");
+    _ = try r.expect("desk_scroll", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"go down\",\"steps\":3}}", .{h}), true, "Demo is not in front on mine (Mail is), and the wheel turns where the pointer is");
+    try testing.expectEqual(n, r.calls("headsight act"));
+    // with the app in front they go through
+    r.fake.mac_windows = "id=7 app=\"Demo\" title=\"Demo\" size=640x400 at=0,0\nid=9 app=\"Mail\" title=\"Inbox\" size=300x200 at=700,0\n";
+    got = try r.expect("desk_type", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"say hello\",\"text\":\"hello\"}}", .{h}), false, "Done on mine: type 5 characters");
+    // what has the keyboard is asked of the app alone
+    try testing.expect(r.fake.asked("headsight tree --app Demo --max 1500"));
+    // outside a session nothing of this holds
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"end\":true}", false, "ended");
+    r.fake.mac_windows = two_apps;
+    h = try r.look("mine");
+    _ = try r.expect("desk_click", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"open it\",\"x\":250,\"y\":20}}", .{h}), false, "click at 250,20");
+}
+
+test "frame_now_acts_on_a_named_thing_without_a_look_in_a_live_session_only" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    r.server.guard = r.fake.guard();
+    _ = try r.expect("desk_press", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"name\":\"Open\"}", true, "frame now is for a live session");
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Demo\"}", false, "frame \"now\"");
+    // two in a row, with no look between: each is found in the app as it is then
+    var got = try r.expect("desk_press", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"name\":\"Open\"}", false, "Done on mine: press push button \"Open\"");
+    try testing.expect(std.mem.startsWith(u8, got.text, "frames: before "));
+    got = try r.expect("desk_fill", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"say who\",\"field\":\"Name\",\"text\":\"Ada\"}", false, "Done on mine: fill text box \"Name\"");
+    got = try r.expect("desk_click", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"name\":\"Open\"}", false, "Done on mine: click on push button \"Open\"");
+    // the picture before is of the app's window as it was then, and is in the log
+    try testing.expect(has(try r.log(), "\"tool\":\"desk_fill\",\"intent\":\"say who\",\"target\":\"text box \\\"Name\\\"\",\"what\":\"fill text box \\\"Name\\\" with 3 bytes\",\"before\":\""));
+    try testing.expect(r.fake.asked("headsight shot "));
+    // a point, keys and typing are decided on a picture: they need its frame
+    _ = try r.expect("desk_click", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"x\":250,\"y\":20}", true, "frame now is for a thing named by the app (desk_press, desk_fill, desk_click with a name): a point, keys and typing need the frame of a look");
+    _ = try r.expect("desk_type", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"say hello\",\"text\":\"hello\"}", true, "frame now is for a thing named by the app");
+    _ = try r.expect("desk_key", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"save\",\"keys\":\"cmd+s\"}", true, "frame now is for a thing named by the app");
+    // the irreversible words hold as ever
+    _ = try r.expect("desk_press", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"settle it\",\"name\":\"Pay now\"}", true, "which the owner's list marks as irreversible");
+}
+
+test "a_dry_session_does_everything_but_the_action" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    // it posts nothing, so it needs no guard
+    const got = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Demo\",\"dry\":true}", false, "Live on mine with Demo for 10 minutes, dry: every call is checked and answered, and nothing is clicked, typed or pressed");
+    try testing.expect(!has(got.text, "guard"));
+    const h = try lookWindow(&r);
+    const said = try r.expect("desk_press", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"open it\",\"name\":\"Open\"}}", .{h}), false, "Dry session: nothing was done on mine. It would: press push button \"Open\". Intent: open it");
+    try testing.expect(said.image == null);
+    try testing.expect(r.fake.asked("headsight find Open --app Demo"));
+    try testing.expect(!r.fake.asked("headsight act"));
+    _ = try r.expect("desk_type", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"say hello\",\"text\":\"hello\"}}", .{h}), false, "It would: type 5 characters");
+    // the checks are the real ones
+    _ = try r.expect("desk_press", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"settle it\",\"name\":\"Pay now\"}}", .{h}), true, "irreversible");
+    _ = try r.expect("desk_press", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"x\",\"name\":\"Nothing\"}}", .{h}), true, "nothing on mine is called");
+    try testing.expect(!r.fake.asked("headsight act"));
+    try testing.expect(has(try r.log(), "\"what\":\"press push button \\\"Open\\\"\",\"before\":\""));
+    try testing.expect(has(try r.log(), "\"not_done\":\"dry session\""));
+}
+
+test "a_live_session_ends_by_its_time_by_quiet_and_when_the_app_is_gone" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    r.server.guard = r.fake.guard();
+    // its time
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Demo\",\"minutes\":3}", false, "for 3 minutes");
+    r.server.clock_ms.? += 100_000;
+    _ = try r.expect("desk_press", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"name\":\"Open\"}", false, "Done on mine");
+    r.server.clock_ms.? += 100_000;
+    _ = try r.expect("desk_press", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"name\":\"Open\"}", true, "The live session on mine ended: its 3 minutes are over. Nothing was done");
+    try testing.expect(!r.fake.guard_on);
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\"}", false, "No live session on mine. The last one ended: its 3 minutes are over");
+    try testing.expect(has(try r.log(), "\"tool\":\"desk_live\",\"what\":\"ended: its 3 minutes are over\""));
+    // two minutes with nothing asked
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Demo\"}", false, "Live on mine");
+    r.server.clock_ms.? += 121_000;
+    _ = try r.expect("desk_press", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"name\":\"Open\"}", true, "The live session on mine ended: nothing was asked of it for 2 minutes");
+    // a look counts as asking
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Demo\"}", false, "Live on mine");
+    r.server.clock_ms.? += 100_000;
+    _ = try lookWindow(&r);
+    r.server.clock_ms.? += 100_000;
+    _ = try r.expect("desk_press", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"name\":\"Open\"}", false, "Done on mine");
+    // the app quit
+    r.fake.mac_windows = "id=9 app=\"Mail\" title=\"Inbox\" size=300x200 at=700,0\n";
+    _ = try r.expect("desk_press", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"name\":\"Open\"}", true, "The live session on mine ended: Demo has no window any more. Nothing was done");
+    try testing.expect(!r.fake.guard_on);
+}
+
+test "esc_twice_stops_everything_and_the_owners_own_input_pauses_what_posts_input" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    r.server.guard = r.fake.guard();
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Demo\"}", false, "Live on mine");
+    const h = try lookWindow(&r);
+    // the owner types: what posts input waits, what goes through the app's own actions goes on
+    r.fake.signal = .touched;
+    _ = try r.expect("desk_type", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"say hello\",\"text\":\"hello\"}}", .{h}), true, "paused: the owner is using the keyboard or the mouse, and typing would mix with it. Nothing was done");
+    _ = try r.expect("desk_key", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"save\",\"keys\":\"cmd+s\"}}", .{h}), true, "paused: the owner is using the keyboard or the mouse");
+    _ = try r.expect("desk_click", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"open it\",\"name\":\"Open\"}}", .{h}), true, "paused");
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\"}", false, "paused");
+    var got = try r.expect("desk_press", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"open it\",\"name\":\"Open\"}}", .{h}), false, "Done on mine: press");
+    // the owner says go on
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"resume\":true}", false, "The live session on mine goes on");
+    got = try r.expect("desk_type", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"say hello\",\"text\":\"hello\"}}", .{try r.afterFrame(got)}), false, "Done on mine: type");
+    // Esc twice: the session ends, and nothing more is done on the desktop
+    r.fake.signal = .stop;
+    const n = r.calls("headsight act");
+    _ = try r.expect("desk_press", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"name\":\"Open\"}", true, "stopped by the owner (Esc twice): the live session on mine ended and nothing was done");
+    try testing.expect(!r.fake.guard_on);
+    const whole = try r.look("mine");
+    _ = try r.expect("desk_press", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"open it\",\"name\":\"Open\"}}", .{whole}), true, "stopped by the owner (Esc twice): nothing is done on mine until the owner starts a live session or says to go on");
+    try testing.expectEqual(n, r.calls("headsight act"));
+    try testing.expect(has(try r.log(), "\"what\":\"ended: the owner pressed Esc twice\""));
+    // looking is not stopped
+    _ = try r.look("mine");
+    // go on, said by the owner, lets ordinary calls through again
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"resume\":true}", false, "mine is no longer stopped");
+    _ = try r.expect("desk_press", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"open it\",\"name\":\"Open\"}}", .{whole}), false, "Done on mine");
+    // a new session ends a stop too
+    r.fake.signal = .stop;
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Demo\"}", false, "Live on mine");
+    _ = try r.expect("desk_press", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"name\":\"Open\"}", true, "stopped by the owner (Esc twice)");
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Demo\"}", false, "Live on mine");
+    _ = try r.expect("desk_press", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"name\":\"Open\"}", false, "Done on mine");
 }

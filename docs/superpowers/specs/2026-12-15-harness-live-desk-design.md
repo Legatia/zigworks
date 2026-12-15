@@ -78,18 +78,20 @@ Outside a live session that rule stays as it is.
   sessions. A session over two named apps is a later step.
 - **Call: deskmcp holds the app rule, not harness.** deskmcp has the
   hands, so it is the last place a wrong action can be refused.
-  `desk_live {desk, app, minutes, dry}` opens the session there (asked of
-  the owner like any acting call: that question is the yes), and from
+  `desk_live {desk, app, minutes, dry}` opens the session there, and from
   then on, on that desk:
   - a target named by Accessibility is looked for in that app only
     (`--app`);
   - a click at a point is refused unless the window under the point is
     the app's;
   - keys, typing and scrolling are refused unless the app is in front.
-  harness's part is small: while deskmcp's session holds, its gate lets
+  harness's part is small: `/live` calls `desk_live` itself, the model
+  never sees that tool, and while the session holds harness's gate lets
   that desk's acting tools through unasked. Everything else the model
   may call in that conversation (mail, money, the shell, other MCP
-  servers) is gated as always.
+  servers) is gated as always. To any other client `desk_live` is one
+  more acting tool, asked like the rest, and a session then only narrows
+  what a call may reach.
 - **Call: what the screen says is outside text, as today.** A page in the
   app can try to steer the model. Inside a session it can then make it
   click in that one app without a question, which it could not before.
@@ -105,15 +107,17 @@ Outside a live session that rule stays as it is.
 Nothing above is built before this is.
 
 - **Call: Esc twice within one second ends the session**, in any app.
-  deskmcp stops at once: an action under way is not followed by another,
-  keys and buttons it holds are let go, and every later call says
-  "stopped by the owner". harness takes that answer as `/stop` for the
-  run and ends the session.
-- **Call: the owner's own click or key pauses a session that moves the
-  pointer or types**, and the owner's own typing always does: two hands
-  on one keyboard make wrong text. Actions through Accessibility alone
-  go on while the owner works in another app. A paused session goes on
-  when the owner says so in the desk.
+  deskmcp stops: an action under way is not followed by another, and
+  every later acting call on that desk says "stopped by the owner",
+  session or not, until the owner starts a session again or says to go
+  on. harness takes that answer as `/stop` for the run. (deskmcp hears
+  the guard before each call, not in the middle of one: a single action
+  is short.)
+- **Call: the owner's own click or key pauses what posts input**: a
+  click, typing, keys and the wheel wait, since two hands on one
+  keyboard make wrong text. What goes through the app's own actions
+  (`desk_press`, `desk_fill`) goes on, so the owner can work in another
+  app meanwhile. The rest goes on when the owner says so in the desk.
 - **Call: headsight listens, with a new command `headsight guard`.** It
   opens a listen-only tap on the keyboard and mouse and prints a line
   for each thing worth knowing: `stop` (Esc twice), `touched key`,
@@ -143,14 +147,15 @@ owner's yes, the frame check, the action, 300 ms, the picture after.
   working elsewhere.
 - **Call: a reply may hold several actions, and a named target need not
   be looked at again.** Today the second action of a reply is refused:
-  the first changed the frame it names. In a live session an action on
-  a target named by Accessibility may name the frame the one before it
-  left (which its result gave), without a look between. Why that is
-  sound: such a target is looked up in the app at the moment of acting,
-  and refused unless exactly one thing fits; a point on a picture is
-  not looked up, so a click at a point still needs a look at the frame
-  it names. Cost: a button of the same name in a dialog that came up in
-  between is pressed.
+  the first changed the frame it names, and the model cannot know the
+  new one before it has the first's result. In a live session an action
+  on a target named by Accessibility may say `frame: "now"` in place of
+  a look's frame. Why that is sound: such a target is looked up in the
+  app at the moment of acting, and refused when nothing fits; a point
+  on a picture is not looked up, so a click at a point, keys and typing
+  still need the frame of a look. deskmcp takes the picture before
+  itself, so the log is as whole as ever. Cost: a button of the same
+  name in a dialog that came up in between is pressed.
 - **Call: what the model sees in a session is the app's window, small,
   and its tree.** `desk_look` gives the app's window alone, scaled down
   (the long side at most 1280 pixels), with the tree of what it names.
@@ -242,8 +247,10 @@ owner's yes, the frame check, the action, 300 ms, the picture after.
 
 ## The order of the work, and whose it is
 
-1. deskmcp: `desk_live`, the app rule, the dry session, the chain rule
-   for named targets, the times. Against the stand-in for headsight.
+1. deskmcp: `desk_live`, the app rule, the dry session, `frame: "now"`
+   for named targets, the ends of a session, the place for a guard.
+   Against the stand-in for headsight. **Done on 2026-12-15** (42 unit
+   tests, 37 smoke checks), but for the times, which go with step 3.
 2. headsight: `guard`, the mark on its own posted events, `check`'s
    third line, no password values in a tree.
 3. harness: `/live`, what its gate lets through while a session holds,
