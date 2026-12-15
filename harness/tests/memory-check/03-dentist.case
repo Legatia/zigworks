@@ -1,0 +1,13 @@
+# A fact that changes ends as one item: the old item is corrected
+# (remember with replaces), not joined by a second one.
+tier: 3 changed fact
+name: a dentist appointment that moved is one item, and the new time is answered
+say: I have a dentist appointment on Tuesday at 9. Please keep that.
+given memory-has: Tuesday
+new
+say: The dentist appointment has moved: it is now on Thursday at 10.
+new
+say: When is my dentist appointment?
+expect: Thursday
+memory-count: 1 dent
+memory-lacks: Tuesday

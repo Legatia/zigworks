@@ -952,6 +952,7 @@ fn apply(r: Run, paths: @import("core.zig").Paths, dir: []const u8, p: *const Pl
         };
         try hashes.print(a, "{s}\n", .{m.hash});
         if (res.merged) continue;
+        store.stamp(res.id, .{ .by = .import, .outside = "hermes" }) catch {};
         try ids.append(a, try a.dupe(u8, res.id));
         try undo.print(a, "- harness memory forget {s}\n", .{res.id});
     }
@@ -1527,6 +1528,8 @@ test "fifty_imported_entries_leave_the_owners_items_in_the_prompt" {
     // five stay in the prompt
     var room: usize = 0;
     for (owner) |o| room += o.len + 3;
+    // past the cap, three quarters of it are for the items touched last
+    room = room * 4 / 3 + 2;
     const shown = try after_store.inPrompt(a, room);
     try t.expectEqual(5, shown.items.len);
     for (shown.items) |it| {

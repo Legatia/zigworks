@@ -175,6 +175,12 @@ pub const Config = struct {
         /// "URL MODEL": an OpenAI-compatible /v1/embeddings service whose
         /// vectors help rank the items; "" (or off): none is called.
         embeddings: []const u8 = "",
+        /// A fact the agent replaces as changed (true then, no longer)
+        /// keeps what it said before, with the day, in its item.
+        history: bool = false,
+        /// The model is told to read its memory, and to recall, before it
+        /// answers about the owner: for models that don't by themselves.
+        read_first: bool = false,
     };
     /// Helpers started with `delegate`.
     pub const Agents = struct {
@@ -2123,6 +2129,8 @@ pub const defaults_ini =
     \\[memory]
     \\max_bytes = 8000                   ; memory items in every prompt, at most: those the message is about first, then the most recently touched (lessons come on top)
     \\; embeddings = URL MODEL            ; an OpenAI-compatible /v1/embeddings service whose vectors help rank the items (off unless set)
+    \\; read_first = on                   ; tell the model to read its memory and recall before answering about you (for smaller models; the large ones do)
+    \\; history = on                      ; a fact that changed keeps what it said before, with the day, in its item (off: the old text is gone; /forget drops both)
     \\
     \\[agents]                            ; helpers started with delegate
     \\parallel = 4                        ; most running at once

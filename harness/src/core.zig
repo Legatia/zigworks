@@ -6918,6 +6918,8 @@ pub const Core = struct {
             .limits = c.cfg.limits,
             .base_limits = c.cfg.limits,
             .memory_bytes = c.cfg.memory.max_bytes,
+            .memory_history = c.cfg.memory.history,
+            .memory_read_first = c.cfg.memory.read_first,
             .embeddings = .of(c.cfg.memory.embeddings, c.secrets.get("embeddings")),
             .utc_offset = c.cfg.chat.utc_offset,
             .scheduled = scheduled,
@@ -17305,7 +17307,7 @@ pub const Core = struct {
         \\/tasks: list scheduled tasks
         \\/task add NAME | every 15m | instruction   (or: at 07:00)
         \\/task rm NAME, /task resume NAME
-        \\/memory: list memories (and which are left out of the prompt)
+        \\/memory: list memories (and which are not in every prompt); /memory ID: one whole, and where it came from
         \\/remember TEXT, /forget ID
         \\/correct ID TEXT: a memory says TEXT from now on (what it said is gone)
         \\/lesson TEXT: how you want the agent to work, in every later conversation
@@ -17498,9 +17500,10 @@ pub const Core = struct {
             return if (v) "Dry run is on: tools that move money are not called; the agent is told what would have been sent." else "Dry run is off: approved money calls are made.";
         }
         if (eql(u8, cmd, "/memory")) {
-            if (rest.len > 0) return "Use /memory: it lists what is remembered.";
             c.lock.lockUncancelable(c.io);
             defer c.lock.unlock(c.io);
+            // one item whole, and where it came from
+            if (rest.len > 0) return (try c.mem.show(a, rest)) orelse "Use /memory: it lists what is remembered. /memory ID shows one item whole and where it came from.";
             // and what the last prompt had, and why
             return recall_mod.render(a, &c.mem, c.cfg.memory.max_bytes);
         }
@@ -17527,6 +17530,7 @@ pub const Core = struct {
             c.lock.lockUncancelable(c.io);
             defer c.lock.unlock(c.io);
             const res = try c.mem.add(rest, c.now());
+            if (!res.merged) c.mem.stamp(res.id, .{ .by = .owner, .conversation = conv }) catch {};
             try c.log.write(.memory, false, .{ .event = if (res.merged) "known" else "add", .id = res.id, .by = "owner" });
             return std.fmt.allocPrint(a, "{s} {s}.", .{ if (res.merged) "Already known as" else "Remembered as", res.id });
         }
@@ -17544,6 +17548,7 @@ pub const Core = struct {
                 error.EmptyMemory => "Not changed: nothing is left of that text.",
                 else => e,
             }) orelse return "No memory with that id.";
+            c.mem.stamp(got.id, .{ .by = .owner, .conversation = conv }) catch {};
             try c.log.write(.memory, false, .{ .event = "correct", .id = got.id, .by = "owner" });
             return std.fmt.allocPrint(a, "Corrected {s}. It said: {s}", .{ got.id, got.was });
         }
@@ -17558,6 +17563,7 @@ pub const Core = struct {
                 error.EmptyMemory => "Use /lesson TEXT.",
                 else => e,
             };
+            if (!res.merged) c.mem.stamp(res.id, .{ .by = .owner, .conversation = conv }) catch {};
             try c.log.write(.memory, false, .{ .event = if (res.merged) "known" else "lesson", .id = res.id, .by = "owner" });
             return std.fmt.allocPrint(a, "{s} {s}. It is in every later conversation of yours.", .{ if (res.merged) "Already a lesson:" else "Kept as lesson", res.id });
         }
@@ -51421,7 +51427,7 @@ test "correct_changes_a_memory_in_place_and_lesson_keeps_how_the_owner_wants_the
     f.core.chatTurn("when is the dentist?");
     const r1 = try f.e.request(1);
     try expectHas(r1, "How the owner wants you to work (kept from their corrections; follow these):\\n- Answer in two sentences unless I ask for more\\n");
-    try expectHas(r1, "What you know about the owner:\\n- The dentist is on Thursday at 10\\n");
+    try expectHas(r1, "- The dentist is on Thursday at 10 [saved ");
     try t.expect(std.mem.indexOf(u8, r1, "Tuesday at 9") == null);
     try expectHas(Core.help_text, "/correct ID TEXT: ");
     try expectHas(Core.help_text, "/lesson TEXT: ");

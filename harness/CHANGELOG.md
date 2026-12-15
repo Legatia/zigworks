@@ -6,6 +6,31 @@ under `harness-vVERSION`.
 
 ## 0.5.1 (not released yet)
 
+### Memory
+
+- Every memory item says where it came from, written by harness when it
+  is saved: who wrote it, the run and conversation, the matter in front,
+  the sources of any text you did not type that the run had read, and
+  whether you were asked. `/memory ID` shows one item whole with these.
+  Items from before have no source and are shown so.
+- An item saved after the run read text you did not type is marked for
+  the model, in the prompt and in `recall`.
+- After a save the model is shown the items nearest to the new one, and
+  replacing one of them with the new text leaves a single item. With
+  `[memory] history = on` (off unless set) a fact that changed keeps what
+  it said before, with the day.
+- Items are shown with the day they were written. One line says how to
+  use them, and harness tells the model what memory is for.
+  `[memory] read_first = on` tells a smaller model to read its memory
+  first.
+- Past `[memory] max_bytes`, the items a message is about come with the
+  message (a quarter of the cap), and the part before it (the items
+  touched last, three quarters) no longer changes with each message.
+  While all items fit, nothing changes.
+- `scripts/memory-check.sh`: a test set for memory with a real model
+  (kept facts, the log, a changed fact, leakage, planted text). Its
+  checks are proven against the stand-in; no real model has run it.
+
 ### Text in pictures
 
 - Where tesseract, or on macOS a headsight that reads files, is on the

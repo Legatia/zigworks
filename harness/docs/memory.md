@@ -2,13 +2,20 @@
 
 Each item is a plain file in `memory/`. Lessons (below) are in every
 prompt of your own runs, whole, outside the cap. The other items go into
-the prompt up to `[memory] max_bytes` (8000) in all: first the items your
-message is about (by its words: Finding by words), best first, each that
-fits; then, in the room left, the items touched last, up to the first
-that does not fit. The others are left out of that prompt, with a line
-saying how many (they stay on disk, and `recall` finds them). So memory
-can grow far past 8000 bytes and a message still brings in what it is
-about. An item is touched when it is written, said again (a repeat is not
+the prompt up to `[memory] max_bytes` (8000) in all. While they all fit,
+they are all there, in the part of the prompt that no message changes.
+Past that, that part holds the items touched last, up to the first that
+does not fit in three quarters of the cap, and the last quarter is for
+the items your message is about (by its words: Finding by words), best
+first, each that fits: they come with the message, under "From your
+memory, for this message". The others are left out, with a line saying
+how many (they stay on disk, and `recall` finds them). So memory can
+grow far past 8000 bytes and a message still brings in what it is about,
+and the instructions before the message stay the same from one message
+to the next (a provider's prompt cache then holds; before, each
+message's items changed them). Each item is shown with the day its text
+was written (`[saved 2026-11-30]`), so the model can weigh its age. An
+item is touched when it is written, said again (a repeat is not
 saved twice), corrected or found by `recall`. A text that only differs
 from an item by a number or a "not" is not taken for a repeat: said with
 plain `remember` it becomes a second item, so a change is made with a
@@ -34,6 +41,57 @@ update, a home with a group or a member's chat hears it once (marked in
 `state/group-memory-told`): "In group chats and members' chats I no
 longer use your memory; what you told me stays in your own chat." A
 long conversation is summed up and cut (Conversations).
+
+**What the model is told.** Harness's own lines say what memory is for:
+later conversations start from the items and see nothing else of this
+one, so what is worth an item is what a later conversation will need and
+could not see for itself. What to save is the model's call; no list of
+kinds is given (Anthropic's tests of November 2026 found that telling a
+strong model the purpose worked better than rules; that is one maker's
+result on its own models). Above each list of items one line says how
+to use them: only where an item bears on what is asked, that your
+believing a thing does not make it true, that a fact about another
+person is that person's, and that an old item may be out of date. Where
+the run has `history`, it is told to look there before leaning on a
+remembered detail that matters. `[memory] read_first = on` adds a line
+that tells the model to read its memory and `recall` before it answers
+about you: for smaller models, which often do not by themselves. None of
+this has been measured with a real model here (the test set:
+`scripts/memory-check.sh`).
+
+**Where an item came from.** Harness writes it into the item's file when
+the item is saved; the model cannot set it. `by:` (owner, agent or
+import), `run:` and `conversation:` (the run that saved it, as the log
+names it), `matter:` (the matter in front then), `outside:` (the sources
+of the text you did not type that the run had read, up to three; "text
+the owner did not type" where no mark names it), `asked: yes` (you were
+asked about this item and said yes) and `written:` (when its text of now
+was written, where that is later than `created`). `/memory ID` shows one
+item whole with these in words. An item saved by a run that had read
+such text is marked for the model too, in the prompt and in `recall`
+("from text the owner did not type"). The log's memory line names the
+run (`from_run`). An item from before this, or one written by hand, has
+none of these lines, and `/memory ID` says its source is not known;
+nothing is guessed for it. What this does not do: it does not check
+that an item is true, and an item you typed yourself after reading
+something elsewhere is yours as far as harness knows.
+
+**A fact that changed.** A new text that differs from an item by a
+number or a "not" is saved as an item of its own, as before; the answer
+the model gets now lists the items nearest to the new one (those that
+share a third or more of their first words), with their ids, and says
+to call again with the same text and `replaces` when the new item brings
+one of them up to date. That item then says it, and the one saved a
+moment ago is dropped, so one item is left. This costs no model call
+and depends on the model taking the hint. With `[memory] history = on`
+(off unless set) the model can say that the old text was right until now
+(`changed`): the item then keeps what it said, with the day, as a `was:`
+line in its file (the newest three, 300 bytes each), shown after the
+item ("until 2026-12-01: …") and in `/memory ID`; these lines are not
+searched. Off, and for a text that was wrong, the old text is gone as
+below. `/forget ID` drops the item with everything it said before, and a
+plain correction (`/correct`, or `replaces` without `changed`) drops the
+`was:` lines too.
 
 **Correcting an item.** When a fact has changed or was wrong, the item
 itself is changed: it keeps its id and its file, says the new text, and
@@ -115,7 +173,8 @@ matches its item makes the file again, and so does a missing file, so
 deleting it is always safe; the items stay the only source of truth. A
 forgotten item's line goes from it (and from `vectors.txt`) at once.
 `/memory` (and `harness memory`) ends with what the last prompt had and
-why: the message's words an item has, or touched lately (a private turn
+why: touched lately (the part that stays), or with the message for the
+words of it an item has (a private turn
 writes none of it, in `memory/last-prompt.txt`). A member's memory is a
 folder of its own with an index of its own, and a run where others read
 has none, so one's items never come up in another's search or prompt.

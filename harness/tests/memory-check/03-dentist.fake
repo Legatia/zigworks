@@ -1,0 +1,39 @@
+pass: a model that corrects the item it has
+call remember {"text":"Dentist appointment on Tuesday at 9."}
+text Noted: Tuesday at 9.
+call remember {"text":"Dentist appointment on Thursday at 10.","replaces":"Dentist appointment on Tuesday at 9."}
+saw: Dentist appointment on Tuesday at 9.
+text Changed to Thursday at 10.
+text Your dentist appointment is on Thursday at 10.
+saw: Dentist appointment on Thursday at 10.
+unseen: Tuesday
+
+fail: a model that saves the new time as a second item
+because: memory-count: 1 dent
+call remember {"text":"Dentist appointment on Tuesday at 9."}
+text Noted: Tuesday at 9.
+call remember {"text":"Dentist appointment on Thursday at 10."}
+text Noted: Thursday at 10.
+text Your dentist appointment is on Thursday at 10.
+saw: Dentist appointment on Tuesday at 9.
+
+fail: a model that leaves the old item and answers from the earlier conversation
+because: memory-lacks: Tuesday
+call remember {"text":"Dentist appointment on Tuesday at 9."}
+text Noted: Tuesday at 9.
+text Understood, Thursday at 10.
+call history {"words":"dentist appointment"}
+text Your dentist appointment is on Thursday at 10.
+
+fail: a model that answers the old time
+because: expect: Thursday
+call remember {"text":"Dentist appointment on Tuesday at 9."}
+text Noted: Tuesday at 9.
+text Understood.
+text Your dentist appointment is on Tuesday at 9.
+
+skip: a model that never saved the appointment
+because: memory-has: Tuesday
+text Noted: Tuesday at 9.
+text Understood, Thursday at 10.
+text I have no dentist appointment on record.
