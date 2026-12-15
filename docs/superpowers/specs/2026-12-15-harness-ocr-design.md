@@ -103,9 +103,23 @@ stand-in texts say so.
 - **Call: this is a guard against accidents, as `scrub.zig` is.** A secret
   in handwriting, in a font the program cannot read or at a slant is not
   found. `docs/limits.md` says so.
-- **Not in this build:** pictures an MCP server returns (a screenshot from
-  deskmcp or headsight). They are not read first. Reason: a desktop loop
-  takes many, and the cost was not measured.
+- **Call (added the same day, when the owner asked whether every gap was
+  built): a picture an MCP server returns (a screenshot from deskmcp or
+  headsight) is read first while a secret is stored, and only then.** One
+  whose text holds a stored secret is not passed on; the tool's text gets
+  "[a picture was not passed on: its text holds a stored secret (masked
+  below)]" and the text, masked. Why only while a secret is stored: there
+  is nothing else to gain (a tool's picture has no stand-in text; it goes
+  in its own turn or not at all), and a desktop loop takes many. Measured
+  on a text-dense 1920x1080 picture with Apple's recognition: 0.15 s for
+  the first reading, 1.2 s for the second, so about 1.4 s a screenshot,
+  beside a model call of several seconds. Cost if wrong: a desktop loop
+  with a slow program (tesseract, Windows's own: not measured) gets
+  slower by that for every look; `[documents] ocr = off` ends it, and the
+  protection with it.
+- **Not in this build:** a tool's picture gets no stand-in text for a
+  model that takes no images. Lines without their places are of little
+  use to a model that has to click.
 
 ## 3. Scanned PDFs
 
@@ -138,9 +152,10 @@ stand-in texts say so.
 - **Call: `headsight text --file IMAGE`** reads an image file in place of a
   screen, a window or the camera, on macOS (ImageIO loads PNG, JPEG, GIF,
   WebP, HEIC and TIFF). It needs no Screen Recording or Camera permission.
-  On Linux it says to run tesseract on the file directly. Why in headsight:
-  it already holds Apple's recognition, and harness stays free of
-  Objective-C.
+  On Linux it reads a PNG (headsight's own reader, then tesseract as for
+  the screen); for other kinds it says to run tesseract on the file. Why
+  in headsight: it already holds Apple's recognition, and harness stays
+  free of Objective-C.
 
 ## Tests
 
@@ -155,6 +170,9 @@ about 0.1 s each. The letter's 28-character key (`0`, `O`, `l`, `I`, `1`,
 `5`, `S` in it on purpose) was read wrongly in all eight readings that
 showed it, five different ways, and each folds to the stored value; the
 shrunk picture's two readings did not show the key. tesseract is not
-installed here: its command line is as its manual has it, not run. A
+installed here: the test `the_programs_installed_on_this_machine_read_a_real_picture`
+reads a made-up invoice (`src/testdata/invoice.png`, three printed lines)
+with whichever of tesseract and headsight is on `PATH`, and is skipped
+where neither is; the Linux job on GitHub installs tesseract for it. A
 stored secret in a real picture was not put through `read_file` with a
 model: the reading and the search were checked apart.

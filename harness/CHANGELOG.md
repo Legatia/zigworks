@@ -19,6 +19,9 @@ under `harness-vVERSION`.
   recognition confuses folded together.
 - An image's text stands in for it where the image is not sent (a model
   that takes no images, a later turn, hidden values).
+- A picture an MCP server returns (a screenshot) is read first too while
+  a secret is stored, and one that shows a stored secret is not passed
+  on: its text goes, masked.
 - A scanned PDF gives text: its pages' pictures are read, up to 20 pages.
   JPEG pages need nothing more; other pages need `[documents] pdftoppm`.
 - `harness ocr FILE` prints an image's or a PDF's text with no model.

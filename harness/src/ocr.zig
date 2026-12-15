@@ -584,6 +584,49 @@ const draw_script =
 // and read back by Windows's own recognition. Until it has run on a
 // Windows machine this test only reports (a line on stderr, then a skip):
 // what it finds on the first runs says what the script needs.
+/// A made-up invoice as a picture (640x210, drawn once on a Mac): three
+/// printed lines, "Invoice 4821", "Total due: 40.00", "Pay by 14 January".
+pub const invoice_png = @embedFile("testdata/invoice.png");
+
+test "the_programs_installed_on_this_machine_read_a_real_picture" {
+    var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "invoice.png", .data = invoice_png });
+    const file = try std.fs.path.join(a, &.{ dir, "invoice.png" });
+    const path_var = t.environ.getAlloc(a, "PATH") catch return error.SkipZigTest;
+    var engines: std.ArrayList(Engine) = .empty;
+    if (util.findProgram(t.io, a, "tesseract", "", "", path_var)) |p| try engines.append(a, .{ .path = p, .kind = .tesseract });
+    if (builtin.os.tag == .macos) if (util.findProgram(t.io, a, "headsight", "", "", path_var)) |p| {
+        if (readsFiles(t.io, a, p)) try engines.append(a, .{ .path = p, .kind = .headsight });
+    };
+    // neither is installed here: nothing to run (Windows's own has its test below)
+    if (engines.items.len == 0) return error.SkipZigTest;
+    for (engines.items) |e| {
+        var said: []const u8 = "";
+        var run = try testRun(a, e);
+        run.path_var = path_var;
+        run.said = &said;
+        const text = read(a, run, file) catch |err| {
+            std.debug.print("{s} did not read the picture ({s}): {s}\n", .{ e.path, @errorName(err), said });
+            return err;
+        };
+        for ([_][]const u8{ "Invoice 4821", "Total due: 40.00", "Pay by 14 January" }) |line| {
+            if (std.mem.indexOf(u8, text, line) == null) {
+                std.debug.print("{s} read \"{s}\", without the line \"{s}\"\n", .{ e.path, text, line });
+                return error.TestUnexpectedResult;
+            }
+        }
+        // a stored secret in it is found by the same reading
+        const c = (try readChecked(a, run, &.{.{ .name = "invoice", .value = "4821" }}, file)).?;
+        try t.expect(c.found);
+        try t.expect(std.mem.indexOf(u8, c.text, "Invoice [secret:invoice]") != null);
+    }
+}
+
 test "windows_own_recognition_reads_a_picture_drawn_here" {
     if (builtin.os.tag != .windows) return error.SkipZigTest;
     var arena_state: std.heap.ArenaAllocator = .init(t.allocator);

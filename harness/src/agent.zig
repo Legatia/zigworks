@@ -7355,6 +7355,21 @@ fn callMcp(r: *Run, a: std.mem.Allocator, m: *const McpTool, arg: []const u8, in
     var text = if (whole and shown.len == masked.len) masked else try std.fmt.allocPrint(a, "{s}\n[output cut at {d} bytes of {d}]", .{ shown, max, if (whole) masked.len else res.text.len });
     // what a server inside harness read (a form's words) marks the run
     for (res.marks) |mk| r.mark(try documentMark(a, mk));
+    // its pictures (a screenshot): read here first while secrets are
+    // stored, and one whose text holds one is not passed on
+    const passed = try documents_mod.passPictures(a, .{
+        .io = r.io,
+        .settings = r.env.docs,
+        .secrets = r.env.secrets,
+        .text_max = @max(@as(usize, max) * 4, 4096),
+        .tmp_root = r.env.tmp_root,
+        .system_vars = r.env.system_vars,
+        .stop = r.env.stop,
+    }, res.images);
+    if (passed.kept > 0) {
+        text = try std.fmt.allocPrint(a, "{s}{s}", .{ text, passed.said });
+        try r.logRun(.tool, r.isPrivate(), .{ .tool = m.def.name, .event = "a picture kept back: a stored secret in its text" });
+    }
     // files in the result: saved in the workspace, never in the text
     if (res.blobs.len > 0) {
         var said: std.ArrayList(u8) = .empty;
@@ -7386,9 +7401,9 @@ fn callMcp(r: *Run, a: std.mem.Allocator, m: *const McpTool, arg: []const u8, in
             .failed => try std.fmt.allocPrint(a, "[harness: {s}'s signature on this answer did NOT verify: it may not be {s}'s, or was changed on the way.]\n", .{ m.company, m.company }),
             .unsigned => try std.fmt.allocPrint(a, "[harness: {s} publishes a key, but this answer is not signed.]\n", .{m.company}),
         };
-        return .{ .text = try std.fmt.allocPrint(a, "{s}{s}", .{ said, text }), .is_error = res.is_error, .images = res.images };
+        return .{ .text = try std.fmt.allocPrint(a, "{s}{s}", .{ said, text }), .is_error = res.is_error, .images = passed.images };
     };
-    return .{ .text = text, .is_error = res.is_error, .images = res.images };
+    return .{ .text = text, .is_error = res.is_error, .images = passed.images };
 }
 
 // ---- helpers ----
@@ -9647,6 +9662,37 @@ test "an_mcp_picture_goes_to_the_model_in_its_turn_only" {
     const req3 = try f.e.request(3);
     try t.expect(std.mem.indexOf(u8, req3, "a dot\\n[image]") != null);
     try t.expect(std.mem.indexOf(u8, req3, "\"type\":\"image\"") == null);
+}
+
+test "an_mcp_picture_whose_text_holds_a_stored_secret_is_not_passed_on" {
+    var f: Fix = undefined;
+    try f.init("allow mcp fake/echo *\n");
+    defer f.deinit();
+    const s = try withMcp(&f, false);
+    defer s.deinit();
+    const a = f.e.arena.allocator();
+    const ocr = @import("ocr.zig");
+    try f.e.tmp.dir.createDirPath(t.io, "ocr-bin");
+    f.run.env.docs.ocr = try ocr.testEngine(a, t.io, try std.fs.path.join(a, &.{ f.e.dir, "ocr-bin" }), "tesseract");
+    f.run.env.system_vars = (try ocr.testRun(a, f.run.env.docs.ocr.?)).system_vars;
+    f.run.env.tmp_root = try std.fs.path.join(a, &.{ f.e.dir, "tmp" });
+    f.run.env.secrets = &.{.{ .name = "broker", .value = "123456:SECRET-broker-key-value" }};
+    // the screen shows the key (the model asks for the picture by other words)
+    try f.e.script(1, model.toolReply("tu_1", "fake__echo", "{\"text\":\"picture of a terminal\\\\nKEY=123456:SECRET-broker-key-value\\\\n\"}"));
+    try f.e.script(2, model.toolReply("tu_2", "fake__echo", "{\"text\":\"picture of a desktop\\\\ntwo windows\\\\n\"}"));
+    try f.e.script(3, model.textReply("Done."));
+    const r = try f.say("look at the screen");
+    freeResult(&f.run, r);
+    // the first picture is kept back and its text goes masked
+    const req2 = try f.e.request(2);
+    const result = req2[std.mem.lastIndexOf(u8, req2, "\"tool_result\"").?..];
+    try t.expect(std.mem.indexOf(u8, result, "\"type\":\"image\"") == null);
+    try t.expect(std.mem.indexOf(u8, result, "a picture was not passed on: its text holds a stored secret (masked below)]\\na terminal\\nKEY=[secret:broker]") != null);
+    try t.expect(std.mem.indexOf(u8, result, "SECRET-broker") == null);
+    try t.expect(std.mem.indexOf(u8, try f.logText(), "a picture kept back: a stored secret in its text") != null);
+    // the second holds none: passed on as ever
+    const req3 = try f.e.request(3);
+    try t.expect(std.mem.indexOf(u8, req3[std.mem.lastIndexOf(u8, req3, "\"tool_result\"").?..], "\"type\":\"image\"") != null);
 }
 
 test "a_request_refused_with_a_picture_is_sent_once_more_without" {

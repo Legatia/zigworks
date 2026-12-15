@@ -47,7 +47,7 @@ expect 2 "no reference named" -- drop missing
 # ---- said, not checked ----
 say() {
     echo "windows: headsight $1: exit $2"
-    printf '%s\n' "$3" | head -14 | sed 's/^/    /'
+    printf '%s\n' "$3" | head -14 | sed 's/^/windows:     /'
 }
 out=$("$HS" windows 2>&1); say "windows" $? "$out"
 out=$("$HS" snap --json 2>&1); say "snap" $? "$out"

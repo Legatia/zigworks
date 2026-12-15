@@ -86,6 +86,14 @@ With a program:
 - **An image's text stands in for it** where the image is not sent: a
   model that takes no images, a later turn, a conversation whose values
   are hidden.
+- **A picture an MCP server returns is read first too** (a screenshot
+  from deskmcp or headsight), while a secret is stored. One whose text
+  holds a stored secret is not passed on: the tool's answer says so and
+  carries the text, masked. With no secret stored these pictures are not
+  read. On a text-dense 1920x1080 picture Apple's recognition took 0.15 s
+  for the first reading and 1.2 s for the second, so a screenshot costs
+  about 1.4 s while secrets are stored (tesseract and Windows's own: not
+  measured).
 - **A scanned PDF is read by its pages' pictures** when it has no text of
   its own: up to 20 pages, 2 minutes in all. A page whose picture is a
   JPEG is read as it is (phone scans, most scanners in colour or grey).
@@ -106,7 +114,10 @@ Checked with Apple's recognition on a made-up printed page, five pictures
 of it read two ways each: eight readings showed its 28-character key, none
 of them as written, and all eight were found folded. The two readings of
 the picture shrunk to 620 pixels did not show the key at all. tesseract
-was run against a stand-in only: its command line is as its manual has it.
+has not been run on the Mac this was written on: a test reads a made-up
+invoice picture with whichever of tesseract and headsight is installed
+(`zig build unit -Dtest-filter=the_programs_installed`), and GitHub's
+Linux machines run it with tesseract.
 Windows's own recognition was written on a Mac from Microsoft's reference
 and the way others call it from PowerShell, and has not read a picture on
 a Windows machine yet.

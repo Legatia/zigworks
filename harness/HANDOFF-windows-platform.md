@@ -5,6 +5,38 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you: the testing on Windows and on Linux is yours (2026-12-15, evening)
+
+The owner asked that you test all of this on Windows and on Linux, since you have the machines and the Mac session has neither. Everything below was written on a Mac. What is known of it on Windows comes from GitHub's Windows build machine only. Where something is wrong it is yours to correct: you can run it.
+
+Specs: `docs/superpowers/specs/2026-12-15-harness-ocr-design.md` (harness) and `docs/superpowers/specs/2026-12-15-headsight-windows-design.md` (headsight).
+
+**New since the section below:**
+
+- harness: a picture an MCP server returns (a screenshot) is read first while a secret is stored, and one whose text holds a stored secret is not passed on (`documents.passPictures`, called from `callMcp` in agent.zig).
+- harness: `the_programs_installed_on_this_machine_read_a_real_picture` (ocr.zig) reads `src/testdata/invoice.png` (a made-up invoice, three printed lines) with tesseract and, on macOS, headsight, whichever is on `PATH`; it is skipped where neither is. The Linux job on GitHub installs tesseract for it.
+- headsight on Linux: `text --file` reads PNG files (its own reader, then tesseract).
+- headsight on Windows, new: `src/windows/screen.zig` (the screen with GDI, a window with `PrintWindow`, the window list) and `src/windows/ocr.zig` (Windows.Media.Ocr through Windows PowerShell 5.1, the region as a BMP file). `snap`, `wait`, `diff`, `drop`, `windows` and `text` work there; the camera and the hands say they are not there. CI has a `windows-latest, headsight` job.
+
+**To test, in this order:**
+
+1. **harness on Windows, Windows's own recognition.** `zig build unit -Dtest-filter=windows_own_recognition` and what its `windows ocr:` line says. Then, with no tesseract installed: `harness ocr` on a PNG and on a phone JPEG, `harness doctor`'s "Text in pictures" line, and how long one picture takes. On a Windows without a language for text recognition the script exits 3 and doctor says so: the wording of where to add one in Windows's settings is yours to write, from the machine. When it reads, make the test fail where it skips now.
+2. **harness with tesseract, on Windows and on Linux.** With tesseract installed: `zig build unit -Dtest-filter=the_programs_installed`, then `harness ocr` on a PNG, a JPEG and a scanned PDF, and doctor's line. harness runs `tesseract FILE stdout [-l LANG]` with `PATH`, `LANG=C.UTF-8` and, on Windows, the system's own variables as its whole environment. If tesseract on Windows needs `TESSDATA_PREFIX` to find its data, it does not get it yet: say so and it is added.
+3. **A stored secret in a real picture, through a conversation.** Not done on the Mac either: the reading and the search were checked apart. Store a made-up secret (`harness secret add`, never a real one), make a picture that shows it, and `read_file` it in a conversation: the image must not be sent and the text must come masked. Then the same picture as a screenshot from deskmcp or headsight's MCP server (Linux): the tool's answer must say the picture was not passed on.
+4. **headsight on Windows.** `zig build test` runs the unit tests and `scripts/smoke-windows.sh`, which says what each command gave. Then by hand, on your Windows 11 machine:
+   - `headsight windows`: the list against what is on screen (a minimized window and a window on another virtual desktop must not be in it).
+   - `headsight snap`, `snap --window Notepad`, and the same with Notepad covered by another window (it should still be Notepad's picture).
+   - A monitor at 150%: the crop's size against the real pixels. Two monitors: only the main one is read.
+   - `headsight text --window Notepad` with a few lines typed, the boxes against the picture, and how long one reading takes.
+   - `headsight wait --text "done" --window Notepad --timeout 60`, typing "done" meanwhile; `wait --change` and `wait --still` on a window.
+   - The lock screen: what `snap` gives and whether the note is printed.
+   - A window of a program that does not scale with the monitor, and a window that shows a film: said in the README as not handled, so only what happens.
+   When a part works, make its test in `windows/screen.zig` or `windows/ocr.zig` fail where it skips now, and correct the README's "Windows" section, which says nothing has run on a person's machine.
+5. **headsight on Linux:** `headsight text --file src/testdata/invoice.png`, with and without `--region`, and with tesseract not installed.
+6. **The whole suites on Linux** (`zig build test` in harness and headsight) on a machine with tesseract installed and on one without: no test may depend on whether it is there.
+
+**Not built, and yours if the owner wants them:** the camera on Windows (Media Foundation), the hands on Windows (`shot`, `tree`, `find`, `act`, `hash`, `check`: input through `SendInput`, the tree of controls through UI Automation), and with the hands a Windows backend for deskmcp.
+
 ## For you: harness reads the text in pictures with a program on the computer (2026-12-15)
 
 Spec: `docs/superpowers/specs/2026-12-15-harness-ocr-design.md`. For the owner's page: `docs/documents.md`, "Text in pictures". The changelog has a new heading, `## 0.5.1 (not released yet)`: new lines go there (yours of pull requests 36, 37 and 38 too).

@@ -143,8 +143,9 @@
   sent as it is, and a photo of a stored secret can't be held back. With
   one, the read text holds misreadings: a secret in handwriting, in an
   unusual font, small or at a slant is not found, and a value under 8
-  characters is found only where it was read exactly. Pictures an MCP
-  server returns (a screenshot) are not read first. harness's own PDF text
+  characters is found only where it was read exactly. A picture an MCP
+  server returns (a screenshot) is read first only while a secret is
+  stored. harness's own PDF text
   reader skips fonts without a usable encoding; a scanned PDF is read by
   its pages' pictures, JPEG pages only unless `[documents] pdftoppm` is
   set ([Documents](documents.md)). An encrypted PDF

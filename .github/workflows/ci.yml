@@ -30,8 +30,10 @@ jobs:
         os: [ubuntu-latest]
         project: [trigrep, headterm, headsight, headsound, llmcheck, keygate, harness, homemcp, carcloud, mailmcp, calmcp, paymcp, blemcp, smsmcp, xmcp, callmcp, kvmmcp, planmcp, deskmcp]
         include:
-          # Windows: everything but headsight (headsound's file commands, for
-          # GoldWave users; headterm on ConPTY)
+          # Windows (headsound's file commands, for GoldWave users; headterm
+          # on ConPTY; headsight's screen, windows and text, where most of
+          # its checks only say what the machine gave)
+          - { os: windows-latest, project: headsight }
           - { os: windows-latest, project: headsound }
           - { os: windows-latest, project: trigrep }
           - { os: windows-latest, project: headterm }
@@ -73,10 +75,11 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y -qq --no-install-recommends xwayland || echo "no Xwayland on this runner"
       # harness's Linux sandboxes are bubblewrap, which needs user namespaces
       # (restricted on Ubuntu's runners, as for headdesk); its remote tests
-      # start a sshd of their own on 127.0.0.1
+      # start a sshd of their own on 127.0.0.1; tesseract reads a real
+      # picture in one test (skipped where it is not installed)
       - if: matrix.project == 'harness' && runner.os == 'Linux'
         run: |
-          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends bubblewrap openssh-server
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends bubblewrap openssh-server tesseract-ocr tesseract-ocr-eng
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       # homemcp's Zigbee2MQTT checks need a broker; they are skipped without one
       - if: matrix.project == 'homemcp' && runner.os == 'Linux'
@@ -103,9 +106,57 @@ jobs:
           grep -a -E "FAIL|failed|expected|error:|no '" "$RUNNER_TEMP/test.log" | grep -v "^::error::" | head -12 | while IFS= read -r line; do
             echo "::error::${{ matrix.project }}: ${line:0:500}"
           done
+      # What a Windows machine gave where the tests only say it (text
+      # recognition, the screen, the windows): onto the run, for the same
+      # reason.
+      - if: always() && runner.os == 'Windows'
+        run: |
+          # one annotation with all the lines (a step keeps ten of a kind)
+          said=$({ grep -a -E "^windows[: ]|windows ocr:|windows headsight ocr:" "$RUNNER_TEMP/test.log" || true; } | head -70 | cut -c1-300 | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          if [ -n "$said" ]; then echo "::notice title=${{ matrix.project }} on Windows::$said"; fi
       # Optimized code with safety checks on: catches overflow that only shows
       # up after optimization (headsight's diff did, on Zig 0.15.1 and 0.17.1).
-      - run: zig build test -Doptimize=ReleaseSafe ${{ matrix.project == 'harness' && '-Dbrowser-tests=false' || '' }}
+      # Twice on 2026-12-15 harness's run on Windows stopped going in this
+      # step, the machine was lost and its log with it. So the step ends
+      # itself after 25 minutes, and on Windows a watch beside it ends the
+      # run when one program holds over 5 GB or the disk is nearly full.
+      # Either way its last lines go onto the run.
+      - run: |
+          set +e
+          watch=""
+          if [ "$RUNNER_OS" = Windows ]; then
+            (
+              while sleep 4; do
+                big=$(tasklist //FO CSV //NH 2>/dev/null | tr -d '\r' | awk -F'","' '{ m = $5; gsub(/[^0-9]/, "", m); if (m + 0 > 5000000) print $1 " holds " m " K" }' | tr -d '"' | head -3)
+                low=$(df -k . 2>/dev/null | awk 'NR == 2 && $4 + 0 < 1000000 { print "the disk has " $4 " K free" }')
+                if [ -n "$big$low" ]; then
+                  { echo "$big"; echo "$low"; echo "after $SECONDS seconds"; } >"$RUNNER_TEMP/stopped.txt"
+                  for p in test harness harness-fake tesseract headsight pdftoppm powershell zig; do taskkill //F //T //IM "$p.exe" >/dev/null 2>&1; done
+                  break
+                fi
+              done
+            ) &
+            watch=$!
+          fi
+          # /usr/bin: on Windows the plain name can be Windows's own timeout
+          /usr/bin/timeout -k 30 25m zig build test -Doptimize=ReleaseSafe ${{ matrix.project == 'harness' && '-Dbrowser-tests=false' || '' }} >"$RUNNER_TEMP/safe.log" 2>&1
+          code=$?
+          if [ -n "$watch" ]; then kill "$watch" 2>/dev/null; fi
+          cat "$RUNNER_TEMP/safe.log"
+          if [ $code -ne 0 ]; then
+            # one annotation each (a step keeps ten of a kind)
+            why=""
+            if [ -f "$RUNNER_TEMP/stopped.txt" ]; then why=$(cut -c1-200 "$RUNNER_TEMP/stopped.txt" | awk '{printf "%s%%0A", $0}'); fi
+            last=$(tail -n 25 "$RUNNER_TEMP/safe.log" | cut -c1-300 | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=${{ matrix.project }} optimized tests ended with exit code $code::(124 is stopped after 25 minutes)%0A${why}its last lines%0A$last"
+            if [ "$RUNNER_OS" = Windows ]; then
+              # what it left running, and an end to it
+              left=$(tasklist 2>/dev/null | grep -a -i -E "test|harness|headsight|tesseract|pdftoppm|powershell|zig" | head -30 | cut -c1-120 | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+              if [ -n "$left" ]; then echo "::error title=${{ matrix.project }} left running::$left"; fi
+              for p in test harness harness-fake tesseract headsight pdftoppm zig; do taskkill //F //T //IM "$p.exe" >/dev/null 2>&1; done
+            fi
+          fi
+          exit $code
       - run: zig build -Doptimize=ReleaseFast
 
   # The same three steps on macOS, for all the projects in one job, one

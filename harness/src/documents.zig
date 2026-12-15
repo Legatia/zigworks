@@ -358,6 +358,67 @@ fn imageText(a: Allocator, env: ReadEnv, k: Kind, data: []const u8, sha: []const
     return ocr.readChecked(a, ocrRun(env, engine), env.secrets, path);
 }
 
+/// What the pictures a tool gave come to once read here.
+pub const Passed = struct {
+    /// The ones passed on.
+    images: []const model.Media,
+    /// What is added to the tool's text for the ones that are not; empty:
+    /// all were passed on.
+    said: []const u8 = "",
+    /// How many were kept back.
+    kept: usize = 0,
+};
+
+/// What a kept-back picture's text is headed with.
+pub const kept_back = "[a picture was not passed on: its text holds a stored secret (masked below)]";
+
+/// The pictures a tool gave (a screenshot from an MCP server), read on
+/// this computer before they are passed on. One whose text holds a stored
+/// secret is not passed on; its text goes in its place, masked. Nothing is
+/// read where no secret is stored: there is nothing to look for, and a
+/// desktop loop takes many pictures.
+pub fn passPictures(a: Allocator, env: ReadEnv, images: []const model.Media) !Passed {
+    if (images.len == 0 or env.secrets.len == 0 or env.settings.ocr == null or env.tmp_root.len == 0) return .{ .images = images };
+    var keep: std.ArrayList(model.Media) = .empty;
+    var said: std.ArrayList(u8) = .empty;
+    var kept: usize = 0;
+    var here = env;
+    here.path = "";
+    for (images) |m| {
+        if (env.stop) |st| if (st.load(.acquire)) {
+            try keep.append(a, m);
+            continue;
+        };
+        const dec = std.base64.standard.Decoder;
+        const n = dec.calcSizeForSlice(m.data) catch {
+            try keep.append(a, m);
+            continue;
+        };
+        const data = try a.alloc(u8, n);
+        dec.decode(data, m.data) catch {
+            try keep.append(a, m);
+            continue;
+        };
+        const k = sniff(data);
+        if (!k.image()) {
+            try keep.append(a, m);
+            continue;
+        }
+        const sha = sha256Hex(data);
+        const c = (try imageText(a, here, k, data, &sha)) orelse {
+            try keep.append(a, m);
+            continue;
+        };
+        if (!c.found) {
+            try keep.append(a, m);
+            continue;
+        }
+        kept += 1;
+        try said.print(a, "\n{s}\n{s}", .{ kept_back, util.cut(c.text, env.text_max) });
+    }
+    return .{ .images = keep.items, .said = said.items, .kept = kept };
+}
+
 const Scan = struct {
     /// The pages' text under `--- page N ---` lines; empty: none found.
     text: []const u8,
@@ -1168,6 +1229,38 @@ test "an_image_whose_text_holds_a_stored_secret_is_not_shown_and_its_text_goes_m
     // no program: shown as ever (docs/limits.md says so)
     env.settings.ocr = null;
     try tt.expectEqual(1, (try read(a, env, "note.png", png_1x1 ++ "FAKE-OCR:Zx0lI5-Qb81OsS2k\\nFAKE-END")).media.len);
+}
+
+test "a_picture_a_tool_gave_is_read_first_and_one_with_a_stored_secret_is_not_passed_on" {
+    var arena: std.heap.ArenaAllocator = .init(tt.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = tt.tmpDir(.{});
+    defer tmp.cleanup();
+    var env = try ocrEnv(a, &tmp, "tesseract");
+    env.secrets = &.{.{ .name = "bank", .value = "Zx0lI5-Qb81OsS2k" }};
+    const plain: model.Media = .{ .mime = "image/png", .data = try base64(a, png_1x1 ++ "FAKE-OCR:a terminal\\nls -la\\nFAKE-END") };
+    const shows: model.Media = .{ .mime = "image/png", .data = try base64(a, png_1x1 ++ "FAKE-OCR:export KEY=\\nZx0lI5-Qb81OsS2k\\ndone\\nFAKE-END") };
+    const misread: model.Media = .{ .mime = "image/png", .data = try base64(a, png_1x1 ++ "FAKE-OCR:ZxOl15-Qb8 l0sS2k\\nFAKE-END") };
+    const got = try passPictures(a, env, &.{ plain, shows, misread });
+    try tt.expectEqual(1, got.images.len);
+    try tt.expectEqualStrings(plain.data, got.images[0].data);
+    try tt.expectEqual(2, got.kept);
+    try tt.expectEqualStrings("\n" ++ kept_back ++ "\nexport KEY=\n[secret:bank]\ndone\n" ++ kept_back ++ "\n[a line left out: it reads like the stored secret bank]", got.said);
+    try tt.expect(try noPicturesLeft(a, env));
+    // what is not a picture this reads, or not base64 at all, goes as it came
+    const odd: model.Media = .{ .mime = "image/png", .data = "AAAA" };
+    const bad: model.Media = .{ .mime = "image/png", .data = "not base64!" };
+    try tt.expectEqual(2, (try passPictures(a, env, &.{ odd, bad })).images.len);
+    // no secret stored: nothing is read (the program is not even run)
+    var none = env;
+    none.secrets = &.{};
+    none.settings.ocr = .{ .path = "/no/such/program", .kind = .tesseract };
+    try tt.expectEqual(1, (try passPictures(a, none, &.{shows})).images.len);
+    // no program: passed on as ever
+    var bare = env;
+    bare.settings.ocr = null;
+    try tt.expectEqual(1, (try passPictures(a, bare, &.{shows})).images.len);
 }
 
 test "a_scanned_pdf_is_read_from_its_pages_pictures" {
