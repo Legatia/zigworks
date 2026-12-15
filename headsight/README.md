@@ -72,7 +72,7 @@ convert crop pixels back to source pixels: source = origin + crop / scale.
 | `wait --change\|--still[=MS]\|--text TEXT [source] [--region R] [--ignore R]... [--since NAME] [--timeout S]` | blocks until the region changes, stays unchanged for MS (default 800), or shows TEXT (case-insensitive; text already there counts) |
 | `diff --since NAME` | every area that changed since the reference, with a crop of each (up to 8) |
 | `drop NAME` | deletes a reference |
-| `text [source] [--region R] [--accurate]` | the text lines in the region, with boxes |
+| `text [source \| --file IMAGE] [--region R] [--accurate]` | the text lines in the region, with boxes; `--file` reads an image file in place of a source (macOS) |
 | `windows` | windows that can be watched, front to back, each with the id `--window` takes |
 | `shot FILE.png [--window ID]` | the main display or one window at full size, see [Hands](#hands) |
 | `tree [--app NAME] [--all] [--max N]` | what the apps say is on screen, by role and name, with places |
@@ -121,6 +121,13 @@ running at the same time should use different names.
   count as changes.
 - `--text` runs Apple's text recognition on the first frame and then only on
   frames that changed.
+- `text --file IMAGE` reads an image file (PNG, JPEG, GIF, WebP, HEIC,
+  TIFF) with the same recognition. A photo is turned upright as its camera
+  recorded it, and a long side over 8000 pixels is scaled down. It asks for
+  no Screen Recording or Camera access. On a clean printed page the fast
+  reading kept every line; `--accurate` lost a line in two pictures of
+  five and garbled two words in a third, and read a shrunk picture's
+  headings where the fast one read none. Try both on a poor picture.
 
 ## Permissions and hosts
 
@@ -337,6 +344,8 @@ compositors other than sway, an x86_64 machine.
   with the screen locked.
 - Text recognition mixes up similar characters (`0`/`O`) like any OCR;
   `--accurate` is slower and better on small text.
+- `text --file` is macOS only: on Linux run tesseract on the file
+  (`tesseract FILE stdout`).
 - Hands (`shot`, `tree`, `find`, `act`, `hash`, `check`) are macOS only,
   and only the main display: points elsewhere are refused and things on
   other displays are listed but not clicked.

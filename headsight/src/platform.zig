@@ -72,6 +72,7 @@ const c = struct {
     extern fn hs_stream(src: *const HsSource, timeout_ms: c_int, cb: FrameCb, ctx: ?*anyopaque) c_int;
     extern fn hs_ocr(f: *const HsFrame, x: c_int, y: c_int, w: c_int, h: c_int, accurate: c_int, cb: TextCb, ctx: ?*anyopaque) c_int;
     extern fn hs_write_png(path: [*:0]const u8, f: *const HsFrame, x: c_int, y: c_int, w: c_int, h: c_int, max_side: c_int, scale_out: *f64) c_int;
+    extern fn hs_load_image(path: [*:0]const u8, px: *?[*]u8, w: *c_int, h: *c_int, stride: *c_int) c_int;
     extern fn hs_free(p: ?*anyopaque) void;
     extern fn hs_test_render_text(w: c_int, h: c_int, text: [*:0]const u8) ?[*]u8;
     extern fn hs_linux_last_device() [*:0]const u8;
@@ -149,6 +150,32 @@ pub fn shot(src: HsSource) Error!Shot {
     const hu: u32 = @intCast(h);
     const su: u32 = @intCast(stride);
     return .{ .frame = .{ .px = p[0 .. @as(usize, su) * hu], .w = wu, .h = hu, .stride = su }, .pixel_scale = scale, .raw = p };
+}
+
+/// Why an image file can't be read here, or null (macOS reads them).
+pub fn fileGap() ?[]const u8 {
+    return if (is_mac) null else "--file reads an image file on macOS only so far; on this system run tesseract on the file: tesseract FILE stdout";
+}
+
+/// An image file (PNG, JPEG, GIF, WebP, HEIC, TIFF) as a frame, upright
+/// as its camera recorded it, its long side at most 8000 pixels.
+/// error.NotFound: no such file; error.Failed: not an image ImageIO reads.
+pub fn loadImage(path: [:0]const u8) Error!Shot {
+    if (!is_mac) return error.Unsupported;
+    var px: ?[*]u8 = null;
+    var w: c_int = 0;
+    var h: c_int = 0;
+    var stride: c_int = 0;
+    switch (c.hs_load_image(path.ptr, &px, &w, &h, &stride)) {
+        OK => {},
+        NOT_FOUND => return error.NotFound,
+        else => return error.Failed,
+    }
+    const p = px orelse return error.Failed;
+    const wu: u32 = @intCast(w);
+    const hu: u32 = @intCast(h);
+    const su: u32 = @intCast(stride);
+    return .{ .frame = .{ .px = p[0 .. @as(usize, su) * hu], .w = wu, .h = hu, .stride = su }, .pixel_scale = 1, .raw = p };
 }
 
 /// Runs the source until `cb` returns 1, the timeout passes, or the source goes away.
@@ -262,6 +289,49 @@ test "ocr_synthetic" {
     lines.clearRetainingCapacity();
     try ocr(testing.allocator, f, .{ .x = 0, .y = 0, .w = 100, .h = 40 }, false, &lines);
     try testing.expectEqual(@as(usize, 0), lines.items.len);
+}
+
+test "an_image_file_is_loaded_and_its_text_read" {
+    if (!is_mac) {
+        try testing.expectError(error.Unsupported, loadImage("/tmp/none.png"));
+        try testing.expect(fileGap() != null);
+        return;
+    }
+    const io = testing.io;
+    const w: u32 = 1200;
+    const h: u32 = 300;
+    const raw = c.hs_test_render_text(ci(w), ci(h), "Invoice 4821") orelse return error.TestUnexpectedResult;
+    defer c.hs_free(raw);
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+    const path = try std.fmt.allocPrintSentinel(testing.allocator, "{s}/scan.png", .{dir}, 0);
+    defer testing.allocator.free(path);
+    _ = try writePng(io, path, .{ .px = raw[0 .. w * h * 4], .w = w, .h = h, .stride = w * 4 }, .{ .x = 0, .y = 0, .w = w, .h = h }, 0);
+    var img = try loadImage(path);
+    defer img.deinit();
+    try testing.expectEqual(w, img.frame.w);
+    try testing.expectEqual(h, img.frame.h);
+    var lines: std.ArrayList(watch.TextLine) = .empty;
+    defer {
+        for (lines.items) |l| testing.allocator.free(l.text);
+        lines.deinit(testing.allocator);
+    }
+    try ocr(testing.allocator, img.frame, img.frame.full(), true, &lines);
+    var found = false;
+    for (lines.items) |l| {
+        if (std.ascii.findIgnoreCase(l.text, "Invoice 4821") != null) found = true;
+    }
+    try testing.expect(found);
+    // no such file, and a file that is no image
+    const missing = try std.fmt.allocPrintSentinel(testing.allocator, "{s}/missing.png", .{dir}, 0);
+    defer testing.allocator.free(missing);
+    try testing.expectError(error.NotFound, loadImage(missing));
+    try tmp.dir.writeFile(io, .{ .sub_path = "words.png", .data = "plain words, not a picture" });
+    const words = try std.fmt.allocPrintSentinel(testing.allocator, "{s}/words.png", .{dir}, 0);
+    defer testing.allocator.free(words);
+    try testing.expectError(error.Failed, loadImage(words));
 }
 
 test "host_app_found_from_a_terminal" {

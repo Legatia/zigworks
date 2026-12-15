@@ -98,13 +98,17 @@ const command_help = [_]Help{
     \\
     },
     .{ "text",
-    \\usage: headsight text [source] [--region X,Y,W,H] [--accurate] [--json]
+    \\usage: headsight text [source | --file IMAGE] [--region X,Y,W,H] [--accurate] [--json]
     \\
     \\Reads the text in the region (Apple's text recognition on macOS,
     \\tesseract on Linux) and prints each line with its box. --accurate is
     \\slower and better on small or unusual text.
+    \\--file IMAGE reads an image file (PNG, JPEG, GIF, WebP, HEIC, TIFF) in
+    \\place of a screen, a window or the camera, on macOS; it needs no
+    \\Screen Recording or Camera access. A photo is turned upright first.
     \\
-    \\example: headsight text --window Preview --region 0,0,1200,300
+    \\examples: headsight text --window Preview --region 0,0,1200,300
+    \\          headsight text --file scan.jpg --accurate
     \\
     },
     .{ "windows",
@@ -177,6 +181,8 @@ const App = struct {
             try output.unsupported(a.err);
             return .failed;
         }
+        // an image file: no screen, window or camera is asked for
+        if (a.req.cmd == .text) if (a.req.file) |path| return a.textFile(path);
         // With --since the source comes from the reference, made on this system.
         const gap_source: args.Source = if (a.req.since != null) .{ .camera = null } else a.req.source;
         const caps = Caps{ .screen = platform.screen_supported, .text = platform.text_supported, .screen_why = platform.screenGap(), .text_why = platform.textGap() };
@@ -447,6 +453,37 @@ const App = struct {
             try s.saveRef(name, .{ .source = a.req.source, .window_id = r.src.window_id, .region = region, .created_s = a.nowS(), .src_w = f.w, .src_h = f.h }, f);
         }
         try a.out.snap(.{ .source = r.label, .src_w = f.w, .src_h = f.h, .pixel_scale = @floatCast(cap.pixel_scale), .region = region, .crop = crop, .ref = a.req.name });
+        return .ok;
+    }
+
+    /// `text --file IMAGE`: the text of an image file.
+    fn textFile(a: *App, path: []const u8) !Exit {
+        if (platform.fileGap()) |why| {
+            try a.err.print("headsight: {s}\n", .{why});
+            return .failed;
+        }
+        const z = try std.fmt.allocPrintSentinel(a.alloc, "{s}", .{path}, 0);
+        defer a.alloc.free(z);
+        var img = platform.loadImage(z) catch |e| switch (e) {
+            error.NotFound => {
+                try a.err.print("headsight: no file at {s}, or it can't be read\n", .{path});
+                return .failed;
+            },
+            else => {
+                try a.err.print("headsight: {s} is not an image this Mac reads (PNG, JPEG, GIF, WebP, HEIC, TIFF)\n", .{path});
+                return .failed;
+            },
+        };
+        defer img.deinit();
+        const region = a.req.region orelse img.frame.full();
+        if (!try a.checkRegion(region, img.frame)) return .usage;
+        var lines: std.ArrayList(watch.TextLine) = .empty;
+        defer {
+            for (lines.items) |l| a.alloc.free(l.text);
+            lines.deinit(a.alloc);
+        }
+        try platform.ocr(a.alloc, img.frame, region, a.req.accurate, &lines);
+        try a.out.textLines(lines.items);
         return .ok;
     }
 
