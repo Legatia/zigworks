@@ -121,3 +121,18 @@ skip where it gave nothing, since a build machine may have no desktop and
 no language for recognition. `scripts/smoke-windows.sh` fails on what
 needs no desktop (help, usage errors, the camera's and the hands'
 messages) and says the rest line by line.
+
+First run, GitHub's Windows build machine (Windows Server 2025, 1024x768
+at 100%), 2026-12-15, commit `9066ba1`: 124 tests passed and 9 were
+skipped, in both the plain and the optimized build. The screen was
+captured at 1024x768; `windows` listed two windows (Windows Terminal and
+a System Properties dialog) and the first was captured by itself at
+1030x628; `snap`, `snap --name` and `diff --since` worked; `text --file`
+gave the invoice's three lines exactly ("Invoice 4821" at 32,28 185x30)
+in under a second; `text --region 0,0,600,300` on the screen gave
+thirteen lines of the terminal there, with `0` and `4` read as `U` in
+places; `wait --still --timeout 5` timed out while that terminal was
+printing. So the script, the BMP file, the boxes and the capture calls
+are right in the main. Not run: everything a build machine does not
+have (another scale, a second monitor, a covered or minimized window,
+the lock screen, a person typing for `wait --text`).

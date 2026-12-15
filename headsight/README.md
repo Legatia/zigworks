@@ -23,8 +23,7 @@ sway and other wlroots Wayland compositors and on headdesk desktops, the
 camera, and text recognition through tesseract when it is installed. Not
 GNOME or KDE on Wayland (see Linux). Windows 10 and 11 (x86_64): the main
 display and windows, with Windows's own text recognition; written on a Mac
-and so far run only by the tests on GitHub's Windows machine (see
-Windows). Zig standard library, libc and, on the
+and so far run only on GitHub's Windows build machine (see Windows). Zig standard library, libc and, on the
 Mac, Apple's frameworks (ScreenCaptureKit, AVFoundation, Vision, ImageIO,
 ApplicationServices, Carbon, AppKit); one binary.
 
@@ -332,9 +331,23 @@ compositors other than sway, an x86_64 machine.
 ## Windows
 
 Written on a Mac from Microsoft's reference and compiled for Windows. It
-has not been used on a person's Windows machine yet: what is known comes
-from GitHub's Windows build machine, where the tests and
-`scripts/smoke-windows.sh` say what each command gave.
+has not been used on a person's Windows machine yet. What is known comes
+from GitHub's Windows build machine (Windows Server 2025, a 1024x768
+desktop at 100%), where the tests and `scripts/smoke-windows.sh` say what
+each command gave. On 2026-12-15 there:
+
+- the screen was captured, `windows` listed the two windows on it, and the
+  first was captured by itself;
+- `snap`, `snap --name` and `diff --since` worked;
+- `text --file` read a made-up invoice's three printed lines exactly, with
+  their boxes, in under a second;
+- `text` on a corner of the screen read a terminal's lines, some
+  characters wrong (`0` and `4` read as `U`, `-` as a long dash);
+- `wait --still --timeout 5` timed out; a terminal on that screen was
+  printing, so this says nothing either way.
+
+Not run anywhere: a monitor at another scale, two monitors, a covered or
+minimized window, the lock screen, `wait --change` and `wait --text`.
 
 - **What works:** `snap`, `wait`, `diff`, `drop`, `windows` and `text`, on
   the main display and on windows. Not the camera, and not the hands

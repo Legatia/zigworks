@@ -71,7 +71,10 @@ stand-in texts say so.
   and from how others call it; a mistake in the script means every
   picture goes as before there was a program, and `doctor` says the
   script did not run. Each picture costs a PowerShell start (not
-  measured).
+  measured). First run, GitHub's Windows build machine (Windows Server
+  2025), 2026-12-15: the test drew "Invoice 4821" with System.Drawing and
+  the script read it back, in the plain and in the optimized build. Not
+  run: a person's machine, a photo, a Windows with no language for it.
 
 ## 2. Images
 
@@ -173,6 +176,7 @@ shrunk picture's two readings did not show the key. tesseract is not
 installed here: the test `the_programs_installed_on_this_machine_read_a_real_picture`
 reads a made-up invoice (`src/testdata/invoice.png`, three printed lines)
 with whichever of tesseract and headsight is on `PATH`, and is skipped
-where neither is; the Linux job on GitHub installs tesseract for it. A
+where neither is; the Linux job on GitHub installs tesseract for it
+(5.5.0 read the three lines there on 2026-12-15). A
 stored secret in a real picture was not put through `read_file` with a
 model: the reading and the search were checked apart.

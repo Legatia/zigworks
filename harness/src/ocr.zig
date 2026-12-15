@@ -581,9 +581,11 @@ const draw_script =
 ;
 
 // The real thing, on Windows only: a picture drawn by Windows PowerShell
-// and read back by Windows's own recognition. Until it has run on a
-// Windows machine this test only reports (a line on stderr, then a skip):
-// what it finds on the first runs says what the script needs.
+// and read back by Windows's own recognition. It says what the machine
+// gave (a line on stderr) and is skipped where the picture is not drawn
+// or not read (a machine may have no language for it); a reading without
+// the drawn words fails. It read them on GitHub's Windows machine
+// (Windows Server 2025) on 2026-12-15.
 /// A made-up invoice as a picture (640x210, drawn once on a Mac): three
 /// printed lines, "Invoice 4821", "Total due: 40.00", "Pay by 14 January".
 pub const invoice_png = @embedFile("testdata/invoice.png");
@@ -667,5 +669,5 @@ test "windows_own_recognition_reads_a_picture_drawn_here" {
         return error.SkipZigTest;
     };
     std.debug.print("windows ocr: read \"{s}\"\n", .{util.cut(text, 200)});
-    if (std.mem.indexOf(u8, try fold(a, text), try fold(a, "Invoice 4821")) == null) return error.SkipZigTest;
+    try t.expect(std.mem.indexOf(u8, try fold(a, text), try fold(a, "Invoice 4821")) != null);
 }

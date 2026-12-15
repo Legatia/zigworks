@@ -116,11 +116,13 @@ of them as written, and all eight were found folded. The two readings of
 the picture shrunk to 620 pixels did not show the key at all. tesseract
 has not been run on the Mac this was written on: a test reads a made-up
 invoice picture with whichever of tesseract and headsight is installed
-(`zig build unit -Dtest-filter=the_programs_installed`), and GitHub's
-Linux machines run it with tesseract.
+(`zig build unit -Dtest-filter=the_programs_installed`). On GitHub's Linux
+machine tesseract 5.5.0 read its three lines on 2026-12-15.
 Windows's own recognition was written on a Mac from Microsoft's reference
-and the way others call it from PowerShell, and has not read a picture on
-a Windows machine yet.
+and the way others call it from PowerShell. On GitHub's Windows machine
+(Windows Server 2025) it read a picture drawn there, the same day. It has
+not run on a person's Windows machine, on a photo, or on a Windows without
+a language for text recognition.
 
 ### Files that come in
 

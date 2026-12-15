@@ -11,8 +11,8 @@ under `harness-vVERSION`.
 - Where tesseract, or on macOS a headsight that reads files, is on the
   computer, harness reads a picture's text with it before the model sees
   the picture. On Windows with no tesseract it uses Windows's own text
-  recognition, through Windows PowerShell (not yet run on a Windows
-  machine). Nothing is sent for it. Off: `[documents] ocr = off`.
+  recognition, through Windows PowerShell (run so far on GitHub's
+  Windows build machine only). Nothing is sent for it. Off: `[documents] ocr = off`.
   `harness doctor` says which program is used ("Text in pictures").
 - An image whose text holds a stored secret is not sent: its text goes,
   the secret masked. The text is searched as written and with the letters

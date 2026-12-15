@@ -290,8 +290,10 @@ test "the_script_is_ascii_and_reads_its_file_from_a_variable" {
 }
 
 test "windows_own_recognition_reads_a_made_up_invoice" {
-    // Reports what a Windows machine gives and skips where it does not
-    // read: written on a Mac, and a machine may have no language for it.
+    // Says what a Windows machine gives. Skipped where it does not read (a
+    // machine may have no language for it); a reading without the
+    // invoice's first line fails. It read all three lines on GitHub's
+    // Windows machine on 2026-12-15.
     if (builtin.os.tag != .windows) return error.SkipZigTest;
     platform.process = .{ .io = testing.io, .environ = testing.environ };
     const pngread = @import("../pngread.zig");
@@ -304,6 +306,7 @@ test "windows_own_recognition_reads_a_made_up_invoice" {
         std.debug.print("windows headsight ocr: not read ({s})\n", .{@errorName(e)});
         return error.SkipZigTest;
     };
-    std.debug.print("windows headsight ocr: read\n{s}", .{got.lines.items});
-    if (std.mem.indexOf(u8, got.lines.items, "Invoice 4821") == null) return error.SkipZigTest;
+    var said = std.mem.splitScalar(u8, std.mem.trimEnd(u8, got.lines.items, "\n"), '\n');
+    while (said.next()) |l| std.debug.print("windows headsight ocr: {s}\n", .{l});
+    try testing.expect(std.mem.indexOf(u8, got.lines.items, "Invoice 4821") != null);
 }
