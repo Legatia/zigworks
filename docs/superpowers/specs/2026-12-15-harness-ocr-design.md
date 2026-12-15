@@ -73,7 +73,12 @@ stand-in texts say so.
   script did not run. Each picture costs a PowerShell start (not
   measured). First run, GitHub's Windows build machine (Windows Server
   2025), 2026-12-15: the test drew "Invoice 4821" with System.Drawing and
-  the script read it back, in the plain and in the optimized build. Not
+  the script read it back, in the plain and in the optimized build. On
+  the next push the plain build's run timed out at 60 seconds in the
+  PowerShell start that draws the picture (the first start on that
+  machine), and the optimized build's read it. So a first start can take
+  longer than the 30 seconds a picture gets, and that picture then goes
+  unread. Not changed: a longer limit holds a turn up for as long. Not
   run: a person's machine, a photo, a Windows with no language for it.
 
 ## 2. Images

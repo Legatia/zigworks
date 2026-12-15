@@ -120,9 +120,13 @@ invoice picture with whichever of tesseract and headsight is installed
 machine tesseract 5.5.0 read its three lines on 2026-12-15.
 Windows's own recognition was written on a Mac from Microsoft's reference
 and the way others call it from PowerShell. On GitHub's Windows machine
-(Windows Server 2025) it read a picture drawn there, the same day. It has
-not run on a person's Windows machine, on a photo, or on a Windows without
-a language for text recognition.
+(Windows Server 2025) it read a picture drawn there, the same day, in
+three runs of four: in the fourth, Windows PowerShell had not finished
+within 60 seconds, the first time it was started on that machine. harness
+gives a picture 30 seconds, so the first picture after Windows starts may
+go unread, as if there were no program. It has not run on a person's
+Windows machine, on a photo, or on a Windows without a language for text
+recognition.
 
 ### Files that come in
 
