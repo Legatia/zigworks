@@ -118,16 +118,29 @@ jobs:
       # up after optimization (headsight's diff did, on Zig 0.15.1 and 0.17.1).
       # Twice on 2026-12-15 harness's run on Windows stopped going in this
       # step, the machine was lost and its log with it. So the step ends
-      # itself after 25 minutes, and on Windows a watch beside it ends the
-      # run when one program holds over 5 GB or the disk is nearly full.
-      # Either way its last lines go onto the run.
+      # itself after 35 minutes, and on Windows a watch beside it ends the
+      # run when all programs together hold over 13.5 GB (the machine has
+      # 16) or the disk is nearly full. Either way its last lines go onto
+      # the run. A third time (main at 224b16c) the machine was lost in
+      # spite of the time limit, so it was the whole machine that stopped
+      # going, not the run alone. What is known: on the phone branch one
+      # compiler held 5.07 GB ten minutes into this step (the watch's
+      # limit was 5 GB for one program then, and stopped it), and `zig
+      # build` runs a compiler for each program at once: the tests,
+      # harness and its stand-in. So on Windows two are run at once (-j2)
+      # and no more, and every run says the most that was held.
       - run: |
           set +e
           watch=""
           if [ "$RUNNER_OS" = Windows ]; then
             (
-              while sleep 4; do
-                big=$(tasklist //FO CSV //NH 2>/dev/null | tr -d '\r' | awk -F'","' '{ m = $5; gsub(/[^0-9]/, "", m); if (m + 0 > 5000000) print $1 " holds " m " K" }' | tr -d '"' | head -3)
+              most=0
+              while sleep 2; do
+                list=$(tasklist //FO CSV //NH 2>/dev/null | tr -d '\r')
+                # all together, then the largest one and its name
+                top=$(echo "$list" | awk -F'","' '{ m = $5; gsub(/[^0-9]/, "", m); all += m; if (m + 0 > max) { max = m + 0; who = $1 } } END { gsub(/"/, "", who); gsub(/ /, "_", who); print all + 0, max + 0, who }')
+                if [ "${top%% *}" -gt "$most" ]; then most=${top%% *}; echo "$top" >"$RUNNER_TEMP/most.txt"; fi
+                big=$(echo "$top" | awk '$1 > 13500000 { print "all programs together hold " $1 " K, the largest " $3 " " $2 " K" }')
                 low=$(df -k . 2>/dev/null | awk 'NR == 2 && $4 + 0 < 1000000 { print "the disk has " $4 " K free" }')
                 if [ -n "$big$low" ]; then
                   { echo "$big"; echo "$low"; echo "after $SECONDS seconds"; } >"$RUNNER_TEMP/stopped.txt"
@@ -139,16 +152,17 @@ jobs:
             watch=$!
           fi
           # /usr/bin: on Windows the plain name can be Windows's own timeout
-          /usr/bin/timeout -k 30 25m zig build test -Doptimize=ReleaseSafe ${{ matrix.project == 'harness' && '-Dbrowser-tests=false' || '' }} >"$RUNNER_TEMP/safe.log" 2>&1
+          /usr/bin/timeout -k 30 35m zig build test -Doptimize=ReleaseSafe ${{ runner.os == 'Windows' && '-j2' || '' }} ${{ matrix.project == 'harness' && '-Dbrowser-tests=false' || '' }} >"$RUNNER_TEMP/safe.log" 2>&1
           code=$?
           if [ -n "$watch" ]; then kill "$watch" 2>/dev/null; fi
           cat "$RUNNER_TEMP/safe.log"
+          if [ -f "$RUNNER_TEMP/most.txt" ]; then echo "::notice title=${{ matrix.project }} optimized tests on Windows, the most held::$(awk '{ printf "%.1f GB in all programs at once, the largest then %.1f GB (%s)", $1 / 1048576, $2 / 1048576, $3 }' "$RUNNER_TEMP/most.txt")"; fi
           if [ $code -ne 0 ]; then
             # one annotation each (a step keeps ten of a kind)
             why=""
             if [ -f "$RUNNER_TEMP/stopped.txt" ]; then why=$(cut -c1-200 "$RUNNER_TEMP/stopped.txt" | awk '{printf "%s%%0A", $0}'); fi
             last=$(tail -n 25 "$RUNNER_TEMP/safe.log" | cut -c1-300 | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
-            echo "::error title=${{ matrix.project }} optimized tests ended with exit code $code::(124 is stopped after 25 minutes)%0A${why}its last lines%0A$last"
+            echo "::error title=${{ matrix.project }} optimized tests ended with exit code $code::(124 is stopped after 35 minutes)%0A${why}its last lines%0A$last"
             if [ "$RUNNER_OS" = Windows ]; then
               # what it left running, and an end to it
               left=$(tasklist 2>/dev/null | grep -a -i -E "test|harness|headsight|tesseract|pdftoppm|powershell|zig" | head -30 | cut -c1-120 | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}')

@@ -59,7 +59,11 @@ What holds:
   in your words answering a question, goes to the model and into the
   conversation's file as `[secret:NAME]`, and you are told in one line,
   by the secret's name. Harness knows only the secrets it has stored: a
-  key typed before `harness secret add` goes as typed.
+  key typed before `harness secret add` goes as typed. And of the stored
+  ones it reads those the settings name (the models' keys, the bot's
+  token, the search key, WhatsApp's, an MCP server's, the variables in
+  folders.ini, a login's password): a value stored under a name that no
+  setting uses yet is not masked.
 - Outside text marks the conversation that read it: pages (`fetch`,
   `browse`, the `web` browser's hosts), a `download`'s answer (a title
   and a file name are a stranger's words), search results, what a trigger or

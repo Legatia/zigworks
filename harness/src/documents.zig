@@ -285,12 +285,9 @@ pub fn plainText(a: Allocator, env: ReadEnv, data: []const u8, why: *[]const u8)
         }
         const seen = (try imageText(a, env, k, data, &sha)) orelse {
             why.* = "the program that reads pictures did not read it";
-            // Windows's own: a language it has no recognition for is the
-            // usual reason, and worth saying
-            const engine = env.settings.ocr.?;
-            if (engine.kind == .windows) if (try ocr.windowsGap(a, ocrRun(env, engine))) |gap| {
-                why.* = gap;
-            };
+            // what the program can say of it itself: a language it has
+            // no recognition or no data for is the usual reason
+            if (try ocr.gap(a, ocrRun(env, env.settings.ocr.?))) |gap| why.* = gap;
             return "";
         };
         if (seen.text.len == 0) why.* = "no text was found in the image";
@@ -1354,6 +1351,13 @@ test "the_text_of_a_file_without_a_model" {
     // what stands in the way is said
     try tt.expectEqualStrings("", try plainText(a, env, png_1x1, &why));
     try tt.expectEqualStrings("no text was found in the image", why);
+    // a language the program has no data for is said by name
+    var tess = try ocrEnv(a, &tmp, "tesseract");
+    tess.settings.ocr_lang = "deu";
+    try tt.expectEqualStrings("", try plainText(a, tess, png_1x1 ++ "FAKE-OCR:Rechnung\\nFAKE-END", &why));
+    try tt.expectEqualStrings("tesseract has no data for the language deu (it has eng, osd, pol)", why);
+    tess.settings.ocr_lang = "pol";
+    try tt.expectEqualStrings("Rechnung", try plainText(a, tess, png_1x1 ++ "FAKE-OCR:Rechnung\\nFAKE-END", &why));
     try tt.expectEqualStrings("", try plainText(a, env, "plain words", &why));
     try tt.expectEqualStrings("not a PDF or an image (PNG, JPEG, GIF, WebP)", why);
     try tt.expectEqualStrings("", try plainText(a, .{ .io = tt.io }, png_1x1, &why));

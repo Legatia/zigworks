@@ -145,7 +145,8 @@
   unusual font, small or at a slant is not found, and a value under 8
   characters is found only where it was read exactly. A picture an MCP
   server returns (a screenshot) is read first only while a secret is
-  stored. harness's own PDF text
+  stored. A stored secret that no setting names is not looked for, in a
+  picture or anywhere else (`docs/security-and-injection.md`). harness's own PDF text
   reader skips fonts without a usable encoding; a scanned PDF is read by
   its pages' pictures, JPEG pages only unless `[documents] pdftoppm` is
   set ([Documents](documents.md)). An encrypted PDF

@@ -214,7 +214,8 @@ fn playerNote(io: std.Io, a: std.mem.Allocator, dir: []const u8, event: []const 
 /// `FAKE-OCR:` and `FAKE-END` in FILE, a written `\n` a line end, and a
 /// form feed after it as tesseract does; a file with no such text gives
 /// none, a file that is not there fails. The text `LANG` is answered with
-/// the language it was given.
+/// the language it was given. It has the languages eng, osd and pol
+/// (`tesseract --list-langs` lists them) and fails when asked for another.
 /// `headsight help text` names `--file`; `headsight text --file FILE
 /// --json` gives the same text as headsight's lines, and with
 /// `--accurate` the text after `FAKE-2ND:` where the file has one.
@@ -263,9 +264,19 @@ fn ocr(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8, env: *const
         if (file.len == 0) return 0;
         lang = env.get("HARNESS_OCR_LANG") orelse "none";
     } else if (tess) {
+        if (args.len == 2 and std.mem.eql(u8, args[1], "--list-langs")) {
+            out.writeStreamingAll(io, "List of available languages in \"/usr/share/tesseract-ocr/5/tessdata/\" (3):\neng\nosd\npol\n") catch return 1;
+            return 0;
+        }
         if (args.len < 3 or !std.mem.eql(u8, args[2], "stdout")) return 2;
         file = args[1];
         if (args.len >= 5 and std.mem.eql(u8, args[3], "-l")) lang = args[4];
+        var it = std.mem.tokenizeScalar(u8, if (std.mem.eql(u8, lang, "none")) "eng" else lang, '+');
+        while (it.next()) |l| {
+            if (std.mem.eql(u8, l, "eng") or std.mem.eql(u8, l, "osd") or std.mem.eql(u8, l, "pol")) continue;
+            std.Io.File.stderr().writeStreamingAll(io, std.fmt.allocPrint(a, "Failed loading language '{s}'\nTesseract couldn't load any languages!\nCould not initialize tesseract.\n", .{l}) catch return 1) catch return 1;
+            return 1;
+        }
     } else {
         if (args.len == 3 and std.mem.eql(u8, args[1], "help") and std.mem.eql(u8, args[2], "text")) {
             out.writeStreamingAll(io, "usage: headsight text [source | --file IMAGE] [--region X,Y,W,H] [--accurate] [--json]\n") catch return 1;

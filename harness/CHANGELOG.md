@@ -25,6 +25,9 @@ under `harness-vVERSION`.
 - A scanned PDF gives text: its pages' pictures are read, up to 20 pages.
   JPEG pages need nothing more; other pages need `[documents] pdftoppm`.
 - `harness ocr FILE` prints an image's or a PDF's text with no model.
+- A language the program can't read with is named: `harness ocr` and
+  `harness doctor` say which language Windows has no text recognition
+  for, or tesseract no data for, with the ones tesseract has.
 
 ## 0.5.0 (2026-12-14)
 

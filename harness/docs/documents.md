@@ -67,6 +67,13 @@ is one of the language's features to add in Windows's settings. `harness
 doctor` says when there is none. `[documents] ocr_lang = pl` picks one;
 by default it reads in your Windows languages.
 
+tesseract reads with the languages it has data for: English when
+`ocr_lang` is empty, else the ones named (`ocr_lang = pol+eng`). Asked
+for one it has no data for, it reads nothing. `harness ocr` and `harness
+doctor` then name the language and the ones tesseract has ("tesseract has
+no data for the language deu (it has eng, osd)"); in a conversation the
+picture goes as if there were no program.
+
 `[documents] ocr = PATH` names the program (run as tesseract is, unless its
 file name starts with `headsight` or `powershell`); `ocr = off` turns it off. `harness
 doctor` says which one is used, under "Text in pictures". The program gets
@@ -82,7 +89,12 @@ With a program:
   `5` and `S`; `8` and `B`; `2` and `Z`; `6` and `G`; spaces and line ends
   dropped), for values of 8 characters and more. A line that only reads
   like a secret is left out whole. headsight reads a second way too, and a
-  secret only that reading shows keeps the image back as well.
+  secret only that reading shows keeps the image back as well. A stored
+  secret is one the settings name, here as in every mask: the models'
+  keys, the bot's token, the search key, WhatsApp's, an MCP server's, the
+  variables in folders.ini, a login's password. A value put in with
+  `harness secret add` that no setting names yet is not read when harness
+  starts and is not looked for.
 - **An image's text stands in for it** where the image is not sent: a
   model that takes no images, a later turn, a conversation whose values
   are hidden.
