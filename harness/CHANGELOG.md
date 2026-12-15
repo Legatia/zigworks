@@ -4,6 +4,23 @@ What each release of Gweyn Harness changed, newest first. The packages
 are on the [releases page](https://github.com/Legatia/zigworks/releases)
 under `harness-vVERSION`.
 
+## 0.5.1 (not released yet)
+
+### Text in pictures
+
+- Where tesseract, or on macOS a headsight that reads files, is on the
+  computer, harness reads a picture's text with it before the model sees
+  the picture. Nothing is sent for it. Off: `[documents] ocr = off`.
+  `harness doctor` says which program is used ("Text in pictures").
+- An image whose text holds a stored secret is not sent: its text goes,
+  the secret masked. The text is searched as written and with the letters
+  recognition confuses folded together.
+- An image's text stands in for it where the image is not sent (a model
+  that takes no images, a later turn, hidden values).
+- A scanned PDF gives text: its pages' pictures are read, up to 20 pages.
+  JPEG pages need nothing more; other pages need `[documents] pdftoppm`.
+- `harness ocr FILE` prints an image's or a PDF's text with no model.
+
 ## 0.5.0 (2026-12-14)
 
 A large release: 0.4.1 was the desk app and Telegram with one gate and

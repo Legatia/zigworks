@@ -221,6 +221,9 @@ fn runRaw(env: Env, arena: std.mem.Allocator, tool: gate.Tool, input_json: []con
                     .secrets = env.secrets,
                     .text_max = @max(@as(usize, env.tool_output_bytes) * 4, 4096),
                     .path = p,
+                    .tmp_root = env.tmp_root,
+                    .system_vars = env.system_vars,
+                    .stop = env.stop,
                 }, name, data);
                 return .{ .text = got.text, .media = got.media, .outside = got.outside };
             }

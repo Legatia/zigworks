@@ -247,6 +247,15 @@ pub const Config = struct {
         turn_mb: u32 = 20,
         /// pdftotext, for a PDF's text; empty: harness's own reader.
         pdftotext: []const u8 = "",
+        /// The program that reads the text in pictures (ocr.zig): empty:
+        /// headsight on macOS or tesseract, where found; a path: that
+        /// program; `off`: none.
+        ocr: []const u8 = "",
+        /// tesseract's language (`eng`, `pol+eng`); empty: its own default.
+        ocr_lang: []const u8 = "",
+        /// pdftoppm, for a scanned page whose picture is not a JPEG;
+        /// empty: such pages are not read.
+        pdftoppm: []const u8 = "",
     };
     /// The app server (gap 8): apps shown in your browser.
     pub const Apps = struct {
@@ -1214,7 +1223,9 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
     for ([_][]const u8{ md.ytdlp, md.gallerydl, md.ffmpeg, md.cookies }) |p| if (p.len > 0 and p[0] == '-') return error.BadMedia;
     const dc = cfg.documents;
     if (!mediaDir(dc.dir) or dc.max_mb < 1 or dc.max_mb > 20 or dc.turn_mb < 1 or dc.turn_mb > 24) return error.BadDocuments;
-    if (dc.pdftotext.len > 0 and dc.pdftotext[0] == '-') return error.BadDocuments;
+    for ([_][]const u8{ dc.pdftotext, dc.pdftoppm, dc.ocr }) |p| if (p.len > 0 and p[0] == '-') return error.BadDocuments;
+    if (dc.ocr_lang.len > 32) return error.BadDocuments;
+    for (dc.ocr_lang) |ch| if (!std.ascii.isAlphanumeric(ch) and ch != '+' and ch != '_') return error.BadDocuments;
     if (!validWhatsApp(cfg.whatsapp)) return error.BadWhatsApp;
     if (!validIMessage(cfg.imessage)) return error.BadIMessage;
     // Messages and its database are on a Mac only
@@ -1577,7 +1588,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.SpeechOnlyModel => "api = gemini is for speech only for now ([desk] speak); a model needs a provider with api = anthropic or openai",
         error.BadPrivateModel => "[model] private_model = PROVIDER:MODEL, where PROVIDER is a preset or a [provider NAME] section with api = anthropic or openai (the provider's name is required here, so that a mistyped one is never read as a model of the default provider)",
         error.PrivateForWithoutModel => "[model] private_for sends runs to private_model: set private_model = PROVIDER:MODEL too",
-        error.BadDocuments => "[documents] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 20; turn_mb = 1 to 24; pdftotext is a path (not starting with -)",
+        error.BadDocuments => "[documents] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 20; turn_mb = 1 to 24; pdftotext, pdftoppm and ocr are paths (not starting with -; ocr may be off); ocr_lang = tesseract's language names with + between them (eng, pol+eng)",
         error.BadMedia => "[media] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 4096; max_height = 144 to 4320; seconds = 10 to 7200; max_items = 1 to 100; cookies_from_browser = brave, chrome, chromium, edge, firefox, opera, safari, vivaldi or whale; ytdlp, gallerydl, ffmpeg and cookies are paths (not starting with -)",
         error.BadWhatsApp => "[whatsapp] phone_number_id = the number's id in Meta's app (digits), or not set (off); owner = your own numbers, like +15550100001, comma-separated (at least one when it is on, at most 16); members = numbers household members write from (none of yours); listen = an IP address of this machine and a port, like 127.0.0.1:8771; path = like /whatsapp; version = like v27.0; api = http(s)://...; token, app_secret and verify_token = stored secrets' names (a-z, 0-9, - and _)",
         error.BadIMessage => "[imessage] on = yes or no; owner = your own handles, comma-separated: phone numbers in E.164 like +15550100001, or Apple ID addresses (at least one when it is on, at most 16); members = handles household members write from (none of yours); poll = 1 to 60 seconds, like 2s; db = the path of Messages' database",
@@ -2140,6 +2151,9 @@ pub const defaults_ini =
     \\max_mb = 10                         ; per PDF shown to the model, 1 to 20
     \\turn_mb = 20                        ; files shown in one turn, 1 to 24
     \\; pdftotext = /opt/homebrew/bin/pdftotext ; a PDF's text for a model that takes no PDFs; default: harness's own reader
+    \\; ocr = off                         ; the program that reads text in pictures: default headsight (macOS) or tesseract where found; a path; off
+    \\; ocr_lang = pol+eng                ; tesseract's language; default: its own (eng)
+    \\; pdftoppm = /opt/homebrew/bin/pdftoppm ; renders a scanned page whose picture is not a JPEG; default: such pages are not read
     \\
     \\[apps]                              ; apps in your browser, on this machine only
     \\on = on
@@ -2796,6 +2810,14 @@ test "documents_section_and_a_providers_files_are_read_and_checked" {
     const c = try parse(a, "[documents]\ndir = case/papers\nmax_mb = 20\nturn_mb = 1\npdftotext = /opt/bin/pdftotext\n");
     try t.expectEqualStrings("case/papers", c.documents.dir);
     try t.expectEqualStrings("/opt/bin/pdftotext", c.documents.pdftotext);
+    // the program that reads pictures: found unless set or off
+    try t.expectEqualStrings("", d.documents.ocr);
+    const o = try parse(a, "[documents]\nocr = off\nocr_lang = pol+eng\npdftoppm = /opt/bin/pdftoppm\n");
+    try t.expectEqualStrings("off", o.documents.ocr);
+    try t.expectEqualStrings("pol+eng", o.documents.ocr_lang);
+    try t.expectEqualStrings("/opt/bin/pdftoppm", o.documents.pdftoppm);
+    for ([_][]const u8{ "[documents]\nocr = -x\n", "[documents]\npdftoppm = -r\n", "[documents]\nocr_lang = eng -c x\n", "[documents]\nocr_lang = ../x\n" }) |bad|
+        try t.expectError(error.BadDocuments, parse(a, bad));
     for ([_][]const u8{ "[documents]\nmax_mb = 21\n", "[documents]\nturn_mb = 0\n", "[documents]\ndir = ../x\n", "[documents]\npdftotext = -x\n" }) |bad|
         try t.expectError(error.BadDocuments, parse(a, bad));
     const p = try parse(a, "[provider local]\napi = openai\nurl = http://127.0.0.1:1/v1\nauth = none\nfiles = none\n");

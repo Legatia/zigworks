@@ -5,6 +5,25 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you: harness reads the text in pictures with a program on the computer (2026-12-15)
+
+Spec: `docs/superpowers/specs/2026-12-15-harness-ocr-design.md`. For the owner's page: `docs/documents.md`, "Text in pictures". The changelog has a new heading, `## 0.5.1 (not released yet)`: new lines go there (yours of pull requests 36, 37 and 38 too).
+
+**What is new:**
+
+- `src/ocr.zig`: finds tesseract (or on macOS a headsight that has `text --file`), runs it on a file, and looks for a stored secret in what it read, as written and with look-alike letters folded.
+- `documents.read`: an image is read before it is shown and held back when its text holds a stored secret; its text is its stand-in where it is not sent; a scanned PDF is read by its pages' pictures (a JPEG page by harness's own reader, `pdf.pagePicture`; other pages through `[documents] pdftoppm`).
+- `harness ocr FILE`, a `doctor` line ("Text in pictures"), `[documents] ocr`, `ocr_lang`, `pdftoppm`.
+- headsight: `text --file IMAGE` on macOS.
+- Tests run against `harness-fake` copied to `tesseract`, `headsight` or `pdftoppm` (`fake_main.zig`, `ocr`). The smoke has four new checks at its end.
+
+**Checked on the Mac:** the full suite (2,345 passed, 36 skipped, smoke all ok), headsight's suite, and Apple's recognition for real on a made-up letter (the spec's "Tests"). Compiled for Windows and Linux, tests for Windows compiled; not run there.
+
+**Yours, when you have the time:**
+
+1. tesseract itself has not been run: it is not installed on the Mac. On Windows and under WSL, with tesseract installed: `harness ocr` on a PNG, a JPEG and a scanned PDF, and `harness doctor`'s line. Its command line here is `tesseract FILE stdout [-l LANG]` with `PATH` and `LANG=C.UTF-8` (and Windows's system variables) as its whole environment. If tesseract on Windows needs `TESSDATA_PREFIX` to find its data, it does not get it yet: say so and it is added.
+2. The four smoke checks on Windows: the stand-in is found through `[documents] ocr = D:/.../tesseract.exe` (`pwd -W`), and the file is given on the command line.
+
 ## For you: 0.5.0 is released; pull requests 36 and 37 are not in it (2026-12-14)
 
 `harness-v0.5.0` is tagged at `90daa9d` and published with its fourteen files (the four archives, the three desk packages, a `.sha256` each): <https://github.com/Legatia/zigworks/releases/tag/harness-v0.5.0>. `main` passed CI on all three systems at that commit, and the release workflow's own test runs passed on its four runners. gweyn.si's downloads point at 0.5.0.

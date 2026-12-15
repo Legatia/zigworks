@@ -79,6 +79,7 @@ const aloud = @import("aloud.zig");
 const markdown = @import("markdown.zig");
 const here_mod = @import("here.zig");
 const documents = @import("documents.zig");
+const ocr = @import("ocr.zig");
 const telegram_mod = @import("telegram.zig");
 const oauth_mod = @import("oauth.zig");
 const mcpserve = @import("mcpserve.zig");
@@ -1323,6 +1324,9 @@ pub const Core = struct {
     /// Where harness's binary is (main sets it): homemcp and carcloud are
     /// looked for there first.
     exe_dir: []const u8 = "",
+    /// The program that reads the text in pictures, as the settings and
+    /// this machine have it now (ocr.zig); null: none.
+    ocr_engine: ?ocr.Engine = null,
     /// One step of the butler's setup at a time.
     setup_mutex: Io.Mutex = .init,
     /// A sign-in `/connect` started: one at a time, on a thread of its own,
@@ -1717,6 +1721,7 @@ pub const Core = struct {
         c.docs_srv = null;
         c.told_settings_changed = false;
         c.exe_dir = "";
+        c.ocr_engine = null;
         c.setup_mutex = .init;
         c.signin_thread = null;
         c.signin_busy = .init(false);
@@ -2286,6 +2291,7 @@ pub const Core = struct {
         _ = c.always_arena.reset(.free_all);
         c.snaps.total_mb = c.cfg.limits.snapshot_mb;
         c.findBrowser();
+        c.findOcr();
         c.told_settings_changed = false;
         // nothing runs now (reload waits for that), so servers can restart;
         // nothing may start until they have (popQueue and
@@ -6997,6 +7003,7 @@ pub const Core = struct {
             else => "",
         } else "";
         c.findBrowser();
+        c.findOcr();
         c.stopMcp();
         c.startMcp();
         // Home Assistant's conversation agent: with `harness run` only
@@ -7072,6 +7079,12 @@ pub const Core = struct {
             if ((apps_mod.asApproved(c.io, a, apps_dir, state_dir, e.name) catch null) != null) continue;
             c.log.write(.app, false, .{ .event = "changed outside harness", .name = e.name }) catch {};
         }
+    }
+
+    /// The program that reads the text in pictures (at start and on
+    /// /reload, with the browser).
+    fn findOcr(c: *Core) void {
+        c.ocr_engine = ocr.find(c.io, c.settings_arena.allocator(), c.cfg.documents.ocr, c.exe_dir, c.path_var);
     }
 
     fn findBrowser(c: *Core) void {
@@ -7564,7 +7577,7 @@ pub const Core = struct {
     /// `[documents]` as the tools use it.
     fn docsSettings(c: *const Core) documents.Settings {
         const d = c.cfg.documents;
-        return .{ .dir = d.dir, .max_bytes = @as(u64, d.max_mb) << 20, .turn_bytes = @as(u64, d.turn_mb) << 20, .pdftotext = d.pdftotext, .path_var = c.path_var };
+        return .{ .dir = d.dir, .max_bytes = @as(u64, d.max_mb) << 20, .turn_bytes = @as(u64, d.turn_mb) << 20, .pdftotext = d.pdftotext, .path_var = c.path_var, .ocr = c.ocr_engine, .ocr_lang = d.ocr_lang, .pdftoppm = d.pdftoppm };
     }
 
     /// The documents server inside harness, named `documents`: a PDF
@@ -7606,6 +7619,9 @@ pub const Core = struct {
         var st = c.docsSettings();
         st.dir = try a.dupe(u8, st.dir);
         st.pdftotext = try a.dupe(u8, st.pdftotext);
+        st.pdftoppm = try a.dupe(u8, st.pdftoppm);
+        st.ocr_lang = try a.dupe(u8, st.ocr_lang);
+        if (st.ocr) |e| st.ocr = .{ .path = try a.dupe(u8, e.path), .kind = e.kind };
         const env: documents.Env = .{
             .gpa = c.gpa,
             .io = c.io,
