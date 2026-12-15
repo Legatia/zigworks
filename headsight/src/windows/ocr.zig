@@ -293,7 +293,9 @@ test "windows_own_recognition_reads_a_made_up_invoice" {
     // Says what a Windows machine gives. Skipped where it does not read (a
     // machine may have no language for it); a reading without the
     // invoice's first line fails. It read all three lines on GitHub's
-    // Windows machine on 2026-12-15.
+    // Windows machine and on a Windows 11 machine on 2026-12-15. It still
+    // skips where nothing is read: a first start of Windows PowerShell on
+    // GitHub's machine once took over a minute, which is no fault here.
     if (builtin.os.tag != .windows) return error.SkipZigTest;
     platform.process = .{ .io = testing.io, .environ = testing.environ };
     const pngread = @import("../pngread.zig");

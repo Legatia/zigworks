@@ -243,7 +243,7 @@ pub fn windowsGap(a: Allocator, r: Run) error{OutOfMemory}!?[]const u8 {
     run.said = &said;
     _ = read(a, run, "") catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
-        error.NoLanguage => "Windows has no language installed for text recognition",
+        error.NoLanguage => if (r.lang.len > 0) try std.fmt.allocPrint(a, "Windows has no text recognition installed for the language {s}", .{r.lang}) else "Windows has no language installed for text recognition",
         error.Failed => if (said.len > 0) try std.fmt.allocPrint(a, "Windows PowerShell did not run it ({s})", .{util.cut(said, 160)}) else "Windows PowerShell did not run it",
     };
     return null;
@@ -450,6 +450,8 @@ test "tesseract_and_headsight_are_run_on_the_file_and_their_answers_are_lines" {
     try tmp.dir.writeFile(t.io, .{ .sub_path = "no-ocr-language", .data = "" });
     try t.expectError(error.NoLanguage, read(a, try testRun(a, ps), file));
     try t.expectEqualStrings("Windows has no language installed for text recognition", (try windowsGap(a, try testRun(a, ps))).?);
+    // asked for by name: the name is said
+    try t.expectEqualStrings("Windows has no text recognition installed for the language pl", (try windowsGap(a, pr)).?);
     try tmp.dir.deleteFile(t.io, "no-ocr-language");
     // the script is whole in what PowerShell is given
     const enc = try encodedCommand(a, "exit 3");

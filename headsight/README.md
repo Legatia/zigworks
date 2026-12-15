@@ -22,8 +22,9 @@ text recognition. Linux (x86_64, arm64): the screen and windows on X11, on
 sway and other wlroots Wayland compositors and on headdesk desktops, the
 camera, and text recognition through tesseract when it is installed. Not
 GNOME or KDE on Wayland (see Linux). Windows 10 and 11 (x86_64): the main
-display and windows, with Windows's own text recognition; written on a Mac
-and so far run only on GitHub's Windows build machine (see Windows). Zig standard library, libc and, on the
+display and windows, with Windows's own text recognition; written on a Mac,
+run on GitHub's Windows build machine and tried by hand on one Windows 11
+machine (see Windows). Zig standard library, libc and, on the
 Mac, Apple's frameworks (ScreenCaptureKit, AVFoundation, Vision, ImageIO,
 ApplicationServices, Carbon, AppKit); one binary.
 
@@ -330,11 +331,13 @@ compositors other than sway, an x86_64 machine.
 
 ## Windows
 
-Written on a Mac from Microsoft's reference and compiled for Windows. It
-has not been used on a person's Windows machine yet. What is known comes
-from GitHub's Windows build machine (Windows Server 2025, a 1024x768
-desktop at 100%), where the tests and `scripts/smoke-windows.sh` say what
-each command gave. On 2026-12-15 there:
+Written on a Mac from Microsoft's reference and compiled for Windows. What
+is known comes from GitHub's Windows build machine (Windows Server 2025, a
+1024x768 desktop at 100%), where the tests and `scripts/smoke-windows.sh`
+say what each command gave, and from one Windows 11 machine (one monitor,
+1920x1080 at 100%), where the same tests and script passed and a few
+commands were tried by hand on test windows. On 2026-12-15 on GitHub's
+machine:
 
 - the screen was captured, `windows` listed the two windows on it, and the
   first was captured by itself;
@@ -346,8 +349,20 @@ each command gave. On 2026-12-15 there:
 - `wait --still --timeout 5` timed out; a terminal on that screen was
   printing, so this says nothing either way.
 
-Not run anywhere: a monitor at another scale, two monitors, a covered or
-minimized window, the lock screen, `wait --change` and `wait --text`.
+On the Windows 11 machine, the same day:
+
+- `windows` listed the windows on screen and left a minimized one out;
+- `text --window` read a window's two lines and its title exactly, and read
+  them the same while another window covered it; one reading took 0.9 s;
+- `wait --text "done" --window` found the word about a second after the
+  window showed it;
+- `wait --still --timeout 5` came back after 0.9 s on a quiet desktop;
+- a window made 520x300 at 200,200 was listed as 506x293 at 207,200: the
+  frame without Windows's unseen border.
+
+Not run anywhere: a monitor at another scale, two monitors, a window on
+another virtual desktop, the lock screen, `wait --change`, and `wait
+--still` on a window.
 
 - **What works:** `snap`, `wait`, `diff`, `drop`, `windows` and `text`, on
   the main display and on windows. Not the camera, and not the hands
@@ -365,8 +380,8 @@ minimized window, the lock screen, `wait --change` and `wait --text`.
 - **Text** is Windows's own recognition (Windows.Media.Ocr), which every
   Windows 10 and 11 has. It is reached through Windows PowerShell 5.1 from
   the system folder: the region is written as a BMP file in the temporary
-  folder, read, and removed. Each reading starts PowerShell once (not
-  measured on a person's machine), so `wait --text` reads far fewer
+  folder, read, and removed. Each reading starts PowerShell once (0.9 s a
+  reading on the Windows 11 machine), so `wait --text` reads far fewer
   pictures a second than on the Mac. `--accurate` changes nothing.
   Every line's confidence is 0.5: Windows gives none.
 - **A language for text:** Windows needs text recognition installed for

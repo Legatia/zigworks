@@ -117,16 +117,26 @@ the picture shrunk to 620 pixels did not show the key at all. tesseract
 has not been run on the Mac this was written on: a test reads a made-up
 invoice picture with whichever of tesseract and headsight is installed
 (`zig build unit -Dtest-filter=the_programs_installed`). On GitHub's Linux
-machine tesseract 5.5.0 read its three lines on 2026-12-15.
+machine tesseract 5.5.0 read its three lines on 2026-12-15, and under WSL
+(Ubuntu 24.04, tesseract 5.3.4) the same day `harness ocr` read them from
+the PNG, from a JPEG, from a PDF whose page is a JPEG, and with
+`[documents] pdftoppm` set from a PDF whose page is not; a picture took
+0.2 seconds.
 Windows's own recognition was written on a Mac from Microsoft's reference
 and the way others call it from PowerShell. On GitHub's Windows machine
 (Windows Server 2025) it read a picture drawn there, the same day, in
 three runs of four: in the fourth, Windows PowerShell had not finished
 within 60 seconds, the first time it was started on that machine. harness
 gives a picture 30 seconds, so the first picture after Windows starts may
-go unread, as if there were no program. It has not run on a person's
-Windows machine, on a photo, or on a Windows without a language for text
-recognition.
+go unread, as if there were no program. On one Windows 11 machine, the
+same day, it read the invoice's three lines from a PNG and a JPEG in about
+a second each, PowerShell's start included (a cold start after the
+machine starts was not measured). There, in a conversation with a
+stand-in model, a picture showing a stored secret was not sent, by
+`read_file` and as a picture an MCP server returned, and its text came
+masked. It has not run on a photo from a phone, or on a Windows without a
+language for text recognition; asked for a language Windows has no
+recognition for, `harness ocr` says so.
 
 ### Files that come in
 

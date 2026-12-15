@@ -285,6 +285,12 @@ pub fn plainText(a: Allocator, env: ReadEnv, data: []const u8, why: *[]const u8)
         }
         const seen = (try imageText(a, env, k, data, &sha)) orelse {
             why.* = "the program that reads pictures did not read it";
+            // Windows's own: a language it has no recognition for is the
+            // usual reason, and worth saying
+            const engine = env.settings.ocr.?;
+            if (engine.kind == .windows) if (try ocr.windowsGap(a, ocrRun(env, engine))) |gap| {
+                why.* = gap;
+            };
             return "";
         };
         if (seen.text.len == 0) why.* = "no text was found in the image";
