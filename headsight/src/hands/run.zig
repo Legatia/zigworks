@@ -19,7 +19,7 @@ pub fn main(gpa: std.mem.Allocator, io: std.Io, argv: []const []const u8, out: *
         return @intFromEnum(Exit.usage);
     };
     if (!sys.supported) {
-        err.writeAll("headsight: shot, tree, find, act, hash and check work on macOS only; on this system headsight watches cameras\n") catch {};
+        err.writeAll("headsight: shot, tree, find, act, hash and check work on macOS only; on this system headsight watches and reads (snap, wait, diff, text, windows)\n") catch {};
         return @intFromEnum(Exit.failed);
     }
     var arena = std.heap.ArenaAllocator.init(gpa);

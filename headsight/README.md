@@ -21,7 +21,10 @@ macOS 14 or later on Apple Silicon: the screen, windows and the camera, with
 text recognition. Linux (x86_64, arm64): the screen and windows on X11, on
 sway and other wlroots Wayland compositors and on headdesk desktops, the
 camera, and text recognition through tesseract when it is installed. Not
-GNOME or KDE on Wayland (see Linux). Zig standard library, libc and, on the
+GNOME or KDE on Wayland (see Linux). Windows 10 and 11 (x86_64): the main
+display and windows, with Windows's own text recognition; written on a Mac
+and so far run only by the tests on GitHub's Windows machine (see
+Windows). Zig standard library, libc and, on the
 Mac, Apple's frameworks (ScreenCaptureKit, AVFoundation, Vision, ImageIO,
 ApplicationServices, Carbon, AppKit); one binary.
 
@@ -72,7 +75,7 @@ convert crop pixels back to source pixels: source = origin + crop / scale.
 | `wait --change\|--still[=MS]\|--text TEXT [source] [--region R] [--ignore R]... [--since NAME] [--timeout S]` | blocks until the region changes, stays unchanged for MS (default 800), or shows TEXT (case-insensitive; text already there counts) |
 | `diff --since NAME` | every area that changed since the reference, with a crop of each (up to 8) |
 | `drop NAME` | deletes a reference |
-| `text [source \| --file IMAGE] [--region R] [--accurate]` | the text lines in the region, with boxes; `--file` reads an image file in place of a source (macOS) |
+| `text [source \| --file IMAGE] [--region R] [--accurate]` | the text lines in the region, with boxes; `--file` reads an image file in place of a source (on Linux a PNG) |
 | `windows` | windows that can be watched, front to back, each with the id `--window` takes |
 | `shot FILE.png [--window ID]` | the main display or one window at full size, see [Hands](#hands) |
 | `tree [--app NAME] [--all] [--max N]` | what the apps say is on screen, by role and name, with places |
@@ -326,6 +329,44 @@ foot; a headdesk desktop with its test client; tesseract 5.3.4. Not run: a
 real X11 desktop with a compositor, a HiDPI or multi-monitor setup, Wayland
 compositors other than sway, an x86_64 machine.
 
+## Windows
+
+Written on a Mac from Microsoft's reference and compiled for Windows. It
+has not been used on a person's Windows machine yet: what is known comes
+from GitHub's Windows build machine, where the tests and
+`scripts/smoke-windows.sh` say what each command gave.
+
+- **What works:** `snap`, `wait`, `diff`, `drop`, `windows` and `text`, on
+  the main display and on windows. Not the camera, and not the hands
+  (`shot`, `tree`, `find`, `act`, `hash`, `check`): both say so.
+- **The screen** is read through GDI (`BitBlt`), in real pixels on every
+  monitor scale. Only the main display.
+- **A window** is drawn by itself with `PrintWindow`, so covered parts are
+  in the picture; where Windows refuses that, the picture is what the
+  screen shows at the window's place. Its size is the frame you see,
+  without the unseen border Windows keeps around a window for resizing.
+  `windows` lists the windows a person sees: shown, not minimized, with a
+  title; not tool windows, and not windows Windows hides (another virtual
+  desktop, a suspended store app). `app` is the program's file name
+  without `.exe`. No title bar is left out of `wait` and `diff`.
+- **Text** is Windows's own recognition (Windows.Media.Ocr), which every
+  Windows 10 and 11 has. It is reached through Windows PowerShell 5.1 from
+  the system folder: the region is written as a BMP file in the temporary
+  folder, read, and removed. Each reading starts PowerShell once (not
+  measured on a person's machine), so `wait --text` reads far fewer
+  pictures a second than on the Mac. `--accurate` changes nothing.
+  Every line's confidence is 0.5: Windows gives none.
+- **A language for text:** Windows needs text recognition installed for
+  one of your languages; where it has none, `text` says so.
+  `HEADSIGHT_OCR_LANG=en-US` names the language to read with.
+- **`text --file`** reads PNG files only (8-bit colour, not interlaced).
+- **The lock screen:** headsight notes when it is up (the desktop that
+  takes input can't be opened then). What a capture shows meanwhile was
+  not tried.
+- Crops and references are under `%TEMP%\headsight`.
+- Not handled: a window of a program that does not scale with the monitor
+  (its picture may be the wrong size), and HDR colour.
+
 ## Privacy
 
 - Frames stay on the machine. Nothing is sent anywhere; headsight prints paths,
@@ -344,8 +385,10 @@ compositors other than sway, an x86_64 machine.
   with the screen locked.
 - Text recognition mixes up similar characters (`0`/`O`) like any OCR;
   `--accurate` is slower and better on small text.
-- `text --file` is macOS only: on Linux run tesseract on the file
-  (`tesseract FILE stdout`).
+- `text --file` on Linux reads PNG files only (8-bit colour, not
+  interlaced): for a JPEG or another kind run tesseract on the file
+  (`tesseract FILE stdout`). Written on a Mac and compiled for Linux;
+  run there by the tests on GitHub's Linux machines only.
 - Hands (`shot`, `tree`, `find`, `act`, `hash`, `check`) are macOS only,
   and only the main display: points elsewhere are refused and things on
   other displays are listed but not clicked.

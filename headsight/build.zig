@@ -41,6 +41,9 @@ pub fn build(b: *std.Build) void {
     } else if (target.result.os.tag == .linux) {
         // The camera through V4L2; uses the kernel headers that ship with Zig.
         mod.addCSourceFile(.{ .file = b.path("src/linux/capture.c"), .flags = &.{ "-std=c11", "-D_DEFAULT_SOURCE", "-Wall", "-Wextra", "-Werror" } });
+    } else if (target.result.os.tag == .windows) {
+        // The screen and windows through GDI and the desktop window manager.
+        for ([_][]const u8{ "user32", "gdi32", "dwmapi", "kernel32" }) |l| mod.linkSystemLibrary(l, .{});
     }
     const options = b.addOptions();
     options.addOption([]const u8, "version", @import("build.zig.zon").version);
@@ -57,7 +60,10 @@ pub fn build(b: *std.Build) void {
     const run_unit = b.addRunArtifact(unit);
 
     // CLI paths that need no capture permission.
-    const smoke = b.addSystemCommand(&.{ "/bin/sh", "scripts/smoke.sh" });
+    // On a Windows machine: its own checks, most of which only say what
+    // happened (a build machine may have no desktop).
+    const on_windows = @import("builtin").os.tag == .windows;
+    const smoke = b.addSystemCommand(if (on_windows) &.{ "sh", "scripts/smoke-windows.sh" } else &.{ "/bin/sh", "scripts/smoke.sh" });
     smoke.addArtifactArg2(exe, .{});
     smoke.has_side_effects = true;
     smoke.step.dependOn(&run_unit.step);
