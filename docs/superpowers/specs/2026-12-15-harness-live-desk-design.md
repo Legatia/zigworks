@@ -1,0 +1,273 @@
+# harness: a live session on a desktop (say it, and it acts while you watch)
+
+Builds on `2026-12-06-deskmcp-design.md`, `2026-12-06-headsight-hands-design.md`
+and `2026-11-24-harness-desktop-app-design.md`. Started on 2026-12-15, after
+the owner asked what stands between harness and OpenAI's Skydive (a mode
+of the ChatGPT app for the Mac, out the day before: the screen as live
+video and the voice as audio go to the model, which clicks and types
+while you talk) and Freefall (an open-source program of the same kind,
+out that day). Every choice made here is marked **Call**: what, why, and
+what it costs if wrong.
+
+What is known of the two comes from Freefall's README and file list and
+from the press on Skydive. No code of either was read or used.
+
+## Intent
+
+Before: harness acts on a desktop through deskmcp one step at a time. A
+step is one whole model answer, then one question to the owner (every
+acting call is asked, with no "allow for a day"), then the action with a
+picture before and after. That is right for an agent working on its own.
+It is useless for "do this for me now while I watch": ten clicks are ten
+questions.
+
+After, on this Mac:
+
+1. The owner starts a live session on one desk and one app, from the
+   desk, and says or types what they want. Inside the session, actions on
+   that app run without a question each.
+2. Esc twice stops everything at once. The owner's own click or key
+   pauses it.
+3. Actions go through Accessibility first, so the pointer stays where it
+   is. A reply may hold several actions that run one after the other.
+4. A few plain commands ("scroll down", "next tab") run with no model.
+5. The owner can hold a key and talk while another app is in front.
+6. Every action is still logged with its pictures, and what a session
+   sends to the model is one app's window, not the screen.
+
+What is not in it is at the end. The short of it: no realtime audio
+model, nothing drawn on the screen, macOS only.
+
+## 1. The session, and what it changes in the gate
+
+This section changes a rule made on purpose (`deskmcp` spec: acting tools
+are asked every time, never for a helper or in a run nobody watches).
+Outside a live session that rule stays as it is.
+
+- **Call: a live session is a yes the owner gives in person, for one desk
+  and one app, for a short time.** `/live DESK APP` starts it,
+  `/live stop` ends it. While it holds, deskmcp's acting calls on that
+  desk run unasked, except those that name `irreversible: true`, which
+  are asked as today. Why this is still safe enough:
+  1. the owner is there and watching, and has the stop key (section 2);
+  2. deskmcp refuses every action outside the one app (below);
+  3. deskmcp's irreversible words (send, delete, pay, and the owner's
+     own list) still stop an action until the owner says yes to it;
+  4. the frame check, the actions-per-minute limit and the log with both
+     pictures are unchanged.
+  Cost if wrong: an action the owner did not want happens before they
+  press Esc. It is in one app and is not on a thing named with an
+  irreversible word. A button whose name says nothing ("OK" in a dialog
+  that deletes) is the hole in that; the intent the model gives is
+  searched for the words too, which closes it only when the model says
+  what it is doing.
+- **Call: only the owner starts one, only from this computer, and never
+  the model.** From the desk's window or `harness chat` on this machine.
+  Not from Telegram, WhatsApp, a call or mail, not by a helper, not in a
+  scheduled run, a trigger or a workflow. There is no tool that starts
+  one. Why: the whole case for dropping the question is that a person
+  sits in front of the screen.
+- **Call: it ends by itself**: after 10 minutes (`/live DESK APP 30` for
+  up to 60), when nothing was asked of it for 2 minutes, when the app
+  quits, when the screen locks, when the desk's window closes, and when
+  harness stops. The desk says why it ended.
+- **Call: one session at a time, one app.** Why not the whole screen, as
+  Skydive and Freefall do: one app is what makes point 2 above a rule
+  that can be checked, and what keeps the rest of the screen out of the
+  model (section 6). Cost: "copy this from Mail into Numbers" is two
+  sessions. A session over two named apps is a later step.
+- **Call: deskmcp holds the app rule, not harness.** deskmcp has the
+  hands, so it is the last place a wrong action can be refused.
+  `desk_live {desk, app, minutes, dry}` opens the session there (asked of
+  the owner like any acting call: that question is the yes), and from
+  then on, on that desk:
+  - a target named by Accessibility is looked for in that app only
+    (`--app`);
+  - a click at a point is refused unless the window under the point is
+    the app's;
+  - keys, typing and scrolling are refused unless the app is in front.
+  harness's part is small: while deskmcp's session holds, its gate lets
+  that desk's acting tools through unasked. Everything else the model
+  may call in that conversation (mail, money, the shell, other MCP
+  servers) is gated as always.
+- **Call: what the screen says is outside text, as today.** A page in the
+  app can try to steer the model. Inside a session it can then make it
+  click in that one app without a question, which it could not before.
+  That is the price of speed, and it is why the session is short, one
+  app, and stops on the irreversible words. `docs/limits.md` says so.
+- **Call: a dry session** (`/live DESK APP dry`): everything happens but
+  the action itself. deskmcp checks the frame, finds the target, says
+  what it would do, and posts nothing. It is how a first session on a
+  real app is tried, and how the whole path is tested.
+
+## 2. Stopping it
+
+Nothing above is built before this is.
+
+- **Call: Esc twice within one second ends the session**, in any app.
+  deskmcp stops at once: an action under way is not followed by another,
+  keys and buttons it holds are let go, and every later call says
+  "stopped by the owner". harness takes that answer as `/stop` for the
+  run and ends the session.
+- **Call: the owner's own click or key pauses a session that moves the
+  pointer or types**, and the owner's own typing always does: two hands
+  on one keyboard make wrong text. Actions through Accessibility alone
+  go on while the owner works in another app. A paused session goes on
+  when the owner says so in the desk.
+- **Call: headsight listens, with a new command `headsight guard`.** It
+  opens a listen-only tap on the keyboard and mouse and prints a line
+  for each thing worth knowing: `stop` (Esc twice), `touched key`,
+  `touched mouse`. It changes no event and keeps none: no key's name
+  leaves the program, only that a key was pressed. deskmcp starts it
+  with the session and reads its lines. Why headsight: it has the Mac's
+  hands already, and it must tell its own posted input from the
+  owner's (its own events are marked when posted).
+- **Call: no guard, no session.** If the tap cannot be opened (macOS
+  asks for Input Monitoring for it; to be checked against Apple's
+  documentation when built), `desk_live` refuses and says which switch
+  in System Settings is off. `headsight check` gets a third line for it.
+  Cost: a third permission for the owner to give.
+- The stop takes hold in deskmcp, not in harness, on purpose: a model
+  call under way in harness must not be what the stop waits for.
+
+## 3. Where the time goes, and what is cut
+
+A step today: the look (a picture), the model's whole answer, the
+owner's yes, the frame check, the action, 300 ms, the picture after.
+
+- **Call: no question** (section 1). The largest part by far.
+- **Call: Accessibility first.** The session's instructions tell the
+  model to press and fill things by name and role (`desk_press`,
+  `desk_fill`), and to click at a point only where the app names
+  nothing. The pointer then stays where it is, and the owner can go on
+  working elsewhere.
+- **Call: a reply may hold several actions, and a named target need not
+  be looked at again.** Today the second action of a reply is refused:
+  the first changed the frame it names. In a live session an action on
+  a target named by Accessibility may name the frame the one before it
+  left (which its result gave), without a look between. Why that is
+  sound: such a target is looked up in the app at the moment of acting,
+  and refused unless exactly one thing fits; a point on a picture is
+  not looked up, so a click at a point still needs a look at the frame
+  it names. Cost: a button of the same name in a dialog that came up in
+  between is pressed.
+- **Call: what the model sees in a session is the app's window, small,
+  and its tree.** `desk_look` gives the app's window alone, scaled down
+  (the long side at most 1280 pixels), with the tree of what it names.
+  A model that needs the detail asks for the full picture.
+- **Call: the wait after an action is as long as the screen needs.**
+  `headsight wait --still` in place of the fixed 300 ms, with a short
+  limit. To be measured: it may be no gain.
+- **Call: measure before the larger change.** The log gets the times of
+  a live action: look taken, request sent, answer complete, action
+  posted, frame after. `harness receipt` shows them.
+- **Call: actions run as the model writes them, later, and only if the
+  numbers ask for it.** harness takes one whole answer from a model
+  today; no provider is read as a stream. Reading the stream and running
+  a tool call when its block is complete would start the first action
+  earlier by the time the rest of the answer takes. It is the largest
+  change here (every provider's reading) and the one whose gain is not
+  known. It is built after a real session on a real Mac has been timed.
+
+## 4. Commands with no model
+
+- **Call: in a live session, a few exact sentences are done at once**:
+  `scroll down`, `scroll up` (with a number of steps), `next tab`,
+  `previous tab`, `zoom in`, `zoom out`, `press KEYS`, `type TEXT`,
+  `again`. They are matched before the model is called, as `/commands`
+  are, and go through deskmcp like any action: the app rule, the
+  irreversible words, the log. English at first. Anything that is not
+  one of these word for word goes to the model.
+- `type` takes everything after it as the text. Cost: "type hello to my
+  manager" types those four words. The desk shows what an instant
+  command did, so a wrong one is seen.
+
+## 5. Talking
+
+- **Call: hold a key and talk, from any app.** The Mac desk app
+  registers one key for the whole system (`[desk] talk_key`, default
+  control+option+space; control+space changes the keyboard layout on
+  many Macs). While it is held the desk records; when it is let go the
+  recording is transcribed and taken as typed, as the desk's "Record a
+  message" does today. Only while a live session holds: outside one the
+  key does nothing.
+- **Call: the request starts when the key is let go.** Freefall reads the
+  transcript as it grows and starts before the sentence ends, with a
+  second model judging whether it is complete. headsound gives no
+  partial text, and letting go of a key is an end nobody has to guess.
+  Cost: slower by the length of the sentence's tail.
+- **Call: `[voice] provider = here` transcribes on this Mac** with
+  headsound (Apple's on-device recognition): the voice leaves the
+  computer only as text to the model. The other providers stay as they
+  are.
+- Replies are read aloud where `[desk] speak` is on, as today.
+
+## 6. What leaves the computer, and what the owner sees
+
+- **Call: a session sends the one app's window and its tree to the
+  model, nothing else of the screen.** Pictures are of that window only;
+  the tree is that app's only.
+- A picture is read for stored secrets before it goes, as any picture
+  an MCP server returns is (`2026-12-15-harness-ocr-design.md`). With
+  Apple's recognition that is about 1.4 seconds a look while a secret is
+  stored. Not changed here: it is to be measured in a real session.
+- **Call: the value of a password field is never in a tree.** To be
+  checked in headsight when this is built, with a test.
+- **Call: the desk says what a session sends before the first one**, in
+  the line under `/live`'s answer: "This sends pictures of APP's window
+  and the names of what is in it to PROVIDER while the session runs."
+  It stays there for every session, as a risk a person must see.
+- **Call: nothing is drawn on the screen in this build.** The desk's
+  window has a strip while a session runs: the app, the time left, the
+  last action in words ("pressed button Save"), paused or not, and
+  Stop. Cost: with the desk's window covered, the owner sees the
+  actions only by their effect. A mark on the screen where it is about
+  to act, and a session that only points and explains, are later steps;
+  headsight draws nothing yet.
+
+## What is not in this build
+
+- **A realtime model** (OpenAI's Realtime, Gemini Live): voice as audio
+  and the screen as frames into one model that answers while you talk.
+  It is what makes Skydive feel as it does, and it is a provider of a
+  new kind (a WebSocket held open, audio both ways).
+- **A second, fast model for small questions** (is this for me, is the
+  step done, is this risky). `[triggers] check_model` is the nearest
+  thing harness has.
+- **Partial transcripts and talking over it.**
+- **Anything drawn on the screen**, and a session that guides without
+  acting.
+- **The whole screen, or more than one app.**
+- **Windows and Linux.** headsight has hands on macOS only.
+
+## The order of the work, and whose it is
+
+1. deskmcp: `desk_live`, the app rule, the dry session, the chain rule
+   for named targets, the times. Against the stand-in for headsight.
+2. headsight: `guard`, the mark on its own posted events, `check`'s
+   third line, no password values in a tree.
+3. harness: `/live`, what its gate lets through while a session holds,
+   the ends of a session, the desk's strip, the notice, the times in
+   the receipt.
+4. harness: the commands with no model.
+5. The Mac desk app: the talk key; `[voice] provider = here`.
+6. **The owner's:** the three permissions, then a dry session and a
+   real one on a real app with a key of their own. The times from it
+   decide step 7.
+7. Reading a model's answer as a stream, and acting on it as it comes.
+
+## Tests
+
+Each step against stand-ins, as the rest of harness is: a made-up
+headsight that answers as the real one does, a made-up guard that says
+`stop` and `touched`, the stand-in model. The rules of section 1 each
+get a test that tries to break them: an action in another app, a click
+on another app's window, keys with another app in front, a session
+started from Telegram, by a helper, in a scheduled run, an irreversible
+word inside a session, a session past its time.
+
+What no test here can show, and only a person at a Mac can: that the
+tap sees Esc in every app, that headsight tells its own input from the
+owner's, that a real app's names are good enough to act by, and how
+long a step takes with a real model. Until step 6 is done this is
+experimental, and the README's table says so.
