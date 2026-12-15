@@ -6,6 +6,28 @@ under `harness-vVERSION`.
 
 ## 0.5.1 (not released yet)
 
+### Text in pictures
+
+- Where tesseract, or on macOS a headsight that reads files, is on the
+  computer, harness reads a picture's text with it before the model sees
+  the picture. On Windows with no tesseract it uses Windows's own text
+  recognition, through Windows PowerShell (run so far on GitHub's
+  Windows build machine only). Nothing is sent for it. Off: `[documents] ocr = off`.
+  `harness doctor` says which program is used ("Text in pictures").
+- An image whose text holds a stored secret is not sent: its text goes,
+  the secret masked. The text is searched as written and with the letters
+  recognition confuses folded together.
+- An image's text stands in for it where the image is not sent (a model
+  that takes no images, a later turn, hidden values).
+- A picture an MCP server returns (a screenshot) is read first too while
+  a secret is stored, and one that shows a stored secret is not passed
+  on: its text goes, masked.
+- A scanned PDF gives text: its pages' pictures are read, up to 20 pages.
+  JPEG pages need nothing more; other pages need `[documents] pdftoppm`.
+- `harness ocr FILE` prints an image's or a PDF's text with no model.
+
+### Phone calls
+
 - **Try calls, for showing harness to someone else** (`[phone] try_calls
   = on`, off as it comes). A page at the calls' address with `/try` added
   asks for a phone number and a code; with the code, harness rings that

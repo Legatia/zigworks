@@ -18,6 +18,9 @@ pub const Request = struct {
     name: ?[]const u8 = null,
     since: ?[]const u8 = null,
     accurate: bool = false,
+    /// `text --file`: an image file read in place of a screen, a window
+    /// or the camera.
+    file: ?[]const u8 = null,
     json: bool = false,
     help_topic: ?[]const u8 = null,
 
@@ -41,7 +44,7 @@ pub const Diag = struct {
 
 pub const Error = error{ Usage, OutOfMemory };
 
-const Flag = enum { source, window, camera, region, ignore, change, still, text, since, name, timeout, fps, accurate, json };
+const Flag = enum { source, window, camera, region, ignore, change, still, text, since, name, timeout, fps, accurate, file, json };
 
 fn allowed(cmd: Command, f: Flag) bool {
     return switch (cmd) {
@@ -55,7 +58,7 @@ fn allowed(cmd: Command, f: Flag) bool {
         },
         .diff => f == .since or f == .json,
         .text => switch (f) {
-            .source, .window, .camera, .region, .accurate, .json => true,
+            .source, .window, .camera, .region, .accurate, .file, .json => true,
             else => false,
         },
         .windows => f == .json,
@@ -187,6 +190,13 @@ pub fn parse(alloc: std.mem.Allocator, argv: []const []const u8, diag: *Diag) Er
                 req.source = .{ .camera = val };
                 source_set = true;
             },
+            .file => {
+                if (val.len == 0) {
+                    diag.set("--file needs an image file", .{});
+                    return error.Usage;
+                }
+                req.file = val;
+            },
             .region => req.region = try parseRect("--region", val, diag),
             .ignore => try ignore.append(alloc, try parseRect("--ignore", val, diag)),
             .text => {
@@ -224,6 +234,10 @@ pub fn parse(alloc: std.mem.Allocator, argv: []const []const u8, diag: *Diag) Er
         }
     }
 
+    if (req.file != null and source_set) {
+        diag.set("--file reads an image file in place of a source; leave out --window, --source and --camera", .{});
+        return error.Usage;
+    }
     switch (cmd) {
         .wait => {
             if (modes != 1) {
@@ -445,4 +459,24 @@ test "ignore_repeatable_and_help" {
     defer h.deinit(testing.allocator);
     try testing.expectEqualStrings("wait", h.help_topic.?);
     _ = try bad(&.{ "snap", "--change" });
+}
+
+test "text_reads_a_file_in_place_of_a_source" {
+    var r = try ok(&.{ "text", "--file", "/tmp/scan.png", "--accurate", "--json" });
+    defer r.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("/tmp/scan.png", r.file.?);
+    try std.testing.expect(r.accurate and r.json);
+    var e = try ok(&.{ "text", "--file=/tmp/a b.jpg", "--region", "0,0,10,10" });
+    defer e.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("/tmp/a b.jpg", e.file.?);
+    // not with a source, not on another command, not empty
+    for ([_][]const []const u8{
+        &.{ "text", "--file", "x.png", "--window", "Preview" },
+        &.{ "text", "--source", "camera", "--file", "x.png" },
+        &.{ "text", "--camera", "FaceTime", "--file", "x.png" },
+    }) |argv| try std.testing.expect(std.mem.find(u8, try bad(argv), "--file reads an image file in place of a source") != null);
+    try std.testing.expect(std.mem.find(u8, try bad(&.{ "snap", "--file", "x.png" }), "--file does not apply to 'snap'") != null);
+    try std.testing.expect(std.mem.find(u8, try bad(&.{ "wait", "--change", "--file", "x.png" }), "--file does not apply to 'wait'") != null);
+    _ = try bad(&.{ "text", "--file=" });
+    _ = try bad(&.{ "text", "--file" });
 }

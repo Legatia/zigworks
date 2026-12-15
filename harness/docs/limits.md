@@ -137,9 +137,18 @@
   folder is 0700; on Windows the data folder's permissions protect it),
   like any browser profile. Anyone who can read the data folder can use
   those sessions.
-- **Documents.** An image is sent as it is: a photo of a stored secret
-  can't be masked. harness's own PDF text reader skips fonts without a
-  usable encoding and text drawn as pictures (no OCR). An encrypted PDF
+- **Documents.** An image is read on this computer before it is shown
+  only where a program for that is there (tesseract, headsight on macOS,
+  or Windows's own; `harness doctor`, "Text in pictures"). Without one an image is
+  sent as it is, and a photo of a stored secret can't be held back. With
+  one, the read text holds misreadings: a secret in handwriting, in an
+  unusual font, small or at a slant is not found, and a value under 8
+  characters is found only where it was read exactly. A picture an MCP
+  server returns (a screenshot) is read first only while a secret is
+  stored. harness's own PDF text
+  reader skips fonts without a usable encoding; a scanned PDF is read by
+  its pages' pictures, JPEG pages only unless `[documents] pdftoppm` is
+  set ([Documents](documents.md)). An encrypted PDF
   can't be filled. Form scripts (totals, checks) don't run when harness
   fills a copy. A file read stays in memory with its turn until the
   conversation drops that turn.

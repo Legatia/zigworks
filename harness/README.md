@@ -228,8 +228,8 @@ Each file names the sections it holds.
   Connectors: the directory; Services with a client you make; Google;
   Reads that ask no one; Money; For other agents (the proxy).
 - [Research, media and logins](docs/tools.md): Research; Media; Logins.
-- [Documents](docs/documents.md): Documents; Reading; Files that come
-  in; Forms and packets.
+- [Documents](docs/documents.md): Documents; Reading; Text in pictures;
+  Files that come in; Forms and packets.
 - [Desktop use](docs/desktop.md): Desktop use (deskmcp).
 - [Apps](docs/apps.md): Apps.
 - [The desk](docs/desk.md): Desk; Speech; The desk's paths; Avatar

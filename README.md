@@ -52,7 +52,7 @@ Zig 0.17.1:
 cd trigrep && zig build -Doptimize=ReleaseFast && zig build test
 ```
 
-Binaries go to `zig-out/bin/` in each project. CI runs `zig build test` for every project on Linux and macOS (headdesk on Linux x86_64 and arm64 only, canmcp on Linux x86_64 only; homemcp, carcloud, mailmcp, calmcp, paymcp, xmcp and planmcp on Linux and Windows, all but xmcp and planmcp checked on a Mac by hand), and for all but headsight, headdesk and canmcp on Windows too (on Linux, headsight's camera path is tested against virtual cameras with `headsight/scripts/live-linux.sh`, not in CI).
+Binaries go to `zig-out/bin/` in each project. CI runs `zig build test` for every project on Linux and macOS (headdesk on Linux x86_64 and arm64 only, canmcp on Linux x86_64 only; homemcp, carcloud, mailmcp, calmcp, paymcp, xmcp and planmcp on Linux and Windows, all but xmcp and planmcp checked on a Mac by hand), and for all but headdesk and canmcp on Windows too (headsight's Windows side was written on a Mac, and most of its checks there only say what the machine gave; on Linux, headsight's camera path is tested against virtual cameras with `headsight/scripts/live-linux.sh`, not in CI).
 
 ## Contributing and security
 

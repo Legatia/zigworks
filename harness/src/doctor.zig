@@ -22,6 +22,7 @@ const environments = @import("environments.zig");
 const sandbox = @import("sandbox.zig");
 const audit = @import("audit.zig");
 const util = @import("util.zig");
+const ocr = @import("ocr.zig");
 const imessage = @import("imessage.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -135,6 +136,7 @@ pub fn check(a: Allocator, env: Env) ![]const Line {
     try out.append(a, try mcpLine(a, env, p));
     try out.append(a, try quietLine(a, env, cfg, p));
     try out.append(a, try mediaLine(a, env, cfg));
+    try out.append(a, try picturesLine(a, env, cfg));
     try out.append(a, try photoLine(a, env, cfg));
     try out.append(a, try mediaBoxLine(a, env, cfg));
     if (try imessageLine(a, env, cfg, p)) |l| try out.append(a, l);
@@ -187,6 +189,33 @@ fn mediaBoxLine(a: Allocator, env: Env, cfg: config.Config) !Line {
     if (m.cookies_from_browser.len > 0) return .{ .name = name, .text = as_you ++ ": cookies_from_browser has them read the browser's cookie store (and on macOS the Keychain), which a sandbox refuses", .ok = true };
     if (try sandbox.unavailable(env.io, a)) |why| return .{ .name = name, .text = try std.fmt.allocPrint(a, as_you ++ ": no sandbox can be made here ({s})", .{why}), .ok = true };
     return .{ .name = name, .text = "yt-dlp and gallery-dl run in a sandbox: the media folder, a home of their own, outside hosts through harness (each connection logged); [media] sandbox = off runs them as you", .ok = true };
+}
+
+/// What reads the text in pictures on this computer (ocr.zig), and what
+/// is not read without it: a stored secret in a photo is seen only where
+/// a program reads the photo first.
+fn picturesLine(a: Allocator, env: Env, cfg: config.Config) !Line {
+    const name = "Text in pictures";
+    const d = cfg.documents;
+    const without = "a photo or a scan is not read on this computer: a stored secret in one is not seen, and a scanned PDF gives no text";
+    if (std.mem.eql(u8, d.ocr, ocr.off)) return .{ .name = name, .text = "off ([documents] ocr = off in config.ini): " ++ without, .ok = true };
+    if (d.pdftoppm.len > 0) {
+        _ = Io.Dir.cwd().statFile(env.io, d.pdftoppm, .{}) catch return .{ .name = name, .text = try std.fmt.allocPrint(a, "[documents] pdftoppm = {s} in config.ini is not there. Set where pdftoppm is, or take the line out", .{d.pdftoppm}), .ok = false };
+    }
+    const e = ocr.find(env.io, a, d.ocr, env.exe_dir, env.path_var) orelse {
+        if (d.ocr.len > 0) return .{ .name = name, .text = try std.fmt.allocPrint(a, "[documents] ocr = {s} in config.ini is not there. Set where the program is, or take the line out", .{d.ocr}), .ok = false };
+        // macOS: a headsight from before it read files
+        if (builtin.os.tag == .macos) if (util.findProgram(env.io, a, "headsight", "", env.exe_dir, env.path_var)) |hs|
+            return .{ .name = name, .text = try std.fmt.allocPrint(a, "no program for it: headsight at {s} does not read files yet (a newer one does: headsight help text names --file). Until then " ++ without ++ ". Or install tesseract", .{hs}), .ok = true };
+        return .{ .name = name, .text = "no program for it: " ++ without ++ ". Install tesseract" ++ (if (builtin.os.tag == .macos) ", or headsight (Apple's text recognition)" else "") ++ ", or set [documents] ocr in config.ini", .ok = true };
+    };
+    // Windows's own: whether it has a language to read with
+    if (e.kind == .windows) {
+        if (try ocr.windowsGap(a, .{ .io = env.io, .engine = e, .lang = d.ocr_lang, .path_var = env.path_var, .system_vars = env.system_vars })) |why|
+            return .{ .name = name, .text = try std.fmt.allocPrint(a, "{s}: until then " ++ without ++ ". In Windows's settings add text recognition (OCR) for one of your languages, under the language's features; or install tesseract", .{why}), .ok = true };
+    }
+    const rest = if (d.pdftoppm.len > 0) try std.fmt.allocPrint(a, "; pdftoppm at {s}", .{d.pdftoppm}) else "; a scanned page whose picture is not a JPEG is not read (set [documents] pdftoppm in config.ini)";
+    return .{ .name = name, .text = try std.fmt.allocPrint(a, "{s} at {s}, on this computer only{s}", .{ e.label(), e.path, rest }), .ok = true };
 }
 
 fn mediaLine(a: Allocator, env: Env, cfg: config.Config) !Line {
@@ -848,6 +877,45 @@ test "photo_posts_line_says_whether_gallery_dl_is_there" {
     const cfg_text = try Io.Dir.cwd().readFileAlloc(t.io, f.p.config, a, .limited(1 << 20));
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.p.config, .data = try std.fmt.allocPrint(a, "{s}[media]\ngallerydl = {s}/gone/gallery-dl\n", .{ cfg_text, f.e.dir }) });
     try expectLine(try check(a, f.env), "Photo posts", false, try std.fmt.allocPrint(a, "[media] gallerydl = {s}/gone/gallery-dl in config.ini is not there. Set where gallery-dl is, or take the line out", .{f.e.dir}));
+}
+
+test "doctor_says_what_reads_the_text_in_pictures" {
+    var f: Fold = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const bin = try std.fs.path.join(a, &.{ f.e.dir, "bin" });
+    try Io.Dir.cwd().createDirPath(t.io, bin);
+    f.env.path_var = bin;
+    f.env.exe_dir = "";
+    const base = try Io.Dir.cwd().readFileAlloc(t.io, f.p.config, a, .limited(1 << 20));
+    const set = struct {
+        fn docs(fold: *Fold, al: Allocator, before: []const u8, lines: []const u8) !void {
+            try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = fold.p.config, .data = try std.fmt.allocPrint(al, "{s}\n[documents]\n{s}", .{ before, lines }) });
+        }
+    }.docs;
+    // no program: said, with what is not read then (Windows always has its own)
+    if (builtin.os.tag != .windows) try expectLine(try check(a, f.env), "Text in pictures", true, "no program for it: a photo or a scan is not read on this computer: a stored secret in one is not seen, and a scanned PDF gives no text. Install tesseract");
+    // tesseract on PATH
+    const tess = try ocr.testEngine(a, t.io, bin, "tesseract");
+    try expectLine(try check(a, f.env), "Text in pictures", true, try std.fmt.allocPrint(a, "tesseract at {s}, on this computer only; a scanned page whose picture is not a JPEG is not read (set [documents] pdftoppm in config.ini)", .{tess.path}));
+    // turned off, a program set that is not there, and pdftoppm likewise
+    try set(&f, a, base, "ocr = off\n");
+    try expectLine(try check(a, f.env), "Text in pictures", true, "off ([documents] ocr = off in config.ini): a photo or a scan is not read");
+    try set(&f, a, base, "ocr = /nowhere/tesseract\n");
+    try expectLine(try check(a, f.env), "Text in pictures", false, "[documents] ocr = /nowhere/tesseract in config.ini is not there.");
+    try set(&f, a, base, "pdftoppm = /nowhere/pdftoppm\n");
+    try expectLine(try check(a, f.env), "Text in pictures", false, "[documents] pdftoppm = /nowhere/pdftoppm in config.ini is not there.");
+    // headsight set by its path: named as what it is
+    const hs = try ocr.testEngine(a, t.io, try std.fs.path.join(a, &.{f.e.dir}), "headsight");
+    try set(&f, a, base, try std.fmt.allocPrint(a, "ocr = {s}\npdftoppm = {s}\n", .{ hs.path, tess.path }));
+    try expectLine(try check(a, f.env), "Text in pictures", true, try std.fmt.allocPrint(a, "headsight (Apple's text recognition) at {s}, on this computer only; pdftoppm at {s}", .{ hs.path, tess.path }));
+    // Windows's own, by Windows PowerShell: used when it has a language to read with
+    const ps = try ocr.testEngine(a, t.io, try std.fs.path.join(a, &.{f.e.dir}), "powershell");
+    try set(&f, a, base, try std.fmt.allocPrint(a, "ocr = {s}\n", .{ps.path}));
+    try expectLine(try check(a, f.env), "Text in pictures", true, try std.fmt.allocPrint(a, "Windows's own text recognition (through Windows PowerShell) at {s}, on this computer only", .{ps.path}));
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.e.dir, "no-ocr-language" }), .data = "" });
+    try expectLine(try check(a, f.env), "Text in pictures", true, "Windows has no language installed for text recognition: until then a photo or a scan is not read on this computer");
 }
 
 test "media_sandbox_line_says_where_yt_dlp_runs" {

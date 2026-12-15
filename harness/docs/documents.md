@@ -31,7 +31,9 @@ document scan.pdf: PDF, 3 pages, 412 KB, sha256 3f2a91c0d1e2b3a4
   harness takes the text itself (pages' text, then the form's filled-in
   values); with `[documents] pdftotext = PATH` it runs that instead.
 - **Secrets.** The PDF's text is masked like any tool output. If masking
-  changed it, the model gets the masked text and never the file.
+  changed it, the model gets the masked text and never the file. An
+  image's text is known only where a program on this computer reads
+  pictures: see Text in pictures.
 - **Outside text.** A PDF or an image read marks the conversation
   `document NAME`, and so does any file read from the received folder
   (see Prompt injection).
@@ -42,7 +44,89 @@ dir = documents            ; a folder in the workspace
 max_mb = 10                ; per PDF shown to the model, 1 to 20 (images: 5 MB, the API's limit)
 turn_mb = 20               ; files shown in one turn, 1 to 24
 ; pdftotext = /opt/homebrew/bin/pdftotext
+; ocr = off                ; the program that reads text in pictures: found by default; a path; off
+; ocr_lang = pol+eng       ; tesseract's language; default: its own (eng)
+; pdftoppm = /opt/homebrew/bin/pdftoppm   ; renders a scanned page that is not a JPEG
 ```
+
+### Text in pictures
+
+harness holds no text recognition of its own. Where a program for it is on
+this computer, harness runs it on the file and takes what it prints.
+Nothing is sent anywhere for it.
+
+| Program | Where | Found |
+| --- | --- | --- |
+| headsight (Apple's text recognition) | macOS | beside harness or on `PATH`, when it reads files (`headsight help text` names `--file`) |
+| tesseract | macOS, Linux, Windows | on `PATH` |
+| Windows's own text recognition | Windows 10 and 11 | always there, run through Windows PowerShell 5.1; used when no tesseract is installed |
+
+Windows's own needs a language to read with: Windows installs text
+recognition for some languages with the language itself, and for others it
+is one of the language's features to add in Windows's settings. `harness
+doctor` says when there is none. `[documents] ocr_lang = pl` picks one;
+by default it reads in your Windows languages.
+
+`[documents] ocr = PATH` names the program (run as tesseract is, unless its
+file name starts with `headsight` or `powershell`); `ocr = off` turns it off. `harness
+doctor` says which one is used, under "Text in pictures". The program gets
+the file's path, `PATH` and `LANG`, 30 seconds a picture, and is not
+sandboxed.
+
+With a program:
+
+- **An image is read before it is shown.** If its text holds a stored
+  secret, the image is not sent: the model gets the text, the secret
+  masked. The text is searched as written and with the letters
+  recognition confuses folded together (`0` and `O`; `1`, `l` and `I`;
+  `5` and `S`; `8` and `B`; `2` and `Z`; `6` and `G`; spaces and line ends
+  dropped), for values of 8 characters and more. A line that only reads
+  like a secret is left out whole. headsight reads a second way too, and a
+  secret only that reading shows keeps the image back as well.
+- **An image's text stands in for it** where the image is not sent: a
+  model that takes no images, a later turn, a conversation whose values
+  are hidden.
+- **A picture an MCP server returns is read first too** (a screenshot
+  from deskmcp or headsight), while a secret is stored. One whose text
+  holds a stored secret is not passed on: the tool's answer says so and
+  carries the text, masked. With no secret stored these pictures are not
+  read. On a text-dense 1920x1080 picture Apple's recognition took 0.15 s
+  for the first reading and 1.2 s for the second, so a screenshot costs
+  about 1.4 s while secrets are stored (tesseract and Windows's own: not
+  measured).
+- **A scanned PDF is read by its pages' pictures** when it has no text of
+  its own: up to 20 pages, 2 minutes in all. A page whose picture is a
+  JPEG is read as it is (phone scans, most scanners in colour or grey).
+  Other pages (JBIG2, CCITT, Flate) need `[documents] pdftoppm = PATH`,
+  which renders them at 200 dpi; without it the text says how many pages
+  were not taken.
+- **`harness ocr FILE [--lang LANG]`** prints an image's or a PDF's text
+  with no model: a PDF's own text, or its pages read as pictures when it
+  has none. It works while harness runs and without a data folder. Stored
+  secrets are not masked there: you are reading your own file.
+
+Without one, an image goes to the model as it is, a scanned PDF gives no
+text, and the stand-in texts say so.
+
+Read text holds misreadings, and a secret in handwriting, in an unusual
+font, small or at a slant is not found. It is a guard against accidents.
+Checked with Apple's recognition on a made-up printed page, five pictures
+of it read two ways each: eight readings showed its 28-character key, none
+of them as written, and all eight were found folded. The two readings of
+the picture shrunk to 620 pixels did not show the key at all. tesseract
+has not been run on the Mac this was written on: a test reads a made-up
+invoice picture with whichever of tesseract and headsight is installed
+(`zig build unit -Dtest-filter=the_programs_installed`). On GitHub's Linux
+machine tesseract 5.5.0 read its three lines on 2026-12-15.
+Windows's own recognition was written on a Mac from Microsoft's reference
+and the way others call it from PowerShell. On GitHub's Windows machine
+(Windows Server 2025) it read a picture drawn there, the same day, in
+three runs of four: in the fourth, Windows PowerShell had not finished
+within 60 seconds, the first time it was started on that machine. harness
+gives a picture 30 seconds, so the first picture after Windows starts may
+go unread, as if there were no program. It has not run on a person's
+Windows machine, on a photo, or on a Windows without a language for text
+recognition.
 
 ### Files that come in
 

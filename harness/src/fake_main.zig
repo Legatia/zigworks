@@ -16,6 +16,8 @@
 //! --ignore-config ... -P DIR ... -- URL` is yt-dlp's stand-in for the
 //! `download` tool (see `ytdlp` below). `harness-fake --player DIR FILE` is
 //! a sound player that makes no sound (see `player` below).
+//! Copied to `tesseract`, `headsight` or `pdftoppm`, it is that program's
+//! stand-in for reading pictures (see `ocr` below).
 const std = @import("std");
 const fake = @import("fake.zig");
 const fake_mcp = @import("fake_mcp.zig");
@@ -31,6 +33,8 @@ pub fn main(init: std.process.Init) u8 {
     const args = init.minimal.args.toSlice(init.arena.allocator()) catch return 2;
     var dir: ?[]const u8 = null;
     var port: u16 = 0;
+    // by the name it was copied to: tesseract, headsight, pdftoppm (see `ocr` below)
+    if (args.len >= 1) if (ocr(io, init.arena.allocator(), args, init.environ_map)) |code| return code;
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--ignore-config")) return ytdlp(io, init.arena.allocator(), args, init.environ_map);
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--config-ignore")) return gallerydl(io, init.arena.allocator(), args);
     // a sound player's stand-in: it makes no sound (see `player` below)
@@ -201,6 +205,111 @@ fn playerNote(io: std.Io, a: std.mem.Allocator, dir: []const u8, event: []const 
     const ns: u128 = @intCast(std.Io.Clock.real.now(io).nanoseconds);
     const path = try std.fmt.allocPrint(a, "{s}{c}{d:0>24}-{s}", .{ dir, std.fs.path.sep, ns, event });
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = try std.fmt.allocPrint(a, "{s} {s}\n", .{ event, what }) });
+}
+
+/// The stand-in for the programs that read pictures, by the name this
+/// file was copied to (null: none of them).
+///
+/// `tesseract FILE stdout [-l LANG]` prints the text that stands between
+/// `FAKE-OCR:` and `FAKE-END` in FILE, a written `\n` a line end, and a
+/// form feed after it as tesseract does; a file with no such text gives
+/// none, a file that is not there fails. The text `LANG` is answered with
+/// the language it was given.
+/// `headsight help text` names `--file`; `headsight text --file FILE
+/// --json` gives the same text as headsight's lines, and with
+/// `--accurate` the text after `FAKE-2ND:` where the file has one.
+/// `pdftoppm ... -f N ... FILE PREFIX` writes PREFIX.png, a picture whose
+/// text is "rendered page N".
+/// `powershell ... -EncodedCommand SCRIPT` is Windows PowerShell running
+/// harness's script for Windows's own recognition (it must name
+/// Windows.Media.Ocr): the file is in HARNESS_OCR_FILE, the language in
+/// HARNESS_OCR_LANG, the text comes as lines; with no file it only exits.
+/// A file `no-ocr-language` beside it makes it exit 3, as the script does
+/// where Windows has no language to read with.
+fn ocr(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8, env: *const std.process.Environ.Map) ?u8 {
+    const base = std.fs.path.basename(args[0]);
+    const out = std.Io.File.stdout();
+    if (std.ascii.startsWithIgnoreCase(base, "pdftoppm")) {
+        if (args.len < 4) return 2;
+        var n: []const u8 = "1";
+        for (args[1 .. args.len - 1], 1..) |arg, i| {
+            if (std.mem.eql(u8, arg, "-f")) n = args[i + 1];
+        }
+        _ = std.Io.Dir.cwd().statFile(io, args[args.len - 2], .{}) catch return 1;
+        const path = std.fmt.allocPrint(a, "{s}.png", .{args[args.len - 1]}) catch return 1;
+        const data = std.fmt.allocPrint(a, "\x89PNG\r\n\x1a\nFAKE-OCR:rendered page {s}\\nFAKE-END", .{n}) catch return 1;
+        std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = data }) catch return 1;
+        return 0;
+    }
+    const tess = std.ascii.startsWithIgnoreCase(base, "tesseract");
+    const hs = std.ascii.startsWithIgnoreCase(base, "headsight");
+    const ps = std.ascii.startsWithIgnoreCase(base, "powershell");
+    if (!tess and !hs and !ps) return null;
+    var file: []const u8 = "";
+    var lang: []const u8 = "none";
+    var marker: []const u8 = "FAKE-OCR:";
+    if (ps) {
+        if (args.len != 7 or !std.mem.eql(u8, args[5], "-EncodedCommand")) return 2;
+        const dec = std.base64.standard.Decoder;
+        const wide = a.alloc(u8, dec.calcSizeForSlice(args[6]) catch return 2) catch return 1;
+        dec.decode(wide, args[6]) catch return 2;
+        var script: std.ArrayList(u8) = .empty;
+        var i: usize = 0;
+        while (i + 1 < wide.len) : (i += 2) script.append(a, if (wide[i + 1] == 0) wide[i] else '?') catch return 1;
+        if (std.mem.indexOf(u8, script.items, "Windows.Media.Ocr") == null) return 2;
+        const beside = std.fs.path.join(a, &.{ std.fs.path.dirname(args[0]) orelse ".", "no-ocr-language" }) catch return 1;
+        if (std.Io.Dir.cwd().statFile(io, beside, .{})) |_| return 3 else |_| {}
+        file = env.get("HARNESS_OCR_FILE") orelse "";
+        if (file.len == 0) return 0;
+        lang = env.get("HARNESS_OCR_LANG") orelse "none";
+    } else if (tess) {
+        if (args.len < 3 or !std.mem.eql(u8, args[2], "stdout")) return 2;
+        file = args[1];
+        if (args.len >= 5 and std.mem.eql(u8, args[3], "-l")) lang = args[4];
+    } else {
+        if (args.len == 3 and std.mem.eql(u8, args[1], "help") and std.mem.eql(u8, args[2], "text")) {
+            out.writeStreamingAll(io, "usage: headsight text [source | --file IMAGE] [--region X,Y,W,H] [--accurate] [--json]\n") catch return 1;
+            return 0;
+        }
+        const accurate = args.len == 6 and std.mem.eql(u8, args[4], "--accurate");
+        if ((args.len != 5 and !accurate) or !std.mem.eql(u8, args[1], "text") or !std.mem.eql(u8, args[2], "--file") or !std.mem.eql(u8, args[args.len - 1], "--json")) return 2;
+        file = args[3];
+        if (accurate) marker = "FAKE-2ND:";
+    }
+    const data = std.Io.Dir.cwd().readFileAlloc(io, file, a, .limited(32 << 20)) catch return 1;
+    var text: []const u8 = "";
+    if (std.mem.indexOf(u8, data, marker) orelse std.mem.indexOf(u8, data, "FAKE-OCR:")) |at| {
+        const rest = data[(std.mem.indexOfScalarPos(u8, data, at, ':') orelse at) + 1 ..];
+        const written = rest[0 .. std.mem.indexOf(u8, rest, "FAKE-END") orelse rest.len];
+        text = std.mem.replaceOwned(u8, a, written, "\\n", "\n") catch return 1;
+        if (std.mem.eql(u8, std.mem.trim(u8, text, "\n"), "LANG")) text = std.fmt.allocPrint(a, "lang {s}\n", .{lang}) catch return 1;
+    }
+    if (tess) {
+        out.writeStreamingAll(io, std.mem.concat(a, u8, &.{ text, "\x0c" }) catch return 1) catch return 1;
+        return 0;
+    }
+    if (ps) {
+        out.writeStreamingAll(io, text) catch return 1;
+        return 0;
+    }
+    var js: std.ArrayList(u8) = .empty;
+    js.appendSlice(a, "{\"lines\":[") catch return 1;
+    var it = std.mem.splitScalar(u8, std.mem.trim(u8, text, "\n"), '\n');
+    var first = true;
+    while (it.next()) |ln| {
+        if (text.len == 0) break;
+        if (!first) js.append(a, ',') catch return 1;
+        first = false;
+        js.appendSlice(a, "{\"text\":\"") catch return 1;
+        for (ln) |c| {
+            if (c == '"' or c == '\\') js.append(a, '\\') catch return 1;
+            js.append(a, c) catch return 1;
+        }
+        js.appendSlice(a, "\",\"box\":[0,0,10,10],\"confidence\":0.9}") catch return 1;
+    }
+    js.appendSlice(a, "]}\n") catch return 1;
+    out.writeStreamingAll(io, js.items) catch return 1;
+    return 0;
 }
 
 fn ytdlp(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8, env: *const std.process.Environ.Map) u8 {

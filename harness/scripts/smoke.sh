@@ -1506,6 +1506,26 @@ check "upgrade from 0.4.1: told once in the chat, kept in state/upgrades/notices
 check "upgrade from 0.4.1: the log of before still verifies, its secret still read" 'up log verify 2>/dev/null | grep -qF "chain intact" && up secret list 2>/dev/null | grep -qxF "omnigate (model key): stored"'
 kill "$UPID" 2>/dev/null
 
+# text in pictures, with no model: tesseract's stand-in is harness-fake under
+# that name; a home that holds only where it is
+OB="$T/ocrbin"
+OH="$T/ocrhome"
+mkdir -p "$OB" "$OH"
+if [ $windows = 1 ]; then OX=.exe; else OX=; fi
+cp "$F" "$OB/tesseract$OX"
+# (pwd -W as above: a path harness, a Windows program there, can open)
+OBW=$(cd "$OB" && { pwd -W 2>/dev/null || pwd; })
+printf '[documents]\nocr = %s\n' "$OBW/tesseract$OX" >"$OH/config.ini"
+printf '\211PNG\r\n\032\nFAKE-OCR:Invoice 12\\nTotal: 40.00 zl\\nFAKE-END' >"$T/photo.png"
+printf 'plain words\n' >"$T/words.txt"
+ocr() { HARNESS_HOME="$OH" "$H" ocr "$@"; }
+check "harness ocr prints an image's text as this computer reads it" '[ "$(ocr "$T/photo.png" 2>/dev/null | tr -d "\r")" = "Invoice 12
+Total: 40.00 zl" ]'
+check "harness ocr says why where there is no text, and exits 1" 'ocr "$T/words.txt" >"$T/ocr.out" 2>&1; [ $? = 1 ] && grep -qF "not a PDF or an image" "$T/ocr.out"'
+printf '[documents]\nocr = off\n' >"$OH/config.ini"
+check "harness ocr with the program turned off says there is none" 'ocr "$T/photo.png" >"$T/ocr.out" 2>&1; [ $? = 1 ] && grep -qF "no program that reads pictures is on this computer" "$T/ocr.out"'
+check "doctor says what reads the text in pictures" 'grep -q "^Text in pictures: " "$T/doctor.out"'
+
 if [ $fail = 0 ]; then echo "smoke: all ok"; else
 	echo "smoke: FAILED"
 	echo "--- injection demo"; cat "$T/demo.tap"

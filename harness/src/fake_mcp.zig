@@ -729,6 +729,15 @@ fn call(io: Io, a: std.mem.Allocator, v: std.json.Value, env: *const std.process
         }
         // a 1x1 png, and one past what is passed on to a model
         if (std.mem.eql(u8, text, "picture")) return "{\"content\":[{\"type\":\"text\",\"text\":\"a dot\"},{\"type\":\"image\",\"data\":\"" ++ dot_png ++ "\",\"mimeType\":\"image/png\"}]}";
+        // a picture with text in it, as the stand-in for tesseract reads it
+        // (fake_main.zig): "picture of TEXT"
+        if (std.mem.startsWith(u8, text, "picture of ")) {
+            const raw = try std.fmt.allocPrint(a, "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x03\x00\x00\x00\x02 FAKE-OCR:{s}FAKE-END", .{text["picture of ".len..]});
+            const enc = std.base64.standard.Encoder;
+            const b64 = try a.alloc(u8, enc.calcSize(raw.len));
+            _ = enc.encode(b64, raw);
+            return std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"text\",\"text\":\"the screen\"}},{{\"type\":\"image\",\"data\":\"{s}\",\"mimeType\":\"image/png\"}}]}}", .{b64});
+        }
         if (std.mem.eql(u8, text, "big picture")) {
             const data = try a.alloc(u8, 8 << 20);
             @memset(data, 'A');

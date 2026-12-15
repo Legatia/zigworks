@@ -29,6 +29,8 @@ const mcp_add = @import("mcp_add.zig");
 const scrub = @import("scrub.zig");
 const undo_mod = @import("undo.zig");
 const doctor = @import("doctor.zig");
+const ocr = @import("ocr.zig");
+const documents = @import("documents.zig");
 const audit = @import("audit.zig");
 const receipt = @import("receipt.zig");
 const cases_mod = @import("cases.zig");
@@ -157,6 +159,10 @@ const usage =
     \\                             a receipt for each call it names
     \\  case verify FILE [--key HEX]
     \\                             check a case record's signature and its receipts
+    \\  ocr FILE [--lang LANG]     the text of an image or a PDF as this computer reads it
+    \\                             (a scanned PDF by its pages' pictures): no model,
+    \\                             nothing sent; by tesseract, headsight on macOS, or
+    \\                             Windows's own text recognition
     \\  health                     exit 0 if `harness run` is running and recent
     \\  doctor                     a line per piece (harness run, the bot, the model, the
     \\                             home, the car, triggers, voice, quiet hours, what your
@@ -600,6 +606,7 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     if (eql(cmd, "stop")) return stopCmd(app);
     if (eql(cmd, "open")) return openCmd(app);
     if (eql(cmd, "autostart")) return autostartCmd(app, if (rest.len == 0) "" else rest[0]);
+    if (eql(cmd, "ocr")) return ocrCmd(app, rest);
     if (eql(cmd, "doctor")) return doctorCmd(app);
     if (eql(cmd, "report")) return reportCmd(app);
     if (eql(cmd, "import")) return importCmd(app, rest);
@@ -3560,6 +3567,62 @@ fn doctorCmd(app: *App) !Exit {
     return if (doctor.allOk(lines)) .ok else .failed;
 }
 
+/// `harness ocr FILE [--lang LANG]`: the text of an image or a PDF as this
+/// computer reads it (ocr.zig), on stdout. No model and nothing sent; no
+/// lock, so it works while harness runs, and with no data folder
+/// ([documents] of config.ini is read where there is one). Stored secrets
+/// are not masked: the owner reads their own file.
+fn ocrCmd(app: *App, args: []const []const u8) !Exit {
+    var file: []const u8 = "";
+    var lang: ?[]const u8 = null;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        if (eql(args[i], "--lang") and i + 1 < args.len) {
+            i += 1;
+            lang = args[i];
+        } else if (file.len == 0 and args[i].len > 0 and args[i][0] != '-') {
+            file = args[i];
+        } else {
+            file = "";
+            break;
+        }
+    }
+    if (file.len == 0 or (lang != null and !ocr.validLang(lang.?))) {
+        complain("usage: harness ocr FILE [--lang LANG]  (LANG: tesseract's names, + between them: eng, pol+eng)", .{});
+        return .usage;
+    }
+    const p = try core_mod.Paths.init(app.arena, app.home);
+    var dc: config.Config.Documents = .{};
+    if (Io.Dir.cwd().readFileAlloc(app.io, p.config, app.arena, .limited(1 << 20))) |text| {
+        if (config.parse(app.arena, text)) |cfg| {
+            dc = cfg.documents;
+        } else |_| {}
+    } else |_| {}
+    const path_var = app.env.get("PATH") orelse "/usr/local/bin:/usr/bin:/bin";
+    const exe_dir = std.process.executableDirPathAlloc(app.io, app.arena) catch "";
+    const data = Io.Dir.cwd().readFileAlloc(app.io, file, app.arena, .limited(documents.read_max)) catch |e| {
+        if (e == error.StreamTooLong) complain("{s} is larger than 20 MiB", .{file}) else complain("{s} could not be read ({s})", .{ file, @errorName(e) });
+        return .failed;
+    };
+    // a scanned page's picture is written for the program that reads it:
+    // in the data folder where there is one, else the system's own place
+    const tmp_root = if (Io.Dir.cwd().statFile(app.io, p.state, .{})) |_| p.state else |_| app.env.get("TMPDIR") orelse app.env.get("TEMP") orelse "/tmp";
+    const env: documents.ReadEnv = .{
+        .io = app.io,
+        .settings = .{ .pdftotext = dc.pdftotext, .path_var = path_var, .ocr = ocr.find(app.io, app.arena, dc.ocr, exe_dir, path_var), .ocr_lang = lang orelse dc.ocr_lang, .pdftoppm = dc.pdftoppm },
+        .text_max = 4 << 20,
+        .path = file,
+        .tmp_root = tmp_root,
+        .system_vars = util.pickVars(app.arena, app.env, util.system_var_names) catch &.{},
+    };
+    var why: []const u8 = "";
+    const text = try documents.plainText(app.arena, env, data, &why);
+    if (why.len > 0) complain("{s}: {s}", .{ file, why });
+    if (text.len == 0) return .failed;
+    try outAll(app.io, if (std.mem.endsWith(u8, text, "\n")) text else try std.fmt.allocPrint(app.arena, "{s}\n", .{text}));
+    return .ok;
+}
+
 /// `harness report`: one masked file for a bug report, in the folder it is
 /// run from (else the data folder), its path said.
 fn reportCmd(app: *App) !Exit {
@@ -4770,6 +4833,7 @@ test {
     _ = @import("setupfile.zig");
     _ = @import("pdf.zig");
     _ = @import("documents.zig");
+    _ = @import("ocr.zig");
 }
 
 test "harness_people_takes_list_show_and_import" {

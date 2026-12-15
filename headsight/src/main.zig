@@ -10,6 +10,8 @@ const output = @import("output.zig");
 const platform = @import("platform.zig");
 const hands_cli = @import("hands/cli.zig");
 const hands_run = @import("hands/run.zig");
+
+const is_windows = @import("builtin").os.tag == .windows;
 const Rect = frame.Rect;
 const Frame = frame.Frame;
 const Writer = std.Io.Writer;
@@ -30,7 +32,9 @@ const usage_text =
     \\Sources: the main display (default), --window TEXT or ID, --source camera, --camera NAME.
     \\Linux: the display is HEADSIGHT_DESK (a headdesk desktop), else WAYLAND_DISPLAY, else DISPLAY.
     \\Coordinates are pixels of the source, origin top left: --region X,Y,W,H.
-    \\Crops are PNG files under $TMPDIR/headsight (/tmp/headsight-UID without TMPDIR); open them with your image tool.
+    \\Windows: the main display and windows; no camera; text by Windows's own recognition.
+    \\Crops are PNG files under $TMPDIR/headsight (/tmp/headsight-UID without TMPDIR;
+    \\Windows: %TEMP%\headsight); open them with your image tool.
     \\Exit codes: 0 ok, 1 timeout, 2 usage error, 3 permission missing, 4 capture failed.
     \\shot, tree, find, act, hash, check: 0 done, 1 not reached (nothing found), 2 a wrong
     \\command (also a refused chord, or several things fit), 3 permission off, 4 failed.
@@ -98,13 +102,18 @@ const command_help = [_]Help{
     \\
     },
     .{ "text",
-    \\usage: headsight text [source] [--region X,Y,W,H] [--accurate] [--json]
+    \\usage: headsight text [source | --file IMAGE] [--region X,Y,W,H] [--accurate] [--json]
     \\
     \\Reads the text in the region (Apple's text recognition on macOS,
     \\tesseract on Linux) and prints each line with its box. --accurate is
     \\slower and better on small or unusual text.
+    \\--file IMAGE reads an image file in place of a screen, a window or the
+    \\camera. macOS: PNG, JPEG, GIF, WebP, HEIC or TIFF, a photo turned
+    \\upright first; it needs no Screen Recording or Camera access.
+    \\Linux: a PNG.
     \\
-    \\example: headsight text --window Preview --region 0,0,1200,300
+    \\examples: headsight text --window Preview --region 0,0,1200,300
+    \\          headsight text --file scan.jpg --accurate
     \\
     },
     .{ "windows",
@@ -147,6 +156,7 @@ pub fn main(init: std.process.Init) u8 {
     };
     defer req.deinit(alloc);
 
+    platform.process = .{ .io = io, .environ = init.minimal.environ };
     var app = App{ .alloc = alloc, .io = io, .environ = init.minimal.environ, .req = req, .out = .{ .w = out, .json = req.json }, .err = err };
     const code = app.run() catch |e| blk: {
         err.print("headsight: {s}\n", .{errorText(e)}) catch {};
@@ -177,6 +187,8 @@ const App = struct {
             try output.unsupported(a.err);
             return .failed;
         }
+        // an image file: no screen, window or camera is asked for
+        if (a.req.cmd == .text) if (a.req.file) |path| return a.textFile(path);
         // With --since the source comes from the reference, made on this system.
         const gap_source: args.Source = if (a.req.since != null) .{ .camera = null } else a.req.source;
         const caps = Caps{ .screen = platform.screen_supported, .text = platform.text_supported, .screen_why = platform.screenGap(), .text_why = platform.textGap() };
@@ -217,7 +229,12 @@ const App = struct {
     }
 
     fn openStore(a: *App) !store.Store {
-        const base = try store.baseDir(a.alloc, a.environ.getPosix("TMPDIR"), std.posix.system.getuid());
+        const base = if (is_windows) blk: {
+            // the user's own temporary folder
+            const tmp = a.environ.getAlloc(a.alloc, "TEMP") catch return error.NoTempFolder;
+            defer a.alloc.free(tmp);
+            break :blk try std.Io.Dir.path.join(a.alloc, &.{ tmp, "headsight" });
+        } else try store.baseDir(a.alloc, a.environ.getPosix("TMPDIR"), std.posix.system.getuid());
         defer a.alloc.free(base);
         return store.Store.open(a.alloc, a.io, base, a.nowS());
     }
@@ -241,6 +258,10 @@ const App = struct {
     fn access(a: *App, source: args.Source) !?Exit {
         var buf: [256]u8 = undefined;
         if (source == .camera) {
+            if (platform.cameraGap()) |why| {
+                try a.err.print("headsight: {s}\n", .{why});
+                return .failed;
+            }
             switch (platform.cameraAccess()) {
                 platform.OK => return null,
                 platform.NO_HOST => try output.noGuiHost(a.err),
@@ -447,6 +468,37 @@ const App = struct {
             try s.saveRef(name, .{ .source = a.req.source, .window_id = r.src.window_id, .region = region, .created_s = a.nowS(), .src_w = f.w, .src_h = f.h }, f);
         }
         try a.out.snap(.{ .source = r.label, .src_w = f.w, .src_h = f.h, .pixel_scale = @floatCast(cap.pixel_scale), .region = region, .crop = crop, .ref = a.req.name });
+        return .ok;
+    }
+
+    /// `text --file IMAGE`: the text of an image file.
+    fn textFile(a: *App, path: []const u8) !Exit {
+        if (platform.fileGap()) |why| {
+            try a.err.print("headsight: {s}\n", .{why});
+            return .failed;
+        }
+        const z = try std.fmt.allocPrintSentinel(a.alloc, "{s}", .{path}, 0);
+        defer a.alloc.free(z);
+        var img = platform.loadImage(z) catch |e| switch (e) {
+            error.NotFound => {
+                try a.err.print("headsight: no file at {s}, or it can't be read\n", .{path});
+                return .failed;
+            },
+            else => {
+                try a.err.print("headsight: {s} is not an image read here ({s})\n", .{ path, platform.file_kinds });
+                return .failed;
+            },
+        };
+        defer img.deinit();
+        const region = a.req.region orelse img.frame.full();
+        if (!try a.checkRegion(region, img.frame)) return .usage;
+        var lines: std.ArrayList(watch.TextLine) = .empty;
+        defer {
+            for (lines.items) |l| a.alloc.free(l.text);
+            lines.deinit(a.alloc);
+        }
+        try platform.ocr(a.alloc, img.frame, region, a.req.accurate, &lines);
+        try a.out.textLines(lines.items);
         return .ok;
     }
 
@@ -800,6 +852,8 @@ test {
     _ = @import("platform.zig");
     _ = @import("png.zig");
     _ = @import("pngread.zig");
+    _ = @import("windows/ocr.zig");
+    if (is_windows) _ = @import("windows/screen.zig");
     _ = @import("yuv.zig");
     _ = @import("hands/keys.zig");
     _ = @import("hands/ax.zig");
