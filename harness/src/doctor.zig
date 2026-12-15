@@ -209,6 +209,11 @@ fn picturesLine(a: Allocator, env: Env, cfg: config.Config) !Line {
             return .{ .name = name, .text = try std.fmt.allocPrint(a, "no program for it: headsight at {s} does not read files yet (a newer one does: headsight help text names --file). Until then " ++ without ++ ". Or install tesseract", .{hs}), .ok = true };
         return .{ .name = name, .text = "no program for it: " ++ without ++ ". Install tesseract" ++ (if (builtin.os.tag == .macos) ", or headsight (Apple's text recognition)" else "") ++ ", or set [documents] ocr in config.ini", .ok = true };
     };
+    // Windows's own: whether it has a language to read with
+    if (e.kind == .windows) {
+        if (try ocr.windowsGap(a, .{ .io = env.io, .engine = e, .lang = d.ocr_lang, .path_var = env.path_var, .system_vars = env.system_vars })) |why|
+            return .{ .name = name, .text = try std.fmt.allocPrint(a, "{s}: until then " ++ without ++ ". In Windows's settings add text recognition (OCR) for one of your languages, under the language's features; or install tesseract", .{why}), .ok = true };
+    }
     const rest = if (d.pdftoppm.len > 0) try std.fmt.allocPrint(a, "; pdftoppm at {s}", .{d.pdftoppm}) else "; a scanned page whose picture is not a JPEG is not read (set [documents] pdftoppm in config.ini)";
     return .{ .name = name, .text = try std.fmt.allocPrint(a, "{s} at {s}, on this computer only{s}", .{ e.label(), e.path, rest }), .ok = true };
 }
@@ -889,8 +894,8 @@ test "doctor_says_what_reads_the_text_in_pictures" {
             try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = fold.p.config, .data = try std.fmt.allocPrint(al, "{s}\n[documents]\n{s}", .{ before, lines }) });
         }
     }.docs;
-    // no program: said, with what is not read then
-    try expectLine(try check(a, f.env), "Text in pictures", true, "no program for it: a photo or a scan is not read on this computer: a stored secret in one is not seen, and a scanned PDF gives no text. Install tesseract");
+    // no program: said, with what is not read then (Windows always has its own)
+    if (builtin.os.tag != .windows) try expectLine(try check(a, f.env), "Text in pictures", true, "no program for it: a photo or a scan is not read on this computer: a stored secret in one is not seen, and a scanned PDF gives no text. Install tesseract");
     // tesseract on PATH
     const tess = try ocr.testEngine(a, t.io, bin, "tesseract");
     try expectLine(try check(a, f.env), "Text in pictures", true, try std.fmt.allocPrint(a, "tesseract at {s}, on this computer only; a scanned page whose picture is not a JPEG is not read (set [documents] pdftoppm in config.ini)", .{tess.path}));
@@ -905,6 +910,12 @@ test "doctor_says_what_reads_the_text_in_pictures" {
     const hs = try ocr.testEngine(a, t.io, try std.fs.path.join(a, &.{f.e.dir}), "headsight");
     try set(&f, a, base, try std.fmt.allocPrint(a, "ocr = {s}\npdftoppm = {s}\n", .{ hs.path, tess.path }));
     try expectLine(try check(a, f.env), "Text in pictures", true, try std.fmt.allocPrint(a, "headsight (Apple's text recognition) at {s}, on this computer only; pdftoppm at {s}", .{ hs.path, tess.path }));
+    // Windows's own, by Windows PowerShell: used when it has a language to read with
+    const ps = try ocr.testEngine(a, t.io, try std.fs.path.join(a, &.{f.e.dir}), "powershell");
+    try set(&f, a, base, try std.fmt.allocPrint(a, "ocr = {s}\n", .{ps.path}));
+    try expectLine(try check(a, f.env), "Text in pictures", true, try std.fmt.allocPrint(a, "Windows's own text recognition (through Windows PowerShell) at {s}, on this computer only", .{ps.path}));
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.e.dir, "no-ocr-language" }), .data = "" });
+    try expectLine(try check(a, f.env), "Text in pictures", true, "Windows has no language installed for text recognition: until then a photo or a scan is not read on this computer");
 }
 
 test "media_sandbox_line_says_where_yt_dlp_runs" {

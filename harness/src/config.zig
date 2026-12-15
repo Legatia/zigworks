@@ -251,7 +251,8 @@ pub const Config = struct {
         /// headsight on macOS or tesseract, where found; a path: that
         /// program; `off`: none.
         ocr: []const u8 = "",
-        /// tesseract's language (`eng`, `pol+eng`); empty: its own default.
+        /// tesseract's language (`eng`, `pol+eng`), or for Windows's own
+        /// recognition a language tag (`pl`); empty: the program's default.
         ocr_lang: []const u8 = "",
         /// pdftoppm, for a scanned page whose picture is not a JPEG;
         /// empty: such pages are not read.
@@ -1225,7 +1226,7 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
     if (!mediaDir(dc.dir) or dc.max_mb < 1 or dc.max_mb > 20 or dc.turn_mb < 1 or dc.turn_mb > 24) return error.BadDocuments;
     for ([_][]const u8{ dc.pdftotext, dc.pdftoppm, dc.ocr }) |p| if (p.len > 0 and p[0] == '-') return error.BadDocuments;
     if (dc.ocr_lang.len > 32) return error.BadDocuments;
-    for (dc.ocr_lang) |ch| if (!std.ascii.isAlphanumeric(ch) and ch != '+' and ch != '_') return error.BadDocuments;
+    for (dc.ocr_lang, 0..) |ch, i| if (!std.ascii.isAlphanumeric(ch) and ch != '+' and ch != '_' and !(ch == '-' and i > 0)) return error.BadDocuments;
     if (!validWhatsApp(cfg.whatsapp)) return error.BadWhatsApp;
     if (!validIMessage(cfg.imessage)) return error.BadIMessage;
     // Messages and its database are on a Mac only
@@ -1588,7 +1589,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.SpeechOnlyModel => "api = gemini is for speech only for now ([desk] speak); a model needs a provider with api = anthropic or openai",
         error.BadPrivateModel => "[model] private_model = PROVIDER:MODEL, where PROVIDER is a preset or a [provider NAME] section with api = anthropic or openai (the provider's name is required here, so that a mistyped one is never read as a model of the default provider)",
         error.PrivateForWithoutModel => "[model] private_for sends runs to private_model: set private_model = PROVIDER:MODEL too",
-        error.BadDocuments => "[documents] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 20; turn_mb = 1 to 24; pdftotext, pdftoppm and ocr are paths (not starting with -; ocr may be off); ocr_lang = tesseract's language names with + between them (eng, pol+eng)",
+        error.BadDocuments => "[documents] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 20; turn_mb = 1 to 24; pdftotext, pdftoppm and ocr are paths (not starting with -; ocr may be off); ocr_lang = tesseract's language names with + between them (eng, pol+eng), or for Windows's own recognition a language tag (pl, en-US)",
         error.BadMedia => "[media] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 4096; max_height = 144 to 4320; seconds = 10 to 7200; max_items = 1 to 100; cookies_from_browser = brave, chrome, chromium, edge, firefox, opera, safari, vivaldi or whale; ytdlp, gallerydl, ffmpeg and cookies are paths (not starting with -)",
         error.BadWhatsApp => "[whatsapp] phone_number_id = the number's id in Meta's app (digits), or not set (off); owner = your own numbers, like +15550100001, comma-separated (at least one when it is on, at most 16); members = numbers household members write from (none of yours); listen = an IP address of this machine and a port, like 127.0.0.1:8771; path = like /whatsapp; version = like v27.0; api = http(s)://...; token, app_secret and verify_token = stored secrets' names (a-z, 0-9, - and _)",
         error.BadIMessage => "[imessage] on = yes or no; owner = your own handles, comma-separated: phone numbers in E.164 like +15550100001, or Apple ID addresses (at least one when it is on, at most 16); members = handles household members write from (none of yours); poll = 1 to 60 seconds, like 2s; db = the path of Messages' database",
@@ -2151,8 +2152,8 @@ pub const defaults_ini =
     \\max_mb = 10                         ; per PDF shown to the model, 1 to 20
     \\turn_mb = 20                        ; files shown in one turn, 1 to 24
     \\; pdftotext = /opt/homebrew/bin/pdftotext ; a PDF's text for a model that takes no PDFs; default: harness's own reader
-    \\; ocr = off                         ; the program that reads text in pictures: default headsight (macOS) or tesseract where found; a path; off
-    \\; ocr_lang = pol+eng                ; tesseract's language; default: its own (eng)
+    \\; ocr = off                         ; the program that reads text in pictures: default headsight (macOS), tesseract where found, else Windows's own; a path; off
+    \\; ocr_lang = pol+eng                ; tesseract's language (default: its own, eng); for Windows's own a tag such as pl (default: your languages)
     \\; pdftoppm = /opt/homebrew/bin/pdftoppm ; renders a scanned page whose picture is not a JPEG; default: such pages are not read
     \\
     \\[apps]                              ; apps in your browser, on this machine only
@@ -2816,7 +2817,8 @@ test "documents_section_and_a_providers_files_are_read_and_checked" {
     try t.expectEqualStrings("off", o.documents.ocr);
     try t.expectEqualStrings("pol+eng", o.documents.ocr_lang);
     try t.expectEqualStrings("/opt/bin/pdftoppm", o.documents.pdftoppm);
-    for ([_][]const u8{ "[documents]\nocr = -x\n", "[documents]\npdftoppm = -r\n", "[documents]\nocr_lang = eng -c x\n", "[documents]\nocr_lang = ../x\n" }) |bad|
+    try t.expectEqualStrings("en-US", (try parse(a, "[documents]\nocr_lang = en-US\n")).documents.ocr_lang);
+    for ([_][]const u8{ "[documents]\nocr = -x\n", "[documents]\npdftoppm = -r\n", "[documents]\nocr_lang = eng -c x\n", "[documents]\nocr_lang = ../x\n", "[documents]\nocr_lang = -l\n" }) |bad|
         try t.expectError(error.BadDocuments, parse(a, bad));
     for ([_][]const u8{ "[documents]\nmax_mb = 21\n", "[documents]\nturn_mb = 0\n", "[documents]\ndir = ../x\n", "[documents]\npdftotext = -x\n" }) |bad|
         try t.expectError(error.BadDocuments, parse(a, bad));

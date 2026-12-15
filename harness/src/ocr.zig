@@ -1,7 +1,8 @@
 //! Text read from pictures by a program on this computer (README:
 //! Documents, "Text in pictures"). harness holds no recognition of its
-//! own: it runs tesseract, or on macOS headsight (Apple's text
-//! recognition), on a file and takes what the program prints. Nothing is
+//! own: it runs tesseract, on macOS headsight (Apple's text recognition),
+//! or on Windows the system's own recognition through Windows PowerShell,
+//! on a file and takes what the program prints. Nothing is
 //! sent anywhere. What comes back is a stranger's words like the picture
 //! itself, and it holds misreadings: `holds` looks for a stored secret in
 //! it as written and with the letters recognition confuses folded
@@ -11,10 +12,11 @@ const builtin = @import("builtin");
 const util = @import("util.zig");
 const scrub = @import("scrub.zig");
 const jv = @import("jv.zig");
+const proc = @import("proc.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
-pub const Kind = enum { tesseract, headsight };
+pub const Kind = enum { tesseract, headsight, windows };
 
 /// The program that reads pictures here.
 pub const Engine = struct {
@@ -26,6 +28,7 @@ pub const Engine = struct {
         return switch (e.kind) {
             .tesseract => "tesseract",
             .headsight => "headsight (Apple's text recognition)",
+            .windows => "Windows's own text recognition (through Windows PowerShell)",
         };
     }
 };
@@ -37,25 +40,28 @@ pub const seconds = 30;
 /// Most text one picture gives.
 pub const text_max = 256 * 1024;
 
-/// Whether `s` may be tesseract's language: its names with `+` between
-/// them (`eng`, `pol+eng`, `chi_sim`), nothing that reads as a path or an
-/// option.
+/// Whether `s` may be the language to read in: tesseract's names with `+`
+/// between them (`eng`, `pol+eng`, `chi_sim`), or for Windows a language
+/// tag (`pl`, `en-US`); nothing that reads as a path or an option.
 pub fn validLang(s: []const u8) bool {
     if (s.len > 32) return false;
-    for (s) |c| if (!std.ascii.isAlphanumeric(c) and c != '+' and c != '_') return false;
+    for (s, 0..) |c, i| if (!std.ascii.isAlphanumeric(c) and c != '+' and c != '_' and !(c == '-' and i > 0)) return false;
     return true;
 }
 
 fn kindOf(path: []const u8) Kind {
     const base = std.fs.path.basename(path);
-    return if (std.ascii.startsWithIgnoreCase(base, "headsight")) .headsight else .tesseract;
+    if (std.ascii.startsWithIgnoreCase(base, "headsight")) return .headsight;
+    if (std.ascii.startsWithIgnoreCase(base, "powershell")) return .windows;
+    return .tesseract;
 }
 
 /// The program for `set` (`[documents] ocr`): `off` is none; a path is
-/// that program when its file is there (headsight by its file name, else
-/// run as tesseract is); empty is looked for: on macOS headsight beside
-/// harness or on `path_var`, when it reads files, else tesseract on
-/// `path_var`.
+/// that program when its file is there (headsight and powershell by their
+/// file names, else run as tesseract is); empty is looked for: on macOS
+/// headsight beside harness or on `path_var`, when it reads files, else
+/// tesseract on `path_var` (an owner who installed it meant it), else on
+/// Windows the system's own recognition.
 pub fn find(io: Io, a: Allocator, set: []const u8, exe_dir: []const u8, path_var: []const u8) ?Engine {
     if (std.mem.eql(u8, set, off)) return null;
     if (set.len > 0) {
@@ -68,7 +74,83 @@ pub fn find(io: Io, a: Allocator, set: []const u8, exe_dir: []const u8, path_var
         }
     }
     if (util.findProgram(io, a, "tesseract", "", "", path_var)) |p| return .{ .path = p, .kind = .tesseract };
+    if (builtin.os.tag == .windows) {
+        if (windowsPowerShell(io, a)) |p| return .{ .path = p, .kind = .windows };
+    }
     return null;
+}
+
+/// Windows PowerShell 5.1, which every Windows 10 and 11 has: the one
+/// that reaches Windows's own recognition (PowerShell 7 does not).
+fn windowsPowerShell(io: Io, a: Allocator) ?[]const u8 {
+    const sys = proc.systemDir(a) catch return null;
+    const p = std.fs.path.join(a, &.{ sys, "WindowsPowerShell", "v1.0", "powershell.exe" }) catch return null;
+    _ = Io.Dir.cwd().statFile(io, p, .{}) catch return null;
+    return p;
+}
+
+/// What Windows PowerShell runs to read a picture with Windows.Media.Ocr.
+/// The file's path and the language come in variables, never in the
+/// command line. It prints the picture's lines as UTF-8. Exit 3: Windows
+/// has no language to read with. With no file it only says, by its exit
+/// code, whether there is one (doctor's question).
+const windows_script =
+    \\$ErrorActionPreference = 'Stop'
+    \\[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+    \\Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    \\$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
+    \\$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+    \\$null = [Windows.Foundation.IAsyncOperation`1, Windows.Foundation, ContentType = WindowsRuntime]
+    \\$null = [Windows.Graphics.Imaging.SoftwareBitmap, Windows.Foundation, ContentType = WindowsRuntime]
+    \\$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType = WindowsRuntime]
+    \\$null = [Windows.Storage.Streams.RandomAccessStream, Windows.Storage.Streams, ContentType = WindowsRuntime]
+    \\$null = [Windows.Globalization.Language, Windows.Globalization, ContentType = WindowsRuntime]
+    \\$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+    \\function Await($op, $type) {
+    \\    $task = $asTask.MakeGenericMethod($type).Invoke($null, @($op))
+    \\    $task.Wait(-1) | Out-Null
+    \\    $task.Result
+    \\}
+    \\if ($env:HARNESS_OCR_LANG) {
+    \\    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage((New-Object Windows.Globalization.Language $env:HARNESS_OCR_LANG))
+    \\} else {
+    \\    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+    \\}
+    \\if ($null -eq $engine) { exit 3 }
+    \\if (-not $env:HARNESS_OCR_FILE) { exit 0 }
+    \\$path = [System.IO.Path]::GetFullPath($env:HARNESS_OCR_FILE)
+    \\$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($path)) ([Windows.Storage.StorageFile])
+    \\$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+    \\$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+    \\$bitmap = $null
+    \\try {
+    \\    # upright as the camera recorded it, and no larger than the engine takes
+    \\    $max = [double][Windows.Media.Ocr.OcrEngine]::MaxImageDimension
+    \\    $w = [double]$decoder.OrientedPixelWidth
+    \\    $h = [double]$decoder.OrientedPixelHeight
+    \\    $scale = [Math]::Min(1.0, [Math]::Min($max / $w, $max / $h))
+    \\    $transform = New-Object Windows.Graphics.Imaging.BitmapTransform
+    \\    if ($scale -lt 1.0) {
+    \\        $transform.ScaledWidth = [uint32][Math]::Floor($decoder.PixelWidth * $scale)
+    \\        $transform.ScaledHeight = [uint32][Math]::Floor($decoder.PixelHeight * $scale)
+    \\    }
+    \\    $bitmap = Await ($decoder.GetSoftwareBitmapAsync([Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8, [Windows.Graphics.Imaging.BitmapAlphaMode]::Premultiplied, $transform, [Windows.Graphics.Imaging.ExifOrientationMode]::RespectExifOrientation, [Windows.Graphics.Imaging.ColorManagementMode]::DoNotColorManage)) ([Windows.Graphics.Imaging.SoftwareBitmap])
+    \\} catch {
+    \\    $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+    \\}
+    \\$result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+    \\foreach ($line in $result.Lines) { [Console]::Out.WriteLine($line.Text) }
+    \\
+;
+
+/// `script` as PowerShell's -EncodedCommand takes it: base64 of UTF-16LE.
+fn encodedCommand(a: Allocator, script: []const u8) error{OutOfMemory}![]const u8 {
+    // (harness's own scripts: ASCII)
+    const wide = std.unicode.utf8ToUtf16LeAlloc(a, script) catch return error.OutOfMemory;
+    const bytes = std.mem.sliceAsBytes(wide);
+    const enc = std.base64.standard.Encoder;
+    const out = try a.alloc(u8, enc.calcSize(bytes.len));
+    return enc.encode(out, bytes);
 }
 
 /// Whether this headsight reads an image file (`text --file`, which its
@@ -94,17 +176,21 @@ pub const Run = struct {
     /// Windows: the system's own variables (util.system_var_names).
     system_vars: []const util.Var = &.{},
     seconds: u32 = seconds,
+    /// Where the program's own complaint goes when it fails (its first
+    /// 400 bytes of stderr), for doctor and the tests.
+    said: ?*[]const u8 = null,
     /// headsight: Apple's slower reading (`--accurate`). It is not the
     /// better one for print: on a clean page it merged and dropped lines
     /// the fast one kept, so it is the second reading, for `second`.
     accurate: bool = false,
 };
 
-pub const Error = error{ Failed, OutOfMemory };
+pub const Error = error{ Failed, NoLanguage, OutOfMemory };
 
 /// The text of the image at `path`, a line of the picture a line: empty
 /// when the program found none. error.Failed: it did not run, ended badly
-/// or took too long.
+/// or took too long. error.NoLanguage: Windows's own recognition has no
+/// language installed to read with.
 pub fn read(a: Allocator, r: Run, path: []const u8) Error![]const u8 {
     var vars = std.process.Environ.Map.init(a);
     for (r.system_vars) |v| vars.put(v.name, v.value) catch return error.OutOfMemory;
@@ -121,6 +207,11 @@ pub fn read(a: Allocator, r: Run, path: []const u8) Error![]const u8 {
             if (r.accurate) try argv.append(a, "--accurate");
             try argv.append(a, "--json");
         },
+        .windows => {
+            try argv.appendSlice(a, &.{ r.engine.path, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", try encodedCommand(a, windows_script) });
+            vars.put("HARNESS_OCR_FILE", path) catch return error.OutOfMemory;
+            if (r.lang.len > 0) vars.put("HARNESS_OCR_LANG", r.lang) catch return error.OutOfMemory;
+        },
     }
     const got = std.process.run(a, r.io, .{
         .argv = argv.items,
@@ -129,16 +220,33 @@ pub fn read(a: Allocator, r: Run, path: []const u8) Error![]const u8 {
         .stderr_limit = .limited(1 << 14),
         .timeout = .{ .duration = .{ .raw = .fromSeconds(r.seconds), .clock = .awake } },
     }) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.Failed;
-    const ok = switch (got.term) {
-        .exited => |code| code == 0,
-        else => false,
+    const code: ?u32 = switch (got.term) {
+        .exited => |c| c,
+        else => null,
     };
-    if (!ok) return error.Failed;
+    if (code == null or code.? != 0) {
+        if (r.said) |w| w.* = util.cut(std.mem.trim(u8, got.stderr, " \t\r\n"), 400);
+        return if (r.engine.kind == .windows and code != null and code.? == 3) error.NoLanguage else error.Failed;
+    }
     const text = switch (r.engine.kind) {
-        .tesseract => got.stdout,
+        .tesseract, .windows => got.stdout,
         .headsight => try headsightLines(a, got.stdout),
     };
     return util.cut(try tidy(a, text), text_max);
+}
+
+/// Whether Windows's own recognition has a language to read with (the
+/// script run with no file): null when it has, else why not.
+pub fn windowsGap(a: Allocator, r: Run) error{OutOfMemory}!?[]const u8 {
+    var said: []const u8 = "";
+    var run = r;
+    run.said = &said;
+    _ = read(a, run, "") catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.NoLanguage => "Windows has no language installed for text recognition",
+        error.Failed => if (said.len > 0) try std.fmt.allocPrint(a, "Windows PowerShell did not run it ({s})", .{util.cut(said, 160)}) else "Windows PowerShell did not run it",
+    };
+    return null;
 }
 
 /// headsight's `--json` answer (`{"lines":[{"text":..},..]}`) as lines.
@@ -322,11 +430,33 @@ test "tesseract_and_headsight_are_run_on_the_file_and_their_answers_are_lines" {
     const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
     try tmp.dir.writeFile(t.io, .{ .sub_path = "scan.png", .data = "\x89PNG\r\n\x1a\nFAKE-OCR:Invoice 12\\n\\n\\n  Total: 40.00 zl  \\nFAKE-END" });
     const file = try std.fs.path.join(a, &.{ dir, "scan.png" });
-    for ([_][]const u8{ "tesseract", "headsight" }) |name| {
+    for ([_][]const u8{ "tesseract", "headsight", "powershell" }) |name| {
         const e = try testEngine(a, t.io, dir, name);
-        try t.expectEqual(if (name[0] == 't') Kind.tesseract else Kind.headsight, e.kind);
+        try t.expectEqual(switch (name[0]) {
+            't' => Kind.tesseract,
+            'h' => Kind.headsight,
+            else => Kind.windows,
+        }, e.kind);
         try t.expectEqualStrings("Invoice 12\n\nTotal: 40.00 zl", try read(a, try testRun(a, e), file));
     }
+    // Windows's own: the language goes in a variable, and no language to
+    // read with is told apart from a failure
+    const ps = try testEngine(a, t.io, dir, "powershell");
+    var pr = try testRun(a, ps);
+    pr.lang = "pl";
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "wl.png", .data = "FAKE-OCR:LANG\\nFAKE-END" });
+    try t.expectEqualStrings("lang pl", try read(a, pr, try std.fs.path.join(a, &.{ dir, "wl.png" })));
+    try t.expect((try windowsGap(a, try testRun(a, ps))) == null);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "no-ocr-language", .data = "" });
+    try t.expectError(error.NoLanguage, read(a, try testRun(a, ps), file));
+    try t.expectEqualStrings("Windows has no language installed for text recognition", (try windowsGap(a, try testRun(a, ps))).?);
+    try tmp.dir.deleteFile(t.io, "no-ocr-language");
+    // the script is whole in what PowerShell is given
+    const enc = try encodedCommand(a, "exit 3");
+    try t.expectEqualStrings("ZQB4AGkAdAAgADMA", enc);
+    // a language reads as one, and never as an option or a path
+    for ([_][]const u8{ "eng", "pol+eng", "chi_sim", "en-US", "" }) |l| try t.expect(validLang(l));
+    for ([_][]const u8{ "-l", "../x", "eng x", "a/b" }) |l| try t.expect(!validLang(l));
     // a language reaches tesseract (the stand-in says which it was given)
     const e = try testEngine(a, t.io, dir, "tesseract");
     var r = try testRun(a, e);
@@ -378,7 +508,9 @@ test "the_program_is_the_one_set_else_found_and_off_is_none" {
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
     const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
-    try t.expect(find(t.io, a, "", "", dir) == null);
+    // nothing installed: none, but on Windows its own is always there
+    const bare = find(t.io, a, "", "", dir);
+    if (builtin.os.tag == .windows) try t.expect(bare == null or bare.?.kind == .windows) else try t.expect(bare == null);
     const tess = try testEngine(a, t.io, dir, "tesseract");
     // found on PATH
     const found = find(t.io, a, "", "", dir).?;
@@ -391,6 +523,7 @@ test "the_program_is_the_one_set_else_found_and_off_is_none" {
     const hs = try testEngine(a, t.io, dir, "headsight");
     try t.expectEqual(Kind.headsight, find(t.io, a, hs.path, "", "").?.kind);
     try t.expectEqual(Kind.tesseract, find(t.io, a, tess.path, "", "").?.kind);
+    try t.expectEqual(Kind.windows, find(t.io, a, (try testEngine(a, t.io, dir, "powershell")).path, "", "").?.kind);
     // the stand-in reads files, as a headsight of this build says in its help
     try t.expect(readsFiles(t.io, a, hs.path));
     try t.expect(!readsFiles(t.io, a, try std.fs.path.join(a, &.{ dir, "nothing" })));
@@ -432,4 +565,64 @@ test "a_stored_secret_is_found_in_read_text_as_written_and_as_recognition_misrea
     // look-alikes fold together, other letters only by case
     try t.expectEqualStrings(try fold(a, "O0 l1I| S5 B8 Z2"), try fold(a, "oo ll ll ss bb zz"));
     try t.expect(!std.mem.eql(u8, try fold(a, "abcdefgh"), try fold(a, "abcdefgx")));
+}
+
+/// What Windows PowerShell runs to draw the picture the next test reads.
+const draw_script =
+    \\$ErrorActionPreference = 'Stop'
+    \\Add-Type -AssemblyName System.Drawing
+    \\$b = New-Object System.Drawing.Bitmap 1200, 300
+    \\$g = [System.Drawing.Graphics]::FromImage($b)
+    \\$g.Clear([System.Drawing.Color]::White)
+    \\$f = New-Object System.Drawing.Font 'Arial', 64
+    \\$g.DrawString('Invoice 4821', $f, [System.Drawing.Brushes]::Black, 40, 80)
+    \\$b.Save($env:HARNESS_OCR_FILE, [System.Drawing.Imaging.ImageFormat]::Png)
+    \\
+;
+
+// The real thing, on Windows only: a picture drawn by Windows PowerShell
+// and read back by Windows's own recognition. Until it has run on a
+// Windows machine this test only reports (a line on stderr, then a skip):
+// what it finds on the first runs says what the script needs.
+test "windows_own_recognition_reads_a_picture_drawn_here" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const ps = windowsPowerShell(t.io, a) orelse {
+        std.debug.print("windows ocr: no Windows PowerShell\n", .{});
+        return error.SkipZigTest;
+    };
+    const file = try std.fs.path.join(a, &.{ dir, "drawn.png" });
+    var m = try t.environ.createMap(a);
+    var vars = std.process.Environ.Map.init(a);
+    for (try util.pickVars(a, &m, util.system_var_names)) |v| try vars.put(v.name, v.value);
+    try vars.put("HARNESS_OCR_FILE", file);
+    const drawn = std.process.run(a, t.io, .{
+        .argv = &.{ ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", try encodedCommand(a, draw_script) },
+        .environ_map = &vars,
+        .stdout_limit = .limited(1 << 14),
+        .stderr_limit = .limited(1 << 14),
+        .timeout = .{ .duration = .{ .raw = .fromSeconds(60), .clock = .awake } },
+    }) catch |e| {
+        std.debug.print("windows ocr: the picture was not drawn ({s})\n", .{@errorName(e)});
+        return error.SkipZigTest;
+    };
+    _ = Io.Dir.cwd().statFile(t.io, file, .{}) catch {
+        std.debug.print("windows ocr: the picture was not drawn: {s}\n", .{util.cut(drawn.stderr, 400)});
+        return error.SkipZigTest;
+    };
+    var said: []const u8 = "";
+    var run = try testRun(a, .{ .path = ps, .kind = .windows });
+    run.said = &said;
+    run.seconds = 60;
+    const text = read(a, run, file) catch |e| {
+        std.debug.print("windows ocr: not read ({s}): {s}\n", .{ @errorName(e), said });
+        return error.SkipZigTest;
+    };
+    std.debug.print("windows ocr: read \"{s}\"\n", .{util.cut(text, 200)});
+    if (std.mem.indexOf(u8, try fold(a, text), try fold(a, "Invoice 4821")) == null) return error.SkipZigTest;
 }

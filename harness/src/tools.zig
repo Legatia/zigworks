@@ -1788,6 +1788,32 @@ test "system_vars_reach_a_shell_command" {
     try t.expect(std.mem.indexOf(u8, o.text, "from-the-system") != null);
 }
 
+test "read_file_reads_an_image_here_first_and_keeps_one_with_a_stored_secret_back" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const ocr = @import("ocr.zig");
+    const dir = try f.e.tmp.dir.realPathFileAlloc(t.io, ".", a);
+    f.env.docs.ocr = try ocr.testEngine(a, t.io, dir, "tesseract");
+    f.env.tmp_root = try std.fs.path.join(a, &.{ dir, "state" });
+    f.env.system_vars = (try ocr.testRun(a, f.env.docs.ocr.?)).system_vars;
+    const png = "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x03\x00\x00\x00\x02";
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/list.png", .data = png ++ " FAKE-OCR:milk\\nbread\\nFAKE-END" });
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/token.png", .data = png ++ " FAKE-OCR:bot token\\n123456:SECRET-bot-token-value\\nFAKE-END" });
+    // shown, its text ready for where it is not
+    const shown = try f.call(.read_file, "{\"path\":\"list.png\"}");
+    try t.expectEqual(1, shown.media.len);
+    try t.expect(std.mem.indexOf(u8, shown.media[0].fallback, "milk\nbread") != null);
+    try t.expectEqualStrings("document list.png", shown.outside);
+    // a stored secret in it: no image, the text masked
+    const held = try f.call(.read_file, "{\"path\":\"token.png\"}");
+    try t.expectEqual(0, held.media.len);
+    try t.expect(std.mem.indexOf(u8, held.text, "not shown as an image: its text holds a stored secret (masked below)") != null);
+    try t.expect(std.mem.indexOf(u8, held.text, "bot token\n[secret:telegram]") != null);
+    try t.expect(std.mem.indexOf(u8, held.text, "SECRET-bot-token-value") == null);
+}
+
 fn stopLater(flag: *std.atomic.Value(bool)) void {
     t.io.sleep(.fromMilliseconds(300), .awake) catch {};
     flag.store(true, .release);

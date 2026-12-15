@@ -34,7 +34,7 @@ pub fn main(init: std.process.Init) u8 {
     var dir: ?[]const u8 = null;
     var port: u16 = 0;
     // by the name it was copied to: tesseract, headsight, pdftoppm (see `ocr` below)
-    if (args.len >= 1) if (ocr(io, init.arena.allocator(), args)) |code| return code;
+    if (args.len >= 1) if (ocr(io, init.arena.allocator(), args, init.environ_map)) |code| return code;
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--ignore-config")) return ytdlp(io, init.arena.allocator(), args, init.environ_map);
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--config-ignore")) return gallerydl(io, init.arena.allocator(), args);
     // a sound player's stand-in: it makes no sound (see `player` below)
@@ -220,7 +220,13 @@ fn playerNote(io: std.Io, a: std.mem.Allocator, dir: []const u8, event: []const 
 /// `--accurate` the text after `FAKE-2ND:` where the file has one.
 /// `pdftoppm ... -f N ... FILE PREFIX` writes PREFIX.png, a picture whose
 /// text is "rendered page N".
-fn ocr(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8) ?u8 {
+/// `powershell ... -EncodedCommand SCRIPT` is Windows PowerShell running
+/// harness's script for Windows's own recognition (it must name
+/// Windows.Media.Ocr): the file is in HARNESS_OCR_FILE, the language in
+/// HARNESS_OCR_LANG, the text comes as lines; with no file it only exits.
+/// A file `no-ocr-language` beside it makes it exit 3, as the script does
+/// where Windows has no language to read with.
+fn ocr(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8, env: *const std.process.Environ.Map) ?u8 {
     const base = std.fs.path.basename(args[0]);
     const out = std.Io.File.stdout();
     if (std.ascii.startsWithIgnoreCase(base, "pdftoppm")) {
@@ -237,11 +243,26 @@ fn ocr(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8) ?u8 {
     }
     const tess = std.ascii.startsWithIgnoreCase(base, "tesseract");
     const hs = std.ascii.startsWithIgnoreCase(base, "headsight");
-    if (!tess and !hs) return null;
+    const ps = std.ascii.startsWithIgnoreCase(base, "powershell");
+    if (!tess and !hs and !ps) return null;
     var file: []const u8 = "";
     var lang: []const u8 = "none";
     var marker: []const u8 = "FAKE-OCR:";
-    if (tess) {
+    if (ps) {
+        if (args.len != 7 or !std.mem.eql(u8, args[5], "-EncodedCommand")) return 2;
+        const dec = std.base64.standard.Decoder;
+        const wide = a.alloc(u8, dec.calcSizeForSlice(args[6]) catch return 2) catch return 1;
+        dec.decode(wide, args[6]) catch return 2;
+        var script: std.ArrayList(u8) = .empty;
+        var i: usize = 0;
+        while (i + 1 < wide.len) : (i += 2) script.append(a, if (wide[i + 1] == 0) wide[i] else '?') catch return 1;
+        if (std.mem.indexOf(u8, script.items, "Windows.Media.Ocr") == null) return 2;
+        const beside = std.fs.path.join(a, &.{ std.fs.path.dirname(args[0]) orelse ".", "no-ocr-language" }) catch return 1;
+        if (std.Io.Dir.cwd().statFile(io, beside, .{})) |_| return 3 else |_| {}
+        file = env.get("HARNESS_OCR_FILE") orelse "";
+        if (file.len == 0) return 0;
+        lang = env.get("HARNESS_OCR_LANG") orelse "none";
+    } else if (tess) {
         if (args.len < 3 or !std.mem.eql(u8, args[2], "stdout")) return 2;
         file = args[1];
         if (args.len >= 5 and std.mem.eql(u8, args[3], "-l")) lang = args[4];
@@ -265,6 +286,10 @@ fn ocr(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8) ?u8 {
     }
     if (tess) {
         out.writeStreamingAll(io, std.mem.concat(a, u8, &.{ text, "\x0c" }) catch return 1) catch return 1;
+        return 0;
+    }
+    if (ps) {
+        out.writeStreamingAll(io, text) catch return 1;
         return 0;
     }
     var js: std.ArrayList(u8) = .empty;

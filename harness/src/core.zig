@@ -7084,6 +7084,12 @@ pub const Core = struct {
     /// The program that reads the text in pictures (at start and on
     /// /reload, with the browser).
     fn findOcr(c: *Core) void {
+        // the tests never look on the machine they run on: one that has
+        // tesseract, or Windows's own, would read their pictures for real
+        if (builtin.is_test and c.cfg.documents.ocr.len == 0) {
+            c.ocr_engine = null;
+            return;
+        }
         c.ocr_engine = ocr.find(c.io, c.settings_arena.allocator(), c.cfg.documents.ocr, c.exe_dir, c.path_var);
     }
 

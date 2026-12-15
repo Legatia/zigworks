@@ -138,8 +138,8 @@
   like any browser profile. Anyone who can read the data folder can use
   those sessions.
 - **Documents.** An image is read on this computer before it is shown
-  only where a program for that is installed (tesseract, or headsight on
-  macOS; `harness doctor`, "Text in pictures"). Without one an image is
+  only where a program for that is there (tesseract, headsight on macOS,
+  or Windows's own; `harness doctor`, "Text in pictures"). Without one an image is
   sent as it is, and a photo of a stored secret can't be held back. With
   one, the read text holds misreadings: a secret in handwriting, in an
   unusual font, small or at a slant is not found, and a value under 8

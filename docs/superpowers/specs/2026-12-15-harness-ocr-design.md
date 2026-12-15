@@ -56,6 +56,23 @@ stand-in texts say so.
   so tesseract's own default, English).** headsight takes no language:
   Apple's recognition finds it.
 
+- **Call (added the same day, after the owner asked about Windows):
+  Windows's own recognition (Windows.Media.Ocr) is the third program, run
+  through Windows PowerShell 5.1 with a script harness holds.** Every
+  Windows 10 and 11 has both, so a tester on Windows needs to install
+  nothing. PowerShell 7 can't reach it, so `powershell.exe` is taken from
+  the system folder, never from `PATH`. The file's path and the language
+  go in variables (`HARNESS_OCR_FILE`, `HARNESS_OCR_LANG`), never in the
+  command line, and the script goes as `-EncodedCommand`. tesseract on
+  `PATH` comes first: an owner who installed it meant it. Exit code 3
+  means Windows has no language to read with, which `doctor` says (it
+  asks; the start of harness does not, a PowerShell start is too slow for
+  that). Cost if wrong: it was written on a Mac from Microsoft's reference
+  and from how others call it; a mistake in the script means every
+  picture goes as before there was a program, and `doctor` says the
+  script did not run. Each picture costs a PowerShell start (not
+  measured).
+
 ## 2. Images
 
 - **Call: an image is read only when there is something to gain**: a stored

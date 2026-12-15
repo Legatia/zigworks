@@ -59,9 +59,16 @@ Nothing is sent anywhere for it.
 | --- | --- | --- |
 | headsight (Apple's text recognition) | macOS | beside harness or on `PATH`, when it reads files (`headsight help text` names `--file`) |
 | tesseract | macOS, Linux, Windows | on `PATH` |
+| Windows's own text recognition | Windows 10 and 11 | always there, run through Windows PowerShell 5.1; used when no tesseract is installed |
+
+Windows's own needs a language to read with: Windows installs text
+recognition for some languages with the language itself, and for others it
+is one of the language's features to add in Windows's settings. `harness
+doctor` says when there is none. `[documents] ocr_lang = pl` picks one;
+by default it reads in your Windows languages.
 
 `[documents] ocr = PATH` names the program (run as tesseract is, unless its
-file name starts with `headsight`); `ocr = off` turns it off. `harness
+file name starts with `headsight` or `powershell`); `ocr = off` turns it off. `harness
 doctor` says which one is used, under "Text in pictures". The program gets
 the file's path, `PATH` and `LANG`, 30 seconds a picture, and is not
 sandboxed.
@@ -100,6 +107,9 @@ of it read two ways each: eight readings showed its 28-character key, none
 of them as written, and all eight were found folded. The two readings of
 the picture shrunk to 620 pixels did not show the key at all. tesseract
 was run against a stand-in only: its command line is as its manual has it.
+Windows's own recognition was written on a Mac from Microsoft's reference
+and the way others call it from PowerShell, and has not read a picture on
+a Windows machine yet.
 
 ### Files that come in
 

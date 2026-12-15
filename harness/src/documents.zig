@@ -316,7 +316,7 @@ pub fn plainText(a: Allocator, env: ReadEnv, data: []const u8, why: *[]const u8)
     return sc.text;
 }
 
-pub const no_program = "no program that reads pictures is on this computer (tesseract, or headsight on macOS; harness doctor says more)";
+pub const no_program = "no program that reads pictures is on this computer (tesseract, headsight on macOS, or Windows's own; harness doctor says more)";
 
 /// Names for the pictures written for the program that reads them.
 var picture_seq: std.atomic.Value(u32) = .init(0);
@@ -1100,7 +1100,7 @@ test "an_image_is_read_on_this_computer_first_and_its_text_stands_in_for_it" {
     var tmp = tt.tmpDir(.{});
     defer tmp.cleanup();
     const photo = png_1x1 ++ "FAKE-OCR:Invoice 12\\nTotal: 40.00 zl\\nFAKE-END";
-    for ([_][]const u8{ "tesseract", "headsight" }) |program| {
+    for ([_][]const u8{ "tesseract", "headsight", "powershell" }) |program| {
         const env = try ocrEnv(a, &tmp, program);
         // the image goes as before; where it is not sent, its text does
         const r = try read(a, env, "photo.png", photo);

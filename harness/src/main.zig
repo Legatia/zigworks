@@ -161,7 +161,8 @@ const usage =
     \\                             check a case record's signature and its receipts
     \\  ocr FILE [--lang LANG]     the text of an image or a PDF as this computer reads it
     \\                             (a scanned PDF by its pages' pictures): no model,
-    \\                             nothing sent; needs tesseract, or headsight on macOS
+    \\                             nothing sent; by tesseract, headsight on macOS, or
+    \\                             Windows's own text recognition
     \\  health                     exit 0 if `harness run` is running and recent
     \\  doctor                     a line per piece (harness run, the bot, the model, the
     \\                             home, the car, triggers, voice, quiet hours, what your

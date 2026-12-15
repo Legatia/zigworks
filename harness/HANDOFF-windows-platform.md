@@ -19,8 +19,11 @@ Spec: `docs/superpowers/specs/2026-12-15-harness-ocr-design.md`. For the owner's
 
 **Checked on the Mac:** the full suite (2,345 passed, 36 skipped, smoke all ok), headsight's suite, and Apple's recognition for real on a made-up letter (the spec's "Tests"). Compiled for Windows and Linux, tests for Windows compiled; not run there.
 
+**Windows's own recognition (added the same day).** On Windows with no tesseract on `PATH`, harness uses Windows.Media.Ocr through Windows PowerShell 5.1 (`ocr.zig`: `windows_script`, `windowsPowerShell`, `windowsGap`; `powershell.exe` from the system folder, the file's path in `HARNESS_OCR_FILE`, the script as `-EncodedCommand`). It was written on a Mac from Microsoft's reference and has not read a picture on a Windows machine. Its test, `windows_own_recognition_reads_a_picture_drawn_here`, draws "Invoice 4821" with System.Drawing and reads it back; for now it only reports on stderr (`windows ocr: ...`) and skips, so that a wrong script does not turn `main` red. Core's tests never look for a program on the machine (`findOcr` under test), so no other test starts PowerShell.
+
 **Yours, when you have the time:**
 
+0. **First:** on your Windows 11 machine, `zig build unit -Dtest-filter=windows_own_recognition` and what its `windows ocr:` line says; then `harness ocr` on a PNG and a phone JPEG with no tesseract installed, `harness doctor`'s line, and how long one picture takes. If the script is wrong, it is yours to correct (you can run it); when it reads, make the test fail where it skips now. Where Windows has no language for text recognition the script exits 3 and doctor says so: the wording of where to add one in Windows's settings is from memory and may be wrong.
 1. tesseract itself has not been run: it is not installed on the Mac. On Windows and under WSL, with tesseract installed: `harness ocr` on a PNG, a JPEG and a scanned PDF, and `harness doctor`'s line. Its command line here is `tesseract FILE stdout [-l LANG]` with `PATH` and `LANG=C.UTF-8` (and Windows's system variables) as its whole environment. If tesseract on Windows needs `TESSDATA_PREFIX` to find its data, it does not get it yet: say so and it is added.
 2. The four smoke checks on Windows: the stand-in is found through `[documents] ocr = D:/.../tesseract.exe` (`pwd -W`), and the file is given on the command line.
 
