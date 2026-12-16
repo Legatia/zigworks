@@ -91,6 +91,34 @@ under `harness-vVERSION`.
   `harness doctor` say which language Windows has no text recognition
   for, or tesseract no data for, with the ones tesseract has.
 
+### Phone calls
+
+- **Try calls, for showing harness to someone else** (`[phone] try_calls
+  = on`, off as it comes). A page at the calls' address with `/try` added
+  asks for a phone number and a code; with the code, harness rings that
+  number once, says an AI is calling for a demonstration, reads a
+  practice alert and takes "I'm on it" as a real alert's call does. After
+  that the person talks to the agent as a guest: a guarded action still
+  becomes your question in the chat. Limits: the code (ten wrong ones
+  stop it for an hour), the countries in `try_prefixes`, `try_per_day`
+  calls a day and two to one number. For a made-up home only, never your
+  own data folder; [docs/phone.md](docs/phone.md) shows one built on
+  homemcp's stand-in flat. Experimental: stand-ins only, no real call.
+- **Your phone can ring for an urgent alert nobody answered.** A step of
+  `escalate` may be `call`: `escalate = 3m call, 10m anna` rings your own
+  number through Twilio after 3 minutes, says an AI is calling, reads the
+  alert out and takes a plain yes or no (or a key) as your answer, logged
+  as yours. Off until `[phone]` is set, and it calls no number but the one
+  you name there. Experimental: tested against stand-ins only, no real
+  call yet. [docs/phone.md](docs/phone.md).
+- **Calls to your Twilio number can be answered** (`[phone] dial_in =
+  on`). Anyone can leave a message: it reaches your chat as the phone
+  heard it, and no model reads it. A caller who keys your PIN talks to
+  the agent as a voice in the house does; anything guarded still becomes
+  a question in your chat, and a yes said on the call approves nothing.
+  Wrong PINs end the call, and five in a row stop the PIN for an hour.
+  Experimental: stand-ins only.
+
 ## 0.5.0 (2026-12-14)
 
 A large release: 0.4.1 was the desk app and Telegram with one gate and

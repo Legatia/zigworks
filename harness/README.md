@@ -137,6 +137,7 @@ service. "Experimental" means it has not: it may fail on first contact.
 | The agent's promises, putting things in order (`/order`), what it has earned (`/record`), how it writes to you, acting without being asked, and talking back (opt-in) | Stand-in model only: no real model has recorded a promise, done a review, marked what it did not check, acted unasked under these instructions or made an objection yet. Experimental |
 | Telegram | Stand-in only: it has not met a real bot. Experimental |
 | WhatsApp | Stand-in only: it has not met Meta's API. Experimental |
+| Your phone rung for an urgent alert, calls to your number answered, and try calls for showing it (Twilio) | Stand-ins only: it has not placed or taken a real call or met Twilio's ConversationRelay. Experimental |
 | iMessage (macOS) | Stand-ins only: a made-up Messages database and osascript; it has not met the real Messages app. Experimental |
 | Your editor (`harness acp`) | Stand-in only: it has not met Zed or another editor. Experimental |
 | Workers (other coding agents) | Five real agents were started and answered; none was signed in, so no job has run. Experimental |
@@ -236,6 +237,8 @@ Each file names the sections it holds.
   Checking a pack; The head file; What isn't shipped yet.
 - [Desk apps](docs/desk-app.md): Desk app (macOS); Desk app (Windows);
   Desk app (Linux).
+- [Your phone](docs/phone.md): a call to your own number when an urgent
+  alert has had no answer; What a call is; What it needs; Settings.
 - [Voice](docs/voice.md): Voice notes; Home Assistant's voice; Saying
   things on the house's speakers; A voice on this computer.
 - [Household](docs/household.md): Household.
