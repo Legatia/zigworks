@@ -343,7 +343,7 @@ pub const signin_help =
 /// The mail file: the butler's own mailbox, and the owner's when on.
 pub fn mailFile(a: Allocator, date: []const u8, utc_offset: []const u8, own: ?Box, mine: ?Box) ![]const u8 {
     var o: std.ArrayList(u8) = .empty;
-    try o.print(a, "; Written by harness /setup mail ({s}). mailmcp reads it; its passwords are\n; harness's stored secrets mail-butler and mail-mine, never in this file.\nutc_offset = {s}\n", .{ date, utc_offset });
+    try o.print(a, "; Written by harness /setup mail ({s}). mailmcp reads it; its passwords are\n; harness's stored secrets mail-butler and mail-mine, never in this file.\nutc_offset = {s}\n; a line per draft and send (who to, how it went; never the text): mailmcp\n; counts its sends of a day from it, so a restart does not reset the limit\nlog = mail-sends.jsonl\n", .{ date, utc_offset });
     if (own) |b| try o.print(a, "\n; the butler's own mailbox: it reads, drafts and sends from this address\n[butler]\naddress = {s}\nfrom_name = Butler\nimap = {s}\nsmtp = {s}\nlogin = {s}\nsecret = MAIL_BUTLER\n{s}role = own\n", .{ b.address, b.imap, b.smtp, b.address, if (b.xoauth2) "auth = xoauth2\n" else "" });
     if (mine) |m| try o.print(a, "\n; yours: read without marking anything, and drafts; never sent from\n[mine]\naddress = {s}\nimap = {s}\nlogin = {s}\nsecret = MAIL_MINE\n{s}role = mine\nfolders = INBOX\n", .{ m.address, m.imap, m.address, if (m.xoauth2) "auth = xoauth2\n" else "" });
     return o.items;
@@ -611,6 +611,8 @@ test "setup_files_for_mail" {
     const a = arena.allocator();
     const f = try mailFile(a, "2026-11-23", "+01:00", .{ .address = "butler@fastmail.com", .imap = "imap.fastmail.com:993", .smtp = "smtp.fastmail.com:465" }, .{ .address = "me@gmail.com", .imap = "imap.gmail.com:993" });
     try t.expectEqualStrings("butler@fastmail.com", fileValue(f, "butler", "address"));
+    // the log mailmcp counts a day's sends from, beside the file
+    try t.expect(std.mem.indexOf(u8, f, "\nlog = mail-sends.jsonl\n\n; the butler's own mailbox") != null);
     try t.expectEqualStrings("mine", fileValue(f, "mine", "role"));
     try t.expectEqualStrings("", fileValue(f, "mine", "smtp"));
     // the same read with \r\n line ends

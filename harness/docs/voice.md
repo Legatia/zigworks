@@ -132,7 +132,7 @@ sections:
 | Alone | web search; homemcp's `home_state` and `home_set` (reading the home, and lights, plugs, heating and blinds within the home file's limits) |
 | Asked of you, every time | money tools, homemcp's `home_guarded` among them (locks, alarms, valves, the garage), and every other MCP tool |
 | Alone, one a minute | `announce`: a line on the house's speakers, at most one a minute from each room, never in quiet hours and never what is not said aloud (below) |
-| Not at all | reading web pages (`fetch`, `browse`); waiting on a device (`home_wait`: an answer is spoken within seconds, and homemcp serves one call at a time) |
+| Not at all | reading web pages (`fetch`, `browse`); waiting on a device (`home_wait`: an answer is spoken within seconds) |
 | Never, whatever the rules | commands, files, memory, `history`, `web` with your logins, `skill`, `delegate`, `ask_owner`, setting up triggers, workflows or definitions, posting anywhere |
 
 A `[member]` line never reaches speech, nor a `[room]` line a member;

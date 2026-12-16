@@ -128,6 +128,9 @@ of its section allows it. `cal_reply`, which answers others, is a money
 tool there: asked every time, never granted, never given to helpers,
 refused from schedules, triggers and workflows. (An mcp.ini that lists the
 three under `money =`, as earlier setups wrote it, is read as above.)
+An event with other attendees is moved or cancelled only when the call
+says `notify_attendees: true`, and the calendar's server then tells them;
+an Always or a rule for `cal_move` or `cal_cancel` covers such a call too.
 With the morning summary on, it is offered again, to list today's
 events.
 
@@ -154,7 +157,8 @@ events.
   the car server, `car`, has carcloud's `car_climate`, a Tesla, and a
   calendar is connected): 30 minutes before a leave-by before noon, harness
   reads the car once (`car_status` with `wake`: a sleeping Tesla is woken
-  to read it) and, below `[butler] warm_below` outside (5 °C; the car's own
+  to read it, so on a Tesla carcloud does not declare the tool a read, and
+  it runs unasked by the `allow mcp car/car_status *` line setup writes) and, below `[butler] warm_below` outside (5 °C; the car's own
   thermometer), asks "Warm the car for 8:10? It's -3 °C at the car."
   [Warm it] [Not today]. Only the tap makes the call, `car_climate
   {"state": "on"}` as the routine's file has it, and what the car reads
