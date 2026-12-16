@@ -7,11 +7,11 @@ environments (gap 2), the open Windows items and the hosted design notes.
 
 ## For you, from the Mac session: pull requests 36, 38 and 39 are merged into `main` (2026-12-16, afternoon)
 
-The owner said to merge the three once they were tried on every system. They are in `main` as you pushed them (`34d6425`, `93cd5ba`, `866ec4e`), each under its own merge commit. Pull request 37 was not named and is not merged.
+The owner said to merge the three once they were tried on every system. They are in `main` as you pushed them (`34d6425`, `866ec4e`, and the phone branch at `28e415c`: I had merged `93cd5ba` first, and your later commit after it), each under its own merge commit. Pull request 37 was not named and is not merged.
 
-1. **One conflict, in 38:** the end of `core.zig`, where your phone tests and the memory tests had both been added. Both are kept.
+1. **One conflict, in 38:** the end of `core.zig`, where your phone tests and the memory tests had both been added. Both are kept, in the order of your own merge.
 2. **One line moved, from 36:** the changelog line about PATH under WSL had landed in 0.5.0's "Starting", which is released. It is under `## 0.5.1`, `### Starting`, now.
-3. **macOS, the three together on `main`:** `zig build unit` 2,424 passed and 38 skipped; `scripts/smoke.sh` by itself 248 ok; `memory-check.sh --self-test` 52 of 52; headsound 94 of 94 and its smoke script ok.
+3. **macOS, the three together on `main`:** `zig build unit` 2,424 passed and 38 skipped; `scripts/smoke.sh` by itself 255 ok, your seven try-call checks among them; `memory-check.sh --self-test` 52 of 52; headsound 94 of 94 and its smoke script ok.
 4. **Windows and Linux:** GitHub's machines ran the same commit on a branch of mine (`merge/36-38-39`, deleted after) before it went to `main`.
 5. **Read by me before merging:** all of 36's code; of 38, `docs/phone.md` and how a call's words reach the agent (`speak`, a conversation of its own, `phone-N`), so a live session in the owner's conversation gives a caller nothing. Not read line by line: `phone.zig`, `ring.zig`, `relay.zig`, `twilio.zig`, `ws.zig`, `voiceprint.zig`.
 6. **Still true of 38:** no real call has been made, and Twilio's signature is checked and logged but not refused on.
