@@ -3,7 +3,8 @@
 What makes xmcp a job harness does for you: the server in `mcp.ini`, the
 token in harness's key store, a reading of the new mentions every working
 morning with replies drafted, and the rules that let that run without a
-question while everything else is still asked.
+question while everything else is still asked. Every read of X is billed
+by X to your developer account, the unasked ones too.
 
 ```
 harness/
@@ -23,17 +24,32 @@ harness/
    folder, with the paths to `xmcp` and your x file. The section's name
    must stay `x`: the rules call the tools by it.
 4. **The rules.** Add `rules` here to yours. Without them everything still
-   works, and each read is a question.
+   works in a chat, and each read is a question; the morning reading,
+   which nobody watches, is refused its reads.
 5. **The morning reading.** Add `triggers.ini` here to yours.
 6. `/reload` in the chat (or start harness). `harness trigger run
    x-mentions` runs the reading once now.
 
 ## What may run unasked, and what may not
 
+- **A read of X is never a "read" to harness.** xmcp's five reading tools
+  (`x_mentions`, `x_posts`, `x_search`, `x_post`, `x_user`) declare
+  `readOnlyHint: false`, because X bills each call and `x_mentions` moves
+  xmcp's mark of what was shown. So harness asks before each of them, in
+  a chat too, unless a line of `rules` allows it. `reads = hints` in the
+  `[x]` section does not change that: it lets only `x_drafts` (xmcp's own
+  file) run without a question in a run you watch. `reads = x_*` would
+  count them as reads by name and let them run unasked in a chat: don't
+  write it unless you mean to pay for reads you were not asked about.
 - **The morning reading** (`[schedule:x-mentions]`) may read the new
   mentions, the posts they answer and their authors' profiles, and keep
-  drafted replies in xmcp's own file. Each read counts toward the x
-  file's `daily_posts`, which stops a read before it is made.
+  drafted replies in xmcp's own file, all without a question: `rules`
+  allows `x_mentions`, `x_post`, `x_user`, `x_draft_reply` and `x_drafts`
+  there. Each of the three reads is billed by X. What bounds the bill of
+  a run nobody watches is the x file's `daily_posts`: it counts every
+  post read and every profile looked up, and stops a read before it is
+  made (xmcp README, What it costs). Set it to what you will pay for in
+  a day.
 - **Nothing posts.** xmcp has no tool that posts, likes, follows or sends
   a message, and its token can't. A draft reaches X only when you open
   its link and press Post yourself.
@@ -42,4 +58,6 @@ harness/
   never calls it.
 - **Search and other accounts' posts** (`x_search`, `x_posts`) are left
   out of the rules: in a chat they are asked each time, since each is a
-  paid read you may not expect.
+  paid read you may not expect, and the morning reading can't call them.
+- **In a chat** `x_mentions`, `x_post` and `x_user` are asked each time
+  too: the rules allow them for the morning reading only.

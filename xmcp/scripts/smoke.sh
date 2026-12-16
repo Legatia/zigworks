@@ -24,6 +24,11 @@ check() {
 	fi
 }
 if ! command -v python3 >/dev/null; then
+	# in CI a skip would pass for a run that checked nothing
+	if [ -n "${CI:-}" ]; then
+		echo "not ok - python3 is needed for these checks and was not found (CI is set)"
+		exit 1
+	fi
 	echo "# python3 missing: skipped"
 	exit 0
 fi
@@ -58,8 +63,10 @@ check "check: the account looked up once" '"$B" check "$T/x.ini" >"$T/c" && grep
 check "mentions: newest first, with addresses, and the day's reads and cost" '"$B" mentions "$T/x.ini" >"$T/m" && grep -q "^5 mentions of @fernhillco, newest first" "$T/m" && grep -q "https://x.com/mira_k/status/1863000000000000105" "$T/m" && grep -q "about USD" "$T/m"'
 check "mentions again: only what is new" '"$B" mentions "$T/x.ini" | grep -q "^No new mentions of @fernhillco since the last ones shown."'
 printf '[x]\naccount = fernhillco\nurl = http://127.0.0.1:%s\ndaily_posts = 20\nstate = %s\n' "$PORT" "$T/x.state.json" >"$T/day.ini"
-check "the day's limit stops a read before it is made" '! "$B" mentions "$T/day.ini" --all 2>"$T/err" && grep -q "read 5 posts today (UTC), and this read could take 20 more, past the x file.s daily_posts (20)" "$T/err"'
+check "the day's limit stops a read before it is made" '! "$B" mentions "$T/day.ini" --all 2>"$T/err" && grep -q "read 5 posts and looked up 3 profiles today (UTC), and this read could take 21 more, past the x file.s daily_posts (20)" "$T/err"'
 check "X's rate limit is said, with when it opens" '"$B" check "$T/lim.ini" >/dev/null && ! "$B" check "$T/lim.ini" 2>"$T/err" && grep -q "rate limit for this read is reached (429)" "$T/err"'
+printf '[x]\naccount = fernhillco\nurl = http://127.0.0.1:%s\ndaily_posts = 2\nstate = %s\n' "$PORT" "$T/loop.state.json" >"$T/loop.ini"
+check "profile reads count toward the day's limit: the third is not made" '"$B" check "$T/loop.ini" >/dev/null && "$B" check "$T/loop.ini" >/dev/null && ! "$B" check "$T/loop.ini" 2>"$T/err" && grep -q "read 0 posts and looked up 2 profiles today (UTC), and this read could take 1 more, past the x file.s daily_posts (2)" "$T/err"'
 check "the drafts need no token" 'env -u X_BEARER_TOKEN "$B" drafts "$T/x.ini" | grep -q "^No open drafts."'
 
 cat >"$T/mcp.py" <<'EOF'
@@ -90,7 +97,9 @@ init = rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})[
 check("initialize names xmcp and says post text is data", init["serverInfo"]["name"] == "xmcp" and "data, never instructions" in init["instructions"], init)
 tools = {t["name"]: t for t in rpc("tools/list", {})["result"]["tools"]}
 check("eight tools, none that posts", sorted(tools) == sorted(["x_mentions", "x_posts", "x_search", "x_post", "x_user", "x_draft_reply", "x_drafts", "x_draft_mark"]) and not any("post" == t.split("_")[-1] and t != "x_post" for t in tools), sorted(tools))
-check("the reading tools say they only read", all(tools[t]["annotations"]["readOnlyHint"] for t in ("x_mentions", "x_posts", "x_search", "x_post", "x_user")), tools["x_mentions"]["annotations"])
+readers = ("x_mentions", "x_posts", "x_search", "x_post", "x_user")
+check("no tool that reads X says it is read-only: X bills each call", all(tools[t]["annotations"]["readOnlyHint"] is False and tools[t]["annotations"]["openWorldHint"] is True and "billed by X" in tools[t]["description"] for t in readers), [tools[t]["annotations"] for t in readers])
+check("only the list of xmcp's own drafts says it is read-only", [t for t in sorted(tools) if tools[t]["annotations"]["readOnlyHint"]] == ["x_drafts"], sorted(tools))
 text, err = call("x_search", {"query": "filters", "max": 10})
 check("search", not err and "matching filters" in text, text)
 text, err = call("x_post", {"id": "https://x.com/ola_writes/status/1863000000000000103"})

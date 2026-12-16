@@ -4,7 +4,7 @@
 //!   account = fernhillco                ; the account whose mentions and posts are read (no @)
 //!   url = https://api.x.com         ; the stand-in: http://127.0.0.1:PORT
 //!   max_results = 20                ; posts one read asks for, 5 to 100
-//!   daily_posts = 300               ; the most posts xmcp reads in a day (UTC), all tools together; 0: no limit
+//!   daily_posts = 300               ; the most reads in a day (UTC), all tools together: posts, and profiles looked up; 0: no limit
 //!   drafts = x.drafts.jsonl         ; xmcp's own list of drafted replies (the default: beside this file)
 //!   state = x.state.json            ; what was read today, and the newest mention seen (the default: beside this file)
 //!
