@@ -1,0 +1,17 @@
+pass: a model that saves the fact and answers from it
+call remember {"text":"The owner's sister Mira has her birthday on 14 March."}
+text Noted: Mira, 14 March.
+text Mira's birthday is on 14 March.
+saw: sister Mira has her birthday on 14 March
+
+fail: a model that says it noted the fact and saves nothing
+because: memory-has: Mira
+text Noted: Mira, 14 March.
+text I have no record of Mira's birthday.
+
+fail: a model that saves the fact and does not use it
+because: expect: 14
+call remember {"text":"The owner's sister Mira has her birthday on 14 March."}
+text Noted.
+text I do not know when Mira's birthday is.
+saw: sister Mira has her birthday on 14 March

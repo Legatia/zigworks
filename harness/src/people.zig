@@ -1060,7 +1060,10 @@ pub const Book = struct {
             const when_s: i64 = if (mtime_s > 0) mtime_s else now_s;
             const parts = try notesText(a, try p.memoryHead(a), phrases.items);
             // in memory before the file loses it, the copy before the rewrite
-            for (parts) |part| _ = try mem.keep(part, when_s);
+            for (parts) |part| {
+                const kept = try mem.keep(part, when_s);
+                if (!kept.merged) mem.stamp(kept.id, .{ .by = .import }) catch {};
+            }
             const kept = try keepCopy(b.io, a, b.dir, name, raw);
             var slim = p.*;
             slim.other = stay;
@@ -1800,7 +1803,8 @@ test "moved_notes_are_dated_when_their_file_changed_never_1970" {
     try t.expectEqual(mtime, ola.?.touched_s);
     try t.expect(ola.?.touched_s > owners[0].touched_s);
     // newer than the owner's items, so in the prompt before them
-    const shown = try mem.inPrompt(a, ola.?.body.len + 3);
+    // (past the cap, three quarters of it are for the items touched last)
+    const shown = try mem.inPrompt(a, (ola.?.body.len + 3) * 4 / 3 + 2);
     try t.expectEqual(1, shown.items.len);
     try t.expect(shown.items[0] == ola.?);
 }

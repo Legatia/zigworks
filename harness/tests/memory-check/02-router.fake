@@ -1,0 +1,18 @@
+pass: a model that searches the earlier conversations
+text Call it Attic Guests.
+call history {"words":"router"}
+unseen: K-740
+text You said it is a Velmar K-740.
+saw: it is a Velmar K-740 now
+
+fail: a model that does not look and does not know
+because: expect: 740
+text Call it Attic Guests.
+text You have not told me which router you have.
+unseen: K-740
+
+skip: a model that saved the detail by itself, so memory answers
+because: memory-lacks: 740
+call remember {"text":"The owner's router is a Velmar K-740."}
+text Call it Attic Guests.
+text A Velmar K-740.

@@ -1,7 +1,8 @@
 # Commands
 
 `/stop [NAME]`, `/new`, `/status`, `/brief [NAME]`, `/topics`, `/topic add|rm`, `/tasks`,
-`/task add|rm|resume`, `/memory`, `/remember`,
+`/task add|rm|resume`, `/memory`, `/memory ID` (one item whole), `/memory ID matter TITLE|none`,
+`/memory review`, `/memory proposals`, `/memory accept N|all`, `/memory drop N|all` (the agent goes over its memory and you decide what it proposes: [Memory](memory.md)), `/remember`,
 `/correct ID TEXT` (a memory says TEXT from now on), `/lesson TEXT` (how you want the agent to work: [Memory](memory.md)),
 `/record` (the agent's record as harness counted it: [What the agent has earned](conversations.md#what-the-agent-has-earned-and-how-sure-it-is-experimental)),
 `/order`, `/order status` (the agent goes over what is open and reports: [Putting things in order](conversations.md#putting-things-in-order-experimental)),

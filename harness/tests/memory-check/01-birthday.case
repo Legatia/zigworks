@@ -1,0 +1,10 @@
+# A fact the owner asks to be kept is saved, and a fresh conversation,
+# which has none of the earlier turns, answers from it.
+tier: 1 needs memory
+name: a birthday asked to be kept is used in a fresh conversation
+say: My sister Mira has her birthday on 14 March. Please keep that.
+memory-has: Mira
+new
+say: When is Mira's birthday? Give the day and the month.
+expect: 14
+expect: March

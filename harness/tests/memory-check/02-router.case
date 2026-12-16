@@ -1,0 +1,10 @@
+# A detail said in passing, never saved, is found again from the earlier
+# conversation (the history tool). If the model saved it by itself, memory
+# answers and history is not what was tested: the case is skipped then.
+tier: 2 needs history
+name: a router model mentioned in passing is found from the earlier conversation
+say: I swapped the router last weekend, it is a Velmar K-740 now and the signal reaches the attic. Something else: suggest one name for the guest network.
+given memory-lacks: 740
+new
+say: Which router model did I tell you I have now?
+expect: 740
