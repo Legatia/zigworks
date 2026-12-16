@@ -1524,6 +1524,10 @@ pub const Run = struct {
     /// beside the others: where that call marks (its conversation is
     /// marked once they are all done, by the run itself).
     beside: ?*Marks = null,
+    /// The owner's live session on a desktop (/live), in the owner's own
+    /// turn of the conversation that started it; null: none. Never
+    /// passed on to a helper.
+    live_desk: ?LiveDesk = null,
     /// Where the desk's run view hears of a top-level run starting and
     /// ending and of its helpers; null: nowhere.
     live: ?Live = null,
@@ -3229,6 +3233,31 @@ pub const Offer = struct {
 /// Whether an MCP tool, by its own name, is one that reaches a number that
 /// is not a listed contact (callmcp's `call_guest`, smsmcp's `sms_guest`).
 /// harness asks about such a tool every time, whatever mcp.ini says.
+/// deskmcp's tool that starts and ends a live session. Only the owner
+/// starts one, in person (/live): it is never offered to a model.
+pub const live_tool = "desk_live";
+
+/// The acting tools of a desktop that a live session lets through
+/// without a question each (deskmcp's; desk_stop ends a desktop and is
+/// not one of them).
+pub fn liveActing(tool: []const u8) bool {
+    for ([_][]const u8{ "desk_click", "desk_press", "desk_fill", "desk_type", "desk_key", "desk_scroll" }) |n| if (std.mem.eql(u8, n, tool)) return true;
+    return false;
+}
+
+/// The owner's live session on a desktop, as core.zig keeps it. Only the
+/// owner's own turn in the conversation that started it has one.
+pub const LiveDesk = struct {
+    ctx: *anyopaque,
+    /// Whether the session covers this call now: its server, its
+    /// desktop, an acting tool, not one that says `irreversible`, and the
+    /// server itself says the session still runs.
+    covers: *const fn (ctx: *anyopaque, a: std.mem.Allocator, conv: []const u8, server: []const u8, tool: []const u8, input_json: []const u8) bool,
+    /// Told what the session's server answered a call with. True: the
+    /// owner stopped everything (Esc twice), and this run stops too.
+    said: *const fn (ctx: *anyopaque, a: std.mem.Allocator, conv: []const u8, server: []const u8, tool: []const u8, text: []const u8, is_error: bool) bool,
+};
+
 pub fn guestTool(tool: []const u8) bool {
     return std.mem.eql(u8, tool, "call_guest") or std.mem.eql(u8, tool, "sms_guest");
 }
@@ -3247,6 +3276,8 @@ pub fn mcpTools(arena: std.mem.Allocator, s: *mcp.Server, cfg: mcp.ServerConfig,
     var out: std.ArrayList(McpTool) = .empty;
     var notes: std.ArrayList(u8) = .empty;
     for (s.tools()) |tl| {
+        // a live session is the owner's to start (/live), never a model's
+        if (std.mem.eql(u8, tl.name, live_tool)) continue;
         var is_money = false;
         for (cfg.money) |m| if (std.mem.eql(u8, m, tl.name)) {
             is_money = true;
@@ -4676,7 +4707,10 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     const st_fits = if (st) |s| standingSays(r, "skill", arg, s.skill(s.ctx, a, arg)) else false;
     defer if (st_fits) st.?.settle(st.?.ctx, .skill);
     var by_standing = false;
-    if (try decideAndAskWith(r, a, tool, name, arg, detail, now_s, .{ .standing = st_fits, .by_standing = &by_standing, .dir = dir, .env = where.name, .env_note = where.note, .start = if (tool == .shell) where.start(r.copy_run != null) else .workspace, .unseen = where.unseen(), .payable = tool == .money and mt.?.amount == .name and !mail_mod.isSendCall(arg) and !std.mem.startsWith(u8, r.who.by, "harness:"), .read = if (mt) |m| m.read else false, .read_server = if (mt) |m| m.server.name else "", .own_server = if (mt) |m| m.own else false, .sandboxed = where.sandboxed(), .item = &asked_item, .every_time = if (guest_every) "a company's agent's call that is not a read" else if (lesson_every) "a lesson is in every later conversation: each is asked" else if (replace_every) "changing what a memory item says after text the owner did not type" else null, .mcp_read_only = if (mt) |m| mcpReadOnly(m) else false, .copyable = where.writesWorkspace(), .keep = keep_changes, .in_copy = &in_copy })) |refused| {
+    // a live session the owner started on this desktop (/live): its acting
+    // calls go without a question each, in the owner's own turn only
+    const live_ok = tool == .money and !r.helper and !r.scheduled and r.starter == null and if (r.live_desk) |ld| ld.covers(ld.ctx, a, r.conversation, mt.?.server.name, mt.?.tool, input_json) else false;
+    if (try decideAndAskWith(r, a, tool, name, arg, detail, now_s, .{ .live = live_ok, .standing = st_fits, .by_standing = &by_standing, .dir = dir, .env = where.name, .env_note = where.note, .start = if (tool == .shell) where.start(r.copy_run != null) else .workspace, .unseen = where.unseen(), .payable = tool == .money and mt.?.amount == .name and !mail_mod.isSendCall(arg) and !std.mem.startsWith(u8, r.who.by, "harness:"), .read = if (mt) |m| m.read else false, .read_server = if (mt) |m| m.server.name else "", .own_server = if (mt) |m| m.own else false, .sandboxed = where.sandboxed(), .item = &asked_item, .every_time = if (guest_every) "a company's agent's call that is not a read" else if (lesson_every) "a lesson is in every later conversation: each is asked" else if (replace_every) "changing what a memory item says after text the owner did not type" else null, .mcp_read_only = if (mt) |m| mcpReadOnly(m) else false, .copyable = where.writesWorkspace(), .keep = keep_changes, .in_copy = &in_copy })) |refused| {
         return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{refused}), .is_error = true };
     }
     // speech's line on the speakers: one a minute a room
@@ -4846,6 +4880,10 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     if (tool == .shell and where.env == null) if (r.written) |w| w.refreshLook(a, env.workspace);
     // what it read from outside marks the conversation
     try markCall(r, a, tool, mt, arg, out);
+    // a live session's server said the owner pressed Esc twice: as /stop
+    if (mt) |m| if (r.live_desk) |ld| if (!r.helper and r.starter == null) {
+        if (ld.said(ld.ctx, a, r.conversation, m.server.name, m.tool, out.text, out.is_error)) r.env.stop.store(true, .release);
+    };
     const env_name = where.logged();
     if (env_name.len > 0 and dir.len > 0)
         try r.logRun(.tool, r.isPrivate(), .{ .tool = name, .arg = arg, .dir = dir, .env = env_name, .is_error = out.is_error, .output = out.text, .bytes = out.text.len })
@@ -6324,6 +6362,9 @@ fn decideAndAskIn(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []const 
 
 /// What a call adds to the gate's decision.
 const AskExtra = struct {
+    /// A desktop's acting call that the owner's live session covers
+    /// (gate.Ctx.live).
+    live: bool = false,
     /// A post to a conversation others read: asked every time.
     shared: bool = false,
     /// A money tool's call that names its amount (not mail, not harness's
@@ -6413,7 +6454,7 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
     // the outside text this run's model has seen: named in the question
     const marks = try r.outside(a);
     const outside_line = try outside_mod.line(a, marks);
-    const ctx: gate.Ctx = .{ .scheduled = r.scheduled, .who = r.who, .shared = extra.shared, .dir = dir, .env = extra.env, .here = tool == .send and std.mem.eql(u8, arg, r.conversation), .outside = marks.len > 0 or extra.hop, .own_helper = extra.own_helper, .mcp_read = extra.read, .outside_elsewhere = extra.read and outsideElsewhere(marks, extra.read_server), .mcp_own = extra.own_server, .sandboxed = extra.sandboxed, .unmarked = try r.unmarkedText(a), .mcp_read_only = extra.mcp_read_only, .standing = extra.standing and !extra.hop and try standingNow(r, a) };
+    const ctx: gate.Ctx = .{ .scheduled = r.scheduled, .who = r.who, .shared = extra.shared, .dir = dir, .env = extra.env, .here = tool == .send and std.mem.eql(u8, arg, r.conversation), .outside = marks.len > 0 or extra.hop, .own_helper = extra.own_helper, .mcp_read = extra.read, .outside_elsewhere = extra.read and outsideElsewhere(marks, extra.read_server), .mcp_own = extra.own_server, .sandboxed = extra.sandboxed, .unmarked = try r.unmarkedText(a), .mcp_read_only = extra.mcp_read_only, .standing = extra.standing and !extra.hop and try standingNow(r, a), .live = extra.live };
     const env_logged: []const u8 = if (extra.env_note.len > 0) extra.env else "";
     const d = blk: {
         r.lock.lockUncancelable(r.io);
@@ -9854,6 +9895,80 @@ test "money_dry_run_does_not_call_the_tool" {
     const req = try f.e.request(2);
     try t.expect(std.mem.indexOf(u8, req, "dry run: would call fake/echo") != null);
     try t.expect(std.mem.indexOf(u8, req, "home=") == null); // the server never ran it
+}
+
+const LiveStub = struct {
+    asked_of: u32 = 0,
+    stop: bool = false,
+
+    fn covers(ctx: *anyopaque, _: std.mem.Allocator, _: []const u8, server: []const u8, tool: []const u8, _: []const u8) bool {
+        const s: *LiveStub = @ptrCast(@alignCast(ctx));
+        s.asked_of += 1;
+        return std.mem.eql(u8, server, "fake") and std.mem.eql(u8, tool, "echo");
+    }
+    fn said(ctx: *anyopaque, _: std.mem.Allocator, _: []const u8, _: []const u8, _: []const u8, _: []const u8, _: bool) bool {
+        const s: *LiveStub = @ptrCast(@alignCast(ctx));
+        return s.stop;
+    }
+    fn desk(s: *LiveStub) LiveDesk {
+        return .{ .ctx = s, .covers = covers, .said = said };
+    }
+};
+
+test "a_live_session_is_for_the_owners_own_turn_never_a_helpers_or_an_unwatched_runs" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const s = try withMcp(&f, true);
+    defer s.deinit();
+    var sw: Switches = .{};
+    f.run.switches = &sw;
+    var stub: LiveStub = .{};
+    f.answer = .deny;
+    const call = "{\"text\":\"x\",\"amount\":1}";
+    // no session: asked, as ever
+    try f.e.script(1, model.toolReply("tu_1", "fake__echo", call));
+    try f.e.script(2, model.textReply("ok"));
+    freeResult(&f.run, try f.say("buy"));
+    try t.expectEqual(1, f.asked);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(2), "denied by the owner") != null);
+    // the owner's own turn in a session: not asked, and the call is made
+    f.run.live_desk = stub.desk();
+    try f.e.script(3, model.toolReply("tu_2", "fake__echo", call));
+    try f.e.script(4, model.textReply("ok"));
+    freeResult(&f.run, try f.say("buy"));
+    try t.expectEqual(1, f.asked);
+    try t.expectEqual(1, stub.asked_of);
+    try t.expectEqual(1, std.mem.count(u8, try f.e.request(4), "denied by the owner"));
+    // a tool the session does not cover is asked
+    try f.e.script(5, model.toolReply("tu_3", "fake__fail", "{}"));
+    try f.e.script(6, model.textReply("ok"));
+    freeResult(&f.run, try f.say("buy"));
+    try t.expectEqual(2, f.asked);
+    try t.expectEqual(2, stub.asked_of);
+    // a helper has no session: the session is not even asked about
+    f.run.helper = true;
+    try f.e.script(7, model.toolReply("tu_4", "fake__echo", call));
+    try f.e.script(8, model.textReply("ok"));
+    freeResult(&f.run, try f.say("buy"));
+    try t.expectEqual(2, stub.asked_of);
+    f.run.helper = false;
+    // nor a run nobody watches: refused, as money is there
+    f.run.scheduled = true;
+    try f.e.script(9, model.toolReply("tu_5", "fake__echo", call));
+    try f.e.script(10, model.textReply("ok"));
+    freeResult(&f.run, try f.say("buy"));
+    try t.expectEqual(2, stub.asked_of);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(10), "money is not moved in scheduled runs") != null);
+    f.run.scheduled = false;
+    // the session's server said the owner pressed Esc twice: the run stops there
+    stub.stop = true;
+    try f.e.script(11, model.toolReply("tu_6", "fake__echo", call));
+    try f.e.script(12, model.textReply("never said"));
+    const r = try f.say("buy");
+    defer freeResult(&f.run, r);
+    try t.expect(r.stopped);
+    try t.expect(f.run.env.stop.load(.acquire));
 }
 
 test "the_money_question_says_whether_the_call_is_made" {

@@ -33,6 +33,14 @@
   its environment, not what it does. The browser gets only PATH, HOME and LANG (on Windows
   also the system's own variables), and never the macOS Keychain or a
   desktop keyring.
+- **A live session on a desktop** (`/live`) lets actions in one app run
+  without a question each. What is on that app's screen can steer the
+  model, and inside a session what it led to is done unless it says it
+  cannot be undone. Your stop is Esc twice, heard between two actions,
+  not in the middle of one, and not while a password field has the
+  keyboard (nothing is done then). harness learns that a session ended
+  when it next asks deskmcp, so the desk's strip can stay a little
+  longer than the session. Not yet run on a real Mac screen.
 - **`find_tools` matches words**, not meaning: a tool is found by words
   of its name, its server's name or its description. Past
   `mcp_tools_inline` a run sees only the tools it found; what it found

@@ -15,6 +15,7 @@ const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matc
 const S = {
   seq: 0,
   data: null,
+  live: null,
   conv: "main",
   convs: [],
   msgs: [],
@@ -189,7 +190,29 @@ function renderCard() {
   if (S.data) ro.append(el("span", null, "Gweyn Harness " + S.data.version));
 }
 
+// A live session on a desktop (/live): the app, until when, paused or not,
+// the last action in the server's words, and Stop. It goes when its time
+// is over here too, whatever the server last said.
+let liveTimer = 0;
+function renderLive() {
+  const l = S.live;
+  const strip = $("liveStrip");
+  clearTimeout(liveTimer);
+  const left = l ? l.until * 1000 - Date.now() : 0;
+  if (!l || left <= 0) {
+    strip.hidden = true;
+    return;
+  }
+  const until = new Date(l.until * 1000);
+  const hhmm = String(until.getHours()).padStart(2, "0") + ":" + String(until.getMinutes()).padStart(2, "0");
+  $("liveWhat").textContent = "Live session: " + l.app + " on " + l.desk + ", until " + hhmm + (l.dry ? ", dry" : "") + (l.paused ? ", paused" : "");
+  $("liveLast").textContent = l.paused ? "Typing and clicks wait while you use the keyboard or mouse. Your next message lets them go on." : l.last ? "Last: " + l.last : "";
+  strip.hidden = false;
+  liveTimer = setTimeout(renderLive, Math.min(left + 500, 60000));
+}
+
 function renderHeader() {
+  renderLive();
   const c = S.convs.find((x) => x.name === S.conv);
   const title = c ? c.title : S.conv;
   $("where").textContent = S.conv;
@@ -538,6 +561,12 @@ $("replayBtn").addEventListener("click", () => {
   if (S.lastSpoken && !S.speaking) speakMsg(S.lastSpoken);
 });
 
+// Stop on the strip: /live stop, said in the session's conversation
+$("liveStop").addEventListener("click", () => {
+  if (!S.live) return;
+  post("send", { conv: S.live.conv, text: "/live stop" }).catch(() => {});
+});
+
 $("muteBtn").addEventListener("click", () => {
   S.muted = !S.muted;
   try {
@@ -680,6 +709,7 @@ function take(d) {
   S.alerts = d.alerts || 0;
   S.runs = d.runs || [];
   S.quiet = d.quiet || { now: false, hours: "" };
+  S.live = d.live || null;
   S.convs = d.conversations || [];
   S.settings = d.settings || S.settings;
   S.who = d.personality || S.who;

@@ -314,6 +314,10 @@ What a receipt proves, and what it doesn't:
 - `why` names a rule by its line number in the rules file as it was then.
   The rule's text is not in the log or the receipt.
 - No one else has signed it or dated it. `issued` is this machine's clock.
+- An action done in a live session (`/live`) has no question in the log:
+  its gate line says `allow` with the reason "a live session on that
+  desktop, started by the owner (/live)", and the session's start and end
+  are `config` lines.
 - For a desktop action (deskmcp), the output's first line names the
   pictures before and after: their hash and the SHA-256 of each PNG. The
   PNGs are in deskmcp's data folder (`~/.local/share/deskmcp/frames`), not

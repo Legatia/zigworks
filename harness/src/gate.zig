@@ -166,6 +166,9 @@ pub const Decision = struct {
     standing: bool = false,
 };
 
+/// Why a desktop's acting call inside a live session runs unasked.
+pub const live_why = "a live session on that desktop, started by the owner (/live)";
+
 /// Why a call a standing permission covers runs.
 pub const standing_why = "your standing permission (standing.ini)";
 
@@ -468,6 +471,14 @@ pub const Ctx = struct {
     /// `skill_save` that would ask by default. A
     /// deny rule and a folder's role are looked at first and still refuse.
     standing: bool = false,
+    /// A desktop's acting call inside a live session the owner started in
+    /// person (/live): for that desk and its one app, for some minutes,
+    /// with the owner watching and a key that stops it. The session's own
+    /// server keeps the call in the app. Such a call is asked every time
+    /// otherwise; here it goes without a question. A deny rule still
+    /// refuses it. agent.zig sets this for the owner's own turn only,
+    /// never for a helper or a run nobody watches.
+    live: bool = false,
 };
 
 /// What a grant covers: the exact argument, or for `fetch`, `browse` and
@@ -865,6 +876,7 @@ pub const Gate = struct {
         if (ctx.listed) |file| return .{ .action = .allow, .why = std.fmt.allocPrint(arena, "listed in {s}", .{file}) catch "listed by the owner", .subject = subject };
         // mail is never sent from a run nobody watches
         if (tool == .money and ctx.scheduled and mail_mod.isSendCall(subject)) return .{ .action = .deny, .why = "mail is never sent from a run nobody watches", .subject = subject };
+        if (tool == .money and ctx.live and !ctx.scheduled) return .{ .action = .allow, .why = live_why, .subject = subject };
         if (tool == .money) {
             // no grant or allow rule lifts this: the owner is asked every time
             if (!ctx.scheduled) return .{ .action = .ask, .why = "money is asked every time", .subject = subject };
@@ -1714,6 +1726,24 @@ test "money_ignores_grants_and_allow_rules_and_is_refused_unattended" {
     try f.grants.add(.money, "broker/place_order", 5000);
     try t.expectEqual(.ask, f.act(.money, "broker/place_order {}", .{}));
     try t.expectEqual(.deny, f.act(.money, "broker/place_order {}", .{ .scheduled = true }));
+}
+
+test "in_a_live_session_a_desktops_acting_call_is_not_asked_and_a_deny_rule_still_refuses" {
+    var f: Fixture = undefined;
+    try f.init("deny money desk/desk_type *\n");
+    defer f.deinit();
+    const call = "desk/desk_press {\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"name\":\"Open\"}";
+    // as ever without a session
+    try t.expectEqual(.ask, f.act(.money, call, .{}));
+    try t.expectEqual(.allow, f.act(.money, call, .{ .live = true }));
+    // a run nobody watches has no live session, whatever it is told
+    try t.expectEqual(.deny, f.act(.money, call, .{ .live = true, .scheduled = true }));
+    // a household member's call is decided as a member's, as before
+    try t.expect(f.act(.money, call, .{ .live = true, .who = .{ .by = "member:anna" } }) != .allow);
+    // a deny rule is looked at first
+    try t.expectEqual(.deny, f.act(.money, "desk/desk_type {\"desk\":\"mine\",\"text\":\"x\"}", .{ .live = true }));
+    // and nothing but a money tool is let through by it
+    try t.expectEqual(f.act(.shell, "rm -rf x", .{}), f.act(.shell, "rm -rf x", .{ .live = true }));
 }
 
 test "money_deny_rule_still_applies" {

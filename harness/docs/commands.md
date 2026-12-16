@@ -12,6 +12,7 @@
 `/folders`, `/access WHO`, `/snapshots [FOLDER]`, `/snapshot FOLDER
 [LABEL]`, `/changes FOLDER ID`, `/restore FOLDER ID`, `/undo [RUN]`, `/envs`, `/env
 check|rm NAME`, `/quiet [on|off|HH:MM-HH:MM]`, `/say here TEXT`, `/dryrun on|off`,
+`/live DESK APP [MINUTES] [dry]`, `/live stop`, `/live go` (a live session on a desktop, started at this computer: [Live sessions](desktop.md#live-sessions-experimental-macos)),
 `/reload`, `/conversations`, `/conversation new|rename|rm|add`,
 `/session [N]`, `/receipt [N]`, `/history WORDS`, `/people`, `/person NAME`, `/list [NAME]
 [add|rm|clear|every]`, `/deliveries [rm NUMBER]`, `/cases`, `/case N|new …`, `/upkeep [add|done|rm]`,

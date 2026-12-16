@@ -280,7 +280,37 @@ owner's yes, the frame check, the action, 300 ms, the picture after.
    checks what the guard says.
 3. harness: `/live`, what its gate lets through while a session holds,
    the ends of a session, the desk's strip, the notice, the times in
-   the receipt.
+   the receipt. **Done on 2026-12-16 but for two things**, against a
+   stand-in for deskmcp (four tests: the gate's rule, the owner's turn
+   against a helper's and an unwatched run's, a whole session from
+   `/live` to Esc twice, and what a session does not cover). Calls made
+   while building it:
+   - **harness asks deskmcp before each action it lets through** whether
+     the session still runs (`desk_live` with the desk alone). Only
+     deskmcp knows: its time, its quiet, the app, the screen, Esc. A
+     look can end a session without the client hearing of it, so a copy
+     of the state in harness would let a call through after the end.
+     Cost: one more call to deskmcp for each action.
+   - **Where it is started is told by where the words were typed.** The
+     desk's window hands `/live` over itself; `harness chat` has a
+     conversation of its own. A `/live DESK APP` that reaches harness
+     any other way is answered with where to type it. Someone signed in
+     over ssh who runs `harness chat` is at this computer as far as
+     harness can tell; deskmcp refuses while the screen is locked.
+   - **While a session runs, your messages in its conversation act under
+     it, from the phone too.** The main conversation is one, whether you
+     type in the desk's window or in Telegram, and harness does not keep
+     which it was by the time the turn runs. A forwarded message, an
+     editor's prompt, a job's report and a private conversation do not.
+     Cost: a message from your phone in those minutes is done on the Mac
+     without a question, and you may not be at the screen.
+   - **The model is told once when a session is over.** Earlier turns it
+     still sees say one runs.
+   - **Not in a private conversation**: a session's actions are logged
+     with their pictures.
+   Left of this step: the times of a live action in the receipt, and
+   ending a session when the desk's window closes (the 2 minutes of
+   quiet cover it for now).
 4. harness: the commands with no model.
 5. The Mac desk app: the talk key; `[voice] provider = here`.
 6. **The owner's:** the three permissions, then a dry session and a
