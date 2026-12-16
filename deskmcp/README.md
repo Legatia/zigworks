@@ -17,24 +17,38 @@ agent ◀─MCP, stdio─▶ deskmcp ─┬─ headdesk CMD NAME ...            
         desktops by name, look only or act, frames, intents, irreversible words, a log
 ```
 
-**State: 0.1.0-dev.**
+**State: 0.1.0-dev.** It needs headdesk 0.2.0 or newer and headsight 0.3.0
+or newer: from those on both take `--` before a name or a text, headsight
+takes `--no-prompt`, and headdesk types any text. `deskmcp check` and the
+first use of a desktop say so when a program is older ("this deskmcp needs
+headsight 0.3.0 or newer; found 0.2.0"), and nothing else is asked of it.
 
-- Run for real on Ubuntu 24.04 (arm64) in a Lima VM: against headdesk 0.1.0
-  with `gtk4-widget-factory` (19 calls: look, find, click by name and at a
-  point, fill with "héllo wörld", type, keys, scroll, wait, the box, stop)
-  and with `headdesk-testclient` (a click that opens a menu, a look at the
-  menu's window, a click in it). From macOS, the `vm` backend against the
-  same VM (9 calls). The calls are in `examples/e2e/`.
+- Run for real on Ubuntu 24.04 (arm64) in a Lima VM, in an earlier state:
+  against headdesk 0.1.0 with `gtk4-widget-factory` (19 calls: look, find,
+  click by name and at a point, fill with "héllo wörld", type, keys,
+  scroll, wait, the box, stop) and with `headdesk-testclient` (a click
+  that opens a menu, a look at the menu's window, a click in it). From
+  macOS, the `vm` backend against the same VM (9 calls). The calls are in
+  `examples/e2e/`. **Not run since** deskmcp put `--` into its command
+  lines, asked for headdesk 0.2.0, typed more than ASCII and took `x11`
+  and `layout`: against a real headdesk 0.2.0 none of that has run.
 - The `mac` backend has never met a Mac's screen. It is tested against a
-  stand-in that answers as headsight's new commands do (`shot`, `tree`,
-  `find`, `act ...`, `hash`, `check`).
-- Live sessions on the Mac (`desk_live`) are new and have met the
-  stand-in only: no real session has run on a Mac yet. The first is the
-  owner's to run, dry first. The guard that hears the owner's Esc
-  (`headsight guard`) has heard real keys on a CI Mac, not yet through
-  deskmcp.
-- 44 unit tests and a smoke script of 42 checks, on macOS (the Linux run of
-  the newest tests and checks is CI's).
+  stand-in that answers as headsight's commands do (`windows`, `shot`,
+  `tree`, `find`, `act ...`, `hash`, `check`, `guard`, `version`).
+- Live sessions on the Mac (`desk_live`) have met the stand-in only: no
+  real session has run on a Mac yet. The first is the owner's to run, dry
+  first. The guard that hears the owner's Esc (`headsight guard`) has
+  heard real keys on a CI Mac, not yet through deskmcp.
+- On a Retina display: by headsight's code, `shot` writes the screen at
+  its full pixel size (3024 x 1964 on a 14-inch MacBook Pro), and
+  `windows`, `tree`, `find` and `act click X Y` count in those same
+  pixels. So a point of the picture is the point clicked. Not known, and
+  it needs a run: whether a client that shows the model a smaller copy of
+  such a picture gives back points of the copy, which would land
+  elsewhere.
+- 55 unit tests and a smoke script of 49 checks, on macOS on 2026-12-16
+  (the Linux run of the newest tests and checks is CI's). CI runs them on
+  Linux and macOS; deskmcp has no Windows backend and is not built there.
 
 One binary, nothing beyond the Zig standard library (and libc on macOS).
 
@@ -49,7 +63,7 @@ $ ./zig-out/bin/deskmcp check
 3 desks. The acting tools are marked so that a person is asked before every call.
 Frames: /home/me/.local/share/deskmcp/frames. Log: ...actions.log (typed text is never written, only its length)
 gtk: headdesk, look, click and type
-  headdesk 0.1.0, check: sandbox yes
+  headdesk 0.2.0, check: sandbox yes
   app: [env] [GSK_RENDERER=cairo] [gtk4-widget-factory]
   started on first use, in box gtk, frozen
 ...
@@ -109,13 +123,21 @@ backend = mac
 | `network` | `no`: the box has no network. |
 | `frozen` | `yes` (default): see [Frames](#frames). |
 | `names` | `yes` (default): the app runs under `dbus-run-session`, so that it can say what is on screen. |
+| `x11` | `yes`: headdesk starts Xwayland first (`headdesk start --x11`), for an app that speaks X11, such as xterm. Default `no`. Only with `app`. |
+| `layout` | The keyboard layout the apps get, an XKB name such as `de` or `de(nodeadkeys)` (`headdesk start --layout`). Default: headdesk's own, `us`. Only with `app`. |
 | `record` | A folder, as headdesk sees it: headdesk keeps its own recording of the desktop there (`headdesk record`). |
 | `program` | The headdesk or headsight program (inside the VM for `vm`). |
 | `vm` | The Lima instance, for `vm`. |
 | `may` | `look` (default) or `act`. |
 | `max_type` | The most bytes in one `desk_type` or `desk_fill`, 1 to 2000, default 200. |
 | `actions_per_minute` | 1 to 600, default 60. |
-| `allow_keys` | Guarded chords that may be pressed on this desktop, with commas between. |
+| `allow_keys` | Guarded chords that may be pressed on this desktop, with commas between. On a `mac` desktop it cannot allow Cmd+Shift+Q, Ctrl+Cmd+Q or Cmd+Option+Esc: headsight presses those for nobody. |
+
+What is passed on to `headdesk start`: `size`, `frozen`, `sandbox`, `box`,
+`network`, `layout`, `x11`, and `dbus-run-session` before the app for
+`names`. Not passed on: headdesk's `--cwd`, `--share`, `--share-ro` and
+`--as-root`. A desktop that needs one of them is started by the owner
+(`headdesk start NAME ...`) and listed without `app`.
 
 A desktop's name is its headdesk name: `headdesk shot gtk x.png` shows the
 same desktop.
@@ -133,7 +155,7 @@ same desktop.
 | `desk_click` | act | By name (`name`, `role`, `nth`), or at a point of the frame; `button`, `double`. |
 | `desk_press` | act | The app's own action of a named thing, without the pointer. |
 | `desk_fill` | act | Text into a named field, any characters. |
-| `desk_type` | act | Text where the keyboard is: ASCII on Linux, any text on the Mac. |
+| `desk_type` | act | Text where the keyboard is, key by key. |
 | `desk_key` | act | Chords one after another: `ctrl+s Return`. |
 | `desk_scroll` | act | Wheel notches, positive for down, at a point if given. |
 | `desk_live` | act | A live session on this Mac's screen: start, end, go on, or its state. See [Live sessions](#live-sessions). |
@@ -258,9 +280,20 @@ menu bar's clock changes the whole screen every minute.
 Before acting deskmcp reads what is there, from what the apps tell screen
 readers:
 
-- at a point: the smallest control (button, menu item, link, tab, check box
-  and the like) that holds it, else the smallest thing with a name;
-- by name: the thing `find` lists first, or the `nth`;
+- at a point: the smallest control that holds it, and the smallest thing
+  with a name that holds it. When they are two things (a label or a
+  picture in a button, a button on a named page), the words of both are
+  checked; the result names the control, else the named thing. A control
+  is a thing whose role is one of a list of whole roles: button, push
+  button, toggle button, radio button, menu item, link, tab, page tab,
+  check box, combo box, switch, slider, spin button and their like. A
+  thing that only holds others (a tab panel, a tab list, a table, a radio
+  group) is not one;
+- by name: the thing `find` lists first, or the `nth`. When several things
+  fit a name equally well and the call gives no `nth`, the words of the
+  first are checked and then nothing is done: headdesk and headsight
+  refuse, and their answer lists the things to choose from with `role` or
+  `nth`;
 - typing and keys: the thing that has the keyboard.
 
 The result says it: `click at 67,459 on checkbox "checkbutton"`. A target
@@ -303,11 +336,22 @@ says so, and `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`
 allows them.
 
 **mac** (this Mac's own screen). deskmcp runs `headsight`: `shot`, `tree`,
-`find`, `hash` and `check` as they are, and `act click`, `act press`,
-`act fill`, `act type`, `act key`, `act scroll`, `act move`. There is no
-start, stop, box or freezing. headsight needs Accessibility and Screen
-Recording for the program that runs it; `deskmcp check` shows `headsight
-check`.
+`find`, `hash`, `check` and `version` as they are, `windows --no-prompt`,
+`guard` for a live session, and `act click`, `act press`, `act fill`,
+`act type`, `act key`, `act scroll`, `act move`. There is no start, stop,
+box or freezing. headsight needs Accessibility and Screen Recording for
+the program that runs it; `deskmcp check` shows `headsight check`.
+
+deskmcp never lets macOS put its Screen Recording prompt on the screen:
+of headsight's commands it runs, only `windows` could ask for it, and it
+is run with `--no-prompt`. When a permission is off, the call is answered
+with which one, for which app, and where the owner turns it on (System
+Settings > Privacy & Security), and nothing is done.
+
+**Names and texts.** On every backend a name or a text is handed over
+after `--` (`headdesk fill gtk -- FIELD TEXT`, `headsight find --role
+button -- TEXT`), so one that starts with `--` is not read as an option.
+`type` and `key` take their words as they are on both.
 
 ## harness
 
@@ -334,9 +378,13 @@ them.
 4. **Some chords are refused unless the file lists them**: Ctrl+Alt with
    Delete or Backspace, Ctrl+Alt with F1 to F12, Alt with Print Screen, the
    power and sleep keys, and on a Mac Cmd+Option+Esc, Ctrl+Cmd+Q and
-   Cmd+Shift+Q, also with more modifiers.
-5. **Typing on Linux is ASCII**, as a US keyboard would type it.
-   `desk_fill` puts any text into a named field.
+   Cmd+Shift+Q, also with more modifiers. The three Mac chords stay
+   refused even when `allow_keys` lists them: deskmcp would pass them on,
+   and headsight presses them for nobody.
+5. **Typing is key by key.** On Linux headdesk types any text, with a
+   spare key for a character the desktop's layout has none for. A headdesk
+   that prints no version deskmcp can read is typed on in ASCII only.
+   `desk_fill` puts any text into a named field without the keyboard.
 6. **At most `max_type` bytes a call, `actions_per_minute` actions a
    minute** per desktop. The count is in memory.
 7. **A frozen desktop shows time passing only at a look.** An app waiting
@@ -374,9 +422,13 @@ What deskmcp cannot do:
 Run in the VM: `zig build test` (36 tests, 33 checks, before live
 sessions were added), then
 `examples/e2e/gtk.json` and `tc.json` against headdesk built from this
-repository. From macOS: `examples/e2e/vm.json` with backend `vm`. Not run:
-the `mac` backend on a real screen, Windows, x86_64 Linux, apps other than
-GTK 4's widget demo and headdesk's test client.
+repository (0.1.0 then). From macOS: `examples/e2e/vm.json` with backend
+`vm`. Not run: any of these since deskmcp asked for headdesk 0.2.0 and
+headsight 0.3.0; `x11` and `layout` on a real headdesk; typing other than
+ASCII on a real headdesk; the `mac` backend on a real screen; Windows
+(there is no backend for it); apps other than GTK 4's widget demo and
+headdesk's test client. x86_64 Linux runs `zig build test` in CI, not the
+real runs.
 
 ## Layout
 

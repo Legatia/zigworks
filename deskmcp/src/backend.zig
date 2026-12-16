@@ -199,7 +199,7 @@ pub const Listener = struct {
                     n += got;
                 };
                 said = (Ran{ .code = 1, .err = try a.dupe(u8, buf[0..n]) }).why();
-                if (std.mem.eql(u8, said, "it gave no reason")) said = try std.fmt.allocPrint(a, "{s} guard ended before it said ready, and gave no reason (a headsight older than the guard?)", .{prog});
+                if (std.mem.eql(u8, said, "it gave no reason")) said = try std.fmt.allocPrint(a, "{s} guard ended before it said ready, and gave no reason", .{prog});
             }
             if (err) |f| f.close(l.io);
             return said;
@@ -243,6 +243,80 @@ pub const Listener = struct {
     }
 };
 
+/// A version as `version` prints it: 0.3.0 is { 0, 3, 0 }.
+pub const Version = [3]u32;
+
+/// The oldest headsight and headdesk this deskmcp works with. From these
+/// on both take `--` before names and texts, headsight takes
+/// `--no-prompt`, and headdesk types any text.
+pub const min_headsight: Version = .{ 0, 3, 0 };
+pub const min_headdesk: Version = .{ 0, 2, 0 };
+
+/// The version in what `version` printed, such as "headdesk 0.2.0" or
+/// "headsight 0.3.0-dev"; null when it holds none.
+pub fn parseVersion(out: []const u8) ?Version {
+    var lines_it = std.mem.tokenizeAny(u8, out, "\r\n");
+    const line = lines_it.next() orelse return null;
+    var words = std.mem.tokenizeAny(u8, line, " \t");
+    var last: []const u8 = "";
+    while (words.next()) |w| last = w;
+    var v: Version = undefined;
+    var parts = std.mem.splitScalar(u8, last, '.');
+    for (&v, 0..) |*n, i| {
+        var part = parts.next() orelse return null;
+        // "0-dev": the number before whatever follows it
+        if (i == 2) {
+            var end: usize = 0;
+            while (end < part.len and std.ascii.isDigit(part[end])) end += 1;
+            part = part[0..end];
+        }
+        n.* = std.fmt.parseInt(u32, part, 10) catch return null;
+    }
+    return v;
+}
+
+fn older(v: Version, than: Version) bool {
+    for (v, than) |x, y| if (x != y) return x < y;
+    return false;
+}
+
+/// Why the program of a backend will not do, by what its `version`
+/// printed: "this deskmcp needs headsight 0.3.0 or newer; found 0.2.0".
+/// Null when it will do, or when it printed no version to read.
+pub fn tooOld(a: Allocator, b: config.Backend, version_out: []const u8) !?[]const u8 {
+    const v = parseVersion(version_out) orelse return null;
+    const min = if (b == .mac) min_headsight else min_headdesk;
+    if (!older(v, min)) return null;
+    return try std.fmt.allocPrint(a, "this deskmcp needs {s} {d}.{d}.{d} or newer; found {d}.{d}.{d}", .{ if (b == .mac) "headsight" else "headdesk", min[0], min[1], min[2], v[0], v[1], v[2] });
+}
+
+/// headsight's exit code 3 is a permission that is off on the Mac. Its
+/// own line names the permission and the app it is off for; here that is
+/// said for the owner: which permission, for which app, and where it is
+/// turned on. `cmd` is the command that was refused. Null when `r` is
+/// something else, or when headsight says no app could be granted it.
+pub fn permissionOff(a: Allocator, r: Ran, cmd: []const u8) !?[]const u8 {
+    if (r.failed != null or r.code != 3) return null;
+    const said = std.mem.trim(u8, r.err, " \r\n\t");
+    const off = " is off for \"";
+    const at = std.mem.indexOf(u8, said, off) orelse return null;
+    const eq = std.mem.eql;
+    var which: []const u8 = if (eq(u8, cmd, "windows") or eq(u8, cmd, "shot") or eq(u8, cmd, "hash")) "Screen Recording" else if (eq(u8, cmd, "guard")) "Input Monitoring" else "Accessibility";
+    for ([_][]const u8{ "Screen Recording", "Accessibility", "Input Monitoring" }) |p| {
+        if (std.mem.endsWith(u8, said[0..at], p)) which = p;
+    }
+    const rest = said[at + off.len ..];
+    const app = rest[0 .. std.mem.indexOf(u8, rest, "\".") orelse std.mem.indexOfScalar(u8, rest, '"') orelse rest.len];
+    const so: []const u8 = if (eq(u8, which, "Screen Recording"))
+        "this Mac's screen and its windows can't be looked at"
+    else if (eq(u8, which, "Accessibility"))
+        "what the apps say is on screen can't be read, and nothing can be clicked or typed"
+    else
+        "the owner's keys can't be heard";
+    const again: []const u8 = if (eq(u8, which, "Screen Recording")) try std.fmt.allocPrint(a, ", then quits and reopens \"{s}\"", .{app}) else "";
+    return try std.fmt.allocPrint(a, "{s} is off for \"{s}\", the app that runs deskmcp, so {s}. The owner turns it on in System Settings > Privacy & Security > {s}{s}. Nothing was done, and macOS was not asked to show its prompt", .{ which, app, so, which, again });
+}
+
 /// headdesk's commands that headsight has under `act`.
 fn isAct(cmd: []const u8) bool {
     for ([_][]const u8{ "click", "move", "scroll", "key", "type", "press", "fill", "focus" }) |c| if (std.mem.eql(u8, c, cmd)) return true;
@@ -263,6 +337,9 @@ pub fn argv(a: Allocator, cfg: *const config.Config, d: *const config.Desk, cmd:
     if (d.backend == .mac) {
         if (isAct(cmd)) try out.append(a, "act");
         try out.append(a, cmd);
+        // of headsight's commands here only `windows` would let macOS show
+        // its Screen Recording prompt: it is told not to
+        if (std.mem.eql(u8, cmd, "windows")) try out.append(a, "--no-prompt");
     } else try out.appendSlice(a, &.{ cmd, d.name });
     try out.appendSlice(a, rest);
     return out.items;
@@ -284,8 +361,8 @@ pub fn plainArgv(a: Allocator, cfg: *const config.Config, d: *const config.Desk,
     return out.items;
 }
 
-/// `headdesk start NAME ...`: frozen, in a box, under dbus-run-session, as
-/// the file says.
+/// `headdesk start NAME ...`: frozen, in a box, with a keyboard layout,
+/// with Xwayland, under dbus-run-session, as the file says.
 pub fn startArgv(a: Allocator, cfg: *const config.Config, d: *const config.Desk) ![]const []const u8 {
     var rest: std.ArrayList([]const u8) = .empty;
     try rest.appendSlice(a, &.{ "--size", try std.fmt.allocPrint(a, "{d}x{d}", .{ d.width, d.height }) });
@@ -294,6 +371,8 @@ pub fn startArgv(a: Allocator, cfg: *const config.Config, d: *const config.Desk)
         try rest.appendSlice(a, &.{ "--sandbox", "--box", d.boxName() });
         if (!d.network) try rest.append(a, "--no-network");
     }
+    if (d.layout.len > 0) try rest.appendSlice(a, &.{ "--layout", d.layout });
+    if (d.x11) try rest.append(a, "--x11");
     try rest.append(a, "--");
     if (d.names) try rest.appendSlice(a, &.{ "dbus-run-session", "--" });
     try rest.appendSlice(a, d.app);
@@ -342,19 +421,59 @@ test "each_backend_says_the_same_words_its_own_way" {
         }
     }.f;
     try testing.expectEqualStrings("headdesk click gtk 10 20", try j(a, try argv(a, &cfg, gtk, "click", &.{ "10", "20" })));
-    try testing.expectEqualStrings("limactl shell --workdir / zigtest -- /opt/headdesk/bin/headdesk find work OK --role button", try j(a, try argv(a, &cfg, work, "find", &.{ "OK", "--role", "button" })));
+    try testing.expectEqualStrings("limactl shell --workdir / zigtest -- /opt/headdesk/bin/headdesk find work --role button -- OK", try j(a, try argv(a, &cfg, work, "find", &.{ "--role", "button", "--", "OK" })));
     try testing.expectEqualStrings("headsight act click --name OK", try j(a, try argv(a, &cfg, mine, "click", &.{ "--name", "OK" })));
     try testing.expectEqualStrings("headsight tree --max 1500", try j(a, try argv(a, &cfg, mine, "tree", &.{ "--max", "1500" })));
     try testing.expectEqualStrings("headsight hash", try j(a, try argv(a, &cfg, mine, "hash", &.{})));
+    // the one command of headsight's here that could raise macOS's prompt is told not to
+    try testing.expectEqualStrings("headsight windows --no-prompt", try j(a, try argv(a, &cfg, mine, "windows", &.{})));
+    try testing.expectEqualStrings("headdesk windows gtk", try j(a, try argv(a, &cfg, gtk, "windows", &.{})));
     try testing.expectEqualStrings("headdesk box diff gtk", try j(a, try boxArgv(a, &cfg, gtk, "diff")));
     try testing.expectEqualStrings("headdesk start gtk --size 1024x700 --frozen --sandbox --box gtk -- dbus-run-session -- env GSK_RENDERER=cairo gtk4-widget-factory", try j(a, try startArgv(a, &cfg, gtk)));
-    try testing.expectEqualStrings("limactl shell --workdir / zigtest -- /opt/headdesk/bin/headdesk start work --size 1280x800 --frozen --sandbox --box work --no-network -- dbus-run-session -- xterm", try j(a, try startArgv(a, &cfg, work)));
+    try testing.expectEqualStrings("limactl shell --workdir / zigtest -- /opt/headdesk/bin/headdesk start work --size 1280x800 --frozen --sandbox --box work --no-network --layout de(nodeadkeys) --x11 -- dbus-run-session -- xterm", try j(a, try startArgv(a, &cfg, work)));
     try testing.expectEqualStrings("headdesk shot gtk /d/f.png --window 2", try j(a, try shotArgv(a, &cfg, gtk, 2, "/d/f.png")));
     try testing.expectEqualStrings("headsight shot /d/f.png", try j(a, try shotArgv(a, &cfg, mine, null, "/d/f.png")));
     const vm = try shotArgv(a, &cfg, work, null, "");
     try testing.expectEqualStrings("sh", vm[6]);
     try testing.expectEqualStrings("work", vm[vm.len - 2]);
     try testing.expectEqualStrings("", vm[vm.len - 1]);
+}
+
+test "a_version_is_read_and_one_too_old_is_said_with_both_numbers" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectEqual(Version{ 0, 3, 0 }, parseVersion("headsight 0.3.0\n").?);
+    try testing.expectEqual(Version{ 1, 12, 7 }, parseVersion("headdesk 1.12.7-dev\nmore\n").?);
+    try testing.expect(parseVersion("") == null);
+    try testing.expect(parseVersion("headdesk\n") == null);
+    try testing.expect(parseVersion("headdesk 0.2\n") == null);
+    try testing.expect(parseVersion("headdesk x.y.z\n") == null);
+    try testing.expectEqualStrings("this deskmcp needs headsight 0.3.0 or newer; found 0.2.0", (try tooOld(a, .mac, "headsight 0.2.0\n")).?);
+    try testing.expectEqualStrings("this deskmcp needs headdesk 0.2.0 or newer; found 0.1.0", (try tooOld(a, .headdesk, "headdesk 0.1.0\n")).?);
+    try testing.expectEqualStrings("this deskmcp needs headdesk 0.2.0 or newer; found 0.1.9", (try tooOld(a, .vm, "headdesk 0.1.9\n")).?);
+    try testing.expect((try tooOld(a, .mac, "headsight 0.3.0\n")) == null);
+    try testing.expect((try tooOld(a, .mac, "headsight 0.10.0\n")) == null);
+    try testing.expect((try tooOld(a, .mac, "headsight 1.0.0\n")) == null);
+    try testing.expect((try tooOld(a, .headdesk, "headdesk 0.2.0-dev\n")) == null);
+    // nothing to read is not known to be too old
+    try testing.expect((try tooOld(a, .headdesk, "a build of today\n")) == null);
+}
+
+test "a_permission_that_is_off_is_said_with_its_name_and_where_it_is_turned_on" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const screen = (try permissionOff(a, .{ .code = 3, .err = "permission: Screen Recording is off for \"Terminal\". System Settings > Privacy & Security > Screen Recording.\n" }, "windows")).?;
+    try testing.expectEqualStrings("Screen Recording is off for \"Terminal\", the app that runs deskmcp, so this Mac's screen and its windows can't be looked at. The owner turns it on in System Settings > Privacy & Security > Screen Recording, then quits and reopens \"Terminal\". Nothing was done, and macOS was not asked to show its prompt", screen);
+    const ax = (try permissionOff(a, .{ .code = 3, .err = "permission: Accessibility is off for \"iTerm2\". System Settings > Privacy & Security > Accessibility.\n" }, "find")).?;
+    try testing.expect(std.mem.startsWith(u8, ax, "Accessibility is off for \"iTerm2\", the app that runs deskmcp, so what the apps say is on screen can't be read"));
+    try testing.expect(std.mem.indexOf(u8, ax, "System Settings > Privacy & Security > Accessibility. Nothing was done") != null);
+    // no app to grant it to: headsight's own words say what to do
+    try testing.expect((try permissionOff(a, .{ .code = 3, .err = "permission: no app on this Mac started this process (ssh or launchd?), so macOS has nowhere to grant Screen Recording. Run the agent from a terminal app on this Mac.\n" }, "windows")) == null);
+    // another exit code, and a command that did not run, are not this
+    try testing.expect((try permissionOff(a, .{ .code = 2, .err = "headsight: unknown option --no-prompt for 'windows'\n" }, "windows")) == null);
+    try testing.expect((try permissionOff(a, .{ .code = 255, .failed = "too slow" }, "windows")) == null);
 }
 
 test "a_failure_is_said_in_the_program's_own_words" {

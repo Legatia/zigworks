@@ -45,6 +45,16 @@ const Fake = struct {
     /// The command line the guard was started with.
     guard_words: [200]u8 = undefined,
     guard_words_len: usize = 0,
+    /// What `tree` says, and `find` looks through.
+    tree: []const u8 = tree_text,
+    /// What `version` says.
+    headsight_version: []const u8 = "headsight 0.3.0\n",
+    headdesk_version: []const u8 = "headdesk 0.2.0\n",
+    /// Screen Recording is off for the app that runs headsight.
+    screen_off: bool = false,
+    /// `headsight windows` was run without --no-prompt: on a Mac with the
+    /// permission off that puts macOS's prompt on the owner's screen.
+    prompted: bool = false,
     calls: std.ArrayList([]u8) = .empty,
 
     fn runner(f: *Fake) backend.Runner {
@@ -94,6 +104,36 @@ const Fake = struct {
         return false;
     }
 
+    /// The words of a command that are not options, as headdesk 0.2.0 and
+    /// headsight 0.3.0 read them: `--x VALUE`, switches, and after `--`
+    /// every word as it is. Null: an option neither of them knows.
+    fn positionals(a: Allocator, rest: []const []const u8) !?[]const []const u8 {
+        const valued = [_][]const u8{ "--role", "--nth", "--app", "--name", "--window", "--button", "--max" };
+        const switches = [_][]const u8{ "--double", "--all", "--no-prompt" };
+        var out: std.ArrayList([]const u8) = .empty;
+        var i: usize = 0;
+        while (i < rest.len) : (i += 1) {
+            const w = rest[i];
+            if (std.mem.eql(u8, w, "--")) {
+                try out.appendSlice(a, rest[i + 1 ..]);
+                break;
+            }
+            if (w.len > 2 and std.mem.startsWith(u8, w, "--")) {
+                const takes_value = for (valued) |v| {
+                    if (std.mem.eql(u8, v, w)) break true;
+                } else false;
+                const is_switch = for (switches) |v| {
+                    if (std.mem.eql(u8, v, w)) break true;
+                } else false;
+                if (!takes_value and !is_switch) return null;
+                if (takes_value) i += 1;
+                continue;
+            }
+            try out.append(a, w);
+        }
+        return out.items;
+    }
+
     fn hash(f: *Fake, a: Allocator) ![]const u8 {
         return std.fmt.allocPrint(a, "{x:0>16}\n", .{f.state *% 0x9E3779B97F4A7C15});
     }
@@ -119,7 +159,7 @@ const Fake = struct {
         }
         try f.note(words[i..]);
         if (std.mem.eql(u8, cmd, "box")) return .{ .code = 0, .out = if (std.mem.eql(u8, rest[0], "diff")) "added   /root/note.txt\n1 changed in box demo\n" else "" };
-        if (std.mem.eql(u8, cmd, "version")) return .{ .code = 0, .out = "headdesk 0.1.0\n" };
+        if (std.mem.eql(u8, cmd, "version")) return .{ .code = 0, .out = if (mac) f.headsight_version else f.headdesk_version };
         if (std.mem.eql(u8, cmd, "check")) return .{ .code = 0, .out = if (!mac) "sandbox yes\n" else if (f.locked) "host app=\"Terminal\"\naccessibility yes\nscreen-recording yes\ninput-monitoring yes\nscreen locked: act sends no pointer or keyboard input until it is unlocked\n" else "host app=\"Terminal\"\naccessibility yes\nscreen-recording yes\ninput-monitoring yes\nscreen unlocked\n" };
         if (!mac) {
             if (std.mem.eql(u8, cmd, "start")) {
@@ -129,6 +169,16 @@ const Fake = struct {
             if (!f.running) return .{ .code = 4, .err = "headdesk: no desktop named demo (see `headdesk list`)\n" };
             rest = rest[1..]; // the desktop's name
         }
+        if (mac and std.mem.eql(u8, cmd, "windows")) {
+            const told = for (rest) |w| {
+                if (std.mem.eql(u8, w, "--no-prompt")) break true;
+            } else false;
+            if (!told) f.prompted = true;
+        }
+        if (mac and f.screen_off) for ([_][]const u8{ "windows", "shot", "hash" }) |c| {
+            if (std.mem.eql(u8, cmd, c)) return .{ .code = 3, .err = "permission: Screen Recording is off for \"Terminal\". System Settings > Privacy & Security > Screen Recording.\n" };
+        };
+        const unknown: backend.Ran = .{ .code = 2, .err = if (mac) "headsight: unknown option\n" else "headdesk: unknown option\n" };
         if (std.mem.eql(u8, cmd, "status")) return .{ .code = 0, .out = if (f.no_window) "demo size=640x400 windows=0\napp pid=2 exited=127 dbus-run-session\n" else "demo size=640x400 windows=1\n" };
         if (std.mem.eql(u8, cmd, "windows") and f.no_window) return .{ .code = 0 };
         if (std.mem.eql(u8, cmd, "kill")) {
@@ -153,20 +203,29 @@ const Fake = struct {
         if (std.mem.eql(u8, cmd, "wait") or std.mem.eql(u8, cmd, "record")) return .{ .code = 0, .out = "ok\n" };
         if (std.mem.eql(u8, cmd, "tree") or std.mem.eql(u8, cmd, "find")) {
             if (!f.names) return .{ .code = 2, .err = "headdesk: no app on demo has an accessibility bus\n" };
-            if (std.mem.eql(u8, cmd, "tree")) return .{ .code = 0, .out = tree_text };
+            if (std.mem.eql(u8, cmd, "tree")) return .{ .code = 0, .out = f.tree };
+            const pos = (try positionals(a, rest)) orelse return unknown;
+            if (pos.len != 1) return .{ .code = 2, .err = "headdesk: the text to look for is missing\n" };
             var o: std.ArrayList(u8) = .empty;
-            var it = std.mem.splitScalar(u8, tree_text, '\n');
+            var it = std.mem.splitScalar(u8, f.tree, '\n');
             while (it.next()) |l| {
                 const t = std.mem.trim(u8, l, " ");
                 if (std.mem.startsWith(u8, t, "app ") or t.len == 0) continue;
                 const q = std.mem.indexOfScalar(u8, t, '"').?;
                 const name = t[q + 1 .. q + 1 + std.mem.indexOfScalar(u8, t[q + 1 ..], '"').?];
-                if (std.ascii.findIgnoreCase(name, rest[0]) == null) continue;
+                if (std.ascii.findIgnoreCase(name, pos[0]) == null) continue;
                 if (std.mem.startsWith(u8, t, "label") or std.mem.startsWith(u8, t, "application")) continue;
                 try o.print(a, "click=50,25 {s}\n", .{t});
             }
             if (o.items.len == 0) return .{ .code = 1, .out = "nothing is called that\n" };
             return .{ .code = 0, .out = o.items };
+        }
+        // press NAME and fill FIELD TEXT read their options; type and key take every word as it is
+        for ([_]struct { []const u8, usize }{ .{ "press", 1 }, .{ "fill", 2 }, .{ "click", 2 } }) |c| {
+            if (!std.mem.eql(u8, cmd, c[0])) continue;
+            const pos = (try positionals(a, rest)) orelse return unknown;
+            const by_name = std.mem.eql(u8, cmd, "click") and pos.len == 0;
+            if (pos.len != c[1] and !by_name) return .{ .code = 2, .err = "headdesk: a word is missing, or one too many\n" };
         }
         // an input: the desktop changes
         if (!f.still) f.state += 1;
@@ -414,7 +473,6 @@ test "points_typing_and_keys_are_checked_before_anything_is_sent" {
     defer r.done();
     const h = try r.look("demo");
     _ = try r.expect("desk_click", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"x\",\"x\":640,\"y\":5}}", .{h}), true, "640,5 is outside frame");
-    _ = try r.expect("desk_type", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"name it\",\"text\":\"caf\\u00e9\"}}", .{h}), true, "byte 4 of the text (0xc3) has no key");
     _ = try r.expect("desk_type", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"name it\",\"text\":\"123456789012345678901\"}}", .{h}), true, "at most 20 may be typed on demo");
     _ = try r.expect("desk_key", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"restart\",\"keys\":\"ctrl+alt+Delete\"}}", .{h}), true, "ctrl+alt+Delete was not pressed on demo: Ctrl+Alt with Delete or Backspace");
     _ = try r.expect("desk_key", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"x\",\"keys\":\"hyper+x\"}}", .{h}), true, "is not a chord");
@@ -428,7 +486,7 @@ test "points_typing_and_keys_are_checked_before_anything_is_sent" {
     try testing.expect(r.fake.asked("headdesk key demo ctrl+s Return"));
     const h3 = try r.look("demo");
     _ = try r.expect("desk_fill", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"name it\",\"field\":\"Name\",\"text\":\"h\\u00e9llo\"}}", .{h3}), false, "fill text box \"Name\" with 6 bytes");
-    try testing.expect(r.fake.asked("headdesk fill demo Name h\xc3\xa9llo"));
+    try testing.expect(r.fake.asked("headdesk fill demo -- Name h\xc3\xa9llo"));
     const h4 = try r.look("demo");
     _ = try r.expect("desk_scroll", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"see more\",\"steps\":3,\"x\":20,\"y\":110}}", .{h4}), false, "scroll 3 notches down over text box \"Name\"");
     try testing.expect(r.fake.asked("headdesk move demo 20 110"));
@@ -508,7 +566,7 @@ test "a_vm_desktop_is_the_same_words_through_limactl_and_its_picture_comes_over_
     const h = try r.look("far");
     try testing.expect(r.fake.asked("vm-shot far "));
     _ = try r.expect("desk_press", try r.args("{{\"desk\":\"far\",\"frame\":\"{s}\",\"intent\":\"open it\",\"name\":\"Open\"}}", .{h}), false, "press push button \"Open\"");
-    try testing.expect(r.fake.asked("headdesk press far Open"));
+    try testing.expect(r.fake.asked("headdesk press far -- Open"));
 }
 
 test "the_mac_is_headsight_with_act_and_a_window's_own_hash" {
@@ -645,11 +703,11 @@ test "in_a_live_session_every_action_stays_in_the_app" {
     // a named thing is looked for in the app, and acted on there
     var h = try lookWindow(&r);
     var got = try r.expect("desk_press", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"open it\",\"name\":\"Open\"}}", .{h}), false, "Done on mine: press push button \"Open\"");
-    try testing.expect(r.fake.asked("headsight find Open --app Demo"));
-    try testing.expect(r.fake.asked("headsight act press Open --app Demo"));
+    try testing.expect(r.fake.asked("headsight find --app Demo -- Open"));
+    try testing.expect(r.fake.asked("headsight act press --app Demo -- Open"));
     h = try r.afterFrame(got);
     got = try r.expect("desk_fill", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"say who\",\"field\":\"Name\",\"text\":\"Ada\"}}", .{h}), false, "Done on mine: fill text box \"Name\"");
-    try testing.expect(r.fake.asked("headsight act fill Name Ada --app Demo"));
+    try testing.expect(r.fake.asked("headsight act fill --app Demo -- Name Ada"));
     h = try r.afterFrame(got);
     got = try r.expect("desk_click", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"open it\",\"name\":\"Open\"}}", .{h}), false, "Done on mine: click on push button \"Open\"");
     try testing.expect(r.fake.asked("headsight act click --name Open --app Demo"));
@@ -709,7 +767,7 @@ test "a_dry_session_does_everything_but_the_action" {
     const h = try lookWindow(&r);
     const said = try r.expect("desk_press", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"open it\",\"name\":\"Open\"}}", .{h}), false, "Dry session: nothing was done on mine. It would: press push button \"Open\". Intent: open it");
     try testing.expect(said.image == null);
-    try testing.expect(r.fake.asked("headsight find Open --app Demo"));
+    try testing.expect(r.fake.asked("headsight find --app Demo -- Open"));
     try testing.expect(!r.fake.asked("headsight act"));
     _ = try r.expect("desk_type", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"say hello\",\"text\":\"hello\"}}", .{h}), false, "It would: type 5 characters");
     // the checks are the real ones
@@ -828,4 +886,181 @@ test "while_a_password_field_keeps_esc_from_being_heard_nothing_is_done_and_a_gu
     // that is an end, not a stop: an ordinary call is taken
     const whole = try r.look("mine");
     _ = try r.expect("desk_press", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"open it\",\"name\":\"Open\"}}", .{whole}), false, "Done on mine");
+}
+
+// ---- what the backends are asked, and what they answer ----
+
+test "a_text_or_a_name_that_starts_with_two_dashes_is_a_text_or_a_name" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    r.fake.tree =
+        \\app "demo"
+        \\  application "Demo" at=0,0 size=640x400 window=1
+        \\    push button "--x" at=10,10 size=100x30 window=1
+        \\    text box "Name" at=10,100 size=300x30 window=1 focused editable
+        \\
+    ;
+    // looked for as a text: nothing is called that, and no option was read from it
+    _ = try r.expect("desk_find", "{\"desk\":\"demo\",\"text\":\"--force\"}", false, "nothing on demo is called \"--force\"");
+    try testing.expect(r.fake.asked("headdesk find demo -- --force"));
+    _ = try r.expect("desk_find", "{\"desk\":\"demo\",\"text\":\"--x\",\"role\":\"push button\"}", false, "click=50,25 push button \"--x\"");
+    try testing.expect(r.fake.asked("headdesk find demo --role push button -- --x"));
+    _ = try r.expect("desk_wait", "{\"desk\":\"demo\",\"text\":\"--x\"}", false, "\"--x\" is on demo");
+    var h = try r.look("demo");
+    var got = try r.expect("desk_fill", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"name it\",\"field\":\"Name\",\"text\":\"--force\"}}", .{h}), false, "Done on demo: fill text box \"Name\" with 7 bytes");
+    try testing.expect(r.fake.asked("headdesk fill demo -- Name --force"));
+    h = try r.afterFrame(got);
+    got = try r.expect("desk_press", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"press it\",\"name\":\"--x\",\"nth\":1}}", .{h}), false, "Done on demo: press push button \"--x\"");
+    try testing.expect(r.fake.asked("headdesk press demo --nth 1 -- --x"));
+    h = try r.afterFrame(got);
+    got = try r.expect("desk_click", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"click it\",\"name\":\"--x\"}}", .{h}), false, "Done on demo: click on push button \"--x\"");
+    try testing.expect(r.fake.asked("headdesk click demo --name --x"));
+    h = try r.afterFrame(got);
+    // typing takes its one word as it is: no -- before it
+    _ = try r.expect("desk_type", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"type it\",\"text\":\"--force\"}}", .{h}), false, "Done on demo: type 7 characters");
+    try testing.expect(r.fake.asked("headdesk type demo --force"));
+    // the same through headsight, in a live session too (its --app is an option)
+    r.server.guard = r.fake.guard();
+    const m = try r.look("mine");
+    got = try r.expect("desk_fill", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"name it\",\"field\":\"Name\",\"text\":\"--force\"}}", .{m}), false, "Done on mine: fill text box \"Name\"");
+    try testing.expect(r.fake.asked("headsight find -- Name"));
+    try testing.expect(r.fake.asked("headsight act fill -- Name --force"));
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Demo\"}", false, "Live on mine");
+    _ = try r.expect("desk_press", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"press it\",\"name\":\"--x\",\"role\":\"push button\"}", false, "Done on mine: press push button \"--x\"");
+    try testing.expect(r.fake.asked("headsight find --role push button --app Demo -- --x"));
+    try testing.expect(r.fake.asked("headsight act press --role push button --app Demo -- --x"));
+}
+
+test "at_a_point_what_cannot_be_undone_is_asked_of_the_control_and_of_the_named_thing" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    r.fake.tree =
+        \\app "demo"
+        \\  application "Demo" at=0,0 size=640x400 window=1
+        \\    page tab list "" at=0,0 size=640x30 window=1
+        \\      page tab "Bills" at=0,0 size=80x30 window=1
+        \\    tab panel "Bills" at=0,30 size=640x370 window=1
+        \\      label "Pay now" at=20,50 size=100x20 window=1
+        \\      table "Invoices" at=0,100 size=640x100 window=1
+        \\        table cell "Delete" at=10,110 size=100x20 window=1
+        \\      push button "Open" at=200,250 size=100x30 window=1
+        \\        image "Send" at=205,255 size=20x20 window=1
+        \\      push button "Submit order" at=400,250 size=100x30 window=1
+        \\        label "Go" at=410,255 size=40x20 window=1
+        \\
+    ;
+    const h = try r.look("demo");
+    const click = "{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"go on\",\"x\":{d},\"y\":{d}}}";
+    // a label on a page: the tab panel around it is no control, and does not stand in for it
+    _ = try r.expect("desk_click", try r.args(click, .{ h, 30, 55 }), true, "label \"Pay now\" holds \"pay\", which the owner's list marks as irreversible: nothing was done");
+    // a cell of a table
+    _ = try r.expect("desk_click", try r.args(click, .{ h, 20, 115 }), true, "table cell \"Delete\" holds \"delete\"");
+    // a picture with a name of its own in a button called something else
+    _ = try r.expect("desk_click", try r.args(click, .{ h, 210, 260 }), true, "image \"Send\" holds \"send\"");
+    _ = try r.expect("desk_scroll", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"go on\",\"steps\":2,\"x\":210,\"y\":260}}", .{h}), true, "image \"Send\" holds \"send\"");
+    // a button whose own name holds the word, with a label inside that does not
+    _ = try r.expect("desk_click", try r.args(click, .{ h, 415, 260 }), true, "push button \"Submit order\" holds \"submit\"");
+    try testing.expectEqual(@as(usize, 0), r.calls("headdesk click") + r.calls("headdesk scroll") + r.calls("headdesk move"));
+    // the page itself, where nothing else is, and the tab: neither holds a word
+    var got = try r.expect("desk_click", try r.args(click, .{ h, 300, 350 }), false, "click at 300,350 on tab panel \"Bills\"");
+    got = try r.expect("desk_click", try r.args(click, .{ try r.afterFrame(got), 40, 15 }), false, "click at 40,15 on page tab \"Bills\"");
+    // said to be meant, the click on the picture goes, and is logged with the word
+    _ = try r.expect("desk_click", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"go on\",\"x\":210,\"y\":260,\"irreversible\":true}}", .{try r.afterFrame(got)}), false, "click at 210,260 on push button \"Open\". Intent: go on Marked irreversible (\"send\")");
+    try testing.expect(has(try r.log(), "\"target\":\"push button \\\"Open\\\"\",\"what\":\"click at 210,260 on push button \\\"Open\\\"\""));
+    try testing.expect(has(try r.log(), "\"irreversible\":\"send\""));
+}
+
+test "headsight_is_never_let_raise_the_screen_recording_prompt_and_the_permission_off_is_said_plainly" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    r.server.guard = r.fake.guard();
+    // a look, a live session, an action by name and one at a point: every list of windows is asked for without the prompt
+    _ = try r.look("mine");
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Demo\"}", false, "Live on mine");
+    _ = try r.expect("desk_press", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"name\":\"Open\"}", false, "Done on mine");
+    const h = try lookWindow(&r);
+    _ = try r.expect("desk_click", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"open it\",\"x\":250,\"y\":20}}", .{h}), false, "click at 250,20");
+    const w = try lookWindow(&r);
+    _ = try r.expect("desk_type", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"say hello\",\"text\":\"hello\"}}", .{w}), false, "Done on mine: type");
+    try testing.expect(r.calls("headsight windows") > 5);
+    try testing.expectEqual(r.calls("headsight windows"), r.calls("headsight windows --no-prompt"));
+    try testing.expect(!r.fake.prompted);
+    // the owner turned Screen Recording off: the session ends, and says which switch it is
+    r.fake.screen_off = true;
+    const off = "Screen Recording is off for \"Terminal\", the app that runs deskmcp, so this Mac's screen and its windows can't be looked at. The owner turns it on in System Settings > Privacy & Security > Screen Recording, then quits and reopens \"Terminal\"";
+    var got = try r.expect("desk_press", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"name\":\"Open\"}", true, "The live session on mine ended: the windows of this Mac could not be listed (" ++ off);
+    try testing.expect(!has(got.text, "has no window any more"));
+    try testing.expect(!r.fake.guard_on);
+    // none starts, and a look says the same
+    got = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Demo\"}", true, "mine: " ++ off);
+    try testing.expect(has(got.text, "macOS was not asked to show its prompt"));
+    _ = try r.expect("desk_look", "{\"desk\":\"mine\"}", true, "no picture of mine: " ++ off);
+    _ = try r.expect("desk_look", "{\"desk\":\"mine\",\"window\":7}", true, "no picture of mine: " ++ off);
+    try testing.expect(!r.fake.prompted);
+    try testing.expect(!has(try r.log(), "permission:"));
+}
+
+test "a_backend_older_than_this_deskmcp_needs_is_said_with_both_versions_before_anything_is_asked_of_it" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    r.server.guard = r.fake.guard();
+    r.fake.headsight_version = "headsight 0.2.0\n";
+    r.fake.headdesk_version = "headdesk 0.1.0\n";
+    _ = try r.expect("desk_look", "{\"desk\":\"mine\"}", true, "mine: this deskmcp needs headsight 0.3.0 or newer; found 0.2.0. Nothing was asked of it");
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Demo\"}", true, "this deskmcp needs headsight 0.3.0 or newer; found 0.2.0");
+    _ = try r.expect("desk_find", "{\"desk\":\"mine\",\"text\":\"Open\"}", true, "this deskmcp needs headsight 0.3.0 or newer; found 0.2.0");
+    _ = try r.expect("desk_look", "{\"desk\":\"demo\"}", true, "demo: this deskmcp needs headdesk 0.2.0 or newer; found 0.1.0. Nothing was asked of it");
+    _ = try r.expect("desk_tree", "{\"desk\":\"far\"}", true, "far: this deskmcp needs headdesk 0.2.0 or newer; found 0.1.0");
+    // version, and nothing else
+    for (r.fake.calls.items) |c| try testing.expect(std.mem.endsWith(u8, c, " version"));
+    try testing.expect(!r.fake.guard_on);
+    // the owner put newer ones there: asked again, and from then on not at every call
+    r.fake.headsight_version = "headsight 0.3.0\n";
+    r.fake.headdesk_version = "headdesk 0.2.1-dev\n";
+    _ = try r.look("mine");
+    _ = try r.look("mine");
+    _ = try r.look("demo");
+    _ = try r.look("demo");
+    try testing.expectEqual(@as(usize, 4), r.calls("headsight version"));
+    try testing.expectEqual(@as(usize, 3), r.calls("headdesk version"));
+}
+
+test "a_linux_desktop_is_typed_on_in_any_text_unless_its_headdesk_says_no_version" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    const h = try r.look("demo");
+    const got = try r.expect("desk_type", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"name it\",\"text\":\"caf\\u00e9 \\u4e2d\"}}", .{h}), false, "type 6 characters into text box \"Name\"");
+    try testing.expect(r.fake.asked("headdesk type demo caf\xc3\xa9 \xe4\xb8\xad"));
+    try testing.expect(!has(try r.log(), "caf"));
+    _ = got;
+    // a headdesk that prints no version to read: as the first headdesk, ASCII
+    r.server.deinit();
+    r.fake.headdesk_version = "headdesk, built today\n";
+    try r.serve();
+    const h2 = try r.look("demo");
+    const n = r.calls("headdesk type");
+    _ = try r.expect("desk_type", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"name it\",\"text\":\"caf\\u00e9\"}}", .{h2}), true, "byte 4 of the text (0xc3) has no key: the headdesk of demo did not say its version");
+    try testing.expectEqual(n, r.calls("headdesk type"));
+    _ = try r.expect("desk_type", try r.args("{{\"desk\":\"demo\",\"frame\":\"{s}\",\"intent\":\"name it\",\"text\":\"cafe\"}}", .{h2}), false, "type 4 characters");
+}
+
+test "an_app_whose_name_holds_a_quote_is_found_by_that_name_in_a_live_session" {
+    var r: Rig = undefined;
+    try r.make(Rig.file);
+    defer r.done();
+    r.server.guard = r.fake.guard();
+    // as headsight writes an app called `Say "hi"` and one called `a\b`
+    r.fake.mac_windows = "id=7 app=\"Say \\\"hi\\\"\" title=\"One \\\"two\\\"\" size=640x400 at=0,0\nid=9 app=\"a\\\\b\" title=\"Inbox\" size=300x200 at=700,0\n";
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Notes\"}", true, "\"Notes\" has no window on mine; the apps with one: Say \"hi\", a\\b");
+    _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"say \\\"HI\\\"\"}", false, "Live on mine with Say \"hi\" for 10 minutes");
+    _ = try r.expect("desk_press", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"name\":\"Open\"}", false, "Done on mine");
+    try testing.expect(r.fake.asked("headsight act press --app Say \"hi\" -- Open"));
+    // a look in the session is of that app's window, and lists it alone
+    const inside = try r.expect("desk_look", "{\"desk\":\"mine\"}", false, "window 7, the front window of Say \"hi\"");
+    try testing.expect(has(inside.text, "id=7 ") and !has(inside.text, "Inbox"));
 }
