@@ -62,8 +62,13 @@ desktop and one app for some minutes.
   that desktop until you start a session again or say `/live go`. Your own
   key or click pauses typing and clicks until your next message here. It
   also ends after its minutes, after 2 minutes with nothing asked of it,
-  when the app has no window left and when the screen is locked. The
-  desk's window shows a strip while one runs, with Stop.
+  when the app has no window left and when the screen is locked. One
+  started in the desk's window ends when that window closes: at once in
+  the Mac desk app, and within about 45 seconds when the app quits or a
+  browser tab with the desk is closed (harness notices that no desk page
+  asks it for anything any more). One started in `harness chat` does not
+  end with the terminal. The desk's window shows a strip while one runs,
+  with Stop.
 - **Plain commands are done at once, with no model.** In the session's
   conversation, typed or said, word for word (capitals and a full stop at
   the end aside): `scroll down`, `scroll up` (with a number of notches,

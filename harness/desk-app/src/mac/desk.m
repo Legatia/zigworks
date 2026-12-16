@@ -56,6 +56,10 @@ static NSAppearance *deskAppearance(void) {
     return NO;
 }
 
+- (void)windowWillClose:(NSNotification *)n {
+    if (n.object == self.window) hdesk_on_closed();
+}
+
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
     (void)app;
     if (!visible) [self.window makeKeyAndOrderFront:nil];
@@ -568,6 +572,12 @@ int hdesk_test_key(int action) {
 #else
     (void)action;
     return -1;
+#endif
+}
+
+void hdesk_test_close(void) {
+#ifdef HDESK_TEST_HOOKS
+    [desk.window close];
 #endif
 }
 

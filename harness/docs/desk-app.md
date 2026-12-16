@@ -26,6 +26,9 @@ whole system: hold it in any app and talk, let go to send. Outside a
 session the app does not hold the key. If another program has that key
 already, holding it does nothing here. Not yet tried on a Mac.
 
+**Closing the window (macOS)** leaves the app running. A live session
+started in that window ends when it closes.
+
 **Opening it.** `harness open` starts it, or brings its window to the
 front, on your data folder. Opened from the Dock or Launchpad it uses the
 default one (`~/.local/share/harness`, or `$XDG_DATA_HOME/harness`). One

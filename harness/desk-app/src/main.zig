@@ -47,6 +47,7 @@ const sys = struct {
     extern fn hdesk_test_key(action: c_int) c_int;
     extern fn hdesk_test_click(id: [*:0]const u8) void;
     extern fn hdesk_test_menu_click(id: [*:0]const u8) void;
+    extern fn hdesk_test_close() void;
     extern fn hdesk_alert(title: [*:0]const u8, text: [*:0]const u8) void;
     extern fn hdesk_post_main(f: *const fn (?*anyopaque) callconv(.c) void, arg: ?*anyopaque) void;
     extern fn hdesk_every(seconds: f64, f: *const fn (?*anyopaque) callconv(.c) void, arg: ?*anyopaque) void;
@@ -779,6 +780,14 @@ export fn hdesk_on_reopen() void {
     log("shown again", .{});
 }
 
+/// macOS: the window closed. The app goes on running and its page stays
+/// loaded, so the desk's page is told: a live session started in this
+/// window ends with it.
+export fn hdesk_on_closed() void {
+    log("window closed", .{});
+    sys.hdesk_eval_js("window.deskClosed&&window.deskClosed()");
+}
+
 /// Linux: whether the pages' process runs in WebKit's sandbox.
 export fn hdesk_on_sandbox(on: c_int) void {
     log("sandbox {s}", .{if (on != 0) "on" else "off"});
@@ -846,6 +855,7 @@ fn onHooks(_: ?*anyopaque) callconv(.c) void {
         .menu_click => |id| if (comptime @import("builtin").os.tag != .macos) sys.hdesk_test_menu_click(z(a, id)),
         .nothreads => |n| no_threads = n,
         .nomemory => |n| no_memory = n,
+        .close => if (comptime @import("builtin").os.tag == .macos) sys.hdesk_test_close(),
         .quit => sys.hdesk_quit(),
     };
 }

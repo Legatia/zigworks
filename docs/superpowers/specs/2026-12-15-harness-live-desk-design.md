@@ -281,7 +281,7 @@ owner's yes, the frame check, the action, 300 ms, the picture after.
    marked and unmarked input both (the run of `f5a7f9c`).
 3. harness: `/live`, what its gate lets through while a session holds,
    the ends of a session, the desk's strip, the notice, the times in
-   the receipt. **Done on 2026-12-16 but for two things**, against a
+   the receipt. **Done on 2026-12-16 but for one thing**, against a
    stand-in for deskmcp (four tests: the gate's rule, the owner's turn
    against a helper's and an unwatched run's, a whole session from
    `/live` to Esc twice, and what a session does not cover). Calls made
@@ -320,9 +320,21 @@ owner's yes, the frame check, the action, 300 ms, the picture after.
      whole screen to whoever looked, which made the line under `/live`
      untrue. Not done of section 3's call: the picture is not scaled
      down, and the tree does not come with it.
-   Left of this step: the times of a live action in the receipt, and
-   ending a session when the desk's window closes (the 2 minutes of
-   quiet cover it for now).
+   - **A session started in the desk's window ends when that window is
+     gone; one started in `harness chat` does not end with the
+     terminal** (2026-12-16). harness knows a desk page is open by its
+     long-poll: with none waiting and nothing asked for 20 seconds, the
+     page is gone, which is found at most about 45 seconds after a tab
+     closes or the app quits (a poll the page left behind waits out its
+     25 seconds). The Mac app's window closes with its page still
+     loaded, so the app tells the page and the page tells harness
+     (`POST closed`): at once. With two desk pages open, closing the
+     Mac app's window ends the session though the other is open: the
+     end errs towards stopping. A window that is only covered or
+     minimized is open. Tested: a unit test in harness for each way,
+     and the Mac app's smoke script closes the window and reads that
+     the page was told (first run: on CI).
+   Left of this step: the times of a live action in the receipt.
 4. harness: the commands with no model. **Done on 2026-12-16**
    (`harness/src/live.zig` says which sentences; tested with the
    stand-in). Each takes a look at the app's front window for its frame,

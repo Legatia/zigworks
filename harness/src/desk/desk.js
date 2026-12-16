@@ -693,6 +693,12 @@ window.deskTalk = (down) => {
   startRecording(S.live.conv, true);
 };
 
+// The Mac app's window closed. The page stays loaded there, so harness
+// cannot tell by itself: a live session started in this window ends.
+window.deskClosed = () => {
+  if (S.live) post("closed", {}).catch(() => {});
+};
+
 // ---- the avatar ----
 
 /**

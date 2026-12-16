@@ -429,6 +429,10 @@ else
     cmd "frame $target"
     expect_log "frame $target" "the window takes a new frame ($target, inside $visible)"
 fi
+# the window closes and the app goes on running: the page is told, so a
+# live session started in this window ends with it
+cmd "close"
+expect_log "window closed" "closing the window is said to the page"
 # one window a data folder: a second start on it ends by itself, and the
 # first shows its window
 mkdir -p "$D/t2"
