@@ -15,8 +15,22 @@ pub fn build(b: *std.Build) void {
     run.addPassthruArgs();
     b.step("run", "Run trigrep").dependOn(&run.step);
 
-    const tests = b.addTest(.{ .root_module = module(b, target, optimize) });
-    b.step("test", "Run unit tests").dependOn(&b.addRunArtifact(tests).step);
+    const unit = b.addTest(.{ .root_module = module(b, target, optimize) });
+    const run_unit = b.addRunArtifact(unit);
+
+    // The CLI, the MCP server and the rg shim end to end, in a throwaway
+    // directory; needs no ripgrep.
+    const sh = if (@import("builtin").os.tag == .windows) "sh" else "/bin/sh";
+    const smoke = b.addSystemCommand(&.{ sh, "scripts/smoke.sh" });
+    smoke.addArtifactArg(exe);
+    smoke.has_side_effects = true;
+    smoke.step.dependOn(&run_unit.step);
+
+    const unit_step = b.step("unit", "Run unit tests only");
+    unit_step.dependOn(&run_unit.step);
+    const test_step = b.step("test", "Run unit tests and the CLI smoke tests");
+    test_step.dependOn(&run_unit.step);
+    test_step.dependOn(&smoke.step);
 }
 
 fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) *std.Build.Module {

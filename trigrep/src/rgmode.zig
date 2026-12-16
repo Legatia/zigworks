@@ -9,6 +9,8 @@
 //!   TRIGREP_RG_MIN_MS, default 300 ms), an index is built in the background so later
 //!   searches in that repository use it. Fast repos never get an index.
 //! - A single-file search always goes to real rg (nothing to gain).
+//! - With an index, trigrep answers and starts a `trigrep watch` daemon for the
+//!   repository unless TRIGREP_RG_WATCH is 0.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -168,6 +170,22 @@ fn passthrough(arena: Allocator, io: Io, env: Environ, argv: []const []const u8)
     var full = arena.alloc([]const u8, argv.len) catch std.process.exit(2);
     full[0] = rg;
     @memcpy(full[1..], argv[1..]);
+    if (!std.process.can_replace) {
+        // Windows can't replace a process: run rg as a child, its input and
+        // output being ours, and pass its exit code on.
+        var child = std.process.spawn(io, .{ .argv = full }) catch |err| {
+            std.debug.print("rg (trigrep): can't run {s}: {s}\n", .{ rg, @errorName(err) });
+            std.process.exit(2);
+        };
+        const term = child.wait(io) catch |err| {
+            std.debug.print("rg (trigrep): can't wait for {s}: {s}\n", .{ rg, @errorName(err) });
+            std.process.exit(2);
+        };
+        std.process.exit(switch (term) {
+            .exited => |c| c,
+            else => 2,
+        });
+    }
     const err = std.process.replace(io, .{ .argv = full });
     std.debug.print("rg (trigrep): can't run {s}: {s}\n", .{ rg, @errorName(err) });
     std.process.exit(2);
@@ -334,7 +352,8 @@ pub fn main(gpa: Allocator, arena: Allocator, io: Io, env: Environ, argv: []cons
     req.watch = null;
     if (@import("watch.zig").daemon) {
         req.watch = daemonHook();
-        ensureDaemon(arena, io, found.?.root, found.?.path);
+        const start = if (plat.getenv(arena, env, "TRIGREP_RG_WATCH")) |v| !std.mem.eql(u8, v, "0") else true;
+        if (start) ensureDaemon(arena, io, found.?.root, found.?.path);
     }
 
     var out_buf: [1 << 16]u8 = undefined;

@@ -230,10 +230,12 @@ fn displayPath(arena: Allocator, arg: ?[]const u8, rel_to_target: []const u8) ![
     return std.fmt.allocPrint(arena, "{s}/{s}", .{ trimmed, rel_to_target });
 }
 
-pub fn patternError(err: anyerror) []const u8 {
+/// The message for a pattern the regex engine refused; `why` is its reason
+/// for error.BadPattern, when it gave one.
+pub fn patternError(arena: Allocator, err: anyerror, why: []const u8) []const u8 {
     return switch (err) {
-        error.BadPattern => "invalid pattern",
-        error.Unsupported => "unsupported regex feature (lookaround, backreferences, \\p{..} and non-ASCII ranges aren't supported)",
+        error.BadPattern => if (why.len == 0) "invalid pattern" else std.fmt.allocPrint(arena, "invalid pattern: {s}", .{why}) catch "invalid pattern",
+        error.Unsupported => "unsupported regex feature (no lookaround, backreferences, \\p{..}, \\x{..} or (?x))",
         error.TooBig => "pattern too large (repetition counts are capped at 1000)",
         else => @errorName(err),
     };
@@ -292,8 +294,9 @@ pub fn run(gpa: Allocator, arena: Allocator, io: Io, env: Environ, req: Request,
     const t_start = nowNs(io);
     const cwd = Io.Dir.cwd();
     const target = try resolve(arena, io, req.path, diag);
-    const root_node = regex.parse(arena, req.pattern, req.opts) catch |err| return failWith(diag, arena, "{s}", .{patternError(err)});
-    const prog = regex.compile(arena, root_node) catch |err| return failWith(diag, arena, "{s}", .{patternError(err)});
+    var why: []const u8 = "";
+    const root_node = regex.parseExplain(arena, req.pattern, req.opts, &why) catch |err| return failWith(diag, arena, "{s}", .{patternError(arena, err, why)});
+    const prog = regex.compile(arena, root_node) catch |err| return failWith(diag, arena, "{s}", .{patternError(arena, err, "")});
     const plan = try query.plan(arena, root_node);
     if (plan.required) |r| if (std.mem.findScalar(u8, r.bytes, '\n') != null)
         return failWith(diag, arena, "the pattern contains a newline; trigrep matches single lines", .{});

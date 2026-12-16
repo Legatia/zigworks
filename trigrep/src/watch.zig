@@ -802,8 +802,10 @@ fn takeLine(r: *Io.Reader) ![]u8 {
     return (try r.takeDelimiter('\n')) orelse error.EndOfStream;
 }
 
-/// Answers `query` requests for `w` forever (run it on its own thread).
-pub fn serve(w: *Watcher, sock: []const u8) !void {
+/// Answers `query` requests for `w` (run it on its own thread). Without `stop`
+/// it never returns; with it, it returns at the first connection made after
+/// `stop` was set.
+pub fn serve(w: *Watcher, sock: []const u8, stop: ?*const std.atomic.Value(bool)) !void {
     const io = w.io;
     try ensureSocketDir(io, sock);
     Io.Dir.cwd().deleteFile(io, sock) catch {};
@@ -812,8 +814,9 @@ pub fn serve(w: *Watcher, sock: []const u8) !void {
     defer server.deinit(io);
     while (true) {
         const stream = server.accept(io) catch continue;
+        defer stream.close(io);
+        if (stop) |s| if (s.load(.acquire)) return;
         answer(w, stream) catch {};
-        stream.close(io);
     }
 }
 
@@ -926,4 +929,99 @@ test "rebased drops changes the rebuild saw" {
     try std.testing.expect(!ch.full);
     try std.testing.expectEqual(@as(usize, 1), ch.files.len);
     try std.testing.expectEqualStrings("c", ch.files[0]);
+}
+
+test "the daemon's socket: a query gets the watcher's list, and full for another index" {
+    if (!daemon) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "repo");
+    const root = try tmp.dir.realPathFileAlloc(io, "repo", gpa);
+    defer gpa.free(root);
+    // Relative to the working directory, so it fits a socket address wherever
+    // the tests run. `serve` makes the directory `s` itself, mode 0700.
+    var sock_buf: [64]u8 = undefined;
+    const sock = try std.fmt.bufPrint(&sock_buf, ".zig-cache/tmp/{s}/s/w.sock", .{tmp.sub_path});
+
+    const w = try Watcher.create(gpa, io, root, false);
+    defer w.destroy();
+    try std.testing.expect(!w.failed);
+    w.beginSeed();
+    _ = w.seed(7, &.{});
+    // FSEvents may deliver events from before the stream started; let them settle.
+    try io.sleep(.fromMilliseconds(200), .awake);
+    w.beginSeed();
+    _ = w.seed(7, &.{ "a.txt", "sub/b.txt" });
+
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // Nothing listens yet.
+    try std.testing.expect(query(arena, io, sock, 7) == null);
+
+    var stop: std.atomic.Value(bool) = .init(false);
+    const thread = try std.Thread.spawn(.{}, serve, .{ w, sock, &stop });
+    defer {
+        // `serve` looks at `stop` when a connection arrives.
+        stop.store(true, .release);
+        if (unixAddress(sock)) |addr| {
+            if (addr.connect(io)) |stream| stream.close(io) else |_| {}
+        } else |_| {}
+        thread.join();
+    }
+
+    // The thread needs a moment to start listening.
+    var seeded: ?Changes = null;
+    var tries: usize = 0;
+    while (seeded == null and tries < 250) : (tries += 1) {
+        seeded = query(arena, io, sock, 7);
+        if (seeded == null) try io.sleep(.fromMilliseconds(20), .awake);
+    }
+    const ch = seeded orelse return error.TestUnexpectedResult;
+    try std.testing.expect(!ch.full);
+    try std.testing.expect(contains(ch.files, "a.txt"));
+    try std.testing.expect(contains(ch.files, "sub/b.txt"));
+    // `watch --idle-exit` counts from the last query.
+    try std.testing.expect(w.last_query_ms.load(.monotonic) > 0);
+
+    // A file written now is in the next answer.
+    try tmp.dir.writeFile(io, .{ .sub_path = "repo/c.txt", .data = "new\n" });
+    const after = query(arena, io, sock, 7) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(!after.full);
+    try std.testing.expect(contains(after.files, "c.txt"));
+
+    // An index the watcher wasn't seeded for: the search must walk.
+    const other = query(arena, io, sock, 8) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(other.full);
+    try std.testing.expectEqual(@as(usize, 0), other.files.len);
+}
+
+test "the socket directory must be the user's alone, and the path must fit" {
+    if (!daemon) return error.SkipZigTest;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var buf: [96]u8 = undefined;
+
+    const private = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}/private/w.sock", .{tmp.sub_path});
+    try ensureSocketDir(io, private);
+    try ensureSocketDir(io, private); // already there
+    const st = try tmp.dir.statFile(io, "private", .{});
+    try std.testing.expectEqual(@as(u32, 0o700), @as(u32, @intCast(st.permissions.toMode() & 0o777)));
+
+    try tmp.dir.createDirPath(io, "open");
+    var open_dir = try tmp.dir.openDir(io, "open", .{ .iterate = true });
+    defer open_dir.close(io);
+    try open_dir.setPermissions(io, .fromMode(0o755));
+    const open = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}/open/w.sock", .{tmp.sub_path});
+    try std.testing.expectError(error.InsecureSocketDir, ensureSocketDir(io, open));
+
+    const xs: [120]u8 = @splat('x');
+    const long = "/tmp/" ++ xs ++ ".sock";
+    try std.testing.expectError(error.NameTooLong, unixAddress(long));
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    try std.testing.expect(query(arena_state.allocator(), io, long, 1) == null);
 }

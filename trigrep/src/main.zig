@@ -33,7 +33,7 @@ const usage =
     \\  trigrep install-rg-shim [DIR]      let tools that run `rg` use trigrep
     \\
     \\Search options:
-    \\  -i, --ignore-case          case-insensitive (ASCII)
+    \\  -i, --ignore-case          case-insensitive
     \\  -F, --fixed-strings        treat PATTERN as a literal string
     \\  -w, --word-regexp          match whole words only
     \\  -l, --files-with-matches   print only the paths of matching files
@@ -167,9 +167,15 @@ fn parseArgs(arena: Allocator, io: Io, argv: []const []const u8) !Args {
                 std.process.exit(0);
             }
             // Accepted for ripgrep compatibility; output already looks like this.
+            // --color takes a value there (never, auto, always, ansi): taken and ignored.
+            else if (std.mem.eql(u8, name, "color")) {
+                const when = value(argv, &i, inline_value, name);
+                for ([_][]const u8{ "never", "auto", "always", "ansi" }) |ok| {
+                    if (std.mem.eql(u8, when, ok)) break;
+                } else fail("--color takes never, auto, always or ansi, not '{s}'", .{when});
+            }
             else if (std.mem.eql(u8, name, "line-number") or std.mem.eql(u8, name, "no-heading") or
-                std.mem.eql(u8, name, "with-filename") or std.mem.eql(u8, name, "color") or
-                std.mem.eql(u8, name, "no-ignore-messages")) {}
+                std.mem.eql(u8, name, "with-filename") or std.mem.eql(u8, name, "no-ignore-messages")) {}
             else fail("unknown option --{s}", .{name});
             continue;
         }
@@ -262,6 +268,12 @@ pub fn main(init: std.process.Init.Minimal) !void {
     const arena = arena_state.allocator();
 
     const argv = try init.args.toSlice(arena);
+    // Before the check for the name `rg`: on Windows the shim is a copy of
+    // this program called rg.exe, and it starts its background build as itself.
+    if (argv.len == 4 and std.mem.eql(u8, argv[1], "__bg-index")) {
+        rgmode.backgroundIndex(gpa, arena, io, env, argv[2], argv[3]);
+        return;
+    }
     if (argv.len > 0 and rgmode.invokedAsRg(argv[0])) {
         const args = try arena.alloc([]const u8, argv.len);
         for (argv, 0..) |x, i| args[i] = x;
@@ -269,10 +281,6 @@ pub fn main(init: std.process.Init.Minimal) !void {
     }
     if (argv.len >= 2 and std.mem.eql(u8, argv[1], "install-rg-shim")) {
         return installShim(arena, io, env, if (argv.len >= 3) argv[2] else null);
-    }
-    if (argv.len == 4 and std.mem.eql(u8, argv[1], "__bg-index")) {
-        rgmode.backgroundIndex(gpa, arena, io, env, argv[2], argv[3]);
-        return;
     }
     const a = try parseArgs(arena, io, argv);
     var diag = engine.Diag{};
@@ -511,7 +519,7 @@ fn watchMain(gpa: Allocator, arena: Allocator, io: Io, env: Environ, a: Args) !v
     if (w.failed) fail("can't watch {s}", .{root});
     const sock = try watch.socketPath(arena, index_path);
     watch.ensureSocketDir(io, sock) catch |err| fail("socket directory for {s}: {s}", .{ sock, @errorName(err) });
-    _ = try std.Thread.spawn(.{}, watch.serve, .{ w, sock });
+    _ = try std.Thread.spawn(.{}, watch.serve, .{ w, sock, null });
     std.debug.print("trigrep: watching {s} (socket {s}); Ctrl-C stops\n", .{ root, sock });
 
     var quiet_since = nowMs(io);
@@ -545,6 +553,47 @@ fn watchMain(gpa: Allocator, arena: Allocator, io: Io, env: Environ, a: Args) !v
         }
         io.sleep(.fromMilliseconds(500), .awake) catch {};
     }
+}
+
+test "--color takes its value as the next argument or after =, like ripgrep's" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const io = std.testing.io;
+    const a = try parseArgs(arena, io, &.{ "trigrep", "--color", "never", "needle", "src" });
+    try std.testing.expectEqualStrings("needle", a.pattern.?);
+    try std.testing.expectEqualStrings("src", a.path.?);
+    const b = try parseArgs(arena, io, &.{ "trigrep", "--color=always", "-i", "needle" });
+    try std.testing.expectEqualStrings("needle", b.pattern.?);
+    try std.testing.expect(b.path == null and b.opts.ignore_case);
+}
+
+test "options, values and the command word" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const io = std.testing.io;
+    const a = try parseArgs(arena, io, &.{ "trigrep", "-il", "-m3", "-g", "*.c", "--glob=!x.c", "-tpy", "-C", "2", "--json", "pat", "dir" });
+    try std.testing.expect(a.opts.ignore_case and a.json);
+    try std.testing.expectEqual(search.Mode.files_with_matches, a.mode);
+    try std.testing.expectEqual(@as(?usize, 3), a.max_count);
+    try std.testing.expectEqual(@as(usize, 2), a.globs.items.len);
+    try std.testing.expectEqualStrings("py", a.types.items[0]);
+    try std.testing.expectEqual(@as(usize, 2), a.context.before);
+    try std.testing.expectEqual(@as(usize, 2), a.context.after);
+    try std.testing.expectEqualStrings("pat", a.pattern.?);
+    try std.testing.expectEqualStrings("dir", a.path.?);
+    const b = try parseArgs(arena, io, &.{ "trigrep", "index", "--update", "dir" });
+    try std.testing.expectEqual(Command.index, b.command);
+    try std.testing.expect(b.update and b.pattern == null);
+    try std.testing.expectEqualStrings("dir", b.path.?);
+    // With -e the word "index" is a path, and after -- nothing is an option.
+    const c = try parseArgs(arena, io, &.{ "trigrep", "-e", "-x", "index" });
+    try std.testing.expectEqual(Command.search, c.command);
+    try std.testing.expectEqualStrings("-x", c.pattern.?);
+    try std.testing.expectEqualStrings("index", c.path.?);
+    const d = try parseArgs(arena, io, &.{ "trigrep", "--", "-v", "dir" });
+    try std.testing.expectEqualStrings("-v", d.pattern.?);
 }
 
 test {

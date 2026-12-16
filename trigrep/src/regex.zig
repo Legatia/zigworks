@@ -122,6 +122,13 @@ const Parser = struct {
     src: []const u8,
     pos: usize = 0,
     fold: bool,
+    /// What is wrong with the pattern, set with error.BadPattern.
+    why: []const u8 = "",
+
+    fn bad(p: *Parser, why: []const u8) Error {
+        p.why = why;
+        return error.BadPattern;
+    }
 
     fn peek(p: *Parser) ?u8 {
         return if (p.pos < p.src.len) p.src[p.pos] else null;
@@ -186,7 +193,7 @@ const Parser = struct {
                 p.pos += 1;
             } else if (p.peek() == '+') p.pos += 1;
             if (min > max_repeat or (max != null and max.? > max_repeat)) return error.TooBig;
-            if (max != null and max.? < min) return error.BadPattern;
+            if (max != null and max.? < min) return p.bad("a repetition {n,m} with m smaller than n");
             const boxed = try p.arena.create(Node);
             boxed.* = atom;
             atom = .{ .repeat = .{ .node = boxed, .min = min, .max = max, .lazy = lazy } };
@@ -241,7 +248,7 @@ const Parser = struct {
                 if (p.peek() == '<') {
                     p.pos += 1;
                     if (p.peek() == '=' or p.peek() == '!') return error.Unsupported;
-                    const close = std.mem.findScalarPos(u8, p.src, p.pos, '>') orelse return error.BadPattern;
+                    const close = std.mem.findScalarPos(u8, p.src, p.pos, '>') orelse return p.bad("a group name without its closing >");
                     p.pos = close + 1;
                     return try p.groupBody(p.fold);
                 }
@@ -259,7 +266,7 @@ const Parser = struct {
                     }
                     p.pos += 1;
                 }
-                const f = p.peek() orelse return error.BadPattern;
+                const f = p.peek() orelse return p.bad("missing )");
                 p.pos += 1;
                 if (f == ')') {
                     p.fold = fold;
@@ -281,7 +288,7 @@ const Parser = struct {
                 return .eol;
             },
             '\\' => return try p.parseEscape(),
-            '*', '+', '?' => return error.BadPattern,
+            '*', '+', '?' => return p.bad("nothing to repeat before *, + or ?"),
             else => return try p.literalChar(),
         }
     }
@@ -291,7 +298,7 @@ const Parser = struct {
         p.fold = fold;
         const inner = try p.parseAlt();
         p.fold = saved;
-        if (p.peek() != ')') return error.BadPattern;
+        if (p.peek() != ')') return p.bad("missing )");
         p.pos += 1;
         return inner;
     }
@@ -336,7 +343,7 @@ const Parser = struct {
 
     fn parseEscape(p: *Parser) Error!Node {
         p.pos += 1;
-        const c = p.peek() orelse return error.BadPattern;
+        const c = p.peek() orelse return p.bad("a backslash at the end");
         p.pos += 1;
         switch (c) {
             'd', 'D', 'w', 'W', 's', 'S' => return .{ .set = try classEscape(p.arena, c) },
@@ -357,7 +364,7 @@ const Parser = struct {
             'v' => 0x0b,
             '0' => 0,
             'x' => {
-                if (p.pos + 2 > p.src.len) return error.BadPattern;
+                if (p.pos + 2 > p.src.len) return p.bad("\\x needs two hex digits");
                 const v = std.fmt.parseInt(u8, p.src[p.pos..][0..2], 16) catch return error.Unsupported;
                 p.pos += 2;
                 return v;
@@ -398,22 +405,22 @@ const Parser = struct {
         var ranges: std.ArrayList(Range) = .empty;
         var first = true;
         while (true) {
-            const c = p.peek() orelse return error.BadPattern;
+            const c = p.peek() orelse return p.bad("missing ]");
             if (c == ']' and !first) {
                 p.pos += 1;
                 break;
             }
             first = false;
             if (c == '[' and p.peekAt(1) == ':') {
-                const end = std.mem.findPos(u8, p.src, p.pos + 2, ":]") orelse return error.BadPattern;
-                bytes.setUnion(try posixClass(p.src[p.pos + 2 .. end]));
+                const end = std.mem.findPos(u8, p.src, p.pos + 2, ":]") orelse return p.bad("a [: class without its closing :]");
+                bytes.setUnion(posixClass(p.src[p.pos + 2 .. end]) catch return p.bad("an unknown [:class:] name"));
                 p.pos = end + 2;
                 continue;
             }
             var lo: u21 = undefined;
             if (c == '\\') {
                 p.pos += 1;
-                const e = p.peek() orelse return error.BadPattern;
+                const e = p.peek() orelse return p.bad("missing ]");
                 p.pos += 1;
                 switch (e) {
                     'd', 'D', 'w', 'W', 's', 'S' => {
@@ -430,11 +437,11 @@ const Parser = struct {
                 p.pos += 1;
                 if (p.peek() == '\\') {
                     p.pos += 1;
-                    const e = p.peek() orelse return error.BadPattern;
+                    const e = p.peek() orelse return p.bad("missing ]");
                     p.pos += 1;
                     hi = try p.escapeByte(e);
                 } else hi = p.classChar();
-                if (hi < lo) return error.BadPattern;
+                if (hi < lo) return p.bad("a class range that runs backwards");
             }
             var x = lo;
             while (x <= @min(hi, 0x7F)) : (x += 1) {
@@ -532,6 +539,12 @@ fn posixClass(name: []const u8) Error!ByteSet {
 
 /// Parses `pattern` into an AST allocated in `arena`.
 pub fn parse(arena: Allocator, pattern: []const u8, opts: Options) Error!Node {
+    var why: []const u8 = "";
+    return parseExplain(arena, pattern, opts, &why);
+}
+
+/// `parse`, and with error.BadPattern `why` says what is wrong with the pattern.
+pub fn parseExplain(arena: Allocator, pattern: []const u8, opts: Options, why: *[]const u8) Error!Node {
     var p = Parser{ .arena = arena, .src = pattern, .fold = opts.ignore_case };
     var root: Node = undefined;
     if (opts.fixed_string) {
@@ -539,8 +552,15 @@ pub fn parse(arena: Allocator, pattern: []const u8, opts: Options) Error!Node {
         for (pattern) |b| try items.append(arena, p.lit(b));
         root = .{ .concat = items.items };
     } else {
-        root = try p.parseAlt();
-        if (p.pos != pattern.len) return error.BadPattern;
+        root = p.parseAlt() catch |err| {
+            why.* = p.why;
+            return err;
+        };
+        if (p.pos != pattern.len) {
+            // parseAlt stops early only at a ) no group opened.
+            why.* = "a ) without its (";
+            return error.BadPattern;
+        }
     }
     if (opts.word) {
         const items = try arena.alloc(Node, 3);
@@ -1532,4 +1552,28 @@ test "errors" {
     try std.testing.expectError(error.BadPattern, parse(a, "*a", .{}));
     try std.testing.expectError(error.Unsupported, parse(a, "(?=a)", .{}));
     try std.testing.expectError(error.Unsupported, parse(a, "\\1", .{}));
+}
+
+test "a bad pattern comes with its reason" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cases = [_][2][]const u8{
+        .{ "(abc", "missing )" },
+        .{ "abc)", "a ) without its (" },
+        .{ "*a", "nothing to repeat before *, + or ?" },
+        .{ "[abc", "missing ]" },
+        .{ "[z-a]", "a class range that runs backwards" },
+        .{ "[[:nope:]]", "an unknown [:class:] name" },
+        .{ "a{3,2}", "a repetition {n,m} with m smaller than n" },
+        .{ "abc\\", "a backslash at the end" },
+        .{ "\\x4", "\\x needs two hex digits" },
+    };
+    for (cases) |c| {
+        var why: []const u8 = "";
+        try std.testing.expectError(error.BadPattern, parseExplain(a, c[0], .{}, &why));
+        try std.testing.expectEqualStrings(c[1], why);
+    }
+    // Non-ASCII ranges are supported.
+    _ = try parse(a, "[α-ω]", .{});
 }
