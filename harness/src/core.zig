@@ -62,6 +62,7 @@ const earned_mod = @import("earned.zig");
 const shape_mod = @import("shape.zig");
 const tidy_mod = @import("tidy.zig");
 const order_mod = @import("order.zig");
+const memreview = @import("memreview.zig");
 const tstate = @import("tstate.zig");
 const sources = @import("sources.zig");
 const workflows = @import("workflows.zig");
@@ -199,6 +200,10 @@ pub const Paths = struct {
     promises: []const u8,
     /// When things were last put in order, `state/order` (order.zig).
     order: []const u8,
+    /// The agent's proposals for the memory and when it last went over
+    /// it, `state/memory-proposals` and `state/memory-review` (memreview.zig).
+    mem_proposals: []const u8,
+    mem_review: []const u8,
     /// How the owner answered the agent's questions, `state/earned.jsonl`.
     earned: []const u8,
     /// The shape of the agent's replies, counted, `state/replies.json`.
@@ -266,6 +271,8 @@ pub const Paths = struct {
             .objections = try j(a, &.{ state, "objections.jsonl" }),
             .promises = try j(a, &.{ state, "promises.jsonl" }),
             .order = try j(a, &.{ state, "order" }),
+            .mem_proposals = try j(a, &.{ state, "memory-proposals" }),
+            .mem_review = try j(a, &.{ state, "memory-review" }),
             .earned = try j(a, &.{ state, "earned.jsonl" }),
             .replies = try j(a, &.{ state, "replies.json" }),
         };
@@ -1025,6 +1032,8 @@ pub const Core = struct {
     /// What the agent objected to in the owner's conversations, and what
     /// the owner decided (objections.zig).
     objs: objections.Store,
+    /// The agent's proposals for the memory; under `lock`, as `mem`.
+    proposals: memreview.List,
     /// What the agent promised the owner, open and closed (promises.zig).
     proms: promises.Store,
     earned: earned_mod.Store,
@@ -1541,6 +1550,9 @@ pub const Core = struct {
         errdefer c.mem.deinit();
         c.objs = try objections.Store.load(gpa, io, c.paths.objections);
         errdefer c.objs.deinit();
+        c.proposals = .init(gpa, io, c.paths.mem_proposals);
+        errdefer c.proposals.deinit();
+        c.proposals.load() catch {};
         c.proms = try promises.Store.load(gpa, io, c.paths.promises);
         errdefer c.proms.deinit();
         c.earned = try earned_mod.Store.load(gpa, io, c.paths.earned);
@@ -1961,6 +1973,7 @@ pub const Core = struct {
         c.written.deinit();
         c.snaps.deinit();
         c.mem.deinit();
+        c.proposals.deinit();
         c.objs.deinit();
         c.proms.deinit();
         c.earned.deinit();
@@ -6920,6 +6933,7 @@ pub const Core = struct {
             .memory_bytes = c.cfg.memory.max_bytes,
             .memory_history = c.cfg.memory.history,
             .memory_read_first = c.cfg.memory.read_first,
+            .memory_by_matter = c.cfg.memory.by_matter,
             .embeddings = .of(c.cfg.memory.embeddings, c.secrets.get("embeddings")),
             .utc_offset = c.cfg.chat.utc_offset,
             .scheduled = scheduled,
@@ -8004,6 +8018,11 @@ pub const Core = struct {
         run.holds_place = true;
         run.context_note = c.contextNote(arena.allocator(), conv) catch "";
         if (note) |n| run.context_note = std.fmt.allocPrint(arena.allocator(), "{s}\n{s}", .{ run.context_note, n }) catch run.context_note;
+        // a review of the memory (harness's own note): its remember calls
+        // are proposals, and nothing is written
+        if (note) |n| if (std.mem.startsWith(u8, n, memreview.head)) {
+            run.memory_review = &c.proposals;
+        };
         run.asker = .{ .ctx = &ask, .ask = askOwner };
         // every subject in the one conversation, kept apart as matters:
         // where only the owner reads (an editor has sessions of its own)
@@ -8886,6 +8905,11 @@ pub const Core = struct {
             f.promises_past = n.past;
         }
         if (c.cfg.chat.objections) f.objections_open = c.objs.undecided();
+        {
+            c.lock.lockUncancelable(c.io);
+            defer c.lock.unlock(c.io);
+            f.memory_proposals = c.proposals.items.items.len;
+        }
         c.inbox.mutex.lockUncancelable(c.io);
         defer c.inbox.mutex.unlock(c.io);
         var oldest: i64 = now_s;
@@ -8937,6 +8961,131 @@ pub const Core = struct {
         if (!c.ownConversation(conv)) return "Use /order in a conversation only you read: what is open is yours.";
         try c.orderStart(a, conv, now_s, false);
         return "";
+    }
+
+    /// What harness counts for a review of the memory, and the items with
+    /// their ids.
+    fn memoryReviewFacts(c: *Core, a: std.mem.Allocator, regular: bool) !memreview.Facts {
+        var f: memreview.Facts = .{ .regular = regular, .days = c.cfg.memory.review_days };
+        if (order_mod.readLast(Io.Dir.cwd().readFileAlloc(c.io, c.paths.mem_review, a, .limited(64)) catch "")) |last| {
+            var tb: [20]u8 = undefined;
+            f.last = try a.dupe(u8, util.isoTime(&tb, last + @as(i64, c.cfg.chat.utc_offset) * 60)[0..10]);
+        }
+        c.lock.lockUncancelable(c.io);
+        defer c.lock.unlock(c.io);
+        f.waiting = c.proposals.items.items.len;
+        var listing: std.ArrayList(u8) = .empty;
+        var pairs: std.ArrayList(u8) = .empty;
+        var n_pairs: usize = 0;
+        for (c.mem.items.items) |it| {
+            f.items += 1;
+            if (it.lesson) f.lessons += 1;
+            if (it.by == .unknown) f.unknown += 1;
+            if (it.fromOutside()) f.outside += 1;
+            var tb: [20]u8 = undefined;
+            const line = try std.fmt.allocPrint(a, "- [{s}{s}] {s} (saved {s}, by {s}{s})\n", .{ it.id, if (it.lesson) ", a lesson" else "", it.body, util.isoTime(&tb, it.writtenAt())[0..10], if (it.by == .unknown) "nobody on record" else @tagName(it.by), if (it.fromOutside()) ", after text the owner did not type" else "" });
+            if (listing.items.len + line.len <= memreview.max_listed) try listing.appendSlice(a, line) else f.listed_all = false;
+            if (n_pairs >= memreview.max_pairs) continue;
+            var buf: [3]*memory.Item = undefined;
+            for (c.mem.nearTo(a, it.id, &buf) catch buf[0..0]) |near| {
+                // each pair once
+                if (std.mem.order(u8, it.id, near.id) != .lt or n_pairs >= memreview.max_pairs) continue;
+                try pairs.print(a, "- {s} and {s}\n", .{ it.id, near.id });
+                n_pairs += 1;
+            }
+        }
+        f.listing = listing.items;
+        f.pairs = pairs.items;
+        return f;
+    }
+
+    /// A review of the memory in `conv`: the agent checks its items
+    /// against the log and proposes; nothing is written. Marked first, so
+    /// a turn that fails is not started again at every tick.
+    fn memoryReviewStart(c: *Core, a: std.mem.Allocator, conv: []const u8, now_s: i64, regular: bool) !void {
+        const facts = try c.memoryReviewFacts(a, regular);
+        var buf: [24]u8 = undefined;
+        try util.writeReplace(c.io, c.paths.mem_review, try std.fmt.bufPrint(&buf, "{d}\n", .{now_s}));
+        try c.log.write(.memory, false, .{ .event = "review", .conversation = conv, .by = if (regular) "harness" else "owner" });
+        try c.queueMessage(conv, if (regular) memreview.regular_ask else memreview.ask, try memreview.note(a, facts));
+    }
+
+    /// The regular review of the memory in `main`, when it is due
+    /// (`[memory] review_days`), in the hours of the regular /order.
+    fn memoryReviewDue(c: *Core, now_s: i64) void {
+        if (c.cfg.memory.review_days == 0) return;
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const last = order_mod.readLast(Io.Dir.cwd().readFileAlloc(c.io, c.paths.mem_review, a, .limited(64)) catch "");
+        switch (order_mod.due(last, c.cfg.memory.review_days, now_s, c.cfg.chat.utc_offset)) {
+            .no => {},
+            .start => {
+                var buf: [24]u8 = undefined;
+                util.writeReplace(c.io, c.paths.mem_review, std.fmt.bufPrint(&buf, "{d}\n", .{now_s}) catch return) catch {};
+            },
+            .yes => {
+                // not while the main conversation is private: nothing of it is kept
+                if (c.convPrivate("main")) return;
+                c.memoryReviewStart(a, "main", now_s, true) catch |e| {
+                    c.log.write(.memory, false, .{ .event = "review not started", .why = @errorName(e) }) catch {};
+                };
+            },
+        }
+    }
+
+    /// `/memory accept N…|all` and `/memory drop N…|all`: the owner
+    /// decides the agent's proposals. The caller holds the memory lock.
+    fn proposalsDecide(c: *Core, a: std.mem.Allocator, accept: bool, rest: []const u8) ![]const u8 {
+        const use = "Use /memory accept N (or all), or /memory drop N (or all): the numbers as /memory proposals lists them.";
+        var nums: std.ArrayList(u32) = .empty;
+        if (std.mem.eql(u8, rest, "all")) {
+            for (c.proposals.items.items) |p| try nums.append(a, p.n);
+        } else {
+            var it = std.mem.tokenizeAny(u8, rest, " ,\t");
+            while (it.next()) |w| try nums.append(a, std.fmt.parseInt(u32, w, 10) catch return use);
+        }
+        if (nums.items.len == 0) return if (c.proposals.items.items.len == 0) "No proposals wait." else use;
+        var out: std.ArrayList(u8) = .empty;
+        for (nums.items) |n| {
+            const found = c.proposals.find(n) orelse {
+                try out.print(a, "{d}: no such proposal.\n", .{n});
+                continue;
+            };
+            // a copy: the list's own goes with the removal
+            const p: memreview.Proposal = .{ .n = n, .at = found.at, .text = try a.dupe(u8, found.text), .replaces = try a.dupe(u8, found.replaces), .lesson = found.lesson, .rid = found.rid, .rests_on = found.rests_on, .conversation = try a.dupe(u8, found.conversation), .outside = try a.dupe(u8, found.outside) };
+            if (!accept) {
+                try c.proposals.remove(n);
+                try c.log.write(.memory, false, .{ .event = "proposal dropped", .n = n, .by = "owner" });
+                try out.print(a, "{d}: dropped.\n", .{n});
+                continue;
+            }
+            const now_s = c.now();
+            const src: memory.Source = .{ .by = .agent, .run = p.rid, .conversation = p.conversation, .outside = if (p.outside.len > 0) p.outside else "the log (a review of the memory)", .asked = true };
+            if (p.replaces.len > 0) {
+                const got = (c.mem.correct(a, p.replaces, p.text, now_s) catch |e| {
+                    try out.print(a, "{d}: not written ({s}); it still waits.\n", .{ n, @errorName(e) });
+                    continue;
+                }) orelse {
+                    try c.proposals.remove(n);
+                    try out.print(a, "{d}: the item {s} is no longer there, so the proposal is dropped.\n", .{ n, p.replaces });
+                    continue;
+                };
+                c.mem.stamp(got.id, src) catch {};
+                try c.log.write(.memory, false, .{ .event = "correct", .id = got.id, .by = "owner", .proposal = n, .from_run = p.rid, .rests_on = p.rests_on });
+                try out.print(a, "{d}: {s} says it now. It said: {s}\n", .{ n, got.id, got.was });
+            } else {
+                const res = (if (p.lesson) c.mem.addLesson(p.text, now_s) else c.mem.add(p.text, now_s)) catch |e| {
+                    try out.print(a, "{d}: not written ({s}); it still waits.\n", .{ n, @errorName(e) });
+                    continue;
+                };
+                if (!res.merged) c.mem.stamp(res.id, src) catch {};
+                try c.log.write(.memory, false, .{ .event = if (res.merged) "known" else if (p.lesson) "lesson" else "add", .id = res.id, .by = "owner", .proposal = n, .from_run = p.rid, .rests_on = p.rests_on });
+                try out.print(a, "{d}: {s} {s}.\n", .{ n, if (res.merged) "already known as" else if (p.lesson) "kept as a lesson," else "remembered as", res.id });
+            }
+            try c.proposals.remove(n);
+        }
+        return std.mem.trimEnd(u8, out.items, "\n");
     }
 
     /// The regular review in `main`, when it is due (`[chat] order_days`).
@@ -9283,6 +9432,8 @@ pub const Core = struct {
         c.promisesDue(now_s);
         // the regular review of what is open, where the owner set one
         c.orderDue(now_s);
+        // and of the memory
+        c.memoryReviewDue(now_s);
         // a trigger's queued events: its action, in a background slot
         for (c.trig_list) |tr| if (tr.isEvent()) c.triggerIfReady(tr, now_s);
         // workflow instances due: their steps, in background slots
@@ -17308,6 +17459,7 @@ pub const Core = struct {
         \\/task add NAME | every 15m | instruction   (or: at 07:00)
         \\/task rm NAME, /task resume NAME
         \\/memory: list memories (and which are not in every prompt); /memory ID: one whole, and where it came from
+        \\/memory review: the agent goes over its memory against the log and proposes changes; /memory proposals lists them; /memory accept N and /memory drop N decide (or all); /memory ID matter TITLE files an item with a matter (none: with no matter)
         \\/remember TEXT, /forget ID
         \\/correct ID TEXT: a memory says TEXT from now on (what it said is gone)
         \\/lesson TEXT: how you want the agent to work, in every later conversation
@@ -17500,10 +17652,35 @@ pub const Core = struct {
             return if (v) "Dry run is on: tools that move money are not called; the agent is told what would have been sent." else "Dry run is off: approved money calls are made.";
         }
         if (eql(u8, cmd, "/memory")) {
+            // the agent goes over its memory and proposes (the lock is the
+            // facts' own; the turn is queued)
+            if (eql(u8, rest, "review")) {
+                if (!c.ownConversation(conv)) return "Use /memory review in a conversation only you read: the memory is yours.";
+                if (c.convPrivate(conv)) return "Not started: private is on, so nothing of this conversation is kept. Send /private off first.";
+                try c.memoryReviewStart(a, conv, c.now(), false);
+                return "";
+            }
             c.lock.lockUncancelable(c.io);
             defer c.lock.unlock(c.io);
+            if (eql(u8, rest, "proposals")) return c.proposals.text(a, c.cfg.chat.utc_offset);
+            if (eql(u8, rest, "accept") or std.mem.startsWith(u8, rest, "accept ")) {
+                if (c.convPrivate(conv)) return "Not written: private is on, so nothing is written to memory. Send /private off first.";
+                return c.proposalsDecide(a, true, std.mem.trim(u8, rest[6..], " \t"));
+            }
+            if (eql(u8, rest, "drop") or std.mem.startsWith(u8, rest, "drop ")) return c.proposalsDecide(a, false, std.mem.trim(u8, rest[4..], " \t"));
             // one item whole, and where it came from
-            if (rest.len > 0) return (try c.mem.show(a, rest)) orelse "Use /memory: it lists what is remembered. /memory ID shows one item whole and where it came from.";
+            if (std.mem.indexOf(u8, rest, " matter ")) |at| {
+                const id = std.mem.trim(u8, rest[0..at], " ");
+                const title = std.mem.trim(u8, rest[at + 8 ..], " \t");
+                const it = c.mem.find(id) orelse return "No memory item with that id: /memory lists them.";
+                if (title.len == 0 or title.len > 60) return "Use /memory ID matter TITLE (a matter's title as /matters lists it, at most 60 bytes), or /memory ID matter none.";
+                const none = eql(u8, title, "none");
+                try c.mem.setMatter(it.id, if (none) "" else title);
+                try c.log.write(.memory, false, .{ .event = "matter", .id = it.id, .matter = if (none) "" else title, .by = "owner" });
+                if (none) return std.fmt.allocPrint(a, "{s} is kept with no matter now: it counts whatever is talked about.", .{it.id});
+                return std.fmt.allocPrint(a, "{s} is kept with the matter \"{s}\" now.{s}", .{ it.id, it.matter, if (c.cfg.memory.by_matter == .off) " Items do not follow matters yet: harness config set memory.by_matter prefer." else "" });
+            }
+            if (rest.len > 0) return (try c.mem.show(a, rest)) orelse "Use /memory: it lists what is remembered. /memory ID shows one item whole and where it came from. /memory ID matter TITLE files it with a matter.";
             // and what the last prompt had, and why
             return recall_mod.render(a, &c.mem, c.cfg.memory.max_bytes);
         }
@@ -51725,4 +51902,93 @@ test "the_agent_is_told_how_to_write_reminded_with_each_message_and_its_replies_
     try t.expect(std.mem.indexOf(u8, off, "Your reply: the result first") == null);
     try t.expectEqual(2, f.core.shapes.now().replies);
     try t.expect(std.mem.indexOf(u8, try f.core.command(a, "/record"), "Its replies") == null);
+}
+
+test "the_owner_files_a_memory_item_with_a_matter_or_with_none" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const id = try a.dupe(u8, (try f.core.mem.add("The flat budget is 3000 zl a month", f.core.now())).id);
+    try expectHas(try f.core.command(a, try std.fmt.allocPrint(a, "/memory {s} matter Flat search", .{id})), "is kept with the matter \"Flat search\" now. Items do not follow matters yet: harness config set memory.by_matter prefer.");
+    try t.expectEqualStrings("Flat search", f.core.mem.find(id).?.matter);
+    try expectHas(try f.core.command(a, try std.fmt.allocPrint(a, "/memory {s}", .{id})), "on the matter \"Flat search\"");
+    try expectHas(try f.core.command(a, try std.fmt.allocPrint(a, "/memory {s} matter none", .{id})), "is kept with no matter now");
+    try t.expectEqualStrings("", f.core.mem.find(id).?.matter);
+    try expectHas(try f.core.command(a, "/memory 20200101-0009 matter Flat search"), "No memory item with that id");
+}
+
+test "a_review_of_the_memory_proposes_with_the_run_it_rests_on_and_writes_only_what_the_owner_accepts" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const id = try a.dupe(u8, (try f.core.mem.add("The dentist is on Tuesday at 9", f.core.now())).id);
+    try expectHas(try f.core.command(a, "/memory proposals"), "No proposals for your memory wait.");
+    // a turn on record for a proposal to rest on
+    try f.e.script(1, model.textReply("Noted."));
+    try f.core.startWorker();
+    try f.core.handleText("my dentist moved to Thursday at 10");
+    try f.rec.waitFor("Noted.");
+    const log1 = try logText(&f);
+    const at = std.mem.indexOf(u8, log1, "\"rid\":").? + 6;
+    const rid = try std.fmt.parseInt(u64, log1[at..][0..std.mem.indexOfAny(u8, log1[at..], ",}").?], 10);
+    // the review: one proposal that names the run, one with none, one with a run that is not there
+    try f.e.script(2, try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"remember\",\"input\":{{\"text\":\"The dentist is on Thursday at 10\",\"replaces\":\"{s}\",\"run\":{d}}}}}],\"stop_reason\":\"tool_use\"}}", .{ id, rid }));
+    try f.e.script(3, model.toolReply("tu_2", "remember", "{\"text\":\"The owner likes long walks\"}"));
+    try f.e.script(4, model.toolReply("tu_3", "remember", "{\"text\":\"The owner likes long walks\",\"run\":999999}"));
+    try f.e.script(5, model.textReply("One proposal: the dentist moved."));
+    try f.core.handleText("/memory review");
+    try f.rec.waitFor("One proposal: the dentist moved.");
+    const r2 = try f.e.request(2);
+    try expectHas(r2, "Go over your memory.");
+    try expectHas(r2, "Going over your memory. The owner asked for it.");
+    try expectHas(r2, try std.fmt.allocPrint(a, "- [{s}] The dentist is on Tuesday at 9 (saved ", .{id}));
+    try expectHas(try f.e.request(3), "Kept as proposal 1 for the owner (/memory proposals). Nothing was written to memory.");
+    try expectHas(try f.e.request(4), "not proposed: give run, the number of the run in the log this rests on");
+    try expectHas(try f.e.request(5), "not proposed: there is no run 999999 in the log.");
+    // nothing was written, and nobody was asked
+    try t.expectEqual(1, f.core.mem.items.items.len);
+    try t.expectEqualStrings("The dentist is on Tuesday at 9", f.core.mem.find(id).?.body);
+    try expectHas(try logText(&f), "\"event\":\"proposed\",\"n\":1");
+    const listed = try f.core.command(a, "/memory proposals");
+    try expectHas(listed, try std.fmt.allocPrint(a, "1. In place of {s}: The dentist is on Thursday at 10", .{id}));
+    try expectHas(listed, try std.fmt.allocPrint(a, "rests on run {d} in the log", .{rid}));
+    // /order counts what waits
+    try expectHas(try order_mod.note(a, f.core.orderFacts(f.core.now(), false)), "1 proposal for the owner's memory waits (/memory proposals)");
+    // accepted, the item says it, as the agent's from that review, asked
+    try expectHas(try f.core.command(a, "/memory accept 1"), try std.fmt.allocPrint(a, "1: {s} says it now. It said: The dentist is on Tuesday at 9", .{id}));
+    const it = f.core.mem.find(id).?;
+    try t.expectEqualStrings("The dentist is on Thursday at 10", it.body);
+    try t.expect(it.by == .agent and it.asked and it.run != 0);
+    try expectHas(try f.core.command(a, "/memory proposals"), "No proposals for your memory wait.");
+    try expectHas(try f.core.command(a, "/memory accept 1"), "1: no such proposal.");
+    // dropped, nothing is written
+    {
+        f.core.lock.lockUncancelable(t.io);
+        defer f.core.lock.unlock(t.io);
+        _ = try f.core.proposals.add(.{ .n = 0, .text = "The owner likes long walks", .rid = 3, .rests_on = rid });
+    }
+    try expectHas(try f.core.command(a, "/memory drop all"), "2: dropped.");
+    try t.expectEqual(1, f.core.mem.items.items.len);
+    // the regular one only where set: marked first, then every so many days by day
+    const day = @divFloor(util.nowSeconds(t.io), 86400) + 9;
+    const noon = day * 86400 + 12 * 3600;
+    const reviews = struct {
+        fn n(fx: *Fix) !usize {
+            return std.mem.count(u8, try logText(fx), "\"event\":\"review\",\"conversation\"");
+        }
+    }.n;
+    tickAt(&f, noon);
+    try t.expectEqual(1, try reviews(&f));
+    f.core.cfg.memory.review_days = 14;
+    // (the owner's review was nine days before that noon)
+    tickAt(&f, noon + 3 * 86400);
+    try t.expectEqual(1, try reviews(&f));
+    try f.e.script(6, model.textReply("Your memory is in order."));
+    tickAt(&f, noon + 6 * 86400);
+    try f.rec.waitFor("Your memory is in order.");
+    try expectHas(try f.e.request(6), "This is the regular review the owner set, every 14 days; they did not just ask for it.");
+    try expectHas(try logText(&f), "\"event\":\"review\",\"conversation\":\"main\",\"by\":\"harness\"");
+    try t.expect(std.mem.indexOf(u8, Core.help_text, "/memory review") != null);
 }

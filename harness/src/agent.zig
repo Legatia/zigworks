@@ -29,6 +29,7 @@ const snapshots_mod = @import("snapshots.zig");
 const undo_mod = @import("undo.zig");
 const agents = @import("agents.zig");
 const history_mod = @import("history.zig");
+const memreview = @import("memreview.zig");
 const recall_mod = @import("recall.zig");
 const people_mod = @import("people.zig");
 const housetool = @import("housetool.zig");
@@ -1275,6 +1276,11 @@ pub const Run = struct {
     /// `[memory] read_first`: the model is told to read memory before it
     /// answers (for models that don't by themselves).
     memory_read_first: bool = false,
+    /// A review of the memory (memreview.zig): this turn's `remember`
+    /// calls become proposals there, and nothing is written.
+    memory_review: ?*memreview.List = null,
+    /// `[memory] by_matter`: whether the items follow the matter in front.
+    memory_by_matter: config.Config.Memory.ByMatter = .off,
     /// `[memory] embeddings`: off unless set.
     embeddings: recall_mod.Options = .{},
     utc_offset: i32 = 0,
@@ -2532,6 +2538,45 @@ fn rememberRefusal(a: std.mem.Allocator, input_json: []const u8) ?[]const u8 {
     return null;
 }
 
+/// A `remember` call in a review of the memory: kept as a proposal for
+/// the owner, with the run in the log it rests on. Nothing is written.
+fn proposeItem(r: *Run, a: std.mem.Allocator, rev: *memreview.List, text_in: []const u8, input_json: []const u8, now_s: i64) !tools.Output {
+    const v = jv.parse(a, input_json);
+    const text = std.mem.trim(u8, text_in, " \t\r\n");
+    const key = std.mem.trim(u8, jv.str(jv.get(v, "replaces")) orelse "", " \t\r\n");
+    const lesson = jv.boolean(jv.get(v, "lesson")) orelse false;
+    const rests = jv.int(jv.get(v, "run")) orelse 0;
+    const refuse = struct {
+        fn f(run: *Run, why: []const u8, arg: []const u8) !tools.Output {
+            try run.logRun(.memory, false, .{ .event = "proposal refused", .why = why, .arg = util.cut(arg, 200) });
+            return .{ .text = why, .is_error = true };
+        }
+    }.f;
+    if (text.len == 0) return refuse(r, "not proposed: no text", text);
+    if (text.len > 2000 or (lesson and text.len > memory.max_lesson)) return refuse(r, "not proposed: an item is at most 2000 bytes, a lesson 400", text);
+    if (rests <= 0) return refuse(r, "not proposed: give run, the number of the run in the log this rests on (history shows it). A review proposes nothing it can't point to.", text);
+    const src = r.history orelse return refuse(r, "not proposed: this run can't read the log, so what it rests on can't be checked", text);
+    const seen = try history_mod.runView(a, r.io, src.log_path, src.scopeOf(r.who.by, r.conversation), @intCast(rests), 512);
+    if (std.mem.startsWith(u8, seen, "No run ")) return refuse(r, try std.fmt.allocPrint(a, "not proposed: there is no run {d} in the log. Give the run history showed.", .{rests}), text);
+    if (std.mem.indexOf(u8, seen, " is private: ") != null) return refuse(r, try std.fmt.allocPrint(a, "not proposed: run {d} was private, and nothing rests on a private run", .{rests}), text);
+    const from = try memorySource(r, a, false);
+    r.lock.lockUncancelable(r.io);
+    defer r.lock.unlock(r.io);
+    var id: []const u8 = "";
+    if (key.len > 0) {
+        const it = r.mem.findBy(key) orelse return refuse(r, "not proposed: no memory item with that id or that exact text", text);
+        if (std.mem.eql(u8, it.body, text)) return .{ .text = try std.fmt.allocPrint(a, "{s} says that already", .{it.id}) };
+        id = it.id;
+    }
+    const n = rev.add(.{ .n = 0, .at = now_s, .text = text, .replaces = id, .lesson = lesson, .rid = r.rid, .rests_on = @intCast(rests), .conversation = r.conversation, .outside = from.outside }) catch |e| switch (e) {
+        error.PassFull => return refuse(r, try std.fmt.allocPrint(a, "not proposed: this review has made its {d} proposals. Say the rest in your report.", .{memreview.max_pass}), text),
+        error.Full => return refuse(r, try std.fmt.allocPrint(a, "not proposed: {d} proposals wait for the owner already. Say so in your report.", .{memreview.max_waiting}), text),
+        else => return e,
+    };
+    try r.logRun(.memory, false, .{ .event = "proposed", .n = n, .replaces = id, .rests_on = rests });
+    return .{ .text = try std.fmt.allocPrint(a, "Kept as proposal {d} for the owner (/memory proposals). Nothing was written to memory.", .{n}) };
+}
+
 /// Whether a `remember` call changes what an item says (`replaces`).
 fn replacesCall(a: std.mem.Allocator, input_json: []const u8) bool {
     const key = jv.str(jv.get(jv.parse(a, input_json), "replaces")) orelse return false;
@@ -3646,6 +3691,7 @@ const memory_guide =
     \\
 ;
 const memory_history_line = "`history` holds every earlier conversation in full: before you lean on a remembered detail that matters, look there.\n";
+const memory_matter_line = "An item you save is kept with the matter in front and shown while that matter is in front, or none is. For a fact that holds whatever the subject (about the owner, their people, how they want things), call `remember` with general set.\n";
 const memory_read_first_line = "Before you answer anything about the owner or their affairs, read the items below, and call `recall` with the subject's words when they may not all be shown.\n";
 /// How items are to be used: under the heading of each list of them.
 const memory_care_line = "(Use an item only where it bears on what is asked. That the owner believes a thing does not make it true; a fact about another person is that person's, not the owner's; an old item may be out of date.)\n";
@@ -3691,6 +3737,7 @@ pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown,
         try out.appendSlice(arena, memory_guide);
         if (r.allows(.history)) try out.appendSlice(arena, memory_history_line);
         if (r.memory_read_first) try out.appendSlice(arena, memory_read_first_line);
+        if (r.memory_by_matter != .off and offersMatters(r)) try out.appendSlice(arena, memory_matter_line);
     }
     if (shown.items.len > lessons) {
         try out.appendSlice(arena, "\nWhat you know about the owner:\n");
@@ -3700,6 +3747,7 @@ pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown,
         }
     }
     if (shown.left_out > 0) try out.print(arena, "({d} more memory item{s} not shown here; those a message is about come with it{s}.)\n", .{ shown.left_out, if (shown.left_out == 1) " is" else "s are", if (r.allows(.recall)) ", and recall finds them" else "" });
+    if (shown.apart > 0 and r.memory_by_matter == .prefer) try out.print(arena, "({d} item{s} saved on other matters {s} not shown while this matter is in front{s}.)\n", .{ shown.apart, if (shown.apart == 1) "" else "s", if (shown.apart == 1) "is" else "are", if (r.allows(.recall)) "; recall finds them" else "" });
     if (past.background) |bg| try out.print(arena, "\nSummary of the earlier conversation:\n{s}\n", .{bg});
     if (past.summary) |sm| {
         if (past.about) |title|
@@ -4268,6 +4316,16 @@ fn embedsNothing(r: *const Run, a: std.mem.Allocator) bool {
 /// Where a memory this run saves comes from (`memory.Source`): its id and
 /// conversation, the matter in front, the sources of the text it had read
 /// that the owner did not type, and whether the owner was asked.
+/// The title of the matter in front where memory follows the matters
+/// (`[memory] by_matter`); "": none in front, or every item counts.
+/// `filed`: the matter the turn is filed in now (a turn that moved);
+/// else the one its requests carry.
+fn memoryFront(r: *const Run, conv: ?*const Conversation, filed: bool) []const u8 {
+    if (r.memory_by_matter == .off) return "";
+    const c = conv orelse return "";
+    return if (c.matterOf(if (filed) c.current else c.shown)) |m| m.title else "";
+}
+
 fn memorySource(r: *const Run, a: std.mem.Allocator, asked: bool) !memory.Source {
     const all = try r.outsideAll(a);
     const names = try outside_mod.visible(a, all);
@@ -4275,7 +4333,8 @@ fn memorySource(r: *const Run, a: std.mem.Allocator, asked: bool) !memory.Source
     for (names[0..@min(names.len, 3)], 0..) |n, i| try out.print(a, "{s}{s}", .{ if (i > 0) "; " else "", n });
     if (names.len > 3) try out.print(a, "; and {d} more", .{names.len - 3});
     if (names.len == 0 and outside_mod.hasUnmarked(all)) try out.appendSlice(a, "text the owner did not type");
-    const matter: []const u8 = if (r.conv) |c| (if (c.matterOf(c.shown)) |m| m.title else "") else "";
+    // the matter the turn is filed in (a turn that started one saves into it)
+    const matter: []const u8 = if (r.conv) |c| (if (c.matterOf(c.current)) |m| m.title else "") else "";
     return .{ .by = .agent, .run = r.rid, .conversation = r.conversation, .matter = matter, .outside = out.items, .asked = asked };
 }
 
@@ -4300,7 +4359,7 @@ fn turnSystem(r: *Run, a: std.mem.Allocator, conv: *const Conversation, user_tex
     r.lock.lockUncancelable(r.io);
     defer r.lock.unlock(r.io);
     // the items the message is about first, within the cap
-    const shown: memory.Shown = if (shared) try (try recall_mod.inPrompt(a, r.mem, .{ .max_bytes = r.memory_bytes, .message = user_text, .near = if (near) |*n| n else null, .note = !r.isPrivate() })).shown(a) else .{ .items = &.{}, .left_out = 0 };
+    const shown: memory.Shown = if (shared) try (try recall_mod.inPrompt(a, r.mem, .{ .max_bytes = r.memory_bytes, .message = user_text, .near = if (near) |*n| n else null, .front = memoryFront(r, conv, false), .note = !r.isPrivate() })).shown(a) else .{ .items = &.{}, .left_out = 0 };
     var past: Past = .of(conv);
     if (offersMatters(r)) past.matters = try conv.mattersText(a);
     return systemParts(a, r, shown, past, goals, started);
@@ -4655,6 +4714,9 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
         try r.logRun(.gate, r.isPrivate(), .{ .tool = name, .decision = "deny", .why = why, .arg = arg });
         return .{ .text = why, .is_error = true };
     };
+    // in a review of the memory nothing is written, so nothing is asked:
+    // the call is kept as a proposal for the owner
+    if (tool == .remember and !r.isPrivate()) if (r.memory_review) |rev| return proposeItem(r, a, rev, arg, input_json, now_s);
     // what the owner sees besides the argument
     const detail: []const u8 = switch (tool) {
         .write_file => blk: {
@@ -4780,8 +4842,9 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
             r.lock.lockUncancelable(r.io);
             defer r.lock.unlock(r.io);
             // most relevant first
-            const found = try recall_mod.search(a, r.mem, arg, if (near) |*n| n else null);
-            const text = try recall_mod.recallText(a, found);
+            // kept apart, another matter's items are not found from here
+            const found = try recall_mod.searchFront(a, r.mem, arg, if (near) |*n| n else null, if (r.memory_by_matter == .apart) memoryFront(r, r.conv, true) else "");
+            const text = try recall_mod.recallTextWith(a, found, r.memory_by_matter != .off);
             // found, it is touched: back among those in the prompt
             if (!r.isPrivate()) for (found) |it| r.mem.touch(it, now_s) catch {};
             break :blk .{ .text = text };
@@ -4799,7 +4862,9 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
             // true and no longer: what it said is kept, where the owner keeps history
             const changed = r.memory_history and (jv.boolean(jv.get(rv, "changed")) orelse false);
             // where it came from, as the run stands now (read before the lock)
-            const src = try memorySource(r, a, was_asked);
+            var src = try memorySource(r, a, was_asked);
+            // a fact that holds whatever the subject is kept with no matter
+            if (r.memory_by_matter != .off and (jv.boolean(jv.get(rv, "general")) orelse false)) src.matter = "";
             if (as_lesson and who_mod.isMember(r.who.by)) break :blk tools.Output{ .text = "not kept: lessons are the owner's to give; save it as a fact without lesson", .is_error = true };
             const said = said: {
                 r.lock.lockUncancelable(r.io);
@@ -4828,7 +4893,17 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
                 // the items nearest to it: a fact that changed takes the
                 // old one's place, so that one item says it
                 var near_buf: [3]*memory.Item = undefined;
-                const near_items = r.mem.nearTo(a, res.id, &near_buf) catch near_buf[0..0];
+                var near_items = r.mem.nearTo(a, res.id, &near_buf) catch near_buf[0..0];
+                // kept apart, another matter's items are not shown here
+                if (r.memory_by_matter == .apart) {
+                    const front = memoryFront(r, r.conv, true);
+                    var n: usize = 0;
+                    for (near_items) |it| if (!it.ofOtherMatter(front)) {
+                        near_buf[n] = it;
+                        n += 1;
+                    };
+                    near_items = near_buf[0..n];
+                }
                 if (near_items.len == 0) break :said said_line;
                 var out_text: std.ArrayList(u8) = .empty;
                 try out_text.print(a, "{s}. Near it in memory:\n{s}If the new item brings one of these up to date or puts it right, call remember again with the same text and replaces set to that item's id: one item then says it. If both are true, leave them.", .{ said_line, try recall_mod.recallText(a, near_items) });
@@ -15857,4 +15932,59 @@ test "past_the_cap_the_items_a_message_is_about_come_with_it_and_the_part_before
     const end1 = std.mem.indexOf(u8, q1, "more memory items are not shown here").?;
     const end2 = std.mem.indexOf(u8, q2, "more memory items are not shown here").?;
     try t.expectEqualStrings(q1[stable..end1], q2[stable..end2]);
+}
+
+test "with_a_matter_in_front_the_items_of_other_matters_stay_out_and_recall_finds_them_unless_kept_apart" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try twoMatters(&f);
+    const now = util.nowSeconds(t.io);
+    const flat = try a.dupe(u8, (try f.mem.add("The flat budget is 3000 zl a month", now)).id);
+    try f.mem.stamp(flat, .{ .by = .agent, .matter = "Flat search" });
+    const tax = try a.dupe(u8, (try f.mem.add("The tax office is on Krowoderska street", now)).id);
+    try f.mem.stamp(tax, .{ .by = .agent, .matter = "tax FORM" });
+    _ = try f.mem.add("The owner is vegetarian", now);
+    // off: every item, whatever is in front
+    try f.e.script(7, model.textReply("Yes."));
+    freeResult(&f.run, try f.say("is the form long?"));
+    try t.expect(try reqHas(&f, 7, "- The flat budget is 3000 zl a month [saved "));
+    try t.expect(!try reqHas(&f, 7, "saved on other matters"));
+    // prefer: the tax form is in front, so the flat's item is out
+    f.run.memory_by_matter = .prefer;
+    try f.e.script(8, model.toolReply("tu_8", "recall", "{\"query\":\"flat budget\"}"));
+    try f.e.script(9, model.textReply("3000 zl."));
+    freeResult(&f.run, try f.say("and what was the budget for the flat again?"));
+    try t.expect(!try reqHas(&f, 8, "The flat budget"));
+    try t.expect(try reqHas(&f, 8, "- The tax office is on Krowoderska street [saved "));
+    try t.expect(try reqHas(&f, 8, "- The owner is vegetarian [saved "));
+    try t.expect(try reqHas(&f, 8, "(1 item saved on other matters is not shown while this matter is in front; recall finds them.)"));
+    try t.expect(try reqHas(&f, 8, "call `remember` with general set."));
+    // recall finds it and says whose it is
+    try t.expect(try reqHas(&f, 9, ", on the matter \\\"Flat search\\\"] The flat budget is 3000 zl a month"));
+    // an item saved now is the tax form's; a general one is nobody's
+    try f.e.script(10, model.toolReply("tu_10", "remember", "{\"text\":\"The tax advisor is Ewa Nowak\"}"));
+    try f.e.script(11, model.toolReply("tu_11", "remember", "{\"text\":\"The owner's birthday is on 14 March\",\"general\":true}"));
+    try f.e.script(12, model.textReply("Kept."));
+    freeResult(&f.run, try f.say("my advisor is Ewa Nowak, and my birthday is on 14 March"));
+    for (f.mem.items.items) |it| {
+        if (std.mem.startsWith(u8, it.body, "The tax advisor")) try t.expectEqualStrings("Tax form", it.matter);
+        if (std.mem.startsWith(u8, it.body, "The owner's birthday")) try t.expectEqualStrings("", it.matter);
+    }
+    // apart: recall does not find the flat's item from here, and the
+    // prompt does not speak of it
+    f.run.memory_by_matter = .apart;
+    try f.e.script(13, model.toolReply("tu_13", "recall", "{\"query\":\"flat budget\"}"));
+    try f.e.script(14, model.textReply("I have nothing on that here."));
+    freeResult(&f.run, try f.say("the flat budget?"));
+    try t.expect(!try reqHas(&f, 13, "saved on other matters"));
+    // (the earlier turn that recalled it is still in the conversation)
+    try t.expectEqual(std.mem.count(u8, try f.e.request(13), "3000 zl a month"), std.mem.count(u8, try f.e.request(14), "3000 zl a month"));
+    try t.expect(try reqHas(&f, 14, "nothing found"));
+    // filed with no matter by the owner, it counts everywhere again
+    try f.mem.setMatter(flat, "");
+    try f.e.script(15, model.textReply("3000 zl."));
+    freeResult(&f.run, try f.say("so?"));
+    try t.expect(try reqHas(&f, 15, "- The flat budget is 3000 zl a month [saved "));
 }

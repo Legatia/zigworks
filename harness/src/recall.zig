@@ -43,7 +43,7 @@ pub const max_embed = 64;
 
 const index_name = "index.txt";
 // 2: runs of letters written without spaces are their pairs of letters
-const index_head = "harness memory index 2\n";
+const index_head = "harness memory index 3\n";
 const vectors_name = "vectors.txt";
 const vectors_head = "harness memory vectors 1 ";
 const note_name = "last-prompt.txt";
@@ -115,6 +115,33 @@ fn lowerCp(cp: u21) u21 {
         0x391...0x3A1, 0x3A3...0x3A9 => cp + 0x20,
         0x410...0x42F => cp + 0x20,
         0x400...0x40F => cp + 0x50,
+        else => cp,
+    };
+}
+
+/// A lower-case Latin letter without its accent ("ó" is "o", "ł" is "l"),
+/// so that "kraków" and "krakow" are one word; others as they are.
+fn foldCp(cp: u21) u21 {
+    return switch (cp) {
+        0xE0...0xE5, 0x100...0x105 => 'a',
+        0xE7, 0x106...0x10D => 'c',
+        0x10E...0x111 => 'd',
+        0xE8...0xEB, 0x112...0x11B => 'e',
+        0x11C...0x123 => 'g',
+        0x124...0x127 => 'h',
+        0xEC...0xEF, 0x128...0x131 => 'i',
+        0x134...0x135 => 'j',
+        0x136...0x137 => 'k',
+        0x139...0x142 => 'l',
+        0xF1, 0x143...0x148 => 'n',
+        0xF2...0xF6, 0xF8, 0x14C...0x151 => 'o',
+        0x154...0x159 => 'r',
+        0x15A...0x161 => 's',
+        0x162...0x167 => 't',
+        0xF9...0xFC, 0x168...0x173 => 'u',
+        0x174...0x175 => 'w',
+        0xFD, 0xFF, 0x176...0x177 => 'y',
+        0x179...0x17E => 'z',
         else => cp,
     };
 }
@@ -252,7 +279,7 @@ pub const Words = struct {
                 if (lc < '0' or lc > '9') digits = false;
                 letters += 1;
                 var enc: [4]u8 = undefined;
-                const el = std.unicode.utf8Encode(lc, &enc) catch continue;
+                const el = std.unicode.utf8Encode(foldCp(lc), &enc) catch continue;
                 if (n + el > w.buf.len) {
                     too_long = true;
                     continue;
@@ -831,6 +858,8 @@ pub const Picked = struct {
     /// For a relevant item: the message's words it has.
     words: []const []const []const u8,
     left_out: usize,
+    /// Items of other matters than the one in front, not considered.
+    apart: usize = 0,
 
     /// The stable part (lessons and the items touched last), and the
     /// items that go with the message.
@@ -838,7 +867,7 @@ pub const Picked = struct {
         var core: std.ArrayList(*memory.Item) = .empty;
         var tail: std.ArrayList(*memory.Item) = .empty;
         for (p.items, p.why) |it, why| try (if (why == .relevant) &tail else &core).append(a, it);
-        return .{ .items = core.items, .left_out = p.left_out + tail.items.len, .tail = tail.items };
+        return .{ .items = core.items, .left_out = p.left_out + tail.items.len, .tail = tail.items, .apart = p.apart };
     }
 };
 
@@ -932,6 +961,10 @@ pub const PickOptions = struct {
     /// What the turn is about: the message.
     message: []const u8 = "",
     near: ?*const Near = null,
+    /// The title of the matter in front where memory follows the matters
+    /// (`[memory] by_matter`): items saved on another matter are left
+    /// out, lessons aside. "": every item counts.
+    front: []const u8 = "",
     /// Write what was picked and why to `last-prompt.txt` (not for a
     /// private run: the words of its message would be kept).
     note: bool = false,
@@ -940,7 +973,15 @@ pub const PickOptions = struct {
 /// The items for a prompt (see `choose`), by what `o.message` is about.
 /// The caller holds the memory lock.
 pub fn inPrompt(a: std.mem.Allocator, s: *memory.Store, o: PickOptions) !Picked {
-    const docs = try itemDocs(a, s);
+    var docs = try itemDocs(a, s);
+    var apart: usize = 0;
+    if (o.front.len > 0) {
+        var mine: std.ArrayList(ItemDoc) = .empty;
+        for (docs) |d| {
+            if (!pinnedOf(d.item) and d.item.ofOtherMatter(o.front)) apart += 1 else try mine.append(a, d);
+        }
+        docs = mine.items;
+    }
     const rels = try relevance(a, docs, o.message, o.near);
     const items = try a.alloc(*memory.Item, docs.len);
     const pinned = try a.alloc(bool, docs.len);
@@ -948,7 +989,8 @@ pub fn inPrompt(a: std.mem.Allocator, s: *memory.Store, o: PickOptions) !Picked 
         it.* = d.item;
         p.* = pinnedOf(d.item);
     }
-    const p = try choose(a, items, pinned, rels, o.max_bytes);
+    var p = try choose(a, items, pinned, rels, o.max_bytes);
+    p.apart = apart;
     if (o.note and !s.isNone()) writeNote(a, s, p) catch {};
     return p;
 }
@@ -970,10 +1012,16 @@ fn writeNote(a: std.mem.Allocator, s: *memory.Store, p: Picked) !void {
 /// The `recall` tool: the items most relevant to `text`, best first, at
 /// most `memory.max_recalled`. The caller holds the memory lock.
 pub fn search(a: std.mem.Allocator, s: *memory.Store, text: []const u8, near: ?*const Near) ![]*memory.Item {
+    return searchFront(a, s, text, near, "");
+}
+
+/// `search`, without the items saved on another matter than the one
+/// titled `front` ("": all), where matters are kept apart.
+pub fn searchFront(a: std.mem.Allocator, s: *memory.Store, text: []const u8, near: ?*const Near, front: []const u8) ![]*memory.Item {
     const docs = try itemDocs(a, s);
     const rels = try relevance(a, docs, text, near);
     var found: std.ArrayList(usize) = .empty;
-    for (rels, 0..) |r, i| if (r.relevant) try found.append(a, i);
+    for (rels, 0..) |r, i| if (r.relevant and !docs[i].item.ofOtherMatter(front)) try found.append(a, i);
     const Ctx = struct { docs: []const ItemDoc, rels: []const Rel };
     std.mem.sort(usize, found.items, Ctx{ .docs = docs, .rels = rels }, struct {
         fn lt(c: Ctx, x: usize, y: usize) bool {
@@ -992,11 +1040,17 @@ pub fn search(a: std.mem.Allocator, s: *memory.Store, text: []const u8, near: ?*
 
 /// What `recall` answers: each item with its id and the day it was saved.
 pub fn recallText(a: std.mem.Allocator, found: []const *memory.Item) ![]const u8 {
+    return recallTextWith(a, found, false);
+}
+
+/// `recallText`; with `matters`, an item saved on a matter names it.
+pub fn recallTextWith(a: std.mem.Allocator, found: []const *memory.Item, matters: bool) ![]const u8 {
     if (found.len == 0) return "nothing found";
     var out: std.ArrayList(u8) = .empty;
     for (found) |it| {
         var tb: [20]u8 = undefined;
-        try out.print(a, "- [{s}, memory, saved {s}{s}] {s}\n", .{ it.id, util.isoTime(&tb, it.writtenAt())[0..10], if (it.fromOutside()) ", from text the owner did not type" else "", it.body });
+        const on: []const u8 = if (matters and it.matter.len > 0) try std.fmt.allocPrint(a, ", on the matter \"{s}\"", .{it.matter}) else "";
+        try out.print(a, "- [{s}, memory, saved {s}{s}{s}] {s}\n", .{ it.id, util.isoTime(&tb, it.writtenAt())[0..10], on, if (it.fromOutside()) ", from text the owner did not type" else "", it.body });
         var was = std.mem.tokenizeScalar(u8, it.was, '\n');
         while (was.next()) |l| if (l.len > 11) try out.print(a, "  (until {s} it said: {s})\n", .{ l[0..10], l[11..] });
     }
@@ -1096,7 +1150,9 @@ fn expectWords(text: []const u8, want: []const []const u8) !void {
 
 test "recall_words_are_lowered_stemmed_and_keep_polish_letters" {
     try expectWords("The owner's FLIGHTS to Oslo, (two parties!) boxes & classes.", &.{ "owner", "flight", "oslo", "two", "party", "box", "class" });
-    try expectWords("Zażółć gęślą jaźń — ŁÓDŹ, Kraków; “Spotkanie” w Łodzi…", &.{ "zażółć", "gęślą", "jaźń", "łódź", "kraków", "spotkanie", "łodzi" });
+    try expectWords("Zażółć gęślą jaźń — ŁÓDŹ, Kraków; “Spotkanie” w Łodzi…", &.{ "zazolc", "gesla", "jazn", "lodz", "krakow", "spotkanie", "lodzi" });
+    // an accent or none: one word ("ß", "æ" and other scripts as they are)
+    try expectWords("Kraków krakow CAFÉ Zürich straße", &.{ "krakow", "krakow", "cafe", "zurich", "straße" });
     try expectWords("Standup at 9:30, room 7 🎉 don't", &.{ "standup", "9", "30", "room", "7" });
     // a hash or a key is not a word
     try expectWords("id 0123456789abcdef0123456789abcdef0123456789abcdef0123 end", &.{ "id", "end" });

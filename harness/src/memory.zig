@@ -105,6 +105,13 @@ pub const Item = struct {
 
     /// Whether it was saved by a run that had read text the owner did not
     /// type.
+    /// Whether the item was saved on another matter than the one in
+    /// front (`front`: its title, "" none). Titles are matched as the
+    /// conversation matches them: letters' case aside.
+    pub fn ofOtherMatter(it: *const Item, front: []const u8) bool {
+        return front.len > 0 and it.matter.len > 0 and !std.ascii.eqlIgnoreCase(it.matter, front);
+    }
+
     pub fn fromOutside(it: *const Item) bool {
         return it.outside.len > 0;
     }
@@ -263,6 +270,9 @@ pub const Shown = struct {
     /// The items a message is about that are not among `items`: they go
     /// with the message, after the part of the prompt that stays.
     tail: []*Item = &.{},
+    /// Items saved on other matters than the one in front, kept out
+    /// (`[memory] by_matter`).
+    apart: usize = 0,
 };
 
 /// An item as a prompt or `recall` shows it after its text: the day its
@@ -484,6 +494,21 @@ pub const Store = struct {
             return .{ .id = it.id, .merged = false };
         };
         return s.newItem(body, now_s, true);
+    }
+
+    /// Files item `id` with the matter titled `title` ("": with none, so
+    /// it is shown whatever matter is in front). The owner's doing.
+    pub fn setMatter(s: *Store, id: []const u8, title: []const u8) !void {
+        const it = s.find(id) orelse return;
+        const matter = try oneLine(s.gpa, title, 120);
+        const old = it.matter;
+        it.matter = matter;
+        s.save(it) catch |e| {
+            it.matter = old;
+            s.gpa.free(matter);
+            return e;
+        };
+        s.gpa.free(old);
     }
 
     /// Writes where item `id`'s text of now came from (see `Source`). The

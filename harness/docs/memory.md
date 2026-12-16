@@ -93,6 +93,58 @@ below. `/forget ID` drops the item with everything it said before, and a
 plain correction (`/correct`, or `replaces` without `changed`) drops the
 `was:` lines too.
 
+**By matter (experimental, off unless set).** A conversation keeps its
+subjects apart as matters ([Conversations](conversations.md)); with
+`[memory] by_matter = prefer` the items follow them. An item the agent
+saves is kept with the matter the turn is filed in (the `matter:` line
+of its file). While a matter is in front, the items saved on other
+matters are not in the prompt, and a line says how many; `recall` still
+finds them and names each one's matter. Items with no matter (yours
+from `/remember`, older ones, and those the agent saved with `general`,
+for a fact that holds whatever the subject) count everywhere, and so do
+lessons. With no matter in front, in a new conversation too, every item
+counts as before. A matter is known by its title, letters' case aside,
+so a matter of the same title in a later conversation has the items
+again. `by_matter = apart` is the hard wall: with a matter in front,
+`recall` does not find another matter's items either, and the items
+near a new one that are shown after a save leave them out.
+`/memory ID matter TITLE` files an item with a matter, and
+`/memory ID matter none` with none, when the agent filed it wrongly.
+What this does not do: an item recalled from another matter stays in
+that conversation's turns; a turn already filed can't be moved; the
+agent has to file turns and choose `general` well, and no real model has
+been measured on it. The test set has a case for it
+(`06-matter-leak`): run it with the setting off and on to see what it
+changes with your model. It stays off until such a run shows fewer
+leaks.
+
+**Going over the memory (experimental).** `/memory review` has the agent
+check what it keeps against the log and propose changes: two items that
+say the same, two that contradict each other, an item the record no
+longer supports, a fact from recent conversations that no item holds.
+Harness gives it the items with their ids, what it counts (items with no
+source, items saved after text you did not type) and the pairs that
+share most of their words. In that turn nothing is written to memory:
+every `remember` call becomes a proposal, and the gate is not asked
+because nothing changes. A proposal must name the run in the log it
+rests on (`history` shows run numbers); harness checks that the run is
+there and not private, and refuses the proposal otherwise. A review
+makes at most 10 proposals, 40 wait in all, and it removes nothing: what
+should go it says in its report, and `/forget` is yours.
+`/memory proposals` lists them with what each rests on and whether the
+review had read text you did not type; `/memory accept N` (or `all`)
+writes one, as the agent's item from that review with you asked;
+`/memory drop N` (or `all`) drops it. `/order` counts the proposals
+that wait. Regular, if you set it: `harness config set
+memory.review_days 14` runs one in `main` every 14 days, between 9:00
+and 20:00 your time, never while `main` is private; `0` (the default):
+only when you ask. It runs on the conversation's model, as a turn of
+it, so it costs what a long turn costs, and it reads your history: that
+is why it is off unless you set it. Harness checks that the run a
+proposal names exists; it does not check that the run says what the
+proposal says. That is for you to see before you accept (`/session`,
+or ask the agent to show the run). No real model has run a review here.
+
 **Correcting an item.** When a fact has changed or was wrong, the item
 itself is changed: it keeps its id and its file, says the new text, and
 what it said before is gone from memory: from the item's file, from the
@@ -156,8 +208,9 @@ in the prompt until you drop one.
 words (BM25): a word counts more the rarer it is and the more often it
 comes up in a short text. Words are read in lower case, without
 punctuation, English plurals made singular ("flights" is "flight");
-letters beyond ASCII (Polish ą, ł, ż, …) are letters ("ŁÓDŹ" finds
-"łódź"); words like "the", and single letters (not digits), are left out.
+letters beyond ASCII are letters, and Latin ones count without their
+accents ("ŁÓDŹ", "łódź" and "lodz" are one word, "kraków" finds
+"krakow"); words like "the", and single letters (not digits), are left out.
 A word of 4 letters or more also finds the words it begins ("krakow"
 finds "krakowie"). Chinese, Japanese kana, Thai, Lao, Myanmar and Khmer
 are written without spaces: a run of their letters is read as its pairs

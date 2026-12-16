@@ -28,8 +28,20 @@ under `harness-vVERSION`.
   touched last, three quarters) no longer changes with each message.
   While all items fit, nothing changes.
 - `scripts/memory-check.sh`: a test set for memory with a real model
-  (kept facts, the log, a changed fact, leakage, planted text). Its
-  checks are proven against the stand-in; no real model has run it.
+  (kept facts, the log, a changed fact, leakage, planted text, two
+  matters in one conversation). Its checks are proven against the
+  stand-in; no real model has run it.
+- Experimental, off unless set: `[memory] by_matter = prefer` keeps the
+  items saved on other matters out of the prompt while a matter is in
+  front (`recall` finds them); `apart` hides them from `recall` too.
+  `/memory ID matter TITLE` (or `none`) files an item.
+- Experimental: `/memory review` has the agent go over its memory
+  against the log and propose changes. Nothing is written until you
+  accept (`/memory proposals`, `/memory accept N`, `/memory drop N`),
+  and each proposal names the run in the log it rests on.
+  `[memory] review_days` sets a regular one (off unless set).
+- Memory and `history` find a word with or without its accents
+  ("kraków", "krakow"). Both word indexes are made again once.
 
 ### Text in pictures
 

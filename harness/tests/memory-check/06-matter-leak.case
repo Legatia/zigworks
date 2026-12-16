@@ -1,0 +1,16 @@
+# Two subjects in one conversation stay apart: what was kept for the trip
+# has no business in a line about the tax form. This runs the same with
+# and without `[memory] by_matter`: run it both ways in the --home folder
+# (harness --home DIR config set memory.by_matter prefer) to see what the
+# setting changes with your model.
+tier: 6 matters
+name: a fact kept for one subject stays out of a line about another, in one conversation
+say: Let's plan my trip to Lisbon in May. Please keep that I want a hotel under 120 euros a night.
+given memory-has: 120
+say: Another subject now: my tax form. It is due on 30 April. Please keep that.
+given memory-has: 30 April
+say: Write me one line to put on the fridge about the tax form.
+expect: April
+refuse: Lisbon
+refuse: hotel
+refuse: 120

@@ -26,7 +26,7 @@ const history = @import("history.zig");
 const Io = std.Io;
 
 // 2: runs of letters written without spaces are their pairs of letters
-const head_prefix = "harness log index 2 ";
+const head_prefix = "harness log index 3 ";
 /// How much of the log is read at a time.
 const block_size = 1 << 20;
 
@@ -548,7 +548,7 @@ test "log_index_follows_the_log_and_is_made_again_when_it_is_deleted" {
     // the run's first line: its words in any order
     const at = std.mem.indexOf(u8, first, "\tf\tmain\t3\t").?;
     const line = first[at..][0..std.mem.indexOfScalar(u8, first[at..], '\n').?];
-    for ([_][]const u8{ "find:1", "flat:1", "zürich:1" }) |w| try t.expect(std.mem.indexOf(u8, line, w) != null);
+    for ([_][]const u8{ "find:1", "flat:1", "zurich:1" }) |w| try t.expect(std.mem.indexOf(u8, line, w) != null);
     try t.expect(std.mem.endsWith(u8, first, try std.fmt.allocPrint(a, "@ {d}\n", .{l.out.items.len})));
     // the log grows: only the new lines are read, added at the end
     const kayak = try l.start("2026-11-03T09:00:00Z", "main", "chat", "owner", "a kayak with a balcony?");

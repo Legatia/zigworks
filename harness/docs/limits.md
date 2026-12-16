@@ -81,7 +81,10 @@
 - **Memory and `history` rank by words.** Words are made alike in a
   small way: lower case, no punctuation, English plurals; another
   language's endings only as far as a word's start finds longer words
-  ("krakow" finds "krakowie", "kraków" does not find "krakow"). Meaning
+  ("krakow" finds "krakowie"). Latin letters count without their
+  accents ("kraków" and "krakow" are one word; "ß", "æ" and other
+  scripts as written); the indexes are made again once after the
+  update, the log's at its first search. Meaning
   counts only with `[memory] embeddings` set, and only for memory items,
   never `history`. Each turn reads `memory/index.txt` (and
   `memory/vectors.txt` with embeddings) whole, and each `history` search
@@ -93,6 +96,10 @@
   they still change when an item is written, corrected or found by
   `recall` (it moves among those touched last). No saving from a
   provider's prompt cache was measured.
+- **Memory by matter and the review of the memory** are experimental
+  and off unless set or asked for. Neither has run with a real model. A
+  review's proposal names a run that harness checks is in the log, not
+  that the run says what the proposal says.
 - **Where a memory came from** is written down from 0.5.1 on. Older
   items, and items written by hand, have no source, and none is guessed.
   The items near a new one are found by shared words, so a changed fact
