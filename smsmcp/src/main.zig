@@ -160,4 +160,6 @@ test {
     _ = @import("when.zig");
     _ = @import("messages.zig");
     _ = @import("signal.zig");
+    _ = @import("sock.zig");
+    _ = @import("http.zig");
 }

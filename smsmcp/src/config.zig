@@ -38,6 +38,7 @@ pub const Config = struct {
     gateway: []const u8 = "",
     /// The phone is this Mac's Messages app.
     messages: bool = false,
+    /// Never empty in a file that was read: the limits are counted from it.
     log_path: []const u8 = "",
     max_per_day: u32 = 20,
     contacts: []Contact = &.{},
@@ -217,6 +218,12 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
     if (!cfg.messages) for (contacts.items, first_line.items) |c, line| {
         if (c.imessage) return fail(diag, line, try std.fmt.allocPrint(a, "{s} is via = imessage, which needs phone = messages", .{c.name}));
     };
+    // through Messages the phone's number is the owner's own: a text from it would be the owner texting themselves
+    if (cfg.messages) for (contacts.items, first_line.items) |c, line| {
+        if (eql(c.name, "owner")) return fail(diag, line, "[owner] is not offered with phone = messages: this Mac's Messages app sends from your own number, so you would be texting yourself. It is for an Android phone you keep as the agent's");
+    };
+    // what was sent is read back from the log at every start
+    if (cfg.log_path.len == 0) return fail(diag, 0, "the file needs [smsmcp] log = FILE: the limits are counted from it, so that a restart does not reset them");
     cfg.contacts = contacts.items;
     for (contacts.items, 0..) |c, i| {
         if (eql(c.name, "owner")) cfg.owner = i;
@@ -279,6 +286,7 @@ pub const example =
     \\
     \\[smsmcp]
     \\gateway = http://192.168.1.50:8080
+    \\log = sms.log
     \\max_per_day = 4
     \\
 ;
@@ -335,7 +343,7 @@ test "the_owners_own_phone_is_a_contact_that_is_not_asked_about" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     var d: Diag = .{};
-    const c = try parse(arena_state.allocator(), "[contact mum]\nnumber = +48600100200\n[owner]\nnumber = +386 40 123 456\ncommands_per_hour = 3\n", &d);
+    const c = try parse(arena_state.allocator(), "[smsmcp]\nlog = sms.log\n[contact mum]\nnumber = +48600100200\n[owner]\nnumber = +386 40 123 456\ncommands_per_hour = 3\n", &d);
     try testing.expectEqual(@as(?usize, 1), c.owner);
     try testing.expect(!c.contacts[1].ask);
     try testing.expectEqualStrings("owner", c.contacts[1].name);
@@ -343,7 +351,36 @@ test "the_owners_own_phone_is_a_contact_that_is_not_asked_about" {
     try testing.expectEqual(@as(?usize, null), (try parse(arena_state.allocator(), example, &d)).owner);
 }
 
+test "the_owners_own_phone_is_refused_when_the_phone_is_this_macs_messages" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    var d: Diag = .{};
+    const people = "[contact mum]\nnumber = +48600100200\n[owner]\nnumber = +386 40 123 456\n";
+    try expectBad("[smsmcp]\nphone = messages\nlog = sms.log\n" ++ people, 7, "[owner] is not offered with phone = messages");
+    // the order in the file does not matter
+    try expectBad("[owner]\nnumber = +386 40 123 456\n[contact mum]\nnumber = +48600100200\n[smsmcp]\nlog = sms.log\nphone = messages\n", 2, "you would be texting yourself");
+    // with an Android phone it is read
+    const c = try parse(arena_state.allocator(), "[smsmcp]\ngateway = http://192.168.1.50:8080\nlog = sms.log\n" ++ people, &d);
+    try testing.expectEqual(@as(?usize, 1), c.owner);
+    // and Messages without [owner] is read
+    try testing.expect((try parse(arena_state.allocator(), "[smsmcp]\nphone = messages\nlog = sms.log\n[contact mum]\nnumber = +48600100200\n", &d)).messages);
+}
+
+test "a_file_without_a_log_is_refused_the_limits_are_counted_from_it" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    var d: Diag = .{};
+    const mum = "[contact mum]\nnumber = +48600100200\n";
+    try expectBad(mum, 0, "the file needs [smsmcp] log = FILE");
+    try expectBad("[smsmcp]\ngateway = http://192.168.1.50:8080\nmax_per_day = 4\n" ++ mum, 0, "a restart does not reset them");
+    try expectBad("[smsmcp]\nlog =\n" ++ mum, 0, "the file needs [smsmcp] log = FILE");
+    try testing.expectEqualStrings("sms.log", (try parse(arena_state.allocator(), "[smsmcp]\nlog = sms.log\n" ++ mum, &d)).log_path);
+}
+
 const signal_example =
+    \\[smsmcp]
+    \\log = sms.log
+    \\
     \\[signal]
     \\daemon = 127.0.0.1:7583
     \\account = +48 603 444 555
@@ -388,7 +425,7 @@ test "a_contact_is_on_one_channel_and_is_matched_on_that_channel_only" {
     try testing.expect(plain.signal == null);
     try testing.expect(!plain.contact("mum").?.signal);
     // every contact on Signal: no phone is needed
-    const only = try parse(arena_state.allocator(), "[signal]\nsocket = /run/user/1000/signal-cli/socket\n[contact anna]\nnumber = +48604555666\nvia = signal\n", &d);
+    const only = try parse(arena_state.allocator(), "[smsmcp]\nlog = sms.log\n[signal]\nsocket = /run/user/1000/signal-cli/socket\n[contact anna]\nnumber = +48604555666\nvia = signal\n", &d);
     try testing.expect(!only.needsPhone());
     try testing.expectEqualStrings("/run/user/1000/signal-cli/socket", only.signal.?.socket);
 }
@@ -422,7 +459,7 @@ test "guests_are_off_unless_the_file_says_ask_and_no_word_texts_one_unasked" {
     var d: Diag = .{};
     const mum = "[contact mum]\nnumber = +48600100200\n";
     try testing.expectEqual(Guests.off, (try parse(a, example, &d)).guests);
-    try testing.expectEqual(Guests.off, (try parse(a, "[smsmcp]\nguests = off\n" ++ mum, &d)).guests);
+    try testing.expectEqual(Guests.off, (try parse(a, "[smsmcp]\nlog = sms.log\nguests = off\n" ++ mum, &d)).guests);
     const on = try parse(a, "[smsmcp]\nlog = sms.log\nguests = ask\n" ++ mum, &d);
     try testing.expectEqual(Guests.ask, on.guests);
     try testing.expectEqual(@as(u32, 3), on.guests_per_day);
@@ -436,7 +473,7 @@ test "guests_are_off_unless_the_file_says_ask_and_no_word_texts_one_unasked" {
     try testing.expectEqualStrings("blocked.txt", all.blocked_path);
     // a guest is texted by text message: a file with Signal contacts only still needs the phone
     const sig = "[signal]\ndaemon = 127.0.0.1:7583\n[contact anna]\nnumber = +48604555666\nvia = signal\n";
-    try testing.expect(!(try parse(a, sig, &d)).needsPhone());
+    try testing.expect(!(try parse(a, "[smsmcp]\nlog = sms.log\n" ++ sig, &d)).needsPhone());
     try testing.expect((try parse(a, "[smsmcp]\nlog = sms.log\nguests = ask\n" ++ sig, &d)).needsPhone());
     // asking cannot be turned off, by any word
     try expectBad("[smsmcp]\nlog = sms.log\nguests = yes\n" ++ mum, 3, "guests is ask or off");
