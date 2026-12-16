@@ -17,9 +17,15 @@ macOS, Linux and Windows. One binary, nothing beyond the Zig standard
 library (and libc on macOS).
 
 **State: 0.1.0 is tested against recorded answers of the services
-(`src/testdata`), and was checked by hand against the live services with
-`scripts/live.sh` on 2026-12-06: every tool worked (LIVE-CHECK.md).** The tests pass on
-Windows; CI runs them on Linux and Windows. Not yet run on a Mac.
+(`src/testdata`). The live services were checked once, by hand, with
+`scripts/live.sh` on 2026-12-06 on Windows 11: every tool answered then
+(LIVE-CHECK.md, which also lists three faults known and not fixed).**
+Nothing repeats that check: `zig build live` is not part of `zig build
+test` or of CI, so a service that changes its answers is not noticed
+until someone runs it again. On 2026-12-16 the full `zig build test`
+(recorded answers, no network) passed on macOS 15, Apple silicon; CI
+runs it on Linux and Windows. The live check has not been run on a Mac
+or on Linux.
 
 ## Quick start, without the network
 
@@ -111,8 +117,10 @@ is optional and empty by default.
 
 The config file can drop the VK mirror or point any source at your own
 instance. The commute watch is automated use of Transitous (a schedule
-asks once each weekday morning): the project asks Transitous about it
-before announcing it, and `commute_check` allows 20 checks a day.
+asks once each weekday morning), and `commute_check` allows 20 checks a
+day. Whether Transitous has been asked about that use is not recorded in
+this repository: nothing here shows that it was. Ask them before
+announcing the commute watch or pointing many users at it.
 
 ## Data sources, licences and their rules
 
@@ -278,8 +286,8 @@ process. `scripts/smoke.sh` runs the binary over MCP with
 check's six cases (late, on time, cancelled, not running, gone, a
 holiday), and the refusals (an unknown tool, a wrong field, a web
 address, a stop id where a place is wanted, a place no service knows, a
-missing recorded answer). It needs python3, and runs under Git Bash on
-Windows. `zig build live` needs the network and is not part of `test`:
+missing recorded answer). It needs python3 (without it the script
+skips, and fails when `CI` is set), and runs under Git Bash on Windows. `zig build live` needs the network and is not part of `test`:
 one planmcp over MCP on stdio, every tool on a trip around Kraków with
 public places, 2 s between calls, about 30 requests to the services.
 Each answer is checked for sense (times at the place's offset, places
