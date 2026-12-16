@@ -25,6 +25,11 @@ check() {
 	fi
 }
 if ! command -v python3 >/dev/null; then
+	# on a CI machine a skipped script would read as a passed one
+	if [ -n "${CI:-}" ]; then
+		echo "not ok - python3 is needed for this script, and is missing"
+		exit 1
+	fi
 	echo "# python3 missing: skipped"
 	exit 0
 fi
@@ -169,6 +174,9 @@ tools = [t["name"] for t in m["result"]["tools"]] if m else []
 check("tools: state, set, guarded, wait (and announce with speakers)", tools == ["home_state", "home_set", "home_guarded"] + (["announce"] if hub == "ha" else []) + ["home_wait"], str(tools))
 guarded = next((t for t in m["result"]["tools"] if t["name"] == "home_guarded"), {}) if m else {}
 check("the guarded tool asks for a person", guarded.get("_meta", {}).get("anthropic/requiresUserInteraction") is True, str(guarded)[:200])
+by = {t["name"]: t for t in m["result"]["tools"]} if m else {}
+hints = {k: (t.get("annotations", {}).get("readOnlyHint"), "_meta" in t) for k, t in by.items()}
+check("reads say they read; what acts says it does not, and only the guarded tool asks every time", hints.get("home_state") == (True, False) and hints.get("home_wait") == (True, False) and hints.get("home_set") == (False, False) and hints.get("home_guarded") == (None, True) and hints.get("announce", (False, False)) == (False, False), str(hints))
 # changes, pushed: a resource per device, and who is home (Home Assistant)
 m = rpc("resources/list", {})
 uris = [r["uri"] for r in m["result"]["resources"]] if m else []
@@ -241,6 +249,20 @@ time.sleep(1.5)
 poke(names["back"], {"contact": False})
 text, err = answer(i)
 check("a wait ends when the back door opens", not err and "back_door open == yes: yes" in text, text)
+# a wait holds nothing up: another call is answered while it is open
+i = start("home_wait", {"device": "back_door", "property": "open", "condition": "==", "value": "no", "timeout_s": 30})
+t0 = time.time()
+text, err = call("home_state", {"device": "back_door"})
+check("another call is answered while a wait is open", not err and "back_door" in text and time.time() - t0 < 5, text)
+poke(names["back"], {"contact": True})
+text, err = answer(i)
+check("... and the wait is answered when its turn comes", not err and "back_door open == no: yes" in text, text)
+i = start("home_wait", {"device": "back_door", "property": "open", "timeout_s": 30})
+send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": i, "reason": "smoke"}})
+time.sleep(0.3)
+poke(names["back"], {"contact": False})
+m = recv(i, 2.5)
+check("a cancelled wait is not answered", m is None, str(m))
 text, err = call("home_state", {"device": "living_room_light"})
 check("state names the room and what people call it", not err and "room: Living room" in text and "also called: the big light" in text, text)
 text, err = call("home_set", {"device": "the big light", "action": "off"})
@@ -306,6 +328,8 @@ check "... with safe defaults, and a summary in plain words" 'grep -qxF "Found 1
 check "a doorbell is found and rings, nothing allowed" 'grep -qxF "Doorbells (they ring, nothing acts on them): Front door bell." "$T/found.txt" && grep -qF "front_door_bell (event.front_door_bell, doorbell): idle; may: nothing (it rings)" "$T/c2"'
 check "a smoke alarm is watched: its state read, nothing allowed" 'grep -qF "kitchen_smoke_alarm (binary_sensor.kitchen_smoke, smoke): clear; may: nothing (only watched)" "$T/c2" && grep -qF "kitchen_smoke_alarm (binary_sensor.kitchen_smoke, smoke): clear; may: nothing (only watched)" "$T/c"'
 printf '[home]\nhub = homeassistant\nurl = http://127.0.0.1:%s\n[device smoke]\nid = binary_sensor.kitchen_smoke\nkind = smoke\nallow = off\n' "$HA_PORT" >"$T/smoke-allow.ini"
+printf '[home]\nhub = homeassistant\nurl = http://127.0.0.1:%s\n[device door]\nid = lock.front_door\nkind = switch\nallow = on, off\n' "$HA_PORT" >"$T/kind.ini"
+check "a lock written as a switch is refused when the file is read" '! HA_TOKEN=smoke-token "$B" check "$T/kind.ini" 2>"$T/err" && grep -qF "lock.front_door is a lock: kind = lock (locks, alarms and valves are always guarded)" "$T/err"'
 check "a home file line that would act on a smoke alarm is refused" '! HA_TOKEN=smoke-token "$B" check "$T/smoke-allow.ini" 2>"$T/err" && grep -qF "a smoke or CO alarm is only watched: nothing may act on it (no allow line)" "$T/err"'
 check "discover without HA_TOKEN says so" '! env -u HA_TOKEN "$B" discover "http://127.0.0.1:$HA_PORT" >/dev/null 2>"$T/err" && grep -q HA_TOKEN "$T/err"'
 check "discover with a wrong token says so" '! HA_TOKEN=wrong "$B" discover "http://127.0.0.1:$HA_PORT" >/dev/null 2>"$T/err" && grep -qF "the token was refused (HA_TOKEN)" "$T/err"'
@@ -321,6 +345,7 @@ sed -e "s|^log = .*|log = nowhere/actions.jsonl|" "$T/ha.ini" >"$T/badlog.ini"
 check "a log that can't be opened is named" '! HA_TOKEN=smoke-token "$B" "$T/badlog.ini" </dev/null 2>"$T/err" && grep -q "can.t open the log .*nowhere" "$T/err"'
 HA_TOKEN=smoke-token python3 -I "$T/mcp.py" ha "$B" "$T/ha.ini" "$HA_PORT" || fail=1
 check "the log has one line per action" '[ "$(grep -c "\"result\":\"done\"" "$T/ha-actions.jsonl")" = 14 ] && grep -q "is offline: nothing was sent" "$T/ha-actions.jsonl"'
+check "each action is on record before it is sent" '[ "$(grep -c "\"result\":\"sending\",\"message\":\"about to be sent\"" "$T/ha-actions.jsonl")" -ge 14 ] && [ "$(grep -n "\"result\":\"sending\"" "$T/ha-actions.jsonl" | head -1 | cut -d: -f1)" -lt "$(grep -n "\"result\":\"done\"" "$T/ha-actions.jsonl" | head -1 | cut -d: -f1)" ]'
 check "... refused ones too: what the agent tried is on record" 'grep -q "\"device\":\"kettle\".*\"action\":\"on\".*\"result\":\"refused\"" "$T/ha-actions.jsonl" && grep -q "\"device\":\"front_door\".*\"action\":\"unlock\".*\"result\":\"refused\"" "$T/ha-actions.jsonl" && grep -q "\"tool\":\"home_set\",\"device\":\"front_door\".*\"result\":\"refused\",\"message\":\"front_door is guarded" "$T/ha-actions.jsonl" && grep -q "\"device\":\"thermostat\".*\"value\":30,\"result\":\"refused\"" "$T/ha-actions.jsonl"'
 
 # --- as Zigbee2MQTT, through mosquitto ---

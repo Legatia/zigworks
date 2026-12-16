@@ -15,6 +15,9 @@ const jv = @import("jv.zig");
 const color = @import("color.zig");
 
 pub const max_wait_s = 300;
+/// How often open waits look at the hub, and how many may be open at once.
+const wait_poll_ms = 500;
+const max_waits = 16;
 const confirm_ms = 5000;
 /// A message announce says: text, at most this long.
 pub const max_message = 300;
@@ -25,6 +28,54 @@ const announce_hour = 20;
 /// When a speaker last said a message: the last `announce_hour` times.
 const Spoke = struct { at: [announce_hour]i64 = @splat(0), n: usize = 0 };
 const versions = [_][]const u8{ "2025-06-18", "2025-03-26", "2024-11-05" };
+
+const wait_ops = [_][]const u8{ "changes", "==", "!=", ">", "<", ">=", "<=" };
+
+/// A home_wait that has not ended. Its texts are the server's (gpa).
+const Wait = struct {
+    id_json: []const u8,
+    di: usize,
+    /// One of model.Props.fields.
+    prop: []const u8,
+    /// Which of wait_ops.
+    op: usize,
+    want: ?[]const u8,
+    /// What the property read when the wait began, and at the last look.
+    start: ?[]const u8,
+    cur: ?[]const u8,
+    began_ms: i64,
+    secs: f64,
+
+    /// The same wait with texts of its own (gpa), to be kept.
+    fn kept(w: Wait, gpa: Allocator) !Wait {
+        var k = w;
+        k.id_json = try gpa.dupe(u8, w.id_json);
+        errdefer gpa.free(k.id_json);
+        k.want = if (w.want) |x| try gpa.dupe(u8, x) else null;
+        errdefer if (k.want) |x| gpa.free(x);
+        k.start = if (w.start) |x| try gpa.dupe(u8, x) else null;
+        errdefer if (k.start) |x| gpa.free(x);
+        k.cur = if (w.cur) |x| try gpa.dupe(u8, x) else null;
+        return k;
+    }
+
+    fn free(w: Wait, gpa: Allocator) void {
+        gpa.free(w.id_json);
+        if (w.want) |x| gpa.free(x);
+        if (w.start) |x| gpa.free(x);
+        if (w.cur) |x| gpa.free(x);
+    }
+
+    fn holds(w: *const Wait) bool {
+        const c = w.cur orelse return false;
+        return switch (w.op) {
+            0 => w.start == null or !std.ascii.eqlIgnoreCase(c, w.start.?),
+            1 => std.ascii.eqlIgnoreCase(c, w.want.?),
+            2 => !std.ascii.eqlIgnoreCase(c, w.want.?),
+            else => cmp(c, w.want.?, w.op),
+        };
+    }
+};
 
 pub const Server = struct {
     gpa: Allocator,
@@ -46,6 +97,11 @@ pub const Server = struct {
     spoke_lock: Io.Mutex = .init,
     /// tests: announce's clock (ms); null: the real one
     clock_ms: ?i64 = null,
+    /// The home_wait calls that have not ended.
+    waits: std.ArrayList(Wait) = .empty,
+    /// One at a time: a request, or a look at the open waits.
+    big: Io.Mutex = .init,
+    stop: std.atomic.Value(bool) = .init(false),
 
     pub fn init(gpa: Allocator, io: Io, cfg: *const config.Config, hub: hub_mod.Hub) !Server {
         var s: Server = .{ .gpa = gpa, .io = io, .cfg = cfg, .hub = hub, .tools_json = try toolsJson(gpa, cfg) };
@@ -73,6 +129,8 @@ pub const Server = struct {
         s.hub.events().setSink(null);
         for (s.subs.items) |x| s.gpa.free(x);
         s.subs.deinit(s.gpa);
+        for (s.waits.items) |w| w.free(s.gpa);
+        s.waits.deinit(s.gpa);
         s.gpa.free(s.tools_json);
         s.gpa.free(s.spoke);
         if (s.log) |f| f.close(s.io);
@@ -132,12 +190,18 @@ pub const Server = struct {
     pub fn handleLine(s: *Server, raw: []const u8) !void {
         const line = std.mem.trim(u8, raw, " \t\r");
         if (line.len == 0) return;
+        s.big.lockUncancelable(s.io);
+        defer s.big.unlock(s.io);
         var arena_state = std.heap.ArenaAllocator.init(s.gpa);
         defer arena_state.deinit();
         const a = arena_state.allocator();
         const v = jv.parse(a, line) orelse return s.send("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"parse error\"}}");
         const method = jv.str(jv.get(v, "method")) orelse return;
-        const idv = jv.get(v, "id") orelse return; // a notification
+        const idv = jv.get(v, "id") orelse {
+            // a notification: the only one acted on ends a wait
+            if (eql(method, "notifications/cancelled")) s.cancel(a, jv.get(v, "params"));
+            return;
+        };
         const id = try std.json.Stringify.valueAlloc(a, idv, .{});
         if (eql(method, "initialize")) {
             const asked = jv.str(jv.at(v, &.{ "params", "protocolVersion" }));
@@ -261,6 +325,8 @@ pub const Server = struct {
             const sets = s.hub.sceneSets(a, d) catch |e| return s.finish(a, id, tool, d, act_s, number, txt, "failed", try std.fmt.allocPrint(a, "can't reach the hub: {s}", .{@errorName(e)}), true);
             if (sets) |what| return s.finish(a, id, tool, d, act_s, number, txt, "refused", try std.fmt.allocPrint(a, "{s} also sets {s}: a scene that sets a lock, an alarm, a valve or a garage door runs only through home_guarded (guarded = yes in the home file)", .{ name, what }), true);
         }
+        // on record before it is sent: without the line, nothing is done
+        if (try s.logFirst(a, tool, d, act_s, number, txt)) |no| return s.text(a, id, no, true);
         s.hub.command(a, d, action, number, txt) catch |e| return s.finish(a, id, tool, d, act_s, number, txt, "failed", try std.fmt.allocPrint(a, "not sent: {s}", .{@errorName(e)}), true);
         // read it back: did it take?
         var waited: u32 = 0;
@@ -281,22 +347,32 @@ pub const Server = struct {
     /// Answers, and logs the call. `action` is what the agent asked for, as it
     /// asked (it may be no action at all).
     fn finish(s: *Server, a: Allocator, id: []const u8, tool: []const u8, d: *const config.Device, action: []const u8, number: ?f64, txt: ?[]const u8, result: []const u8, message: []const u8, is_error: bool) !void {
-        s.writeLog(a, tool, d, action, number, txt, result, message) catch {};
+        s.writeLog(a, tool, d, action, number, txt, result, message) catch |e|
+            return s.text(a, id, try std.fmt.allocPrint(a, "{s} ({s})", .{ message, try unlogged(a, e) }), is_error);
         return s.text(a, id, message, is_error);
     }
 
+    /// Before an action is sent it goes on record ("sending"). Why it is
+    /// not sent when that line can't be written; null without a log, or
+    /// once the line is there.
+    fn logFirst(s: *Server, a: Allocator, tool: []const u8, d: *const config.Device, action: []const u8, number: ?f64, txt: ?[]const u8) !?[]const u8 {
+        s.writeLog(a, tool, d, action, number, txt, "sending", "about to be sent") catch |e|
+            return try std.fmt.allocPrint(a, "not sent: the log can't be written ({s}), and nothing is done off the record", .{@errorName(e)});
+        return null;
+    }
+
+    /// Begins a wait and returns: the answer comes from `checkWaits`, when
+    /// the condition holds or the time is up, and other calls are answered
+    /// meanwhile. A condition that holds already is answered at once.
     fn waitTool(s: *Server, a: Allocator, id: []const u8, args: ?jv.Value) !void {
         const asked = jv.str(jv.get(args, "device")) orelse return s.text(a, id, "say which device", true);
         const di = s.cfg.device(asked) orelse return s.text(a, id, try std.fmt.allocPrint(a, "no device called {s}; there are: {s}", .{ asked, try s.deviceNames(a, null) }), true);
-        const name = s.cfg.devices[di].name;
-        const prop = jv.str(jv.get(args, "property")) orelse return s.text(a, id, "say which property", true);
-        const known = for (model.Props.fields) |f| {
-            if (eql(f, prop)) break true;
-        } else false;
-        if (!known) return s.text(a, id, try std.fmt.allocPrint(a, "no property called {s}; there are: {s}", .{ prop, try join(a, &model.Props.fields) }), true);
+        const prop_in = jv.str(jv.get(args, "property")) orelse return s.text(a, id, "say which property", true);
+        const prop = for (model.Props.fields) |f| {
+            if (eql(f, prop_in)) break f;
+        } else return s.text(a, id, try std.fmt.allocPrint(a, "no property called {s}; there are: {s}", .{ prop_in, try join(a, &model.Props.fields) }), true);
         const cond = jv.str(jv.get(args, "condition")) orelse "changes";
-        const ops = [_][]const u8{ "changes", "==", "!=", ">", "<", ">=", "<=" };
-        const op = for (ops, 0..) |o, i| {
+        const op = for (wait_ops, 0..) |o, i| {
             if (eql(o, cond)) break i;
         } else return s.text(a, id, "condition: changes, ==, !=, >, <, >= or <=", true);
         const want: ?[]const u8 = if (jv.get(args, "value")) |vv| switch (vv) {
@@ -309,30 +385,80 @@ pub const Server = struct {
         if (op >= 3 and std.fmt.parseFloat(f64, want.?) == error.InvalidCharacter) return s.text(a, id, "this condition needs a number", true);
         var secs: f64 = numberArg(jv.get(args, "timeout_s")) orelse 60;
         secs = std.math.clamp(secs, 0, max_wait_s);
-        const d = &s.cfg.devices[di];
+        if (s.waits.items.len >= max_waits) return s.text(a, id, try std.fmt.allocPrint(a, "{d} waits are open already: cancel one, or let one end", .{max_waits}), true);
         const first = s.hub.states(a) catch |e| return s.text(a, id, try std.fmt.allocPrint(a, "can't reach the hub: {s}", .{@errorName(e)}), true);
         const start = try model.field(a, first[di].props, prop);
-        var waited: f64 = 0;
-        var cur = start;
-        while (true) {
-            const met = if (cur) |c| switch (op) {
-                0 => start == null or !std.ascii.eqlIgnoreCase(c, start.?),
-                1 => std.ascii.eqlIgnoreCase(c, want.?),
-                2 => !std.ascii.eqlIgnoreCase(c, want.?),
-                else => cmp(c, want.?, op),
-            } else false;
-            if (met) {
-                const what = if (op == 0) try std.fmt.allocPrint(a, "{s} {s} changed after {d:.1} s: {s} -> {s}", .{ name, prop, waited, start orelse "unknown", cur.? }) else try std.fmt.allocPrint(a, "{s} {s} {s} {s}: yes, after {d:.1} s", .{ name, prop, cond, want.?, waited });
-                return s.text(a, id, what, false);
+        const w: Wait = .{ .id_json = id, .di = di, .prop = prop, .op = op, .want = want, .start = start, .cur = start, .began_ms = s.nowMs(), .secs = secs };
+        if ((op != 0 and w.holds()) or secs == 0) return s.text(a, id, try s.waitText(a, &w, w.holds(), 0), false);
+        const k = try w.kept(s.gpa);
+        s.waits.append(s.gpa, k) catch |e| {
+            k.free(s.gpa);
+            return e;
+        };
+    }
+
+    /// What a wait answers: that its condition holds, or that it did not
+    /// within its time.
+    fn waitText(s: *const Server, a: Allocator, w: *const Wait, met: bool, waited_s: f64) ![]const u8 {
+        const name = s.cfg.devices[w.di].name;
+        const cond = wait_ops[w.op];
+        if (!met) return std.fmt.allocPrint(a, "{s} {s} {s}{s}{s}: not within {d:.0} s (it is {s})", .{ name, w.prop, cond, if (w.want != null) " " else "", w.want orelse "", w.secs, w.cur orelse "unknown" });
+        if (w.op == 0) return std.fmt.allocPrint(a, "{s} {s} changed after {d:.1} s: {s} -> {s}", .{ name, w.prop, waited_s, w.start orelse "unknown", w.cur.? });
+        return std.fmt.allocPrint(a, "{s} {s} {s} {s}: yes, after {d:.1} s", .{ name, w.prop, cond, w.want.?, waited_s });
+    }
+
+    /// Answers the waits that are met or out of time: one look at the hub
+    /// for all of them. Called twice a second beside the requests.
+    pub fn checkWaits(s: *Server) !void {
+        s.big.lockUncancelable(s.io);
+        defer s.big.unlock(s.io);
+        if (s.waits.items.len == 0) return;
+        var arena_state = std.heap.ArenaAllocator.init(s.gpa);
+        defer arena_state.deinit();
+        const a = arena_state.allocator();
+        // a hub that can't be reached now: the waits keep what they last read
+        const states = s.hub.states(a) catch null;
+        const now = s.nowMs();
+        var i: usize = s.waits.items.len;
+        while (i > 0) {
+            i -= 1;
+            const w = &s.waits.items[i];
+            if (states) |st| {
+                const cur = try model.field(a, st[w.di].props, w.prop);
+                const copy: ?[]const u8 = if (cur) |x| try s.gpa.dupe(u8, x) else null;
+                if (w.cur) |x| s.gpa.free(x);
+                w.cur = copy;
             }
-            if (waited >= secs) break;
-            s.io.sleep(.fromMilliseconds(500), .awake) catch {};
-            waited += 0.5;
-            const st = s.hub.states(a) catch continue;
-            cur = try model.field(a, st[di].props, prop);
+            const waited_s = @as(f64, @floatFromInt(now - w.began_ms)) / 1000;
+            const met = w.holds();
+            if (!met and waited_s < w.secs) continue;
+            const done = s.waits.orderedRemove(i);
+            defer done.free(s.gpa);
+            try s.text(a, done.id_json, try s.waitText(a, &done, met, waited_s), false);
         }
-        _ = d;
-        return s.text(a, id, try std.fmt.allocPrint(a, "{s} {s} {s}{s}{s}: not within {d:.0} s (it is {s})", .{ name, prop, cond, if (want != null) " " else "", want orelse "", secs, cur orelse "unknown" }), false);
+    }
+
+    /// `notifications/cancelled`: the wait it names ends without an answer.
+    fn cancel(s: *Server, a: Allocator, params: ?jv.Value) void {
+        const rid = jv.get(params, "requestId") orelse return;
+        const want = std.json.Stringify.valueAlloc(a, rid, .{}) catch return;
+        var i: usize = s.waits.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (eql(s.waits.items[i].id_json, want)) s.waits.orderedRemove(i).free(s.gpa);
+        }
+    }
+
+    /// The thread that looks at the open waits while requests are read.
+    fn waitLoop(s: *Server) void {
+        var since: u32 = 0;
+        while (!s.stop.load(.acquire)) {
+            s.io.sleep(.fromMilliseconds(50), .awake) catch {};
+            since += 50;
+            if (since < wait_poll_ms) continue;
+            since = 0;
+            s.checkWaits() catch {};
+        }
     }
 
     /// Says a message on the speakers that may: one by name or alias, a
@@ -380,20 +506,22 @@ pub const Server = struct {
             const d = &s.cfg.devices[i];
             if (parts.items.len > 0) try parts.appendSlice(a, "; ");
             if (try s.tooSoon(a, i, now)) |why| {
-                try parts.appendSlice(a, why);
-                s.writeLog(a, "announce", d, "announce", null, message, "refused", why) catch {};
+                try s.outcome(a, &parts, d, message, "refused", why);
                 continue;
             }
             if (states) |st| if (st[i].props.available == false) {
                 const why = try std.fmt.allocPrint(a, "{s} is offline: nothing was sent", .{d.name});
-                try parts.appendSlice(a, why);
-                s.writeLog(a, "announce", d, "announce", null, message, "refused", why) catch {};
+                try s.outcome(a, &parts, d, message, "refused", why);
                 continue;
             };
+            // on record before it is said: without the line, nothing is said
+            if (try s.logFirst(a, "announce", d, "announce", null, message)) |no| {
+                try parts.print(a, "{s}: {s}", .{ d.name, no });
+                continue;
+            }
             s.hub.announce(a, d, message) catch |e| {
                 const why = try std.fmt.allocPrint(a, "{s}: not said ({s})", .{ d.name, @errorName(e) });
-                try parts.appendSlice(a, why);
-                s.writeLog(a, "announce", d, "announce", null, message, "failed", why) catch {};
+                try s.outcome(a, &parts, d, message, "failed", why);
                 continue;
             };
             s.noteSpoke(i, now);
@@ -404,8 +532,7 @@ pub const Server = struct {
             const was_playing = if (states) |st| eql(st[i].props.media orelse "", "playing") else false;
             if (d.kind == .media and was_playing) {
                 const line = try std.fmt.allocPrint(a, "sent to {s}, but it was playing already: whether it was said can't be read back", .{where});
-                try parts.appendSlice(a, line);
-                s.writeLog(a, "announce", d, "announce", null, message, "unconfirmed", line) catch {};
+                try s.outcome(a, &parts, d, message, "unconfirmed", line);
             } else if (d.kind == .media) {
                 var waited: u32 = 0;
                 var last: []const u8 = "unknown";
@@ -417,26 +544,30 @@ pub const Server = struct {
                     s.io.sleep(.fromMilliseconds(250), .awake) catch {};
                 } else false;
                 const line = if (took) try std.fmt.allocPrint(a, "done: said on {s}; it is playing", .{where}) else try std.fmt.allocPrint(a, "sent to {s}, but it has not confirmed within {d} s: it says {s}", .{ where, confirm_ms / 1000, last });
-                try parts.appendSlice(a, line);
-                s.writeLog(a, "announce", d, "announce", null, message, if (took) "done" else "unconfirmed", line) catch {};
+                try s.outcome(a, &parts, d, message, if (took) "done" else "unconfirmed", line);
             } else if (d.kind == .notify) {
                 // a notify entity's state is when a message was last sent,
                 // not what the speaker did
                 const line = try std.fmt.allocPrint(a, "sent to {s}: Home Assistant can't tell whether it spoke", .{where});
-                try parts.appendSlice(a, line);
-                s.writeLog(a, "announce", d, "announce", null, message, "unconfirmed", line) catch {};
+                try s.outcome(a, &parts, d, message, "unconfirmed", line);
             } else {
                 const line = try std.fmt.allocPrint(a, "done: said on {s}", .{where});
-                try parts.appendSlice(a, line);
-                s.writeLog(a, "announce", d, "announce", null, message, "done", line) catch {};
+                try s.outcome(a, &parts, d, message, "done", line);
             }
         }
         if (said == 0) return s.text(a, id, try std.fmt.allocPrint(a, "nothing was said: {s}", .{parts.items}), true);
         return s.text(a, id, try std.fmt.allocPrint(a, "{s}{s}", .{ lead, parts.items }), false);
     }
 
-    /// announce's clock: the machine's own, which a time setting never
-    /// moves (a speaker's limits count from it).
+    /// One speaker's part of announce's answer, and its log line; a line
+    /// that can't be written is said in the answer.
+    fn outcome(s: *Server, a: Allocator, parts: *std.ArrayList(u8), d: *const config.Device, message: []const u8, result: []const u8, line: []const u8) !void {
+        try parts.appendSlice(a, line);
+        s.writeLog(a, "announce", d, "announce", null, message, result, line) catch |e| try parts.print(a, " ({s})", .{try unlogged(a, e)});
+    }
+
+    /// The clock of announce's limits and of waits: the machine's own, which
+    /// a time setting never moves.
     fn nowMs(s: *const Server) i64 {
         return s.clock_ms orelse @intCast(Io.Clock.awake.now(s.io).toMilliseconds());
     }
@@ -538,6 +669,12 @@ pub fn run(gpa: Allocator, io: Io, cfg: *const config.Config, hub: hub_mod.Hub) 
     s.listen();
     const buf = try gpa.alloc(u8, 4 << 20);
     defer gpa.free(buf);
+    // open waits are looked at beside the requests
+    const waiter = try std.Thread.spawn(.{}, Server.waitLoop, .{&s});
+    defer {
+        s.stop.store(true, .release);
+        waiter.join();
+    }
     var r = Io.File.stdin().reader(io, buf);
     while (r.interface.takeDelimiter('\n') catch return) |line| {
         try s.handleLine(line);
@@ -583,7 +720,7 @@ fn toolsJson(gpa: Allocator, cfg: *const config.Config) ![]u8 {
     try o.print(a, "{{\"name\":\"home_state\",\"description\":\"Every device in the home (or one): its state now, and what may be done with it. Only reads.\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"device\":{{\"type\":\"string\",\"enum\":[{s}]}}}}}},\"annotations\":{{\"readOnlyHint\":true}}}}", .{all.items});
     if (plain.items.len > 0) {
         const desc = try std.fmt.allocPrint(a, "Act on an ordinary device and read back whether it took. Allowed: {s}. brightness, position, speed and volume are %, temperature is °C, color_temp is K, color is a name or #rrggbb; they need value.", .{plain_about.items});
-        try o.print(a, ",{{\"name\":\"home_set\",\"description\":{f},\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"device\":{{\"type\":\"string\",\"enum\":[{s}]}},\"action\":{{\"type\":\"string\"}},\"value\":{{\"type\":\"string\",\"description\":\"for brightness, color, color_temp, position, temperature, mode, speed, volume\"}}}},\"required\":[\"device\",\"action\"]}}}}", .{ std.json.fmt(desc, .{}), plain.items });
+        try o.print(a, ",{{\"name\":\"home_set\",\"description\":{f},\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"device\":{{\"type\":\"string\",\"enum\":[{s}]}},\"action\":{{\"type\":\"string\"}},\"value\":{{\"type\":\"string\",\"description\":\"for brightness, color, color_temp, position, temperature, mode, speed, volume\"}}}},\"required\":[\"device\",\"action\"]}},\"annotations\":{{\"readOnlyHint\":false,\"destructiveHint\":false,\"openWorldHint\":false}}}}", .{ std.json.fmt(desc, .{}), plain.items });
     }
     if (guarded.items.len > 0) {
         const desc = try std.fmt.allocPrint(a, "Act on a guarded device (locks, alarms, valves, doors and gates, anything that matters if it goes wrong) and read back whether it took. The owner should be asked before every call. Allowed: {s}.", .{guarded_about.items});
@@ -591,9 +728,9 @@ fn toolsJson(gpa: Allocator, cfg: *const config.Config) ![]u8 {
     }
     if (speakers.items.len > 0) {
         const desc = try std.fmt.allocPrint(a, "Say a short message aloud on the house's speakers, text only (at most {d} bytes): on one speaker, on a room's (every speaker when the room has none), or on every one. Speakers: {s}. A speaker says at most one message every 10 s and 20 an hour.", .{ max_message, speakers_about.items });
-        try o.print(a, ",{{\"name\":\"announce\",\"description\":{f},\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"message\":{{\"type\":\"string\"}},\"speaker\":{{\"type\":\"string\",\"enum\":[{s}]}},\"room\":{{\"type\":\"string\"}}}},\"required\":[\"message\"]}}}}", .{ std.json.fmt(desc, .{}), speakers.items });
+        try o.print(a, ",{{\"name\":\"announce\",\"description\":{f},\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"message\":{{\"type\":\"string\"}},\"speaker\":{{\"type\":\"string\",\"enum\":[{s}]}},\"room\":{{\"type\":\"string\"}}}},\"required\":[\"message\"]}},\"annotations\":{{\"readOnlyHint\":false,\"destructiveHint\":false,\"openWorldHint\":false}}}}", .{ std.json.fmt(desc, .{}), speakers.items });
     }
-    try o.print(a, ",{{\"name\":\"home_wait\",\"description\":\"Wait until a device's property changes or meets a condition (such as open == yes, temperature > 21, lock == unlocked), for at most timeout_s seconds (default 60, at most {d}). Only reads.\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"device\":{{\"type\":\"string\",\"enum\":[{s}]}},\"property\":{{\"type\":\"string\",\"enum\":[{s}]}},\"condition\":{{\"type\":\"string\",\"enum\":[\"changes\",\"==\",\"!=\",\">\",\"<\",\">=\",\"<=\"]}},\"value\":{{\"type\":\"string\"}},\"timeout_s\":{{\"type\":\"number\"}}}},\"required\":[\"device\",\"property\"]}},\"annotations\":{{\"readOnlyHint\":true}}}}", .{ max_wait_s, all.items, try quotedList(a, &model.Props.fields) });
+    try o.print(a, ",{{\"name\":\"home_wait\",\"description\":\"Wait until a device's property changes or meets a condition (such as open == yes, temperature > 21, lock == unlocked), for at most timeout_s seconds (default 60, at most {d}). Other calls are answered while it waits, and cancelling the request ends it. Only reads.\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"device\":{{\"type\":\"string\",\"enum\":[{s}]}},\"property\":{{\"type\":\"string\",\"enum\":[{s}]}},\"condition\":{{\"type\":\"string\",\"enum\":[\"changes\",\"==\",\"!=\",\">\",\"<\",\">=\",\"<=\"]}},\"value\":{{\"type\":\"string\"}},\"timeout_s\":{{\"type\":\"number\"}}}},\"required\":[\"device\",\"property\"]}},\"annotations\":{{\"readOnlyHint\":true}}}}", .{ max_wait_s, all.items, try quotedList(a, &model.Props.fields) });
     try o.appendSlice(a, "]}");
     return gpa.dupe(u8, o.items);
 }
@@ -766,6 +903,11 @@ fn ago(a: Allocator, s: f64) ![]u8 {
 
 fn eql(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
+}
+
+/// Said in an answer whose log line could not be written.
+fn unlogged(a: Allocator, e: anyerror) ![]const u8 {
+    return std.fmt.allocPrint(a, "this is not in the log: it can't be written, {s}", .{@errorName(e)});
 }
 
 pub const isoTime = @import("when.zig").isoTime;
@@ -1219,4 +1361,177 @@ test "an_echo_is_sent_a_message_through_its_notify_entity" {
     try std.testing.expect(std.mem.indexOf(u8, try answerOf(&s, a, 5), "study_echo") != null);
     const log = try std.Io.Dir.cwd().readFileAlloc(io, log_path, a, .unlimited);
     try std.testing.expect(std.mem.indexOf(u8, log, "\"tool\":\"announce\",\"device\":\"study_echo\",\"id\":\"notify.study_echo_announce\",\"action\":\"announce\",\"value\":\"Dinner is ready.\",\"result\":\"unconfirmed\"") != null);
+}
+
+test "every_tool_declares_what_it_does" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d: config.Diag = .{};
+    const cfg = try config.parse(a,
+        \\[home]
+        \\hub = homeassistant
+        \\url = http://127.0.0.1:8123
+        \\[device light]
+        \\id = light.hall
+        \\kind = light
+        \\allow = on, off
+        \\[device front_door]
+        \\id = lock.front_door
+        \\kind = lock
+        \\allow = lock
+        \\[device hall_voice]
+        \\id = assist_satellite.hall_voice
+        \\kind = satellite
+        \\allow = announce
+    , &d);
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, a, try toolsJson(a, &cfg), .{});
+    // what a client's gate goes by: reads say so; what acts says it is no
+    // read, and that it can be set back; only the guarded tool asks every time
+    const Decl = struct { name: []const u8, read_only: ?bool, destructive: ?bool, open_world: ?bool, asks: bool };
+    const want = [_]Decl{
+        .{ .name = "home_state", .read_only = true, .destructive = null, .open_world = null, .asks = false },
+        .{ .name = "home_set", .read_only = false, .destructive = false, .open_world = false, .asks = false },
+        .{ .name = "home_guarded", .read_only = null, .destructive = true, .open_world = null, .asks = true },
+        .{ .name = "announce", .read_only = false, .destructive = false, .open_world = false, .asks = false },
+        .{ .name = "home_wait", .read_only = true, .destructive = null, .open_world = null, .asks = false },
+    };
+    const tools = v.object.get("tools").?.array.items;
+    try std.testing.expectEqual(want.len, tools.len);
+    for (want, tools) |w, tool| {
+        const hint = struct {
+            fn of(t: std.json.Value, name: []const u8) ?bool {
+                const an = t.object.get("annotations") orelse return null;
+                return if (an.object.get(name)) |x| x.bool else null;
+            }
+        }.of;
+        try std.testing.expectEqualStrings(w.name, tool.object.get("name").?.string);
+        try std.testing.expectEqual(w.read_only, hint(tool, "readOnlyHint"));
+        try std.testing.expectEqual(w.destructive, hint(tool, "destructiveHint"));
+        try std.testing.expectEqual(w.open_world, hint(tool, "openWorldHint"));
+        const asks = if (tool.object.get("_meta")) |m| m.object.get("anthropic/requiresUserInteraction").?.bool else false;
+        try std.testing.expectEqual(w.asks, asks);
+    }
+}
+
+test "other_calls_are_answered_while_a_wait_is_open_and_a_cancelled_wait_ends" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const sim = try @import("sim.zig").HaSim.start(std.heap.page_allocator, io, 0, "sim-token");
+    defer sim.stop();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d: config.Diag = .{};
+    const cfg = try config.parse(a, try std.fmt.allocPrint(a,
+        \\[home]
+        \\hub = homeassistant
+        \\url = http://127.0.0.1:{d}
+        \\[device back_door]
+        \\id = binary_sensor.back_door
+        \\kind = sensor
+        \\[device water_main]
+        \\id = valve.water_main
+        \\kind = valve
+        \\allow = close
+    , .{sim.port}), &d);
+    const hub = try hub_mod.Hub.start(gpa, io, &cfg, .{ .ha_token = "sim-token" });
+    defer hub.stop();
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    var s = try Server.init(gpa, io, &cfg, hub);
+    defer s.deinit();
+    s.captured = &out;
+    // a wait begins and the call returns: nothing is answered yet
+    try s.handleLine(try callLine(a, 1, "home_wait", "{\"device\":\"back_door\",\"property\":\"open\",\"condition\":\"==\",\"value\":\"yes\",\"timeout_s\":300}"));
+    try std.testing.expectEqual(1, s.waits.items.len);
+    try std.testing.expectEqual(0, s.wroteCount("\"id\":1,"));
+    // a guarded call sent meanwhile does not wait behind it
+    try s.handleLine(try callLine(a, 2, "home_guarded", "{\"device\":\"water_main\",\"action\":\"close\"}"));
+    try std.testing.expect(std.mem.startsWith(u8, try answerOf(&s, a, 2), "done: water_main is closed"));
+    try s.checkWaits();
+    try std.testing.expectEqual(0, s.wroteCount("\"id\":1,"));
+    try sim.poke("binary_sensor.back_door", "{\"contact\":false}");
+    try s.checkWaits();
+    try std.testing.expect(std.mem.startsWith(u8, try answerOf(&s, a, 1), "back_door open == yes: yes, after "));
+    try std.testing.expectEqual(0, s.waits.items.len);
+    // a condition that holds already is answered at once
+    try s.handleLine(try callLine(a, 3, "home_wait", "{\"device\":\"back_door\",\"property\":\"open\",\"condition\":\"==\",\"value\":\"yes\"}"));
+    try std.testing.expectEqualStrings("back_door open == yes: yes, after 0.0 s", try answerOf(&s, a, 3));
+    // a cancelled wait ends without an answer, whatever happens after
+    try s.handleLine(try callLine(a, 4, "home_wait", "{\"device\":\"back_door\",\"property\":\"open\",\"timeout_s\":300}"));
+    try s.handleLine(try callLine(a, 5, "home_wait", "{\"device\":\"back_door\",\"property\":\"open\",\"timeout_s\":300}"));
+    try s.handleLine("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":4,\"reason\":\"no longer needed\"}}");
+    try std.testing.expectEqual(1, s.waits.items.len);
+    try sim.poke("binary_sensor.back_door", "{\"contact\":true}");
+    try s.checkWaits();
+    try std.testing.expectEqual(0, s.wroteCount("\"id\":4,"));
+    try std.testing.expect(std.mem.startsWith(u8, try answerOf(&s, a, 5), "back_door open changed after "));
+    try std.testing.expect(std.mem.endsWith(u8, try answerOf(&s, a, 5), " s: yes -> no"));
+    // out of time: it says what the property is
+    try s.handleLine(try callLine(a, 6, "home_wait", "{\"device\":\"back_door\",\"property\":\"open\",\"condition\":\"==\",\"value\":\"yes\",\"timeout_s\":0.05}"));
+    io.sleep(.fromMilliseconds(80), .awake) catch {};
+    try s.checkWaits();
+    try std.testing.expectEqualStrings("back_door open == yes: not within 0 s (it is no)", try answerOf(&s, a, 6));
+    // no more than 16 at once
+    for (0..max_waits) |i| try s.handleLine(try callLine(a, @intCast(100 + i), "home_wait", "{\"device\":\"back_door\",\"property\":\"open\",\"timeout_s\":300}"));
+    try s.handleLine(try callLine(a, 200, "home_wait", "{\"device\":\"back_door\",\"property\":\"open\",\"timeout_s\":300}"));
+    try std.testing.expectEqualStrings("16 waits are open already: cancel one, or let one end", try answerOf(&s, a, 200));
+}
+
+test "nothing_is_done_when_the_log_cannot_be_written" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const sim = try @import("sim.zig").HaSim.start(std.heap.page_allocator, io, 0, "sim-token");
+    defer sim.stop();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const log_path = try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(io, ".", a), "actions.jsonl" });
+    var d: config.Diag = .{};
+    const cfg = try config.parse(a, try std.fmt.allocPrint(a,
+        \\[home]
+        \\hub = homeassistant
+        \\url = http://127.0.0.1:{d}
+        \\log = {s}
+        \\[device living_room_light]
+        \\id = light.living_room
+        \\kind = light
+        \\allow = on, off
+        \\[device hall_voice]
+        \\id = assist_satellite.hall_voice
+        \\kind = satellite
+        \\allow = announce
+    , .{ sim.port, log_path }), &d);
+    const hub = try hub_mod.Hub.start(gpa, io, &cfg, .{ .ha_token = "sim-token" });
+    defer hub.stop();
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    var s = try Server.init(gpa, io, &cfg, hub);
+    defer s.deinit();
+    s.captured = &out;
+    s.clock_ms = 1_000_000;
+    // with the log in order: a line before the action is sent, and its outcome after
+    try s.handleLine(try callLine(a, 1, "home_set", "{\"device\":\"living_room_light\",\"action\":\"on\"}"));
+    try std.testing.expect(std.mem.startsWith(u8, try answerOf(&s, a, 1), "done: living_room_light is on"));
+    const logged = try tmp.dir.readFileAlloc(io, "actions.jsonl", a, .unlimited);
+    const sending = std.mem.indexOf(u8, logged, "\"action\":\"on\",\"value\":null,\"result\":\"sending\",\"message\":\"about to be sent\"").?;
+    try std.testing.expect(sending < std.mem.indexOf(u8, logged, "\"result\":\"done\"").?);
+    // from here on the log can't be written: the same file, open for reading only
+    s.log.?.close(io);
+    s.log = try tmp.dir.openFile(io, "actions.jsonl", .{});
+    try s.handleLine(try callLine(a, 2, "home_set", "{\"device\":\"living_room_light\",\"action\":\"off\"}"));
+    try std.testing.expect(std.mem.startsWith(u8, try answerOf(&s, a, 2), "not sent: the log can't be written ("));
+    try std.testing.expect(std.mem.endsWith(u8, try answerOf(&s, a, 2), "), and nothing is done off the record"));
+    try s.handleLine(try callLine(a, 3, "home_state", "{\"device\":\"living_room_light\"}"));
+    try std.testing.expect(std.mem.indexOf(u8, try answerOf(&s, a, 3), "living_room_light (light.living_room, light): on") != null);
+    try s.handleLine(try callLine(a, 4, "announce", "{\"speaker\":\"hall_voice\",\"message\":\"Dinner is ready.\"}"));
+    try std.testing.expect(std.mem.startsWith(u8, try answerOf(&s, a, 4), "nothing was said: hall_voice: not sent: the log can't be written ("));
+    try std.testing.expectEqualStrings("", try sim.announced(a));
+    // a refusal is still answered, and says it is not on record
+    try s.handleLine(try callLine(a, 5, "home_set", "{\"device\":\"living_room_light\",\"action\":\"unlock\"}"));
+    try std.testing.expect(std.mem.startsWith(u8, try answerOf(&s, a, 5), "living_room_light may not unlock; it may: on, off (this is not in the log: it can't be written, "));
+    try std.testing.expectEqualStrings(logged, try tmp.dir.readFileAlloc(io, "actions.jsonl", a, .unlimited));
 }
