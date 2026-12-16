@@ -308,6 +308,11 @@ owner's yes, the frame check, the action, 300 ms, the picture after.
      still sees say one runs.
    - **Not in a private conversation**: a session's actions are logged
      with their pictures.
+   - **A look in a session is of the app's window alone** (deskmcp,
+     2026-12-16). Step 1 kept actions in the app but still showed the
+     whole screen to whoever looked, which made the line under `/live`
+     untrue. Not done of section 3's call: the picture is not scaled
+     down, and the tree does not come with it.
    Left of this step: the times of a live action in the receipt, and
    ending a session when the desk's window closes (the 2 minutes of
    quiet cover it for now).

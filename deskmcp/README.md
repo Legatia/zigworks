@@ -171,6 +171,10 @@ desk_live {"desk":"mine","end":true}
 
 While a session runs, on that desktop:
 
+- **A look shows the app's window alone.** `desk_look` without a window
+  is the app's front window, one of another app's is refused, and the
+  list of windows under the picture names the app's own only. So what
+  goes to the model is that app, not the rest of the screen.
 - **A named thing is looked for in the app only** (`desk_press`,
   `desk_fill`, `desk_click` with a name; headsight's `--app`).
 - **A point must be in a frame of one of the app's windows**

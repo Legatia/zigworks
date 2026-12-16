@@ -208,10 +208,31 @@ pub const Server = struct {
 
     fn lookTool(s: *Server, a: Allocator, id: []const u8, args: ?jv.Value) !void {
         const d = (try s.deskOf(a, id, args, false)) orelse return;
-        const window: ?u32 = if (jv.int(jv.get(args, "window"))) |n| (if (n > 0 and n < 1 << 31) @intCast(n) else return s.text(a, id, "window is a window's number, as desk_look lists them", true)) else null;
+        const asked_window: ?u32 = if (jv.int(jv.get(args, "window"))) |n| (if (n > 0 and n < 1 << 31) @intCast(n) else return s.text(a, id, "window is a window's number, as desk_look lists them", true)) else null;
         if (try s.ready(a, d)) |why| return s.text(a, id, why, true);
         // a look is something asked of a live session; one that has ended says so when acted on
         _ = try s.liveCheck(a, d, false);
+        // in a live session a look is of the app's own window: the rest of
+        // the screen goes to nobody
+        var window = asked_window;
+        var live_app: ?[]const u8 = null;
+        if (s.liveOn(d)) |l| {
+            const app = try a.dupe(u8, l.app());
+            const mine = try s.appWindows(a, d, app);
+            if (mine.len > 0) {
+                live_app = app;
+                if (window) |n| {
+                    const one_of = for (mine) |w| {
+                        if (w.n == n) break true;
+                    } else false;
+                    if (!one_of) {
+                        var o: std.ArrayList(u8) = .empty;
+                        for (mine, 0..) |w, i| try o.print(a, "{s}{d}", .{ if (i > 0) ", " else "", w.n });
+                        return s.text(a, id, try std.fmt.allocPrint(a, "in a live session a look is of one of {s}'s windows ({s}): the rest of the screen is not shown. Leave window out for its front one", .{ app, o.items }), true);
+                    }
+                } else window = mine[0].n;
+            }
+        }
         try s.settle(a, d);
         const got = try s.takeFrame(a, d, window);
         const f = switch (got) {
@@ -223,11 +244,19 @@ pub const Server = struct {
         };
         const ws = s.run(a, d, "windows", &.{}, 15_000) catch null;
         var about: std.ArrayList(u8) = .empty;
-        try about.print(a, "{s}: frame {s}, {d} x {d} pixels, {s}", .{ d.name, &f.frame.hash, f.frame.width, f.frame.height, if (window) |n| try std.fmt.allocPrint(a, "window {d}", .{n}) else "the whole desktop" });
+        try about.print(a, "{s}: frame {s}, {d} x {d} pixels, {s}", .{ d.name, &f.frame.hash, f.frame.width, f.frame.height, if (window) |n| try std.fmt.allocPrint(a, "window {d}{s}{s}", .{ n, if (live_app != null and asked_window == null) ", the front window of " else "", if (live_app != null and asked_window == null) live_app.? else "" }) else "the whole desktop" });
         try about.appendSlice(a, ". Name this frame in acting calls; their points are pixels of this picture, x from the left edge and y from the top, from 0.");
         if (f.changing) try about.appendSlice(a, " The desktop was still changing while it was taken, so an action may be refused as stale.");
         if (ws) |r| if (r.ok()) {
-            if (std.mem.trim(u8, r.out, " \n").len > 0) {
+            if (live_app) |app| {
+                // the app's own windows; the others' titles are not passed on
+                try about.appendSlice(a, "\nWindows:");
+                var it = std.mem.tokenizeScalar(u8, r.out, '\n');
+                while (it.next()) |line| {
+                    const one = try lines.parseWindows(a, line);
+                    if (one.len == 1 and std.ascii.eqlIgnoreCase(one[0].app, app)) try about.print(a, "\n{s}", .{line});
+                }
+            } else if (std.mem.trim(u8, r.out, " \n").len > 0) {
                 try about.print(a, "\nWindows:\n{s}", .{std.mem.trimEnd(u8, r.out, "\n")});
             } else if (d.backend != .mac) {
                 // an app that could not start leaves an empty desktop: say what became of it

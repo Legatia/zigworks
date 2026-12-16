@@ -624,7 +624,24 @@ test "in_a_live_session_every_action_stays_in_the_app" {
     defer r.done();
     r.server.guard = r.fake.guard();
     r.fake.mac_windows = two_apps;
+    // before the session a look is of the whole screen, and names every window
+    const before = try r.expect("desk_look", "{\"desk\":\"mine\"}", false, "the whole desktop");
+    try testing.expect(has(before.text, "Inbox"));
+    const whole = try r.look("mine");
     _ = try r.expect("desk_live", "{\"desk\":\"mine\",\"app\":\"Demo\"}", false, "Live on mine with Demo");
+    // a point: only in a frame of one of the app's windows
+    _ = try r.expect("desk_click", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"open it\",\"x\":250,\"y\":20}}", .{whole}), true, "in a live session a point is in a frame of one of Demo's windows (7): look at one with desk_look and its window");
+    _ = try r.expect("desk_scroll", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"go down\",\"steps\":3,\"x\":250,\"y\":20}}", .{whole}), true, "in a live session a point is in a frame of one of Demo's windows");
+    // in the session a look is of the app's window alone, and says nothing of the others
+    const shots = r.calls("headsight shot");
+    const inside = try r.expect("desk_look", "{\"desk\":\"mine\"}", false, "mine: frame ");
+    try testing.expect(has(inside.text, "window 7, the front window of Demo"));
+    try testing.expect(!has(inside.text, "Inbox") and !has(inside.text, "Mail"));
+    try testing.expect(has(inside.text, "app=\"Demo\""));
+    try testing.expectEqual(shots + 1, r.calls("headsight shot"));
+    try testing.expect(r.fake.asked("headsight hash --window 7"));
+    _ = try r.expect("desk_look", "{\"desk\":\"mine\",\"window\":9}", true, "in a live session a look is of one of Demo's windows (7): the rest of the screen is not shown");
+    try testing.expectEqual(shots + 1, r.calls("headsight shot"));
     // a named thing is looked for in the app, and acted on there
     var h = try lookWindow(&r);
     var got = try r.expect("desk_press", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"open it\",\"name\":\"Open\"}}", .{h}), false, "Done on mine: press push button \"Open\"");
@@ -639,9 +656,6 @@ test "in_a_live_session_every_action_stays_in_the_app" {
     // a point: only in a frame of one of the app's windows
     h = try r.afterFrame(got);
     _ = try r.expect("desk_click", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"open it\",\"x\":250,\"y\":20}}", .{h}), false, "click at 250,20");
-    const whole = try r.look("mine");
-    _ = try r.expect("desk_click", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"open it\",\"x\":250,\"y\":20}}", .{whole}), true, "in a live session a point is in a frame of one of Demo's windows (7): look at one with desk_look and its window");
-    _ = try r.expect("desk_scroll", try r.args("{{\"desk\":\"mine\",\"frame\":\"{s}\",\"intent\":\"go down\",\"steps\":3,\"x\":250,\"y\":20}}", .{whole}), true, "in a live session a point is in a frame of one of Demo's windows");
     // keys, typing and a scroll where the pointer is go to whatever is in
     // front, and that is Mail
     const n = r.calls("headsight act");
