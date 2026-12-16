@@ -26,6 +26,9 @@ pub const Command = union(enum) {
     nothreads: u32,
     /// The next N jobs get no memory.
     nomemory: u32,
+    /// Close the window, as its red button does (macOS: the app goes on
+    /// running).
+    close,
     quit,
 };
 
@@ -54,6 +57,7 @@ pub fn parseCommand(raw: []const u8) ?Command {
     if (std.mem.eql(u8, word, "nothreads")) return .{ .nothreads = std.fmt.parseInt(u32, rest, 10) catch return null };
     if (std.mem.eql(u8, word, "nomemory")) return .{ .nomemory = std.fmt.parseInt(u32, rest, 10) catch return null };
     if (std.mem.eql(u8, line, "log-frame")) return .log_frame;
+    if (std.mem.eql(u8, line, "close")) return .close;
     if (std.mem.eql(u8, line, "quit")) return .quit;
     return null;
 }
@@ -120,6 +124,7 @@ test "commands_parse" {
     const f = parseCommand("frame 100 120.5 1100 750").?.frame;
     try t.expectEqual([4]f64{ 100, 120.5, 1100, 750 }, f);
     try t.expect(parseCommand("quit").? == .quit);
+    try t.expect(parseCommand("close").? == .close);
     try t.expect(parseCommand("log-frame").? == .log_frame);
     for ([_][]const u8{ "", "menu", "menu nope", "frame 1 2 3", "frame a b c d", "js", "dance" }) |line| {
         try t.expect(parseCommand(line) == null);

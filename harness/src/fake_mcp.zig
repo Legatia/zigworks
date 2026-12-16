@@ -426,10 +426,14 @@ pub fn programStandIn(io: Io, a: std.mem.Allocator, env: *const std.process.Envi
 }
 
 /// Who it plays: the plain test server, or a stand-in.
-const Role = union(enum) { plain, home: *Home, car: *Car, slack, jira, github, mail };
+const Role = union(enum) { plain, home: *Home, car: *Car, slack, jira, github, mail, desk: *Desk };
 
 /// The work morning's servers (`--mcp --slack|--jira|--github`) on stdio.
 pub fn runWork(io: Io, gpa: std.mem.Allocator, env: *const std.process.Environ.Map, which: []const u8) u8 {
+    if (std.mem.eql(u8, which, "--desk")) {
+        var d: Desk = .{};
+        return serveAs(io, gpa, env, .{ .desk = &d });
+    }
     const role: Role = if (std.mem.eql(u8, which, "--slack")) .slack else if (std.mem.eql(u8, which, "--jira")) .jira else if (std.mem.eql(u8, which, "--github")) .github else if (std.mem.eql(u8, which, "--mail")) .mail else return 2;
     return serveAs(io, gpa, env, role);
 }
@@ -560,6 +564,125 @@ fn homeResource(io: Io, a: std.mem.Allocator, v: std.json.Value) ?[]const u8 {
     return std.fmt.allocPrint(a, "{{\"contents\":[{{\"uri\":{s},\"mimeType\":\"application/json\",\"text\":{s}}}]}}", .{ uri_json, body }) catch null;
 }
 
+/// deskmcp's stand-in (`--mcp --desk`): one desktop, "mine", with the
+/// app Demo, and deskmcp's own words for a live session. What a test
+/// can't do to a real one is done by name: pressing "Esc" is the owner
+/// pressing Esc twice, pressing "Late" finds the session's time over, and
+/// a look at window 99 is the owner touching a key.
+const Desk = struct {
+    live: bool = false,
+    dry: bool = false,
+    paused: bool = false,
+    halted: bool = false,
+    minutes: i64 = 10,
+    ended: []const u8 = "",
+};
+
+const desk_tools_json = blk: {
+    const marked = "\"annotations\":{\"destructiveHint\":true},\"_meta\":{\"anthropic/requiresUserInteraction\":true}";
+    const acting = "\"desk\":{\"type\":\"string\"},\"frame\":{\"type\":\"string\"},\"intent\":{\"type\":\"string\"},\"irreversible\":{\"type\":\"boolean\"}";
+    break :blk "{\"tools\":[" ++
+        "{\"name\":\"desk_look\",\"description\":\"A picture of a desktop and its frame. Only reads.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"desk\":{\"type\":\"string\"},\"window\":{\"type\":\"integer\"}}},\"annotations\":{\"readOnlyHint\":true}}," ++
+        "{\"name\":\"desk_press\",\"description\":\"Press a thing by name.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" ++ acting ++ ",\"name\":{\"type\":\"string\"}}}," ++ marked ++ "}," ++
+        "{\"name\":\"desk_key\",\"description\":\"Press keys.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" ++ acting ++ ",\"keys\":{\"type\":\"string\"}}}," ++ marked ++ "}," ++
+        "{\"name\":\"desk_scroll\",\"description\":\"Turn the wheel.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" ++ acting ++ ",\"steps\":{\"type\":\"integer\"}}}," ++ marked ++ "}," ++
+        "{\"name\":\"desk_type\",\"description\":\"Type text.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" ++ acting ++ ",\"text\":{\"type\":\"string\"}}}," ++ marked ++ "}," ++
+        "{\"name\":\"desk_live\",\"description\":\"Start, end or ask about a live session.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"desk\":{\"type\":\"string\"},\"app\":{\"type\":\"string\"},\"minutes\":{\"type\":\"integer\"},\"dry\":{\"type\":\"boolean\"},\"end\":{\"type\":\"boolean\"},\"resume\":{\"type\":\"boolean\"}}}," ++ marked ++ "}" ++
+        "]}";
+};
+
+fn deskCall(a: std.mem.Allocator, d: *Desk, v: std.json.Value) ![]const u8 {
+    const eql = std.mem.eql;
+    const params = v.object.get("params") orelse return textResult(a, "no params", true);
+    const name = if (params.object.get("name")) |n| (if (n == .string) n.string else "") else "";
+    const args: std.json.ObjectMap = if (params.object.get("arguments")) |x| (if (x == .object) x.object else return textResult(a, "no arguments", true)) else return textResult(a, "no arguments", true);
+    const S = struct {
+        fn str(o: std.json.ObjectMap, k: []const u8) []const u8 {
+            return if (o.get(k)) |x| (if (x == .string) x.string else "") else "";
+        }
+        fn flag(o: std.json.ObjectMap, k: []const u8) bool {
+            return if (o.get(k)) |x| (x == .bool and x.bool) else false;
+        }
+    };
+    if (!eql(u8, S.str(args, "desk"), "mine")) return textResult(a, "no desktop of that name; there is: mine", true);
+    if (eql(u8, name, "desk_look")) {
+        if (args.get("window")) |w| if (w == .integer and w.integer == 99 and d.live) {
+            d.paused = true;
+        };
+        return textResult(a, "mine: frame abc123, 640 x 400 pixels", false);
+    }
+    if (eql(u8, name, "desk_live")) {
+        if (S.flag(args, "end")) {
+            if (!d.live) return textResult(a, "No live session on mine.", false);
+            d.live = false;
+            d.ended = "asked to";
+            return textResult(a, "The live session on mine ended: asked to.", false);
+        }
+        if (S.flag(args, "resume")) {
+            if (d.halted) {
+                d.halted = false;
+                return textResult(a, "mine is no longer stopped: acting calls are taken again.", false);
+            }
+            if (d.live and d.paused) {
+                d.paused = false;
+                return textResult(a, "The live session on mine goes on.", false);
+            }
+            return textResult(a, "Nothing on mine is paused or stopped.", false);
+        }
+        const app = S.str(args, "app");
+        if (app.len == 0) {
+            if (d.live) return textResult(a, try std.fmt.allocPrint(a, "Live on mine with Demo, {d} minutes left{s}{s}.", .{ d.minutes, if (d.paused) ", paused: the owner is using the keyboard or the mouse" else "", if (d.dry) ", dry" else "" }), false);
+            return textResult(a, try std.fmt.allocPrint(a, "No live session on mine.{s}{s}{s}{s}", .{ if (d.ended.len > 0) " The last one ended: " else "", d.ended, if (d.ended.len > 0) "." else "", if (d.halted) " Stopped by the owner (Esc twice)." else "" }), false);
+        }
+        if (d.live) return textResult(a, "a live session with Demo is running on mine: one at a time. End it first (end: true)", true);
+        if (!std.ascii.eqlIgnoreCase(app, "Demo")) return textResult(a, "that app has no window on mine; the apps with one: Demo", true);
+        if (eql(u8, S.str(args, "app"), "DEMO")) return textResult(a, "the guard did not start: permission: Input Monitoring is off for \"Terminal\". System Settings > Privacy & Security > Input Monitoring.. No live session without it; a dry session (dry: true) needs none", true);
+        d.minutes = if (args.get("minutes")) |m| (if (m == .integer) m.integer else 10) else 10;
+        if (d.minutes < 1 or d.minutes > 60) return textResult(a, "minutes is from 1 to 60", true);
+        d.live = true;
+        d.dry = S.flag(args, "dry");
+        d.paused = false;
+        d.halted = false;
+        d.ended = "";
+        return textResult(a, try std.fmt.allocPrint(a, "Live on mine with Demo for {d} minutes{s} (until 10:10:00 UTC), or until nothing is asked of it for 2 minutes or Demo has no window left. While it runs, acting calls on mine reach Demo only.", .{ d.minutes, if (d.dry) ", dry: every call is checked and answered, and nothing is clicked, typed or pressed" else "" }), false);
+    }
+    // the acting tools
+    const frame = S.str(args, "frame");
+    if (d.halted) return textResult(a, "stopped by the owner (Esc twice): nothing is done on mine until the owner starts a live session or says to go on (desk_live with resume)", true);
+    if (eql(u8, name, "desk_press")) {
+        const what = S.str(args, "name");
+        if (d.live and eql(u8, what, "Esc")) {
+            d.live = false;
+            d.halted = true;
+            d.ended = "the owner pressed Esc twice";
+            return textResult(a, "stopped by the owner (Esc twice): the live session on mine ended and nothing was done. Do nothing more on it; tell the owner what was done so far.", true);
+        }
+        if (d.live and eql(u8, what, "Late")) {
+            d.live = false;
+            d.ended = "its 10 minutes are over";
+            return textResult(a, "The live session on mine ended: its 10 minutes are over. Nothing was done; from here an acting call is an ordinary one, decided on the frame of a look.", true);
+        }
+        if (!d.live and eql(u8, frame, "now")) return textResult(a, "frame now is for a live session, and none runs on mine: name the frame of a look (desk_look)", true);
+        if (std.ascii.findIgnoreCase(what, "delete") != null and !S.flag(args, "irreversible")) return textResult(a, "the target's name holds \"delete\", which the owner's list marks as irreversible: nothing was done. If this is meant, call again with irreversible: true; the person who is asked sees that it cannot be undone.", true);
+        if (d.live and d.dry) return textResult(a, try std.fmt.allocPrint(a, "Dry session: nothing was done on mine. It would: press push button \"{s}\".", .{what}), false);
+        return textResult(a, try std.fmt.allocPrint(a, "Done on mine: press push button \"{s}\". Frame before abc123, after abc124.", .{what}), false);
+    }
+    if (eql(u8, name, "desk_key")) {
+        if (d.live and d.paused) return textResult(a, "paused: the owner is using the keyboard or the mouse, and keys would mix with it. Nothing was done.", true);
+        if (eql(u8, S.str(args, "keys"), "cmd+q")) return textResult(a, "cmd+q was not pressed on mine: it quits the app, and the owner's file does not list it (allow_keys).", true);
+        return textResult(a, try std.fmt.allocPrint(a, "Done on mine: press {s}. Frame before {s}, after abc124.", .{ S.str(args, "keys"), frame }), false);
+    }
+    if (eql(u8, name, "desk_scroll")) {
+        const steps: i64 = if (args.get("steps")) |x| (if (x == .integer) x.integer else 0) else 0;
+        return textResult(a, try std.fmt.allocPrint(a, "Done on mine: scroll {d} {s}. Frame before {s}, after abc124.", .{ @abs(steps), if (steps < 0) "up" else "down", frame }), false);
+    }
+    if (eql(u8, name, "desk_type")) {
+        if (d.live and d.paused) return textResult(a, "paused: the owner is using the keyboard or the mouse, and typing would mix with it. Nothing was done. desk_press and desk_fill go on; the rest waits until the owner says to go on (desk_live with resume)", true);
+        return textResult(a, try std.fmt.allocPrint(a, "Done on mine: type {d} bytes. Frame before abc123, after abc124.", .{S.str(args, "text").len}), false);
+    }
+    return textResult(a, "no such tool", true);
+}
+
 fn serveAs(io: Io, gpa: std.mem.Allocator, env: *const std.process.Environ.Map, role: Role) u8 {
     var buf: [1 << 16]u8 = undefined;
     var r = Io.File.stdin().reader(io, &buf);
@@ -598,6 +721,7 @@ fn serveAs(io: Io, gpa: std.mem.Allocator, env: *const std.process.Environ.Map, 
                 .jira => jira_tools_json,
                 .github => github_tools_json,
                 .mail => mail_tools_json,
+                .desk => desk_tools_json,
             };
         } else if (std.mem.eql(u8, method, "tools/call")) {
             // a sleep apart: answered from a thread, the loop goes on
@@ -614,6 +738,7 @@ fn serveAs(io: Io, gpa: std.mem.Allocator, env: *const std.process.Environ.Map, 
                 .car => |c| carCall(a, c, v) catch return 1,
                 .slack, .jira, .github => workCall(io, a, role, v) catch return 1,
                 .mail => mailCall(io, a, v) catch return 1,
+                .desk => |d| deskCall(a, d, v) catch return 1,
             };
         } else if (std.mem.eql(u8, method, "resources/read")) {
             // the home serves its home:// resources, and fake://NAME as --mcp does

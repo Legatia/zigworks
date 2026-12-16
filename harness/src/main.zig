@@ -3588,7 +3588,7 @@ fn ocrCmd(app: *App, args: []const []const u8) !Exit {
         }
     }
     if (file.len == 0 or (lang != null and !ocr.validLang(lang.?))) {
-        complain("usage: harness ocr FILE [--lang LANG]  (LANG: tesseract's names, + between them: eng, pol+eng)", .{});
+        complain("usage: harness ocr FILE [--lang LANG]  (LANG: tesseract's names, + between them: eng, pol+eng; with Windows's own recognition a language as Windows names it: pl, en-GB)", .{});
         return .usage;
     }
     const p = try core_mod.Paths.init(app.arena, app.home);
@@ -4758,6 +4758,8 @@ test {
     _ = @import("who.zig");
     _ = @import("conversations.zig");
     _ = @import("inbox.zig");
+    _ = @import("live.zig");
+    _ = @import("talkkey.zig");
     _ = @import("deskwin.zig");
     _ = @import("autostart.zig");
     _ = @import("session.zig");

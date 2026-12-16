@@ -28,7 +28,13 @@ agent ◀─MCP, stdio─▶ deskmcp ─┬─ headdesk CMD NAME ...            
 - The `mac` backend has never met a Mac's screen. It is tested against a
   stand-in that answers as headsight's new commands do (`shot`, `tree`,
   `find`, `act ...`, `hash`, `check`).
-- 36 unit tests and a smoke script of 33 checks, on macOS and on Linux.
+- Live sessions on the Mac (`desk_live`) are new and have met the
+  stand-in only: no real session has run on a Mac yet. The first is the
+  owner's to run, dry first. The guard that hears the owner's Esc
+  (`headsight guard`) has heard real keys on a CI Mac, not yet through
+  deskmcp.
+- 44 unit tests and a smoke script of 42 checks, on macOS (the Linux run of
+  the newest tests and checks is CI's).
 
 One binary, nothing beyond the Zig standard library (and libc on macOS).
 
@@ -130,6 +136,7 @@ same desktop.
 | `desk_type` | act | Text where the keyboard is: ASCII on Linux, any text on the Mac. |
 | `desk_key` | act | Chords one after another: `ctrl+s Return`. |
 | `desk_scroll` | act | Wheel notches, positive for down, at a point if given. |
+| `desk_live` | act | A live session on this Mac's screen: start, end, go on, or its state. See [Live sessions](#live-sessions). |
 | `desk_stop` | act | Ends a desktop deskmcp started; `discard` empties its box. |
 
 Read tools carry `readOnlyHint`. Acting tools carry `destructiveHint` and,
@@ -146,6 +153,74 @@ Every acting call (but `desk_stop`) takes:
 - `irreversible`: `true` only after deskmcp said the target is irreversible.
 - `look_after`: `false` leaves the picture after out of the result; then
   that frame can't be named.
+
+## Live sessions
+
+For "do this for me now while I watch" on this Mac's own screen
+(`backend = mac`, `may = act`). The owner starts one for one app and some
+minutes; while it runs, deskmcp keeps every acting call inside that app,
+and a call on a named thing needs no look before it. The design is in
+`docs/superpowers/specs/2026-12-15-harness-live-desk-design.md`.
+
+```
+desk_live {"desk":"mine","app":"Numbers"}            start, 10 minutes
+desk_live {"desk":"mine","app":"Numbers","minutes":30,"dry":true}
+desk_live {"desk":"mine"}                            its state
+desk_live {"desk":"mine","resume":true}              go on after a pause or a stop
+desk_live {"desk":"mine","end":true}
+```
+
+While a session runs, on that desktop:
+
+- **A look shows the app's window alone.** `desk_look` without a window
+  is the app's front window, one of another app's is refused, and the
+  list of windows under the picture names the app's own only. So what
+  goes to the model is that app, not the rest of the screen.
+- **A named thing is looked for in the app only** (`desk_press`,
+  `desk_fill`, `desk_click` with a name; headsight's `--app`).
+- **A point must be in a frame of one of the app's windows**
+  (`desk_look` with `window`). A frame of the whole screen is refused.
+- **Keys, typing and the wheel need the app in front.** deskmcp does not
+  bring it forward: the owner may be typing somewhere else.
+- **`"frame":"now"`** may stand in place of a look's frame, for a named
+  thing only. The thing is looked up in the app as it is at that moment,
+  and deskmcp takes the picture before itself, for the log. So a reply may
+  hold several such calls in a row. A point, keys and typing still need
+  the frame of a look.
+- The irreversible words, the limit of actions a minute and the log are
+  as ever.
+
+It ends after its minutes (10, at most 60), after 2 minutes with nothing
+asked of it, when the app has no window left, when the screen is locked
+(none starts while it is), and when the owner presses Esc twice. After Esc twice nothing is done on that desktop at all until
+the owner starts a session again or says to go on (`resume`). The owner's
+own key or click pauses what posts input (`desk_click`, `desk_type`,
+`desk_key`, `desk_scroll`); `desk_press` and `desk_fill` go on.
+
+**The guard.** Esc and the owner's input are heard by
+[`headsight guard`](../headsight/README.md#the-guard), which deskmcp
+starts with the session and ends with it (the guard also ends by itself
+if deskmcp dies). Without it no session starts, except a dry one: if the
+guard can't listen, `desk_live` answers with headsight's own reason, such
+as Input Monitoring being off for the app that runs the agent, a third
+switch in System Settings next to Accessibility and Screen Recording.
+deskmcp asks the guard before every call, not in the middle of one.
+
+- **While a password field has the keyboard nothing is done.** macOS
+  passes keys to no listener then, so Esc twice would not be heard.
+  Acting calls are refused until the field is left; the session goes on.
+  Terminal's Secure Keyboard Entry has the same effect while Terminal is
+  in front.
+- **If the guard ends** (macOS turned the listening off, or headsight
+  died), the session ends with it.
+
+**A dry session** (`"dry":true`) checks every call as a real one (the
+frame, the app, the name, the irreversible words), answers "It would:
+press button ...", logs it, and does nothing.
+
+A session changes nothing about who is asked: the tools are marked as
+before. A client that knows sessions (harness) is what stops asking while
+one runs.
 
 ## Frames
 
@@ -296,7 +371,8 @@ What deskmcp cannot do:
 - `scripts/e2e.py DESKMCP DESKS.ini STEPS.json`: the real runs, not part of
   `zig build test`. The steps are in `examples/e2e/`.
 
-Run in the VM: `zig build test` (36 tests, 33 checks), then
+Run in the VM: `zig build test` (36 tests, 33 checks, before live
+sessions were added), then
 `examples/e2e/gtk.json` and `tc.json` against headdesk built from this
 repository. From macOS: `examples/e2e/vm.json` with backend `vm`. Not run:
 the `mac` backend on a real screen, Windows, x86_64 Linux, apps other than

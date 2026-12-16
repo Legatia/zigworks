@@ -1,6 +1,7 @@
 // harness-desk's macOS layer. See desk.h.
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
+#import <Carbon/Carbon.h>
 #include <dispatch/dispatch.h>
 #include <string.h>
 #include "desk.h"
@@ -53,6 +54,10 @@ static NSAppearance *deskAppearance(void) {
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app {
     (void)app;
     return NO;
+}
+
+- (void)windowWillClose:(NSNotification *)n {
+    if (n.object == self.window) hdesk_on_closed();
 }
 
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
@@ -445,6 +450,55 @@ void hdesk_badge_label(char *buf, int len) {
 
 void hdesk_attention(void) { [NSApp requestUserAttention:NSInformationalRequest]; }
 
+// ---- the talk key ----
+
+static EventHotKeyRef talkKey;
+static EventHandlerRef talkHandler;
+enum { talkSignature = 0x6864746B }; // "hdtk"
+
+static OSStatus talkEvent(EventHandlerCallRef next, EventRef e, void *ctx) {
+    (void)next;
+    (void)ctx;
+    EventHotKeyID hk;
+    if (GetEventParameter(e, kEventParamDirectObject, typeEventHotKeyID, NULL, sizeof hk, NULL, &hk) != noErr) return eventNotHandledErr;
+    if (hk.signature != talkSignature) return eventNotHandledErr;
+    hdesk_on_talk(GetEventKind(e) == kEventHotKeyPressed ? 1 : 0);
+    return noErr;
+}
+
+int hdesk_talk_key(int on, int mods, int code) {
+    static int heldMods, heldCode;
+    static const UInt32 fkeys[] = { kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10,
+                                    kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19 };
+    if (!on) {
+        if (!talkKey) return 0;
+        UnregisterEventHotKey(talkKey);
+        talkKey = NULL;
+        return 1;
+    }
+    if (mods < 1 || mods > 15 || code < 0 || code > 19) return 0;
+    if (talkKey) {
+        if (mods == heldMods && code == heldCode) return 0;
+        // another key was asked for: the held one goes back first
+        UnregisterEventHotKey(talkKey);
+        talkKey = NULL;
+    }
+    UInt32 vk = code == 0 ? kVK_Space : fkeys[code - 1];
+    UInt32 carbon = (mods & 1 ? controlKey : 0) | (mods & 2 ? optionKey : 0) | (mods & 4 ? shiftKey : 0) | (mods & 8 ? cmdKey : 0);
+    if (!talkHandler) {
+        EventTypeSpec kinds[] = { { kEventClassKeyboard, kEventHotKeyPressed }, { kEventClassKeyboard, kEventHotKeyReleased } };
+        if (InstallEventHandler(GetApplicationEventTarget(), talkEvent, 2, kinds, NULL, &talkHandler) != noErr) return 0;
+    }
+    EventHotKeyID hk = { .signature = talkSignature, .id = 1 };
+    if (RegisterEventHotKey(vk, carbon, hk, GetApplicationEventTarget(), 0, &talkKey) != noErr) {
+        talkKey = NULL;
+        return 0;
+    }
+    heldMods = mods;
+    heldCode = code;
+    return 1;
+}
+
 void hdesk_theme(int theme) {
     deskTheme = theme;
     if (desk.window) desk.window.appearance = deskAppearance();
@@ -531,6 +585,12 @@ int hdesk_test_key(int action) {
 #else
     (void)action;
     return -1;
+#endif
+}
+
+void hdesk_test_close(void) {
+#ifdef HDESK_TEST_HOOKS
+    [desk.window close];
 #endif
 }
 

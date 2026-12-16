@@ -214,6 +214,13 @@ fn picturesLine(a: Allocator, env: Env, cfg: config.Config) !Line {
         if (try ocr.windowsGap(a, .{ .io = env.io, .engine = e, .lang = d.ocr_lang, .path_var = env.path_var, .system_vars = env.system_vars })) |why|
             return .{ .name = name, .text = try std.fmt.allocPrint(a, "{s}: until then " ++ without ++ ". In Windows's settings add text recognition (OCR) for one of your languages, under the language's features; or install tesseract", .{why}), .ok = true };
     }
+    // tesseract: whether it has the data of the language it is to read
+    // with (the one set, else English). A language set that is not there
+    // is a fault of the settings.
+    if (e.kind == .tesseract) {
+        if (try ocr.tesseractGap(a, .{ .io = env.io, .engine = e, .lang = d.ocr_lang, .path_var = env.path_var, .system_vars = env.system_vars })) |why|
+            return .{ .name = name, .text = try std.fmt.allocPrint(a, "{s}: until then " ++ without ++ ". Install tesseract's data for it, or change [documents] ocr_lang in config.ini", .{why}), .ok = d.ocr_lang.len == 0 };
+    }
     const rest = if (d.pdftoppm.len > 0) try std.fmt.allocPrint(a, "; pdftoppm at {s}", .{d.pdftoppm}) else "; a scanned page whose picture is not a JPEG is not read (set [documents] pdftoppm in config.ini)";
     return .{ .name = name, .text = try std.fmt.allocPrint(a, "{s} at {s}, on this computer only{s}", .{ e.label(), e.path, rest }), .ok = true };
 }
@@ -899,6 +906,12 @@ test "doctor_says_what_reads_the_text_in_pictures" {
     // tesseract on PATH
     const tess = try ocr.testEngine(a, t.io, bin, "tesseract");
     try expectLine(try check(a, f.env), "Text in pictures", true, try std.fmt.allocPrint(a, "tesseract at {s}, on this computer only; a scanned page whose picture is not a JPEG is not read (set [documents] pdftoppm in config.ini)", .{tess.path}));
+    // a language tesseract has no data for: said, and counted as a fault
+    // of the settings
+    try set(&f, a, base, "ocr_lang = pol+deu\n");
+    try expectLine(try check(a, f.env), "Text in pictures", false, "tesseract has no data for the language deu (it has eng, osd, pol): until then a photo or a scan is not read on this computer: a stored secret in one is not seen, and a scanned PDF gives no text. Install tesseract's data for it, or change [documents] ocr_lang in config.ini");
+    try set(&f, a, base, "ocr_lang = pol\n");
+    try expectLine(try check(a, f.env), "Text in pictures", true, try std.fmt.allocPrint(a, "tesseract at {s}, on this computer only", .{tess.path}));
     // turned off, a program set that is not there, and pdftoppm likewise
     try set(&f, a, base, "ocr = off\n");
     try expectLine(try check(a, f.env), "Text in pictures", true, "off ([documents] ocr = off in config.ini): a photo or a scan is not read");

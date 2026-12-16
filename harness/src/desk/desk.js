@@ -15,6 +15,7 @@ const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matc
 const S = {
   seq: 0,
   data: null,
+  live: null,
   conv: "main",
   convs: [],
   msgs: [],
@@ -189,7 +190,35 @@ function renderCard() {
   if (S.data) ro.append(el("span", null, "Gweyn Harness " + S.data.version));
 }
 
+// A live session on a desktop (/live): the app, until when, paused or not,
+// the last action in the server's words, and Stop. It goes when its time
+// is over here too, whatever the server last said.
+let liveTimer = 0;
+// the talk key: asked of the app, and held down now (see deskTalk)
+let talkAsked = "";
+let talkHeld = false;
+const inMacApp = () => !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.harness);
+function renderLive() {
+  const l = S.live;
+  const strip = $("liveStrip");
+  clearTimeout(liveTimer);
+  const left = l ? l.until * 1000 - Date.now() : 0;
+  talkKey();
+  if (!l || left <= 0) {
+    strip.hidden = true;
+    return;
+  }
+  const until = new Date(l.until * 1000);
+  const hhmm = String(until.getHours()).padStart(2, "0") + ":" + String(until.getMinutes()).padStart(2, "0");
+  $("liveWhat").textContent = "Live session: " + l.app + " on " + l.desk + ", until " + hhmm + (l.dry ? ", dry" : "") + (l.paused ? ", paused" : "");
+  const talk = inMacApp() && S.settings.voice ? "Hold " + (S.settings.hold_to_talk || "control+option+space") + " to talk." : "";
+  $("liveLast").textContent = l.paused ? "Typing and clicks wait while you use the keyboard or mouse. Your next message lets them go on." : l.last ? "Last: " + l.last : talk;
+  strip.hidden = false;
+  liveTimer = setTimeout(renderLive, Math.min(left + 500, 60000));
+}
+
 function renderHeader() {
+  renderLive();
   const c = S.convs.find((x) => x.name === S.conv);
   const title = c ? c.title : S.conv;
   $("where").textContent = S.conv;
@@ -538,6 +567,12 @@ $("replayBtn").addEventListener("click", () => {
   if (S.lastSpoken && !S.speaking) speakMsg(S.lastSpoken);
 });
 
+// Stop on the strip: /live stop, said in the session's conversation
+$("liveStop").addEventListener("click", () => {
+  if (!S.live) return;
+  post("send", { conv: S.live.conv, text: "/live stop" }).catch(() => {});
+});
+
 $("muteBtn").addEventListener("click", () => {
   S.muted = !S.muted;
   try {
@@ -557,11 +592,11 @@ $("muteBtn").addEventListener("click", () => {
 });
 
 let recorder = null;
-$("micBtn").addEventListener("click", async () => {
-  if (recorder) {
-    recorder.stop();
-    return;
-  }
+// Records a message for the conversation `conv` until stopRecording (or two
+// minutes); what was recorded is sent to be transcribed. `brief`: the talk
+// key's recording, where one let go at once was a slip and is not sent.
+async function startRecording(conv, brief) {
+  if (recorder) return;
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -569,8 +604,13 @@ $("micBtn").addEventListener("click", async () => {
     note("composeNote", "The microphone isn't available.", true);
     return;
   }
+  // let go, or started elsewhere, while the microphone was being opened
+  if (recorder || (brief && !talkHeld)) {
+    stream.getTracks().forEach((t) => t.stop());
+    return;
+  }
   const chunks = [];
-  const conv = S.conv;
+  const started = Date.now();
   let limit = 0;
   const idle = () => {
     clearTimeout(limit);
@@ -594,6 +634,7 @@ $("micBtn").addEventListener("click", async () => {
   rec.addEventListener("stop", async () => {
     const type = rec.mimeType || "audio/webm";
     idle();
+    if (brief && Date.now() - started < 400) return note("composeNote", "");
     const blob = new Blob(chunks, { type });
     if (blob.size > 10 * 1024 * 1024) return note("composeNote", "That recording is over 10 MB.", true);
     note("composeNote", "Transcribing…");
@@ -614,10 +655,53 @@ $("micBtn").addEventListener("click", async () => {
   $("micBtn").setAttribute("aria-pressed", "true");
   $("micBtn").setAttribute("aria-label", "Stop recording");
   $("micBtn").title = "Stop recording";
+  if (brief) note("composeNote", "Recording while the key is held.");
   // two minutes at most, as for Telegram's voice notes; dropped when the
   // recording ends sooner, so it never stops the next one
   limit = setTimeout(() => rec.state === "recording" && rec.stop(), 120000);
+}
+
+function stopRecording() {
+  if (recorder) recorder.stop();
+}
+
+$("micBtn").addEventListener("click", () => {
+  if (recorder) return stopRecording();
+  startRecording(S.conv, false);
 });
+
+// ---- the talk key (the Mac desk app): [desk] hold_to_talk, control+option+space
+// unless set, from any app. Held, it records for the live session's
+// conversation; let go, the recording is sent. The app has the key only
+// while this page asks for it, and the page asks only while a live session
+// runs and recordings can be transcribed. A key changed in the settings
+// while one runs is asked for anew.
+function talkKey() {
+  const on = !!(S.live && S.live.until * 1000 > Date.now() && S.settings.voice);
+  const mods = S.settings.talk_mods || 3;
+  const code = S.settings.talk_code || 0;
+  const want = on ? mods + "/" + code : "";
+  if (want === talkAsked) return;
+  talkAsked = want;
+  if (!on) talkHeld = false;
+  bridge(on ? { talk: true, talk_mods: mods, talk_code: code } : { talk: false });
+}
+window.deskTalk = (down) => {
+  if (!down) {
+    if (talkHeld) stopRecording();
+    talkHeld = false;
+    return;
+  }
+  if (!talkAsked || !S.live || talkHeld) return;
+  talkHeld = true;
+  startRecording(S.live.conv, true);
+};
+
+// The Mac app's window closed. The page stays loaded there, so harness
+// cannot tell by itself: a live session started in this window ends.
+window.deskClosed = () => {
+  if (S.live) post("closed", {}).catch(() => {});
+};
 
 // ---- the avatar ----
 
@@ -680,6 +764,7 @@ function take(d) {
   S.alerts = d.alerts || 0;
   S.runs = d.runs || [];
   S.quiet = d.quiet || { now: false, hours: "" };
+  S.live = d.live || null;
   S.convs = d.conversations || [];
   S.settings = d.settings || S.settings;
   S.who = d.personality || S.who;

@@ -422,13 +422,14 @@ export fn hs_ocr(f: *const platform.HsFrame, x: c_int, y: c_int, w: c_int, h: c_
 const testing = std.testing;
 
 test "the_screen_is_captured_and_the_windows_listed" {
-    // Reports what a machine gives and fails only on a picture that can't
-    // be right: a build machine may have no desktop to capture.
+    // Says what a machine gives. The screen was captured on GitHub's
+    // Windows machine and on a Windows 11 machine with a person's desktop
+    // (2026-12-15), so a capture that fails is a failure.
     var pic: Pic = .{};
     defer pic.deinit();
     grabScreen(&pic) catch |e| {
         std.debug.print("windows screen: not captured ({s})\n", .{@errorName(e)});
-        return error.SkipZigTest;
+        return e;
     };
     try testing.expect(pic.w > 0 and pic.h > 0);
     try testing.expectEqual(@as(usize, pic.w) * pic.h * 4, pic.px.len);

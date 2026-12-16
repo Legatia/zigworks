@@ -59,7 +59,11 @@ What holds:
   in your words answering a question, goes to the model and into the
   conversation's file as `[secret:NAME]`, and you are told in one line,
   by the secret's name. Harness knows only the secrets it has stored: a
-  key typed before `harness secret add` goes as typed.
+  key typed before `harness secret add` goes as typed. And of the stored
+  ones it reads those the settings name (the models' keys, the bot's
+  token, the search key, WhatsApp's, an MCP server's, the variables in
+  folders.ini, a login's password): a value stored under a name that no
+  setting uses yet is not masked.
 - Outside text marks the conversation that read it: pages (`fetch`,
   `browse`, the `web` browser's hosts), a `download`'s answer (a title
   and a file name are a stranger's words), search results, what a trigger or
@@ -261,7 +265,7 @@ The file is one JSON object (format 1):
 | `tool`, `arg` | the call, as the log has it |
 | `decision`, `why`, `basis` | `allow`, `deny` or `ask`; the gate's reason (the rule's line number, the grant, your answer with its inbox item, or the default); `basis` is `rule`, `grant`, `owner`, `default` or `other` |
 | `result` | the result line's number and kind, `is_error`, `output` (cut at 2 KB, as in the log), `bytes`; `null` for a call that was refused |
-| `times` | asked, decided, done |
+| `times` | asked, decided, done; for an action in a [live session](desktop.md#live-sessions-experimental-macos) also `live`, where its time went ([Desktop use](desktop.md#live-sessions-experimental-macos)) |
 | `lines` | each log line whole (`line`), with its `role` (`start`, `decision`, `also` for a redirect's gate line, `result`), its number and its SHA-256 (`hash`), which the next log line carries as `prev` |
 | `head` | the log's last line when the receipt was signed: number and hash |
 | `algorithm`, `public_key`, `signature` | `ed25519`, and both in hex |
@@ -310,6 +314,10 @@ What a receipt proves, and what it doesn't:
 - `why` names a rule by its line number in the rules file as it was then.
   The rule's text is not in the log or the receipt.
 - No one else has signed it or dated it. `issued` is this machine's clock.
+- An action done in a live session (`/live`) has no question in the log:
+  its gate line says `allow` with the reason "a live session on that
+  desktop, started by the owner (/live)", and the session's start and end
+  are `config` lines.
 - For a desktop action (deskmcp), the output's first line names the
   pictures before and after: their hash and the SHA-256 of each PNG. The
   PNGs are in deskmcp's data folder (`~/.local/share/deskmcp/frames`), not

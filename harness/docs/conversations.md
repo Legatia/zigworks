@@ -280,7 +280,8 @@ next step.
 
 `/order` has the agent go over what is open on record and report: its
 promises, your goals, the matters of the conversation, and what waits
-for your answer in the inbox.
+for your answer in the inbox. It is told how many proposals for your
+memory wait (`/memory proposals`, [Memory](memory.md)).
 
 - **The report.** At most twelve lines, in up to three parts: what it
   closed or put right itself in that turn, what is for you to decide

@@ -243,10 +243,68 @@ pub fn windowsGap(a: Allocator, r: Run) error{OutOfMemory}!?[]const u8 {
     run.said = &said;
     _ = read(a, run, "") catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
-        error.NoLanguage => "Windows has no language installed for text recognition",
+        error.NoLanguage => if (r.lang.len > 0) try std.fmt.allocPrint(a, "Windows has no text recognition installed for the language {s}", .{r.lang}) else "Windows has no language installed for text recognition",
         error.Failed => if (said.len > 0) try std.fmt.allocPrint(a, "Windows PowerShell did not run it ({s})", .{util.cut(said, 160)}) else "Windows PowerShell did not run it",
     };
     return null;
+}
+
+/// What the program itself can say stands in the way of a reading:
+/// Windows's own recognition without a language, tesseract without the
+/// data of a language. null: nothing known, which is not to say it reads.
+pub fn gap(a: Allocator, r: Run) error{OutOfMemory}!?[]const u8 {
+    return switch (r.engine.kind) {
+        .windows => windowsGap(a, r),
+        .tesseract => tesseractGap(a, r),
+        .headsight => null,
+    };
+}
+
+/// The languages asked of tesseract that it has no data for, with the
+/// ones it has (`tesseract --list-langs`); with none asked for it reads
+/// with English. null when all are there, or tesseract did not say.
+pub fn tesseractGap(a: Allocator, r: Run) error{OutOfMemory}!?[]const u8 {
+    var vars = std.process.Environ.Map.init(a);
+    for (r.system_vars) |v| vars.put(v.name, v.value) catch return error.OutOfMemory;
+    vars.put("PATH", r.path_var) catch return error.OutOfMemory;
+    vars.put("LANG", "C.UTF-8") catch return error.OutOfMemory;
+    const got = std.process.run(a, r.io, .{
+        .argv = &.{ r.engine.path, "--list-langs" },
+        .environ_map = &vars,
+        .stdout_limit = .limited(1 << 16),
+        .stderr_limit = .limited(1 << 16),
+        .timeout = .{ .duration = .{ .raw = .fromSeconds(10), .clock = .awake } },
+    }) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else null;
+    switch (got.term) {
+        .exited => |c| if (c != 0) return null,
+        else => return null,
+    }
+    // a name a line, after a sentence that says where the data is (older
+    // versions print the list as errors)
+    var have: std.ArrayList([]const u8) = .empty;
+    for ([_][]const u8{ got.stdout, got.stderr }) |said| {
+        var it = std.mem.tokenizeAny(u8, said, "\r\n");
+        while (it.next()) |raw| {
+            const name = std.mem.trim(u8, raw, " \t");
+            if (name.len > 0 and validLang(name) and std.mem.indexOfScalar(u8, name, '+') == null) try have.append(a, name);
+        }
+    }
+    if (have.items.len == 0) return null;
+    var missing: std.ArrayList([]const u8) = .empty;
+    var want = std.mem.tokenizeScalar(u8, if (r.lang.len > 0) r.lang else "eng", '+');
+    next: while (want.next()) |w| {
+        for (have.items) |h| if (std.mem.eql(u8, h, w)) continue :next;
+        try missing.append(a, w);
+    }
+    if (missing.items.len == 0) return null;
+    const shown = have.items[0..@min(have.items.len, 12)];
+    const more = if (have.items.len > shown.len) try std.fmt.allocPrint(a, " and {d} more", .{have.items.len - shown.len}) else "";
+    return try std.fmt.allocPrint(a, "tesseract has no data for the language{s} {s} (it has {s}{s})", .{
+        if (missing.items.len == 1) "" else "s",
+        try std.mem.join(a, ", ", missing.items),
+        try std.mem.join(a, ", ", shown),
+        more,
+    });
 }
 
 /// headsight's `--json` answer (`{"lines":[{"text":..},..]}`) as lines.
@@ -450,6 +508,8 @@ test "tesseract_and_headsight_are_run_on_the_file_and_their_answers_are_lines" {
     try tmp.dir.writeFile(t.io, .{ .sub_path = "no-ocr-language", .data = "" });
     try t.expectError(error.NoLanguage, read(a, try testRun(a, ps), file));
     try t.expectEqualStrings("Windows has no language installed for text recognition", (try windowsGap(a, try testRun(a, ps))).?);
+    // asked for by name: the name is said
+    try t.expectEqualStrings("Windows has no text recognition installed for the language pl", (try windowsGap(a, pr)).?);
     try tmp.dir.deleteFile(t.io, "no-ocr-language");
     // the script is whole in what PowerShell is given
     const enc = try encodedCommand(a, "exit 3");
@@ -463,6 +523,19 @@ test "tesseract_and_headsight_are_run_on_the_file_and_their_answers_are_lines" {
     r.lang = "pol+eng";
     try tmp.dir.writeFile(t.io, .{ .sub_path = "l.png", .data = "FAKE-OCR:LANG\\nFAKE-END" });
     try t.expectEqualStrings("lang pol+eng", try read(a, r, try std.fs.path.join(a, &.{ dir, "l.png" })));
+    // a language tesseract has no data for: the reading fails, and what
+    // is missing is said by name with what is there
+    try t.expect((try gap(a, r)) == null);
+    r.lang = "pol+deu";
+    try t.expectError(error.Failed, read(a, r, try std.fs.path.join(a, &.{ dir, "l.png" })));
+    try t.expectEqualStrings("tesseract has no data for the language deu (it has eng, osd, pol)", (try gap(a, r)).?);
+    r.lang = "nld+deu";
+    try t.expectEqualStrings("tesseract has no data for the languages nld, deu (it has eng, osd, pol)", (try gap(a, r)).?);
+    // none asked for: it reads with English, which the stand-in has
+    try t.expect((try gap(a, try testRun(a, e))) == null);
+    // headsight takes no language, and Windows's own is asked its own way
+    try t.expect((try gap(a, try testRun(a, try testEngine(a, t.io, dir, "headsight")))) == null);
+    try t.expect((try gap(a, pr)) == null);
     // a picture with no text is empty, not an error; a program that fails is
     try tmp.dir.writeFile(t.io, .{ .sub_path = "blank.png", .data = "\x89PNG" });
     try t.expectEqualStrings("", try read(a, try testRun(a, e), try std.fs.path.join(a, &.{ dir, "blank.png" })));
@@ -626,6 +699,22 @@ test "the_programs_installed_on_this_machine_read_a_real_picture" {
         const c = (try readChecked(a, run, &.{.{ .name = "invoice", .value = "4821" }}, file)).?;
         try t.expect(c.found);
         try t.expect(std.mem.indexOf(u8, c.text, "Invoice [secret:invoice]") != null);
+        // the real tesseract asked for a language nobody has: what it
+        // says of its languages is understood here
+        if (e.kind == .tesseract) {
+            try t.expect((try gap(a, run)) == null);
+            var other = run;
+            other.lang = "zzz";
+            try t.expectError(error.Failed, read(a, other, file));
+            const why = (try gap(a, other)) orelse {
+                std.debug.print("{s} --list-langs was not understood\n", .{e.path});
+                return error.TestUnexpectedResult;
+            };
+            if (!std.mem.startsWith(u8, why, "tesseract has no data for the language zzz (it has ") or std.mem.indexOf(u8, why, "eng") == null) {
+                std.debug.print("said of the language zzz: {s}\n", .{why});
+                return error.TestUnexpectedResult;
+            }
+        }
     }
 }
 

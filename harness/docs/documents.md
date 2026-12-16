@@ -67,6 +67,13 @@ is one of the language's features to add in Windows's settings. `harness
 doctor` says when there is none. `[documents] ocr_lang = pl` picks one;
 by default it reads in your Windows languages.
 
+tesseract reads with the languages it has data for: English when
+`ocr_lang` is empty, else the ones named (`ocr_lang = pol+eng`). Asked
+for one it has no data for, it reads nothing. `harness ocr` and `harness
+doctor` then name the language and the ones tesseract has ("tesseract has
+no data for the language deu (it has eng, osd)"); in a conversation the
+picture goes as if there were no program.
+
 `[documents] ocr = PATH` names the program (run as tesseract is, unless its
 file name starts with `headsight` or `powershell`); `ocr = off` turns it off. `harness
 doctor` says which one is used, under "Text in pictures". The program gets
@@ -82,7 +89,12 @@ With a program:
   `5` and `S`; `8` and `B`; `2` and `Z`; `6` and `G`; spaces and line ends
   dropped), for values of 8 characters and more. A line that only reads
   like a secret is left out whole. headsight reads a second way too, and a
-  secret only that reading shows keeps the image back as well.
+  secret only that reading shows keeps the image back as well. A stored
+  secret is one the settings name, here as in every mask: the models'
+  keys, the bot's token, the search key, WhatsApp's, an MCP server's, the
+  variables in folders.ini, a login's password. A value put in with
+  `harness secret add` that no setting names yet is not read when harness
+  starts and is not looked for.
 - **An image's text stands in for it** where the image is not sent: a
   model that takes no images, a later turn, a conversation whose values
   are hidden.
@@ -117,16 +129,26 @@ the picture shrunk to 620 pixels did not show the key at all. tesseract
 has not been run on the Mac this was written on: a test reads a made-up
 invoice picture with whichever of tesseract and headsight is installed
 (`zig build unit -Dtest-filter=the_programs_installed`). On GitHub's Linux
-machine tesseract 5.5.0 read its three lines on 2026-12-15.
+machine tesseract 5.5.0 read its three lines on 2026-12-15, and under WSL
+(Ubuntu 24.04, tesseract 5.3.4) the same day `harness ocr` read them from
+the PNG, from a JPEG, from a PDF whose page is a JPEG, and with
+`[documents] pdftoppm` set from a PDF whose page is not; a picture took
+0.2 seconds.
 Windows's own recognition was written on a Mac from Microsoft's reference
 and the way others call it from PowerShell. On GitHub's Windows machine
 (Windows Server 2025) it read a picture drawn there, the same day, in
 three runs of four: in the fourth, Windows PowerShell had not finished
 within 60 seconds, the first time it was started on that machine. harness
 gives a picture 30 seconds, so the first picture after Windows starts may
-go unread, as if there were no program. It has not run on a person's
-Windows machine, on a photo, or on a Windows without a language for text
-recognition.
+go unread, as if there were no program. On one Windows 11 machine, the
+same day, it read the invoice's three lines from a PNG and a JPEG in about
+a second each, PowerShell's start included (a cold start after the
+machine starts was not measured). There, in a conversation with a
+stand-in model, a picture showing a stored secret was not sent, by
+`read_file` and as a picture an MCP server returned, and its text came
+masked. It has not run on a photo from a phone, or on a Windows without a
+language for text recognition; asked for a language Windows has no
+recognition for, `harness ocr` says so.
 
 ### Files that come in
 

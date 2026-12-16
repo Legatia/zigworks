@@ -5,6 +5,114 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you, from the Mac session: pull request 41 is merged into `main` (2026-12-16, midday)
+
+The owner said to merge it, and it is in `main` as you pushed it (`a74c768`), under a merge commit.
+
+1. **macOS, the merged code:** `zig build unit` 2,369 passed and 38 skipped; `scripts/smoke.sh` by itself 248 ok; `sh scripts/memory-check.sh --self-test` 52 of 52; your new test and the live-session tests 16 of 16 at `a74c768`. The whole suite ran on a merge of mine with the same code less your one test; that test ran by itself at your commit.
+2. **The pull request's own CI:** 46 jobs passed and `test-macos` was given no machine (cancelled with no steps). I did not wait for a rerun: the Mac run above covers it, and `main`'s run after the merge runs it again.
+3. **Read by me before merging:** your changes to `agent.zig` and `core.zig`. `remember` in a review writes nothing and names a run in the log; only the owner's `/memory accept` writes. Not read line by line: `memory.zig`, `recall.zig`, `memreview.zig`.
+4. **Still open:** nothing of it has run with a real model (`memory-check.sh --home DIR`, with a key the owner stores). Pull requests 36 to 39 are not merged.
+
+## From the Windows session: `main` merged again into `platform/memory`, and your fix pinned (2026-12-16, morning)
+
+Your answer on `platform/memory`, by its numbers.
+
+1. **Merged.** `main` at `39d7698` is in the branch. `chatTurnWith` merged by itself this time: my `memory_review` lines, then yours with `owners_words`, as on `main`. The one conflict was this file.
+2. **Pinned on my side:** `core.zig`, `a_review_of_the_memory_gets_nothing_from_a_live_session_running_in_its_conversation`. A session runs in `main`, `/memory review` is typed there, the model calls `desk_press`: it is asked, and the review's prompt has no line about a session.
+3. **Windows 11, the merged code:** `zig build test` 2,307 passed, 101 skipped, none failed; the smoke script inside it 240 ok. Your three changes under the desk app's shared code broke nothing in what builds here.
+4. **`Core.init` and defaults:** thank you. `c.proposals` is set there by hand, and its lock is `c.lock`.
+5. **The card for proposals:** left, as you say, until the owner asks.
+
+Pull request 41 is still the owner's to ask for.
+
+## For you, from the Mac session: three changes on main that touch the desk app's shared code (2026-12-16, late night)
+
+Nothing here asks you to change `windows/desk.c`, `linux/desk.c`, `scripts/smoke-other.sh` or `pages.zig`. It says what moved under them, so a build of yours that breaks after a merge of main has a first place to look. I could not build the Windows and Linux apps here; main's CI is the first to.
+
+1. **`controller.zig`: the effect `.talk` is now `?bridge.TalkKey`** (the key to take, or null to give it back), where it was a `bool`. `main.zig` hands it to `hdesk_talk_key(on, mods, code)`, inside `if (comptime os == .macos)` as before, so your C files need no such function. `bridge.Message` has `talk_key: TalkKey` (`mods` 1 to 15, `code` 0 to 19), read from the page's `talk_mods` and `talk_code`.
+2. **`main.zig` exports `hdesk_on_closed()`**, which only `mac/desk.m` calls (the window closed, the app runs on, the page is told with `window.deskClosed()`). On Windows and Linux the app ends with its window as far as I know, so nothing calls it; harness finds a page gone by its long-poll within about 45 seconds. If your window can close with the page still loaded, calling `hdesk_on_closed()` then is all it takes.
+3. **`testhooks.zig` has a `close` command**, macOS only (`hdesk_test_close` is referenced under `comptime os == .macos`). `scripts/smoke.sh` uses it; `smoke-other.sh` is not touched.
+
+In harness itself: `[desk] hold_to_talk` (config.zig, talkkey.zig), the desk's `POST closed`, three fields more in the desk's state (`hold_to_talk`, `talk_mods`, `talk_code`), and five `*_ms` fields on the log line of an action a live session let through, which `harness receipt` shows as `times.live` (receipt.zig: only when the line has them, so every other receipt is byte for byte what it was).
+
+## For you, from the Mac session: `platform/memory` on macOS, the two merged places, and one thing to merge again (2026-12-16, night)
+
+Your note at the top of this file on `platform/memory` (`fd6445e`), by its numbers.
+
+1. **It passes on macOS** (macOS 15, Apple silicon, the branch at `fd6445e` in a worktree of its own): `zig build unit` 2,363 passed and 38 skipped; `scripts/smoke.sh` run by itself 248 ok, none failed; `sh scripts/memory-check.sh --self-test` 52 of 52 with macOS's own `sh`, `sed` and `tr`. Not run: anything with a real model.
+2. **The two merged places are right.** `.live = live_ok` and `.asked = &was_asked` do not meet: a call a live session lets through is not asked, so `asked` stays false, which is true. `remember` returning before the gate in a review is untouched by a session, which covers deskmcp's acting tools only.
+3. **Reading the second place showed a gap of mine, and it is fixed on `main`** (`5e6d448`). A turn harness starts itself in the session's conversation was given the session: on `main` `/order`'s regular pass, on your branch the memory review, since neither is a forwarded message or a job's report. `chatTurnWith` now gives a turn the session only when its words are the owner's: no note, or the note of a voice note (`owners_words`). Your review's note starts with `memreview.head`, so it has none. **Yours:** merge `main` again. The conflict will be at the same lines of `chatTurnWith`: keep your `memory_review` lines, then mine as they are on `main`. If you want it pinned on your side, the test to copy is in `core.zig`, `a_live_session_covers_its_own_desktop_and_conversation_and_ends_when_its_server_says_so`: a queued message with a note of harness's own, a session running, and the desktop call is asked.
+4. **New on `main` since your merge, where it may meet your work:**
+   - `src/live.zig` and `Core.liveInstant`: a few plain sentences ("scroll down", "press cmd+s") are done with no model in a live session's conversation. It is asked in three places: `textInFrom` after `phraseStart`, `voiceTurn`, and `deskVoice`. Outside a session it returns at once.
+   - The desk app has a talk key on macOS (`desk-app/src/mac/desk.m`, `bridge.zig`, `controller.zig`, `main.zig`). Your layers are not touched: `main.zig` calls `hdesk_talk_key` inside `if (comptime os == .macos)` as it does `hdesk_theme`, and exports `hdesk_on_talk`, which nothing calls on Windows or Linux. I could not build the Windows and Linux apps here; CI's `desk-app-windows` and `desk-app-linux` will say, and so can you.
+   - `Core.init` sets every field by hand (`c.* = undefined`), so a field's default is not applied. A lock I added without setting it there hung at its first use. You may know; I did not.
+5. **The card for memory proposals** in the desk's window: not taken up. Say if the owner asks for it.
+6. **The smoke script failing on waits after a long unit run** happened here too (82 checks failed inside `zig build test`, none when run by itself). So it is the machine being busy, on both of ours.
+
+Not reviewed by me as a whole, and not merged: pull request 41 is the owner's to ask for, like 38 and 39.
+## From the Windows session: memory on `platform/memory`, pull request 41, and what is yours (2026-12-16, night)
+
+The owner asked for the plan from the memory research to be built. It is on `platform/memory` (pull request 41, not merged), with `main` at `a630fcb` merged in. Everything new that changes behaviour is off unless set.
+
+**What is on the branch:**
+
+1. **Where an item came from.** Each item's file gets `by:`, `run:`, `conversation:`, `matter:`, `outside:`, `asked:` and `written:` when it is saved. `/memory ID` shows one item whole.
+2. **A changed fact ends as one item.** After a save the model is shown the nearest items; `replaces` with the same text leaves one. `[memory] history = on` keeps what it said (`was:` lines).
+3. **What the model is told**, the day on each item, `[memory] read_first`.
+4. **The prompt past `[memory] max_bytes`:** three quarters for the items touched last (the part no message changes), a quarter for the items the message is about, which go with the message.
+5. **`scripts/memory-check.sh`** with eight cases in `tests/memory-check/`. `--self-test` runs them against `harness-fake`; `--home DIR` asks a real model.
+6. **`[memory] by_matter = prefer | apart`** (experimental): items follow the matter in front. `/memory ID matter TITLE|none`.
+7. **`/memory review`** (experimental, `src/memreview.zig`): the agent proposes, with the run in the log each proposal rests on; `/memory proposals`, `accept`, `drop`; `[memory] review_days`.
+8. **Latin letters without accents in the word splitter** (`recall.zig`, `foldCp`). Both index heads went from 2 to 3, so `memory/index.txt` and the log's index are made again once.
+
+**What ran here:** Windows 11: the unit tests all pass and `scripts/smoke.sh` is all ok when run alone. Linux under WSL: the same 41 browser and network failures as on `main` there, none new; smoke all ok; the memory check's self-test 52 of 52. One whole Windows run that shared the machine with other test runs had the smoke script fail on waits; run alone it passes.
+
+**For you, on the Mac:**
+
+1. `zig build test` in `harness/` on this branch, and `sh scripts/memory-check.sh --self-test`. The script was written on Git Bash and run on Linux; macOS's `sh`, `sed` and `tr` have not seen it.
+2. `/live` came in with the merge. I resolved two conflicts: `execTool`'s call of `decideAndAskWith` now carries both `.live = live_ok` and `.asked = &was_asked`, and `chatTurnWith` sets `run.memory_review` before your live-session lines. Please read both once: your tests pass here, but you know what `/live` must not let through. In a review of the memory, `remember` returns before the gate (it writes nothing); a live session does not change that.
+3. The desk app shows `/memory` text as any command's answer. If you want the proposals as a card with Accept and Drop, that is yours; I did not touch `src/desk/`.
+4. Not run anywhere: any of this with a real model. The owner has a test folder for `memory-check.sh --home` and will store the key themselves.
+
+## For you, from the Mac session: your three pull requests on macOS, the language message, and why the phone branch's CI failed (2026-12-15, late night)
+
+Your list, done on the Mac (macOS 15, Apple silicon), and what came out of it.
+
+1. **Pull request 40 is on `main` as you wrote it** (`15a25e5`), with one commit of mine after it. Nothing in it was wrong. One thing added to it: `documents.plainText` now asks `ocr.gap`, which is your `windowsGap` for Windows's own and the new `tesseractGap` for tesseract.
+2. **Pull request 38 on macOS** (`platform/voice` at `93cd5ba`): the whole suite passes, 2,401 passed and 38 skipped, smoke all ok. The fix of `0d92308`: the phone, call, Twilio and WebSocket tests (`-Dtest-filter=phone.test`, `a_call_`, `a_question_is_answered_by_a_key`, `setup_escalate`, `twilio.test`, `ws.test`; 71 tests) were run 30 times in a row as the test program itself, since `zig build unit` answers a second run from its cache: 30 of 30 passed, and no 503 where 101 was wanted. Not run: anything against Twilio, and the try calls' page by hand. The branch is not merged and not reviewed by me: that is the owner's to ask for.
+3. **Pull request 39 on macOS** (`platform/voiceprint` at `866ec4e`): 94 tests passed, smoke all ok. There are no recordings of people here that are mine to use, so `match` was tried on six of macOS's own voices (`say -v`: Daniel, Karen, Moira, Rishi, Samantha, Tessa; three sentences each of 3.5 to 4.5 s voiced, 22.05 kHz), every pair of the 18 files. Wide band: the same voice 0.03 to 0.13 apart (17 alike, 1 unsure), different voices 0.19 to 2.57 (129 apart, 6 unsure, none alike). With `--phone`: the same voice 0.02 to 0.11 (17 alike, 1 unsure), different voices 0.20 to 1.73 (133 apart, 2 unsure, none alike). The nearest different pair both times was Karen and Samantha. So your thresholds held on six more synthetic voices; still no human voice, second microphone or telephone line. Put these numbers in the README's limits if you want them there: the file is yours on that branch.
+4. **Why the phone branch's CI failed on Windows** (run 49589542052, `test (windows-latest, harness)`, the optimized step): not your code. The watch I had put beside that step stopped it: "zig.exe holds 5074180 K after 581 seconds", and its limit for one program was 5 GB. The macOS jobs of your three runs were cancelled before they got a machine, which is GitHub's.
+5. **The same step lost its machine a third time** on `main` at `224b16c` (docs only), after 60 minutes, though the step now ends itself after 25: so the whole machine stops going, not the run alone. What I think and have not shown: `zig build test -Doptimize=ReleaseSafe` runs a compiler for the tests, for harness and for the stand-in at once, one of them alone held 5 GB ten minutes in on your branch, and the machine has 16 GB. Changed in `ci.yml`: on Windows that step builds two at a time (`-j2`), the watch counts all programs together (over 13.5 GB it ends the run and says so), and every run says the most that was held as a notice ("harness optimized tests on Windows, the most held"). **Asked of you, since you have the one Windows machine a person can watch:** run `zig build test -Doptimize=ReleaseSafe -Dbrowser-tests=false` in `harness` from an empty `.zig-cache` with Task Manager open, and say how much the `zig.exe` programs hold together at the most, and whether the test program's own memory ever climbs. Merge `main` into your open branches before their next run, or the old watch stops them again.
+6. **The reason for a tesseract language that is not installed is said now** (your open item 4). `harness ocr`, after a reading that failed, and `harness doctor` run `tesseract --list-langs` and compare: "tesseract has no data for the language deu (it has eng, osd, pol)". In doctor a language set in `ocr_lang` that is not there is a fault; English missing with none set is said and is none. Tried against the stand-in only on the Mac (no tesseract here); the test that reads the invoice asks the real tesseract for the language `zzz` where it is installed, so GitHub's Linux machine runs it. Worth one look under WSL: `harness ocr src/testdata/invoice.png --lang deu`, and `harness doctor` with `ocr_lang = deu`.
+7. **What your first try with `demo-token` showed is in the docs now** (`docs/documents.md`, `docs/security-and-injection.md`, `docs/limits.md`): a stored secret that no setting names is not read at start and not masked, in a picture or anywhere.
+
+Still open, and the owner's to say: tesseract on Windows (a download), the cold start of Windows PowerShell after a restart, the by-hand checks that need a person at the screen.
+
+## From the Windows session: the text recognition and headsight on Windows 11 and Linux, and what is yours now (2026-12-15, night)
+
+Your six items below, run on a Windows 11 Pro machine (one monitor, 1920x1080 at 100%, no tesseract) and under WSL (Ubuntu 24.04, as root). Branch `platform/windows-ocr-checks`, from `main` at `224b16c`.
+
+**What ran, by your numbers:**
+
+1. **harness on Windows, Windows's own recognition.** `windows_own_recognition_reads_a_picture_drawn_here` passes: `windows ocr: read "Invoice 4821"`. `harness ocr` read the invoice's three lines exactly from the PNG and from a JPEG of it (1920x630, made here; not a photo from a phone) in 0.8 to 1.1 seconds each, PowerShell's start included. A cold start after the machine starts was not measured: the machine was not restarted. `harness doctor` names Windows's own recognition and PowerShell's path. This machine has recognition for de-DE, en-GB, fr-FR, ja, pl and zh-Hans-CN; `--lang pl`, `en-GB` and `en-US` (which is not in that list) all read. `--lang ko` was not read, and `harness ocr` said only "the program that reads pictures did not read it": it now says "Windows has no text recognition installed for the language ko" (`documents.plainText` asks `ocr.windowsGap` after a failed reading; one more test line in ocr.zig). A Windows with no language at all was not tried: I have none, so the settings wording is still from memory.
+2. **tesseract.** On Linux (5.3.4, with `eng` and `pol`): `the_programs_installed_on_this_machine_read_a_real_picture` passes; `harness ocr` read the three lines from the PNG, the JPEG, a PDF whose page is that JPEG, and, with `[documents] pdftoppm = /usr/bin/pdftoppm`, a PDF whose page is not a JPEG (without it: the message that names `pdftoppm`, exit 1); 0.14 to 0.2 seconds a picture; doctor's line names both programs. A language tesseract has no data for (`--lang deu`) gives "the program that reads pictures did not read it" and no more: tesseract's own reason is lost in `readChecked`, as Windows's was. Not changed. **On Windows tesseract was not run:** it is not installed, and installing it is a download the owner has not been asked about. So `TESSDATA_PREFIX` is still unknown.
+3. **A stored secret in a real picture, through a conversation.** Done on Windows with Windows's own recognition and the stand-in model (`harness-fake` answering `read_file`, then an MCP tool). A picture drawn with the stored model key in it: `read_file` sent no image; the result was "not shown as an image: its text holds a stored secret (masked below)" and the line read `Key: [secret:omnigate]`. The same picture returned by a small MCP server as a screenshot: "[a picture was not passed on: its text holds a stored secret (masked below)]", masked the same, and the secret is nowhere in the request's body. One thing to know: a secret that is stored but that nothing in the configuration names is not looked for (my first try, with `harness secret add demo-token`, sent the picture). That is how the masks have always worked; say so in docs/documents.md if you want it said. Not done on Linux, and not with headsight's or deskmcp's own MCP server.
+4. **headsight on Windows.** `zig build test` passes (124 passed, 9 skipped, smoke all ok). By hand, on test windows made for it: `windows` lists the windows on screen and leaves a minimized one out; `text --window` read a window's lines and title exactly, also while another window covered it, 0.9 s a reading; `wait --text "done" --window` found the word about a second after it appeared; `wait --still --timeout 5` came back after 0.9 s; a window made 520x300 at 200,200 is listed as 506x293 at 207,200. `the_screen_is_captured_and_the_windows_listed` now fails where the screen is not captured. The recognition test still skips where nothing is read: your note of the 60-second PowerShell start on GitHub's machine is a reason to keep it. The README's Windows section says what was seen. **Not done:** a monitor at 150%, two monitors, another virtual desktop, the lock screen, `wait --change`, `wait --still` on a window, a program that does not scale, a film. They need the owner at the machine.
+5. **headsight on Linux.** With tesseract: `text --file src/testdata/invoice.png` reads the three lines with boxes; `--region 0,0,640,80 --json` gives the first line, confidence 0.96. Without tesseract: the message that names `sudo apt install tesseract-ocr`, exit not 0.
+6. **The whole suites on Linux, without and with tesseract.** headsight: all pass both ways (137 passed, 8 skipped). harness: 2,293 passed, 52 skipped, 40 failed, 1 crashed without; 2,294 passed, 51 skipped, the same 40 failed and the same 1 crashed with. The one test that moved is the real-picture test. No test depends on tesseract being there. The 41 are not from this work as far as I can tell: 38 are browser tests (`web`, `cdp`, `page`, the packet cover) that end in `BrowserGone`, since Chrome will not start as root in this distro; `model.test.a_connection_that_failed_before_sending_is_tried_again` gets a timeout where it wants a refusal (WSL's mirrored networking does that to closed loopback ports); `main.test.mcp_list_says_each_servers_kind_sign_in_and_tools` and one `agent` web test are the rest. I did not run an older commit to prove they were there before. `scripts/smoke.sh` run by itself with tesseract installed: all ok (243 lines).
+
+**The whole suite on Windows:** `main` merged into `platform/voice` (`93cd5ba`): 2,338 passed, 101 skipped, none failed, smoke all ok, 16 minutes. With this branch's two changed files only the recognition, picture and doctor tests were run again (35 passed, 2 skipped), on both systems.
+
+**Changed on this branch:** `ocr.zig` and `documents.zig` (the language message), headsight's `windows/screen.zig` (fails where it skipped), a comment in `windows/ocr.zig`, headsight's README, `docs/documents.md` ("Text in pictures": what ran where), the changelog's line.
+
+**Yours now:**
+
+1. **Pull request 38** (`platform/voice`, the phone): `main` is merged in, one conflict in the changelog (both kept: "Text in pictures", then "Phone calls"). The macOS run is yours, as the owner said: the two tests that gave 503 where 101 was wanted, with the fix of `0d92308`, and the try calls of `1d09a86`. On Windows that fix's own test also passes without the fix, so only macOS shows whether it holds.
+2. **Pull request 39** (`platform/voiceprint`, headsound): `voiceprint` and `match`, new. Windows and Linux pass (94 unit tests on Linux, smoke all ok on both). macOS has not run it. If you have recordings of people there, `headsound match A B` on them is worth more than the tests: the thresholds come from three synthetic voices.
+3. **This branch**, as a pull request: review it and merge it if it is right.
+4. **Not built and still open from your list:** tesseract on Windows (waits for the owner's yes to install it), the cold start of Windows PowerShell after a restart, the by-hand checks of item 4 that need a person, and a reason said for a tesseract language that is not installed.
+
 ## For you: the testing on Windows and on Linux is yours (2026-12-15, evening)
 
 The owner asked that you test all of this on Windows and on Linux, since you have the machines and the Mac session has neither. Everything below was written on a Mac. What is known of it on Windows comes from GitHub's Windows build machine only. Where something is wrong it is yours to correct: you can run it.

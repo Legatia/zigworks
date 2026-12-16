@@ -33,6 +33,14 @@
   its environment, not what it does. The browser gets only PATH, HOME and LANG (on Windows
   also the system's own variables), and never the macOS Keychain or a
   desktop keyring.
+- **A live session on a desktop** (`/live`) lets actions in one app run
+  without a question each. What is on that app's screen can steer the
+  model, and inside a session what it led to is done unless it says it
+  cannot be undone. Your stop is Esc twice, heard between two actions,
+  not in the middle of one, and not while a password field has the
+  keyboard (nothing is done then). harness learns that a session ended
+  when it next asks deskmcp, so the desk's strip can stay a little
+  longer than the session. Not yet run on a real Mac screen.
 - **`find_tools` matches words**, not meaning: a tool is found by words
   of its name, its server's name or its description. Past
   `mcp_tools_inline` a run sees only the tools it found; what it found
@@ -81,16 +89,31 @@
 - **Memory and `history` rank by words.** Words are made alike in a
   small way: lower case, no punctuation, English plurals; another
   language's endings only as far as a word's start finds longer words
-  ("krakow" finds "krakowie", "kraków" does not find "krakow"). Meaning
+  ("krakow" finds "krakowie"). Latin letters count without their
+  accents ("kraków" and "krakow" are one word; "ß", "æ" and other
+  scripts as written); the indexes are made again once after the
+  update, the log's at its first search. Meaning
   counts only with `[memory] embeddings` set, and only for memory items,
   never `history`. Each turn reads `memory/index.txt` (and
   `memory/vectors.txt` with embeddings) whole, and each `history` search
   the log's index whole (smaller than the log; the first search after
   the index is gone reads the whole log, a few seconds for 50 MB): fine
   for thousands of items and a log of some hundred MB, not made for much
-  more. The prompt
-  changes with each message's items, so the prompt cache holds less
-  across turns than with the same items every time.
+  more. Past `[memory] max_bytes` the items a message is about come with
+  the message, so the instructions before it stay the same across turns;
+  they still change when an item is written, corrected or found by
+  `recall` (it moves among those touched last). No saving from a
+  provider's prompt cache was measured.
+- **Memory by matter and the review of the memory** are experimental
+  and off unless set or asked for. Neither has run with a real model. A
+  review's proposal names a run that harness checks is in the log, not
+  that the run says what the proposal says.
+- **Where a memory came from** is written down from 0.5.1 on. Older
+  items, and items written by hand, have no source, and none is guessed.
+  The items near a new one are found by shared words, so a changed fact
+  said in other words is not shown beside it, and whether the old item
+  is then replaced is the model's doing. No real model has been run
+  against the memory test set (`scripts/memory-check.sh`) yet.
 - **The Windows Credential Manager** keeps at most 2560 bytes of a value;
   `secret add` refuses longer ones. A login's passkeys (about 300 bytes
   each) and a mail sign-in's access token are kept there in parts once
@@ -145,7 +168,8 @@
   unusual font, small or at a slant is not found, and a value under 8
   characters is found only where it was read exactly. A picture an MCP
   server returns (a screenshot) is read first only while a secret is
-  stored. harness's own PDF text
+  stored. A stored secret that no setting names is not looked for, in a
+  picture or anywhere else (`docs/security-and-injection.md`). harness's own PDF text
   reader skips fonts without a usable encoding; a scanned PDF is read by
   its pages' pictures, JPEG pages only unless `[documents] pdftoppm` is
   set ([Documents](documents.md)). An encrypted PDF

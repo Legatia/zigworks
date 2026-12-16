@@ -29,6 +29,8 @@ pub const Facts = struct {
     inbox_oldest_days: i64 = 0,
     /// Objections the owner has not decided (where talking back is on).
     objections_open: usize = 0,
+    /// Proposals for the memory the owner has not decided (memreview.zig).
+    memory_proposals: usize = 0,
 };
 
 const rules =
@@ -60,6 +62,7 @@ pub fn note(a: std.mem.Allocator, f: Facts) ![]const u8 {
     else
         try out.print(a, " {d} thing{s} for the owner's answer (/inbox), the oldest for {d} day{s}", .{ f.inbox_open, if (f.inbox_open == 1) " waits" else "s wait", f.inbox_oldest_days, if (f.inbox_oldest_days == 1) "" else "s" });
     if (f.objections_open > 0) try out.print(a, "; {d} objection{s} of yours the owner has not decided (/objections)", .{ f.objections_open, if (f.objections_open == 1) "" else "s" });
+    if (f.memory_proposals > 0) try out.print(a, "; {d} proposal{s} for the owner's memory wait{s} (/memory proposals)", .{ f.memory_proposals, if (f.memory_proposals == 1) "" else "s", if (f.memory_proposals == 1) "s" else "" });
     try out.appendSlice(a, ".");
     return out.items;
 }

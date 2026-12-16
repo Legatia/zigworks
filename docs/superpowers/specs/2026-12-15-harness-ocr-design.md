@@ -55,6 +55,24 @@ stand-in texts say so.
 - **Call: `[documents] ocr_lang =` goes to tesseract as `-l` (default: none,
   so tesseract's own default, English).** headsight takes no language:
   Apple's recognition finds it.
+- **Call (added that night, after the Windows session ran it on Windows 11
+  and under WSL): a language the program can't read with is said by
+  name, and only where someone asked.** The Windows session found that
+  `harness ocr --lang ko` on a Windows without Korean, and `--lang deu`
+  with a tesseract without German, both said only "the program that
+  reads pictures did not read it". Now `harness ocr`, after a reading
+  that failed, and `harness doctor` ask the program: Windows's script
+  run with no file (exit code 3), and `tesseract --list-langs`, whose
+  names are compared with the ones asked for (English when none is).
+  "tesseract has no data for the language deu (it has eng, osd)". Why
+  the list and not tesseract's own error text: the list is a documented
+  option, the error's wording is not. In doctor a language set in
+  `ocr_lang` that is not there counts as a fault of the settings. Not
+  asked in a conversation: it is one more program start for each picture
+  that failed, and the model can do nothing with the answer. Cost if
+  wrong: a tesseract that prints its list another way gives no message,
+  as before; the real tesseract is asked for a language nobody has in
+  the test that reads the invoice, on the machines that have it.
 
 - **Call (added the same day, after the owner asked about Windows):
   Windows's own recognition (Windows.Media.Ocr) is the third program, run

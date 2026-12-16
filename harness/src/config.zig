@@ -12,6 +12,7 @@ const triggers = @import("triggers.zig");
 const alerts = @import("alerts.zig");
 const route = @import("route.zig");
 const ini = @import("ini.zig");
+const talkkey = @import("talkkey.zig");
 
 pub const Error = error{ BadConfig, OutOfMemory };
 
@@ -176,6 +177,23 @@ pub const Config = struct {
         /// "URL MODEL": an OpenAI-compatible /v1/embeddings service whose
         /// vectors help rank the items; "" (or off): none is called.
         embeddings: []const u8 = "",
+        /// A fact the agent replaces as changed (true then, no longer)
+        /// keeps what it said before, with the day, in its item.
+        history: bool = false,
+        /// The model is told to read its memory, and to recall, before it
+        /// answers about the owner: for models that don't by themselves.
+        read_first: bool = false,
+        /// Whether memory follows the conversation's matters: off (every
+        /// item counts whatever is talked about); prefer (with a matter
+        /// in front, items saved on other matters are not in the prompt,
+        /// and recall finds them); apart (recall does not find them
+        /// either).
+        by_matter: ByMatter = .off,
+        /// Every so many days the agent goes over its memory and proposes
+        /// changes for the owner to accept (memreview.zig); 0: only on
+        /// /memory review.
+        review_days: u32 = 0,
+        pub const ByMatter = enum { off, prefer, apart };
     };
     /// Helpers started with `delegate`.
     pub const Agents = struct {
@@ -517,6 +535,9 @@ pub const Config = struct {
         /// The avatar: large above the chat, or small in the window's
         /// lower right corner, the chat taking the room.
         avatar_size: Size = .large,
+        /// The key held to talk in a live session, for the whole system
+        /// (the Mac desk app; talkkey.zig).
+        hold_to_talk: []const u8 = talkkey.default,
 
         pub const Theme = enum { system, bright, dark };
         pub const Size = enum { large, small };
@@ -1288,6 +1309,7 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
     if (cfg.imessage.on and builtin.os.tag != .macos) return error.IMessageNotMac;
     const dk = cfg.desk;
     if (!avatarName(dk.avatar)) return error.BadDesk;
+    if (talkkey.parse(dk.hold_to_talk) == null) return error.BadDesk;
     if (!std.mem.eql(u8, dk.speak, "off") and !std.mem.eql(u8, dk.speak, "browser")) {
         const kind = speakApi(cfg, dk.speak) orelse return error.BadDesk;
         // OpenAI's names, as harness init wrote them until 2026-11-25:
@@ -1699,7 +1721,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.BadIMessage => "[imessage] on = yes or no; owner = your own handles, comma-separated: phone numbers in E.164 like +15550100001, or Apple ID addresses (at least one when it is on, at most 16); members = handles household members write from (none of yours); poll = 1 to 60 seconds, like 2s; db = the path of Messages' database",
         error.BadPhone => "[phone] account = the Twilio account's id (AC and 32 hex digits), or not set (off); from = your Twilio number and owner = your own number, each like +15550100001 with no spaces (both, and not the same, when it is on); url = the public address Twilio dials, like wss://calls.example.com/phone; listen = an IP address of this machine and a port, like 127.0.0.1:8772; language = like en-US or pl-PL; ring_seconds = 10 to 60; max_seconds = 30 to 600; api = http(s)://...; dial_in = on or off (on needs the account's lines); dial_seconds = 30 to 900; try_calls = on or off (on needs the account's lines); try_prefixes = like +1, +48 (one to eight); try_per_day = 1 to 200; try_seconds = 30 to 600; try_alert = one line of up to 200 letters, no < or >; token, dial_key, pin and try_code = stored secrets' names (a-z, 0-9, - and _)",
         error.IMessageNotMac => "[imessage] on works only on macOS: harness reads this Mac's Messages app. Set on = no here",
-        error.BadDesk => "[desk] avatar = a folder name in avatars/ (a-z, 0-9, -); speak = off, browser, openai, gemini, or a [provider NAME] with api = openai or gemini; speak_model and speak_voice are that provider's (unset: its default)",
+        error.BadDesk => "[desk] avatar = a folder name in avatars/ (a-z, 0-9, -); speak = off, browser, openai, gemini, or a [provider NAME] with api = openai or gemini; speak_model and speak_voice are that provider's (unset: its default); hold_to_talk = modifiers (control, option, shift, command) and one key (space, or f1 to f19) with + between them, like control+option+space",
         else => null,
     };
 }
@@ -1942,7 +1964,7 @@ fn setField(sec: anytype, l: Line) Error!void {
                 },
                 u32 => @field(sec.*, fname) = std.fmt.parseInt(u32, l.value, 10) catch return error.BadConfig,
                 bool => @field(sec.*, fname) = parseBool(l.value) orelse return error.BadConfig,
-                Config.Desk.Theme, Config.Desk.Size => @field(sec.*, fname) = std.meta.stringToEnum(ftype, l.value) orelse return error.BadConfig,
+                Config.Desk.Theme, Config.Desk.Size, Config.Memory.ByMatter => @field(sec.*, fname) = std.meta.stringToEnum(ftype, l.value) orelse return error.BadConfig,
                 else => @compileError("no parser for " ++ @typeName(ftype)),
             }
             return;
@@ -2228,6 +2250,10 @@ pub const defaults_ini =
     \\[memory]
     \\max_bytes = 8000                   ; memory items in every prompt, at most: those the message is about first, then the most recently touched (lessons come on top)
     \\; embeddings = URL MODEL            ; an OpenAI-compatible /v1/embeddings service whose vectors help rank the items (off unless set)
+    \\; by_matter = prefer                ; with a matter in front, items saved on other matters stay out of the prompt (recall finds them); apart: recall does not either
+    \\; review_days = 14                  ; every 14 days the agent goes over its memory against the log and proposes changes; you accept each (/memory proposals)
+    \\; read_first = on                   ; tell the model to read its memory and recall before answering about you (for smaller models; the large ones do)
+    \\; history = on                      ; a fact that changed keeps what it said before, with the day, in its item (off: the old text is gone; /forget drops both)
     \\
     \\[agents]                            ; helpers started with delegate
     \\parallel = 4                        ; most running at once
@@ -2300,6 +2326,7 @@ pub const defaults_ini =
     \\; speak_voice = alloy               ; its voice; default alloy (openai), Schedar (gemini)
     \\; theme = system                    ; the window's colours: system, bright or dark
     \\; avatar_size = large               ; large above the chat, or small in the lower right corner
+    \\; hold_to_talk = control+option+space ; the Mac desk app: held to talk in a live session; modifiers and space or f1 to f19
     \\
     \\[butler]
     \\; quiet = 22:00-07:00                ; quiet hours, your time: posts of schedules, triggers and workflows come without a sound
@@ -3156,7 +3183,16 @@ test "desk_section_reads_and_checks" {
         "[provider proxy]\napi = anthropic\nurl = https://p.example.com/v1\n[desk]\nspeak = proxy\n",
         "[desk]\navatar = Bad Name\n",
         "[desk]\navatar = ../x\n",
+        // the talk key: a modifier and a key that sits the same on every keyboard
+        "[desk]\nhold_to_talk = space\n",
+        "[desk]\nhold_to_talk = control+a\n",
+        "[desk]\nhold_to_talk = control+option\n",
     }) |text| try t.expectError(error.BadDesk, parse(a, text));
+    try t.expectEqualStrings("control+option+space", d.desk.hold_to_talk);
+    // its name is not one harness takes for the place of a secret (a
+    // setup file would leave it out)
+    try t.expect(!ini.secretKey("hold_to_talk"));
+    try t.expectEqualStrings("cmd+shift+f5", (try parse(a, "[desk]\nhold_to_talk = cmd+shift+f5\n")).desk.hold_to_talk);
     // an empty value is any section's error
     try t.expectError(error.BadConfig, parse(a, "[desk]\navatar = \n"));
     try t.expect(reason(error.BadDesk) != null);

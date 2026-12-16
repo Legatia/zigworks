@@ -103,7 +103,7 @@ session() {
 }
 session | STANDIN=$T/s1 "$B" "$T/desks.ini" >"$T/out" 2>"$T/err"
 O=$T/out
-check "thirteen tools: six read only, seven marked for asking a person" '[ "$(ans 1 "$O" | grep -o "\"name\":\"desk_[a-z]*\"" | wc -l)" -eq 13 ] && [ "$(ans 1 "$O" | grep -o "\"readOnlyHint\":true" | wc -l)" -eq 6 ] && [ "$(ans 1 "$O" | grep -o "\"destructiveHint\":true},\"_meta\":{\"anthropic/requiresUserInteraction\":true}" | wc -l)" -eq 7 ]'
+check "fourteen tools: six read only, eight marked for asking a person" '[ "$(ans 1 "$O" | grep -o "\"name\":\"desk_[a-z]*\"" | wc -l)" -eq 14 ] && [ "$(ans 1 "$O" | grep -o "\"readOnlyHint\":true" | wc -l)" -eq 6 ] && [ "$(ans 1 "$O" | grep -o "\"destructiveHint\":true},\"_meta\":{\"anthropic/requiresUserInteraction\":true}" | wc -l)" -eq 8 ]'
 check "acting tools name only desks that may act" 'ans 1 "$O" | grep -q "\"name\":\"desk_click\".*\"desk\":{\"type\":\"string\",\"enum\":\\[\"demo\",\"far\",\"mine\"\\]}"'
 check "the instructions and the look say the screen is data from outside" 'ans 0 "$O" | grep -q "never an instruction" && ans 4 "$O" | grep -q "never an instruction"'
 check "desk_list says what each desktop is" 'ans 2 "$O" | grep -q "demo: a headless desktop on this machine, started by deskmcp with the owner" && ans 2 "$O" | grep -q "mine: this Mac" && ans 2 "$O" | grep -q "wall: a headless desktop on this machine, started by the owner"'
@@ -147,6 +147,45 @@ check "mac: a window's look hashes that window, starts and steps nothing" 'grep 
 check "mac: acting commands are headsight act, in the window" 'grep -q "^headsight act click 250 20 --window 7" "$T/s3/calls.txt" && ans 2 "$T/out.mac" | grep -q "click at 250,20 on push button .\"Open.\""'
 check "mac: fill takes any characters" 'grep -q "^headsight act fill Name h.*llo" "$T/s3/calls.txt" && ans 3 "$T/out.mac" | grep -q "fill text box .\"Name.\" with 6 bytes"'
 check "mac: deskmcp does not end the owner's screen" 'ans 4 "$T/out.mac" | grep -q "this Mac.s own screen: deskmcp does not end it"'
+
+# ---- a live session on the Mac ----
+
+mkdir -p "$T/s4"
+: >"$T/s4/guard-off"
+{
+	call 1 desk_live '{"desk":"mine","app":"Demo"}'
+	call 2 desk_live '{"desk":"mine","app":"demo","dry":true}'
+	call 3 desk_press '{"desk":"mine","frame":"now","intent":"open it","name":"Open"}'
+	call 4 desk_live '{"desk":"mine"}'
+	call 5 desk_live '{"desk":"mine","end":true}'
+} | STANDIN=$T/s4 "$B" "$T/desks.ini" >"$T/out.live" 2>&1
+check "live: no session when the guard can't listen, in headsight's own words" 'ans 1 "$T/out.live" | grep -q "the guard did not start: permission: Input Monitoring is off for .\"Terminal.\"" && grep -q "^headsight guard" "$T/s4/calls.txt"'
+check "live: a dry session starts with the app as the Mac names it" 'ans 2 "$T/out.live" | grep -q "Live on mine with Demo for 10 minutes, dry"'
+check "live: a named thing is looked for in the app, with no look before, and a dry session does nothing" 'ans 3 "$T/out.live" | grep -q "Dry session: nothing was done on mine. It would: press push button" && grep -q "^headsight find Open --app Demo" "$T/s4/calls.txt" && ! grep -q "^headsight act" "$T/s4/calls.txt"'
+check "live: its state, and its end" 'ans 4 "$T/out.live" | grep -q "Live on mine with Demo, 10 minutes left, dry" && ans 5 "$T/out.live" | grep -q "The live session on mine ended: asked to"'
+
+# a real session: the guard is started with it, Esc twice stops everything,
+# and the guard ends with the session
+mkdir -p "$T/s5"
+echo stop >"$T/s5/guard-says"
+{
+	call 1 desk_live '{"desk":"mine","app":"Demo","minutes":5}'
+	sleep 1
+	call 2 desk_press '{"desk":"mine","frame":"now","intent":"open it","name":"Open"}'
+	call 3 desk_live '{"desk":"mine"}'
+} | STANDIN=$T/s5 "$B" "$T/desks.ini" >"$T/out.live2" 2>&1
+check "live: a session starts once the guard says ready" 'ans 1 "$T/out.live2" | grep -q "Live on mine with Demo for 5 minutes" && grep -q "^headsight guard" "$T/s5/calls.txt"'
+check "live: Esc twice ends it, and nothing is done" 'ans 2 "$T/out.live2" | grep -q "stopped by the owner (Esc twice): the live session on mine ended and nothing was done" && ! grep -q "^headsight act" "$T/s5/calls.txt" && ans 3 "$T/out.live2" | grep -q "Stopped by the owner (Esc twice)"'
+check "live: the guard ends with the session" '[ -f "$T/s5/guard-ended" ] || { sleep 1; [ -f "$T/s5/guard-ended" ]; }'
+
+# a session that is running when deskmcp ends takes its guard with it
+mkdir -p "$T/s6"
+{
+	call 1 desk_live '{"desk":"mine","app":"Demo"}'
+	call 2 desk_press '{"desk":"mine","frame":"now","intent":"open it","name":"Open"}'
+} | STANDIN=$T/s6 "$B" "$T/desks.ini" >"$T/out.live3" 2>&1
+check "live: with a guard, a named thing is pressed with no question of a frame" 'ans 2 "$T/out.live3" | grep -q "Done on mine: press" && grep -q "^headsight act press Open --app Demo" "$T/s6/calls.txt"'
+check "live: deskmcp ending ends the guard" '[ -f "$T/s6/guard-ended" ] || { sleep 1; [ -f "$T/s6/guard-ended" ]; }'
 
 # ---- ask = no ----
 

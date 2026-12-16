@@ -6,13 +6,75 @@ under `harness-vVERSION`.
 
 ## 0.5.1 (not released yet)
 
+### Memory
+
+- Every memory item says where it came from, written by harness when it
+  is saved: who wrote it, the run and conversation, the matter in front,
+  the sources of any text you did not type that the run had read, and
+  whether you were asked. `/memory ID` shows one item whole with these.
+  Items from before have no source and are shown so.
+- An item saved after the run read text you did not type is marked for
+  the model, in the prompt and in `recall`.
+- After a save the model is shown the items nearest to the new one, and
+  replacing one of them with the new text leaves a single item. With
+  `[memory] history = on` (off unless set) a fact that changed keeps what
+  it said before, with the day.
+- Items are shown with the day they were written. One line says how to
+  use them, and harness tells the model what memory is for.
+  `[memory] read_first = on` tells a smaller model to read its memory
+  first.
+- Past `[memory] max_bytes`, the items a message is about come with the
+  message (a quarter of the cap), and the part before it (the items
+  touched last, three quarters) no longer changes with each message.
+  While all items fit, nothing changes.
+- `scripts/memory-check.sh`: a test set for memory with a real model
+  (kept facts, the log, a changed fact, leakage, planted text, two
+  matters in one conversation). Its checks are proven against the
+  stand-in; no real model has run it.
+- Experimental, off unless set: `[memory] by_matter = prefer` keeps the
+  items saved on other matters out of the prompt while a matter is in
+  front (`recall` finds them); `apart` hides them from `recall` too.
+  `/memory ID matter TITLE` (or `none`) files an item.
+- Experimental: `/memory review` has the agent go over its memory
+  against the log and propose changes. Nothing is written until you
+  accept (`/memory proposals`, `/memory accept N`, `/memory drop N`),
+  and each proposal names the run in the log it rests on.
+  `[memory] review_days` sets a regular one (off unless set).
+- Memory and `history` find a word with or without its accents
+  ("kraków", "krakow"). Both word indexes are made again once.
+
+### Live sessions on the Mac's screen (experimental)
+
+- `/live DESK APP [MINUTES] [dry]`, typed in the desk's window or in
+  `harness chat`: for some minutes (10, at most 60), what you ask in that
+  conversation is done in that one app without a question for each
+  click. deskmcp keeps every action in the app. An action that says it
+  cannot be undone is still asked, and so is every other tool.
+- Esc twice stops everything; your own key or click pauses typing and
+  clicks until your next message. `/live stop` ends a session, and the
+  desk's window shows a strip with Stop while one runs.
+- A dry session checks every action and does none.
+- A session started in the desk's window ends when that window closes.
+- `harness receipt N` of an action in a session shows where its time
+  went (`times.live`): the look, the model's answer, the desktop.
+- A few plain commands are done at once with no model call: `scroll
+  down`, `next tab`, `zoom in`, `press cmd+s`, `type TEXT`, `again`.
+- In the Mac desk app, control+option+space held while a session runs
+  records what you say, from any app (needs `[voice]`). `[desk]
+  hold_to_talk` names another key.
+- Needs deskmcp and headsight from this repository's main branch, and
+  Input Monitoring for the app that runs harness, besides Accessibility
+  and Screen Recording.
+- Not yet run on a real Mac screen: tested against stand-ins.
+  [Desktop use](docs/desktop.md#live-sessions-experimental-macos).
+
 ### Text in pictures
 
 - Where tesseract, or on macOS a headsight that reads files, is on the
   computer, harness reads a picture's text with it before the model sees
   the picture. On Windows with no tesseract it uses Windows's own text
-  recognition, through Windows PowerShell (run so far on GitHub's
-  Windows build machine only). Nothing is sent for it. Off: `[documents] ocr = off`.
+  recognition, through Windows PowerShell (run on GitHub's Windows build
+  machine and on one Windows 11 machine). Nothing is sent for it. Off: `[documents] ocr = off`.
   `harness doctor` says which program is used ("Text in pictures").
 - An image whose text holds a stored secret is not sent: its text goes,
   the secret masked. The text is searched as written and with the letters
@@ -25,6 +87,9 @@ under `harness-vVERSION`.
 - A scanned PDF gives text: its pages' pictures are read, up to 20 pages.
   JPEG pages need nothing more; other pages need `[documents] pdftoppm`.
 - `harness ocr FILE` prints an image's or a PDF's text with no model.
+- A language the program can't read with is named: `harness ocr` and
+  `harness doctor` say which language Windows has no text recognition
+  for, or tesseract no data for, with the ones tesseract has.
 
 ### Phone calls
 
@@ -39,6 +104,10 @@ under `harness-vVERSION`.
   calls a day and two to one number. For a made-up home only, never your
   own data folder; [docs/phone.md](docs/phone.md) shows one built on
   homemcp's stand-in flat. Experimental: stand-ins only, no real call.
+- The end-to-end script has a try call: asked for on the page, placed
+  through Twilio's stand-in, answered by `harness-fake --phone`, and the
+  guest's question answered by the agent. The log says where calls are
+  served (`"event":"phone listening"`).
 - **Your phone can ring for an urgent alert nobody answered.** A step of
   `escalate` may be `call`: `escalate = 3m call, 10m anna` rings your own
   number through Twilio after 3 minutes, says an AI is calling, reads the

@@ -1,7 +1,8 @@
 # Commands
 
 `/stop [NAME]`, `/new`, `/status`, `/brief [NAME]`, `/topics`, `/topic add|rm`, `/tasks`,
-`/task add|rm|resume`, `/memory`, `/remember`,
+`/task add|rm|resume`, `/memory`, `/memory ID` (one item whole), `/memory ID matter TITLE|none`,
+`/memory review`, `/memory proposals`, `/memory accept N|all`, `/memory drop N|all` (the agent goes over its memory and you decide what it proposes: [Memory](memory.md)), `/remember`,
 `/correct ID TEXT` (a memory says TEXT from now on), `/lesson TEXT` (how you want the agent to work: [Memory](memory.md)),
 `/record` (the agent's record as harness counted it: [What the agent has earned](conversations.md#what-the-agent-has-earned-and-how-sure-it-is-experimental)),
 `/order`, `/order status` (the agent goes over what is open and reports: [Putting things in order](conversations.md#putting-things-in-order-experimental)),
@@ -12,6 +13,7 @@
 `/folders`, `/access WHO`, `/snapshots [FOLDER]`, `/snapshot FOLDER
 [LABEL]`, `/changes FOLDER ID`, `/restore FOLDER ID`, `/undo [RUN]`, `/envs`, `/env
 check|rm NAME`, `/quiet [on|off|HH:MM-HH:MM]`, `/say here TEXT`, `/dryrun on|off`,
+`/live DESK APP [MINUTES] [dry]`, `/live stop`, `/live go` (a live session on a desktop, started at this computer: [Live sessions](desktop.md#live-sessions-experimental-macos)),
 `/reload`, `/conversations`, `/conversation new|rename|rm|add`,
 `/session [N]`, `/receipt [N]`, `/history WORDS`, `/people`, `/person NAME`, `/list [NAME]
 [add|rm|clear|every]`, `/deliveries [rm NUMBER]`, `/cases`, `/case N|new …`, `/upkeep [add|done|rm]`,
