@@ -7,6 +7,7 @@ const loudness = @import("loudness.zig");
 const resample = @import("resample.zig");
 const vad = @import("vad.zig");
 const pitch = @import("pitch.zig");
+const voiceprint = @import("voiceprint.zig");
 const edit = @import("edit.zig");
 const store = @import("store.zig");
 const platform = @import("platform.zig");
@@ -31,6 +32,8 @@ const usage_text =
     \\  sounds     what is heard when: speech, music, laughter, applause... (macOS)
     \\  speech     where the speech is: start and end of each stretch
     \\  voice      pitch, pauses and pace of the speaker
+    \\  voiceprint the voice as numbers: pitch and the shape of its spectrum
+    \\  match      whether two recordings sound like one speaker
     \\  transcribe what is said, with times, recognised on this Mac (macOS)
     \\  cut        shorten long pauses (dead air) and write a new file
     \\  trim       keep a span, or cut the silence at both ends
@@ -157,6 +160,34 @@ const command_help = [_]Help{
     \\seconds spoken, the number of pauses and the longest, and the pace in
     \\syllables per second (an estimate from the loudness peaks; conversational
     \\English is about 4 to 5). Exit 1 when there is no speech.
+    \\
+    },
+    .{ "voiceprint",
+    \\usage: headsound voiceprint FILE [--phone] [--json]
+    \\
+    \\The voice as numbers: seconds of voiced sound, the median pitch, and the
+    \\mean (c1 to c12) and spread (s1 to s12) of 12 cepstral coefficients, which
+    \\follow the shape of the spectrum and so of the mouth and throat. Only
+    \\voiced frames count, and the level of the recording doesn't matter.
+    \\--phone takes the numbers from 300 to 3400 Hz, what a telephone carries;
+    \\a file under 16 kHz is always taken that way. Exit 1 with less than 3
+    \\seconds of voiced sound. Nothing is stored and nothing is sent anywhere.
+    \\
+    },
+    .{ "match",
+    \\usage: headsound match A B [--phone] [--json]
+    \\
+    \\How far the voices of two recordings are apart: the distance between
+    \\their voiceprints (0: the same numbers), their median pitches apart in
+    \\semitones, and a verdict: alike, unsure or apart. Exit 0 when alike,
+    \\else 1. Each needs 3 seconds of voiced sound.
+    \\
+    \\It measures likeness and proves nothing about who speaks: another
+    \\microphone, room or a cold moves the numbers, and a cloned or imitated
+    \\voice can come out alike. Compare recordings made the same way, and use
+    \\--phone when one of them came over a telephone.
+    \\
+    \\example: headsound match enrolled.wav caller.wav --phone
     \\
     },
     .{ "cut",
@@ -493,6 +524,7 @@ const App = struct {
                 return .ok;
             },
             .listen => return a.listen(),
+            .match => return a.matchCmd(),
             .sounds => if (a.req.list) return a.listNames(),
             else => {},
         }
@@ -547,6 +579,7 @@ const App = struct {
             .dehum => a.dehum(&l),
             .speech => a.speech(&l),
             .voice => a.voice(&l),
+            .voiceprint => a.voiceprintCmd(&l),
             .transcribe => a.transcribeCmd(&l),
             .cut => a.cut(&l),
             .trim => a.trim(&l),
@@ -565,7 +598,7 @@ const App = struct {
             try a.out.writeAll(h[1]);
             return .ok;
         };
-        try a.err.print("headsound: no help for '{s}' (commands: info scan sounds speech voice transcribe cut trim normalize convert declick dehum listen)\n", .{topic});
+        try a.err.print("headsound: no help for '{s}' (commands: info scan sounds speech voice voiceprint match transcribe cut trim normalize convert declick dehum listen)\n", .{topic});
         return .usage;
     }
 
@@ -655,6 +688,84 @@ const App = struct {
         if (vad.syllableRate(an)) |r| try ln.num("syllables_per_s", r, 1, "");
         try ln.end();
         return .ok;
+    }
+
+    const Voice = struct { print: ?voiceprint.Print, voiced_s: f64 };
+
+    /// The print of a recording's voice (mixed to mono at 16 kHz first).
+    fn printOf(a: *App, au: Audio, band: voiceprint.Band) !Voice {
+        const m = try audio.mono(a.alloc, au);
+        defer a.alloc.free(m);
+        const x = try resample.resample(a.alloc, m, au.rate, vad.rate);
+        defer a.alloc.free(x);
+        var an = try vad.analyze(a.alloc, x, .{});
+        defer an.deinit(a.alloc);
+        var voiced: usize = 0;
+        for (an.hz) |h| voiced += @intFromBool(h > 0);
+        return .{ .print = try voiceprint.print(a.alloc, x, an.hz, band), .voiced_s = @as(f64, @floatFromInt(voiced)) / 100 };
+    }
+
+    /// A recording under 16 kHz has nothing above a telephone's band.
+    fn bandOf(a: *App, au: Audio) voiceprint.Band {
+        return if (a.req.phone or au.rate < vad.rate) .phone else .wide;
+    }
+
+    fn voiceprintCmd(a: *App, l: *Loaded) !Exit {
+        const b = a.bandOf(l.audio);
+        const v = try a.printOf(l.audio, b);
+        const ln = try a.line("voiceprint");
+        try ln.num("voiced", v.voiced_s, 2, "s");
+        const p = v.print orelse {
+            try ln.flag("too_short");
+            try ln.end();
+            return .nothing;
+        };
+        try ln.num("pitch", p.pitch, 0, "Hz");
+        try ln.str("band", @tagName(b));
+        var name: [4]u8 = undefined;
+        for (p.mean, 1..) |c, k| try ln.num(std.fmt.bufPrint(&name, "c{d}", .{k}) catch unreachable, c, 2, "");
+        for (p.dev, 1..) |c, k| try ln.num(std.fmt.bufPrint(&name, "s{d}", .{k}) catch unreachable, c, 2, "");
+        try ln.end();
+        return .ok;
+    }
+
+    fn matchCmd(a: *App) !Exit {
+        const first = a.req.file.?;
+        const second = a.req.second_file;
+        var la = load(a.io, a.alloc, first) catch |e| return a.failure(e, first);
+        defer la.deinit(a.alloc);
+        var lb = load(a.io, a.alloc, second) catch |e| return a.failure(e, second);
+        defer lb.deinit(a.alloc);
+        for ([_]*Loaded{ &la, &lb }, [_][]const u8{ first, second }) |l, path| if (l.audio.frames() == 0) {
+            try a.err.print("headsound: {s}: the file has no audio\n", .{path});
+            return .failed;
+        };
+        // one band for both, the narrower
+        const b: voiceprint.Band = if (a.bandOf(la.audio) == .phone or a.bandOf(lb.audio) == .phone) .phone else .wide;
+        const va = try a.printOf(la.audio, b);
+        const vb = try a.printOf(lb.audio, b);
+        const ln = try a.line("match");
+        const pa = va.print orelse {
+            try ln.flag("too_short");
+            try ln.str("file", first);
+            try ln.num("voiced", va.voiced_s, 2, "s");
+            try ln.end();
+            return .nothing;
+        };
+        const pb = vb.print orelse {
+            try ln.flag("too_short");
+            try ln.str("file", second);
+            try ln.num("voiced", vb.voiced_s, 2, "s");
+            try ln.end();
+            return .nothing;
+        };
+        const v = voiceprint.verdict(pa, pb);
+        try ln.str("verdict", @tagName(v));
+        try ln.num("distance", voiceprint.distance(pa, pb), 2, "");
+        try ln.num("pitch_apart", voiceprint.semitones(pa, pb), 1, "st");
+        try ln.str("band", @tagName(b));
+        try ln.end();
+        return if (v == .alike) .ok else .nothing;
     }
 
     /// null when speech recognition may run; else the exit, explained.
@@ -1362,6 +1473,7 @@ test {
     _ = resample;
     _ = vad;
     _ = pitch;
+    _ = voiceprint;
     _ = edit;
     _ = store;
 }

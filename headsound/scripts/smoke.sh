@@ -59,8 +59,9 @@ def write(name, parts, rate=22050):
         for _ in range(int(secs * rate)):
             ts = t / rate
             v = 0 if kind == "zero" else (random.random() - 0.5) * 0.002
-            if kind == "voice":
-                acc = sum(math.sin(2 * math.pi * 140 * h * ts) / h for h in range(1, 8))
+            if kind in ("voice", "high"):
+                f0 = 140 if kind == "voice" else 230
+                acc = sum(math.sin(2 * math.pi * f0 * h * ts) / h for h in range(1, 8))
                 # 20 ms fades, as a voice starts and stops
                 into = (t - start) / rate
                 edge = min(1.0, into / 0.02, (secs - into) / 0.02)
@@ -96,10 +97,15 @@ save("hum.wav", h, rate)
 write("noise.wav", [(1, "q"), (1, "noise"), (1, "q")])
 write("quiet.wav", [(3, "q")], rate=16000)
 write("silent.wav", [(3, "zero")], rate=16000)
+# long enough for a voiceprint: 4 s of the voice, of a higher one, and the
+# first again as a telephone would give it
+write("long.wav", [(0.5, "q"), (4, "voice"), (0.5, "q")])
+write("high.wav", [(0.5, "q"), (4, "high"), (0.5, "q")])
+write("long8k.wav", [(0.5, "q"), (4, "voice"), (0.5, "q")], rate=8000)
 EOF
 
 expect 0 "speech" -- help
-for c in info scan sounds speech voice transcribe cut trim normalize convert declick dehum listen; do
+for c in info scan sounds speech voice voiceprint match transcribe cut trim normalize convert declick dehum listen; do
     expect 0 "usage: headsound $c" -- help "$c"
 done
 expect 0 "headsound 0.1.0" -- version
@@ -119,6 +125,17 @@ expect 0 "total stretches=2" -- speech talk.wav
 expect 0 "speech start=0.94s end=2.57s" -- speech talk.wav
 expect 1 "total stretches=0" -- speech noise.wav
 expect 0 "voice pitch=140Hz" -- voice talk.wav
+expect 0 "pitch=140Hz band=wide c1=" -- voiceprint long.wav
+expect 0 "band=phone" -- voiceprint long8k.wav
+expect 0 '"event":"voiceprint","voiced":' -- voiceprint long.wav --json
+expect 1 "too_short" -- voiceprint talk.wav
+expect 0 "match verdict=alike distance=0.00 pitch_apart=0.0st band=wide" -- match long.wav long.wav
+expect 0 "band=phone" -- match long.wav long.wav --phone
+expect 1 "match verdict=apart" -- match long.wav high.wav
+expect 1 "match too_short file=talk.wav" -- match long.wav talk.wav
+expect 2 "which two files?" -- match long.wav
+expect 2 "which two files?" -- match long.wav high.wav talk.wav
+expect 4 "missing.wav: no such file" -- match long.wav missing.wav
 expect 0 "files count=2 ok=1 nothing_found=1 failed=0" -- speech talk.wav noise.wav
 expect 4 "missing.wav: no such file" -- info talk.wav missing.wav
 expect 2 "one file at a time" -- scan talk.wav noise.wav --labels l.txt
