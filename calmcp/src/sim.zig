@@ -34,6 +34,11 @@ pub const Options = struct {
     day: i64,
     /// A refresh token the token endpoint takes (bearer sign-in); "": none.
     refresh: []const u8 = "",
+    /// Tests: false leaves every ETag out, as a server without them would.
+    etags: bool = true,
+    /// Tests: another server's origin ("http://127.0.0.1:PORT") that the
+    /// calendar home and the events' addresses are said to be at.
+    foreign: []const u8 = "",
 };
 
 const Obj = struct { name: []u8, etag: []u8, data: []u8 };
@@ -56,6 +61,8 @@ pub const Sim = struct {
     next_etag: u64 = 1,
     tokens: std.ArrayList([]u8) = .empty,
     replies: std.ArrayList(u8) = .empty,
+    /// Requests that came with an Authorization header (tests).
+    authed: u32 = 0,
     listener: sock.Listener = undefined,
 };
 
@@ -283,12 +290,13 @@ fn handle(s: *Sim, a: Allocator, req: Req) !Res {
         s.next_etag += 1;
         return .{ .status = 204 };
     }
+    if (req.auth.len > 0) s.authed += 1;
     if (!authorized(s, a, req.auth)) return .{ .status = 401, .www = true, .body = "Unauthorized" };
     const home = try std.fmt.allocPrint(a, "/dav/calendars/{s}/", .{s.opts.user});
     const principal = try std.fmt.allocPrint(a, "/dav/principals/{s}/", .{s.opts.user});
     if (eql(u8, req.method, "PROPFIND")) {
         if (eql(u8, req.path, "/dav/") or eql(u8, req.path, "/")) return multistatus(a, &.{try response(a, req.path, try std.fmt.allocPrint(a, "<d:current-user-principal><d:href>{s}</d:href></d:current-user-principal><d:resourcetype><d:collection/></d:resourcetype>", .{principal}))});
-        if (eql(u8, req.path, principal)) return multistatus(a, &.{try response(a, principal, try std.fmt.allocPrint(a, "<c:calendar-home-set><d:href>{s}</d:href></c:calendar-home-set><c:calendar-user-address-set><d:href>mailto:{s}</d:href><d:href>{s}</d:href></c:calendar-user-address-set><c:schedule-default-calendar-URL><d:href>{s}personal/</d:href></c:schedule-default-calendar-URL><d:displayname>Owner</d:displayname>", .{ home, owner_email, principal, home }))});
+        if (eql(u8, req.path, principal)) return multistatus(a, &.{try response(a, principal, try std.fmt.allocPrint(a, "<c:calendar-home-set><d:href>{s}{s}</d:href></c:calendar-home-set><c:calendar-user-address-set><d:href>mailto:{s}</d:href><d:href>{s}</d:href></c:calendar-user-address-set><c:schedule-default-calendar-URL><d:href>{s}personal/</d:href></c:schedule-default-calendar-URL><d:displayname>Owner</d:displayname>", .{ s.opts.foreign, home, owner_email, principal, home }))});
         if (eql(u8, req.path, home)) {
             var list: std.ArrayList([]const u8) = .empty;
             try list.append(a, try response(a, home, "<d:resourcetype><d:collection/></d:resourcetype>"));
@@ -307,7 +315,7 @@ fn handle(s: *Sim, a: Allocator, req: Req) !Res {
         const cal = for (&s.cals) |*c| {
             if (eql(u8, req.path, try std.fmt.allocPrint(a, "{s}{s}/", .{ home, c.key }))) break c;
         } else return .{ .status = 404 };
-        return report(a, req, cal);
+        return report(s, a, req, cal);
     }
     // an object: GET, PUT, DELETE
     const slash = std.mem.lastIndexOfScalar(u8, req.path, '/') orelse return .{ .status = 404 };
@@ -321,7 +329,7 @@ fn handle(s: *Sim, a: Allocator, req: Req) !Res {
     } else null;
     if (eql(u8, req.method, "GET")) {
         const i = at orelse return .{ .status = 404 };
-        return .{ .status = 200, .ctype = "text/calendar; charset=utf-8", .body = cal.objs.items[i].data, .etag = cal.objs.items[i].etag };
+        return .{ .status = 200, .ctype = "text/calendar; charset=utf-8", .body = cal.objs.items[i].data, .etag = if (s.opts.etags) cal.objs.items[i].etag else "" };
     }
     if (eql(u8, req.method, "PUT")) {
         if (!cal.writable) return .{ .status = 403, .body = "This calendar is read only." };
@@ -413,7 +421,7 @@ fn multistatus(a: Allocator, responses: []const []const u8) !Res {
 
 /// calendar-query: a UID's object, or the objects a time range may hold
 /// (more than it does: the client reads each one's times itself).
-fn report(a: Allocator, req: Req, cal: *Cal) !Res {
+fn report(s: *Sim, a: Allocator, req: Req, cal: *Cal) !Res {
     const root = xml.parse(a, req.body) catch return .{ .status = 400 };
     var list: std.ArrayList([]const u8) = .empty;
     const uid: ?[]const u8 = if (root.find("text-match")) |m| m.value() else null;
@@ -436,7 +444,8 @@ fn report(a: Allocator, req: Req, cal: *Cal) !Res {
             if (from) |f| if (d < f - 2) continue;
             if (to) |t| if (d > t + 2) continue;
         }
-        try list.append(a, try std.fmt.allocPrint(a, "<d:response><d:href>{s}{s}</d:href><d:propstat><d:prop><d:getetag>{s}</d:getetag><c:calendar-data>{s}</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>", .{ req.path, o.name, try xml.escape(a, o.etag), try xml.escape(a, o.data) }));
+        const etag = if (s.opts.etags) try std.fmt.allocPrint(a, "<d:getetag>{s}</d:getetag>", .{try xml.escape(a, o.etag)}) else "";
+        try list.append(a, try std.fmt.allocPrint(a, "<d:response><d:href>{s}{s}{s}</d:href><d:propstat><d:prop>{s}<c:calendar-data>{s}</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>", .{ s.opts.foreign, req.path, o.name, etag, try xml.escape(a, o.data) }));
     }
     return multistatus(a, list.items);
 }
