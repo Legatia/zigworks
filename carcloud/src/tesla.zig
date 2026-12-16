@@ -315,10 +315,21 @@ pub fn readToken(a: Allocator, io: Io, path: []const u8) ![]const u8 {
     return tok;
 }
 
-const private_file: Io.File.Permissions = if (@import("builtin").os.tag == .windows) .default_file else .fromMode(0o600);
+const on_windows = @import("builtin").os.tag == .windows;
 
-/// Writes the refresh token to `path`, readable by the owner only, whole
-/// or not at all (a new file beside it, then renamed over it).
+/// Mode 0600 where files have modes. On Windows the file gets what its
+/// folder gives new files: carcloud sets no access list of its own.
+const private_file: Io.File.Permissions = if (on_windows) .default_file else .fromMode(0o600);
+
+/// Who can read the token file, as carcloud login says it.
+pub const token_file_who = if (on_windows)
+    "on Windows it has its folder's permissions, not ones of its own: keep it in a folder only you can read"
+else
+    "readable by you only";
+
+/// Writes the refresh token to `path`, whole or not at all (a new file
+/// beside it, then renamed over it); readable by the owner only where
+/// files have modes (see `private_file`).
 pub fn writeToken(io: Io, path: []const u8, refresh: []const u8) !void {
     var buf: [8192]u8 = undefined;
     var fba = std.heap.FixedBufferAllocator.init(&buf);
@@ -613,9 +624,13 @@ test "the_token_file_is_owner_only_and_replaced_whole" {
     try t.expectEqualStrings("rt-1", try readToken(a, t.io, path));
     try writeToken(t.io, path, "rt-2\"x");
     try t.expectEqualStrings("rt-2\"x", try readToken(a, t.io, path));
-    if (@import("builtin").os.tag != .windows) {
+    if (!on_windows) {
         const st = try Io.Dir.cwd().statFile(t.io, path, .{});
         try t.expectEqual(@as(u32, 0o600), @as(u32, @intCast(st.permissions.toMode() & 0o777)));
+        try t.expectEqualStrings("readable by you only", token_file_who);
+    } else {
+        // no mode to set there, and carcloud login must not say there is
+        try t.expect(std.mem.indexOf(u8, token_file_who, "readable by you only") == null);
     }
     // nothing left beside it
     var it = tmp.dir.iterate();

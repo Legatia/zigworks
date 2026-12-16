@@ -1,4 +1,5 @@
-//! The MCP server: car_status reads, car_command sends one of the commands
+//! The MCP server: car_status reads (and, asked to, wakes a Tesla first: on
+//! a Tesla it is not declared read-only), car_command sends one of the commands
 //! the car file allows (within its limits: how many a day, how often, which
 //! charge limits), and car_unlock exists only when the file allows
 //! unlocking, as a tool of its own that asks for a person every time. With
@@ -171,6 +172,11 @@ pub const Server = struct {
         const pct: ?f64 = if (percent) |p| @floatFromInt(p) else null;
         // the owner's limits on how many and how often
         if (try s.admit(a)) |no| return s.finish(a, id, cmd_s, pct, "refused", no, true);
+        // on record before it is sent: without the line, nothing is sent
+        if (try s.logFirst(a, cmd_s, pct, "")) |no| {
+            _ = s.sent.pop();
+            return s.text(a, id, no, true);
+        }
         const sc = switch (s.car) {
             .smartcar => |x| x,
             .tesla => |tc| return s.teslaCommand(a, id, tc, cmd, percent),
@@ -178,7 +184,7 @@ pub const Server = struct {
         const out = sc.command(a, cmd, percent) catch |e| return s.finish(a, id, cmd_s, pct, "failed", try s.why(a, e), true);
         const what = if (cmd == .charge_limit) try std.fmt.allocPrint(a, "charge limit {d}%", .{percent.?}) else cmd_s;
         if (eql(out.status, "SUCCESS")) return s.finish(a, id, cmd_s, pct, "done", try std.fmt.allocPrint(a, "done: {s}, confirmed by the car", .{what}), false);
-        if (eql(out.status, "PENDING")) return s.finish(a, id, cmd_s, pct, "pending", try std.fmt.allocPrint(a, "{s} was sent and has not finished after 90 s; check later with car_status", .{what}), false);
+        if (eql(out.status, "PENDING")) return s.finish(a, id, cmd_s, pct, "pending", try std.fmt.allocPrint(a, "{s} was sent and has not finished after {d} s; check later with car_status", .{ what, sc.wait_s }), false);
         if (eql(out.status, "EXPIRED")) return s.finish(a, id, cmd_s, pct, "unknown", try std.fmt.allocPrint(a, "{s}: Smartcar gave up waiting for the car; whether it happened is unknown (check car_status)", .{what}), true);
         return s.finish(a, id, cmd_s, pct, "failed", try std.fmt.allocPrint(a, "{s} failed{s}{s}", .{ what, if (out.detail.len > 0) ": " else "", out.detail }), true);
     }
@@ -205,8 +211,24 @@ pub const Server = struct {
 
     /// `finish`, the log line carrying `extra` (`,"key":value` JSON) too.
     fn finishWith(s: *Server, a: Allocator, id: []const u8, command: []const u8, percent: ?f64, extra: []const u8, result: []const u8, message: []const u8, is_error: bool) !void {
-        s.writeLog(a, command, percent, extra, result, message) catch {};
-        return s.text(a, id, message, is_error);
+        return s.text(a, id, try s.logged(a, command, percent, extra, result, message), is_error);
+    }
+
+    /// Writes the log line and gives `message` back, saying so in it when
+    /// the line could not be written.
+    fn logged(s: *Server, a: Allocator, command: []const u8, percent: ?f64, extra: []const u8, result: []const u8, message: []const u8) ![]const u8 {
+        s.writeLog(a, command, percent, extra, result, message) catch |e|
+            return std.fmt.allocPrint(a, "{s} (this is not in the log: it can't be written, {s})", .{ message, @errorName(e) });
+        return message;
+    }
+
+    /// Before a command or a wake is sent it goes on record ("sending").
+    /// Why it is not sent when that line can't be written; null without a
+    /// log, or once the line is there.
+    fn logFirst(s: *Server, a: Allocator, command: []const u8, percent: ?f64, extra: []const u8) !?[]const u8 {
+        s.writeLog(a, command, percent, extra, "sending", "about to be sent") catch |e|
+            return try std.fmt.allocPrint(a, "not sent: the log can't be written ({s}), and nothing is done off the record", .{@errorName(e)});
+        return null;
     }
 
     fn why(s: *Server, a: Allocator, e: anyerror) ![]const u8 {
@@ -247,27 +269,26 @@ pub const Server = struct {
         const want_wake = jv.boolean(jv.get(args, "wake")) orelse false;
         const state = tc.state(a) catch |e| return s.text(a, id, try s.why(a, e), true);
         var woke = false;
+        var wake_note: []const u8 = "";
         if (!eql(state, "online")) {
             if (!want_wake) return s.text(a, id, try s.asleepText(a, state), false);
             const now = sock.nowNs(s.io);
             prune(&s.wakes, now);
             if (s.wakes.items.len >= s.cfg.wakes_per_day) {
-                const no = try std.fmt.allocPrint(a, "not woken: {d} wakes in the last 24 hours is the limit (wakes_per_day)", .{s.cfg.wakes_per_day});
-                s.writeLog(a, "wake", null, "", "refused", no) catch {};
+                const no = try s.logged(a, "wake", null, "", "refused", try std.fmt.allocPrint(a, "not woken: {d} wakes in the last 24 hours is the limit (wakes_per_day)", .{s.cfg.wakes_per_day}));
                 return s.text(a, id, try std.fmt.allocPrint(a, "{s}\n{s}", .{ no, try s.asleepText(a, state) }), true);
             }
             try s.wakes.append(s.gpa, now);
-            const ok = tc.wake(a) catch |e| {
-                const why_s = try s.why(a, e);
-                s.writeLog(a, "wake", null, "", "failed", why_s) catch {};
-                return s.text(a, id, why_s, true);
-            };
-            if (!ok) {
-                const no = try std.fmt.allocPrint(a, "the car didn't wake within {d} s", .{tc.wake_wait_s});
-                s.writeLog(a, "wake", null, "", "failed", no) catch {};
+            // a wake acts on the car: on record before it is sent
+            if (try s.logFirst(a, "wake", null, "")) |no| {
+                _ = s.wakes.pop();
                 return s.text(a, id, no, true);
             }
-            s.writeLog(a, "wake", null, "", "done", "woken to be read") catch {};
+            const ok = tc.wake(a) catch |e| return s.text(a, id, try s.logged(a, "wake", null, "", "failed", try s.why(a, e)), true);
+            if (!ok) return s.text(a, id, try s.logged(a, "wake", null, "", "failed", try std.fmt.allocPrint(a, "the car didn't wake within {d} s", .{tc.wake_wait_s})), true);
+            s.writeLog(a, "wake", null, "", "done", "woken to be read") catch |e| {
+                wake_note = try std.fmt.allocPrint(a, " (the wake is not in the log: it can't be written, {s})", .{@errorName(e)});
+            };
             woke = true;
         }
         const d = tc.vehicleData(a) catch |e| switch (e) {
@@ -276,7 +297,7 @@ pub const Server = struct {
         };
         var o: std.ArrayList(u8) = .empty;
         try o.appendSlice(a, try tesla.statusLines(a, s.cfg, d, nowMs(s.io)));
-        if (woke) try o.print(a, "woken for this read ({d} of {d} wakes left in 24 hours)\n", .{ s.cfg.wakes_per_day -| @as(u32, @intCast(s.wakes.items.len)), s.cfg.wakes_per_day });
+        if (woke) try o.print(a, "woken for this read ({d} of {d} wakes left in 24 hours){s}\n", .{ s.cfg.wakes_per_day -| @as(u32, @intCast(s.wakes.items.len)), s.cfg.wakes_per_day, wake_note });
         try o.print(a, "commands the owner allowed: {s}", .{try allowList(a, s.cfg)});
         return s.text(a, id, o.items, false);
     }
@@ -342,6 +363,10 @@ pub const Server = struct {
             temp = @round(t * 2) / 2;
         }
         if (try s.admit(a)) |no| return s.finishWith(a, id, cmd, null, extra.items, "refused", no, true);
+        if (try s.logFirst(a, cmd, null, extra.items)) |no| {
+            _ = s.sent.pop();
+            return s.text(a, id, no, true);
+        }
         var steps: std.ArrayList(Step) = .empty;
         if (temp) |t| try steps.append(a, .{ .name = "set_temps", .body = try std.fmt.allocPrint(a, "{{\"driver_temp\":{d},\"passenger_temp\":{d}}}", .{ t, t }) });
         if (on) |o| try steps.append(a, .{ .name = if (o) "auto_conditioning_start" else "auto_conditioning_stop" });
@@ -362,6 +387,10 @@ pub const Server = struct {
         const level: u8 = @intFromFloat(lv);
         try extra.print(a, ",\"level\":{d}", .{level});
         if (try s.admit(a)) |no| return s.finishWith(a, id, cmd, null, extra.items, "refused", no, true);
+        if (try s.logFirst(a, cmd, null, extra.items)) |no| {
+            _ = s.sent.pop();
+            return s.text(a, id, no, true);
+        }
         const body = try std.fmt.allocPrint(a, "{{\"heater\":{d},\"level\":{d}}}", .{ seat.heater(), level });
         if (try s.teslaSend(a, tc, &.{.{ .name = "remote_seat_heater_request", .body = body }})) |no| return s.finishWith(a, id, cmd, null, extra.items, "failed", no, true);
         const d = tc.vehicleData(a) catch return s.finishWith(a, id, cmd, null, extra.items, "done", "The car accepted it; reading it back failed (check with car_status).", false);
@@ -409,24 +438,24 @@ fn toolsJson(gpa: Allocator, cfg: *const config.Config) ![]u8 {
     var o: std.ArrayList(u8) = .empty;
     const tesla_car = cfg.backend == .tesla;
     if (tesla_car) {
-        try o.print(a, "{{\"tools\":[{{\"name\":\"car_status\",\"description\":{f},\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"wake\":{{\"type\":\"boolean\"}}}}}},\"annotations\":{{\"readOnlyHint\":true}}}}", .{std.json.fmt(try std.fmt.allocPrint(a, "The car's battery, range, charging, charge limit, locks, odometer, inside and outside temperature, climate and (if allowed) location, read live from Tesla. A sleeping car answers only that it sleeps: wake true wakes it first (at most {d} times in 24 hours: each wake costs). Only reads.", .{cfg.wakes_per_day}), .{})});
+        try o.print(a, "{{\"tools\":[{{\"name\":\"car_status\",\"description\":{f},\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"wake\":{{\"type\":\"boolean\"}}}}}},\"annotations\":{{\"readOnlyHint\":false,\"destructiveHint\":false,\"openWorldHint\":true}}}}", .{std.json.fmt(try std.fmt.allocPrint(a, "The car's battery, range, charging, charge limit, locks, odometer, inside and outside temperature, climate and (if allowed) location, read live from Tesla. A sleeping car answers only that it sleeps: wake true wakes it first (at most {d} times in 24 hours). Without wake it only reads; a wake uses the car's battery and counts against Tesla's wake limit and billing, so this tool is not declared read-only.", .{cfg.wakes_per_day}), .{})});
     } else try o.appendSlice(a, "{\"tools\":[{\"name\":\"car_status\",\"description\":\"The car's battery, range, charging, charge limit, locks, odometer and (if allowed) location, with how old the data is: Smartcar collects it from the carmaker, often about once a day. Only reads.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}},\"annotations\":{\"readOnlyHint\":true}}");
     if (cmds.items.len > 0) {
         const desc = if (tesla_car)
             try std.fmt.allocPrint(a, "Send the car one command its owner allowed (waking it first if it sleeps), signed, and wait for the car's own answer. At most {d} commands in 24 hours, {d} s apart; charge_limit takes percent from {d} to {d}.", .{ cfg.per_day, cfg.min_between_s, cfg.limit_min, cfg.limit_max })
         else
             try std.fmt.allocPrint(a, "Send the car one command its owner allowed, and wait (up to 90 s) for the car to confirm it. At most {d} commands in 24 hours, {d} s apart; charge_limit takes percent from {d} to {d}.", .{ cfg.per_day, cfg.min_between_s, cfg.limit_min, cfg.limit_max });
-        try o.print(a, ",{{\"name\":\"car_command\",\"description\":{f},\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"command\":{{\"type\":\"string\",\"enum\":[{s}]}},\"percent\":{{\"type\":\"integer\"}}}},\"required\":[\"command\"]}}}}", .{ std.json.fmt(desc, .{}), cmds.items });
+        try o.print(a, ",{{\"name\":\"car_command\",\"description\":{f},\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"command\":{{\"type\":\"string\",\"enum\":[{s}]}},\"percent\":{{\"type\":\"integer\"}}}},\"required\":[\"command\"]}},\"annotations\":{{\"readOnlyHint\":false,\"destructiveHint\":false,\"openWorldHint\":true}}}}", .{ std.json.fmt(desc, .{}), cmds.items });
     }
     if (tesla_car and cfg.climate) {
         const lo = tesla.num(a, .{ .float = cfg.temp_min });
         const hi = tesla.num(a, .{ .float = cfg.temp_max });
         const desc = try std.fmt.allocPrint(a, "Turn the car's climate on or off, or set its temperature (°C, from {s} to {s}), or both; the car is woken first if it sleeps. One of the {d} commands in 24 hours, {d} s apart. Answers with what the car reads back.", .{ lo, hi, cfg.per_day, cfg.min_between_s });
-        try o.print(a, ",{{\"name\":\"car_climate\",\"description\":{f},\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"state\":{{\"type\":\"string\",\"enum\":[\"on\",\"off\"]}},\"temperature\":{{\"type\":\"number\",\"minimum\":{s},\"maximum\":{s}}}}}}}}}", .{ std.json.fmt(desc, .{}), lo, hi });
+        try o.print(a, ",{{\"name\":\"car_climate\",\"description\":{f},\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"state\":{{\"type\":\"string\",\"enum\":[\"on\",\"off\"]}},\"temperature\":{{\"type\":\"number\",\"minimum\":{s},\"maximum\":{s}}}}}}},\"annotations\":{{\"readOnlyHint\":false,\"destructiveHint\":false,\"openWorldHint\":true}}}}", .{ std.json.fmt(desc, .{}), lo, hi });
     }
     if (tesla_car and cfg.seat_heat) {
         const desc = try std.fmt.allocPrint(a, "Set one seat's heating, level 0 (off) to 3; front_left is the driver's in a left-hand-drive car. The car is woken first if it sleeps. One of the {d} commands in 24 hours, {d} s apart. Answers with what the car reads back.", .{ cfg.per_day, cfg.min_between_s });
-        try o.print(a, ",{{\"name\":\"car_seat_heat\",\"description\":{f},\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"seat\":{{\"type\":\"string\",\"enum\":[\"front_left\",\"front_right\",\"rear_left\",\"rear_center\",\"rear_right\"]}},\"level\":{{\"type\":\"integer\",\"minimum\":0,\"maximum\":3}}}},\"required\":[\"seat\",\"level\"]}}}}", .{std.json.fmt(desc, .{})});
+        try o.print(a, ",{{\"name\":\"car_seat_heat\",\"description\":{f},\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"seat\":{{\"type\":\"string\",\"enum\":[\"front_left\",\"front_right\",\"rear_left\",\"rear_center\",\"rear_right\"]}},\"level\":{{\"type\":\"integer\",\"minimum\":0,\"maximum\":3}}}},\"required\":[\"seat\",\"level\"]}},\"annotations\":{{\"readOnlyHint\":false,\"destructiveHint\":false,\"openWorldHint\":true}}}}", .{std.json.fmt(desc, .{})});
     }
     if (cfg.allows(.unlock)) {
         try o.appendSlice(a, ",{\"name\":\"car_unlock\",\"description\":\"Unlock the car. The owner should be asked every time, and told where the car is first.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}},\"annotations\":{\"destructiveHint\":true},\"_meta\":{\"anthropic/requiresUserInteraction\":true}}");
@@ -578,4 +607,156 @@ test "unknown_fields_are_named" {
     try std.testing.expect(unknownField(null, &.{"state"}) == null);
     try std.testing.expectEqualStrings("temp", unknownField(jv.parse(a, "{\"state\":\"on\",\"temp\":21}"), &.{ "state", "temperature" }).?);
     try std.testing.expectEqualStrings("(not an object)", unknownField(jv.parse(a, "[1]"), &.{"state"}).?);
+}
+
+test "every_tool_declares_what_it_does" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d: config.Diag = .{};
+    // what a client's gate goes by: readOnlyHint, and the mark that asks every time
+    const Decl = struct { name: []const u8, read_only: ?bool, destructive: ?bool, open_world: ?bool, asks: bool };
+    const Check = struct {
+        fn all(al: Allocator, j: []const u8, want: []const Decl) !void {
+            const tools = jv.arr(jv.get(jv.parse(al, try al.dupe(u8, j)), "tools")).?;
+            try std.testing.expectEqual(want.len, tools.len);
+            for (want, tools) |w, tool| {
+                const an = jv.get(tool, "annotations");
+                try std.testing.expectEqualStrings(w.name, jv.str(jv.get(tool, "name")).?);
+                try std.testing.expectEqual(w.read_only, jv.boolean(jv.get(an, "readOnlyHint")));
+                try std.testing.expectEqual(w.destructive, jv.boolean(jv.get(an, "destructiveHint")));
+                try std.testing.expectEqual(w.open_world, jv.boolean(jv.get(an, "openWorldHint")));
+                try std.testing.expectEqual(w.asks, jv.boolean(jv.at(tool, &.{ "_meta", "anthropic/requiresUserInteraction" })) orelse false);
+            }
+        }
+    };
+    const acts: Decl = .{ .name = "", .read_only = false, .destructive = false, .open_world = true, .asks = false };
+    // Smartcar: reading the car changes nothing, and is declared a read
+    const smart = try config.parse(a, "[car]\nvehicle_id = v\nuser_id = u\nclient_id = c\nallow = charge_start, lock, unlock\n", &d);
+    var command = acts;
+    command.name = "car_command";
+    try Check.all(a, try toolsJson(a, &smart), &.{
+        .{ .name = "car_status", .read_only = true, .destructive = null, .open_world = null, .asks = false },
+        command,
+        .{ .name = "car_unlock", .read_only = null, .destructive = true, .open_world = null, .asks = true },
+    });
+    // a Tesla: car_status can wake the car, so it is not a read there,
+    // with or without commands
+    const head = "[car]\nbackend = tesla\nvin = V\nclient_id = c\nregion = eu\ncommand_api = https://localhost:4443\n";
+    var status = acts;
+    status.name = "car_status";
+    var climate = acts;
+    climate.name = "car_climate";
+    var seat = acts;
+    seat.name = "car_seat_heat";
+    const tesla_all = try config.parse(a, head ++ "allow = charge_start, climate, seat_heat, unlock\n", &d);
+    const j = try toolsJson(a, &tesla_all);
+    try Check.all(a, j, &.{ status, command, climate, seat, .{ .name = "car_unlock", .read_only = null, .destructive = true, .open_world = null, .asks = true } });
+    try std.testing.expect(std.mem.indexOf(u8, j, "so this tool is not declared read-only") != null);
+    const tesla_none = try config.parse(a, head, &d);
+    try Check.all(a, try toolsJson(a, &tesla_none), &.{status});
+}
+
+test "commands_keep_their_distance_and_their_number_a_day" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d: config.Diag = .{};
+    const cfg = try config.parse(a, "[car]\nvehicle_id = v\nuser_id = u\nclient_id = c\nallow = lock\nmin_seconds_between = 60\ncommands_per_day = 3\n", &d);
+    // the limits are carcloud's own: nothing here reaches a car
+    var s = try Server.init(std.testing.allocator, std.testing.io, &cfg, .{ .smartcar = undefined });
+    defer s.deinit();
+    try std.testing.expect(try s.admit(a) == null);
+    // a second one at once: too soon
+    const soon = (try s.admit(a)).?;
+    try std.testing.expect(std.mem.startsWith(u8, soon, "not sent: wait "));
+    try std.testing.expect(std.mem.endsWith(u8, soon, " s more (at least 60 s between commands)"));
+    try std.testing.expectEqual(1, s.sent.items.len);
+    // one sent 61 s ago is far enough; one from 25 hours ago no longer counts
+    s.sent.items[0] -= 61 * std.time.ns_per_s;
+    try std.testing.expect(try s.admit(a) == null);
+    s.sent.items[0] -= 25 * std.time.ns_per_hour;
+    s.sent.items[1] -= 61 * std.time.ns_per_s;
+    try std.testing.expect(try s.admit(a) == null);
+    try std.testing.expectEqual(2, s.sent.items.len);
+    // the third in 24 hours is the last
+    s.sent.items[1] -= 61 * std.time.ns_per_s;
+    try std.testing.expect(try s.admit(a) == null);
+    s.sent.items[2] -= 61 * std.time.ns_per_s;
+    try std.testing.expectEqualStrings("not sent: 3 commands in the last 24 hours is the limit", (try s.admit(a)).?);
+}
+
+test "nothing_is_sent_when_the_log_cannot_be_written" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const log_path = try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(io, ".", a), "carcloud.jsonl" });
+    var d: config.Diag = .{};
+    // nothing listens there: a command that got as far as being sent would say so
+    const cfg = try config.parse(a, try std.fmt.allocPrint(a, "[car]\nvehicle_id = v\nuser_id = u\nclient_id = c\napi = http://127.0.0.1:1/v3\ntoken_url = http://127.0.0.1:1/oauth2/token\nallow = lock, charge_limit\nmin_seconds_between = 0\nlog = {s}\n", .{log_path}), &d);
+    var sc = try smartcar.Client.init(gpa, io, &cfg, "secret");
+    defer sc.deinit();
+    var s = try Server.init(gpa, io, &cfg, .{ .smartcar = &sc });
+    defer s.deinit();
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    s.captured = &out;
+    // with the log in order: a line before the command is sent, its outcome after
+    try s.handleLine("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"car_command\",\"arguments\":{\"command\":\"lock\"}}}");
+    const logged_text = try tmp.dir.readFileAlloc(io, "carcloud.jsonl", a, .unlimited);
+    const first = std.mem.indexOf(u8, logged_text, "\"command\":\"lock\",\"percent\":null,\"result\":\"sending\",\"message\":\"about to be sent\"").?;
+    try std.testing.expect(first < std.mem.indexOf(u8, logged_text, "\"result\":\"failed\"").?);
+    try std.testing.expectEqual(1, s.sent.items.len);
+    // from here on the log can't be written: the same file, open for reading only
+    s.log.?.close(io);
+    s.log = try tmp.dir.openFile(io, "carcloud.jsonl", .{});
+    out.clearRetainingCapacity();
+    try s.handleLine("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"car_command\",\"arguments\":{\"command\":\"lock\"}}}");
+    try std.testing.expect(std.mem.indexOf(u8, out.items, "not sent: the log can't be written (") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.items, "), and nothing is done off the record") != null);
+    // it was not sent, and does not count against the day's commands
+    try std.testing.expectEqual(1, s.sent.items.len);
+    // a refusal is still answered, and says it is not on record
+    out.clearRetainingCapacity();
+    try s.handleLine("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"car_command\",\"arguments\":{\"command\":\"charge_limit\",\"percent\":95}}}");
+    try std.testing.expect(std.mem.indexOf(u8, out.items, "the charge limit must be from 60 to 90 % (this is not in the log: it can't be written, ") != null);
+    try std.testing.expectEqualStrings(logged_text, try tmp.dir.readFileAlloc(io, "carcloud.jsonl", a, .unlimited));
+}
+
+test "a_command_smartcar_does_not_finish_is_pending_and_one_it_gives_up_on_is_unknown" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const stand_in = @import("sim.zig");
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // Smartcar's stand-in, on threads of its own until the tests end
+    const sim = try stand_in.start(std.heap.page_allocator, io, 0, "s3cret");
+    var d: config.Diag = .{};
+    const cfg = try config.parse(a, try std.fmt.allocPrint(a, "[car]\nvehicle_id = {s}\nuser_id = {s}\nclient_id = {s}\napi = http://127.0.0.1:{d}/v3\ntoken_url = http://127.0.0.1:{d}/oauth2/token\nallow = lock\nmin_seconds_between = 0\n", .{ stand_in.vehicle_id, stand_in.user_id, stand_in.client_id, sim.port, sim.port }), &d);
+    var sc = try smartcar.Client.init(gpa, io, &cfg, "s3cret");
+    defer sc.deinit();
+    // carcloud's 90 s and 3 s, cut short for the test
+    sc.wait_s = 1;
+    sc.poll_ms = 100;
+    var s = try Server.init(gpa, io, &cfg, .{ .smartcar = &sc });
+    defer s.deinit();
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    s.captured = &out;
+    const lock_call = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"car_command\",\"arguments\":{\"command\":\"lock\"}}}";
+    // Smartcar never finishes it: still pending when carcloud stops asking
+    sim.lockEnds(.never);
+    try s.handleLine(lock_call);
+    try std.testing.expect(std.mem.indexOf(u8, out.items, "lock was sent and has not finished after 1 s; check later with car_status\"}],\"isError\":false") != null);
+    // Smartcar gives up on it (the stand-in: after 2 s): whether it happened is not known
+    out.clearRetainingCapacity();
+    sim.lockEnds(.expired);
+    sc.wait_s = 20;
+    try s.handleLine(lock_call);
+    try std.testing.expect(std.mem.indexOf(u8, out.items, "lock: Smartcar gave up waiting for the car; whether it happened is unknown (check car_status)\"}],\"isError\":true") != null);
 }

@@ -1,4 +1,4 @@
-//! A small HTTP/1.1 client for talking to model servers: JSON requests,
+//! A small HTTP/1.1 client: JSON requests,
 //! answers read whole or as they arrive (for streamed answers), time limits
 //! on everything, https, and one kept-open connection per client.
 const std = @import("std");
@@ -23,30 +23,30 @@ pub const Error = error{
     OutOfMemory,
 };
 
-/// Where a server is: parsed from "http://host:port/prefix".
+/// Where a server is: parsed from "https://host:port/prefix".
 pub const Target = struct {
     https: bool,
     host: []const u8,
     port: u16,
-    /// Path before "/v1/...": "" for most servers.
+    /// Path before every request's own: "" for most servers.
     prefix: []const u8,
 
-    /// Accepts "host:port", "http://host:port", and a trailing "/" or "/v1".
-    /// The result points into `url`.
+    /// Accepts "https://host:port", "http://host:port", "host:port" (taken
+    /// as https: what is sent carries a token), and a trailing "/". The
+    /// result points into `url`.
     pub fn parse(url: []const u8) Error!Target {
         var rest = url;
-        var https = false;
+        var https = true;
         if (std.mem.startsWith(u8, rest, "https://")) {
-            https = true;
             rest = rest[8..];
         } else if (std.mem.startsWith(u8, rest, "http://")) {
+            https = false;
             rest = rest[7..];
         } else if (std.mem.indexOf(u8, rest, "://") != null) return error.BadUrl;
         const slash = std.mem.indexOfScalar(u8, rest, '/') orelse rest.len;
         var authority = rest[0..slash];
         var prefix = rest[slash..];
         while (std.mem.endsWith(u8, prefix, "/")) prefix = prefix[0 .. prefix.len - 1];
-        if (std.mem.endsWith(u8, prefix, "/v1")) prefix = prefix[0 .. prefix.len - 3];
         if (std.mem.indexOfAny(u8, prefix, "?# \r\n") != null) return error.BadUrl;
         var port: u16 = if (https) 443 else 80;
         if (std.mem.startsWith(u8, authority, "[")) {
@@ -78,7 +78,7 @@ pub const Limits = struct {
 
 pub const Request = struct {
     method: enum { GET, POST } = .POST,
-    /// Path after the target's prefix, as "/v1/models".
+    /// Path after the target's prefix, as "/vehicles/ID/signals".
     path: []const u8,
     /// JSON to send.
     body: ?[]const u8 = null,
@@ -395,15 +395,18 @@ test "a_server_address_is_split_into_its_parts" {
     try testing.expect(!a.https);
     try testing.expectEqualStrings("", a.prefix);
 
-    const b = try Target.parse("https://llm.example.com/v1/");
+    const b = try Target.parse("https://vehicle.api.example.com/v3/");
     try testing.expect(b.https);
     try testing.expectEqual(@as(u16, 443), b.port);
-    try testing.expectEqualStrings("", b.prefix);
+    try testing.expectEqualStrings("/v3", b.prefix);
 
-    const c = try Target.parse("10.0.0.5:11434/api/proxy/v1");
+    // no scheme: https, and a path is kept whole (nothing is cut from its end)
+    const c = try Target.parse("10.0.0.5:4443/api/proxy/v1");
+    try testing.expect(c.https);
     try testing.expectEqualStrings("10.0.0.5", c.host);
-    try testing.expectEqual(@as(u16, 11434), c.port);
-    try testing.expectEqualStrings("/api/proxy", c.prefix);
+    try testing.expectEqual(@as(u16, 4443), c.port);
+    try testing.expectEqualStrings("/api/proxy/v1", c.prefix);
+    try testing.expectEqual(@as(u16, 443), (try Target.parse("proxy.example.com")).port);
 
     const d = try Target.parse("http://[::1]:8000");
     try testing.expectEqualStrings("::1", d.host);

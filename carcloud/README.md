@@ -23,10 +23,12 @@ through the carmaker's own authenticated path, the one its app uses.
 **State: 0.1.0, written from Smartcar's and Tesla's documentation
 (November 2026) and tested only against `carcloud-sim`, stand-ins built
 from the same documentation.** It has never talked to Smartcar, Tesla or a
-car. On macOS: 27 unit tests (the stand-ins' own among them) and a smoke
-script of 53 checks (24 Smartcar, 29 Tesla), Debug and ReleaseSafe; Linux
-and Windows ran the Smartcar part before. The Smartcar part has also been
-run under [harness](../harness/) with a real model (see
+car. CI runs the unit tests and the smoke script, the Smartcar and the
+Tesla part, on Linux and Windows on every push. On 2026-12-16 the full
+`zig build test` (34 unit tests, the stand-ins' own among them, and
+60 smoke checks: 30 Smartcar, 30 Tesla) passed on macOS 15,
+Apple silicon. The Smartcar part has also been run under
+[harness](../harness/) with a real model (see
 [With harness](#with-harness)). See [Limits](#limits).
 
 ## Quick start, without a car
@@ -84,11 +86,17 @@ commands: signed through tesla-http-proxy at https://localhost:52812 (its certif
 terminal, `curl -s -o /dev/null -w '%{redirect_url}\n' 'LINK'` prints the
 address to paste.)
 
+The token file is made with mode 0600 on macOS and Linux. On Windows a
+file has no mode and carcloud sets no access list of its own: the file
+gets its folder's permissions, and `carcloud login` says so instead of
+"readable by you only". Keep the car file there in a folder only you can
+read.
+
 ## Tools
 
 | Tool | What it does |
 |---|---|
-| `car_status` | Battery, range, charging, plugged in, charge limit, locks, odometer, cabin temperature, and location if the car file allows it. Says how old the data is. Only reads. |
+| `car_status` | Battery, range, charging, plugged in, charge limit, locks, odometer, cabin temperature, and location if the car file allows it. Says how old the data is. With Smartcar it only reads, and is declared so (`readOnlyHint: true`). With a Tesla it can wake the car (`wake`), so there it is not declared read-only (see below). |
 | `car_command` | One of the commands the car file allows: `charge_start`, `charge_stop`, `charge_limit` (with `percent`), `lock`. Waits for the car to confirm. |
 | `car_unlock` | Only when the car file lists `unlock`. Carries `_meta["anthropic/requiresUserInteraction"]: true` and `destructiveHint`, so clients that honour them ask a person every time. |
 | `car_climate` | A Tesla, only when the car file lists `climate`: `{"state": "on"}`, `"off"`, a `temperature` (°C, within `climate_temp`), or both. Wakes the car first if it sleeps; answers with what the car reads back. |
@@ -108,9 +116,17 @@ with Smartcar's code. For example: "the car can't do it now ...
 CHARGING_PLUG_NOT_CONNECTED", "ASLEEP", or "the Smartcar plan does not allow
 it ... VEHICLE_REQUEST_LIMIT".
 
+`car_command`, `car_climate` and `car_seat_heat` declare
+`readOnlyHint: false`, `destructiveHint: false` (what they do can be set
+back) and `openWorldHint: true` (they go out to the carmaker's cloud).
+
 With a Tesla, `car_status` reads live, and a sleeping car isn't woken to be
 read: it answers that it sleeps, unless asked with `{"wake": true}`, at
-most `wakes_per_day` times (3) in 24 hours, as each wake costs.
+most `wakes_per_day` times (3) in 24 hours. A wake uses the car's battery
+and counts against Tesla's wake limit and billing, so with a Tesla
+`car_status` declares `readOnlyHint: false`: a client that lets reads run
+without asking does not let this one wake the car unasked. Without `wake`
+it only reads.
 
 ```
 > car_climate {"state":"on","temperature":30}
@@ -143,6 +159,13 @@ log = carcloud.jsonl          ; optional: one line per call
 
 `carcloud check` names an unknown command ("no command called open_trunk"),
 a missing secret, and credentials Smartcar refuses.
+
+`api`, `token_url` and (Tesla) `command_api` say where the token and the
+application's secret are sent, so they are https addresses; a bare
+`host:port` is taken as https. Plain http is taken only for this computer
+itself, with the host exactly `127.0.0.1`, `[::1]` or `localhost`, as the
+stand-ins use. A car file with any other http address is refused when it
+is read.
 
 A Tesla's car file (examples/tesla.ini):
 
@@ -188,9 +211,15 @@ Smartcar file is refused too (Smartcar's v3 has no climate).
   `min_seconds_between`.** carcloud refuses these itself, before Smartcar's
   own limits.
 - **Find the car.** Location is off unless `location = yes`.
-- **Act off the record.** With `log =`, every `car_command` and `car_unlock`
-  call is one JSON line: what was asked, and whether it was done, refused,
-  failed, still pending or of unknown outcome. Refusals are logged too:
+- **Act off the record.** With `log =`, every `car_command`, `car_unlock`,
+  `car_climate` and `car_seat_heat` call is on record as JSON lines: one
+  written before a command is sent (`"result":"sending"`), and one with
+  what came of it: done, refused, failed, still pending or of unknown
+  outcome. When the line before can't be written (a full disk, a file that
+  was taken away), the command is not sent, does not count against the
+  day's commands, and the answer says so; when the line after can't be,
+  the answer says that it is not in the log. A log that can't be opened
+  stops carcloud at start. Refusals are logged too:
 
   ```json
   {"time":"2026-11-22T11:21:27Z","vehicle":"0c5f52b4-6a39-4a66-b2bd-6fdc1a5c8b11","command":"unlock","percent":null,"result":"refused","message":"unlocking is not done through car_command"}
@@ -198,12 +227,14 @@ Smartcar file is refused too (Smartcar's v3 has no climate).
 
 A Tesla's log lines carry the tool's fields after the message
 (`"state":"on","temperature":21.5`, `"seat":"front_left","level":3`), and
-wakes for reading are lines of their own (`"command":"wake"`).
+wakes for reading are lines of their own (`"command":"wake"`), with a
+line before the wake is sent like any command.
 
 A command counts as done only when Smartcar reports `SUCCESS`. carcloud asks
-it to wait up to 60 seconds (`Prefer: wait=60`), then polls the command for
-up to about 90 seconds in all. If Smartcar gives up (`EXPIRED`), the agent is
-told that whether it happened is unknown.
+it to wait up to 60 seconds (`Prefer: wait=60`), then asks about the command
+every 3 seconds for up to about 90 seconds more; one that has not finished
+by then is answered as sent and still pending. If Smartcar gives up
+(`EXPIRED`), the agent is told that whether it happened is unknown.
 
 ## With harness
 
@@ -220,6 +251,11 @@ secret = SMARTCAR_CLIENT_SECRET:smartcar
 ```
 allow mcp cloud/car_status *
 ```
+
+That rule is for a car reached through Smartcar, where `car_status` only
+reads. With a Tesla the same rule lets the model wake the car unasked, up
+to `wakes_per_day` times in 24 hours; without it harness asks, as
+`car_status` is not declared read-only there.
 
 With `unlock` allowed, also mark it as harness's money tool, so it is asked
 about every time, never given to helpers and never run from a schedule:
@@ -241,7 +277,9 @@ is the command alone. harness offers its **warm-car** routine when the car
 server is called `car` and has `car_climate`: 30 minutes before a morning
 leave-by in the calendar, when the car reads below `[butler] warm_below`
 outside, "Warm the car for 8:10?" [Warm it] (harness's
-[home butler docs](../harness/docs/butler.md)).
+[home butler docs](../harness/docs/butler.md)). The routine reads the car
+with `car_status` and `wake`, the call that with a Tesla is not declared
+read-only.
 
 ## With a real car
 
@@ -284,8 +322,10 @@ say (November 2026):
   doesn't reimplement it: run its `tesla-http-proxy` beside carcloud, with
   the application's private key, and point `command_api` at it. The proxy
   serves HTTPS with its own certificate; give carcloud that certificate as
-  `command_ca` (checked, host name included; there is no way to turn the
-  check off). One that names `localhost`:
+  `command_ca`. `command_api` is taken only as an https address (or as
+  plain http to this computer itself: 127.0.0.1, [::1] or localhost), and
+  over https the certificate is always checked, host name included: no
+  setting turns the check off. A certificate that names `localhost`:
 
   ```
   openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 \
@@ -321,7 +361,11 @@ zig build test                       # unit tests, then scripts/smoke.sh
 `scripts/smoke.sh` runs the binary over MCP against `carcloud-sim`. With
 Smartcar that covers charging, a lock that Smartcar finishes later (202,
 then polled), an asleep car, a plug that isn't connected, the plan's
-command limit, the daily cap, and unlocking when allowed. With a Tesla:
+command limit, the daily cap, `min_seconds_between`, a command Smartcar
+gives up on (`EXPIRED`), an http address that isn't this computer's
+refused, and unlocking when allowed; a command still pending when
+carcloud stops asking is a unit test, with the 90 seconds cut short. With
+a Tesla:
 `carcloud login` (a pasted address from another sign-in refused, the
 token file owner-only), `check` (asleep, not woken; the key; the proxy's
 certificate accepted, and refused without its CA), status asleep and
@@ -330,7 +374,8 @@ of range and an unknown field refused before anything is sent, a command
 waking the car first, an unpaired key, an expired access token renewed
 and the rotated refresh token kept, the daily cap, the wake cap, no
 command ever reaching the Fleet API unsigned, and no token in anything
-carcloud said. It needs python3, and runs under Git Bash on Windows.
+carcloud said. It needs python3 (without it the script is skipped, or
+fails when `CI` is set), and runs under Git Bash on Windows.
 
 ## Limits
 
@@ -349,6 +394,9 @@ carcloud said. It needs python3, and runs under Git Bash on Windows.
   can leave one with a refresh token Tesla has already replaced: `carcloud
   login` again. An outage is reported to the agent, not retried.
 - The daily caps count from carcloud's start: a restart begins them anew.
+- On Windows the Tesla token file is not made private by carcloud: it has
+  its folder's permissions (see Quick start). An access list of its own is
+  not written yet.
 
 ## License
 

@@ -61,6 +61,10 @@ pub const Client = struct {
     token: []u8 = &.{},
     token_until_ns: i128 = 0,
     problem: ?Problem = null,
+    /// How long a command that Smartcar has not finished is asked about
+    /// again (s), and how long between two looks (ms).
+    wait_s: u32 = 90,
+    poll_ms: u32 = 3000,
 
     pub fn init(gpa: Allocator, io: Io, cfg: *const config.Config, secret: []const u8) !Client {
         var c: Client = .{
@@ -136,7 +140,7 @@ pub const Client = struct {
         return out.items;
     }
 
-    /// Sends a command and waits for its end, at most about 90 seconds.
+    /// Sends a command and waits for its end, at most about `wait_s` seconds.
     pub fn command(c: *Client, a: Allocator, cmd: config.Command, percent: ?u8) !Outcome {
         c.problem = null;
         const tok = try c.appToken(a);
@@ -153,14 +157,14 @@ pub const Client = struct {
             return error.Refused;
         }
         var exec = jv.get(jv.parse(a, ans.body), "data");
-        var waited: u32 = 0;
+        var waited_ms: u64 = 0;
         while (true) {
             const status = jv.str(jv.at(exec, &.{ "attributes", "status", "value" })) orelse "PENDING";
             if (!std.mem.eql(u8, status, "PENDING")) return .{ .status = status, .detail = errText(a, jv.at(exec, &.{ "attributes", "status", "error" })) };
-            if (waited >= 90) return .{ .status = "PENDING" };
+            if (waited_ms >= @as(u64, c.wait_s) * 1000) return .{ .status = "PENDING" };
             const id = jv.str(jv.get(exec, "id")) orelse return .{ .status = "PENDING" };
-            c.io.sleep(.fromMilliseconds(3000), .awake) catch {};
-            waited += 3;
+            c.io.sleep(.fromMilliseconds(c.poll_ms), .awake) catch {};
+            waited_ms += c.poll_ms;
             const again = try http.fetch(&c.api, a, .{
                 .method = .GET,
                 .path = try std.fmt.allocPrint(a, "/command-executions/{s}", .{id}),
