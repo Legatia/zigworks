@@ -43,6 +43,23 @@ under `harness-vVERSION`.
 - Memory and `history` find a word with or without its accents
   ("kraków", "krakow"). Both word indexes are made again once.
 
+### Live sessions on the Mac's screen (experimental)
+
+- `/live DESK APP [MINUTES] [dry]`, typed in the desk's window or in
+  `harness chat`: for some minutes (10, at most 60), what you ask in that
+  conversation is done in that one app without a question for each
+  click. deskmcp keeps every action in the app. An action that says it
+  cannot be undone is still asked, and so is every other tool.
+- Esc twice stops everything; your own key or click pauses typing and
+  clicks until your next message. `/live stop` ends a session, and the
+  desk's window shows a strip with Stop while one runs.
+- A dry session checks every action and does none.
+- Needs deskmcp and headsight from this repository's main branch, and
+  Input Monitoring for the app that runs harness, besides Accessibility
+  and Screen Recording.
+- Not yet run on a real Mac screen: tested against stand-ins.
+  [Desktop use](docs/desktop.md#live-sessions-experimental-macos).
+
 ### Text in pictures
 
 - Where tesseract, or on macOS a headsight that reads files, is on the

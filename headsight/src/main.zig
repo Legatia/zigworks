@@ -860,4 +860,5 @@ test {
     _ = @import("hands/cli.zig");
     _ = @import("hands/sys.zig");
     _ = @import("hands/run.zig");
+    _ = @import("hands/guard.zig");
 }

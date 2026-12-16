@@ -24,3 +24,60 @@ $ harness connect deskmcp       # [deskmcp] in mcp.ini: command = deskmcp, reads
 - The result's first line names the pictures before and after (hash and
   SHA-256); harness's log keeps it, so `harness receipt N` covers what was
   on screen. The pictures are in deskmcp's data folder.
+
+## Live sessions (experimental, macOS)
+
+For "do this for me now while I watch". Ten clicks are ten questions
+otherwise. A live session is your yes, given in person, to actions on one
+desktop and one app for some minutes.
+
+```
+/live mine Numbers          # the desktop "mine" of desks.ini, the app Numbers, 10 minutes
+/live mine Numbers 30       # up to 60
+/live mine Numbers dry      # every action is checked and answered, none is done
+/live                       # how it stands
+/live stop                  # ends it; from anywhere
+/live go                    # after Esc twice: the desktop may be used again
+```
+
+- **Where it is started.** In the desk's window or in `harness chat`, on
+  the computer harness runs on. Not from Telegram, WhatsApp, iMessage, a
+  call or mail, not in a private conversation, and never by a model:
+  deskmcp's `desk_live` tool is not offered to one.
+- **What runs without a question.** deskmcp's acting tools (`desk_press`,
+  `desk_fill`, `desk_click`, `desk_type`, `desk_key`, `desk_scroll`) on
+  that desktop, in your own turns of the conversation the session was
+  started in. Before each one harness asks deskmcp whether the session
+  still runs.
+- **What is still asked.** A call that says `irreversible: true` (deskmcp
+  refuses a target named with one of your irreversible words until the
+  call says so). Every other tool, as always: mail, money, the shell,
+  other servers. A helper's calls and a run nobody watches have no
+  session. A `deny` rule in `rules` still refuses.
+- **What keeps it in one app.** deskmcp: a named thing is looked for in
+  that app only, a click at a point must be in one of its windows, and
+  keys, typing and the wheel need it in front.
+- **Stopping.** `/live stop` and `/stop` end it. Esc twice within a second stops everything: the session
+  is over, the run stops as with `/stop`, and deskmcp does nothing more on
+  that desktop until you start a session again or say `/live go`. Your own
+  key or click pauses typing and clicks until your next message here. It
+  also ends after its minutes, after 2 minutes with nothing asked of it,
+  when the app has no window left and when the screen is locked. The
+  desk's window shows a strip while one runs, with Stop.
+- **While a password field has the keyboard nothing is done**: macOS
+  passes keys to no listener then, so Esc would not be heard.
+
+This sends pictures of the app's window and the names of what is in it to
+your model's provider while the session runs. `/live`'s answer says so
+each time.
+
+A page or a document shown in the app is outside text, as ever, and can
+try to steer the model. Outside a session each action it led to would be
+asked; inside one it is done in that one app unless it says it cannot be
+undone. That is what a session gives up for speed, and why it is short,
+one app, and has a stop key.
+
+It needs three switches in System Settings for the app that runs harness
+(`headsight check` lists them): Accessibility, Screen Recording, and Input
+Monitoring for the Esc key. Not yet run on a real Mac screen: the tests
+use stand-ins for deskmcp and for headsight. Try a dry session first.

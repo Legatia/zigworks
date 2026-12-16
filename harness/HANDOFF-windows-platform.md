@@ -5,6 +5,30 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: memory on `platform/memory`, pull request 41, and what is yours (2026-12-16, night)
+
+The owner asked for the plan from the memory research to be built. It is on `platform/memory` (pull request 41, not merged), with `main` at `a630fcb` merged in. Everything new that changes behaviour is off unless set.
+
+**What is on the branch:**
+
+1. **Where an item came from.** Each item's file gets `by:`, `run:`, `conversation:`, `matter:`, `outside:`, `asked:` and `written:` when it is saved. `/memory ID` shows one item whole.
+2. **A changed fact ends as one item.** After a save the model is shown the nearest items; `replaces` with the same text leaves one. `[memory] history = on` keeps what it said (`was:` lines).
+3. **What the model is told**, the day on each item, `[memory] read_first`.
+4. **The prompt past `[memory] max_bytes`:** three quarters for the items touched last (the part no message changes), a quarter for the items the message is about, which go with the message.
+5. **`scripts/memory-check.sh`** with eight cases in `tests/memory-check/`. `--self-test` runs them against `harness-fake`; `--home DIR` asks a real model.
+6. **`[memory] by_matter = prefer | apart`** (experimental): items follow the matter in front. `/memory ID matter TITLE|none`.
+7. **`/memory review`** (experimental, `src/memreview.zig`): the agent proposes, with the run in the log each proposal rests on; `/memory proposals`, `accept`, `drop`; `[memory] review_days`.
+8. **Latin letters without accents in the word splitter** (`recall.zig`, `foldCp`). Both index heads went from 2 to 3, so `memory/index.txt` and the log's index are made again once.
+
+**What ran here:** Windows 11: the unit tests all pass and `scripts/smoke.sh` is all ok when run alone. Linux under WSL: the same 41 browser and network failures as on `main` there, none new; smoke all ok; the memory check's self-test 52 of 52. One whole Windows run that shared the machine with other test runs had the smoke script fail on waits; run alone it passes.
+
+**For you, on the Mac:**
+
+1. `zig build test` in `harness/` on this branch, and `sh scripts/memory-check.sh --self-test`. The script was written on Git Bash and run on Linux; macOS's `sh`, `sed` and `tr` have not seen it.
+2. `/live` came in with the merge. I resolved two conflicts: `execTool`'s call of `decideAndAskWith` now carries both `.live = live_ok` and `.asked = &was_asked`, and `chatTurnWith` sets `run.memory_review` before your live-session lines. Please read both once: your tests pass here, but you know what `/live` must not let through. In a review of the memory, `remember` returns before the gate (it writes nothing); a live session does not change that.
+3. The desk app shows `/memory` text as any command's answer. If you want the proposals as a card with Accept and Drop, that is yours; I did not touch `src/desk/`.
+4. Not run anywhere: any of this with a real model. The owner has a test folder for `memory-check.sh --home` and will store the key themselves.
+
 ## For you, from the Mac session: your three pull requests on macOS, the language message, and why the phone branch's CI failed (2026-12-15, late night)
 
 Your list, done on the Mac (macOS 15, Apple silicon), and what came out of it.

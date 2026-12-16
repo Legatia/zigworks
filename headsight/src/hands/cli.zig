@@ -1,10 +1,10 @@
 //! The command lines of headsight's hands (shot, tree, find, act, hash,
-//! check) to a `Cmd`, their help, and the lines of `check`. Pure.
+//! check, guard) to a `Cmd`, their help, and the lines of `check`. Pure.
 const std = @import("std");
 const keys = @import("keys.zig");
 const Writer = std.Io.Writer;
 
-pub const commands = [_][]const u8{ "shot", "tree", "find", "act", "hash", "check" };
+pub const commands = [_][]const u8{ "shot", "tree", "find", "act", "hash", "check", "guard" };
 
 pub fn isCommand(s: []const u8) bool {
     for (commands) |c| if (std.mem.eql(u8, c, s)) return true;
@@ -37,6 +37,7 @@ pub const Cmd = union(enum) {
     find: struct { text: []const u8, role: ?[]const u8 = null, app: ?[]const u8 = null },
     hash: struct { window: ?u32 = null },
     check,
+    guard,
     click: struct { x: f64, y: f64, window: ?u32 = null, button: Button = .left, double: bool = false },
     click_name: struct { target: Target, button: Button = .left, double: bool = false },
     move: struct { x: f64, y: f64, window: ?u32 = null },
@@ -220,6 +221,10 @@ pub fn parse(argv: []const []const u8, d: *Diag) error{Usage}!Cmd {
         _ = try read("check", rest, &.{}, 0, d);
         return .check;
     }
+    if (std.mem.eql(u8, cmd, "guard")) {
+        _ = try read("guard", rest, &.{}, 0, d);
+        return .guard;
+    }
     if (std.mem.eql(u8, cmd, "tree")) {
         const p = try read("tree", rest, &.{ .app, .all, .max }, 0, d);
         return .{ .tree = .{ .app = p.app, .all = p.all, .max = (try count("--max", p.max, d)) orelse 1500 } };
@@ -323,9 +328,10 @@ pub fn parse(argv: []const []const u8, d: *Diag) error{Usage}!Cmd {
     return error.Usage;
 }
 
-pub const CheckState = struct { host: ?[]const u8, ax: bool, post: bool, screen: bool, locked: bool };
+pub const CheckState = struct { host: ?[]const u8, ax: bool, post: bool, screen: bool, listen: bool, locked: bool };
 
-/// `check`'s lines. True when both permissions are on.
+/// `check`'s lines. True when Accessibility and Screen Recording are on;
+/// Input Monitoring is for `guard` alone and does not count.
 pub fn writeCheck(w: *Writer, s: CheckState) !bool {
     if (s.host) |h| try w.print("host app=\"{s}\"\n", .{h}) else try w.writeAll("host none: no app on this Mac started this process (ssh or launchd?)\n");
     const ax = s.ax and s.post;
@@ -339,6 +345,11 @@ pub fn writeCheck(w: *Writer, s: CheckState) !bool {
     } else if (s.host) |h| {
         try w.print("screen-recording no: turn on \"{s}\" in System Settings > Privacy & Security > Screen Recording, then quit and reopen \"{s}\" (shot, hash, windows, snap, wait and text need it)\n", .{ h, h });
     } else try w.writeAll("screen-recording no: there is no app to turn on; run the agent from a terminal app on this Mac (shot, hash, windows, snap, wait and text need it)\n");
+    if (s.listen) {
+        try w.writeAll("input-monitoring yes\n");
+    } else if (s.host) |h| {
+        try w.print("input-monitoring no: turn on \"{s}\" in System Settings > Privacy & Security > Input Monitoring, then quit and reopen \"{s}\" if it stays off (only guard needs it)\n", .{ h, h });
+    } else try w.writeAll("input-monitoring no: there is no app to turn on; run the agent from a terminal app on this Mac (only guard needs it)\n");
     if (s.locked) try w.writeAll("screen locked: act sends no pointer or keyboard input until it is unlocked\n") else try w.writeAll("screen unlocked\n");
     return ax and s.screen;
 }
@@ -351,6 +362,7 @@ pub const usage_lines =
     \\  act      click, move, scroll, key, type, press, fill, focus
     \\  hash     a number for how the display or a window looks now
     \\  check    whether Accessibility and Screen Recording are on, and how to turn them on
+    \\  guard    listen for the owner: Esc twice, and their own keys and mouse
     \\
 ;
 
@@ -426,8 +438,30 @@ pub const help_texts = [_]Help{
     \\
     \\Whether Accessibility and Screen Recording are on for the app that runs
     \\this (Terminal, iTerm2, ...), how to turn on what is off, and whether
-    \\the screen is locked. Exit 0 when both are on, 1 when not. Never asks
+    \\the screen is locked. Also whether Input Monitoring is on, which only
+    \\'guard' needs. Exit 0 when the first two are on, 1 when not. Never asks
     \\macOS to show a prompt.
+    \\
+    },
+    .{ "guard",
+    \\usage: headsight guard
+    \\
+    \\Listens to the keyboard and the mouse while an agent uses this Mac, and
+    \\prints a line for what the person at it does:
+    \\  ready           it is listening
+    \\  stop            Esc was pressed twice within one second
+    \\  touched key     a key went down (at most one line in half a second)
+    \\  touched mouse   a button went down or the wheel turned (the same)
+    \\  deaf            a password field has the keyboard: macOS passes no key
+    \\                  on to any listener, so Esc is not heard until 'hearing'
+    \\  hearing         keys are heard again
+    \\  lost            macOS turned the listening off; guard ends (exit 4)
+    \\What 'headsight act' sends is not counted: it is marked when sent.
+    \\Which key was pressed is looked at only to tell Esc; it is not printed
+    \\or kept, and no event is changed or held back. Runs until its standard
+    \\input ends (so it ends with the program that started it) or it is
+    \\interrupted. Needs Input Monitoring; without it guard prints how to
+    \\turn it on and exits 3, and never asks macOS to show a prompt.
     \\
     },
 };
@@ -579,6 +613,14 @@ test "check_takes_nothing" {
     try expectBad(&.{ "check", "x" }, "unexpected");
 }
 
+test "guard_takes_nothing_and_is_not_input" {
+    try testing.expect((try ok(&.{"guard"})) == .guard);
+    try expectBad(&.{ "guard", "--app", "Notes" }, "--app does not apply to 'guard'");
+    try expectBad(&.{ "guard", "now" }, "unexpected");
+    try testing.expect(!(try ok(&.{"guard"})).isInput());
+    try testing.expect(help("guard") != null);
+}
+
 test "which_commands_are_input" {
     try testing.expect((try ok(&.{ "act", "type", "x" })).isInput());
     try testing.expect((try ok(&.{ "act", "click", "--name", "x" })).isInput());
@@ -599,24 +641,31 @@ fn checkText(s: CheckState) ![]const u8 {
 test "check_lines" {
     var buf: [2048]u8 = undefined;
     var w: Writer = .fixed(&buf);
-    try testing.expect(try writeCheck(&w, .{ .host = "Terminal", .ax = true, .post = true, .screen = true, .locked = false }));
-    try testing.expectEqualStrings("host app=\"Terminal\"\naccessibility yes\nscreen-recording yes\nscreen unlocked\n", w.buffered());
+    try testing.expect(try writeCheck(&w, .{ .host = "Terminal", .ax = true, .post = true, .screen = true, .listen = true, .locked = false }));
+    try testing.expectEqualStrings("host app=\"Terminal\"\naccessibility yes\nscreen-recording yes\ninput-monitoring yes\nscreen unlocked\n", w.buffered());
 
     w = .fixed(&buf);
-    try testing.expect(!try writeCheck(&w, .{ .host = "iTerm2", .ax = false, .post = false, .screen = false, .locked = true }));
+    try testing.expect(!try writeCheck(&w, .{ .host = "iTerm2", .ax = false, .post = false, .screen = false, .listen = false, .locked = true }));
     try testing.expectEqualStrings(
         \\host app="iTerm2"
         \\accessibility no: turn on "iTerm2" in System Settings > Privacy & Security > Accessibility (tree, find and act need it)
         \\screen-recording no: turn on "iTerm2" in System Settings > Privacy & Security > Screen Recording, then quit and reopen "iTerm2" (shot, hash, windows, snap, wait and text need it)
+        \\input-monitoring no: turn on "iTerm2" in System Settings > Privacy & Security > Input Monitoring, then quit and reopen "iTerm2" if it stays off (only guard needs it)
         \\screen locked: act sends no pointer or keyboard input until it is unlocked
         \\
     , w.buffered());
 
+    // Input Monitoring is guard's alone: off, and the answer is still yes
+    w = .fixed(&buf);
+    try testing.expect(try writeCheck(&w, .{ .host = "Terminal", .ax = true, .post = true, .screen = true, .listen = false, .locked = false }));
+    try testing.expect(std.mem.find(u8, w.buffered(), "input-monitoring no: turn on \"Terminal\"") != null);
+
     // trusted for Accessibility but not for posting input: still off
-    const half = try checkText(.{ .host = "Terminal", .ax = true, .post = false, .screen = true, .locked = false });
+    const half = try checkText(.{ .host = "Terminal", .ax = true, .post = false, .screen = true, .listen = true, .locked = false });
     try testing.expect(std.mem.find(u8, half, "accessibility no:") != null);
 
-    const none = try checkText(.{ .host = null, .ax = false, .post = false, .screen = true, .locked = false });
+    const none = try checkText(.{ .host = null, .ax = false, .post = false, .screen = true, .listen = false, .locked = false });
     try testing.expect(std.mem.startsWith(u8, none, "host none: no app on this Mac started this process (ssh or launchd?)\n"));
     try testing.expect(std.mem.find(u8, none, "accessibility no: there is no app to turn on; run the agent from a terminal app on this Mac") != null);
+    try testing.expect(std.mem.find(u8, none, "input-monitoring no: there is no app to turn on") != null);
 }

@@ -29,7 +29,21 @@ if [ "$AS" = headsight ] && [ "$cmd" = act ]; then
 fi
 case "$cmd" in
 version) echo "$AS 0.1.0"; exit 0 ;;
-check) [ "$AS" = headdesk ] && echo "sandbox yes" || printf 'host app="Terminal"\naccessibility yes: on\nscreen-recording yes: on\nscreen unlocked: yes\n'; exit 0 ;;
+guard)
+	# headsight guard: without the permission ($S/guard-off) it says so and
+	# ends; else it says ready, then what $S/guard-says holds, and stays
+	# until its input ends.
+	if [ -f "$S/guard-off" ]; then
+		echo 'permission: Input Monitoring is off for "Terminal". System Settings > Privacy & Security > Input Monitoring.' >&2
+		exit 3
+	fi
+	echo ready
+	[ -f "$S/guard-says" ] && cat "$S/guard-says"
+	cat >/dev/null
+	echo ended >"$S/guard-ended"
+	exit 0
+	;;
+check) [ "$AS" = headdesk ] && echo "sandbox yes" || printf 'host app="Terminal"\naccessibility yes\nscreen-recording yes\ninput-monitoring yes\nscreen unlocked\n'; exit 0 ;;
 box)
 	case "$1" in
 	diff) printf 'added   /root/note.txt\n1 changed in box %s\n' "$2" ;;

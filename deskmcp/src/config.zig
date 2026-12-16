@@ -94,6 +94,12 @@ pub const Config = struct {
         for (c.desks) |d| if (d.act) return true;
         return false;
     }
+
+    /// Whether this Mac's own screen may be acted on: live sessions are there.
+    pub fn anyMacAct(c: *const Config) bool {
+        for (c.desks) |d| if (d.act and d.backend == .mac) return true;
+        return false;
+    }
 };
 
 pub const Diag = struct { line: usize = 0, what: []const u8 = "" };

@@ -50,7 +50,7 @@ echo "ok - output appends to a shared file"
 
 # Hands: every case below is refused while the arguments are read, before
 # any permission check, so nothing is ever clicked or typed here.
-for c in shot tree find act hash check; do
+for c in shot tree find act hash check guard; do
     expect 0 "usage: headsight $c" -- help $c
 done
 expect 0 "act      click, move" -- help
@@ -75,25 +75,76 @@ expect 2 "at most 100" -- act scroll 101
 expect 2 "headsight windows" -- act focus Safari
 expect 2 "the text to put in" -- act fill Name
 expect 2 "unexpected argument" -- check now
+expect 2 "unexpected argument" -- guard now
+expect 0 "Esc was pressed twice within one second" -- help guard
 
 if [ "$(uname)" = Darwin ]; then
     # check never asks macOS for a prompt; 0 when both permissions are on, 1 when not
-    out=$("$HS" check 2>&1)
+    chk=$("$HS" check 2>&1)
     got=$?
-    case $got in 0 | 1) ;; *) fail "headsight check: exit $got; output: $out" ;; esac
-    for line in "host " "accessibility " "screen-recording " "screen "; do
-        case $out in *"$line"*) ;; *) fail "headsight check lacks '$line': $out" ;; esac
+    case $got in 0 | 1) ;; *) fail "headsight check: exit $got; output: $chk" ;; esac
+    for line in "host " "accessibility " "screen-recording " "input-monitoring " "screen "; do
+        case $chk in *"$line"*) ;; *) fail "headsight check lacks '$line': $chk" ;; esac
     done
     echo "ok - headsight check (exit $got)"
     # with a permission off, the commands that need it stop before doing anything
-    case $out in *"accessibility no"*)
+    case $chk in *"accessibility no"*)
         expect 3 "permission: Accessibility is off" -- tree
         expect 3 "Accessibility" -- find Save ;;
     esac
-    case $out in *"screen-recording no"*)
+    case $chk in *"screen-recording no"*)
         expect 3 "Screen Recording" -- shot "$STATE/s.png"
         expect 3 "Screen Recording" -- hash ;;
     esac
+    # guard: without Input Monitoring it stops before it opens anything (so
+    # macOS shows no prompt); with it, it says ready and ends with its input
+    case $chk in
+    *"input-monitoring no"*) expect 3 "Input Monitoring is off" -- guard ;;
+    *)
+        g=$("$HS" guard < /dev/null 2>&1)
+        got=$?
+        [ "$got" = 0 ] || fail "headsight guard with its input at an end: exit $got; output: $g"
+        case $g in ready*) ;; *) fail "headsight guard did not say ready: $g" ;; esac
+        echo "ok - headsight guard says ready and ends with its input"
+        ;;
+    esac
+    # On a CI machine nobody sits at the keyboard, so keys can be sent there:
+    # what headsight sends is not heard as the owner's, and what is sent
+    # without the mark is. Never on a person's own Mac.
+    if [ -n "${GITHUB_ACTIONS:-}" ]; then
+        echo "::notice title=headsight check on this machine::$(printf '%s' "$chk" | tr '\n' ';' | head -c 600)"
+        case $chk in
+        *"input-monitoring no"* | *"accessibility no"* | *"screen locked"*) echo "skip - guard against real keys: a permission is off here, or the screen is locked" ;;
+        *)
+            mkfifo "$STATE/in"
+            "$HS" guard < "$STATE/in" > "$STATE/guard.txt" 2>&1 &
+            gp=$!
+            exec 9> "$STATE/in"
+            heard() { # heard TEXT: within 5 s the guard has said it
+                n=0
+                until grep -q "$1" "$STATE/guard.txt"; do
+                    n=$((n + 1))
+                    [ $n -gt 50 ] && return 1
+                    sleep 0.1
+                done
+            }
+            heard ready || fail "guard did not say ready: $(cat "$STATE/guard.txt")"
+            "$HS" act scroll 1 || fail "act scroll"
+            "$HS" act key Escape Escape || fail "act key"
+            sleep 1
+            [ "$(cat "$STATE/guard.txt")" = ready ] || fail "the guard took headsight's own input for the owner's: $(cat "$STATE/guard.txt")"
+            HEADSIGHT_TEST_UNMARKED=1 "$HS" act scroll 1 || fail "act scroll, unmarked"
+            heard "touched mouse" || fail "the guard did not hear the wheel: $(cat "$STATE/guard.txt")"
+            HEADSIGHT_TEST_UNMARKED=1 "$HS" act key Escape Escape || fail "act key, unmarked"
+            heard "touched key" || fail "the guard did not hear a key: $(cat "$STATE/guard.txt")"
+            heard stop || fail "the guard did not hear Esc twice: $(cat "$STATE/guard.txt")"
+            exec 9>&-
+            wait $gp || fail "guard ended with $? when its input ended"
+            echo "ok - guard hears keys and the wheel, and not headsight's own"
+            echo "::notice title=headsight guard::heard real keys on this machine"
+            ;;
+        esac
+    fi
 fi
 
 if [ "$(uname)" = Darwin ]; then

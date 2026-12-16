@@ -158,6 +158,12 @@ button:disabled { cursor: default; opacity: 0.5; }
 .brand .where { font-size: 13px; color: var(--muted); padding-left: 16px; border-left: 1px solid var(--line-hi); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .facts { display: flex; align-items: center; gap: 2px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .facts .fact-on { color: var(--cyan); }
+/* a live session on a desktop: what it is on, the last action, Stop */
+.live { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 6px 12px 6px 20px; border-bottom: 1px solid var(--line); background: var(--panel); font-size: 13px; font-variant-numeric: tabular-nums; }
+.live[hidden] { display: none; }
+.live-what { color: var(--cyan); font-weight: 600; }
+.live-last { color: var(--muted); flex: 1 1 200px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live .btn { height: 32px; }
 .facts > span { margin-right: 14px; }
 .icon { width: 44px; height: 44px; border: 0; background: transparent; color: var(--muted); clip-path: none; display: inline-flex; align-items: center; justify-content: center; }
 .icon:hover { background: var(--raised); color: var(--text); }
