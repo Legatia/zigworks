@@ -305,6 +305,12 @@ owner's yes, the frame check, the action, 300 ms, the picture after.
      editor's prompt, a job's report and a private conversation do not.
      Cost: a message from your phone in those minutes is done on the Mac
      without a question, and you may not be at the screen.
+   - **Only turns in the owner's own words.** A turn harness starts
+     with words of its own in that conversation (`/order`'s regular
+     pass; a review of the memory) has no session, though it is no
+     job's report and nobody forwarded it. Found on 2026-12-16 when the
+     Windows session's memory review met this code in a merge; until
+     then such a turn would have acted under a running session.
    - **The model is told once when a session is over.** Earlier turns it
      still sees say one runs.
    - **Not in a private conversation**: a session's actions are logged

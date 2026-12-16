@@ -8056,8 +8056,11 @@ pub const Core = struct {
         if (note) |n| run.context_note = std.fmt.allocPrint(arena.allocator(), "{s}\n{s}", .{ run.context_note, n }) catch run.context_note;
         // a live session on a desktop (/live): for a message the owner
         // typed or said in the conversation that started it, never an
-        // editor's prompt, a forwarded message or a job's report
-        if (editor == null and !forwarded and !from_job and !run.private and c.ownConversation(conv)) if (c.liveNote(arena.allocator(), conv)) |n| {
+        // editor's prompt, a forwarded message, a job's report or a turn
+        // harness starts with words of its own (/order's pass, a review):
+        // those come with a note, and it is not the one a voice note has
+        const owners_words = if (note) |n| std.mem.eql(u8, n, voice_context) else true;
+        if (owners_words and editor == null and !forwarded and !from_job and !run.private and c.ownConversation(conv)) if (c.liveNote(arena.allocator(), conv)) |n| {
             run.context_note = std.fmt.allocPrint(arena.allocator(), "{s}\n{s}", .{ run.context_note, n }) catch run.context_note;
             run.live_desk = c.liveDesk();
         };
@@ -28439,6 +28442,24 @@ test "a_live_session_covers_its_own_desktop_and_conversation_and_ends_when_its_s
     try f.e.script(7, model.textReply("no session, so mine again"));
     try f.core.handleText("scroll down");
     try f.rec.waitFor("no session, so mine again");
+    // a turn harness starts with words of its own (as /order's regular pass does) is not the owner's:
+    // a session running in that conversation lets nothing of it through
+    try expectHas(try f.core.liveCommand(a, "main", "mine Demo", true), "Live on mine with Demo");
+    try f.e.script(8, model.toolReply("tu_9", "desk__desk_press", press));
+    try f.e.script(9, model.textReply("asked, as it should be"));
+    try f.core.queueMessage("main", "Go over what is open.", "These are harness's own words, not the owner's.");
+    waited = 0;
+    while (f.rec.count("BUTTONS") < 2 and waited < 8000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    try t.expectEqual(2, f.rec.count("BUTTONS"));
+    try t.expectEqual(.taken, f.core.answerItem(2, "deny", null, .terminal));
+    try f.rec.waitFor("asked, as it should be");
+    // what the owner said aloud is theirs, as what they typed: no question
+    try f.e.script(10, model.toolReply("tu_10", "desk__desk_press", press));
+    try f.e.script(11, model.textReply("pressed, as said aloud"));
+    try f.core.queueMessage("main", "open it", Core.voice_context);
+    try f.rec.waitFor("pressed, as said aloud");
+    try t.expectEqual(2, f.rec.count("BUTTONS"));
+    _ = try f.core.commandIn(a, "main", "/live stop");
     // /stop stops everything, a live session too
     try expectHas(try f.core.liveCommand(a, "main", "mine Demo", true), "Live on mine with Demo");
     _ = try f.core.commandIn(a, "main", "/stop");
