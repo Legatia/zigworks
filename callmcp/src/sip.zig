@@ -153,6 +153,72 @@ fn oneLine(s: []const u8) bool {
     return true;
 }
 
+/// What the trace has in place of a value a password could be worked out
+/// from.
+const not_kept = "[not kept in the trace]";
+
+/// Whether a header's value is, or holds, a hash made with the password:
+/// the answer to a digest challenge, or the server's answer to that.
+fn answersChallenge(name: []const u8) bool {
+    for ([_][]const u8{ "Authorization", "Proxy-Authorization", "Authentication-Info", "Proxy-Authentication-Info" }) |x| {
+        if (std.ascii.eqlIgnoreCase(name, x)) return true;
+    }
+    return false;
+}
+
+/// A SIP message as the trace keeps it. The value of a header that
+/// answers a digest challenge is left out: user, realm, nonce and the
+/// hash together are enough to try passwords against. So is the password
+/// of an address written sip:user:password@host. The body, a session
+/// description, is kept as it is.
+fn forTrace(w: *Io.Writer, bytes: []const u8) Io.Writer.Error!void {
+    var rest = bytes;
+    var hidden = false;
+    while (rest.len > 0) {
+        const end = if (std.mem.indexOfScalar(u8, rest, '\n')) |i| i + 1 else rest.len;
+        const line = rest[0..end];
+        const text = std.mem.trimEnd(u8, line, "\r\n");
+        if (text.len == 0) return w.writeAll(rest);
+        rest = rest[end..];
+        // a value may go on over lines that start with a space
+        if (text[0] == ' ' or text[0] == '\t') {
+            if (!hidden) try withoutPasswords(w, line);
+            continue;
+        }
+        const colon = std.mem.indexOfScalar(u8, text, ':');
+        hidden = if (colon) |c| answersChallenge(std.mem.trim(u8, text[0..c], " \t")) else false;
+        if (!hidden) {
+            try withoutPasswords(w, line);
+            continue;
+        }
+        try w.writeAll(text[0 .. colon.? + 1]);
+        try w.writeAll(" " ++ not_kept);
+        try w.writeAll(line[text.len..]);
+    }
+}
+
+/// Writes a line, with the password of any address in it left out.
+fn withoutPasswords(w: *Io.Writer, line: []const u8) Io.Writer.Error!void {
+    var from: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, line, from, '@')) |at| {
+        // back to where the address starts: none of these is inside one
+        var start = at;
+        while (start > from and std.mem.indexOfScalar(u8, " \t<>\"", line[start - 1]) == null) start -= 1;
+        const before = line[start..at];
+        var user: ?usize = null;
+        for (0..before.len) |i| {
+            if (std.ascii.startsWithIgnoreCase(before[i..], "sip:")) user = i + 4 else if (std.ascii.startsWithIgnoreCase(before[i..], "sips:")) user = i + 5 else continue;
+            break;
+        }
+        const keep = if (user) |u| (if (std.mem.indexOfScalar(u8, before[u..], ':')) |c| start + u + c + 1 else at) else at;
+        try w.writeAll(line[from..keep]);
+        if (keep < at) try w.writeAll(not_kept);
+        try w.writeAll("@");
+        from = at + 1;
+    }
+    try w.writeAll(line[from..]);
+}
+
 /// The UDP socket for signalling, and where the server is.
 const Wire = struct {
     io: Io,
@@ -229,7 +295,11 @@ const Wire = struct {
         var head: [64]u8 = undefined;
         const now_ms: i64 = @intCast(@divFloor(Io.Clock.real.now(w.io).nanoseconds, std.time.ns_per_ms));
         const h = std.fmt.bufPrint(&head, "--- {s} {s} .{d:0>3}\n", .{ way, when.isoTime(&tbuf, @divFloor(now_ms, 1000)), @as(u32, @intCast(@mod(now_ms, 1000))) }) catch return;
-        for ([_][]const u8{ h, bytes, "\n" }) |part| {
+        // never the bytes as they came: a message that does not fit is not kept
+        var kept: [max_datagram + 1024]u8 = undefined;
+        var kw: Io.Writer = .fixed(&kept);
+        const text: []const u8 = if (forTrace(&kw, bytes)) |_| kw.buffered() else |_| "(a message too long for the trace: not kept)\n";
+        for ([_][]const u8{ h, text, "\n" }) |part| {
             f.writePositionalAll(w.io, part, at) catch return;
             at += part.len;
         }
@@ -1628,6 +1698,51 @@ test "the_open_dialog_is_written_down_and_read_back" {
     try testing.expect((try parseDialog(a, "{\"id\":\"s1\",\"call_id\":\"c\",\"from\":\"f\\nX: y\",\"to\":\"t\",\"target\":\"sip:x@h\",\"cseq\":1,\"routes\":[]}", "s1")) == null);
     try testing.expect((try parseDialog(a, "{\"id\":\"s1\",\"call_id\":\"c\",\"from\":\"f\",\"to\":\"t\",\"target\":\"sip:x@h\",\"cseq\":-1,\"routes\":[]}", "s1")) == null);
     try testing.expect((try parseDialog(a, "{\"id\":\"s1\",\"call_id\":\"c\",\"from\":\"f\",\"to\":\"t\",\"target\":\"sip:x@h\",\"cseq\":1,\"routes\":[\"a b\"]}", "s1")) == null);
+}
+
+test "the_trace_keeps_the_messages_and_nothing_a_password_could_be_worked_out_from" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const w: Wire = .{ .io = testing.io, .udp = undefined, .server = .{ .ip = .{ 127, 0, 0, 1 }, .port = 5060 }, .trace_dir = tmp.dir, .trace_name = "sip-trace.txt" };
+    // the answer to a challenge, as digest.zig writes it
+    const ch: digest.Challenge = .{ .realm = "r", .nonce = "n1", .qop = true };
+    const ask: digest.Ask = .{ .user = "1000042", .password = "pw", .method = "REGISTER", .uri = "sip:127.0.0.1", .cnonce = "c1" };
+    const hash = digest.response(ch, ask);
+    w.trace("sent", try std.fmt.allocPrint(a, "REGISTER sip:127.0.0.1 SIP/2.0\r\nVia: SIP/2.0/UDP 127.0.0.1:40123;branch=z9hG4bK1;rport\r\nFrom: <sip:1000042@127.0.0.1>;tag=f1\r\nTo: <sip:1000042@127.0.0.1>\r\nCall-ID: c1@127.0.0.1\r\nCSeq: 2 REGISTER\r\nAuthorization: {s}\r\nContent-Length: 0\r\n\r\n", .{try digest.authorization(a, ch, ask)}));
+    // through a proxy: the name in another case, the value over two lines; and an address with a password in it
+    w.trace("sent", "INVITE sip:+38610000101@127.0.0.1 SIP/2.0\r\nproxy-authorization : Digest username=\"1000042\",\r\n response=\"0123456789abcdef0123456789abcdef\"\r\nContact: <sip:1000042:hunter2@127.0.0.1:40123>\r\nRoute: <sip:127.0.0.1:5060;lr>\r\nContent-Type: application/sdp\r\n\r\nv=0\r\nc=IN IP4 127.0.0.1\r\n");
+    // what a server may say after a good answer: a hash made with the password too
+    w.trace("received", "SIP/2.0 200 OK\r\nAuthentication-Info: qop=auth, rspauth=\"fedcba9876543210fedcba9876543210\", cnonce=\"c1\", nc=00000001\r\nCSeq: 2 REGISTER\r\n\r\n");
+    w.trace("received", "SIP/2.0 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"r\", nonce=\"n1\", qop=\"auth\"\r\nCSeq: 1 REGISTER\r\n\r\n");
+    const text = try tmp.dir.readFileAlloc(testing.io, "sip-trace.txt", a, .limited(1 << 20));
+    // no answer to a challenge, by either name, and no password
+    try testing.expect(std.mem.indexOf(u8, text, &hash) == null);
+    for ([_][]const u8{ "response=", "0123456789abcdef", "rspauth", "fedcba9876543210", "hunter2", "Digest username" }) |gone| {
+        if (std.mem.indexOf(u8, text, gone)) |_| {
+            std.debug.print("the trace keeps {s}:\n{s}\n", .{ gone, text });
+            return error.TestUnexpectedResult;
+        }
+    }
+    // that the header was there is kept, and the rest of each message as it was
+    for ([_][]const u8{
+        "\r\nAuthorization: [not kept in the trace]\r\nContent-Length: 0\r\n",
+        "\r\nproxy-authorization : [not kept in the trace]\r\nContact: <sip:1000042:[not kept in the trace]@127.0.0.1:40123>\r\nRoute: <sip:127.0.0.1:5060;lr>\r\n",
+        "\r\nAuthentication-Info: [not kept in the trace]\r\nCSeq: 2 REGISTER\r\n",
+        "REGISTER sip:127.0.0.1 SIP/2.0\r\nVia: SIP/2.0/UDP 127.0.0.1:40123;branch=z9hG4bK1;rport\r\nFrom: <sip:1000042@127.0.0.1>;tag=f1\r\n",
+        "INVITE sip:+38610000101@127.0.0.1 SIP/2.0\r\n",
+        "\r\n\r\nv=0\r\nc=IN IP4 127.0.0.1\r\n",
+        // the challenge is the server's question: no secret is in it
+        "WWW-Authenticate: Digest realm=\"r\", nonce=\"n1\", qop=\"auth\"\r\n",
+    }) |kept| {
+        if (std.mem.indexOf(u8, text, kept) == null) {
+            std.debug.print("the trace lacks {s}:\n{s}\n", .{ kept, text });
+            return error.TestUnexpectedResult;
+        }
+    }
+    try testing.expectEqual(@as(usize, 4), std.mem.count(u8, text, "--- "));
 }
 
 // ---- the door, against a server played by the test on 127.0.0.1 ----

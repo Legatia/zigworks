@@ -77,7 +77,11 @@ check "a carrier that is not on this machine is refused" 'grep -q "line 2: carri
 rc=$?
 check "the server ends cleanly when stdin closes" '[ $rc -eq 0 ] && [ ! -s "$T/err" ]'
 check "one answer per request" '[ "$(wc -l <"$T/out" | tr -d " ")" -eq 11 ]'
-check "eight tools" '[ "$(grep -o "\"name\":\"call_[a-z_]*\"" "$T/out" | wc -l | tr -d " ")" -eq 8 ]'
+# each tool's name and what it declares, in the order listed, on one line
+declared() { grep -o '"name":"call_[a-z_]*"\|"annotations":{[^}]*}\|"_meta":{[^}]*}' "$1" | tr -d '\r' | tr '\n' ' '; }
+RO='"annotations":{"readOnlyHint":true}'
+ACTS='"name":"call_say" "annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true} "name":"call_listen" "name":"call_stop_notes" "annotations":{"readOnlyHint":false,"destructiveHint":true} "name":"call_end" "annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":true} "name":"call_never_again" "annotations":{"readOnlyHint":false,"destructiveHint":true} '
+check "eight tools, and each says whether it only reads, changes something or cannot be undone" '[ "$(grep -o "\"name\":\"call_[a-z_]*\"" "$T/out" | wc -l | tr -d " ")" -eq 8 ] && [ "$(declared "$T/out")" = "\"name\":\"call_contacts\" $RO \"name\":\"call_log\" $RO \"name\":\"call_start\" \"annotations\":{\"destructiveHint\":true} \"_meta\":{\"anthropic/requiresUserInteraction\":true} $ACTS" ]'
 check "rule 10: the tool that starts a call is marked so that a person is asked" 'grep -q "\"name\":\"call_start\".*asked before every call.*requiresUserInteraction\":true" "$T/out"'
 check "the tools say that nothing is offered or sold" '[ "$(grep -o "Nothing is offered or sold in a call" "$T/out" | wc -l | tr -d " ")" -ge 3 ]'
 check "rule 3: a number is not a contact" 'grep -q "Only listed contacts can be called, by name" "$T/out"'
@@ -149,6 +153,12 @@ check "a guest call the carrier did not take is said plainly and not counted" 'g
 check "a guest.s refusals are in the log, with the number" 'grep -q "\"event\":\"refused\",\"contact\":\"\",\"why\":\"+38690000001 is never called: it is a premium-rate number\",\"guest\":true,\"number\":\"+38690000001\"" "$T/gstate/calls.log" && ! grep -q "\"event\":\"start\"" "$T/gstate/calls.log"'
 
 if ! command -v python3 >/dev/null; then
+	# where a green run is taken as proof, a skip is a failure
+	if [ -n "${CI:-}" ]; then
+		echo "not ok - python3 is needed for the whole calls against the stand-ins, and it is missing"
+		echo "# $n checks, and the rest not run"
+		exit 1
+	fi
 	echo "# python3 missing: the checks against the stand-in carrier were skipped"
 	echo "# $n checks"
 	exit $fail
@@ -450,7 +460,7 @@ check "RTP: every packet was 20 ms of mu-law, in order, from the port the SDP na
 check "a number is spoken digit by digit and logged as written" 'grep -q "^TTS .*back on plus 3 8 6 1 0 0 0 0 1 9 9" "$T/speechd" && grep -q "\"who\":\"tool\",\"text\":\"This is an AI assistant.*back on +38610000199.\"" "$T/sipstate/calls.log"'
 check "rule 8 over SIP: the log keeps what both sides said, and that a line was cut short" 'grep -q "\"contact\":\"restaurant\",\"result\":\"ended\".*\"notes\":\"kept\".*\"who\":\"callee\",\"text\":\"Bistro, good morning.\".*by the window if you have one free. \[cut short after [0-2]\.[0-9] s of [3-9]\.[0-9] s: the other person started talking\]" "$T/sipstate/calls.log"'
 check "the keys of the speech services are named in the file and taken from the environment" '! grep -q "NOKEY" "$T/speechd" && ! grep -q "stand-in-key\|stand-in-pass" "$T/sip.ini" && grep -q "^tts_key = SMOKE_TTS_KEY" "$T/sip.ini"'
-check "the trace holds the SIP messages and not the password" 'grep -q "^INVITE sip:+38610000101@127.0.0.1 SIP/2.0" "$T/sipstate/sip-trace.txt" && grep -q "^SIP/2.0 401 Unauthorized" "$T/sipstate/sip-trace.txt" && ! grep -q "stand-in-pass\|stand-in-key" "$T/sipstate/sip-trace.txt"'
+check "the trace holds the SIP messages, and not the password or the answer to the server's challenge" 'grep -q "^INVITE sip:+38610000101@127.0.0.1 SIP/2.0" "$T/sipstate/sip-trace.txt" && grep -q "^SIP/2.0 401 Unauthorized" "$T/sipstate/sip-trace.txt" && ! grep -q "stand-in-pass\|stand-in-key" "$T/sipstate/sip-trace.txt" && grep -q "^Authorization: \[not kept in the trace\]" "$T/sipstate/sip-trace.txt" && ! grep -q "response=\|Digest username" "$T/sipstate/sip-trace.txt"'
 check "busy: nothing is said, and it counts as a call" 'grep -q "^BUSY k2$" "$T/sipd" && grep -q "the call to plumber did not come about: the line is busy. Nothing was said. It counts as a call." "$T/sout1" && ! grep -q "^SAID k2" "$T/sipd"'
 check "not answered: after ring_s the call is cancelled, and it counts" 'grep -q "^CANCEL k3$" "$T/sipd" && grep -q "the call to plumber did not come about: nobody answered" "$T/sout1" && ! grep -q "^ACK k3" "$T/sipd"'
 check "declined: it counts" 'grep -q "^DECLINED k4$" "$T/sipd" && grep -q "the call to plumber did not come about: the call was declined" "$T/sout1"'
@@ -641,7 +651,7 @@ check "a caller with no number is not answered unless the file says so" 'grep -q
 check "no refusal is a 6xx: the owner's own phone would stop ringing" '! grep -q "^REFUSED c[0-9]* 6" "$T/sipd2c"'
 check "un-register on exit: our own Contact is taken off, and never all of them" '[ $rc -eq 0 ] && [ "$(tail -n 1 "$T/sipd2")" = "UNREGISTER ok" ] && ! grep -q "UNREGISTER all" "$T/sipd2"'
 check "calls that came in are not calls placed, and nothing is left open" '! grep -q "\"event\":\"start\"" "$L" && [ ! -e "$T/instate/open.json" ] && [ ! -e "$T/instate/sip.json" ]'
-check "the trace holds the REGISTER and the answers to the INVITE, and not the password" 'grep -q "^REGISTER sip:127.0.0.1 SIP/2.0" "$T/instate/sip-trace.txt" && grep -q "^SIP/2.0 180 Ringing" "$T/instate/sip-trace.txt" && grep -q "^SIP/2.0 486 Busy Here" "$T/instate/sip-trace.txt" && ! grep -q "stand-in-pass\|stand-in-key" "$T/instate/sip-trace.txt"'
+check "the trace holds the REGISTER and the answers to the INVITE, and not the password or the answer to the server's challenge" 'grep -q "^REGISTER sip:127.0.0.1 SIP/2.0" "$T/instate/sip-trace.txt" && grep -q "^SIP/2.0 180 Ringing" "$T/instate/sip-trace.txt" && grep -q "^SIP/2.0 486 Busy Here" "$T/instate/sip-trace.txt" && ! grep -q "stand-in-pass\|stand-in-key" "$T/instate/sip-trace.txt" && grep -q "^Authorization: \[not kept in the trace\]" "$T/instate/sip-trace.txt" && ! grep -q "response=\|Digest username" "$T/instate/sip-trace.txt"'
 
 # The second run: an agent. It subscribes, is told, and takes c7; it lets c8 go.
 {
