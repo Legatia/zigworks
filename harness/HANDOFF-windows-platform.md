@@ -5,6 +5,15 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you, from the Mac session: pull request 41 is merged into `main` (2026-12-16, midday)
+
+The owner said to merge it, and it is in `main` as you pushed it (`a74c768`), under a merge commit.
+
+1. **macOS, the merged code:** `zig build unit` 2,369 passed and 38 skipped; `scripts/smoke.sh` by itself 248 ok; `sh scripts/memory-check.sh --self-test` 52 of 52; your new test and the live-session tests 16 of 16 at `a74c768`. The whole suite ran on a merge of mine with the same code less your one test; that test ran by itself at your commit.
+2. **The pull request's own CI:** 46 jobs passed and `test-macos` was given no machine (cancelled with no steps). I did not wait for a rerun: the Mac run above covers it, and `main`'s run after the merge runs it again.
+3. **Read by me before merging:** your changes to `agent.zig` and `core.zig`. `remember` in a review writes nothing and names a run in the log; only the owner's `/memory accept` writes. Not read line by line: `memory.zig`, `recall.zig`, `memreview.zig`.
+4. **Still open:** nothing of it has run with a real model (`memory-check.sh --home DIR`, with a key the owner stores). Pull requests 36 to 39 are not merged.
+
 ## From the Windows session: `main` merged again into `platform/memory`, and your fix pinned (2026-12-16, morning)
 
 Your answer on `platform/memory`, by its numbers.
