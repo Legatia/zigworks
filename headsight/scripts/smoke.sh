@@ -1,5 +1,7 @@
 #!/bin/sh
-# CLI checks that need no screen or camera access (they run in CI).
+# CLI checks that need no screen or camera access (they run in CI). On a CI
+# Mac (CI set) with the permissions on, also shot, hash, windows, snap, text,
+# tree and find against the real screen; never on a person's own Mac.
 # usage: scripts/smoke.sh [path/to/headsight]
 set -u
 
@@ -32,7 +34,7 @@ for c in wait diff drop text windows; do
     expect 0 "$c" -- help
 done
 expect 0 "usage: headsight wait" -- help wait
-expect 0 "headsight 0.2.0" -- version
+expect 0 "headsight 0.3.0" -- version
 expect 2 "--change" -- wait
 expect 2 "--change, --still" -- wait --change --still
 expect 2 "X,Y,W,H" -- snap --region 1,2,3
@@ -40,11 +42,18 @@ expect 2 "unknown command" -- frobnicate
 expect 2 "--since" -- diff
 expect 2 'no reference named "missing"' -- drop missing
 expect 2 "bad name" -- snap --name ../x
+# --no-prompt goes with the commands that look at the screen, and takes no value
+expect 2 "--no-prompt does not apply to 'drop'" -- drop missing --no-prompt
+expect 2 "--no-prompt takes no value" -- windows --no-prompt=1
+expect 0 "--no-prompt" -- help windows
+# a lone -- ends the options: "--json" after it is the name
+expect 2 'no reference named "--json"' -- drop -- --json
+expect 2 "unexpected argument '--json' for 'snap'" -- snap -- --json
 
 # Output appends when stdout is a file shared by several runs.
 OUT=$STATE/out.txt
 { "$HS" version; "$HS" version; "$HS" drop missing; } > "$OUT" 2>&1
-[ "$(grep -c 'headsight 0.2.0' "$OUT")" = 2 ] || fail "two runs into one file: $(cat "$OUT")"
+[ "$(grep -c 'headsight 0.3.0' "$OUT")" = 2 ] || fail "two runs into one file: $(cat "$OUT")"
 grep -q 'no reference named "missing"' "$OUT" || fail "stderr into the same file: $(cat "$OUT")"
 echo "ok - output appends to a shared file"
 
@@ -76,6 +85,13 @@ expect 2 "headsight windows" -- act focus Safari
 expect 2 "the text to put in" -- act fill Name
 expect 2 "unexpected argument" -- check now
 expect 2 "unexpected argument" -- guard now
+# a lone -- ends the options here too: after it --role is a word, one too many
+expect 2 "unexpected argument '--role' for 'find'" -- find -- Save --role
+expect 2 "unknown option --force for 'find'" -- find --force
+expect 2 "unexpected argument '--nth' for 'act press'" -- act press -- OK --nth
+expect 2 "unexpected argument '--x' for 'act fill'" -- act fill -- --name --text --x
+expect 2 "one text" -- act type -- x
+expect 2 "no such key: --" -- act key -- Return
 expect 0 "Esc was pressed twice within one second" -- help guard
 
 if [ "$(uname)" = Darwin ]; then
@@ -94,7 +110,9 @@ if [ "$(uname)" = Darwin ]; then
     esac
     case $chk in *"screen-recording no"*)
         expect 3 "Screen Recording" -- shot "$STATE/s.png"
-        expect 3 "Screen Recording" -- hash ;;
+        expect 3 "Screen Recording" -- hash
+        # with --no-prompt macOS is not asked to show its prompt
+        expect 3 "Screen Recording" -- windows --no-prompt ;;
     esac
     # guard: without Input Monitoring it stops before it opens anything (so
     # macOS shows no prompt); with it, it says ready and ends with its input
@@ -142,6 +160,116 @@ if [ "$(uname)" = Darwin ]; then
             wait $gp || fail "guard ended with $? when its input ended"
             echo "ok - guard hears keys and the wheel, and not headsight's own"
             echo "::notice title=headsight guard::heard real keys on this machine"
+            ;;
+        esac
+    fi
+    # On a CI machine with the permissions on (GitHub's Macs have them) the
+    # commands that look at the screen and at the apps run for real. Never on
+    # a person's own Mac: they would capture what is on it. What is stable is
+    # checked (the exit code, a PNG file, the shape of a line); the rest is
+    # said, not checked, as in smoke-windows.sh.
+    if [ -n "${CI:-}" ]; then
+        say() { # say COMMAND EXIT OUTPUT
+            echo "mac: headsight $1: exit $2"
+            printf '%s\n' "$3" | head -14 | cut -c1-300 | sed 's/^/mac:     /'
+        }
+        is_png() { [ "$(head -c 8 "$1" | od -An -tx1 | tr -d ' \n')" = 89504e470d0a1a0a ]; }
+        E=$STATE/err.txt
+        case $chk in
+        *"screen-recording no"*) echo "skip - shot, hash, windows, snap and text on the real screen: Screen Recording is off here" ;;
+        *)
+            out=$("$HS" shot "$STATE/shot.png" 2> "$E")
+            got=$?
+            [ "$got" = 0 ] || fail "headsight shot: exit $got; output: $out $(cat "$E")"
+            case $out in "shot file=$STATE/shot.png size="[1-9]*x[1-9]*" bytes="[1-9]*) ;; *) fail "headsight shot: its line: $out" ;; esac
+            is_png "$STATE/shot.png" || fail "headsight shot: $STATE/shot.png is not a PNG file"
+            echo "ok - headsight shot writes the display as a PNG file"
+            say "shot" $got "$out"
+
+            out=$("$HS" hash 2> "$E")
+            got=$?
+            [ "$got" = 0 ] || fail "headsight hash: exit $got; output: $out $(cat "$E")"
+            case $out in *[!0-9a-f]*) fail "headsight hash: not hex digits: $out" ;; esac
+            [ ${#out} = 16 ] || fail "headsight hash: not 16 digits: $out"
+            echo "ok - headsight hash prints 16 hex digits"
+
+            "$HS" windows > "$STATE/w.txt" 2> "$E"
+            got=$?
+            [ "$got" = 0 ] || fail "headsight windows: exit $got; output: $(cat "$STATE/w.txt" "$E")"
+            [ -s "$STATE/w.txt" ] || fail "headsight windows printed nothing"
+            if [ "$(cat "$STATE/w.txt")" != "(no windows)" ]; then
+                odd=$(grep -v -E '^id=[0-9]+ app=".*" title=".*" size=[0-9]+x[0-9]+ at=-?[0-9]+,-?[0-9]+$' "$STATE/w.txt")
+                [ -z "$odd" ] || fail "headsight windows: a line of another shape: $odd"
+            fi
+            echo "ok - headsight windows lists the windows, or says there are none"
+            say "windows" $got "$(cat "$STATE/w.txt")"
+            out=$("$HS" windows --no-prompt --json 2> "$E")
+            got=$?
+            [ "$got" = 0 ] || fail "headsight windows --no-prompt --json: exit $got; output: $out $(cat "$E")"
+            case $out in '{"windows":['*']}') ;; *) fail "headsight windows --no-prompt --json: $out" ;; esac
+            echo "ok - headsight windows --no-prompt --json"
+            # one window alone, when there is one
+            id=$(sed -n 's/^id=\([0-9][0-9]*\) .*/\1/p' "$STATE/w.txt" | head -1)
+            if [ -n "$id" ]; then
+                out=$("$HS" shot "$STATE/win.png" --window "$id" 2>&1)
+                say "shot --window $id" $? "$out"
+                out=$("$HS" hash --window "$id" 2>&1)
+                say "hash --window $id" $? "$out"
+            fi
+
+            out=$("$HS" snap 2> "$E")
+            got=$?
+            [ "$got" = 0 ] || fail "headsight snap: exit $got; output: $out $(cat "$E")"
+            case $out in "snap source=screen size="[1-9]*x[1-9]*" pixel_scale="*" region=0,0,"*" crop="*".png origin=0,0 scale="*) ;; *) fail "headsight snap: its line: $out" ;; esac
+            crop=$(printf '%s\n' "$out" | sed -n 's/.* crop=\([^ ]*\) origin=.*/\1/p')
+            is_png "$crop" || fail "headsight snap: the crop $crop is not a PNG file"
+            echo "ok - headsight snap saves a crop of the display"
+            say "snap" $got "$out"
+
+            out=$("$HS" text 2> "$E")
+            got=$?
+            [ "$got" = 0 ] || fail "headsight text: exit $got; output: $out $(cat "$E")"
+            [ -n "$out" ] || fail "headsight text printed nothing"
+            if [ "$out" != "(no text)" ]; then
+                odd=$(printf '%s\n' "$out" | grep -v -E '^  ".*" box=[0-9]+,[0-9]+,[0-9]+,[0-9]+$')
+                [ -z "$odd" ] || fail "headsight text: a line of another shape: $odd"
+            fi
+            echo "ok - headsight text reads the display, or says there is no text"
+            say "text (the screen)" $got "$out"
+
+            out=$("$HS" snap --name ci 2>&1)
+            say "snap --name ci" $? "$out"
+            out=$("$HS" diff --since ci 2>&1)
+            say "diff --since ci" $? "$out"
+            "$HS" drop ci > /dev/null 2>&1
+            ;;
+        esac
+        case $chk in
+        *"accessibility no"*) echo "skip - tree and find against real apps: Accessibility is off here" ;;
+        *)
+            # 1 is an answer too: no app on screen describes itself
+            out=$("$HS" tree --max 200 2> "$E")
+            got=$?
+            case $got in
+            0) case $out in 'app "'*) ;; *) fail "headsight tree: it does not start with an app line: $out" ;; esac ;;
+            1) case $out$(cat "$E") in *"no app on screen describes itself"*) ;; *) fail "headsight tree: exit 1; output: $out $(cat "$E")" ;; esac ;;
+            *) fail "headsight tree: exit $got; output: $out $(cat "$E")" ;;
+            esac
+            echo "ok - headsight tree reads what the apps say (exit $got)"
+            say "tree --max 200" $got "$out"
+
+            out=$("$HS" find "" --role "menu bar item" 2> "$E")
+            got=$?
+            case $got in
+            0)
+                odd=$(printf '%s\n' "$out" | grep -v -E '^(click=-?[0-9]+,-?[0-9]+ )?[a-z ]*menu bar item[a-z ]* ".*"')
+                [ -z "$odd" ] || fail "headsight find: a line of another shape: $odd"
+                ;;
+            1) [ "$out" = "nothing is called that" ] || fail "headsight find: exit 1; output: $out $(cat "$E")" ;;
+            *) fail "headsight find: exit $got; output: $out $(cat "$E")" ;;
+            esac
+            echo "ok - headsight find lists things with the point to click (exit $got)"
+            say "find \"\" --role \"menu bar item\"" $got "$out"
             ;;
         esac
     fi

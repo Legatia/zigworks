@@ -32,12 +32,13 @@ comptime {
 const is_mac = builtin.os.tag == .macos;
 const is_linux = builtin.os.tag == .linux;
 const is_windows = builtin.os.tag == .windows;
-/// Some capture works here.
+/// Capture works here: the screen and windows (on Linux: X11, wlroots
+/// Wayland, headdesk) and text recognition (Apple Vision; tesseract on
+/// Linux; Windows's own).
 pub const supported = is_mac or is_linux or is_windows;
-/// The screen and windows (on Linux: X11, wlroots Wayland, headdesk).
-pub const screen_supported = is_mac or is_linux or is_windows;
-/// Text recognition (Apple Vision; tesseract on Linux; Windows's own).
-pub const text_supported = is_mac or is_linux or is_windows;
+/// The camera's permission is the host app's (macOS); on Linux it is the
+/// device file's.
+pub const camera_by_host = is_mac;
 
 /// What a program run from here needs (Windows: the text recognition is
 /// another program). Set by main at its start, and by the tests.

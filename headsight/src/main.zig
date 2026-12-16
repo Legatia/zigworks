@@ -33,6 +33,10 @@ const usage_text =
     \\Linux: the display is HEADSIGHT_DESK (a headdesk desktop), else WAYLAND_DISPLAY, else DISPLAY.
     \\Coordinates are pixels of the source, origin top left: --region X,Y,W,H.
     \\Windows: the main display and windows; no camera; text by Windows's own recognition.
+    \\A lone -- ends the options: what follows is a name or a text, also one that starts
+    \\with -- (find -- --force). Not for 'act type' and 'act key': their words are taken as they are.
+    \\macOS: with Screen Recording off, windows, snap, wait, diff and text ask macOS to show
+    \\its prompt once; --no-prompt on these stops that (exit 3 and the same message).
     \\Crops are PNG files under $TMPDIR/headsight (/tmp/headsight-UID without TMPDIR;
     \\Windows: %TEMP%\headsight); open them with your image tool.
     \\Exit codes: 0 ok, 1 timeout, 2 usage error, 3 permission missing, 4 capture failed.
@@ -46,7 +50,7 @@ const usage_text =
 const Help = struct { []const u8, []const u8 };
 const command_help = [_]Help{
     .{ "snap",
-    \\usage: headsight snap [source] [--region X,Y,W,H] [--name NAME] [--json]
+    \\usage: headsight snap [source] [--region X,Y,W,H] [--name NAME] [--no-prompt] [--json]
     \\
     \\Saves a crop of the region (or of the whole source, downscaled so the long
     \\side is at most 1024 px) and prints its path, the source size and the
@@ -58,6 +62,10 @@ const command_help = [_]Help{
     \\        --source screen|camera   --camera NAME
     \\On macOS, with --window, 'wait' and 'diff' leave out the title bar (top 28
     \\points): it changes with focus and shows macOS's recording indicator.
+    \\--no-prompt (here and for wait, diff, text and windows): with Screen
+    \\Recording off on macOS, exit 3 with the usual message and do not ask macOS
+    \\to show its prompt. Without it macOS is asked. The camera's own prompt,
+    \\the first time a command names the camera, is not affected.
     \\
     \\example: headsight snap --window Safari --name before
     \\
@@ -65,7 +73,7 @@ const command_help = [_]Help{
     .{ "wait",
     \\usage: headsight wait (--change | --still[=MS] | --text TEXT) [source]
     \\                      [--region X,Y,W,H] [--ignore X,Y,W,H]... [--since NAME]
-    \\                      [--timeout S] [--fps N] [--json]
+    \\                      [--timeout S] [--fps N] [--no-prompt] [--json]
     \\
     \\Blocks until the region changes, stays unchanged for MS milliseconds
     \\(default 800), or shows TEXT (case-insensitive; text already there counts).
@@ -77,6 +85,8 @@ const command_help = [_]Help{
     \\  --ignore R     leave out an area, e.g. a clock (repeatable)
     \\  --timeout S    give up after S seconds (default 120); exit code 1
     \\  --fps N        screen frames per second (default 30)
+    \\  --no-prompt    macOS, Screen Recording off: exit 3, no prompt (see 'help snap')
+    \\TEXT may start with --: it is taken as it is.
     \\
     \\examples: headsight wait --text "Export done" --window Preview --timeout 300
     \\          headsight wait --still --window Safari
@@ -84,10 +94,11 @@ const command_help = [_]Help{
     \\
     },
     .{ "diff",
-    \\usage: headsight diff --since NAME [--json]
+    \\usage: headsight diff --since NAME [--no-prompt] [--json]
     \\
     \\Captures the reference's source and region again and prints every changed
     \\area as a box with a crop of each (up to 8). Exit 0 with or without changes.
+    \\--no-prompt: macOS, Screen Recording off: exit 3, no prompt (see 'help snap').
     \\
     \\typical use: headsight snap --window Safari --name before
     \\             (make the change)
@@ -102,25 +113,29 @@ const command_help = [_]Help{
     \\
     },
     .{ "text",
-    \\usage: headsight text [source | --file IMAGE] [--region X,Y,W,H] [--accurate] [--json]
+    \\usage: headsight text [source | --file IMAGE] [--region X,Y,W,H] [--accurate]
+    \\                      [--no-prompt] [--json]
     \\
     \\Reads the text in the region (Apple's text recognition on macOS,
-    \\tesseract on Linux) and prints each line with its box. --accurate is
-    \\slower and better on small or unusual text.
+    \\tesseract on Linux, Windows's own on Windows) and prints each line with
+    \\its box. --accurate is slower and better on small or unusual text
+    \\(Windows: it changes nothing).
     \\--file IMAGE reads an image file in place of a screen, a window or the
     \\camera. macOS: PNG, JPEG, GIF, WebP, HEIC or TIFF, a photo turned
     \\upright first; it needs no Screen Recording or Camera access.
-    \\Linux: a PNG.
+    \\Linux and Windows: a PNG.
+    \\--no-prompt: macOS, Screen Recording off: exit 3, no prompt (see 'help snap').
     \\
     \\examples: headsight text --window Preview --region 0,0,1200,300
     \\          headsight text --file scan.jpg --accurate
     \\
     },
     .{ "windows",
-    \\usage: headsight windows [--json]
+    \\usage: headsight windows [--no-prompt] [--json]
     \\
     \\Lists on-screen windows, front to back, with their id, size and position
     \\in pixels. --window takes the id, or part of the app name or title.
+    \\--no-prompt: macOS, Screen Recording off: exit 3, no prompt (see 'help snap').
     \\
     },
 };
@@ -191,7 +206,7 @@ const App = struct {
         if (a.req.cmd == .text) if (a.req.file) |path| return a.textFile(path);
         // With --since the source comes from the reference, made on this system.
         const gap_source: args.Source = if (a.req.since != null) .{ .camera = null } else a.req.source;
-        const caps = Caps{ .screen = platform.screen_supported, .text = platform.text_supported, .screen_why = platform.screenGap(), .text_why = platform.textGap() };
+        const caps = Caps{ .screen_why = platform.screenGap(), .text_why = platform.textGap() };
         if (platformGap(caps, a.req.cmd, gap_source, a.req.mode)) |gap| {
             try a.err.print("headsight: {s}\n", .{gap});
             return .failed;
@@ -269,7 +284,7 @@ const App = struct {
             }
             return .permission;
         }
-        if (platform.screenAccess(true)) {
+        if (platform.screenAccess(mayPrompt(a.req))) {
             if (lockNote(source, platform.screenLocked())) |note| try a.err.print("headsight: note: {s}\n", .{note});
             return null;
         }
@@ -406,7 +421,7 @@ const App = struct {
     }
 
     fn cameraDenied(a: *App) !Exit {
-        if (platform.screen_supported) return (try a.access(.{ .camera = null })) orelse .permission;
+        if (platform.camera_by_host) return (try a.access(.{ .camera = null })) orelse .permission;
         try output.deviceDenied(a.err, platform.lastDevice());
         return .permission;
     }
@@ -762,19 +777,21 @@ pub fn errorText(e: anyerror) []const u8 {
     };
 }
 
-/// What this system can capture; a `why` says why not here and now (Linux:
-/// no display set, no tesseract).
-pub const Caps = struct { screen: bool, text: bool, screen_why: ?[]const u8 = null, text_why: ?[]const u8 = null };
+/// Whether macOS may be asked to show its Screen Recording prompt when the
+/// permission is off: yes, unless the command came with --no-prompt.
+pub fn mayPrompt(req: args.Request) bool {
+    return !req.no_prompt;
+}
 
-/// Why this request can't run on a platform with `caps`, or null when it can.
+/// Why the screen or text can't be had here and now (Linux: no display
+/// set, no tesseract; Windows: no language for text), each null when it can.
+pub const Caps = struct { screen_why: ?[]const u8 = null, text_why: ?[]const u8 = null };
+
+/// Why this request can't run on a system with `caps`, or null when it can.
 pub fn platformGap(caps: Caps, cmd: args.Command, source: args.Source, mode: ?watch.Mode) ?[]const u8 {
     const needs_screen = cmd == .windows or source != .camera;
-    if (needs_screen and !caps.screen)
-        return "the screen and windows can only be captured on macOS so far; on this system use the camera (--source camera or --camera NAME)";
     if (needs_screen) if (caps.screen_why) |w| return w;
     const needs_text = cmd == .text or (mode != null and mode.? == .text);
-    if (needs_text and !caps.text)
-        return "text recognition only works on macOS so far; on this system use --change, --still or diff";
     if (needs_text) if (caps.text_why) |w| return w;
     return null;
 }
@@ -795,23 +812,29 @@ pub fn titleBar(region: Rect, pixel_scale: f64) ?Rect {
     return .{ .x = 0, .y = 0, .w = region.w, .h = @min(bar_h - region.y, region.h) };
 }
 
-test "platform_gap_explains_what_needs_macos" {
+test "no_prompt_decides_whether_macos_is_asked" {
+    var d = args.Diag{};
+    // without the flag macOS is asked, as before
+    for ([_][]const []const u8{ &.{"windows"}, &.{"snap"}, &.{ "wait", "--still" }, &.{ "diff", "--since", "a" }, &.{"text"} }) |argv| {
+        var req = try args.parse(std.testing.allocator, argv, &d);
+        defer req.deinit(std.testing.allocator);
+        try std.testing.expect(mayPrompt(req));
+    }
+    for ([_][]const []const u8{ &.{ "windows", "--no-prompt" }, &.{ "snap", "--no-prompt" }, &.{ "wait", "--still", "--no-prompt" }, &.{ "diff", "--since", "a", "--no-prompt" }, &.{ "text", "--no-prompt" } }) |argv| {
+        var req = try args.parse(std.testing.allocator, argv, &d);
+        defer req.deinit(std.testing.allocator);
+        try std.testing.expect(!mayPrompt(req));
+    }
+}
+
+test "platform_gap_passes_on_why_not_here_and_now" {
     const camera: args.Source = .{ .camera = null };
-    // everything available: no gap
-    try std.testing.expect(platformGap(.{ .screen = true, .text = true }, .snap, .screen, null) == null);
-    // Linux: the camera works, the screen and windows don't
-    const linux: Caps = .{ .screen = false, .text = false };
-    try std.testing.expect(platformGap(linux, .snap, camera, null) == null);
-    try std.testing.expect(platformGap(linux, .wait, camera, .change) == null);
-    try std.testing.expect(std.mem.find(u8, platformGap(linux, .snap, .screen, null).?, "--source camera") != null);
-    try std.testing.expect(platformGap(linux, .wait, .{ .window = "x" }, .change) != null);
-    try std.testing.expect(platformGap(linux, .windows, .screen, null) != null);
-    // text recognition
-    try std.testing.expect(std.mem.find(u8, platformGap(linux, .text, camera, null).?, "text") != null);
-    try std.testing.expect(platformGap(linux, .wait, camera, .{ .text = "Done" }) != null);
-    // supported, but not here and now: the reason is passed on
-    const no_display: Caps = .{ .screen = true, .text = true, .screen_why = "no display", .text_why = "no tesseract" };
+    // nothing in the way: no gap
+    try std.testing.expect(platformGap(.{}, .snap, .screen, null) == null);
+    try std.testing.expect(platformGap(.{}, .wait, .{ .window = "x" }, .{ .text = "Done" }) == null);
+    const no_display: Caps = .{ .screen_why = "no display", .text_why = "no tesseract" };
     try std.testing.expectEqualStrings("no display", platformGap(no_display, .snap, .screen, null).?);
+    try std.testing.expectEqualStrings("no display", platformGap(no_display, .wait, .{ .window = "x" }, .change).?);
     try std.testing.expectEqualStrings("no display", platformGap(no_display, .windows, camera, null).?);
     try std.testing.expect(platformGap(no_display, .snap, camera, null) == null);
     try std.testing.expectEqualStrings("no tesseract", platformGap(no_display, .text, camera, null).?);

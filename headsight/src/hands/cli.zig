@@ -61,6 +61,7 @@ const Flag = enum { window, app, all, max, role, nth, name, button, double };
 
 /// Options and words of one command, as headdesk reads them: `--x VALUE`,
 /// switches `--all` and `--double`; a negative number is not an option.
+/// A lone `--` ends the options: what follows is a word, also `--x`.
 const Parsed = struct {
     words: [3][]const u8 = undefined,
     count: usize = 0,
@@ -77,10 +78,15 @@ const Parsed = struct {
 
 fn read(what: []const u8, args: []const []const u8, flags: []const Flag, max_words: usize, d: *Diag) error{Usage}!Parsed {
     var p = Parsed{};
+    var options_ended = false;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const a = args[i];
-        if (a.len > 2 and std.mem.startsWith(u8, a, "--")) {
+        if (!options_ended and std.mem.eql(u8, a, "--")) {
+            options_ended = true;
+            continue;
+        }
+        if (!options_ended and a.len > 2 and std.mem.startsWith(u8, a, "--")) {
             const f = std.meta.stringToEnum(Flag, a[2..]) orelse {
                 d.set("unknown option {s} for '{s}'", .{ a, what });
                 return error.Usage;
@@ -249,7 +255,7 @@ pub fn parse(argv: []const []const u8, d: *Diag) error{Usage}!Cmd {
     const sub = rest[0];
     const args = rest[1..];
     if (std.mem.eql(u8, sub, "key")) {
-        // every word is a key, "-" and "--x" too
+        // every word is a key, "-" and "--x" too; "--" ends no options here
         if (args.len == 0) {
             d.set("act key needs a key, e.g. act key cmd+s", .{});
             return error.Usage;
@@ -258,6 +264,7 @@ pub fn parse(argv: []const []const u8, d: *Diag) error{Usage}!Cmd {
         return .{ .key = args };
     }
     if (std.mem.eql(u8, sub, "type")) {
+        // the one word is the text as it is, "--" and "--x" too
         if (args.len != 1) {
             d.set("act type takes one text (quote it)", .{});
             return error.Usage;
@@ -401,7 +408,9 @@ pub const help_texts = [_]Help{
     \\click:
     \\  click=320,1230 button "Save" at=240,1200 size=160x60 window=4512
     \\Exit 1 and "nothing is called that" if there are none. TEXT "" with
-    \\--role lists every thing of that role. Needs Accessibility.
+    \\--role lists every thing of that role. A TEXT that starts with -- goes
+    \\after a lone --, the options before it: find --role button -- --force.
+    \\Needs Accessibility.
     \\
     },
     .{ "act",
@@ -420,6 +429,10 @@ pub const help_texts = [_]Help{
     \\window=none); press prints "pressed ROLE "NAME"", fill "filled ..." or
     \\"typed into ..."; the rest print nothing. By name: as 'find' lists them;
     \\if several fit equally, they are listed and nothing is done (exit 2).
+    \\A name or a text that starts with -- goes after a lone --, the options
+    \\before it: act fill --role "text field" -- FIELD --text. --name takes
+    \\its TEXT as it is. type and key take their words as they are: -- is
+    \\typed, and is no key.
     \\cmd, command, super, meta mean Command; alt, option, opt mean Option.
     \\Never pressed: cmd+shift+q (log out), ctrl+cmd+q (lock), cmd+alt+escape
     \\(Force Quit), with any further keys. While the screen is locked,
@@ -606,6 +619,48 @@ test "act_press_and_fill" {
     try expectBad(&.{ "act", "fill", "", "x" }, "--role");
     try expectBad(&.{ "act", "press" }, "name");
     try expectBad(&.{ "act", "fill", "Name", "a\x07" }, "0x07");
+}
+
+test "a_lone_double_dash_ends_the_options" {
+    // names and texts that start with -- go after it
+    const f = try ok(&.{ "find", "--role", "button", "--app", "Notes", "--", "--force" });
+    try testing.expectEqualStrings("--force", f.find.text);
+    try testing.expectEqualStrings("button", f.find.role.?);
+    try testing.expectEqualStrings("Notes", f.find.app.?);
+    try expectBad(&.{ "find", "--force" }, "unknown option --force for 'find'");
+    const p = try ok(&.{ "act", "press", "--role", "button", "--nth", "2", "--", "--all" });
+    try testing.expectEqualStrings("--all", p.press.text);
+    try testing.expectEqual(@as(?usize, 2), p.press.nth);
+    const fl = try ok(&.{ "act", "fill", "--app", "Notes", "--", "--name", "--role x" });
+    try testing.expectEqualStrings("--name", fl.fill.target.text);
+    try testing.expectEqualStrings("--role x", fl.fill.text);
+    try testing.expectEqualStrings("Notes", fl.fill.target.app.?);
+    try testing.expect(fl.fill.target.role == null);
+    // nothing after it is an option
+    try expectBad(&.{ "find", "--", "Save", "--role" }, "unexpected argument '--role' for 'find'");
+    try expectBad(&.{ "act", "press", "--", "OK", "--nth", "2" }, "unexpected argument '--nth'");
+    // a second -- is a word; the first alone is no word
+    try testing.expectEqualStrings("--", (try ok(&.{ "find", "--", "--" })).find.text);
+    try expectBad(&.{ "find", "--" }, "find needs the text");
+    try expectBad(&.{ "act", "press", "--" }, "name");
+    // plain words and numbers after it are read as before
+    const c = try ok(&.{ "act", "click", "--button", "right", "--", "-5", "10" });
+    try testing.expectEqual(@as(f64, -5), c.click.x);
+    try testing.expectEqual(Button.right, c.click.button);
+    try testing.expectEqualStrings("--x.png", (try ok(&.{ "shot", "--window", "7", "--", "--x.png" })).shot.file);
+    try testing.expectEqual(@as(u32, 9), (try ok(&.{ "act", "focus", "--", "9" })).focus);
+    _ = try ok(&.{ "tree", "--all", "--" });
+    try expectBad(&.{ "tree", "--", "--all" }, "unexpected argument '--all' for 'tree'");
+    // click by name: the name is an option's value, taken as it is
+    try testing.expectEqualStrings("--force", (try ok(&.{ "act", "click", "--name", "--force" })).click_name.target.text);
+}
+
+test "type_and_key_take_their_words_as_they_are" {
+    // no end of options here: "--" is typed
+    try testing.expectEqualStrings("--", (try ok(&.{ "act", "type", "--" })).type_text);
+    try testing.expectEqualStrings("--x", (try ok(&.{ "act", "type", "--x" })).type_text);
+    try expectBad(&.{ "act", "type", "--", "x" }, "one text");
+    try expectBad(&.{ "act", "key", "--", "Return" }, "no such key: --");
 }
 
 test "check_takes_nothing" {

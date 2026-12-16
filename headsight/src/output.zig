@@ -236,8 +236,9 @@ pub fn deviceDenied(w: *Writer, device: []const u8) !void {
     try w.print("permission: can't open {s}. Add this user to the video group (sudo usermod -aG video $USER) and log in again.\n", .{if (device.len > 0) device else "the camera"});
 }
 
+/// On a system other than macOS, Linux and Windows (headsight builds there).
 pub fn unsupported(w: *Writer) !void {
-    try w.writeAll("headsight: capture needs macOS 14 or later, or Linux for the camera; this platform is not supported yet.\n");
+    try w.writeAll("headsight: this system is not supported: capture needs macOS 14 or later, Linux or Windows.\n");
 }
 
 // ---- tests ----
@@ -335,5 +336,5 @@ test "messages" {
     try testing.expect(std.mem.startsWith(u8, w.buffered(), "permission: no app on this Mac started this process (ssh or launchd?)"));
     w = .fixed(&buf);
     try unsupported(&w);
-    try testing.expectEqualStrings("headsight: capture needs macOS 14 or later, or Linux for the camera; this platform is not supported yet.\n", w.buffered());
+    try testing.expectEqualStrings("headsight: this system is not supported: capture needs macOS 14 or later, Linux or Windows.\n", w.buffered());
 }

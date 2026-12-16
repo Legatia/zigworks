@@ -28,6 +28,12 @@ machine (see Windows). Zig standard library, libc and, on the
 Mac, Apple's frameworks (ScreenCaptureKit, AVFoundation, Vision, ImageIO,
 ApplicationServices, Carbon, AppKit); one binary.
 
+State: 0.3.0, built from source. The binaries on the releases page are
+0.2.0 (macOS, and the camera only on Linux), which has no hands, no guard,
+no screen or text on Linux, nothing for Windows, and no `text --file`,
+`--no-prompt` or `--`. [CHANGELOG.md](CHANGELOG.md) lists what 0.3.0 adds;
+deskmcp needs 0.3.0.
+
 ## Using it from an agent
 
 Put headsight on PATH and add one line to the agent's instructions (for Claude Code, `CLAUDE.md`):
@@ -93,7 +99,19 @@ convert crop pixels back to source pixels: source = origin + crop / scale.
 - Regions are `X,Y,W,H` in pixels of the source, origin top left. Every box
   headsight prints uses the same coordinates, so a box can be passed back as
   `--region`.
-- `--json` gives one JSON object instead of the line.
+- `--json` (`snap`, `wait`, `diff`, `text`, `windows`) gives one JSON object
+  instead of the line. The hands (`shot`, `tree`, `find`, `act`, `hash`,
+  `check`, `guard`) and `drop` take no `--json`.
+- `--no-prompt` (`snap`, `wait`, `diff`, `text`, `windows`): on macOS with
+  Screen Recording off, exit 3 with the permission line and do not ask
+  macOS to show its prompt. See Permissions and hosts.
+- A lone `--` ends the options: every argument after it is a name or a
+  text, also one that starts with `--`. Options go before it:
+  `headsight find --role button -- --force`,
+  `headsight act fill --app Notes -- FIELD "--text"`. The value of an
+  option (`wait --text TEXT`, `--window TEXT`, `act click --name TEXT`) is
+  taken as it is and needs no `--`. `act type` and `act key` take their
+  words as they are: there `--` is typed, and is no key.
 - Exit codes: 0 event or success, 1 timeout, 2 usage error, 3 permission
   missing, 4 capture failed (including `window gone`: the watched window
   closed, was minimised, its app was hidden, or it moved to another desktop;
@@ -142,6 +160,19 @@ missing, headsight names that app and the System Settings page:
 ```
 permission: Screen Recording is off for "Terminal". System Settings > Privacy & Security > Screen Recording.
 ```
+
+Which commands can make macOS show a permission prompt:
+
+- `snap`, `wait`, `diff`, `text` and `windows` on the screen or a window,
+  when Screen Recording is off: headsight asks macOS to list the app
+  (`CGRequestScreenCaptureAccess`), and macOS shows its prompt the first
+  time. With `--no-prompt` they do not ask: they print the permission line
+  and exit 3, as they do anyway. deskmcp runs `windows` with it.
+- A command that names the camera (`--source camera`, `--camera NAME`),
+  the first time: macOS asks about the camera. `--no-prompt` does not
+  change this.
+- `text --file`, `drop`, `help`, `version` and the hands (`shot`, `tree`,
+  `find`, `act`, `hash`, `check`, `guard`) never ask; see Hands.
 
 Tested: Terminal (screen, windows and camera). Not yet tested: iTerm2,
 Ghostty, VS Code's terminal, the Claude desktop app. Agents over ssh or under
@@ -201,14 +232,14 @@ filled text field "Name"
 | Command | |
 |---|---|
 | `shot FILE.png [--window ID]` | The main display, or window `ID` alone whatever covers it, at full size: `shot file=/abs/FILE.png size=WxH bytes=N`. Needs Screen Recording. |
-| `tree [--app NAME] [--all] [--max N]` | `app "NAME"` lines and, indented, every thing on screen: role, name, ` text="…"` when it holds other text, ` at=X,Y size=WxH`, ` window=ID` when it is in a listed window, then ` focused`, ` checked`, ` selected`, ` expanded`, ` editable`, ` disabled`. Without `--app`: the frontmost app (with its menu bar), then every app with a window on screen. `--app NAME`: running apps whose name holds NAME. `--all` also lists what is not on screen; `--max` (1500). A hidden app is one line, `app "NAME" is hidden`, and one that does not answer `app "NAME" does not answer`. |
-| `find TEXT [--role ROLE] [--app NAME]` | `click=X,Y` and the thing's line, best fits first. Exit 1 and `nothing is called that` when there is none. `""` with `--role`: everything of that role. |
+| `tree [--app NAME] [--all] [--max N]` | `app "NAME"` lines and, indented, every thing on screen: role, name, ` text="…"` when it holds other text, ` at=X,Y size=WxH`, ` window=ID` when it is in a listed window, then ` focused`, ` checked`, ` selected`, ` expanded`, ` editable`, ` disabled`. Without `--app`: the frontmost app (with its menu bar), then every app with a window on screen. `--app NAME`: running apps whose name holds NAME. `--all` also lists what is not on screen; `--max` (1500). A hidden app is one line, `app "NAME" is hidden (--all lists its things)`, and one that does not answer `app "NAME" does not answer`. |
+| `find TEXT [--role ROLE] [--app NAME]` | `click=X,Y` and the thing's line, best fits first. Exit 1 and `nothing is called that` when there is none. `""` with `--role`: everything of that role. A TEXT that starts with `--` goes after a lone `--` (also for `act press` and `act fill`). |
 | `act click X Y [--window ID] [--button left\|right\|middle] [--double]` | Moves the pointer there and clicks: `at=X,Y window=ID` (the window under the point, or `window=none`). With `--window`, X Y are pixels of that window. |
 | `act click --name TEXT [--role ROLE] [--nth N] [--app NAME]` | Clicks the middle of the one thing called TEXT. Several fit equally: they are listed on stderr and nothing is done (exit 2); `--role` narrows, `--nth` takes the Nth as `find` lists them. |
 | `act move X Y [--window ID]` | Moves the pointer only. |
 | `act scroll STEPS` | Wheel notches down (negative: up) where the pointer is; at most 100. |
 | `act key KEY...` | Chords one after the other: `Return`, `Tab`, `Escape`, `F5`, `a`, `cmd+s`, `ctrl+shift+t`, `cmd++`. |
-| `act type TEXT` | Any text, whatever the keyboard layout. A line feed is Return, a tab is Tab. |
+| `act type TEXT` | Any text, whatever the keyboard layout, also `--` or one that starts with it. A line feed is Return, a tab is Tab. |
 | `act press TEXT [--role ROLE] [--nth N] [--app NAME]` | The thing's own action (AXPress), without the pointer: `pressed ROLE "NAME"`. |
 | `act fill FIELD TEXT [--role ROLE] [--nth N] [--app NAME]` | Sets the field's value and reads it back: `filled ROLE "NAME"`. If the app does not take it, clicks the field, selects all (cmd+a) and types the text: `typed into ROLE "NAME"`. |
 | `act focus ID` | Makes window `ID`'s app frontmost and the window raised and main. |
@@ -262,9 +293,12 @@ headsight's.
 
 **Permissions.** `tree`, `find` and `act` need Accessibility, `shot` and
 `hash` Screen Recording, `guard` Input Monitoring, all for the app that
-runs the agent (Terminal, iTerm2...). The new commands never ask macOS to
-show its prompt; they print the line above (exit 3) and `check` says what
-to turn on where.
+runs the agent (Terminal, iTerm2...). `shot`, `tree`, `find`, `act`,
+`hash`, `check` and `guard` never ask macOS to show its prompt; they print
+the line above (exit 3) and `check` says what to turn on where. `windows`,
+`snap`, `wait`, `diff` and `text` are not among them: with Screen
+Recording off they ask macOS, which shows its prompt the first time,
+unless they are run with `--no-prompt` (see Permissions and hosts).
 
 ### The guard
 
@@ -310,12 +344,24 @@ the tree's text, every argument check, `check`'s lines, the hash), the
 reading of the main display's scale, the window server's list and the
 keyboard layout, and the smoke script (every usage error and refused chord
 against the binary, `check`, and `tree` and `find` stopping at the missing
-permission). Never run: `shot` and `hash` on a real display or window,
-`tree`, `find`, `act` against any real app, the walk of a real
+permission). Never run on that Mac: `shot` and `hash` on a real display or
+window, `tree`, `find`, `act` against any real app, the walk of a real
 Accessibility tree and its matching to window ids, `check` with
-Accessibility on, and every input event (`click`, `move`, `scroll`, `key`,
-`type`, `fill`'s typing, `focus`). Expect the first real run to find
+Accessibility on, and any input event. Run nowhere at all: `click`,
+`move`, `type`, `fill`'s typing, `press` and `focus`. `scroll` and `key`
+were sent once on GitHub's Mac, in the guard check below; nothing there
+looked at what they did to an app. Expect the first real run to find
 something.
+
+Since 0.3.0 the smoke script also runs `shot`, `hash`, `windows`, `snap`,
+`text`, `tree` and `find` against the real screen, only on a CI machine
+(`CI` set) where `check` says the permission is on. It checks the exit
+code, that `shot` and `snap` wrote PNG files, and the shape of the lines,
+and prints the rest (`mac: headsight ...` lines) unchecked. These checks
+were written without a machine to run them on and have not run yet: the
+first CI run of 0.3.0 is their first. `wait` is not among them (starting a
+screen stream has no time limit of its own); `scripts/live.sh` runs it
+against a test window, by hand.
 
 Of `guard`, run on that Mac: the rules for its lines (unit tests), its
 refusal without Input Monitoring, and `check`'s line. Never run there: the
@@ -333,7 +379,9 @@ password field, and a key pressed by a hand.
 
 ## Linux
 
-Every command works on Linux with the same output as on the Mac. The
+`snap`, `wait`, `diff`, `drop`, `text` and `windows` work on Linux with
+the same output as on the Mac. The hands (`shot`, `tree`, `find`, `act`,
+`hash`, `check`, `guard`) are macOS only and say so (exit 4). The
 display is chosen from the environment, in this order:
 
 | variable | display | windows |
@@ -382,9 +430,12 @@ The camera (V4L2):
 
 Tested on Ubuntu 24.04 (arm64, in a VM): X11 under Xvfb 21 with xterm and
 xlogo; Wayland under sway 1.9 headless (wlroots 0.17, pixman renderer) with
-foot; a headdesk desktop with its test client; tesseract 5.3.4. Not run: a
-real X11 desktop with a compositor, a HiDPI or multi-monitor setup, Wayland
-compositors other than sway, an x86_64 machine.
+foot; a headdesk desktop with its test client; tesseract 5.3.4. On x86_64,
+GitHub's Linux machine (Ubuntu) runs `scripts/screen-linux.sh` in CI with
+Xvfb, xterm, sway, foot, tesseract and headdesk installed; a part whose
+programs are missing is skipped with a line saying so. Not run: a real X11
+desktop with a compositor, a HiDPI or multi-monitor setup, Wayland
+compositors other than sway, an x86_64 machine other than GitHub's.
 
 ## Windows
 
@@ -418,8 +469,10 @@ On the Windows 11 machine, the same day:
   frame without Windows's unseen border.
 
 Not run anywhere: a monitor at another scale, two monitors, a window on
-another virtual desktop, the lock screen, `wait --change`, and `wait
---still` on a window.
+another virtual desktop, the lock screen. `wait --change`, and `wait
+--still` on a window, have no recorded run either: since 0.3.0
+`scripts/smoke-windows.sh` runs both and prints what they gave without
+checking it, and no such run has been read yet.
 
 - **What works:** `snap`, `wait`, `diff`, `drop`, `windows` and `text`, on
   the main display and on windows. Not the camera, and not the hands
@@ -557,8 +610,8 @@ Requires Zig 0.17.1, plus Xcode's command line tools on the Mac. Linux builds ne
 
 ```sh
 zig build                          # zig-out/bin/headsight
-zig build test                     # unit tests and CLI checks (no capture needed)
-scripts/live.sh                    # live check against a test window (needs Screen Recording)
+zig build test                     # unit tests and CLI checks (no capture; on a CI Mac with the permissions on, also the real screen)
+scripts/live.sh                    # macOS: live check against a test window (needs Screen Recording); by hand, not part of zig build test or CI
 scripts/live-linux.sh              # Linux: live check against virtual cameras (v4l2loopback, ffmpeg)
 scripts/screen-linux.sh            # Linux: X11 (Xvfb), sway headless, headdesk, tesseract; part of zig build test
 ```

@@ -43,6 +43,10 @@ expect 4 "camera is not read on Windows" -- text --source camera
 expect 4 "no file at" -- text --file "$TEMP\\missing.png"
 expect 4 "macOS only" -- tree
 expect 2 "no reference named" -- drop missing
+# a lone -- ends the options; --no-prompt is taken (it only matters on macOS)
+expect 2 'no reference named "--json"' -- drop -- --json
+expect 2 "unexpected argument '--role' for 'find'" -- find -- Save --role
+expect 2 "--no-prompt does not apply to 'drop'" -- drop missing --no-prompt
 
 # ---- said, not checked ----
 say() {
@@ -50,10 +54,19 @@ say() {
     printf '%s\n' "$3" | head -14 | sed 's/^/windows:     /'
 }
 out=$("$HS" windows 2>&1); say "windows" $? "$out"
+first=$(printf '%s\n' "$out" | sed -n 's/^id=\([0-9][0-9]*\) .*/\1/p' | head -1)
+out=$("$HS" windows --no-prompt --json 2>&1); say "windows --no-prompt --json" $? "$out"
 out=$("$HS" snap --json 2>&1); say "snap" $? "$out"
 out=$("$HS" snap --name before 2>&1); say "snap --name before" $? "$out"
 out=$("$HS" diff --since before 2>&1); say "diff --since before" $? "$out"
 out=$("$HS" wait --still --timeout 5 2>&1); say "wait --still --timeout 5" $? "$out"
+out=$("$HS" wait --change --timeout 3 2>&1); say "wait --change --timeout 3" $? "$out"
+if [ -n "$first" ]; then
+    out=$("$HS" wait --still --window "$first" --timeout 5 2>&1); say "wait --still --window $first --timeout 5" $? "$out"
+    out=$("$HS" wait --change --window "$first" --timeout 3 2>&1); say "wait --change --window $first --timeout 3" $? "$out"
+else
+    echo "windows: no window listed, so wait on a window was not tried"
+fi
 start=$(date +%s)
 out=$("$HS" text --file "$PNG" 2>&1); code=$?
 say "text --file invoice.png ($(($(date +%s) - start)) s)" $code "$out"
