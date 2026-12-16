@@ -24,9 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS: one job for all of these, test-macos below (xmcp and planmcp
-        # are not in it: not yet run on a Mac; their macOS code is the libc
-        # link, as paymcp's)
+        # macOS: two jobs for all of these but canmcp, test-macos below
         os: [ubuntu-latest]
         project: [trigrep, headterm, headsight, headsound, llmcheck, keygate, harness, homemcp, carcloud, mailmcp, calmcp, paymcp, blemcp, smsmcp, xmcp, callmcp, kvmmcp, planmcp, deskmcp]
         include:
@@ -56,6 +54,13 @@ jobs:
           - { os: windows-latest, project: planmcp }
           # Linux only: SocketCAN
           - { os: ubuntu-latest, project: canmcp }
+          # Linux on arm64, for the tools whose releases carry an arm64
+          # binary (release.yml cross-builds it; here it is run)
+          - { os: ubuntu-24.04-arm, project: trigrep }
+          - { os: ubuntu-24.04-arm, project: headterm }
+          - { os: ubuntu-24.04-arm, project: headsound }
+          - { os: ubuntu-24.04-arm, project: llmcheck }
+          - { os: ubuntu-24.04-arm, project: keygate }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -69,10 +74,14 @@ jobs:
       # headdesk's boxes need user namespaces, which Ubuntu's runners restrict
       - if: matrix.project == 'headdesk'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-      # headdesk's X11 checks run the test client through Xwayland; they are
-      # skipped without it
+      # headdesk's X11 checks run the test client through Xwayland, its
+      # keymaps are compiled with xkbcli from the system's layouts, and its
+      # dma-buf checks need udmabuf; each is skipped without its program,
+      # and the smoke script's last line counts what was skipped
       - if: matrix.project == 'headdesk'
-        run: sudo apt-get update -q && sudo apt-get install -y -qq --no-install-recommends xwayland || echo "no Xwayland on this runner"
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -qq --no-install-recommends xwayland libxkbcommon-tools xkb-data || echo "not every package for headdesk's checks is on this runner"
+          sudo modprobe udmabuf && sudo chmod a+rw /dev/udmabuf || echo "no udmabuf on this runner"
       # harness's Linux sandboxes are bubblewrap, which needs user namespaces
       # (restricted on Ubuntu's runners, as for headdesk); its remote tests
       # start a sshd of their own on 127.0.0.1; tesseract reads a real
@@ -178,12 +187,19 @@ jobs:
   # as far as known), and with a job per project a push asked for nine:
   # jobs that waited too long for a runner were cancelled. A project that
   # fails is run a second time and doesn't stop the ones after it; the job
-  # fails at the end and names the ones that failed twice. homemcp, carcloud, mailmcp, calmcp and paymcp run on Linux and
-  # Windows only (checked on a Mac by hand; their macOS code is the libc
-  # link).
+  # fails at the end and names the ones that failed twice. Two such jobs
+  # side by side: the tools, and the servers (which were run on a Mac by
+  # hand only until 2026-12-16; smsmcp's Messages checks run nowhere else).
   # macos-15: Zig 0.15.1 couldn't link against the macOS 26 SDK on
   # macos-latest. Not tried again with Zig 0.17.1.
   test-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { group: tools, projects: "trigrep headterm headsight headsound llmcheck keygate harness blemcp deskmcp" }
+          - { group: servers, projects: "homemcp carcloud mailmcp calmcp paymcp smsmcp xmcp callmcp kvmmcp planmcp" }
+    name: test-macos (${{ matrix.group }})
     runs-on: macos-15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -207,7 +223,7 @@ jobs:
             done
           }
           failed=""
-          for project in trigrep headterm headsight headsound llmcheck keygate harness blemcp deskmcp; do
+          for project in ${{ matrix.projects }}; do
             flags=""
             # harness's tests that start a browser run in harness-browser
             [ "$project" = harness ] && flags="-Dbrowser-tests=false"
@@ -219,7 +235,7 @@ jobs:
             fi
             echo "::endgroup::"
             # Once more: with a job per project a failure that doesn't repeat
-            # cost a re-run of that project, here it would cost all seven.
+            # cost a re-run of that project, here it would cost all of them.
             # The first failure stays on the run as a warning.
             echo "::warning::$project (macOS): failed, run a second time"
             say warning

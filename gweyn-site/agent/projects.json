@@ -51,7 +51,7 @@
     },
     "canmcp": {
       "readme": "https://github.com/Legatia/zigworks/blob/main/canmcp/README.md",
-      "summary": "A car's CAN bus as a few named, read-only tools for an AI agent, over MCP on stdio. A profile says which SocketCAN interfaces to read, which DBC files say what the bytes mean, and which signals the agent sees under which names. The agent asks for car_readings and gets \"speed: 44.8 km/h, gear: DI_GEAR_D\". It never sees raw frames and has no tool that sends any.",
+      "summary": "A car's CAN bus as a few named, read-only tools for an AI agent, over MCP on stdio. A profile says which SocketCAN interfaces to read, which DBC files say what the bytes mean, and which signals the agent sees under which names. The agent asks for car_readings and gets \"speed: 44.8 km/h, gear: DI_GEAR_D\". It never sees raw frames, and no tool takes bytes to send. The default build cannot transmit at all; a build with diagnostic reads (-Ddiag) has one more tool, car_diag, which does put frames on the bus (see What it can't do to the car).",
       "build": "zig build -Doptimize=ReleaseSafe",
       "zig": "0.17.1"
     },

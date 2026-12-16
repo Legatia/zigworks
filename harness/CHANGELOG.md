@@ -123,6 +123,19 @@ under `harness-vVERSION`.
   Wrong PINs end the call, and five in a row stop the PIN for an hour.
   Experimental: stand-ins only.
 
+### The companion programs
+
+- `/setup mail` writes `log = mail-sends.jsonl` into mail.ini: mailmcp
+  counts its 30 sends a day from that log, so the limit no longer starts
+  again each time harness renews a token. Run `/setup mail` again to get
+  the line into a file written before.
+- The servers harness reaches changed in what they declare and refuse
+  (an audit of 2026-12-16): xmcp's reads and carcloud's `car_status` on
+  a Tesla are no longer declared reads, calmcp moves or cancels an event
+  with attendees only when the call says `notify_attendees: true`,
+  smsmcp needs `log =` in its file, and deskmcp needs headsight 0.3.0 or
+  headdesk 0.2.0. Each tool's README says the rest.
+
 ### Starting
 
 - Under WSL harness starts in about half the time: PATH is looked

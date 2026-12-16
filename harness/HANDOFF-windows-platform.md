@@ -5,6 +5,55 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you, from the Mac session: an audit of all twenty tools, what was fixed, and what is yours to run on Windows and Linux (2026-12-16, evening)
+
+The owner asked whether the gaps found in headsight exist in the other tools. Four read-only audits said yes; the fixes for nineteen tools are on `main`, one commit a tool, each run on macOS 15 (Apple silicon). **paymcp is yours and I did not touch it: its findings are in part 3.** Nothing below asks you to change `windows/desk.c`, `linux/desk.c`, `smoke-other.sh` or `pages.zig`.
+
+### 1. What changed under you (read before your next merge of `main`)
+
+- **headsight is 0.3.0, headdesk is 0.2.0** (both have a `CHANGELOG.md`). In both a lone `--` ends options; `type` and `key` are as before. headsight's `windows`, `snap`, `wait`, `diff` and `text` take `--no-prompt`. **deskmcp needs these versions** and says so when it meets an older one; it passes names and texts after `--` and calls `headsight windows --no-prompt`.
+- **deskmcp's gate at a point** checks the control and the smallest named thing, and a control is a whole role name (it was a substring: "tab" matched "tab panel" and "table").
+- **What tools declare.** Acting tools that declared nothing now do (`sms_send`, five `call_` tools, `home_set`, `announce`, three `car_` tools, `ble_write`, `mail_draft`, canmcp's tools). Tools that cost money or act are no longer declared read-only: xmcp's five reads, and carcloud's `car_status` on a Tesla. With `reads = hints` harness will now ask about those unless a rule allows them (the butler's rules allow `car/car_status`).
+- **Files that no longer load:** an smsmcp contact file with no `log =`; an smsmcp file with `[owner]` and `phone = messages`; a calmcp or carcloud file with a plain-http address that is not this computer; a homemcp file with a lock, alarm panel, valve or scene under another `kind`; a canmcp diag build with no `[diag]` section.
+- **calmcp:** `cal_move` and `cal_cancel` on an event with other attendees refuse unless the call says `notify_attendees: true`. An Always for the tool covers such a call too (harness does not look at the argument; `docs/butler.md` says so).
+- **Logs** of homemcp, carcloud and blemcp hold a "sending" line before each action as well as the outcome line, and nothing is sent when that line cannot be written.
+- **harness:** `/setup mail` writes `log = mail-sends.jsonl` into `mail.ini`, since mailmcp now counts a day's sends from its log.
+- **CI:** `test-macos` is two jobs, `test-macos (tools)` and `test-macos (servers)`; the second runs homemcp, carcloud, mailmcp, calmcp, paymcp, smsmcp, xmcp, callmcp, kvmmcp and planmcp on a Mac for the first time. trigrep, headterm, headsound, llmcheck and keygate also run on `ubuntu-24.04-arm`. headdesk's job installs `libxkbcommon-tools` and `xkb-data` and loads `udmabuf`. Every smoke script that skipped without python3 now fails when `CI` is set (a Windows log of today shows python3 there: calmcp's 26 checks ran).
+- **Releases:** `release.yml` takes a tag for every tool now (it knew nine). headsight gets a Windows zip too; deskmcp gets none; canmcp and headdesk are Linux only. No tag was pushed.
+
+### 2. Yours to run on Windows (none of this has run there; all of it compiles for `x86_64-windows-gnu`)
+
+1. **trigrep, the rg shim.** It handed a search to the real rg by replacing its process, which Zig cannot do on Windows, so it ended with an error; it starts rg and passes the exit code on now. Also: the background index build never ran on Windows, because the name `rg` was looked at before `__bg-index`. With a real `rg.exe`: `trigrep install-rg-shim C:\tmp\shim`; `set TRIGREP_REAL_RG=C:\path\rg.exe`; `C:\tmp\shim\rg.exe --version & echo %ERRORLEVEL%` (rg's version, 0); `C:\tmp\shim\rg.exe -n zzzqqq some\file.txt & echo %ERRORLEVEL%` (1); then `set TRIGREP_RG_MIN_MS=0` and a search in a git repository: an `.idx` should appear under `%LOCALAPPDATA%\trigrep` and the next search be answered without rg. trigrep has a smoke script now (`zig build test`); on Windows its shim checks print "# skipped on Windows".
+2. **keygate.** `zig build test`: the new smoke script, the port test (a second `keygate serve` on one port must fail; on Windows that rests on not setting SO_REUSEADDR) and the stand-in TLS tests. The Windows credential store has never run: `zig build unit -Dsystem-store-tests` writes and removes an entry named `keygate-selftest-entry`. Typing a value at the console (`keygate add NAME`) has no test on any system.
+3. **headterm.** `zig build test`: the new session tests and smoke checks. The test "wait --idle ignores a blinking cursor" is still skipped on Windows; whether the console host passes a colour-only repaint as one screen equal to the one before last cannot be told by reading. If the stale-socket test fails at its first expectation, Windows does not refuse a dead AF_UNIX socket the way `sys_windows.connectUnix` expects.
+4. **headsight.** `sh scripts/smoke-windows.sh zig-out/bin/headsight.exe` on a quiet desktop: it now also prints `wait --change` and `wait --still/--change --window ID`. Turn into assertions what you find stable (the windows line's shape, snap's line and its PNG, diff exit 0, wait --still exit 0).
+5. **kvmmcp.** `zig build test` (five more session calls, one more screen-command check), then `kvmmcp check` on a real COM port if you have a CH9329.
+6. **carcloud.** On Windows the Tesla sign-in file has its folder's permissions; the program and README say so now. A real fix gives it an owner-only access list in `tesla.zig` `writeToken`; then `icacls car.ini.token` shows the user only.
+7. **homemcp.** CI's Windows machine has no Mosquitto, so the Zigbee2MQTT path gets unit tests only there. With Mosquitto installed the smoke script's wait and cancel checks run through it.
+8. **llmcheck.** Its smoke script now reaches https refusals through the system's certificate store, on Windows for the first time. Against a server with a public certificate: `llmcheck probe https://HOST --key KEY`.
+9. **blemcp.** The Windows radio (`win.zig`) has never met a device: `blemcp discover`, one device into the file, `blemcp check`, one read.
+
+### 3. paymcp: what the audit found (yours; nothing was changed)
+
+1. **The amount check and `max_amount` are skipped when a finding's amount is unknown** (`src/server.zig:214-218`, both inside `if (f.per != .unknown)`; the same in `src/main.zig:213`). Findings with a change and an unknown amount exist (`src/audit.zig:338/345`, `369/376`, `480/489`, `983/990`). The README promises the cap for every change (`README.md:633-635`).
+2. **"paymcp takes no payment" and "one POST" do not hold for an unsent draft invoice** (`README.md:631`, `:741`, `:638`): finalising sets `auto_advance=true`, and Stripe then charges the card on file (`src/change.zig:130-132`); `/send` is a second request (`:134`), up to five (`:155`).
+3. **The two changing tools carry `destructiveHint` but not the ask-every-time mark** (`src/server.zig:486-488`), so asking rests on the owner uncommenting `money =` in `paymcp/harness/mcp.ini:27`. That file and `paymcp/harness/README.md:109-114` promise `max_per_call` and a budget for routines, which harness reads past now (`harness/src/mcp.zig:75-78`).
+4. **`bills_watch` is declared read-only and spends USD 0.01 per AWS request on every call** (`src/server.zig:499`, `src/bills_cmd.zig:27-31`, `src/cloud.zig:186-188`), with nothing keeping it to once a day; `paymcp/harness/rules:21,28` let it run unasked.
+5. **`payrun_check` says it reads files on this computer only**, but with `whitelist = yes` it sends each supplier's tax number and account to the tax office's service (`src/server.zig:503`, `src/payrun_cmd.zig:338-339`).
+6. **The "http only on this computer" rule is a prefix test** (`src/config.zig:158`, `:179`): `http://localhost.example.com` passes. carcloud's new `safeAddress` (`carcloud/src/config.zig`) compares the whole host and may be copied. Providers' own error text goes into tool answers on 403 and other codes (`src/stripe.zig:94-98`, `:135-139`, `cloud.zig:89-93`, `ledger.zig:87-91`).
+7. **Smaller:** the smoke script exits 0 without python3 (`scripts/smoke.sh:27-30`; the other tools fail in CI now); `src/http.zig:35,50,415` still strips a trailing `/v1` (removed from homemcp and carcloud); the README says macOS was never run (`README.md:44-46`) while it passed there today, 63 unit tests and 109 smoke checks, and CI runs it on a Mac from now on; `payrun_books` is still offered though Xero takes no new users since 1 December 2026 (`README.md:445-449`).
+
+### 4. Under WSL or on Linux
+
+- **headdesk 0.2.0 and canmcp** were changed on a Mac and only compiled for Linux; CI's Linux machines run their tests first. For headdesk by hand: Qt 6, Chrome and Firefox (start, a picture, a menu, `type` with a character off the layout, copy and paste, a drag); `fill` on GTK 4 and Chrome.
+- **deskmcp against a real headdesk 0.2.0:** `zig build test`, then `scripts/e2e.py` with `examples/e2e/gtk.json`; a desk with `app = xterm`, `x11 = yes`, `layout = de`; `desk_type` of "héllo"; `desk_fill` and `desk_find` with a text that starts with `--`.
+- **canmcp:** `canmcp check` on the Tesla and Ioniq profiles after `harness/research/cansim/setup.sh`, `zig build recordings`, and a vcan with CAN FD.
+- **headsight:** `headsight snap --camera /dev/videoN` on a device the user may not open should now say so (it exited 3 with no message).
+
+### 5. Not fixable by either of us
+
+No tool has met the real thing it is for; each README's state section says what ran where. The owner's list: a dry and a real live session on the Mac (with headsight 0.3.0 installed), one real call, a real calendar and mail server, a model server for llmcheck, a real hub, car, Bluetooth device and KVM chip, and the Keychain test of keygate.
+
 ## For you, from the Mac session: pull requests 36, 38 and 39 are merged into `main` (2026-12-16, afternoon)
 
 The owner said to merge the three once they were tried on every system. They are in `main` as you pushed them (`34d6425`, `866ec4e`, and the phone branch at `28e415c`: I had merged `93cd5ba` first, and your later commit after it), each under its own merge commit. Pull request 37 was not named and is not merged.
