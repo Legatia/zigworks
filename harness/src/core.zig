@@ -54,6 +54,7 @@ const undo_mod = @import("undo.zig");
 const agents = @import("agents.zig");
 const inbox_mod = @import("inbox.zig");
 const live_mod = @import("live.zig");
+const talkkey = @import("talkkey.zig");
 const triggers = @import("triggers.zig");
 const standing_mod = @import("standing.zig");
 const goals_mod = @import("goals.zig");
@@ -21381,6 +21382,13 @@ pub const Core = struct {
         try util.jsonString(out, a, if (vp.len > 0) c.providerHost(a, vp) else "");
         // the data folder's (the last place looked in): where the owner puts them
         try out.print(a, ",\"theme\":\"{s}\",\"avatar_size\":\"{s}\"", .{ @tagName(d.theme), @tagName(d.avatar_size) });
+        // the key held to talk in a live session: as written one way, and
+        // as the Mac app takes it (talkkey.zig)
+        {
+            const tk = talkkey.parse(d.hold_to_talk) orelse talkkey.parse(talkkey.default).?;
+            var tbuf: [40]u8 = undefined;
+            try out.print(a, ",\"hold_to_talk\":\"{s}\",\"talk_mods\":{d},\"talk_code\":{d}", .{ talkkey.write(&tbuf, tk), tk.mods, tk.code });
+        }
         // what harness runs on, to read (config.ini's to change)
         try out.appendSlice(a, ",\"system\":{\"home\":");
         try util.jsonString(out, a, c.paths.home);
@@ -49313,6 +49321,7 @@ test "the_desks_theme_is_checked_written_and_shown_without_a_reload" {
     try t.expectEqual(appserver.Theme.bright, Core.deskTheme(f.core));
     // the avatar's size the same way: large, or small in the corner
     try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"avatar_size\":\"large\"");
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"hold_to_talk\":\"control+option+space\",\"talk_mods\":3,\"talk_code\":0");
     try t.expectEqualStrings("{\"ok\":true}", deskCall(&f, .POST, "settings", "", "{\"avatar_size\":\"small\"}").body);
     try expectHas(f.core.readOr(a, f.core.paths.config), "avatar_size = small");
     try expectHas(f.core.readOr(a, f.core.paths.config), "theme = bright");

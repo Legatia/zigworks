@@ -195,7 +195,7 @@ function renderCard() {
 // is over here too, whatever the server last said.
 let liveTimer = 0;
 // the talk key: asked of the app, and held down now (see deskTalk)
-let talkAsked = false;
+let talkAsked = "";
 let talkHeld = false;
 const inMacApp = () => !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.harness);
 function renderLive() {
@@ -211,7 +211,7 @@ function renderLive() {
   const until = new Date(l.until * 1000);
   const hhmm = String(until.getHours()).padStart(2, "0") + ":" + String(until.getMinutes()).padStart(2, "0");
   $("liveWhat").textContent = "Live session: " + l.app + " on " + l.desk + ", until " + hhmm + (l.dry ? ", dry" : "") + (l.paused ? ", paused" : "");
-  const talk = inMacApp() && S.settings.voice ? "Hold control+option+space to talk." : "";
+  const talk = inMacApp() && S.settings.voice ? "Hold " + (S.settings.hold_to_talk || "control+option+space") + " to talk." : "";
   $("liveLast").textContent = l.paused ? "Typing and clicks wait while you use the keyboard or mouse. Your next message lets them go on." : l.last ? "Last: " + l.last : talk;
   strip.hidden = false;
   liveTimer = setTimeout(renderLive, Math.min(left + 500, 60000));
@@ -670,17 +670,21 @@ $("micBtn").addEventListener("click", () => {
   startRecording(S.conv, false);
 });
 
-// ---- the talk key (the Mac desk app): control+option+space, from any app.
-// Held, it records for the live session's conversation; let go, the
-// recording is sent. The app has the key only while this page asks for it,
-// and the page asks only while a live session runs and recordings can be
-// transcribed.
+// ---- the talk key (the Mac desk app): [desk] hold_to_talk, control+option+space
+// unless set, from any app. Held, it records for the live session's
+// conversation; let go, the recording is sent. The app has the key only
+// while this page asks for it, and the page asks only while a live session
+// runs and recordings can be transcribed. A key changed in the settings
+// while one runs is asked for anew.
 function talkKey() {
-  const want = !!(S.live && S.live.until * 1000 > Date.now() && S.settings.voice);
+  const on = !!(S.live && S.live.until * 1000 > Date.now() && S.settings.voice);
+  const mods = S.settings.talk_mods || 3;
+  const code = S.settings.talk_code || 0;
+  const want = on ? mods + "/" + code : "";
   if (want === talkAsked) return;
   talkAsked = want;
-  if (!want) talkHeld = false;
-  bridge({ talk: want });
+  if (!on) talkHeld = false;
+  bridge(on ? { talk: true, talk_mods: mods, talk_code: code } : { talk: false });
 }
 window.deskTalk = (down) => {
   if (!down) {

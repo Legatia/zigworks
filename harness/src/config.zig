@@ -12,6 +12,7 @@ const triggers = @import("triggers.zig");
 const alerts = @import("alerts.zig");
 const route = @import("route.zig");
 const ini = @import("ini.zig");
+const talkkey = @import("talkkey.zig");
 
 pub const Error = error{ BadConfig, OutOfMemory };
 
@@ -463,6 +464,9 @@ pub const Config = struct {
         /// The avatar: large above the chat, or small in the window's
         /// lower right corner, the chat taking the room.
         avatar_size: Size = .large,
+        /// The key held to talk in a live session, for the whole system
+        /// (the Mac desk app; talkkey.zig).
+        hold_to_talk: []const u8 = talkkey.default,
 
         pub const Theme = enum { system, bright, dark };
         pub const Size = enum { large, small };
@@ -1233,6 +1237,7 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
     if (cfg.imessage.on and builtin.os.tag != .macos) return error.IMessageNotMac;
     const dk = cfg.desk;
     if (!avatarName(dk.avatar)) return error.BadDesk;
+    if (talkkey.parse(dk.hold_to_talk) == null) return error.BadDesk;
     if (!std.mem.eql(u8, dk.speak, "off") and !std.mem.eql(u8, dk.speak, "browser")) {
         const kind = speakApi(cfg, dk.speak) orelse return error.BadDesk;
         // OpenAI's names, as harness init wrote them until 2026-11-25:
@@ -1594,7 +1599,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.BadWhatsApp => "[whatsapp] phone_number_id = the number's id in Meta's app (digits), or not set (off); owner = your own numbers, like +15550100001, comma-separated (at least one when it is on, at most 16); members = numbers household members write from (none of yours); listen = an IP address of this machine and a port, like 127.0.0.1:8771; path = like /whatsapp; version = like v27.0; api = http(s)://...; token, app_secret and verify_token = stored secrets' names (a-z, 0-9, - and _)",
         error.BadIMessage => "[imessage] on = yes or no; owner = your own handles, comma-separated: phone numbers in E.164 like +15550100001, or Apple ID addresses (at least one when it is on, at most 16); members = handles household members write from (none of yours); poll = 1 to 60 seconds, like 2s; db = the path of Messages' database",
         error.IMessageNotMac => "[imessage] on works only on macOS: harness reads this Mac's Messages app. Set on = no here",
-        error.BadDesk => "[desk] avatar = a folder name in avatars/ (a-z, 0-9, -); speak = off, browser, openai, gemini, or a [provider NAME] with api = openai or gemini; speak_model and speak_voice are that provider's (unset: its default)",
+        error.BadDesk => "[desk] avatar = a folder name in avatars/ (a-z, 0-9, -); speak = off, browser, openai, gemini, or a [provider NAME] with api = openai or gemini; speak_model and speak_voice are that provider's (unset: its default); hold_to_talk = modifiers (control, option, shift, command) and one key (space, or f1 to f19) with + between them, like control+option+space",
         else => null,
     };
 }
@@ -2195,6 +2200,7 @@ pub const defaults_ini =
     \\; speak_voice = alloy               ; its voice; default alloy (openai), Schedar (gemini)
     \\; theme = system                    ; the window's colours: system, bright or dark
     \\; avatar_size = large               ; large above the chat, or small in the lower right corner
+    \\; hold_to_talk = control+option+space ; the Mac desk app: held to talk in a live session; modifiers and space or f1 to f19
     \\
     \\[butler]
     \\; quiet = 22:00-07:00                ; quiet hours, your time: posts of schedules, triggers and workflows come without a sound
@@ -3033,7 +3039,16 @@ test "desk_section_reads_and_checks" {
         "[provider proxy]\napi = anthropic\nurl = https://p.example.com/v1\n[desk]\nspeak = proxy\n",
         "[desk]\navatar = Bad Name\n",
         "[desk]\navatar = ../x\n",
+        // the talk key: a modifier and a key that sits the same on every keyboard
+        "[desk]\nhold_to_talk = space\n",
+        "[desk]\nhold_to_talk = control+a\n",
+        "[desk]\nhold_to_talk = control+option\n",
     }) |text| try t.expectError(error.BadDesk, parse(a, text));
+    try t.expectEqualStrings("control+option+space", d.desk.hold_to_talk);
+    // its name is not one harness takes for the place of a secret (a
+    // setup file would leave it out)
+    try t.expect(!ini.secretKey("hold_to_talk"));
+    try t.expectEqualStrings("cmd+shift+f5", (try parse(a, "[desk]\nhold_to_talk = cmd+shift+f5\n")).desk.hold_to_talk);
     // an empty value is any section's error
     try t.expectError(error.BadConfig, parse(a, "[desk]\navatar = \n"));
     try t.expect(reason(error.BadDesk) != null);

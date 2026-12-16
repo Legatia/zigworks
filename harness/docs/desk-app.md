@@ -24,7 +24,9 @@ time you talk to the desk, macOS asks to let the app use the microphone.
 runs and `[voice]` is set, the app takes control+option+space for the
 whole system: hold it in any app and talk, let go to send. Outside a
 session the app does not hold the key. If another program has that key
-already, holding it does nothing here. Not yet tried on a Mac.
+already, holding it does nothing here: `[desk] hold_to_talk` in config.ini
+names another (`hold_to_talk = command+shift+f5`; modifiers and space or f1
+to f19). Not yet tried on a Mac.
 
 **Closing the window (macOS)** leaves the app running. A live session
 started in that window ends when it closes.

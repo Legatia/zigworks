@@ -208,7 +208,7 @@ owner's yes, the frame check, the action, 300 ms, the picture after.
 ## 5. Talking
 
 - **Call: hold a key and talk, from any app.** The Mac desk app
-  registers one key for the whole system (`[desk] talk_key`, default
+  registers one key for the whole system (`[desk] hold_to_talk`, default
   control+option+space; control+space changes the keyboard layout on
   many Macs). While it is held the desk records; when it is let go the
   recording is transcribed and taken as typed, as the desk's "Record a
@@ -357,12 +357,20 @@ owner's yes, the frame check, the action, 300 ms, the picture after.
    RegisterEventHotKey, which needs no permission) and tells the page
    when it goes down and when it is let go. Tested: the message and its
    effect (unit tests), and that the app builds. Never run: the key
-   itself, and a recording started while another app is in front. Not
-   built: `[desk] talk_key` (the key is fixed), and `[voice] provider =
-   here`. headsound's `transcribe FILE` is there for it, but what the
-   page records (MP4 audio in the Mac app, Ogg from Telegram) has not
-   been tried against it, and Apple's recognition asks for a permission
-   of its own.
+   itself, and a recording started while another app is in front.
+   **The setting is built (2026-12-16), as `[desk] hold_to_talk`**, not
+   `talk_key`: harness takes any setting whose name ends in `_key` for
+   the place of a secret, and leaves it out of a setup file. One or
+   more of control, option, shift and command, and space or f1 to f19.
+   No letters: a
+   letter's key code is a place on the keyboard, so `control+z` would
+   be another key on a German layout. harness reads the setting, the
+   desk's page hands the app the key as two numbers, and the app
+   registers that one (a key changed while a session runs is taken
+   anew). Not built: `[voice] provider = here`. headsound's
+   `transcribe FILE` is there for it, but what the page records (MP4
+   audio in the Mac app, Ogg from Telegram) has not been tried against
+   it, and Apple's recognition asks for a permission of its own.
 6. **The owner's:** the three permissions, then a dry session and a
    real one on a real app with a key of their own. The times from it
    decide step 7.

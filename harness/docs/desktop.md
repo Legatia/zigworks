@@ -83,7 +83,8 @@ desktop and one app for some minutes.
   a session runs, hold control+option+space and say what you want; when
   you let go, the recording is transcribed and taken as typed in the
   session's conversation. The app has that key only while a session
-  runs. A key let go within half a second sends nothing. If the key is
+  runs. Another key: `[desk] hold_to_talk = command+shift+f5` (one or more
+  of control, option, shift and command, and space or f1 to f19). A key let go within half a second sends nothing. If the key is
   heard as your own, typing and clicks pause; what you said lets them go
   on when it arrives. The recording goes where `[voice]` says, as the
   desk's "Record a message" does. Not yet tried on a Mac: the key

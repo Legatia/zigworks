@@ -40,7 +40,7 @@ const sys = struct {
     extern fn hdesk_attention() void;
     /// macOS only so far (the Windows and Linux layers: the handoff note).
     extern fn hdesk_theme(theme: c_int) void;
-    extern fn hdesk_talk_key(on: c_int) c_int;
+    extern fn hdesk_talk_key(on: c_int, mods: c_int, code: c_int) c_int;
     extern fn hdesk_open_external(url: [*:0]const u8) void;
     extern fn hdesk_menu_state(start: c_int, stop: c_int, autostart_enabled: c_int, autostart_on: c_int, provider: c_int) void;
     extern fn hdesk_ask_key(title: [*:0]const u8, note: [*:0]const u8) void;
@@ -171,14 +171,14 @@ fn perform(fx: Effect, a: std.mem.Allocator) void {
     switch (fx) {
         .show => |s| {
             // a page of the app's own: no page holds the talk key
-            talkKey(false);
+            talkKey(null);
             log("show {t}", .{s.screen});
             const html = pages.html(a, s.screen, s.note, app.home, s.view) catch return;
             app.doc.showing();
             sys.hdesk_show_html(z(a, html));
         },
         .load => |url| {
-            talkKey(false);
+            talkKey(null);
             log("load {s}", .{url});
             app.doc.loading();
             sys.hdesk_load(z(a, url));
@@ -209,7 +209,7 @@ fn perform(fx: Effect, a: std.mem.Allocator) void {
             sys.hdesk_attention();
         },
         .theme => |th| setTheme(th),
-        .talk => |on| talkKey(on),
+        .talk => |key| talkKey(key),
         .menu => |m| {
             log("menu start={d} stop={d} autostart={s} provider={d}", .{
                 @intFromBool(m.start),                                                                       @intFromBool(m.stop),
@@ -656,13 +656,18 @@ fn onTick(_: ?*anyopaque) callconv(.c) void {
     dispatch(.tick);
 }
 
-/// The talk key for the desk's page (control+option+space, on macOS): held
-/// by the app only while the page asks for it, which it does while a live
-/// session runs. Elsewhere there is none.
-fn talkKey(on: bool) void {
+/// The talk key for the desk's page (`[desk] hold_to_talk`, control+option+
+/// space unless set; on macOS): held by the app only while the page asks
+/// for it, which it does while a live session runs. Null gives it back.
+/// Elsewhere there is none.
+fn talkKey(key: ?bridge.TalkKey) void {
     if (comptime @import("builtin").os.tag == .macos) {
-        const got = sys.hdesk_talk_key(@intFromBool(on));
-        if (on) log("talk key {s}", .{if (got == 1) "taken" else "not taken: it is held already, or another app has control+option+space"}) else if (got == 1) log("talk key given back", .{});
+        const k = key orelse {
+            if (sys.hdesk_talk_key(0, 0, 0) == 1) log("talk key given back", .{});
+            return;
+        };
+        const got = sys.hdesk_talk_key(1, k.mods, k.code);
+        log("talk key {d}/{d} {s}", .{ k.mods, k.code, if (got == 1) "taken" else "not taken: it is held already, or another app has that key" });
     }
 }
 
