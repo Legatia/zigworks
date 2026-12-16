@@ -65,7 +65,8 @@ $ headsound listen --input talk.wav -o first.wav     (the microphone works the s
 heard after=0.99s duration=3.55s file=first.wav
 ```
 
-Every command takes `--json` for one JSON object per line instead. `info`,
+Every command but `help` and `version` takes `--json` for one JSON object
+per line instead. `info`,
 `scan`, `sounds`, `speech`, `voice`, `voiceprint` and `transcribe` take several files
 (`headsound scan *.wav`): each file's lines follow a `file path=...` line,
 and a last line counts them (`files count=12 ok=11 nothing_found=0
@@ -114,7 +115,7 @@ formats mark each stretch as a range.
 | Command | What it does |
 |---|---|
 | `info FILE` | Duration, rate, channels, format, integrated loudness (LUFS, ITU-R BS.1770-4), loudness range (LU, EBU Tech 3342), sample peak, true peak (dBTP, 4x oversampled), clipped stretches, background level, seconds of speech |
-| `scan FILE` | One line per problem in time order, then a summary: clipping, clicks, dropouts, hum, pops, harsh s, DC offset, phase. `--sounds` adds what is heard (macOS) |
+| `scan FILE` | One line per problem in time order, then a summary: clipping, clicks, dropouts, hum, pops, harsh s, DC offset, phase. `--sounds` adds what is heard (macOS), as sure as `--min-confidence N` (default 0.5) |
 | `sounds FILE` | What is heard when, from Apple's on-device classifier (about 300 kinds); stretches may overlap. `--min-confidence N` (default 0.5); `sounds --list` prints every kind |
 | `speech FILE` | Start and end of each stretch of speech, then a total. `--min-pause MS` (default 300) sets the shortest pause that splits two stretches |
 | `transcribe FILE` | What is said, one line per phrase with its start and end, then a total; `--words` adds each word with its confidence, `--lang en-GB` picks the language (default: yours). With `--subtitles` it writes captions. macOS |
@@ -124,14 +125,22 @@ formats mark each stretch as a range.
 | `declick FILE -o OUT` | Rebuilds each click `scan` reports from the sound on both sides; every other sample is left as it was (bit for bit in 16- and 24-bit WAV) |
 | `dehum FILE -o OUT` | Removes the hum `scan` reports with notch filters (1 Hz wide), forwards and backwards; `--freq 50\|60` removes it even when none was found |
 | `cut FILE -o OUT` | Shortens pauses longer than `--pause MS` (default 500) to that length, and silence at the ends to half of it; 5 ms fades at the joins |
-| `trim FILE -o OUT` | `--from S --to S` keeps a span; without them cuts the silence at both ends, keeping `--pad MS` (default 100) |
+| `trim FILE -o OUT` | `--from S --to S` keeps a span; without them cuts the silence at both ends, keeping `--pad MS` (default 100). `--pad` with `--from` or `--to` is refused |
 | `normalize FILE -o OUT` | Gain to `--lufs N` (default -16) unless the peak would pass `--peak DB` (default -1); then stops there and prints `limited_by_peak`. No compression |
 | `convert FILE -o OUT` | `--rate HZ` (windowed-sinc resampler), `--mono`, `--bits 16\|24` |
 | `listen` | Waits for speech (`--timeout S`, default 30), records until `--silence MS` (default 800) of quiet or `--max S` (default 30), writes 16 kHz mono WAV to `-o OUT` or a private folder under `$TMPDIR/headsound`. `--text` adds what was said. `--input FILE` listens to a recording instead |
 
-Exit codes: 0 ok, 1 nothing found (no speech, clicks or hum; nothing is
-written) or timeout, 2 usage error, 3 permission missing, 4 failed
-(unreadable file, no microphone).
+`-o OUT` can also be written `--out OUT`. The output is 16-bit WAV when the
+input is 8- or 16-bit WAV, AAC, MP3 or Opus, and 24-bit for every other
+input (24- and 32-bit and float WAV, ALAC, FLAC, AIFF); `normalize` and
+`convert` take `--bits 16|24`, and `listen` writes 16-bit.
+
+Exit codes: 0 ok; 1 nothing found or not so (no speech, clicks, hum, sounds
+or words, and nothing is written; `match` when the verdict is `unsure` or
+`apart`; under 3 s of voiced sound in `voiceprint` or `match`; a file too
+quiet for `normalize`) or timeout; 2 usage error; 3 permission missing
+(the microphone or Speech Recognition); 4 failed (unreadable file, no
+microphone).
 
 ## How it works
 
@@ -209,7 +218,9 @@ first time. If it was turned off, headsound says where to turn it on and exits
 with code 3; it never records silence and calls that a result. Speech to
 text (`transcribe`, `listen --text`) needs Speech Recognition permission for
 the same app, asked for the same way, and checked before `listen` starts. Recordings in
-the private folder (mode 0700) are deleted after a day.
+the private folder (mode 0700) are removed once they are over a day old,
+by the next headsound command of any kind (not `help` or `version`); if
+headsound is not run again, they stay.
 
 ## Limits
 
@@ -226,7 +237,10 @@ the private folder (mode 0700) are deleted after a day.
   thresholds come from three synthetic voices (Windows' Hazel, Zira and
   Paulina, three sentences each of about 3.5 s voiced): the same voice came
   out 0.02 to 0.10 apart and different voices 0.22 to 0.78; in the
-  telephone's band 0.03 to 0.15 and 0.15 to 0.50, which overlap. No human
+  telephone's band 0.03 to 0.15 and 0.15 to 0.50, which overlap. Those
+  recordings and the measuring are not in the repository; the tests check
+  the rule (alike, unsure, apart at the thresholds) on made-up voices and
+  numbers, not the thresholds themselves. No human
   voice, second microphone, noisy room or real telephone line has been
   measured, and all of those move the numbers; so do the words, since a
   print follows which vowels were said. A cloned or imitated voice can come
@@ -256,6 +270,12 @@ zig build test                                               # unit tests, then 
 ```
 
 The smoke tests (`scripts/smoke.sh`) generate their WAV files with python3.
+On a Mac they also read AIFF, ALAC, FLAC and AAC files made from those with
+`afconvert`, and run the sound classifier on one (`sounds`, `scan
+--sounds`); what the classifier calls the test sound is printed, not
+checked. Not run by any test: an MP3 file (`afconvert` writes none), the
+microphone, and speech to text unless `HEADSOUND_SPEECH_TESTS=1` is set
+(it asks for permission), which CI does not set.
 
 ## License
 

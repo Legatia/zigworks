@@ -1,7 +1,6 @@
 //! Loudness per ITU-R BS.1770-4 / EBU R128: integrated loudness (K-weighting,
 //! 400 ms blocks with 75% overlap, gates at -70 LUFS and 10 LU below), the
-//! loudness range (EBU Tech 3342), maximum momentary and short-term loudness,
-//! and the true peak.
+//! loudness range (EBU Tech 3342), and the true peak.
 const std = @import("std");
 const Audio = @import("audio.zig").Audio;
 const kWeighting = @import("biquad.zig").kWeighting;
@@ -21,9 +20,6 @@ pub const Measure = struct {
     integrated: f64,
     /// Loudness range (LU, EBU Tech 3342); 0 when the audio is too short.
     lra: f64,
-    /// Loudest 400 ms block (momentary) and 3 s window (short-term), LUFS.
-    max_momentary: f64,
-    max_short_term: f64,
 };
 
 /// Integrated loudness in LUFS; -inf when everything is below the absolute gate
@@ -87,14 +83,13 @@ fn gatedMean(blocks: []const f64, rel_lu: f64) struct { mean: f64, gate: f64 } {
 
 pub fn measure(alloc: std.mem.Allocator, a: Audio) !Measure {
     const ninf = -std.math.inf(f64);
-    var m = Measure{ .integrated = ninf, .lra = 0, .max_momentary = ninf, .max_short_term = ninf };
+    var m = Measure{ .integrated = ninf, .lra = 0 };
     const step = a.rate / 10;
     const steps = try stepEnergies(alloc, a);
     defer alloc.free(steps);
 
     const blocks = try windows(alloc, steps, 4, step);
     defer alloc.free(blocks);
-    for (blocks) |b| m.max_momentary = @max(m.max_momentary, toLufs(b));
     const g = gatedMean(blocks, -10.0);
     if (g.mean > 0) m.integrated = toLufs(g.mean);
 
@@ -102,7 +97,6 @@ pub fn measure(alloc: std.mem.Allocator, a: Audio) !Measure {
     // below their mean, from the 10th to the 95th percentile.
     const short = try windows(alloc, steps, 30, step);
     defer alloc.free(short);
-    for (short) |b| m.max_short_term = @max(m.max_short_term, toLufs(b));
     const sg = gatedMean(short, -20.0);
     var kept: std.ArrayList(f64) = .empty;
     defer kept.deinit(alloc);
@@ -261,14 +255,6 @@ test "ebu_tech_3342_loudness_range_cases" {
         const m = try measure(testing.allocator, a);
         try testing.expectApproxEqAbs(c.lra, m.lra, 1.0);
     }
-}
-
-test "max_momentary_and_short_term" {
-    var a = try steps3342(testing.allocator, &.{ -30, -20 });
-    defer a.deinit(testing.allocator);
-    const m = try measure(testing.allocator, a);
-    try testing.expectApproxEqAbs(@as(f64, -20), m.max_momentary, 0.2);
-    try testing.expectApproxEqAbs(@as(f64, -20), m.max_short_term, 0.2);
 }
 
 test "true_peak_finds_peaks_between_samples" {

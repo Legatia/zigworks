@@ -15,6 +15,7 @@ pub const Request = struct {
     min_pause_ms: u32 = 300,
     pause_ms: u32 = 500,
     pad_ms: u32 = 100,
+    pad_given: bool = false,
     from_s: ?f64 = null,
     to_s: ?f64 = null,
     lufs: f64 = -16,
@@ -282,7 +283,10 @@ pub fn parse(argv: []const []const u8, diag: *Diag) Error!Request {
             },
             .min_pause => r.min_pause_ms = try int(u32, value, "min-pause", 10, 60_000, "milliseconds", diag),
             .pause => r.pause_ms = try int(u32, value, "pause", 50, 60_000, "milliseconds", diag),
-            .pad => r.pad_ms = try int(u32, value, "pad", 0, 10_000, "milliseconds", diag),
+            .pad => {
+                r.pad_ms = try int(u32, value, "pad", 0, 10_000, "milliseconds", diag);
+                r.pad_given = true;
+            },
             .silence => r.silence_ms = try int(u32, value, "silence", 100, 60_000, "milliseconds", diag),
             .rate => r.rate = try int(u32, value, "rate", 4000, 192_000, "Hz", diag),
             .bits => {
@@ -402,6 +406,10 @@ fn check(r: *Request, diag: *Diag) Error!void {
         diag.set("--to must be after --from", .{});
         return error.Usage;
     }
+    if (r.pad_given and (r.from_s != null or r.to_s != null)) {
+        diag.set("--pad goes with cutting the silence at the ends, not with --from or --to: they keep the span as given", .{});
+        return error.Usage;
+    }
     if (r.cmd == .convert and r.rate == null and !r.mono and r.bits == null) {
         diag.set("convert: nothing to change (--rate HZ, --mono, --bits 16|24)", .{});
         return error.Usage;
@@ -465,6 +473,16 @@ fn bad(argv: []const []const u8, want: []const u8) !void {
         std.debug.print("message '{s}' lacks '{s}'\n", .{ d.msg(), want });
         return error.TestUnexpectedResult;
     }
+}
+
+test "out_has_a_long_name_and_help_takes_no_json" {
+    // -o and --out are one option
+    try testing.expectEqualStrings("b.wav", (try ok(&.{ "cut", "a.wav", "--out", "b.wav" })).out.?);
+    try testing.expectEqualStrings("b.wav", (try ok(&.{ "cut", "a.wav", "--out=b.wav" })).out.?);
+    // scan takes --min-confidence, for --sounds
+    try testing.expectEqual(@as(f64, 0.8), (try ok(&.{ "scan", "a.wav", "--sounds", "--min-confidence", "0.8" })).min_confidence);
+    // what follows help is the topic, whatever it is
+    try testing.expectEqualStrings("--json", (try ok(&.{ "help", "--json" })).help_topic.?);
 }
 
 test "commands_and_files" {
@@ -582,6 +600,10 @@ test "a_voiceprint_takes_files_and_a_match_exactly_two" {
 }
 
 test "options_that_would_be_ignored_are_refused" {
+    try bad(&.{ "trim", "a.wav", "-o", "b.wav", "--from", "1", "--pad", "50" }, "--pad goes with cutting the silence");
+    try bad(&.{ "trim", "a.wav", "-o", "b.wav", "--pad=0", "--to", "3" }, "not with --from or --to");
+    try testing.expectEqual(@as(u32, 50), (try ok(&.{ "trim", "a.wav", "-o", "b.wav", "--pad", "50" })).pad_ms);
+    try testing.expectEqual(@as(f64, 1), (try ok(&.{ "trim", "a.wav", "-o", "b.wav", "--from", "1" })).from_s.?);
     try bad(&.{ "listen", "--lang", "en-US" }, "only with --text");
     try bad(&.{ "scan", "a.wav", "--edl-start", "01:00:00:00" }, "only with --edl");
     try bad(&.{ "scan", "a.wav", "--edl", "m.edl", "--fps", "29.97", "--edl-start", "01:00:00;00" }, "HH:MM:SS:FF");

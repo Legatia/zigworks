@@ -144,6 +144,10 @@ expect 0 "cut file=cut.wav before=6.50s after=3.76s removed=2.74s pauses_shorten
 expect 0 "longest_pause=0.5" -- speech cut.wav
 expect 0 "trim file=trim.wav from=0.89s to=5.62s" -- trim talk.wav -o trim.wav
 expect 0 "duration=2.00s" -- trim talk.wav --from 1 --to 3 -o clip.wav
+expect 2 "--pad goes with cutting the silence" -- trim talk.wav --from 1 --pad 50 -o clip2.wav
+[ ! -e clip2.wav ] || fail "a refused trim still wrote clip2.wav"
+expect 0 "trim file=out.wav" -- trim talk.wav --out out.wav --pad 50
+expect 2 "no help for '--json'" -- help --json
 expect 0 "normalize file=n.wav" -- normalize talk.wav --lufs -20 -o n.wav
 expect 0 "loudness=-20.0LUFS" -- info n.wav
 expect 0 "convert file=c.wav rate=16000 channels=1 bits=24" -- convert talk.wav --rate 16000 --bits 24 -o c.wav
@@ -203,6 +207,83 @@ expect 2 "50 or 60" -- dehum talk.wav --freq 55 -o x.wav
 expect 2 "--lang is a language" -- transcribe talk.wav --lang "en US"
 if [ $MAC = yes ]; then
     expect 0 "class label=speech" -- sounds --list
+    # said, not checked: what Apple's classifier and encoders give differs
+    # between versions of macOS
+    say_out() { # say_out COMMAND EXIT OUTPUT
+        echo "mac: headsound $1: exit $2"
+        printf '%s\n' "$3" | head -8 | cut -c1-200 | sed 's/^/mac:     /'
+    }
+    # The classifier needs no permission. The test voice is a steady buzz,
+    # which it takes for an instrument; with a low bar it always hears
+    # something. Checked: the exit code and the shape of the lines.
+    out=$("$HS" sounds talk.wav --min-confidence 0.05 2>&1)
+    got=$?
+    [ "$got" = 0 ] || fail "headsound sounds talk.wav --min-confidence 0.05: exit $got; output: $out"
+    odd=$(printf '%s\n' "$out" | grep -v -E '^sound label=[a-z0-9_]+ start=[0-9]+\.[0-9][0-9]s end=[0-9]+\.[0-9][0-9]s confidence=[01]\.[0-9][0-9]$' | grep -v -E '^total stretches=[1-9][0-9]* duration=6\.50s$')
+    [ -z "$odd" ] || fail "headsound sounds: a line of another shape: $odd"
+    case $out in *"total stretches="*) ;; *) fail "headsound sounds: no total line: $out" ;; esac
+    echo "ok - headsound sounds talk.wav --min-confidence 0.05"
+    out=$("$HS" sounds talk.wav 2>&1)
+    say_out "sounds talk.wav" $? "$out"
+    expect 0 '"event":"total","stretches":' -- sounds talk.wav --min-confidence 0.05 --json
+    expect 0 "labels=heard.txt" -- sounds talk.wav --min-confidence 0.05 --labels heard.txt
+    [ -s heard.txt ] || fail "sounds --labels wrote an empty file"
+    out=$("$HS" scan talk.wav --sounds --min-confidence 0.05 2>&1)
+    got=$?
+    [ "$got" = 0 ] || fail "headsound scan talk.wav --sounds: exit $got; output: $out"
+    case $out in *"sound label="*"scan duration=6.50s clipping=0 clicks=0 dropouts=0 hum=0 pops=0 ess=0 dc=0 phase=0 sounds="[1-9]*) ;; *) fail "headsound scan --sounds: $out" ;; esac
+    echo "ok - headsound scan talk.wav --sounds --min-confidence 0.05"
+    expect 0 " sounds=" -- scan talk.wav --sounds
+
+    # Other kinds of file, made from the test WAVs with afconvert (MP3 it
+    # can't write, so MP3 is not tried).
+    echo "not audio" > fake.m4a
+    expect 4 "not an audio file Core Audio can read" -- info fake.m4a
+    if command -v afconvert > /dev/null 2>&1; then
+        # to FORMAT DATA IN OUT: 0 when the file was written
+        to() { afconvert -f "$1" -d "$2" "$3" "$4" > /dev/null 2>&1 && [ -s "$4" ]; }
+        # the lossless kinds give the same answers as the WAV
+        for kind in "AIFF BEI16 talk.aiff pcm" "caff alac talk.caf alac" "m4af alac talk-alac.m4a alac" "flac flac talk.flac flac"; do
+            set -- $kind
+            if to "$1" "$2" talk.wav "$3"; then
+                expect 0 "info duration=6.50s rate=22050 channels=1 format=$4 " -- info "$3"
+                expect 0 "speech start=0.94s end=2.57s" -- speech "$3"
+                expect 0 "voice pitch=140Hz" -- voice "$3"
+            else
+                echo "skip - $3: afconvert here does not write it"
+            fi
+        done
+        if to AIFF BEI16 clicks.wav clicks.aiff; then
+            expect 0 "clicks=3 dropouts=0 hum=0" -- scan clicks.aiff
+            # an edit of a file that is not 8- or 16-bit WAV is written 24-bit
+            expect 0 "declick file=fixed-aiff.wav found=3 repaired=3 skipped=0" -- declick clicks.aiff -o fixed-aiff.wav
+            expect 0 "format=wav/24" -- info fixed-aiff.wav
+            expect 0 "markers count=3 wav=marked-aiff.wav" -- scan clicks.aiff --markers marked-aiff.wav
+            expect 0 "clicks=3" -- scan marked-aiff.wav
+        else
+            echo "skip - clicks.aiff: afconvert here does not write it"
+        fi
+        # AAC: the file is read, the speech is where it was; what the codec
+        # leaves of the clicks is said, not checked
+        if to m4af aac talk.wav talk.m4a && to m4af aac clicks.wav clicks.m4a; then
+            expect 0 "rate=22050 channels=1 format=aac " -- info talk.m4a
+            expect 0 "total stretches=2" -- speech talk.m4a
+            expect 0 "scan duration=" -- scan talk.m4a
+            out=$("$HS" scan clicks.m4a 2>&1)
+            say_out "scan clicks.m4a" $? "$out"
+            out=$("$HS" declick clicks.m4a -o fixed-m4a.wav 2>&1)
+            got=$?
+            say_out "declick clicks.m4a -o fixed-m4a.wav" $got "$out"
+            case $got in 0 | 1) ;; *) fail "headsound declick clicks.m4a: exit $got; output: $out" ;; esac
+            # from a lossy file the output is 16-bit
+            expect 0 "trim file=trim-m4a.wav" -- trim talk.m4a -o trim-m4a.wav
+            expect 0 "format=wav/16" -- info trim-m4a.wav
+        else
+            echo "skip - AAC: afconvert here does not write it"
+        fi
+    else
+        echo "skip - other kinds of file than WAV: no afconvert on this Mac"
+    fi
     # Speech recognition asks for permission once, so only on request.
     if [ "${HEADSOUND_SPEECH_TESTS:-}" = 1 ]; then
         say -o words.aiff "Thanks for joining us today. [[slnc 1500]] We cleaned the hum before publishing."
@@ -223,6 +304,13 @@ if [ $WIN = no ]; then
     [ "$(stat -c %a "$TMPDIR/headsound" 2>/dev/null || stat -f %Lp "$TMPDIR/headsound")" = 700 ] || fail "recordings folder is not private"
 fi
 ls "$D/headsound" | grep -q "^listen-" || fail "the recording is not in the recordings folder"
+# a recording over a day old is removed by the next command of any kind
+cp talk.wav "$D/headsound/listen-old.wav"
+touch -t 202001010000 "$D/headsound/listen-old.wav"
+"$HS" info talk.wav > /dev/null 2>&1
+[ ! -e "$D/headsound/listen-old.wav" ] || fail "an old recording was not removed by the next command"
+ls "$D/headsound" | grep -q "^listen-" || fail "today's recording was removed with the old one"
+echo "ok - a recording over a day old is removed by the next command"
 expect 0 "duration=5.00s file=both.wav" -- listen --input talk.wav --silence 3000 -o both.wav
 expect 1 "timeout after=3.0s" -- listen --input quiet.wav
 echo "smoke: all ok"

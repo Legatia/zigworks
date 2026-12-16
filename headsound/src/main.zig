@@ -61,10 +61,16 @@ const usage_text =
     \\                     and players (Premiere, Resolve, Final Cut, YouTube)
     \\
     \\Reads WAV everywhere; on macOS also m4a/AAC, MP3, ALAC, FLAC, AIFF and CAF.
-    \\Writes WAV (16-bit, or 24-bit with --bits 24). Times are in seconds.
+    \\Writes WAV to -o OUT.wav (also --out): 16-bit from 8- and 16-bit WAV, AAC,
+    \\MP3 and Opus, 24-bit from everything else (24- and 32-bit and float WAV,
+    \\ALAC, FLAC, AIFF); normalize and convert take --bits 16|24; listen writes
+    \\16-bit. Times are in seconds.
+    \\Every command but help and version takes --json: one JSON object per line.
     \\Nothing is sent anywhere: all analysis runs on this machine.
-    \\Exit codes: 0 ok, 1 nothing found (speech, clicks, hum) / timeout, 2 usage error,
-    \\3 permission missing, 4 failed (unreadable file, no microphone).
+    \\Exit codes: 0 ok; 1 nothing found or not so (no speech, clicks, hum, sounds
+    \\or words; match not alike; under 3 s of voice for voiceprint or match; too
+    \\quiet to normalize) or timeout; 2 usage error; 3 permission missing;
+    \\4 failed (unreadable file, no microphone).
     \\
     \\Run 'headsound help <command>' for its options.
     \\
@@ -84,7 +90,7 @@ const command_help = [_]Help{
     \\
     },
     .{ "scan",
-    \\usage: headsound scan FILE [--sounds] [MARKER OPTIONS] [--json]
+    \\usage: headsound scan FILE [--sounds [--min-confidence N]] [MARKER OPTIONS] [--json]
     \\
     \\One line per problem, in time order, then a summary:
     \\  clipping  flat tops (3+ equal samples near the peak, also after the
@@ -99,7 +105,8 @@ const command_help = [_]Help{
     \\  dc        a channel whose average is off zero (0.2% or more)
     \\  phase     stereo channels that cancel when mixed to mono
     \\The summary has the counts, loudness, loudness range and true peak.
-    \\  --sounds   also say what is heard (see 'headsound help sounds'; macOS)
+    \\  --sounds   also say what is heard (see 'headsound help sounds'; macOS);
+    \\             --min-confidence N (default 0.5) sets how sure it must be
     \\  MARKER OPTIONS   mark every finding for an editor ('headsound help')
     \\
     \\examples: headsound scan interview.wav
@@ -204,7 +211,8 @@ const command_help = [_]Help{
     \\usage: headsound trim FILE -o OUT.wav [--from S] [--to S] [--pad MS] [--json]
     \\
     \\With --from and/or --to, keeps that span. Without them, cuts the silence
-    \\at both ends, keeping --pad (default 100 ms) around the speech.
+    \\at both ends, keeping --pad (default 100 ms) around the speech; exit 1
+    \\when there is no speech. --pad with --from or --to is refused.
     \\
     \\examples: headsound trim take.wav -o clean.wav
     \\          headsound trim long.wav --from 61.5 --to 90 -o clip.wav
@@ -216,7 +224,8 @@ const command_help = [_]Help{
     \\Changes the level so the integrated loudness is --lufs (default -16, the
     \\usual target for podcasts and voice; -23 for EBU R128 broadcast) unless
     \\the sample peak would go over --peak (default -1 dBFS); then it stops
-    \\there and says so. Gain only: no compression or limiting.
+    \\there and says so. Gain only: no compression or limiting. Exit 1 when
+    \\the file is too quiet or too short to measure (nothing is written).
     \\
     },
     .{ "convert",
@@ -254,7 +263,8 @@ const command_help = [_]Help{
     \\Waits for someone to speak (up to --timeout, default 30 s), records until
     \\they have been quiet for --silence (default 800 ms) or --max seconds
     \\(default 30) have passed, and writes the utterance as 16 kHz mono WAV to
-    \\OUT, or to a private folder under $TMPDIR/headsound (kept one day).
+    \\OUT, or to a private folder under $TMPDIR/headsound. A recording there
+    \\that is over a day old is removed the next time headsound runs a command.
     \\Prints one line: when the speech started, its length and the file.
     \\Exit 1 if nobody spoke before the timeout.
     \\
@@ -446,7 +456,16 @@ pub fn load(io: std.Io, alloc: std.mem.Allocator, path: []const u8) !Loaded {
     return l;
 }
 
-/// The bit depth to write: as the input for 16/24-bit PCM, else 24.
+/// The exit for several files: a failure first, then a missing permission,
+/// then ok when any file was, else nothing found.
+fn overall(n: std.EnumArray(Exit, usize)) Exit {
+    if (n.get(.failed) > 0) return .failed;
+    if (n.get(.permission) > 0) return .permission;
+    return if (n.get(.ok) > 0) .ok else .nothing;
+}
+
+/// The bit depth to write: 16 for 8- and 16-bit WAV and for the lossy
+/// codecs, else 24 (24- and 32-bit and float WAV, ALAC, FLAC, AIFF).
 fn outBits(format: []const u8, want: ?u16) u16 {
     if (want) |b| return b;
     if (std.mem.eql(u8, format, "wav/16") or std.mem.eql(u8, format, "wav/8")) return 16;
@@ -516,6 +535,14 @@ const App = struct {
         return Line.begin(a.out, a.req.json, event);
     }
 
+    /// Recordings `listen` left in the private folder over a day ago are
+    /// removed by every command, not only by the next `listen`.
+    fn sweepRecordings(a: *App) void {
+        const base = store.defaultDir(a.alloc, a.env) catch return;
+        defer a.alloc.free(base);
+        store.sweep(a.io, base, std.Io.Timestamp.now(a.io, .real).toSeconds());
+    }
+
     fn run(a: *App) !Exit {
         switch (a.req.cmd) {
             .help => return a.help(),
@@ -523,6 +550,9 @@ const App = struct {
                 try a.out.print("headsound {s}\n", .{build_options.version});
                 return .ok;
             },
+            else => a.sweepRecordings(),
+        }
+        switch (a.req.cmd) {
             .listen => return a.listen(),
             .match => return a.matchCmd(),
             .sounds => if (a.req.list) return a.listNames(),
@@ -557,9 +587,7 @@ const App = struct {
         try ln.int("nothing_found", n.get(.nothing));
         try ln.int("failed", n.get(.failed) + n.get(.permission));
         try ln.end();
-        if (n.get(.failed) > 0) return .failed;
-        if (n.get(.permission) > 0) return .permission;
-        return if (n.get(.ok) > 0) .ok else .nothing;
+        return overall(n);
     }
 
     fn one(a: *App, path: []const u8) !Exit {
@@ -1509,9 +1537,44 @@ test "line_text_and_json" {
 
 test "out_bits_follow_the_input" {
     try testing.expectEqual(@as(u16, 16), outBits("wav/16", null));
+    try testing.expectEqual(@as(u16, 16), outBits("wav/8", null));
+    try testing.expectEqual(@as(u16, 24), outBits("wav/24", null));
+    try testing.expectEqual(@as(u16, 24), outBits("wav/32", null));
     try testing.expectEqual(@as(u16, 24), outBits("wav/f32", null));
     try testing.expectEqual(@as(u16, 16), outBits("aac", null));
+    try testing.expectEqual(@as(u16, 16), outBits("mp3", null));
+    // lossless and plain PCM from Core Audio (ALAC, FLAC, AIFF, CAF)
+    for ([_][]const u8{ "alac", "flac", "pcm" }) |f| try testing.expectEqual(@as(u16, 24), outBits(f, null));
     try testing.expectEqual(@as(u16, 24), outBits("wav/16", 24));
+    try testing.expectEqual(@as(u16, 16), outBits("flac", 16));
+}
+
+test "a_missing_permission_is_exit_3" {
+    try testing.expectEqual(@as(u8, 3), @backingInt(Exit.permission));
+    // a refused speech recognition is said as a permission line
+    var out_buf: [64]u8 = undefined;
+    var err_buf: [512]u8 = undefined;
+    var out: Writer = .fixed(&out_buf);
+    var err: Writer = .fixed(&err_buf);
+    var app = App{ .alloc = testing.allocator, .io = testing.io, .env = undefined, .req = .{ .cmd = .transcribe }, .out = &out, .err = &err };
+    try testing.expectEqual(Exit.permission, app.failure(error.SpeechDenied, null));
+    try testing.expect(std.mem.startsWith(u8, err.buffered(), "permission: speech recognition was refused"));
+    // any other error is exit 4, with the file named
+    err = .fixed(&err_buf);
+    try testing.expectEqual(Exit.failed, app.failure(error.FileNotFound, "a.wav"));
+    try testing.expectEqualStrings("headsound: a.wav: no such file\n", err.buffered());
+
+    // several files: a failure counts before a missing permission, and
+    // that before ok or nothing found
+    var n = std.EnumArray(Exit, usize).initFill(0);
+    try testing.expectEqual(Exit.nothing, overall(n));
+    n.set(.nothing, 2);
+    n.set(.ok, 1);
+    try testing.expectEqual(Exit.ok, overall(n));
+    n.set(.permission, 1);
+    try testing.expectEqual(Exit.permission, overall(n));
+    n.set(.failed, 1);
+    try testing.expectEqual(Exit.failed, overall(n));
 }
 
 test "every_command_has_help" {

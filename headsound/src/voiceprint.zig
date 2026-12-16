@@ -279,6 +279,51 @@ test "the_same_throat_at_another_pitch_is_apart_by_its_pitch" {
     try testing.expectEqual(Verdict.apart, verdict(low, high));
 }
 
+/// A print with every coefficient's mean at `mean` and spread 1: two of
+/// them are apart by the square of the difference of their means.
+fn flat(mean: f32, pitch_hz: f32, band: Band) Print {
+    return .{ .frames = min_frames, .mean = @splat(mean), .dev = @splat(1), .pitch = pitch_hz, .band = band };
+}
+
+test "between_the_two_thresholds_the_verdict_is_unsure" {
+    const a = flat(0, 150, .wide);
+    // 0.4 apart in every mean: a distance of 0.16, between 0.12 and 0.25
+    const near = flat(0.4, 150, .wide);
+    try testing.expectApproxEqAbs(@as(f32, 0.16), distance(a, near), 1e-4);
+    try testing.expectEqual(@as(f32, 0), semitones(a, near));
+    try testing.expectEqual(Verdict.unsure, verdict(a, near));
+    try testing.expectEqual(Verdict.unsure, verdict(near, a));
+    // just inside each threshold
+    try testing.expectEqual(Verdict.alike, verdict(a, flat(0.33, 150, .wide)));
+    try testing.expectEqual(Verdict.unsure, verdict(a, flat(0.36, 150, .wide)));
+    try testing.expectEqual(Verdict.unsure, verdict(a, flat(0.49, 150, .wide)));
+    try testing.expectEqual(Verdict.apart, verdict(a, flat(0.51, 150, .wide)));
+    // the telephone's band is stricter: 0.10 and 0.20
+    const p = flat(0, 150, .phone);
+    try testing.expectEqual(Verdict.alike, verdict(p, flat(0.3, 150, .phone)));
+    try testing.expectEqual(Verdict.unsure, verdict(p, flat(0.33, 150, .phone)));
+    try testing.expectEqual(Verdict.unsure, verdict(p, flat(0.44, 150, .phone)));
+    try testing.expectEqual(Verdict.apart, verdict(p, flat(0.46, 150, .phone)));
+    // unsure by distance still turns apart when the pitches are far apart
+    try testing.expectEqual(Verdict.apart, verdict(a, flat(0.4, 150 * 1.6, .wide)));
+    // and 7 semitones or fewer leave the distance to decide
+    try testing.expectEqual(Verdict.unsure, verdict(a, flat(0.4, 150 * 1.45, .wide)));
+}
+
+test "another_throat_at_the_same_pitch_is_apart_by_distance" {
+    // the pitch rule has no part: both speak at 150 Hz
+    const small = try made(.{ .f0 = 150, .size = 1.15 }, &.{ 0, 1, 2, 3, 4 }, 0.2, 1, 10, .wide);
+    const large = try made(.{ .f0 = 150, .size = 0.88 }, &.{ 0, 1, 2, 3, 4 }, 0.2, 1, 11, .wide);
+    try testing.expect(semitones(small, large) < 1);
+    try testing.expect(distance(small, large) > apartOver(.wide));
+    try testing.expectEqual(Verdict.apart, verdict(small, large));
+    // a spread that differs is distance too, with equal means
+    var wide_spread = flat(0, 150, .wide);
+    wide_spread.dev = @splat(2.2);
+    try testing.expect(distance(flat(0, 150, .wide), wide_spread) > apartOver(.wide));
+    try testing.expectEqual(Verdict.apart, verdict(flat(0, 150, .wide), wide_spread));
+}
+
 test "a_quieter_recording_gives_the_same_print" {
     const loud = try made(anna, &.{ 0, 1, 2, 3, 4 }, 0.2, 1, 7, .wide);
     const quiet = try made(anna, &.{ 0, 1, 2, 3, 4 }, 0.2, 0.2, 7, .wide);

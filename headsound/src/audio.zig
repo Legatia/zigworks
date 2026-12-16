@@ -54,22 +54,6 @@ pub fn peak(samples: []const f32) f32 {
     return m;
 }
 
-/// Runs of 3 or more consecutive samples (per channel) at full scale.
-pub fn clippedRuns(a: Audio) u32 {
-    var runs: u32 = 0;
-    for (0..a.channels) |c| {
-        var len: u32 = 0;
-        var i: usize = c;
-        while (i < a.samples.len) : (i += a.channels) {
-            if (@abs(a.samples[i]) >= 0.999) {
-                len += 1;
-                if (len == 3) runs += 1;
-            } else len = 0;
-        }
-    }
-    return runs;
-}
-
 const testing = std.testing;
 
 test "mono_averages_channels" {
@@ -79,13 +63,6 @@ test "mono_averages_channels" {
     defer testing.allocator.free(m);
     try testing.expectEqualSlices(f32, &.{ 0.5, 0.5, 0 }, m);
     try testing.expectEqual(@as(usize, 3), a.frames());
-}
-
-test "clipped_runs_counts_flat_tops_per_channel" {
-    // channel 0 clips for 4 samples (one run); channel 1 touches full scale twice (no run)
-    var s = [_]f32{ 1, 1, 1, 0, 1, 1, 1, 0, 0, 0 };
-    const a = Audio{ .rate = 8000, .channels = 2, .samples = &s };
-    try testing.expectEqual(@as(u32, 1), clippedRuns(a));
 }
 
 test "db_roundtrip" {
