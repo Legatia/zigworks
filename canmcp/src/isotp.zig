@@ -109,3 +109,39 @@ fn readOnly(comptime r: Request) void {
         else => @compileError(std.fmt.comptimePrint("service 0x{x:0>2} is not read-only", .{r.bytes[0]})),
     }
 }
+
+test "a positive answer is the request's service plus 0x40" {
+    const t = std.testing;
+    try t.expect(positive(&.{ 0x22, 0xf1, 0x8b }, &.{ 0x62, 0xf1, 0x8b, 0x01 }));
+    try t.expect(positive(&.{ 0x19, 0x02, 0xff }, &.{ 0x59, 0x02 }));
+    try t.expect(!positive(&.{ 0x22, 0xf1, 0x8b }, &.{ 0x7f, 0x22, 0x31 }));
+    try t.expect(!positive(&.{ 0x22, 0xf1, 0x8b }, &.{}));
+    try t.expect(!positive(&.{}, &.{0x62}));
+    try t.expect(!positive(&.{0xc5}, &.{0x05}));
+}
+
+test "the two services that read are taken, each with its shortest form" {
+    // these compile; a table entry with any other service, an empty one, a
+    // 0x22 without a whole identifier or a 0x19 without a sub-function does
+    // not (readOnly is a compile error, so a test can't hold one)
+    comptime readOnly(.{ .tx_id = 0x7e4, .rx_id = 0x7ec, .bytes = &.{ 0x22, 0xf1, 0x8b } });
+    comptime readOnly(.{ .tx_id = 0x7e4, .rx_id = 0x7ec, .bytes = &.{ 0x22, 0xf1, 0x8b, 0x01, 0x01 } });
+    comptime readOnly(.{ .tx_id = 0x7e4, .rx_id = 0x7ec, .bytes = &.{ 0x19, 0x02 } });
+    comptime readOnly(.{ .tx_id = 0x7e4, .rx_id = 0x7ec, .bytes = &.{ 0x19, 0x02, 0xff } });
+    // a poller has one socket per entry of its table, none open yet
+    const P = Poller(&.{
+        .{ .tx_id = 0x7e4, .rx_id = 0x7ec, .bytes = &.{ 0x22, 0xf1, 0x8b } },
+        .{ .tx_id = 0x7e4, .rx_id = 0x7ec, .bytes = &.{ 0x19, 0x02, 0xff } },
+    });
+    try std.testing.expectEqual(2, @typeInfo(@FieldType(P, "fds")).array.len);
+}
+
+test "the padding option is the kernel's 12-byte struct" {
+    const o: Opts = .{ .flags = tx_padding, .txpad_content = 0xaa };
+    const bytes = std.mem.asBytes(&o);
+    try std.testing.expectEqual(12, bytes.len);
+    // flags first, in the machine's byte order; the padding byte at offset 9
+    try std.testing.expectEqual(tx_padding, std.mem.readInt(u32, bytes[0..4], @import("builtin").cpu.arch.endian()));
+    try std.testing.expectEqual(0xaa, bytes[9]);
+    try std.testing.expectEqual(0xcc, bytes[10]);
+}

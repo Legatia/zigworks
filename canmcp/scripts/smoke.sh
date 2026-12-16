@@ -1,6 +1,7 @@
 #!/bin/sh
 # canmcp end to end: the CLI, and MCP over stdio as an agent starts it.
-# Needs python3. The bus parts use vcan0 and are skipped without it; to
+# Needs python3 (without it the MCP checks are skipped, or with CI set the
+# script fails). The bus parts use vcan0 and are skipped without it; to
 # have one, as root: modprobe vcan; ip link add dev vcan0 type vcan;
 # ip link set up vcan0. Usage: smoke.sh CANMCP
 set -u
@@ -86,6 +87,9 @@ send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
 m = recv(2)
 names = [t["name"] for t in m["result"]["tools"]] if m else []
 check("tools/list", names[:4] == ["car_readings", "bus_status", "car_signals", "car_wait"], str(names))
+# every tool says whether it only reads; car_diag (a -Ddiag build) is the one that does not
+hints = {t["name"]: t.get("annotations", {}).get("readOnlyHint") for t in m["result"]["tools"]} if m else {}
+check("each tool declares readOnlyHint, false for car_diag alone", len(hints) >= 4 and all(v is (k != "car_diag") for k, v in hints.items()), str(hints))
 text, err = call(3, "car_readings")
 check("readings before any frame", not err and "speed: not seen yet" in text, text)
 if have_bus:
@@ -115,6 +119,9 @@ sys.exit(1 if failed else 0)
 EOF
 if command -v python3 >/dev/null; then
 	python3 -I "$T/mcp.py" "$B" profiles/icsim.ini || fail=1
+elif [ -n "${CI:-}" ]; then
+	echo "not ok - python3 is needed for the MCP checks and is missing (CI is set, so this is a failure)"
+	fail=1
 else
 	echo "# python3 missing: the MCP checks are skipped"
 fi

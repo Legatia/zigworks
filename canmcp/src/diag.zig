@@ -77,3 +77,38 @@ pub fn nrcName(code: u8) []const u8 {
         else => "unknown reason",
     };
 }
+
+test "a positive answer is the request's service plus 0x40" {
+    const t = std.testing;
+    try t.expect(positive(&.{ 0x22, 0xf1, 0x8b }, &.{ 0x62, 0xf1, 0x8b, 0x20, 0x26 }));
+    try t.expect(positive(&.{ 0x19, 0x02, 0xff }, &.{0x59}));
+    // a negative answer: 7f, the service, the reason
+    try t.expect(!positive(&.{ 0x22, 0xf1, 0x8b }, &.{ 0x7f, 0x22, 0x31 }));
+    try t.expect(!positive(&.{ 0x22, 0xf1, 0x8b }, &.{ 0x22, 0xf1, 0x8b }));
+    try t.expect(!positive(&.{ 0x22, 0xf1, 0x8b }, &.{}));
+    try t.expect(!positive(&.{}, &.{0x40}));
+    // no wrap-around past 0xff
+    try t.expect(!positive(&.{0xc5}, &.{0x05}));
+}
+
+test "reasons for a refusal have names" {
+    const t = std.testing;
+    try t.expectEqualStrings("request out of range", nrcName(0x31));
+    try t.expectEqualStrings("security access denied", nrcName(0x33));
+    try t.expectEqualStrings("service not supported", nrcName(0x11));
+    try t.expectEqualStrings("unknown reason", nrcName(0x99));
+}
+
+test "the table: names once, and only services that read" {
+    const t = std.testing;
+    // none: no table, and nothing to ask
+    try t.expectEqual(enabled, table.len > 0);
+    for (table, 0..) |e, i| {
+        try t.expect(e.name.len > 0 and e.about.len > 0);
+        // 0x22 read data by identifier, 0x19 read trouble codes
+        try t.expect(e.bytes[0] == 0x22 or e.bytes[0] == 0x19);
+        // 11-bit ids, and an answer on another id than the request
+        try t.expect(e.tx_id <= 0x7ff and e.rx_id <= 0x7ff and e.tx_id != e.rx_id);
+        for (table[0..i]) |before| try t.expect(!std.mem.eql(u8, before.name, e.name));
+    }
+}

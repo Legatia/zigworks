@@ -4,7 +4,10 @@ A car's CAN bus as a few named, read-only tools for an AI agent, over MCP
 on stdio. A profile says which SocketCAN interfaces to read, which DBC files
 say what the bytes mean, and which signals the agent sees under which names.
 The agent asks for `car_readings` and gets "speed: 44.8 km/h, gear:
-DI_GEAR_D". It never sees raw frames and has no tool that sends any.
+DI_GEAR_D". It never sees raw frames, and no tool takes bytes to send. The
+default build cannot transmit at all; a build with diagnostic reads
+(`-Ddiag`) has one more tool, `car_diag`, which does put frames on the bus
+(see [What it can't do to the car](#what-it-cant-do-to-the-car)).
 
 ```
 car bus ──▶ CAN adapter, listen-only ──SocketCAN──▶ canmcp ──MCP, stdio──▶ agent
@@ -70,7 +73,12 @@ canmcp has also been run under [harness](../harness/) with a real model (see
 | `bus_status` | For each bus: frames a second, ids seen, time since the last frame (a silent bus means the car is asleep), and error counts. |
 | `car_signals` | Searches every signal in the DBC files by part of its name (`door`, `speed`, `temp`) and gives the current value of each one seen on the bus. |
 | `car_wait` | Waits until a reading changes or meets a condition (`speed > 30`, `gear == DI_GEAR_P`), for at most `timeout_s` seconds (default 60, at most 300). Other calls are answered during a wait. |
-| `car_diag` | Only in builds with diagnostic reads (`-Ddiag=...`): one named read-only request from a fixed table. |
+| `car_diag` | Only in builds with diagnostic reads (`-Ddiag=...`): one named read-only request from a fixed table. It puts frames on the bus: the request, and flow control when the answer is long. |
+
+Each tool declares what it does in `tools/list`: the first four
+`readOnlyHint: true`, `car_diag` `readOnlyHint: false`. In a build with
+`car_diag`, the instructions the server gives at `initialize` say which
+tools only listen and that `car_diag` sends.
 
 What the agent sees, with the Model 3's recording playing:
 
@@ -107,10 +115,22 @@ fd = off                      ; on: read CAN FD frames too
 signal = party DI_speed.DI_vehicleSpeed   ; BUS MESSAGE.SIGNAL
 unit = km/h                   ; shown instead of the DBC's unit
 note = from the drive inverter
+
+[diag]                        ; only read by builds with diagnostic reads
+interface = vcan0             ; the one interface car_diag sends on
+pad = aa                      ; fill requests up to 8 bytes with this byte (hex)
 ```
 
 `canmcp check` names a missing DBC file, an unknown message or signal, and
-the line it was on.
+the line it was on. A profile has at most 16 buses; one with more is
+refused.
+
+`[diag]` matters only to a build made with `-Ddiag=...`, and such a build
+needs it: with no `[diag]` section, or one without `interface`, `canmcp
+check` and the server stop with a message and exit 1. A diagnostic build
+never picks a bus to send on by itself. `pad` is for ECUs that want every
+frame 8 bytes long. The default build reads the section and does nothing
+with it.
 
 Three profiles come with it:
 
@@ -132,7 +152,8 @@ and Motorola byte order, signed values, simple multiplexing, value tables
   code and the binary contains no code that puts a frame on a bus.
 - **A diagnostic build sends only what its table names.** Every entry must
   be a read-only service, which is checked at compile time. The agent picks a
-  request by name, and none of its arguments reach the bus. The one table so
+  request by name, and none of its arguments reach the bus. It sends only on
+  the interface the profile's `[diag]` section names. The one table so
   far, `sim`, is for the made-up battery ECU of
   [cansim](../harness/research/cansim/): ECU date, battery and trouble codes
   on 0x7E4/0x7EC.
@@ -154,7 +175,8 @@ manufacturer's own command path. For commands through a manufacturer's cloud
 command = /usr/local/bin/canmcp /etc/canmcp/tesla_model3.ini
 ```
 
-Every tool only reads, so the rules can allow them all without asking:
+The four tools of the default build only listen, and each says so
+(`readOnlyHint: true`), so the rules can allow them all without asking:
 
 ```
 allow mcp car/car_readings *
@@ -162,6 +184,10 @@ allow mcp car/bus_status *
 allow mcp car/car_signals *
 allow mcp car/car_wait *
 ```
+
+A build with diagnostic reads has a fifth tool, `car_diag`, which puts
+frames on the bus and says so (`readOnlyHint: false`). The lines above do
+not allow it; allow it only for a bus you mean to send on.
 
 On 22 Nov 2026 this ran in WSL with harness, a real model through omnigate,
 and the Model 3's recording looping on virtual CAN. Asked for the car's
@@ -197,13 +223,23 @@ zig build -Doptimize=ReleaseSafe     # zig-out/bin/canmcp
 zig build test                       # unit tests, then scripts/smoke.sh
 zig build recordings                 # the readings on two real cars' recordings
 zig build -Ddiag=sim                 # with the simulated ECU's diagnostic reads
+zig build test -Ddiag=sim            # the same tests, and smoke.sh, on that build
 ```
 
 The unit tests decode made-up frames: Intel and Motorola byte order, signed
-values, multiplexed messages, CAN FD and 29-bit ids in candump logs.
-`scripts/smoke.sh` runs the binary end to end, over MCP too. Its bus checks
-need `vcan0`, and are skipped without it. As root: `modprobe vcan; ip link add
-dev vcan0 type vcan; ip link set up vcan0`.
+values, multiplexed messages, CAN FD and 29-bit ids in candump logs. `zig
+build test` runs them twice: as built, and once more with `-Ddiag=sim`
+compiled in, so the diagnostic code is compiled and its pure parts tested on
+every run. Those tests open no socket and send nothing: what goes onto a bus
+through `car_diag` and the kernel's ISO-TP is tested by no script here (it
+was tried by hand against the simulated ECU).
+`scripts/smoke.sh` runs the binary end to end, over MCP too. It needs
+python3: without it the MCP checks are skipped, or with `CI` set the script
+fails. Its bus checks need `vcan0`, and are skipped without it. As root:
+`modprobe vcan; ip link add dev vcan0 type vcan; ip link set up vcan0`. It
+loads `icsim.ini` only. The other two profiles need cansim's DBC files, and
+`zig build recordings` decodes their logs without a bus: reading CAN FD
+frames from a socket (the Ioniq 5 profile) has been done by hand only.
 
 `zig build recordings` checks the readings on cansim's two recordings
 against each other. It needs `/opt/cansim` (or `CANSIM=dir`), and is skipped

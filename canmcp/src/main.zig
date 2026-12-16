@@ -34,6 +34,7 @@ pub fn main(init: std.process.Init) !u8 {
     }
     if (eql(cmd, "check") and args.len == 3) {
         const p = load(a, io, args[2]) orelse return 1;
+        if (diagProblem(&p)) |why| return fail(try std.fmt.allocPrint(a, "canmcp: {s}: {s}\n", .{ args[2], why }), 1);
         out(try checkText(a, &p));
         return 0;
     }
@@ -54,6 +55,7 @@ pub fn main(init: std.process.Init) !u8 {
     }
     if (args.len == 2 and cmd.len > 0 and cmd[0] != '-') {
         const p = load(a, io, cmd) orelse return 1;
+        if (diagProblem(&p)) |why| return fail(try std.fmt.allocPrint(a, "canmcp: {s}: {s}\n", .{ cmd, why }), 1);
         try server.run(init.gpa, io, &p);
         return 0;
     }
@@ -69,6 +71,19 @@ fn load(a: std.mem.Allocator, io: std.Io, path: []const u8) ?profile.Profile {
     };
 }
 
+/// Why this build must not serve the profile, if so. A build with
+/// diagnostic reads sends them on the interface the profile's [diag] section
+/// names; without one it does not start, so that it never sends on a bus
+/// nobody named for it.
+fn diagProblem(p: *const profile.Profile) ?[]const u8 {
+    return diagProblemFor(diag.enabled, p);
+}
+
+fn diagProblemFor(transmits: bool, p: *const profile.Profile) ?[]const u8 {
+    if (transmits and p.diag_interface.len == 0) return "this build has diagnostic reads and the profile has no [diag] section with interface = NAME: it says nowhere which bus they may be sent on";
+    return null;
+}
+
 fn checkText(a: std.mem.Allocator, p: *const profile.Profile) ![]u8 {
     var o: std.ArrayList(u8) = .empty;
     try o.appendSlice(a, try std.fmt.allocPrint(a, "{s}: {d} bus{s}, {d} readings\n", .{ p.name, p.buses.len, if (p.buses.len == 1) "" else "es", p.readings.len }));
@@ -79,7 +94,7 @@ fn checkText(a: std.mem.Allocator, p: *const profile.Profile) ![]u8 {
         try o.appendSlice(a, try std.fmt.allocPrint(a, "reading {s}: {s} {s}.{s}{s}{s}{s}\n", .{ r.name, p.buses[r.bus].name, r.msg.name, r.sig.name, if (r.unit.len > 0) " in " else "", r.unit, if (r.sig.values.len > 0) " (named values)" else "" }));
     }
     if (diag.enabled) {
-        try o.appendSlice(a, try std.fmt.allocPrint(a, "diagnostic reads ({s}): {d}, on {s}", .{ build_options.diag, diag.table.len, if (p.diag_interface.len > 0) p.diag_interface else p.buses[0].interface }));
+        try o.appendSlice(a, try std.fmt.allocPrint(a, "diagnostic reads ({s}): {d}, on {s}", .{ build_options.diag, diag.table.len, p.diag_interface }));
         if (p.diag_pad) |pad| try o.appendSlice(a, try std.fmt.allocPrint(a, ", padded with 0x{X:0>2}", .{pad}));
         try o.append(a, '\n');
     } else try o.appendSlice(a, "diagnostic reads: none in this build (it cannot transmit)\n");
@@ -111,5 +126,20 @@ test {
     _ = @import("profile.zig");
     _ = @import("server.zig");
     _ = @import("decode.zig");
+    _ = @import("diag.zig");
     if (diag.enabled) _ = @import("isotp.zig");
+}
+
+test "a build that can transmit needs the profile to say where" {
+    var p: profile.Profile = .{ .buses = &.{}, .readings = &.{} };
+    // a build that cannot transmit serves any profile
+    try std.testing.expect(diagProblemFor(false, &p) == null);
+    try std.testing.expect(std.mem.indexOf(u8, diagProblemFor(true, &p).?, "no [diag] section") != null);
+    p.diag_interface = "vcan0";
+    try std.testing.expect(diagProblemFor(true, &p) == null);
+    try std.testing.expect(diagProblemFor(false, &p) == null);
+    // this build
+    try std.testing.expect(diagProblem(&p) == null);
+    p.diag_interface = "";
+    try std.testing.expectEqual(diag.enabled, diagProblem(&p) != null);
 }

@@ -16,14 +16,17 @@
 //!   unit = km/h                 ; instead of the DBC's
 //!   note = from the drive inverter
 //!
-//!   [diag]                      ; only for builds with diagnostic reads
-//!   interface = vcan0
+//!   [diag]                      ; only for builds with diagnostic reads,
+//!   interface = vcan0           ; which send on this interface and no other
 //!   pad = aa                    ; pad requests to 8 bytes with this byte
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const dbc = @import("dbc.zig");
 const ini = @import("ini.zig");
+
+/// The most buses a profile may name: the server reads that many at once.
+pub const max_buses = 16;
 
 pub const Bus = struct {
     name: []const u8,
@@ -126,6 +129,7 @@ pub fn fromText(a: Allocator, io: Io, text: []const u8, base_dir: []const u8, di
         }
     }
     if (buses.items.len == 0) return fail(diag, 0, "no [bus NAME] section");
+    if (buses.items.len > max_buses) return fail(diag, buses.items[max_buses].line, try std.fmt.allocPrint(a, "{d} buses: at most {d} are read", .{ buses.items.len, max_buses }));
 
     // DBC files, each read once even when buses share one
     var loaded: std.StringHashMapUnmanaged(*const dbc.Db) = .empty;
@@ -189,4 +193,35 @@ fn fail(diag: *Diag, line: usize, what: []const u8) error{BadProfile} {
 
 fn unknown(a: Allocator, diag: *Diag, e: ini.Entry) error{ BadProfile, OutOfMemory } {
     return fail(diag, e.line, try std.fmt.allocPrint(a, "unknown key {s} in [{s}{s}{s}]", .{ e.key, e.section, if (e.name.len > 0) " " else "", e.name }));
+}
+
+test "a profile with more buses than are read is refused" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var text: std.ArrayList(u8) = .empty;
+    for (0..max_buses + 1) |i| try text.appendSlice(a, try std.fmt.allocPrint(a, "[bus b{d}]\ninterface = vcan{d}\ndbc = none.dbc\n", .{ i, i }));
+    var d: Diag = .{};
+    // refused before any DBC file is looked for
+    try t.expectError(error.BadProfile, fromText(a, t.io, text.items, ".", &d));
+    try t.expectEqualStrings("17 buses: at most 16 are read", d.what);
+    // the first key of the bus too many: three lines a bus
+    try t.expectEqual(max_buses * 3 + 2, d.line);
+}
+
+test "a profile without buses, or with an unknown section, is refused" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d: Diag = .{};
+    try t.expectError(error.BadProfile, fromText(a, t.io, "[car]\nname = x\n", ".", &d));
+    try t.expectEqualStrings("no [bus NAME] section", d.what);
+    try t.expectError(error.BadProfile, fromText(a, t.io, "[engine]\nx = 1\n", ".", &d));
+    try t.expectEqualStrings("unknown section [engine]", d.what);
+    try t.expectEqual(2, d.line);
+    // [diag] is read whatever the build: where diagnostic reads are sent
+    try t.expectError(error.BadProfile, fromText(a, t.io, "[diag]\ninterface = vcan9\npad = zz\n", ".", &d));
+    try t.expectEqualStrings("pad: a byte in hex, such as aa", d.what);
 }
