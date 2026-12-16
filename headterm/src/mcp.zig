@@ -300,6 +300,9 @@ const Dispatch = struct {
     /// Diff marker id passed to the session server.
     client_id: []const u8 = "mcp",
     err_msg: []const u8 = "",
+    /// Set by a unit test: every argument a tool call asks for is noted
+    /// here, a nested one as "then_wait.text".
+    asked: ?*std.ArrayList([]const u8) = null,
 
     fn fail(self: *Dispatch, err: DispatchError, comptime fmt: []const u8, args: anytype) DispatchError {
         self.err_msg = std.fmt.allocPrint(self.arena, fmt, args) catch "invalid params";
@@ -339,8 +342,8 @@ const Dispatch = struct {
         if (eql(tool, "headterm_list")) return self.list();
         if (eql(tool, "headterm_run")) return self.runTool(a);
         const name = try a.requiredString("name");
-        self.styles = try a.boolean("styles") orelse false;
         if (eql(tool, "headterm_start")) {
+            self.styles = try a.boolean("styles") orelse false;
             const command = (try a.stringArray("command")) orelse return self.fail(error.InvalidParams, "missing required argument 'command'", .{});
             if (command.len == 0) return self.fail(error.InvalidParams, "'command' must not be empty", .{});
             var opts: client.StartOptions = .{};
@@ -360,6 +363,7 @@ const Dispatch = struct {
             return r;
         }
         if (eql(tool, "headterm_screen")) {
+            self.styles = try a.boolean("styles") orelse false;
             var args: std.ArrayList([]const u8) = .empty;
             try args.appendSlice(self.arena, &.{ "screen", "--client", self.client_id });
             if (try a.boolean("diff") orelse false) {
@@ -375,6 +379,7 @@ const Dispatch = struct {
             return (try self.session(name, args.items)).result();
         }
         if (eql(tool, "headterm_send")) {
+            self.styles = try a.boolean("styles") orelse false;
             const keys = (try a.stringArray("keys")) orelse return self.fail(error.InvalidParams, "missing required argument 'keys'", .{});
             const then_wait = try a.object("then_wait");
             const wait = if (then_wait != null) try self.waitSpec(then_wait, .{ .idle_ms = start_idle_ms }) else null;
@@ -400,6 +405,7 @@ const Dispatch = struct {
             return .{ .text = if (sent.text.len > 0) sent.text else "sent" };
         }
         if (eql(tool, "headterm_wait")) {
+            self.styles = try a.boolean("styles") orelse false;
             const wait = try self.waitSpec(a, null);
             return self.waitFor(name, wait);
         }
@@ -434,8 +440,9 @@ const Dispatch = struct {
         explicit: bool = false,
     };
 
-    /// Reads {text?, idle_ms?, exit?, timeout_ms?}. Without a condition,
-    /// `default` is used, or the call is rejected when there is none.
+    /// Reads {text?, regex?, gone?, idle_ms?, settle_ms?, exit?,
+    /// timeout_ms?}. Without a condition, `default` is used, or the call is
+    /// rejected when there is none.
     fn waitSpec(self: *Dispatch, args: ?Args, default: ?WaitSpec) DispatchError!WaitSpec {
         var w: WaitSpec = .{};
         if (args) |a| {
@@ -451,14 +458,15 @@ const Dispatch = struct {
                 re.deinit();
             }
             w.idle_ms = try a.int("idle_ms", 0, max_ms);
+            w.settle_ms = try a.int("settle_ms", 0, max_ms);
             w.exit = try a.boolean("exit") orelse false;
             w.timeout_ms = try a.int("timeout_ms", 0, max_ms);
         }
-        if (w.text != null or w.regex != null or w.gone != null or w.idle_ms != null or w.exit) {
+        if (w.text != null or w.regex != null or w.gone != null or w.idle_ms != null or w.settle_ms != null or w.exit) {
             w.explicit = true;
             return w;
         }
-        var d = default orelse return self.fail(error.InvalidParams, "wait needs at least one of 'text', 'regex', 'gone', 'idle_ms' or 'exit'", .{});
+        var d = default orelse return self.fail(error.InvalidParams, "wait needs at least one of 'text', 'regex', 'gone', 'idle_ms', 'settle_ms' or 'exit'", .{});
         if (w.timeout_ms) |t| d.timeout_ms = t;
         return d;
     }
@@ -581,11 +589,18 @@ const Dispatch = struct {
 const Args = struct {
     d: *Dispatch,
     obj: ?json.ObjectMap,
+    /// "then_wait." for the arguments inside `then_wait`.
+    prefix: []const u8 = "",
 
     pub fn get(a: Args, key: []const u8) ?json.Value {
+        if (a.d.asked) |list| a.note(list, key) catch {};
         const o = a.obj orelse return null;
         const v = o.get(key) orelse return null;
         return if (v == .null) null else v;
+    }
+
+    fn note(a: Args, list: *std.ArrayList([]const u8), key: []const u8) Allocator.Error!void {
+        try list.append(a.d.arena, try std.mem.concat(a.d.arena, u8, &.{ a.prefix, key }));
     }
 
     fn string(a: Args, key: []const u8) DispatchError!?[]const u8 {
@@ -629,7 +644,8 @@ const Args = struct {
     fn object(a: Args, key: []const u8) DispatchError!?Args {
         const v = a.get(key) orelse return null;
         if (v != .object) return a.d.fail(error.InvalidParams, "'{s}' must be an object", .{key});
-        return .{ .d = a.d, .obj = v.object };
+        const prefix = if (a.d.asked != null) try std.mem.concat(a.d.arena, u8, &.{ key, "." }) else "";
+        return .{ .d = a.d, .obj = v.object, .prefix = prefix };
     }
 };
 
@@ -647,6 +663,7 @@ const wait_props =
     \\"regex":{"type":"string","description":"A line matches: . [] \\d \\w \\s \\b ^ $ | () * + ? {n,m}, (?i)"},
     \\"gone":{"type":"string","description":"No longer on screen"},
     \\"idle_ms":{"type":"integer","description":"No output for this long"},
+    \\"settle_ms":{"type":"integer","description":"Output (since the last send), then none for this long"},
     \\"exit":{"type":"boolean"},
     \\"timeout_ms":{"type":"integer","description":"Default 10000, max 60000"}
 ;
@@ -688,10 +705,11 @@ const tools_json_src =
 ++
     \\{"name":"headterm_run","description":"Use only when a program needs a real terminal: TUI menus, passphrase prompts on the TTY, editors, interactive REPLs or debuggers. For anything that takes stdin or flags, use the shell. Starts command, plays steps in order, returns each step's result and the final screen, then ends the session. A failed step stops the run and keeps the session: continue with session=name.","inputSchema":{"type":"object","properties":{
     \\"command":{"type":"array","items":{"type":"string"},"description":"e.g. [\"python3\",\"setup.py\"]"},
-    \\"steps":{"type":"array","items":{"type":"object"},"description":"[{\"send\":[\"<Down>\",\"<Enter>\"]},{\"wait\":{\"text\":\"Saved\"}},{\"screen\":true}]. send: keys as in headterm_send, add \"literal\":true for plain text. wait: text, regex, gone, idle_ms or exit, with timeout_ms."},
+    \\"steps":{"type":"array","items":{"type":"object"},"description":"[{\"send\":[\"<Down>\",\"<Enter>\"]},{\"wait\":{\"text\":\"Saved\"}},{\"screen\":true}]. send: keys as in headterm_send, add \"literal\":true for plain text. wait: text, regex, gone, idle_ms, settle_ms or exit, with timeout_ms."},
     \\"session":{"type":"string","description":"Continue this session instead of starting command; it stays until its program exits"},
     \\"keep":{"type":"boolean","description":"Keep the session afterwards"},
-    \\"cwd":{"type":"string"},"cols":{"type":"integer"},"rows":{"type":"integer"},
+    \\"cwd":{"type":"string"},"cols":{"type":"integer"},"rows":{"type":"integer"},"ttl_s":{"type":"integer"},
+    \\"record":{"type":"string","description":"asciicast file"},
 ++ name_prop ++ "," ++ styles_prop ++
     \\},"required":["steps"]}},
 ++
@@ -707,6 +725,7 @@ const tools_json_src =
     \\,"keys":{"type":"array","items":{"type":"string"}},
     \\"literal":{"type":"boolean","description":"Keys are plain text"},
     \\"paste":{"type":"boolean","description":"Send as one bracketed paste"},
+    \\"esc_delay_ms":{"type":"integer","description":"Pause after a lone <Esc>, default 100"},
 ++ styles_prop ++ "," ++ then_wait_prop ++
     \\},"required":["name","keys"]}},
 ++
@@ -774,6 +793,99 @@ test "tools/list is valid JSON with all tools and schemas" {
     defer p.deinit();
     try testing.expectEqual(@as(i64, 2), p.value.object.get("id").?.integer);
     try testing.expectEqual(names.len, p.value.object.get("result").?.object.get("tools").?.array.items.len);
+}
+
+/// The names under "properties" of `schema`, those of a nested object
+/// as "then_wait.text".
+fn schemaNames(arena: Allocator, out: *std.ArrayList([]const u8), schema: json.ObjectMap, prefix: []const u8) !void {
+    const props = (schema.get("properties") orelse return).object;
+    var it = props.iterator();
+    while (it.next()) |e| {
+        const full = try std.mem.concat(arena, u8, &.{ prefix, e.key_ptr.* });
+        try out.append(arena, full);
+        if (e.value_ptr.* == .object) try schemaNames(arena, out, e.value_ptr.object, try std.mem.concat(arena, u8, &.{ full, "." }));
+    }
+}
+
+fn hasName(list: []const []const u8, name: []const u8) bool {
+    for (list) |n| {
+        if (eql(n, name)) return true;
+    }
+    return false;
+}
+
+test "every argument a tool reads is in its schema, and every one in the schema is read" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const tools = (try json.parseFromSliceLeaky(json.Value, arena, tools_json, .{})).object.get("tools").?.array.items;
+
+    // A call of each tool that reaches all its arguments. The session name
+    // is not a valid one, so nothing is started or reached.
+    const calls = [_]struct { tool: []const u8, arguments: []const u8 }{
+        .{ .tool = "headterm_run", .arguments = "{\"name\":\"no/such\",\"command\":[\"true\"],\"steps\":[{\"screen\":true}]}" },
+        .{ .tool = "headterm_start", .arguments = "{\"name\":\"no/such\",\"command\":[\"true\"],\"then_wait\":{}}" },
+        .{ .tool = "headterm_send", .arguments = "{\"name\":\"no/such\",\"keys\":[\"x\"],\"then_wait\":{}}" },
+        .{ .tool = "headterm_screen", .arguments = "{\"name\":\"no/such\"}" },
+        .{ .tool = "headterm_wait", .arguments = "{\"name\":\"no/such\",\"idle_ms\":1}" },
+        .{ .tool = "headterm_resize", .arguments = "{\"name\":\"no/such\",\"cols\":80,\"rows\":24}" },
+        .{ .tool = "headterm_kill", .arguments = "{\"name\":\"no/such\"}" },
+    };
+    // Accepted without being listed: headterm_start's first screen can
+    // take styles and another wait, which the README mentions.
+    const unlisted = [_][]const u8{ "headterm_start styles", "headterm_start then_wait" };
+
+    var ok = true;
+    for (tools) |t| {
+        const tool = t.object.get("name").?.string;
+        var listed: std.ArrayList([]const u8) = .empty;
+        try schemaNames(arena, &listed, t.object.get("inputSchema").?.object, "");
+        if (eql(tool, "headterm_list")) {
+            // Called with the real session directory, so not called here;
+            // it takes no arguments.
+            try testing.expectEqual(@as(usize, 0), listed.items.len);
+            continue;
+        }
+        const call = for (calls) |c| {
+            if (eql(c.tool, tool)) break c;
+        } else return error.TestNoCallForTool;
+        var asked: std.ArrayList([]const u8) = .empty;
+        var d: Dispatch = .{ .io = testing.io, .gpa = testing.allocator, .arena = arena, .asked = &asked };
+        const arguments = try json.parseFromSliceLeaky(json.Value, arena, call.arguments, .{});
+        const result = try d.callTool(tool, .{ .d = &d, .obj = arguments.object });
+        try testing.expect(result.is_error);
+
+        for (asked.items) |name| {
+            if (hasName(listed.items, name)) continue;
+            const top = name[0 .. std.mem.findScalar(u8, name, '.') orelse name.len];
+            if (hasName(&unlisted, try std.fmt.allocPrint(arena, "{s} {s}", .{ tool, top }))) continue;
+            std.debug.print("{s} reads '{s}', which its schema does not list\n", .{ tool, name });
+            ok = false;
+        }
+        for (listed.items) |name| {
+            if (hasName(asked.items, name)) continue;
+            std.debug.print("the schema of {s} lists '{s}', which the tool never reads\n", .{ tool, name });
+            ok = false;
+        }
+    }
+    try testing.expect(ok);
+}
+
+test "settle_ms is a wait condition" {
+    // Accepted as the only condition: the call gets as far as the session.
+    const p = try toolCall("{\"name\":\"headterm_wait\",\"arguments\":{\"name\":\"headterm-unit-test-no-such-session\",\"settle_ms\":200}}");
+    defer p.deinit();
+    const r = (p.value.object.get("result") orelse return error.TestUnexpectedResult).object;
+    try testing.expect(r.get("isError").?.bool);
+    try testing.expect(std.mem.find(u8, r.get("content").?.array.items[0].object.get("text").?.string, "no session named") != null);
+    try expectErrorCode("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"headterm_wait\",\"arguments\":{\"name\":\"x\",\"settle_ms\":600000}}}", -32602);
+}
+
+test "tools/list stays the size the README states" {
+    // The README says 5.1 KB (of 1024 bytes); all of it is loaded into an
+    // agent's context. When this fails, change the README with it.
+    const tenths_of_kb = (tools_json.len * 10 + 512) / 1024;
+    try testing.expectEqual(@as(usize, 51), tenths_of_kb);
 }
 
 test "initialize negotiates the protocol version" {

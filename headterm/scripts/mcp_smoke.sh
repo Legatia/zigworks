@@ -151,4 +151,31 @@ check "run on an existing session ends it once the program exits" 4 '1 send ok, 
 "$HT" screen mcprun >/dev/null 2>&1 && fail "session mcprun still exists after its program exited"
 echo "ok - the ended session is gone"
 
+# A resize, a settle wait, a paste, the Esc pause, and headterm_run's
+# ttl_s, record and settle step.
+printf '%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"headterm_start","arguments":{"name":"mcpsmoke","command":["'"$SH"'","-c","echo ready; read x; echo got:$x; sleep 30"],"cols":40,"rows":8}}}' \
+    '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"headterm_resize","arguments":{"name":"mcpsmoke","cols":50,"rows":7}}}' \
+    '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"headterm_screen","arguments":{"name":"mcpsmoke"}}}' \
+    '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"headterm_resize","arguments":{"name":"mcpsmoke","cols":1,"rows":7}}}' \
+    '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"headterm_send","arguments":{"name":"mcpsmoke","keys":["a b","c"],"paste":true,"esc_delay_ms":0}}}' \
+    '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"headterm_send","arguments":{"name":"mcpsmoke","keys":["<Enter>"]}}}' \
+    '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"headterm_wait","arguments":{"name":"mcpsmoke","settle_ms":200,"timeout_ms":5000}}}' \
+    '{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"headterm_wait","arguments":{"name":"mcpsmoke","text":"got:a bc","timeout_ms":5000}}}' \
+    '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"headterm_kill","arguments":{"name":"mcpsmoke"}}}' \
+    '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"headterm_run","arguments":{"name":"mcprun","command":["'"$SH"'","-c","echo ready; read x; echo got:$x; sleep 30"],"cols":30,"rows":4,"keep":true,"ttl_s":77,"record":"'"$STATE"'/run.cast","steps":[{"wait":{"text":"ready"}},{"send":["hi","<Enter>"]},{"wait":{"settle_ms":200,"timeout_ms":5000}}]}}}' |
+    "$HT" mcp >"$STATE/out" 2>"$STATE/err" || fail "mcp exited with $?"
+check "resize" 2 'resized mcpsmoke to 50x7' '"isError":false'
+check "the screen after a resize has the new size" 3 ' 50x7 ' '"isError":false'
+check "resize out of range is invalid params" 4 '"code":-32602'
+check "paste, with esc_delay_ms" 5 '"text":"sent"' '"isError":false'
+check "wait for settle_ms" 7 'wait=ok(settle)' '"isError":false'
+check "the pasted text arrived as one line" 8 'got:a bc' '"isError":false'
+check "run with a settle step" 10 '3 wait ok(settle)' 'session mcprun kept' '"isError":false'
+"$HT" list --json | grep -q '"name":"mcprun".*"ttl_s":77' || fail "headterm_run did not give the session its ttl_s"
+echo "ok - headterm_run takes ttl_s"
+head -1 "$STATE/run.cast" | grep -q '^{"version":2,"width":30,"height":4,' || fail "headterm_run's record did not write an asciicast header"
+echo "ok - headterm_run takes record"
+"$HT" kill mcprun
+
 echo "mcp smoke: all passed"

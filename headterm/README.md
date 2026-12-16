@@ -21,7 +21,7 @@ Put headterm on PATH and add one line to the agent's instructions (for Claude Co
 For programs that need a real terminal (TUI menus, wizards, passphrase prompts read from the TTY, full-screen apps), use the headterm CLI: `headterm run --send KEYS... --wait-text TEXT --screen -- CMD` plays keys and waits and prints the screen in one call; `headterm help run` has the details.
 ```
 
-In tests with Claude Code (Sonnet, 3 runs per task), that beat an agent with only a shell on every task:
+In tests with Claude Code (Sonnet, 3 runs per task), that beat an agent with only a shell on every task. The numbers are from the development version that became 0.3.0 (added here on 2026-11-10); neither table below has been measured again for 0.4.0:
 
 | task | shell only | headterm CLI |
 |---|---|---|
@@ -32,7 +32,7 @@ In tests with Claude Code (Sonnet, 3 runs per task), that beat an agent with onl
 
 The shell-only agent writes its own pty scripts for menus and wizards, and declines to bypass a TTY check. The MCP server (below) also solved every task, but costs more: clients load MCP tools on demand, and agents drive it one key at a time.
 
-Wizards built with the common Node prompt libraries are harder: the agent can't know the screens in advance, and checkbox lists show what is selected only by color. Same setup, 4 runs per task, median time, every run correct:
+Wizards built with the common Node prompt libraries are harder: the agent can't know the screens in advance, and checkbox lists show what is selected only by color. Same setup, 4 runs per task, median time, every run correct (0.2.0 and 0.3.0, as the columns say):
 
 | setup wizard built with | headterm 0.2.0 | headterm 0.3.0 |
 |---|---|---|
@@ -136,16 +136,17 @@ The other tools are for step-by-step use: `headterm_start`, then
 | `headterm_start` | `name`, `command`, `cols?`, `rows?`, `cwd?`, `ttl_s?`, `record?` | `started <name> pid=N` and the first screen |
 | `headterm_send` | `name`, `keys`, `literal?`, `paste?`, `esc_delay_ms?`, `then_wait?`, `styles?` | the screen after `then_wait`, or `sent` |
 | `headterm_screen` | `name`, `diff?`, `scrollback?`, `styles?` | the screen |
-| `headterm_wait` | `name`, `text?`, `regex?`, `gone?`, `idle_ms?`, `exit?`, `timeout_ms?`, `styles?` | the screen |
+| `headterm_wait` | `name`, `text?`, `regex?`, `gone?`, `idle_ms?`, `settle_ms?`, `exit?`, `timeout_ms?`, `styles?` | the screen |
 | `headterm_resize` | `name`, `cols`, `rows` | confirmation |
 | `headterm_kill` | `name` | confirmation |
 | `headterm_list` | none | one line per session |
 
 - `headterm_start` returns once the program's first output has been quiet for
-  300 ms (at most 2 s), or when `then_wait` is met (still accepted, no longer
-  listed).
+  300 ms (at most 2 s), or when `then_wait` is met. `then_wait` and `styles`
+  are still accepted there, no longer listed in its schema.
 - `then_wait` has the fields of `headterm_wait`; `{}` means `{"idle_ms":300}`.
-  `idle_ms` and `timeout_ms` are capped at 60000.
+  `idle_ms`, `settle_ms` and `timeout_ms` are capped at 60000. The conditions
+  are those of [wait](#wait).
 - `keys` elements are always keys or text, never options; `literal`, `paste`
   and `esc_delay_ms` are separate arguments.
 - MCP sessions end after an hour without calls or output (`ttl_s`, 0 =
@@ -164,7 +165,7 @@ The other tools are for step-by-step use: `headterm_start`, then
   requests finish, then the server exits.
 - Protocol versions 2024-11-05, 2025-03-26, 2025-06-18 and 2025-11-25; tools
   only. Nothing but JSON-RPC messages is written to stdout.
-- tools/list is 4.7 KB. The tool descriptions are kept short because agents
+- tools/list is 5.1 KB. The tool descriptions are kept short because agents
   load them into context.
 
 ## Commands
@@ -175,7 +176,7 @@ The other tools are for step-by-step use: `headterm_start`, then
 | `start <name> [options] -- <cmd> [args...]` | Starts `cmd` in a new session and returns once it runs. Options: `--cols N` (120), `--rows N` (40), `--cwd DIR`, `--ttl S`, `--record FILE`, `--log FILE`. |
 | `screen <name> [options]` | Prints the screen. Options: `--json`, `--diff`, `--styles`, `--trim`, `--scrollback N`, `--client ID`. |
 | `send <name> [options] [--] <keys>...` | Sends keys, text and mouse events. Options: `--literal`, `--paste`, `--esc-delay MS`. |
-| `wait <name> <conditions> [options]` | Waits for `--text`, `--regex`, `--text-gone`, `--idle MS` or `--exit` (default `--timeout` 10000), then prints the screen. Takes the `screen` options. |
+| `wait <name> <conditions> [options]` | Waits for `--text`, `--regex`, `--text-gone`, `--idle MS`, `--settle MS` or `--exit` (default `--timeout` 10000), then prints the screen. Takes the `screen` options. |
 | `resize <name> <cols> <rows>` | Resizes the terminal; the program gets SIGWINCH. |
 | `kill <name>` | SIGHUP, then SIGTERM, then SIGKILL (500 ms apart) to the program's process group; removes the session. On Windows the program and everything it started are ended at once. |
 | `list [--json]` | Lists sessions; removes sockets left by crashed servers. |
@@ -194,7 +195,7 @@ order:
 | --- | --- | --- |
 | `--send KEY` (repeatable) | `{"send":["<Down>","<Enter>"]}` | send keys, as in [send](#send) |
 | `--send-text TEXT` | `{"send":["a<b>"],"literal":true}` | send plain text |
-| `--wait-text S`, `--wait-regex R`, `--wait-gone S`, `--wait-idle MS`, `--wait-exit`, then `--timeout MS` | `{"wait":{"text":"S","timeout_ms":5000}}` | wait as in [wait](#wait) |
+| `--wait-text S`, `--wait-regex R`, `--wait-gone S`, `--wait-idle MS`, `--wait-settle MS`, `--wait-exit`, then `--timeout MS` | `{"wait":{"text":"S","timeout_ms":5000}}`, with `text`, `regex`, `gone`, `idle_ms`, `settle_ms` or `exit` | wait as in [wait](#wait) |
 | `--screen` | `{"screen":true}` | include the screen at this point |
 
 - **Output:** one line per step (`2 wait ok(text) 32ms`), the screens asked
@@ -242,6 +243,9 @@ order:
   FILE`). It holds a header with size and command, `"o"` events for output,
   `"i"` events for keys from `send`, and `"r"` for resizes. Invalid UTF-8 is
   recorded as U+FFFD, as asciinema does.
+- **Log:** `start --log FILE` appends the program's raw output to FILE, byte
+  for byte (created with mode 0600 on macOS and Linux). `start` fails when
+  FILE or the recording cannot be opened.
 
 ### send
 
@@ -442,7 +446,7 @@ otherwise absent.
 | `styles` | Only with `--styles` and without `--diff`: runs per row, parallel to `lines`; `fg`/`bg` are `null` for the default color. |
 | `changed` | Only with `--diff`: changed rows; with `--styles` each has its `styles`. |
 | `scrollback` | Only with `--scrollback N`: oldest first. |
-| `wait` | Only from `wait`. `condition`: the first given, in the order text, regex, gone, idle, exit. `reason`: the condition met, or `timeout`, `awaiting-input`, `exited`, `killed`. |
+| `wait` | Only from `wait`. `condition`: the first given, in the order text, regex, gone, idle, settle, exit. `reason`: the condition met (`text`, `regex`, `gone`, `idle`, `settle`, `exit`), or `timeout`, `awaiting-input`, `exited`, `killed`. |
 
 ### JSON (`list --json`)
 
@@ -492,6 +496,8 @@ printed.
 | `src/daemon.zig` | Starting the session server: `daemon_posix.zig` (fork), `daemon_windows.zig` (a second process) |
 | `src/sys.zig` | Files, sockets, waiting, time: `sys_posix.zig`, `sys_windows.zig` |
 | `src/win32.zig` | Win32 declarations and command-line quoting |
+| `src/run.zig` | `run` and `headterm_run`: playing steps, and reading them from JSON |
+| `src/stylenote.zig` | The notes under a screen about lists that show state by style alone |
 | `src/mcp.zig` | MCP server |
 | `src/session_test.zig` | Tests against real session servers |
 | `scripts/smoke.sh`, `scripts/mcp_smoke.sh` | End-to-end tests, run by `zig build test` |
@@ -527,6 +533,11 @@ a pseudoconsole (ConPTY) instead of a POSIX pty, which shows in a few places:
 - **Sessions** are found through Unix sockets under `%TEMP%\headterm`, so a
   caller sees the sessions of other callers with the same `%TEMP%`. While a
   session runs, `headterm.exe` cannot be replaced.
+- **Tested less there:** the `--idle` rule for a cursor that the program
+  blinks itself is tested on macOS and Linux only (that test is skipped on
+  Windows), as are bracketed paste and `--scrollback`. The end-to-end
+  scripts drive programs through the `sh` of Git for Windows; cmd.exe and
+  PowerShell programs are driven by the session tests.
 
 ## Limitations
 

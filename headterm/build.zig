@@ -5,6 +5,10 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
     const strip = b.option(bool, "strip", "Strip debug info (for release binaries)") orelse false;
 
+    // The version is written once, in build.zig.zon.
+    const build_options = b.addOptions();
+    build_options.addOption([]const u8, "version", @import("build.zig.zon").version);
+
     const mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
@@ -12,6 +16,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
         .strip = strip,
     });
+    mod.addOptions("build_options", build_options);
     const windows = target.result.os.tag == .windows;
     // Winsock, for the Unix sockets that sessions are reached over.
     if (windows) mod.linkSystemLibrary("ws2_32", .{});
@@ -33,6 +38,7 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
         });
         m.linkSystemLibrary("ws2_32", .{});
+        m.addOptions("build_options", build_options);
         const options = b.addOptions();
         options.addOptionPath("headterm_exe", exe.getEmittedBin());
         m.addOptions("test_options", options);

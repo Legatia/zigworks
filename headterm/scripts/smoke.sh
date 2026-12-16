@@ -39,6 +39,10 @@ cleanup() {
     "$HT" kill "$S-r" >/dev/null 2>&1 || true
     "$HT" kill "$S-run" >/dev/null 2>&1 || true
     "$HT" kill "$S-h" >/dev/null 2>&1 || true
+    "$HT" kill "$S-p" >/dev/null 2>&1 || true
+    "$HT" kill "$S-b" >/dev/null 2>&1 || true
+    "$HT" kill "$S-c" >/dev/null 2>&1 || true
+    "$HT" kill "$S-l" >/dev/null 2>&1 || true
     rm -rf "$STATE"
 }
 trap cleanup EXIT
@@ -166,8 +170,64 @@ check "drag sends press, motion and release" quiet "$HT" wait "$S-x" --text 'E[<
 check "recording header" sh -c 'head -1 "$1" | grep -q "^{\"version\":2,\"width\":30,\"height\":4,"' _ "$STATE/s.cast"
 check "recording has input and output events" sh -c 'grep -q "\"i\", \"hi\\\\r\"" "$1" && grep -q "\"o\", .*got:hi" "$1"' _ "$STATE/s.cast"
 
+# Paste: the arguments as one block of text, in bracketed-paste markers when
+# the program asked for them (mode 2004).
+"$HT" start "$S-p" --cols 40 --rows 6 -- "$SH" -c 'echo ready; read x; echo got:$x; sleep 30' >/dev/null
+"$HT" wait "$S-p" --text ready --timeout 20000 >/dev/null || fail "the program did not start"
+"$HT" send "$S-p" --paste 'a b' c
+"$HT" send "$S-p" '<Enter>'
+check "paste without mode 2004 is plain text" quiet "$HT" wait "$S-p" --text 'got:a bc' --timeout 5000
+check "wait --settle, and its condition and reason in json" sh -c '"$1" wait "$2" --settle 100 --timeout 5000 --json | grep -q "\"wait\":{\"condition\":\"settle\",\"satisfied\":true,\"reason\":\"settle\","' _ "$HT" "$S-p"
+"$HT" kill "$S-p"
+# On Windows the console host stands between the keys and the program, and
+# between the program and the scrollback: these three are not run there.
+if [ -z "$WINDOWS" ]; then
+    "$HT" start "$S-p" --cols 80 --rows 4 -- "$SH" -c 'stty -echo raw; printf "\033[?2004hready"; dd bs=1 count=14 2>/dev/null | od -An -c; sleep 30' >/dev/null
+    "$HT" wait "$S-p" --text ready --timeout 20000 >/dev/null || fail "the program did not start"
+    "$HT" send "$S-p" --paste ab
+    check "paste in mode 2004 is wrapped in markers" quiet "$HT" wait "$S-p" --text '033   [   2   0   0   ~   a   b 033   [   2   0   1   ~' --timeout 5000
+    "$HT" kill "$S-p"
+
+    # Scrollback: lines that left the top of a 4-row screen.
+    "$HT" start "$S-b" --cols 20 --rows 4 -- "$SH" -c 'for i in 1 2 3 4 5 6 7 8 9; do echo line$i; done; printf end; sleep 30' >/dev/null
+    "$HT" wait "$S-b" --text end --timeout 20000 >/dev/null || fail "the program did not start"
+    out=$("$HT" screen "$S-b" --scrollback 2) || fail "screen --scrollback"
+    check "scrollback lines come first, oldest first" sh -c '[ "$(printf "%s\n" "$1" | head -4 | tr "\n" ,)" = "line5,line6,[headterm] end of scrollback (2 lines),line7," ]' _ "$out"
+    check "scrollback in json" sh -c '"$1" screen "$2" --json --scrollback 2 | grep -q "\"scrollback\":\[\"line5\",\"line6\"\]"' _ "$HT" "$S-b"
+    check "scrollback gives what there is when asked for more" sh -c '"$1" wait "$2" --text end --scrollback 100 | grep -qx "\[headterm\] end of scrollback (6 lines)"' _ "$HT" "$S-b"
+    "$HT" kill "$S-b"
+
+    # --cwd: the program starts in that directory.
+    mkdir "$STATE/work"
+    echo cwd-ok >"$STATE/work/marker.txt"
+    "$HT" start "$S-c" --cwd "$STATE/work" -- "$SH" -c 'cat marker.txt; sleep 30' >/dev/null
+    check "--cwd is the program's working directory" quiet "$HT" wait "$S-c" --text cwd-ok --timeout 20000
+    "$HT" kill "$S-c"
+    set +e
+    err=$("$HT" start "$S-c" --cwd "$STATE/no-such-dir" -- sleep 30 2>&1)
+    rc=$?
+    set -e
+    check "a --cwd that does not exist fails the start" sh -c '[ "$1" -eq 2 ] && printf "%s" "$2" | grep -q "chdir .*no-such-dir"' _ "$rc" "$err"
+fi
+
+# --log: the raw output, appended to a file.
+"$HT" start "$S-l" --log "$STATE/raw.log" --cols 30 --rows 4 -- "$SH" -c 'printf "\033[1mlogged\033[m\n"; read x' >/dev/null
+"$HT" wait "$S-l" --text logged --timeout 20000 >/dev/null || fail "the program did not start"
+"$HT" kill "$S-l"
+check "--log holds the program's output" grep -q logged "$STATE/raw.log"
+[ -n "$WINDOWS" ] || check "--log keeps the escape sequences" sh -c 'grep -q "$(printf "\033")\[1mlogged" "$1"' _ "$STATE/raw.log"
+set +e
+err=$("$HT" start "$S-l" --log "$STATE/no-such-dir/raw.log" -- sleep 30 2>&1)
+rc=$?
+set -e
+check "a --log that cannot be opened fails the start" sh -c '[ "$1" -eq 2 ] && printf "%s" "$2" | grep -q "cannot write log"' _ "$rc" "$err"
+
 # Help and version.
 check "version" sh -c '"$1" --version | grep -q "^headterm [0-9]"' _ "$HT"
+# The version is written once, in build.zig.zon (here when run by the build).
+if [ -f build.zig.zon ]; then
+    check "version is the one in build.zig.zon" sh -c 'grep -q "\.version = \"$("$1" --version | cut -d" " -f2)\"" build.zig.zon' _ "$HT"
+fi
 check "help for a command" sh -c '"$1" help wait | grep -q -- "--text-gone" && "$1" send --help | grep -q "<Drag r1,c1 r2,c2>"' _ "$HT"
 
 # run: start, script, report and end in one command.
@@ -189,6 +249,22 @@ out=$("$HT" run --session "$S-step" --send one enter --wait-text got:one)
 check "run --session keeps a running session" sh -c 'printf "%s\n" "$1" | grep -qx "1 send ok, sent as keys: Enter (--literal sends such words as text)" && printf "%s\n" "$1" | grep -q "^session $3 kept" && "$2" list | grep -q "^$3 "' _ "$out" "$HT" "$S-step"
 out=$("$HT" run --session "$S-step" --send up Enter --wait-exit)
 check "run --session ends the session when the program exits" sh -c 'printf "%s\n" "$1" | grep -qx "second:up" && printf "%s\n" "$1" | grep -qx "the program exited, session ended" && ! "$2" list | grep -q "^$3 "' _ "$out" "$HT" "$S-step"
+# run: steps as JSON, and the settle wait in both spellings.
+out=$("$HT" run --cols 40 --rows 5 --steps '[{"wait":{"text":"ready"}},{"send":["hi","<Enter>"]},{"wait":{"text":"got:hi","timeout_ms":5000}},{"screen":true}]' -- "$SH" -c 'echo ready; read x; echo got:$x; sleep 30') || fail "run --steps: $out"
+check "run --steps plays steps given as JSON" sh -c 'printf "%s\n" "$1" | grep -q "^1 wait ok(text)" && printf "%s\n" "$1" | grep -qx "2 send ok" && printf "%s\n" "$1" | grep -q "^3 wait ok(text)" && printf "%s\n" "$1" | grep -qx "4 screen:" && printf "%s\n" "$1" | grep -qx "got:hi" && printf "%s\n" "$1" | grep -qx "session ended"' _ "$out"
+set +e
+err=$("$HT" run --steps '[{"screen":true},{"wait":{"txt":"a"}}]' -- true 2>&1)
+rc=$?
+set -e
+check "run --steps names the bad step" sh -c '[ "$1" -eq 2 ] && printf "%s" "$2" | grep -q "step 2: unknown wait field .txt."' _ "$rc" "$err"
+set +e
+err=$("$HT" run --steps '[{"screen":true}' -- true 2>&1)
+rc=$?
+set -e
+check "run --steps refuses what is not JSON" sh -c '[ "$1" -eq 2 ] && printf "%s" "$2" | grep -q "steps is not valid JSON"' _ "$rc" "$err"
+out=$("$HT" run --cols 40 --rows 5 --wait-text ready --send hi Enter --wait-settle 200 --timeout 5000 --steps '[{"wait":{"settle_ms":100}}]' -- "$SH" -c 'echo ready; read x; echo got:$x; sleep 30' 2>&1) || fail "run --wait-settle: $out"
+check "run --wait-settle and settle_ms in steps" sh -c 'printf "%s\n" "$1" | grep -q "^3 wait ok(settle)" && printf "%s\n" "$1" | grep -q "^4 wait ok(settle)"' _ "$out"
+
 set +e
 err=$("$HT" run -- true 2>&1)
 rc=$?
@@ -212,17 +288,25 @@ held() {
         ;;
     esac
 }
+# The program is written in Python. Without it the check is skipped when
+# the script is run by hand, and fails in CI, where it must not go missing.
+no_python() {
+    [ -z "${CI:-}" ] || fail "run waits for first output before sending: $1 is needed for this check and is not installed"
+    echo "skip - run waits for first output before sending (no $1)"
+}
 if [ -n "$WINDOWS" ]; then
     # No termios on Windows: the keys typed ahead are read and dropped.
     if command -v python >/dev/null 2>&1; then
         out=$("$HT" run --send early --send '<Enter>' --wait-exit -- python -c 'import msvcrt,time; time.sleep(0.4); [msvcrt.getwch() for _ in iter(msvcrt.kbhit, False)]; print("ready"); print("got", input())' 2>&1)
         held "$?" "$out"
     else
-        echo "skip - run waits for first output before sending (no python)"
+        no_python python
     fi
 elif command -v python3 >/dev/null 2>&1; then
     out=$("$HT" run --send early --send '<Enter>' --wait-exit -- python3 -c 'import sys,termios,time; time.sleep(0.4); termios.tcflush(0, termios.TCIFLUSH); print("ready"); print("got", input())' 2>&1)
     held "$?" "$out"
+else
+    no_python python3
 fi
 
 # Highlighted rows are named in the default screen output.

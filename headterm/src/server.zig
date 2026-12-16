@@ -20,7 +20,7 @@ const pty = @import("pty.zig");
 const regex = @import("regex.zig");
 const record = @import("record.zig");
 
-pub const version = "0.4.0";
+pub const version = @import("build_options").version;
 pub const default_wait_timeout_ms = 10_000;
 pub const default_esc_delay_ms = 100;
 const max_request = 1 << 20;
@@ -78,7 +78,7 @@ pub fn serve(gpa: Allocator, cfg: Config, ready_fd: sys.fd_t) noreturn {
         var buf: [300]u8 = undefined;
         const reason: []const u8 = switch (err) {
             error.AddressInUse => "session already exists",
-            error.SpawnFailed, error.ExecFailed, error.ChdirFailed, error.RecordFailed => std.mem.sliceTo(&spawn_err, 0),
+            error.SpawnFailed, error.ExecFailed, error.ChdirFailed, error.RecordFailed, error.LogFailed => std.mem.sliceTo(&spawn_err, 0),
             else => @errorName(err),
         };
         const line = std.fmt.bufPrint(&buf, "err {s}\n", .{reason}) catch "err startup failed\n";
@@ -238,7 +238,16 @@ const Session = struct {
         sys.setEnv("TERM", "xterm-256color");
         sys.setEnv("COLUMNS", null);
         sys.setEnv("LINES", null);
-        // Opened before the program starts so no output is missed.
+        // Both opened before the program starts so no output is missed.
+        var log_fd: ?sys.fd_t = null;
+        if (cfg.log_path) |lp| {
+            log_fd = sys.openForWrite(lp, .append, 0o600) catch |err| {
+                _ = std.mem.printSentinel(&spawn_err, "cannot write log {s}: {s}", .{ lp, @errorName(err) }, 0) catch {};
+                sys.unlink(cfg.socket_path) catch {};
+                return error.LogFailed;
+            };
+        }
+        errdefer if (log_fd) |fd| sys.close(fd);
         var recorder: ?record.Recorder = null;
         if (cfg.record_path) |rp| {
             recorder = record.Recorder.create(gpa, rp, cfg.cols, cfg.rows, cfg.argv) catch |err| {
@@ -253,11 +262,6 @@ const Session = struct {
             sys.unlink(cfg.socket_path) catch {};
             return err;
         };
-
-        const log_fd: ?sys.fd_t = if (cfg.log_path) |lp|
-            sys.openForWrite(lp, .append, 0o600) catch null
-        else
-            null;
 
         const now = nowMs();
         return .{
@@ -332,7 +336,9 @@ const Session = struct {
                 if (sys.readable(fds.items[2 + i])) self.dropWaiter(i);
             }
             if (sys.readable(fds.items[0])) self.acceptClient();
-            try self.checkWaiters();
+            // After a kill the waits are not looked at again: the program's
+            // end would meet or fail them as if it had come by itself.
+            if (!self.quit) try self.checkWaiters();
             self.checkExpiry();
         }
 

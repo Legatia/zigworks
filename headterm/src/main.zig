@@ -53,7 +53,8 @@ const command_help = [_]Help{
         \\                    first output, or for its reaction to the keys just
         \\                    sent, so no wait step is needed before it
         \\  --wait-text STR   --wait-regex RE   --wait-gone STR   --wait-idle MS
-        \\  --wait-exit       --timeout MS (for the wait just before it)
+        \\  --wait-settle MS  --wait-exit       --timeout MS (for the wait just
+        \\                    before it); the conditions of 'headterm help wait'
         \\  --steps JSON      [{"send":[...]},{"wait":{"text":"..."}},{"screen":true}]
         \\
         \\keys: Enter Tab Esc Space Backspace Up Down Left Right Home End PageUp
@@ -351,6 +352,9 @@ fn runCmd(gpa: Allocator, args: []const []const u8) !u8 {
         } else if (eql(a, "--wait-idle")) {
             const ms = std.fmt.parseInt(i64, v, 10) catch return fail("run: --wait-idle needs milliseconds, got '{s}'", .{v});
             try steps.append(arena, .{ .wait = .{ .idle_ms = ms } });
+        } else if (eql(a, "--wait-settle")) {
+            const ms = std.fmt.parseInt(i64, v, 10) catch return fail("run: --wait-settle needs milliseconds, got '{s}'", .{v});
+            try steps.append(arena, .{ .wait = .{ .settle_ms = ms } });
         } else if (eql(a, "--timeout")) {
             const ms = std.fmt.parseInt(i64, v, 10) catch return fail("run: --timeout needs milliseconds, got '{s}'", .{v});
             if (steps.items.len == 0 or steps.items[steps.items.len - 1] != .wait) return fail("run: --timeout must follow a --wait-* step", .{});

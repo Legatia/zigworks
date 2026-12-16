@@ -304,13 +304,13 @@ fn parseWait(arena: Allocator, o: json.ObjectMap, n: usize, err_msg: *[]const u8
         if (eql(k, "text") or eql(k, "regex") or eql(k, "gone")) {
             if (v != .string) return fail(arena, err_msg, "step {d}: wait.{s} must be a string", .{ n, k });
             if (eql(k, "text")) w.text = v.string else if (eql(k, "gone")) w.gone = v.string else w.regex = v.string;
-        } else if (eql(k, "idle_ms") or eql(k, "timeout_ms")) {
+        } else if (eql(k, "idle_ms") or eql(k, "settle_ms") or eql(k, "timeout_ms")) {
             const ms: i64 = switch (v) {
                 .integer => |i| i,
                 else => return fail(arena, err_msg, "step {d}: wait.{s} must be an integer", .{ n, k }),
             };
             if (ms < 0 or ms > max_ms) return fail(arena, err_msg, "step {d}: wait.{s} must be 0..60000", .{ n, k });
-            if (eql(k, "idle_ms")) w.idle_ms = ms else w.timeout_ms = ms;
+            if (eql(k, "idle_ms")) w.idle_ms = ms else if (eql(k, "settle_ms")) w.settle_ms = ms else w.timeout_ms = ms;
         } else if (eql(k, "exit")) {
             if (v != .bool) return fail(arena, err_msg, "step {d}: wait.exit must be a boolean", .{n});
             w.exit = v.bool;
@@ -318,7 +318,7 @@ fn parseWait(arena: Allocator, o: json.ObjectMap, n: usize, err_msg: *[]const u8
             return fail(arena, err_msg, "step {d}: unknown wait field '{s}'", .{ n, k });
         }
     }
-    if (!w.hasCondition()) return fail(arena, err_msg, "step {d}: wait needs text, regex, gone, idle_ms or exit", .{n});
+    if (!w.hasCondition()) return fail(arena, err_msg, "step {d}: wait needs text, regex, gone, idle_ms, settle_ms or exit", .{n});
     if (w.regex) |pattern| {
         var diag: regex.Diagnostic = .{};
         var re = regex.Regex.compile(arena, pattern, &diag) catch |err| switch (err) {
@@ -373,11 +373,30 @@ test "parse steps" {
     try testing.expect(steps[3] == .screen);
 }
 
+test "settle_ms is a wait condition in steps" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const v = try json.parseFromSliceLeaky(json.Value, arena, "[{\"wait\": {\"settle_ms\": 200, \"timeout_ms\": 3000}}]", .{});
+    var msg: []const u8 = "";
+    const steps = parseSteps(arena, v, &msg) catch |err| {
+        std.debug.print("refused: {s}\n", .{msg});
+        return err;
+    };
+    try testing.expectEqual(@as(?i64, 200), steps[0].wait.settle_ms);
+    var args: std.ArrayList([]const u8) = .empty;
+    try steps[0].wait.appendArgs(arena, &args);
+    try testing.expectEqual(@as(usize, 4), args.items.len);
+    for ([_][]const u8{ "--settle", "200", "--timeout", "3000" }, args.items) |want, got| try testing.expectEqualStrings(want, got);
+    try expectParseError("[{\"wait\": {\"settle_ms\": 99999}}]", "step 1: wait.settle_ms must be 0..60000");
+}
+
 test "bad steps are rejected with the step number" {
     try expectParseError("[]", "steps must not be empty");
     try expectParseError("{}", "steps must be an array");
     try expectParseError("[{\"send\": []}]", "step 1: send must be a non-empty array of strings");
-    try expectParseError("[{\"screen\": true}, {\"wait\": {}}]", "step 2: wait needs text, regex, gone, idle_ms or exit");
+    try expectParseError("[{\"screen\": true}, {\"wait\": {}}]", "step 2: wait needs text, regex, gone, idle_ms, settle_ms or exit");
+    try expectParseError("[{\"wait\": {\"timeout_ms\": 500}}]", "step 1: wait needs text, regex, gone, idle_ms, settle_ms or exit");
     try expectParseError("[{\"wait\": {\"regex\": \"(\"}}]", "step 1: bad regex: missing ')' at offset 1");
     try expectParseError("[{\"wait\": {\"idle_ms\": 99999}}]", "step 1: wait.idle_ms must be 0..60000");
     try expectParseError("[{\"wait\": {\"txt\": \"a\"}}]", "step 1: unknown wait field 'txt'");
