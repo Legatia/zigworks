@@ -1526,6 +1526,56 @@ printf '[documents]\nocr = off\n' >"$OH/config.ini"
 check "harness ocr with the program turned off says there is none" 'ocr "$T/photo.png" >"$T/ocr.out" 2>&1; [ $? = 1 ] && grep -qF "no program that reads pictures is on this computer" "$T/ocr.out"'
 check "doctor says what reads the text in pictures" 'grep -q "^Text in pictures: " "$T/doctor.out"'
 
+# the phone: a try call asked for on its page, placed through Twilio's
+# stand-in, answered as Twilio answers one (harness-fake --phone), and the
+# guest talks to the agent. No number is real and nothing leaves 127.0.0.1.
+PH="$T/phone"
+HARNESS_HOME="$PH" "$H" init >/dev/null 2>&1
+# (made in two parts: an id written whole looks like a real one to a scanner)
+PACC="AC$(printf '%032d' 0 | tr 0 a)"
+cat >"$PH/config.ini" <<EOF
+[model]
+url = $URL
+[search]
+url = $URL
+[chat]
+api = $URL
+[phone]
+account = $PACC
+from = +15550100002
+owner = +15550100001
+url = wss://calls.example.com/phone
+api = $URL
+listen = 127.0.0.1:0
+try_calls = on
+EOF
+chmod 600 "$PH/config.ini"
+printf 'twilio-token-for-the-smoke\n' | HARNESS_HOME="$PH" "$H" secret add twilio --stdin 2>/dev/null
+printf 'try-code-for-the-smoke\n' | HARNESS_HOME="$PH" "$H" secret add phone-try --stdin 2>/dev/null
+rm -f "$S/twilio/calls.jsonl"
+HARNESS_HOME="$PH" "$H" run >"$T/prun.out" 2>&1 &
+RPID=$!
+wait_for "$T/prun.out" "running on" 15
+wait_for "$PH/log/actions.jsonl" '"event":"phone listening"' 10
+PPORT=$(grep -o '"event":"phone listening","address":"127[.]0[.]0[.]1:[0-9]*"' "$PH/log/actions.jsonl" | tail -n 1 | sed 's/.*://; s/"//')
+ph() { "$F" --phone "$PPORT" "$@" 2>&1 | tr -d '\r'; }
+check "the phone: the try page is served where calls are, with its two fields" '[ -n "$PPORT" ] && [ "$(ph page)" = "200
+form" ]'
+check "the phone: a wrong code rings nothing" '[ "$(ph page "+15550100177" guess)" = "200
+That is not the code." ] && [ ! -s "$S/twilio/calls.jsonl" ]'
+check "the phone: with the code Twilio is asked once, for the number typed, never the code" '[ "$(ph page "+1 (555) 010-0177" try-code-for-the-smoke)" = "200
+Ringing the number ending 0177 now." ] && [ "$(wc -l <"$S/twilio/calls.jsonl" | tr -d " ")" = 1 ] && grep -qF "To=%2B15550100177&From=%2B15550100002&Twiml=" "$S/twilio/calls.jsonl" && ! grep -qF "try-code-for-the-smoke" "$S/twilio/calls.jsonl"'
+check "the phone: a call with another key is closed with nothing said" '[ "$(ph call 0123456789abcdef0123456789abcdef)" = "(closed)" ]'
+PKEY=$(sed -n 's/.*name%3D%22key%22%20value%3D%22\([0-9a-f]\{32\}\).*/\1/p' "$S/twilio/calls.jsonl" | tail -n 1)
+reply "$(text_reply 'The kitchen is the room with the sink.')"
+ph call "$PKEY" key:1 "say:Which room is the sink in?" "say:Goodbye." >"$T/pcall.out"
+check "the phone: answered, the call reads the practice alert and takes 1 for an answer" '[ ${#PKEY} = 32 ] && sed -n 1p "$T/pcall.out" | grep -qF "Say you'"'"'re on it, or press 1" && sed -n 2p "$T/pcall.out" | grep -qF "This home is made up."'
+check "the phone: the guest's question goes to the agent as a guest's, and its answer is spoken" 'sed -n 3p "$T/pcall.out" | grep -qxF "The kitchen is the room with the sink." && grep -qF "a guest, never the owner" "$(req)" && grep -qF "Which room is the sink in?" "$(req)" && ! grep -qF "15550100177" "$(req)"'
+check "the phone: the log has the number's last four digits only, and still verifies" 'grep -qF "0177" "$PH/log/actions.jsonl" && ! grep -qF "15550100177" "$PH/log/actions.jsonl" && HARNESS_HOME="$PH" "$H" log verify 2>/dev/null | grep -qF "chain intact"'
+kill "$RPID" 2>/dev/null
+wait "$RPID" 2>/dev/null
+RPID=""
+
 if [ $fail = 0 ]; then echo "smoke: all ok"; else
 	echo "smoke: FAILED"
 	echo "--- injection demo"; cat "$T/demo.tap"
@@ -1535,6 +1585,7 @@ if [ $fail = 0 ]; then echo "smoke: all ok"; else
 	[ -f "$T/erun.out" ] && { echo "--- the errands' run output"; cat "$T/erun.out"; }
 	[ -f "$T/drun.out" ] && { echo "--- the desk's run output"; cat "$T/drun.out"; cat "$T/desk.out" 2>/dev/null; }
 	[ -f "$T/frun.out" ] && { echo "--- the fit files' run output"; cat "$T/frun.out"; cat "$T/fit1.out" "$T/fit2.out" 2>/dev/null; }
+	[ -f "$T/prun.out" ] && { echo "--- the phone's run output"; cat "$T/prun.out"; cat "$T/pcall.out" 2>/dev/null; cat "$S/twilio/calls.jsonl" 2>/dev/null; }
 	[ -f "$T/irun.out" ] && { echo "--- iMessage's run output"; cat "$T/irun.out"; }
 	[ -f "$T/arun.out" ] && { echo "--- the desk alone's run output"; cat "$T/arun.out"; cat "$T/ahist.out" 2>/dev/null; cat "$T/arun2.out" 2>/dev/null; }
 	for x in bcheck1 bcheck2 bcheck3 bcheck4; do [ -f "$T/$x.out" ] && { echo "--- $x"; cat "$T/$x.out"; }; done

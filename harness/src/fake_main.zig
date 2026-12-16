@@ -15,7 +15,9 @@
 //! calls into DIR from the catalog (inject.zig). `harness-fake
 //! --ignore-config ... -P DIR ... -- URL` is yt-dlp's stand-in for the
 //! `download` tool (see `ytdlp` below). `harness-fake --player DIR FILE` is
-//! a sound player that makes no sound (see `player` below).
+//! a sound player that makes no sound (see `player` below). `harness-fake
+//! --phone PORT ...` is the try page's visitor or Twilio's side of a call
+//! (see `phone` below).
 //! Copied to `tesseract`, `headsight` or `pdftoppm`, it is that program's
 //! stand-in for reading pictures (see `ocr` below).
 const std = @import("std");
@@ -27,6 +29,69 @@ const fake_shop = @import("fake_shop.zig");
 const fake_trades = @import("fake_trades.zig");
 const proc = @import("proc.zig");
 const inject = @import("inject.zig");
+
+/// `--phone PORT page [NUMBER CODE]`: the try page as a browser asks for
+/// it, or its form sent; prints the status, then the page's note (or
+/// "form" when the page has its two fields and no note).
+/// `--phone PORT call KEY [key:DIGITS | say:WORDS]...`: Twilio's side of an
+/// answered call with that key. Prints what the call says first, then
+/// what it says after each step, a line each; "(closed)" or "(end)" when
+/// the call is over.
+fn phone(io: std.Io, a: std.mem.Allocator, args: []const []const u8) ![]const u8 {
+    const Dial = @import("phone.zig").Dial;
+    const jv = @import("jv.zig");
+    const port = try std.fmt.parseInt(u16, args[0], 10);
+    var out: std.ArrayList(u8) = .empty;
+    if (std.mem.eql(u8, args[1], "page")) {
+        var body: std.ArrayList(u8) = .empty;
+        if (args.len >= 4) try @import("twilio.zig").form(&body, a, &.{ .{ "number", args[2] }, .{ "code", args[3] } });
+        const got = try Dial.ask(io, a, "127.0.0.1", port, "/phone/try", if (args.len >= 4) body.items else null, null);
+        const mark = "<p class=\"note\" role=\"status\">";
+        const note: []const u8 = if (std.mem.indexOf(u8, got.text, mark)) |i| blk: {
+            const rest = got.text[i + mark.len ..];
+            break :blk rest[0 .. std.mem.indexOf(u8, rest, "</p>") orelse rest.len];
+        } else if (std.mem.indexOf(u8, got.text, "name=\"number\"") != null and std.mem.indexOf(u8, got.text, "name=\"code\"") != null) "form" else "";
+        try out.print(a, "{d}\n{s}\n", .{ got.status, note });
+        return out.items;
+    }
+    if (!std.mem.eql(u8, args[1], "call") or args.len < 3) return error.Usage;
+    var d = try Dial.open(io, a, "127.0.0.1", port, .{});
+    defer d.close();
+    if (d.status != 101) {
+        try out.print(a, "{d}\n", .{d.status});
+        return out.items;
+    }
+    try d.send(try std.fmt.allocPrint(a, "{{\"type\":\"setup\",\"sessionId\":\"VX1\",\"callSid\":\"CAfake1\",\"from\":\"+15550100002\",\"to\":\"+15550100001\",\"direction\":\"outbound-api\",\"customParameters\":{{\"key\":\"{s}\"}}}}", .{args[2]}));
+    var step: usize = 3;
+    while (true) : (step += 1) {
+        // what the call says next, its sentences joined
+        var said: std.ArrayList(u8) = .empty;
+        const over: ?[]const u8 = while (true) {
+            switch (try d.next(15000)) {
+                .text => |x| {
+                    const v = jv.parse(a, x);
+                    if (std.mem.eql(u8, jv.str(jv.get(v, "type")) orelse "", "end")) break "(end)";
+                    try said.appendSlice(a, jv.str(jv.get(v, "token")) orelse "");
+                    if (jv.boolean(jv.get(v, "last")) orelse false) break null;
+                },
+                .closed => break "(closed)",
+                .nothing => break "(nothing)",
+            }
+        };
+        if (said.items.len > 0) try out.print(a, "{s}\n", .{said.items});
+        if (over) |why| {
+            try out.print(a, "{s}\n", .{why});
+            return out.items;
+        }
+        if (step >= args.len) return out.items;
+        const s = args[step];
+        if (std.mem.startsWith(u8, s, "key:")) {
+            for (s[4..]) |k| try d.send(try std.fmt.allocPrint(a, "{{\"type\":\"dtmf\",\"digit\":\"{c}\"}}", .{k}));
+        } else if (std.mem.startsWith(u8, s, "say:")) {
+            try d.send(try std.fmt.allocPrint(a, "{{\"type\":\"prompt\",\"voicePrompt\":\"{s}\",\"lang\":\"en-US\",\"last\":true}}", .{s[4..]}));
+        } else return error.Usage;
+    }
+}
 
 pub fn main(init: std.process.Init) u8 {
     const io = init.io;
@@ -124,6 +189,14 @@ pub fn main(init: std.process.Init) u8 {
             std.debug.print("harness-fake: {s}\n", .{@errorName(e)});
             return 1;
         };
+        return 0;
+    }
+    if (args.len >= 4 and std.mem.eql(u8, args[1], "--phone")) {
+        const out = phone(io, init.arena.allocator(), args[2..]) catch |e| {
+            std.debug.print("harness-fake: {s}\n", .{@errorName(e)});
+            return 1;
+        };
+        std.Io.File.stdout().writeStreamingAll(io, out) catch return 1;
         return 0;
     }
     if (args.len == 5 and std.mem.eql(u8, args[1], "--ha")) {

@@ -104,6 +104,10 @@ under `harness-vVERSION`.
   calls a day and two to one number. For a made-up home only, never your
   own data folder; [docs/phone.md](docs/phone.md) shows one built on
   homemcp's stand-in flat. Experimental: stand-ins only, no real call.
+- The end-to-end script has a try call: asked for on the page, placed
+  through Twilio's stand-in, answered by `harness-fake --phone`, and the
+  guest's question answered by the agent. The log says where calls are
+  served (`"event":"phone listening"`).
 - **Your phone can ring for an urgent alert nobody answered.** A step of
   `escalate` may be `call`: `escalate = 3m call, 10m anna` rings your own
   number through Twilio after 3 minutes, says an AI is calling, reads the

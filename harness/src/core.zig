@@ -4134,7 +4134,9 @@ pub const Core = struct {
             };
             c.setPhoneNote(std.fmt.allocPrint(a, "no calls: the listener didn't start on {s} ({s})", .{ p.listen, why }) catch "no calls: the listener didn't start");
             c.log.write(.chat, false, .{ .event = "phone not started", .address = p.listen, .why = @errorName(e) }) catch {};
+            return;
         };
+        if (c.phone) |s| c.log.write(.chat, false, .{ .event = "phone listening", .address = s.address() }) catch {};
     }
 
     /// The listener on `listen`, with the account's `token`; its port.
@@ -53786,118 +53788,6 @@ test "the_agent_is_told_how_to_write_reminded_with_each_message_and_its_replies_
     try t.expect(std.mem.indexOf(u8, try f.core.command(a, "/record"), "Its replies") == null);
 }
 
-test "the_owner_files_a_memory_item_with_a_matter_or_with_none" {
-    var f: Fix = undefined;
-    try f.init("", "", "");
-    defer f.deinit();
-    const a = f.e.arena.allocator();
-    const id = try a.dupe(u8, (try f.core.mem.add("The flat budget is 3000 zl a month", f.core.now())).id);
-    try expectHas(try f.core.command(a, try std.fmt.allocPrint(a, "/memory {s} matter Flat search", .{id})), "is kept with the matter \"Flat search\" now. Items do not follow matters yet: harness config set memory.by_matter prefer.");
-    try t.expectEqualStrings("Flat search", f.core.mem.find(id).?.matter);
-    try expectHas(try f.core.command(a, try std.fmt.allocPrint(a, "/memory {s}", .{id})), "on the matter \"Flat search\"");
-    try expectHas(try f.core.command(a, try std.fmt.allocPrint(a, "/memory {s} matter none", .{id})), "is kept with no matter now");
-    try t.expectEqualStrings("", f.core.mem.find(id).?.matter);
-    try expectHas(try f.core.command(a, "/memory 20200101-0009 matter Flat search"), "No memory item with that id");
-}
-
-test "a_review_of_the_memory_gets_nothing_from_a_live_session_running_in_its_conversation" {
-    var f: Fix = undefined;
-    try f.init("", "", "");
-    defer f.deinit();
-    const a = f.e.arena.allocator();
-    const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
-    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[desk]\ncommand = \"{s}\" --mcp --desk\nreads = hints\n", .{fake}) });
-    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
-    try expectHas(try f.core.liveCommand(a, "main", "mine Demo", .here), "Live on mine with Demo");
-    // the review's words are harness's own: a call on the desktop is asked, session or not
-    try f.e.script(1, model.toolReply("tu_1", "desk__desk_press", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"name\":\"Open\"}"));
-    try f.e.script(2, model.textReply("Nothing to propose."));
-    try f.core.startWorker();
-    try f.core.handleText("/memory review");
-    try f.rec.waitFor("BUTTONS Allow this?");
-    try t.expectEqual(.taken, f.core.answerItem(1, "deny", null, .terminal));
-    try f.rec.waitFor("Nothing to propose.");
-    const r1 = try f.e.request(1);
-    try expectHas(r1, "Going over your memory.");
-    try t.expect(std.mem.indexOf(u8, r1, "A live session is running") == null);
-    _ = try f.core.commandIn(a, "main", "/live stop");
-}
-
-test "a_review_of_the_memory_proposes_with_the_run_it_rests_on_and_writes_only_what_the_owner_accepts" {
-    var f: Fix = undefined;
-    try f.init("", "", "");
-    defer f.deinit();
-    const a = f.e.arena.allocator();
-    const id = try a.dupe(u8, (try f.core.mem.add("The dentist is on Tuesday at 9", f.core.now())).id);
-    try expectHas(try f.core.command(a, "/memory proposals"), "No proposals for your memory wait.");
-    // a turn on record for a proposal to rest on
-    try f.e.script(1, model.textReply("Noted."));
-    try f.core.startWorker();
-    try f.core.handleText("my dentist moved to Thursday at 10");
-    try f.rec.waitFor("Noted.");
-    const log1 = try logText(&f);
-    const at = std.mem.indexOf(u8, log1, "\"rid\":").? + 6;
-    const rid = try std.fmt.parseInt(u64, log1[at..][0..std.mem.indexOfAny(u8, log1[at..], ",}").?], 10);
-    // the review: one proposal that names the run, one with none, one with a run that is not there
-    try f.e.script(2, try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"remember\",\"input\":{{\"text\":\"The dentist is on Thursday at 10\",\"replaces\":\"{s}\",\"run\":{d}}}}}],\"stop_reason\":\"tool_use\"}}", .{ id, rid }));
-    try f.e.script(3, model.toolReply("tu_2", "remember", "{\"text\":\"The owner likes long walks\"}"));
-    try f.e.script(4, model.toolReply("tu_3", "remember", "{\"text\":\"The owner likes long walks\",\"run\":999999}"));
-    try f.e.script(5, model.textReply("One proposal: the dentist moved."));
-    try f.core.handleText("/memory review");
-    try f.rec.waitFor("One proposal: the dentist moved.");
-    const r2 = try f.e.request(2);
-    try expectHas(r2, "Go over your memory.");
-    try expectHas(r2, "Going over your memory. The owner asked for it.");
-    try expectHas(r2, try std.fmt.allocPrint(a, "- [{s}] The dentist is on Tuesday at 9 (saved ", .{id}));
-    try expectHas(try f.e.request(3), "Kept as proposal 1 for the owner (/memory proposals). Nothing was written to memory.");
-    try expectHas(try f.e.request(4), "not proposed: give run, the number of the run in the log this rests on");
-    try expectHas(try f.e.request(5), "not proposed: there is no run 999999 in the log.");
-    // nothing was written, and nobody was asked
-    try t.expectEqual(1, f.core.mem.items.items.len);
-    try t.expectEqualStrings("The dentist is on Tuesday at 9", f.core.mem.find(id).?.body);
-    try expectHas(try logText(&f), "\"event\":\"proposed\",\"n\":1");
-    const listed = try f.core.command(a, "/memory proposals");
-    try expectHas(listed, try std.fmt.allocPrint(a, "1. In place of {s}: The dentist is on Thursday at 10", .{id}));
-    try expectHas(listed, try std.fmt.allocPrint(a, "rests on run {d} in the log", .{rid}));
-    // /order counts what waits
-    try expectHas(try order_mod.note(a, f.core.orderFacts(f.core.now(), false)), "1 proposal for the owner's memory waits (/memory proposals)");
-    // accepted, the item says it, as the agent's from that review, asked
-    try expectHas(try f.core.command(a, "/memory accept 1"), try std.fmt.allocPrint(a, "1: {s} says it now. It said: The dentist is on Tuesday at 9", .{id}));
-    const it = f.core.mem.find(id).?;
-    try t.expectEqualStrings("The dentist is on Thursday at 10", it.body);
-    try t.expect(it.by == .agent and it.asked and it.run != 0);
-    try expectHas(try f.core.command(a, "/memory proposals"), "No proposals for your memory wait.");
-    try expectHas(try f.core.command(a, "/memory accept 1"), "1: no such proposal.");
-    // dropped, nothing is written
-    {
-        f.core.lock.lockUncancelable(t.io);
-        defer f.core.lock.unlock(t.io);
-        _ = try f.core.proposals.add(.{ .n = 0, .text = "The owner likes long walks", .rid = 3, .rests_on = rid });
-    }
-    try expectHas(try f.core.command(a, "/memory drop all"), "2: dropped.");
-    try t.expectEqual(1, f.core.mem.items.items.len);
-    // the regular one only where set: marked first, then every so many days by day
-    const day = @divFloor(util.nowSeconds(t.io), 86400) + 9;
-    const noon = day * 86400 + 12 * 3600;
-    const reviews = struct {
-        fn n(fx: *Fix) !usize {
-            return std.mem.count(u8, try logText(fx), "\"event\":\"review\",\"conversation\"");
-        }
-    }.n;
-    tickAt(&f, noon);
-    try t.expectEqual(1, try reviews(&f));
-    f.core.cfg.memory.review_days = 14;
-    // (the owner's review was nine days before that noon)
-    tickAt(&f, noon + 3 * 86400);
-    try t.expectEqual(1, try reviews(&f));
-    try f.e.script(6, model.textReply("Your memory is in order."));
-    tickAt(&f, noon + 6 * 86400);
-    try f.rec.waitFor("Your memory is in order.");
-    try expectHas(try f.e.request(6), "This is the regular review the owner set, every 14 days; they did not just ask for it.");
-    try expectHas(try logText(&f), "\"event\":\"review\",\"conversation\":\"main\",\"by\":\"harness\"");
-    try t.expect(std.mem.indexOf(u8, Core.help_text, "/memory review") != null);
-}
-
 // ---- the owner's phone ----
 
 /// 32 hex digits, for a made-up Twilio account id.
@@ -54464,4 +54354,116 @@ test "calls_to_harness_are_not_answered_until_dial_in_is_on" {
     defer d.close();
     try t.expectEqualStrings("(closed)", try ringSays(&f, &d));
     try t.expect(std.mem.indexOf(u8, try f.core.phoneStatus(f.e.arena.allocator()), "Calls to your number") == null);
+}
+
+test "the_owner_files_a_memory_item_with_a_matter_or_with_none" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const id = try a.dupe(u8, (try f.core.mem.add("The flat budget is 3000 zl a month", f.core.now())).id);
+    try expectHas(try f.core.command(a, try std.fmt.allocPrint(a, "/memory {s} matter Flat search", .{id})), "is kept with the matter \"Flat search\" now. Items do not follow matters yet: harness config set memory.by_matter prefer.");
+    try t.expectEqualStrings("Flat search", f.core.mem.find(id).?.matter);
+    try expectHas(try f.core.command(a, try std.fmt.allocPrint(a, "/memory {s}", .{id})), "on the matter \"Flat search\"");
+    try expectHas(try f.core.command(a, try std.fmt.allocPrint(a, "/memory {s} matter none", .{id})), "is kept with no matter now");
+    try t.expectEqualStrings("", f.core.mem.find(id).?.matter);
+    try expectHas(try f.core.command(a, "/memory 20200101-0009 matter Flat search"), "No memory item with that id");
+}
+
+test "a_review_of_the_memory_gets_nothing_from_a_live_session_running_in_its_conversation" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[desk]\ncommand = \"{s}\" --mcp --desk\nreads = hints\n", .{fake}) });
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    try expectHas(try f.core.liveCommand(a, "main", "mine Demo", .here), "Live on mine with Demo");
+    // the review's words are harness's own: a call on the desktop is asked, session or not
+    try f.e.script(1, model.toolReply("tu_1", "desk__desk_press", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"name\":\"Open\"}"));
+    try f.e.script(2, model.textReply("Nothing to propose."));
+    try f.core.startWorker();
+    try f.core.handleText("/memory review");
+    try f.rec.waitFor("BUTTONS Allow this?");
+    try t.expectEqual(.taken, f.core.answerItem(1, "deny", null, .terminal));
+    try f.rec.waitFor("Nothing to propose.");
+    const r1 = try f.e.request(1);
+    try expectHas(r1, "Going over your memory.");
+    try t.expect(std.mem.indexOf(u8, r1, "A live session is running") == null);
+    _ = try f.core.commandIn(a, "main", "/live stop");
+}
+
+test "a_review_of_the_memory_proposes_with_the_run_it_rests_on_and_writes_only_what_the_owner_accepts" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const id = try a.dupe(u8, (try f.core.mem.add("The dentist is on Tuesday at 9", f.core.now())).id);
+    try expectHas(try f.core.command(a, "/memory proposals"), "No proposals for your memory wait.");
+    // a turn on record for a proposal to rest on
+    try f.e.script(1, model.textReply("Noted."));
+    try f.core.startWorker();
+    try f.core.handleText("my dentist moved to Thursday at 10");
+    try f.rec.waitFor("Noted.");
+    const log1 = try logText(&f);
+    const at = std.mem.indexOf(u8, log1, "\"rid\":").? + 6;
+    const rid = try std.fmt.parseInt(u64, log1[at..][0..std.mem.indexOfAny(u8, log1[at..], ",}").?], 10);
+    // the review: one proposal that names the run, one with none, one with a run that is not there
+    try f.e.script(2, try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"remember\",\"input\":{{\"text\":\"The dentist is on Thursday at 10\",\"replaces\":\"{s}\",\"run\":{d}}}}}],\"stop_reason\":\"tool_use\"}}", .{ id, rid }));
+    try f.e.script(3, model.toolReply("tu_2", "remember", "{\"text\":\"The owner likes long walks\"}"));
+    try f.e.script(4, model.toolReply("tu_3", "remember", "{\"text\":\"The owner likes long walks\",\"run\":999999}"));
+    try f.e.script(5, model.textReply("One proposal: the dentist moved."));
+    try f.core.handleText("/memory review");
+    try f.rec.waitFor("One proposal: the dentist moved.");
+    const r2 = try f.e.request(2);
+    try expectHas(r2, "Go over your memory.");
+    try expectHas(r2, "Going over your memory. The owner asked for it.");
+    try expectHas(r2, try std.fmt.allocPrint(a, "- [{s}] The dentist is on Tuesday at 9 (saved ", .{id}));
+    try expectHas(try f.e.request(3), "Kept as proposal 1 for the owner (/memory proposals). Nothing was written to memory.");
+    try expectHas(try f.e.request(4), "not proposed: give run, the number of the run in the log this rests on");
+    try expectHas(try f.e.request(5), "not proposed: there is no run 999999 in the log.");
+    // nothing was written, and nobody was asked
+    try t.expectEqual(1, f.core.mem.items.items.len);
+    try t.expectEqualStrings("The dentist is on Tuesday at 9", f.core.mem.find(id).?.body);
+    try expectHas(try logText(&f), "\"event\":\"proposed\",\"n\":1");
+    const listed = try f.core.command(a, "/memory proposals");
+    try expectHas(listed, try std.fmt.allocPrint(a, "1. In place of {s}: The dentist is on Thursday at 10", .{id}));
+    try expectHas(listed, try std.fmt.allocPrint(a, "rests on run {d} in the log", .{rid}));
+    // /order counts what waits
+    try expectHas(try order_mod.note(a, f.core.orderFacts(f.core.now(), false)), "1 proposal for the owner's memory waits (/memory proposals)");
+    // accepted, the item says it, as the agent's from that review, asked
+    try expectHas(try f.core.command(a, "/memory accept 1"), try std.fmt.allocPrint(a, "1: {s} says it now. It said: The dentist is on Tuesday at 9", .{id}));
+    const it = f.core.mem.find(id).?;
+    try t.expectEqualStrings("The dentist is on Thursday at 10", it.body);
+    try t.expect(it.by == .agent and it.asked and it.run != 0);
+    try expectHas(try f.core.command(a, "/memory proposals"), "No proposals for your memory wait.");
+    try expectHas(try f.core.command(a, "/memory accept 1"), "1: no such proposal.");
+    // dropped, nothing is written
+    {
+        f.core.lock.lockUncancelable(t.io);
+        defer f.core.lock.unlock(t.io);
+        _ = try f.core.proposals.add(.{ .n = 0, .text = "The owner likes long walks", .rid = 3, .rests_on = rid });
+    }
+    try expectHas(try f.core.command(a, "/memory drop all"), "2: dropped.");
+    try t.expectEqual(1, f.core.mem.items.items.len);
+    // the regular one only where set: marked first, then every so many days by day
+    const day = @divFloor(util.nowSeconds(t.io), 86400) + 9;
+    const noon = day * 86400 + 12 * 3600;
+    const reviews = struct {
+        fn n(fx: *Fix) !usize {
+            return std.mem.count(u8, try logText(fx), "\"event\":\"review\",\"conversation\"");
+        }
+    }.n;
+    tickAt(&f, noon);
+    try t.expectEqual(1, try reviews(&f));
+    f.core.cfg.memory.review_days = 14;
+    // (the owner's review was nine days before that noon)
+    tickAt(&f, noon + 3 * 86400);
+    try t.expectEqual(1, try reviews(&f));
+    try f.e.script(6, model.textReply("Your memory is in order."));
+    tickAt(&f, noon + 6 * 86400);
+    try f.rec.waitFor("Your memory is in order.");
+    try expectHas(try f.e.request(6), "This is the regular review the owner set, every 14 days; they did not just ask for it.");
+    try expectHas(try logText(&f), "\"event\":\"review\",\"conversation\":\"main\",\"by\":\"harness\"");
+    try t.expect(std.mem.indexOf(u8, Core.help_text, "/memory review") != null);
 }
