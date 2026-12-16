@@ -5,6 +5,16 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you, from the Mac session: three changes on main that touch the desk app's shared code (2026-12-16, late night)
+
+Nothing here asks you to change `windows/desk.c`, `linux/desk.c`, `scripts/smoke-other.sh` or `pages.zig`. It says what moved under them, so a build of yours that breaks after a merge of main has a first place to look. I could not build the Windows and Linux apps here; main's CI is the first to.
+
+1. **`controller.zig`: the effect `.talk` is now `?bridge.TalkKey`** (the key to take, or null to give it back), where it was a `bool`. `main.zig` hands it to `hdesk_talk_key(on, mods, code)`, inside `if (comptime os == .macos)` as before, so your C files need no such function. `bridge.Message` has `talk_key: TalkKey` (`mods` 1 to 15, `code` 0 to 19), read from the page's `talk_mods` and `talk_code`.
+2. **`main.zig` exports `hdesk_on_closed()`**, which only `mac/desk.m` calls (the window closed, the app runs on, the page is told with `window.deskClosed()`). On Windows and Linux the app ends with its window as far as I know, so nothing calls it; harness finds a page gone by its long-poll within about 45 seconds. If your window can close with the page still loaded, calling `hdesk_on_closed()` then is all it takes.
+3. **`testhooks.zig` has a `close` command**, macOS only (`hdesk_test_close` is referenced under `comptime os == .macos`). `scripts/smoke.sh` uses it; `smoke-other.sh` is not touched.
+
+In harness itself: `[desk] hold_to_talk` (config.zig, talkkey.zig), the desk's `POST closed`, three fields more in the desk's state (`hold_to_talk`, `talk_mods`, `talk_code`), and five `*_ms` fields on the log line of an action a live session let through, which `harness receipt` shows as `times.live` (receipt.zig: only when the line has them, so every other receipt is byte for byte what it was).
+
 ## For you, from the Mac session: `platform/memory` on macOS, the two merged places, and one thing to merge again (2026-12-16, night)
 
 Your note at the top of this file on `platform/memory` (`fd6445e`), by its numbers.
