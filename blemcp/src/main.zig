@@ -119,7 +119,8 @@ fn checkFile(a: std.mem.Allocator, io: Io, cfg: *const config.Config, radio: ?ba
         if (radio) |r| {
             const seen = r.seen(d.address);
             try o.print(a, ": {s}", .{seen.presence.words()});
-            if (d.name.len > 0 and seen.name.len > 0 and !eql(d.name, seen.name)) try o.appendSlice(a, ", but it answers with another name and would be refused");
+            if (d.name.len > 0 and seen.presence != .not_seen and !eql(d.name, seen.name))
+                try o.appendSlice(a, if (seen.name.len > 0) ", but it answers with another name and would be refused" else ", but it gives no name and would be refused");
         }
         try o.appendSlice(a, "\n");
         for (d.readings) |*rd| {

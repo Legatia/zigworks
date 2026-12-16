@@ -10,6 +10,9 @@ const gatt = @import("gatt.zig");
 const jv = @import("jv.zig");
 
 pub const max_wait_s = 300;
+/// How many ble_wait calls may be open at once.
+const max_waits = 16;
+const wait_ops = [_][]const u8{ "changes", "==", "!=", ">", "<", ">=", "<=" };
 const versions = [_][]const u8{ "2025-06-18", "2025-03-26", "2024-11-05" };
 
 /// When a device was last connected to and written to (ms, oldest first).
@@ -35,6 +38,34 @@ const Sub = struct {
     tried_ms: i64 = 0,
 };
 
+/// A ble_wait that has not ended. Its texts are the server's (gpa).
+const Wait = struct {
+    id_json: []const u8,
+    dev: usize,
+    reading: usize,
+    /// Which of wait_ops.
+    op: usize,
+    want_s: []const u8,
+    want_n: ?f64,
+    timeout_s: f64,
+    /// What the reading said when the wait began, and at the last look.
+    first: []const u8,
+    last: []const u8,
+    last_num: ?f64,
+    waited_ms: f64 = 0,
+    /// The device sends the reading on its own, and this wait listens.
+    watching: bool,
+    /// The backend's count at the value last looked at.
+    seq: u64 = 0,
+
+    fn free(w: Wait, gpa: Allocator) void {
+        gpa.free(w.id_json);
+        gpa.free(w.want_s);
+        gpa.free(w.first);
+        gpa.free(w.last);
+    }
+};
+
 pub const Server = struct {
     gpa: Allocator,
     io: Io,
@@ -52,11 +83,13 @@ pub const Server = struct {
     poll_ms: u32 = 250,
     /// The readings the client subscribed to.
     subs: std.ArrayList(Sub) = .empty,
+    /// The ble_wait calls that have not ended.
+    waits: std.ArrayList(Wait) = .empty,
     /// A client is told of one reading's changes at most this often.
     tell_ms: u32 = 1000,
     /// A lost device is tried again at most this often.
     retry_ms: u32 = 30_000,
-    /// One at a time: a request, or a look at the subscriptions.
+    /// One at a time: a request, or a look at the subscriptions and the waits.
     big: Io.Mutex = .init,
     /// One line at a time on stdout: replies, and updates from the other thread.
     out_lock: Io.Mutex = .init,
@@ -89,6 +122,12 @@ pub const Server = struct {
             s.freeSub(sub);
         }
         s.subs.deinit(s.gpa);
+        for (s.waits.items) |w| {
+            const d = &s.cfg.devices[w.dev];
+            if (w.watching) s.radio.unwatch(d.address, d.readings[w.reading].uuid);
+            w.free(s.gpa);
+        }
+        s.waits.deinit(s.gpa);
         for (s.used) |*u| {
             u.connects.deinit(s.gpa);
             u.writes.deinit(s.gpa);
@@ -108,7 +147,11 @@ pub const Server = struct {
         const a = arena_state.allocator();
         const v = jv.parse(a, line) orelse return s.send("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"parse error\"}}");
         const method = jv.str(jv.get(v, "method")) orelse return;
-        const idv = jv.get(v, "id") orelse return; // a notification
+        const idv = jv.get(v, "id") orelse {
+            // a notification: the only one acted on ends a wait
+            if (eql(method, "notifications/cancelled")) s.cancel(a, jv.get(v, "params"));
+            return;
+        };
         const id = try std.json.Stringify.valueAlloc(a, idv, .{});
         if (eql(method, "initialize")) {
             const asked = jv.str(jv.at(v, &.{ "params", "protocolVersion" }));
@@ -130,7 +173,7 @@ pub const Server = struct {
             return s.unsubscribe(a, id, at.dev, at.reading);
         }
         if (eql(method, "tools/call")) {
-            const name = jv.str(jv.at(v, &.{ "params", "name" })) orelse return s.text(a, id, "no tool name", true);
+            const name = jv.str(jv.at(v, &.{ "params", "name" })) orelse return s.refuse(a, id, "", "", "no tool name");
             const args = jv.at(v, &.{ "params", "arguments" });
             if (eql(name, "ble_devices")) return s.devicesTool(a, id);
             if (eql(name, "ble_read")) return s.readTool(a, id, args);
@@ -138,7 +181,7 @@ pub const Server = struct {
             if (eql(name, "ble_wait")) return s.waitTool(a, id, args);
             if (eql(name, "ble_write")) return s.writeTool(a, id, args, false);
             if (eql(name, "ble_guarded")) return s.writeTool(a, id, args, true);
-            return s.text(a, id, try std.fmt.allocPrint(a, "no tool called {s}", .{name}), true);
+            return s.refuse(a, id, name, "", try std.fmt.allocPrint(a, "no tool called {s}", .{name}));
         }
         return s.send(try std.fmt.allocPrint(a, "{{\"jsonrpc\":\"2.0\",\"id\":{s},\"error\":{{\"code\":-32601,\"message\":\"Method not found\"}}}}", .{id}));
     }
@@ -174,18 +217,21 @@ pub const Server = struct {
             } else try o.appendSlice(a, " Nothing may be written.");
             try o.append(a, '\n');
         }
+        // the log says that the list was asked for, not the list
+        const note = try s.record(a, "ble_devices", "", "", "", "done", try std.fmt.allocPrint(a, "{d} devices listed", .{s.cfg.devices.len}));
+        if (note.len > 0) try o.print(a, "({s})\n", .{note});
         return s.text(a, id, o.items, false);
     }
 
     fn nearbyTool(s: *Server, a: Allocator, id: []const u8, args: ?jv.Value) !void {
-        const d = (try s.deviceArg(a, id, args)) orelse return;
+        const d = (try s.deviceArg(a, id, "ble_nearby", args)) orelse return;
         const seen = s.radio.seen(d.address);
         if (s.wrongName(d, seen)) |said| return s.finish(a, id, "ble_nearby", d, "", "refused", try s.wrongNameText(a, d, said), true);
         return s.finish(a, id, "ble_nearby", d, "", "done", try std.fmt.allocPrint(a, "{s}: {s}", .{ d.key, seen.presence.words() }), false);
     }
 
     fn readTool(s: *Server, a: Allocator, id: []const u8, args: ?jv.Value) !void {
-        const d = (try s.deviceArg(a, id, args)) orelse return;
+        const d = (try s.deviceArg(a, id, "ble_read", args)) orelse return;
         const only = jv.str(jv.get(args, "reading"));
         if (only) |n| if (d.reading(n) == null) return s.finish(a, id, "ble_read", d, n, "refused", try std.fmt.allocPrint(a, "{s} has no reading called {s}; it has: {s}", .{ d.key, n, try readingNames(a, d) }), true);
         if (d.readings.len == 0) return s.finish(a, id, "ble_read", d, "", "refused", try std.fmt.allocPrint(a, "{s} has no readings", .{d.key}), true);
@@ -209,7 +255,7 @@ pub const Server = struct {
 
     fn writeTool(s: *Server, a: Allocator, id: []const u8, args: ?jv.Value, guarded: bool) !void {
         const tool = if (guarded) "ble_guarded" else "ble_write";
-        const d = (try s.deviceArg(a, id, args)) orelse return;
+        const d = (try s.deviceArg(a, id, tool, args)) orelse return;
         const wn = jv.str(jv.get(args, "write")) orelse "";
         // From here on every answer goes into the log, refusals too.
         if (d.writes.len == 0) return s.finish(a, id, tool, d, wn, "refused", try std.fmt.allocPrint(a, "nothing may be written to {s}", .{d.key}), true);
@@ -229,6 +275,11 @@ pub const Server = struct {
         if (tooMany(&u.writes, now, 60_000, d.writes_per_minute)) |wait_ms|
             return s.finish(a, id, tool, d, wn, "refused", try std.fmt.allocPrint(a, "{s} takes at most {d} writes a minute; try again in {d} s", .{ d.key, d.writes_per_minute, @divFloor(wait_ms + 999, 1000) }), true);
         if (try s.reach(a, d)) |why| return s.finish(a, id, tool, d, wn, "refused", why, true);
+        // on record before it is sent: without the line, nothing is written
+        s.writeLog(a, tool, d, wn, "sending", "about to be sent") catch |e| {
+            _ = s.used[s.cfg.index(d)].connects.pop();
+            return s.text(a, id, try std.fmt.allocPrint(a, "{s} was not sent to {s}: the log can't be written ({s}), and nothing is written off the record", .{ wn, d.key, @errorName(e) }), true);
+        };
         try u.writes.append(s.gpa, now);
         s.radio.write(d.address, w.uuid, bytes) catch |e|
             return s.finish(a, id, tool, d, wn, "failed", try std.fmt.allocPrint(a, "{s} was not sent to {s}: {s}", .{ wn, d.key, problem(e) }), true);
@@ -251,67 +302,146 @@ pub const Server = struct {
         return s.finish(a, id, tool, d, wn, "sent", try std.fmt.allocPrint(a, "{s} sent to {s}. Nothing in the file reads it back, so whether it took is not known", .{ what, d.key }), false);
     }
 
+    /// Begins a wait and returns: the answer comes from `pump`, when the
+    /// condition holds or the time is up, and other calls are answered
+    /// meanwhile. A condition that holds already is answered at once.
     fn waitTool(s: *Server, a: Allocator, id: []const u8, args: ?jv.Value) !void {
-        const d = (try s.deviceArg(a, id, args)) orelse return;
-        const rn = jv.str(jv.get(args, "reading")) orelse return s.text(a, id, "say which reading", true);
-        const r = d.reading(rn) orelse return s.text(a, id, try std.fmt.allocPrint(a, "{s} has no reading called {s}; it has: {s}", .{ d.key, rn, try readingNames(a, d) }), true);
+        const d = (try s.deviceArg(a, id, "ble_wait", args)) orelse return;
+        const rn = jv.str(jv.get(args, "reading")) orelse return s.finish(a, id, "ble_wait", d, "", "refused", "say which reading", true);
+        const r = d.reading(rn) orelse return s.finish(a, id, "ble_wait", d, rn, "refused", try std.fmt.allocPrint(a, "{s} has no reading called {s}; it has: {s}", .{ d.key, rn, try readingNames(a, d) }), true);
         const cond = jv.str(jv.get(args, "condition")) orelse "changes";
-        const ops = [_][]const u8{ "changes", "==", "!=", ">", "<", ">=", "<=" };
-        const op = for (ops, 0..) |x, i| {
+        const op = for (wait_ops, 0..) |x, i| {
             if (eql(x, cond)) break i;
-        } else return s.text(a, id, "condition is one of: changes, ==, !=, >, <, >=, <=", true);
+        } else return s.finish(a, id, "ble_wait", d, rn, "refused", "condition is one of: changes, ==, !=, >, <, >=, <=", true);
         const want_v = jv.get(args, "value");
         const want_s: []const u8 = if (jv.str(want_v)) |x| x else if (numberArg(want_v)) |n| try gatt.num(a, n) else "";
         const want_n = numberArg(want_v);
-        if (op != 0 and want_s.len == 0) return s.text(a, id, "say which value", true);
-        if (op >= 3 and want_n == null) return s.text(a, id, "> and < compare numbers", true);
+        if (op != 0 and want_s.len == 0) return s.finish(a, id, "ble_wait", d, rn, "refused", "say which value", true);
+        if (op >= 3 and want_n == null) return s.finish(a, id, "ble_wait", d, rn, "refused", "> and < compare numbers", true);
         var timeout = jv.num(jv.get(args, "timeout_s")) orelse 60;
         if (!(timeout >= 0)) timeout = 0;
         if (timeout > max_wait_s) timeout = max_wait_s;
+        if (s.waits.items.len >= max_waits) return s.finish(a, id, "ble_wait", d, rn, "refused", try std.fmt.allocPrint(a, "{d} waits are open already: cancel one, or let one end", .{max_waits}), true);
         if (try s.reach(a, d)) |why| return s.finish(a, id, "ble_wait", d, rn, "refused", why, true);
-        var first: ?[]const u8 = null;
-        var waited_ms: f64 = 0;
+        const got = s.readOne(a, d, r) catch |e| return s.finish(a, id, "ble_wait", d, rn, "failed", try std.fmt.allocPrint(a, "{s}: could not be read ({s})", .{ rn, problem(e) }), true);
+        const dev = s.cfg.index(d);
+        const ri = (@intFromPtr(r) - @intFromPtr(d.readings.ptr)) / @sizeOf(config.Reading);
         // Where the device sends the reading on its own, wait for that
         // instead of asking again and again.
-        const held = s.findSub(s.cfg.index(d), r) != null;
-        var watching = held;
-        var seq: u64 = 0;
-        var got = s.readOne(a, d, r) catch |e| return s.finish(a, id, "ble_wait", d, rn, "failed", try std.fmt.allocPrint(a, "{s}: could not be read ({s})", .{ rn, problem(e) }), true);
+        var watching = s.watched(dev, ri);
         if (!watching) {
             if (s.radio.watch(d.address, r.uuid)) |_| {
                 watching = true;
             } else |_| {}
         }
-        defer if (watching and !held) s.radio.unwatch(d.address, r.uuid);
-        while (true) {
-            if (first != null) {
-                if (watching) {
-                    const l = s.radio.latest(a, d.address, r.uuid) catch |e| return s.finish(a, id, "ble_wait", d, rn, "failed", try std.fmt.allocPrint(a, "{s}: {s}", .{ rn, problem(e) }), true);
-                    if (l) |x| if (x.seq != seq) {
-                        seq = x.seq;
-                        got = gatt.decode(a, r.kind, x.bytes) catch |e| return s.finish(a, id, "ble_wait", d, rn, "failed", try std.fmt.allocPrint(a, "{s}: could not be read ({s})", .{ rn, problem(e) }), true);
-                    };
-                } else got = s.readOne(a, d, r) catch |e| return s.finish(a, id, "ble_wait", d, rn, "failed", try std.fmt.allocPrint(a, "{s}: could not be read ({s})", .{ rn, problem(e) }), true);
+        var w: Wait = .{ .id_json = "", .dev = dev, .reading = ri, .op = op, .want_s = "", .want_n = want_n, .timeout_s = timeout, .first = "", .last = "", .last_num = got.num, .watching = watching };
+        // a change is from what it read now; any other condition may hold already
+        if ((op != 0 and holds(&w, want_s, got)) or timeout == 0) {
+            s.endWatch(&w);
+            if (op != 0 and holds(&w, want_s, got)) return s.finish(a, id, "ble_wait", d, rn, "done", try std.fmt.allocPrint(a, "{s}: {s} (after 0 s)", .{ rn, got.text }), false);
+            return s.finish(a, id, "ble_wait", d, rn, "timed out", try std.fmt.allocPrint(a, "{s} is still {s} after 0 s", .{ rn, got.text }), false);
+        }
+        errdefer s.endWatch(&w);
+        try s.waits.ensureUnusedCapacity(s.gpa, 1);
+        w.id_json = try s.gpa.dupe(u8, id);
+        errdefer s.gpa.free(w.id_json);
+        w.want_s = try s.gpa.dupe(u8, want_s);
+        errdefer s.gpa.free(w.want_s);
+        w.first = try s.gpa.dupe(u8, got.text);
+        errdefer s.gpa.free(w.first);
+        w.last = try s.gpa.dupe(u8, got.text);
+        s.waits.appendAssumeCapacity(w);
+    }
+
+    /// Whether a wait's condition holds for what the reading says now.
+    fn holds(w: *const Wait, want_s: []const u8, got: gatt.Decoded) bool {
+        return switch (w.op) {
+            0 => !eql(w.first, got.text),
+            1 => same(got, want_s, w.want_n),
+            2 => !same(got, want_s, w.want_n),
+            else => if (got.num) |n| switch (w.op) {
+                3 => n > w.want_n.?,
+                4 => n < w.want_n.?,
+                5 => n >= w.want_n.?,
+                else => n <= w.want_n.?,
+            } else false,
+        };
+    }
+
+    /// Whether reading `ri` of device `dev` is being watched for a
+    /// subscription or for a wait in the list.
+    fn watched(s: *Server, dev: usize, ri: usize) bool {
+        for (s.subs.items) |*sub| if (sub.dev == dev and sub.reading == ri and !sub.lost) return true;
+        for (s.waits.items) |*w| if (w.dev == dev and w.reading == ri and w.watching) return true;
+        return false;
+    }
+
+    /// A wait is over (`w`, no longer in the list): its watch ends with
+    /// it, unless a subscription or another wait still listens to the
+    /// same reading.
+    fn endWatch(s: *Server, w: *const Wait) void {
+        if (!w.watching or s.watched(w.dev, w.reading)) return;
+        const d = &s.cfg.devices[w.dev];
+        s.radio.unwatch(d.address, d.readings[w.reading].uuid);
+    }
+
+    /// One look at open wait `i`: answers it and takes it from the list
+    /// when its condition holds, its time is up, or the reading can't be
+    /// read any more.
+    fn lookAtWait(s: *Server, i: usize) !void {
+        var arena_state = std.heap.ArenaAllocator.init(s.gpa);
+        defer arena_state.deinit();
+        const a = arena_state.allocator();
+        const w = &s.waits.items[i];
+        const d = &s.cfg.devices[w.dev];
+        const r = &d.readings[w.reading];
+        w.waited_ms += @floatFromInt(s.poll_ms);
+        // nothing new from the device: it says what it said
+        var got: gatt.Decoded = .{ .text = w.last, .num = w.last_num };
+        var failed: ?[]const u8 = null;
+        if (w.watching) {
+            if (s.radio.latest(a, d.address, r.uuid)) |l| {
+                if (l) |x| if (x.seq != w.seq) {
+                    w.seq = x.seq;
+                    if (gatt.decode(a, r.kind, x.bytes)) |dec| {
+                        got = dec;
+                    } else |e| failed = try std.fmt.allocPrint(a, "{s}: could not be read ({s})", .{ r.name, problem(e) });
+                };
+            } else |e| failed = try std.fmt.allocPrint(a, "{s}: {s}", .{ r.name, problem(e) });
+        } else if (s.readOne(a, d, r)) |dec| {
+            got = dec;
+        } else |e| failed = try std.fmt.allocPrint(a, "{s}: could not be read ({s})", .{ r.name, problem(e) });
+        const met = failed == null and holds(w, w.want_s, got);
+        if (failed == null and !met and w.waited_ms < w.timeout_s * 1000) {
+            if (got.text.ptr != w.last.ptr) {
+                const copy = try s.gpa.dupe(u8, got.text);
+                s.gpa.free(w.last);
+                w.last = copy;
+                w.last_num = got.num;
             }
-            const met = switch (op) {
-                0 => if (first) |f| !eql(f, got.text) else false,
-                1 => same(got, want_s, want_n),
-                2 => !same(got, want_s, want_n),
-                else => if (got.num) |n| switch (op) {
-                    3 => n > want_n.?,
-                    4 => n < want_n.?,
-                    5 => n >= want_n.?,
-                    else => n <= want_n.?,
-                } else false,
-            };
-            if (first == null) first = got.text;
-            if (met) return s.finish(a, id, "ble_wait", d, rn, "done", try std.fmt.allocPrint(a, "{s}: {s} (after {s} s)", .{ rn, got.text, try gatt.num(a, @round(waited_ms / 100) / 10) }), false);
-            if (waited_ms >= timeout * 1000) return s.finish(a, id, "ble_wait", d, rn, "timed out", try std.fmt.allocPrint(a, "{s} is still {s} after {s} s", .{ rn, got.text, try gatt.num(a, timeout) }), false);
-            // subscriptions are looked at while this waits
-            s.big.unlock(s.io);
-            s.io.sleep(.fromMilliseconds(s.poll_ms), .awake) catch {};
-            s.big.lockUncancelable(s.io);
-            waited_ms += @floatFromInt(s.poll_ms);
+            return;
+        }
+        const done = s.waits.orderedRemove(i);
+        defer done.free(s.gpa);
+        s.endWatch(&done);
+        if (failed) |why| return s.finish(a, done.id_json, "ble_wait", d, r.name, "failed", why, true);
+        if (met) return s.finish(a, done.id_json, "ble_wait", d, r.name, "done", try std.fmt.allocPrint(a, "{s}: {s} (after {s} s)", .{ r.name, got.text, try gatt.num(a, @round(done.waited_ms / 100) / 10) }), false);
+        return s.finish(a, done.id_json, "ble_wait", d, r.name, "timed out", try std.fmt.allocPrint(a, "{s} is still {s} after {s} s", .{ r.name, got.text, try gatt.num(a, done.timeout_s) }), false);
+    }
+
+    /// `notifications/cancelled`: the wait it names ends without an answer.
+    fn cancel(s: *Server, a: Allocator, params: ?jv.Value) void {
+        const rid = jv.get(params, "requestId") orelse return;
+        const want = std.json.Stringify.valueAlloc(a, rid, .{}) catch return;
+        var i: usize = s.waits.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (!eql(s.waits.items[i].id_json, want)) continue;
+            const done = s.waits.orderedRemove(i);
+            defer done.free(s.gpa);
+            s.endWatch(&done);
+            const d = &s.cfg.devices[done.dev];
+            s.writeLog(a, "ble_wait", d, d.readings[done.reading].name, "cancelled", "cancelled by the client") catch {};
         }
     }
 
@@ -436,9 +566,11 @@ pub const Server = struct {
     fn unsubscribe(s: *Server, a: Allocator, id: []const u8, dev: usize, ri: usize) !void {
         const d = &s.cfg.devices[dev];
         for (s.subs.items, 0..) |*sub, i| if (sub.dev == dev and sub.reading == ri) {
-            if (!sub.lost) s.radio.unwatch(d.address, d.readings[ri].uuid);
+            const was_lost = sub.lost;
             s.freeSub(sub);
             _ = s.subs.swapRemove(i);
+            // a wait may still listen to the same reading
+            if (!was_lost and !s.watched(dev, ri)) s.radio.unwatch(d.address, d.readings[ri].uuid);
             s.writeLog(a, "unsubscribe", d, d.readings[ri].name, "done", "unsubscribed") catch {};
             break;
         };
@@ -488,11 +620,17 @@ pub const Server = struct {
         sub.pending = true;
     }
 
-    /// Looks at every subscription and tells the client of the readings
-    /// that changed, each at most once every `tell_ms`.
+    /// Looks at every open wait and answers those that are over; then at
+    /// every subscription, and tells the client of the readings that
+    /// changed, each at most once every `tell_ms`. Called every `poll_ms`.
     pub fn pump(s: *Server) void {
         s.big.lockUncancelable(s.io);
         defer s.big.unlock(s.io);
+        var wi: usize = s.waits.items.len;
+        while (wi > 0) {
+            wi -= 1;
+            s.lookAtWait(wi) catch {};
+        }
         const now = s.nowMs();
         for (s.subs.items) |*sub| {
             s.look(sub);
@@ -522,15 +660,17 @@ pub const Server = struct {
 
     // ---- shared ----
 
-    fn deviceArg(s: *Server, a: Allocator, id: []const u8, args: ?jv.Value) !?*const config.Device {
+    /// The device a call names; null after refusing (and logging) a call
+    /// that names none, or one the file does not list.
+    fn deviceArg(s: *Server, a: Allocator, id: []const u8, tool: []const u8, args: ?jv.Value) !?*const config.Device {
         const asked = jv.str(jv.get(args, "device")) orelse {
-            try s.text(a, id, "say which device", true);
+            try s.refuse(a, id, tool, "", "say which device");
             return null;
         };
         if (s.cfg.device(asked)) |d| return d;
         var o: std.ArrayList(u8) = .empty;
         for (s.cfg.devices, 0..) |d, i| try o.print(a, "{s}{s}", .{ if (i > 0) ", " else "", d.key });
-        try s.text(a, id, try std.fmt.allocPrint(a, "no device called {s}; there are: {s}", .{ asked, o.items }), true);
+        try s.refuse(a, id, tool, asked, try std.fmt.allocPrint(a, "no device called {s}; there are: {s}", .{ asked, o.items }));
         return null;
     }
 
@@ -549,12 +689,16 @@ pub const Server = struct {
         return null;
     }
 
+    /// What the device at `d`'s address calls itself when that is not the
+    /// file's name for it ("" when it gives no name); null when the file
+    /// names none, the device is not seen, or the name is right.
     fn wrongName(_: *Server, d: *const config.Device, seen: backend_mod.Seen) ?[]const u8 {
-        if (d.name.len == 0 or seen.presence == .not_seen or seen.name.len == 0) return null;
+        if (d.name.len == 0 or seen.presence == .not_seen) return null;
         return if (eql(d.name, seen.name)) null else seen.name;
     }
 
     fn wrongNameText(_: *Server, a: Allocator, d: *const config.Device, said: []const u8) ![]const u8 {
+        if (said.len == 0) return std.fmt.allocPrint(a, "what answers at {s}'s address gives no name, and the file says \"{s}\": refused", .{ d.key, d.name });
         return std.fmt.allocPrint(a, "what answers at {s}'s address calls itself {s}, not \"{s}\": refused", .{ d.key, gatt.said(a, said) catch "something unreadable", d.name });
     }
 
@@ -567,17 +711,40 @@ pub const Server = struct {
         return s.clock_ms orelse @intCast(Io.Clock.awake.now(s.io).toMilliseconds());
     }
 
-    /// Answers the call and writes the log line.
+    /// Answers the call and writes the log line; a line that can't be
+    /// written is said in the answer.
     fn finish(s: *Server, a: Allocator, id: []const u8, tool: []const u8, d: *const config.Device, what: []const u8, result: []const u8, message: []const u8, is_error: bool) !void {
-        s.writeLog(a, tool, d, what, result, message) catch {};
-        return s.text(a, id, message, is_error);
+        const note = try s.record(a, tool, d.key, d.address, what, result, message);
+        if (note.len == 0) return s.text(a, id, message, is_error);
+        return s.text(a, id, try std.fmt.allocPrint(a, "{s} ({s})", .{ message, note }), is_error);
+    }
+
+    /// Refuses a call that reached no device of the file: no tool of that
+    /// name, no device named, or one the file does not list (`named`, as
+    /// the agent wrote it). Logged like any refusal.
+    fn refuse(s: *Server, a: Allocator, id: []const u8, tool: []const u8, named: []const u8, message: []const u8) !void {
+        const note = try s.record(a, tool, named, "", "", "refused", message);
+        if (note.len == 0) return s.text(a, id, message, true);
+        return s.text(a, id, try std.fmt.allocPrint(a, "{s} ({s})", .{ message, note }), true);
+    }
+
+    /// Writes the log line: "" when it is there (or there is no log), else
+    /// what the answer says of it.
+    fn record(s: *Server, a: Allocator, tool: []const u8, device: []const u8, address: []const u8, what: []const u8, result: []const u8, message: []const u8) ![]const u8 {
+        s.logLine(a, tool, device, address, what, result, message) catch |e|
+            return std.fmt.allocPrint(a, "this is not in the log: it can't be written, {s}", .{@errorName(e)});
+        return "";
     }
 
     fn writeLog(s: *Server, a: Allocator, tool: []const u8, d: *const config.Device, what: []const u8, result: []const u8, message: []const u8) !void {
+        return s.logLine(a, tool, d.key, d.address, what, result, message);
+    }
+
+    fn logLine(s: *Server, a: Allocator, tool: []const u8, device: []const u8, address: []const u8, what: []const u8, result: []const u8, message: []const u8) !void {
         const f = s.log orelse return;
         var tbuf: [20]u8 = undefined;
         const now_s: i64 = @intCast(@divFloor(Io.Clock.real.now(s.io).nanoseconds, std.time.ns_per_s));
-        const line = try std.fmt.allocPrint(a, "{{\"time\":\"{s}\",\"tool\":\"{s}\",\"device\":{f},\"address\":{f},\"what\":{f},\"result\":\"{s}\",\"message\":{f}}}\n", .{ isoTime(&tbuf, now_s), tool, std.json.fmt(d.key, .{}), std.json.fmt(d.address, .{}), std.json.fmt(what, .{}), result, std.json.fmt(message, .{}) });
+        const line = try std.fmt.allocPrint(a, "{{\"time\":\"{s}\",\"tool\":{f},\"device\":{f},\"address\":{f},\"what\":{f},\"result\":\"{s}\",\"message\":{f}}}\n", .{ isoTime(&tbuf, now_s), std.json.fmt(tool, .{}), std.json.fmt(device, .{}), std.json.fmt(address, .{}), std.json.fmt(what, .{}), result, std.json.fmt(message, .{}) });
         try f.writePositionalAll(s.io, line, s.log_offset);
         s.log_offset += line.len;
     }
@@ -610,12 +777,12 @@ pub fn run(gpa: Allocator, io: Io, cfg: *const config.Config, radio: backend_mod
     defer s.deinit();
     const buf = try gpa.alloc(u8, 1 << 20);
     defer gpa.free(buf);
-    // subscriptions are looked at beside the requests
-    const pumper = std.Thread.spawn(.{}, Server.pumpLoop, .{&s}) catch null;
-    defer if (pumper) |t| {
+    // waits and subscriptions are looked at beside the requests
+    const pumper = try std.Thread.spawn(.{}, Server.pumpLoop, .{&s});
+    defer {
         s.stop.store(true, .release);
-        t.join();
-    };
+        pumper.join();
+    }
     var r = Io.File.stdin().reader(io, buf);
     while (r.interface.takeDelimiter('\n') catch return) |line| {
         try s.handleLine(line);
@@ -695,9 +862,9 @@ fn toolsJson(gpa: Allocator, cfg: *const config.Config) ![]u8 {
     try o.appendSlice(a, "{\"name\":\"ble_devices\",\"description\":\"The Bluetooth devices this server may use: whether each is in range, what it can be read for and what may be written. Only reads.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}},\"annotations\":{\"readOnlyHint\":true}}");
     try o.print(a, ",{{\"name\":\"ble_read\",\"description\":\"Read a device: one reading, or all of them when none is named. Only reads.\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"device\":{{\"type\":\"string\",\"enum\":[{s}]}},\"reading\":{{\"type\":\"string\"}}}},\"required\":[\"device\"]}},\"annotations\":{{\"readOnlyHint\":true}}}}", .{all.items});
     try o.print(a, ",{{\"name\":\"ble_nearby\",\"description\":\"Whether a device is near, in range or not seen. Signal strength is rough: this is not a distance. Only reads.\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"device\":{{\"type\":\"string\",\"enum\":[{s}]}}}},\"required\":[\"device\"]}},\"annotations\":{{\"readOnlyHint\":true}}}}", .{all.items});
-    try o.print(a, ",{{\"name\":\"ble_wait\",\"description\":\"Wait until a reading changes or meets a condition (such as heart_rate > 150, state == locked), for at most timeout_s seconds (default 60, at most {d}). Only reads.\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"device\":{{\"type\":\"string\",\"enum\":[{s}]}},\"reading\":{{\"type\":\"string\"}},\"condition\":{{\"type\":\"string\",\"enum\":[\"changes\",\"==\",\"!=\",\">\",\"<\",\">=\",\"<=\"]}},\"value\":{{\"type\":\"string\"}},\"timeout_s\":{{\"type\":\"number\"}}}},\"required\":[\"device\",\"reading\"]}},\"annotations\":{{\"readOnlyHint\":true}}}}", .{ max_wait_s, all.items });
+    try o.print(a, ",{{\"name\":\"ble_wait\",\"description\":\"Wait until a reading changes or meets a condition (such as heart_rate > 150, state == locked), for at most timeout_s seconds (default 60, at most {d}). Other calls are answered while it waits, and cancelling the request ends it. Only reads.\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"device\":{{\"type\":\"string\",\"enum\":[{s}]}},\"reading\":{{\"type\":\"string\"}},\"condition\":{{\"type\":\"string\",\"enum\":[\"changes\",\"==\",\"!=\",\">\",\"<\",\">=\",\"<=\"]}},\"value\":{{\"type\":\"string\"}},\"timeout_s\":{{\"type\":\"number\"}}}},\"required\":[\"device\",\"reading\"]}},\"annotations\":{{\"readOnlyHint\":true}}}}", .{ max_wait_s, all.items });
     if (plain.items.len > 0)
-        try o.print(a, ",{{\"name\":\"ble_write\",\"description\":\"Write to an ordinary device, within the range its file allows, and read back whether it took. ble_devices lists what may be written.\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"device\":{{\"type\":\"string\",\"enum\":[{s}]}},\"write\":{{\"type\":\"string\"}},\"value\":{{\"type\":\"number\"}}}},\"required\":[\"device\",\"write\"]}}}}", .{plain.items});
+        try o.print(a, ",{{\"name\":\"ble_write\",\"description\":\"Write to an ordinary device, within the range its file allows, and read back whether it took. ble_devices lists what may be written.\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"device\":{{\"type\":\"string\",\"enum\":[{s}]}},\"write\":{{\"type\":\"string\"}},\"value\":{{\"type\":\"number\"}}}},\"required\":[\"device\",\"write\"]}},\"annotations\":{{\"readOnlyHint\":false,\"destructiveHint\":false,\"openWorldHint\":false}}}}", .{plain.items});
     if (guarded.items.len > 0)
         try o.print(a, ",{{\"name\":\"ble_guarded\",\"description\":\"Write to a guarded device (a lock, or anything else that matters if it goes wrong) and read back whether it took. The owner should be asked before every call.\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"device\":{{\"type\":\"string\",\"enum\":[{s}]}},\"write\":{{\"type\":\"string\"}},\"value\":{{\"type\":\"number\"}}}},\"required\":[\"device\",\"write\"]}},\"annotations\":{{\"destructiveHint\":true}},\"_meta\":{{\"anthropic/requiresUserInteraction\":true}}}}", .{guarded.items});
     try o.appendSlice(a, "]}");
@@ -768,7 +935,17 @@ const Rig = struct {
         r.n += 1;
         r.out.clearRetainingCapacity();
         try r.server.handleLine(try std.fmt.allocPrint(a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"tools/call\",\"params\":{{\"name\":\"{s}\",\"arguments\":{s}}}}}", .{ r.n, name, args }));
-        const v = jv.parse(a, try a.dupe(u8, r.out.items)).?;
+        // a wait is answered at a later look, as the server's own thread does it
+        const mine = try std.fmt.allocPrint(a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},", .{r.n});
+        var looks: usize = 0;
+        const line = find: while (true) : (looks += 1) {
+            var it = std.mem.splitScalar(u8, r.out.items, '\n');
+            while (it.next()) |l| if (std.mem.startsWith(u8, l, mine)) break :find try a.dupe(u8, l);
+            if (looks == 5000) return error.NoAnswer;
+            r.server.pump();
+            testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
+        };
+        const v = jv.parse(a, line).?;
         return .{ .text = jv.str(jv.at(v, &.{ "result", "content", "0", "text" })).?, .is_error = jv.boolean(jv.at(v, &.{ "result", "isError" })).? };
     }
 
@@ -1050,4 +1227,133 @@ test "waiting_uses_what_the_device_sends_where_it_sends" {
     // a wait of its own on the strap ends its watch when it is over
     try r.expect("ble_wait", "{\"device\":\"strap\",\"reading\":\"heart_rate\",\"timeout_s\":0.02}", false, "still 62 bpm");
     try testing.expectError(error.NotWatched, r.sim.backend().latest(testing.allocator, strap_addr, "00002a37-0000-1000-8000-00805f9b34fb"));
+}
+
+test "every_tool_declares_what_it_does" {
+    var r: Rig = undefined;
+    try r.make();
+    defer r.done();
+    const a = r.arena.allocator();
+    const tools = jv.arr(jv.get(jv.parse(a, try a.dupe(u8, r.server.tools_json)), "tools")).?;
+    // what a client's gate goes by: reads say so; a write says it is no
+    // read, and that it can be set back; only the guarded tool asks every time
+    const Decl = struct { name: []const u8, read_only: ?bool, destructive: ?bool, open_world: ?bool, asks: bool };
+    const want = [_]Decl{
+        .{ .name = "ble_devices", .read_only = true, .destructive = null, .open_world = null, .asks = false },
+        .{ .name = "ble_read", .read_only = true, .destructive = null, .open_world = null, .asks = false },
+        .{ .name = "ble_nearby", .read_only = true, .destructive = null, .open_world = null, .asks = false },
+        .{ .name = "ble_wait", .read_only = true, .destructive = null, .open_world = null, .asks = false },
+        .{ .name = "ble_write", .read_only = false, .destructive = false, .open_world = false, .asks = false },
+        .{ .name = "ble_guarded", .read_only = null, .destructive = true, .open_world = null, .asks = true },
+    };
+    try testing.expectEqual(want.len, tools.len);
+    for (want, tools) |w, tool| {
+        const an = jv.get(tool, "annotations");
+        try testing.expectEqualStrings(w.name, jv.str(jv.get(tool, "name")).?);
+        try testing.expectEqual(w.read_only, jv.boolean(jv.get(an, "readOnlyHint")));
+        try testing.expectEqual(w.destructive, jv.boolean(jv.get(an, "destructiveHint")));
+        try testing.expectEqual(w.open_world, jv.boolean(jv.get(an, "openWorldHint")));
+        try testing.expectEqual(w.asks, jv.boolean(jv.at(tool, &.{ "_meta", "anthropic/requiresUserInteraction" })) orelse false);
+    }
+}
+
+test "other_calls_are_answered_while_a_wait_is_open_and_a_cancelled_wait_ends" {
+    var r: Rig = undefined;
+    try r.make();
+    defer r.done();
+    const hr_char = "00002a37-0000-1000-8000-00805f9b34fb";
+    const wait_line = "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"tools/call\",\"params\":{{\"name\":\"ble_wait\",\"arguments\":{{\"device\":\"strap\",\"reading\":\"heart_rate\",{s}\"timeout_s\":300}}}}}}";
+    const a = r.arena.allocator();
+    // a wait begins and the call returns: nothing is answered yet
+    try r.server.handleLine(try std.fmt.allocPrint(a, wait_line, .{ 50, "\"condition\":\">\",\"value\":150," }));
+    try testing.expectEqual(@as(usize, 1), r.server.waits.items.len);
+    try testing.expectEqualStrings("", r.out.items);
+    // a guarded write sent meanwhile does not wait behind it
+    try r.expect("ble_guarded", "{\"device\":\"front_door\",\"write\":\"lock\"}", false, "lock sent to front_door: it took (state reads locked)");
+    r.out.clearRetainingCapacity();
+    r.server.pump();
+    try testing.expectEqualStrings("", r.out.items);
+    try r.sim.setChar(strap_addr, "2a37", &.{ 0x00, 0xa0 });
+    r.server.pump();
+    try testing.expect(has(r.out.items, "{\"jsonrpc\":\"2.0\",\"id\":50,"));
+    try testing.expect(has(r.out.items, "heart_rate: 160 bpm (after "));
+    try testing.expectEqual(@as(usize, 0), r.server.waits.items.len);
+    // a cancelled wait ends without an answer, whatever the device sends after
+    try r.server.handleLine(try std.fmt.allocPrint(a, wait_line, .{ 51, "" }));
+    try r.server.handleLine(try std.fmt.allocPrint(a, wait_line, .{ 52, "" }));
+    try r.server.handleLine("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":51,\"reason\":\"no longer needed\"}}");
+    try testing.expectEqual(@as(usize, 1), r.server.waits.items.len);
+    // the other wait still listens to the strap
+    _ = try r.sim.backend().latest(a, strap_addr, hr_char);
+    r.out.clearRetainingCapacity();
+    try r.sim.setChar(strap_addr, "2a37", &.{ 0x00, 0x46 });
+    r.server.pump();
+    try testing.expect(!has(r.out.items, "\"id\":51,"));
+    try testing.expect(has(r.out.items, "{\"jsonrpc\":\"2.0\",\"id\":52,"));
+    try testing.expect(has(r.out.items, "heart_rate: 70 bpm (after "));
+    // the last wait is over: nothing listens to the strap any more
+    try testing.expectError(error.NotWatched, r.sim.backend().latest(a, strap_addr, hr_char));
+    // no more than 16 at once
+    for (0..max_waits) |i| try r.server.handleLine(try std.fmt.allocPrint(a, wait_line, .{ 100 + i, "" }));
+    r.server.clock_ms.? += 3_600_000;
+    try r.expect("ble_wait", "{\"device\":\"front_door\",\"reading\":\"state\",\"timeout_s\":300}", true, "16 waits are open already: cancel one, or let one end");
+}
+
+test "a_device_that_gives_no_name_is_refused_when_the_file_names_one" {
+    var r: Rig = undefined;
+    try r.make();
+    defer r.done();
+    // the file says the strap calls itself Polar H10: saying nothing is not that
+    r.sim.find(strap_addr).?.name = "";
+    try r.expect("ble_read", "{\"device\":\"strap\"}", true, "what answers at strap's address gives no name, and the file says \"Polar H10\": refused");
+    try r.expect("ble_nearby", "{\"device\":\"strap\"}", true, "gives no name");
+    try r.expect("ble_wait", "{\"device\":\"strap\",\"reading\":\"heart_rate\"}", true, "gives no name");
+    // a device the file gives no name is not asked for one
+    r.sim.find("f0:99:19:aa:bb:cc").?.name = "";
+    try r.expect("ble_read", "{\"device\":\"desk_lamp\"}", false, "level: 20 percent");
+}
+
+test "every_call_is_a_log_line_and_nothing_is_written_when_the_log_cannot_be" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var r: Rig = undefined;
+    try r.make();
+    defer r.done();
+    const a = r.arena.allocator();
+    r.server.log = try tmp.dir.createFile(io, "ble.log", .{ .read = true });
+    try r.expect("ble_devices", "{}", false, "strap (Polar H10): near.");
+    try r.expect("ble_read", "{\"device\":\"strap\",\"reading\":\"battery\"}", false, "battery: 90 %");
+    try r.expect("ble_read", "{\"device\":\"neighbours_tv\"}", true, "no device called neighbours_tv");
+    try r.expect("ble_nearby", "{}", true, "say which device");
+    try r.expect("ble_wait", "{\"device\":\"strap\"}", true, "say which reading");
+    try r.expect("ble_wait", "{\"device\":\"strap\",\"reading\":\"heart_rate\",\"condition\":\"about\"}", true, "condition is one of");
+    try r.expect("ble_scan", "{}", true, "no tool called ble_scan");
+    try r.expect("ble_write", "{\"device\":\"desk_lamp\",\"write\":\"level\",\"value\":40}", false, "it took");
+    const logged = try tmp.dir.readFileAlloc(io, "ble.log", a, .unlimited);
+    // eight calls: a line each, and the write's line before it was sent
+    try testing.expectEqual(@as(usize, 9), std.mem.count(u8, logged, "\n"));
+    for ([_][]const u8{
+        "\"tool\":\"ble_devices\",\"device\":\"\",\"address\":\"\",\"what\":\"\",\"result\":\"done\",\"message\":\"3 devices listed\"",
+        "\"tool\":\"ble_read\",\"device\":\"strap\",\"address\":\"c4:7c:8d:12:34:56\",\"what\":\"battery\",\"result\":\"done\"",
+        "\"tool\":\"ble_read\",\"device\":\"neighbours_tv\",\"address\":\"\",\"what\":\"\",\"result\":\"refused\"",
+        "\"tool\":\"ble_nearby\",\"device\":\"\",\"address\":\"\",\"what\":\"\",\"result\":\"refused\",\"message\":\"say which device\"",
+        "\"tool\":\"ble_wait\",\"device\":\"strap\",\"address\":\"c4:7c:8d:12:34:56\",\"what\":\"\",\"result\":\"refused\",\"message\":\"say which reading\"",
+        "\"tool\":\"ble_wait\",\"device\":\"strap\",\"address\":\"c4:7c:8d:12:34:56\",\"what\":\"heart_rate\",\"result\":\"refused\",\"message\":\"condition is one of",
+        "\"tool\":\"ble_scan\",\"device\":\"\",\"address\":\"\",\"what\":\"\",\"result\":\"refused\",\"message\":\"no tool called ble_scan\"",
+    }) |line| {
+        if (!has(logged, line)) {
+            std.debug.print("not in the log: {s}\nthe log:\n{s}\n", .{ line, logged });
+            return error.TestUnexpectedResult;
+        }
+    }
+    const sending = std.mem.indexOf(u8, logged, "\"tool\":\"ble_write\",\"device\":\"desk_lamp\",\"address\":\"f0:99:19:aa:bb:cc\",\"what\":\"level\",\"result\":\"sending\",\"message\":\"about to be sent\"").?;
+    try testing.expect(sending < std.mem.indexOf(u8, logged, "\"what\":\"level\",\"result\":\"done\"").?);
+    // from here on the log can't be written: the same file, open for reading only
+    r.server.log.?.close(io);
+    r.server.log = try tmp.dir.openFile(io, "ble.log", .{});
+    try r.expect("ble_write", "{\"device\":\"desk_lamp\",\"write\":\"level\",\"value\":60}", true, "level was not sent to desk_lamp: the log can't be written (");
+    // nothing was written, and a read says that it is not on record
+    try r.expect("ble_read", "{\"device\":\"desk_lamp\"}", false, "level: 40 percent (this is not in the log: it can't be written, ");
+    try testing.expectEqualStrings(logged, try tmp.dir.readFileAlloc(io, "ble.log", a, .unlimited));
 }

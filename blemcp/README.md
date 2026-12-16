@@ -8,7 +8,7 @@ never scans the room and never sees raw bytes unless the file says so.
 
 ```
 agent ◀─MCP, stdio─▶ blemcp ──▶ radio ──▶ devices
-       allowlist, named readings, limits, read-back, one log line per call
+       allowlist, named readings, limits, read-back, every call logged
        ◀─ a reading changed (for the readings the agent subscribed to)
 ```
 
@@ -16,10 +16,10 @@ One binary, nothing beyond the Zig standard library (and libc on macOS).
 
 **State: 0.1.0-dev. The tools are tested against made-up devices only,
 and no system's Bluetooth has been tried with a real device.** The unit
-tests (35 on Linux, 37 on Windows) and a smoke script of 28 checks (30 on
-Linux) run against made-up devices from a file (`--sim`). There is a radio
-for each of the three systems, and none has done a scan, a connection, a
-read, a write or a notification with a device:
+tests (39 on Linux, 41 on Windows, 37 on macOS) and a smoke script of 32
+checks (34 on Linux) run against made-up devices from a file (`--sim`).
+There is a radio for each of the three systems, and none has done a scan,
+a connection, a read, a write or a notification with a device:
 
 - **macOS** (CoreBluetooth) builds and starts, and stops where macOS has to
   be told that the program may use Bluetooth.
@@ -117,11 +117,11 @@ Windows 10 or later.
 
 ```ini
 [blemcp]
-log = ble.log                       ; one line per tool call; beside this file
+log = ble.log                       ; every tool call on record; beside this file
 
 [strap]
 address = C4:7C:8D:12:34:56
-name = Polar H10                    ; what it should call itself, checked
+name = Polar H10                    ; what it must call itself, checked
 reading.heart_rate = heart_rate     ; a standard reading
 reading.battery = battery
 max_connect_per_hour = 30           ; default 60
@@ -160,9 +160,17 @@ write.lock = 0000a002-1212-efde-1523-785feabcd123, const, 01, state=locked
 | `ble_devices` | The listed devices: in range or not, what each reads, what may be written. |
 | `ble_read` | One reading or all of a device's, decoded. |
 | `ble_nearby` | `near`, `in range` or `not seen`. Signal strength is rough; this is not a distance. |
-| `ble_wait` | Waits until a reading changes or meets a condition, for at most 300 s. |
+| `ble_wait` | Waits until a reading changes or meets a condition, for at most 300 s. Other calls are answered while it waits, and `notifications/cancelled` ends it. |
 | `ble_write` | A listed write on a device that is not guarded, read back afterwards. |
 | `ble_guarded` | The same for a guarded device. Marked so the client asks a person every time. |
+
+What each tool declares of itself, for a client that decides by it: the
+first four are reads (`readOnlyHint: true`). `ble_write` acts:
+`readOnlyHint: false`, `destructiveHint: false` (what it writes can be
+written back) and `openWorldHint: false` (only the file's devices).
+`ble_guarded` carries `destructiveHint: true` and the mark that asks a
+person every time. A device is guarded when its section says `guarded =
+true`: blemcp can't tell a lock from a lamp by itself.
 
 ## Readings that send themselves
 
@@ -198,14 +206,18 @@ say = The front door was unlocked.
 - Reading a subscribed resource gives what the device last sent and is not
   a connection. Reading any other connects, as `ble_read` does.
 - `ble_wait` uses the same mechanism where the device offers it, and asks
-  again and again where it does not.
+  again and again where it does not. Open waits are looked at every
+  250 ms, beside the requests, at most 16 at once; one still open when
+  the client closes the connection is dropped without an answer.
 
 ## What holds
 - **Only listed devices exist.** A name that isn't in the file gets "no
   device called …".
 - **The name is a check.** If what answers at a device's address calls
-  itself something else than the file says, blemcp refuses it. Names can
-  be copied, so this catches a mix-up, not an attacker.
+  itself something else than the file says, or gives no name at all,
+  blemcp refuses it. The name is the one the radio heard the device
+  advertise: leave `name` out for a device that advertises none. Names
+  can be copied, so this catches a mix-up, not an attacker.
 - **What a device says is data.** Names and text readings reach the agent
   in quotes, on one line, cut to 64 bytes, with control and direction
   characters replaced.
@@ -217,7 +229,15 @@ say = The front door was unlocked.
 - **Limits per device:** connections per hour and writes per minute. Past
   them the call is refused with when to try again. `ble_nearby` is not a
   connection.
-- **One log line per call**, refusals included.
+- **Every tool call is in the log**, refusals included: one line per
+  call, also for a call that names no device, an unknown device or an
+  unknown tool (`ble_devices` as one line saying how many were listed, a
+  cancelled wait as `cancelled`). A write that is sent has a second line,
+  written before it goes (`"result":"sending"`): when that line can't be
+  written, nothing is written to the device and the answer says so. When
+  the line of any other call can't be written, its answer says that it is
+  not in the log. Subscriptions and resource reads have lines of their
+  own.
 
 ## Limits
 
