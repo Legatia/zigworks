@@ -784,4 +784,5 @@ test {
     _ = args;
     _ = bench;
     _ = probe;
+    _ = @import("tls_server.zig");
 }

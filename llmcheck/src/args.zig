@@ -344,6 +344,23 @@ test "fidelity_needs_something_to_compare_with_or_to_record" {
     try refused(&.{ "fidelity", "http://a", "--ref", "http://b", "--tokens", "999" }, "--tokens is at most 256");
 }
 
+test "a_reference_can_be_given_its_own_model_and_key" {
+    begin();
+    defer arena_state.deinit();
+    const a = try ok(&.{ "check", "http://a", "--ref", "http://b", "--ref-model", "big", "--ref-key=k2" });
+    try testing.expectEqualStrings("big", a.ref_model.?);
+    try testing.expectEqualStrings("k2", a.ref_key.?);
+    // the server's own model and key are other options
+    try testing.expect(a.model == null and a.key == null);
+    const b = try ok(&.{ "fidelity", "http://a", "--ref", "http://b", "--ref-model=big", "--model", "small" });
+    try testing.expectEqualStrings("big", b.ref_model.?);
+    try testing.expectEqualStrings("small", b.model.?);
+    try testing.expect((try ok(&.{ "check", "http://a", "--ref", "http://b" })).ref_model == null);
+    try refused(&.{ "check", "http://a", "--ref-model" }, "--ref-model needs a value");
+    try refused(&.{ "bench", "http://a", "--ref-model", "m" }, "--ref-model is an option of check and fidelity, not of bench");
+    try refused(&.{ "probe", "http://a", "--ref-model", "m" }, "--ref-model is an option of check and fidelity, not of probe");
+}
+
 test "a_benchmark_runs_for_a_count_or_a_time" {
     begin();
     defer arena_state.deinit();
@@ -357,6 +374,10 @@ test "a_benchmark_runs_for_a_count_or_a_time" {
     try testing.expect(b.max_tokens == 8 and b.prompt_words == 200 and b.warmup == 0);
     try refused(&.{ "bench", "http://a", "--requests", "5", "--duration", "2" }, "--requests and --duration are two ways to end: give one");
     try refused(&.{ "bench", "http://a", "--concurrency", "257" }, "--concurrency is at most 256");
+    try refused(&.{ "bench", "http://a", "--max-tokens", "0" }, "--max-tokens needs a whole number above 0, not '0'");
+    try refused(&.{ "bench", "http://a", "--prompt-words", "many" }, "--prompt-words needs a whole number above 0, not 'many'");
+    try refused(&.{ "bench", "http://a", "--warmup", "-1" }, "--warmup needs a whole number, not '-1'");
+    try refused(&.{ "check", "http://a", "--warmup", "2" }, "--warmup is an option of bench, not of check");
 }
 
 test "a_probe_runs_once_or_again_and_again" {

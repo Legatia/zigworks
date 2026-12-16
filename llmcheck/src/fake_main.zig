@@ -9,7 +9,7 @@ const usage_text =
     \\llmcheck-fake - a stand-in for a model server, to try llmcheck against
     \\
     \\Usage:
-    \\  llmcheck-fake [--port N] [--fault NAME]... [--key K] [--delay MS] [--context N]
+    \\  llmcheck-fake [--port N] [--fault NAME]... [--key K] [--delay MS] [--context N] [--tls]
     \\
     \\Listens on 127.0.0.1, prints "listening port=N" and serves until stopped.
     \\
@@ -21,6 +21,8 @@ const usage_text =
     \\  --key K       refuse requests without this API key
     \\  --delay MS    time per generated token (default 0)
     \\  --context N   tokens the model takes in (default 512)
+    \\  --tls         serve https (TLS 1.3) with a self-signed certificate for
+    \\                "localhost", made at start
     \\
 ;
 
@@ -37,6 +39,10 @@ pub fn main(init: std.process.Init) u8 {
         if (std.mem.eql(u8, name, "-h") or std.mem.eql(u8, name, "--help") or std.mem.eql(u8, name, "help")) {
             stdout.writeStreamingAll(io, usage_text) catch {};
             return 0;
+        }
+        if (std.mem.eql(u8, name, "--tls")) {
+            faults.tls = true;
+            continue;
         }
         const known = [_][]const u8{ "--port", "--fault", "--key", "--delay", "--context" };
         const takes_value = for (known) |k| {

@@ -332,6 +332,43 @@ test "the_streaming_rate_counts_from_the_first_token_on" {
     try testing.expect(streamRate(8, 40 * ms, 40 * ms) == null);
 }
 
+test "a_prompt_has_the_words_asked_for_and_the_answer_its_token_limit" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_]u32{ 1, 5, 200 }) |words| {
+        const ask = try request(arena, .{ .prompt_words = words, .max_tokens = 7 }, 3);
+        try testing.expectEqual(@as(usize, 1), ask.messages.len);
+        // "Request 3. Here are some words:" and ". Write a long story that
+        // uses them." are 13 words; the rest are the ones asked for
+        var it = std.mem.tokenizeScalar(u8, ask.messages[0].content, ' ');
+        var n: usize = 0;
+        while (it.next()) |_| n += 1;
+        try testing.expectEqual(@as(usize, 13 + words), n);
+        try testing.expectEqual(@as(?u32, 7), ask.max_tokens);
+        try testing.expect(ask.stream);
+    }
+    // no two requests are the same
+    const a = try request(arena, .{}, 1);
+    const b = try request(arena, .{}, 2);
+    try testing.expect(!std.mem.eql(u8, a.messages[0].content, b.messages[0].content));
+}
+
+test "warm_up_requests_are_sent_first_and_not_counted" {
+    var r: Rig = undefined;
+    try r.init(.{});
+    defer r.deinit();
+    const res = try r.run(.{ .concurrency = 2, .requests = 4, .max_tokens = 4, .warmup = 3 });
+    try testing.expectEqual(@as(usize, 4), res.requests);
+    try testing.expectEqual(@as(usize, 4), res.latency_ms.n);
+    try testing.expectEqual(@as(u64, 16), res.output_tokens);
+    // three warm-up requests before the four
+    try testing.expectEqual(@as(u32, 7), r.fake_server.requests.load(.acquire));
+    // and none: only the four more
+    _ = try r.run(.{ .concurrency = 2, .requests = 4, .max_tokens = 4, .warmup = 0 });
+    try testing.expectEqual(@as(u32, 11), r.fake_server.requests.load(.acquire));
+}
+
 test "a_model_is_picked_from_the_list_when_none_is_named" {
     var r: Rig = undefined;
     try r.init(.{ .no_usage = true });

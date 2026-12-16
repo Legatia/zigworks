@@ -513,6 +513,107 @@ test "nothing_listening_is_reported_as_no_connection" {
     try testing.expectError(error.ConnectFailed, c.send(.{ .method = .GET, .path = "/v1/models", .limits = .{ .idle_ms = 10_000 } }));
 }
 
+fn httpsClient(host: []const u8, port: u16) Client {
+    return Client.init(testing.allocator, testing.io, .{ .https = true, .host = host, .port = port, .prefix = "" });
+}
+
+test "https_with_insecure_takes_a_self_signed_certificate_and_keeps_the_connection" {
+    const server = try fake.Server.start(testing.io, .{ .tls = true }, 0);
+    defer server.stop();
+    var c = httpsClient("127.0.0.1", server.port);
+    c.insecure = true;
+    defer c.deinit();
+    for (0..2) |_| {
+        const a = try fetch(&c, testing.allocator, .{ .method = .GET, .path = "/v1/models", .limits = .{ .idle_ms = 10_000 } });
+        defer testing.allocator.free(a.body);
+        try testing.expectEqual(@as(u16, 200), a.status);
+        try testing.expect(std.mem.indexOf(u8, a.body, "\"fake-1\"") != null);
+    }
+    {
+        // a streamed answer comes in pieces here too
+        var resp = try c.send(.{
+            .path = "/v1/chat/completions",
+            .body = "{\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}],\"temperature\":0,\"max_tokens\":6,\"stream\":true}",
+            .limits = .{ .idle_ms = 10_000 },
+        });
+        defer resp.deinit();
+        try testing.expectEqualStrings("text/event-stream", resp.contentType());
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(testing.allocator);
+        while (try resp.next()) |part| try text.appendSlice(testing.allocator, part);
+        try testing.expect(std.mem.endsWith(u8, text.items, "data: [DONE]\n\n"));
+    }
+    // three requests, one connection
+    try testing.expectEqual(@as(u32, 3), server.requests.load(.acquire));
+    try testing.expectEqual(@as(u32, 1), server.active.load(.acquire));
+}
+
+test "a_request_arrives_whole_over_https_whatever_its_size" {
+    const server = try fake.Server.start(testing.io, .{ .tls = true }, 0);
+    defer server.stop();
+    var c = httpsClient("127.0.0.1", server.port);
+    c.insecure = true;
+    defer c.deinit();
+    var body: std.ArrayList(u8) = .empty;
+    defer body.deinit(testing.allocator);
+    // Head and body together from about 32,600 to 32,900 bytes, 20 apart:
+    // through the sizes at which a request once lost its last bytes (see
+    // `tls_plain_out_len`), and more than two TLS records.
+    var words: usize = 16_180;
+    while (words <= 16_300) : (words += 10) {
+        body.clearRetainingCapacity();
+        try body.appendSlice(testing.allocator, "{\"messages\":[{\"role\":\"user\",\"content\":\"");
+        for (0..words) |_| try body.appendSlice(testing.allocator, "w ");
+        try body.appendSlice(testing.allocator, "\"}],\"temperature\":0}");
+        const a = try fetch(&c, testing.allocator, .{ .path = "/v1/chat/completions", .body = body.items, .limits = .{ .idle_ms = 10_000 } });
+        defer testing.allocator.free(a.body);
+        // the stand-in takes 512 tokens and says how many it was sent:
+        // every word, and the two marks around them
+        try testing.expectEqual(@as(u16, 400), a.status);
+        var want_buf: [64]u8 = undefined;
+        const want = try std.fmt.bufPrint(&want_buf, "your request has {d} input tokens", .{words + 2});
+        try testing.expect(std.mem.indexOf(u8, a.body, want) != null);
+    }
+}
+
+test "https_without_insecure_refuses_a_certificate_that_no_authority_signed_or_that_names_another_host" {
+    const server = try fake.Server.start(testing.io, .{ .tls = true }, 0);
+    defer server.stop();
+    // The authorities are an empty list here, not the system's: the test
+    // must not depend on what this machine trusts.
+    {
+        // the certificate names localhost: the name is right, nobody vouches
+        var c = httpsClient("localhost", server.port);
+        c.ca = .empty;
+        defer c.deinit();
+        try testing.expectError(error.CertificateRejected, c.send(.{ .method = .GET, .path = "/v1/models", .limits = .{ .idle_ms = 10_000 } }));
+        try testing.expectEqual(@as(?anyerror, error.TlsCertificateNotVerified), c.detail);
+    }
+    {
+        // and it does not name 127.0.0.1
+        var c = httpsClient("127.0.0.1", server.port);
+        c.ca = .empty;
+        defer c.deinit();
+        try testing.expectError(error.CertificateRejected, c.send(.{ .method = .GET, .path = "/v1/models", .limits = .{ .idle_ms = 10_000 } }));
+        try testing.expectEqual(@as(?anyerror, error.CertificateHostMismatch), c.detail);
+    }
+    // the server is still there for one that takes any certificate
+    var c = httpsClient("localhost", server.port);
+    c.insecure = true;
+    defer c.deinit();
+    const a = try fetch(&c, testing.allocator, .{ .method = .GET, .path = "/v1/models", .limits = .{ .idle_ms = 10_000 } });
+    defer testing.allocator.free(a.body);
+    try testing.expectEqual(@as(u16, 200), a.status);
+}
+
+test "plain_http_sent_to_an_https_port_is_not_answered" {
+    const server = try fake.Server.start(testing.io, .{ .tls = true }, 0);
+    defer server.stop();
+    var c = testClient(server.port);
+    defer c.deinit();
+    try testing.expectError(error.ConnectionClosed, c.send(.{ .method = .GET, .path = "/v1/models", .limits = .{ .idle_ms = 10_000 } }));
+}
+
 test "a_refused_certificate_is_told_apart_from_other_handshake_failures" {
     try std.testing.expectEqual(Error.CertificateRejected, tlsFailure(error.TlsCertificateNotVerified));
     try std.testing.expectEqual(Error.CertificateRejected, tlsFailure(error.CertificateHostMismatch));

@@ -22,9 +22,18 @@ macOS, Linux (x86_64, arm64) and Windows (x86_64). Nothing beyond the Zig
 standard library; one binary of about 1 MB, static on Linux. It talks only to
 the addresses you give it.
 
-**State: 0.1.0, tested only against the stand-in server that ships with it
-(`llmcheck-fake`): by hand on macOS, and by the tests in CI on macOS, Linux
-and Windows. Not yet run against a real model server.** See [Limits](#limits).
+**State: 0.1.0, run only against the stand-in server that ships with it
+(`llmcheck-fake`), never against a real model server.** What has run where:
+
+| Where | What |
+|---|---|
+| macOS (arm64) | by hand; the unit tests and `scripts/smoke.sh` in CI |
+| Linux x86_64 | the unit tests and `scripts/smoke.sh` in CI |
+| Windows x86_64 | the unit tests and `scripts/smoke.sh` in CI |
+| Linux arm64 | cross-compiled only; not run |
+
+All of it against the stand-in server, https included (its `--tls` mode). See
+[Limits](#limits).
 
 ## Using it from an agent
 
@@ -127,7 +136,9 @@ without `/v1` at the end. Every command takes:
 `llmcheck check URL [--ref URL] [--only a,b] [--skip a,b]`
 
 A few dozen small requests. Status is `pass`, `fail`, `warn` or `skip`; only
-`fail` changes the exit code.
+`fail` changes the exit code. `--ref URL` names a reference server for the
+`usage_match` check; `--ref-model M` is the model to ask there (default: the
+first it lists) and `--ref-key K` its key (see [Keys](#keys)).
 
 | Check | Passes when |
 |---|---|
@@ -173,7 +184,8 @@ The reference is asked twice. If it differs from itself, three times that
 noise is allowed instead of `--max-kl` (default 0.01); `--min-top1` defaults
 to 0.95. `--tokens N` (default 16) and `--top K` (default 5) set how much is
 compared, and `--prompts FILE` takes your own prompts, one to a line:
-`raw: text` or `chat: text`.
+`raw: text` or `chat: text`. With `--ref URL`, `--ref-model M` names the
+reference's model (default: the first it lists) and `--ref-key K` its key.
 
 ### bench
 
@@ -185,6 +197,16 @@ second whatever the server does, and a request's time counts from the moment
 it was due, so a server that falls behind shows (`late=` in the output).
 When the server sends no token counts, they are estimated from the stream
 and the line says `token_counts=estimated`.
+
+| Option | |
+|---|---|
+| `--concurrency N` | requests at a time (default 16, at most 256) |
+| `--requests N` | end after N requests (default: twice the concurrency, 32 at least) |
+| `--duration S` | end after S seconds instead |
+| `--rate R` | requests per second |
+| `--max-tokens N` | tokens per answer (default 64) |
+| `--prompt-words N` | words in each prompt (default 64) |
+| `--warmup N` | requests sent first, one after another, and not counted (default 1; 0 for none) |
 
 ### probe
 
@@ -219,7 +241,7 @@ never sent to it.
 every time, and misbehaves on request:
 
 ```
-llmcheck-fake [--port N] [--fault NAME]... [--key K] [--delay MS] [--context N]
+llmcheck-fake [--port N] [--fault NAME]... [--key K] [--delay MS] [--context N] [--tls]
 ```
 
 Faults: `drops_grammar`, `tool_in_content`, `truncate_context`,
@@ -227,6 +249,13 @@ Faults: `drops_grammar`, `tool_in_content`, `truncate_context`,
 `hang`, `no_done`, `no_usage`, `no_logprobs`, `weights_differ`,
 `template_differs`. It listens on 127.0.0.1 only and prints
 `listening port=N`.
+
+With `--tls` it serves https: TLS 1.3 only, with a certificate it signs
+itself at start for the name `localhost`. llmcheck reaches it with
+`--insecure`, and refuses it without. The TLS side of the stand-in
+(`src/tls_server.zig`) is written for these tests, on the ciphers of Zig's
+standard library, which has a TLS client and no server; it is not a server to
+put on a network.
 
 ## Limits
 
@@ -237,8 +266,9 @@ Faults: `drops_grammar`, `tool_in_content`, `truncate_context`,
   (stock `llama-server`, for one, is reported not to return them for
   prompt tokens).
 - **On Linux and Windows only the tests have run it** (the unit tests and
-  `scripts/smoke.sh`, in CI, against the stand-in server); nobody has used it
-  there by hand yet.
+  `scripts/smoke.sh`, in CI on x86_64, against the stand-in server); nobody
+  has used it there by hand yet. The Linux arm64 binary has not been run at
+  all.
 - On Windows the system takes a while (a second or two) to report that
   nothing listens at an address. With a `--timeout` shorter than that, a
   server that is not there is reported as "no answer within …" instead of
@@ -248,9 +278,13 @@ Faults: `drops_grammar`, `tool_in_content`, `truncate_context`,
   answering the same question. A server that differs early gives few
   positions (see `positions=` and `diverged=`).
 - https uses the TLS in Zig 0.17.1's standard library. TLS 1.3 and TLS 1.2
-  work (tested through a local proxy, and with a real certificate against a
-  public site). A TLS 1.2 server that insists on the P-521 curve for the
-  key exchange is refused; X25519, P-256 and P-384 work.
+  work (tried by hand on macOS: through a local proxy, and with a real
+  certificate against a public site). The tests cover less: TLS 1.3 against
+  the stand-in server's own certificate, with `--insecure` and, without it,
+  the refusal after looking in the system's store. A certificate that the
+  system's store accepts, and TLS 1.2, are in no test, so on Linux and
+  Windows they have not been run. A TLS 1.2 server that insists on the P-521
+  curve for the key exchange is refused; X25519, P-256 and P-384 work.
 - A certificate from a private authority is accepted only if that authority
   is in the system's store; there is no option for a CA file. `--insecure`
   accepts any certificate. Certificates issued to an IP address may be

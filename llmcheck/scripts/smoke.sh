@@ -59,6 +59,9 @@ serve TEMPLATE --fault template_differs
 serve BLIND --fault no_logprobs
 serve HANGS --fault hang
 serve SLOW --delay 5
+# https, with a certificate it signed itself for the name "localhost"
+serve SECURE --tls
+SECURE_PORT=${SECURE##*:}
 # nothing listens here
 DEAD=http://127.0.0.1:1
 # What a closed port looks like here. Normally the connection is refused:
@@ -119,6 +122,11 @@ expect 4 "$DEAD: $DEAD_SAYS" -- check "$GOOD" --ref "$DEAD" $DEAD_OPTS
 expect 0 "id=usage_match status=pass" -- check "$GOOD" --ref "$KEYED" --ref-key sesame
 expect 4 "$KEYED: the reference answers HTTP 401" -- check "$GOOD" --key sesame --ref "$KEYED"
 expect 4 "$KEYED: the reference answers HTTP 401" -- fidelity "$GOOD" --key sesame --ref "$KEYED"
+# the reference's model can be named; the stand-in answers to any name
+expect 0 "id=usage_match status=pass" -- check "$GOOD" --ref "$TWIN" --ref-model fake-ref
+expect 0 '"reference_model":"fake-ref"' -- fidelity "$GOOD" --ref "$TWIN" --ref-model fake-ref --json
+expect 0 '"reference_model":"fake-1"' -- fidelity "$GOOD" --ref "$TWIN" --json
+expect 2 "--ref-model is an option of check and fidelity, not of bench" -- bench "$GOOD" --ref-model m
 
 # ---- fidelity ----
 expect 0 "verdict result=same" -- fidelity "$GOOD" --ref "$TWIN"
@@ -153,6 +161,13 @@ expect 0 '"requests":20' -- bench "$GOOD" --requests 20 --concurrency 4 --json
 expect 0 "late=" -- bench "$GOOD" --requests 20 --rate 200
 expect 0 "errors=0" -- bench "$SLOW" --duration 0.5 --concurrency 2 --max-tokens 8
 expect 0 "requests=6 errors=0" -- bench "$KEYED" --key sesame --requests 6 --concurrency 2
+# tokens per answer, words per prompt (the stand-in takes 512 tokens: 600
+# words and the 15 around them are refused), requests sent first
+expect 0 "requests=4 errors=0 concurrency=2" -- bench "$GOOD" --requests 4 --concurrency 2 --max-tokens 8 --warmup 0
+expect 0 "output_tokens=32 " -- bench "$GOOD" --requests 4 --concurrency 2 --max-tokens 8 --warmup 2
+expect 0 "requests=2 errors=0" -- bench "$GOOD" --requests 2 --concurrency 1 --prompt-words 400 --warmup 0
+expect 4 "your request has 615 input tokens" -- bench "$GOOD" --requests 2 --concurrency 1 --prompt-words 600 --warmup 0
+expect 2 "--max-tokens needs a whole number above 0" -- bench "$GOOD" --max-tokens 0
 expect 4 "HTTP 401" -- bench "$KEYED" --requests 6 --concurrency 2
 expect 4 "$DEAD: $DEAD_SAYS" -- bench "$DEAD" --requests 4 $DEAD_OPTS
 
@@ -168,5 +183,19 @@ expect 2 "is not a file made with" -- probe "$GOOD" --baseline other.json
 n=$("$LC" probe "$GOOD" --every 0.1 --count 3 | grep -c '^probe status=ok')
 [ "$n" = 3 ] || fail "probe --every 0.1 --count 3 gave $n lines, want 3"
 echo "ok - llmcheck probe --every 0.1 --count 3"
+
+# ---- https ----
+# --insecure takes the stand-in's own certificate
+expect 0 "probe status=ok" -- probe "https://127.0.0.1:$SECURE_PORT" --insecure
+expect 0 "summary pass=13 fail=0 warn=1 skip=0 model=fake-1" -- check "https://127.0.0.1:$SECURE_PORT" --insecure
+expect 0 "verdict result=same" -- fidelity "https://127.0.0.1:$SECURE_PORT" --insecure --ref "$GOOD"
+expect 0 "requests=8 errors=0" -- bench "https://127.0.0.1:$SECURE_PORT" --insecure --requests 8 --concurrency 4
+# without it the certificate is looked up among the authorities this system
+# trusts, where it is not: refused, whether the name fits (localhost) or not
+expect 4 "https://localhost:$SECURE_PORT: the server's https certificate is not trusted on this machine" -- check "https://localhost:$SECURE_PORT"
+expect 4 "the server's https certificate is not trusted on this machine" -- probe "https://127.0.0.1:$SECURE_PORT"
+expect 4 "the server's https certificate is not trusted on this machine" -- bench "https://127.0.0.1:$SECURE_PORT" --requests 2
+# a reference over https is under the same rule
+expect 4 "https://127.0.0.1:$SECURE_PORT: the server's https certificate is not trusted" -- fidelity "$GOOD" --ref "https://127.0.0.1:$SECURE_PORT"
 
 echo "all smoke tests passed"
