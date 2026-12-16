@@ -90,6 +90,15 @@ desktop and one app for some minutes.
   itself.
 - **While a password field has the keyboard nothing is done**: macOS
   passes keys to no listener then, so Esc would not be heard.
+- **Where the time of an action went.** The log line of each action a
+  session let through has five times, in milliseconds since 1970, and
+  `harness receipt N` shows them as `times.live`: `looked` (the last
+  look at a desktop in that turn came back; `null` when there was
+  none), `sent` (the request went to the model), `answered` (its answer
+  was complete), `called` (harness handed the action to deskmcp) and
+  `returned` (deskmcp answered, with the frame after). `answered` minus
+  `sent` is the model's part, `returned` minus `called` the desktop's.
+  `harness log tail` shows the actions' numbers.
 
 This sends pictures of the app's window and the names of what is in it to
 your model's provider while the session runs. `/live`'s answer says so

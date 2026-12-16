@@ -281,7 +281,7 @@ owner's yes, the frame check, the action, 300 ms, the picture after.
    marked and unmarked input both (the run of `f5a7f9c`).
 3. harness: `/live`, what its gate lets through while a session holds,
    the ends of a session, the desk's strip, the notice, the times in
-   the receipt. **Done on 2026-12-16 but for one thing**, against a
+   the receipt. **Done on 2026-12-16**, against a
    stand-in for deskmcp (four tests: the gate's rule, the owner's turn
    against a helper's and an unwatched run's, a whole session from
    `/live` to Esc twice, and what a session does not cover). Calls made
@@ -334,7 +334,15 @@ owner's yes, the frame check, the action, 300 ms, the picture after.
      minimized is open. Tested: a unit test in harness for each way,
      and the Mac app's smoke script closes the window and reads that
      the page was told (first run: on CI).
-   Left of this step: the times of a live action in the receipt.
+   - **The times are harness's own, five of them** (2026-12-16): the
+     last look of the turn came back, the request was sent, the answer
+     was complete, the action was handed to deskmcp, deskmcp answered.
+     They are on the action's log line and in its receipt
+     (`times.live`), in milliseconds. Not split further: when deskmcp
+     posted the input and when it took the frame after lie between the
+     last two, and deskmcp's own log has no finer time. A call that
+     acts by name (`"frame":"now"`) went by no look; `looked` is then
+     an earlier look of the same turn, or null.
 4. harness: the commands with no model. **Done on 2026-12-16**
    (`harness/src/live.zig` says which sentences; tested with the
    stand-in). Each takes a look at the app's front window for its frame,

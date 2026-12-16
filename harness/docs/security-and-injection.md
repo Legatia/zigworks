@@ -265,7 +265,7 @@ The file is one JSON object (format 1):
 | `tool`, `arg` | the call, as the log has it |
 | `decision`, `why`, `basis` | `allow`, `deny` or `ask`; the gate's reason (the rule's line number, the grant, your answer with its inbox item, or the default); `basis` is `rule`, `grant`, `owner`, `default` or `other` |
 | `result` | the result line's number and kind, `is_error`, `output` (cut at 2 KB, as in the log), `bytes`; `null` for a call that was refused |
-| `times` | asked, decided, done |
+| `times` | asked, decided, done; for an action in a [live session](desktop.md#live-sessions-experimental-macos) also `live`, where its time went ([Desktop use](desktop.md#live-sessions-experimental-macos)) |
 | `lines` | each log line whole (`line`), with its `role` (`start`, `decision`, `also` for a redirect's gate line, `result`), its number and its SHA-256 (`hash`), which the next log line carries as `prev` |
 | `head` | the log's last line when the receipt was signed: number and hash |
 | `algorithm`, `public_key`, `signature` | `ed25519`, and both in hex |

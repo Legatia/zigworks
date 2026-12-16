@@ -28384,6 +28384,13 @@ test "a_live_session_lets_a_desktops_actions_through_unasked_until_esc_twice" {
     try f.core.handleText("say more");
     try f.rec.waitFor("it is paused");
     try expectHas(try f.e.request(6), "paused: the owner is using the keyboard or the mouse");
+    // each action's line in the log has its times, and the look's once there was one
+    {
+        const log_text = try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.log, a, .unlimited);
+        try t.expectEqual(3, std.mem.count(u8, log_text, "\"called_ms\":"));
+        try t.expectEqual(2, std.mem.count(u8, log_text, "\"looked_ms\":null"));
+        try t.expectEqual(1, std.mem.count(u8, log_text, "\"looked_ms\":1"));
+    }
     try expectHas(try f.core.commandIn(a, "main", "/live"), ", paused: you are using the keyboard or the mouse");
     try f.e.script(7, model.toolReply("tu_5", "desk__desk_type", "{\"desk\":\"mine\",\"frame\":\"abc123\",\"intent\":\"say more\",\"text\":\"more\"}"));
     try f.e.script(8, model.textReply("typed more"));
