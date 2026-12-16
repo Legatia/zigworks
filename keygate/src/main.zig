@@ -259,6 +259,10 @@ fn remove(app: *App, args: []const []const u8) !Exit {
         complain("usage: keygate rm NAME", .{});
         return .usage;
     }
+    if (!rules.validName(args[0])) {
+        complain("secret names use a-z, 0-9, - and _", .{});
+        return .usage;
+    }
     const s = try app.store();
     const gone = s.remove(app.io, args[0]) catch {
         complain("could not remove it from {s}", .{s.describe()});
@@ -288,7 +292,10 @@ fn list(app: *App, args: []const []const u8) !Exit {
             std.crypto.secureZero(u8, x);
             app.gpa.free(x);
         }
-        try out.print("{s}  {s}://{s}{s}  {d} allow line{s}", .{ r.name, if (r.upstream.https) "https" else "http", r.upstream.host, r.upstream.base, r.allows.len, if (r.allows.len == 1) "" else "s" });
+        const v6 = std.mem.indexOfScalar(u8, r.upstream.host, ':') != null;
+        try out.print("{s}  {s}://{s}{s}{s}", .{ r.name, if (r.upstream.https) "https" else "http", if (v6) "[" else "", r.upstream.host, if (v6) "]" else "" });
+        if (r.upstream.port != @as(u16, if (r.upstream.https) 443 else 80)) try out.print(":{d}", .{r.upstream.port});
+        try out.print("{s}  {d} allow line{s}", .{ r.upstream.base, r.allows.len, if (r.allows.len == 1) "" else "s" });
         if (r.expires) |e| {
             var tb: [20]u8 = undefined;
             try out.print("  {s} {s}", .{ if (now >= e) "expired" else "expires", gate.isoTime(&tb, e) });

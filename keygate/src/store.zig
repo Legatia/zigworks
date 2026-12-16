@@ -3,6 +3,7 @@
 //! a directory only the user can read.
 const std = @import("std");
 const builtin = @import("builtin");
+const rules = @import("rules.zig");
 const Io = std.Io;
 
 pub const Error = error{ StoreFailed, OutOfMemory };
@@ -21,7 +22,10 @@ pub const Store = union(enum) {
         };
     }
 
+    /// A name the rules file wouldn't take is refused here too: in the
+    /// directory store it is a file name.
     pub fn put(s: Store, io: Io, name: []const u8, value: []const u8) Error!void {
+        if (!rules.validName(name)) return error.StoreFailed;
         switch (s) {
             .dir => |d| dirPut(io, d, name, value) catch return error.StoreFailed,
             .keychain => if (is_mac) try mac.put(name, value) else unreachable,
@@ -31,6 +35,7 @@ pub const Store = union(enum) {
 
     /// The value, or null if none is stored. Caller frees.
     pub fn get(s: Store, io: Io, gpa: std.mem.Allocator, name: []const u8) Error!?[]u8 {
+        if (!rules.validName(name)) return error.StoreFailed;
         return switch (s) {
             .dir => |d| dirGet(io, gpa, d, name),
             .keychain => if (is_mac) mac.get(gpa, name) else unreachable,
@@ -40,6 +45,7 @@ pub const Store = union(enum) {
 
     /// False if there was nothing to remove.
     pub fn remove(s: Store, io: Io, name: []const u8) Error!bool {
+        if (!rules.validName(name)) return error.StoreFailed;
         return switch (s) {
             .dir => |d| {
                 var dir = Io.Dir.cwd().openDir(io, d, .{}) catch |e| switch (e) {
@@ -183,9 +189,14 @@ const win = struct {
     extern "advapi32" fn CredFree(buf: *anyopaque) callconv(.winapi) void;
     extern "kernel32" fn GetLastError() callconv(.winapi) u32;
 
-    fn target(buf: *[128]u16, name: []const u8) [*:0]const u16 {
+    const prefix = service ++ ":";
+
+    /// "keygate:NAME" for the system calls; a name too long for `buf` is
+    /// refused.
+    fn target(buf: *[128]u16, name: []const u8) Error![*:0]const u16 {
+        if (name.len > buf.len - prefix.len - 1) return error.StoreFailed;
         var i: usize = 0;
-        for (service ++ ":") |c| {
+        for (prefix) |c| {
             buf[i] = c;
             i += 1;
         }
@@ -201,7 +212,7 @@ const win = struct {
         var tb: [128]u16 = undefined;
         const cred: CREDENTIALW = .{
             .Type = CRED_TYPE_GENERIC,
-            .TargetName = target(&tb, name),
+            .TargetName = try target(&tb, name),
             .CredentialBlobSize = @intCast(value.len),
             .CredentialBlob = value.ptr,
             .Persist = CRED_PERSIST_LOCAL_MACHINE,
@@ -212,7 +223,7 @@ const win = struct {
     fn get(gpa: std.mem.Allocator, name: []const u8) Error!?[]u8 {
         var tb: [128]u16 = undefined;
         var cred: ?*CREDENTIALW = null;
-        if (CredReadW(target(&tb, name), CRED_TYPE_GENERIC, 0, &cred) == .FALSE) {
+        if (CredReadW(try target(&tb, name), CRED_TYPE_GENERIC, 0, &cred) == .FALSE) {
             if (GetLastError() == ERROR_NOT_FOUND) return null;
             return error.StoreFailed;
         }
@@ -225,7 +236,7 @@ const win = struct {
 
     fn remove(name: []const u8) Error!bool {
         var tb: [128]u16 = undefined;
-        if (CredDeleteW(target(&tb, name), CRED_TYPE_GENERIC, 0) == .FALSE) {
+        if (CredDeleteW(try target(&tb, name), CRED_TYPE_GENERIC, 0) == .FALSE) {
             if (GetLastError() == ERROR_NOT_FOUND) return false;
             return error.StoreFailed;
         }
@@ -264,4 +275,78 @@ test "the directory store keeps, replaces and removes values" {
     try t.expect(try s.remove(io, "gh"));
     try t.expect(!try s.remove(io, "gh"));
     try t.expectEqual(null, try s.get(io, t.allocator, "gh"));
+}
+
+test "a name that is not a secret's name never reaches the store" {
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try tmp.dir.realPathFileAlloc(io, ".", t.allocator);
+    defer t.allocator.free(path);
+    const sub = try std.fs.path.join(t.allocator, &.{ path, "secrets" });
+    defer t.allocator.free(sub);
+    const s: Store = .{ .dir = sub };
+    try s.put(io, "gh", "a-value-to-keep-123");
+    // a file beside the store, which "../outside" would name
+    try tmp.dir.writeFile(io, .{ .sub_path = "outside", .data = "not a secret" });
+
+    const as: [200]u8 = @splat('a');
+    const bad_names = [_][]const u8{ "../outside", "..", ".", "", "a/b", "a\\b", "GH", "g h", as[0..65], &as };
+    for (bad_names) |name| {
+        try t.expectError(error.StoreFailed, s.remove(io, name));
+        try t.expectError(error.StoreFailed, s.get(io, t.allocator, name));
+        try t.expectError(error.StoreFailed, s.put(io, name, "some-value-123456"));
+    }
+    const still = try tmp.dir.readFileAlloc(io, "outside", t.allocator, .limited(64));
+    defer t.allocator.free(still);
+    try t.expectEqualStrings("not a secret", still);
+
+    // a good name that isn't stored, the longest name, and the one that is
+    try t.expect(!try s.remove(io, "nosuch"));
+    try s.put(io, as[0..64], "longest-name-value");
+    try t.expect(try s.remove(io, as[0..64]));
+    try t.expect(try s.remove(io, "gh"));
+}
+
+test "the Windows target name: bounded" {
+    if (!is_windows) return error.SkipZigTest;
+    var buf: [128]u16 = undefined;
+    const as: [500]u8 = @splat('a');
+    const ok = try win.target(&buf, as[0..64]);
+    try t.expectEqual(@as(usize, win.prefix.len + 64), std.mem.len(ok));
+    _ = try win.target(&buf, as[0 .. 128 - win.prefix.len - 1]);
+    try t.expectError(error.StoreFailed, win.target(&buf, as[0 .. 128 - win.prefix.len]));
+    try t.expectError(error.StoreFailed, win.target(&buf, &as));
+}
+
+fn envIs(name: []const u8, want: []const u8) bool {
+    const got = t.environ.getAlloc(t.allocator, name) catch return false;
+    defer t.allocator.free(got);
+    return std.mem.eql(u8, got, want);
+}
+
+// The system's store is the user's own, so this runs only when asked for:
+//   zig build unit -Dsystem-store-tests
+// which sets KEYGATE_SYSTEM_STORE_TESTS=1 for the tests. It writes one
+// entry, "keygate" / "keygate-selftest-entry", and removes it.
+test "the system store keeps, replaces and removes a value (only when asked for)" {
+    if (!is_mac and !is_windows) return error.SkipZigTest;
+    if (!envIs("KEYGATE_SYSTEM_STORE_TESTS", "1")) return error.SkipZigTest;
+    const io = t.io;
+    const s = default(null, null);
+    try t.expect(s != .dir);
+    const name = "keygate-selftest-entry";
+    _ = s.remove(io, name) catch {};
+    defer _ = s.remove(io, name) catch {};
+
+    try t.expectEqual(null, try s.get(io, t.allocator, name));
+    try t.expect(!try s.remove(io, name));
+    try s.put(io, name, "first-selftest-value");
+    try s.put(io, name, "second-selftest-value-longer");
+    const got = (try s.get(io, t.allocator, name)).?;
+    defer t.allocator.free(got);
+    try t.expectEqualStrings("second-selftest-value-longer", got);
+    try t.expect(try s.remove(io, name));
+    try t.expect(!try s.remove(io, name));
+    try t.expectEqual(null, try s.get(io, t.allocator, name));
 }

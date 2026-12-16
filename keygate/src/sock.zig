@@ -236,8 +236,11 @@ pub const Listener = struct {
         var addr: Addr = .from(&ip);
         const h = try sys.socket(addr.family(), false);
         errdefer sys.close(h);
-        try sys.setOption(h, sys.SOL_SOCKET, sys.SO_REUSEADDR, 1);
-        if (sys.SO_REUSEPORT) |reuse_port| try sys.setOption(h, sys.SOL_SOCKET, reuse_port, 1);
+        // A port that is already listened on must be refused. SO_REUSEADDR
+        // lets a restart have its port back at once; it is left out on
+        // Windows, where it would let two listeners share the port, as
+        // SO_REUSEPORT would elsewhere.
+        if (sys.SO_REUSEADDR) |reuse| try sys.setOption(h, sys.SOL_SOCKET, reuse, 1);
         try sys.bind(h, &addr);
         try sys.listen(h, 128);
         try sys.localAddress(h, &addr);
@@ -303,8 +306,7 @@ const unix = struct {
     const IPPROTO_TCP: i32 = posix.IPPROTO.TCP;
     const TCP_NODELAY: u32 = posix.TCP.NODELAY;
     const SOL_SOCKET: i32 = posix.SOL.SOCKET;
-    const SO_REUSEADDR: u32 = posix.SO.REUSEADDR;
-    const SO_REUSEPORT: ?u32 = posix.SO.REUSEPORT;
+    const SO_REUSEADDR: ?u32 = posix.SO.REUSEADDR;
     /// macOS: a write to a connection the other side closed is an error, not
     /// a signal. (Linux says so per send.)
     const SO_NOSIGPIPE: u32 = 0x1022;
@@ -491,8 +493,7 @@ const winsock = struct {
     const IPPROTO_TCP: i32 = 6;
     const TCP_NODELAY: u32 = 1;
     const SOL_SOCKET: i32 = 0xffff;
-    const SO_REUSEADDR: u32 = 4;
-    const SO_REUSEPORT: ?u32 = null;
+    const SO_REUSEADDR: ?u32 = null;
     const SO_ERROR = 0x1007;
     const SD_BOTH = 2;
     const FIONBIO: i32 = @bitCast(@as(u32, 0x8004667E));
@@ -650,4 +651,19 @@ test "an_accepted_connection_sends_small_writes_at_once" {
     defer closeHandle(here);
     try std.testing.expect(try sys.getOption(here, sys.IPPROTO_TCP, sys.TCP_NODELAY) != 0);
     try std.testing.expect(try sys.getOption(there, sys.IPPROTO_TCP, sys.TCP_NODELAY) != 0);
+}
+
+test "a port that is listened on can't be taken a second time" {
+    const l = try Listener.open(0);
+    defer l.close();
+    if (Listener.open(l.port)) |second| {
+        second.close();
+        return error.TestUnexpectedResult;
+    } else |_| {}
+    // once it is closed the port is free again at once
+    const other = try Listener.open(0);
+    const port = other.port;
+    other.close();
+    const again = try Listener.open(port);
+    again.close();
 }

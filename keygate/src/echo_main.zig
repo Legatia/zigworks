@@ -1,6 +1,8 @@
 //! A stand-in service for the smoke tests: answers every request with what
-//! it received, including the credential, so the tests can see that the
-//! gateway sent the real value and that the caller got it masked.
+//! it received, the credential and the body included, so the tests can see
+//! that the gateway sent the real value and that the caller got it masked.
+//! A path with /compressed in it is answered as gzip, which the gateway
+//! must refuse.
 const std = @import("std");
 const sock = @import("sock.zig");
 const Io = std.Io;
@@ -28,6 +30,16 @@ pub fn main(init: std.process.Init) !void {
         w.print("{s} {s}\n", .{ @tagName(req.head.method), req.head.target }) catch {};
         var it = req.iterateHeaders();
         while (it.next()) |h| w.print("{s}: {s}\n", .{ h.name, h.value }) catch {};
-        req.respond(w.buffered(), .{ .keep_alive = false }) catch {};
+        const compressed = std.mem.indexOf(u8, req.head.target, "/compressed") != null;
+        if (req.head.content_length != null or req.head.transfer_encoding == .chunked) {
+            // the head is already copied: reading the body reuses its buffer
+            var bbuf: [1024]u8 = undefined;
+            var body: [4096]u8 = undefined;
+            if (req.readerExpectContinue(&bbuf)) |r| {
+                const n = r.readSliceShort(&body) catch 0;
+                w.print("\n{s}", .{body[0..n]}) catch {};
+            } else |_| {}
+        }
+        req.respond(w.buffered(), .{ .keep_alive = false, .extra_headers = if (compressed) &.{.{ .name = "content-encoding", .value = "gzip" }} else &.{} }) catch {};
     }
 }
