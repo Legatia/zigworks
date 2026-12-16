@@ -134,6 +134,9 @@ months of real use in it.
   (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`), else Anthropic. No omnigate
   and no Telegram bot are needed for a first answer. Init and the desk app's "Set up" say where
   a key is made.
+- Under WSL harness starts in about half the time: PATH is looked
+  through once for the browser, yt-dlp, ffmpeg and gallery-dl, not
+  once for each.
 - **Venice** as a provider (`venice`, and a choice in `harness init` and
   the desk app's Set up) with its own models, which Venice says keep no
   prompt; harness turns off the system prompt Venice would add.

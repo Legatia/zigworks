@@ -1053,7 +1053,7 @@ const standard_paths: []const []const u8 = switch (builtin.os.tag) {
     else => &.{},
 };
 
-const path_names = [_][]const u8{ "google-chrome", "google-chrome-stable", "chromium", "chromium-browser" };
+pub const path_names = [_][]const u8{ "google-chrome", "google-chrome-stable", "chromium", "chromium-browser" };
 
 fn isFile(io: Io, p: []const u8) bool {
     const st = Io.Dir.cwd().statFile(io, p, .{}) catch return false;
