@@ -40,6 +40,7 @@ const sys = struct {
     extern fn hdesk_attention() void;
     /// macOS only so far (the Windows and Linux layers: the handoff note).
     extern fn hdesk_theme(theme: c_int) void;
+    extern fn hdesk_talk_key(on: c_int) c_int;
     extern fn hdesk_open_external(url: [*:0]const u8) void;
     extern fn hdesk_menu_state(start: c_int, stop: c_int, autostart_enabled: c_int, autostart_on: c_int, provider: c_int) void;
     extern fn hdesk_ask_key(title: [*:0]const u8, note: [*:0]const u8) void;
@@ -168,12 +169,15 @@ fn dispatch(ev: Event) void {
 fn perform(fx: Effect, a: std.mem.Allocator) void {
     switch (fx) {
         .show => |s| {
+            // a page of the app's own: no page holds the talk key
+            talkKey(false);
             log("show {t}", .{s.screen});
             const html = pages.html(a, s.screen, s.note, app.home, s.view) catch return;
             app.doc.showing();
             sys.hdesk_show_html(z(a, html));
         },
         .load => |url| {
+            talkKey(false);
             log("load {s}", .{url});
             app.doc.loading();
             sys.hdesk_load(z(a, url));
@@ -204,6 +208,7 @@ fn perform(fx: Effect, a: std.mem.Allocator) void {
             sys.hdesk_attention();
         },
         .theme => |th| setTheme(th),
+        .talk => |on| talkKey(on),
         .menu => |m| {
             log("menu start={d} stop={d} autostart={s} provider={d}", .{
                 @intFromBool(m.start),                                                                       @intFromBool(m.stop),
@@ -648,6 +653,22 @@ export fn hdesk_on_ready() void {
 
 fn onTick(_: ?*anyopaque) callconv(.c) void {
     dispatch(.tick);
+}
+
+/// The talk key for the desk's page (control+option+space, on macOS): held
+/// by the app only while the page asks for it, which it does while a live
+/// session runs. Elsewhere there is none.
+fn talkKey(on: bool) void {
+    if (comptime @import("builtin").os.tag == .macos) {
+        const got = sys.hdesk_talk_key(@intFromBool(on));
+        if (on) log("talk key {s}", .{if (got == 1) "taken" else "not taken: it is held already, or another app has control+option+space"}) else if (got == 1) log("talk key given back", .{});
+    }
+}
+
+/// The talk key went down or was let go: the page records while it is held.
+export fn hdesk_on_talk(down: c_int) void {
+    log("talk {s}", .{if (down != 0) "down" else "up"});
+    sys.hdesk_eval_js(if (down != 0) "window.deskTalk&&window.deskTalk(true)" else "window.deskTalk&&window.deskTalk(false)");
 }
 
 export fn hdesk_on_message(json: [*:0]const u8, main_frame: c_int, proto: [*:0]const u8, host: [*:0]const u8, port: c_int) void {

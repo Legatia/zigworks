@@ -28,6 +28,12 @@ void hdesk_attention(void);
 // The window's appearance: 0 the system's, 1 bright, 2 dark. May be called
 // before hdesk_run (the window starts with it) and at any time after.
 void hdesk_theme(int theme);
+// The talk key (control+option+space) for the whole system: taken (1) or
+// given back (0). Returns 1 when that changed something; 0 when the key
+// was not free, or there was none to give back. While it is taken,
+// hdesk_on_talk is told when it goes down and when it is let go.
+int hdesk_talk_key(int on);
+void hdesk_on_talk(int down);
 
 // The system browser (or mail app) for a link that isn't the desk's.
 void hdesk_open_external(const char *url);

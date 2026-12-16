@@ -1,6 +1,7 @@
 // harness-desk's macOS layer. See desk.h.
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
+#import <Carbon/Carbon.h>
 #include <dispatch/dispatch.h>
 #include <string.h>
 #include "desk.h"
@@ -444,6 +445,42 @@ void hdesk_badge_label(char *buf, int len) {
 }
 
 void hdesk_attention(void) { [NSApp requestUserAttention:NSInformationalRequest]; }
+
+// ---- the talk key ----
+
+static EventHotKeyRef talkKey;
+static EventHandlerRef talkHandler;
+enum { talkSignature = 0x6864746B }; // "hdtk"
+
+static OSStatus talkEvent(EventHandlerCallRef next, EventRef e, void *ctx) {
+    (void)next;
+    (void)ctx;
+    EventHotKeyID hk;
+    if (GetEventParameter(e, kEventParamDirectObject, typeEventHotKeyID, NULL, sizeof hk, NULL, &hk) != noErr) return eventNotHandledErr;
+    if (hk.signature != talkSignature) return eventNotHandledErr;
+    hdesk_on_talk(GetEventKind(e) == kEventHotKeyPressed ? 1 : 0);
+    return noErr;
+}
+
+int hdesk_talk_key(int on) {
+    if (!on) {
+        if (!talkKey) return 0;
+        UnregisterEventHotKey(talkKey);
+        talkKey = NULL;
+        return 1;
+    }
+    if (talkKey) return 0;
+    if (!talkHandler) {
+        EventTypeSpec kinds[] = { { kEventClassKeyboard, kEventHotKeyPressed }, { kEventClassKeyboard, kEventHotKeyReleased } };
+        if (InstallEventHandler(GetApplicationEventTarget(), talkEvent, 2, kinds, NULL, &talkHandler) != noErr) return 0;
+    }
+    EventHotKeyID hk = { .signature = talkSignature, .id = 1 };
+    if (RegisterEventHotKey(kVK_Space, controlKey | optionKey, hk, GetApplicationEventTarget(), 0, &talkKey) != noErr) {
+        talkKey = NULL;
+        return 0;
+    }
+    return 1;
+}
 
 void hdesk_theme(int theme) {
     deskTheme = theme;

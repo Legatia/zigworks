@@ -22,6 +22,9 @@ pub const Message = struct {
     cancel: bool = false,
     /// The desk's theme, for the window around the page.
     theme: ?Theme = null,
+    /// The page wants the talk key held for it (a live session runs), or
+    /// no longer.
+    talk: ?bool = null,
 };
 
 /// The owner's theme; the numbers are the native layer's (`hdesk_theme`).
@@ -56,6 +59,11 @@ test "the_theme_is_read_from_the_page_and_from_config_ini" {
     try std.testing.expectEqual(Theme.system, parse(a, "{\"theme\":\"system\"}").?.theme.?);
     try std.testing.expect(parse(a, "{\"theme\":\"pink\"}") == null);
     try std.testing.expect(parse(a, "{\"badge\":1}").?.theme == null);
+    // the talk key: on or off, nothing else
+    try std.testing.expectEqual(true, parse(a, "{\"talk\":true}").?.talk.?);
+    try std.testing.expectEqual(false, parse(a, "{\"talk\":false}").?.talk.?);
+    try std.testing.expect(parse(a, "{\"talk\":\"yes\"}") == null);
+    try std.testing.expect(parse(a, "{\"badge\":1}").?.talk == null);
     try std.testing.expectEqual(Theme.dark, themeOfConfig("[model]\ntheme = bright\n[desk]\navatar = butler\ntheme = dark ; mine\n"));
     try std.testing.expectEqual(Theme.system, themeOfConfig("[desk]\n; theme = dark\n[x]\ntheme = dark\n"));
     try std.testing.expectEqual(Theme.system, themeOfConfig("[desk]\ntheme = pink\n"));
@@ -96,6 +104,10 @@ pub fn parse(a: std.mem.Allocator, json: []const u8) ?Message {
     };
     if (obj.get("theme")) |v| if (v == .string) if (std.meta.stringToEnum(Theme, v.string)) |th| {
         m.theme = th;
+        any = true;
+    };
+    if (obj.get("talk")) |v| if (v == .bool) {
+        m.talk = v.bool;
         any = true;
     };
     if (obj.get("setup")) |v| if (formOf(a, v)) |f| {

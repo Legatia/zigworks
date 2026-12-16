@@ -20,6 +20,12 @@ to the line about the app, and confirm; after that it opens normally. (On macOS
 14 and earlier, Control-click the app › Open does the same.) The first
 time you talk to the desk, macOS asks to let the app use the microphone.
 
+**The talk key (macOS).** While a [live session](desktop.md#live-sessions-experimental-macos)
+runs and `[voice]` is set, the app takes control+option+space for the
+whole system: hold it in any app and talk, let go to send. Outside a
+session the app does not hold the key. If another program has that key
+already, holding it does nothing here. Not yet tried on a Mac.
+
 **Opening it.** `harness open` starts it, or brings its window to the
 front, on your data folder. Opened from the Dock or Launchpad it uses the
 default one (`~/.local/share/harness`, or `$XDG_DATA_HOME/harness`). One

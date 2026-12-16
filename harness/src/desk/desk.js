@@ -194,11 +194,16 @@ function renderCard() {
 // the last action in the server's words, and Stop. It goes when its time
 // is over here too, whatever the server last said.
 let liveTimer = 0;
+// the talk key: asked of the app, and held down now (see deskTalk)
+let talkAsked = false;
+let talkHeld = false;
+const inMacApp = () => !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.harness);
 function renderLive() {
   const l = S.live;
   const strip = $("liveStrip");
   clearTimeout(liveTimer);
   const left = l ? l.until * 1000 - Date.now() : 0;
+  talkKey();
   if (!l || left <= 0) {
     strip.hidden = true;
     return;
@@ -206,7 +211,8 @@ function renderLive() {
   const until = new Date(l.until * 1000);
   const hhmm = String(until.getHours()).padStart(2, "0") + ":" + String(until.getMinutes()).padStart(2, "0");
   $("liveWhat").textContent = "Live session: " + l.app + " on " + l.desk + ", until " + hhmm + (l.dry ? ", dry" : "") + (l.paused ? ", paused" : "");
-  $("liveLast").textContent = l.paused ? "Typing and clicks wait while you use the keyboard or mouse. Your next message lets them go on." : l.last ? "Last: " + l.last : "";
+  const talk = inMacApp() && S.settings.voice ? "Hold control+option+space to talk." : "";
+  $("liveLast").textContent = l.paused ? "Typing and clicks wait while you use the keyboard or mouse. Your next message lets them go on." : l.last ? "Last: " + l.last : talk;
   strip.hidden = false;
   liveTimer = setTimeout(renderLive, Math.min(left + 500, 60000));
 }
@@ -586,11 +592,11 @@ $("muteBtn").addEventListener("click", () => {
 });
 
 let recorder = null;
-$("micBtn").addEventListener("click", async () => {
-  if (recorder) {
-    recorder.stop();
-    return;
-  }
+// Records a message for the conversation `conv` until stopRecording (or two
+// minutes); what was recorded is sent to be transcribed. `brief`: the talk
+// key's recording, where one let go at once was a slip and is not sent.
+async function startRecording(conv, brief) {
+  if (recorder) return;
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -598,8 +604,13 @@ $("micBtn").addEventListener("click", async () => {
     note("composeNote", "The microphone isn't available.", true);
     return;
   }
+  // let go, or started elsewhere, while the microphone was being opened
+  if (recorder || (brief && !talkHeld)) {
+    stream.getTracks().forEach((t) => t.stop());
+    return;
+  }
   const chunks = [];
-  const conv = S.conv;
+  const started = Date.now();
   let limit = 0;
   const idle = () => {
     clearTimeout(limit);
@@ -623,6 +634,7 @@ $("micBtn").addEventListener("click", async () => {
   rec.addEventListener("stop", async () => {
     const type = rec.mimeType || "audio/webm";
     idle();
+    if (brief && Date.now() - started < 400) return note("composeNote", "");
     const blob = new Blob(chunks, { type });
     if (blob.size > 10 * 1024 * 1024) return note("composeNote", "That recording is over 10 MB.", true);
     note("composeNote", "Transcribing…");
@@ -643,10 +655,43 @@ $("micBtn").addEventListener("click", async () => {
   $("micBtn").setAttribute("aria-pressed", "true");
   $("micBtn").setAttribute("aria-label", "Stop recording");
   $("micBtn").title = "Stop recording";
+  if (brief) note("composeNote", "Recording while the key is held.");
   // two minutes at most, as for Telegram's voice notes; dropped when the
   // recording ends sooner, so it never stops the next one
   limit = setTimeout(() => rec.state === "recording" && rec.stop(), 120000);
+}
+
+function stopRecording() {
+  if (recorder) recorder.stop();
+}
+
+$("micBtn").addEventListener("click", () => {
+  if (recorder) return stopRecording();
+  startRecording(S.conv, false);
 });
+
+// ---- the talk key (the Mac desk app): control+option+space, from any app.
+// Held, it records for the live session's conversation; let go, the
+// recording is sent. The app has the key only while this page asks for it,
+// and the page asks only while a live session runs and recordings can be
+// transcribed.
+function talkKey() {
+  const want = !!(S.live && S.live.until * 1000 > Date.now() && S.settings.voice);
+  if (want === talkAsked) return;
+  talkAsked = want;
+  if (!want) talkHeld = false;
+  bridge({ talk: want });
+}
+window.deskTalk = (down) => {
+  if (!down) {
+    if (talkHeld) stopRecording();
+    talkHeld = false;
+    return;
+  }
+  if (!talkAsked || !S.live || talkHeld) return;
+  talkHeld = true;
+  startRecording(S.live.conv, true);
+};
 
 // ---- the avatar ----
 

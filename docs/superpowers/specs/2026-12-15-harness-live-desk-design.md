@@ -325,6 +325,18 @@ owner's yes, the frame check, the action, 300 ms, the picture after.
    log. Said as well as typed: a voice note's transcript and a recording
    made in the desk's window are matched the same way.
 5. The Mac desk app: the talk key; `[voice] provider = here`.
+   **The key is built (2026-12-16)**: the desk's page asks the app for
+   it while a session runs and recordings can be transcribed, the app
+   registers control+option+space for the whole system (Carbon's
+   RegisterEventHotKey, which needs no permission) and tells the page
+   when it goes down and when it is let go. Tested: the message and its
+   effect (unit tests), and that the app builds. Never run: the key
+   itself, and a recording started while another app is in front. Not
+   built: `[desk] talk_key` (the key is fixed), and `[voice] provider =
+   here`. headsound's `transcribe FILE` is there for it, but what the
+   page records (MP4 audio in the Mac app, Ogg from Telegram) has not
+   been tried against it, and Apple's recognition asks for a permission
+   of its own.
 6. **The owner's:** the three permissions, then a dry session and a
    real one on a real app with a key of their own. The times from it
    decide step 7.

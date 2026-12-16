@@ -233,7 +233,7 @@ fn addApp(b: *std.Build, o: AppOptions) *std.Build.Step {
     // the test hooks' fake key is compiled into the smoke's app only
     const flags: []const []const u8 = if (o.test_hooks) &.{ "-fobjc-arc", "-Wall", "-Werror", "-DHDESK_TEST_HOOKS=1" } else &.{ "-fobjc-arc", "-Wall", "-Werror" };
     mod.addCSourceFile(.{ .file = b.path("src/mac/desk.m"), .flags = flags });
-    for ([_][]const u8{ "Foundation", "AppKit", "WebKit" }) |f| mod.linkFramework(f, .{});
+    for ([_][]const u8{ "Foundation", "AppKit", "WebKit", "Carbon" }) |f| mod.linkFramework(f, .{});
     mod.linkSystemLibrary("objc", .{});
     const options = b.addOptions();
     options.addOption([]const u8, "version", o.version);
