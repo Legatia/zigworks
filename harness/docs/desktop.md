@@ -62,10 +62,44 @@ desktop and one app for some minutes.
   that desktop until you start a session again or say `/live go`. Your own
   key or click pauses typing and clicks until your next message here. It
   also ends after its minutes, after 2 minutes with nothing asked of it,
-  when the app has no window left and when the screen is locked. The
-  desk's window shows a strip while one runs, with Stop.
+  when the app has no window left and when the screen is locked. One
+  started in the desk's window ends when that window closes: at once in
+  the Mac desk app, and within about 45 seconds when the app quits or a
+  browser tab with the desk is closed (harness notices that no desk page
+  asks it for anything any more). One started in `harness chat` does not
+  end with the terminal. The desk's window shows a strip while one runs,
+  with Stop.
+- **Plain commands are done at once, with no model.** In the session's
+  conversation, typed or said, word for word (capitals and a full stop at
+  the end aside): `scroll down`, `scroll up` (with a number of notches,
+  3 unless you say), `next tab`, `previous tab`, `zoom in`, `zoom out`,
+  `press KEYS` (`press cmd+s`, `press Return`), `type TEXT` (everything
+  after `type `, as it is) and `again`. They go through deskmcp like any
+  action: the app in front, the keys it never presses, the log. What you
+  typed with `type` is not written to harness's log. Anything else goes
+  to the model: "scroll down a bit" does, and so does "press the red
+  button". "type hello to my manager" types those four words.
+- **Talking from any app** (the Mac desk app, with `[voice]` set): while
+  a session runs, hold control+option+space and say what you want; when
+  you let go, the recording is transcribed and taken as typed in the
+  session's conversation. The app has that key only while a session
+  runs. Another key: `[desk] hold_to_talk = command+shift+f5` (one or more
+  of control, option, shift and command, and space or f1 to f19). A key let go within half a second sends nothing. If the key is
+  heard as your own, typing and clicks pause; what you said lets them go
+  on when it arrives. The recording goes where `[voice]` says, as the
+  desk's "Record a message" does. Not yet tried on a Mac: the key
+  itself.
 - **While a password field has the keyboard nothing is done**: macOS
   passes keys to no listener then, so Esc would not be heard.
+- **Where the time of an action went.** The log line of each action a
+  session let through has five times, in milliseconds since 1970, and
+  `harness receipt N` shows them as `times.live`: `looked` (the last
+  look at a desktop in that turn came back; `null` when there was
+  none), `sent` (the request went to the model), `answered` (its answer
+  was complete), `called` (harness handed the action to deskmcp) and
+  `returned` (deskmcp answered, with the frame after). `answered` minus
+  `sent` is the model's part, `returned` minus `called` the desktop's.
+  `harness log tail` shows the actions' numbers.
 
 This sends pictures of the app's window and the names of what is in it to
 your model's provider while the session runs. `/live`'s answer says so

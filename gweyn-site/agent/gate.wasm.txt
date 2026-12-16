@@ -1,5 +1,5 @@
 gate.wasm, built by gweyn-site/agent/build.sh. Do not edit it by hand.
 zig 0.17.1, wasm32-wasi, ReleaseSmall
-harness/src/*.zig sha256-of-list 442714e41fe325e2c4a48740d8572d84676189b8fdb0a299f33924eba64ce71d
+harness/src/*.zig sha256-of-list 156d33eaed5afe0f438447d255185ae83614b683b349aea7eec2aa67b65820f2
 gate_wasm.zig sha256 5957dd8eb348420bea19824734597a9222cd4bfc634b53cdd124ba315e00317e
-gate.wasm sha256 69efa9d6a687756f40ac163c45a32b080ad78f03414e87552fb045a58116abd9
+gate.wasm sha256 41145f047f0ed95692457564ac4530a06b052d1cf34061438af81d11f516a816

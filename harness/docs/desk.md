@@ -151,6 +151,7 @@ avatar = butler      ; a folder in avatars/
 speak = off          ; off, browser, openai, gemini, or a [provider NAME] with api = openai or gemini
 ; speak_model =      ; that provider's model and voice; unset: its kind's default
 ; speak_voice =
+; hold_to_talk = control+option+space   ; the Mac desk app: held to talk in a live session
 ```
 
 ### Speech

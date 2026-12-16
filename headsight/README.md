@@ -325,9 +325,11 @@ permissions on it sends a wheel notch and Escape twice with `act` and
 expects no line, then the same without the mark (`HEADSIGHT_TEST_UNMARKED`,
 which exists for this test and can only make the guard take headsight's
 input for a person's) and expects `touched mouse`, `touched key` and
-`stop`. Whether GitHub's Macs have the permission on is said in the run's
-notices. Not checked by any test: `deaf` and `hearing` with a real
-password field.
+`stop`. GitHub's Macs have the three permissions on, and that check ran
+and passed there on 2026-12-15 (macOS 15, the run of commit `f5a7f9c`):
+the listener opened, heard the wheel and Esc twice, and passed by what
+headsight sent. Not checked by any test: `deaf` and `hearing` with a real
+password field, and a key pressed by a hand.
 
 ## Linux
 

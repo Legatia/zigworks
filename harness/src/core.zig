@@ -53,6 +53,8 @@ const snapshots_mod = @import("snapshots.zig");
 const undo_mod = @import("undo.zig");
 const agents = @import("agents.zig");
 const inbox_mod = @import("inbox.zig");
+const live_mod = @import("live.zig");
+const talkkey = @import("talkkey.zig");
 const triggers = @import("triggers.zig");
 const standing_mod = @import("standing.zig");
 const goals_mod = @import("goals.zig");
@@ -437,6 +439,10 @@ pub const Incoming = struct {
 /// server (deskmcp) holds the session itself: its time, its quiet, the
 /// app, the screen and the owner's Esc. This is what harness remembers of
 /// it; whether it still runs is asked of the server each time it matters.
+/// Where a `/live` was typed: somewhere else (a phone), at this computer
+/// in `harness chat`, or at this computer in the desk's window.
+const LiveAt = enum { away, here, window };
+
 const LiveSession = struct {
     on: bool = false,
     server: Name = .{},
@@ -453,9 +459,13 @@ const LiveSession = struct {
     last: Name = .{},
     /// Why the last session ended.
     ended: Name = .{},
+    /// The last plain command, for "again".
+    again: Name = .{},
     /// It ended, and the model of its conversation has not been told:
     /// earlier turns it still sees say a session runs.
     end_untold: bool = false,
+    /// Started in the desk's window: it ends when no desk page is open.
+    windowed: bool = false,
 
     const Name = struct {
         buf: [max]u8 = undefined,
@@ -1161,6 +1171,10 @@ pub const Core = struct {
     desk_runs: std.ArrayList(DeskRun),
     desk_next_run: u64,
     desk_seen: std.ArrayList(DeskSeen),
+    /// The desk pages' long-polls that are waiting now, and when a desk
+    /// page last asked for anything: how harness knows one is open.
+    desk_polls: std.atomic.Value(u32),
+    desk_last: std.atomic.Value(i64),
     /// Quiet hours were on at the last tick (a change is an event).
     desk_quiet: bool,
     /// What startApps has to say of its port ("": nothing).
@@ -1525,6 +1539,8 @@ pub const Core = struct {
         c.desk_runs = .empty;
         c.desk_next_run = 1;
         c.desk_seen = .empty;
+        c.desk_polls = .init(0);
+        c.desk_last = .init(0);
         c.desk_quiet = false;
         c.apps_note = "";
         c.stop_requested = .init(false);
@@ -4657,6 +4673,8 @@ pub const Core = struct {
         if (reply_to == 0 and c.wordsAnswer(conv, text, chat, msg)) return;
         // a workflow's phrase ("goodnight") starts it, no model call (Ruling 2)
         if (c.phraseStart(conv, text)) return;
+        // a plain command in a live session ("scroll down"): done at once
+        if (reply_to == 0 and c.liveInstant(conv, text)) return;
         // the rest is the model's: lists, parcels and upkeep through its
         // household tool
         var abuf: [agents_name_max]u8 = undefined;
@@ -4994,6 +5012,8 @@ pub const Core = struct {
         if (forwarded) return c.chatTurnWith(conv, agent_name, text, voice_context, true, said_private, false, null);
         // a phrase said aloud starts its workflow, as typed (Ruling 2)
         if (c.phraseStart(conv, text)) return;
+        // and a plain command of a live session is done at once, as typed
+        if (c.liveInstant(conv, text)) return;
         c.chatTurnWith(conv, agent_name, text, voice_context, false, said_private, false, null);
     }
 
@@ -8070,8 +8090,11 @@ pub const Core = struct {
         };
         // a live session on a desktop (/live): for a message the owner
         // typed or said in the conversation that started it, never an
-        // editor's prompt, a forwarded message or a job's report
-        if (editor == null and !forwarded and !from_job and !run.private and c.ownConversation(conv)) if (c.liveNote(arena.allocator(), conv)) |n| {
+        // editor's prompt, a forwarded message, a job's report or a turn
+        // harness starts with words of its own (/order's pass, a review):
+        // those come with a note, and it is not the one a voice note has
+        const owners_words = if (note) |n| std.mem.eql(u8, n, voice_context) else true;
+        if (owners_words and editor == null and !forwarded and !from_job and !run.private and c.ownConversation(conv)) if (c.liveNote(arena.allocator(), conv)) |n| {
             run.context_note = std.fmt.allocPrint(arena.allocator(), "{s}\n{s}", .{ run.context_note, n }) catch run.context_note;
             run.live_desk = c.liveDesk();
         };
@@ -9410,6 +9433,7 @@ pub const Core = struct {
         const now_s = c.now();
         c.stopTick();
         c.deskTick();
+        c.liveTick();
         // MCP servers a try again started, tools listed again
         c.mcpAdopt();
         if (util.nowSeconds(c.io) - c.last_status_s >= 30) {
@@ -12903,16 +12927,85 @@ pub const Core = struct {
     /// Calls the server's `desk_live` with `input`: harness itself, never
     /// a model. Null when the server did not answer.
     fn liveAsk(c: *Core, a: std.mem.Allocator, server: []const u8, input: []const u8) ?mcp.Result {
+        return c.liveCall(a, server, agent.live_tool, input);
+    }
+
+    /// A call of the session's server that harness makes itself, on the
+    /// owner's own word: `desk_live`, and what a plain command needs.
+    /// Typed text is not written to the log, only that something was.
+    fn liveCall(c: *Core, a: std.mem.Allocator, server: []const u8, tool: []const u8, input: []const u8) ?mcp.Result {
         const srv = c.liveServer(server) orelse return null;
         var flag: std.atomic.Value(bool) = .init(false);
         c.register(&flag, "");
         defer c.unregister(&flag);
-        const res = srv.call(a, agent.live_tool, input, &flag, 30_000, 16 * 1024) catch |e| {
-            c.log.write(.tool, false, .{ .run = "live", .by = "owner", .tool = agent.live_tool, .arg = input, .is_error = true, .output = @errorName(e) }) catch {};
+        const logged: []const u8 = if (std.mem.eql(u8, tool, "desk_type")) "(typed text, not kept)" else input;
+        const res = srv.call(a, tool, input, &flag, 30_000, 16 * 1024) catch |e| {
+            c.log.write(.tool, false, .{ .run = "live", .by = "owner", .tool = tool, .arg = logged, .is_error = true, .output = @errorName(e) }) catch {};
             return null;
         };
-        c.log.write(.tool, false, .{ .run = "live", .by = "owner", .tool = agent.live_tool, .arg = input, .is_error = res.is_error, .output = util.cut(res.text, 300) }) catch {};
+        c.log.write(.tool, false, .{ .run = "live", .by = "owner", .tool = tool, .arg = logged, .is_error = res.is_error, .output = util.cut(res.text, 300) }) catch {};
         return res;
+    }
+
+    /// A plain command in a live session's conversation ("scroll down",
+    /// "next tab", "press cmd+s", "type hello", "again"; live.zig): done at
+    /// once through the session's server, with no model. True when `text`
+    /// was one and was answered.
+    fn liveInstant(c: *Core, conv: []const u8, text: []const u8) bool {
+        var s = c.liveNow();
+        if (!s.on or !std.mem.eql(u8, s.conv.get(), conv)) return false;
+        var said = text;
+        if (live_mod.isAgain(text)) {
+            if (s.again.len == 0) return false;
+            said = s.again.get();
+        }
+        const cmd = live_mod.instant(said) orelse return false;
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        // a session that is over: the words are the model's, like any others
+        if (!c.liveStill(a)) return false;
+        s = c.liveNow();
+        const server = s.server.get();
+        const desk_json = std.fmt.allocPrint(a, "{f}", .{std.json.fmt(s.desk.get(), .{})}) catch return false;
+        // the owner's own words are their word to go on after a pause
+        if (s.paused) _ = c.liveAsk(a, server, std.fmt.allocPrint(a, "{{\"desk\":{s},\"resume\":true}}", .{desk_json}) catch return false);
+        {
+            c.live_mutex.lockUncancelable(c.io);
+            defer c.live_mutex.unlock(c.io);
+            c.live_session.paused = false;
+            c.live_session.again.set(said);
+        }
+        c.log.write(.chat, false, .{ .event = "live command", .conversation = conv, .command = @tagName(cmd) }) catch {};
+        // keys, typing and the wheel are decided on a frame: the app's
+        // front window as it is now ("D: frame HASH, ...")
+        const look = c.liveCall(a, server, "desk_look", std.fmt.allocPrint(a, "{{\"desk\":{s}}}", .{desk_json}) catch return false) orelse {
+            c.sayIn(conv, "Not done: the desktop's server did not answer.");
+            return true;
+        };
+        const mark = ": frame ";
+        const at = std.mem.indexOf(u8, look.text, mark);
+        if (look.is_error or at == null) {
+            c.sayIn(conv, std.fmt.allocPrint(a, "Not done: {s}", .{util.cut(look.text, 300)}) catch "Not done.");
+            return true;
+        }
+        const after = look.text[at.? + mark.len ..];
+        const frame = after[0 .. std.mem.indexOfAny(u8, after, ", \n") orelse after.len];
+        const call: struct { []const u8, []const u8 } = switch (cmd) {
+            .scroll => |n| .{ "desk_scroll", std.fmt.allocPrint(a, "{{\"desk\":{s},\"frame\":{f},\"intent\":\"scroll, on the owner's own words\",\"steps\":{d}}}", .{ desk_json, std.json.fmt(frame, .{}), n }) catch return false },
+            .keys => |k| .{ "desk_key", std.fmt.allocPrint(a, "{{\"desk\":{s},\"frame\":{f},\"intent\":\"press keys, on the owner's own words\",\"keys\":{f}}}", .{ desk_json, std.json.fmt(frame, .{}), std.json.fmt(k, .{}) }) catch return false },
+            .text => |x| .{ "desk_type", std.fmt.allocPrint(a, "{{\"desk\":{s},\"frame\":{f},\"intent\":\"type, on the owner's own words\",\"text\":{f}}}", .{ desk_json, std.json.fmt(frame, .{}), std.json.fmt(x, .{}) }) catch return false },
+        };
+        const res = c.liveCall(a, server, call[0], call[1]) orelse {
+            c.sayIn(conv, "Not done: the desktop's server did not answer.");
+            return true;
+        };
+        // Esc twice, an end, a pause and the last action, as after a model's call
+        if (liveSaid(c, a, conv, server, call[0], res.text, res.is_error)) return true;
+        if (std.mem.startsWith(u8, res.text, "The live session on ")) return true;
+        const first = res.text[0 .. std.mem.indexOf(u8, res.text, ". Frame") orelse @min(res.text.len, 300)];
+        c.sayIn(conv, if (res.is_error) (std.fmt.allocPrint(a, "Not done: {s}", .{first}) catch "Not done.") else (std.fmt.allocPrint(a, "{s}.", .{first}) catch "Done."));
+        return true;
     }
 
     /// The session is over, for the reason `why`.
@@ -12930,12 +13023,54 @@ pub const Core = struct {
         c.desk_feed.push("facts", "");
     }
 
+    /// A desk page counts as gone this long after it last asked harness
+    /// for anything with no long-poll of one waiting. A page that is open
+    /// has a long-poll waiting nearly always (25 s each, the next at once).
+    const desk_gone_s = 20;
+
+    /// Whether a desk page is open, in the Mac app or a browser.
+    fn deskOpen(c: *Core) bool {
+        return c.desk_polls.load(.acquire) > 0 or c.now() - c.desk_last.load(.acquire) <= desk_gone_s;
+    }
+
+    /// The session `s`, started in the desk's window, ends because that
+    /// window is gone: at its server, here, and said.
+    fn liveWindowClosed(c: *Core, a: std.mem.Allocator, s: LiveSession) void {
+        if (std.fmt.allocPrint(a, "{{\"desk\":{f},\"end\":true}}", .{std.json.fmt(s.desk.get(), .{})})) |input| {
+            _ = c.liveAsk(a, s.server.get(), input);
+        } else |_| {}
+        c.liveEnded("the desk's window closed");
+        c.sayIn(s.conv.get(), std.fmt.allocPrint(a, "The live session on {s} ended: the desk's window closed.", .{s.desk.get()}) catch "The live session ended: the desk's window closed.");
+    }
+
+    /// Every few seconds: a session started in the desk's window is over
+    /// when no desk page is open any more.
+    fn liveTick(c: *Core) void {
+        const s = c.liveNow();
+        if (!s.on or !s.windowed or c.deskOpen()) return;
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        c.liveWindowClosed(arena.allocator(), s);
+    }
+
+    /// `POST closed`: the Mac app's window closed. Its page stays loaded
+    /// and goes on asking, so the page says so itself.
+    fn deskClosed(c: *Core, a: std.mem.Allocator) appserver.Answer {
+        const s = c.liveNow();
+        if (s.on and s.windowed) c.liveWindowClosed(a, s);
+        return .{ .body = "{\"ok\":true}" };
+    }
+
     /// Asks the session's server whether it still runs, which only the
     /// server knows (its time, its quiet, its app, the screen, Esc). False
     /// when it does not, and then it is over here too.
     fn liveStill(c: *Core, a: std.mem.Allocator) bool {
         const s = c.liveNow();
         if (!s.on) return false;
+        if (s.windowed and !c.deskOpen()) {
+            c.liveWindowClosed(a, s);
+            return false;
+        }
         const res = c.liveAsk(a, s.server.get(), std.fmt.allocPrint(a, "{{\"desk\":{f}}}", .{std.json.fmt(s.desk.get(), .{})}) catch return false) orelse {
             c.liveEnded("its server did not answer");
             return false;
@@ -13060,10 +13195,11 @@ pub const Core = struct {
         try out.print(a, "{{\"desk\":{f},\"app\":{f},\"conv\":{f},\"until\":{d},\"dry\":{},\"paused\":{},\"last\":{f}}}", .{ std.json.fmt(s.desk.get(), .{}), std.json.fmt(s.app.get(), .{}), std.json.fmt(s.conv.get(), .{}), s.until_s, s.dry, s.paused, std.json.fmt(s.last.get(), .{}) });
     }
 
-    /// `/live ...`. `here`: typed at this computer (the desk's window or
-    /// harness chat), where alone a session is started.
-    fn liveCommand(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8, here: bool) ![]const u8 {
+    /// `/live ...`. `at`: where it was typed; a session is started at this
+    /// computer alone (the desk's window or harness chat).
+    fn liveCommand(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8, at: LiveAt) ![]const u8 {
         const eql = std.mem.eql;
+        const here = at != .away;
         const s = c.liveNow();
         if (rest.len == 0) {
             if (s.on and c.liveStill(a)) {
@@ -13128,7 +13264,7 @@ pub const Core = struct {
         {
             c.live_mutex.lockUncancelable(c.io);
             defer c.live_mutex.unlock(c.io);
-            c.live_session = .{ .on = true, .until_s = c.now() + minutes * 60, .dry = dry };
+            c.live_session = .{ .on = true, .until_s = c.now() + minutes * 60, .dry = dry, .windowed = at == .window };
             c.live_session.server.set(srv.name);
             c.live_session.desk.set(on_desk);
             c.live_session.app.set(named);
@@ -17936,7 +18072,7 @@ pub const Core = struct {
         if (eql(u8, cmd, "/pair")) return "Already paired.";
         // harness chat is typed at this computer; the desk's window hands
         // /live over itself (deskSend)
-        if (eql(u8, cmd, "/live")) return c.liveCommand(a, conv, rest, eql(u8, conv, "terminal"));
+        if (eql(u8, cmd, "/live")) return c.liveCommand(a, conv, rest, if (eql(u8, conv, "terminal")) .here else .away);
         if (eql(u8, cmd, "/members")) return c.membersText(a);
         if (eql(u8, cmd, "/people")) return c.people.listing(a, 100);
         if (eql(u8, cmd, "/list") or eql(u8, cmd, "/lists")) return Errands.listCommand(c, a, conv, rest);
@@ -20696,11 +20832,17 @@ pub const Core = struct {
         const eql = std.mem.eql;
         const get = call.method == .GET or call.method == .HEAD;
         const post = call.method == .POST;
+        c.desk_last.store(c.now(), .release);
         if (get and eql(u8, call.path, "state")) return .{ .body = try c.deskState(a) };
         if (get and eql(u8, call.path, "history")) return c.deskHistoryOf(a, queryGet(call.query, "conv") orelse "main");
         if (get and eql(u8, call.path, "events")) {
             const after: u64 = queryInt(call.query, "after") orelse 0;
             const wait: u32 = @intCast(@min(queryInt(call.query, "wait") orelse 25, 25));
+            _ = c.desk_polls.fetchAdd(1, .acq_rel);
+            defer {
+                c.desk_last.store(c.now(), .release);
+                _ = c.desk_polls.fetchSub(1, .acq_rel);
+            }
             const got = try c.desk_feed.since(a, after, wait * 1000, call.stop);
             return .{ .body = try deskwin.sinceJson(a, got) };
         }
@@ -20725,7 +20867,8 @@ pub const Core = struct {
         if (get and eql(u8, call.path, "connectors")) return .{ .body = try c.deskConnectors(a) };
         if (get and eql(u8, call.path, "changes")) return .{ .body = try Changes.deskList(c, a) };
         if (post and eql(u8, call.path, "change-undo")) return Changes.deskUndo(c, a, call.body);
-        return deskErr(a, .not_found, "the desk has state, history, events, send, answer, press, seen, settings, personality, system, voice, upload, speech, connectors, changes and change-undo");
+        if (post and eql(u8, call.path, "closed")) return c.deskClosed(a);
+        return deskErr(a, .not_found, "the desk has state, history, events, send, answer, press, seen, settings, personality, system, voice, upload, speech, connectors, changes, change-undo and closed");
     }
 
     /// `GET connectors`: harness's directory (with the owner's
@@ -21023,7 +21166,9 @@ pub const Core = struct {
         c.touch(conv);
         // as a Telegram voice note's: a phrase, else a turn told it was
         // transcribed (never a command)
-        if (!c.phraseStart(conv, heard)) try c.queueMessage(conv, heard, voice_context);
+        // in a live session a plain command ("scroll down") is done at
+        // once, said as typed: the one kind of command a recording gives
+        if (!c.phraseStart(conv, heard) and !c.liveInstant(conv, heard)) try c.queueMessage(conv, heard, voice_context);
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(a, "{\"text\":");
         try util.jsonString(&out, a, heard);
@@ -21132,7 +21277,7 @@ pub const Core = struct {
         // a live session is started at this computer: the desk's window is
         if (std.mem.eql(u8, text, "/live") or std.mem.startsWith(u8, text, "/live ")) {
             try c.log.write(.chat, c.convPrivate(conv), .{ .event = "command", .command = "/live", .args = std.mem.trim(u8, text["/live".len..], " \t") });
-            const reply = try c.liveCommand(a, conv, std.mem.trim(u8, text["/live".len..], " \t"), true);
+            const reply = try c.liveCommand(a, conv, std.mem.trim(u8, text["/live".len..], " \t"), .window);
             if (reply.len > 0) c.sayIn(conv, reply);
             return .{ .body = "{\"ok\":true}" };
         }
@@ -21420,6 +21565,13 @@ pub const Core = struct {
         try util.jsonString(out, a, if (vp.len > 0) c.providerHost(a, vp) else "");
         // the data folder's (the last place looked in): where the owner puts them
         try out.print(a, ",\"theme\":\"{s}\",\"avatar_size\":\"{s}\"", .{ @tagName(d.theme), @tagName(d.avatar_size) });
+        // the key held to talk in a live session: as written one way, and
+        // as the Mac app takes it (talkkey.zig)
+        {
+            const tk = talkkey.parse(d.hold_to_talk) orelse talkkey.parse(talkkey.default).?;
+            var tbuf: [40]u8 = undefined;
+            try out.print(a, ",\"hold_to_talk\":\"{s}\",\"talk_mods\":{d},\"talk_code\":{d}", .{ talkkey.write(&tbuf, tk), tk.mods, tk.code });
+        }
         // what harness runs on, to read (config.ini's to change)
         try out.appendSlice(a, ",\"system\":{\"home\":");
         try util.jsonString(out, a, c.paths.home);
@@ -28383,18 +28535,18 @@ test "a_live_session_lets_a_desktops_actions_through_unasked_until_esc_twice" {
     try expectHas(try f.core.commandIn(a, "main", "/live mine Demo"), "A live session is started at this computer");
     try expectHas(try f.core.commandIn(a, "main", "/live"), "No live session.\nUse /live DESK APP");
     try t.expectEqualStrings("No live session.", try f.core.commandIn(a, "main", "/live stop"));
-    try expectHas(try f.core.liveCommand(a, "main", "mine", true), "Use /live DESK APP");
-    try expectHas(try f.core.liveCommand(a, "main", "mine Demo 90", true), "1 to 60 minutes");
-    try expectHas(try f.core.liveCommand(a, "main", "mine Notes", true), "No live session: that app has no window on mine");
-    try expectHas(try f.core.liveCommand(a, "main", "mine DEMO", true), "Input Monitoring is off");
+    try expectHas(try f.core.liveCommand(a, "main", "mine", .here), "Use /live DESK APP");
+    try expectHas(try f.core.liveCommand(a, "main", "mine Demo 90", .here), "1 to 60 minutes");
+    try expectHas(try f.core.liveCommand(a, "main", "mine Notes", .here), "No live session: that app has no window on mine");
+    try expectHas(try f.core.liveCommand(a, "main", "mine DEMO", .here), "Input Monitoring is off");
     try expectHas(try f.core.commandIn(a, "main", "/private on"), "Private here:");
-    try expectHas(try f.core.liveCommand(a, "main", "mine Demo", true), "Not in a private conversation");
+    try expectHas(try f.core.liveCommand(a, "main", "mine Demo", .here), "Not in a private conversation");
     _ = try f.core.commandIn(a, "main", "/private off");
-    const started = try f.core.liveCommand(a, "main", "mine demo 5", true);
+    const started = try f.core.liveCommand(a, "main", "mine demo 5", .here);
     try expectHas(started, "Live on mine with Demo for 5 minutes, until ");
     try expectHas(started, "Esc twice stops everything");
     try expectHas(started, "This sends pictures of Demo's window and the names of what is in it to ");
-    try expectHas(try f.core.liveCommand(a, "main", "mine Demo", true), "A live session with Demo is running on mine");
+    try expectHas(try f.core.liveCommand(a, "main", "mine Demo", .here), "A live session with Demo is running on mine");
     try expectHas(try f.core.commandIn(a, "main", "/live"), "Live on mine with Demo until ");
     var state: std.ArrayList(u8) = .empty;
     try f.core.liveJson(a, &state);
@@ -28423,6 +28575,13 @@ test "a_live_session_lets_a_desktops_actions_through_unasked_until_esc_twice" {
     try f.core.handleText("say more");
     try f.rec.waitFor("it is paused");
     try expectHas(try f.e.request(6), "paused: the owner is using the keyboard or the mouse");
+    // each action's line in the log has its times, and the look's once there was one
+    {
+        const log_text = try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.log, a, .unlimited);
+        try t.expectEqual(3, std.mem.count(u8, log_text, "\"called_ms\":"));
+        try t.expectEqual(2, std.mem.count(u8, log_text, "\"looked_ms\":null"));
+        try t.expectEqual(1, std.mem.count(u8, log_text, "\"looked_ms\":1"));
+    }
     try expectHas(try f.core.commandIn(a, "main", "/live"), ", paused: you are using the keyboard or the mouse");
     try f.e.script(7, model.toolReply("tu_5", "desk__desk_type", "{\"desk\":\"mine\",\"frame\":\"abc123\",\"intent\":\"say more\",\"text\":\"more\"}"));
     try f.e.script(8, model.textReply("typed more"));
@@ -28472,7 +28631,7 @@ test "a_live_session_covers_its_own_desktop_and_conversation_and_ends_when_its_s
     const press = "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"name\":\"Open\"}";
     // no session, nothing covered
     try t.expect(!Core.liveCovers(f.core, a, "main", "desk", "desk_press", press));
-    try expectHas(try f.core.liveCommand(a, "main", "mine Demo dry", true), "Live on mine with Demo for 10 minutes, until ");
+    try expectHas(try f.core.liveCommand(a, "main", "mine Demo dry", .here), "Live on mine with Demo for 10 minutes, until ");
     try expectHas(try f.core.commandIn(a, "main", "/live"), ", dry. /live stop ends it.");
     try t.expect(Core.liveCovers(f.core, a, "main", "desk", "desk_press", press));
     try t.expect(Core.liveCovers(f.core, a, "main", "desk", "desk_type", "{\"desk\":\"mine\",\"frame\":\"abc\",\"intent\":\"x\",\"irreversible\":false,\"text\":\"x\"}"));
@@ -28506,22 +28665,70 @@ test "a_live_session_covers_its_own_desktop_and_conversation_and_ends_when_its_s
     try f.rec.waitFor("it had ended");
     try t.expect(!Core.liveCovers(f.core, a, "main", "desk", "desk_press", press));
     // ended behind harness's back (the server restarted, or the app quit): found when asked
-    try expectHas(try f.core.liveCommand(a, "main", "mine Demo", true), "Live on mine with Demo");
+    try expectHas(try f.core.liveCommand(a, "main", "mine Demo", .here), "Live on mine with Demo");
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
     try t.expect(!Core.liveCovers(f.core, a, "main", "desk", "desk_press", press));
     try expectHas(try f.core.commandIn(a, "main", "/live"), "No live session. The last one ended: it is over.");
     // and /live stop ends one from anywhere
-    try expectHas(try f.core.liveCommand(a, "main", "mine Demo", true), "Live on mine with Demo");
+    try expectHas(try f.core.liveCommand(a, "main", "mine Demo", .here), "Live on mine with Demo");
     try t.expectEqualStrings("The live session on mine is over.", try f.core.commandIn(a, "main", "/live stop"));
     try t.expect(!Core.liveCovers(f.core, a, "main", "desk", "desk_press", press));
+    // plain commands: done at once on a frame of the app's window, no model
+    try expectHas(try f.core.liveCommand(a, "main", "mine Demo", .here), "Live on mine with Demo");
+    try f.core.handleText("scroll down");
+    try f.rec.waitFor("Done on mine: scroll 3 down.");
+    try f.core.handleText("Next tab.");
+    try f.rec.waitFor("Done on mine: press ctrl+tab.");
+    try f.core.handleText("again");
+    var waited: u32 = 0;
+    while (f.rec.count("Done on mine: press ctrl+tab.") < 2 and waited < 8000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    try t.expectEqual(2, f.rec.count("Done on mine: press ctrl+tab."));
+    try f.core.handleText("type Hello, Ada.");
+    try f.rec.waitFor("Done on mine: type 11 bytes.");
+    // what deskmcp refuses is said, not done
+    try f.core.handleText("press cmd+q");
+    try f.rec.waitFor("Not done: cmd+q was not pressed on mine");
+    // five model requests so far in this test, and none for these
+    try t.expectError(error.FileNotFound, f.e.request(6));
+    const logged = try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.log, a, .unlimited);
+    try expectHas(logged, "\"event\":\"live command\"");
+    try expectHas(logged, "(typed text, not kept)");
+    try t.expect(std.mem.indexOf(u8, logged, "Hello, Ada") == null);
+    // anything else is the model's
+    try f.e.script(6, model.textReply("that one was mine"));
+    try f.core.handleText("scroll down a bit");
+    try f.rec.waitFor("that one was mine");
+    _ = try f.core.commandIn(a, "main", "/live stop");
+    // with no session the same words are the model's too
+    try f.e.script(7, model.textReply("no session, so mine again"));
+    try f.core.handleText("scroll down");
+    try f.rec.waitFor("no session, so mine again");
+    // a turn harness starts with words of its own (as /order's regular pass does) is not the owner's:
+    // a session running in that conversation lets nothing of it through
+    try expectHas(try f.core.liveCommand(a, "main", "mine Demo", .here), "Live on mine with Demo");
+    try f.e.script(8, model.toolReply("tu_9", "desk__desk_press", press));
+    try f.e.script(9, model.textReply("asked, as it should be"));
+    try f.core.queueMessage("main", "Go over what is open.", "These are harness's own words, not the owner's.");
+    waited = 0;
+    while (f.rec.count("BUTTONS") < 2 and waited < 8000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    try t.expectEqual(2, f.rec.count("BUTTONS"));
+    try t.expectEqual(.taken, f.core.answerItem(2, "deny", null, .terminal));
+    try f.rec.waitFor("asked, as it should be");
+    // what the owner said aloud is theirs, as what they typed: no question
+    try f.e.script(10, model.toolReply("tu_10", "desk__desk_press", press));
+    try f.e.script(11, model.textReply("pressed, as said aloud"));
+    try f.core.queueMessage("main", "open it", Core.voice_context);
+    try f.rec.waitFor("pressed, as said aloud");
+    try t.expectEqual(2, f.rec.count("BUTTONS"));
+    _ = try f.core.commandIn(a, "main", "/live stop");
     // /stop stops everything, a live session too
-    try expectHas(try f.core.liveCommand(a, "main", "mine Demo", true), "Live on mine with Demo");
+    try expectHas(try f.core.liveCommand(a, "main", "mine Demo", .here), "Live on mine with Demo");
     _ = try f.core.commandIn(a, "main", "/stop");
     try expectHas(try f.core.commandIn(a, "main", "/live"), "No live session. The last one ended: you said /stop.");
     // two servers that both say they have live sessions: none is picked
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[desk]\ncommand = \"{s}\" --mcp --desk\nreads = hints\n[other]\ncommand = \"{s}\" --mcp --desk\n", .{ fake, fake }) });
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
-    try expectHas(try f.core.liveCommand(a, "main", "mine Demo", true), "More than one server in mcp.ini has live sessions");
+    try expectHas(try f.core.liveCommand(a, "main", "mine Demo", .here), "More than one server in mcp.ini has live sessions");
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[desk]\ncommand = \"{s}\" --mcp --desk\nreads = hints\n", .{fake}) });
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
     // typed in the desk's window, which is this computer; its strip gets the session, and Stop ends it
@@ -28531,6 +28738,54 @@ test "a_live_session_covers_its_own_desktop_and_conversation_and_ends_when_its_s
     try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"live\":{\"desk\":\"mine\",\"app\":\"Demo\",\"conv\":\"main\"");
     _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"/live stop\"}");
     try f.rec.waitFor("The live session on mine is over.");
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"live\":null");
+}
+
+test "a_live_session_started_in_the_desks_window_ends_when_the_window_is_gone" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[desk]\ncommand = \"{s}\" --mcp --desk\nreads = hints\n", .{fake}) });
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    const long_ago = f.core.now() - 600;
+    // started in harness chat: there is no window whose closing would end it
+    try expectHas(try f.core.liveCommand(a, "main", "mine Demo", .here), "Live on mine with Demo");
+    f.core.desk_last.store(long_ago, .release);
+    f.core.liveTick();
+    try t.expectEqual(std.http.Status.ok, deskCall(&f, .POST, "closed", "", "").status);
+    try expectHas(try f.core.commandIn(a, "main", "/live"), "Live on mine with Demo until ");
+    _ = try f.core.commandIn(a, "main", "/live stop");
+    // started in the desk's window: it runs while a desk page asks harness for things
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"/live mine Demo 20\"}");
+    try f.rec.waitFor("Live on mine with Demo for 20 minutes");
+    f.core.liveTick();
+    try expectHas(try f.core.commandIn(a, "main", "/live"), "Live on mine with Demo until ");
+    // a page whose long-poll is waiting is open, however long ago it last asked
+    f.core.desk_polls.store(1, .release);
+    f.core.desk_last.store(long_ago, .release);
+    f.core.liveTick();
+    try expectHas(try f.core.commandIn(a, "main", "/live"), "Live on mine with Demo until ");
+    // no page any more: over, said, and nothing acts under it
+    f.core.desk_polls.store(0, .release);
+    f.core.desk_last.store(long_ago, .release);
+    f.core.liveTick();
+    try f.rec.waitFor("The live session on mine ended: the desk's window closed.");
+    f.core.desk_last.store(long_ago, .release);
+    try expectHas(try f.core.commandIn(a, "main", "/live"), "No live session. The last one ended: the desk's window closed.");
+    // found gone when an action asks, with no tick in between: the action is asked
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"/live mine Demo 7\"}");
+    try f.rec.waitFor("Live on mine with Demo for 7 minutes");
+    f.core.desk_last.store(long_ago, .release);
+    try t.expect(!Core.liveCovers(f.core, a, "main", "desk", "desk_press", "{\"desk\":\"mine\",\"name\":\"Open\",\"frame\":\"now\"}"));
+    try t.expectEqual(2, f.rec.count("ended: the desk's window closed."));
+    // the Mac app's window closes and its page stays loaded: the page says so
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"/live mine Demo 9\"}");
+    try f.rec.waitFor("Live on mine with Demo for 9 minutes");
+    try t.expect(Core.liveCovers(f.core, a, "main", "desk", "desk_press", "{\"desk\":\"mine\",\"name\":\"Open\",\"frame\":\"now\"}"));
+    try t.expectEqual(std.http.Status.ok, deskCall(&f, .POST, "closed", "", "").status);
+    try t.expectEqual(3, f.rec.count("ended: the desk's window closed."));
     try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"live\":null");
 }
 
@@ -49249,6 +49504,7 @@ test "the_desks_theme_is_checked_written_and_shown_without_a_reload" {
     try t.expectEqual(appserver.Theme.bright, Core.deskTheme(f.core));
     // the avatar's size the same way: large, or small in the corner
     try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"avatar_size\":\"large\"");
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"hold_to_talk\":\"control+option+space\",\"talk_mods\":3,\"talk_code\":0");
     try t.expectEqualStrings("{\"ok\":true}", deskCall(&f, .POST, "settings", "", "{\"avatar_size\":\"small\"}").body);
     try expectHas(f.core.readOr(a, f.core.paths.config), "avatar_size = small");
     try expectHas(f.core.readOr(a, f.core.paths.config), "theme = bright");
@@ -52456,6 +52712,29 @@ test "the_owner_files_a_memory_item_with_a_matter_or_with_none" {
     try expectHas(try f.core.command(a, try std.fmt.allocPrint(a, "/memory {s} matter none", .{id})), "is kept with no matter now");
     try t.expectEqualStrings("", f.core.mem.find(id).?.matter);
     try expectHas(try f.core.command(a, "/memory 20200101-0009 matter Flat search"), "No memory item with that id");
+}
+
+test "a_review_of_the_memory_gets_nothing_from_a_live_session_running_in_its_conversation" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[desk]\ncommand = \"{s}\" --mcp --desk\nreads = hints\n", .{fake}) });
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    try expectHas(try f.core.liveCommand(a, "main", "mine Demo", .here), "Live on mine with Demo");
+    // the review's words are harness's own: a call on the desktop is asked, session or not
+    try f.e.script(1, model.toolReply("tu_1", "desk__desk_press", "{\"desk\":\"mine\",\"frame\":\"now\",\"intent\":\"open it\",\"name\":\"Open\"}"));
+    try f.e.script(2, model.textReply("Nothing to propose."));
+    try f.core.startWorker();
+    try f.core.handleText("/memory review");
+    try f.rec.waitFor("BUTTONS Allow this?");
+    try t.expectEqual(.taken, f.core.answerItem(1, "deny", null, .terminal));
+    try f.rec.waitFor("Nothing to propose.");
+    const r1 = try f.e.request(1);
+    try expectHas(r1, "Going over your memory.");
+    try t.expect(std.mem.indexOf(u8, r1, "A live session is running") == null);
+    _ = try f.core.commandIn(a, "main", "/live stop");
 }
 
 test "a_review_of_the_memory_proposes_with_the_run_it_rests_on_and_writes_only_what_the_owner_accepts" {

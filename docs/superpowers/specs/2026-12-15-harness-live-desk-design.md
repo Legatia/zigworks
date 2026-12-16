@@ -208,7 +208,7 @@ owner's yes, the frame check, the action, 300 ms, the picture after.
 ## 5. Talking
 
 - **Call: hold a key and talk, from any app.** The Mac desk app
-  registers one key for the whole system (`[desk] talk_key`, default
+  registers one key for the whole system (`[desk] hold_to_talk`, default
   control+option+space; control+space changes the keyboard layout on
   many Macs). While it is held the desk records; when it is let go the
   recording is transcribed and taken as typed, as the desk's "Record a
@@ -275,12 +275,13 @@ owner's yes, the frame check, the action, 300 ms, the picture after.
    **Done on 2026-12-16**, as far as it can be without the permission:
    the guard's rules and its refusal are tested on the Mac, deskmcp
    against a stand-in guard (44 unit tests, 42 smoke checks). The
-   listener itself has not heard a real key on the owner's Mac; on a CI
-   machine with the permissions on, the smoke script sends keys and
-   checks what the guard says.
+   listener itself has not heard a real key on the owner's Mac. On
+   GitHub's Mac, which has the permissions on, the smoke script sent a
+   wheel notch and Esc twice and the guard said what it should, for
+   marked and unmarked input both (the run of `f5a7f9c`).
 3. harness: `/live`, what its gate lets through while a session holds,
    the ends of a session, the desk's strip, the notice, the times in
-   the receipt. **Done on 2026-12-16 but for two things**, against a
+   the receipt. **Done on 2026-12-16**, against a
    stand-in for deskmcp (four tests: the gate's rule, the owner's turn
    against a helper's and an unwatched run's, a whole session from
    `/live` to Esc twice, and what a session does not cover). Calls made
@@ -304,6 +305,12 @@ owner's yes, the frame check, the action, 300 ms, the picture after.
      editor's prompt, a job's report and a private conversation do not.
      Cost: a message from your phone in those minutes is done on the Mac
      without a question, and you may not be at the screen.
+   - **Only turns in the owner's own words.** A turn harness starts
+     with words of its own in that conversation (`/order`'s regular
+     pass; a review of the memory) has no session, though it is no
+     job's report and nobody forwarded it. Found on 2026-12-16 when the
+     Windows session's memory review met this code in a merge; until
+     then such a turn would have acted under a running session.
    - **The model is told once when a session is over.** Earlier turns it
      still sees say one runs.
    - **Not in a private conversation**: a session's actions are logged
@@ -313,11 +320,57 @@ owner's yes, the frame check, the action, 300 ms, the picture after.
      whole screen to whoever looked, which made the line under `/live`
      untrue. Not done of section 3's call: the picture is not scaled
      down, and the tree does not come with it.
-   Left of this step: the times of a live action in the receipt, and
-   ending a session when the desk's window closes (the 2 minutes of
-   quiet cover it for now).
-4. harness: the commands with no model.
+   - **A session started in the desk's window ends when that window is
+     gone; one started in `harness chat` does not end with the
+     terminal** (2026-12-16). harness knows a desk page is open by its
+     long-poll: with none waiting and nothing asked for 20 seconds, the
+     page is gone, which is found at most about 45 seconds after a tab
+     closes or the app quits (a poll the page left behind waits out its
+     25 seconds). The Mac app's window closes with its page still
+     loaded, so the app tells the page and the page tells harness
+     (`POST closed`): at once. With two desk pages open, closing the
+     Mac app's window ends the session though the other is open: the
+     end errs towards stopping. A window that is only covered or
+     minimized is open. Tested: a unit test in harness for each way,
+     and the Mac app's smoke script closes the window and reads that
+     the page was told (first run: on CI).
+   - **The times are harness's own, five of them** (2026-12-16): the
+     last look of the turn came back, the request was sent, the answer
+     was complete, the action was handed to deskmcp, deskmcp answered.
+     They are on the action's log line and in its receipt
+     (`times.live`), in milliseconds. Not split further: when deskmcp
+     posted the input and when it took the frame after lie between the
+     last two, and deskmcp's own log has no finer time. A call that
+     acts by name (`"frame":"now"`) went by no look; `looked` is then
+     an earlier look of the same turn, or null.
+4. harness: the commands with no model. **Done on 2026-12-16**
+   (`harness/src/live.zig` says which sentences; tested with the
+   stand-in). Each takes a look at the app's front window for its frame,
+   then acts on it. `press` takes what reads as keys only, so "press the
+   red button" goes to the model. Typed text is not written to harness's
+   log. Said as well as typed: a voice note's transcript and a recording
+   made in the desk's window are matched the same way.
 5. The Mac desk app: the talk key; `[voice] provider = here`.
+   **The key is built (2026-12-16)**: the desk's page asks the app for
+   it while a session runs and recordings can be transcribed, the app
+   registers control+option+space for the whole system (Carbon's
+   RegisterEventHotKey, which needs no permission) and tells the page
+   when it goes down and when it is let go. Tested: the message and its
+   effect (unit tests), and that the app builds. Never run: the key
+   itself, and a recording started while another app is in front.
+   **The setting is built (2026-12-16), as `[desk] hold_to_talk`**, not
+   `talk_key`: harness takes any setting whose name ends in `_key` for
+   the place of a secret, and leaves it out of a setup file. One or
+   more of control, option, shift and command, and space or f1 to f19.
+   No letters: a
+   letter's key code is a place on the keyboard, so `control+z` would
+   be another key on a German layout. harness reads the setting, the
+   desk's page hands the app the key as two numbers, and the app
+   registers that one (a key changed while a session runs is taken
+   anew). Not built: `[voice] provider = here`. headsound's
+   `transcribe FILE` is there for it, but what the page records (MP4
+   audio in the Mac app, Ogg from Telegram) has not been tried against
+   it, and Apple's recognition asks for a permission of its own.
 6. **The owner's:** the three permissions, then a dry session and a
    real one on a real app with a key of their own. The times from it
    decide step 7.

@@ -1539,6 +1539,12 @@ pub const Run = struct {
     /// turn of the conversation that started it; null: none. Never
     /// passed on to a helper.
     live_desk: ?LiveDesk = null,
+    /// For the times of a live session's action in the log (epoch ms; 0:
+    /// not yet): when the model request being answered was sent, when its
+    /// answer was complete, and when a look at a desktop last came back.
+    sent_ms: i64 = 0,
+    answered_ms: i64 = 0,
+    looked_ms: i64 = 0,
     /// Where the desk's run view hears of a top-level run starting and
     /// ending and of its helpers; null: nowhere.
     live: ?Live = null,
@@ -3295,6 +3301,11 @@ pub fn liveActing(tool: []const u8) bool {
     return false;
 }
 
+/// deskmcp's look at a desktop, under any server's name.
+fn isLook(name: []const u8) bool {
+    return std.mem.endsWith(u8, name, "__desk_look");
+}
+
 /// The owner's live session on a desktop, as core.zig keeps it. Only the
 /// owner's own turn in the conversation that started it has one.
 pub const LiveDesk = struct {
@@ -4127,7 +4138,9 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             }
         }
         progressSay(r, .model_start);
+        r.sent_ms = util.nowMs(r.io);
         const sent = r.client.sendParts(a, system.stable, "", msgs, defs, .{ .stop = r.env.stop, .deadline_s = deadline });
+        r.answered_ms = util.nowMs(r.io);
         progressSay(r, .model_end);
         var reply = sent catch |e| {
             if (e == error.Stopped) {
@@ -4222,11 +4235,13 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
         // the calls that only read and pass the gate unasked: made at once,
         // their results put back in their places below
         const early = if (cut) null else try readsAtOnce(r, a, reply.blocks);
+        const early_ms = util.nowMs(r.io);
         for (reply.blocks, 0..) |b, bi| {
             if (b != .tool_use) continue;
             const u = b.tool_use;
             if (!cut and !ended) progressStep(r, a, u.name, u.input_json);
             if (early) |e| if (e[bi]) |out| {
+                if (isLook(u.name) and !out.is_error) r.looked_ms = early_ms;
                 calls_made += 1;
                 if (r.made) |m| if (!r.helper) {
                     _ = m.fetchAdd(1, .release);
@@ -4252,6 +4267,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             r.posted_final = false;
             if (r.calls) |w| if (!r.helper) w.begin(w.ctx, u.id, u.name, u.input_json);
             const out = try callTool(r, a, u.name, u.input_json);
+            if (isLook(u.name) and !out.is_error) r.looked_ms = util.nowMs(r.io);
             if (r.calls) |w| if (!r.helper) w.end(w.ctx, u.id, out.is_error);
             calls_made += 1;
             if (r.made) |m| if (!r.helper) {
@@ -4821,6 +4837,8 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     if (try decideAndAskWith(r, a, tool, name, arg, detail, now_s, .{ .live = live_ok, .asked = &was_asked, .standing = st_fits, .by_standing = &by_standing, .dir = dir, .env = where.name, .env_note = where.note, .start = if (tool == .shell) where.start(r.copy_run != null) else .workspace, .unseen = where.unseen(), .payable = tool == .money and mt.?.amount == .name and !mail_mod.isSendCall(arg) and !std.mem.startsWith(u8, r.who.by, "harness:"), .read = if (mt) |m| m.read else false, .read_server = if (mt) |m| m.server.name else "", .own_server = if (mt) |m| m.own else false, .sandboxed = where.sandboxed(), .item = &asked_item, .every_time = if (guest_every) "a company's agent's call that is not a read" else if (lesson_every) "a lesson is in every later conversation: each is asked" else if (replace_every) "changing what a memory item says after text the owner did not type" else null, .mcp_read_only = if (mt) |m| mcpReadOnly(m) else false, .copyable = where.writesWorkspace(), .keep = keep_changes, .in_copy = &in_copy })) |refused| {
         return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{refused}), .is_error = true };
     }
+    // a live session's action: when it was handed on, for its times
+    const called_ms: i64 = if (live_ok) util.nowMs(r.io) else 0;
     // speech's line on the speakers: one a minute a room
     if (mt) |m| if (std.mem.eql(u8, m.tool, "announce") and who_mod.isRoom(r.who.by)) if (r.room_pace) |pace| {
         if (!pace.take(r.io, r.who.by, now_s)) {
@@ -5011,6 +5029,7 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
         .write_file => if (is_edit) try tools.runEdit(env, a, input_json) else try tools.run(env, a, tool, input_json),
         else => try tools.run(env, a, tool, input_json),
     };
+    const returned_ms: i64 = if (live_ok) util.nowMs(r.io) else 0;
     // a command on this machine: what it changed is its own, not what a
     // sandbox command left running wrote (Written.lookAgain)
     if (tool == .shell and where.env == null) if (r.written) |w| w.refreshLook(a, env.workspace);
@@ -5021,7 +5040,11 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
         if (ld.said(ld.ctx, a, r.conversation, m.server.name, m.tool, out.text, out.is_error)) r.env.stop.store(true, .release);
     };
     const env_name = where.logged();
-    if (env_name.len > 0 and dir.len > 0)
+    // a live session's action carries its times (harness receipt N shows
+    // them): what the wait was for is read from them
+    if (live_ok)
+        try r.logRun(.tool, r.isPrivate(), .{ .tool = name, .arg = arg, .is_error = out.is_error, .output = out.text, .bytes = out.text.len, .looked_ms = @as(?i64, if (r.looked_ms > 0) r.looked_ms else null), .sent_ms = r.sent_ms, .answered_ms = r.answered_ms, .called_ms = called_ms, .returned_ms = returned_ms })
+    else if (env_name.len > 0 and dir.len > 0)
         try r.logRun(.tool, r.isPrivate(), .{ .tool = name, .arg = arg, .dir = dir, .env = env_name, .is_error = out.is_error, .output = out.text, .bytes = out.text.len })
     else if (env_name.len > 0)
         try r.logRun(.tool, r.isPrivate(), .{ .tool = name, .arg = arg, .env = env_name, .is_error = out.is_error, .output = out.text, .bytes = out.text.len })
@@ -10079,6 +10102,23 @@ test "a_live_session_is_for_the_owners_own_turn_never_a_helpers_or_an_unwatched_
     try t.expectEqual(1, f.asked);
     try t.expectEqual(1, stub.asked_of);
     try t.expectEqual(1, std.mem.count(u8, try f.e.request(4), "denied by the owner"));
+    // its line in the log has the times of the action, and no other call's has
+    {
+        const log_text = try f.logText();
+        try t.expectEqual(1, std.mem.count(u8, log_text, "\"called_ms\":"));
+        const at = std.mem.indexOf(u8, log_text, "\"looked_ms\":null,\"sent_ms\":").?;
+        const line = log_text[at .. std.mem.indexOfPos(u8, log_text, at, "\n").?];
+        var ms: [4]i64 = undefined;
+        for ([_][]const u8{ "\"sent_ms\":", "\"answered_ms\":", "\"called_ms\":", "\"returned_ms\":" }, &ms) |key, *m| {
+            const from = std.mem.indexOf(u8, line, key).? + key.len;
+            var to = from;
+            while (to < line.len and std.ascii.isDigit(line[to])) to += 1;
+            m.* = try std.fmt.parseInt(i64, line[from..to], 10);
+        }
+        // in the order they happened, in this century's milliseconds
+        try t.expect(ms[0] > 1_700_000_000_000);
+        try t.expect(ms[0] <= ms[1] and ms[1] <= ms[2] and ms[2] <= ms[3]);
+    }
     // a tool the session does not cover is asked
     try f.e.script(5, model.toolReply("tu_3", "fake__fail", "{}"));
     try f.e.script(6, model.textReply("ok"));

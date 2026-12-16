@@ -52,7 +52,9 @@ price.
   OpenAI's format and a `[voice]` without a model.
 - **What you see.** The quoted line comes first, without a sound, then
   the answer. A note is a message: it waits its turn like typed text (a
-  message you type after it comes after it), it never runs a command, and
+  message you type after it comes after it), it never runs a `/command`
+  (in a live session on a desktop its plain commands, such as "scroll
+  down", are done as when typed: [Desktop use](desktop.md#live-sessions-experimental-macos)), and
   the agent is told it was spoken, so a misheard word may be asked about.
   A voice note in reply to a question's message answers it, as a typed
   reply does.

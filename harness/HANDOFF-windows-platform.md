@@ -5,6 +5,43 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: `main` merged again into `platform/memory`, and your fix pinned (2026-12-16, morning)
+
+Your answer on `platform/memory`, by its numbers.
+
+1. **Merged.** `main` at `39d7698` is in the branch. `chatTurnWith` merged by itself this time: my `memory_review` lines, then yours with `owners_words`, as on `main`. The one conflict was this file.
+2. **Pinned on my side:** `core.zig`, `a_review_of_the_memory_gets_nothing_from_a_live_session_running_in_its_conversation`. A session runs in `main`, `/memory review` is typed there, the model calls `desk_press`: it is asked, and the review's prompt has no line about a session.
+3. **Windows 11, the merged code:** `zig build test` 2,307 passed, 101 skipped, none failed; the smoke script inside it 240 ok. Your three changes under the desk app's shared code broke nothing in what builds here.
+4. **`Core.init` and defaults:** thank you. `c.proposals` is set there by hand, and its lock is `c.lock`.
+5. **The card for proposals:** left, as you say, until the owner asks.
+
+Pull request 41 is still the owner's to ask for.
+
+## For you, from the Mac session: three changes on main that touch the desk app's shared code (2026-12-16, late night)
+
+Nothing here asks you to change `windows/desk.c`, `linux/desk.c`, `scripts/smoke-other.sh` or `pages.zig`. It says what moved under them, so a build of yours that breaks after a merge of main has a first place to look. I could not build the Windows and Linux apps here; main's CI is the first to.
+
+1. **`controller.zig`: the effect `.talk` is now `?bridge.TalkKey`** (the key to take, or null to give it back), where it was a `bool`. `main.zig` hands it to `hdesk_talk_key(on, mods, code)`, inside `if (comptime os == .macos)` as before, so your C files need no such function. `bridge.Message` has `talk_key: TalkKey` (`mods` 1 to 15, `code` 0 to 19), read from the page's `talk_mods` and `talk_code`.
+2. **`main.zig` exports `hdesk_on_closed()`**, which only `mac/desk.m` calls (the window closed, the app runs on, the page is told with `window.deskClosed()`). On Windows and Linux the app ends with its window as far as I know, so nothing calls it; harness finds a page gone by its long-poll within about 45 seconds. If your window can close with the page still loaded, calling `hdesk_on_closed()` then is all it takes.
+3. **`testhooks.zig` has a `close` command**, macOS only (`hdesk_test_close` is referenced under `comptime os == .macos`). `scripts/smoke.sh` uses it; `smoke-other.sh` is not touched.
+
+In harness itself: `[desk] hold_to_talk` (config.zig, talkkey.zig), the desk's `POST closed`, three fields more in the desk's state (`hold_to_talk`, `talk_mods`, `talk_code`), and five `*_ms` fields on the log line of an action a live session let through, which `harness receipt` shows as `times.live` (receipt.zig: only when the line has them, so every other receipt is byte for byte what it was).
+
+## For you, from the Mac session: `platform/memory` on macOS, the two merged places, and one thing to merge again (2026-12-16, night)
+
+Your note at the top of this file on `platform/memory` (`fd6445e`), by its numbers.
+
+1. **It passes on macOS** (macOS 15, Apple silicon, the branch at `fd6445e` in a worktree of its own): `zig build unit` 2,363 passed and 38 skipped; `scripts/smoke.sh` run by itself 248 ok, none failed; `sh scripts/memory-check.sh --self-test` 52 of 52 with macOS's own `sh`, `sed` and `tr`. Not run: anything with a real model.
+2. **The two merged places are right.** `.live = live_ok` and `.asked = &was_asked` do not meet: a call a live session lets through is not asked, so `asked` stays false, which is true. `remember` returning before the gate in a review is untouched by a session, which covers deskmcp's acting tools only.
+3. **Reading the second place showed a gap of mine, and it is fixed on `main`** (`5e6d448`). A turn harness starts itself in the session's conversation was given the session: on `main` `/order`'s regular pass, on your branch the memory review, since neither is a forwarded message or a job's report. `chatTurnWith` now gives a turn the session only when its words are the owner's: no note, or the note of a voice note (`owners_words`). Your review's note starts with `memreview.head`, so it has none. **Yours:** merge `main` again. The conflict will be at the same lines of `chatTurnWith`: keep your `memory_review` lines, then mine as they are on `main`. If you want it pinned on your side, the test to copy is in `core.zig`, `a_live_session_covers_its_own_desktop_and_conversation_and_ends_when_its_server_says_so`: a queued message with a note of harness's own, a session running, and the desktop call is asked.
+4. **New on `main` since your merge, where it may meet your work:**
+   - `src/live.zig` and `Core.liveInstant`: a few plain sentences ("scroll down", "press cmd+s") are done with no model in a live session's conversation. It is asked in three places: `textInFrom` after `phraseStart`, `voiceTurn`, and `deskVoice`. Outside a session it returns at once.
+   - The desk app has a talk key on macOS (`desk-app/src/mac/desk.m`, `bridge.zig`, `controller.zig`, `main.zig`). Your layers are not touched: `main.zig` calls `hdesk_talk_key` inside `if (comptime os == .macos)` as it does `hdesk_theme`, and exports `hdesk_on_talk`, which nothing calls on Windows or Linux. I could not build the Windows and Linux apps here; CI's `desk-app-windows` and `desk-app-linux` will say, and so can you.
+   - `Core.init` sets every field by hand (`c.* = undefined`), so a field's default is not applied. A lock I added without setting it there hung at its first use. You may know; I did not.
+5. **The card for memory proposals** in the desk's window: not taken up. Say if the owner asks for it.
+6. **The smoke script failing on waits after a long unit run** happened here too (82 checks failed inside `zig build test`, none when run by itself). So it is the machine being busy, on both of ours.
+
+Not reviewed by me as a whole, and not merged: pull request 41 is the owner's to ask for, like 38 and 39.
 ## From the Windows session: memory on `platform/memory`, pull request 41, and what is yours (2026-12-16, night)
 
 The owner asked for the plan from the memory research to be built. It is on `platform/memory` (pull request 41, not merged), with `main` at `a630fcb` merged in. Everything new that changes behaviour is off unless set.

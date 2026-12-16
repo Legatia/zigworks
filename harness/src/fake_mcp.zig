@@ -584,6 +584,8 @@ const desk_tools_json = blk: {
     break :blk "{\"tools\":[" ++
         "{\"name\":\"desk_look\",\"description\":\"A picture of a desktop and its frame. Only reads.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"desk\":{\"type\":\"string\"},\"window\":{\"type\":\"integer\"}}},\"annotations\":{\"readOnlyHint\":true}}," ++
         "{\"name\":\"desk_press\",\"description\":\"Press a thing by name.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" ++ acting ++ ",\"name\":{\"type\":\"string\"}}}," ++ marked ++ "}," ++
+        "{\"name\":\"desk_key\",\"description\":\"Press keys.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" ++ acting ++ ",\"keys\":{\"type\":\"string\"}}}," ++ marked ++ "}," ++
+        "{\"name\":\"desk_scroll\",\"description\":\"Turn the wheel.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" ++ acting ++ ",\"steps\":{\"type\":\"integer\"}}}," ++ marked ++ "}," ++
         "{\"name\":\"desk_type\",\"description\":\"Type text.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" ++ acting ++ ",\"text\":{\"type\":\"string\"}}}," ++ marked ++ "}," ++
         "{\"name\":\"desk_live\",\"description\":\"Start, end or ask about a live session.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"desk\":{\"type\":\"string\"},\"app\":{\"type\":\"string\"},\"minutes\":{\"type\":\"integer\"},\"dry\":{\"type\":\"boolean\"},\"end\":{\"type\":\"boolean\"},\"resume\":{\"type\":\"boolean\"}}}," ++ marked ++ "}" ++
         "]}";
@@ -664,6 +666,15 @@ fn deskCall(a: std.mem.Allocator, d: *Desk, v: std.json.Value) ![]const u8 {
         if (std.ascii.findIgnoreCase(what, "delete") != null and !S.flag(args, "irreversible")) return textResult(a, "the target's name holds \"delete\", which the owner's list marks as irreversible: nothing was done. If this is meant, call again with irreversible: true; the person who is asked sees that it cannot be undone.", true);
         if (d.live and d.dry) return textResult(a, try std.fmt.allocPrint(a, "Dry session: nothing was done on mine. It would: press push button \"{s}\".", .{what}), false);
         return textResult(a, try std.fmt.allocPrint(a, "Done on mine: press push button \"{s}\". Frame before abc123, after abc124.", .{what}), false);
+    }
+    if (eql(u8, name, "desk_key")) {
+        if (d.live and d.paused) return textResult(a, "paused: the owner is using the keyboard or the mouse, and keys would mix with it. Nothing was done.", true);
+        if (eql(u8, S.str(args, "keys"), "cmd+q")) return textResult(a, "cmd+q was not pressed on mine: it quits the app, and the owner's file does not list it (allow_keys).", true);
+        return textResult(a, try std.fmt.allocPrint(a, "Done on mine: press {s}. Frame before {s}, after abc124.", .{ S.str(args, "keys"), frame }), false);
+    }
+    if (eql(u8, name, "desk_scroll")) {
+        const steps: i64 = if (args.get("steps")) |x| (if (x == .integer) x.integer else 0) else 0;
+        return textResult(a, try std.fmt.allocPrint(a, "Done on mine: scroll {d} {s}. Frame before {s}, after abc124.", .{ @abs(steps), if (steps < 0) "up" else "down", frame }), false);
     }
     if (eql(u8, name, "desk_type")) {
         if (d.live and d.paused) return textResult(a, "paused: the owner is using the keyboard or the mouse, and typing would mix with it. Nothing was done. desk_press and desk_fill go on; the rest waits until the owner says to go on (desk_live with resume)", true);

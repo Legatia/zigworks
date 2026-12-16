@@ -54,6 +54,14 @@ under `harness-vVERSION`.
   clicks until your next message. `/live stop` ends a session, and the
   desk's window shows a strip with Stop while one runs.
 - A dry session checks every action and does none.
+- A session started in the desk's window ends when that window closes.
+- `harness receipt N` of an action in a session shows where its time
+  went (`times.live`): the look, the model's answer, the desktop.
+- A few plain commands are done at once with no model call: `scroll
+  down`, `next tab`, `zoom in`, `press cmd+s`, `type TEXT`, `again`.
+- In the Mac desk app, control+option+space held while a session runs
+  records what you say, from any app (needs `[voice]`). `[desk]
+  hold_to_talk` names another key.
 - Needs deskmcp and headsight from this repository's main branch, and
   Input Monitoring for the app that runs harness, besides Accessibility
   and Screen Recording.
