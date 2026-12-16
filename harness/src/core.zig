@@ -53,6 +53,7 @@ const snapshots_mod = @import("snapshots.zig");
 const undo_mod = @import("undo.zig");
 const agents = @import("agents.zig");
 const inbox_mod = @import("inbox.zig");
+const live_mod = @import("live.zig");
 const triggers = @import("triggers.zig");
 const standing_mod = @import("standing.zig");
 const goals_mod = @import("goals.zig");
@@ -446,6 +447,8 @@ const LiveSession = struct {
     last: Name = .{},
     /// Why the last session ended.
     ended: Name = .{},
+    /// The last plain command, for "again".
+    again: Name = .{},
     /// It ended, and the model of its conversation has not been told:
     /// earlier turns it still sees say a session runs.
     end_untold: bool = false,
@@ -4644,6 +4647,8 @@ pub const Core = struct {
         if (reply_to == 0 and c.wordsAnswer(conv, text, chat, msg)) return;
         // a workflow's phrase ("goodnight") starts it, no model call (Ruling 2)
         if (c.phraseStart(conv, text)) return;
+        // a plain command in a live session ("scroll down"): done at once
+        if (reply_to == 0 and c.liveInstant(conv, text)) return;
         // the rest is the model's: lists, parcels and upkeep through its
         // household tool
         var abuf: [agents_name_max]u8 = undefined;
@@ -4981,6 +4986,8 @@ pub const Core = struct {
         if (forwarded) return c.chatTurnWith(conv, agent_name, text, voice_context, true, said_private, false, null);
         // a phrase said aloud starts its workflow, as typed (Ruling 2)
         if (c.phraseStart(conv, text)) return;
+        // and a plain command of a live session is done at once, as typed
+        if (c.liveInstant(conv, text)) return;
         c.chatTurnWith(conv, agent_name, text, voice_context, false, said_private, false, null);
     }
 
@@ -12750,16 +12757,85 @@ pub const Core = struct {
     /// Calls the server's `desk_live` with `input`: harness itself, never
     /// a model. Null when the server did not answer.
     fn liveAsk(c: *Core, a: std.mem.Allocator, server: []const u8, input: []const u8) ?mcp.Result {
+        return c.liveCall(a, server, agent.live_tool, input);
+    }
+
+    /// A call of the session's server that harness makes itself, on the
+    /// owner's own word: `desk_live`, and what a plain command needs.
+    /// Typed text is not written to the log, only that something was.
+    fn liveCall(c: *Core, a: std.mem.Allocator, server: []const u8, tool: []const u8, input: []const u8) ?mcp.Result {
         const srv = c.liveServer(server) orelse return null;
         var flag: std.atomic.Value(bool) = .init(false);
         c.register(&flag, "");
         defer c.unregister(&flag);
-        const res = srv.call(a, agent.live_tool, input, &flag, 30_000, 16 * 1024) catch |e| {
-            c.log.write(.tool, false, .{ .run = "live", .by = "owner", .tool = agent.live_tool, .arg = input, .is_error = true, .output = @errorName(e) }) catch {};
+        const logged: []const u8 = if (std.mem.eql(u8, tool, "desk_type")) "(typed text, not kept)" else input;
+        const res = srv.call(a, tool, input, &flag, 30_000, 16 * 1024) catch |e| {
+            c.log.write(.tool, false, .{ .run = "live", .by = "owner", .tool = tool, .arg = logged, .is_error = true, .output = @errorName(e) }) catch {};
             return null;
         };
-        c.log.write(.tool, false, .{ .run = "live", .by = "owner", .tool = agent.live_tool, .arg = input, .is_error = res.is_error, .output = util.cut(res.text, 300) }) catch {};
+        c.log.write(.tool, false, .{ .run = "live", .by = "owner", .tool = tool, .arg = logged, .is_error = res.is_error, .output = util.cut(res.text, 300) }) catch {};
         return res;
+    }
+
+    /// A plain command in a live session's conversation ("scroll down",
+    /// "next tab", "press cmd+s", "type hello", "again"; live.zig): done at
+    /// once through the session's server, with no model. True when `text`
+    /// was one and was answered.
+    fn liveInstant(c: *Core, conv: []const u8, text: []const u8) bool {
+        var s = c.liveNow();
+        if (!s.on or !std.mem.eql(u8, s.conv.get(), conv)) return false;
+        var said = text;
+        if (live_mod.isAgain(text)) {
+            if (s.again.len == 0) return false;
+            said = s.again.get();
+        }
+        const cmd = live_mod.instant(said) orelse return false;
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        // a session that is over: the words are the model's, like any others
+        if (!c.liveStill(a)) return false;
+        s = c.liveNow();
+        const server = s.server.get();
+        const desk_json = std.fmt.allocPrint(a, "{f}", .{std.json.fmt(s.desk.get(), .{})}) catch return false;
+        // the owner's own words are their word to go on after a pause
+        if (s.paused) _ = c.liveAsk(a, server, std.fmt.allocPrint(a, "{{\"desk\":{s},\"resume\":true}}", .{desk_json}) catch return false);
+        {
+            c.live_mutex.lockUncancelable(c.io);
+            defer c.live_mutex.unlock(c.io);
+            c.live_session.paused = false;
+            c.live_session.again.set(said);
+        }
+        c.log.write(.chat, false, .{ .event = "live command", .conversation = conv, .command = @tagName(cmd) }) catch {};
+        // keys, typing and the wheel are decided on a frame: the app's
+        // front window as it is now ("D: frame HASH, ...")
+        const look = c.liveCall(a, server, "desk_look", std.fmt.allocPrint(a, "{{\"desk\":{s}}}", .{desk_json}) catch return false) orelse {
+            c.sayIn(conv, "Not done: the desktop's server did not answer.");
+            return true;
+        };
+        const mark = ": frame ";
+        const at = std.mem.indexOf(u8, look.text, mark);
+        if (look.is_error or at == null) {
+            c.sayIn(conv, std.fmt.allocPrint(a, "Not done: {s}", .{util.cut(look.text, 300)}) catch "Not done.");
+            return true;
+        }
+        const after = look.text[at.? + mark.len ..];
+        const frame = after[0 .. std.mem.indexOfAny(u8, after, ", \n") orelse after.len];
+        const call: struct { []const u8, []const u8 } = switch (cmd) {
+            .scroll => |n| .{ "desk_scroll", std.fmt.allocPrint(a, "{{\"desk\":{s},\"frame\":{f},\"intent\":\"scroll, on the owner's own words\",\"steps\":{d}}}", .{ desk_json, std.json.fmt(frame, .{}), n }) catch return false },
+            .keys => |k| .{ "desk_key", std.fmt.allocPrint(a, "{{\"desk\":{s},\"frame\":{f},\"intent\":\"press keys, on the owner's own words\",\"keys\":{f}}}", .{ desk_json, std.json.fmt(frame, .{}), std.json.fmt(k, .{}) }) catch return false },
+            .text => |x| .{ "desk_type", std.fmt.allocPrint(a, "{{\"desk\":{s},\"frame\":{f},\"intent\":\"type, on the owner's own words\",\"text\":{f}}}", .{ desk_json, std.json.fmt(frame, .{}), std.json.fmt(x, .{}) }) catch return false },
+        };
+        const res = c.liveCall(a, server, call[0], call[1]) orelse {
+            c.sayIn(conv, "Not done: the desktop's server did not answer.");
+            return true;
+        };
+        // Esc twice, an end, a pause and the last action, as after a model's call
+        if (liveSaid(c, a, conv, server, call[0], res.text, res.is_error)) return true;
+        if (std.mem.startsWith(u8, res.text, "The live session on ")) return true;
+        const first = res.text[0 .. std.mem.indexOf(u8, res.text, ". Frame") orelse @min(res.text.len, 300)];
+        c.sayIn(conv, if (res.is_error) (std.fmt.allocPrint(a, "Not done: {s}", .{first}) catch "Not done.") else (std.fmt.allocPrint(a, "{s}.", .{first}) catch "Done."));
+        return true;
     }
 
     /// The session is over, for the reason `why`.
@@ -20840,7 +20916,9 @@ pub const Core = struct {
         c.touch(conv);
         // as a Telegram voice note's: a phrase, else a turn told it was
         // transcribed (never a command)
-        if (!c.phraseStart(conv, heard)) try c.queueMessage(conv, heard, voice_context);
+        // in a live session a plain command ("scroll down") is done at
+        // once, said as typed: the one kind of command a recording gives
+        if (!c.phraseStart(conv, heard) and !c.liveInstant(conv, heard)) try c.queueMessage(conv, heard, voice_context);
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(a, "{\"text\":");
         try util.jsonString(&out, a, heard);
@@ -28331,6 +28409,36 @@ test "a_live_session_covers_its_own_desktop_and_conversation_and_ends_when_its_s
     try expectHas(try f.core.liveCommand(a, "main", "mine Demo", true), "Live on mine with Demo");
     try t.expectEqualStrings("The live session on mine is over.", try f.core.commandIn(a, "main", "/live stop"));
     try t.expect(!Core.liveCovers(f.core, a, "main", "desk", "desk_press", press));
+    // plain commands: done at once on a frame of the app's window, no model
+    try expectHas(try f.core.liveCommand(a, "main", "mine Demo", true), "Live on mine with Demo");
+    try f.core.handleText("scroll down");
+    try f.rec.waitFor("Done on mine: scroll 3 down.");
+    try f.core.handleText("Next tab.");
+    try f.rec.waitFor("Done on mine: press ctrl+tab.");
+    try f.core.handleText("again");
+    var waited: u32 = 0;
+    while (f.rec.count("Done on mine: press ctrl+tab.") < 2 and waited < 8000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    try t.expectEqual(2, f.rec.count("Done on mine: press ctrl+tab."));
+    try f.core.handleText("type Hello, Ada.");
+    try f.rec.waitFor("Done on mine: type 11 bytes.");
+    // what deskmcp refuses is said, not done
+    try f.core.handleText("press cmd+q");
+    try f.rec.waitFor("Not done: cmd+q was not pressed on mine");
+    // five model requests so far in this test, and none for these
+    try t.expectError(error.FileNotFound, f.e.request(6));
+    const logged = try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.log, a, .unlimited);
+    try expectHas(logged, "\"event\":\"live command\"");
+    try expectHas(logged, "(typed text, not kept)");
+    try t.expect(std.mem.indexOf(u8, logged, "Hello, Ada") == null);
+    // anything else is the model's
+    try f.e.script(6, model.textReply("that one was mine"));
+    try f.core.handleText("scroll down a bit");
+    try f.rec.waitFor("that one was mine");
+    _ = try f.core.commandIn(a, "main", "/live stop");
+    // with no session the same words are the model's too
+    try f.e.script(7, model.textReply("no session, so mine again"));
+    try f.core.handleText("scroll down");
+    try f.rec.waitFor("no session, so mine again");
     // /stop stops everything, a live session too
     try expectHas(try f.core.liveCommand(a, "main", "mine Demo", true), "Live on mine with Demo");
     _ = try f.core.commandIn(a, "main", "/stop");

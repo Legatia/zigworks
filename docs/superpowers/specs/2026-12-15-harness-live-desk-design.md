@@ -275,9 +275,10 @@ owner's yes, the frame check, the action, 300 ms, the picture after.
    **Done on 2026-12-16**, as far as it can be without the permission:
    the guard's rules and its refusal are tested on the Mac, deskmcp
    against a stand-in guard (44 unit tests, 42 smoke checks). The
-   listener itself has not heard a real key on the owner's Mac; on a CI
-   machine with the permissions on, the smoke script sends keys and
-   checks what the guard says.
+   listener itself has not heard a real key on the owner's Mac. On
+   GitHub's Mac, which has the permissions on, the smoke script sent a
+   wheel notch and Esc twice and the guard said what it should, for
+   marked and unmarked input both (the run of `f5a7f9c`).
 3. harness: `/live`, what its gate lets through while a session holds,
    the ends of a session, the desk's strip, the notice, the times in
    the receipt. **Done on 2026-12-16 but for two things**, against a
@@ -316,7 +317,13 @@ owner's yes, the frame check, the action, 300 ms, the picture after.
    Left of this step: the times of a live action in the receipt, and
    ending a session when the desk's window closes (the 2 minutes of
    quiet cover it for now).
-4. harness: the commands with no model.
+4. harness: the commands with no model. **Done on 2026-12-16**
+   (`harness/src/live.zig` says which sentences; tested with the
+   stand-in). Each takes a look at the app's front window for its frame,
+   then acts on it. `press` takes what reads as keys only, so "press the
+   red button" goes to the model. Typed text is not written to harness's
+   log. Said as well as typed: a voice note's transcript and a recording
+   made in the desk's window are matched the same way.
 5. The Mac desk app: the talk key; `[voice] provider = here`.
 6. **The owner's:** the three permissions, then a dry session and a
    real one on a real app with a key of their own. The times from it

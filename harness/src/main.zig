@@ -4753,6 +4753,7 @@ test {
     _ = @import("who.zig");
     _ = @import("conversations.zig");
     _ = @import("inbox.zig");
+    _ = @import("live.zig");
     _ = @import("deskwin.zig");
     _ = @import("autostart.zig");
     _ = @import("session.zig");

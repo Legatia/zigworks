@@ -64,6 +64,16 @@ desktop and one app for some minutes.
   also ends after its minutes, after 2 minutes with nothing asked of it,
   when the app has no window left and when the screen is locked. The
   desk's window shows a strip while one runs, with Stop.
+- **Plain commands are done at once, with no model.** In the session's
+  conversation, typed or said, word for word (capitals and a full stop at
+  the end aside): `scroll down`, `scroll up` (with a number of notches,
+  3 unless you say), `next tab`, `previous tab`, `zoom in`, `zoom out`,
+  `press KEYS` (`press cmd+s`, `press Return`), `type TEXT` (everything
+  after `type `, as it is) and `again`. They go through deskmcp like any
+  action: the app in front, the keys it never presses, the log. What you
+  typed with `type` is not written to harness's log. Anything else goes
+  to the model: "scroll down a bit" does, and so does "press the red
+  button". "type hello to my manager" types those four words.
 - **While a password field has the keyboard nothing is done**: macOS
   passes keys to no listener then, so Esc would not be heard.
 

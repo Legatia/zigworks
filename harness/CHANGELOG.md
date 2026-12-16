@@ -17,6 +17,8 @@ under `harness-vVERSION`.
   clicks until your next message. `/live stop` ends a session, and the
   desk's window shows a strip with Stop while one runs.
 - A dry session checks every action and does none.
+- A few plain commands are done at once with no model call: `scroll
+  down`, `next tab`, `zoom in`, `press cmd+s`, `type TEXT`, `again`.
 - Needs deskmcp and headsight from this repository's main branch, and
   Input Monitoring for the app that runs harness, besides Accessibility
   and Screen Recording.

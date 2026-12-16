@@ -29,9 +29,10 @@ agent ◀─MCP, stdio─▶ deskmcp ─┬─ headdesk CMD NAME ...            
   stand-in that answers as headsight's new commands do (`shot`, `tree`,
   `find`, `act ...`, `hash`, `check`).
 - Live sessions on the Mac (`desk_live`) are new and have met the
-  stand-in only, and so has the guard that hears the owner's Esc
-  (`headsight guard`): no real session has run on a Mac yet. The first is
-  the owner's to run, dry first.
+  stand-in only: no real session has run on a Mac yet. The first is the
+  owner's to run, dry first. The guard that hears the owner's Esc
+  (`headsight guard`) has heard real keys on a CI Mac, not yet through
+  deskmcp.
 - 44 unit tests and a smoke script of 42 checks, on macOS (the Linux run of
   the newest tests and checks is CI's).
 
