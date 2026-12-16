@@ -41,12 +41,18 @@ machine.**
   reported as such. Nothing on Windows plays a chip on a serial line the
   way `scripts/chip.py` does on a pty, so there the smoke script runs
   only its `--sim` half.
-- 105 unit tests (one skipped) and a smoke script of 112 checks, on macOS
-  (arm64) on 2026-12-06; the smoke script's 112 also on Ubuntu 24.04
-  (arm64, a VM). On Windows CI after layouts, dragging and frame ids were
-  added, the 106 unit tests passed and the smoke script failed: a large
-  write into a pipe from Git's bash stopped kvmmcp (see below). The fix
-  has not run on Windows yet.
+- 110 unit tests (one skipped) and a smoke script of 122 checks, run by
+  hand on macOS (arm64) on 2026-12-16. CI runs `zig build test` on Linux
+  and Windows, not on macOS. The tests and checks added on 2026-12-16 have
+  not run on Linux or Windows yet; the smoke script as it was on
+  2026-12-06 (112 checks) ran on Ubuntu 24.04 (arm64, a VM). On Windows CI
+  after layouts, dragging and frame ids were added, the 106 unit tests of
+  then passed and the smoke script failed: a large write into a pipe from
+  Git's bash stopped kvmmcp (see below). The fix has not run on Windows
+  yet.
+- After a failure on the line kvmmcp lets the mouse buttons go with a
+  relative pointer report, though they were pressed with absolute ones.
+  Whether a real chip then lets them go is not known.
 - On Windows, standard output may be a handle opened for overlapped I/O (a
   pipe from Git's bash is one). Zig's standard library writes it as a
   synchronous one and stops the program when a write is left pending, as a
@@ -317,7 +323,9 @@ and the server's instructions. kvmmcp cannot make a model heed that.
 ## Limits
 
 Each of these is in the tool. The unit tests and the smoke script check
-them, except the 16 MB limit on a frame, which no test reaches.
+them. The 16 MB limit on a frame and a screen command that writes nothing
+are checked by the smoke script only where it has `head`, `true` and
+`/dev/zero`: on Linux and macOS, not on Windows.
 
 1. **Looking only is the default.** A machine is typed and clicked on only
    when its section says `may = act`.
@@ -352,11 +360,13 @@ them, except the 16 MB limit on a frame, which no test reaches.
    command is stopped at the limit; programs it started itself are not.
    What it writes to standard error is not passed on.
 10. **The log never holds typed text**, only its length: a typed text may
-    be a password. It holds chords, points, frame sizes, refusals and, for
-    each act, the ids of the frame named, the frame before and the frame
-    after. There is no log unless the file names one. The frames themselves
-    are kept only when the file names a `frames` folder; a frame shows what
-    the screen showed.
+    be a password. A text refused because one of its characters has no key
+    is logged as that, without the character and without its place in the
+    text; only the agent's answer names them. The log holds chords, points,
+    frame sizes, refusals and, for each act, the ids of the frame named,
+    the frame before and the frame after. There is no log unless the file
+    names one. The frames themselves are kept only when the file names a
+    `frames` folder; a frame shows what the screen showed.
 11. **The agent never sees a port or a command**, only machine names.
 
 What kvmmcp cannot do:
@@ -397,17 +407,25 @@ number in `check`), and the media key command (not built).
   hand, the reply reader, the layouts (the generated US table against the
   one written by hand, and spot checks of the other layouts written by hand
   from the printed keyboards), chords and the guarded ones, the file,
-  picture headers, PNG decoding (checked against ffmpeg's PNGs and a
-  decoder in Python), frame matching, the mapping of pixels, and every tool
-  against a fake chip that can stay silent, answer with an error or say the
-  USB side is off, and a fake screen that can change.
-- `scripts/smoke.sh`: one MCP session of 44 tool calls, run twice. Once with
+  picture headers, PNG decoding (the pictures kvmmcp makes itself, and
+  three in `src/testdata/` written by other programs from known pixels: by
+  ffmpeg with all five row filters, by ffmpeg with 16 bits a sample and
+  alpha, and by macOS's sips with chunks kvmmcp skips; a decoder in Python
+  read the same pixels from them), frame matching, the mapping of pixels,
+  and every tool against a fake chip that can stay silent, answer with an
+  error, fail in the middle of an act or say the USB side is off, and a
+  fake screen that can change.
+- `scripts/smoke.sh`: one MCP session of 49 tool calls, run twice. Once with
   `--sim`. Once through the serial code against `scripts/chip.py`, which
   decodes the frames with code of its own in Python, as a US keyboard
   would: for the machine set to `de` its record is the German key
   positions, written by hand. Both runs must give the agent the same
-  answers. Frame ids are worked out with `shasum` or `sha256sum`. On
-  Windows, or without python3, only the `--sim` half runs.
+  answers, but for what depends on the clock: how old a frame was, and in
+  how many seconds the next action may start. Frame ids are worked out
+  with `shasum` or `sha256sum`. Screen commands that end with an error
+  code, write nothing or write more than 16 MB are run too. On Windows,
+  or without python3, only the `--sim` half runs; when `CI` is set and
+  python3 is missing (not on Windows), the script fails instead.
 
 `scripts/chip.py RECORD` can be used by hand: it prints the name of a pty
 to put in `port =`.

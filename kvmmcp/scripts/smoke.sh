@@ -31,7 +31,7 @@ call() { printf '{"jsonrpc":"2.0","id":%s,"method":"tools/call","params":{"name"
 act() { call "$1" "$2" "{\"machine\":\"$3\",\"frame\":\"$4\",$5}"; }
 # the answer with this id, from file $2
 ans() { grep "^{\"jsonrpc\":\"2.0\",\"id\":$1," "$2"; }
-nap() { python3 -c "import time; time.sleep($1)"; }
+nap() { if command -v python3 >/dev/null 2>&1; then python3 -c "import time; time.sleep($1)"; else sleep "$1"; fi; }
 sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum -b "$1"; else shasum -a 256 -b "$1"; fi; }
 # a frame's id, worked out here: the start of the SHA-256 of the test
 # picture. The picture goes to a file first: kvmmcp's own writing into a
@@ -216,6 +216,11 @@ session() {
 	act 34 kvm_click desk deadbeefdeadbeef '"x":128,"y":75'
 	act 35 kvm_drag desk "$D" '"x":128,"y":75,"to_x":256,"to_y":75,"steps":4'
 	act 36 kvm_click desk "$D" '"x":512,"y":300,"mods":"shift"'
+	act 46 kvm_move desk "$D" '"x":128,"y":75'
+	act 47 kvm_scroll desk "$D" '"amount":2,"x":1023,"y":599'
+	act 48 kvm_click desk "$D" '"x":512,"y":300,"button":"middle"'
+	act 49 kvm_drag desk "$D" '"x":0,"y":0,"to_x":10,"to_y":10,"button":"right","mods":"ctrl+shift","steps":2'
+	act 50 kvm_click desk "$D" '"x":512,"y":300,"count":3'
 	call 37 kvm_screen '{"machine":"pult"}'
 	act 38 kvm_type pult "$P" '"text":"Gr\u00fc\u00dfe @ \u00ea z"'
 	act 39 kvm_key pult "$P" '"keys":"ctrl+z"'
@@ -267,6 +272,8 @@ answers() {
 	check "$2: kvm_machines knows the last frames" 'ans 33 "$O" | grep -q "desk: [^\\\\]* Last frame: 1024 x 600 pixels, id $D" && ans 33 "$O" | grep -q "lab: [^\\\\]* Last frame: 1920 x 1080 pixels, id $L"'
 	check "$2: an act that names another frame than the last is refused" 'ans 34 "$O" | grep -q "frame .\"deadbeefdeadbeef.\" is not the last frame of desk, which is $D.*\"isError\":true"'
 	check "$2: a drag and a shift-click" 'ans 35 "$O" | grep -q "Sent a left drag from 128,75 to 256,75 on desk, in 4 steps." && ans 36 "$O" | grep -q "Sent a shift+left click at 512,300 on desk"'
+	check "$2: the pointer moves to a point, and the wheel turns at one" 'ans 46 "$O" | grep -q "The pointer on desk is at 128,75.*\"isError\":false" && ans 47 "$O" | grep -q "Turned the wheel on desk by 2 (up).*\"isError\":false"'
+	check "$2: a middle click, a drag with modifiers and a triple click" 'ans 48 "$O" | grep -q "Sent a middle click at 512,300 on desk" && ans 49 "$O" | grep -q "Sent a ctrl+shift+right drag from 0,0 to 10,10 on desk, in 2 steps." && ans 50 "$O" | grep -q "Sent a triple left click at 512,300 on desk"'
 	check "$2: a German machine types its own characters and reads ctrl+z as its own z" 'ans 38 "$O" | grep -q "Typed 11 characters on pult" && ans 39 "$O" | grep -q "Pressed ctrl+z on pult" && ans 40 "$O" | grep -q "character 1 of the text, U+4E2D ([^)]*), has no key on the de layout of pult; nothing was typed"'
 	check "$2: an act on a screen that changed since the look is refused, and the frame now comes back" 'ans 41 "$O" | grep -q "Frame id: $TV;" && ans 42 "$O" | grep -q "{\"type\":\"image\",.*\"text\":\"Nothing was done on tv: the screen changed since frame $TV: [0-9.]* % of its pixels differ, more than the 0.5 % the file allows. This is the frame now, id [0-9a-f]\\{16\\}.*\"isError\":true"'
 	check "$2: an act on a frame older than the machine allows is refused" 'ans 44 "$O" | grep -q "frame $OF of old is [1-9]\\.[0-9] s old, and its file allows 1 s (frame_max_age_s): look again with kvm_screen.*\"isError\":true"'
@@ -303,6 +310,20 @@ drag to 1026,515
 release at 1026,515
 shift+move to 2050,2051
 shift+click at 2050,2051
+move to 514,515
+move to 4094,4092
+scroll 2
+move to 2050,2051
+middle click at 2050,2051
+ctrl+shift+move to 2,3
+ctrl+shift+right click at 2,3
+ctrl+shift+drag to 22,37
+ctrl+shift+drag to 42,71
+ctrl+shift+release at 42,71
+move to 2050,2051
+click at 2050,2051
+click at 2050,2051
+click at 2050,2051
 REC
 	check "$2: the chip of desk received exactly what was asked for, and nothing that was refused" 'cmp -s "$T/want.desk" "$R"'
 	[ $fail -eq 0 ] || diff "$T/want.desk" "$R" | sed 's/^/# /'
@@ -331,6 +352,8 @@ the_log() {
 	R=$1
 	check "$2: the log has what was done and what was refused" 'grep -q "\"machine\":\"desk\",\"tool\":\"kvm_click\",\"what\":\"left click at 128,75\"," "$R" && grep -q "\"machine\":\"desk\",\"tool\":\"kvm_key\",\"not_done\":\"ctrl+alt+delete was not pressed on desk" "$R" && grep -q "\"machine\":\"desk\",\"tool\":\"kvm_screen\",\"what\":\"frame 1024x600\"," "$R"'
 	check "$2: the log has the length of typed text and never the text" 'grep -q "\"tool\":\"kvm_type\",\"what\":\"5 characters\"," "$R" && ! grep -q "hello\|you!\|12345\|Gr" "$R"'
+	# calls 18 and 40 were refused for one character: the log says so without it
+	check "$2: the log holds no character of a text that was refused for one" 'grep -q "\"machine\":\"desk\",\"tool\":\"kvm_type\",\"not_done\":\"the text has a character with no key on the us layout of desk; nothing was typed\"}" "$R" && grep -q "\"not_done\":\"the text has a character with no key on the de layout of pult" "$R" && ! grep -q "U+\|00E9\|4E2D\|caf\|character [0-9]" "$R" && ! grep -q "$(printf "\303\251")" "$R" && ! grep -q "$(printf "\344\270\255")" "$R"'
 	check "$2: the log has the frame named, the one before and the one after each act" 'grep -q "\"machine\":\"desk\",\"tool\":\"kvm_click\",\"what\":\"left click at 128,75\",\"frame\":\"$D\",\"before\":\"$D\",\"after\":\"$D\"}" "$R" && grep -q "\"machine\":\"tv\",\"tool\":\"kvm_click\",\"not_done\":\"the screen changed since frame $TV: [^\"]*\",\"frame\":\"$TV\",\"before\":\"[0-9a-f]*\"}" "$R"'
 }
 
@@ -344,7 +367,7 @@ desk_record "$T/rec.sim.desk" "sim"
 lab_record "$T/rec.sim.lab" "sim"
 # --sim reads keys back with the machine's layout
 pult_record "$T/rec.sim.pult" "sim" "$(printf 'info\ntyped: Gr\303\274\303\237e @ \303\252 z\nkey: ctrl+z\n')"
-check "sim: every line of the record names its machine" '[ "$(wc -l <"$T/rec.sim" | tr -d " ")" -eq 34 ] && ! grep -q "^\[tv\]\|^\[old\]" "$T/rec.sim"'
+check "sim: every line of the record names its machine" '[ "$(wc -l <"$T/rec.sim" | tr -d " ")" -eq 48 ] && ! grep -q "^\[tv\]\|^\[old\]" "$T/rec.sim"'
 the_log "$T/kvm.log" "sim"
 
 # ask = no: the second marking goes, the first stays
@@ -379,10 +402,36 @@ else
 	echo "# not on this system: the screen command that hangs"
 fi
 
+# ---- a screen command that fails, writes nothing, or writes too much ----
+
+printf '[machine fails]\nscreen = "%s" test-frame 0x600\n' "$B" >"$T/fails.ini"
+call 1 kvm_screen '{"machine":"fails"}' | "$B" "$T/fails.ini" >"$T/out.fails" 2>&1
+check "a screen command that ends with an error code is an error with the code, and none of its own words" 'grep -q "no frame from fails: the screen command ended with code 2\"}\\],\"isError\":true" "$T/out.fails" && ! grep -q "WIDTHxHEIGHT" "$T/out.fails"'
+if [ $WIN -eq 0 ] && command -v true >/dev/null 2>&1 && command -v head >/dev/null 2>&1 && [ -e /dev/zero ]; then
+	printf '[machine empty]\nscreen = true\n\n[machine flood]\nscreen = head -c 17000000 /dev/zero\n' >"$T/empty.ini"
+	{
+		call 1 kvm_screen '{"machine":"empty"}'
+		call 2 kvm_screen '{"machine":"flood"}'
+	} | "$B" "$T/empty.ini" >"$T/out.empty" 2>&1
+	check "a screen command that writes nothing is an error" 'ans 1 "$T/out.empty" | grep -q "no frame from empty: the screen command wrote nothing\"}\\],\"isError\":true"'
+	check "a screen command that writes more than 16 MB is stopped and is an error" 'ans 2 "$T/out.empty" | grep -q "no frame from flood: the screen command wrote more than a frame may hold (16 MB, or 64 KB of messages)\"}\\],\"isError\":true" && [ "$(wc -c <"$T/out.empty" | tr -d " ")" -lt 2000 ]'
+else
+	echo "# not on this system: the screen commands that write nothing and too much"
+fi
+
 # ---- against the stand-in chip on a pty ----
 
-if [ $WIN -eq 1 ] || ! command -v python3 >/dev/null 2>&1; then
-	echo "# no python3 or no pty here: the stand-in chip on a pty is not run; the serial code is not exercised"
+if [ $WIN -eq 1 ]; then
+	echo "# no pty here: the stand-in chip on a pty is not run; the serial code is not exercised"
+	echo "# $n checks"
+	exit $fail
+fi
+if ! command -v python3 >/dev/null 2>&1; then
+	if [ -n "${CI:-}" ]; then
+		echo "not ok - python3 is needed for the stand-in chip on a pty, and CI is set: the serial code was not exercised"
+		exit 1
+	fi
+	echo "# no python3 here: the stand-in chip on a pty is not run; the serial code is not exercised"
 	echo "# $n checks"
 	exit $fail
 fi
@@ -429,10 +478,13 @@ lab_record "$T/rec.lab" "pty"
 # key left of 1, z is the US y; ctrl+z is the US ctrl+y.
 pult_record "$T/rec.pult" "pty" "$(printf 'info\ntyped: Gr[-e \nkey: altgr+q\ntyped:  `e y\nkey: ctrl+y\n')"
 the_log "$T/pty/kvm.log" "pty"
-# answer 44 says how old old's frame was, to a tenth of a second: it is left out
-grep -v '^{"jsonrpc":"2.0","id":44,' "$T/out.sim" >"$T/same.sim"
-grep -v '^{"jsonrpc":"2.0","id":44,' "$T/out.pty" >"$T/same.pty"
-check "the agent got the same answers through the serial port as with --sim" 'cmp -s "$T/same.sim" "$T/same.pty" && [ "$(wc -l <"$T/same.sim" | tr -d " ")" -eq 45 ]'
+# what depends on the clock is left out: answer 44 says how old old's frame
+# was, to a tenth of a second, and answer 32 in how many seconds lab's next
+# action may start
+same() { grep -v '^{"jsonrpc":"2.0","id":44,' "$1" | sed 's/the next may start in [0-9]* s/the next may start in N s/'; }
+same "$T/out.sim" >"$T/same.sim"
+same "$T/out.pty" >"$T/same.pty"
+check "the agent got the same answers through the serial port as with --sim" 'cmp -s "$T/same.sim" "$T/same.pty" && [ "$(wc -l <"$T/same.sim" | tr -d " ")" -eq 50 ] && grep -q "the next may start in N s" "$T/same.sim"'
 
 # a chip that says the target has not recognised it
 chip off --usb-off

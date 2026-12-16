@@ -62,12 +62,12 @@ test "sections with names, values, comments" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var bad: usize = 0;
-    const e = try parse(arena.allocator(), "; top\n[car]\nname = A car ; trailing\n[bus party]\ndbc=x#y.dbc\n", &bad);
+    const e = try parse(arena.allocator(), "; top\n[kvmmcp]\nlog = kvm log.txt ; trailing\n[machine desk]\nscreen=grab#1 -\n", &bad);
     try std.testing.expectEqual(2, e.len);
-    try std.testing.expectEqualStrings("A car", e[0].value);
-    try std.testing.expectEqualStrings("bus", e[1].section);
-    try std.testing.expectEqualStrings("party", e[1].name);
-    try std.testing.expectEqualStrings("x#y.dbc", e[1].value);
-    try std.testing.expectError(error.BadIni, parse(arena.allocator(), "[car]\nno equals here\n", &bad));
+    try std.testing.expectEqualStrings("kvm log.txt", e[0].value);
+    try std.testing.expectEqualStrings("machine", e[1].section);
+    try std.testing.expectEqualStrings("desk", e[1].name);
+    try std.testing.expectEqualStrings("grab#1 -", e[1].value);
+    try std.testing.expectError(error.BadIni, parse(arena.allocator(), "[kvmmcp]\nno equals here\n", &bad));
     try std.testing.expectEqual(2, bad);
 }
