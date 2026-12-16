@@ -11,6 +11,8 @@ WORK=$(mktemp -d /tmp/hd-smoke.XXXXXX)
 export HEADDESK_DIR=$WORK/d
 D=smoke-$$
 FAILS=0
+SKIPS=0
+SKIPPED=
 
 export HEADDESK_BOXES=$WORK/boxes
 BOX=box-$$
@@ -42,6 +44,14 @@ failed() {
     if [ -n "${GITHUB_ACTIONS:-}" ]; then
         echo "::error::$(printf '%s' "$*" | xargs | cut -c1-600)"
     fi
+}
+
+# skip 'what did not run, and what is missing': printed, counted, and said
+# again in the script's last line, so that a run that passed shows it.
+skip() {
+    SKIPS=$((SKIPS + 1))
+    SKIPPED="$SKIPPED$SKIPS. $*; "
+    echo "skip - $*"
 }
 
 # compiles FILE: libxkbcommon takes the keymap in FILE (xkbcli 1.6 exits 1
@@ -99,10 +109,13 @@ lacks() {
 }
 
 expect 0 "usage: headdesk" -- help
-expect 0 "headdesk 0." -- version
+# the version is build.zig.zon's (the build runs this script from the tool's directory)
+VERSION=$(sed -n 's/^ *\.version = "\([^"]*\)".*/\1/p' build.zig.zon 2>/dev/null)
+expect 0 "headdesk $VERSION" -- version
 expect 2 "usage: headdesk" --
 expect 2 "unknown command" -- frobnicate
 expect 4 "no desktop named" -- windows nosuchdesk
+expect 4 "no desktop named" -- output nosuchdesk
 expect 2 "name is 1 to 32" -- windows 'bad/name'
 expect 2 "needs a program" -- start "$D"
 expect 2 "WIDTHxHEIGHT" -- start "$D" --size big -- "$TC"
@@ -150,12 +163,14 @@ expect 0 "popup closed" -- output "$D"
 expect 0 "" -- key "$D" a
 expect 0 "changed=0,0,10x6" -- wait "$D"
 expect 0 "key 30 down" -- output "$D"
+# (the app reads its keys in its own time: a key just sent is waited for,
+# and what came before it is then there)
 expect 0 "" -- key "$D" ctrl+s Return
+await "key 28 down" -- output "$D" || failed "Return did not reach the app: $("$HD" output "$D" | tail -3)"
 expect 0 "modifiers 4" -- output "$D"
-expect 0 "key 28 down" -- output "$D"
 expect 0 "" -- type "$D" 'Hi!'
+await "key 35 down" -- output "$D" || failed "the typed H did not reach the app: $("$HD" output "$D" | tail -3)"
 expect 0 "modifiers 1" -- output "$D"
-expect 0 "key 35 down" -- output "$D"
 expect 2 "no such key" -- key "$D" nosuchkey
 expect 2 "not UTF-8" -- type "$D" "$(printf 'a\377')"
 expect 2 "control character" -- type "$D" "$(printf 'a\007')"
@@ -185,13 +200,18 @@ expect 0 "copied" -- copy "$D" --primary 'middle'
 expect 0 "middle" -- paste "$D" --primary
 expect 0 "copied" -- copy "$D" --mime text/x-mine 'x'
 expect 0 "text/x-mine" -- paste "$D" --types
+# text that starts with -- goes after a lone --; before it, it is an option
+expect 2 "unknown option --from" -- copy "$D" '--from headdesk'
+expect 0 "copied bytes=15" -- copy "$D" -- '--from headdesk'
+expect 0 "--from headdesk" -- paste "$D"
+expect 0 "copied bytes=2" -- copy "$D" --mime text/x-mine -- --
 expect 0 "copied" -- copy "$D" 'from headdesk ✓ é'
 if command -v xkbcli >/dev/null 2>&1; then
     if compiles "$WORK/keymap-us.xkb"; then echo "ok - libxkbcommon compiles the keymap with spare keys"; else
         failed "libxkbcommon does not compile the keymap: $(tr -d '\000' <"$WORK/keymap-us.xkb" | xkbcli compile-keymap --from-xkb 2>&1 | head -5)"
     fi
 else
-    echo "skip - no xkbcli to compile the keymap with"
+    skip "no xkbcli (package libxkbcommon-tools): the keymaps headdesk writes were not compiled with libxkbcommon"
 fi
 expect 0 "" -- scroll "$D" 3
 expect 0 "settled" -- wait "$D"
@@ -201,6 +221,11 @@ expect 0 "scroll axis 0 by 45" -- output "$D"
 expect 0 "changed=none" -- wait "$D" --idle 100
 expect 1 "timeout" -- wait "$D" --windows 5 --idle 50 --timeout 300
 expect 2 "off the desktop" -- click "$D" 5000 5
+# a number that is not one is a wrong command, not the default
+expect 2 "--timeout is not a number" -- wait "$D" --timeout 5s
+expect 2 "--idle is not a number" -- wait "$D" --idle fast
+expect 2 "--windows is not a number" -- wait "$D" --windows two
+expect 2 "--since is not a number" -- log "$D" --since last
 
 # the log holds input and drawing in order
 expect 0 "button left down" -- log "$D"
@@ -234,6 +259,7 @@ after=$("$HD" output "$D-2" | grep -c '^frame ')
 if [ "$after" = $((before + 1)) ]; then echo "ok - one step, one frame ($before to $after)"; else
     failed "a step let $((after - before)) frames through, expected 1"
 fi
+expect 2 "number of frames is not a number" -- step "$D-2" two
 expect 2 "frozen desktop" -- step "$D"
 expect 0 "running" -- thaw "$D-2"
 sleep 0.3
@@ -245,6 +271,7 @@ fi
 # a recording: the log, the inputs, a picture per change, and a page; then the same inputs again
 expect 0 "started $D-r" -- start "$D-r" --size 320x200 -- "$TC" recorded
 expect 0 "settled" -- wait "$D-r" --windows 1
+expect 2 "--fps is not a number" -- record "$D-r" "$WORK/rec" --fps fast
 expect 2 "nothing is being recorded" -- record "$D-r" --stop
 expect 0 "recording dir=$WORK/rec fps=20" -- record "$D-r" "$WORK/rec" --fps 20
 expect 2 "already running" -- record "$D-r" "$WORK/rec2"
@@ -308,6 +335,8 @@ expect 0 "" -- kill "$D-f2"
 expect 0 "started $D-f1" -- start "$D-f1" --frozen --size 320x200 -- "$TC" frozen
 expect 0 "settled" -- wait "$D-f1" --windows 1 --idle 150
 expect 0 "frames=0 quiet=yes" -- step "$D-f1" --until-quiet
+# output is this desktop's: not the frames the desktop of the same name printed before
+lacks "frame 5 +16" -- output "$D-f1"
 expect 0 "replayed inputs=6 picture=same" -- replay "$D-f1" "$WORK/rec" --frozen
 expect 0 "frozen" -- status "$D-f1"
 expect 2 "choose one" -- replay "$D-f1" "$WORK/rec" --frozen --settle
@@ -341,7 +370,7 @@ expect 0 "" -- kill "$D-dm"
 expect 0 "started $D-dm" -- start "$D-dm" --size 320x200 -- "$TC" --udmabuf same
 await "udmabuf" -- output "$D-dm"
 if "$HD" output "$D-dm" | grep -q "no udmabuf"; then
-    echo "skip - no udmabuf here: $("$HD" output "$D-dm" | grep "no udmabuf")"
+    skip "no udmabuf here ($("$HD" output "$D-dm" | grep "no udmabuf" | head -1 | tr -d "\n"); the udmabuf module, and /dev/udmabuf open to this user): a real dma-buf was not read"
 else
     expect 0 "settled" -- wait "$D-dm" --windows 1
     expect 0 "dmabuf 320x200 sent (udmabuf)" -- output "$D-dm"
@@ -439,6 +468,8 @@ if command -v Xwayland >/dev/null 2>&1; then
         expect 0 "" -- kill "$D-xb"
         expect 4 "no desktop named" -- status "$D-xb"
         expect 0 "" -- box delete "$BOX-x"
+    else
+        skip "no boxes on this system: X in a box did not run"
     fi
     # exec --x11 starts X on a desktop that had none
     expect 0 "started $D-x" -- start "$D-x" --size 320x200 -- "$TC" first
@@ -448,7 +479,7 @@ if command -v Xwayland >/dev/null 2>&1; then
     expect 0 'x11 title="late"' -- windows "$D-x"
     expect 0 "" -- kill "$D-x"
 else
-    echo "skip - no Xwayland here: the X11 checks did not run"
+    skip "no Xwayland (package xwayland): the X11 checks did not run"
     expect 2 "X did not start" -- start "$D-x" --x11 -- "$TC" --x11
 fi
 
@@ -458,7 +489,7 @@ if [ -e /usr/share/X11/xkb/symbols/de ]; then
     expect 0 "settled" -- wait "$D-k" --windows 1
     expect 0 "layout=de" -- status "$D-k"
     expect 0 "" -- key "$D-k" ctrl+z
-    expect 0 "key 21 down" -- output "$D-k"
+    await "key 21 down" -- output "$D-k" || failed "de: ctrl+z did not reach the app as key 21: $("$HD" output "$D-k" | tail -3)"
     expect 0 "" -- key "$D-k" Escape
     expect 0 "" -- type "$D-k" 'zy@ÄöÜß€<>|{}'
     await 'typed "zy@ÄöÜß€<>|{}"' -- output "$D-k" || failed "de: the app did not see the text: $("$HD" output "$D-k" | grep typed | tail -1)"
@@ -477,9 +508,11 @@ if [ -e /usr/share/X11/xkb/symbols/de ]; then
             fi
             expect 0 "" -- kill "$D-k"
         done
+    else
+        skip "no xkbcli (package libxkbcommon-tools): the de, fr and si keymaps were not compiled with libxkbcommon"
     fi
 else
-    echo "skip - no XKB layouts on this system"
+    skip "no XKB layouts in /usr/share/X11/xkb (package xkb-data): --layout was not tried"
 fi
 expect 2 "no keyboard layout" -- start "$D-x" --layout nosuchlayout -- "$TC"
 expect 2 "XKB layout name" -- start "$D-x" --layout ../x -- "$TC"
@@ -495,7 +528,7 @@ expect 0 "drag=dropped window=2 type=text/uri-list action=copy" -- drag "$D-d" 3
 await 'dropped "file:///tmp/source.txt\r\n"' -- output "$D-d" || failed "B did not get the uri-list: $("$HD" output "$D-d" | grep -i drop)"
 await "drag finished" -- output "$D-d" || failed "the source was not told the drop finished"
 expect 0 "drag=cancelled" -- drag "$D-d" 30 90 500 350 --steps 5
-expect 0 "drag cancelled" -- output "$D-d"
+await "drag cancelled" -- output "$D-d" || failed "the source was not told its drag was cancelled: $("$HD" output "$D-d" | tail -3)"
 expect 0 "drag=dropped window=3 type=text/plain;charset=utf-8 action=copy" -- drag "$D-d" 30 90 150 130 --window 3 --steps 3
 await 'dropped "dragged from source"' -- output "$D-d" || failed "the source did not get its own drop"
 expect 0 "drag=none" -- drag "$D-d" 150 20 160 30
@@ -508,6 +541,11 @@ expect 0 "" -- kill "$D-d"
 expect 2 "accessibility bus" -- tree "$D"
 expect 2 "accessibility bus" -- click "$D" --name Save
 expect 2 "accessibility bus" -- find "$D" Save
+# after a lone --, a name that starts with -- is a name: the bus is what is missing, not an option
+expect 2 "accessibility bus" -- find "$D" --role button -- --save
+expect 2 "accessibility bus" -- press "$D" -- --save
+expect 2 "accessibility bus" -- fill "$D" --nth 1 -- --field --text
+expect 2 "unknown option --save" -- press "$D" --save
 
 # boxes: apps that read the system but write only into a box
 expect 2 "go with --sandbox" -- start "$D-b" --no-network -- "$TC"
@@ -561,7 +599,7 @@ if why=$("$HD" check 2>&1); then
     expect 0 "" -- box delete "$BOX"
     lacks "$BOX" -- box list
 else
-    echo "skip - no boxes on this system: $why"
+    skip "no boxes on this system ($(printf "%s" "$why" | tr "\n" " ")): the sandbox checks did not run"
 fi
 
 # the end
@@ -569,10 +607,17 @@ expect 0 "" -- kill "$D-2"
 expect 0 "" -- kill "$D"
 sleep 0.3
 expect 4 "no desktop named" -- status "$D"
+# what it printed is still on disk, but there is no such desktop any more
+expect 4 "no desktop named" -- output "$D"
 lacks "$D" -- list
 
 if [ "$FAILS" != 0 ]; then
     echo "$FAILS smoke test(s) failed" >&2
     exit 1
 fi
-echo "all smoke tests passed"
+# one line that says what a run that passed did not check
+if [ "$SKIPS" = 0 ]; then
+    echo "all smoke tests passed; nothing was skipped"
+else
+    echo "all smoke tests passed; $SKIPS group(s) of checks skipped: $SKIPPED"
+fi

@@ -1,124 +1,43 @@
-# headdesk — handoff
+# headdesk: where it came from
 
-Written 2026-11-18 on the Mac session, for the Windows session that takes over in WSL2.
-`headdesk` is a working name; the owner has not confirmed it.
+This file was the handoff note of 18 November 2026, written before any code
+existed, for the session that was to start the work. It is kept as history,
+rewritten on 16 December 2026 to say what became of each point. What
+headdesk is and does now is in [README.md](README.md); what changed between
+versions is in [CHANGELOG.md](CHANGELOG.md).
 
-## What this is
+## The question it started with
 
-A headless desktop for AI agents on Linux: one static binary that is its own
-Wayland display server (compositor), with no monitor and no GPU. Graphical apps
-run inside it; the agent drives and observes them. "headterm, but for graphical
-apps." It is the next zigworks component, built **before** the agent harness.
+Do real apps start, draw and open a menu on a small display server written
+in Zig alone that offers only shared-memory buffers (no GPU buffers)? If
+Chromium or Electron had needed GPU buffers, the plan was to fall back to
+wlroots.
 
-The owner's motive is **deeper control of the machine than accessibility-layer
-tools have — not speed.** Do not pitch or optimise for speed.
+The answer was yes. GTK 4, Qt 6, Chrome and Firefox each started, drew and
+opened a menu on 19 November 2026; the table is under
+[Apps tried](README.md#apps-tried). headdesk stayed pure Zig with no C
+libraries. Buffers the CPU can map were added later as `zwp_linux_dmabuf_v1`,
+without a GPU.
 
-Planned commands (final names open):
+## What was decided then, and what held
 
-| Command | What the agent gets |
+| On 18 November 2026 | Now |
 |---|---|
-| start, run | A private desktop with an app in it; many at once |
-| windows | Every window, menu and popup with title and position |
-| shot | Whole desktop or one window at full size, even when covered |
-| click, key, type | Input with no permission prompts; text inserted directly, layout-independent |
-| wait | Returns when apps have stopped drawing, and says which areas changed |
-| step | Freezes apps and lets exactly one frame through |
-| log | One ordered record of every input and every screen change |
+| Pure Zig 0.17.1, a static binary, if the experiment passes | So it is |
+| No stage as a wrapper around headless sway | None was built |
+| `headdesk` was a working name | It is the name |
+| Commands planned: start, windows, shot, click, key, type, wait, step, log | All exist, with more; see the README's [Commands](README.md#commands) |
+| Text "inserted directly, layout-independent" | `type` sends key presses on a keymap headdesk writes; `fill` hands text to fields that offer it. No input method |
+| Limits to state: "settled" is not "done"; no accessibility tree in the first version; no sandboxing claim | The first is in [Limits](README.md#limits). 0.1.0 did read the accessibility tree and did have boxes; the README says how strong a box is |
+| One process per desktop, with its own runtime directory, no privileges | So it is |
 
-It runs Linux apps only. On Windows it runs inside WSL2, on macOS inside a
-Linux VM or container. It does not control the host's own Mac/Windows apps.
+## Reading done before the code: `research/`
 
-## What has been decided
+- `agent-headless-desktop-and-kvm.md`: the full report (other tools, three
+  routes, risks). Its staged plan starts with a sway wrapper; that stage was
+  dropped.
+- `zig_headless_compositor_route.md`: notes on Zig and Wayland.
+- `agent_desktops_on_linux.md`: notes on existing agent desktops.
 
-- Pure Zig 0.17.1, no C libraries, static binary — **if** the experiment below passes.
-- Skip the "wrapper around headless sway" stage the research report recommends;
-  about ten such wrappers exist and they give none of the deeper control.
-- No design document exists yet and no code has been written. The owner said
-  "skip" to design questions and wants the experiment started.
-- The second component (hardware KVM control as a headsight extension) is not
-  part of this handoff.
-
-## The first job: the deciding experiment
-
-Question: do real apps start, draw and open a menu on a minimal pure-Zig
-compositor that offers only shared-memory buffers (no GPU buffers)?
-
-Build a throwaway-quality compositor that:
-
-1. Listens on a Wayland socket in a private `XDG_RUNTIME_DIR`.
-2. Speaks the wire protocol itself (no libwayland, no wlroots).
-3. Implements, as a starting set (inferred, not verified):
-   `wl_compositor`, `wl_subcompositor`, `wl_shm`, `wl_seat` (pointer + keyboard),
-   `wl_output`, `wl_data_device_manager`, `xdg_wm_base` (toplevels and popups
-   with grabs), `wp_viewporter`. Firefox aborts without `wl_subcompositor`.
-4. Composites into a memory framebuffer and can write it out as an image.
-5. Can inject one pointer click and one key press.
-
-Test apps, each in its own `dbus-run-session`:
-
-| App | Notes |
-|---|---|
-| Chromium | `--ozone-platform=wayland --disable-gpu`; has an shm buffer path |
-| Firefox | `MOZ_ENABLE_WAYLAND=1` |
-| a GTK 4 app | `GSK_RENDERER=cairo` forces software drawing |
-| a Qt 6 app | `QT_QPA_PLATFORM=wayland` |
-
-For each app record: connects / first frame drawn / window image correct /
-menu (popup) opens after a click / which missing interface or request it
-complained about. `WAYLAND_DEBUG=1` on the client shows what it asked for.
-
-Result decides the route:
-
-- All four pass → continue in pure Zig.
-- Chromium or Electron need GPU buffers (`linux-dmabuf`) → fall back to
-  zig-wlroots (needs wlroots 0.20; Ubuntu 26.04 ships 0.19.2) and first check
-  whether a static wlroots build from `build.zig` works.
-
-Known hard parts: popup positioning, input grabs, nested surfaces — not drawing.
-A keyboard needs a keymap sent to clients; one fixed layout file is enough, and
-text entry can later go through the input-method protocol instead.
-
-Known limits to state in any README: "settled" never means "done" (an app
-waiting on the network looks idle); no accessibility tree in the first version;
-no sandboxing claim.
-
-## After the experiment
-
-Report the per-app table to the owner. A real version then needs a design the
-owner approves before product code: settle detection from damage + frame
-callbacks (classify periodic damage such as a blinking caret), stepping by
-withholding frame callbacks, per-window capture, the event log, one process per
-desktop with its own runtime dir and D-Bus session, no privileges.
-
-## Repo conventions
-
-- Monorepo: https://github.com/Legatia/zigworks, `main` at `437263a` when this
-  was written. Siblings: trigrep, headterm, headsight, headsound, llmcheck.
-- Each tool is a folder with `build.zig`, `build.zig.zon`
-  (`.minimum_zig_version = "0.17.1"`), `src/`, `scripts/` (smoke tests),
-  `README.md`, `LICENSE`. Copy headterm's layout.
-- CI: `.github/workflows/ci.yml` runs a matrix of OS × tool. headdesk would be
-  Linux-only (ubuntu x64 and arm64).
-- Tests first: write the failing test, watch it fail, then the code. The wire
-  protocol encoder/decoder is unit-testable without any app.
-- User-facing text uses plain labels, no slogans.
-
-## Owner's standing rules
-
-- Commits, pushes, tags and releases are the owner's decision; ask each time.
-- Ask before downloading anything (Zig toolchain, browsers, packages) and
-  state name, source and size.
-- `gh` is read-only: no comments, issues, stars or job re-runs.
-- Never enter passwords, keys or tokens.
-- Nothing that injects into other apps or gets around permission prompts.
-- Refer to the owner as they/them.
-
-## Reference material in `research/`
-
-- `agent-headless-desktop-and-kvm.md` — the full report (rivals, three routes,
-  risks). Its staged plan starts with a sway wrapper; that stage was dropped.
-- `zig_headless_compositor_route.md` — notes on the Zig/Wayland stack.
-- `agent_desktops_on_linux.md` — notes on existing agent desktops.
-
-Nothing in the research was built or run; rival figures are self-reported and
-size/time estimates are guesses.
+Nothing in the research was built or run when it was written; figures about
+other tools are their own, and sizes and times in it are guesses.
