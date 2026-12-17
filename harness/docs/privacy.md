@@ -124,7 +124,7 @@ service received is theirs to delete, under their own terms.
 - With `[desk] speak = browser`, the voice is one your system offers.
   Some systems offer voices that are computed online.
 - The companion programs (mailmcp, calmcp, homemcp, carcloud, planmcp,
-  xmcp, smsmcp, callmcp, paymcp) and the download programs (yt-dlp,
+  xmcp, smsmcp, callmcp, paymcp, yieldmcp) and the download programs (yt-dlp,
   gallery-dl) contact the services they are for. With callmcp and a
   hosted speech service, both voices of a call go to that service.
 

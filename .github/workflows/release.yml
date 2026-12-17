@@ -36,7 +36,7 @@ name: Release
 # The servers and keygate are built ReleaseSafe, as harness is.
 on:
   push:
-    tags: ["trigrep-v*", "headterm-v*", "headsight-v*", "headsound-v*", "llmcheck-v*", "headdesk-v*", "harness-v*", "homemcp-v*", "carcloud-v*", "keygate-v*", "deskmcp-v*", "kvmmcp-v*", "calmcp-v*", "mailmcp-v*", "smsmcp-v*", "callmcp-v*", "xmcp-v*", "planmcp-v*", "blemcp-v*", "paymcp-v*", "canmcp-v*"]
+    tags: ["trigrep-v*", "headterm-v*", "headsight-v*", "headsound-v*", "llmcheck-v*", "headdesk-v*", "harness-v*", "homemcp-v*", "carcloud-v*", "keygate-v*", "deskmcp-v*", "kvmmcp-v*", "calmcp-v*", "mailmcp-v*", "smsmcp-v*", "callmcp-v*", "xmcp-v*", "planmcp-v*", "blemcp-v*", "paymcp-v*", "canmcp-v*", "yieldmcp-v*"]
 
 permissions:
   contents: read
@@ -81,7 +81,7 @@ jobs:
         run: |
           project="${GITHUB_REF_NAME%%-v*}"
           version="${GITHUB_REF_NAME#*-v}"
-          case "$project" in trigrep|headterm|headsight|headsound|llmcheck|headdesk|harness|homemcp|carcloud|keygate|deskmcp|kvmmcp|calmcp|mailmcp|smsmcp|callmcp|xmcp|planmcp|blemcp|paymcp|canmcp) ;; *) echo "unknown project in tag: $project"; exit 1 ;; esac
+          case "$project" in trigrep|headterm|headsight|headsound|llmcheck|headdesk|harness|homemcp|carcloud|keygate|deskmcp|kvmmcp|calmcp|mailmcp|smsmcp|callmcp|xmcp|planmcp|blemcp|paymcp|canmcp|yieldmcp) ;; *) echo "unknown project in tag: $project"; exit 1 ;; esac
           if [ "${{ matrix.name }}" = x86_64-windows ] && [ "$project" = deskmcp ]; then
             echo "SKIP=1" >> "$GITHUB_ENV"; exit 0
           fi
@@ -99,7 +99,7 @@ jobs:
           zig build test $test_flags
           if [ "${{ matrix.target }}" = native ]; then target_flag=-Dcpu=apple_m1; else target_flag=-Dtarget=${{ matrix.target }}; fi
           optimize=ReleaseFast
-          case "$project" in harness|homemcp|carcloud|keygate|deskmcp|kvmmcp|calmcp|mailmcp|smsmcp|callmcp|xmcp|planmcp|blemcp|paymcp|canmcp) optimize=ReleaseSafe ;; esac
+          case "$project" in harness|homemcp|carcloud|keygate|deskmcp|kvmmcp|calmcp|mailmcp|smsmcp|callmcp|xmcp|planmcp|blemcp|paymcp|canmcp|yieldmcp) optimize=ReleaseSafe ;; esac
           zig build -Doptimize=$optimize -Dstrip=true $target_flag --prefix out
           pkg="$project-$version-${{ matrix.name }}"
           mkdir "$pkg"

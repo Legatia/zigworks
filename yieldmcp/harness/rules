@@ -1,0 +1,18 @@
+# Add these lines to the rules file in your harness data folder.
+
+# The hourly run: yieldmcp plans and, with autonomous = yes in its file,
+# moves money between the wallet and the Kamino products its rules allow,
+# within the file's limits. It has no way to send money out of the wallet.
+# With autonomous = no it only proposes, and nothing moves until you
+# accept a proposal in the chat.
+[trigger:money-run]
+allow mcp money/yield_run *
+
+# In a chat: the status, the products and the plan are reads (yieldmcp
+# says so, and "reads = hints" in mcp.ini lets them run unasked); a run, a
+# stop and a start are allowed here so that "stop the money" is done at
+# once. yield_accept is asked every time whatever this file says.
+[all]
+allow mcp money/yield_run *
+allow mcp money/yield_stop *
+allow mcp money/yield_start *

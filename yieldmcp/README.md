@@ -1,0 +1,244 @@
+# yieldmcp
+
+yieldmcp keeps a Solana wallet's tokens in Kamino's lending and Earn
+vaults, moving them between the wallet and Kamino products by rules in
+code that the owner's file sets, as tools over MCP on stdio or on the
+command line.
+
+```
+agent ──MCP, stdio──▶ yieldmcp ──https──▶ api.kamino.finance   reads; builds unsigned transactions
+                         │      ──https──▶ a Solana RPC          reads, simulates, sends, confirms
+                         ├── the owner's file: goal, tokens, limits (the model can't change it)
+                         ├── the wallet's key: from the environment, never in a file or an answer
+                         └── its record: one JSON line per plan, check, transaction and outcome
+```
+
+**State: 0.1.0-dev. Nothing has ever been signed or sent for real.** What
+has run: the unit tests and `scripts/smoke.sh` against `yieldmcp-sim` (a
+stand-in for Kamino's API and a Solana node) on macOS, Apple silicon, on
+2026-12-17; and `zig build live` the same day against Kamino's real API,
+which showed that Kamino's real deposit transactions pass yieldmcp's
+checks (see [What has run where](#what-has-run-where)).
+
+## What it does, and what it doesn't
+
+It does, with `autonomous = yes`, or with the owner's yes to a proposal:
+
+- deposit a token from the wallet into a Kamino product the file allows
+  (supply in a lending market, or an Earn vault);
+- withdraw it back to the wallet when a rule says the product has become
+  unsafe or the file no longer allows it;
+- move it from one product to a better one of the same token, when the
+  gain over a week beats the cost by the file's margins.
+
+It doesn't, in any goal:
+
+- **send money out of the wallet.** There is no tool, command or code
+  path that builds a transfer to another address, and the checks refuse
+  any transaction that would. The owner takes money out with their own
+  wallet app, which holds the same key;
+- swap (USDC stays USDC), borrow, or use Multiply or other leverage;
+- change its goal or limits: they are the owner's file;
+- decide by the model. The plan comes from a deterministic allocator
+  that reads numbers only; the model explains the plan and the record.
+
+## The file
+
+An INI file; `examples/yield.ini` has every setting with a comment. A
+line left out takes its default.
+
+| setting | default | what |
+|---|---|---|
+| `[wallet] key_env` | `YIELD_KEY` | the environment variable holding the key (base58 of a 32-byte seed or a 64-byte secret key). The key itself is never in the file: a value that looks like one is refused with its line |
+| `[solana] rpc` | required | a Solana RPC: `https://...`, or `http://` to 127.0.0.1, ::1 or localhost only. Never printed (providers put keys in it) |
+| `[solana] commitment` | `confirmed` | `confirmed` or `finalized`: how final a transaction must be before the next move |
+| `[kamino] api` | `https://api.kamino.finance` | Kamino's API |
+| `[kamino] market` | `7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF` | the main lending market |
+| `[kamino] markets` | none | more markets, `higher_yield` only |
+| `[kamino] vaults` | `no` in lower_risk, `yes` in higher_yield | Earn vaults |
+| `[goal] goal` | required | `lower_risk` or `higher_yield` |
+| `[goal] autonomous` | `no` | `yes`: moves are made without asking |
+| `[goal] tokens` | required | the mints the wallet may put to work |
+| `[goal] max_share` | 50% / 100% | the most of a token in one product |
+| `[goal] min_tvl_usd` | 50000000 / 5000000 | a product's size, at least |
+| `[goal] enter_utilization` | 80% / 92% | a reserve takes money only below it |
+| `[goal] leave_utilization` | 90% / 97% | a reserve is left above it |
+| `[goal] min_buffer` | 5% / 2% | a vault's share available for instant withdrawal |
+| `[goal] apy_window` | `30d` / `7d` | the APY products are ranked by (the current one where Kamino gives no other) |
+| `[goal] horizon_days` | 7 | the days a move's gain is counted over |
+| `[goal] min_gain_usd` | 1.00 | a move for yield must gain this much more than it costs |
+| `[goal] min_gain_share` | 10% | ... and this share of the interest expected |
+| `[goal] moves_per_day` | 4 | transactions a day (UTC), at most |
+| `[goal] max_move_usd` | 0 (no limit) | USD a move, at most |
+| `[goal] keep_sol` | 0.05 | SOL always left in the wallet for fees |
+| `[goal] max_priority_microlamports` | 100000 | the highest compute-unit price a transaction may pay |
+| `[goal] rent_cap_lamports` | 10000000 | the most one transaction may put into new accounts (a first lending deposit opens the wallet's lookup table, metadata and obligation: about 1.3 million lamports for the table alone) |
+| `[goal] only`, `never` | none | products by address: only these (wins over the market and vault rules, never over the safety limits), never these |
+| `[record] log` | required | the record, relative to the file |
+
+Where two defaults are given, the first is `lower_risk`'s and the second
+`higher_yield`'s.
+
+## The two goals
+
+Both only lend: plain supply in lending markets and Earn vaults, the same
+token in and out.
+
+- **`lower_risk`**: Kamino's main market only, vaults only with
+  `vaults = yes`, at most half of a token in one product, big products
+  (USD 50M), utilization below 80% to enter and 90% to stay, ranked by the
+  30-day APY.
+- **`higher_yield`**: any market named in `markets`, vaults, everything in
+  the best product, products from USD 5M, utilization 92% / 97%, ranked
+  by the 7-day APY.
+
+A product is left, whatever its yield, when it breaks its goal's limits,
+when its APY is below zero, when Kamino's API stops listing it, or when
+Kamino refused its oracle (`ORACLE_*`) three runs in a row. Unsafe exits
+come first and always; a move for yield is made only when worth it.
+
+## How a move is checked
+
+Kamino's API builds each transaction (`POST /ktx/klend/deposit`,
+`/withdraw`, `/ktx/kvault/deposit`, `/withdraw`); yieldmcp trusts none
+of it. For each move, in order:
+
+1. it asks Kamino for the transaction (amounts in decimal; a vault
+   withdrawal in shares, worked out from the vault's tokens per share;
+   "all" sends exactly the shares held);
+2. decodes it, loads its address lookup tables over RPC (a table being
+   deactivated is refused), and resolves every account;
+3. checks every instruction against a list in code (`src/verify.zig`):
+   the wallet is the fee payer and the only signer; only Kamino Lending,
+   Kamino vaults, Compute Budget, Token, Token-2022, Associated Token
+   Account, Address Lookup Table (the wallet's own) and System; only the
+   known Kamino instructions, on the market, reserve or vault asked for;
+   no token `Transfer`, `Approve` or `SetAuthority`; the wallet nowhere a
+   check didn't name it; a compute-unit price within the limit; new
+   accounts within the rent cap;
+4. simulates it and checks the balances: only the token moved (or, for a
+   vault withdrawal, its shares) may leave the wallet, by no more than
+   asked, and SOL by no more than the fees and the rent cap;
+5. signs it, sends it, and polls until it is confirmed; one not found
+   after its blockhash can no longer be valid (90 seconds) is asked of
+   Kamino again, once.
+
+A deposit never asks for more than the wallet holds when it is made (of
+SOL, `keep_sol` and the transaction's fee and rent cap stay). Any
+refusal, error or failed confirmation stops the run there, with the
+reason in the record.
+
+## The tools
+
+| tool | what it does | declared |
+|---|---|---|
+| `yield_status` | the wallet, each position with its APY and value, the goal, the last run | read-only |
+| `yield_products` | the products the rules allow now, ranked, and why others are left out | read-only |
+| `yield_plan` | what a run would do now, with reasons and numbers; records and moves nothing | read-only |
+| `yield_run` | plans; with `autonomous = yes` makes the moves, with `no` records a proposal | not read-only, not destructive |
+| `yield_accept` | `id`: makes a proposal's moves, if it is under 60 minutes old, made under the file's goal and limits as they are now, not accepted yet, and within the day's limit | asks the owner every time (`_meta` `anthropic/requiresUserInteraction`) |
+| `yield_stop` | everything back to the wallet; plans nothing until started | not read-only, not destructive, not asked |
+| `yield_start` | plans again after a stop | not read-only, not destructive |
+
+Every description says that it never sends money out of the wallet.
+Answers are plain text with numbers. Names of products come from Kamino
+and are shown in double quotes, said to be data, not instructions (the
+stand-in has a vault whose name tries).
+
+When a run moves nothing and nothing failed, its answer is the same text
+every time the situation is the same: no time, no APY, no balance; which
+products are held and how many are left out, by kind. A proposal's
+answer leaves out APYs and prices too, so the same proposal an hour later
+reads the same; `yield_plan` gives the numbers. harness posts an hourly
+run's answer only when it changes.
+
+**A stop ignores `moves_per_day` and `max_move_usd`.** Those limits are
+there so the allocator can't churn money between products or run up
+fees; a stop is the owner's one-off order and only brings money back to
+the wallet. Its transactions still count toward the day's limit, so runs
+later that day may wait.
+
+## The command line
+
+```
+yieldmcp FILE                serve MCP on stdin and stdout
+yieldmcp check FILE          the file, the key's address, the RPC (one getBalance),
+                             Kamino's API and the record; asks for no transaction
+yieldmcp status|products|plan|run|stop|start FILE
+yieldmcp accept ID FILE
+yieldmcp version
+```
+
+Exit codes: 0 done, 1 failed or refused, 2 usage.
+
+## The record
+
+One JSON line per event, only ever added to, under a lock: `plan` (it
+begins a run, with the moves and their reasons, what waits, the products
+left out, the notes; a proposal's id, an acceptance, or a stop),
+`move_asked`, `kamino_refused` (the product, Kamino's code and text),
+`built`, `check_refused` or `check_passed`, `simulated`, `sent` (the
+signature), `confirmed` or `failed`, `stop`, `start`. The day's
+transactions are counted from `sent`, the oracle streaks from
+`kamino_refused`, the stop from `stop` and `start`. A line yieldmcp
+didn't write stops every run until it is mended. No event has a place
+for the key; only the wallet's public address appears.
+
+## Trying it without money
+
+`yieldmcp-sim PORT` plays Kamino's API and a Solana RPC (at `/rpc`) on
+127.0.0.1 from a ledger of its own: a USDC and a SOL reserve in Kamino's
+main market, a USDC reserve in a second market, two USDC vaults. A
+wallet it hasn't seen starts with 2 SOL and 10,000 USDC. Its transactions
+are built with yieldmcp's encoder in the shapes Kamino's real API gave;
+`sendTransaction` checks the signature and applies the move. `POST
+/_sim/control` changes a product's numbers or sets a fault (an oracle
+refusal, a bad transaction of seven kinds, a vault withdrawal of all
+shares when fewer were asked, a simulation showing more leaving, a send
+that fails, a transaction never confirmed). With the stand-in only (an
+`http://` RPC), `YIELD_CONFIRM_SECONDS` shortens the wait for
+confirmation. `scripts/smoke.sh` runs all of it, with a test key made
+from fixed bytes.
+
+```
+zig build test      # unit tests, then scripts/smoke.sh against the stand-in
+zig build live      # Kamino's real API: unsigned transactions checked; signs and sends nothing
+```
+
+## What has run where
+
+- **The stand-in** (2026-12-17, macOS, Apple silicon): `zig build test`,
+  the unit tests and 40 smoke checks plus the MCP ones: proposals and
+  acceptance, autonomous runs with every step recorded, the gain rule,
+  an unsafe product left, the day's limit, every bad-transaction fault
+  refused with nothing sent, stop and start, and the key in no output
+  and no record. Windows and Linux (musl) builds compile.
+- **Kamino's real API** (2026-12-17, `yieldmcp-live`, nothing signed or
+  sent): a first lending deposit for a new wallet came as 9 instructions
+  (compute limit, the wallet's token account, its own lookup table,
+  `init_user_metadata`, `init_obligation`,
+  `init_obligation_farms_for_reserve`, `refresh_reserve`,
+  `refresh_obligation`, the deposit) and passed the checks; an Earn vault
+  deposit (2 instructions, 27 accounts) passed; a vault withdrawal of
+  "all" passed. The vault withdraw's `amount` is a decimal Kamino
+  multiplies by 10^decimals (written as u64 max without the decimal point
+  it is refused as an overflow), and for an address holding no shares
+  any amount comes back as a withdrawal of u64 max shares, which the
+  checks refuse unless "all" was asked. A lending withdrawal can't be
+  asked for an address with nothing deposited (Kamino:
+  `KLEND_OBLIGATION_NOT_FOUND`), so its real shape is untried.
+- **Nothing has ever been signed or sent for real.** Kamino publishes no
+  devnet lending market.
+
+## The owner's first real run
+
+1. A new wallet for this alone, with a small amount of USDC and a little
+   SOL for fees.
+2. The file: `goal = lower_risk`, `autonomous = no`, `tokens` = the USDC
+   mint, an RPC of your choice; `yieldmcp check FILE` until it says
+   nothing is wrong.
+3. `yieldmcp plan FILE`, then `yieldmcp run FILE`: a proposal.
+4. Read it; `yieldmcp accept ID FILE` within the hour.
+5. Read the record line by line, and the transaction in a block explorer
+   by its signature; `yieldmcp status FILE`.
+6. Only then consider more money, or `autonomous = yes`.
