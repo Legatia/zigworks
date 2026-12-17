@@ -46,9 +46,12 @@ harness/
   changes: a move, a proposal, a refusal or a failure.
 - **Accepting a proposal** (`yield_accept`) is asked every time, in the
   chat, whatever the rules say, and a schedule may never call it.
-- **Stop and start** run unasked in a chat, so that "stop the money" is
-  done at once. A stop brings everything back to the wallet and plans
-  nothing until you start it again.
+- **A run and a stop** go unasked in runs you start (`[owner]`), so that
+  "stop the money" is done at once. A stop brings everything back to the
+  wallet and plans nothing until you start it again. **Starting it again
+  is asked**, and helpers, other agents reaching harness's tools, voices
+  in the house and schedules are allowed none of these without a
+  question.
 - **Nothing sends money out of the wallet.** yieldmcp has no tool, no
   command and no code that does, and its checks refuse any transaction
   that would. You take money out with your own wallet app.

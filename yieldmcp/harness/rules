@@ -8,11 +8,12 @@
 [trigger:money-run]
 allow mcp money/yield_run *
 
-# In a chat: the status, the products and the plan are reads (yieldmcp
-# says so, and "reads = hints" in mcp.ini lets them run unasked); a run, a
-# stop and a start are allowed here so that "stop the money" is done at
-# once. yield_accept is asked every time whatever this file says.
-[all]
+# Runs you started (your messages, buttons and commands): a run and a
+# stop go unasked, so that "stop the money" is done at once. Starting it
+# again after a stop is asked, and so is everything else; yield_accept is
+# asked every time whatever this file says. Helpers, other agents through
+# the proxy, voices in the house and schedules get nothing here: for them
+# each call is asked, or refused where nobody can be asked.
+[owner]
 allow mcp money/yield_run *
 allow mcp money/yield_stop *
-allow mcp money/yield_start *
