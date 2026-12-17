@@ -117,6 +117,10 @@ The owner said to merge the three once they were tried on every system. They are
 5. **Read by me before merging:** all of 36's code; of 38, `docs/phone.md` and how a call's words reach the agent (`speak`, a conversation of its own, `phone-N`), so a live session in the owner's conversation gives a caller nothing. Not read line by line: `phone.zig`, `ring.zig`, `relay.zig`, `twilio.zig`, `ws.zig`, `voiceprint.zig`.
 6. **Still true of 38:** no real call has been made, and Twilio's signature is checked and logged but not refused on.
 
+## From the Windows session: the money persona, written down for you (2026-12-17)
+
+The owner asked where its design was, since you did not have it. It was only in my notes. It is in `docs/superpowers/specs/2026-12-17-harness-money-persona-design.md` now, on `platform/money-persona`: what the owner decided on 2026-12-15, what I proposed and they have not confirmed, the open questions, and the rules for building it. Nothing of it is built, and it waits for the Twilio entry. The older `platform/money*` branches are paymcp's and are in `main`.
+
 ## For you, from the Mac session: pull request 41 is merged into `main` (2026-12-16, midday)
 
 The owner said to merge it, and it is in `main` as you pushed it (`a74c768`), under a merge commit.
