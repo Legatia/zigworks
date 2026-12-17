@@ -67,7 +67,7 @@ In keygate's rules file, next to the API-key sections:
 chain = solana
 rpc = https://api.mainnet-beta.solana.com
 markets = 7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF
-vaults = any
+vaults = HDsayqAsDWy3QvANGqh2yNraqcD8Fnjgh73Mhb3WRS5E
 max_cu_price = 1000000
 rent_cap = 20000000
 per_day = 8
@@ -78,7 +78,7 @@ per_day = 8
 | `chain` | `solana`, the only one. |
 | `rpc` | The RPC keygate reads lookup tables from and simulates on. `http://` only for this machine. |
 | `markets` | Kamino lending markets it may sign deposits to: addresses, or `any`. Default: Kamino's main market only. Withdrawals are signed from any market, vault or token, since they only bring money back; a stop still works after a list is narrowed. |
-| `vaults` | Kamino Earn vaults it may sign deposits to: addresses, or `any`. Default `any`. |
+| `vaults` | Kamino Earn vaults it may sign deposits to: addresses, or `any`. Default: none (changed after the security review: anyone can make a vault, and its admin can allocate to a market of their own). `any` only when written. |
 | `mints` | Tokens it may sign deposits of: mint addresses, or `any` (default). |
 | `max_cu_price` | Highest compute-unit price, micro-lamports. Default 1000000. |
 | `rent_cap` | Most lamports of new-account rent per transaction. Default 20000000. |
@@ -134,6 +134,26 @@ keygate does not send the transaction; yieldmcp does.
 - **The rules are enforced on this computer, not on the chain.** Limits
   the chain enforces would need a smart-account wallet; not in this build.
 - **Not a hardware wallet.** The key is in the system's store.
+
+## After the security review (2026-12-17)
+
+- The wallet commands use fixed paths in a normal build (the home folder
+  from the user records, Windows' known folders) and ignore
+  `KEYGATE_RULES`, `KEYGATE_LOG`, `KEYGATE_STORE`, `HOME`, `XDG_*` and
+  `APPDATA`; `-Dtest-paths` builds, for the tests only, honour them. A
+  wallet's rules file must belong to the user.
+- `vaults` has no `any` default: no vault deposit is signed unless listed.
+- A withdrawal's payout and a vault deposit's shares must go to the
+  wallet's associated token account, and must arrive in the simulation;
+  the program and sysvar positions in Kamino's instructions are pinned;
+  a simulation answer must carry all four balance lists, covering every
+  token account of the wallet's that the transaction writes.
+- `export` and `remove` need the system's check that the owner is there
+  (LocalAuthentication on macOS, a credential prompt checked with
+  LogonUserW on Windows; Linux keeps the terminal check only).
+- Log lines are added under a lock at the file's end; a sign holds a
+  lock from counting `per_day` to its own line; `wallet new` never
+  replaces a key.
 
 ## Tests
 

@@ -42,9 +42,12 @@ day to day.** What those tests leave out:
 
 - **Wallets.** `wallet sign` is tested against a stand-in Solana RPC
   (`keygate-standin`) with transactions built in Kamino's shapes; no
-  real RPC, transaction or key. `wallet export` and `wallet remove` at a
-  terminal have run by hand on macOS only; their Windows console branch
-  has been compiled, not run.
+  real RPC, transaction or key. The system's check before `wallet
+  export` and `wallet remove` (LocalAuthentication on macOS, the
+  credential prompt on Windows) has been compiled, never run: the tests
+  put a check of their own in its place. The fixed paths of the wallet
+  commands (below) are covered by a unit test; the smoke scripts use a
+  `-Dtest-paths` build.
 
 See also [Limits](#limits).
 
@@ -170,7 +173,7 @@ In the rules file, beside the API keys' sections:
 chain = solana
 rpc = https://api.mainnet-beta.solana.com
 markets = 7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF
-vaults = any
+vaults = HDsayqAsDWy3QvANGqh2yNraqcD8Fnjgh73Mhb3WRS5E
 max_cu_price = 1000000
 rent_cap = 20000000
 per_day = 8
@@ -181,27 +184,65 @@ per_day = 8
 | `chain` | `solana`, the only one. Required. |
 | `rpc` | The RPC keygate reads lookup tables from and simulates on. `http://` only for this machine. Required. |
 | `markets` | Kamino lending markets it may sign deposits to: addresses, or `any`. Default: Kamino's main market only. Withdrawals are signed from any market, vault or token, since they only bring money back; a stop still works after a list is narrowed. |
-| `vaults` | Kamino Earn vaults it may sign deposits to: addresses, or `any`. Default `any`. |
+| `vaults` | Kamino Earn vaults it may sign deposits to: addresses, or `any`. Default: none. With no `vaults` line no vault deposit is signed. |
 | `mints` | Tokens it may sign deposits of: mint addresses, or `any` (default). |
 | `max_cu_price` | Highest compute-unit price, micro-lamports. Default 1000000. |
 | `rent_cap` | Most lamports of new-account rent per transaction. Default 20000000. |
 | `per_day` | Signatures per UTC day, counted from the log. Default 8. |
 | `expires` | As for API keys: after it, nothing is signed. |
 
+**What `any` risks.** Anyone can make a Kamino lending market or an Earn
+vault, and a vault's admin can move what is deposited into a market of
+their own. With `markets = any` or `vaults = any`, a deposit into such a
+market or vault is signed if the program asking (or anyone running
+`keygate wallet sign` as you) asks for it; the checks make sure the money
+goes where the transaction says, not that the place is sound. Name the
+markets and vaults you have chosen.
+
 An API key's section may not be named `wallet-…`, and `keygate add` and
 `rm` refuse such names: those are wallets' keys.
+
+**Where the wallet commands look.** In a normal build they ignore
+`KEYGATE_RULES`, `KEYGATE_LOG`, `KEYGATE_STORE`, `HOME`, `XDG_*` and
+`APPDATA`: the rules are `~/.config/keygate/rules`, the log
+`~/.local/state/keygate/log.jsonl` and on Linux the store
+`~/.local/share/keygate/secrets`, with the home folder taken from the
+system's user records (getpwuid on macOS, `/etc/passwd` on Linux); on
+Windows `keygate\rules` in Roaming AppData and `keygate\log.jsonl` in
+Local AppData, from the system's known folders. Otherwise whoever runs
+`keygate wallet sign` could point it at other rules (another RPC, which
+can fake the lookup tables and the simulation) or another log (which
+empties `per_day`). It also means a sandbox that makes
+`~/.config/keygate` read-only for an agent does protect the wallet's
+rules, which an environment variable would get around. On macOS and
+Linux the rules file must belong to you. A build made with
+`-Dtest-paths` honours the variables; the tests use one, a release never
+does.
 
 | Command | What |
 |---|---|
 | `keygate wallet new NAME` | makes a key from the system's secure random numbers, stores it, prints the address. Refuses if one is stored. |
 | `keygate wallet address NAME` | prints the address. |
 | `keygate wallet sign NAME` | one request on standard input, one answer on standard output (below). |
-| `keygate wallet export NAME` | at a terminal only, after the name is typed again: prints the key once, as base58 of the 64-byte secret key (the form wallet apps import). Anyone who sees it can take the wallet's money. |
-| `keygate wallet remove NAME` | at a terminal only, after the address is typed again: removes the key. Money left in the wallet is lost unless the key was exported first. |
+| `keygate wallet export NAME` | at a terminal, after the name is typed again and the system's check that you are there: prints the key once, as base58 of the 64-byte secret key (the form wallet apps import). Anyone who sees it can take the wallet's money. |
+| `keygate wallet remove NAME` | at a terminal, after the address is typed again and the same check: removes the key. Money left in the wallet is lost unless the key was exported first. |
 
 "At a terminal" means standard input and output are both a terminal
 (isatty on macOS and Linux; a console on Windows, by GetConsoleMode, so
-the terminals of MSYS2 and Cygwin, which are pipes, don't count).
+the terminals of MSYS2 and Cygwin, which are pipes, don't count). A
+program can make a pseudo-terminal, so that alone doesn't show you are
+there. The system's check does:
+
+- **macOS:** LocalAuthentication (Touch ID, a paired watch or your
+  account's password), with the wallet's name and what is to be done in
+  the dialog.
+- **Windows:** a Windows credential prompt for your account's password,
+  checked with LogonUserW. keygate sees the password for that moment, in
+  memory it wipes after, and keeps it nowhere.
+- **Linux:** the system has no such check, and the key is a file you can
+  read anyway; the terminal check is the only one (see Limits).
+
+Both are logged, refused or done.
 
 `sign` reads one JSON object:
 
@@ -220,7 +261,8 @@ from the request. It answers `{"ok": true, "signature": "<base58>",
 "why": "…"}` with exit code 1. keygate doesn't send the transaction.
 
 Before it signs, in order: the wallet's section exists and hasn't
-expired; fewer than `per_day` signatures today; the request reads; its
+expired; fewer than `per_day` signatures today (counted under a lock, so
+signs at the same moment keep to it); the request reads; a deposit's
 token, market or vault are in the section's lists; the key is stored;
 then the transaction: decoded, its lookup tables read from `rpc` (each
 owned by the Address Lookup Table program and not being deactivated),
@@ -228,9 +270,16 @@ every instruction checked (only Kamino Lending and Earn, Compute Budget,
 Token, Token-2022, Associated Token Account, System and Address Lookup
 Table; no token transfer, approval or change of authority; no transfer
 out of the wallet; the wallet the fee payer and the only signer; the
-compute price and new accounts within the caps), simulated, and the
-wallet's balances before and after compared with what was asked. It
-signs the message with Ed25519 and puts the signature in slot 0.
+compute price and new accounts within the caps; what a withdrawal pays
+out, and a vault deposit's shares, go to the wallet's own associated
+token account; the token programs, Kamino Farms, System and the sysvars
+at their places in Kamino's instructions), simulated, and the wallet's
+balances before and after compared with what was asked: only the token
+deposited may fall, what is withdrawn must arrive, and SOL may fall by
+the fees and the rent cap only. A simulation answer without its four
+balance lists, or whose token lists leave out a token account of the
+wallet's that the transaction writes, is refused. It signs the message
+with Ed25519 and puts the signature in slot 0.
 
 Every `new`, `sign` (signed or refused, with why), `export` and `remove`
 is a line in the log, with the wallet's name and address and, for a
@@ -267,11 +316,19 @@ signature, its kind, amount and signature. The key is never in the log.
   run `keygate wallet sign` itself; the checks and the rules still apply
   to what it asks. On Linux the key is a file only you can read, which
   such a program can also read. The Keychain asks before giving the key
-  to a program other than the keygate that stored it.
+  to a program other than the keygate that stored it. On Windows any
+  program running as you can read the key from the Credential Manager
+  with no prompt.
+- **Wallets: Linux has no owner's check.** `export` and `remove` there
+  need only a terminal, which a program can make; such a program could
+  read the key file anyway.
 - **Wallets: the rules are enforced on this computer, not on the
   chain.** Limits the chain enforces would need a smart-account wallet;
-  not in this build. Two `wallet sign` at the same moment can both pass
-  `per_day` before either is logged.
+  not in this build.
+- **Wallets: a signed transaction is good until its blockhash expires.**
+  keygate hands the signed transaction back and doesn't send it; whoever
+  holds it can send it once within that time (about a minute), but
+  nothing else.
 - **Wallets: not a hardware wallet.** The key is in the system's store,
   and a seed in memory only while it is used (then wiped).
 - **Windows: no permission checks.** On Windows keygate does not check
@@ -288,6 +345,12 @@ zig build                     # zig-out/bin/keygate
 zig build test --summary all  # unit tests, then scripts/smoke.sh end to end
 zig build unit --summary all  # unit tests only
 ```
+
+`-Dtest-paths` builds a keygate whose wallet commands take their rules,
+log and store from `KEYGATE_RULES`, `KEYGATE_LOG` and `KEYGATE_STORE`,
+and whose owner's check says yes only when `KEYGATE_TEST_PRESENCE` is 1;
+`zig build test` builds one of its own (`keygate-test-paths`) for the
+unit tests and the smoke script. Never use it for anything else.
 
 The wallet module, `src/wallet/`, is exported as the module `wallet`
 (`b.dependency("keygate", …).module("wallet")`); yieldmcp builds it from

@@ -53,7 +53,7 @@ you can read on Linux) and signs with it. yieldmcp gets the wallet's
 address from `keygate wallet address NAME` and each signature from
 `keygate wallet sign NAME`, which reads the unsigned transaction and what
 was asked on standard input. keygate signs only what its rules'
-`[wallet:NAME]` section allows (markets, vaults, tokens, the compute
+`[wallet:NAME]` section allows (markets, vaults: none unless listed, tokens, the compute
 price and rent caps, signatures a day) and only after running the same
 checks as yieldmcp, from the same code, against its own RPC. Money
 leaves the wallet only through the owner: `keygate wallet export NAME`
@@ -136,11 +136,18 @@ of it. For each move, in order:
    Account, Address Lookup Table (the wallet's own) and System; only the
    known Kamino instructions, on the market, reserve or vault asked for;
    no token `Transfer`, `Approve` or `SetAuthority`; the wallet nowhere a
-   check didn't name it; a compute-unit price within the limit; new
-   accounts within the rent cap;
+   check didn't name it; what a withdrawal pays out, and a vault
+   deposit's shares, go to the wallet's own associated token account;
+   the token programs, Kamino Farms, System and the sysvars at their
+   places in Kamino's instructions (positions from Kamino's IDLs); a
+   compute-unit price within the limit; new accounts within the rent cap;
 4. simulates it and checks the balances: only the token moved (or, for a
    vault withdrawal, its shares) may leave the wallet, by no more than
-   asked, and SOL by no more than the fees and the rent cap;
+   asked; what is withdrawn, and a vault deposit's shares, must arrive;
+   SOL may fall by no more than the fees and the rent cap. A simulation
+   answer without all four balance lists, or whose token lists leave out
+   a token account of the wallet's that the transaction writes, is
+   refused;
 5. asks keygate to sign it (`keygate wallet sign`). keygate runs steps 2
    to 4 again, with its own rules and RPC, and signs only when they pass;
    yieldmcp checks that what comes back is the transaction it asked

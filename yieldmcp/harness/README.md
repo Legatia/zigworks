@@ -22,9 +22,19 @@ harness/
    it except `keygate wallet export`, at a terminal.
 2. **What keygate may sign.** Add a `[wallet:yield]` section to
    keygate's rules file (keygate's README, Wallets): `chain = solana`
-   and the `rpc` keygate checks transactions with; by default it signs
-   deposits to and withdrawals from Kamino's main lending market and any
-   Earn vault, up to 8 a day.
+   and the `rpc` keygate checks transactions with. By default it signs
+   deposits to Kamino's main lending market, withdrawals from anywhere,
+   and up to 8 signatures a day; it signs no Earn vault deposit unless
+   `vaults` lists the vault (anyone can make a vault). With
+   `goal = higher_yield` or `vaults = yes` in the yield file, list the
+   vaults you have chosen:
+
+   ```ini
+   [wallet:yield]
+   chain = solana
+   rpc = https://api.mainnet-beta.solana.com
+   vaults = <the address of each Earn vault you allow>
+   ```
 3. **Fund it** from your wallet app: send to the address from step 1
    only what yieldmcp may manage, plus a little SOL for fees (`keep_sol`,
    0.05 by default, is never put to work). What it can lose is what is
