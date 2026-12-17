@@ -77,9 +77,9 @@ per_day = 8
 |---|---|
 | `chain` | `solana`, the only one. |
 | `rpc` | The RPC keygate reads lookup tables from and simulates on. `http://` only for this machine. |
-| `markets` | Kamino lending markets it may sign deposits to and withdrawals from: addresses, or `any`. Default: Kamino's main market only. |
-| `vaults` | Kamino Earn vaults: addresses, or `any`. Default `any`. |
-| `mints` | Tokens it may sign for: mint addresses, or `any` (default). |
+| `markets` | Kamino lending markets it may sign deposits to: addresses, or `any`. Default: Kamino's main market only. Withdrawals are signed from any market, vault or token, since they only bring money back; a stop still works after a list is narrowed. |
+| `vaults` | Kamino Earn vaults it may sign deposits to: addresses, or `any`. Default `any`. |
+| `mints` | Tokens it may sign deposits of: mint addresses, or `any` (default). |
 | `max_cu_price` | Highest compute-unit price, micro-lamports. Default 1000000. |
 | `rent_cap` | Most lamports of new-account rent per transaction. Default 20000000. |
 | `per_day` | Signatures per UTC day, counted from the log. Default 8. |

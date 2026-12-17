@@ -208,12 +208,21 @@ fn signChecked(ctx: Ctx, a: Allocator, rule: ?rules.Wallet, name: []const u8, re
     var dwhy: []const u8 = "";
     const d = (try wallet.signreq.decode(a, request, &dwhy)) orelse return refuse(a, why, "{s}", .{dwhy});
     var req = d.req;
-    if (!rules.Wallet.allows(r.mints, req.mint)) return refuse(a, why, "the token {f} isn't in this wallet's mints", .{req.mint});
+    // The lists bound where money may go. A withdrawal only brings money
+    // back to the wallet (the checks refuse anything else), so it is signed
+    // from any market or vault: a stop still works after a list is narrowed.
     switch (req.kind) {
-        .klend_deposit, .klend_withdraw => if (!rules.Wallet.allows(r.markets, req.market))
-            return refuse(a, why, "the lending market {f} isn't in this wallet's markets", .{req.market}),
-        .kvault_deposit, .kvault_withdraw => if (!rules.Wallet.allows(r.vaults, req.vault))
-            return refuse(a, why, "the vault {f} isn't in this wallet's vaults", .{req.vault}),
+        .klend_deposit => {
+            if (!rules.Wallet.allows(r.mints, req.mint)) return refuse(a, why, "the token {f} isn't in this wallet's mints", .{req.mint});
+            if (!rules.Wallet.allows(r.markets, req.market))
+                return refuse(a, why, "the lending market {f} isn't in this wallet's markets", .{req.market});
+        },
+        .kvault_deposit => {
+            if (!rules.Wallet.allows(r.mints, req.mint)) return refuse(a, why, "the token {f} isn't in this wallet's mints", .{req.mint});
+            if (!rules.Wallet.allows(r.vaults, req.vault))
+                return refuse(a, why, "the vault {f} isn't in this wallet's vaults", .{req.vault});
+        },
+        .klend_withdraw, .kvault_withdraw => {},
     }
 
     var kp = (loadKey(ctx, name) catch |e| return refuse(a, why, "the key of wallet {s} can't be read ({s})", .{ name, @errorName(e) })) orelse
@@ -424,6 +433,12 @@ test "the_rules_refuse_what_the_checks_would_pass" {
     r = fx.rule;
     r.mints = &.{standin.shares_mint};
     try expectIn((try sign(fx.ctx, a, r, "yield", good)).answer, "isn't in this wallet's mints");
+    // a withdrawal is signed from a market, vault or token the lists leave out
+    r = fx.rule;
+    r.markets = &.{standin.other_market};
+    r.mints = &.{standin.shares_mint};
+    const back = try fx.request(w, .{ .kind = .klend_withdraw, .wallet = w });
+    try expectIn((try sign(fx.ctx, a, r, "yield", back)).answer, "\"ok\":true");
     // expired
     r = fx.rule;
     r.expires = fx.ctx.now - 1;
@@ -436,7 +451,8 @@ test "the_rules_refuse_what_the_checks_would_pass" {
     r = fx.rule;
     r.rpc = "http://127.0.0.1:1/rpc";
     try expectIn((try sign(fx.ctx, a, r, "yield", good)).answer, "couldn't be checked");
-    try tt.expectEqual(@as(usize, 0), std.mem.count(u8, try fx.logText(), "\"result\":\"signed\""));
+    // only the withdrawal was signed
+    try tt.expectEqual(@as(usize, 1), std.mem.count(u8, try fx.logText(), "\"result\":\"signed\""));
 }
 
 test "too_many_signatures_today_are_refused_and_tomorrow_counts_afresh" {
