@@ -253,7 +253,13 @@ says "rm of a name that isn't stored says so" "$W/err" "nothing stored under nos
 "$KG" list | grep -q 'not stored' && ok "list after rm" || bad "list after rm"
 
 # ---- macOS: the installed keygate ignores DYLD_INSERT_LIBRARIES ----
-if [ "$SIGNED" != "-" ]; then
+# The hardened runtime keeps DYLD_* out only while System Integrity
+# Protection is on (the default); some CI Macs run with it off.
+if [ "$SIGNED" != "-" ] && ! csrutil status 2>/dev/null | grep -q enabled; then
+  echo "# skipped the DYLD_INSERT_LIBRARIES check: System Integrity Protection is off on this Mac ($(csrutil status 2>&1 | head -1))"
+  codesign -dv "$SIGNED" > "$W/codesign.out" 2>&1
+  grep -q 'flags=.*runtime' "$W/codesign.out" && ok "the installed keygate has the hardened runtime" || bad "the installed keygate has the hardened runtime: $(cat "$W/codesign.out")"
+elif [ "$SIGNED" != "-" ]; then
   if command -v cc >/dev/null 2>&1; then
     printf '#include <unistd.h>\n__attribute__((constructor)) static void marker(void) { write(2, "INJECTED-INTO-KEYGATE\\n", 22); }\n' > "$W/inject.c"
     if cc -dynamiclib -o "$W/inject.dylib" "$W/inject.c" 2> "$W/cc.err"; then

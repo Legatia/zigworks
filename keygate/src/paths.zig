@@ -41,21 +41,23 @@ fn envPath(env: *const std.process.Environ.Map, name: []const u8) ?[]const u8 {
 /// The wallet commands' paths. With `honour_env` (a -Dtest-paths build),
 /// KEYGATE_RULES, KEYGATE_LOG and KEYGATE_STORE are taken when set.
 pub fn walletWhere(a: Allocator, env: *const std.process.Environ.Map, honour_env: bool, os: std.Target.Os.Tag, base: Base) !Where {
+    // joined with the separator of `os`, not of the machine the code runs
+    // on: the tests ask for every system's paths on each one
     var w: Where = switch (os) {
         .windows => .{
-            .rules = try std.fs.path.join(a, &.{ base.roaming, "keygate", "rules" }),
-            .log = try std.fs.path.join(a, &.{ base.local, "keygate", "log.jsonl" }),
+            .rules = try joinFor(a, os, &.{ base.roaming, "keygate", "rules" }),
+            .log = try joinFor(a, os, &.{ base.local, "keygate", "log.jsonl" }),
             .store_dir = null,
         },
         .macos => .{
-            .rules = try std.fs.path.join(a, &.{ base.home, ".config", "keygate", "rules" }),
-            .log = try std.fs.path.join(a, &.{ base.home, ".local", "state", "keygate", "log.jsonl" }),
+            .rules = try joinFor(a, os, &.{ base.home, ".config", "keygate", "rules" }),
+            .log = try joinFor(a, os, &.{ base.home, ".local", "state", "keygate", "log.jsonl" }),
             .store_dir = null,
         },
         else => .{
-            .rules = try std.fs.path.join(a, &.{ base.home, ".config", "keygate", "rules" }),
-            .log = try std.fs.path.join(a, &.{ base.home, ".local", "state", "keygate", "log.jsonl" }),
-            .store_dir = try std.fs.path.join(a, &.{ base.home, ".local", "share", "keygate", "secrets" }),
+            .rules = try joinFor(a, os, &.{ base.home, ".config", "keygate", "rules" }),
+            .log = try joinFor(a, os, &.{ base.home, ".local", "state", "keygate", "log.jsonl" }),
+            .store_dir = try joinFor(a, os, &.{ base.home, ".local", "share", "keygate", "secrets" }),
         },
     };
     if (honour_env) {
@@ -64,6 +66,20 @@ pub fn walletWhere(a: Allocator, env: *const std.process.Environ.Map, honour_env
         if (envPath(env, "KEYGATE_STORE")) |p| w.store_dir = p;
     }
     return w;
+}
+
+fn joinFor(a: Allocator, os: std.Target.Os.Tag, parts: []const []const u8) ![]u8 {
+    const sep: []const u8 = if (os == .windows) "\\" else "/";
+    var out: std.ArrayList(u8) = .empty;
+    for (parts, 0..) |part, i| {
+        var p = part;
+        if (i > 0) {
+            while (p.len > 0 and (p[0] == '/' or p[0] == '\\')) p = p[1..];
+            if (out.items.len > 0 and out.items[out.items.len - 1] != '/' and out.items[out.items.len - 1] != '\\') try out.appendSlice(a, sep);
+        }
+        try out.appendSlice(a, p);
+    }
+    return out.toOwnedSlice(a);
 }
 
 pub const Error = error{ NoHomeDirectory, OutOfMemory };

@@ -319,7 +319,9 @@ signature, its kind, amount and signature. The key is never in the log.
 - **macOS: an ad-hoc signature with the hardened runtime.** keygate's
   build signs the installed binary again (`codesign -s - -o runtime`, no
   entitlements), so dyld ignores `DYLD_INSERT_LIBRARIES` and no code can
-  be put into the program the Keychain gives the key to. An ad-hoc
+  be put into the program the Keychain gives the key to. That holds only
+  while System Integrity Protection is on, as it is unless you turned it
+  off (`csrutil status`). An ad-hoc
   signature is not a Developer ID one: it says nothing about who built
   the binary, and macOS treats a downloaded copy as from an unidentified
   developer. Signing with a
