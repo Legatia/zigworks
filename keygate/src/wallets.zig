@@ -278,7 +278,7 @@ const Fx = struct {
             .log_path = try std.fs.path.join(a, &.{ root, "log.jsonl" }),
             .now = 1_797_033_600 + 3600, // 2026-12-14T01:00:00Z
         };
-        fx.rule = .{ .name = "yield", .rpc = try standin.url(a, fx.server), .markets = &.{rules.main_market} };
+        fx.rule = .{ .name = "yield", .rpc = try standin.url(a, fx.server), .markets = &.{rules.main_market}, .vaults = &.{standin.vault} };
     }
 
     fn deinit(fx: *Fx) void {
@@ -425,6 +425,10 @@ test "the_rules_refuse_what_the_checks_would_pass" {
     var r = fx.rule;
     r.markets = &.{standin.other_market};
     try expectIn((try sign(fx.ctx, a, r, "yield", good)).answer, "isn't in this wallet's markets");
+    // no vaults line: no vault deposit
+    r = fx.rule;
+    r.vaults = &.{};
+    try expectIn((try sign(fx.ctx, a, r, "yield", vault_good)).answer, "isn't in this wallet's vaults");
     // another vault only
     r = fx.rule;
     r.vaults = &.{standin.other_vault};

@@ -62,6 +62,17 @@ mkdir -p "$T/keygate"
 export KEYGATE_STORE="$T/keygate/store" KEYGATE_RULES="$T/keygate/rules" KEYGATE_LOG="$T/keygate/log.jsonl"
 : >"$KEYGATE_RULES"
 chmod 600 "$KEYGATE_RULES"
+# the stand-in's two Earn vaults (sha256 of their names, as yieldmcp-sim
+# makes its addresses): keygate signs no vault deposit its rules don't list
+VAULTS=$(python3 -c '
+import hashlib
+a = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+def b58(b):
+    n = int.from_bytes(b, "big"); s = ""
+    while n:
+        n, r = divmod(n, 58); s = a[r] + s
+    return "1" * (len(b) - len(b.lstrip(b"\0"))) + s
+print(", ".join(b58(hashlib.sha256(("yieldmcp-sim vault " + n).encode()).digest()) for n in ("usdc-prime", "usdc-thin")))')
 # sim NAME [RULE_LINES]: starts a stand-in of its own, its port in $NAME, and
 # a keygate wallet wPORT for it whose rules read that stand-in
 sim() {
@@ -71,7 +82,7 @@ sim() {
 	wait_port "$p"
 	eval "$1=$p"
 	"$KG" wallet new "w$p" >"$T/addr-w$p.txt" 2>>"$T/keygate.err"
-	printf '\n[wallet:w%s]\nchain = solana\nrpc = http://127.0.0.1:%s/rpc\nper_day = 100\n%b\n' "$p" "$p" "${2:-}" >>"$KEYGATE_RULES"
+	printf '\n[wallet:w%s]\nchain = solana\nrpc = http://127.0.0.1:%s/rpc\nvaults = %s\nper_day = 100\n%b\n' "$p" "$p" "$VAULTS" "${2:-}" >>"$KEYGATE_RULES"
 }
 # ini NAME PORT LOG GOAL_LINES: a yield file, its wallet the stand-in's
 ini() {

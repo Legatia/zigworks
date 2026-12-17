@@ -17,7 +17,7 @@
 //!     chain = solana
 //!     rpc = https://api.mainnet-beta.solana.com
 //!     markets = 7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF
-//!     vaults = any
+//!     vaults = HDsayqAsDWy3QvANGqh2yNraqcD8Fnjgh73Mhb3WRS5E
 //!     mints = any
 //!     max_cu_price = 1000000
 //!     rent_cap = 20000000
@@ -108,8 +108,9 @@ pub const Wallet = struct {
     /// Kamino lending markets deposits and withdrawals may be made in;
     /// null: any.
     markets: ?[]const Pubkey,
-    /// Kamino Earn vaults; null: any.
-    vaults: ?[]const Pubkey = null,
+    /// Kamino Earn vaults; null: any (only when written). Anyone can make
+    /// a vault, so with no `vaults` line no vault deposit is signed.
+    vaults: ?[]const Pubkey = &.{},
     /// Tokens; null: any.
     mints: ?[]const Pubkey = null,
     /// The highest compute-unit price, micro-lamports.
@@ -303,7 +304,7 @@ fn keyList(arena: std.mem.Allocator, val: []const u8) error{OutOfMemory}!?Wallet
 fn finishWallet(arena: std.mem.Allocator, d: WalletDraft, wallets: *std.ArrayList(Wallet)) !?[]const u8 {
     if (!d.chain) return "this wallet's chain is missing: chain = solana";
     const r = d.rpc orelse return "this wallet's rpc is missing: the RPC keygate reads lookup tables from and simulates on";
-    var w: Wallet = .{ .name = d.name, .rpc = r, .markets = &.{main_market} };
+    var w: Wallet = .{ .name = d.name, .rpc = r, .markets = &.{main_market}, .vaults = &.{} };
     if (d.markets) |m| w.markets = m.keys;
     if (d.vaults) |v| w.vaults = v.keys;
     if (d.mints) |m| w.mints = m.keys;
@@ -494,10 +495,12 @@ test "wallet sections are read beside API-key sections, with their defaults" {
     const y = r.wallets[0];
     try t.expectEqualStrings("yield", y.name);
     try t.expectEqualStrings("https://api.mainnet-beta.solana.com", y.rpc);
-    // the main market only, any vault, any mint
+    // the main market only, no vault (vaults are made by anyone), any mint
     try t.expectEqual(1, y.markets.?.len);
     try t.expect(y.markets.?[0].eql(main_market));
-    try t.expect(y.vaults == null and y.mints == null);
+    try t.expectEqual(0, y.vaults.?.len);
+    try t.expect(!Wallet.allows(y.vaults, main_market));
+    try t.expect(y.mints == null);
     try t.expectEqual(1_000_000, y.max_cu_price);
     try t.expectEqual(20_000_000, y.rent_cap);
     try t.expectEqual(8, y.per_day);
