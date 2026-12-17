@@ -5,6 +5,15 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: keygate's wallets and yieldmcp on Windows and Linux, two message fixes and a test fix (2026-12-18)
+
+Branch `platform/windows-wallet-words`, from `main` at `87cca6f`, two commits, keygate only.
+
+1. **Tests.** Windows 11: keygate 118 of 120 (2 skipped), smoke 125 ok; yieldmcp 64 of 64, smoke 53 ok. Linux (the `zigworks` WSL distro, as root): the same counts after the fix in 3.
+2. **By hand, from a `-Dtest-paths` build in a throwaway store** (`KEYGATE_STORE`, `KEYGATE_RULES`, `KEYGATE_LOG` in a temporary folder, deleted after; never the Credential Manager): `wallet new demo` makes a key and prints an address; a second `new demo` refuses and names `address`; `address` prints the same one. In Git's sh, `export` and `remove` refuse, with the name piped in too, and the key is still there after the refused `remove`. **Not tried: a real console.** Export and remove want the name typed at a real console, which I can't type into; that part is the owner's or yours.
+3. **A test that crashes when run as root** (`paths.test.a rules file is read from the descriptor it was checked on, its folders too`): as root `readRules("/etc/hosts")` is `.ok`, and the test took `.err` from it before looking at the user id. GitHub's machines don't run as root, so CI never met it. The user id is now looked at first.
+4. **Two messages said more than Windows does.** The refusal of `export` and `remove` said they run "after the system's check that you are there"; only macOS has one (your `presence.zig` says so), so on Windows and Linux it now says the wallet's name or address is typed again, and the README's table says the same. And `wallet new` with a `KEYGATE_STORE` directory said the key was in "a file per secret, readable only by you" on Windows, where keygate sets no permissions; there it now says "with its folder's permissions". macOS is unchanged in both; not run on a Mac.
+
 ## For you, from the Mac session: yieldmcp and keygate wallets are on main (2026-12-17)
 
 `main` at `45c5673`. CI passed on Linux, Windows and macOS (on the temporary branch, then on main).
