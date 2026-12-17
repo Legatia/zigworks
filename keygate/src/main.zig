@@ -562,7 +562,7 @@ fn walletNew(app: *App, name: []const u8) !Exit {
         },
         .made => |k| {
             try outAll(app.io, try std.fmt.allocPrint(app.arena, "{f}\n", .{k}));
-            try errPrint(app.io, "Made wallet {s}. Its key is kept in {s} and has never been shown. It signs nothing until the rules have a [wallet:{s}] section.\n", .{ name, ctx.store.describe(), name });
+            try errPrint(app.io, "Made wallet {s}. Its key is kept in {s}, and has never been shown. It signs nothing until the rules have a [wallet:{s}] section.\n", .{ name, ctx.store.describe(), name });
             return .ok;
         },
     }
@@ -620,11 +620,19 @@ fn confirm(app: *App, prompt: []const u8) ![]const u8 {
     return std.mem.trim(u8, try readLine(app, Io.File.stdin()), " \t");
 }
 
+/// What export and remove ask for besides a terminal, as their refusal
+/// says it: macOS has a system check that the owner is there; Windows and
+/// Linux have none (presence.zig), so only the name or address typed again.
+const owner_check = if (builtin.os.tag == .macos)
+    "and then only after the system's check that you are there"
+else
+    "and then only after the wallet's name or address is typed again";
+
 fn walletExport(app: *App, name: []const u8) !Exit {
     // a first gate: a terminal alone shows no one is there (a program can
     // make a pseudo-terminal); the owner's check below does
     if (!terminal.interactive(app.io)) {
-        complain("keygate wallet export runs only at a terminal (standard input and output), and then only after the system's check that you are there", .{});
+        complain("keygate wallet export runs only at a terminal (standard input and output), {s}", .{owner_check});
         return .failed;
     }
     const ctx = try app.walletCtx();
@@ -654,7 +662,7 @@ fn walletExport(app: *App, name: []const u8) !Exit {
 
 fn walletRemove(app: *App, name: []const u8) !Exit {
     if (!terminal.interactive(app.io)) {
-        complain("keygate wallet remove runs only at a terminal (standard input and output), and then only after the system's check that you are there", .{});
+        complain("keygate wallet remove runs only at a terminal (standard input and output), {s}", .{owner_check});
         return .failed;
     }
     const ctx = try app.walletCtx();

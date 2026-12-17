@@ -228,7 +228,7 @@ does.
 | `keygate wallet new NAME` | makes a key from the system's secure random numbers, stores it, prints the address. Refuses if one is stored. |
 | `keygate wallet address NAME` | prints the address. |
 | `keygate wallet sign NAME` | one request on standard input, one answer on standard output (below). |
-| `keygate wallet export NAME` | at a terminal, after the name is typed again and the system's check that you are there: prints the key once, as base58 of the 64-byte secret key (the form wallet apps import). Anyone who sees it can take the wallet's money. |
+| `keygate wallet export NAME` | at a terminal, after the name is typed again and, on macOS, the system's check that you are there (Windows and Linux have no such check): prints the key once, as base58 of the 64-byte secret key (the form wallet apps import). Anyone who sees it can take the wallet's money. |
 | `keygate wallet remove NAME` | at a terminal, after the address is typed again and the same check: removes the key. Money left in the wallet is lost unless the key was exported first. |
 
 "At a terminal" means standard input and output are both a terminal

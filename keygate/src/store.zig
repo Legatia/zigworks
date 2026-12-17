@@ -16,7 +16,8 @@ pub const Store = union(enum) {
 
     pub fn describe(s: Store) []const u8 {
         return switch (s) {
-            .dir => "a file per secret, readable only by you",
+            // Windows: keygate sets no permissions on the files (README, Limits)
+            .dir => if (is_windows) "a file per secret, with its folder's permissions" else "a file per secret, readable only by you",
             .keychain => "the macOS Keychain",
             .wincred => "the Windows Credential Manager",
         };
