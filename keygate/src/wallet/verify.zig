@@ -131,6 +131,37 @@ const Checker = struct {
         }
     }
 
+    /// Instruction `i`'s account `pos` must be Token or Token-2022; which one.
+    fn tokenProgram(c: *Checker, i: usize, pos: usize, name: []const u8) Refusal!Pubkey {
+        const p = try c.at(i, pos);
+        if (!(p.eql(sol.token_program) or p.eql(sol.token_2022_program))) return c.refuse(i, "{s} is {f}, not Token or Token-2022", .{ name, p });
+        return p;
+    }
+
+    /// Instruction `i`'s account `pos` must be the wallet's associated
+    /// token account for `mint`, under the token program at `prog_pos`.
+    fn walletAta(c: *Checker, i: usize, pos: usize, name: []const u8, mint: Pubkey, prog_pos: usize) Refusal!void {
+        const prog = try c.tokenProgram(i, prog_pos, "the token program");
+        try c.expect(i, pos, name, sol.associatedTokenAddress(c.req.wallet, prog, mint), "the wallet's associated token account");
+    }
+
+    /// The fixed programs and sysvars Kamino's instructions name.
+    fn systemProgram(c: *Checker, i: usize, pos: usize) Refusal!void {
+        try c.expect(i, pos, "the System program", sol.system_program, "the System program");
+    }
+
+    fn rent(c: *Checker, i: usize, pos: usize) Refusal!void {
+        try c.expect(i, pos, "the rent sysvar", sol.sysvar_rent, "the rent sysvar");
+    }
+
+    fn farms(c: *Checker, i: usize, pos: usize) Refusal!void {
+        try c.expect(i, pos, "the farms program", sol.kfarms_program, "Kamino Farms");
+    }
+
+    fn instructionsSysvar(c: *Checker, i: usize, pos: usize) Refusal!void {
+        try c.expect(i, pos, "the instructions sysvar", sol.sysvar_instructions, "the instructions sysvar");
+    }
+
     fn count(c: *Checker, i: usize, n: usize, exact: bool) Refusal!void {
         const have = c.tx.message.instructions[i].accounts.len;
         if (have < n or (exact and have != n)) return c.refuse(i, "{d} accounts where {s}{d} are expected", .{ have, if (exact) "" else "at least ", n });
@@ -221,6 +252,15 @@ const Checker = struct {
             try c.expect(i, 2, "the lending market", req.market, "the requested");
             try c.expect(i, 4, "the reserve", req.reserve, "the requested");
             try c.expect(i, 5, "the reserve's liquidity mint", req.mint, "the requested");
+            // 9 userSourceLiquidity / userDestinationLiquidity, 11
+            // collateralTokenProgram, 12 liquidityTokenProgram, 13
+            // instructionSysvarAccount, 16 farmsProgram
+            _ = try c.tokenProgram(i, 11, "the collateral token program");
+            _ = try c.tokenProgram(i, 12, "the liquidity token program");
+            try c.instructionsSysvar(i, 13);
+            try c.farms(i, 16);
+            // a withdrawal's tokens go to the wallet's own token account
+            if (!deposit) try c.walletAta(i, 9, "the destination of the token", req.mint, 12);
             c.main_amount = std.mem.readInt(u64, data[8..16], .little);
             // the withdraw's amount is in collateral units, not comparable
             if (deposit and c.main_amount > req.amount) return c.refuse(i, "deposits {d}, more than the {d} asked", .{ c.main_amount, req.amount });
@@ -251,22 +291,32 @@ const Checker = struct {
             try c.expect(i, 0, "the obligation owner", req.wallet, "the wallet");
             try c.expect(i, 1, "the fee payer", req.wallet, "the wallet");
             try c.expect(i, 3, "the lending market", req.market, "the requested");
+            try c.rent(i, 7);
+            try c.systemProgram(i, 8);
         } else if (eq(u8, &d, &ix.init_user_metadata)) {
             try c.dataLen(i, 40, "init_user_metadata");
             try c.count(i, 6, true);
             try c.expect(i, 0, "the owner", req.wallet, "the wallet");
             try c.expect(i, 1, "the fee payer", req.wallet, "the wallet");
+            try c.rent(i, 4);
+            try c.systemProgram(i, 5);
         } else if (eq(u8, &d, &ix.init_obligation_farms_for_reserve)) {
             try c.dataLen(i, 9, "init_obligation_farms_for_reserve");
             try c.count(i, 11, true);
             try c.expect(i, 0, "the payer", req.wallet, "the wallet");
             try c.expect(i, 1, "the owner", req.wallet, "the wallet");
             try c.expect(i, 7, "the lending market", req.market, "the requested");
+            try c.farms(i, 8);
+            try c.rent(i, 9);
+            try c.systemProgram(i, 10);
         } else if (eq(u8, &d, &ix.refresh_obligation_farms_for_reserve)) {
             try c.dataLen(i, 9, "refresh_obligation_farms_for_reserve");
             try c.count(i, 10, true);
             try c.expect(i, 0, "the crank", req.wallet, "the wallet");
             try c.expect(i, 6, "the lending market", req.market, "the requested");
+            try c.farms(i, 7);
+            try c.rent(i, 8);
+            try c.systemProgram(i, 9);
         } else {
             return c.refuse(i, "klend instruction {s} is not allowed", .{std.fmt.bytesToHex(d, .lower)});
         }
@@ -287,6 +337,12 @@ const Checker = struct {
             try c.expect(i, 1, "the vault", req.vault, "the requested");
             try c.expect(i, 3, "the token mint", req.mint, "the requested");
             try c.expect(i, 5, "the shares mint", req.shares_mint, "the vault's");
+            // (kvault.json 2.2.2) 7 userSharesAta, 8 klendProgram, 9
+            // tokenProgram, 10 sharesTokenProgram, 12 program
+            try c.expect(i, 8, "the Kamino Lending program", sol.klend_program, "Kamino Lending");
+            _ = try c.tokenProgram(i, 9, "the token program");
+            try c.walletAta(i, 7, "the wallet's shares account", req.shares_mint, 10);
+            try c.expect(i, 12, "the Kamino vaults program", sol.kvault_program, "Kamino vaults");
             c.main_amount = std.mem.readInt(u64, data[8..16], .little);
             if (c.main_amount > req.amount) return c.refuse(i, "deposits {d}, more than the {d} asked", .{ c.main_amount, req.amount });
         } else if (eq(u8, &d, &ix.withdraw) or eq(u8, &d, &ix.withdraw_from_available)) {
@@ -300,6 +356,19 @@ const Checker = struct {
             try c.expect(i, 6, "the token mint", req.mint, "the requested");
             try c.expect(i, 8, "the shares mint", req.shares_mint, "the vault's");
             if (full) try c.expect(i, 14, "the vault (reserve accounts)", req.vault, "the requested");
+            // (kvault.json 2.2.2) 5 userTokenAta, 7 userSharesAta, 9
+            // tokenProgram, 10 sharesTokenProgram, 11 klendProgram, 13
+            // program; withdraw adds 21 reserveCollateralTokenProgram, 22
+            // instructionSysvarAccount, 24 program
+            try c.walletAta(i, 5, "the destination of the token", req.mint, 9);
+            try c.walletAta(i, 7, "the wallet's shares account", req.shares_mint, 10);
+            try c.expect(i, 11, "the Kamino Lending program", sol.klend_program, "Kamino Lending");
+            try c.expect(i, 13, "the Kamino vaults program", sol.kvault_program, "Kamino vaults");
+            if (full) {
+                _ = try c.tokenProgram(i, 21, "the collateral token program");
+                try c.instructionsSysvar(i, 22);
+                try c.expect(i, 24, "the Kamino vaults program", sol.kvault_program, "Kamino vaults");
+            }
             c.main_amount = std.mem.readInt(u64, data[8..16], .little);
             if (c.main_amount > req.amount) return c.refuse(i, "withdraws {d} shares, more than the {d} asked", .{ c.main_amount, req.amount });
         } else {
@@ -360,6 +429,8 @@ const Checker = struct {
         try c.count(i, 6, false);
         try c.expect(i, 0, "the payer", c.req.wallet, "the wallet");
         try c.expect(i, 2, "the new account's owner", c.req.wallet, "the wallet");
+        try c.systemProgram(i, 4);
+        _ = try c.tokenProgram(i, 5, "the token program");
     }
 
     /// The wallet's own lookup table (init_user_metadata takes one), from
@@ -525,6 +596,11 @@ fn wallet() Pubkey {
     return (sol.Keypair.fromSeed(T.wallet_kp_seed) catch unreachable).pubkey();
 }
 
+/// The wallet's associated token account for `mint` under Token.
+fn ataOf(mint: Pubkey) Pubkey {
+    return sol.associatedTokenAddress(wallet(), sol.token_program, mint);
+}
+
 fn ro(k: Pubkey) sol.AccountMeta {
     return .{ .key = k };
 }
@@ -555,6 +631,12 @@ const B = struct {
         b.ixs.append(b.a, .{ .program = program, .accounts = b.a.dupe(sol.AccountMeta, metas) catch unreachable, .data = b.a.dupe(u8, data) catch unreachable }) catch unreachable;
     }
 
+    /// Instruction `i`'s account `pos` becomes `k`.
+    fn set(b: *B, i: usize, pos: usize, k: Pubkey) void {
+        const accs = @constCast(b.ixs.items[i].accounts);
+        accs[pos].key = k;
+    }
+
     fn budget(b: *B, price: u64) void {
         b.add(sol.compute_budget_program, &.{}, &([_]u8{2} ++ le(4, @as(u32, 400_000))));
         b.add(sol.compute_budget_program, &.{}, &([_]u8{3} ++ le(8, price)));
@@ -573,7 +655,7 @@ const B = struct {
         b.add(sol.klend_program, &.{
             signer(owner),         mw(T.obligation),         ro(market),            ro(T.market_auth),
             mw(reserve),           ro(T.mint),                mw(T.supply),         mw(T.cmint),
-            mw(T.dest_coll),       mw(T.user_source),        ro(sol.klend_program), ro(sol.token_program),
+            mw(T.dest_coll),       mw(ataOf(T.mint)),        ro(sol.klend_program), ro(sol.token_program),
             ro(sol.token_program),  ro(sol.sysvar_instructions), mw(T.obligation_farm), mw(T.reserve_farm),
             ro(sol.kfarms_program),
         }, &(disc ++ le(8, amount)));
@@ -583,7 +665,7 @@ const B = struct {
         const w = wallet();
         b.add(sol.kvault_program, &.{
             signer(w),               mw(vault),               mw(T.token_vault), ro(sol.native_mint),
-            ro(T.vault_auth),         mw(T.shares_mint),       mw(T.user_source), mw(T.shares_ata),
+            ro(T.vault_auth),         mw(T.shares_mint),       mw(T.user_source), mw(ataOf(T.shares_mint)),
             ro(sol.klend_program),    ro(sol.token_program),    ro(sol.token_program), ro(T.event_auth),
             ro(sol.kvault_program),   mw(T.reserve),           ro(T.market),
         }, &(sol.kvault_ix.deposit ++ le(8, amount)));
@@ -593,7 +675,7 @@ const B = struct {
         const w = wallet();
         b.add(sol.kvault_program, &.{
             signer(w),            mw(vault),              ro(T.global_config),     mw(T.token_vault),
-            ro(T.vault_auth),      mw(T.user_source),      mw(T.mint),             mw(T.shares_ata),
+            ro(T.vault_auth),      mw(ataOf(T.mint)),      mw(T.mint),             mw(ataOf(T.shares_mint)),
             mw(T.shares_mint),    ro(sol.token_program),   ro(sol.token_program),   ro(sol.klend_program),
             ro(T.event_auth),      ro(sol.kvault_program),  mw(vault),              mw(T.reserve),
             mw(T.ctoken_vault),   ro(T.market),            ro(T.market_auth),       mw(T.supply),
@@ -723,7 +805,7 @@ test "a_well_formed_kvault_withdraw_passes" {
             const w = wallet();
             b.add(sol.kvault_program, &.{
                 signer(w),         mw(T.vault),            ro(T.global_config),   mw(T.token_vault),
-                ro(T.vault_auth),   mw(T.user_source),      mw(T.mint),           mw(T.shares_ata),
+                ro(T.vault_auth),   mw(ataOf(T.mint)),      mw(T.mint),           mw(ataOf(T.shares_mint)),
                 mw(T.shares_mint), ro(sol.token_program),   ro(sol.token_program), ro(sol.klend_program),
                 ro(T.event_auth),   ro(sol.kvault_program),
             }, &(sol.kvault_ix.withdraw_from_available ++ le(8, @as(u64, 5))));
@@ -1158,7 +1240,7 @@ test "the_wallet_may_appear_only_where_an_instruction_names_it" {
         var metas: std.ArrayList(sol.AccountMeta) = .empty;
         try metas.appendSlice(a, &.{
             signer(w),             mw(T.vault),           mw(T.token_vault),     ro(sol.native_mint),
-            ro(T.vault_auth),      mw(T.shares_mint),     mw(T.user_source),     mw(T.shares_ata),
+            ro(T.vault_auth),      mw(T.shares_mint),     mw(T.user_source),     mw(ataOf(T.shares_mint)),
             ro(sol.klend_program), ro(sol.token_program), ro(sol.token_program), ro(T.event_auth),
             ro(sol.kvault_program),
         });
@@ -1184,5 +1266,114 @@ test "the_wallet_may_appear_only_where_an_instruction_names_it" {
         b.kvaultDeposit(1, T.vault);
         b.add(sol.token_program, &.{mw(w)}, &.{17});
         try expectRefused(try b.verdict(kvaultRequest(.kvault_deposit)), 1, "the wallet is passed as account 0");
+    }
+}
+
+test "money_comes_back_only_to_the_wallets_own_token_accounts" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const w = wallet();
+    var wreq = klendDepositRequest();
+    wreq.kind = .klend_withdraw;
+    {
+        // klend withdraw: userDestinationLiquidity (9)
+        var b: B = .{ .a = a };
+        b.klendMain(sol.klend_ix.withdraw_v2, 5, T.market, T.reserve, w);
+        try expectOk(try b.verdict(wreq));
+        b.set(0, 9, T.other);
+        try expectRefused(try b.verdict(wreq), 0, "the destination of the token is");
+    }
+    {
+        // the same under Token-2022: the account is derived with the program at 12
+        var b: B = .{ .a = a };
+        b.klendMain(sol.klend_ix.withdraw_v2, 5, T.market, T.reserve, w);
+        b.set(0, 12, sol.token_2022_program);
+        try expectRefused(try b.verdict(wreq), 0, "the destination of the token is");
+        b.set(0, 9, sol.associatedTokenAddress(w, sol.token_2022_program, T.mint));
+        try expectOk(try b.verdict(wreq));
+    }
+    var vreq = kvaultRequest(.kvault_withdraw);
+    vreq.mint = T.mint;
+    vreq.amount = 5;
+    for ([_]struct { pos: usize, needle: []const u8 }{
+        .{ .pos = 5, .needle = "the destination of the token is" },
+        .{ .pos = 7, .needle = "the wallet's shares account is" },
+    }) |c| {
+        // kvault withdraw: userTokenAta (5), userSharesAta (7)
+        var b: B = .{ .a = a };
+        b.kvaultWithdraw(5, T.vault);
+        try expectOk(try b.verdict(vreq));
+        b.set(0, c.pos, T.other);
+        try expectRefused(try b.verdict(vreq), 0, c.needle);
+    }
+    {
+        // kvault deposit: userSharesAta (7)
+        var b: B = .{ .a = a };
+        b.kvaultDeposit(1, T.vault);
+        b.set(0, 7, T.other);
+        try expectRefused(try b.verdict(kvaultRequest(.kvault_deposit)), 0, "the wallet's shares account is");
+    }
+}
+
+test "kamino_instructions_name_the_real_programs_and_sysvars" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // the well-formed deposit: 2 the token account, 4 init_user_metadata,
+    // 5 init_obligation, 6 init_obligation_farms_for_reserve, 10 the
+    // deposit, 11 refresh_obligation_farms_for_reserve
+    const Case = struct { ix: usize, pos: usize, needle: []const u8 };
+    const cases = [_]Case{
+        .{ .ix = 2, .pos = 4, .needle = "the System program is" },
+        .{ .ix = 2, .pos = 5, .needle = "not Token or Token-2022" },
+        .{ .ix = 4, .pos = 4, .needle = "the rent sysvar is" },
+        .{ .ix = 4, .pos = 5, .needle = "the System program is" },
+        .{ .ix = 5, .pos = 7, .needle = "the rent sysvar is" },
+        .{ .ix = 5, .pos = 8, .needle = "the System program is" },
+        .{ .ix = 6, .pos = 8, .needle = "the farms program is" },
+        .{ .ix = 6, .pos = 9, .needle = "the rent sysvar is" },
+        .{ .ix = 6, .pos = 10, .needle = "the System program is" },
+        .{ .ix = 10, .pos = 11, .needle = "not Token or Token-2022" },
+        .{ .ix = 10, .pos = 12, .needle = "not Token or Token-2022" },
+        .{ .ix = 10, .pos = 13, .needle = "the instructions sysvar is" },
+        .{ .ix = 10, .pos = 16, .needle = "the farms program is" },
+        .{ .ix = 11, .pos = 7, .needle = "the farms program is" },
+        .{ .ix = 11, .pos = 8, .needle = "the rent sysvar is" },
+        .{ .ix = 11, .pos = 9, .needle = "the System program is" },
+    };
+    for (cases) |c| {
+        var b: B = .{ .a = a };
+        wellFormedKlendDeposit(&b);
+        b.set(c.ix, c.pos, T.other);
+        try expectRefused(try b.verdict(klendDepositRequest()), c.ix, c.needle);
+    }
+    for ([_]Case{
+        .{ .ix = 0, .pos = 8, .needle = "the Kamino Lending program is" },
+        .{ .ix = 0, .pos = 9, .needle = "not Token or Token-2022" },
+        .{ .ix = 0, .pos = 10, .needle = "not Token or Token-2022" },
+        .{ .ix = 0, .pos = 12, .needle = "the Kamino vaults program is" },
+    }) |c| {
+        var b: B = .{ .a = a };
+        b.kvaultDeposit(1, T.vault);
+        b.set(c.ix, c.pos, T.other);
+        try expectRefused(try b.verdict(kvaultRequest(.kvault_deposit)), c.ix, c.needle);
+    }
+    var vreq = kvaultRequest(.kvault_withdraw);
+    vreq.mint = T.mint;
+    vreq.amount = 5;
+    for ([_]Case{
+        .{ .ix = 0, .pos = 9, .needle = "not Token or Token-2022" },
+        .{ .ix = 0, .pos = 10, .needle = "not Token or Token-2022" },
+        .{ .ix = 0, .pos = 11, .needle = "the Kamino Lending program is" },
+        .{ .ix = 0, .pos = 13, .needle = "the Kamino vaults program is" },
+        .{ .ix = 0, .pos = 21, .needle = "not Token or Token-2022" },
+        .{ .ix = 0, .pos = 22, .needle = "the instructions sysvar is" },
+        .{ .ix = 0, .pos = 24, .needle = "the Kamino vaults program is" },
+    }) |c| {
+        var b: B = .{ .a = a };
+        b.kvaultWithdraw(5, T.vault);
+        b.set(c.ix, c.pos, T.other);
+        try expectRefused(try b.verdict(vreq), c.ix, c.needle);
     }
 }

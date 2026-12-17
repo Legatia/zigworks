@@ -80,21 +80,55 @@ pub fn run(a: Allocator, node: *rpc.Client, raw: []const u8, req: verify.Request
     if (!v.ok) return refuse(a, tx, .check, "{s}", .{v.text()});
     const check_text = try a.dupe(u8, v.text());
 
-    // 3. the simulation, and what it shows of the wallet's balances
-    // the balance check reads the simulation's token balances, so no
-    // account is asked back
-    const sim = node.simulateTransaction(a, raw, &.{}) catch |e| {
+    // 3. the simulation, and what it shows of the wallet's balances. The
+    // accounts it writes are asked back as they would be after it, and
+    // read as they are now, so that every token account of the wallet's
+    // it touches must be in the token balance lists the check reads.
+    var writable: std.ArrayList(Pubkey) = .empty;
+    var writable_at: std.ArrayList(usize) = .empty;
+    for (accts, 0..) |ac, i| if (ac.writable) {
+        try writable.append(a, ac.key);
+        try writable_at.append(a, i);
+    };
+    if (writable.items.len > rpc.max_accounts) return refuse(a, tx, .accounts, "it writes {d} accounts, more than can be read in one call", .{writable.items.len});
+    const sim = node.simulateTransaction(a, raw, writable.items) catch |e| {
         if (e == error.OutOfMemory) return error.OutOfMemory;
         return fail(a, tx, "the simulation couldn't be made: {s}", .{node.why()});
     };
     if (sim.err) |err| return refuse(a, tx, .simulation, "the simulation failed: {s}", .{err});
-    const sol_pre: ?u64 = if (sim.pre_balances) |b| (if (b.len > 0) b[0] else null) else null;
-    const sol_post: ?u64 = if (sim.post_balances) |b| (if (b.len > 0) b[0] else null) else null;
+    // Every list is required. With the SOL lists, the SOL the wallet may
+    // lose bounds the rent of every account the transaction makes (token
+    // accounts, Kamino's metadata, obligation and farm accounts) without a
+    // table of rents here.
+    const pre_tokens = sim.pre_token_balances orelse return refuse(a, tx, .simulation, "the simulation's answer has no token balances before; nothing is signed without them", .{});
+    const post_tokens = sim.post_token_balances orelse return refuse(a, tx, .simulation, "the simulation's answer has no token balances after; nothing is signed without them", .{});
+    const pre_sol = sim.pre_balances orelse return refuse(a, tx, .simulation, "the simulation's answer has no SOL balances; nothing is signed without them", .{});
+    const post_sol = sim.post_balances orelse return refuse(a, tx, .simulation, "the simulation's answer has no SOL balances; nothing is signed without them", .{});
+    if (pre_sol.len != accts.len or post_sol.len != accts.len) return refuse(a, tx, .simulation, "the simulation's SOL balances are for {d} accounts, not the transaction's {d}", .{ pre_sol.len, accts.len });
+    if (sim.accounts.len != writable.items.len) return refuse(a, tx, .simulation, "the simulation gave back {d} accounts of the {d} asked", .{ sim.accounts.len, writable.items.len });
+    const now_infos = node.getMultipleAccounts(a, writable.items) catch |e| {
+        if (e == error.OutOfMemory) return error.OutOfMemory;
+        return fail(a, tx, "the accounts it writes couldn't be read: {s}", .{node.why()});
+    };
+    for (writable_at.items, now_infos, sim.accounts) |idx, before, after| {
+        for ([_]struct { info: ?rpc.AccountInfo, list: []const rpc.TokenBalance, when: []const u8 }{
+            .{ .info = before, .list = pre_tokens, .when = "before" },
+            .{ .info = after, .list = post_tokens, .when = "after" },
+        }) |side| {
+            const ta = walletTokenAccount(side.info, req.wallet) orelse continue;
+            const listed = for (side.list) |b| {
+                if (b.account_index == idx and b.mint.eql(ta.mint)) break true;
+            } else false;
+            if (!listed) return refuse(a, tx, .simulation, "the simulation's token balances {s} leave out the wallet's token account {f} ({f})", .{ side.when, accts[idx].key, ta.mint });
+        }
+    }
+    const sol_pre: ?u64 = pre_sol[0];
+    const sol_post: ?u64 = post_sol[0];
     const kvault = req.kind == .kvault_withdraw or req.kind == .kvault_deposit;
     const bc = rpc.balanceCheck(.{
         .wallet = req.wallet,
-        .pre = sim.pre_token_balances,
-        .post = sim.post_token_balances,
+        .pre = pre_tokens,
+        .post = post_tokens,
         .sol_pre = sol_pre,
         .sol_post = sol_post,
         .kind = req.kind,
@@ -105,6 +139,14 @@ pub fn run(a: Allocator, node: *rpc.Client, raw: []const u8, req: verify.Request
     });
     if (!bc.ok) return refuse(a, tx, .balances, "the simulation shows {s}", .{bc.text()});
     return .{ .outcome = .passed, .tx = tx, .check_text = check_text, .balance_text = try a.dupe(u8, bc.text()) };
+}
+
+/// The token account `info` holds, when it is one and the wallet owns it.
+fn walletTokenAccount(info: ?rpc.AccountInfo, w: Pubkey) ?sol.TokenAccount {
+    const i = info orelse return null;
+    if (!(i.owner.eql(sol.token_program) or i.owner.eql(sol.token_2022_program))) return null;
+    const ta = sol.parseTokenAccount(i.data) catch return null;
+    return if (ta.owner.eql(w)) ta else null;
 }
 
 fn refuse(a: Allocator, tx: ?sol.Transaction, code: Code, comptime fmt: []const u8, args: anytype) error{OutOfMemory}!Result {
@@ -172,6 +214,12 @@ test "each_bad_transaction_is_refused_at_its_step" {
         .{ .f = .old_table, .code = .table, .says = "being deactivated" },
         .{ .f = .sim_more, .code = .balances, .says = "falls by" },
         .{ .f = .sim_more, .kind = .klend_withdraw, .code = .balances, .says = "SOL falls by" },
+        .{ .f = .sim_no_token_lists, .code = .simulation, .says = "token balances" },
+        .{ .f = .sim_no_token_lists, .kind = .kvault_withdraw, .code = .simulation, .says = "token balances" },
+        .{ .f = .sim_no_sol_lists, .code = .simulation, .says = "SOL balances" },
+        .{ .f = .sim_uncovered, .code = .simulation, .says = "leave out the wallet's token account" },
+        .{ .f = .sim_uncovered, .kind = .kvault_deposit, .code = .simulation, .says = "leave out the wallet's token account" },
+        .{ .f = .sim_nothing_arrives, .kind = .klend_withdraw, .code = .balances, .says = "doesn't rise" },
     };
     for (cases) |c| {
         const r = try fx.check(.{ .kind = c.kind, .wallet = test_wallet, .fault = c.f });

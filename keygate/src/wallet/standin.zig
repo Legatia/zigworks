@@ -9,10 +9,12 @@
 //! lookup table. `Fault` makes one bad in a way the checks must refuse.
 //!
 //! The RPC answers getMultipleAccounts (the lookup tables: one good, one
-//! owned by another program, one being deactivated) and simulateTransaction
-//! (the wallet's USDC, vault shares and SOL before and after the move). A
-//! transaction whose compute-unit limit is `sim_more_cu_limit` is simulated
-//! as taking more from the wallet than it asks.
+//! owned by another program, one being deactivated; and the USDC and vault
+//! share accounts of every wallet it has simulated for) and
+//! simulateTransaction (the wallet's USDC, vault shares and SOL before and
+//! after the move, and the accounts asked for as they would be after it).
+//! A transaction's compute-unit limit picks a misbehaving simulation: see
+//! `SimFault`.
 //!
 //! For the smoke, `GET /tx?kind=K&wallet=W[&fault=F][&amount=N]` answers a
 //! request for `keygate wallet sign` (signreq.zig) with such a transaction.
@@ -58,8 +60,19 @@ pub const someone_else = made("keygate-standin someone else");
 const event_authority = made("keygate-standin kvault event authority");
 const global_config = made("keygate-standin kvault global config");
 
-/// The compute-unit limit that makes the simulation take more than asked.
-pub const sim_more_cu_limit: u32 = 399_999;
+/// Compute-unit limits that make the simulation misbehave.
+pub const SimFault = enum(u32) {
+    /// It takes 1 SOL more than asked, and of a deposit 1 USDC more.
+    more = 399_999,
+    /// Its answer has no token balance lists.
+    no_token_lists = 399_998,
+    /// Its answer has no SOL balance lists.
+    no_sol_lists = 399_997,
+    /// Its token lists leave out the wallet's USDC account.
+    uncovered = 399_996,
+    /// What is withdrawn doesn't arrive.
+    nothing_arrives = 399_995,
+};
 /// What the wallet holds before any move, in the simulation.
 pub const start_usdc: u64 = 10_000_000_000;
 pub const start_shares: u64 = 5_000_000_000;
@@ -83,9 +96,28 @@ pub const Fault = enum {
     foreign_table,
     /// The accounts come from a table being deactivated.
     old_table,
-    /// The simulation takes 1 USDC and 1 SOL more than asked.
+    /// The simulation takes 1 SOL more than asked, and of a deposit 1 USDC more.
     sim_more,
+    /// The simulation's answer has no token balance lists.
+    sim_no_token_lists,
+    /// The simulation's answer has no SOL balance lists.
+    sim_no_sol_lists,
+    /// The simulation's token lists leave out the wallet's USDC account.
+    sim_uncovered,
+    /// The simulation shows nothing withdrawn arriving.
+    sim_nothing_arrives,
 };
+
+fn cuLimit(f: Fault) u32 {
+    return switch (f) {
+        .sim_more => @intFromEnum(SimFault.more),
+        .sim_no_token_lists => @intFromEnum(SimFault.no_token_lists),
+        .sim_no_sol_lists => @intFromEnum(SimFault.no_sol_lists),
+        .sim_uncovered => @intFromEnum(SimFault.uncovered),
+        .sim_nothing_arrives => @intFromEnum(SimFault.nothing_arrives),
+        else => 400_000,
+    };
+}
 
 /// One transaction to build.
 pub const Build = struct {
@@ -168,7 +200,7 @@ pub fn transaction(a: Allocator, b: Build) ![]u8 {
     // who signs: the wallet, or with fee_payer another key in its place
     const me = if (b.fault == .fee_payer) someone_else else w;
     const f = b.fault;
-    try bld.add(sol.compute_budget_program, &.{}, &([_]u8{2} ++ le(4, @as(u32, if (f == .sim_more) sim_more_cu_limit else 400_000))));
+    try bld.add(sol.compute_budget_program, &.{}, &([_]u8{2} ++ le(4, cuLimit(f))));
     try bld.add(sol.compute_budget_program, &.{}, &([_]u8{3} ++ le(8, @as(u64, if (f == .cu_price) 50_000_000 else 10_000))));
     const user_ata = ata(w, usdc_mint);
     switch (b.kind) {
@@ -240,7 +272,42 @@ pub const Server = struct {
     port: u16,
     /// simulateTransaction calls answered (tests).
     simulations: std.atomic.Value(u32) = .init(0),
+    lock: Io.Mutex = .init,
+    /// The wallets simulated for: their token accounts exist.
+    wallets: std.ArrayList(Pubkey) = .empty,
+
+    fn known(s: *Server, k: Pubkey) ?struct { wallet: Pubkey, mint: Pubkey, amount: u64 } {
+        s.lock.lockUncancelable(s.io);
+        defer s.lock.unlock(s.io);
+        for (s.wallets.items) |w| {
+            if (k.eql(ata(w, usdc_mint))) return .{ .wallet = w, .mint = usdc_mint, .amount = start_usdc };
+            if (k.eql(ata(w, shares_mint))) return .{ .wallet = w, .mint = shares_mint, .amount = start_shares };
+        }
+        return null;
+    }
+
+    fn remember(s: *Server, w: Pubkey) void {
+        s.lock.lockUncancelable(s.io);
+        defer s.lock.unlock(s.io);
+        for (s.wallets.items) |x| if (x.eql(w)) return;
+        s.wallets.append(s.gpa, w) catch {};
+    }
 };
+
+/// A token account's data: the mint, the owner, the amount, initialized.
+pub fn tokenAccountData(mint: Pubkey, owner: Pubkey, amount: u64) [sol.token_account_len]u8 {
+    var d: [sol.token_account_len]u8 = @splat(0);
+    d[0..32].* = mint.bytes;
+    d[32..64].* = owner.bytes;
+    std.mem.writeInt(u64, d[64..72], amount, .little);
+    d[108] = 1;
+    return d;
+}
+
+fn tokenAccountJson(a: Allocator, mint: Pubkey, owner: Pubkey, amount: u64) ![]const u8 {
+    const d = tokenAccountData(mint, owner, amount);
+    return std.fmt.allocPrint(a, "{{\"data\":[\"{s}\",\"base64\"],\"executable\":false,\"lamports\":2039280,\"owner\":\"{s}\",\"rentEpoch\":0,\"space\":165}}", .{ try b64(a, &d), try b58(a, sol.token_program) });
+}
 
 /// Starts the stand-in on 127.0.0.1 (`port` 0: any free one). It runs until
 /// the process ends.
@@ -365,7 +432,8 @@ fn tableData(a: Allocator, deactivated: bool) ![]u8 {
     return data;
 }
 
-fn accountJson(a: Allocator, k: Pubkey) ![]const u8 {
+fn accountJson(s: *Server, a: Allocator, k: Pubkey) ![]const u8 {
+    if (s.known(k)) |t| return tokenAccountJson(a, t.mint, t.wallet, t.amount);
     const owner = if (k.eql(table) or k.eql(old_table)) sol.address_lookup_table_program else if (k.eql(foreign_table)) sol.system_program else return "null";
     const data = try tableData(a, k.eql(old_table));
     return std.fmt.allocPrint(a, "{{\"data\":[\"{s}\",\"base64\"],\"executable\":false,\"lamports\":10000000,\"owner\":\"{s}\",\"rentEpoch\":0,\"space\":{d}}}", .{ try b64(a, data), try b58(a, owner), data.len });
@@ -383,7 +451,7 @@ fn rpcAnswer(s: *Server, a: Allocator, body: []const u8) !Res {
         for (keys, 0..) |kv, i| {
             if (i > 0) try o.append(a, ',');
             const k = Pubkey.parse(jv.str(kv) orelse "") catch return rpcError(a, id, -32602, "Invalid params");
-            try o.appendSlice(a, try accountJson(a, k));
+            try o.appendSlice(a, try accountJson(s, a, k));
         }
         return rpcResult(a, id, try std.fmt.allocPrint(a, "{{\"context\":{s},\"value\":[{s}]}}", .{ ctx, o.items }));
     }
@@ -394,12 +462,19 @@ fn rpcAnswer(s: *Server, a: Allocator, body: []const u8) !Res {
         const raw = try a.alloc(u8, D.calcSizeForSlice(text) catch return rpcError(a, id, -32602, "invalid base64"));
         D.decode(raw, text) catch return rpcError(a, id, -32602, "invalid base64");
         const tx = sol.decodeTransaction(a, raw) catch return rpcError(a, id, -32602, "failed to deserialize the transaction");
-        return rpcResult(a, id, try simulate(a, tx, ctx));
+        // the accounts asked back, as they would be after it
+        var asked: std.ArrayList(Pubkey) = .empty;
+        const cfg = if (params.len > 1) params[1] else null;
+        for (jv.arr(jv.at(cfg, &.{ "accounts", "addresses" })) orelse &.{}) |kv|
+            try asked.append(a, Pubkey.parse(jv.str(kv) orelse "") catch return rpcError(a, id, -32602, "Invalid params"));
+        if (asked.items.len > 0 and asked.items.len > tx.message.accountCount()) return rpcError(a, id, -32602, "Too many accounts provided");
+        s.remember(tx.message.account_keys[0]);
+        return rpcResult(a, id, try simulate(a, tx, ctx, asked.items));
     }
     return rpcError(a, id, -32601, "Method not found");
 }
 
-fn simulate(a: Allocator, tx: sol.Transaction, ctx: []const u8) ![]const u8 {
+fn simulate(a: Allocator, tx: sol.Transaction, ctx: []const u8, asked: []const Pubkey) ![]const u8 {
     var refs: std.ArrayList(sol.TableRef) = .empty;
     for (tx.message.lookups) |l| {
         if (!(l.table.eql(table) or l.table.eql(foreign_table) or l.table.eql(old_table))) return failedSim(a, ctx, "the stand-in doesn't know this lookup table");
@@ -429,11 +504,12 @@ fn simulate(a: Allocator, tx: sol.Transaction, ctx: []const u8) ![]const u8 {
         if (kind != null) amount = n;
     }
     const k = kind orelse return failedSim(a, ctx, "the stand-in doesn't understand this transaction");
+    const fault = std.enums.fromInt(SimFault, cu_limit);
     var usdc_after: u64 = start_usdc;
     var shares_after: u64 = start_shares;
     switch (k) {
         .klend_deposit => usdc_after -|= amount,
-        .klend_withdraw => usdc_after += amount,
+        .klend_withdraw => usdc_after += if (fault == .nothing_arrives) 0 else amount,
         .kvault_deposit => {
             usdc_after -|= amount;
             shares_after += amount;
@@ -445,8 +521,9 @@ fn simulate(a: Allocator, tx: sol.Transaction, ctx: []const u8) ![]const u8 {
         },
     }
     var lamports_after = start_lamports - 10_000 - atas * 2_039_280;
-    if (cu_limit == sim_more_cu_limit) {
-        usdc_after -|= 1_000_000;
+    if (fault == .more) {
+        // a deposit takes more of the token; any move more SOL
+        if (k == .klend_deposit or k == .kvault_deposit) usdc_after -|= 1_000_000;
         lamports_after -= 1_000_000_000;
     }
     var pre: std.ArrayList(u8) = .empty;
@@ -457,6 +534,7 @@ fn simulate(a: Allocator, tx: sol.Transaction, ctx: []const u8) ![]const u8 {
         .{ .mint = shares_mint, .before = start_shares, .after = shares_after, .decimals = 6 },
     }) |t| {
         if (t.mint.eql(shares_mint) and !kvault) continue;
+        if (fault == .uncovered and t.mint.eql(usdc_mint)) continue;
         const addr = ata(w, t.mint);
         const idx = for (accts, 0..) |ac, i| {
             if (ac.key.eql(addr)) break i;
@@ -474,7 +552,20 @@ fn simulate(a: Allocator, tx: sol.Transaction, ctx: []const u8) ![]const u8 {
         try pre_l.print(a, "{d}", .{if (i == 0) start_lamports else 0});
         try post_l.print(a, "{d}", .{if (i == 0) lamports_after else 0});
     }
-    return std.fmt.allocPrint(a, "{{\"context\":{s},\"value\":{{\"err\":null,\"accounts\":null,\"logs\":[\"Program log: stand-in\"],\"unitsConsumed\":120000,\"fee\":5000,\"preBalances\":[{s}],\"postBalances\":[{s}],\"preTokenBalances\":[{s}],\"postTokenBalances\":[{s}]}}}}", .{ ctx, pre_l.items, post_l.items, pre.items, post.items });
+    var after: std.ArrayList(u8) = .empty;
+    try after.append(a, '[');
+    for (asked, 0..) |k2, i| {
+        if (i > 0) try after.append(a, ',');
+        if (k2.eql(ata(w, usdc_mint))) {
+            try after.appendSlice(a, try tokenAccountJson(a, usdc_mint, w, usdc_after));
+        } else if (kvault and k2.eql(ata(w, shares_mint))) {
+            try after.appendSlice(a, try tokenAccountJson(a, shares_mint, w, shares_after));
+        } else try after.appendSlice(a, "null");
+    }
+    try after.append(a, ']');
+    const sol_lists = if (fault == .no_sol_lists) "" else try std.fmt.allocPrint(a, ",\"preBalances\":[{s}],\"postBalances\":[{s}]", .{ pre_l.items, post_l.items });
+    const token_lists = if (fault == .no_token_lists) "" else try std.fmt.allocPrint(a, ",\"preTokenBalances\":[{s}],\"postTokenBalances\":[{s}]", .{ pre.items, post.items });
+    return std.fmt.allocPrint(a, "{{\"context\":{s},\"value\":{{\"err\":null,\"accounts\":{s},\"logs\":[\"Program log: stand-in\"],\"unitsConsumed\":120000,\"fee\":5000{s}{s}}}}}", .{ ctx, if (asked.len > 0) after.items else "null", sol_lists, token_lists });
 }
 
 fn balanceJson(a: Allocator, o: *std.ArrayList(u8), idx: usize, mint: Pubkey, owner: Pubkey, amount: u64, d: u8) !void {

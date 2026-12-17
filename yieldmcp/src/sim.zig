@@ -797,7 +797,15 @@ fn rpcAnswer(s: *Sim, a: Allocator, body: []const u8) !Res {
         const raw = try a.alloc(u8, D.calcSizeForSlice(text) catch return rpcError(a, id, -32602, "invalid base64"));
         D.decode(raw, text) catch return rpcError(a, id, -32602, "invalid base64");
         const tx = sol.decodeTransaction(a, raw) catch return rpcError(a, id, -32602, "failed to deserialize the transaction");
-        if (std.mem.eql(u8, method, "simulateTransaction")) return rpcResult(a, id, try simulate(s, a, tx, ctx));
+        if (std.mem.eql(u8, method, "simulateTransaction")) {
+            // the accounts asked back, as they would be after it
+            var asked: std.ArrayList(Pubkey) = .empty;
+            const cfg = if (params.len > 1) params[1] else null;
+            for (jv.arr(jv.at(cfg, &.{ "accounts", "addresses" })) orelse &.{}) |kv|
+                try asked.append(a, keyArg(kv) orelse return rpcError(a, id, -32602, "Invalid params"));
+            if (asked.items.len > tx.message.accountCount()) return rpcError(a, id, -32602, "Too many accounts provided");
+            return rpcResult(a, id, try simulate(s, a, tx, ctx, asked.items));
+        }
         return send(s, a, id, tx);
     }
     if (std.mem.eql(u8, method, "getSignatureStatuses")) {
@@ -824,7 +832,24 @@ fn b64(a: Allocator, bytes: []const u8) ![]const u8 {
     return E.encode(out, bytes);
 }
 
+/// A token account's data: the mint, the owner, the amount, initialized.
+fn tokenAccountJson(a: Allocator, mint: Pubkey, owner: Pubkey, amount: u64) ![]const u8 {
+    var d: [sol.token_account_len]u8 = @splat(0);
+    d[0..32].* = mint.bytes;
+    d[32..64].* = owner.bytes;
+    std.mem.writeInt(u64, d[64..72], amount, .little);
+    d[108] = 1;
+    return std.fmt.allocPrint(a, "{{\"data\":[\"{s}\",\"base64\"],\"executable\":false,\"lamports\":2039280,\"owner\":\"{s}\",\"rentEpoch\":0,\"space\":165}}", .{ try b64(a, &d), try b58(a, sol.token_program) });
+}
+
+/// The token account `k` in `w`'s ledger, if it is one of its accounts.
+fn walletAccountJson(a: Allocator, w: *const Wallet, k: Pubkey) !?[]const u8 {
+    for (w.tokens.items) |t| if (k.eql(ata(w.key, t.mint))) return try tokenAccountJson(a, t.mint, w.key, t.amount);
+    return null;
+}
+
 fn accountJson(s: *Sim, a: Allocator, k: Pubkey) ![]const u8 {
+    for (s.wallets.items) |*w| if (try walletAccountJson(a, w, k)) |j| return j;
     if (k.eql(s.table)) {
         const data = try sol.encodeLookupTable(a, null, s.table_addrs.items);
         return std.fmt.allocPrint(a, "{{\"data\":[\"{s}\",\"base64\"],\"executable\":false,\"lamports\":10000000,\"owner\":\"{s}\",\"rentEpoch\":0,\"space\":{d}}}", .{ try b64(a, data), try b58(a, sol.address_lookup_table_program), data.len });
@@ -956,7 +981,7 @@ fn applyTo(s: *Sim, a: Allocator, w: *Wallet, e: Effect) !?[]const u8 {
     return null;
 }
 
-fn simulate(s: *Sim, a: Allocator, tx: sol.Transaction, ctx: []const u8) ![]const u8 {
+fn simulate(s: *Sim, a: Allocator, tx: sol.Transaction, ctx: []const u8, asked: []const Pubkey) ![]const u8 {
     const accts = resolve(s, a, tx) catch return failedSim(a, ctx, "the stand-in can't load this transaction's accounts");
     const e = interpret(s, tx, accts) catch return failedSim(a, ctx, "the stand-in doesn't understand this transaction");
     const before = try s.wallet(e.wallet);
@@ -996,7 +1021,17 @@ fn simulate(s: *Sim, a: Allocator, tx: sol.Transaction, ctx: []const u8) ![]cons
         try pre_l.print(a, "{d}", .{if (i == 0) before.lamports else 0});
         try post_l.print(a, "{d}", .{if (i == 0) after.lamports -| extra_sol else 0});
     }
-    return std.fmt.allocPrint(a, "{{\"context\":{s},\"value\":{{\"err\":null,\"accounts\":null,\"logs\":[\"Program log: stand-in\"],\"unitsConsumed\":120000,\"fee\":{d},\"preBalances\":[{s}],\"postBalances\":[{s}],\"preTokenBalances\":[{s}],\"postTokenBalances\":[{s}]}}}}", .{ ctx, e.fee, pre_l.items, post_l.items, pre.items, post.items });
+    // the asked accounts after it: the wallet's token accounts as the
+    // ledger has them then (what sim_more shows taken is left out of them
+    // as of the lists)
+    var acc: std.ArrayList(u8) = .empty;
+    try acc.append(a, '[');
+    for (asked, 0..) |k, i| {
+        if (i > 0) try acc.append(a, ',');
+        try acc.appendSlice(a, (try walletAccountJson(a, &after, k)) orelse "null");
+    }
+    try acc.append(a, ']');
+    return std.fmt.allocPrint(a, "{{\"context\":{s},\"value\":{{\"err\":null,\"accounts\":{s},\"logs\":[\"Program log: stand-in\"],\"unitsConsumed\":120000,\"fee\":{d},\"preBalances\":[{s}],\"postBalances\":[{s}],\"preTokenBalances\":[{s}],\"postTokenBalances\":[{s}]}}}}", .{ ctx, if (asked.len > 0) acc.items else "null", e.fee, pre_l.items, post_l.items, pre.items, post.items });
 }
 
 fn balanceJson(a: Allocator, o: *std.ArrayList(u8), idx: usize, mint: Pubkey, owner: Pubkey, amount: u64, d: u8) !void {
@@ -1069,7 +1104,7 @@ test "the_stand_in_builds_a_first_deposit_that_passes_the_checks_and_applies_it"
     try tt.expect(v.ok);
     const sim_ = try node.simulateTransaction(a, raw, &.{});
     try tt.expect(sim_.err == null);
-    const bc = rpc.balanceCheck(.{ .wallet = w, .pre = sim_.pre_token_balances, .post = sim_.post_token_balances, .sol_pre = sim_.pre_balances.?[0], .sol_post = sim_.post_balances.?[0], .kind = .klend_deposit, .mint = usdc_mint, .amount = 1_000_000_000, .fee_and_rent_cap = 10_200_000 });
+    const bc = rpc.balanceCheck(.{ .wallet = w, .pre = sim_.pre_token_balances.?, .post = sim_.post_token_balances.?, .sol_pre = sim_.pre_balances.?[0], .sol_post = sim_.post_balances.?[0], .kind = .klend_deposit, .mint = usdc_mint, .amount = 1_000_000_000, .fee_and_rent_cap = 10_200_000 });
     if (!bc.ok) std.debug.print("{s}\n", .{bc.text()});
     try tt.expect(bc.ok);
     // an unsigned one is refused; a signed one applied

@@ -189,6 +189,18 @@ fn probe(a: std.mem.Allocator, gpa: std.mem.Allocator, api: *kamino.Client, node
     const v = verify.check(tx, accounts, req);
     if (v.ok) {
         say("ok - {s} passes the checks: {s}", .{ req.kind.label(), v.text() });
+        // what the node's simulation answers carry (the empty address holds
+        // nothing, so the simulation itself is expected to fail); keygate
+        // signs nothing without the four balance lists
+        if (node.simulateTransaction(a, raw, &.{})) |sim| {
+            say("    simulated: err {s}; preBalances {s}, postBalances {s}, preTokenBalances {s}, postTokenBalances {s}", .{
+                sim.err orelse "none",
+                if (sim.pre_balances) |l| (if (l.len > 0) "given" else "empty") else "missing or empty",
+                if (sim.post_balances) |l| (if (l.len > 0) "given" else "empty") else "missing or empty",
+                if (sim.pre_token_balances) |l| (if (l.len > 0) "given" else "empty") else "missing",
+                if (sim.post_token_balances) |l| (if (l.len > 0) "given" else "empty") else "missing",
+            });
+        } else |_| say("#   the simulation couldn't be made: {s}", .{node.why()});
         return 0;
     }
     say("not ok - {s} refused: {s}", .{ req.kind.label(), v.text() });

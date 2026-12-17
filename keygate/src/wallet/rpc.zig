@@ -235,8 +235,9 @@ pub const Simulation = struct {
     logs: []const []const u8,
     units_consumed: ?u64,
     fee: ?u64,
-    pre_token_balances: []const TokenBalance,
-    post_token_balances: []const TokenBalance,
+    /// null: the answer has no such list (an empty list is a list).
+    pre_token_balances: ?[]const TokenBalance,
+    post_token_balances: ?[]const TokenBalance,
     /// Lamports per account of the transaction, when the node gives them.
     pre_balances: ?[]const u64,
     post_balances: ?[]const u64,
@@ -244,8 +245,9 @@ pub const Simulation = struct {
     accounts: []const ?AccountInfo,
 };
 
-fn tokenBalances(arena: Allocator, v: ?jv.Value) ParseError![]TokenBalance {
-    const list = jv.arr(v) orelse return &.{};
+fn tokenBalances(arena: Allocator, v: ?jv.Value) ParseError!?[]TokenBalance {
+    if (v == null or v.? == .null) return null;
+    const list = jv.arr(v) orelse return error.BadAnswer;
     const out = try arena.alloc(TokenBalance, list.len);
     for (list, out) |item, *o| {
         const idx = try u64Of(jv.get(item, "accountIndex"));
@@ -566,10 +568,23 @@ pub fn balanceCheck(in: BalanceInput) BalanceVerdict {
     const after = total(in.post, in.wallet, in.mint);
     const dir = if (after > before) "rises" else "falls";
     const change = if (after > before) after - before else before - after;
+    // what is withdrawn must arrive, and a vault deposit's shares too:
+    // without this a withdrawal paid to anyone else would pass as long as
+    // nothing of the wallet's fell
+    const withdraw = in.kind == .klend_withdraw or in.kind == .kvault_withdraw;
+    const native_before: ?u128 = if (sol_known) @as(u128, in.sol_pre.?) + total(in.pre, in.wallet, native) else null;
+    const native_after: ?u128 = if (sol_known) @as(u128, in.sol_post.?) + total(in.post, in.wallet, native) else null;
+    if (withdraw) {
+        // SOL arrives as SOL once its wrapped account is closed
+        const rose = if (in.mint.eql(native) and sol_known) native_after.? > native_before.? else after > before;
+        if (!rose) return .make(false, "the wallet's {f} doesn't rise: nothing withdrawn arrives in the wallet", .{in.mint});
+    }
+    if (in.kind == .kvault_deposit) {
+        const sm = in.shares_mint orelse return .make(false, "a kvault deposit is checked without the vault's shares mint", .{});
+        if (total(in.post, in.wallet, sm) <= total(in.pre, in.wallet, sm)) return .make(false, "the wallet's shares {f} don't rise: the deposit gives the wallet nothing", .{sm});
+    }
     if (!sol_known) return .make(true, "{f} {s} by {d}; SOL not checked (the node gave no balances)", .{ in.mint, dir, change });
-    const native_before = @as(u128, in.sol_pre.?) + total(in.pre, in.wallet, native);
-    const native_after = @as(u128, in.sol_post.?) + total(in.post, in.wallet, native);
-    const native_fall = if (native_after >= native_before) 0 else native_before - native_after;
+    const native_fall = if (native_after.? >= native_before.?) 0 else native_before.? - native_after.?;
     var cap: u128 = in.fee_and_rent_cap;
     if (deposit and in.mint.eql(native)) cap += in.amount;
     if (native_fall > cap) return .make(false, "SOL falls by {d} lamports, more than the {d} allowed", .{ native_fall, cap });
@@ -669,7 +684,13 @@ test "a_simulation_gives_its_error_logs_units_and_balances" {
     try testing.expectEqual(@as(usize, 4), ok.logs.len);
     try testing.expectEqual(@as(u64, 1714), ok.units_consumed.?);
     try testing.expectEqual(@as(u64, 5000), ok.fee.?);
+    // empty SOL lists say nothing; empty token lists are lists
     try testing.expect(ok.pre_balances == null);
+    try testing.expectEqual(@as(usize, 0), ok.pre_token_balances.?.len);
+    // lists left out are missing, not empty
+    const bare = try parseSimulation(a, "{\"result\":{\"value\":{\"err\":null}}}");
+    try testing.expect(bare.pre_token_balances == null and bare.post_token_balances == null);
+    try testing.expect(bare.pre_balances == null and bare.post_balances == null);
     // a failed one with balances, owners and returned accounts
     const failed = try parseSimulation(a,
         \\{"jsonrpc":"2.0","result":{"context":{"slot":1},"value":{"err":{"InstructionError":[3,"InsufficientFunds"]},"logs":["x"],"unitsConsumed":10,
@@ -680,9 +701,9 @@ test "a_simulation_gives_its_error_logs_units_and_balances" {
     );
     try testing.expectEqualStrings("{\"InstructionError\":[3,\"InsufficientFunds\"]}", failed.err.?);
     try testing.expectEqual(@as(u64, 900), failed.post_balances.?[0]);
-    try testing.expectEqual(std.math.maxInt(u64), failed.pre_token_balances[0].amount);
-    try testing.expect(failed.pre_token_balances[0].owner.?.eql(sol.system_program));
-    try testing.expect(failed.post_token_balances[0].owner == null);
+    try testing.expectEqual(std.math.maxInt(u64), failed.pre_token_balances.?[0].amount);
+    try testing.expect(failed.pre_token_balances.?[0].owner.?.eql(sol.system_program));
+    try testing.expect(failed.post_token_balances.?[0].owner == null);
     try testing.expect(failed.accounts[0] == null);
     try testing.expectEqualSlices(u8, &.{ 0, 1, 2 }, failed.accounts[1].?.data);
 }
@@ -798,6 +819,7 @@ test "balance_check_wrapping_sol_counts_sol_and_wrapped_sol_together" {
         .sol_post = 3_999_995_000,
         .kind = .kvault_deposit,
         .mint = sol.native_mint,
+        .shares_mint = shares,
         .amount = 1_000_000_000,
         .fee_and_rent_cap = 10_000,
     };
@@ -888,8 +910,62 @@ test "balance_check_out_of_klend_lets_nothing_fall" {
     // a deposit's shares rise; a kvault deposit lets only the moved mint fall
     var dep = out;
     dep.kind = .kvault_deposit;
+    dep.shares_mint = other;
     dep.amount = 1;
     dep.pre = &.{ tb(3, usdc, w, 1), tb(4, other, w, 0) };
     dep.post = &.{ tb(3, usdc, w, 0), tb(4, other, w, 5) };
     try testing.expect(balanceCheck(dep).ok);
+}
+
+test "balance_check_requires_what_is_withdrawn_or_bought_to_arrive" {
+    const w = sol.Pubkey.comptimeParse("A1TMhSGzQxMr1TboBKtgixKz1sS6REASMxPo1qsyTSJd");
+    const usdc = sol.Pubkey.comptimeParse("2cHr7QS3xfuSV8wdxo3ztuF4xbiarF6Nrgx3qpx3HzXR");
+    const shares = sol.token_2022_program;
+    // a klend withdrawal from which nothing arrives
+    const kl: BalanceInput = .{
+        .wallet = w,
+        .pre = &.{tb(3, usdc, w, 7)},
+        .post = &.{tb(3, usdc, w, 7)},
+        .sol_pre = 1_000_000,
+        .sol_post = 995_000,
+        .kind = .klend_withdraw,
+        .mint = usdc,
+        .amount = 0,
+        .fee_and_rent_cap = 10_000,
+    };
+    const v = balanceCheck(kl);
+    try testing.expect(!v.ok);
+    try testing.expect(std.mem.indexOf(u8, v.text(), "doesn't rise") != null);
+    // a kvault withdrawal that burns shares and pays nothing
+    var kv = kl;
+    kv.kind = .kvault_withdraw;
+    kv.shares_mint = shares;
+    kv.amount = 10;
+    kv.pre = &.{ tb(3, usdc, w, 7), tb(4, shares, w, 10) };
+    kv.post = &.{ tb(3, usdc, w, 7), tb(4, shares, w, 0) };
+    try testing.expect(!balanceCheck(kv).ok);
+    // a kvault deposit that gives no shares
+    var dep = kl;
+    dep.kind = .kvault_deposit;
+    dep.shares_mint = shares;
+    dep.amount = 5;
+    dep.pre = &.{ tb(3, usdc, w, 7), tb(4, shares, w, 3) };
+    dep.post = &.{ tb(3, usdc, w, 2), tb(4, shares, w, 3) };
+    const dv = balanceCheck(dep);
+    try testing.expect(!dv.ok);
+    try testing.expect(std.mem.indexOf(u8, dv.text(), "shares") != null or std.mem.indexOf(u8, dv.text(), "doesn't rise") != null);
+    dep.post = &.{ tb(3, usdc, w, 2), tb(4, shares, w, 4) };
+    try testing.expect(balanceCheck(dep).ok);
+    // ... and one checked without its shares mint
+    dep.shares_mint = null;
+    try testing.expect(!balanceCheck(dep).ok);
+    // SOL withdrawn arrives as SOL: SOL and wrapped SOL together must rise
+    var so = kl;
+    so.mint = sol.native_mint;
+    so.pre = &.{};
+    so.post = &.{};
+    so.sol_post = 1_000_000;
+    try testing.expect(!balanceCheck(so).ok);
+    so.sol_post = 1_500_000;
+    try testing.expect(balanceCheck(so).ok);
 }
