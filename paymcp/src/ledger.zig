@@ -84,12 +84,12 @@ const Ctx = struct {
                 continue;
             }
             const v = jv.parse(c.a, ans.body);
-            const msg = std.mem.trimEnd(u8, jv.str(jv.get(v, "Detail")) orelse jv.str(jv.get(v, "Message")) orelse jv.str(jv.get(v, "error")) orelse "", ". \r\n");
+            const msg = try jv.wrote(c.a, jv.str(jv.get(v, "Detail")) orelse jv.str(jv.get(v, "Message")) orelse jv.str(jv.get(v, "error")) orelse "");
             c.why = switch (ans.status) {
-                400, 401 => try std.fmt.allocPrint(c.a, "Xero refused the app's id and secret ({d}{s}{s})", .{ ans.status, if (msg.len > 0) ": " else "", msg }),
-                403 => try std.fmt.allocPrint(c.a, "the app may not read this in Xero (403){s}{s}: it needs the scopes {s}", .{ if (msg.len > 0) ": " else "", msg, scopes }),
+                400, 401 => try std.fmt.allocPrint(c.a, "Xero refused the app's id and secret ({d}){s}", .{ ans.status, msg }),
+                403 => try std.fmt.allocPrint(c.a, "the app may not read this in Xero (403): it needs the scopes {s}{s}", .{ scopes, msg }),
                 429 => "Xero is still saying too many requests (429): its limit is 60 a minute",
-                else => try std.fmt.allocPrint(c.a, "Xero answered {d}{s}{s}", .{ ans.status, if (msg.len > 0) ": " else "", if (msg.len > 200) msg[0..200] else msg }),
+                else => try std.fmt.allocPrint(c.a, "Xero answered {d}{s}", .{ ans.status, msg }),
             };
             return error.Provider;
         }

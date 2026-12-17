@@ -46,7 +46,20 @@ pub const Reading = struct {
     read: []const []const u8 = &.{},
     /// What wasn't read, and why.
     gaps: []const []const u8 = &.{},
+    /// What was taken from a reading kept earlier today, a line each.
+    kept: []const []const u8 = &.{},
     requests: u32 = 0,
+};
+
+/// How a reading treats AWS, whose Cost Explorer charges for each
+/// request. The figures are of whole days before today, so one reading
+/// serves the day.
+pub const Keep = struct {
+    /// Where AWS's lines of today's reading are kept; "": nowhere, and
+    /// AWS is asked every time.
+    path: []const u8 = "",
+    /// Ask AWS even when today's reading is kept.
+    fresh: bool = false,
 };
 
 pub const providers = [_][]const u8{ "anthropic", "openai", "aws" };
@@ -86,11 +99,11 @@ const Ctx = struct {
                 continue;
             }
             const v = jv.parse(c.a, ans.body);
-            const msg = std.mem.trimEnd(u8, jv.str(jv.at(v, &.{ "error", "message" })) orelse jv.str(jv.get(v, "message")) orelse jv.str(jv.get(v, "Message")) orelse "", ". \r\n");
+            const msg = try jv.wrote(c.a, jv.str(jv.at(v, &.{ "error", "message" })) orelse jv.str(jv.get(v, "message")) orelse jv.str(jv.get(v, "Message")) orelse "");
             c.why = switch (ans.status) {
                 401 => try std.fmt.allocPrint(c.a, "{s} refused the key (401): it is wrong, was deleted, or is not the kind that reads an organisation's costs", .{who}),
-                403 => try std.fmt.allocPrint(c.a, "the key may not read {s}'s costs (403){s}{s}", .{ who, if (msg.len > 0) ": " else "", msg }),
-                else => try std.fmt.allocPrint(c.a, "{s} answered {d}{s}{s}", .{ who, ans.status, if (msg.len > 0) ": " else "", if (msg.len > 200) msg[0..200] else msg }),
+                403 => try std.fmt.allocPrint(c.a, "the key may not read {s}'s costs (403){s}", .{ who, msg }),
+                else => try std.fmt.allocPrint(c.a, "{s} answered {d}{s}", .{ who, ans.status, msg }),
             };
             return error.Provider;
         }
@@ -222,14 +235,23 @@ fn aws(c: *Ctx, url: []const u8, keys: Keys, first: i64, today: i64, now: i64) !
 /// What the providers named in the pay file cost on each whole day of the
 /// last `rules.days`. A provider with no key, or one that can't be read,
 /// is a gap. error.Failed with `why` set when nothing at all was read.
-pub fn read(gpa: Allocator, a: Allocator, io: Io, cfg: *const config.Config, keys: Keys, now: i64, wait_ms: u32, why: *[]const u8) !Reading {
+pub fn read(gpa: Allocator, a: Allocator, io: Io, cfg: *const config.Config, keys: Keys, now: i64, wait_ms: u32, keep: Keep, why: *[]const u8) !Reading {
     var c: Ctx = .{ .gpa = gpa, .a = a, .io = io, .wait_ms = wait_ms };
     const today = @divFloor(now, day_s) * day_s;
     const first = today - @as(i64, cfg.bills.days) * day_s;
     var done: std.ArrayList([]const u8) = .empty;
     var gaps: std.ArrayList([]const u8) = .empty;
+    var from_kept: std.ArrayList([]const u8) = .empty;
     for (cfg.bills_read) |p| {
         const who = bills.label(p);
+        if (std.mem.eql(u8, p, "aws") and keep.path.len > 0) {
+            // (a kept reading is used only by someone who holds the keys to ask for it)
+            if (!keep.fresh and keys.aws_id.len > 0 and keys.aws_secret.len > 0 and try takeKept(&c, keep.path, first, today)) {
+                try done.append(a, p);
+                try from_kept.append(a, "AWS: as read earlier today and kept on this computer. AWS charges USD 0.01 for each request, and the figures are of whole days, so it is asked once a day; fresh asks it again");
+                continue;
+            }
+        }
         const got: anyerror!void = if (std.mem.eql(u8, p, "anthropic"))
             (if (keys.anthropic.len == 0) missing(&c, "ANTHROPIC_ADMIN_KEY isn't set") else anthropic(&c, cfg.anthropic_url, keys.anthropic, first, today))
         else if (std.mem.eql(u8, p, "openai"))
@@ -238,6 +260,10 @@ pub fn read(gpa: Allocator, a: Allocator, io: Io, cfg: *const config.Config, key
             (if (keys.aws_id.len == 0 or keys.aws_secret.len == 0) missing(&c, "AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY aren't set") else aws(&c, cfg.aws_url, keys, first, today, now));
         if (got) |_| {
             try done.append(a, p);
+            if (std.mem.eql(u8, p, "aws") and keep.path.len > 0) putKept(&c, keep.path, first, today) catch |e| {
+                if (e == error.OutOfMemory) return e;
+                try from_kept.append(a, try std.fmt.allocPrint(a, "AWS's reading couldn't be kept for the day ({s}, {s}): the next reading today asks AWS again, for USD 0.01", .{ std.fs.path.basename(keep.path), @errorName(e) }));
+            };
         } else |e| {
             if (e != error.Provider) return e;
             // (what a provider gave before it failed is not half a reading: it is left out)
@@ -251,7 +277,38 @@ pub fn read(gpa: Allocator, a: Allocator, io: Io, cfg: *const config.Config, key
         why.* = if (gaps.items.len > 0) try std.mem.join(a, "; ", gaps.items) else "the pay file's [bills] read names no provider";
         return error.Failed;
     }
-    return .{ .costs = c.out.items, .first = first, .now = now, .read = done.items, .gaps = gaps.items, .requests = c.requests };
+    return .{ .costs = c.out.items, .first = first, .now = now, .read = done.items, .gaps = gaps.items, .kept = from_kept.items, .requests = c.requests };
+}
+
+/// AWS's lines of a reading made today for the same days, from `path`
+/// into the reading; false when there is none (no file, another day,
+/// other days read, or a file that isn't one of these).
+fn takeKept(c: *Ctx, path: []const u8, first: i64, today: i64) !bool {
+    const text = Io.Dir.cwd().readFileAlloc(c.io, path, c.a, .limited(16 << 20)) catch |e| return if (e == error.OutOfMemory) e else false;
+    const v = jv.parse(c.a, text) orelse return false;
+    if ((jv.int(jv.get(v, "read_on")) orelse -1) != today or (jv.int(jv.get(v, "first")) orelse -1) != first) return false;
+    const rows = jv.arr(jv.get(v, "aws")) orelse return false;
+    // all of it or none: a row that can't be read makes the file no reading
+    for (rows) |r| {
+        const day = jv.int(jv.get(r, "day")) orelse return false;
+        if (day < first or day >= today or jv.str(jv.get(r, "line")) == null or jv.num(jv.get(r, "amount")) == null or jv.str(jv.get(r, "currency")) == null) return false;
+    }
+    for (rows) |r| try c.add(jv.int(jv.get(r, "day")).?, "aws", jv.str(jv.get(r, "line")).?, jv.num(jv.get(r, "amount")).?, jv.str(jv.get(r, "currency")).?);
+    return true;
+}
+
+/// Writes AWS's lines of this reading to `path`, for the rest of the day.
+fn putKept(c: *Ctx, path: []const u8, first: i64, today: i64) !void {
+    var o: std.ArrayList(u8) = .empty;
+    try o.print(c.a, "{{\"read_on\":{d},\"first\":{d},\"aws\":[", .{ today, first });
+    var n: usize = 0;
+    for (c.out.items) |x| {
+        if (!std.mem.eql(u8, x.provider, "aws")) continue;
+        try o.print(c.a, "{s}{{\"day\":{d},\"line\":{f},\"amount\":{d},\"currency\":{f}}}", .{ if (n > 0) "," else "", x.day, std.json.fmt(x.line, .{}), x.amount, std.json.fmt(x.currency, .{}) });
+        n += 1;
+    }
+    try o.appendSlice(c.a, "]}\n");
+    try Io.Dir.cwd().writeFile(c.io, .{ .sub_path = path, .data = o.items });
 }
 
 fn missing(c: *Ctx, what: []const u8) !void {

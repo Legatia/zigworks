@@ -133,7 +133,7 @@ pub fn main(init: std.process.Init) !u8 {
         return 0;
     }
     if (cmd == .bills) {
-        const got = try bills_cmd.run(init.gpa, a, io, &cfg, cloudKeys(init.environ_map), now, 1000);
+        const got = try bills_cmd.run(init.gpa, a, io, &cfg, cloudKeys(init.environ_map), now, 1000, .{});
         if (!got.ok) return fail(io, try std.fmt.allocPrint(a, "paymcp: {s}\n", .{got.text}), 1);
         try out(io, got.text);
         return 0;
@@ -210,7 +210,7 @@ pub fn main(init: std.process.Init) !u8 {
         }
         if (!cfg.changes) return fail(io, try std.fmt.allocPrint(a, "paymcp: nothing was changed: {s} doesn't say [changes] allow = yes\n", .{path}), 1);
         if (config.writeKeyProblem(&cfg, client.write_key)) |problem| return fail(io, try std.fmt.allocPrint(a, "paymcp: nothing was changed: {s}\n", .{problem}), 1);
-        if (cmd == .change and f.per != .unknown and cfg.max_change > 0 and f.amount > cfg.max_change) return fail(io, try std.fmt.allocPrint(a, "paymcp: nothing was changed: this is above the most one change may be worth here ([changes] max_amount)\n", .{}), 1);
+        if (cmd == .change) if (try change.refusal(a, f, .seen, cfg.max_change)) |no| return fail(io, try std.fmt.allocPrint(a, "paymcp: nothing was changed: {s}\n", .{no}), 1);
         const got = if (cmd == .stage) try change.stage(a, &client, r.data, dp.?, now) else try change.apply(a, &client, f, now);
         if (got.done and cfg.record_path.len > 0) {
             var kept = try record.open(a, io, cfg.record_path);

@@ -78,7 +78,13 @@ fn ask(a: Allocator, io: Io, hc: *http.Client, nip: []const u8, account: []const
             if (!yes and !std.mem.eql(u8, said, "NIE")) return .{ .stopped = "the list's answer wasn't one this reader knows" };
             return .{ .assigned = .{ .yes = yes, .id = jv.str(jv.at(v, &.{ "result", "requestId" })) orelse "", .when = jv.str(jv.at(v, &.{ "result", "requestDateTime" })) orelse "" } };
         }
-        const code = jv.str(jv.get(v, "code")) orelse "";
+        // (the list's code is its own text: only the shape of one, WL-123, is passed on)
+        const code = blk: {
+            const raw = jv.str(jv.get(v, "code")) orelse "";
+            if (raw.len == 0 or raw.len > 12) break :blk "";
+            for (raw) |ch| if (!std.ascii.isAlphanumeric(ch) and ch != '-') break :blk "";
+            break :blk raw;
+        };
         if (ans.status == 429 or std.mem.eql(u8, code, "WL-191")) return .{ .stopped = "the list's limit of questions for today from this address is used up (WL-191)" };
         if (ans.status >= 500 and tries < 2) {
             if (wait_ms > 0) io.sleep(.fromMilliseconds(@as(i64, wait_ms) << @intCast(tries)), .awake) catch {};
