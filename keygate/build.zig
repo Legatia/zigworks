@@ -98,8 +98,6 @@ fn mainModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
             mod.linkSystemLibrary("advapi32", .{});
             mod.linkSystemLibrary("shell32", .{});
             mod.linkSystemLibrary("ole32", .{});
-            // the owner's check before export and remove
-            mod.linkSystemLibrary("credui", .{});
         },
         .macos => {
             mod.linkFramework("Security", .{});
