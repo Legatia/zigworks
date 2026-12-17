@@ -110,18 +110,13 @@ const App = struct {
     /// The rules at `p`. For a wallet command the file must also be the
     /// user's own (macOS and Linux).
     fn readRulesAt(app: *App, p: []const u8, wallet: bool) !Loaded {
-        const text = Io.Dir.cwd().readFileAlloc(app.io, p, app.arena, .limited(1024 * 1024)) catch |e| switch (e) {
-            error.FileNotFound => return .{ .err = try std.fmt.allocPrint(app.arena, "no rules file at {s}\nWrite one; see the README for the format.", .{p}) },
-            else => return .{ .err = try std.fmt.allocPrint(app.arena, "can't read {s}: {s}", .{ p, @errorName(e) }) },
+        // for a wallet: the user's own file, in folders closed to others up
+        // to the home folder (taken from the user records, not $HOME)
+        const home_dir: ?[]const u8 = if (wallet and builtin.os.tag != .windows) (try paths.systemBase(app.arena, app.io)).home else null;
+        const text = switch (try paths.readRules(app.arena, app.io, p, .{ .owner = wallet, .home = home_dir })) {
+            .ok => |t| t,
+            .err => |e| return .{ .err = e },
         };
-        if (builtin.os.tag != .windows) {
-            const st = Io.Dir.cwd().statFile(app.io, p, .{}) catch |e|
-                return .{ .err = try std.fmt.allocPrint(app.arena, "can't check {s}: {s}", .{ p, @errorName(e) }) };
-            if (st.permissions.toMode() & 0o022 != 0)
-                return .{ .err = try std.fmt.allocPrint(app.arena, "{s} can be changed by other users; run: chmod go-w {s}", .{ p, p }) };
-            if (wallet and !(paths.ownedByMe(app.io, p) catch false))
-                return .{ .err = try std.fmt.allocPrint(app.arena, "{s} isn't yours (another user owns it): a wallet's rules are read only from a file you own", .{p}) };
-        }
         return switch (try rules.parse(app.arena, text)) {
             .ok => |r| .{ .ok = r },
             .err => |e| .{ .err = try std.fmt.allocPrint(app.arena, "{s}:{d}: {s}", .{ p, e.line, e.msg }) },

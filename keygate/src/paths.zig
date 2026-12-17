@@ -105,22 +105,65 @@ pub fn homeFromPasswd(text: []const u8, uid: u32) ?[]const u8 {
     return null;
 }
 
-/// Whether the file at `path` belongs to this process's user (macOS and
-/// Linux; on Windows true: there is no such check there).
-pub fn ownedByMe(io: Io, path: []const u8) !bool {
-    if (is_windows) return true;
-    const f = try Io.Dir.cwd().openFile(io, path, .{});
+pub const RulesCheck = struct {
+    /// The file must be this user's (the wallet commands).
+    owner: bool = false,
+    /// The home folder: every folder from the file's up to it must be
+    /// closed to group and others. A file outside it (a test build's
+    /// temporary rules) has only its own folder checked.
+    home: ?[]const u8 = null,
+};
+
+pub const Read = union(enum) { ok: []const u8, err: []const u8 };
+
+/// The rules file, opened once: its owner and mode are read from that
+/// descriptor (fstat) and its text from the same one, so the file can't be
+/// swapped between the check and the read. On Windows there is no
+/// permission check here: keygate sets and reads no ACLs (see the README),
+/// the profile folder's decide.
+pub fn readRules(a: Allocator, io: Io, path: []const u8, c: RulesCheck) error{OutOfMemory}!Read {
+    const f = Io.Dir.cwd().openFile(io, path, .{}) catch |e| return switch (e) {
+        error.FileNotFound => .{ .err = try std.fmt.allocPrint(a, "no rules file at {s}\nWrite one; see the README for the format.", .{path}) },
+        else => .{ .err = try std.fmt.allocPrint(a, "can't read {s}: {s}", .{ path, @errorName(e) }) },
+    };
     defer f.close(io);
+    if (!is_windows) {
+        const st = fdStat(f.handle) catch |e| return .{ .err = try std.fmt.allocPrint(a, "can't check {s}: {s}", .{ path, @errorName(e) }) };
+        if (st.mode & 0o022 != 0) return .{ .err = try std.fmt.allocPrint(a, "{s} can be changed by other users; run: chmod go-w {s}", .{ path, path }) };
+        if (c.owner and st.uid != myUid()) return .{ .err = try std.fmt.allocPrint(a, "{s} isn't yours (another user owns it): a wallet's rules are read only from a file you own", .{path}) };
+        if (c.home) |home| {
+            const under = std.mem.startsWith(u8, path, home) and path.len > home.len and path[home.len] == '/';
+            var dir = std.fs.path.dirname(path);
+            while (dir) |d| {
+                const ds = Io.Dir.cwd().statFile(io, d, .{}) catch |e| return .{ .err = try std.fmt.allocPrint(a, "can't check the folder {s}: {s}", .{ d, @errorName(e) }) };
+                if (ds.permissions.toMode() & 0o022 != 0) return .{ .err = try std.fmt.allocPrint(a, "the folder {s} can be changed by other users, so the rules in it could be swapped; run: chmod go-w {s}", .{ d, d }) };
+                if (!under or std.mem.eql(u8, d, home)) break;
+                dir = std.fs.path.dirname(d);
+            }
+        }
+    }
+    var buf: [4096]u8 = undefined;
+    var r = f.reader(io, &buf);
+    const text = r.interface.allocRemaining(a, .limited(1024 * 1024)) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => .{ .err = try std.fmt.allocPrint(a, "can't read {s}: {s}", .{ path, @errorName(e) }) },
+    };
+    return .{ .ok = text };
+}
+
+const FdStat = struct { uid: u32, mode: u32 };
+
+fn fdStat(h: Io.File.Handle) !FdStat {
     if (is_mac) {
         var st: std.c.Stat = undefined;
-        if (std.c.fstat(f.handle, &st) != 0) return error.StatFailed;
-        return st.uid == myUid();
+        if (std.c.fstat(h, &st) != 0) return error.StatFailed;
+        return .{ .uid = st.uid, .mode = st.mode };
     }
     const linux = std.os.linux;
     var sx: linux.Statx = undefined;
-    const rc = linux.statx(f.handle, "", linux.AT.EMPTY_PATH, .{ .UID = true }, &sx);
+    const rc = linux.statx(h, "", linux.AT.EMPTY_PATH, .{ .UID = true, .MODE = true }, &sx);
     if (linux.errno(rc) != .SUCCESS) return error.StatFailed;
-    return sx.uid == myUid();
+    return .{ .uid = sx.uid, .mode = sx.mode };
 }
 
 /// This process's user id (macOS and Linux).
@@ -201,14 +244,45 @@ test "the home folder comes from the user records" {
     }
 }
 
-test "a file is owned by this user" {
+test "a rules file is read from the descriptor it was checked on, its folders too" {
     if (is_windows) return error.SkipZigTest;
+    const io = t.io;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(t.io, .{ .sub_path = "rules", .data = "" });
-    const p = try tmp.dir.realPathFileAlloc(t.io, "rules", t.allocator);
-    defer t.allocator.free(p);
-    try t.expect(try ownedByMe(t.io, p));
-    // a file of the system's: owned by root
-    try t.expect(!try ownedByMe(t.io, "/etc/hosts") or myUid() == 0);
+    try tmp.dir.createDirPath(io, "home/.config/keygate");
+    try tmp.dir.createDirPath(io, "outside/inner");
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const home = try std.fs.path.join(a, &.{ root, "home" });
+    for ([_][]const u8{ "home", "home/.config", "home/.config/keygate", "outside/inner" }) |d| try tmp.dir.setFilePermissions(io, d, .fromMode(0o700), .{});
+    try tmp.dir.writeFile(io, .{ .sub_path = "home/.config/keygate/rules", .data = "[a]\n", .flags = .{ .permissions = .fromMode(0o600) } });
+    const rules = try std.fs.path.join(a, &.{ home, ".config", "keygate", "rules" });
+    const opts: RulesCheck = .{ .owner = true, .home = home };
+    try t.expectEqualStrings("[a]\n", (try readRules(a, io, rules, opts)).ok);
+    // the file others can change
+    try tmp.dir.setFilePermissions(io, "home/.config/keygate/rules", .fromMode(0o620), .{});
+    try t.expect(std.mem.indexOf(u8, (try readRules(a, io, rules, opts)).err, "can be changed by other users") != null);
+    try tmp.dir.setFilePermissions(io, "home/.config/keygate/rules", .fromMode(0o600), .{});
+    // a folder on the way others can change
+    try tmp.dir.setFilePermissions(io, "home/.config", .fromMode(0o777), .{});
+    const e = (try readRules(a, io, rules, opts)).err;
+    try t.expect(std.mem.indexOf(u8, e, ".config") != null and std.mem.indexOf(u8, e, "other users") != null);
+    try tmp.dir.setFilePermissions(io, "home/.config", .fromMode(0o700), .{});
+    try tmp.dir.setFilePermissions(io, "home", .fromMode(0o775), .{});
+    try t.expect((try readRules(a, io, rules, opts)) == .err);
+    try tmp.dir.setFilePermissions(io, "home", .fromMode(0o700), .{});
+    // outside the home folder (a test build's temporary files): only its own folder
+    try tmp.dir.setFilePermissions(io, "outside", .fromMode(0o777), .{});
+    try tmp.dir.writeFile(io, .{ .sub_path = "outside/inner/rules", .data = "x", .flags = .{ .permissions = .fromMode(0o600) } });
+    const out = try std.fs.path.join(a, &.{ root, "outside", "inner", "rules" });
+    try t.expectEqualStrings("x", (try readRules(a, io, out, opts)).ok);
+    try tmp.dir.setFilePermissions(io, "outside/inner", .fromMode(0o770), .{});
+    try t.expect((try readRules(a, io, out, opts)) == .err);
+    try tmp.dir.setFilePermissions(io, "outside", .fromMode(0o700), .{});
+    // a file of another user's
+    try t.expect(std.mem.indexOf(u8, (try readRules(a, io, "/etc/hosts", opts)).err, "isn't yours") != null or myUid() == 0);
+    // missing
+    try t.expect(std.mem.indexOf(u8, (try readRules(a, io, "/nonexistent/keygate/rules", opts)).err, "no rules file") != null);
 }
