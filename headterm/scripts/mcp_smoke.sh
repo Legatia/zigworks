@@ -154,7 +154,7 @@ echo "ok - the ended session is gone"
 # A resize, a settle wait, a paste, the Esc pause, and headterm_run's
 # ttl_s, record and settle step.
 printf '%s\n' \
-    '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"headterm_start","arguments":{"name":"mcpsmoke","command":["'"$SH"'","-c","echo ready; read x; echo got:$x; sleep 30"],"cols":40,"rows":8}}}' \
+    '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"headterm_start","arguments":{"name":"mcpsmoke","command":["'"$SH"'","-c","echo ready; x=; while [ -z \"$x\" ]; do read x; done; echo got:$x; sleep 30"],"cols":40,"rows":8}}}' \
     '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"headterm_resize","arguments":{"name":"mcpsmoke","cols":50,"rows":7}}}' \
     '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"headterm_screen","arguments":{"name":"mcpsmoke"}}}' \
     '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"headterm_resize","arguments":{"name":"mcpsmoke","cols":1,"rows":7}}}' \
@@ -170,15 +170,11 @@ check "the screen after a resize has the new size" 3 ' 50x7 ' '"isError":false'
 check "resize out of range is invalid params" 4 '"code":-32602'
 check "paste, with esc_delay_ms" 5 '"text":"sent"' '"isError":false'
 check "wait for settle_ms" 7 'wait=ok(settle)' '"isError":false'
-if [ "$SH" = sh ]; then
-    # On GitHub's Windows machine (2026-12-16) the program read an empty
-    # line here: the text pasted straight after the resize did not arrive,
-    # the Enter did. Whether the console host drops input that follows a
-    # resize is not known; the CLI's own paste check passes there.
-    echo "# skipped on Windows: the pasted text after a resize (see the comment in this script)"
-else
-    check "the pasted text arrived as one line" 8 'got:a bc' '"isError":false'
-fi
+# The program reads until a line has something in it: in the sh of Git for
+# Windows a resize ends a waiting `read` with an empty line, and the text
+# typed after it goes to the next `read` (found on Windows 11, 2026-12-17;
+# Python's input() and an interactive bash are not ended by a resize).
+check "the pasted text arrived as one line" 8 'got:a bc' '"isError":false'
 check "run with a settle step" 10 '3 wait ok(settle)' 'session mcprun kept' '"isError":false'
 "$HT" list --json | grep -q '"name":"mcprun".*"ttl_s":77' || fail "headterm_run did not give the session its ttl_s"
 echo "ok - headterm_run takes ttl_s"
