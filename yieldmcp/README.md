@@ -8,8 +8,8 @@ command line.
 ```
 agent ──MCP, stdio──▶ yieldmcp ──https──▶ api.kamino.finance   reads; builds unsigned transactions
                          │      ──https──▶ a Solana RPC          reads, simulates, sends, confirms
+                         │      ──stdin/stdout──▶ keygate        holds the key; checks again, signs
                          ├── the owner's file: goal, tokens, limits (the model can't change it)
-                         ├── the wallet's key: from the environment, never in a file or an answer
                          └── its record: one JSON line per plan, check, transaction and outcome
 ```
 
@@ -35,12 +35,31 @@ It doesn't, in any goal:
 
 - **send money out of the wallet.** There is no tool, command or code
   path that builds a transfer to another address, and the checks refuse
-  any transaction that would. The owner takes money out with their own
-  wallet app, which holds the same key;
+  any transaction that would; keygate, which signs, runs the same checks
+  and refuses too. The owner takes money out with `keygate wallet
+  export` (at a terminal) and their own wallet app;
 - swap (USDC stays USDC), borrow, or use Multiply or other leverage;
 - change its goal or limits: they are the owner's file;
 - decide by the model. The plan comes from a deterministic allocator
-  that reads numbers only; the model explains the plan and the record.
+  that reads numbers only; the model explains the plan and the record;
+- hold the key. keygate holds it (see [The key](#the-key)).
+
+## The key
+
+yieldmcp holds no key and can't read one. keygate (`../keygate`) makes
+the wallet's key with `keygate wallet new NAME`, keeps it in the system's
+store (the macOS Keychain, the Windows Credential Manager, a file only
+you can read on Linux) and signs with it. yieldmcp gets the wallet's
+address from `keygate wallet address NAME` and each signature from
+`keygate wallet sign NAME`, which reads the unsigned transaction and what
+was asked on standard input. keygate signs only what its rules'
+`[wallet:NAME]` section allows (markets, vaults, tokens, the compute
+price and rent caps, signatures a day) and only after running the same
+checks as yieldmcp, from the same code, against its own RPC. Money
+leaves the wallet only through the owner: `keygate wallet export NAME`
+prints the key once, at a terminal, for a wallet app. keygate's README
+has the rules and the limits (same user, same machine; enforced on this
+computer, not on the chain).
 
 ## The file
 
@@ -49,7 +68,8 @@ line left out takes its default.
 
 | setting | default | what |
 |---|---|---|
-| `[wallet] key_env` | `YIELD_KEY` | the environment variable holding the key (base58 of a 32-byte seed or a 64-byte secret key). The key itself is never in the file: a value that looks like one is refused with its line |
+| `[wallet] keygate` | `keygate` (on PATH) | keygate's program, which holds the key and signs |
+| `[wallet] wallet` | required | the wallet's name in keygate (`keygate wallet new NAME`); keygate's rules need a `[wallet:NAME]` section. No key is ever in the file: a value that looks like one is refused with its line, and so is a `key_env` line (yieldmcp no longer reads a key) |
 | `[solana] rpc` | required | a Solana RPC: `https://...`, or `http://` to 127.0.0.1, ::1 or localhost only. Never printed (providers put keys in it) |
 | `[solana] commitment` | `confirmed` | `confirmed` or `finalized`: how final a transaction must be before the next move |
 | `[kamino] api` | `https://api.kamino.finance` | Kamino's API |
@@ -106,9 +126,11 @@ of it. For each move, in order:
 1. it asks Kamino for the transaction (amounts in decimal; a vault
    withdrawal in shares, worked out from the vault's tokens per share;
    "all" sends exactly the shares held);
-2. decodes it, loads its address lookup tables over RPC (a table being
-   deactivated is refused), and resolves every account;
-3. checks every instruction against a list in code (`src/verify.zig`):
+2. decodes it, loads its address lookup tables over RPC (each must be
+   owned by the Address Lookup Table program; a table being deactivated
+   is refused), and resolves every account;
+3. checks every instruction against a list in code
+   (`keygate/src/wallet/verify.zig`):
    the wallet is the fee payer and the only signer; only Kamino Lending,
    Kamino vaults, Compute Budget, Token, Token-2022, Associated Token
    Account, Address Lookup Table (the wallet's own) and System; only the
@@ -119,9 +141,17 @@ of it. For each move, in order:
 4. simulates it and checks the balances: only the token moved (or, for a
    vault withdrawal, its shares) may leave the wallet, by no more than
    asked, and SOL by no more than the fees and the rent cap;
-5. signs it, sends it, and polls until it is confirmed; one not found
-   after its blockhash can no longer be valid (90 seconds) is asked of
-   Kamino again, once.
+5. asks keygate to sign it (`keygate wallet sign`). keygate runs steps 2
+   to 4 again, with its own rules and RPC, and signs only when they pass;
+   yieldmcp checks that what comes back is the transaction it asked
+   about, signed by the wallet;
+6. sends it, and polls until it is confirmed; one not found after its
+   blockhash can no longer be valid (90 seconds) is asked of Kamino
+   again, once.
+
+Steps 2 to 4 are one function, `txcheck` in keygate's wallet module
+(`keygate/src/wallet/`), which yieldmcp imports through a path
+dependency on `../keygate`: both programs check with the same code.
 
 A deposit never asks for more than the wallet holds when it is made (of
 SOL, `keep_sol` and the transaction's fee and rent cap stay). Any
@@ -162,8 +192,9 @@ later that day may wait.
 
 ```
 yieldmcp FILE                serve MCP on stdin and stdout
-yieldmcp check FILE          the file, the key's address, the RPC (one getBalance),
-                             Kamino's API and the record; asks for no transaction
+yieldmcp check FILE          the file, keygate and the wallet's address in it, the RPC
+                             (one getBalance), Kamino's API and the record; asks for
+                             no transaction
 yieldmcp status|products|plan|run|stop|start FILE
 yieldmcp accept ID FILE
 yieldmcp version
@@ -177,7 +208,8 @@ One JSON line per event, only ever added to, under a lock: `plan` (it
 begins a run, with the moves and their reasons, what waits, the products
 left out, the notes; a proposal's id, an acceptance, or a stop),
 `move_asked`, `kamino_refused` (the product, Kamino's code and text),
-`built`, `check_refused` or `check_passed`, `simulated`, `sent` (the
+`built`, `check_refused` (its code: the step, or `keygate` when keygate
+refused to sign) or `check_passed`, `simulated`, `sent` (the
 signature), `confirmed` or `failed`, `stop`, `start`. The day's
 transactions are counted from `sent`, the oracle streaks from
 `kamino_refused`, the stop from `stop` and `start`. A line yieldmcp
@@ -197,13 +229,20 @@ refusal, a bad transaction of seven kinds, a vault withdrawal of all
 shares when fewer were asked, a simulation showing more leaving, a send
 that fails, a transaction never confirmed). With the stand-in only (an
 `http://` RPC), `YIELD_CONFIRM_SECONDS` shortens the wait for
-confirmation. `scripts/smoke.sh` runs all of it, with a test key made
-from fixed bytes.
+confirmation. `scripts/smoke.sh` runs all of it with keygate built from
+`../keygate` signing: a wallet per stand-in made by `keygate wallet new`
+in a temporary store (`KEYGATE_STORE`), with temporary rules and log,
+never the system's store. The unit tests sign with an in-process signer
+of their own, which only the tests make.
 
 ```
-zig build test      # unit tests, then scripts/smoke.sh against the stand-in
+zig build test      # unit tests, then scripts/smoke.sh against the stand-in, keygate signing
 zig build live      # Kamino's real API: unsigned transactions checked; signs and sends nothing
 ```
+
+Building yieldmcp builds keygate's wallet module and keygate from
+`../keygate` (a path dependency), so it builds from a checkout of the
+whole repository.
 
 ## What has run where
 
@@ -213,6 +252,12 @@ zig build live      # Kamino's real API: unsigned transactions checked; signs an
   an unsafe product left, the day's limit, every bad-transaction fault
   refused with nothing sent, stop and start, and the key in no output
   and no record. Windows and Linux (musl) builds compile.
+- **keygate signing** (2026-12-17, macOS, Apple silicon): the unit tests
+  with an in-process test signer, and the smoke (45 checks plus the MCP
+  ones) with a real keygate signing every move from a temporary store; a
+  market keygate's rules don't name is refused by keygate with nothing
+  sent; no key in any output, record or log line. Windows and Linux
+  (musl) builds compile; neither has run there yet.
 - **Kamino's real API** (2026-12-17, `yieldmcp-live`, nothing signed or
   sent): a first lending deposit for a new wallet came as 9 instructions
   (compute limit, the wallet's token account, its own lookup table,
@@ -232,13 +277,16 @@ zig build live      # Kamino's real API: unsigned transactions checked; signs an
 
 ## The owner's first real run
 
-1. A new wallet for this alone, with a small amount of USDC and a little
-   SOL for fees.
-2. The file: `goal = lower_risk`, `autonomous = no`, `tokens` = the USDC
-   mint, an RPC of your choice; `yieldmcp check FILE` until it says
-   nothing is wrong.
+1. `keygate wallet new yield`, a `[wallet:yield]` section in keygate's
+   rules, and a small amount of USDC and a little SOL for fees sent to
+   its address from your wallet app.
+2. The file: `keygate` and `wallet = yield`, `goal = lower_risk`,
+   `autonomous = no`, `tokens` = the USDC mint, an RPC of your choice;
+   `yieldmcp check FILE` until it says nothing is wrong.
 3. `yieldmcp plan FILE`, then `yieldmcp run FILE`: a proposal.
 4. Read it; `yieldmcp accept ID FILE` within the hour.
 5. Read the record line by line, and the transaction in a block explorer
    by its signature; `yieldmcp status FILE`.
 6. Only then consider more money, or `autonomous = yes`.
+7. To take money out: `yield_stop` (everything back to the wallet), then
+   `keygate wallet export yield` at a terminal and your wallet app.

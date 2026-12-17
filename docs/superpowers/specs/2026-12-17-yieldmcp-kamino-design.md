@@ -140,12 +140,16 @@ withdraw asked for an address holding no shares came back as "withdraw
 all" (`u64` max shares) and was refused as more than asked; the run asks
 for exactly the shares held when it means all.
 
-**Call 7: the key.** The wallet's secret key (base58, as wallets export
-it, or a 32-byte seed) is a harness secret (`harness secret add
-yield-wallet`), passed to yieldmcp in an environment variable as harness
-passes every secret. It is never printed, logged or sent anywhere; only
-its public address is shown. It is a key on the computer, not a hardware
-wallet: what it guards is what the owner moves into the wallet.
+**Call 7: the key.** *Replaced on 2026-12-17 by the keygate wallet note,
+[2026-12-17-keygate-wallet-design.md](2026-12-17-keygate-wallet-design.md):
+yieldmcp holds no key. keygate makes the wallet's key, keeps it in the
+system's store and signs each transaction after running the same checks
+itself; yieldmcp's file names keygate and the wallet, and `key_env` is
+gone.* What this call said before: the wallet's secret key (base58, as
+wallets export it, or a 32-byte seed) was a harness secret (`harness
+secret add yield-wallet`), passed to yieldmcp in an environment variable
+as harness passes every secret, never printed, logged or sent anywhere;
+a key on the computer, not a hardware wallet.
 
 ## The record
 

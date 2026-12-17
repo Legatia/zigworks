@@ -4,6 +4,10 @@ Lets an agent use API keys it never sees. The agent gets a placeholder and a
 local URL; keygate holds the real key, checks each request against your
 rules, adds the key on the way out, and masks it in what comes back.
 
+It also holds a Solana wallet's key for a program that moves the wallet's
+money (yieldmcp), and signs only transactions that pass its own checks and
+your rules: see [Wallets](#wallets).
+
 ```
 agent ──http──▶ 127.0.0.1:7311/github/... ──https──▶ api.github.com
    placeholder        checks the rule            real key in the header
@@ -35,6 +39,12 @@ day to day.** What those tests leave out:
 - **Typing a value.** `keygate add` reading a value at a terminal with the
   echo off has no test (the tests use `--stdin`); its Windows console
   branch has never run.
+
+- **Wallets.** `wallet sign` is tested against a stand-in Solana RPC
+  (`keygate-standin`) with transactions built in Kamino's shapes; no
+  real RPC, transaction or key. `wallet export` and `wallet remove` at a
+  terminal have run by hand on macOS only; their Windows console branch
+  has been compiled, not run.
 
 See also [Limits](#limits).
 
@@ -136,6 +146,96 @@ the value and send it anywhere. Masking catches accidents, not a program
 that sets out to disguise a value (printing it as character codes, for
 example). Use the gateway where the service has an HTTP API.
 
+## Wallets
+
+keygate can hold a Solana wallet's key that an agent's program uses and
+never holds. keygate makes the key, keeps it in the same store as API
+keys (as `wallet-NAME`), and signs a transaction only after checking it
+against the wallet's rules and with the same checks the program runs
+(`src/wallet/`, which yieldmcp imports).
+
+```
+$ keygate wallet new yield
+7xKX…q4Tb
+Made wallet yield. Its key is kept in the macOS Keychain and has never been shown. It signs nothing until the rules have a [wallet:yield] section.
+```
+
+There is no import: a wallet keygate holds has a key that has never been
+anywhere else. Fund it by sending to its address from your wallet app.
+
+In the rules file, beside the API keys' sections:
+
+```ini
+[wallet:yield]
+chain = solana
+rpc = https://api.mainnet-beta.solana.com
+markets = 7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF
+vaults = any
+max_cu_price = 1000000
+rent_cap = 20000000
+per_day = 8
+```
+
+| Key | Meaning |
+|---|---|
+| `chain` | `solana`, the only one. Required. |
+| `rpc` | The RPC keygate reads lookup tables from and simulates on. `http://` only for this machine. Required. |
+| `markets` | Kamino lending markets it may sign deposits to and withdrawals from: addresses, or `any`. Default: Kamino's main market only. |
+| `vaults` | Kamino Earn vaults: addresses, or `any`. Default `any`. |
+| `mints` | Tokens it may sign for: mint addresses, or `any` (default). |
+| `max_cu_price` | Highest compute-unit price, micro-lamports. Default 1000000. |
+| `rent_cap` | Most lamports of new-account rent per transaction. Default 20000000. |
+| `per_day` | Signatures per UTC day, counted from the log. Default 8. |
+| `expires` | As for API keys: after it, nothing is signed. |
+
+An API key's section may not be named `wallet-…`, and `keygate add` and
+`rm` refuse such names: those are wallets' keys.
+
+| Command | What |
+|---|---|
+| `keygate wallet new NAME` | makes a key from the system's secure random numbers, stores it, prints the address. Refuses if one is stored. |
+| `keygate wallet address NAME` | prints the address. |
+| `keygate wallet sign NAME` | one request on standard input, one answer on standard output (below). |
+| `keygate wallet export NAME` | at a terminal only, after the name is typed again: prints the key once, as base58 of the 64-byte secret key (the form wallet apps import). Anyone who sees it can take the wallet's money. |
+| `keygate wallet remove NAME` | at a terminal only, after the address is typed again: removes the key. Money left in the wallet is lost unless the key was exported first. |
+
+"At a terminal" means standard input and output are both a terminal
+(isatty on macOS and Linux; a console on Windows, by GetConsoleMode, so
+the terminals of MSYS2 and Cygwin, which are pipes, don't count).
+
+`sign` reads one JSON object:
+
+```json
+{"transaction": "<base64 of the unsigned transaction>",
+ "intent": {"kind": "klend_deposit", "market": "…", "reserve": "…",
+            "mint": "…", "amount": "1000000"}}
+```
+
+`kind` is `klend_deposit`, `klend_withdraw` (with `market` and `reserve`),
+`kvault_deposit` or `kvault_withdraw` (with `vault` and `shares_mint`);
+`amount` is a decimal string of base units (shares for
+`kvault_withdraw`). The wallet and the limits come from the rules, never
+from the request. It answers `{"ok": true, "signature": "<base58>",
+"transaction": "<base64 of the signed transaction>"}`, or `{"ok": false,
+"why": "…"}` with exit code 1. keygate doesn't send the transaction.
+
+Before it signs, in order: the wallet's section exists and hasn't
+expired; fewer than `per_day` signatures today; the request reads; its
+token, market or vault are in the section's lists; the key is stored;
+then the transaction: decoded, its lookup tables read from `rpc` (each
+owned by the Address Lookup Table program and not being deactivated),
+every instruction checked (only Kamino Lending and Earn, Compute Budget,
+Token, Token-2022, Associated Token Account, System and Address Lookup
+Table; no token transfer, approval or change of authority; no transfer
+out of the wallet; the wallet the fee payer and the only signer; the
+compute price and new accounts within the caps), simulated, and the
+wallet's balances before and after compared with what was asked. It
+signs the message with Ed25519 and puts the signature in slot 0.
+
+Every `new`, `sign` (signed or refused, with why), `export` and `remove`
+is a line in the log, with the wallet's name and address and, for a
+signature, its kind, amount and signature. The key is never in the log.
+
 ## Limits
 
 - **Same user, same machine.** keygate keeps the key out of the model's
@@ -163,6 +263,17 @@ example). Use the gateway where the service has an HTTP API.
 - **Linux store.** Files in `~/.local/share/keygate/secrets`, mode 600 in a
   700 directory; not encrypted. The Secret Service (GNOME Keyring, KWallet)
   is not used yet.
+- **Wallets: same user, same machine.** A program running as you can
+  run `keygate wallet sign` itself; the checks and the rules still apply
+  to what it asks. On Linux the key is a file only you can read, which
+  such a program can also read. The Keychain asks before giving the key
+  to a program other than the keygate that stored it.
+- **Wallets: the rules are enforced on this computer, not on the
+  chain.** Limits the chain enforces would need a smart-account wallet;
+  not in this build. Two `wallet sign` at the same moment can both pass
+  `per_day` before either is logged.
+- **Wallets: not a hardware wallet.** The key is in the system's store,
+  and a seed in memory only while it is used (then wiped).
 - **Windows: no permission checks.** On Windows keygate does not check
   whether other users can change the rules file, and it sets no permissions
   on what it writes: the `--env-file`, the log, and the files of a
@@ -177,6 +288,11 @@ zig build                     # zig-out/bin/keygate
 zig build test --summary all  # unit tests, then scripts/smoke.sh end to end
 zig build unit --summary all  # unit tests only
 ```
+
+The wallet module, `src/wallet/`, is exported as the module `wallet`
+(`b.dependency("keygate", …).module("wallet")`); yieldmcp builds it from
+`../keygate`. The smoke script runs `wallet sign` against
+`keygate-standin`, a stand-in Solana RPC on 127.0.0.1.
 
 Zig 0.17.1. No release has been published yet; build it from source.
 

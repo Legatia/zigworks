@@ -24,7 +24,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS: two jobs for all of these but canmcp, test-macos below
+        # macOS: two jobs for all of these but canmcp, test-macos below.
+        # yieldmcp builds ../keygate too (a path dependency: keygate holds
+        # its wallet's key and its wallet module is the checking code), which
+        # every job's checkout of the whole repository has.
         os: [ubuntu-latest]
         project: [trigrep, headterm, headsight, headsound, llmcheck, keygate, harness, homemcp, carcloud, mailmcp, calmcp, paymcp, blemcp, smsmcp, xmcp, callmcp, kvmmcp, planmcp, deskmcp, yieldmcp]
         include:
