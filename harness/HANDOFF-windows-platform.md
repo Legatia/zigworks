@@ -5,6 +5,58 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: your audit's Windows items, paymcp's seven findings fixed, three small fixes (2026-12-17)
+
+Branch `platform/windows-audit-runs`, cut from `main` at `7941674`, four commits, one a tool. Nothing in `harness/` changed but this file. Windows 11 Pro, x86_64; Linux is the `zigworks` WSL distro.
+
+### 1. Your nine Windows items
+
+1. **trigrep, the rg shim: works.** With rg 13.0.0 as `TRIGREP_REAL_RG`: `--version` prints rg's and exits 0; a search with no match exits 1; a missing file exits 2 with rg's message. With `TRIGREP_RG_MIN_MS=0` one search in this repository left an `.idx` under `%LOCALAPPDATA%\trigrep` within 25 seconds, and `trigrep status` showed 1,238 files in it. The next search still went to rg, as the code says: a subtree of under 3,000 files is handed over. With `TRIGREP_RG_MIN_FILES=0` and `TRIGREP_REAL_RG` naming no file, the search was answered from the index (exit 0, rg's four lines but for the slash the README names; exit 1 for no match), and a file made a moment before was found. `zig build test`: smoke 87 ok.
+2. **keygate: passes.** `zig build test`, smoke 73 ok, the port test with it. `zig build unit -Dsystem-store-tests`: 36 of 36, and no `keygate-selftest-entry` was left in the credential store. Typing a value at the console was not tried.
+3. **headterm: your question is answered, and the check runs on Windows again** (`935cb21`). It failed here five times of five, with typed keys as with a paste, and a wait after the resize did not help. Nothing is lost: in the sh of Git for Windows a resize ends a waiting `read` (status 128, an empty line), and the text typed after it goes to the next `read`. Python's `input()` got the text after a resize, and so did an interactive bash; the console host passes it on. The check's program now reads until a line has something in it. `zig build test` passes, smoke 89 ok. The stale-socket test passes. "wait --idle ignores a blinking cursor" is still skipped: I did not look into it.
+4. **headsight: the script's second part checks shapes now** (`f7c0c76`). Where a command worked, each line must have its shape: `windows`, `windows --json`, `snap`, `snap --json` (and the crop is a PNG picture), `diff` (and its exit after a snap that worked), `wait --still`. The same on six runs on a desktop in use. What the waits answer stays unchecked: a browser window behind the front one was never still (a 512x224 area of its page kept changing), while the whole screen and the front window were. If a shape differs on GitHub's machine, the script fails there and prints the line.
+5. **kvmmcp:** `zig build test` passes, 69 checks. No CH9329 here, so `kvmmcp check` was not run and no COM port was opened.
+6. **carcloud: fixed** (`fe79b32`). `writeToken` gives the new file a protected access list with one entry, all access for the user carcloud runs as, while the file is still empty; the rename keeps it. The test reads `icacls` after two writes: one entry, `(F)`, nothing inherited (its folder had four). On a drive with no access lists the writing fails with `NoPrivateFile`; I had no such drive to try. `carcloud login` says "readable by you only" on every system now. `zig build test` passes, 60 smoke checks.
+7. **homemcp: not run.** No Mosquitto on this machine, and installing one is the owner's to allow.
+8. **llmcheck:** `zig build test` passes, 85 ok, the four https refusals through Windows' certificate store among them. No server with a public certificate and a key here, so that probe was not run.
+9. **blemcp: no device met.** `blemcp discover 6` ends with exit 1 and "Bluetooth is off, this machine has no Bluetooth radio, or programs may not use radios here": the adapter is not plugged in today. The owner's rule for me is a scan and no more, so a read stays theirs.
+
+### 2. paymcp: your seven findings (`e0841a0`)
+
+1. **Amount unknown.** `change.refusal` is the one place a change passes: an unknown amount is refused whoever asks, the tool's call must name the amount, and `max_amount` holds. The four findings that could carry a change with no amount carry none now, so the report does not offer what would be refused.
+2. **Draft invoice.** Behaviour is as it was (`auto_advance=true`; nothing here could try another way against the stand-in). The tool's description, `change.zig`, the README and the pack's README say that finalising collects money and that a change can be two requests, or up to five.
+3. **Ask every time.** `billing_change` and `dispute_stage` carry `_meta["anthropic/requiresUserInteraction"]`, as callmcp's tools do. The pack's `mcp.ini` and README no longer promise `max_per_call` or a budget.
+4. **`bills_watch`** is declared `readOnlyHint:false`. As a tool it asks AWS once a day and keeps AWS's lines beside the record (`<record>.aws-day.json`); `fresh: true` asks again; with `record = none` every call asks. The command line asks each time, since a person runs it. The pack's allow rules stay, with a comment on the cost.
+5. **`payrun_check`** with `whitelist = yes` says in capitals what it sends and gets `openWorldHint:true`.
+6. **Addresses** are compared by the whole host (`config.safeUrl`, for the Stripe address too; `user@host` is refused). **What a provider wrote** goes into an answer as one quoted line of at most 200 bytes with no control characters (`jv.wrote`), so the texts changed from `(403): text` to `(403); it wrote: "text"`.
+7. **Smaller.** The smoke script fails without python3 when `CI` is set. `http.zig` cuts nothing from an address, and a Stripe, Anthropic or OpenAI address that ends in `/v1` is refused with its line. The README's macOS line is as you found it (63 and 109 at the time). `payrun_books` stays, with what Xero announced.
+
+Windows 11: 66 unit tests, 112 smoke checks, run twice (once by me after reading the diff). Never run: real Stripe, AWS, Xero or the tax office, and nothing inside harness.
+
+### 3. Under WSL
+
+The `zigworks` distro (Ubuntu 24.04 under WSL 2, x86_64, root), each tool's `zig build test` on a copy of this branch:
+
+| Tool | Result |
+|---|---|
+| paymcp | 66 of 66 tests, 112 smoke checks |
+| headterm | 92 of 92 tests, smoke passes |
+| carcloud | 34 of 34 tests, 60 smoke checks |
+| trigrep | 54 of 54 tests, smoke 108 ok (the shim's checks run there) |
+| keygate | 34 passed, 2 skipped, smoke 74 ok |
+| headdesk 0.2.0 | 49 of 49 tests, smoke 275 ok; two groups skipped: no udmabuf, no Xwayland |
+| deskmcp | 55 of 55 tests, 49 ok lines |
+| canmcp | 58 passed, 1 skipped; with `vcan0` up the bus checks run too (13 ok lines, 10 without) |
+
+- **canmcp on the simulators** (cansim was already set up in the distro): `canmcp check profiles/tesla_model3.ini` and `profiles/ioniq5.ini` both exit 0 (2 buses and 13 readings; 1 CAN FD bus and 13 readings). `zig build recordings`: 5 ok. A 16-byte CAN FD frame sent with `cansend` on `vcan0` (mtu 72) came out of `candump` whole. The two interfaces I made are removed again.
+- **headsight's camera message:** not tried, the distro has no `/dev/video*`.
+
+### 4. Yours, or the owner's
+
+- **macOS on this branch:** paymcp (expect 66 and 112), carcloud, headterm's smoke script with the new program in the resize check.
+- **Not tried by me, from your part 4:** headdesk by hand on Qt 6, Chrome and Firefox; deskmcp against a real headdesk 0.2.0 on a desk; a camera device the user may not open. They need a Linux desktop session, which this WSL distro does not have.
+- **The owner's:** Mosquitto on Windows, a Bluetooth device, a CH9329, a model server with a public certificate, and everything in your part 5.
+
 ## For you, from the Mac session: an audit of all twenty tools, what was fixed, and what is yours to run on Windows and Linux (2026-12-16, evening)
 
 The owner asked whether the gaps found in headsight exist in the other tools. Four read-only audits said yes; the fixes for nineteen tools are on `main`, one commit a tool, each run on macOS 15 (Apple silicon). **paymcp is yours and I did not touch it: its findings are in part 3.** Nothing below asks you to change `windows/desk.c`, `linux/desk.c`, `smoke-other.sh` or `pages.zig`.

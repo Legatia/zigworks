@@ -24,10 +24,19 @@ fn list(a: Allocator, names: []const []const u8) ![]const u8 {
     return o.items;
 }
 
-pub fn run(gpa: Allocator, a: Allocator, io: Io, cfg: *const config.Config, keys: cloud.Keys, now: i64, wait_ms: u32) !Out {
+/// Where the tool keeps AWS's lines of the day's reading: beside
+/// paymcp's record; "" when the pay file keeps no record.
+pub fn keptPath(a: Allocator, cfg: *const config.Config) ![]const u8 {
+    if (cfg.record_path.len == 0) return "";
+    return std.fmt.allocPrint(a, "{s}.aws-day.json", .{cfg.record_path});
+}
+
+/// `keep`: the command line asks every provider each time (a person ran
+/// it); the tool, which an agent or a schedule calls, asks AWS once a day.
+pub fn run(gpa: Allocator, a: Allocator, io: Io, cfg: *const config.Config, keys: cloud.Keys, now: i64, wait_ms: u32, keep: cloud.Keep) !Out {
     if (!cfg.bills_on) return .{ .ok = false, .text = "The pay file has no [bills] section: the bill watch isn't set up here." };
     var why: []const u8 = "";
-    const r = cloud.read(gpa, a, io, cfg, keys, now, wait_ms, &why) catch |e| {
+    const r = cloud.read(gpa, a, io, cfg, keys, now, wait_ms, keep, &why) catch |e| {
         if (e != error.Failed) return e;
         return .{ .ok = false, .text = try std.fmt.allocPrint(a, "The bill watch read nothing: {s}. The keys come from the environment (README, The bill watch).", .{why}) };
     };
@@ -53,6 +62,7 @@ pub fn run(gpa: Allocator, a: Allocator, io: Io, cfg: *const config.Config, keys
         } else try o.print(a, "{s}: nothing was spent in those days.\n", .{bills.label(p)});
     }
     for (r.gaps) |g| try o.print(a, "{s}.\n", .{g});
+    for (r.kept) |k| try o.print(a, "{s}.\n", .{k});
     try o.print(a, "{s} so far: {s}.", .{ o_look.month, try bills.money(a, o_look.so_far, cfg.bills.currency) });
     if (o_look.a_day) |per| try o.print(a, " The last 7 days cost {s} a day; at that rate the month ends at {s}", .{ try bills.money(a, per, cfg.bills.currency), try bills.money(a, o_look.ends_at.?, cfg.bills.currency) });
     if (cfg.bills.budget > 0) {
